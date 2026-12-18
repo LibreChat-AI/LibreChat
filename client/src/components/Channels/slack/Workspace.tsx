@@ -1,0 +1,179 @@
+import { useRef, useState } from 'react';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { MutationKeys, QueryKeys, dataService } from 'librechat-data-provider';
+import {
+  Alert,
+  Button,
+  Spinner,
+  AlertDialog,
+  AlertDialogTitle,
+  AlertDialogHeader,
+  AlertDialogFooter,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+} from '@librechat/client';
+import type { SlackWorkspace } from 'librechat-data-provider';
+import { channelErrorLabel } from '~/utils/channelErrors';
+import { useLocalize } from '~/hooks';
+import Status from './Status';
+import Access from './Access';
+
+/** One workspace: its checks, then who may assign agents, then Reconnect and Disconnect. */
+export default function Workspace({
+  workspace,
+  configured,
+  canManage,
+  principalKey,
+  busy,
+  onReconnect,
+  onRetired,
+  onEditApp,
+}: {
+  workspace: SlackWorkspace;
+  configured: boolean;
+  /** A Slack administrator; a bot manager sees the checks and routing only. */
+  canManage: boolean;
+  principalKey: string;
+  busy: boolean;
+  onReconnect: () => void;
+  onRetired: () => void;
+  /** Opens the Slack app's credentials and connection URLs in place. */
+  onEditApp: () => void;
+}) {
+  const localize = useLocalize();
+  const client = useQueryClient();
+  const [confirm, setConfirm] = useState(false);
+  const actionRef = useRef<HTMLButtonElement | null>(null);
+  const disconnected = workspace.status === 'disconnected';
+  const retire = useMutation({
+    mutationKey: [MutationKeys.slackWorkspaces, principalKey, 'retire', workspace.workspaceId],
+    mutationFn: () =>
+      disconnected
+        ? dataService.removeSlackWorkspace(workspace.workspaceId, workspace.revision)
+        : dataService.disconnectSlackWorkspace(workspace.workspaceId, workspace.revision),
+    onSuccess: () => {
+      setConfirm(false);
+      onRetired();
+    },
+    /* Either way the list is read again, so a retry carries the current revision. */
+    onSettled: () =>
+      Promise.all([
+        client.invalidateQueries([QueryKeys.slackWorkspaces, principalKey]),
+        client.invalidateQueries([QueryKeys.agentChannels]),
+      ]),
+  });
+  const action = disconnected
+    ? 'com_ui_slack_workspaces_remove'
+    : 'com_ui_slack_workspaces_disconnect';
+  const named = `${workspace.teamName} (${workspace.workspaceId})`;
+
+  return (
+    <div className="flex flex-col gap-6">
+      {configured && !disconnected && (
+        <Status workspace={workspace} principalKey={principalKey} canManage={canManage} />
+      )}
+      {canManage && configured && !disconnected && (
+        <Access workspace={workspace} principalKey={principalKey} disabled={busy} />
+      )}
+      {canManage && (
+        <div className="flex flex-wrap items-center justify-end gap-2">
+          {configured && (
+            <Button
+              type="button"
+              variant="ghost"
+              className="me-auto"
+              disabled={busy || retire.isLoading}
+              onClick={onEditApp}
+            >
+              {localize('com_ui_slack_edit_app')}
+            </Button>
+          )}
+          {configured && (
+            <Button
+              type="button"
+              variant="outline"
+              disabled={busy || retire.isLoading}
+              aria-label={localize('com_ui_slack_reconnect_named', { 0: named })}
+              onClick={onReconnect}
+            >
+              {localize('com_ui_slack_workspaces_reconnect')}
+            </Button>
+          )}
+          <Button
+            ref={actionRef}
+            type="button"
+            variant="outline"
+            disabled={busy || retire.isLoading}
+            aria-label={localize(
+              disconnected
+                ? 'com_ui_slack_workspace_remove_named'
+                : 'com_ui_slack_disconnect_named',
+              { 0: named },
+            )}
+            onClick={() => {
+              retire.reset();
+              setConfirm(true);
+            }}
+          >
+            {localize(disconnected ? 'com_ui_remove' : 'com_ui_disconnect')}
+          </Button>
+        </div>
+      )}
+      <AlertDialog
+        open={confirm}
+        onOpenChange={(next) => {
+          if (!next && !retire.isLoading) setConfirm(false);
+        }}
+      >
+        <AlertDialogContent
+          className="w-11/12 max-w-md"
+          onCloseAutoFocus={(event) => {
+            if (actionRef.current?.isConnected) {
+              event.preventDefault();
+              actionRef.current.focus();
+            }
+          }}
+        >
+          <AlertDialogHeader>
+            <AlertDialogTitle>{localize(action)}</AlertDialogTitle>
+            <AlertDialogDescription asChild>
+              <div className="space-y-1 text-sm">
+                <p className="text-text-primary font-medium">{workspace.teamName}</p>
+                <p className="text-text-secondary">
+                  {localize(
+                    disconnected
+                      ? 'com_ui_slack_workspaces_remove_confirm'
+                      : 'com_ui_slack_workspaces_confirm',
+                  )}
+                </p>
+              </div>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          {retire.isError && (
+            <Alert variant="error">
+              {localize(channelErrorLabel(retire.error, 'com_ui_slack_workspaces_error'))}
+            </Alert>
+          )}
+          <AlertDialogFooter>
+            <AlertDialogCancel asChild className="mt-0">
+              <Button type="button" variant="outline" disabled={retire.isLoading}>
+                {localize('com_ui_cancel')}
+              </Button>
+            </AlertDialogCancel>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={busy || retire.isLoading}
+              aria-busy={retire.isLoading}
+              onClick={() => retire.mutate()}
+            >
+              {retire.isLoading && <Spinner className="size-4" aria-hidden="true" />}
+              {localize(action)}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
+    </div>
+  );
+}
