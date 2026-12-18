@@ -1,8 +1,8 @@
 import type { Response, Usage, UsageTotals, OutputItem } from './types';
 import type { ResponseAggregator } from './service';
+import { responsePrivateReasoning, responseToolRound } from './types';
 import { composeResponseReasoning } from './projectionState';
 import { combineResponseAccounting } from './accounting';
-import { responseToolRound } from './types';
 
 /** The answer text of a Response: its assistant `output_text` items, joined as they stand. */
 export function responseOutputText(response: Pick<Response, 'output'>): string {
@@ -32,6 +32,23 @@ export function stoppedOutput(output: OutputItem[], finished?: ReadonlySet<strin
     if (item.type === 'message' && item.content.length === 0) return [];
     return [index === last ? { ...item, status: 'incomplete' } : item];
   });
+}
+
+/** A response as a Stop ends it, with the output it left behind. Private reasoning is dropped: it
+ *  belongs to calls that may be gone. */
+export function stoppedResponse(
+  response: Response,
+  output: OutputItem[],
+): Response & { status: 'cancelled' } {
+  return {
+    ...response,
+    output,
+    status: 'cancelled',
+    completed_at: Math.floor(Date.now() / 1000),
+    required_action: undefined,
+    error: null,
+    [responsePrivateReasoning]: undefined,
+  };
 }
 
 /** The output a run had saved when it paused, for a run that is stopped instead of resumed. */

@@ -7,10 +7,15 @@ export type ResponseFileWrites = readonly Promise<TAttachment | TFile | null>[];
  *  on the file's own record: a background run keeps its whole turn in one document. */
 export type ResponseFile = Omit<Partial<TFile>, 'text' | 'file_id'> & Pick<TFile, 'file_id'>;
 
-/** The saved files of a run. A failed write is left out; whoever awaits the writes reports it. */
-export async function savedResponseFiles(writes: ResponseFileWrites): Promise<ResponseFile[]> {
+/** The saved files of a run. A failed write is left out; whoever awaits the writes reports it.
+ *  `pending: 'skip'` leaves out the ones still being written, for a run that must not wait. */
+export async function savedResponseFiles(
+  writes: ResponseFileWrites,
+  { pending = 'wait' }: { pending?: 'wait' | 'skip' } = {},
+): Promise<ResponseFile[]> {
   const files: ResponseFile[] = [];
-  for (const result of await Promise.allSettled(writes)) {
+  const results = pending === 'wait' ? writes : writes.map((write) => Promise.race([write, null]));
+  for (const result of await Promise.allSettled(results)) {
     if (result.status !== 'fulfilled' || !result.value) continue;
     if (!('file_id' in result.value) || !result.value.file_id) continue;
     const { text: _text, ...file } = result.value;
