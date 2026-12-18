@@ -76,6 +76,18 @@ authorized agent access, the deployment must also enable `allowSiblingSharing`, 
 must supply that agent's ID in `recipient_agent_ids`. This does not grant execution permission
 to agents outside the parent's configured subagent roster.
 
+## Through the API
+
+Runs of `/api/agents/v1/chat/completions` and `/api/agents/v1/responses` share files in the same
+way, under the same two settings. A child receives the stored files that the caller names by
+`file_id` in the current input. A document sent inline or by URL is not stored, so only the agent
+it was sent to reads it. Files of somebody else are admitted only if the caller may use the agent
+they belong to through the API; access to that agent in the web chat is not enough.
+
+A published file is stored for the caller, as in the web chat. A streamed answer also reports it,
+as an `attachment` event on Chat Completions and as a `librechat:attachment` event on Responses.
+A JSON answer has no field for files, so its caller finds the file among their stored files.
+
 ## Execution and recovery
 
 Each child execution has its own managed sandbox partition, including simultaneous copies of
@@ -110,20 +122,19 @@ This release includes the host-owned execution context from
 A normal locked install includes the required SDK; no local SDK build is needed. The runtime
 capability check rejects enabled sharing if an incompatible SDK is loaded.
 
-The first implementation supports foreground chat delegation with managed code environments and
-subagent teams whose members use the same provider, endpoint, model, Responses API setting, and
+Sharing supports foreground delegation, in the web chat and through the API, with managed code
+environments and subagent teams whose members use the same provider, endpoint, model, Responses API setting, and
 image-detail setting. An unset image detail inherits the request value, so it differs from an
 explicit `auto` setting. Shared prompts are checked against every member's permanent attachments
 before the files are encoded once for the team. The root's endpoint file budget also includes
 retained historical and setup resources, counting each file once and releasing removed publications.
 Detached child threads and background code
 execution are disabled for shared-file runs until their durable task records can carry the same
-authorization scope. Attached workstation environments, native provider tool objects without host
-execution definitions, and API entry points without the run-file adapter fail explicitly when
-sharing is requested.
+authorization scope. Attached workstation environments and native provider tool objects without host
+execution definitions fail explicitly when sharing is requested.
 
 The browser scenarios are `e2e/specs/mock/run-files.spec.ts`, `run-files-delivery.spec.ts`, and
-`run-files-lifecycle.spec.ts`. They cover native PDF and extracted-text delivery, lazy search/code
+`run-files-lifecycle.spec.ts`, and `scenarios/api-run-files.spec.ts` for the API. They cover native PDF and extracted-text delivery, lazy search/code
 provisioning, versioned publication, nested delegation, recipient authorization, concurrent runs,
 cancellation cleanup, checkpoint recovery, reload, download, and follow-up attachment reuse.
 They exercise the real application and SDK with deterministic model, Code API, and RAG fixtures.

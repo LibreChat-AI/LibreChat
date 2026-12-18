@@ -2,19 +2,59 @@
   "caller": {
     "answer": {
       "body": {
-        "error": {
-          "code": "file_sharing_unsupported",
-          "message": "This agent shares files with its subagents, which this API does not support. Turn off file sharing for its subagents to use it here.",
-          "param": null,
-          "type": "invalid_request_error"
+        "choices": [
+          {
+            "finish_reason": "stop",
+            "index": 0,
+            "message": {
+              "content": "Done",
+              "role": "assistant"
+            }
+          }
+        ],
+        "created": "<time>",
+        "id": "<completion:1>",
+        "model": "<agent main>",
+        "object": "chat.completion",
+        "usage": {
+          "completion_tokens": 101,
+          "primary": {
+            "completion_tokens": 101,
+            "prompt_tokens": 1101,
+            "total_tokens": 1202
+          },
+          "prompt_tokens": 1101,
+          "subagent": {
+            "completion_tokens": 0,
+            "prompt_tokens": 0,
+            "total_tokens": 0
+          },
+          "total_tokens": 1202
         }
       },
-      "status": 400,
+      "status": 200,
       "type": "application/json"
     }
   },
   "mcp": [],
-  "provider": [],
+  "provider": [
+    {
+      "messages": [
+        {
+          "content": "Delegate",
+          "role": "user"
+        }
+      ],
+      "model": "golden-main",
+      "outcome": "answered",
+      "stream": true,
+      "tools": ["list_run_files", "publish_artifact", "subagent"],
+      "usage": {
+        "input": 1101,
+        "output": 101
+      }
+    }
+  ],
   "stored": {
     "conversations": [],
     "keyRuns": [
@@ -24,17 +64,45 @@
         "endedAt": "<time>",
         "entry": "chat_completions",
         "expiresAt": "<time>",
-        "inputTokens": 0,
+        "inputTokens": 1101,
         "keyId": "<object:1>",
-        "outputTokens": 0,
-        "reason": "file_sharing_unsupported",
+        "outputTokens": 101,
         "runId": "<completion:1>",
         "startedAt": "<time>",
-        "state": "failed",
+        "state": "succeeded",
         "user": "<user>"
       }
     ],
     "messages": [],
-    "usage": []
+    "usage": [
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "keyId": "<object:1>",
+        "messageId": "<completion:1>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -101,
+        "tokenType": "completion",
+        "tokenValue": -606,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "keyId": "<object:1>",
+        "messageId": "<completion:1>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -1101,
+        "tokenType": "prompt",
+        "tokenValue": -6606,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ]
   }
 }

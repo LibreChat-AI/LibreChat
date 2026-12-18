@@ -3,6 +3,7 @@ const { createRemoteAgentPorts } = require('@librechat/api');
 const {
   agentLogHandlerObj,
   createToolEndCallback,
+  createAttachmentEmitter,
   contextualizeModelUsage,
   buildSummarizationHandlers,
   createResponsesToolEndCallback,
@@ -29,6 +30,7 @@ const { loadAgentTools, loadToolsForExecution } = require('~/server/services/Too
 const { getEndpointModelsConfig } = require('~/server/controllers/ModelController');
 const { filterFilesByAgentAccess } = require('~/server/services/Files/permissions');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
+const { createRunFileBindings } = require('~/server/services/Files/runFiles');
 const balance = require('~/server/services/Agents/balance');
 const keyRuns = require('~/server/services/Agents/keyRuns');
 const { getAppConfig } = require('~/server/services/Config');
@@ -50,7 +52,9 @@ module.exports = createRemoteAgentPorts({
   loadTools: loadToolsForExecution,
   enrichTools: enrichLoadedToolsWithAgentContext,
   provisionFiles: createProvisionFilesCallback,
+  createRunFiles: createRunFileBindings,
   toolEnd: createToolEndCallback,
+  attachments: createAttachmentEmitter,
   streamToolEnd: createResponsesToolEndCallback,
   summarization: buildSummarizationHandlers,
   getAppConfig,

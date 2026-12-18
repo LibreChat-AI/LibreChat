@@ -55,6 +55,8 @@ export interface FileInputHost {
   getStrategyFunctions: (source: string) => StrategyFunctions;
   /** Lends the stored files of the turn to the agent's SDK worker, once all of them are admitted. */
   selectSdkFiles?: (ids: string[]) => Promise<void>;
+  /** Offers the same files to the agent's subagents, if it shares files with them. */
+  selectRunFiles?: (ids: string[]) => Promise<void>;
 }
 
 function record(value: unknown): Record<string, unknown> | undefined {
@@ -498,8 +500,10 @@ export async function resolveRemoteInputFiles(
     const takesDetail = block.type === 'input_file' && file.type === 'application/pdf';
     resolved.set(part, detail && takesDetail ? { ...block, detail } : block);
   }
-  const ids = entries.flatMap(([, { file, stored }]) => (stored ? [file.file_id] : []));
-  if (ids.length) await host.selectSdkFiles?.([...new Set(ids)]);
+  const ids = [
+    ...new Set(entries.flatMap(([, { file, stored }]) => (stored ? [file.file_id] : []))),
+  ];
+  if (ids.length) await Promise.all([host.selectSdkFiles?.(ids), host.selectRunFiles?.(ids)]);
   return resolved;
 }
 

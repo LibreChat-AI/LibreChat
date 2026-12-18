@@ -423,9 +423,12 @@ describe('createRemoteAgentExecutor', () => {
           handoffAgentConfigs: new Map(),
         }) as never,
       executeAgentRun: ({ execute, release }) =>
-        execute({ signal: new AbortController().signal } as Parameters<typeof execute>[0], {
-          admitBalance: async () => undefined,
-        } satisfies AgentRunScope).finally(release),
+        execute(
+          { signal: new AbortController().signal, createdAt: 7 } as Parameters<typeof execute>[0],
+          {
+            admitBalance: async () => undefined,
+          } satisfies AgentRunScope,
+        ).finally(release),
     });
     const { envelope, host, runtime } = createResponsesRun(
       caller,
@@ -436,6 +439,9 @@ describe('createRemoteAgentExecutor', () => {
     const resumed = { processRun: jest.fn(), graphOptions: { sessionStartSource: 'resume' } };
     const seedAggregator = jest.fn();
     const sdkFiles = { session: { bind: jest.fn(), close: jest.fn() }, selectFiles: jest.fn() };
+    const runFiles = { session: {}, getContext: jest.fn() };
+    const runFileTurn = { selectFiles: jest.fn(), bind: jest.fn(() => runFiles), close: jest.fn() };
+    const emitAttachment = jest.fn();
     const files = jest.fn((host: object) => host);
     const skillSessions = new Map([['code', { session_id: 'skills' }]]);
     Object.assign(runtime, {
@@ -453,9 +459,14 @@ describe('createRemoteAgentExecutor', () => {
       buildMemory: async () => '',
       checkMCPLoad: () => undefined,
       openSdkFiles: () => sdkFiles,
+      openRunFiles: () => runFileTurn,
       files,
     });
-    Object.assign(host.output, { toolEnd: jest.fn(), summarization: () => ({}) });
+    Object.assign(host.output, {
+      toolEnd: jest.fn(),
+      attachments: () => emitAttachment,
+      summarization: () => ({}),
+    });
 
     await expect(executor.responses(envelope, host)).rejects.toThrow('stopped before the model');
 
@@ -465,9 +476,17 @@ describe('createRemoteAgentExecutor', () => {
     expect(params.initialSessions).toBe(skillSessions);
     expect(params.sdkFiles).toBe(sdkFiles.session);
     expect(files).toHaveBeenCalledWith(
-      expect.objectContaining({ selectSdkFiles: sdkFiles.selectFiles }),
+      expect.objectContaining({
+        selectSdkFiles: sdkFiles.selectFiles,
+        selectRunFiles: runFileTurn.selectFiles,
+      }),
     );
     expect(sdkFiles.session.close).toHaveBeenCalledTimes(1);
+    expect(params.runFiles).toBe(runFiles);
+    expect(runFileTurn.bind).toHaveBeenCalledWith(
+      expect.objectContaining({ createdAt: 7, emitAttachment }),
+    );
+    expect(runFileTurn.close).toHaveBeenCalledTimes(1);
     expect(params.options).toMatchObject({ ...resumed.graphOptions, messages: [] });
     const inspect = (sourceMessageId: string) => {
       const message = new AIMessage({ content: edited, additional_kwargs: { sourceMessageId } });

@@ -3,7 +3,7 @@ import type {
   StandardGraph,
   ToolEndCallback as GraphToolEndCallback,
 } from '@librechat/agents';
-import type { Agent, ResourceType, TAttachment } from 'librechat-data-provider';
+import type { Agent, ResourceType, TAttachment, TFile } from 'librechat-data-provider';
 import type { AppConfig, UserMethods } from '@librechat/data-schemas';
 import type {
   ResponseStageInput,
@@ -31,6 +31,7 @@ import type {
 import type { GeneratedFileQueueDeps, createGeneratedFileQueue } from '~/files/provision/callback';
 import type { RemoteDiscoveryDeps, RemoteDiscoveryParams, RemoteRunAgents } from './discovery';
 import type { AgentTokenContextLike, RecordUsageDeps, TokenConfigStore } from '../usage';
+import type { ChatRunFileBindings, createChatRunFileBindings } from '../files/binding';
 import type { ResponseTracker, StreamHandlerConfig } from '../responses/handlers';
 import type { createResponseAccountingSnapshot } from '../responses/accounting';
 import type { resolveAdmittedCodeEnvironmentDecision } from '~/code/decision';
@@ -114,13 +115,16 @@ export interface RemoteToolExecutionParams extends PreparedTools {
   conversationId: string;
   requestBody: AgentExecutionContext['requestBody'];
   callerCapabilityProjection?: Parameters<ToolExecuteOptions['loadTools']>[3];
+  /** The code session of an agent that works on shared files, in place of its usual one. */
+  runFileCodeExecutionContext?: ReturnType<RemoteRunFiles['getCodeExecutionContext']>;
   signal?: AbortSignal;
   streamId?: string | null;
   jobCreatedAt?: number;
 }
 
 export interface RemoteToolEndOptions {
-  artifactPromises: Promise<TAttachment | null>[];
+  /** The files of the run that are still being saved, so that it ends after them. */
+  artifactPromises: Promise<TAttachment | TFile | null>[];
   queueGeneratedFile: ReturnType<typeof createGeneratedFileQueue>;
   streamId?: string | null;
   jobCreatedAt?: number;
@@ -146,6 +150,36 @@ export interface RemoteToolContext
     PreparedTools,
     Pick<InitializedAgent, 'provisionState' | 'codeExecutionContext'> {
   agent: Agent;
+}
+
+/** What the app needs to know of a run to let its agents share files. */
+export interface RunFileInputs
+  extends Pick<
+    Parameters<typeof createChatRunFileBindings>[0],
+    | 'req'
+    | 'createdAt'
+    | 'loadFiles'
+    | 'filterFiles'
+    | 'requestFiles'
+    | 'getInputs'
+    | 'artifactPromises'
+    | 'emitAttachment'
+  > {
+  contexts: Map<string, RemoteToolContext>;
+}
+
+/** What the run's steps use of the files its agents share. */
+export type RemoteRunFiles = ChatRunFileBindings<RemoteToolContext>;
+
+/** The files one run's agents share, from its caller's documents to what its subagents publish. */
+export interface RemoteRunFileTurn {
+  /** Offers the subagents the stored documents admitted for this turn, re-read as their owner's. */
+  selectFiles(ids: string[]): Promise<void>;
+  /** Called once the caller's documents are known and before any tool runs. */
+  bind(
+    run: Pick<RunFileInputs, 'contexts' | 'createdAt' | 'artifactPromises' | 'emitAttachment'>,
+  ): RemoteRunFiles;
+  close(): Promise<void>;
 }
 
 /** What a run uses of the database, beside the agent initializer's own reads. */
@@ -230,6 +264,8 @@ export interface RemoteAgentServices
   readonly sdkModelHost?: Parameters<typeof createRun>[0]['sdkModelHost'];
   /** The files an agent that runs on a registered SDK worker may read, if its worker may. */
   openSdkFiles(agent: Pick<Agent, 'sdk_runtime'>): RemoteSdkFileTurn | undefined;
+  /** The files the agent shares with its subagents, if it and the deployment let it. */
+  openRunFiles(agent: Pick<Agent, 'subagents'>): RemoteRunFileTurn | undefined;
   /** Whether the conversation was looked up at all, which its value alone does not tell. */
   readonly hasResolvedConversation: boolean;
   /** What the conversation writes of this turn read: the caller, retention and project. */
@@ -295,6 +331,10 @@ interface RemoteOutput<Writer extends OpenAIWriter> {
   error(status: number, message: string, type?: string, code?: string, cause?: unknown): void;
   /** Called by the run's own tools and, for a provider's, by the graph. */
   toolEnd(options: RemoteToolEndOptions): ToolEndCallback & GraphToolEndCallback;
+  /** Reports a file that a subagent published, where `toolEnd` reports the files of a tool. */
+  attachments(
+    options?: Pick<RemoteToolEndOptions, 'streamId' | 'jobCreatedAt'>,
+  ): RunFileInputs['emitAttachment'];
   summarization(streaming: boolean): Parameters<typeof createRun>[0]['customHandlers'];
 }
 
@@ -333,6 +373,12 @@ export interface RemoteResponsesOutput extends RemoteOutput<StreamHandlerConfig[
   streamToolEnd(
     options: RemoteToolEndOptions & { tracker: ResponseTracker },
   ): ReturnType<RemoteChatOutput['toolEnd']>;
+  /** `attachments` of a stream, as events of this protocol. */
+  streamAttachments(options: {
+    tracker: ResponseTracker;
+    runId: string;
+    conversationId: string;
+  }): RunFileInputs['emitAttachment'];
   /** Where the finished response goes: the open stream, or one JSON body. */
   transport(
     stream?: Pick<Extract<ResponseTransport, { type: 'stream' }>, 'finalize' | 'fail'>,
