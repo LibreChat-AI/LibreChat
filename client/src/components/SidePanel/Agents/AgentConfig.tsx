@@ -341,8 +341,8 @@ export default function AgentConfig({
       {events}
 
       {/* SUPPORT CONTACT */}
-      <fieldset className="mb-3">
-        <legend className="text-text-secondary text-2xs mb-1 block font-medium tracking-wide uppercase">
+      <fieldset className="mb-3 min-w-0 border-0 p-0">
+        <legend className="text-text-secondary text-2xs mb-1 block w-full p-0 font-medium tracking-wide uppercase">
           {localize('com_ui_support_contact')}
         </legend>
         {supportContact}
