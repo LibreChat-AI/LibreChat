@@ -511,7 +511,8 @@ export class ChannelWorker {
             { responseId: response.id },
             signal,
           );
-          await this.writeStatus(run, bundle, workingText, signal, check);
+          // An earlier try, perhaps of another process, may have left a waiting text.
+          if (fence.epoch > 1) await this.writeStatus(run, bundle, workingText, signal, check);
         }
         grant = prepared;
       }
@@ -733,10 +734,11 @@ export class ChannelWorker {
     const early = shown && now - shown.at < settings.statusIntervalMs;
     if (early && run.live?.activity !== 'writing') return;
     const text = liveStatusText(run, settings.statusIntervalMs);
+    if (!shown && text === run.progress.text) return;
     await this.writeStatus(run, bundle, text, signal, check);
   }
 
-  /** Replaces what the status message shows in place of the recorded "Working…", if it differs. */
+  /** Replaces what the status message shows in place of the recorded "Working…". */
   private async writeStatus(
     run: ChannelRunView,
     bundle: ChannelBundle,
@@ -752,8 +754,7 @@ export class ChannelWorker {
     )
       return;
     const now = Date.now();
-    const shown = this.previews.status(run.runId, progress.revision, now);
-    if (text === (shown?.text ?? progress.text)) return;
+    if (text === this.previews.status(run.runId, progress.revision, now)?.text) return;
     const team = run.admission.actor.teamId;
     const limit =
       bundle.delivery.preview?.appendsPerMinute ??

@@ -1384,13 +1384,35 @@ describe('several runs at once', () => {
     let again = false;
     await c.work(16, () => {
       // Its lease ends and the run is claimed again.
-      if (!again && warnings.length) again = Boolean(c.queue.push(f));
+      if (!again && warnings.length) {
+        f.lease.fence.epoch++;
+        again = Boolean(c.queue.push(f));
+      }
       return delivered(c.runs);
     });
     expect(updates()[0]).toContain(reason);
     expect(updates()[1]).toBe(':hourglass_flowing_sand: Working…');
     expect(c.texts(1)).toEqual(answered);
     expect(warnings).toEqual([['channel_service_rate_limited']]);
+  });
+
+  test('a restarted gateway takes back the waiting text of the one before it', async () => {
+    const c = crowd(1);
+    const [f] = c.runs;
+    f.hooks.response = async () =>
+      json({ error: { type: 'rate_limit_error', code: 'concurrent_runs_exceeded' } }, 429);
+    await c.work(16, () => jest.mocked(c.log.warn).mock.calls.length > 0);
+
+    delete f.hooks.response;
+    f.lease.fence.epoch++;
+    c.queue.push(f);
+    await c.work(16);
+    const updates = c.slackRequests.filter((r) => r.method === 'chat.update');
+    expect(updates.map((r) => r.body.get('text')).slice(0, 2)).toEqual([
+      expect.stringContaining('Waiting'),
+      ':hourglass_flowing_sand: Working…',
+    ]);
+    expect(c.texts(1)).toEqual(answered);
   });
 });
 
