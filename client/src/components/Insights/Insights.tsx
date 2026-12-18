@@ -112,6 +112,11 @@ function Dashboard({
  * Both read the same filters, so switching presentation keeps the period and scope.
  */
 export default function Insights() {
+  const startup = useGetStartupConfig();
+  return <InsightsView usageEnabled={startup.data?.interface?.usageStats === true} />;
+}
+
+export function InsightsView({ usageEnabled }: { usageEnabled: boolean }) {
   const localize = useLocalize();
   const headingId = useId();
   const workspace = useWorkspace();
@@ -119,7 +124,6 @@ export default function Insights() {
   const { user } = useAuthContext();
   const { i18n } = useTranslation();
   const locale = i18n.resolvedLanguage ?? i18n.language ?? 'en';
-  const startup = useGetStartupConfig();
   const access = useInsightsAccessQuery(user?.id, { enabled: !!user });
   const scopes = access.data?.scopes ?? [];
   const params = useInsightsParams(scopes);
@@ -233,7 +237,7 @@ export default function Insights() {
       />
     ) : null;
     const usage =
-      startup.data?.interface?.usageStats === true &&
+      usageEnabled &&
       data.scope === 'all' &&
       params.scope === 'all' &&
       scopes.includes('all') &&

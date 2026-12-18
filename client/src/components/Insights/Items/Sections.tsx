@@ -52,7 +52,7 @@ export default function Sections({ range, period, locale, fallback }: Props) {
   const status = query.error?.response?.status;
   if (!user?.id || status === 401 || status === 403 || status === 404) return fallback;
   if (expired) return <Quiet>{localize('com_ui_usage_expired')}</Quiet>;
-  if (query.isError) {
+  if (query.isError || (query.isLoading && query.errorUpdatedAt > 0)) {
     return (
       <RetryableError
         title={localize('com_ui_item_error')}

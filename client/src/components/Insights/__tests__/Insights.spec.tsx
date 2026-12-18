@@ -6,7 +6,7 @@ import userEvent from '@testing-library/user-event';
 import { render, screen, waitFor, within } from '@testing-library/react';
 import type { TInsightsParams, TInsightsResponse } from 'librechat-data-provider';
 import Conversations from '../Conversations';
-import Insights from '../Insights';
+import { InsightsView } from '../Insights';
 
 const quiet = {
   totalUsers: 0,
@@ -71,7 +71,6 @@ const granted = {
 const mockAccess = jest.fn((): Record<string, unknown> => granted);
 
 jest.mock('~/data-provider', () => ({
-  useGetStartupConfig: () => ({ data: {} }),
   useInsightsAccessQuery: () => mockAccess(),
   useInsightsQuery: (params: TInsightsParams) => mockInsightsQuery(params),
   useInsightsConversationsQuery: () => mockConversations(),
@@ -94,7 +93,7 @@ function renderPanel() {
     <RecoilRoot>
       <Provider>
         <MemoryRouter>
-          <Insights />
+          <InsightsView usageEnabled={false} />
         </MemoryRouter>
       </Provider>
     </RecoilRoot>,
