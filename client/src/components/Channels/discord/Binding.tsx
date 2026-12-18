@@ -159,7 +159,7 @@ export default function Binding({
   const retryGuilds = useRefresh(guilds);
   const retryStatus = useRefresh(status, stable);
   return (
-    <section className="flex flex-col gap-3 overflow-y-auto px-6 pb-6">
+    <section className="flex flex-col gap-3 overflow-y-auto">
       {existing.isSuccess && (
         <section aria-label={localize('com_ui_discord_existing')}>
           <h3 className="font-medium">{localize('com_ui_discord_existing')}</h3>

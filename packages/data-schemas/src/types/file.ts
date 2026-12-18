@@ -3,6 +3,7 @@ import type {
   CodeEnvRef,
   CodeEnvRefMap,
   FileContext,
+  MCPFileTransferMetadata,
   RunFileProvenance,
   TFile,
   TFileWorkspaceImports,
@@ -240,6 +241,8 @@ export interface IMongoFile extends Omit<Document, 'model'> {
   height?: number;
   metadata?: {
     runFile?: RunFileProvenance;
+    /** Provenance for embedded MCP binary resources persisted for code execution. */
+    mcpFileTransfer?: MCPFileTransferMetadata;
     /**
      * Code-environment cache pointer for files re-uploadable to
      * codeapi (chat attachments, agent tool resources, code-output

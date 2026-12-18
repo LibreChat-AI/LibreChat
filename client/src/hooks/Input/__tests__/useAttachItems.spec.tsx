@@ -49,9 +49,16 @@ jest.mock('~/hooks/Files/useSharePointFileHandling', () => ({
   default: jest.fn(),
   useSharePointFileHandlingNoChatContext: jest.fn(() => ({
     handleSharePointFiles: jest.fn().mockResolvedValue(undefined),
-    isProcessing: false,
-    downloadProgress: undefined,
   })),
+}));
+
+/** SharePoint is offered exactly when the startup config switches it on; which users can use it
+ * is the gate's own concern. */
+jest.mock('~/hooks/Files/useSharePointEnabled', () => ({
+  __esModule: true,
+  default: () =>
+    jest.requireMock('~/data-provider').useGetStartupConfig()?.data?.sharePointFilePickerEnabled ===
+    true,
 }));
 
 jest.mock('~/data-provider', () => ({

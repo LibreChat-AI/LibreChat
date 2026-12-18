@@ -766,6 +766,10 @@ export type TConfig = {
   codeApiUploadConcurrency?: number;
   /** Milliseconds one operation may spend waiting on Code API rate limits. */
   codeApiMaxRetryWaitMs?: number;
+  /** Milliseconds a file rejected by the Code API with HTTP 413 stays skipped on that route; 0 disables caching. */
+  codeApiTooLargeCacheTtlMs?: number;
+  /** Maximum entries kept in the in-memory Code API HTTP 413 rejection cache. */
+  codeApiTooLargeCacheMaxEntries?: number;
   customParams?: {
     defaultParamsEndpoint?: string;
     reasoningFormat?: ReasoningParameterFormat;

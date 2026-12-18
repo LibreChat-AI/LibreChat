@@ -138,13 +138,17 @@ const FALLBACK: ApprovalContextValue = {
   setAskAnswerDraft: () => undefined,
 };
 
-/** Where a failed submission leaves its action. */
+/** Where a failed submission leaves its action. The review of a background response names its
+ *  code `error`, the chat's resume route `code`. */
 const getFailedStatus = (error: unknown): 'expired' | 'balance' | 'error' => {
   const response = (
-    error as { response?: { status?: number; data?: { code?: string } } } | undefined
+    error as
+      | { response?: { status?: number; data?: { code?: string; error?: string } } }
+      | undefined
   )?.response;
   if (response?.status === 409) return 'expired';
-  return response?.data?.code === ViolationTypes.TOKEN_BALANCE ? 'balance' : 'error';
+  const code = response?.data?.code ?? response?.data?.error;
+  return code === ViolationTypes.TOKEN_BALANCE ? 'balance' : 'error';
 };
 
 /**

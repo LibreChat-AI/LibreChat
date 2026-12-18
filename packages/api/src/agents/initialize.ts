@@ -78,6 +78,8 @@ import type { CodeContextEntry } from '~/files/code/priming';
 import type { MCPToolAlias } from '~/tools/classification';
 import type { CodeExecutionContext } from './execution';
 import type { AgentExecutionContext } from './runtime';
+import type { CodeApiUploadRegistry } from '~/utils';
+import type { TurnUsage } from '~/insights/record';
 import type { MCPSignIn } from '~/mcp/signin';
 import type { TurnSource } from './scope';
 import {
@@ -1178,6 +1180,7 @@ export interface InitializeAgentParams {
  * getConvoFiles not yet in data-schemas but included here for consistency
  */
 export interface InitializeAgentDbMethods extends EndpointDbMethods {
+  turnUsage?: TurnUsage;
   /**
    * Names of every MCP server the user can reach (operator config + user DB).
    * Consulted by the legacy-key heal ONLY when a configured name needs
@@ -1276,6 +1279,8 @@ export interface InitializeAgentDbMethods extends EndpointDbMethods {
   hasEntityEmbeddings?: THasEntityEmbeddings;
   /** Optional: load CODE_API_KEY once per request */
   loadCodeApiKey?: TLoadCodeApiKey;
+  /** Optional: shared Code API upload registry, including the bounded HTTP 413 rejection cache. */
+  uploadRegistry?: CodeApiUploadRegistry;
   /** Optional: persist file metadata updates after provisioning */
   updateFile?: (data: TFileUpdate) => Promise<unknown>;
   /** Resolves a role by name for the tool role-permission grants. Optional: when
@@ -2336,6 +2341,7 @@ export async function initializeAgent(
     enabledToolResources: toolResourceSet,
     checkSessionsAlive: db.checkSessionsAlive,
     loadCodeApiKey: db.loadCodeApiKey,
+    uploadRegistry: db.uploadRegistry,
     adoptLegacySearchEmbeddings: db.adoptLegacySearchEmbeddings,
     hasEntityEmbeddings: db.hasEntityEmbeddings,
     provisionCandidates: deferredProvisionFiles as unknown as TFile[],
@@ -3383,10 +3389,14 @@ export async function initializeAgent(
 
   prepareQueuedCodeFileContext(initializedAgent, [initializedAgent], user?.id);
   const queuedFileContext = initializedAgent.dynamicToolContextMap?.queued_code_files;
-  if (typeof queuedFileContext === 'string') {
+  const oversizedFileContext = initializedAgent.dynamicToolContextMap?.oversized_code_files;
+  const modelBoundCodeNotes = [queuedFileContext, oversizedFileContext]
+    .filter((note): note is string => typeof note === 'string')
+    .map((content) => ({ content }));
+  if (modelBoundCodeNotes.length > 0) {
     assertModelBoundContent({
       filters: appConfig?.filters,
-      files: [{ content: queuedFileContext }],
+      files: modelBoundCodeNotes,
     });
   }
 
@@ -3411,6 +3421,7 @@ export async function initializeAgent(
     typeof params.resolveLinkedInstructions?.recordUse === 'function'
   ) {
     params.resolveLinkedInstructions.recordUse(instructionsPromptFacts);
+    db?.turnUsage?.prompt(instructionsPromptFacts.groupId);
   }
 
   return initializedAgent;

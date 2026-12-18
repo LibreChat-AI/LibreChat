@@ -20,6 +20,7 @@ import type {
   OAuthProtectedResourceMetadata,
   OAuthStoredClientMetadata,
   OAuthClientSource,
+  ExtendedOAuthTokens,
   MCPOAuthFlowMetadata,
   MCPOAuthTokens,
   OAuthMetadata,
@@ -36,6 +37,7 @@ import { isSSRFTarget, resolveHostnameSSRF, isOAuthUrlAllowed } from '~/auth';
 import { MCPTokenStorage, MCPTokenRefreshUnavailableError } from './tokens';
 import { probeResourceMetadataHint } from './resourceHint';
 import { createHardenedOAuthFetch } from './hardenedFetch';
+import { getRefreshTokenExpiresIn } from '~/oauth/expiry';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { sanitizeUrlForLogging } from '~/mcp/utils';
 import { getOAuthCallbackUrl } from '~/oauth/url';
@@ -70,6 +72,32 @@ class MCPTokenRefreshRejectedError extends Error {
     super(`Token refresh failed: ${status} ${statusText} - ${body}`);
     this.name = 'MCPTokenRefreshRejectedError';
   }
+}
+
+/**
+ * The SDK parses a token response with a schema that drops every field it does not name, and the
+ * refresh token lifetime is one of them. This reads it off the response on its way to the SDK, so
+ * the lifetime a provider reports at authorization is stored like the one it reports at refresh.
+ */
+function captureLifetime(
+  fetchFn: FetchLike,
+  lifetime: Pick<ExtendedOAuthTokens, 'refresh_token_expires_in'>,
+): FetchLike {
+  return async (url, init) => {
+    const response = await fetchFn(url, init);
+    try {
+      if (response.ok) {
+        const body = (await response.clone().json()) as Record<string, unknown> | null;
+        const seconds = body ? getRefreshTokenExpiresIn(body) : undefined;
+        if (seconds !== undefined) {
+          lifetime.refresh_token_expires_in = seconds;
+        }
+      }
+    } catch {
+      /** The SDK reports an unreadable body itself; the lifetime simply stays undeclared. */
+    }
+    return response;
+  };
 }
 
 export class MCPOAuthHandler {
@@ -1355,6 +1383,7 @@ export class MCPOAuthHandler {
               ) as string,
             };
 
+      const lifetime: Pick<ExtendedOAuthTokens, 'refresh_token_expires_in'> = {};
       const tokens = await exchangeAuthorization(metadata.serverUrl, {
         redirectUri: metadata.clientInfo.redirect_uris?.[0] || this.getDefaultRedirectUri(),
         metadata: exchangeMetadata as unknown as SDKOAuthMetadata,
@@ -1362,11 +1391,14 @@ export class MCPOAuthHandler {
         codeVerifier: metadata.codeVerifier,
         authorizationCode,
         resource,
-        fetchFn: this.createOAuthFetch(
-          oauthHeaders,
-          metadata.clientInfo,
-          metadata.allowedDomains,
-          metadata.allowedAddresses,
+        fetchFn: captureLifetime(
+          this.createOAuthFetch(
+            oauthHeaders,
+            metadata.clientInfo,
+            metadata.allowedDomains,
+            metadata.allowedAddresses,
+          ),
+          lifetime,
         ),
       }).catch((error: unknown) => {
         throw getSafeOAuthError(error, 'OAuth token exchange failed');
@@ -1383,6 +1415,7 @@ export class MCPOAuthHandler {
 
       let mcpTokens: MCPOAuthTokens = {
         ...tokens,
+        ...lifetime,
         credential_set_id: randomBytes(16).toString('hex'),
         obtained_at: Date.now(),
         expires_at:

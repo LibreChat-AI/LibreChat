@@ -116,6 +116,8 @@ type UploadRecovery = UploadLifecycleCallbacks & {
   composerIndex?: number;
   preserveOnError?: boolean;
   onFileSearchSuccess?: () => void;
+  /** A chip from `holdFiles` whose file has not arrived yet. */
+  held?: boolean;
 };
 const uploadErrorCallbacks = new Map<string, UploadRecovery>();
 const canceledUploadBodies = new WeakSet<FormData>();
@@ -713,13 +715,19 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
      * upload's validation tallies. All other callers validate against the complete file map. */
     const filesForValidation = (() => {
       const replacesFileId = uploadLifecycle?.replacesFileId;
-      const stagedPasteId =
-        uploadLifecycle?.pastedText != null ? uploadLifecycle.fileId : undefined;
-      if (!replacesFileId && !stagedPasteId) {
+      /** A staged paste or a held chip (`holdFiles`) already shows this file under its id. */
+      const stagedId = uploadLifecycle?.fileId;
+      /** Chips whose files are still on the way may yet be refused, so they take no share of the
+       * count or size limits until their own file arrives and is checked. */
+      const heldIds = Array.from(existingFiles.keys()).filter(
+        (key) => uploadErrorCallbacks.get(key)?.held === true,
+      );
+      if (!replacesFileId && !stagedId && heldIds.length === 0) {
         return existingFiles;
       }
       const withoutSource = new Map(existingFiles);
-      if (stagedPasteId) withoutSource.delete(stagedPasteId);
+      if (stagedId) withoutSource.delete(stagedId);
+      for (const key of heldIds) withoutSource.delete(key);
       if (!replacesFileId) return withoutSource;
       for (const [key, existingFile] of existingFiles) {
         if (
@@ -1111,7 +1119,12 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
         ? { ...lifecycle, status: 'staged', composerIndex: index }
         : undefined;
     if (assignedFileId && assignedRecovery) {
-      if (uploadErrorCallbacks.has(assignedFileId)) {
+      const previous = uploadErrorCallbacks.get(assignedFileId);
+      if (previous?.held === true) {
+        /** A held chip's X keeps removing it while its file waits for the queue and config;
+         * processing replaces this disposal once it stages the file. */
+        assignedRecovery.dispose = previous.dispose;
+      } else if (previous) {
         clearUploadRecovery(assignedFileId);
       }
       uploadErrorCallbacks.set(assignedFileId, assignedRecovery);
@@ -1178,6 +1191,58 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
     }
   };
 
+  /** Shows a chip for each file whose bytes are still on the way, such as a SharePoint download,
+   * held like an upload in flight: Send waits for it and its X removes it. `attach` uploads the
+   * fetched file under the chip's id, so the chip keeps its place, and resolves false when the
+   * chip was removed first or the file was refused; `drop` removes a chip whose file never came. */
+  const holdFiles = (pending: Pick<ExtendedFile, 'filename' | 'type' | 'size'>[]) =>
+    pending.map((entry) => {
+      const file_id = v4();
+      const recovery: UploadRecovery = { status: 'staged', composerIndex: index, held: true };
+      const release = () =>
+        deleteFileById(file_id, (current) => {
+          const held = current.get(file_id);
+          return held != null && held.file == null;
+        });
+      recovery.dispose = () => {
+        recovery.dispose = undefined;
+        release();
+      };
+      uploadErrorCallbacks.set(file_id, recovery);
+      addFile({ ...entry, file_id, progress: 0 });
+      const take = () => {
+        if (uploadErrorCallbacks.get(file_id) !== recovery) return false;
+        uploadErrorCallbacks.delete(file_id);
+        return true;
+      };
+      return {
+        attach: async (
+          file: File,
+          toolResource?: string,
+          lifecycle?: UploadLifecycleCallbacks,
+        ): Promise<boolean> => {
+          /** `handleFiles` takes the chip over from this held recovery. */
+          if (uploadErrorCallbacks.get(file_id) !== recovery) return false;
+          try {
+            const accepted = await handleFiles([file], toolResource, {
+              ...lifecycle,
+              fileId: file_id,
+            });
+            if (!accepted) release();
+            return accepted;
+          } catch (error) {
+            take();
+            release();
+            throw error;
+          }
+        },
+        drop: () => {
+          take();
+          release();
+        },
+      };
+    });
+
   const handleFileChange = (event: React.ChangeEvent<HTMLInputElement>, _toolResource?: string) => {
     event.stopPropagation();
     if (event.target.files) {
@@ -1201,6 +1266,7 @@ const useFileHandlingCore = (params: UseFileHandling | undefined, fileState: Fil
   return {
     handleFileChange,
     handleFiles,
+    holdFiles,
     captureUploadLifecycle,
     abortUpload,
     setFiles,

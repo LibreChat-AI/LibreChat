@@ -616,6 +616,21 @@ describe('createCodeReuploadFailures', () => {
     expect(failures.requiresRecovery(3, 1)).toBe(false);
   });
 
+  it('names files rejected with HTTP 413 without requiring recovery', () => {
+    const failures = createCodeReuploadFailures();
+    failures.add({ response: { status: 413 } }, 'reupload_failed', {
+      file_id: 'big',
+      filename: 'scan.pdf',
+      bytes: 60 * 1024 * 1024,
+    });
+
+    expect(failures.count).toBe(1);
+    expect(failures.oversizedCount).toBe(1);
+    expect(failures.requiresRecovery(1, 0)).toBe(false);
+    expect(failures.missingFilesContext()).toContain('"scan.pdf" (60 MB)');
+    expect(failures.missingFilesContext()).toContain('upload size limit');
+  });
+
   it('reports mixed categories and stays quiet with no failures', () => {
     const failures = createCodeReuploadFailures();
     expect(failures.requiresRecovery(0, 0)).toBe(false);

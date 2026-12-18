@@ -59,6 +59,7 @@ cache: true
 #   refreshMs: 30000     # token refresh; on expiry the user is sent to login
 #   ttsMs: 60000         # time for the text-to-speech endpoint to start responding
 #   sharepointMs: 300000 # download of one SharePoint file
+#   sharepointPickerMs: 20000 # SharePoint picker loading before it offers a retry
 #   cloudfrontMs: 15000  # CloudFront signed-cookie refresh
 #   logoutRetryMs: 3000  # time a sign-in waits for a retried logout to answer
 #   uploadConcurrency: 3 # project files uploaded at once (1 to 10)
@@ -918,6 +919,20 @@ actions:
 #   # New MCP Apps require explicit opt-in. If omitted, legacy inline HTML remains enabled;
 #   # false disables both MCP Apps and legacy inline HTML.
 #   apps: true
+#   # Opt-in transfer of standard embedded MCP binary resources (resource.blob) to file storage
+#   # and the code execution environment. Disabled by default. Individual servers can disable or
+#   # narrow allowedMimeTypes via mcpServers.<server>.fileTransfer.
+#   # Note: Streamable HTTP delivers embedded blobs as base64 (~33% overhead) on a single SSE line;
+#   # raise MCP_STREAMABLE_HTTP_MAX_LINE_BYTES and MCP_STREAMABLE_HTTP_MAX_RESPONSE_BYTES to match
+#   # larger maxFileBytes values (for example, 32 MiB line / 40 MiB response for 20 MiB files).
+#   fileTransfer:
+#     enabled: false
+#     maxFiles: 10
+#     maxFileBytes: 20971520
+#     maxTotalBytes: 52428800
+#     # allowedMimeTypes:
+#     #   - 'application/pdf'
+#     #   - 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 #   oauthFailureRetentionMs: 86400000 # how long a failed OAuth reconnection is remembered
 #   allowedDomains:
 #     - 'host.docker.internal'    # Docker host access (required for Docker setups)
@@ -1191,6 +1206,10 @@ endpoints:
   #   codeApiUploadConcurrency: 3
   #   # (optional) Maximum total time spent waiting on Code API rate limits. Defaults to 20000 ms.
   #   codeApiMaxRetryWaitMs: 20000
+  #   # (optional) Milliseconds a file rejected by the Code API with HTTP 413 stays skipped on that route (0 disables caching). Defaults to 900000 ms (15 minutes).
+  #   codeApiTooLargeCacheTtlMs: 900000
+  #   # (optional) Maximum entries kept in the in-memory Code API HTTP 413 rejection cache. Defaults to 1024.
+  #   codeApiTooLargeCacheMaxEntries: 1024
   #   # (optional) How agent avatars stored on S3 are re-signed when agents are listed. Every key
   #   # is optional; the values shown are the defaults.
   #   avatarRefresh:
@@ -1625,8 +1644,9 @@ endpoints:
   #   # at the cost of shared accounting, and of letting a user learn from a cache
   #   # hit that someone else already sent a prompt they can guess.
   #   # promptCacheScope: user
-  #   # `prompt_cache_retention`. Omit for the provider's own in-memory lifetime;
-  #   # `24h` opts into extended retention and is billed for it.
+  #   # `prompt_cache_retention`. Omit to use the provider's default.
+  #   # `24h` requests up to 24 hours of retention on supported models
+  #   # without an additional cache-write charge.
   #   # promptCacheRetention: 24h
   # google:
   #   # (optional) List the Gemini chat models your server GOOGLE_KEY can access,

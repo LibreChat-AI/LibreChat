@@ -47,6 +47,12 @@ jest.mock('@librechat/api', () => ({
   isCodeSessionToolName: jest.requireActual('@librechat/api').isCodeSessionToolName,
   collectToolCallIds: jest.requireActual('@librechat/api').collectToolCallIds,
   getImageAttachmentContent: jest.requireActual('@librechat/api').getImageAttachmentContent,
+  enqueueMCPFileArtifacts: (...args) =>
+    jest.requireActual('@librechat/api').enqueueMCPFileArtifacts(...args),
+  createMCPStreamAttachmentEmitter: (...args) =>
+    jest.requireActual('@librechat/api').createMCPStreamAttachmentEmitter(...args),
+  createMCPResponsesAttachmentEmitter: (...args) =>
+    jest.requireActual('@librechat/api').createMCPResponsesAttachmentEmitter(...args),
   captureSubagentIdentity: jest.requireActual('@librechat/api').captureSubagentIdentity,
   feedSubagentAggregator: jest.requireActual('@librechat/api').feedSubagentAggregator,
   createToolTimingAdapter: jest.requireActual('@librechat/api').createToolTimingAdapter,
@@ -870,6 +876,64 @@ describe('createToolEndCallback', () => {
       await expect(saved).rejects.toBe(outage);
       /* The chat still treats it as an attachment that did not arrive. */
       await expect(artifactPromises[0]).resolves.toBeNull();
+    },
+  );
+
+  it.each(['createToolEndCallback', 'createResponsesToolEndCallback'])(
+    '%s queues persisted MCP binary files for code execution alongside image artifacts',
+    async (factoryName) => {
+      const { saveBase64Image } = require('~/server/services/Files/process');
+      saveBase64Image.mockResolvedValue({ file_id: 'img-1', type: 'image/png' });
+      const queueGeneratedFile = jest.fn();
+      const tracker = { nextSequence: jest.fn(() => 1) };
+      const callback = require('../callbacks')[factoryName]({
+        req,
+        res,
+        tracker,
+        artifactPromises,
+        queueGeneratedFile,
+      });
+      const metadata = {
+        run_id: 'run-mcp',
+        thread_id: 'thread-mcp',
+        executingAgentId: 'agent-a',
+      };
+      await callback(
+        {
+          output: {
+            name: 'download_mcp_docs',
+            tool_call_id: 'mcp-call-1',
+            artifact: {
+              mcp_files: [
+                {
+                  file_id: 'mcp-pdf-1',
+                  filename: 'report.pdf',
+                  type: 'application/pdf',
+                  filepath: '/uploads/user-1/mcp-pdf-1__report.pdf',
+                },
+              ],
+              content: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,image' } }],
+            },
+          },
+        },
+        metadata,
+      );
+
+      expect(queueGeneratedFile).toHaveBeenCalledTimes(2);
+      await expect(queueGeneratedFile.mock.calls[0][0]).resolves.toMatchObject({
+        file_id: 'mcp-pdf-1',
+        filename: 'report.pdf',
+      });
+      expect(queueGeneratedFile.mock.calls[0][1]).toBe(metadata);
+      const settled = await Promise.all(artifactPromises);
+      expect(settled[0]).toMatchObject({
+        file_id: 'mcp-pdf-1',
+        filename: 'report.pdf',
+        toolCallId: 'mcp-call-1',
+        messageId: 'run-mcp',
+        conversationId: 'thread-mcp',
+      });
+      expect(settled[1]).toMatchObject({ file_id: 'img-1' });
     },
   );
 

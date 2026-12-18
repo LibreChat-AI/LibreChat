@@ -36,6 +36,10 @@ import {
   resolveMCPAppRateLimits,
   resolveMCPAppsPolicy,
   resolveSkillLearningConfig,
+  resolveMCPFileTransferPolicy,
+  DEFAULT_MCP_FILE_TRANSFER_MAX_FILES,
+  DEFAULT_MCP_FILE_TRANSFER_MAX_FILE_BYTES,
+  DEFAULT_MCP_FILE_TRANSFER_MAX_TOTAL_BYTES,
   DEFAULT_MODEL_FETCH_TIMEOUT_MS,
   MAX_MODEL_FETCH_TIMEOUT_MS,
   endpointSchema,
@@ -3581,6 +3585,43 @@ describe('MCP Apps configuration', () => {
         mcpApps: { resourcesPerMinute: 2, toolCallsPerMinute: 3 },
       }),
     ).toEqual({ resourcesPerMinute: 2, toolCallsPerMinute: 3 });
+  });
+
+  it('defaults mcpSettings.fileTransfer to disabled and applies per-server narrowing', () => {
+    expect(configSchema.parse({ version: '1.2.1' }).mcpSettings?.fileTransfer).toBeUndefined();
+    expect(
+      configSchema.parse({ version: '1.2.1', mcpSettings: { fileTransfer: {} } }).mcpSettings
+        ?.fileTransfer,
+    ).toEqual({
+      enabled: false,
+      maxFiles: DEFAULT_MCP_FILE_TRANSFER_MAX_FILES,
+      maxFileBytes: DEFAULT_MCP_FILE_TRANSFER_MAX_FILE_BYTES,
+      maxTotalBytes: DEFAULT_MCP_FILE_TRANSFER_MAX_TOTAL_BYTES,
+    });
+
+    expect(resolveMCPFileTransferPolicy(undefined, { enabled: true }).enabled).toBe(false);
+    expect(resolveMCPFileTransferPolicy({ enabled: true }, { enabled: false }).enabled).toBe(false);
+    expect(
+      resolveMCPFileTransferPolicy(
+        {
+          enabled: true,
+          maxFiles: 4,
+          maxFileBytes: 1024,
+          maxTotalBytes: 4096,
+          allowedMimeTypes: ['Application/PDF; charset=binary', 'text/csv'],
+        },
+        {
+          enabled: true,
+          allowedMimeTypes: ['application/pdf', 'application/zip'],
+        },
+      ),
+    ).toEqual({
+      enabled: true,
+      maxFiles: 4,
+      maxFileBytes: 1024,
+      maxTotalBytes: 4096,
+      allowedMimeTypes: ['application/pdf'],
+    });
   });
 
   it.each([0, -1, 1.5])('rejects invalid App resource request limits: %s', (value) => {

@@ -516,6 +516,7 @@ export async function runRemoteResponse(
 
       const setup = await helpers.setUpRemoteAgentRun(
         {
+          isResume: turn.hooks.resume != null,
           agent,
           runtime,
           envelope,
@@ -642,6 +643,7 @@ export async function runRemoteResponse(
       runFileTurn = services.openRunFiles(agent);
       const prompt = await prepareRemoteResponsePrompt(
         {
+          onSkillPrimed: setup.turnUsage?.skill,
           primaryConfig,
           handoffAgents: handoffAgentConfigs.values(),
           modelBoundAgents,

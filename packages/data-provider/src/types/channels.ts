@@ -41,6 +41,11 @@ export function slackBotEvents(nativeSessions: boolean): string[] {
 }
 export const SLACK_CHANNEL_LIFECYCLE_EVENTS = ['app_uninstalled', 'tokens_revoked'] as const;
 
+/** Bot and lifecycle events a shared Slack app subscribes to under the native-sessions setting. */
+export function slackWorkspaceBotEvents(nativeSessions: boolean): string[] {
+  return [...slackBotEvents(nativeSessions), ...SLACK_CHANNEL_LIFECYCLE_EVENTS];
+}
+
 /** Organization-owned app metadata. Submitted secrets are write-only. */
 export interface SlackAppRegistration {
   appId: string;
@@ -82,7 +87,12 @@ export interface SlackAppPage {
   canManage: boolean;
   apps: SlackAppRegistration[];
   next?: string;
-  setup?: { redirectUri: string; eventsBaseUrl: string; interactionsBaseUrl: string };
+  setup?: {
+    redirectUri: string;
+    eventsBaseUrl: string;
+    interactionsBaseUrl: string;
+    manifest?: SlackWorkspaceManifest;
+  };
 }
 
 /** A tenant's Slack installation. Provider credentials are never part of browser metadata. */
@@ -294,6 +304,27 @@ export interface SlackChannelManifest {
   };
 }
 
+export interface SlackWorkspaceManifest {
+  display_information: { name: string };
+  features: {
+    bot_user: { display_name: string };
+    /** Only with native sessions: it makes Slack present the bot as an agent. */
+    agent_view?: { agent_description: string };
+    app_home: { messages_tab_enabled: true; messages_tab_read_only_enabled: false };
+  };
+  oauth_config: {
+    redirect_urls: string[];
+    scopes: { bot: string[] };
+  };
+  settings: {
+    socket_mode_enabled: false;
+    event_subscriptions?: { bot_events: string[]; request_url: string };
+    interactivity?: { is_enabled: true; request_url: string };
+    org_deploy_enabled: false;
+    token_rotation_enabled: false;
+  };
+}
+
 /** Private service projection; transport policy is authoritative, not independently inferred by replicas. */
 export interface SlackChannelServiceBundle {
   channel: SlackAgentChannel & {
@@ -304,7 +335,10 @@ export interface SlackChannelServiceBundle {
   agent: { id: string; name?: string };
   gateway: ChannelGatewayWirePolicy;
   /** `preview` is absent from servers that cannot show an answer while it is written. */
-  delivery: Pick<ChannelStorageConfig, 'maxDeliveryParts'> & { preview?: ChannelPreviewConfig };
+  delivery: Pick<ChannelStorageConfig, 'maxDeliveryParts'> & {
+    preview?: ChannelPreviewConfig;
+    telemetryFooter?: boolean;
+  };
 }
 
 export type ChannelServiceBundle = SlackChannelServiceBundle;

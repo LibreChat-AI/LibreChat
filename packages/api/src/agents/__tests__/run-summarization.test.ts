@@ -217,6 +217,7 @@ async function callAndCapture(
     discoveredToolNames?: string[];
     compactionSemanticIndex?: CompactionSemanticIndex;
     subagentTasks?: SubagentTaskConfig;
+    onSkillPrimed?: (id: string) => void;
     modelCallbacks?: readonly ModelBoundChatModelCallback[];
     user?: IUser;
     tenantId?: string;
@@ -240,6 +241,7 @@ async function callAndCapture(
     discoveredToolNames: opts.discoveredToolNames,
     compactionSemanticIndex: opts.compactionSemanticIndex,
     subagentTasks: opts.subagentTasks,
+    onSkillPrimed: opts.onSkillPrimed,
     modelCallbacks: opts.modelCallbacks,
     user: opts.user,
     tenantId: opts.tenantId,
@@ -4999,11 +5001,12 @@ describe('subagentConfigs', () => {
   });
 
   it("adds each graph member's always-apply skills to its isolated context", async () => {
+    const primed: string[] = [];
     const member = makeAgent({
       id: 'agent_skilled_member',
       additional_instructions: 'Keep the response concise.',
       alwaysApplySkillPrimes: [
-        { name: 'member-workflow', body: 'Follow the member-specific workflow.' },
+        { _id: 'skill-1', name: 'member-workflow', body: 'Follow the member-specific workflow.' },
       ],
     });
     const definition = {
@@ -5016,6 +5019,8 @@ describe('subagentConfigs', () => {
       result_agent_id: 'agent_skilled_member',
     };
     const agents = await callAndCapture({
+      onSkillPrimed: (id) => primed.push(id),
+      messages: [new HumanMessage('Start')],
       agents: [
         makeAgent({
           subagents: { enabled: true, allowSelf: false, graphs: [definition] },
@@ -5026,6 +5031,17 @@ describe('subagentConfigs', () => {
 
     const [config] = agents[0].subagentConfigs as Array<Record<string, unknown>>;
     const [memberInput] = config.agents as Array<Record<string, unknown>>;
+    const options = memberInput.clientOptions as {
+      callbacks: Array<{ name: string; handleChatModelStart: (...args: unknown[]) => void }>;
+    };
+    expect(primed).toEqual([]);
+    const observer = options.callbacks.find(
+      (callback) => callback.name === 'librechat-skill-usage',
+    );
+    observer?.handleChatModelStart({}, [], 'summary', undefined, {}, [], { summarization: true });
+    expect(primed).toEqual([]);
+    observer?.handleChatModelStart({}, [], 'child');
+    expect(primed).toEqual(['skill-1']);
     expect(memberInput.additional_instructions).toBe(
       'Keep the response concise.\n\n' +
         '# Always-apply skill: member-workflow\nFollow the member-specific workflow.',

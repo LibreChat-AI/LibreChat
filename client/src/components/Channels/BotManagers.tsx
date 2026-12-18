@@ -207,41 +207,44 @@ export default function BotManagers({
                     }
                   />
                 )}
-                {managers.map((manager) => (
-                  <div
-                    key={manager.id}
-                    className="border-border-light flex items-center justify-between gap-3 rounded-lg border p-3"
-                  >
-                    <div className="flex min-w-0 items-center gap-3">
-                      <PrincipalAvatar
-                        principal={{ ...manager, type: PrincipalType.USER }}
-                        size="sm"
-                      />
-                      <div className="min-w-0">
-                        <p className="truncate font-medium">{manager.name || manager.email}</p>
-                        {manager.name && (
-                          <p className="text-text-secondary truncate text-xs">{manager.email}</p>
-                        )}
-                      </div>
-                    </div>
-                    <Button
-                      type="button"
-                      variant="section-action"
-                      size="compact"
-                      disabled={mutation.isLoading}
-                      aria-label={localize('com_ui_slack_bot_managers_remove', {
-                        0: manager.name || manager.email,
-                      })}
-                      onClick={() =>
-                        setManagers((current) =>
-                          current.filter((person) => person.id !== manager.id),
-                        )
-                      }
-                    >
-                      {localize('com_ui_remove')}
-                    </Button>
-                  </div>
-                ))}
+                {managers.length > 0 && (
+                  <ul className="flex flex-col gap-3">
+                    {managers.map((manager) => (
+                      <li key={manager.id} className="flex items-center justify-between gap-3 py-1">
+                        <div className="flex min-w-0 items-center gap-3">
+                          <PrincipalAvatar
+                            principal={{ ...manager, type: PrincipalType.USER }}
+                            size="sm"
+                          />
+                          <div className="min-w-0">
+                            <p className="truncate font-medium">{manager.name || manager.email}</p>
+                            {manager.name && (
+                              <p className="text-text-secondary truncate text-xs">
+                                {manager.email}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                        <Button
+                          type="button"
+                          variant="section-action"
+                          size="compact"
+                          disabled={mutation.isLoading}
+                          aria-label={localize('com_ui_slack_bot_managers_remove', {
+                            0: manager.name || manager.email,
+                          })}
+                          onClick={() =>
+                            setManagers((current) =>
+                              current.filter((person) => person.id !== manager.id),
+                            )
+                          }
+                        >
+                          {localize('com_ui_remove')}
+                        </Button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
                 {tooMany && (
                   <Alert variant="warning">
                     {localize('com_ui_slack_bot_managers_limit', { 0: query.data.maxManagers })}
@@ -250,7 +253,7 @@ export default function BotManagers({
               </>
             )}
           </div>
-          <OGDialogFooter className="sm:justify-between">
+          <OGDialogFooter>
             <OGDialogClose asChild>
               <Button variant="outline" disabled={mutation.isLoading}>
                 {localize('com_ui_cancel')}
@@ -258,6 +261,7 @@ export default function BotManagers({
             </OGDialogClose>
             <Button
               type="button"
+              variant="submit"
               disabled={
                 disabled ||
                 !query.isSuccess ||

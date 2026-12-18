@@ -10,6 +10,7 @@ import type { PluginAuthMethods, TokenMethods, IUser } from '@librechat/data-sch
 import type { TMCPAppOperationLimits } from 'librechat-data-provider';
 import type { UpstreamTokenProvider } from './oauth/obo';
 import type { FlowStateManager } from '~/flow/manager';
+import type { TurnUsage } from '~/insights/record';
 import type { MCPOAuthTokens } from './oauth';
 import type * as t from './types';
 import { MCPAuthenticationRefreshError, MCPAuthenticationRejectedError } from './errors';
@@ -50,6 +51,7 @@ export interface MCPAppAllowlists {
 }
 
 export interface MCPAppOperationContext extends MCPAppValidationContext {
+  turnUsage?: TurnUsage;
   operationLimits?: TMCPAppOperationLimits;
   allowlists: MCPAppAllowlists;
   flowManager: FlowStateManager<MCPOAuthTokens | null>;

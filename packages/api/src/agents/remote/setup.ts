@@ -18,6 +18,7 @@ import { isFatalAgentInitializationError } from '../errors';
 import { createAgentTokenConfigResolver } from '../usage';
 import { loadSkillStates } from '~/skills/skillStates';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { createTurnUsage } from '~/insights/record';
 import { loadSkillAccess } from '~/skills/access';
 import { initializeAgent } from '../initialize';
 
@@ -31,6 +32,7 @@ export interface RemoteSetupParams
     Pick<InitializeAgentParams, 'manualSkills'>,
     Pick<RemoteDiscoveryParams, 'getClientToolNames' | 'onMCPLoad'> {
   envelope: AgentRunEnvelope;
+  isResume?: boolean;
   executionContext: ExecutionContext;
   conversationId: string;
   signal: AbortSignal;
@@ -41,6 +43,7 @@ export interface RemoteSetupParams
 }
 
 export interface RemoteRunSetup extends RemoteRunAgents<RemoteToolContext> {
+  turnUsage?: InitializeAgentDbMethods['turnUsage'];
   primaryConfig: InitializedAgent;
   memoryAvailable: boolean;
   /** Every skill the caller may see, also outside the scope of this agent. */
@@ -145,6 +148,7 @@ export async function setUpRemoteAgentRun(
     agent,
     runtime,
     envelope: { principal, payload },
+    isResume,
     executionContext,
     conversationId,
     parentMessageId,
@@ -190,8 +194,18 @@ export async function setUpRemoteAgentRun(
     model_parameters: agent.model_parameters ?? {},
   };
   const { listSkillsByAccess, listAlwaysApplySkills, getSkillByName } = deps.getSkillMethods();
+  const turnUsage = createTurnUsage({
+    isResume,
+    enabled: appConfig?.interfaceConfig?.usageStats,
+    retentionDays: appConfig?.interfaceConfig?.usageStatsRetentionDays,
+    user: { id: userId, tenantId: principal.tenantId },
+    secret: appConfig?.interfaceConfig?.usageStats ? deps.getKey() : undefined,
+    write: deps.db.recordItemUsage,
+  });
   const db: InitializeAgentDbMethods = {
+    turnUsage,
     ...deps.initializerDb,
+    uploadRegistry: deps.initializerDb.uploadRegistry ?? deps.getSkillToolDeps?.()?.uploadRegistry,
     listSkillsByAccess,
     listAlwaysApplySkills,
     getSkillByName,
@@ -284,6 +298,7 @@ export async function setUpRemoteAgentRun(
       fileSearchAvailable,
       resolveWebSearchGrant,
       resolveLinkedInstructions,
+      recordLinkedPromptUsage: !isResume,
       /** No later turn of an API run would report what a tool does after the run, so no agent of
        *  one is offered background calls, whatever the deployment or the agent allows. */
       backgroundToolsAvailable: false,
@@ -315,6 +330,7 @@ export async function setUpRemoteAgentRun(
       fileSearchAvailable,
       resolveWebSearchGrant,
       resolveLinkedInstructions,
+      recordLinkedPromptUsage: !isResume,
       memoryAvailable,
       skillCreateAllowed,
       skillAccess: {
@@ -363,6 +379,7 @@ export async function setUpRemoteAgentRun(
   });
   return {
     ...discovered,
+    turnUsage,
     primaryConfig,
     memoryAvailable,
     accessibleSkillIds,

@@ -1,6 +1,7 @@
 import { performance } from 'node:perf_hooks';
 import { applyTextEdits, HostEditError } from './files/matching';
 import * as hostEditProcessing from './files/processing';
+import { createTurnUsage } from '~/insights/record';
 jest.mock('./prewarm', () => ({
   markSandboxReady: jest.fn(),
 }));
@@ -2378,7 +2379,21 @@ describe('createToolExecuteHandler', () => {
         loadedTools: [],
         configurable: { accessibleSkillIds: skillsInScope() },
       }));
-      const handler = createToolExecuteHandler({ loadTools, getSkillByName, skillCalls });
+      const uses: string[] = [];
+      const turnUsage = createTurnUsage({
+        enabled: true,
+        user: { id: 'user-1' },
+        secret: 'test',
+        write: async ({ itemId }) => {
+          uses.push(itemId);
+        },
+      });
+      const handler = createToolExecuteHandler({
+        loadTools,
+        getSkillByName,
+        skillCalls,
+        turnUsage,
+      });
 
       const results = await invokeHandler(handler, [
         {
@@ -2396,6 +2411,8 @@ describe('createToolExecuteHandler', () => {
       ]);
 
       expect(results.map((result) => result.status)).toEqual(['success', 'error']);
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(uses).toEqual(['6650f0c2a1b2c3d4e5f60718']);
       expect([...skillCalls]).toEqual([
         ['call_skill_loaded', { stepId: 'step_skill_loaded', skillId: '6650f0c2a1b2c3d4e5f60718' }],
       ]);

@@ -1971,6 +1971,10 @@ type CallbackClientOptions = {
 };
 
 type RunModelCallback =
+  | {
+      name: 'librechat-skill-usage';
+      handleChatModelStart: ModelBoundChatModelCallback['handleChatModelStart'];
+    }
   | ModelBoundChatModelCallback
   | ModelErrorTrackerCallback
   | OverflowSignalCallback;
@@ -2780,6 +2784,7 @@ export async function createRun({
   fadingTier,
   fadingTiers,
   appConfig,
+  onSkillPrimed,
   subagentUsageSink,
   subagentTasks,
   runFiles,
@@ -2914,6 +2919,7 @@ export async function createRun({
    * Switch to the `RunConfig` pick once the dependency is bumped.
    */
   subagentUsageSink?: (event: SubagentUsageEvent) => void;
+  onSkillPrimed?: (id: string) => void;
   /** Host-owned detached-subagent task store and trusted parent-thread scope. */
   subagentTasks?: SubagentTaskConfig;
   /** Run-scoped file authorization and child context, supplied by the host. */
@@ -3302,7 +3308,7 @@ export async function createRun({
             pressure: pressureFor(agent.id, budget),
           })
         : undefined;
-    const agentCallbacks =
+    let agentCallbacks =
       overflowSignal == null ? modelCallbacks : [...(modelCallbacks ?? []), overflowSignal];
     /** A summarizer on the agent's provider inherits the client callbacks; parameters that carry
      *  their own replace them, so those carry every callback, the overflow signal included. */
@@ -3318,6 +3324,25 @@ export async function createRun({
           },
         }
       : shapedSummarization;
+
+    // Isolated children receive their own skill instructions. Graph construction alone
+    // does not mean a member ran, so count them on its first non-summary model call.
+    const primes =
+      isSubagent && !summarizeOnly && messages?.length ? agent.alwaysApplySkillPrimes : undefined;
+    if (primes?.length && onSkillPrimed) {
+      let loaded = false;
+      const observer: RunModelCallback = {
+        name: 'librechat-skill-usage',
+        handleChatModelStart(_model, _messages, _id, _parent, _extra, _tags, metadata) {
+          if (loaded || metadata?.summarization === true) return;
+          loaded = true;
+          for (const prime of primes) {
+            if (prime._id) onSkillPrimed(prime._id.toString());
+          }
+        },
+      };
+      agentCallbacks = [...(agentCallbacks ?? []), observer];
+    }
 
     const hasExplicitStreamUsage = Object.prototype.hasOwnProperty.call(
       modelParameters ?? {},

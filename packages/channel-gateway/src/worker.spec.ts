@@ -1479,4 +1479,91 @@ describe('streamed preview of the answer so far', () => {
     expect(calls(f, 'chat.appendStream')).toHaveLength(0);
     expect(calls(f, 'chat.stopStream')).toHaveLength(1);
   }, 20_000);
+
+  test('finalizes a single-part streamed reply in place with remaining tail and trailing blocks', async () => {
+    const f = fixture();
+    f.bundle.gateway.nativeSessions = true;
+    f.state.conversationUrl = 'https://chat.example.com/c/conv-1';
+    writes(f, ['Hello', 'Hello wor', 'Hello world'], 'Hello world!');
+    f.hooks.slack = async (method) =>
+      method === 'chat.startStream' || method === 'chat.stopStream'
+        ? slackOK({ channel: 'C1', ts: '555.001' })
+        : slackOK({ channel: 'C1', ts: '123.800' });
+    await f.execute();
+    expect(calls(f, 'chat.postMessage')).toHaveLength(0);
+    expect(calls(f, 'chat.delete')).toHaveLength(0);
+    const stops = calls(f, 'chat.stopStream');
+    expect(stops).toHaveLength(1);
+    expect(stops[0].body.get('ts')).toBe('555.001');
+    expect(stops[0].body.get('markdown_text')).toBe('!');
+    expect(stops[0].body.get('session_status')).toBe('active');
+    const blocks = JSON.parse(stops[0].body.get('blocks') ?? '[]');
+    expect(blocks.map((block: { type: string }) => block.type)).toEqual([
+      'context',
+      'context_actions',
+    ]);
+    expect(f.state.receipts[0]).toMatchObject({
+      outcome: 'confirmed',
+      externalMessageKey: 'C1:555.001',
+    });
+    expect(f.state.state).toBe('delivered');
+  }, 20_000);
+
+  test.each([
+    ['closing inline backtick', 'Use `value`', '`'],
+    ['closing code fence', 'Run:\n```sh\necho hi\n```', '```'],
+    ['trailing less-than sign', 'Check a <', '<'],
+  ])(
+    'flushes a withheld %s when finalizing a stream in place',
+    async (_label, answer, tail) => {
+      const f = fixture();
+      f.bundle.gateway.nativeSessions = true;
+      writes(f, [answer], answer);
+      f.hooks.slack = async (method) =>
+        method === 'chat.startStream' || method === 'chat.stopStream'
+          ? slackOK({ channel: 'C1', ts: '555.001' })
+          : slackOK({ channel: 'C1', ts: '123.800' });
+      await f.execute();
+      expect(calls(f, 'chat.postMessage')).toHaveLength(0);
+      expect(calls(f, 'chat.stopStream')[0].body.get('markdown_text')).toBe(tail);
+      expect(f.state.state).toBe('delivered');
+    },
+    20_000,
+  );
+
+  test('falls back to postMessage and cleans up the preview if in-place stopStream is rejected', async () => {
+    const f = fixture();
+    writes(f, ['Hello', 'Hello world'], 'Hello world!');
+    f.hooks.slack = async (method) => {
+      if (method === 'chat.startStream') return slackOK({ channel: 'C1', ts: '555.001' });
+      if (method === 'chat.stopStream')
+        return json({ ok: false, error: 'message_not_in_streaming_state' });
+      return slackOK({ channel: 'C1', ts: '123.800' });
+    };
+    await f.execute();
+    expect(calls(f, 'chat.stopStream')).toHaveLength(1);
+    const posts = calls(f, 'chat.postMessage');
+    expect(posts.at(-1)?.body.get('text')).toContain('Hello world!');
+    expect(calls(f, 'chat.delete').map((r) => r.body.get('ts'))).toContain('555.001');
+    expect(f.state.receipts[0]).toMatchObject({
+      outcome: 'confirmed',
+      externalMessageKey: 'C1:123.800',
+    });
+    expect(f.state.state).toBe('delivered');
+  }, 20_000);
+
+  test('falls back to postMessage for multi-part replies and deletes the preview', async () => {
+    const f = fixture();
+    const tableReply = 'Intro\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\nOutro';
+    writes(f, ['Intro'], tableReply);
+    f.hooks.slack = async (method) =>
+      method === 'chat.startStream'
+        ? slackOK({ channel: 'C1', ts: '555.001' })
+        : slackOK({ channel: 'C1', ts: '123.800' });
+    await f.execute();
+    expect(calls(f, 'chat.stopStream')).toHaveLength(1);
+    expect(calls(f, 'chat.stopStream')[0].body.get('blocks')).toBeNull();
+    expect(calls(f, 'chat.delete').map((r) => r.body.get('ts'))).toContain('555.001');
+    expect(f.state.state).toBe('delivered');
+  }, 20_000);
 });

@@ -89,6 +89,18 @@ export function createChannelResponseRetirement(deps: {
   };
 }
 
+const transientFailures = new Set(['server_error', 'model_error', 'too_many_requests']);
+
+function retryableFailure(response: Response): boolean {
+  if (response.status === 'failed') {
+    return !response.error || transientFailures.has(response.error.type);
+  }
+  if (response.status === 'incomplete') {
+    return !response.incomplete_details || response.incomplete_details.reason === 'other';
+  }
+  return false;
+}
+
 function snapshotStatus(response: Response): ChannelRunSnapshot['status'] {
   switch (response.status) {
     case 'completed':
@@ -175,6 +187,7 @@ export function createChannelResponseProjection(deps: ChannelResponseProjectionD
       snapshot: {
         responseId: response.id,
         status,
+        ...(status === 'failed' && retryableFailure(response) ? { retryable: true } : {}),
         ...(response.recovery ? { recovery: response.recovery } : {}),
         text: terminal ? responseOutputText(response) : '',
         elapsedMs: Math.max(

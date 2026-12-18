@@ -83,7 +83,8 @@ export class ServiceClient {
         const failure: { error?: string } = JSON.parse(bytes.toString());
         if (
           (response.status === 403 && failure.error === 'channel_link_required') ||
-          (response.status === 409 && failure.error === 'trace_unavailable')
+          (response.status === 409 && failure.error === 'trace_unavailable') ||
+          (response.status === 429 && failure.error === 'token_balance')
         )
           code = failure.error;
       } catch {
