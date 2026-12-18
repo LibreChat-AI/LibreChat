@@ -1107,6 +1107,7 @@ describe('GenerationJobManager Integration Tests', () => {
           conversationId: streamId,
           text: 'hello world',
         },
+        createdTurn: { responseMessageId: 'reply-1', isRegenerate: true },
       });
 
       jest.resetModules();
@@ -1130,6 +1131,7 @@ describe('GenerationJobManager Integration Tests', () => {
       const created = received[0] as CreatedEvent;
       expect(created.created).toBe(true);
       expect(created.streamId).toBe(streamId);
+      expect(created.turn).toEqual({ responseMessageId: 'reply-1', isRegenerate: true });
       expect(created.message.messageId).toBe('msg-123');
       expect(created.message.conversationId).toBe(streamId);
       expect(created.message.sender).toBe('User');
