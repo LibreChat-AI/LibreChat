@@ -218,9 +218,7 @@ export function createSlackWorkspaceHomeHandlers(deps: SlackWorkspaceHomeDepende
     const activeChannelId =
       (preference?.channelId && allowedChannelIds.has(preference.channelId)
         ? preference.channelId
-        : undefined) ??
-      defaultChannelId ??
-      allowedChannels[0]?.channelId;
+        : undefined) ?? defaultChannelId;
     const agents: SlackHomeAgent[] = allowedChannels.map((channel) => {
       const doc = agentsById.get(channel.agentId);
       const description = cleanSingleLine(doc?.description, MAX_DESC_POINTS);
@@ -386,7 +384,7 @@ export function createSlackWorkspaceHomeHandlers(deps: SlackWorkspaceHomeDepende
         workspaceId: workspace.workspaceId,
         externalUserId: input.externalUserId,
       });
-      const fallbackId = defaultChannelId ?? agents[0]?.channelId;
+      const fallbackId = defaultChannelId;
       const updated = agents.map((agent) => ({
         ...agent,
         selected: agent.channelId === fallbackId,
