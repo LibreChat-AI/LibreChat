@@ -338,6 +338,10 @@ per query with the plain agent:
 | 50203541079 | 20     | −1.95% to +1.21%       | −2.19% to +1.37%            |
 | 50204203910 | 20     | −0.43% to +2.73%       | +0.07% to +2.80%            |
 | 50304495065 | 20     | −2.12% to +0.53%       | −1.81% to +0.58%            |
+| 50356429464 | 20     | −1.49% to +1.03%       | −1.35% to +1.15%            |
+| 50355547112 | 20     | −1.58% to +1.04%       | −1.79% to +1.05%            |
+
+The last two ran with both builds trading places.
 
 At 20 rounds a range reaches 1.2 to 1.8 points to each side of its middle, so a limit of ±1.5%
 would turn away most runs of identical builds. With no delay, identical builds differed by up to

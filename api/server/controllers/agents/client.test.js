@@ -3233,7 +3233,7 @@ describe('AgentClient - startup telemetry', () => {
     expect(processStream).not.toHaveBeenCalled();
 
     runCreation.resolve(run);
-    await Promise.resolve();
+    await new Promise((resolve) => setImmediate(resolve));
 
     expect(startupTelemetry.mark.mock.calls.map(([milestone]) => milestone)).toEqual([
       'run_input_prepared',
