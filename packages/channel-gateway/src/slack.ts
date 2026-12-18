@@ -440,6 +440,7 @@ export class SlackClient {
       if (stream.taskDisplayMode) payload.task_display_mode = stream.taskDisplayMode;
     } else {
       payload.markdown_text = stream.text ?? '';
+      if (stream.taskDisplayMode === 'plan') payload.task_display_mode = stream.taskDisplayMode;
     }
     const result = await this.call(token, 'chat.startStream', payload, signal, true);
     return this.messageReceipt(result, stream.channel);

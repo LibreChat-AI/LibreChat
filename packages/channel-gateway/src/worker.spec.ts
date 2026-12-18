@@ -2127,6 +2127,68 @@ describe('streamed preview of the answer so far', () => {
     expect(starts[1].body.get('markdown_text')).toBe('Hello world');
     expect(f.state.state).toBe('delivered');
   }, 20_000);
+
+  test('appends task_update chunks when a stream starts with text preamble before calling a tool', async () => {
+    const f = fixture();
+    f.bundle.delivery.preview = {
+      mode: 'auto',
+      taskDisplayMode: 'timeline',
+      intervalMs: 250,
+      appendsPerMinute: 60,
+      startsPerMinute: 10,
+      statusIntervalMs: 10_000,
+    };
+    let step = 0;
+    f.hooks.advance = () => {
+      step++;
+      if (step === 1) {
+        f.state.snapshot = { status: 'running', text: '', responseId: 'resp_test', elapsedMs: 100 };
+        f.state.live = { text: 'Checking docs...', length: 16, activity: 'writing' };
+      } else if (step === 2) {
+        f.state.snapshot = {
+          status: 'running',
+          text: '',
+          responseId: 'resp_test',
+          elapsedMs: 1200,
+        };
+        f.state.live = {
+          text: 'Checking docs...',
+          length: 16,
+          activity: 'tools',
+          tasks: [{ id: 'tc-late', name: 'search_docs', status: 'in_progress' }],
+        };
+      } else {
+        f.state.state = 'delivering';
+        delete f.state.live;
+        f.state.snapshot = {
+          status: 'completed',
+          text: 'Checking docs... All set.',
+          responseId: 'resp_test',
+          elapsedMs: 2200,
+        };
+      }
+    };
+    f.hooks.slack = async (method) =>
+      method === 'chat.startStream' || method === 'chat.stopStream'
+        ? slackOK({ channel: 'C1', ts: '555.001' })
+        : slackOK({ channel: 'C1', ts: '123.800' });
+    await f.execute();
+    expect(calls(f, 'chat.startStream')[0].body.get('markdown_text')).toBe('Checking docs...');
+    const appendChunks = JSON.parse(
+      calls(f, 'chat.appendStream')[0].body.get('chunks') ?? '[]',
+    ) as Array<Record<string, unknown>>;
+    expect(appendChunks).toEqual([
+      { type: 'task_update', id: 'tc-late', title: 'search_docs', status: 'in_progress' },
+    ]);
+    const stopChunks = JSON.parse(
+      calls(f, 'chat.stopStream')[0].body.get('chunks') ?? '[]',
+    ) as Array<Record<string, unknown>>;
+    expect(stopChunks).toEqual([
+      { type: 'task_update', id: 'tc-late', title: 'search_docs', status: 'complete' },
+      { type: 'markdown_text', text: ' All set.' },
+    ]);
+    expect(f.state.state).toBe('delivered');
+  }, 20_000);
 });
 
 describe('dynamic native session and Assistant thread titles', () => {
