@@ -60,6 +60,7 @@ const methods = new Set([
   'chat.postMessage',
   'chat.postEphemeral',
   'conversations.open',
+  'conversations.replies',
   'views.open',
   'views.update',
   'files.getUploadURLExternal',
@@ -79,6 +80,7 @@ const diagnosticCodes = new Set([
   'missing_scope',
   'not_allowed',
   'channel_not_found',
+  'not_in_channel',
   'thread_not_found',
   'invalid_thread_ts',
   'invalid_status',
@@ -111,6 +113,7 @@ const permanentRejections = new Set([
   'missing_scope',
   'not_allowed',
   'channel_not_found',
+  'not_in_channel',
   'thread_not_found',
   'invalid_thread_ts',
   'invalid_status',
@@ -520,6 +523,35 @@ export class SlackClient {
     )
       throw new SlackWriteError('unknown');
     return result.channel.id;
+  }
+
+  async listThreadReplies(
+    token: string,
+    input: { channel: string; ts: string; limit?: number },
+    signal?: AbortSignal,
+  ): Promise<Array<{ ts: string; user?: string; bot_id?: string; text: string }>> {
+    const limit = Math.min(Math.max(1, Math.trunc(input.limit ?? 30)), 100);
+    const result = await this.call(
+      token,
+      'conversations.replies',
+      { channel: input.channel, ts: input.ts, limit },
+      signal,
+    );
+    const raw = (result as { messages?: unknown }).messages;
+    if (!Array.isArray(raw)) return [];
+    const out: Array<{ ts: string; user?: string; bot_id?: string; text: string }> = [];
+    for (const item of raw) {
+      if (!item || typeof item !== 'object') continue;
+      const msg = item as Record<string, unknown>;
+      if (typeof msg.ts !== 'string' || !msg.ts) continue;
+      out.push({
+        ts: msg.ts,
+        ...(typeof msg.user === 'string' && msg.user ? { user: msg.user } : {}),
+        ...(typeof msg.bot_id === 'string' && msg.bot_id ? { bot_id: msg.bot_id } : {}),
+        text: typeof msg.text === 'string' ? msg.text : '',
+      });
+    }
+    return out;
   }
 
   async openView(

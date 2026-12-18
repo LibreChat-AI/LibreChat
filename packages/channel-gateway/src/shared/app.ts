@@ -295,6 +295,32 @@ export class SharedGatewayApp {
                 log.warn('slack_routing_notice_rejected');
               }
             }
+          } else if (request.kind === 'interaction') {
+            const parsedShortcut = interactionSchema.safeParse(request.payload);
+            if (
+              parsedShortcut.success &&
+              parsedShortcut.data.type === 'message_action' &&
+              parsedShortcut.data.channel?.id
+            ) {
+              try {
+                await slack.ephemeral(
+                  route.botToken,
+                  {
+                    channel: parsedShortcut.data.channel.id,
+                    user: parsedShortcut.data.user.id,
+                    text:
+                      route.kind === 'retired_thread'
+                        ? 'This thread’s agent connection is no longer available. Start a new thread after an administrator updates the connection.'
+                        : 'No agent is configured for this Slack conversation. Ask your LibreChat administrator to connect an agent.',
+                  },
+                  signal,
+                );
+              } catch (error) {
+                if (!(error instanceof SlackWriteError) || error.outcome !== 'permanent')
+                  throw error;
+                log.warn('slack_routing_notice_rejected');
+              }
+            }
           }
           return { status: 200, body: {} };
         }

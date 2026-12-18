@@ -15,6 +15,8 @@ export const SLACK_CHANNEL_BOT_SCOPES = [
   'files:write',
   'im:write',
   'im:history',
+  'channels:history',
+  'groups:history',
 ] as const;
 /** Slack's agent view needs this scope; it is requested only with native sessions. */
 export const SLACK_CHANNEL_SESSION_SCOPES = ['assistant:write'] as const;
@@ -310,6 +312,12 @@ export interface SlackChannelManifest {
       usage_hint?: string;
       url?: string;
     }>;
+    shortcuts?: Array<{
+      name: string;
+      type: 'message';
+      callback_id: string;
+      description: string;
+    }>;
   };
   oauth_config: { scopes: { bot: string[] } };
   settings: {
@@ -338,6 +346,7 @@ export interface SlackWorkspaceManifest {
       usage_hint?: string;
       url?: string;
     }>;
+    shortcuts?: SlackChannelManifest['features']['shortcuts'];
   };
   oauth_config: {
     redirect_urls: string[];
