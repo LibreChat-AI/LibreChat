@@ -9,10 +9,8 @@ const {
   START_SESSION,
   SEND_MESSAGE,
   isEnabled,
-  copyToolApprovalAdmissionMetadata,
   resolveRunConversation,
   resolveAdmittedCodeEnvironmentDecision,
-  createConcurrencyLimiter,
   loadSkillStates,
   resolveInitializationProjectContext,
   projectsAccessFor,
@@ -23,10 +21,10 @@ const {
   createGeneratedFileQueue,
   validateAgentModel,
   requestRun,
+  prepareSubagents,
   extractManualSkills,
   GenerationJobManager,
   getCustomEndpointConfig,
-  getProviderConfig,
   discoverConnectedAgents,
   createAgentTokenConfigResolver,
   resolveAgentScopedSkillIds,
@@ -36,26 +34,11 @@ const {
   buildAgentContextAttachmentsByAgentId,
   selectChatMessageAttachments,
   collectCodeExecutionProfileRoutes,
-  getLazySubagentConfigId,
-  createGraphMemberInitializer,
-  createRoutedGraphMemberLoader,
-  createViewableSubagentLoader,
-  resolveAgentCodeFlags,
-  withRequestCodeInputs,
-  resolveAgentCodeExecution,
-  resolveCodeExecutionWorkspaceSelections,
-  resolveCodeExecutionWorkspaceContext,
-  resolveSubagentCodeWorkspaceInheritance,
-  resolveSubagentCodeAvailability,
-  guardRoutableSubagent,
-  buildSubagentThreadTaskConfig,
   backgroundCompletionWakeupsEnabled,
-  createLazyAgentHistoryResolver,
   resolveToolRoleGrants,
   createChatSdkFileSession,
   createArtifactChannel,
   getCodeApiAuthHeaders,
-  getAuthorizedRunFileSnapshot,
   isRunFileSharingRequested,
   createScheduleUpstreamTokenProviderResolver,
   initializeWithScheduledMCPBearer,
@@ -80,19 +63,13 @@ const {
   updateChatTurnState,
 } = require('@librechat/api');
 const {
-  resolveSubagents,
-  hasSubagentCapability,
   ResourceType,
   CacheKeys,
   EModelEndpoint,
   PermissionBits,
-  MAX_SUBAGENT_DEPTH,
   isAgentsEndpoint,
   AgentCapabilities,
   normalizeServerName,
-  Tools,
-  MAX_SUBAGENT_GRAPH_NODES,
-  MAX_SUBAGENT_RUN_CONFIGS,
   isEphemeralAgentId,
   resolveSpecUserToggle,
   resolveSpecSkillsEnabled,
@@ -153,8 +130,6 @@ const { createRunFileBindings } = require('~/server/services/Files/runFiles');
 const { getAppConfig } = require('~/server/services/Config');
 const resolveWatchTools = require('~/server/services/Events/watch');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
-
-const SUBAGENT_GRAPH_LOAD_CONCURRENCY = 4;
 
 /**
  * Creates a tool loader function for the agent.
@@ -859,6 +834,34 @@ const initializeClientWithProvider = async ({
     skillsCapabilityEnabled,
     ephemeralSkillsToggle,
   });
+  /** The app's database methods for every agent this run initializes. */
+  const agentDeps = {
+    getProjectFiles: db.getProjectFiles,
+    getFiles: db.getFiles,
+    getUserKey: db.getUserKey,
+    getMessages: db.getMessages,
+    getConvoFiles: db.getConvoFiles,
+    getConvoExcludedFiles: db.getConvoExcludedFiles,
+    getAccessibleMcpServerNames,
+    recordFilesUsage: db.recordFilesUsage,
+    getUserKeyValues: db.getUserKeyValues,
+    getUserCodeFiles: db.getUserCodeFiles,
+    getDeferredProvisionFiles: db.getDeferredProvisionFiles,
+    getToolFilesByIds: db.getToolFilesByIds,
+    getCodeGeneratedFiles: db.getCodeGeneratedFiles,
+    filterFilesByAgentAccess,
+    listSkillsByAccess: skillDbMethods.listSkillsByAccess,
+    listAlwaysApplySkills: skillDbMethods.listAlwaysApplySkills,
+    getSkillByName: skillDbMethods.getSkillByName,
+    provisionToCodeEnv,
+    provisionToVectorDB,
+    checkSessionsAlive,
+    adoptLegacySearchEmbeddings: db.adoptLegacySearchEmbeddings,
+    hasEntityEmbeddings,
+    loadCodeApiKey,
+    updateFile: db.updateFile,
+    getRoleByName: db.getRoleByName,
+  };
   const primaryConfig = await initializeAgent(
     {
       useChatProjectContext: true,
@@ -889,33 +892,7 @@ const initializeClientWithProvider = async ({
       manualSkills,
       signal,
     },
-    {
-      getProjectFiles: db.getProjectFiles,
-      getFiles: db.getFiles,
-      getUserKey: db.getUserKey,
-      getMessages: db.getMessages,
-      getConvoFiles: db.getConvoFiles,
-      getConvoExcludedFiles: db.getConvoExcludedFiles,
-      getAccessibleMcpServerNames,
-      recordFilesUsage: db.recordFilesUsage,
-      getUserKeyValues: db.getUserKeyValues,
-      getUserCodeFiles: db.getUserCodeFiles,
-      getDeferredProvisionFiles: db.getDeferredProvisionFiles,
-      getToolFilesByIds: db.getToolFilesByIds,
-      getCodeGeneratedFiles: db.getCodeGeneratedFiles,
-      filterFilesByAgentAccess,
-      listSkillsByAccess: skillDbMethods.listSkillsByAccess,
-      listAlwaysApplySkills: skillDbMethods.listAlwaysApplySkills,
-      getSkillByName: skillDbMethods.getSkillByName,
-      provisionToCodeEnv,
-      provisionToVectorDB,
-      checkSessionsAlive,
-      adoptLegacySearchEmbeddings: db.adoptLegacySearchEmbeddings,
-      hasEntityEmbeddings,
-      loadCodeApiKey,
-      updateFile: db.updateFile,
-      getRoleByName: db.getRoleByName,
-    },
+    agentDeps,
   );
 
   /** Price emitted usage with the primary agent's resolved endpoint config so
@@ -1095,156 +1072,7 @@ const initializeClientWithProvider = async ({
   // spawn tool, not handoff edges. Explicit children are advertised as inert,
   // VIEW-checked descriptors; model, tool, MCP, file, and skill initialization
   // happens only when the SDK selects one.
-  const atSubagentThreadDepthLimit = !subagentThreadTaskStore.canCreateChildThread(
-    requestConversation?.subagentThread?.depth ?? 0,
-  );
-  const subagentsCapabilityEnabled = hasSubagentCapability([...enabledCapabilities]);
-  const subagentsAvailableForRun = subagentsCapabilityEnabled && !atSubagentThreadDepthLimit;
-  /** Track skipped ids locally so repeated failures short-circuit within
-   *  the subagent loading loop. Seeded from the discovery helper's skip
-   *  list so agents that already failed handoff loading don't get retried. */
-  const skippedAgentIds = new Set(discoveredSkippedIds ?? []);
-
-  const lazyMetadataByAgentId = new Map();
-  const lazyMetadataLoadsByAgentId = new Map();
-  const resolveLazyMetadata = createConcurrencyLimiter(SUBAGENT_GRAPH_LOAD_CONCURRENCY);
-  const subagentGraphIds = new Set();
-  const expandedSubagentDescriptorState = { configCount: 0, rootAgentIds: [] };
-
-  const assertSubagentGraphRoom = (agentId) => {
-    if (subagentGraphIds.has(agentId)) {
-      return;
-    }
-    if (subagentGraphIds.size >= MAX_SUBAGENT_GRAPH_NODES) {
-      logger.warn('[initializeClient] Subagent graph node limit exceeded', {
-        agentId,
-        primaryAgentId: primaryConfig.id,
-        loadedSubagentCount: subagentGraphIds.size,
-        maxSubagentGraphNodes: MAX_SUBAGENT_GRAPH_NODES,
-      });
-      throw new Error(
-        `Subagent graph exceeds the maximum of ${MAX_SUBAGENT_GRAPH_NODES} unique agents.`,
-      );
-    }
-  };
-
-  const countExpandedSubagentDescriptor = (agentId) => {
-    expandedSubagentDescriptorState.configCount += 1;
-    if (expandedSubagentDescriptorState.configCount <= MAX_SUBAGENT_RUN_CONFIGS) {
-      return;
-    }
-    logger.warn('[initializeClient] Subagent run configuration limit exceeded', {
-      agentId,
-      expandedConfigCount: expandedSubagentDescriptorState.configCount,
-      maxSubagentRunConfigs: MAX_SUBAGENT_RUN_CONFIGS,
-      rootAgentIds: expandedSubagentDescriptorState.rootAgentIds,
-    });
-    throw new Error(
-      `Subagent run configuration exceeds the maximum of ${MAX_SUBAGENT_RUN_CONFIGS} expanded entries.`,
-    );
-  };
-
   const userId = req.user?.id;
-  const userRole = req.user?.role;
-
-  const throwIfAborted = (abortSignal) => {
-    if (!abortSignal?.aborted) return;
-    throw abortSignal.reason instanceof Error
-      ? abortSignal.reason
-      : new Error('Subagent resolution was aborted.');
-  };
-
-  const waitForAbort = (promise, abortSignal) => {
-    throwIfAborted(abortSignal);
-    if (!abortSignal) return promise;
-    return new Promise((resolve, reject) => {
-      const onAbort = () => {
-        reject(
-          abortSignal.reason instanceof Error
-            ? abortSignal.reason
-            : new Error('Subagent resolution was aborted.'),
-        );
-      };
-      abortSignal.addEventListener('abort', onAbort, { once: true });
-      if (abortSignal.aborted) {
-        onAbort();
-      }
-      promise.then(resolve, reject).finally(() => {
-        abortSignal.removeEventListener('abort', onAbort);
-      });
-    });
-  };
-
-  const hasSubagentViewAccess = async (agent, agentId, abortSignal) => {
-    throwIfAborted(abortSignal);
-    if (!userId) return false;
-    const hasAccess = await waitForAbort(
-      checkPermission({
-        userId,
-        role: userRole,
-        resourceType: ResourceType.AGENT,
-        resourceId: agent._id,
-        requiredPermission: PermissionBits.VIEW,
-      }),
-      abortSignal,
-    );
-    throwIfAborted(abortSignal);
-    if (!hasAccess) {
-      logger.warn(
-        `[processAgent] User ${userId} lacks VIEW access to subagent ${agentId}, skipping`,
-      );
-    }
-    return hasAccess;
-  };
-
-  const getIncludeReasoningHistory = (agent) => {
-    if (!agent.provider) return undefined;
-    try {
-      return getProviderConfig({ provider: agent.provider, appConfig }).customEndpointConfig
-        ?.customParams?.includeReasoningHistory;
-    } catch {
-      return undefined;
-    }
-  };
-
-  const getExplicitSubagentIds = (agent) =>
-    Array.from(
-      new Set(
-        Array.isArray(agent.subagents?.agent_ids)
-          ? agent.subagents.agent_ids.filter(
-              (id) => typeof id === 'string' && id && id !== agent.id,
-            )
-          : [],
-      ),
-    );
-
-  const lazyHistoryResolver = createLazyAgentHistoryResolver({
-    accessibleSkillIds,
-    editableSkillIds,
-    skillsCapabilityEnabled,
-    ephemeralSkillsToggle,
-    userId,
-    userRole,
-    skillStates,
-    defaultActiveOnShare,
-    maxCatalogSkills: appConfig?.endpoints?.[EModelEndpoint.agents]?.skills?.maxCatalogSkills,
-    listSkillsByAccess: skillDbMethods.listSkillsByAccess,
-    listAlwaysApplySkills: skillDbMethods.listAlwaysApplySkills,
-    getAccessibleMcpServerNames,
-    configuredMcpServerNames: Object.keys(appConfig?.mcpConfig ?? {}),
-    canAuthorSkillFiles: ({ agent, scopedEditableSkillIds }) =>
-      canAuthorSkillFiles({
-        agent,
-        scopedEditableSkillIds,
-        skillCreateAllowed,
-        skillsCapabilityEnabled,
-        ephemeralSkillsToggle,
-      }),
-    deferredToolsAvailable,
-    programmaticToolsAvailable,
-    backgroundToolsAvailable,
-  });
-
   subagentCodeRouting = createSubagentCodeRouting({
     codeEnvironmentMode: runtimeRequestBody?.codeEnvironmentMode,
     allowEnvironmentSelection:
@@ -1263,725 +1091,76 @@ const initializeClientWithProvider = async ({
     }),
   });
 
-  /** Inputs the shared per-agent code rule reads for a subagent in this request. */
-  const getSubagentCodeParams = (agent) =>
-    withRequestCodeInputs({
+  const { subagentTasks } = await prepareSubagents(
+    {
       req,
-      agent,
-      requestBody: runtimeRequestBody,
-      codeExecutionAvailable: codeEnvAvailable === true,
-      statefulSessionsAvailable: statefulSessionsAvailable === true,
-      allowedStatefulCodeEnvironments,
+      signal,
+      appConfig,
+      enabledCapabilities,
+      runtimeRequestBody,
+      requestConversation,
+      admittedConversation,
+      runContext,
+      requestFiles,
       conversationId,
-    });
-
-  /** The code flags a lazy subagent runs with in this request. */
-  const getSubagentCodeFlags = (agent) => {
-    const flags = resolveAgentCodeFlags(getSubagentCodeParams(agent));
-    return {
-      lazyCodeEnvAvailable: flags.codeEnvAvailable,
-      statefulCodeSessions: flags.statefulSessions,
-      statefulCodeEnvironment: flags.statefulCodeEnvironment,
-    };
-  };
-
-  const toLazySubagentMetadata = async (agent) => {
-    const { lazyCodeEnvAvailable, statefulCodeSessions, statefulCodeEnvironment } =
-      getSubagentCodeFlags(agent);
-    const codeAvailability = await resolveSubagentCodeAvailability({
-      agentId: agent.id,
-      codeEnvAvailable: lazyCodeEnvAvailable,
-      statefulCodeSessions,
-      resolveContext: async () => {
-        if (!lazyCodeEnvAvailable) return undefined;
-        const params = getSubagentCodeParams(agent);
-        return resolveCodeExecutionWorkspaceContext({
-          context: resolveAgentCodeExecution(params).context,
-          requestedSelections: runtimeRequestBody?.codeWorkspaces,
-          persistedSelections: admittedConversation?.codeWorkspaces,
-          environments: params.environments,
-          getAppConfig,
-        });
-      },
-    });
-    const { codeExecutionContext } = codeAvailability;
-    const [
-      {
-        alwaysApplySkillPrimes,
-        historicalToolNames,
-        historicalMcpServerNames,
-        skillAuthoringAvailable,
-      },
-      { subagentHostArgs, codeExecutionChoices },
-    ] = await Promise.all([
-      lazyHistoryResolver.resolve({
-        agent,
-        codeExecutionAvailable: lazyCodeEnvAvailable,
-        memoryAvailable,
-      }),
-      waitForAbort(
-        subagentCodeRouting.describe(
-          agent,
-          { statefulCodeSessions, statefulCodeEnvironment },
-          signal,
-        ),
-        signal,
-      ),
-    ]);
-    return copyToolApprovalAdmissionMetadata(
-      {
-        id: agent.id,
-        name: agent.name,
-        description: agent.description,
-        provider: agent.provider,
-        model: agent.model,
-        model_parameters: { model: agent.model_parameters?.model },
-        recursion_limit: agent.recursion_limit,
-        memory_scope: agent.memory_scope,
-        memoryToolsRegistered:
-          memoryAvailable === true && agent.tools?.includes(Tools.memory) === true,
-        subagents: resolveSubagents(agent.subagents, [...enabledCapabilities]),
-        configId: getLazySubagentConfigId(agent),
-        ...codeAvailability,
-        statefulCodeEnvironment,
-        codeSessionKey: codeExecutionContext?.codeSessionKey,
-        subagentHostArgs,
-        codeExecutionChoices,
-        subagentCodeFlags: { statefulCodeSessions, statefulCodeEnvironment },
-        includeReasoningHistory: getIncludeReasoningHistory(agent),
-        alwaysApplySkillPrimes,
-        historicalToolNames,
-        historicalMcpServerNames,
-        skillAuthoringAvailable: skillAuthoringAvailable === true,
-      },
-      agent,
-      {
-        skillPrimes: alwaysApplySkillPrimes,
-        rawMcpServerNames: historicalMcpServerNames,
-        toolsAvailable: enabledCapabilities.has(AgentCapabilities.tools),
-      },
-    );
-  };
-
-  const loadViewableSubagent = createViewableSubagentLoader({
-    getAgent: (agentId) => loadAgentCopy({ id: agentId }),
-    canView: (agent, agentId) => hasSubagentViewAccess(agent, agentId),
-  });
-
-  const loadSubagentMetadata = async (agentId) => {
-    if (skippedAgentIds.has(agentId)) return null;
-    const cached = lazyMetadataByAgentId.get(agentId);
-    if (cached) return cached;
-    let loading = lazyMetadataLoadsByAgentId.get(agentId);
-    if (!loading) {
-      loading = resolveLazyMetadata(async () => {
-        const agent = await loadViewableSubagent(agentId);
-        if (!agent) {
-          skippedAgentIds.add(agentId);
-          return null;
-        }
-        const metadata = await toLazySubagentMetadata(agent);
-        lazyMetadataByAgentId.set(agentId, metadata);
-        return metadata;
-      });
-      lazyMetadataLoadsByAgentId.set(agentId, loading);
-    }
-    try {
-      return await loading;
-    } catch (error) {
-      if (isFatalAgentInitializationError(error, { signal })) {
-        throw error;
-      }
-      logger.error(`[initializeClient] Error loading subagent metadata ${agentId}:`, error);
-      skippedAgentIds.add(agentId);
-      return null;
-    } finally {
-      if (lazyMetadataLoadsByAgentId.get(agentId) === loading) {
-        lazyMetadataLoadsByAgentId.delete(agentId);
-      }
-    }
-  };
-
-  const loadGraphMemberCapabilityMetadata = async (agent) => {
-    if (!agent.subagents?.enabled) return [];
-    const memberIds = Array.from(
-      new Set((agent.subagents.graphs ?? []).flatMap((graph) => graph.agent_ids ?? [])),
-    ).filter(
-      (memberId) =>
-        memberId !== agent.id && memberId !== primaryConfig.id && !agentConfigs.has(memberId),
-    );
-    const stagedMemberIds = memberIds.filter((memberId) => !subagentGraphIds.has(memberId));
-    if (subagentGraphIds.size + stagedMemberIds.length > MAX_SUBAGENT_GRAPH_NODES) {
-      logger.warn('[initializeClient] Subagent graph node limit exceeded', {
-        agentId: stagedMemberIds[0],
-        primaryAgentId: primaryConfig.id,
-        loadedSubagentCount: subagentGraphIds.size,
-        stagedSubagentCount: stagedMemberIds.length,
-        maxSubagentGraphNodes: MAX_SUBAGENT_GRAPH_NODES,
-      });
-      throw new Error(
-        `Subagent graph exceeds the maximum of ${MAX_SUBAGENT_GRAPH_NODES} unique agents.`,
-      );
-    }
-    for (const memberId of stagedMemberIds) {
-      subagentGraphIds.add(memberId);
-    }
-    const memberMetadata = await Promise.all(memberIds.map(loadSubagentMetadata));
-    return memberMetadata.filter(Boolean);
-  };
-
-  /**
-   * Resolves the selected descriptor inside the foreground request. The
-   * legacy initializer requires request/response objects for tool and MCP
-   * setup, so this intentionally remains request-scoped until AI-1597 gives
-   * child execution a durable runtime context.
-   */
-  const initializeLoadedSubagent = async ({
-    agent,
-    agentId,
-    configId,
-    context,
-    lazyChildren,
-    codeFlags,
-    codeWorkspaceUnavailable,
-    viewAccessChecked = false,
-  }) => {
-    throwIfAborted(context.signal);
-    if (!agent || getLazySubagentConfigId(agent) !== configId) {
-      throw new Error(`Subagent ${agentId} changed before it could be initialized.`);
-    }
-    if (!viewAccessChecked && !(await hasSubagentViewAccess(agent, agentId, context.signal))) {
-      throw new Error(`You no longer have access to subagent ${agentId}.`);
-    }
-    const validation = await waitForAbort(
-      validateAgentModel({ config: appConfig, agent, getEndpointModels, reportViolation }),
-      context.signal,
-    );
-    throwIfAborted(context.signal);
-    if (!validation.isValid) {
-      throw new Error(validation.error?.message ?? `Subagent ${agentId} failed model validation.`);
-    }
-    const placement = await waitForAbort(
-      subagentCodeRouting.place({
-        agent,
-        flags: codeFlags ?? {},
-        context,
-        unavailableReason: codeWorkspaceUnavailable,
-      }),
-      context.signal,
-    );
-    throwIfAborted(context.signal);
-    const routedAgent = placement.agent;
-    const scopedSkillIds = resolveAgentScopedSkillIds({
-      agent,
+      parentMessageId,
+      endpointOption,
+      allowedProviders,
+      codeEnvAvailable,
+      fileSearchAvailable,
+      resolveLinkedInstructions,
+      recordLinkedPromptUsage,
+      backgroundToolsAvailable,
+      toolIntentsAvailable,
+      statefulSessionsAvailable,
+      allowedStatefulCodeEnvironments,
+      memoryAvailable,
+      skillStates,
+      defaultActiveOnShare,
       accessibleSkillIds,
+      editableSkillIds,
+      skillCreateAllowed,
       skillsCapabilityEnabled,
       ephemeralSkillsToggle,
-    });
-    const scopedEditableSkillIds = resolveAgentScopedSkillIds({
-      agent,
-      accessibleSkillIds: editableSkillIds,
-      skillsCapabilityEnabled,
-      ephemeralSkillsToggle,
-    });
-    const config = await waitForAbort(
-      subagentCodeRouting.settle(
-        placement,
-        initializeAgent(
-          {
-            req,
-            agent: routedAgent,
-            loadTools: createToolLoader(
-              req,
-              context.signal,
-              streamId,
-              true,
-              jobCreatedAt,
-              upstreamTokenProvider,
-              upstreamTokenProviderResolver,
-              runContext?.unattended,
-            ),
-            requestFiles,
-            authorizedRunFiles: getAuthorizedRunFileSnapshot({
-              policy: appConfig.endpoints?.agents?.fileSharing,
-              capabilities: [...enabledCapabilities],
-              agent: primaryConfig,
-              files: primaryConfig.currentRequestAttachments,
-            }),
-            conversationId,
-            parentMessageId,
-            requestBody: runtimeRequestBody,
-            endpointOption: { ...endpointOption, endpoint: EModelEndpoint.agents },
-            allowedProviders,
-            accessibleSkillIds: scopedSkillIds,
-            skillAuthoringAvailable: canAuthorSkillFiles({
-              agent,
-              scopedEditableSkillIds,
-              skillCreateAllowed,
-              skillsCapabilityEnabled,
-              ephemeralSkillsToggle,
-            }),
-            codeEnvAvailable,
-            fileSearchAvailable,
-            resolveLinkedInstructions,
-            recordLinkedPromptUsage,
-            backgroundToolsAvailable,
-            toolIntentsAvailable,
-            statefulSessionsAvailable,
-            allowedStatefulCodeEnvironments,
-            memoryAvailable,
-            skillStates,
-            defaultActiveOnShare,
-            signal: context.signal,
-          },
-          {
-            getProjectFiles: db.getProjectFiles,
-            getFiles: db.getFiles,
-            getUserKey: db.getUserKey,
-            getMessages: db.getMessages,
-            getConvoFiles: db.getConvoFiles,
-            getConvoExcludedFiles: db.getConvoExcludedFiles,
-            getAccessibleMcpServerNames,
-            recordFilesUsage: db.recordFilesUsage,
-            getUserKeyValues: db.getUserKeyValues,
-            getUserCodeFiles: db.getUserCodeFiles,
-            getDeferredProvisionFiles: db.getDeferredProvisionFiles,
-            getToolFilesByIds: db.getToolFilesByIds,
-            getCodeGeneratedFiles: db.getCodeGeneratedFiles,
-            filterFilesByAgentAccess,
-            listSkillsByAccess: skillDbMethods.listSkillsByAccess,
-            listAlwaysApplySkills: skillDbMethods.listAlwaysApplySkills,
-            getSkillByName: skillDbMethods.getSkillByName,
-            provisionToCodeEnv,
-            provisionToVectorDB,
-            checkSessionsAlive,
-            adoptLegacySearchEmbeddings: db.adoptLegacySearchEmbeddings,
-            hasEntityEmbeddings,
-            loadCodeApiKey,
-            updateFile: db.updateFile,
-            getRoleByName: db.getRoleByName,
-          },
+      deferredToolsAvailable,
+      programmaticToolsAvailable,
+      listSkillsByAccess: skillDbMethods.listSkillsByAccess,
+      listAlwaysApplySkills: skillDbMethods.listAlwaysApplySkills,
+      completionWakeupsEnabled,
+      primaryConfig,
+      agentConfigs,
+      discoveredSkippedIds,
+      agentToolContexts,
+      endpointTokenConfigByAgentId,
+      userMCPAuthMap,
+      toolExecuteOptions,
+      subagentCodeRouting,
+      primeAttachments,
+    },
+    {
+      initializeAgent: (params) => initializeAgent(params, agentDeps),
+      validateAgentModel: (agent) =>
+        validateAgentModel({ config: appConfig, agent, getEndpointModels, reportViolation }),
+      loadTools: (toolSignal) =>
+        createToolLoader(
+          req,
+          toolSignal,
+          streamId,
+          true,
+          jobCreatedAt,
+          upstreamTokenProvider,
+          upstreamTokenProviderResolver,
+          runContext?.unattended,
         ),
-      ),
-      context.signal,
-    );
-    throwIfAborted(context.signal);
-    config.lazySubagentConfigs = lazyChildren;
-    if (config.userMCPAuthMap) {
-      Object.assign(userMCPAuthMap, config.userMCPAuthMap);
-    }
-    const toolContext = buildAgentToolContext({ agent: routedAgent, config });
-    subagentCodeRouting.attach(agentToolContexts, {
-      agentId,
-      context,
-      placement,
-      codeExecutionContext: config.codeExecutionContext,
-      toolContext,
-    });
-    endpointTokenConfigByAgentId.set(agentId, config.endpointTokenConfig);
-    /** A routed execution keeps its own tool context, so provision against exactly that one. */
-    const ownToolContexts = new Map([[agentId, toolContext]]);
-    await primeAttachments([config], {
-      signal: context.signal,
-      toolContexts: ownToolContexts,
-      provisionFiles: createProvisionFilesCallback({ req, agentToolContexts: ownToolContexts }),
-    });
-    // A subagent loaded once the run started is held to the same readiness before it runs.
-    checkMCPLoad(req);
-    return config;
-  };
-  const initializeLazySubagent = async ({
-    agentId,
-    configId,
-    context,
-    lazyChildren,
-    codeFlags,
-    codeWorkspaceUnavailable,
-  }) => {
-    throwIfAborted(context.signal);
-    const agent = await waitForAbort(loadAgentCopy({ id: agentId }), context.signal);
-    return initializeLoadedSubagent({
-      agent,
-      agentId,
-      configId,
-      context,
-      lazyChildren,
-      codeFlags,
-      codeWorkspaceUnavailable,
-    });
-  };
-
-  const buildLazySubagentDescriptors = async (agent, depth = 0, ancestors = new Set()) => {
-    if (!subagentsAvailableForRun || !agent.subagents?.enabled) {
-      return [];
-    }
-    if (agent.subagents.allowSelf !== false) {
-      countExpandedSubagentDescriptor(agent.id);
-    }
-    const subagentIds = getExplicitSubagentIds(agent);
-    if (subagentIds.length > 0 && depth >= MAX_SUBAGENT_DEPTH) {
-      logger.warn('[initializeClient] Subagent graph depth limit exceeded', {
-        agentId: agent.id,
-        primaryAgentId: primaryConfig.id,
-        depth,
-        maxSubagentDepth: MAX_SUBAGENT_DEPTH,
-      });
-      throw new Error(
-        `Subagent graph exceeds the maximum depth of ${MAX_SUBAGENT_DEPTH} at agent ${agent.id}.`,
-      );
-    }
-    const nextAncestors = new Set(ancestors);
-    nextAncestors.add(agent.id);
-    const descriptors = await Promise.all(
-      subagentIds.map(async (subagentId) => {
-        if (skippedAgentIds.has(subagentId) || nextAncestors.has(subagentId)) return null;
-        const existing =
-          subagentId === primaryConfig.id ? primaryConfig : agentConfigs.get(subagentId);
-        if (existing) {
-          if (subagentId !== primaryConfig.id) {
-            assertSubagentGraphRoom(subagentId);
-            subagentGraphIds.add(subagentId);
-          }
-          countExpandedSubagentDescriptor(subagentId);
-          /** Every initialized config is expanded independently in `rootSubagentConfigs`.
-           *  Descend here only to enforce path-sensitive depth and size limits; mutating the
-           *  shared object from this ancestor-specific walk would race its root expansion. */
-          await buildLazySubagentDescriptors(existing, depth + 1, nextAncestors);
-          return existing;
-        }
-        const metadata = await loadSubagentMetadata(subagentId);
-        if (!metadata) return null;
-        if (subagentId !== primaryConfig.id) {
-          assertSubagentGraphRoom(subagentId);
-          subagentGraphIds.add(subagentId);
-        }
-        countExpandedSubagentDescriptor(subagentId);
-        const childDescriptors = await buildLazySubagentDescriptors(
-          metadata,
-          depth + 1,
-          nextAncestors,
-        );
-        const lazyChildren = childDescriptors.filter((child) => child.configId);
-        const eagerChildren = childDescriptors.filter((child) => !child.configId);
-        const subagentGraphMemberMetadata = await loadGraphMemberCapabilityMetadata(metadata);
-        return copyToolApprovalAdmissionMetadata(
-          {
-            id: metadata.id,
-            name: metadata.name,
-            description: metadata.description,
-            provider: metadata.provider,
-            model: metadata.model,
-            model_parameters: metadata.model_parameters,
-            recursion_limit: metadata.recursion_limit,
-            memory_scope: metadata.memory_scope,
-            memoryToolsRegistered: metadata.memoryToolsRegistered,
-            subagents: metadata.subagents,
-            configId: metadata.configId,
-            codeEnvAvailable: metadata.codeEnvAvailable,
-            statefulCodeSessions: metadata.statefulCodeSessions,
-            statefulCodeEnvironment: metadata.statefulCodeEnvironment,
-            codeExecutionContext: metadata.codeExecutionContext,
-            codeSessionKey: metadata.codeSessionKey,
-            subagentHostArgs: metadata.subagentHostArgs,
-            codeExecutionChoices: metadata.codeExecutionChoices,
-            includeReasoningHistory: metadata.includeReasoningHistory,
-            skillAuthoringAvailable: metadata.skillAuthoringAvailable,
-            alwaysApplySkillPrimes: metadata.alwaysApplySkillPrimes,
-            historicalToolNames: metadata.historicalToolNames,
-            historicalMcpServerNames: metadata.historicalMcpServerNames,
-            lazySubagentConfigs: lazyChildren,
-            subagentAgentConfigs: eagerChildren,
-            subagentGraphMemberMetadata,
-            settle: (context, resolveInputs) =>
-              subagentCodeRouting.settleExecution(context, resolveInputs, {
-                onCommit: () => publishSharedConfig(context),
-              }),
-            ...guardRoutableSubagent({
-              description: metadata.description,
-              codeWorkspaceUnavailable: metadata.codeWorkspaceUnavailable,
-              subagentHostArgs: metadata.subagentHostArgs,
-              resolve: async (context) => {
-                const config = await initializeLazySubagent({
-                  agentId: metadata.id,
-                  configId: metadata.configId,
-                  context,
-                  lazyChildren,
-                  codeFlags: metadata.subagentCodeFlags,
-                  codeWorkspaceUnavailable: metadata.codeWorkspaceUnavailable,
-                });
-                config.subagentAgentConfigs = eagerChildren;
-                if (!subagentCodeRouting.isRouted(context.executionId)) {
-                  sharedConfigByCall.set(context, config);
-                }
-                await resolveGraphSubagentsFor(
-                  config,
-                  context.signal,
-                  subagentCodeRouting.routesChildren(context.executionId)
-                    ? context.executionId
-                    : undefined,
-                  true,
-                );
-                return config;
-              },
-            }),
-          },
-          metadata,
-        );
-      }),
-    );
-    return descriptors.filter(Boolean);
-  };
-
-  const resolveSubagentTrees = async (rootConfigs) => {
-    expandedSubagentDescriptorState.rootAgentIds = rootConfigs
-      .filter((config) => config?.id)
-      .map((config) => config.id);
-    await Promise.all(
-      rootConfigs.map(async (config) => {
-        if (!config?.id) return;
-        const descriptors = await buildLazySubagentDescriptors(config);
-        config.lazySubagentConfigs = descriptors.filter((child) => child.configId);
-        config.subagentAgentConfigs = descriptors.filter((child) => !child.configId);
-      }),
-    );
-  };
-
-  const rootSubagentConfigs = [primaryConfig, ...agentConfigs.values()];
-  const statefulCodeSessionsConfig =
-    appConfig?.endpoints?.[EModelEndpoint.agents]?.statefulCodeSessions;
-  req.codeWorkspaceInheritance = subagentsAvailableForRun
-    ? await resolveSubagentCodeWorkspaceInheritance({
-        selections: resolveCodeExecutionWorkspaceSelections({
-          conversation: admittedConversation,
-          request: runtimeRequestBody,
-        }),
-        roots: rootSubagentConfigs.filter((config) => config?.id),
-        capabilities: [...enabledCapabilities],
-        loadSubagent: (agentId) => resolveLazyMetadata(() => loadViewableSubagent(agentId)),
-        environments: statefulCodeSessionsConfig?.environments,
-        allowEnvironmentSelection: statefulCodeSessionsConfig?.allowEnvironmentSelection,
-        codeExecutionAvailable: codeEnvAvailable === true && statefulSessionsAvailable === true,
-      })
-    : undefined;
-  await resolveSubagentTrees(rootSubagentConfigs);
-
-  const graphMemberConfigsById = new Map(
-    rootSubagentConfigs.filter((config) => config?.id).map((config) => [config.id, config]),
+      loadAgentCopy,
+      checkPermission,
+      getAppConfig,
+      getAccessibleMcpServerNames,
+      buildAgentToolContext,
+      createProvisionFilesCallback,
+      threadStore: subagentThreadTaskStore,
+    },
   );
-  /** A lazy call's config joins the shared graph cache only once its route commits. */
-  const sharedConfigByCall = new WeakMap();
-  const publishSharedConfig = (context) => {
-    const config = sharedConfigByCall.get(context);
-    if (config != null && !graphMemberConfigsById.has(config.id)) {
-      graphMemberConfigsById.set(config.id, config);
-    }
-  };
-  const graphMemberLoadsById = new Map();
-  const initializeGraphMember = createConcurrencyLimiter(SUBAGENT_GRAPH_LOAD_CONCURRENCY);
-  /** Members a lazy parent resolves are held to the metadata the run's build recorded. */
-  const initializeMember = createGraphMemberInitializer({
-    getPin: (memberId) => lazyMetadataByAgentId.get(memberId),
-    getFlags: getSubagentCodeFlags,
-    initialize: (inputs) =>
-      initializeLoadedSubagent({ ...inputs, lazyChildren: [], viewAccessChecked: true }),
-  });
-  const loadGraphMemberOnce = async (memberId, pinned) => {
-    throwIfAborted(signal);
-    const cached = graphMemberConfigsById.get(memberId);
-    if (cached) return cached;
-    if (skippedAgentIds.has(memberId)) return null;
-    assertSubagentGraphRoom(memberId);
-    subagentGraphIds.add(memberId);
-    const agent = await waitForAbort(loadAgentCopy({ id: memberId }), signal);
-    if (!agent || !(await hasSubagentViewAccess(agent, memberId, signal))) {
-      skippedAgentIds.add(memberId);
-      return null;
-    }
-    try {
-      const config = await initializeMember({ agent, memberId, context: { signal }, pinned });
-      graphMemberConfigsById.set(memberId, config);
-      return config;
-    } catch (error) {
-      if (isFatalAgentInitializationError(error, { signal })) {
-        throw error;
-      }
-      logger.error(`[initializeClient] Error initializing graph member ${memberId}:`, error);
-      skippedAgentIds.add(memberId);
-      return null;
-    }
-  };
-  const loadGraphMember = async (memberId, graphSignal = signal, pinned) => {
-    throwIfAborted(graphSignal);
-    const cached = graphMemberConfigsById.get(memberId);
-    if (cached) return cached;
-    let pending = graphMemberLoadsById.get(memberId);
-    if (!pending) {
-      pending = loadGraphMemberOnce(memberId, pinned);
-      graphMemberLoadsById.set(memberId, pending);
-      pending.then(
-        () => {
-          if (graphMemberLoadsById.get(memberId) === pending) {
-            graphMemberLoadsById.delete(memberId);
-          }
-        },
-        () => {
-          if (graphMemberLoadsById.get(memberId) === pending) {
-            graphMemberLoadsById.delete(memberId);
-          }
-        },
-      );
-    }
-    return waitForAbort(pending, graphSignal);
-  };
-
-  const loadRoutedGraphMember = createRoutedGraphMemberLoader({
-    getShared: (memberId) => graphMemberConfigsById.get(memberId),
-    isSkipped: (memberId) => skippedAgentIds.has(memberId),
-    skip: (memberId) => skippedAgentIds.add(memberId),
-    getAgent: (memberId, graphSignal) => waitForAbort(loadAgentCopy({ id: memberId }), graphSignal),
-    canView: (agent, memberId, graphSignal) => hasSubagentViewAccess(agent, memberId, graphSignal),
-    initialize: (input) => initializeMember({ ...input, pinned: true }),
-    isFatal: (error, graphSignal) =>
-      isFatalAgentInitializationError(error, { signal: graphSignal }),
-  });
-
-  async function resolveGraphSubagentsFor(
-    config,
-    graphSignal = signal,
-    routedParentRunId,
-    pinned = false,
-  ) {
-    throwIfAborted(graphSignal);
-    const definitions =
-      subagentsAvailableForRun && config.subagents?.enabled === true
-        ? (config.subagents.graphs ?? [])
-        : [];
-    const resolvedGraphs = [];
-    for (const definition of definitions) {
-      const memberIds = [...new Set(definition.agent_ids ?? [])];
-      const unloadedMemberIds = memberIds.filter(
-        (memberId) => !graphMemberConfigsById.has(memberId) && !subagentGraphIds.has(memberId),
-      );
-      if (subagentGraphIds.size + unloadedMemberIds.length > MAX_SUBAGENT_GRAPH_NODES) {
-        const overflowIndex = MAX_SUBAGENT_GRAPH_NODES - subagentGraphIds.size;
-        logger.warn('[initializeClient] Subagent graph node limit exceeded', {
-          agentId: unloadedMemberIds[Math.max(overflowIndex, 0)],
-          primaryAgentId: primaryConfig.id,
-          loadedSubagentCount: subagentGraphIds.size,
-          stagedSubagentCount: unloadedMemberIds.length,
-          maxSubagentGraphNodes: MAX_SUBAGENT_GRAPH_NODES,
-        });
-        continue;
-      }
-      for (const memberId of unloadedMemberIds) {
-        subagentGraphIds.add(memberId);
-      }
-      const memberConfigs = await Promise.all(
-        memberIds.map((memberId) =>
-          memberId === config.id
-            ? config
-            : initializeGraphMember(() =>
-                routedParentRunId == null
-                  ? loadGraphMember(memberId, graphSignal, pinned)
-                  : loadRoutedGraphMember(memberId, routedParentRunId, graphSignal),
-              ),
-        ),
-      );
-      throwIfAborted(graphSignal);
-      if (memberConfigs.some((member) => member == null)) {
-        logger.warn('[initializeClient] Skipping incomplete graph subagent', {
-          parentAgentId: config.id,
-          graphType: definition.type,
-          expectedMemberCount: memberIds.length,
-          resolvedMemberCount: memberConfigs.filter(Boolean).length,
-        });
-        continue;
-      }
-      resolvedGraphs.push({ definition, memberConfigs });
-    }
-    config.subagentGraphConfigs = resolvedGraphs;
-  }
-
-  for (const config of rootSubagentConfigs) {
-    await resolveGraphSubagentsFor(config);
-  }
-
-  /** Build detached execution only for an attributable owner/thread. New
-   * tasks still require a spawnable child, while an existing registered live
-   * task keeps its poll/control seam after agent configuration changes. The
-   * SDK receives only this trusted host scope; models can select a child
-   * `threadId`, never the owner or parent-thread namespace. */
-  const hasSpawnableSubagent = rootSubagentConfigs.some(
-    (config) =>
-      config.subagents?.enabled === true &&
-      (config.subagents.allowSelf !== false ||
-        (config.subagentAgentConfigs?.length ?? 0) > 0 ||
-        (config.lazySubagentConfigs?.length ?? 0) > 0 ||
-        (config.subagentGraphConfigs?.length ?? 0) > 0),
-  );
-  const trustedSubagentTasks =
-    backgroundToolsAvailable &&
-    typeof req.user?.id === 'string' &&
-    req.user.id !== '' &&
-    typeof conversationId === 'string' &&
-    conversationId !== ''
-      ? buildSubagentThreadTaskConfig(
-          subagentThreadTaskStore,
-          {
-            userId: req.user.id,
-            parentConversationId: conversationId,
-            ...(typeof req.user.tenantId === 'string' && req.user.tenantId !== ''
-              ? { tenantId: req.user.tenantId }
-              : {}),
-          },
-          {
-            completionWakeups: completionWakeupsEnabled,
-            requestScopedConnections: getMCPRequestContext(req),
-            scheduleMCPIdentity: scheduleExecution(getMCPRequestContext(req))?.identity,
-            runContext,
-          },
-        )
-      : undefined;
-  let hasExistingSubagentTask = false;
-  if (trustedSubagentTasks != null && !(subagentsAvailableForRun && hasSpawnableSubagent)) {
-    try {
-      hasExistingSubagentTask = await trustedSubagentTasks.store.hasTasks(
-        trustedSubagentTasks.scopeId,
-      );
-    } catch (error) {
-      /** Keep the poll/control tool visible when the owner directory is briefly
-       * unavailable. The tool then returns an honest `unavailable` status
-       * instead of making a live task look nonexistent. */
-      logger.warn('[initializeClient] Failed to inspect routed subagent tasks', error);
-      hasExistingSubagentTask = true;
-    }
-  }
-  const subagentTasks =
-    trustedSubagentTasks != null &&
-    ((subagentsAvailableForRun && hasSpawnableSubagent) || hasExistingSubagentTask)
-      ? trustedSubagentTasks
-      : undefined;
-  if (subagentTasks != null) {
-    toolExecuteOptions.subagentTasks = subagentTasks;
-  }
-
-  primaryConfig.subagents = subagentsAvailableForRun ? primaryConfig.subagents : undefined;
-
-  /** If the capability is off or this durable child is at the depth limit,
-   *  strip `subagents` on every loaded config — not just the primary. `run.ts` calls
-   *  `buildSubagentConfigs` for every agent in the array, so a handoff
-   *  agent with `subagents.enabled: true` persisted on its document would
-   *  otherwise still expose self-spawn at runtime. */
-  if (!subagentsAvailableForRun) {
-    primaryConfig.lazySubagentConfigs = undefined;
-    primaryConfig.subagentGraphConfigs = undefined;
-    for (const config of agentConfigs.values()) {
-      config.subagents = undefined;
-      config.subagentAgentConfigs = undefined;
-      config.lazySubagentConfigs = undefined;
-      config.subagentGraphConfigs = undefined;
-    }
-  }
 
   const agentContextAttachmentsByAgentId = buildAgentContextAttachmentsByAgentId([
     primaryConfig,
