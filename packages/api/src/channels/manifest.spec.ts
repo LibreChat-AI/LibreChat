@@ -135,6 +135,7 @@ describe('buildSlackWorkspaceManifest', () => {
       display_information: { name: 'LibreChat' },
       features: {
         bot_user: { display_name: 'librechat' },
+        agent_view: { agent_description: 'LibreChat' },
         app_home: { messages_tab_enabled: true, messages_tab_read_only_enabled: false },
       },
       oauth_config: {
@@ -148,6 +149,7 @@ describe('buildSlackWorkspaceManifest', () => {
             'files:write',
             'im:write',
             'im:history',
+            'assistant:write',
           ],
         },
       },
@@ -160,13 +162,20 @@ describe('buildSlackWorkspaceManifest', () => {
   });
 
   it('includes agent_view and assistant:write only when nativeSessions is enabled', () => {
-    const manifest = buildSlackWorkspaceManifest({
+    const enabled = buildSlackWorkspaceManifest({
       name: 'Support Bot',
       redirectUri,
       nativeSessions: true,
     });
-    expect(manifest.features.agent_view).toEqual({ agent_description: 'Support Bot' });
-    expect(manifest.oauth_config.scopes.bot).toContain('assistant:write');
+    expect(enabled.features.agent_view).toEqual({ agent_description: 'Support Bot' });
+    expect(enabled.oauth_config.scopes.bot).toContain('assistant:write');
+    const disabled = buildSlackWorkspaceManifest({
+      name: 'Support Bot',
+      redirectUri,
+      nativeSessions: false,
+    });
+    expect(disabled.features.agent_view).toBeUndefined();
+    expect(disabled.oauth_config.scopes.bot).not.toContain('assistant:write');
   });
 
   it('includes tenant/app webhook URLs and lifecycle events when appId is supplied', () => {
@@ -185,6 +194,8 @@ describe('buildSlackWorkspaceManifest', () => {
         'reaction_added',
         'reaction_removed',
         'agent_session_stopped',
+        'assistant_thread_started',
+        'assistant_thread_context_changed',
         'app_uninstalled',
         'tokens_revoked',
       ],
