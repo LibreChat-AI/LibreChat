@@ -230,6 +230,7 @@ function toSuggestionSummary(row: RevisionRow): SkillSuggestionSummary {
     title:
       title ??
       (proposed &&
+        row.preImage &&
         (skillChangeTitle(row.preImage.body, proposed.body) ??
           skillChangeTitle(row.preImage.description, proposed.description))) ??
       `SKILL.md v${row.fromVersion}`,
@@ -369,7 +370,7 @@ export function createSkillRevisionMethods(
   }
 
   function toSuggestionRecord(row: RevisionRow | null): SkillSuggestionRecord | null {
-    if (!row?.proposed) return null;
+    if (!row?.proposed || !row.preImage || !row.author) return null;
     return {
       ...toSuggestionSummary(row),
       attemptId: row.attemptId,
@@ -580,7 +581,7 @@ export function createSkillRevisionMethods(
         status: 'committed',
       })
       .lean()) as RevisionRow | null;
-    return row ? { ...toSummary(row), preImage: row.preImage } : null;
+    return row?.preImage ? { ...toSummary(row), preImage: row.preImage } : null;
   }
 
   async function deleteSkillRevision(params: {
@@ -590,11 +591,41 @@ export function createSkillRevisionMethods(
     if (!isValidObjectIdString(params.skillId) || !isValidObjectIdString(params.revisionId)) {
       return false;
     }
-    const result = await model().deleteOne({
+    const filter = {
       _id: new ObjectId(params.revisionId),
       skillId: new ObjectId(params.skillId),
       status: 'committed',
-    });
+    };
+    /** Deleting history cannot refund today's automatic edits. Strip the content and attribution
+     * atomically so concurrent counts see the same edit throughout. The original timestamp
+     * determines the rolling window, even while the TTL monitor has yet to remove the marker. */
+    const now = Date.now();
+    const recent = {
+      actor: 'agent',
+      verdict: 'automatic',
+      createdAt: { $gte: new Date(now - DAY_MS) },
+    } as const;
+    const counted = await model().updateOne(
+      { ...filter, ...recent },
+      {
+        $set: { status: 'counted' },
+        $min: { expiresAt: new Date(now + DAY_MS) },
+        $unset: {
+          preImage: 1,
+          proposed: 1,
+          author: 1,
+          userId: 1,
+          conversationId: 1,
+          messageId: 1,
+          agentId: 1,
+          title: 1,
+          reason: 1,
+          held: 1,
+        },
+      },
+    );
+    if (counted.matchedCount) return true;
+    const result = await model().deleteOne({ ...filter, $nor: [recent] });
     return result.deletedCount === 1;
   }
 
@@ -607,7 +638,7 @@ export function createSkillRevisionMethods(
     }
     return model().countDocuments({
       skillId: new ObjectId(params.skillId),
-      status: { $in: ['pending', 'committed'] },
+      status: { $in: ['pending', 'committed', 'counted'] },
       createdAt: { $gte: params.since },
       actor: 'agent',
       verdict: 'automatic',

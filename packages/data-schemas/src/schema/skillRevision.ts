@@ -23,6 +23,10 @@ const preImageSchema = new Schema(
   { _id: false, minimize: false },
 );
 
+function keepsContent(this: ISkillRevisionDocument): boolean {
+  return this.status !== 'counted';
+}
+
 const skillRevisionSchema: Schema<ISkillRevisionDocument> = new Schema<ISkillRevisionDocument>(
   {
     skillId: { type: Schema.Types.ObjectId, ref: 'Skill', required: true },
@@ -32,13 +36,13 @@ const skillRevisionSchema: Schema<ISkillRevisionDocument> = new Schema<ISkillRev
     toVersion: { type: Number },
     status: {
       type: String,
-      enum: ['pending', 'committed', 'suggested', 'applying'],
+      enum: ['pending', 'committed', 'suggested', 'applying', 'counted'],
       default: 'pending',
       required: true,
     },
     tenantId: { type: String },
-    author: { type: Schema.Types.ObjectId, required: true },
-    preImage: { type: preImageSchema, required: true },
+    author: { type: Schema.Types.ObjectId, required: keepsContent },
+    preImage: { type: preImageSchema, required: keepsContent },
     /** On a `suggested` row, the skill fields the edit would write. */
     proposed: { type: preImageSchema },
     actor: { type: String, enum: skillRevisionActors, required: true },

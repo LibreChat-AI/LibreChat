@@ -102,15 +102,20 @@ describe.each(topologies)('skill revisions on %s', (_label, start) => {
 
   it("counts a day's automatic edits even past the revisions it keeps", async () => {
     const skillId = newSkillId();
-    for (const version of [2, 3, 4]) {
-      await committed(skillId, version, { mode: 'automatic', verdict: 'automatic' });
-    }
+    const automatic = { mode: 'automatic', verdict: 'automatic' } as const;
+    const revisionId = await committed(skillId, 2, automatic);
+    await committed(skillId, 3, automatic);
+    await committed(skillId, 4, automatic);
     /** Approved edits, and rows recorded before verdicts existed, are not automatic ones. */
     await committed(skillId, 5, { mode: 'automatic', held: 'tainted', verdict: 'review' });
     await committed(skillId, 6, { mode: 'automatic' });
 
     expect(await methods.trimSkillRevisions({ skillId, keep: 1 })).toBe(1);
     const since = new Date(Date.now() - 86_400_000);
+    expect(await methods.countAutomaticSkillRevisions({ skillId, since })).toBe(3);
+
+    expect(await methods.deleteSkillRevision({ skillId, revisionId })).toBe(true);
+    expect(await methods.getSkillRevision({ skillId, revisionId })).toBeNull();
     expect(await methods.countAutomaticSkillRevisions({ skillId, since })).toBe(3);
 
     /** An edit still in flight is counted, so a concurrent one past the new version is held. */

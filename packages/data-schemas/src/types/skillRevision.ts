@@ -9,9 +9,10 @@ import type { Document, Types } from 'mongoose';
  * `pending` rows are an attempt in flight: listings ignore them and the TTL removes strays.
  * `suggested` rows are an edit held for the author: the skill was not written, and `proposed`
  * holds what approving would write.
+ * `applying` is a suggestion one approval has claimed; no other approval or dismissal can take it.
+ * A deleted automatic edit leaves a content-free `counted` marker for the rolling daily limit.
  */
-/** `applying` is a suggestion one approval has claimed; no other approval or dismissal can take it. */
-export type SkillRevisionStatus = 'pending' | 'committed' | 'suggested' | 'applying';
+export type SkillRevisionStatus = 'pending' | 'committed' | 'suggested' | 'applying' | 'counted';
 
 /** The skill fields a revision preserves: what restoring it writes back. */
 export interface ISkillRevisionPreImage {
@@ -35,8 +36,8 @@ export interface ISkillRevision {
   status: SkillRevisionStatus;
   tenantId?: string;
   /** The skill's author, kept so the row stays attributable after the skill changes hands. */
-  author: Types.ObjectId;
-  preImage: ISkillRevisionPreImage;
+  author?: Types.ObjectId;
+  preImage?: ISkillRevisionPreImage;
   /** A `suggested` row's content: the fields an approval writes. */
   proposed?: ISkillRevisionPreImage;
   actor: SkillRevisionActor;
