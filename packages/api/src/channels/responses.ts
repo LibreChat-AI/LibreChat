@@ -19,7 +19,7 @@ export interface ChannelGenerationJob {
   createdAt: number;
   metadata: Pick<
     GenerationJobMetadata,
-    'userId' | 'tenantId' | 'preview' | 'previewLength' | 'previewActivity'
+    'userId' | 'tenantId' | 'preview' | 'previewLength' | 'previewActivity' | 'previewTasks'
   >;
 }
 
@@ -133,12 +133,18 @@ export function createChannelResponseProjection(deps: ChannelResponseProjectionD
       return;
     }
     if (!job || !ownsGeneration(job, { ...owner, createdAt })) return;
-    const { preview: text = '', previewLength = 0, previewActivity: activity } = job.metadata;
-    if (!text && !activity) return;
+    const {
+      preview: text = '',
+      previewLength = 0,
+      previewActivity: activity,
+      previewTasks: tasks,
+    } = job.metadata;
+    if (!text && !activity && !tasks?.length) return;
     return {
       text,
       length: Math.max(previewLength, text.length),
       ...(activity ? { activity } : {}),
+      ...(tasks?.length ? { tasks } : {}),
     };
   }
   return async (run: ChannelRunRecord): Promise<ChannelResponseProjection> => {

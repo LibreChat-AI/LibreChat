@@ -1,7 +1,11 @@
 import { logger } from '@librechat/data-schemas';
 import { ContentTypes, CHANNEL_PREVIEW_MAX_CHARS } from 'librechat-data-provider';
-import type { ChannelRunActivity } from 'librechat-data-provider';
+import type { ChannelRunActivity, ChannelRunLiveTask } from 'librechat-data-provider';
 import type { MessageContentComplex } from '@librechat/agents';
+
+const MAX_PREVIEW_TASKS = 20;
+const MAX_TASK_ID_CHARS = 64;
+const MAX_TASK_NAME_CHARS = 80;
 
 /** Publishes the answer so far of one run segment, and what the run is doing. */
 export interface AnswerPreview {
@@ -41,6 +45,50 @@ export function answerText(parts: ReadonlyArray<MessageContentComplex | undefine
 }
 
 /**
+ * Extracts bounded, sanitized tool-call names and statuses for live progress streaming.
+ * Never includes tool arguments, credentials, or tool outputs.
+ */
+export function answerTasks(
+  parts: ReadonlyArray<MessageContentComplex | undefined>,
+): ChannelRunLiveTask[] {
+  const tasks: ChannelRunLiveTask[] = [];
+  let index = 0;
+  for (const part of parts) {
+    if (part?.type !== ContentTypes.TOOL_CALL || !('tool_call' in part) || !part.tool_call)
+      continue;
+    index++;
+    const tc = part.tool_call as {
+      id?: unknown;
+      name?: unknown;
+      progress?: unknown;
+      output?: unknown;
+      error?: unknown;
+      runStepStatus?: unknown;
+    };
+    const rawName = typeof tc.name === 'string' ? tc.name : '';
+    const cleanedName = rawName
+      .replace(/[\p{Cc}\p{Cf}]+/gu, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+    if (!cleanedName) continue;
+    const rawId =
+      typeof tc.id === 'string' ? tc.id.replace(/[^\w:.-]/g, '').slice(0, MAX_TASK_ID_CHARS) : '';
+    const id = rawId || `step-${index}`;
+    const name = [...cleanedName].slice(0, MAX_TASK_NAME_CHARS).join('');
+    let status: ChannelRunLiveTask['status'] = 'in_progress';
+    if (tc.error != null || tc.runStepStatus === 'failed') status = 'error';
+    else if (tc.output != null || tc.progress === 1 || tc.runStepStatus === 'completed')
+      status = 'complete';
+    tasks.push({ id, name, status });
+  }
+  return tasks.length > MAX_PREVIEW_TASKS ? tasks.slice(-MAX_PREVIEW_TASKS) : tasks;
+}
+
+function tasksDigest(tasks: readonly ChannelRunLiveTask[]): string {
+  return tasks.map((task) => `${task.id}:${task.status}:${task.name}`).join('|');
+}
+
+/**
  * Publishes the answer so far for a reader in another process, without a write per token: at most
  * one write per `intervalMs`, never two at once, and only when something changed. Text that arrives
  * inside an interval is written when it ends, so a long tool call does not hide the last sentence.
@@ -51,7 +99,12 @@ export function createAnswerPreview(options: {
   intervalMs: number;
   /** Text the run had written before it paused, which its final answer starts with. */
   prefix?: string;
-  write: (preview: string, length: number, activity?: ChannelRunActivity) => Promise<void>;
+  write: (
+    preview: string,
+    length: number,
+    activity?: ChannelRunActivity,
+    tasks?: ChannelRunLiveTask[],
+  ) => Promise<void>;
   now?: () => number;
 }): AnswerPreview {
   const now = options.now ?? Date.now;
@@ -59,6 +112,7 @@ export function createAnswerPreview(options: {
   let latest: ReadonlyArray<MessageContentComplex | undefined> = [];
   let last = -Infinity;
   let written = prefix.length > 0 ? undefined : '';
+  let writtenTasks = '';
   let activity: ChannelRunActivity | undefined;
   let reported: ChannelRunActivity | undefined;
   let busy = false;
@@ -84,15 +138,20 @@ export function createAnswerPreview(options: {
     }
     pending = false;
     const text = joinAnswer(prefix, answerText(latest));
+    const tasks = answerTasks(latest);
+    const digest = tasksDigest(tasks);
     const current = activity;
-    if (text === written && current === reported) return;
+    if (text === written && current === reported && digest === writtenTasks) return;
     busy = true;
     last = now();
-    options
-      .write(text.slice(0, CHANNEL_PREVIEW_MAX_CHARS), text.length, current)
+    const call = tasks.length
+      ? options.write(text.slice(0, CHANNEL_PREVIEW_MAX_CHARS), text.length, current, tasks)
+      : options.write(text.slice(0, CHANNEL_PREVIEW_MAX_CHARS), text.length, current);
+    call
       .then(() => {
         written = text;
         reported = current;
+        writtenTasks = digest;
       })
       .catch(() => {
         if (!warned) logger.warn('[AnswerPreview] The answer so far could not be published');
