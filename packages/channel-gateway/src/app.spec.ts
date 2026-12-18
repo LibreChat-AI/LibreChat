@@ -171,6 +171,24 @@ describe('durable Slack ingress', () => {
     });
   });
 
+  test('native Stop from an organization reaches the run of its workspace', async () => {
+    const { app, backend, log } = setup();
+    const stop = envelope({
+      type: 'agent_session_stopped',
+      thread_ts: '1792999999.5',
+      event_ts: '1793000001.1',
+    });
+    await app.dispatch(
+      { ...stop, team_id: 'E1', authorizations: [{ enterprise_id: 'E1', team_id: 'T1' }] },
+      false,
+    );
+    expect(String(backend.mock.calls[1][0])).toContain('/runs/stop-thread');
+    expect(JSON.parse(String(backend.mock.calls[1][1]?.body))).toMatchObject({
+      actor: { teamId: 'T1', appId: 'A1', externalUserId: 'U1' },
+    });
+    expect(log.warn).not.toHaveBeenCalled();
+  });
+
   test('native Stop remains available when native emission is disabled', async () => {
     const { app, backend } = setup();
     await app.dispatch(
