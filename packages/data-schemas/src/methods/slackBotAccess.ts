@@ -334,7 +334,7 @@ export function createSlackBotAccess(mongoose: typeof import('mongoose')): Slack
             status: 'active',
           },
           { $set: { revision, managers: { revision, userIds: ids }, unchecked: true } },
-          { new: true },
+          { returnDocument: 'after' },
         )
         .lean();
       if (!changed) return { ok: false, code: 'workspace_changed' };

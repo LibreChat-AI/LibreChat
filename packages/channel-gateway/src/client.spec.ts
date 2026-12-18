@@ -70,6 +70,20 @@ const run: ChannelRunView = {
 };
 
 describe('ChannelClient service boundary', () => {
+  test('reports a finished start once to the tenant connection, with no body of its own', async () => {
+    const transport = jest
+      .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
+      .mockResolvedValue(new Response(null, { status: 204 }));
+    await expect(new ChannelClient(config, transport).started()).resolves.toBeUndefined();
+    const [url, init] = transport.mock.calls[0];
+    expect(url).toBe('http://127.0.0.1:3080/api/channels/service/slack/tenant-1/channel-1/started');
+    expect(init?.method).toBe('POST');
+    expect(init?.body).toBe('{}');
+    transport.mockResolvedValue(json({ error: 'channel_not_found' }, 404));
+    await expect(new ChannelClient(config, transport).started()).rejects.toBeInstanceOf(
+      ServiceError,
+    );
+  });
   test.each([
     undefined,
     { ...bundle.gateway, version: 2 },

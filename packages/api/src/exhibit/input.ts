@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { isUtf8 } from 'node:buffer';
-import { isArtifactCursor } from '@librechat/data-schemas';
+import { ARTIFACT_TITLE_MAX_LENGTH, isArtifactCursor } from '@librechat/data-schemas';
 import type { ArtifactFileInput, ArtifactKind } from '@librechat/data-schemas';
 import type { TArtifactErrorCode } from 'librechat-data-provider';
 
@@ -45,11 +45,12 @@ const updateSchema = z
 const labelSchema = z.object({ label: z.string().nullable() });
 
 const listSchema = z.object({
-  scope: z.enum(['mine', 'shared']).default('mine'),
+  scope: z.enum(['mine', 'shared', 'all']).default('mine'),
   archived: z
     .enum(['true', 'false'])
     .default('false')
     .transform((value) => value === 'true'),
+  query: z.string().max(ARTIFACT_TITLE_MAX_LENGTH).optional(),
   limit: queryNumber.optional(),
   cursor: z.string().refine(isArtifactCursor).optional(),
 });
@@ -94,6 +95,8 @@ export interface ListInput {
   conversationId?: string;
   limit?: number;
   cursor?: string;
+  /** Adds who made each artifact of others, and whether it is shared with everyone. */
+  withOwners?: boolean;
 }
 
 export interface VersionListInput {

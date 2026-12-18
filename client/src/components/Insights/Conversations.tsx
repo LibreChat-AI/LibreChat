@@ -95,7 +95,6 @@ export default function Conversations({
   const query = useInsightsConversationsQuery({ ...params, search, page, pageSize });
   const rows = query.data?.conversations ?? [];
   const pages = query.data?.pages ?? 1;
-  const total = query.data?.total ?? 0;
   /** Placeholders stand in for the rows from the first keystroke that asks for a different
    *  query, through the debounce and the request, until the answer to what is typed arrives;
    *  typing back to the shown query brings its rows straight back. A new page does the same,
@@ -106,9 +105,6 @@ export default function Conversations({
   return (
     <Card
       title={localize('com_insights_latest_conversations')}
-      description={localize('com_insights_latest_conversations_definition', {
-        count: total,
-      })}
       action={
         <FilterInput
           inputId={inputId}

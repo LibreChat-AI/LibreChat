@@ -292,7 +292,7 @@ export function createChannelRunStorage(
         .findOneAndUpdate(
           { ...predicate(tenantId, fence, now), ...unchanged(run) },
           { $set: patch },
-          { new: true },
+          { returnDocument: 'after' },
         )
         .lean();
       if (result) return result;
@@ -359,7 +359,7 @@ export function createChannelRunStorage(
           .findOneAndUpdate(
             { ...key, channelId },
             { $set: { userId, unchecked: true }, $setOnInsert: { pending: true } },
-            { upsert: true, new: true },
+            { upsert: true, returnDocument: 'after' },
           )
           .lean(),
       );
@@ -522,7 +522,7 @@ export function createChannelRunStorage(
               },
               $inc: { leaseEpoch: 1 },
             },
-            { new: true },
+            { returnDocument: 'after' },
           )
           .lean();
         if (claimed) return claimed;
@@ -591,7 +591,7 @@ export function createChannelRunStorage(
               $inc: { nextSequence: 1 },
               $setOnInsert: { channelId, userId: owner.userId, unchecked: true },
             },
-            { upsert: true, new: true },
+            { upsert: true, returnDocument: 'after' },
           )
           .lean(),
       );
@@ -729,7 +729,7 @@ export function createChannelRunStorage(
               },
               $inc: { leaseEpoch: 1 },
             },
-            { new: true },
+            { returnDocument: 'after' },
           )
           .lean();
         if (claimed) return claimed;
@@ -1150,7 +1150,7 @@ export function createChannelRunStorage(
               },
               $unset: terminalUnset,
             },
-            { new: true },
+            { returnDocument: 'after' },
           )
           .lean();
         if (result) return result;

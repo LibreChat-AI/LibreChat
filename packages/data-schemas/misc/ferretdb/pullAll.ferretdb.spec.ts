@@ -170,7 +170,7 @@ describeIfFerretDB('$pullAll FerretDB compatibility', () => {
       await Project.findOneAndUpdate(
         { name: 'Test Project' },
         { $pullAll: { promptGroupIds: toRemove } },
-        { new: true },
+        { returnDocument: 'after' },
       );
 
       const updated = await Project.findOne({ name: 'Test Project' }).lean();
@@ -188,7 +188,7 @@ describeIfFerretDB('$pullAll FerretDB compatibility', () => {
       await Project.findOneAndUpdate(
         { name: 'Agent Project' },
         { $pullAll: { agentIds: ['a1', 'a3'] } },
-        { new: true },
+        { returnDocument: 'after' },
       );
 
       const updated = await Project.findOne({ name: 'Agent Project' }).lean();
@@ -218,7 +218,7 @@ describeIfFerretDB('$pullAll FerretDB compatibility', () => {
       await Agent.findOneAndUpdate(
         { name: 'Resource Agent' },
         { $pullAll: pullAllOps },
-        { new: true },
+        { returnDocument: 'after' },
       );
 
       const updated = await Agent.findOne({ name: 'Resource Agent' }).lean();
@@ -236,7 +236,7 @@ describeIfFerretDB('$pullAll FerretDB compatibility', () => {
       await Project.findOneAndUpdate(
         { name: 'Unchanged' },
         { $pullAll: { agentIds: [] } },
-        { new: true },
+        { returnDocument: 'after' },
       );
 
       const updated = await Project.findOne({ name: 'Unchanged' }).lean();
@@ -253,7 +253,7 @@ describeIfFerretDB('$pullAll FerretDB compatibility', () => {
       await Project.findOneAndUpdate(
         { name: 'Partial' },
         { $pullAll: { agentIds: ['a1', 'nonexistent'] } },
-        { new: true },
+        { returnDocument: 'after' },
       );
 
       const updated = await Project.findOne({ name: 'Partial' }).lean();

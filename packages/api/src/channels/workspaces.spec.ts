@@ -97,6 +97,7 @@ describe('Slack workspace installation', () => {
       clientSecret: 'test-client-secret',
       signingSecret: 'test-signing-secret',
       redirectUri: 'https://chat.example/base/api/channels/workspaces/oauth/callback',
+      nativeSessions: false,
       flowLifetimeMs: 600_000,
       requestTimeoutMs: 10_000,
       maxResponseBytes: 65_536,
@@ -281,6 +282,81 @@ describe('Slack workspace installation', () => {
     expect((await scoped(() => storage.list())).workspaces).toEqual([]);
   });
 
+  describe('with native sessions', () => {
+    const sessionScopes = [...SLACK_CHANNEL_BOT_SCOPES, 'assistant:write'];
+    const requested = (url: string) => new URL(url).searchParams.get('scope')?.split(',');
+    const installWithout = async () => {
+      const { flow } = await start();
+      const installed = await scoped(() => service.finish(flow, 'test-code'));
+      if (!installed.ok) throw new Error(installed.error.code);
+      return installed.value.workspaceId;
+    };
+    const read = async (workspaceId: string) => {
+      const listed = await http()
+        .get('/workspaces')
+        .set('x-test-user', 'yes')
+        .set('x-test-tenant', 'org-a')
+        .expect(200);
+      const detail = await http()
+        .get(`/workspaces/${workspaceId}`)
+        .set('x-test-user', 'yes')
+        .set('x-test-tenant', 'org-a')
+        .expect(200);
+      expect(listed.body.workspaces).toEqual([detail.body.workspace]);
+      return detail.body.workspace;
+    };
+
+    it('asks Slack for the agent scope only while they are on', async () => {
+      expect(requested((await start()).url)).toEqual([...SLACK_CHANNEL_BOT_SCOPES]);
+      app = { ...app!, nativeSessions: true };
+      expect(requested((await start()).url)).toEqual(sessionScopes);
+    });
+
+    it('refuses an installation without the agent scope while they are on', async () => {
+      app = { ...app!, nativeSessions: true };
+      const { flow } = await start();
+      expect(await scoped(() => service.finish(flow, 'test-code'))).toEqual({
+        ok: false,
+        error: { code: 'missing_scopes' },
+      });
+      expect((await scoped(() => storage.list())).workspaces).toEqual([]);
+      const second = await start();
+      request.mockImplementationOnce(async () =>
+        reply({ ...grant, scope: sessionScopes.join(',') }),
+      );
+      const installed = await scoped(() => service.finish(second.flow, 'test-code'));
+      expect(installed).toMatchObject({ ok: true, value: { scopes: sessionScopes } });
+    });
+
+    it('keeps an earlier installation without the agent scope working while they are off', async () => {
+      const workspaceId = await installWithout();
+      const workspace = await read(workspaceId);
+      expect(workspace).toMatchObject({ status: 'active', scopes: [...SLACK_CHANNEL_BOT_SCOPES] });
+      expect(workspace).not.toHaveProperty('missingScopes');
+    });
+
+    it('names the agent scope an earlier installation lacks once they are on, until it is reconnected', async () => {
+      const workspaceId = await installWithout();
+      app = { ...app!, nativeSessions: true };
+      expect(await read(workspaceId)).toMatchObject({ missingScopes: ['assistant:write'] });
+      const { flow } = await start(workspaceId);
+      request.mockImplementationOnce(async () =>
+        reply({ ...grant, scope: sessionScopes.join(',') }),
+      );
+      expect(await scoped(() => service.finish(flow, 'test-code'))).toMatchObject({ ok: true });
+      expect(await read(workspaceId)).not.toHaveProperty('missingScopes');
+    });
+
+    it('names no missing scope for a disconnected installation', async () => {
+      const workspaceId = await installWithout();
+      await scoped(() => storage.disconnect(workspaceId));
+      app = { ...app!, nativeSessions: true };
+      const workspace = await read(workspaceId);
+      expect(workspace.status).toBe('disconnected');
+      expect(workspace).not.toHaveProperty('missingScopes');
+    });
+  });
+
   it('rejects org-wide or rotating grants rather than installing a credential it cannot maintain', async () => {
     const { flow } = await start();
     request.mockImplementationOnce(
@@ -371,6 +447,7 @@ describe('Slack workspace installation', () => {
         clientBaseUrl: 'https://client.example/librechat',
         settings: async () => ({
           configured: Boolean(app),
+          nativeSessions: app?.nativeSessions ?? false,
           appId: app?.appId,
           pageSize: 50,
           maxBotManagers: 50,

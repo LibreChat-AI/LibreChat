@@ -159,7 +159,7 @@ export function createSlackWorkspaceStorage(
               ...(!change.$inc && { writes: 0 }),
             },
           },
-          { upsert: true, new: true },
+          { upsert: true, returnDocument: 'after' },
         )
         .lean();
     try {
@@ -302,7 +302,7 @@ export function createSlackWorkspaceStorage(
         .findOneAndUpdate(
           { ...app, revision: expectedRevision },
           { $set: { revision: fence }, $inc: { writes: 1 } },
-          { new: true },
+          { returnDocument: 'after' },
         )
         .lean();
       if (!fenced) return 'conflict';
@@ -361,7 +361,7 @@ export function createSlackWorkspaceStorage(
             callbackId: { $exists: false },
           },
           { $set: { callbackId } },
-          { new: true },
+          { returnDocument: 'after' },
         )
         .select('+stateHash')
         .lean();
@@ -485,7 +485,7 @@ export function createSlackWorkspaceStorage(
               .findOneAndUpdate(
                 { ...own, status: 'disconnected' },
                 { $set: { status: 'active', encryptedBotToken } },
-                { new: true },
+                { returnDocument: 'after' },
               )
               .lean();
             if (!installed) continue;

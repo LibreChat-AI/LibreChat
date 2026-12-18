@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { stripedColumn } from './stripes';
 import { niceMaximum } from './scale';
 import { cn } from '~/utils';
 
@@ -22,10 +23,16 @@ export interface BarChartProps {
   format: (value: number) => string;
   /** The short value, for the axis. */
   axisFormat: (value: number) => string;
+  striped?: boolean;
   className?: string;
 }
 
-const toneFill = { primary: 'bg-series-1', muted: 'bg-border-medium' } as const;
+const toneFill = (tone: BarSeries['tone'], striped?: boolean) => {
+  if (tone === 'primary') {
+    return 'bg-series-1';
+  }
+  return striped ? 'bg-text-tertiary' : 'bg-border-medium';
+};
 
 /**
  * Columns on a shared zero baseline, one group per category with the comparison series
@@ -40,6 +47,7 @@ export const BarChart: React.FC<BarChartProps> = ({
   label,
   format,
   axisFormat,
+  striped,
   className,
 }) => {
   const tooltipId = React.useId();
@@ -168,7 +176,12 @@ export const BarChart: React.FC<BarChartProps> = ({
                       key={item.id}
                       className={cn(
                         'w-full max-w-4 rounded-t-sm transition-opacity duration-150 motion-reduce:transition-none',
-                        toneFill[item.tone],
+                        striped
+                          ? cn(
+                              stripedColumn,
+                              item.tone === 'primary' ? 'text-series-1' : 'text-text-tertiary',
+                            )
+                          : toneFill(item.tone),
                         active != null && active !== index && 'opacity-40',
                       )}
                       style={{
@@ -213,7 +226,7 @@ export const BarChart: React.FC<BarChartProps> = ({
                   <div key={item.id} className="flex items-center gap-2">
                     <span
                       aria-hidden="true"
-                      className={cn('size-2 rounded-xs', toneFill[item.tone])}
+                      className={cn('size-2 rounded-xs', toneFill(item.tone, striped))}
                     />
                     <span className="text-text-secondary flex-1 whitespace-nowrap">
                       {item.label}
@@ -266,13 +279,17 @@ export const BarChart: React.FC<BarChartProps> = ({
 };
 
 /** The key for a bar series, set beside a chart's title. */
-export const BarLegend: React.FC<{ series: Pick<BarSeries, 'id' | 'label' | 'tone'>[] }> = ({
-  series,
-}) => (
+export const BarLegend: React.FC<{
+  striped?: boolean;
+  series: Pick<BarSeries, 'id' | 'label' | 'tone'>[];
+}> = ({ series, striped }) => (
   <ul className="flex items-center gap-3 text-xs">
     {series.map((item) => (
       <li key={item.id} className="text-text-secondary flex items-center gap-1.5">
-        <span aria-hidden="true" className={cn('size-2 rounded-xs', toneFill[item.tone])} />
+        <span
+          aria-hidden="true"
+          className={cn('size-2 rounded-xs', toneFill(item.tone, striped))}
+        />
         {item.label}
       </li>
     ))}

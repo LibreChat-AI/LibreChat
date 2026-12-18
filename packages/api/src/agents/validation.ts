@@ -408,22 +408,40 @@ export const agentUpdateSchema: z.ZodObject<
   model: z.string().min(1).nullable().optional(),
 });
 
+/** Logs a violation against the caller of a request; it may store a ban and end the sessions. */
+export type ViolationLogger = (
+  req: LooseRequest,
+  res: Response,
+  type: string,
+  details: Record<string, unknown>,
+  score?: number | string,
+) => Promise<void>;
+
+/** Records a violation for the caller of a run. The route binds it over its own request. */
+export type ReportViolation = (
+  type: string,
+  details: Record<string, unknown>,
+  score?: number | string,
+) => Promise<void>;
+
+/** Binds a violation logger to the request it was found in, so a run needs neither. */
+export function bindViolationReporter(
+  req: LooseRequest,
+  res: Response,
+  logViolation: ViolationLogger,
+): ReportViolation {
+  return (type, details, score) => logViolation(req, res, type, details, score);
+}
+
 export interface ValidateAgentModelParams {
-  req: LooseRequest;
-  res: Response;
+  config?: AppConfig | null;
   agent: Agent;
   /**
    * Loads the model catalog entry for an endpoint. Only the agent's own provider is requested,
    * so a request never loads the model lists of endpoints none of its agents use.
    */
   getEndpointModels: (endpoint: string) => Promise<TModelsConfig>;
-  logViolation?: (
-    req: LooseRequest,
-    res: Response,
-    type: string,
-    errorMessage: Record<string, unknown>,
-    score?: number | string,
-  ) => Promise<void>;
+  reportViolation?: ReportViolation;
 }
 
 interface ValidateAgentModelResult {
@@ -444,19 +462,13 @@ interface ValidateAgentModelResult {
 export async function validateAgentModel(
   params: ValidateAgentModelParams,
 ): Promise<ValidateAgentModelResult> {
-  const { req, res, agent, getEndpointModels, logViolation } = params;
+  const { config, agent, getEndpointModels, reportViolation } = params;
   return checkAgentModel(agent, getEndpointModels, {
-    config: req.config,
+    config,
     onMismatch: async () => {
       const { ILLEGAL_MODEL_REQ_SCORE: score = 1 } = process.env ?? {};
       const type = ViolationTypes.ILLEGAL_MODEL_REQUEST;
-      await logViolation?.(
-        req,
-        res,
-        type,
-        { type, model: agent.model, endpoint: agent.provider },
-        score,
-      );
+      await reportViolation?.(type, { type, model: agent.model, endpoint: agent.provider }, score);
     },
   });
 }

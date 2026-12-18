@@ -16,6 +16,7 @@ jest.mock('@librechat/data-schemas', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  bindViolationReporter: jest.requireActual('@librechat/api').bindViolationReporter,
   rejectClientOrigin: jest.requireActual('@librechat/api').rejectClientOrigin,
   createKeyRunResume: jest.requireActual('@librechat/api').createKeyRunResume,
   rejectSessionBudgetModeration: jest.requireActual('@librechat/api').rejectSessionBudgetModeration,

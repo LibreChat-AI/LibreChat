@@ -11,13 +11,21 @@ import Page from '../Page';
 /** Only the requests are replaced; the module's exports cannot be spied on. */
 jest.mock('librechat-data-provider', () => {
   const actual = jest.requireActual('librechat-data-provider');
-  const replaced = { getArtifact: jest.fn(), getArtifactAddress: jest.fn() };
+  const replaced = {
+    getArtifact: jest.fn(),
+    deleteArtifact: jest.fn(),
+    getArtifactAddress: jest.fn(),
+  };
   return { ...actual, dataService: { ...actual.dataService, ...replaced } };
 });
 /** The address is loaded by a frame, which `Viewer.test.tsx` covers. */
 jest.mock('../Frame', () => ({
   __esModule: true,
   default: ({ url }: FrameProps) => <div data-testid="frame">{url}</div>,
+}));
+jest.mock('~/hooks/Sharing/useShareScopes', () => ({
+  __esModule: true,
+  default: () => ({ canShare: true }),
 }));
 jest.mock('~/components/Sharing', () => ({ GenericGrantAccessDialog: () => null }));
 const mockToast = jest.fn();
@@ -149,4 +157,47 @@ it.each([
   expect(document.title).toBe('Artifact');
   expect(screen.queryByRole('button', { name: 'Copy link' })).not.toBeInTheDocument();
   expect(view).toHaveBeenCalledTimes(1);
+});
+
+describe('for someone who manages artifacts and was not given this one', () => {
+  const known = jest.mocked(dataService.getArtifact);
+  beforeEach(() => {
+    permissions = 0;
+    view.mockRejectedValue(refusal(404, { error: { code: 'not_found' } }));
+    known.mockResolvedValue({ artifact: answer(3).artifact, version: null, owner: 'Ben' });
+  });
+
+  it('shows the title, who made it and what they can do, and nothing of the content', async () => {
+    open();
+    expect(await screen.findByRole('heading', { name: 'Garden report' })).toBeInTheDocument();
+    expect(screen.getByText('Made by Ben')).toBeInTheDocument();
+    expect(document.title).toBe('Garden report');
+    expect(screen.queryByTestId('frame')).not.toBeInTheDocument();
+    await press('Options for Garden report');
+    const items = await screen.findAllByRole('menuitem');
+    expect(items.map(({ textContent }) => textContent)).toEqual(['Archive', 'Delete']);
+  });
+
+  it('says after deleting it that it does not exist', async () => {
+    open();
+    await userEvent.click(await screen.findByRole('button', { name: 'Options for Garden report' }));
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Delete' }));
+    known.mockRejectedValue(refusal(404, { error: { code: 'not_found' } }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Delete' }));
+    expect(await screen.findByText(/^This artifact does not exist/)).toBeInTheDocument();
+    expect(dataService.deleteArtifact).toHaveBeenCalledWith('one');
+  });
+});
+
+it('has the actions of the library next to the others', async () => {
+  permissions = PermissionBits.VIEW | PermissionBits.EDIT | PermissionBits.DELETE;
+  open();
+  await screen.findByTestId('frame');
+  await press('Options for Garden report');
+  const items = await screen.findAllByRole('menuitem');
+  expect(items.map(({ textContent }) => textContent)).toEqual([
+    'Edit details',
+    'Archive',
+    'Delete',
+  ]);
 });

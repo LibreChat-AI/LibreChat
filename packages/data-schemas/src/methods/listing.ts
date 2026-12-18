@@ -676,7 +676,7 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
           ...(params.notes ? { 'review.notes': params.notes } : {}),
         },
       },
-      { new: true },
+      { returnDocument: 'after' },
     ).lean<VersionRow>();
     /**
      * A version already approved whose listing never moved to it (the request died between the
@@ -702,7 +702,7 @@ export function createListingMethods(mongoose: typeof import('mongoose')): Listi
             ...(params.notes ? { 'review.notes': params.notes } : {}),
           },
         },
-        { new: true },
+        { returnDocument: 'after' },
       ).lean<VersionRow>());
     if (!version) {
       return { ok: false, code: 'version_not_pending' };

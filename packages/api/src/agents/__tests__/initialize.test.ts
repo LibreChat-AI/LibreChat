@@ -714,7 +714,7 @@ describe('initializeAgent: ChatProject context', () => {
       {
         getAgent: jest.fn().mockResolvedValue(agent),
         checkPermission: jest.fn().mockResolvedValue(true),
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: projectDb,
         validateAgentModel: jest.fn().mockResolvedValue({ isValid: true }),
       },
@@ -785,7 +785,7 @@ describe('initializeAgent: ChatProject context', () => {
       {
         getAgent: jest.fn().mockResolvedValue(agent),
         checkPermission: jest.fn().mockResolvedValue(true),
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: projectDb,
         validateAgentModel: jest.fn().mockResolvedValue({ isValid: true }),
       },

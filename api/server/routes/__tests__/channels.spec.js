@@ -52,9 +52,17 @@ jest.mock('~/server/services/Channels', () => {
   ];
   return {
     ...Object.fromEntries(
-      ['list', 'create', 'manifest', 'update', 'remove', 'bundle', 'getThread', 'putThread'].map(
-        (name) => [name, handler(name)],
-      ),
+      [
+        'list',
+        'create',
+        'manifest',
+        'update',
+        'remove',
+        'bundle',
+        'started',
+        'getThread',
+        'putThread',
+      ].map((name) => [name, handler(name)]),
     ),
     runs: Object.fromEntries(names.map((name) => [name, handler(name)])),
     identityHandlers: Object.fromEntries(
@@ -134,6 +142,15 @@ it.each([
 ])('routes %s /runs%s to the guarded %s handler', async (method, suffix, handler) => {
   const result = await request(app)[method](`/channels/service/channel/runs${suffix}`).expect(200);
   expect(result.body).toEqual({ handler });
+});
+
+it('mounts the bound gateway bundle and its start report', async () => {
+  const bundle = await request(app).get('/channels/service/slack/tenant/channel').expect(200);
+  expect(bundle.body).toEqual({ handler: 'bundle' });
+  const started = await request(app)
+    .post('/channels/service/slack/tenant/channel/started')
+    .expect(200);
+  expect(started.body).toEqual({ handler: 'started' });
 });
 
 it('mounts feedback and service-side actor confirmation separately', async () => {

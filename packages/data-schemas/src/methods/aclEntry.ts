@@ -14,6 +14,7 @@ import type {
   UpdateQuery,
   QueryFilter,
   DeleteResult,
+  QueryOptions,
   Model,
 } from 'mongoose';
 import type { IAclEntry } from '~/types';
@@ -555,9 +556,9 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
 
     const options = {
       upsert: true,
-      new: true,
+      returnDocument: 'after',
       ...(session ? { session } : {}),
-    };
+    } satisfies QueryOptions;
 
     try {
       return await AclEntry.findOneAndUpdate<IAclEntry>(query, update, options).exec();

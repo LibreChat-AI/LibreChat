@@ -224,7 +224,7 @@ export function createDiscordGuildStorage(db: typeof import('mongoose')) {
             $max: { credentialEpoch: app.credentialEpoch },
             $unset: { pendingUntil: '', ...(!command.icon && { icon: '' }) },
           },
-          { new: true },
+          { returnDocument: 'after' },
         )
         .lean();
       const result =
@@ -314,7 +314,7 @@ export function createDiscordGuildStorage(db: typeof import('mongoose')) {
         .findOneAndUpdate(
           { ...key, state: 'active', revision: expectedRevision },
           { $set: { state: 'disconnected', revision: operationId } },
-          { new: true },
+          { returnDocument: 'after' },
         )
         .lean();
       const row =

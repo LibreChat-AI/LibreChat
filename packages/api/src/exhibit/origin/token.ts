@@ -14,16 +14,34 @@ const CIPHER = 'aes-256-ctr';
 const IV_BYTES = 16;
 const KEY_LABEL = 'librechat:exhibit:view:v2';
 
-/** What a view address allows: one person reads one version of one artifact. */
-export interface ViewGrant {
-  /** Who the address was made for. Whether that person may still read it is asked again. */
-  userId: string;
-  /** What `credentialsOf` said for that person. A new password ends the address. */
-  credentials: number;
+/** Marks the content of an address for a public link. Servers that do not know it refuse it. */
+const LINK_MARK = 'link';
+
+interface VersionGrant {
   artifactId: string;
   version: number;
   tenantId?: string;
 }
+
+/** What a view address allows: one person reads one version of one artifact. */
+export interface PersonGrant extends VersionGrant {
+  /** Who the address was made for. Whether that person may still read it is asked again. */
+  userId: string;
+  /** What `credentialsOf` said for that person. A new password ends the address. */
+  credentials: number;
+}
+
+/** Or whoever opens a public link reads the version that the link showed them. */
+export interface LinkGrant extends VersionGrant {
+  /** Whether the link still works, and for this version, is asked again. */
+  linkId: string;
+  /** The state of the link that the address was made from. */
+  revision: number;
+  /** Whether the link followed the live version then, or named this one. */
+  newest: boolean;
+}
+
+export type ViewGrant = PersonGrant | LinkGrant;
 
 export interface SignedView {
   token: string;
@@ -41,40 +59,81 @@ interface Keys {
   mac: Buffer;
 }
 
-function parseGrant(payload: Buffer): (ViewGrant & { expires: number }) | undefined {
-  const value: unknown = JSON.parse(payload.toString('utf8'));
-  if (!Array.isArray(value)) {
-    return undefined;
-  }
-  const [artifactId, version, expires, tenantId, userId, credentials]: unknown[] = value;
+interface Opened {
+  grant: ViewGrant;
+  expires: number;
+}
+
+const contentOf = (grant: ViewGrant, expires: number): unknown[] => {
+  const { artifactId, version, tenantId = null } = grant;
+  return 'linkId' in grant
+    ? [
+        LINK_MARK,
+        grant.linkId,
+        grant.revision,
+        grant.newest,
+        artifactId,
+        version,
+        expires,
+        tenantId,
+      ]
+    : [artifactId, version, expires, tenantId, grant.userId, grant.credentials];
+};
+
+function parseVersion(value: unknown[]): { to: VersionGrant; expires: number } | undefined {
+  const [artifactId, version, expires, tenantId] = value;
   if (
     typeof artifactId !== 'string' ||
     typeof version !== 'number' ||
     typeof expires !== 'number' ||
-    typeof userId !== 'string' ||
-    typeof credentials !== 'number' ||
     (tenantId !== null && typeof tenantId !== 'string')
   ) {
     return undefined;
   }
-  return {
-    userId,
-    credentials,
-    artifactId,
-    version,
-    expires,
-    ...(tenantId !== null && { tenantId }),
-  };
+  return { to: { artifactId, version, ...(tenantId !== null && { tenantId }) }, expires };
+}
+
+function parseLinkGrant([, linkId, revision, newest, ...rest]: unknown[]): Opened | undefined {
+  const shown = parseVersion(rest);
+  if (
+    !shown ||
+    typeof linkId !== 'string' ||
+    typeof revision !== 'number' ||
+    typeof newest !== 'boolean'
+  ) {
+    return undefined;
+  }
+  return { grant: { linkId, revision, newest, ...shown.to }, expires: shown.expires };
+}
+
+function parsePersonGrant(value: unknown[]): Opened | undefined {
+  const shown = parseVersion(value);
+  const [userId, credentials] = value.slice(4);
+  if (!shown || typeof userId !== 'string' || typeof credentials !== 'number') {
+    return undefined;
+  }
+  return { grant: { userId, credentials, ...shown.to }, expires: shown.expires };
+}
+
+function parseContent(payload: Buffer): Opened | undefined {
+  const value: unknown = JSON.parse(payload.toString('utf8'));
+  if (!Array.isArray(value)) {
+    return undefined;
+  }
+  /** The second place of the other form is a number, whatever the artifact is called. */
+  const isLink = value[0] === LINK_MARK && typeof value[1] === 'string';
+  return isLink ? parseLinkGrant(value) : parsePersonGrant(value);
 }
 
 /**
  * Signs the addresses that artifact content is loaded from. The frame that loads it has no
- * session, so the address says who it was made for. Nothing is stored: every replica derives the
- * same keys.
+ * session, so the address says which person or link it was made for. Nothing is stored: every
+ * replica derives the same keys.
  *
- * The artifact can read its own address and must not learn who looks at it, so the content is
- * encrypted. The signature of the plain text is also the start value of the encryption (as in
- * SIV, RFC 5297): the same content gives the same address and no start value is used for two.
+ * The artifact can read its own address and must not learn who looks at it, or which link was
+ * opened, so the content is encrypted. The signature of the plain text is also the start value of
+ * the encryption (as in SIV, RFC 5297): the same content gives the same address and no start value
+ * is used for two.
  *
  * The expiry is rounded up to an hour and one more is added. Addresses handed out within the
  * same hour are therefore identical, which lets the browser reuse what it has cached.
@@ -104,11 +163,9 @@ export function createViewTokens(secrets: {
   };
 
   return {
-    sign({ userId, credentials, artifactId, version, tenantId }, now = Date.now()) {
+    sign(grant, now = Date.now()) {
       const expires = (Math.ceil(now / HOUR_MS) + 1) * HOUR_MS;
-      const payload = Buffer.from(
-        JSON.stringify([artifactId, version, expires, tenantId ?? null, userId, credentials]),
-      );
+      const payload = Buffer.from(JSON.stringify(contentOf(grant, expires)));
       const seal = sealOf(signer, payload);
       const cipher = createCipheriv(CIPHER, signer.cipher, seal.subarray(0, IV_BYTES));
       const sealed = Buffer.concat([cipher.update(payload), cipher.final()]);
@@ -127,12 +184,8 @@ export function createViewTokens(secrets: {
       const payload = keys
         .map((key) => ({ key, text: open(key, sealed, seal) }))
         .find(({ key, text }) => timingSafeEqual(sealOf(key, text), seal))?.text;
-      const grant = payload && parseGrant(payload);
-      if (!grant || grant.expires <= now) {
-        return undefined;
-      }
-      const { expires: _expires, ...rest } = grant;
-      return rest;
+      const opened = payload && parseContent(payload);
+      return opened && opened.expires > now ? opened.grant : undefined;
     },
   };
 }

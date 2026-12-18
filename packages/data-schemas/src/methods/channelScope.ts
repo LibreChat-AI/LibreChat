@@ -214,7 +214,7 @@ export async function retireAgentChannel(
           $unset: { encryptedBotToken: '', encryptedSigningSecret: '' },
         }),
       },
-      { new: true },
+      { returnDocument: 'after' },
     )
     .select('+encryptedBotToken +encryptedSigningSecret')
     .lean();
