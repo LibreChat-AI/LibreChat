@@ -1,50 +1,10 @@
 import type { ChatToolsRun, ChatToolsDeps, ChatToolContext } from './tools';
-import type { ChatRunFileBindings } from '~/agents/files/binding';
-import type { RunFileSession } from '~/agents/files/session';
 import type { ToolEndCallbackData } from '~/agents/handlers';
 import type { InitializedAgent } from '~/agents/initialize';
 import type { TurnScope } from '~/agents/scope';
 import { user, config, makeAgent, makeConfig } from './__tests__/helpers/agents';
+import { makeRunFiles } from './__tests__/helpers/host';
 import { createChatTools } from './tools';
-
-function makeSession(): RunFileSession {
-  return {
-    activate: jest.fn(),
-    prepare: jest.fn(),
-    complete: jest.fn(),
-    list: jest.fn(),
-    capture: jest.fn(),
-    withCodeExecution: (_agentId, _context, _signal, execute) => execute(),
-    publish: jest.fn(),
-    prepareTools: jest.fn(),
-    actorFor: jest.fn(),
-    close: jest.fn(),
-    isActive: () => false,
-  };
-}
-
-function makeRunFiles(contexts: Map<string, ChatToolContext>) {
-  const wrapped = jest.fn(async () => undefined);
-  const deliverToolEnd = jest.fn<
-    ReturnType<ChatRunFileBindings['deliverToolEnd']>,
-    Parameters<ChatRunFileBindings['deliverToolEnd']>
-  >(async () => undefined);
-  const wrapProvision = jest.fn<
-    ReturnType<ChatRunFileBindings['wrapProvision']>,
-    Parameters<ChatRunFileBindings['wrapProvision']>
-  >(() => wrapped);
-  const bindings: ChatRunFileBindings = {
-    session: makeSession(),
-    getContext: (agentId) => contexts.get(agentId),
-    provision: jest.fn(),
-    provisionPrepared: jest.fn(),
-    deliverToolEnd,
-    getCodeExecutionContext: () => undefined,
-    wrapProvision,
-    wrapToolEnd: (fallback) => fallback,
-  };
-  return { bindings, wrapped, deliverToolEnd, wrapProvision };
-}
 
 const toolEndData: ToolEndCallbackData = {
   output: { name: 'execute_code', tool_call_id: 'call-1', content: 'done' },
