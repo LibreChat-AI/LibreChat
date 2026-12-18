@@ -464,6 +464,34 @@ describe('durable Slack ingress', () => {
     expect(slack).toHaveBeenCalledTimes(1);
   });
 
+  test.each([
+    ['the message', { message: { thread_ts: '1793000000.000001' } }, 'r1'],
+    ['its container', { container: { channel_id: 'C1', thread_ts: '1793000000.000001' } }, 'r1'],
+    ['the message, for a stale button', { message: { thread_ts: '1793000000.000001' } }, 'old'],
+  ])('answers a Stop in the thread named by %s', async (_source, where, revision) => {
+    const { app, backend, slack } = setup();
+    backend.mockImplementation(async (url) =>
+      json(String(url).includes('/service/slack/') ? bundle : { cancellationRequested: true }),
+    );
+    const value = JSON.stringify({ runId: 'run', revision });
+    await app.dispatch({ ...callback('channel_run_cancel', value), ...where }, true);
+    const [[url, init]] = slack.mock.calls;
+    expect(String(url)).toContain('chat.postEphemeral');
+    const body = new URLSearchParams(String(init?.body));
+    expect(body.get('thread_ts')).toBe('1793000000.000001');
+    expect(body.get('text')).toContain('this thread');
+  });
+
+  test('answers a button outside a thread in the conversation itself', async () => {
+    const { app, slack } = setup();
+    await app.dispatch(
+      callback('channel_run_cancel', JSON.stringify({ runId: 'run', revision: 'old' })),
+      true,
+    );
+    const body = new URLSearchParams(String(slack.mock.calls[0][1]?.body));
+    expect(body.has('thread_ts')).toBe(false);
+  });
+
   test('keeps overload unacknowledged rather than queueing memory', async () => {
     const { app, backend } = setup();
     let release: (response: Response) => void = () => {};
