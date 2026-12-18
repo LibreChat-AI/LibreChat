@@ -106,6 +106,7 @@ function metadata(record: SlackWorkspaceRecord): SlackWorkspaceMetadata {
 }
 
 const RETIRED_ACTIVE_APP_INDEX = 'slack_active_app';
+const OWNER_CLAIM_LEASE_MS = 30_000;
 const INDEX_NOT_FOUND = 27;
 const NAMESPACE_NOT_FOUND = 26;
 
@@ -237,16 +238,18 @@ export function createSlackWorkspaceStorage(
   /**
    * Claims single-tenant active ownership of `appId` without MongoDB transactions.
    * Multiple workspaces under the same tenant share this owner fence; another tenant is blocked
-   * until all active workspaces under the current owner disconnect.
+   * until all active workspaces under the current owner disconnect or a crashed claim expires.
    */
   async function claimAppOwner(
     appId: string,
-    tenantId?: string,
+    tenantId: string | undefined,
+    now: Date,
   ): Promise<{ kind: 'claimed'; revision: string } | { kind: 'occupied' } | { kind: 'retry' }> {
     const myTenant = tenantId || '_';
     if (await hasForeignActive(appId, tenantId)) return { kind: 'occupied' };
     const existing = await generations.findOne(ownerKey(appId)).read('primary').lean();
     const revision = nanoid();
+    const claimExpiresAt = new Date(now.getTime() + OWNER_CLAIM_LEASE_MS);
     if (!existing) {
       try {
         await generations.create({
@@ -256,6 +259,7 @@ export function createSlackWorkspaceStorage(
           revision,
           writes: 1,
           unchecked: true,
+          claimExpiresAt,
         });
         return { kind: 'claimed', revision };
       } catch (error) {
@@ -267,11 +271,12 @@ export function createSlackWorkspaceStorage(
     if (existing.ownerTenant === myTenant) {
       const updated = await generations.updateOne(
         { ...ownerKey(appId), ownerTenant: myTenant, revision: existing.revision },
-        { $set: { revision, unchecked: true }, $inc: { writes: 1 } },
+        { $set: { revision, unchecked: true, claimExpiresAt }, $inc: { writes: 1 } },
       );
       return updated.matchedCount ? { kind: 'claimed', revision } : { kind: 'retry' };
     }
-    if (existing.unchecked) return { kind: 'occupied' };
+    if (existing.unchecked && (!existing.claimExpiresAt || existing.claimExpiresAt > now))
+      return { kind: 'occupied' };
     const ownerFilter = existing.ownerTenant === '_' ? null : existing.ownerTenant;
     if (
       (await workspaces
@@ -280,8 +285,11 @@ export function createSlackWorkspaceStorage(
     )
       return { kind: 'occupied' };
     const taken = await generations.updateOne(
-      { ...ownerKey(appId), revision: existing.revision, unchecked: { $ne: true } },
-      { $set: { ownerTenant: myTenant, revision, unchecked: true }, $inc: { writes: 1 } },
+      { ...ownerKey(appId), revision: existing.revision },
+      {
+        $set: { ownerTenant: myTenant, revision, unchecked: true, claimExpiresAt },
+        $inc: { writes: 1 },
+      },
     );
     return taken.matchedCount ? { kind: 'claimed', revision } : { kind: 'retry' };
   }
@@ -302,7 +310,8 @@ export function createSlackWorkspaceStorage(
         .exists({ appId, status: 'active', tenantId: tenantFilter })
         .read('primary')) != null
     ) {
-      if (expectedRevision) await generations.updateOne(filter, { $unset: { unchecked: 1 } });
+      if (expectedRevision)
+        await generations.updateOne(filter, { $unset: { unchecked: 1, claimExpiresAt: 1 } });
       return;
     }
     await generations.deleteOne(filter);
@@ -315,7 +324,7 @@ export function createSlackWorkspaceStorage(
   ): Promise<void> {
     await generations.updateOne(
       { ...ownerKey(appId), ownerTenant: myTenant, revision: expectedRevision },
-      { $unset: { unchecked: 1 } },
+      { $unset: { unchecked: 1, claimExpiresAt: 1 } },
     );
   }
 
@@ -323,14 +332,20 @@ export function createSlackWorkspaceStorage(
     async appInUse(appId, workspaceId) {
       const tenantId = tenant();
       const myTenant = tenantId || '_';
+      const now = new Date();
       return runAsSystem(async () => {
         if (await hasForeignActive(appId, tenantId, workspaceId)) return true;
         const owner = await generations
           .findOne(ownerKey(appId))
-          .select({ ownerTenant: 1, unchecked: 1 })
+          .select({ ownerTenant: 1, unchecked: 1, claimExpiresAt: 1 })
           .read('primary')
           .lean();
-        return Boolean(owner && owner.ownerTenant !== myTenant && owner.unchecked);
+        return Boolean(
+          owner &&
+            owner.ownerTenant !== myTenant &&
+            owner.unchecked &&
+            (!owner.claimExpiresAt || owner.claimExpiresAt > now),
+        );
       });
     },
     botManagers: botAccess.read,
@@ -540,7 +555,7 @@ export function createSlackWorkspaceStorage(
             )
               return fail('workspace_changed');
           }
-          const ownership = await claimAppOwner(appId, tenantId);
+          const ownership = await claimAppOwner(appId, tenantId, now);
           if (ownership.kind === 'retry') continue;
           if (ownership.kind === 'occupied') return fail('workspace_in_use');
           ownerRevision = ownership.revision;
@@ -632,8 +647,28 @@ export function createSlackWorkspaceStorage(
                 .read('primary')
                 .lean(),
             ]);
-            if (foreignAfter || currentOwner?.ownerTenant !== myTenant)
+            if (foreignAfter || (currentOwner && currentOwner.ownerTenant !== myTenant))
               return refuse('workspace_in_use');
+            if (!currentOwner) {
+              try {
+                await generations.create({
+                  partition: SLACK_APP_OWNER_PARTITION,
+                  appId,
+                  ownerTenant: myTenant,
+                  revision: ownerRevision,
+                  writes: 1,
+                });
+              } catch (error) {
+                if (error instanceof mongoose.mongo.MongoServerError && error.code === 11000) {
+                  const raced = await generations
+                    .findOne(ownerKey(appId))
+                    .select({ ownerTenant: 1 })
+                    .read('primary')
+                    .lean();
+                  if (raced?.ownerTenant !== myTenant) return refuse('workspace_in_use');
+                } else throw error;
+              }
+            }
             await confirmAppOwner(appId, myTenant, ownerRevision);
             await settleBotManagers(mongoose, installed._id);
             return { ok: true, workspace: metadata(installed) };

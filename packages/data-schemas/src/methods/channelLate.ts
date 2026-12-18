@@ -78,6 +78,7 @@ export async function eraseLateConnections(
   const workspaces = createSlackWorkspaceModel(mongoose);
   const generations = createSlackInstallGenerationModel(mongoose);
   const late = { unchecked: true };
+  const now = new Date();
   const [created, linked, routed, issued, managed, owners] = await Promise.all([
     channels.find(late).limit(limit).read('primary').lean(),
     identities.find(late).limit(limit).read('primary').lean(),
@@ -85,7 +86,11 @@ export async function eraseLateConnections(
     keys.find(late).limit(limit).read('primary').lean(),
     workspaces.find(late).limit(limit).read('primary').lean(),
     generations
-      .find({ partition: SLACK_APP_OWNER_PARTITION, unchecked: true })
+      .find({
+        partition: SLACK_APP_OWNER_PARTITION,
+        unchecked: true,
+        $or: [{ claimExpiresAt: { $exists: false } }, { claimExpiresAt: { $lte: now } }],
+      })
       .limit(limit)
       .read('primary')
       .lean(),
@@ -121,7 +126,11 @@ export async function eraseLateConnections(
     const active = await workspaces
       .exists({ appId, tenantId: tenantFilter, status: 'active' })
       .read('primary');
-    if (active) await generations.updateOne({ _id, revision }, checked);
+    if (active)
+      await generations.updateOne(
+        { _id, revision },
+        { $unset: { unchecked: 1, claimExpiresAt: 1 } },
+      );
     else await generations.deleteOne({ _id, revision, unchecked: true });
   }
   return [created, linked, routed, issued, managed, owners].some((rows) => rows.length === limit);

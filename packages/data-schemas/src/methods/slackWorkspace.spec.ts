@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import type { SlackWorkspaceStorage } from './slackWorkspace';
 import {
+  SLACK_APP_OWNER_PARTITION,
   createSlackWorkspaceModel,
   createSlackInstallModel,
   createSlackInstallGenerationModel,
@@ -10,6 +11,7 @@ import { tenantStorage, runAsSystem } from '~/config/tenantContext';
 import { eraseChannelPersistenceForUser } from './channelErasure';
 import { createSlackWorkspaceStorage } from './slackWorkspace';
 import { closeResponseScopes } from './responseScope';
+import { eraseLateConnections } from './channelLate';
 
 jest.mock('~/config/winston', () => ({
   debug: jest.fn(),
@@ -735,5 +737,40 @@ describe('organization-owned Slack workspaces', () => {
     expect(route).not.toHaveProperty('encryptedBotToken');
     const raw = await runAsSystem(async () => createSlackWorkspaceModel(db).findOne({}).lean());
     expect(raw).not.toHaveProperty('encryptedBotToken');
+  });
+
+  it('preserves live owner claims during cleanup and sweeps expired abandoned claims', async () => {
+    const generations = createSlackInstallGenerationModel(db);
+    await runAsSystem(async () => {
+      await generations.create({
+        partition: SLACK_APP_OWNER_PARTITION,
+        appId: 'A123',
+        ownerTenant: 'org-a',
+        revision: 'live-rev',
+        writes: 1,
+        unchecked: true,
+        claimExpiresAt: new Date(Date.now() + 30_000),
+      });
+      expect(await eraseLateConnections(db, 10)).toBe(false);
+      expect(
+        await generations.findOne({ partition: SLACK_APP_OWNER_PARTITION, appId: 'A123' }).lean(),
+      ).toMatchObject({ ownerTenant: 'org-a', revision: 'live-rev', unchecked: true });
+    });
+    expect(await scoped('org-b', () => store.appInUse('A123'))).toBe(true);
+    await runAsSystem(async () => {
+      await generations.updateOne(
+        { partition: SLACK_APP_OWNER_PARTITION, appId: 'A123' },
+        { $set: { claimExpiresAt: new Date(Date.now() - 1000) } },
+      );
+      expect(await eraseLateConnections(db, 10)).toBe(false);
+      expect(
+        await generations.findOne({ partition: SLACK_APP_OWNER_PARTITION, appId: 'A123' }).lean(),
+      ).toBeNull();
+    });
+    expect(await scoped('org-b', () => store.appInUse('A123'))).toBe(false);
+    await scoped('org-b', async () => {
+      await start('after-expired-claim');
+      expect((await finish('after-expired-claim', 'TSECOND')).ok).toBe(true);
+    });
   });
 });
