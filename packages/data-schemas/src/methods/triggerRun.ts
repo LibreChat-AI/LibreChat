@@ -1375,7 +1375,7 @@ export function createTriggerRuns(mongoose: typeof import('mongoose')): TriggerR
       };
       const options = (
         provider
-          ? { returnDocument: 'after', writeConcern: { w: 'majority' as const, j: true } }
+          ? { returnDocument: 'after', writeConcern: { w: 'majority', j: true } }
           : { returnDocument: 'after' }
       ) satisfies QueryOptions;
       let row = await Run()
