@@ -788,11 +788,6 @@ export type TPptxMetafileConfig = z.infer<typeof pptxMetafileConfigSchema>;
 export const pdfPageCountSchema = z.object({
   timeoutMs: z.number().int().min(250).max(10_000).default(3_000),
   maxMemoryMiB: z.number().int().min(128).max(384).default(256),
-  /**
-   * The most PDF pages one request may carry, below any limit of the provider itself. Earlier
-   * PDFs past it are left out of the request, newest kept first.
-   */
-  maxPagesPerRequest: z.number().int().positive().optional(),
 });
 
 export type PdfPageCountConfig = z.input<typeof pdfPageCountSchema>;

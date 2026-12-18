@@ -9,6 +9,7 @@ import {
   DocumentPageLimitError,
 } from './pages';
 import { getUserFacingGenerationError } from '~/agents/failures/terminal';
+import { countFormattedMessageTokens } from '~/agents/client';
 import { pdfPages } from '~/files/validation';
 
 const SMALL = 'claude-3-haiku-20240307';
@@ -33,10 +34,21 @@ describe('documentPageLimit', () => {
     expect(documentPageLimit([{ provider: Providers.OPENAI, model: 'gpt-4o' }])).toBeUndefined();
   });
 
-  it('lowers the limit to the configured one, never raises it', () => {
-    expect(documentPageLimit([claude(SMALL)], 40)).toBe(40);
-    expect(documentPageLimit([claude(SMALL)], 400)).toBe(100);
-    expect(documentPageLimit([{ provider: Providers.OPENAI }], 40)).toBe(40);
+  it('gives Claude on Vertex AI its own limit, and Bedrock none', () => {
+    expect(documentPageLimit([claude('claude-opus-5-5@20260901')])).toBe(600);
+    expect(documentPageLimit([claude('claude-3-haiku@20240307')])).toBe(100);
+    const bedrock = { provider: Providers.BEDROCK, model: 'us.anthropic.claude-opus-5-5' };
+    expect(documentPageLimit([bedrock])).toBeUndefined();
+  });
+
+  it('reads the runtime model before the saved one, as the encoder does', () => {
+    const agent = (saved: string, runtime: string): DocumentRecipient => ({
+      provider: Providers.ANTHROPIC,
+      model: saved,
+      model_parameters: { model: runtime },
+    });
+    expect(documentPageLimit([agent(SMALL, LARGE)])).toBe(600);
+    expect(documentPageLimit([agent(LARGE, SMALL)])).toBe(100);
   });
 
   it('counts a subagent that may read the documents', () => {
@@ -107,12 +119,49 @@ describe('limitDocumentPages', () => {
 });
 
 describe('limitRequestPages', () => {
-  it('reads the configured limit from the file config', () => {
-    const messages = [{ content: [pdf('old.pdf', 10)] }, { content: [pdf('new.pdf', 10)] }];
-    limitRequestPages(messages, [{ provider: Providers.OPENAI }], {
-      pdfPageCount: { timeoutMs: 3000, maxMemoryMiB: 256, maxPagesPerRequest: 15 },
-    });
-    expect(messages[0].content).toEqual([note('old.pdf')]);
+  it('lets a turn with no attachment through once earlier PDFs together pass the limit', () => {
+    const messages = [
+      { content: [pdf('first.pdf', 60), text('Read this')] },
+      { content: [text('Done')] },
+      { content: [pdf('second.pdf', 30), text('And this')] },
+      { content: [text('Done')] },
+      { content: [pdf('third.pdf', 50), text('And this one')] },
+      { content: [text('Done')] },
+      { content: [text('Compare them')] },
+    ];
+    expect(() =>
+      limitRequestPages(messages, [{ provider: Providers.ANTHROPIC, model: SMALL }]),
+    ).not.toThrow();
+    expect(messages.map(({ content }) => content)).toEqual([
+      [note('first.pdf'), text('Read this')],
+      [text('Done')],
+      [pdf('second.pdf', 30), text('And this')],
+      [text('Done')],
+      [pdf('third.pdf', 50), text('And this one')],
+      [text('Done')],
+      [text('Compare them')],
+    ]);
+  });
+
+  it('leaves a request to a provider without a page limit as it is', () => {
+    const content = [pdf('a.pdf', 400)];
+    const messages = [{ content }, { content: [pdf('b.pdf', 400)] }];
+    limitRequestPages(messages, [{ provider: Providers.OPENAI, model: 'gpt-4o' }]);
+    expect(messages[0].content).toBe(content);
+  });
+});
+
+describe('history pruning', () => {
+  it('can only over-count: a note costs fewer tokens than the one-page PDF it replaces', () => {
+    const name = 'a'.repeat(250) + '.pdf';
+    for (const encoding of ['claude', 'o200k_base'] as const) {
+      const counted = countFormattedMessageTokens(
+        { role: 'user', content: [pdf(name, 1)] },
+        encoding,
+      );
+      const sent = countFormattedMessageTokens({ role: 'user', content: [note(name)] }, encoding);
+      expect(sent).toBeLessThan(counted);
+    }
   });
 });
 

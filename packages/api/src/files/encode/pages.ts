@@ -1,6 +1,5 @@
 import { Providers } from '@librechat/agents';
 import { ErrorTypes } from 'librechat-data-provider';
-import type { TFileConfig } from 'librechat-data-provider';
 import type { DocumentRecipient, PayloadContentPart } from './document';
 import {
   CONTENT_TRAVERSAL_MAX_DEPTH,
@@ -34,18 +33,16 @@ export class DocumentPageLimitError extends Error {
 }
 
 /**
- * The most PDF pages one request may carry for these agents: the lowest limit among the providers
- * that have one, lowered further by `fileConfig.pdfPageCount.maxPagesPerRequest`. Undefined when
- * neither sets one.
+ * The most PDF pages one request may carry for these agents: the lowest limit among the agents
+ * that may read the documents, subagents included. Claude through the Anthropic endpoint (Vertex
+ * AI included, whose agents keep the Anthropic provider) has one; Bedrock limits each document's
+ * size instead, and other providers set none. Undefined when no agent has a limit.
  */
-export function documentPageLimit(
-  recipients: Iterable<DocumentRecipient>,
-  configured?: number,
-): number | undefined {
-  let limit = configured;
+export function documentPageLimit(recipients: Iterable<DocumentRecipient>): number | undefined {
+  let limit: number | undefined;
   someReachableAgent(recipients, ({ provider, model, model_parameters }) => {
     if (provider === Providers.ANTHROPIC) {
-      const own = getAnthropicPdfPageLimit(model ?? model_parameters?.model ?? undefined);
+      const own = getAnthropicPdfPageLimit(model_parameters?.model ?? model ?? undefined);
       limit = limit == null ? own : Math.min(limit, own);
     }
     return false;
@@ -140,16 +137,12 @@ export function limitDocumentPages(
 }
 
 /**
- * Fits a chat request to the PDF pages its agents' providers accept, and to
- * `fileConfig.pdfPageCount.maxPagesPerRequest`; see {@link limitDocumentPages}.
+ * Fits a chat request to the PDF pages its agents' providers accept; see
+ * {@link limitDocumentPages}.
  */
 export function limitRequestPages(
   messages: Array<{ content?: string | PagedContentPart[] | null }>,
   recipients: Iterable<DocumentRecipient>,
-  fileConfig?: Pick<TFileConfig, 'pdfPageCount'> | null,
 ): void {
-  limitDocumentPages(
-    messages,
-    documentPageLimit(recipients, fileConfig?.pdfPageCount?.maxPagesPerRequest),
-  );
+  limitDocumentPages(messages, documentPageLimit(recipients));
 }

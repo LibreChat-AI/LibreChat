@@ -2807,7 +2807,7 @@ class AgentClient extends BaseClient {
     }
     /** After the steer stamp, which adds replayed steers' documents of its own. */
     dedupeDocumentNames(payload, agentsById.values());
-    limitRequestPages(payload, agentsById.values(), this.options.req?.config?.fileConfig);
+    limitRequestPages(payload, agentsById.values());
     const memoryPayload = history.memory(payload);
     if (memoryPayload != null) {
       /** The memory copy feeds `processMemory` through the same
