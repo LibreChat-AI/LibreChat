@@ -1,4 +1,4 @@
-import type { SlackClient, SlackThreadReply } from './slack';
+import type { SlackClient, SlackThreadRepliesPage, SlackThreadReply } from './slack';
 import { SlackWriteError } from './slack';
 
 const DEFAULT_MAX_MESSAGES = 30;
@@ -57,17 +57,26 @@ export async function fetchThreadMessages(
       const remaining = limit - collected.length;
       // Request one extra message so truncation is detected even if has_more is omitted.
       const pageLimit = Math.min(remaining + 1, 100);
-      const page = await slack.listThreadReplies(
-        token,
-        {
-          channel: input.channel,
-          ts: input.threadTs,
-          limit: pageLimit,
-          ...(cursor ? { cursor } : {}),
-          ...(input.latest ? { latest: input.latest } : {}),
-        },
-        signal,
-      );
+      let page: SlackThreadRepliesPage;
+      try {
+        page = await slack.listThreadReplies(
+          token,
+          {
+            channel: input.channel,
+            ts: input.threadTs,
+            limit: pageLimit,
+            ...(cursor ? { cursor } : {}),
+            ...(input.latest ? { latest: input.latest } : {}),
+          },
+          signal,
+        );
+      } catch (error) {
+        if (collected.length > 0 && !signal?.aborted) {
+          hasMore = true;
+          break;
+        }
+        throw error;
+      }
       for (const msg of page.messages) {
         if (seenTs.has(msg.ts)) continue;
         seenTs.add(msg.ts);
