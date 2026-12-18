@@ -49,6 +49,7 @@ export function createChannelApplicationAuthority(
   const authority = createChannelAuthority({
     channels: deps.channels,
     identityStorage: deps.identityStorage,
+    homeStorage: deps.homeStorage,
     reply: deps.reply ?? {
       encrypt: deps.credentials.encrypt,
       decrypt: deps.credentials.decrypt,

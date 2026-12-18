@@ -10,6 +10,7 @@ router.use(require('./channels-feedback'));
 router.get('/service/slack/:tenantId/:channelId', handlers.bundle);
 router.post('/service/slack/:tenantId/:channelId/started', handlers.started);
 router.post('/service/:channelId/assistant/thread', handlers.assistant.thread);
+router.post('/service/:channelId/home', handlers.home.home);
 router.get('/service/:channelId/threads/:externalThreadKey', handlers.getThread);
 router.put('/service/:channelId/threads/:externalThreadKey', handlers.putThread);
 router.post('/service/:channelId/runs', handlers.runs.admit);

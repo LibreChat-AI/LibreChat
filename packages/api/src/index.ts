@@ -210,6 +210,7 @@ export * from './channels/workspaceBindings';
 export { applySlackWorkspaceEnvironment } from './channels/deployment';
 export * from './channels/slackDispatch';
 export * from './channels/assistant';
+export * from './channels/home';
 export * from './channels/applicationPolicy';
 export * from './channels/applicationAuthority';
 export * from './channels/runs';

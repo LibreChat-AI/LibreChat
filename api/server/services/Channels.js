@@ -17,6 +17,7 @@ const {
   createChannelSummaryService,
   createChannelSummaryTraceResolver,
   createSlackAssistantHandlers,
+  createSlackChannelHomeHandlers,
   GenerationJobManager,
 } = require('@librechat/api');
 const {
@@ -25,6 +26,7 @@ const {
   createChannelFeedbackStorage,
   createChannelSummaryStorage,
   createSlackAssistantContextStorage,
+  createSlackHomeStorage,
 } = require('@librechat/data-schemas');
 const mongoose = require('mongoose');
 const { getHeldCapabilities } = require('~/server/middleware/roles/capabilities');
@@ -105,6 +107,14 @@ const assistant = createSlackAssistantHandlers({
   resolvePrincipal: authority.resolvePrincipal,
   getAgent: (id) => db.getAgent({ id }),
 });
+const home = createSlackChannelHomeHandlers({
+  guard: handlers.service,
+  home: createSlackHomeStorage(mongoose),
+  resolvePrincipal: authority.resolvePrincipal,
+  getAgent: (id) => db.getAgent({ id }),
+  getNativeSessions: async () => (await getChannelConfig()).nativeSessions,
+  publicBaseUrl: process.env.DOMAIN_CLIENT || 'http://localhost:3080',
+});
 const cleanup = createChannelCleanupRuntime({
   storage,
   channels: db,
@@ -155,6 +165,7 @@ module.exports = {
   ...handlers,
   runs,
   assistant,
+  home,
   identityHandlers,
   linkHandlers,
   feedbackHandlers: feedback.handlers,

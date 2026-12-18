@@ -66,6 +66,7 @@ export function createSlackWorkspaceHandlers(deps: {
       redirectUri: string;
       eventsBaseUrl: string;
       interactionsBaseUrl: string;
+      commandsBaseUrl?: string;
       manifest?: SlackWorkspaceManifest;
     };
   }>;
