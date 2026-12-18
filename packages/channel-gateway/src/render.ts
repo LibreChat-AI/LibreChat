@@ -233,6 +233,12 @@ function labelText(node: Nodes): string {
   return text;
 }
 
+/** Slack's mrkdwn has no lists, so a `-`, `*` or `+` marker would be shown as typed. */
+function bullet(marker: string, node: Nodes): string {
+  const nested = (node.position?.start.column ?? 1) > 1;
+  return marker.replace(/^[-*+](?=\s)/, nested ? '◦' : '•');
+}
+
 /** Parse once; the AST owns grammar and emitted links/code never reenter a formatter. */
 function inlineDocument(document: MarkdownDocument, initial: Nodes, wire = true): InlineDocument {
   const output: InlineDocument = { text: '', plain: '', spans: [], replacements: [] };
@@ -332,7 +338,10 @@ function inlineDocument(document: MarkdownDocument, initial: Nodes, wire = true)
       let cursor = style && children.length ? bounds(children[0])[0] : start;
       for (const child of children) {
         const [childStart, childEnd] = bounds(child);
-        if (cursor < childStart) tasks.push(literal(document.source.slice(cursor, childStart)));
+        if (cursor < childStart) {
+          const gap = document.source.slice(cursor, childStart);
+          tasks.push(literal(wire && node.type === 'listItem' ? bullet(gap, node) : gap));
+        }
         tasks.push({ node: child });
         cursor = childEnd;
       }

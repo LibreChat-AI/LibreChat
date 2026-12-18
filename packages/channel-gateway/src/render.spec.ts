@@ -140,6 +140,15 @@ describe('Slack answer rendering', () => {
     });
   });
 
+  it('shows bullets Slack would otherwise print as hyphens, and keeps every other marker', () => {
+    const list = '- one\n  - nested *a*\n    * deeper\n+ two\n\n1. first\n   - under it\n2. second';
+    const [message] = renderSlackDocument(list);
+    expect(message.text).toBe(
+      '• one\n  ◦ nested _a_\n    ◦ deeper\n\n• two\n\n1. first\n   ◦ under it\n2. second',
+    );
+    expect(renderSlackDocument('a - b\n\n`- code`')[0].text).toBe('a - b\n\n`- code`');
+  });
+
   it('parses balanced and escaped link parentheses without touching literal code', () => {
     expect(safeMrkdwn('[docs](https://example.com/Foo_(bar))')).toBe(
       '<https://example.com/Foo_(bar)|docs>',
