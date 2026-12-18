@@ -42,7 +42,9 @@ export interface SlackHomeStorage {
   }): Promise<SlackRecentThreadRecord[]>;
 }
 
+/** Matches Slack's Block Kit static_select 100-option ceiling. */
 const MAX_HOME_CHANNELS = 100;
+/** Internal App Home ceiling keeping view output well under Slack's 100-block limit. */
 const MAX_RECENT_THREADS = 20;
 
 export function createSlackHomeStorage(mongoose: typeof import('mongoose')): SlackHomeStorage {
@@ -100,54 +102,64 @@ export function createSlackHomeStorage(mongoose: typeof import('mongoose')): Sla
       assertChannelTenant(input.tenantId);
       await ensureIndexes();
       const limit = Math.min(Math.max(1, Math.trunc(input.limit ?? 5)), MAX_RECENT_THREADS);
+      const match: Record<string, unknown> = {
+        tenantId: input.tenantId || '_',
+        'principal.userId': input.userId,
+        'admission.externalThreadKey': { $exists: true, $ne: '' },
+        'admission.externalChannelId': { $exists: true, $ne: '' },
+        ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
+        ...(input.channelId ? { channelId: input.channelId } : {}),
+      };
       const rows = await runs
-        .find({
-          tenantId: input.tenantId || '_',
-          'principal.userId': input.userId,
-          ...(input.workspaceId ? { workspaceId: input.workspaceId } : {}),
-          ...(input.channelId ? { channelId: input.channelId } : {}),
-        })
-        .sort({ receivedAt: -1 })
-        .limit(limit * 6)
-        .select({
-          runId: 1,
-          channelId: 1,
-          agentId: 1,
-          state: 1,
-          receivedAt: 1,
-          'admission.externalChannelId': 1,
-          'admission.externalThreadKey': 1,
-          'execution.protocol': 1,
-          'execution.responseId': 1,
-          'execution.conversationId': 1,
-        })
-        .read('primary')
-        .lean();
+        .aggregate<SlackRecentThreadRecord>([
+          { $match: match },
+          { $sort: { receivedAt: -1 } },
+          {
+            $project: {
+              runId: 1,
+              channelId: 1,
+              agentId: 1,
+              state: 1,
+              receivedAt: 1,
+              externalChannelId: '$admission.externalChannelId',
+              externalThreadKey: '$admission.externalThreadKey',
+              conversationId: '$execution.conversationId',
+              responseId: '$execution.responseId',
+              protocol: '$execution.protocol',
+            },
+          },
+          {
+            $group: {
+              _id: '$externalThreadKey',
+              runId: { $first: '$runId' },
+              channelId: { $first: '$channelId' },
+              agentId: { $first: '$agentId' },
+              externalChannelId: { $first: '$externalChannelId' },
+              externalThreadKey: { $first: '$externalThreadKey' },
+              state: { $first: '$state' },
+              receivedAt: { $first: '$receivedAt' },
+              conversationId: { $first: '$conversationId' },
+              responseId: { $first: '$responseId' },
+              protocol: { $first: '$protocol' },
+            },
+          },
+          { $sort: { receivedAt: -1 } },
+          { $limit: limit },
+        ])
+        .read('primary');
 
-      const seen = new Set<string>();
-      const threads: SlackRecentThreadRecord[] = [];
-      for (const row of rows) {
-        const key = row.admission?.externalThreadKey;
-        const externalChannelId = row.admission?.externalChannelId;
-        if (!key || !externalChannelId || seen.has(key)) continue;
-        seen.add(key);
-        threads.push({
-          runId: row.runId,
-          channelId: row.channelId,
-          agentId: row.agentId,
-          externalChannelId,
-          externalThreadKey: key,
-          state: row.state,
-          receivedAt: row.receivedAt,
-          ...(row.execution?.conversationId
-            ? { conversationId: row.execution.conversationId }
-            : {}),
-          ...(row.execution?.responseId ? { responseId: row.execution.responseId } : {}),
-          ...(row.execution?.protocol ? { protocol: row.execution.protocol } : {}),
-        });
-        if (threads.length >= limit) break;
-      }
-      return threads;
+      return rows.map((row) => ({
+        runId: row.runId,
+        channelId: row.channelId,
+        agentId: row.agentId,
+        externalChannelId: row.externalChannelId,
+        externalThreadKey: row.externalThreadKey,
+        state: row.state,
+        receivedAt: row.receivedAt,
+        ...(row.conversationId ? { conversationId: row.conversationId } : {}),
+        ...(row.responseId ? { responseId: row.responseId } : {}),
+        ...(row.protocol ? { protocol: row.protocol } : {}),
+      }));
     },
   };
 }
