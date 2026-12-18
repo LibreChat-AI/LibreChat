@@ -349,7 +349,7 @@ export function createAgentChannelMethods(
               encryptedSigningSecret: current.encryptedSigningSecret ?? null,
             },
             { $set: update },
-            { new: true, runValidators: true },
+            { returnDocument: 'after', runValidators: true },
           )
           .select(secrets)
           .lean();
