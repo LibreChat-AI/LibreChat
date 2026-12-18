@@ -22,7 +22,7 @@ function createProvisionFilesCallback({
     resolvePrimaryAgentId,
     resolveExecutionContext,
     fileStorage: getFileStorage(),
-    uploadRegistry: getUploadRegistry?.(),
+    uploadRegistry: getUploadRegistry,
     provisionToCodeEnv,
     provisionBatchToCodeEnv,
     provisionToVectorDB,

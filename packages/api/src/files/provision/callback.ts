@@ -38,8 +38,8 @@ export type { ProvisionToolContext } from '../code/queued';
 export interface ProvisionCallbackDeps {
   req: ServerRequest;
   fileStorage: FileProvisionStorage;
-  /** Shared Code API upload registry, including the bounded HTTP 413 rejection cache. */
-  uploadRegistry?: CodeApiUploadRegistry;
+  /** Shared Code API upload registry (or lazy getter), including the bounded HTTP 413 rejection cache. */
+  uploadRegistry?: CodeApiUploadRegistry | (() => CodeApiUploadRegistry | undefined);
   agentToolContexts: Map<string, ProvisionToolContext>;
   resolvePrimaryAgentId?: () => string | undefined;
   /** A child routed per call keeps its own context, keyed by its execution. */
@@ -487,11 +487,18 @@ export function createProvisionFilesCallback({
       for (const { file, destination } of plannedUploads) {
         provisionState.codeEnvDestinations.set(file.file_id, destination);
       }
+      const resolvedUploadRegistry =
+        typeof uploadRegistry === 'function' ? uploadRegistry() : uploadRegistry;
       const tooLargeCacheOptions = getCodeApiTooLargeCacheOptions(req);
       const uploads: typeof plannedUploads = [];
       for (const upload of plannedUploads) {
         if (
-          isCodeApiFileTooLarge(uploadRegistry, codeRouteKey, upload.file, tooLargeCacheOptions)
+          isCodeApiFileTooLarge(
+            resolvedUploadRegistry,
+            codeRouteKey,
+            upload.file,
+            tooLargeCacheOptions,
+          )
         ) {
           recordOversized(upload.file);
           continue;
@@ -617,7 +624,7 @@ export function createProvisionFilesCallback({
           logger.warn(
             `[provisionFiles] Skipping "${file.filename}" (${file.file_id}): rejected by Code API as too large (HTTP 413)`,
           );
-          markCodeApiFileTooLarge(uploadRegistry, codeRouteKey, file, tooLargeCacheOptions);
+          markCodeApiFileTooLarge(resolvedUploadRegistry, codeRouteKey, file, tooLargeCacheOptions);
           recordOversized(file);
           return;
         }

@@ -39,7 +39,7 @@ function createRunFileBindings(run) {
     listPublications: db.listRunArtifacts,
     provisioning: {
       fileStorage: getFileStorage(),
-      uploadRegistry: getUploadRegistry?.(),
+      uploadRegistry: getUploadRegistry,
       provisionToCodeEnv,
       provisionToVectorDB,
       updateFile: db.updateFile,

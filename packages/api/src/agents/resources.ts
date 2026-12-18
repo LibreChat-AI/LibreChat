@@ -491,7 +491,7 @@ const computeProvisionState = async ({
   processedResourceFiles: Set<string>;
   checkSessionsAlive?: TCheckSessionsAlive;
   loadCodeApiKey?: TLoadCodeApiKey;
-  uploadRegistry?: CodeApiUploadRegistry;
+  uploadRegistry?: CodeApiUploadRegistry | (() => CodeApiUploadRegistry | undefined);
   /** Which resource each persisted file is filed under, before categorization mutates it. */
   persistedResourceMembership?: ReadonlyMap<EToolResources, ReadonlySet<string>>;
   adoptLegacySearchEmbeddings?: TAdoptLegacySearchEmbeddings;
@@ -657,6 +657,12 @@ const computeProvisionState = async ({
   const codeEnvRecoveryNames: NonNullable<ProvisionState['codeEnvRecoveryNames']> = new Map();
   const vectorDBFiles: TFile[] = [];
   const displacedCodeFileIds = new Set<string>();
+  let resolvedUploadRegistry: CodeApiUploadRegistry | undefined;
+  if (typeof uploadRegistry === 'function') {
+    resolvedUploadRegistry = needsCodeEnv ? uploadRegistry() : undefined;
+  } else {
+    resolvedUploadRegistry = uploadRegistry;
+  }
   const tooLargeCacheOptions = getCodeApiTooLargeCacheOptions(req);
 
   for (const file of provisionable) {
@@ -718,7 +724,12 @@ const computeProvisionState = async ({
         hasCodeRefForRoute(file, activeCodeRouteKey, codeScope);
       const queueForCodeEnv = (candidate: TFile): void => {
         if (
-          isCodeApiFileTooLarge(uploadRegistry, activeCodeRouteKey, candidate, tooLargeCacheOptions)
+          isCodeApiFileTooLarge(
+            resolvedUploadRegistry,
+            activeCodeRouteKey,
+            candidate,
+            tooLargeCacheOptions,
+          )
         ) {
           tooLargeCodeFiles.push(candidate);
           return;
@@ -867,8 +878,8 @@ export const primeResources = async ({
   checkSessionsAlive?: TCheckSessionsAlive;
   /** Optional callback to load CODE_API_KEY once per request */
   loadCodeApiKey?: TLoadCodeApiKey;
-  /** Shared Code API upload registry, including the bounded HTTP 413 rejection cache. */
-  uploadRegistry?: CodeApiUploadRegistry;
+  /** Shared Code API upload registry (or lazy getter), including the bounded HTTP 413 rejection cache. */
+  uploadRegistry?: CodeApiUploadRegistry | (() => CodeApiUploadRegistry | undefined);
   /** Attachments from earlier turns that were never provisioned. Considered for
    *  provisioning only and never returned as attachments: re-delivering an earlier
    *  upload to the model on every later turn is not the intent. */
