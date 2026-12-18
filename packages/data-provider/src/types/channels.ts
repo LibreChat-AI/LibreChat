@@ -186,6 +186,8 @@ export interface SlackWorkspaceRouteRow {
   externalChannelId?: string;
   /** Absent when the bot cannot read the channel, for example before a reconnect grants the scope. */
   channelName?: string;
+  /** Known with the name: a private channel the bot is in. */
+  private?: boolean;
   /** The agent connection that receives the channel. */
   channelId: string;
   agentId: string;
