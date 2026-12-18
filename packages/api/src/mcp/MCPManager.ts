@@ -34,6 +34,7 @@ import type { MCPClientCapabilityProfile } from './capabilities';
 import type { AuthIdentityContext } from '~/utils/identity';
 import type { GraphTokenResolver } from '~/utils/graph';
 import type { FlowStateManager } from '~/flow/manager';
+import type { TurnUsage } from '~/insights/record';
 import type { MCPOAuthTokens } from './oauth';
 import type { RequestBody } from '~/types';
 import type * as t from './types';
@@ -108,6 +109,7 @@ import { withMCPAgentContext } from './request';
 import { withMCPRequestSignal } from './signal';
 import { MCPConnection } from './connection';
 import { isEnabled } from '~/utils/common';
+import { observeToolCall } from './usage';
 import { mcpConfig } from './mcpConfig';
 
 function createOboToolCallErrorMessage(
@@ -1757,6 +1759,7 @@ Please follow these instructions when using tools from the respective MCP server
    *   they will be resolved to actual Graph API tokens before the tool call.
    */
   async callTool({
+    turnUsage,
     user,
     scheduledBearerInvocation,
     serverName,
@@ -1791,6 +1794,7 @@ Please follow these instructions when using tools from the respective MCP server
     unattended,
     agent,
   }: {
+    turnUsage?: TurnUsage;
     /** The agent running the tool; it limits an App opened by someone who only has the agent. */
     agent?: MCPAppAgent;
     /** See {@link t.UserConnectionContext.unattended}. */
@@ -2315,21 +2319,23 @@ Please follow these instructions when using tools from the respective MCP server
           return withMCPRequestSignal(
             options?.signal,
             (signal) =>
-              connection!.client.request(
-                {
-                  method: 'tools/call',
-                  params: {
-                    name: toolName,
-                    arguments: effectiveArguments,
+              observeToolCall(turnUsage, serverName, declaredConfig, options?.signal, () =>
+                connection!.client.request(
+                  {
+                    method: 'tools/call',
+                    params: {
+                      name: toolName,
+                      arguments: effectiveArguments,
+                    },
                   },
-                },
-                CallToolResultSchema,
-                {
-                  timeout: connection!.timeout,
-                  resetTimeoutOnProgress: true,
-                  ...options,
-                  signal,
-                },
+                  CallToolResultSchema,
+                  {
+                    timeout: connection!.timeout,
+                    resetTimeoutOnProgress: true,
+                    ...options,
+                    signal,
+                  },
+                ),
               ),
             isScheduledMCPBearer(requestScopedConnections) && directBearerRecovery,
           );
@@ -3146,13 +3152,20 @@ Please follow these instructions when using tools from the respective MCP server
           `${logPrefix} Tool "${toolName}" is not one of this agent's tools on server "${serverName}".`,
         );
       }
-      return connection.client.request(
-        {
-          method: 'tools/call',
-          params: { name: toolName, arguments: toolArguments },
-        },
-        CallToolResultSchema,
-        { ...options, resetTimeoutOnProgress: true },
+      return observeToolCall(
+        context.turnUsage,
+        serverName,
+        context.connectionTarget.serverConfig,
+        context.signal,
+        () =>
+          connection.client.request(
+            {
+              method: 'tools/call',
+              params: { name: toolName, arguments: toolArguments },
+            },
+            CallToolResultSchema,
+            { ...options, resetTimeoutOnProgress: true },
+          ),
       );
     });
   }
