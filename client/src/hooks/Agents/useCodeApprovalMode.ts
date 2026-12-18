@@ -1,4 +1,6 @@
 import { useMemo } from 'react';
+import { useAtomValue } from 'jotai';
+import { liveApprovalModeFamily } from '@librechat/chat/react';
 import {
   collectReachableAgents,
   selectCodeApprovalMode,
@@ -45,6 +47,7 @@ export default function useCodeApprovalMode(
   const { agentsConfig } = useGetAgentsConfig();
   const agentsMap = useAgentsMapContext();
   const preference = useCodeApprovalModePreference();
+  const running = useAtomValue(liveApprovalModeFamily(conversation?.conversationId ?? ''));
   const { agent: primaryAgent } = useAgentToolPermissions(conversation?.agent_id);
   const { agent: addedAgent } = useAgentToolPermissions(addedConversation?.agent_id);
   const statefulCodeSessions = agentsConfig?.statefulCodeSessions as
@@ -106,8 +109,9 @@ export default function useCodeApprovalMode(
    *  pick in this browser, so choosing `acceptEdits` or `fullAccess` survives a
    *  new chat and a reload instead of being re-picked every time. The remembered
    *  value is a preference, not a grant: it passes the same policy gate below as
-   *  a stored one, so a mode current policy no longer allows falls back to `ask`. */
-  const requested = conversation?.codeApprovalMode ?? preference.get() ?? 'ask';
+   *  a stored one, so a mode current policy no longer allows falls back to `ask`.
+   *  Neither describes a run started elsewhere, so an attached one shows its own. */
+  const requested = running ?? conversation?.codeApprovalMode ?? preference.get() ?? 'ask';
   const selected = selectCodeApprovalMode({ supported, available, modes, requested });
 
   return {
@@ -118,6 +122,7 @@ export default function useCodeApprovalMode(
       conversation,
       statefulCodeSessions,
       reachable,
+      running,
       preferred: preference.get(),
     }),
   };

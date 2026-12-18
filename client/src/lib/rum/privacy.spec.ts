@@ -134,6 +134,57 @@ it('sanitizes newly inserted nodes and attribute mutations', () => {
   expect(JSON.stringify(event)).not.toContain(secret);
 });
 
+it("removes the id of an artifact's public link from addresses", () => {
+  const linkId = 'Abc_def-0123456789abcdefGHIJKLMN';
+  expect(
+    sanitizeSpanAttributes({
+      'http.url': `https://chat.example.com/api/share/artifact/${linkId}`,
+      'location.href': `https://chat.example.com/share/artifact/${linkId}?x=1`,
+      note: `opened https://chat.example.com/share/artifact/${linkId}`,
+    }),
+  ).toEqual({
+    'http.url': 'https://chat.example.com/api/share/artifact/redacted',
+    'location.href': 'https://chat.example.com/share/artifact/redacted',
+    note: 'opened https://chat.example.com/share/artifact/redacted',
+  });
+  expect(sanitizeTelemetryUrl(`/share/artifact/${linkId}`)).toBe('/share/artifact/redacted');
+});
+
+it('removes the signed token from the address of an artifact', () => {
+  const token = `WyJhIiwxXQ.${'s-'.repeat(21)}s`;
+  const address = `https://artifacts.example.com/exhibit/${token}/view`;
+  const redacted = 'https://artifacts.example.com/exhibit/redacted/view';
+  const attributes = { src: address, rr_src: address, 'data-src': `/exhibit/${token}/view` };
+  const node = { type: 2 as const, id: 2, tagName: 'iframe' as const, attributes, childNodes: [] };
+  const event = sanitizeReplayEvent(
+    {
+      type: 3,
+      timestamp: 1,
+      data: {
+        source: 0,
+        adds: [{ parentId: 1, nextId: null, node }],
+        removes: [],
+        texts: [],
+        attributes: [],
+      },
+    },
+    '/c/new',
+  );
+  expect(attributes).toEqual({
+    src: redacted,
+    rr_src: redacted,
+    'data-src': '/exhibit/redacted/view',
+  });
+  expect(JSON.stringify(event)).not.toContain(token);
+  expect(sanitizeSpanAttributes({ 'http.url': address, note: `at ${address}` })).toEqual({
+    'http.url': redacted,
+    note: `at ${redacted}`,
+  });
+  expect(sanitizeSpanAttributes({ 'http.url': 'https://example.com/exhibit/hall-2/view' })).toEqual(
+    { 'http.url': 'https://example.com/exhibit/hall-2/view' },
+  );
+});
+
 it('sanitizes structured style mutations, CSSOM rules and declaration updates', () => {
   const mutation = sanitizeReplayEvent(
     {
@@ -393,6 +444,9 @@ it.each([
   '/base/api/channels/links/accept/',
   '/librechat/api/channels/links/preview',
   '/api/agents/agent-123/channels/channel-123',
+  '/api/artifacts/artifact-123/versions/2/view',
+  '/api/artifacts/artifact-123/versions/2/report',
+  '/chat/api/artifacts/artifact-123/versions/2/report/',
   '/app/api/auth/refresh',
   '/app/oauth/openid/callback',
   '/proxy/api/app/oauth/openid/callback',
@@ -456,6 +510,7 @@ it.each([
   '/api/code-environments/worker-123/status',
   '/api/code-environments/setup/attempt-123/approve',
   '/api/agents/agent-123/channels/channel-123/workspace-routes',
+  '/api/artifacts/artifact-123/versions/2',
   '/api/channels/workspaces/workspace-123/managers',
   '/api/channels/links',
   '/api/channels/links/summary',
@@ -542,6 +597,49 @@ it.each(['/api/user', '/api/user/', '/api/user//', '/app/api/user'])(
     expect(source['http.response.body']).toBe(profile);
   },
 );
+
+it.each(['GET', 'PUT', 'DELETE'])(
+  'removes the id of a public link from what managing it sends and answers (%s)',
+  (method) => {
+    const linkId = 'Abc_def-0123456789abcdefGHIJKLMN';
+    for (const base of ['', '/base'])
+      for (const route of ['link', 'link/']) {
+        const source = {
+          'http.url': `https://librechat.example${base}/api/artifacts/one/${route}`,
+          'http.method': method,
+          'http.request.body': JSON.stringify({ seen: { linkId, revision: 1 }, version: 2 }),
+          'http.response.body': JSON.stringify({
+            error: { code: 'link_conflict', link: { linkId } },
+          }),
+        };
+        expect(isCredentialRequest(source)).toBe(true);
+        expect(JSON.stringify(sanitizeSpanAttributes(source))).not.toContain(linkId);
+      }
+  },
+);
+
+it('removes the signed address a visitor of a public link is answered with', () => {
+  const url = `https://artifacts.example/exhibit/${secret}/view`;
+  for (const base of ['', '/base']) {
+    const source = {
+      'http.url': `https://librechat.example${base}/api/share/artifact/Abc_def-0123456789abcdefGHIJKLMN`,
+      'http.method': 'GET',
+      'http.response.body': JSON.stringify({ title: 'Plan', kind: 'html', url, expiresAt: null }),
+    };
+    const sanitized = JSON.stringify(sanitizeSpanAttributes(source));
+    expect(sanitized).not.toContain(secret);
+    expect(sanitized).not.toContain('Abc_def-0123456789abcdefGHIJKLMN');
+  }
+});
+
+it('keeps the bodies of an artifact itself recordable', () => {
+  const source = {
+    'http.url': 'https://librechat.example/api/artifacts/one',
+    'http.method': 'GET',
+    'http.response.body': 'artifact-marker',
+  };
+  expect(isCredentialRequest(source)).toBe(false);
+});
 
 it('removes the one-time Discord authorization URL a link acceptance answers with', () => {
   const redirectUrl = `https://discord.com/oauth2/authorize?state=${secret}&code_challenge=${secret}`;

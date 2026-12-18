@@ -5,6 +5,8 @@ const mockFollowingMiddleware = jest.fn((_req, _res, next) => next());
 const mockResume = jest.fn(async (req, res) => res.json(req.body));
 const mockPass = (_req, _res, next) => next();
 jest.mock('@librechat/api', () => ({
+  bindViolationReporter: jest.requireActual('@librechat/api').bindViolationReporter,
+  rejectClientOrigin: jest.requireActual('@librechat/api').rejectClientOrigin,
   createKeyRunResume: jest.requireActual('@librechat/api').createKeyRunResume,
   rejectSessionBudgetModeration: jest.requireActual('@librechat/api').rejectSessionBudgetModeration,
   createFixedPauseAccess: jest.requireActual('@librechat/api').createFixedPauseAccess,
@@ -21,6 +23,7 @@ jest.mock('@librechat/api', () => ({
   createMessageFilterPii: () => mockFollowingMiddleware,
   createOpenIDTokenRefresh: () => mockPass,
 }));
+jest.mock('~/server/services/MCP', () => ({ getAccessibleMCPServers: jest.fn() }));
 jest.mock('~/server/services/OpenIDSessionRefresh', () => ({
   createOpenIDSessionTokenProvider: jest.fn(),
 }));

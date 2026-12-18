@@ -13,7 +13,7 @@ import {
   rmSync,
   writeFileSync,
 } from 'node:fs';
-import { applySkip, estimate, fileSeconds, listedFiles, partition } from './playwright-shards.mjs';
+import { estimate, fileSeconds, listedFiles, partition } from './playwright-shards.mjs';
 
 const script = fileURLToPath(new URL('./playwright-shards.mjs', import.meta.url));
 const scriptsDir = fileURLToPath(new URL('.', import.meta.url));
@@ -42,7 +42,7 @@ function scratch(t) {
   return dir;
 }
 
-function plan(t, { files, timings, shard, reserve = '', skip = '' }) {
+function plan(t, { files, timings, shard, reserve = '' }) {
   const dir = scratch(t);
   writeFileSync(join(dir, 'list.json'), JSON.stringify(listing(files)));
   writeFileSync(join(dir, 'timings.json'), JSON.stringify({ files: timings }));
@@ -60,8 +60,6 @@ function plan(t, { files, timings, shard, reserve = '', skip = '' }) {
       shard,
       '--reserve',
       reserve,
-      '--skip',
-      skip,
       '--out',
       out,
     ],
@@ -152,36 +150,6 @@ test('a reservation hands the reserved shard less of the suite', () => {
   const seconds = (files) => files.reduce((sum, file) => sum + estimates.get(file), 0);
   assert.ok(seconds(reserved.shards[0]) < seconds(plain.shards[0]));
   assert.deepEqual(reserved.shards.flat().sort(), Object.keys(suite).sort());
-});
-
-test('graduated skips leave the pool before planning, and never empty it', (t) => {
-  const counts = listedFiles(listing(suite));
-  const skipped = applySkip(counts, 'specs/mock/b.spec.ts specs/mock/unknown.spec.ts');
-  assert.equal(skipped.dropped, 1);
-  assert.equal(skipped.counts.has('b.spec.ts'), false);
-  assert.equal(applySkip(counts, 'specs/mock/unknown.spec.ts').dropped, 0);
-  const everything = Object.keys(suite)
-    .map((file) => `specs/mock/${file}`)
-    .join(' ');
-  assert.equal(applySkip(counts, everything).counts, counts);
-
-  const seen = [];
-  for (const shard of ['1/2', '2/2']) {
-    const result = plan(t, {
-      files: suite,
-      timings: recorded,
-      shard,
-      skip: 'specs/mock/f.spec.ts',
-    });
-    assert.match(result.stdout, /codegraph-e2e-skip: dropped 1 graduated specs/);
-    seen.push(...result.files);
-  }
-  assert.deepEqual(
-    seen.sort(),
-    Object.keys(suite)
-      .filter((file) => file !== 'f.spec.ts')
-      .sort(),
-  );
 });
 
 test('a listing with load errors, or a malformed shard, fails the plan', (t) => {

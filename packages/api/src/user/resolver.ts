@@ -1,4 +1,4 @@
-import type { TCheckpointerConfig } from 'librechat-data-provider';
+import type { TCheckpointerConfig, TMarketplaceConfigInput } from 'librechat-data-provider';
 import type {
   UserErasureDeps,
   MCPOAuthErasureHooks,
@@ -53,6 +53,7 @@ export interface ErasureResolverDeps {
     failClosed?: boolean;
   }) => Promise<
     | {
+        config?: { marketplace?: TMarketplaceConfigInput };
         endpoints?: { agents?: { checkpointer?: TCheckpointerConfig } };
         fileConfig?: UserErasureParams['fileConfig'];
       }
@@ -71,6 +72,7 @@ export interface ErasureResolverDeps {
   openCheckpointDeletion: UserErasureDeps['openCheckpointDeletion'];
   deleteSharedLinks: UserErasureDeps['deleteSharedLinks'];
   deleteSubscriptions: UserErasureDeps['deleteSubscriptions'];
+  withdrawTokenConnections: UserErasureDeps['withdrawTokenConnections'];
 }
 
 /**
@@ -107,6 +109,7 @@ export function createErasureResolver(deps: ErasureResolverDeps) {
     return {
       checkpointer: appConfig?.endpoints?.agents?.checkpointer,
       fileConfig: appConfig?.fileConfig,
+      reportRecountAttempts: appConfig?.config?.marketplace?.moderation?.reportRecountAttempts,
       ragEnabled: deps.isRagEnabled(),
       deps: {
         ...deps.db,
@@ -114,6 +117,7 @@ export function createErasureResolver(deps: ErasureResolverDeps) {
         deleteSharedLinks: deps.deleteSharedLinks,
         deleteSubscriptions: (userId) =>
           inTargetTenant(async () => deps.deleteSubscriptions(userId)),
+        withdrawTokenConnections: deps.withdrawTokenConnections,
         deleteUserToolFavorites: (userId, deletionAttemptId) =>
           inTargetTenant(async () =>
             deletionAttemptId === undefined
@@ -126,6 +130,10 @@ export function createErasureResolver(deps: ErasureResolverDeps) {
           ),
         deleteLegacyAssistants: (userId) =>
           inTargetTenant(async () => deps.db.deleteLegacyAssistants(userId)),
+        eraseOwnerListings: (userId, attempts) =>
+          inTargetTenant(async () => deps.db.eraseOwnerListings?.(userId, attempts)),
+        deleteUserInstalls: (userId) =>
+          inTargetTenant(async () => deps.db.deleteUserInstalls?.(userId)),
         deleteUserAgents: (userId) => inTargetTenant(async () => deps.db.deleteUserAgents(userId)),
         findMCPServerOAuthTokenUserIds: (serverName) =>
           inTargetTenant(async () => deps.db.findMCPServerOAuthTokenUserIds(serverName)),

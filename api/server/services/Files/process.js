@@ -73,6 +73,7 @@ const { checkCapability } = require('~/server/services/Config');
 const { LB_QueueAsyncCall } = require('~/server/utils/queue');
 const { getRetentionExpiry, getAgentFileRetentionExpiry } = require('./retention');
 const { getStrategyFunctions } = require('./strategies');
+const { uploadRegistry } = require('./Code/uploads');
 const { STTService } = require('./Audio/STTService');
 const db = require('~/models');
 const { getFileStorage } = require('~/server/services/Files/operations');
@@ -1130,7 +1131,7 @@ const processAgentFileUpload = async ({ req, res, metadata, sseStream }) => {
     let uploaded;
     try {
       uploaded = await withCodeApiUploadRecovery({
-        registry: req.app?.locals?.codeApiUploadRegistry,
+        registry: uploadRegistry,
         scope: uploadOptions.scope,
         concurrency: uploadOptions.concurrency,
         label: `uploading "${sandboxFilename}" to the code environment`,

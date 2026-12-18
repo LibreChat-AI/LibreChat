@@ -91,7 +91,7 @@ export function getSubagentCodeWorkspaceUnavailableReason(
 
 /** Tells the parent model up front that this subagent cannot run, and why. */
 export function describeCodeWorkspaceUnavailableSubagent(
-  description: string | undefined,
+  description: string | null | undefined,
   reason: CodeWorkspaceSelectionErrorReason,
 ): string {
   const notice = `Unavailable in this conversation: ${codeWorkspaceSelectionErrorMessage(reason)}`;

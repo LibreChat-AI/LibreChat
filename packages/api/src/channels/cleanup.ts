@@ -49,15 +49,16 @@ export function createChannelCleanupRuntime(deps: ChannelCleanupDependencies) {
             if (stopped) return true;
             const config = channelWorkerSettings(await deps.getWorkerSettings());
             const pageSize = Math.min(config.cleanup.batchSize, config.maxMetadataPageSize);
-            const [runs, deleting] = await runAsSystem(() =>
+            const [runs, deleting, late] = await runAsSystem(() =>
               Promise.all([
                 deps.storage.listPendingMetadata(runCursor, pageSize),
                 deps.channels.listDeletingAgentChannels(channelCursor, pageSize),
+                deps.storage.eraseLateRows(pageSize),
               ]),
             );
             runCursor = runs.next;
             channelCursor = deleting.next;
-            let idle = !runs.next && !deleting.next;
+            let idle = !runs.next && !deleting.next && !late;
             for (const target of runs.runs) {
               if (stopped) break;
               await tenantStorage.run(

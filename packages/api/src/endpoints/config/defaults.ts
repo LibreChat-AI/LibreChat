@@ -3,7 +3,7 @@ import { EModelEndpoint } from 'librechat-data-provider';
 import type { TModelsConfig } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { CatalogDiscoveryOptions, FetchModelsParams } from '~/endpoints/models';
-import type { ServerRequest } from '~/types';
+import type { TurnCaller } from '~/agents/scope';
 import {
   fetchModels,
   getOpenAIModels,
@@ -45,7 +45,7 @@ export interface DefaultModelLoaders {
 
 /** Invoke only the requested provider, retaining the existing discovery/cache path. */
 export async function loadDefaultEndpointModels(
-  req: ServerRequest,
+  req: TurnCaller,
   appConfig: AppConfig,
   endpoint: string,
   options?: DefaultCatalogOptions,

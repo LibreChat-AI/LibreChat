@@ -63,7 +63,9 @@ async function page(open = true) {
     await userEvent
       .setup()
       .click(await screen.findByRole('button', { name: /com_ui_manage|com_ui_slack_setup/ }));
-    await userEvent.setup().click(await screen.findByRole('button', { name: /A123/ }));
+    await userEvent
+      .setup()
+      .click(await screen.findByRole('button', { name: 'com_ui_slack_manage_named' }));
   }
   return { ...view, client };
 }
@@ -74,6 +76,11 @@ async function workspaceAction(name: string) {
     com_ui_slack_workspaces_remove: 'com_ui_slack_workspace_remove_named',
     com_ui_slack_workspaces_reconnect: 'com_ui_slack_reconnect_named',
   };
+  const button = screen.queryByRole('button', { name: labels[name] });
+  if (button) return button;
+  await userEvent
+    .setup()
+    .click(await screen.findByRole('button', { name: 'com_ui_slack_manage_named' }));
   return screen.findByRole('button', { name: labels[name] });
 }
 
@@ -119,7 +126,7 @@ beforeEach(() => {
   channels.length = 0;
 });
 
-test('places connection settings between access and reconnect and returns focus to its icon', async () => {
+test('opens connection settings from the app dialog and returns focus to its Manage button', async () => {
   jest.mocked(dataService.getSlackApps).mockResolvedValue({
     configured: true,
     canManage: true,
@@ -132,18 +139,7 @@ test('places connection settings between access and reconnect and returns focus 
   });
   const user = userEvent.setup();
   await page();
-  const row = screen.getByRole('group', { name: 'Engineering' });
-  expect(
-    within(row)
-      .getAllByRole('button')
-      .map((button) => button.getAttribute('aria-label')),
-  ).toEqual([
-    'com_ui_slack_manage_access_named',
-    'com_ui_slack_apps_connection_settings_named',
-    'com_ui_slack_reconnect_named',
-    'com_ui_slack_disconnect_named',
-  ]);
-  const trigger = within(row).getByRole('button', {
+  const trigger = await screen.findByRole('button', {
     name: 'com_ui_slack_apps_connection_settings_named',
   });
   await user.click(trigger);
@@ -194,7 +190,7 @@ test('disconnect requires confirmation and refreshes the org workspace state', a
   await user.click(
     within(confirmation).getByRole('button', { name: 'com_ui_slack_workspaces_disconnect' }),
   );
-  await screen.findByText('com_ui_slack_workspaces_disconnected');
+  await screen.findByRole('img', { name: 'com_ui_slack_workspaces_disconnected' });
   expect(disconnect).toHaveBeenCalledWith('workspace-1', 'revision-1');
   await waitFor(() =>
     expect(jest.mocked(dataService.getSlackApps).mock.calls.length).toBeGreaterThan(appReads),
@@ -207,6 +203,38 @@ test('disconnect requires confirmation and refreshes the org workspace state', a
       name: /com_ui_slack_workspaces_disconnect|com_ui_slack_workspaces_remove/,
     }),
   ).not.toBeInTheDocument();
+});
+
+test('a finished disconnect closes both dialogs and returns focus before the list is read again', async () => {
+  const user = userEvent.setup();
+  await page();
+  await user.click(await workspaceAction('com_ui_slack_workspaces_disconnect'));
+  let answer = () => {};
+  list.mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        answer = () => resolve(response);
+      }),
+  );
+  await user.click(
+    within(screen.getByRole('dialog', { name: 'com_ui_slack_workspaces_disconnect' })).getByRole(
+      'button',
+      { name: 'com_ui_slack_workspaces_disconnect' },
+    ),
+  );
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('dialog', { name: 'com_ui_slack_workspaces_disconnect' }),
+    ).not.toBeInTheDocument(),
+  );
+  expect(screen.queryByRole('dialog', { name: 'Engineering' })).not.toBeInTheDocument();
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'com_ui_slack_manage_named' })).toHaveFocus(),
+  );
+  await act(async () => answer());
+  expect(
+    await screen.findByRole('img', { name: 'com_ui_slack_workspaces_disconnected' }),
+  ).toBeInTheDocument();
 });
 
 test('only admins can confirm removal of a disconnected workspace', async () => {
@@ -242,9 +270,7 @@ test('only admins can confirm removal of a disconnected workspace', async () => 
     expect(dataService.removeSlackWorkspace).toHaveBeenCalledWith('workspace-1', 'revision-1'),
   );
   await waitFor(() => expect(screen.queryByText('Engineering')).not.toBeInTheDocument());
-  await waitFor(() =>
-    expect(screen.getByRole('dialog', { name: 'com_ui_slack_manage_title' })).toHaveFocus(),
-  );
+  await waitFor(() => expect(screen.getByRole('dialog', { name: 'A123' })).toHaveFocus());
   response = {
     ...response,
     canManage: false,
@@ -470,17 +496,17 @@ test('closing settings cancels the active attempt instead of leaving a hidden au
 test('a grant for an app no longer configured remains removable and is not presented as usable', async () => {
   response.configured = false;
   await page();
-  await screen.findByText('com_ui_slack_workspaces_unavailable');
+  await screen.findByRole('img', { name: 'com_ui_slack_workspaces_unavailable' });
   expect(
     screen.queryByRole('button', { name: 'com_ui_slack_reconnect_named' }),
   ).not.toBeInTheDocument();
   expect(await workspaceAction('com_ui_slack_workspaces_disconnect')).toBeEnabled();
 });
 
-test('explains the storage requirement without displaying a remote error body', async () => {
+test('reports a failed connection without displaying a remote error body', async () => {
   connect.mockRejectedValueOnce({
     isAxiosError: true,
-    response: { data: { error: { code: 'transactions_unavailable' }, private: 'not-for-display' } },
+    response: { data: { error: { code: 'unavailable' }, private: 'not-for-display' } },
   });
   const user = userEvent.setup();
   response.workspaces = [];
@@ -488,33 +514,96 @@ test('explains the storage requirement without displaying a remote error body', 
   await user.click(
     await screen.findByRole('button', { name: /com_ui_slack_workspaces_connect(?:_another)?/ }),
   );
-  await screen.findByText('com_ui_channels_transaction_required');
+  await screen.findByText('com_ui_slack_workspaces_error');
   expect(screen.queryByText('not-for-display')).not.toBeInTheDocument();
 });
 
 test('closing management restores focus to the settings row action', async () => {
   const user = userEvent.setup();
-  await page();
-  await user.click(screen.getByRole('button', { name: 'com_ui_close' }));
+  await page(false);
+  await user.click(await screen.findByRole('button', { name: 'com_ui_manage' }));
+  await user.click(await screen.findByRole('button', { name: 'com_ui_close' }));
   await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
   expect(screen.getByRole('button', { name: 'com_ui_manage' })).toHaveFocus();
 });
 
-test('groups each workspace status with its name and offers direct scoped actions', async () => {
+test('a workspace row is a dot, a name and Manage, with its actions in its dialog', async () => {
   const user = userEvent.setup();
   await page();
-  const row = await screen.findByRole('group', { name: 'Engineering' });
-  expect(within(row).getByText('com_ui_slack_workspaces_active')).toBeInTheDocument();
+  const row = await screen.findByRole('listitem', { name: 'Engineering' });
+  expect(within(row).getAllByRole('button')).toHaveLength(1);
+  expect(within(row).getByRole('img', { name: 'com_ui_slack_workspaces_active' })).toBeVisible();
+  await user.click(within(row).getByRole('button', { name: 'com_ui_slack_manage_named' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Engineering' });
   expect(
-    within(row).getByRole('button', { name: 'com_ui_slack_manage_access_named' }),
+    within(dialog).getByRole('button', { name: 'com_ui_slack_manage_access_named' }),
   ).toBeEnabled();
-  expect(within(row).getByRole('button', { name: 'com_ui_slack_disconnect_named' })).toBeEnabled();
-  expect(within(row).queryByRole('menuitem')).not.toBeInTheDocument();
   expect(
-    within(row).queryByRole('button', { name: 'com_ui_more_options' }),
-  ).not.toBeInTheDocument();
-  await user.click(within(row).getByRole('button', { name: 'com_ui_slack_reconnect_named' }));
+    within(dialog).getByRole('button', { name: 'com_ui_slack_disconnect_named' }),
+  ).toBeEnabled();
+  await user.click(within(dialog).getByRole('button', { name: 'com_ui_slack_reconnect_named' }));
   await waitFor(() => expect(connect).toHaveBeenCalledWith('workspace-1', undefined));
+});
+
+test('a workspace without a scope the settings need asks for a reconnect', async () => {
+  const user = userEvent.setup();
+  response = {
+    ...response,
+    workspaces: [{ ...workspace, missingScopes: ['assistant:write'] }],
+  };
+  await page();
+  const row = await screen.findByRole('listitem', { name: 'Engineering' });
+  expect(within(row).getByRole('img', { name: 'com_ui_slack_workspaces_reinstall' })).toBeVisible();
+  await user.click(within(row).getByRole('button', { name: 'com_ui_slack_manage_named' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Engineering' });
+  expect(within(dialog).getByText('com_ui_slack_workspaces_reinstall_info')).toBeVisible();
+  await user.click(within(dialog).getByRole('button', { name: 'com_ui_slack_reconnect_named' }));
+  await waitFor(() => expect(connect).toHaveBeenCalledWith('workspace-1', undefined));
+});
+
+test.each([
+  ['with every scope', ['chat:write', 'assistant:write']],
+  // Without native sessions the server names no missing scope, although assistant:write is absent.
+  ['without the agent scope while native sessions are off', ['chat:write']],
+])('a workspace %s shows no reconnect notice', async (_name, scopes) => {
+  const user = userEvent.setup();
+  response = { ...response, workspaces: [{ ...workspace, scopes }] };
+  await page();
+  const row = await screen.findByRole('listitem', { name: 'Engineering' });
+  expect(within(row).getByRole('img', { name: 'com_ui_slack_workspaces_active' })).toBeVisible();
+  await user.click(within(row).getByRole('button', { name: 'com_ui_slack_manage_named' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Engineering' });
+  expect(within(dialog).queryByText('com_ui_slack_workspaces_reinstall_info')).toBeNull();
+});
+
+test('closing a workspace dialog after a cancelled confirmation returns focus to its Manage row', async () => {
+  const user = userEvent.setup();
+  await page();
+  const manage = await screen.findByRole('button', { name: 'com_ui_slack_manage_named' });
+  await user.click(manage);
+  await user.click(await workspaceAction('com_ui_slack_workspaces_disconnect'));
+  await user.click(screen.getByRole('button', { name: 'Cancel' }));
+  await waitFor(() =>
+    expect(screen.queryByRole('dialog', { name: 'com_ui_slack_workspaces_disconnect' })).toBeNull(),
+  );
+  await user.keyboard('{Escape}');
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Engineering' })).toBeNull());
+  expect(await screen.findByRole('button', { name: 'com_ui_slack_manage_named' })).toHaveFocus();
+});
+
+test('a failed disconnect is reported inside the workspace dialog', async () => {
+  disconnect.mockRejectedValueOnce(new Error('Workspace changed'));
+  const user = userEvent.setup();
+  await page();
+  await user.click(await workspaceAction('com_ui_slack_workspaces_disconnect'));
+  await user.click(
+    within(screen.getByRole('dialog', { name: 'com_ui_slack_workspaces_disconnect' })).getByRole(
+      'button',
+      { name: 'com_ui_slack_workspaces_disconnect' },
+    ),
+  );
+  const dialog = await screen.findByRole('dialog', { name: 'Engineering' });
+  expect(await within(dialog).findByRole('alert')).toBeInTheDocument();
 });
 
 test('opens a focused status dialog before start completes and cancels its late flow safely', async () => {

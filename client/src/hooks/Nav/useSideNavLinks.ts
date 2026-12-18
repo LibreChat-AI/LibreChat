@@ -1,12 +1,12 @@
 import { useMemo } from 'react';
-import { MCPIcon } from '@librechat/client';
 import {
   Bot,
+  Cable,
   Bookmark,
   Workflow,
   BarChart3,
-  NotebookPen,
-  ScrollText,
+  BookOpen,
+  Blocks,
   ArrowRightToLine,
   SlidersHorizontal,
 } from 'lucide-react';
@@ -133,7 +133,7 @@ export default function useSideNavLinks({
       links.push({
         title: 'com_ui_skills',
         label: '',
-        icon: ScrollText,
+        icon: Blocks,
         id: 'skills',
         Component: SkillsAccordion,
       });
@@ -159,7 +159,7 @@ export default function useSideNavLinks({
       links.push({
         title: 'com_ui_prompts',
         label: '',
-        icon: NotebookPen,
+        icon: BookOpen,
         id: 'prompts',
         Component: PromptsPanel,
       });
@@ -198,7 +198,7 @@ export default function useSideNavLinks({
       links.push({
         title: 'com_ui_mcp_servers',
         label: '',
-        icon: MCPIcon,
+        icon: Cable,
         id: 'mcp-builder',
         Component: MCPBuilderPanel,
       });

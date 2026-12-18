@@ -1,0 +1,133 @@
+import { logger } from '@librechat/data-schemas';
+import type { Agent } from 'librechat-data-provider';
+import type { ConversationCodeEnvironmentDecision } from '~/code/decision';
+import type { ApiConversationProjectResult } from '~/projects/turn';
+import type { RemoteAgentDeps, RemoteAgentServices } from './ports';
+import type { AgentExecutionContext } from '../runtime';
+import type { AgentRunEnvelope } from '../envelope';
+import { resolveAdmittedCodeEnvironmentDecision } from '~/code/decision';
+import { projectReaderFor, projectsAccessFor } from '~/projects/access';
+import { resolveApiConversationProject } from '~/projects/turn';
+import { isRunFileSharingRequested } from '../files/session';
+import { createAgentExecutionContext } from '../runtime';
+import { assertAgentModelAllowed } from '../validation';
+import { AgentFileSharingError } from '../errors';
+
+type ProjectFailure = Extract<ApiConversationProjectResult, { ok: false }>;
+
+export interface RemoteAdmissionParams {
+  envelope: AgentRunEnvelope;
+  conversationId: string;
+  /** The stored conversation the caller continues. Left out when the caller names none. */
+  continued?: { conversationId: string; rejectSubagentThread: boolean };
+  logPrefix: string;
+}
+
+export interface AdmittedRemoteRun {
+  agent: Agent;
+  runtime: AgentExecutionContext;
+  codeEnvironmentDecision: ConversationCodeEnvironmentDecision;
+}
+
+/** Each protocol words a refusal in its own error format. */
+export type RemoteAdmission =
+  | { ok: true; value: AdmittedRemoteRun }
+  | {
+      ok: false;
+      error:
+        | { code: 'agent_not_found' }
+        | (Pick<ProjectFailure, 'status' | 'message'> & { code: ProjectFailure['reason'] });
+    };
+
+interface AdmissionHelpers {
+  projectReaderFor: typeof projectReaderFor;
+  projectsAccessFor: typeof projectsAccessFor;
+  assertAgentModelAllowed: typeof assertAgentModelAllowed;
+  createAgentExecutionContext: typeof createAgentExecutionContext;
+  resolveApiConversationProject: typeof resolveApiConversationProject;
+  resolveAdmittedCodeEnvironmentDecision: typeof resolveAdmittedCodeEnvironmentDecision;
+}
+
+/**
+ * Settles what a run is about before anything is set up for it: its agent, the conversation and
+ * project it continues, whether its model is allowed, and where its code runs.
+ *
+ * Must be called once the run is enrolled, and while it stays so: only then can nothing move the
+ * conversation to another code environment between this decision and the run.
+ */
+export async function admitRemoteAgentRun(
+  { envelope, conversationId, continued, logPrefix }: RemoteAdmissionParams,
+  services: RemoteAgentServices,
+  { db, getAgent }: Pick<RemoteAgentDeps, 'db' | 'getAgent'>,
+  helpers: AdmissionHelpers = {
+    projectReaderFor,
+    projectsAccessFor,
+    assertAgentModelAllowed,
+    createAgentExecutionContext,
+    resolveApiConversationProject,
+    resolveAdmittedCodeEnvironmentDecision,
+  },
+): Promise<RemoteAdmission> {
+  const { appConfig, getEndpointModels } = services;
+  const { principal, payload, receivedAt } = envelope;
+  const { userId, tenantId } = principal;
+  const agentPromise = getAgent({ id: payload.model });
+  // A refused conversation returns before this promise is awaited; its rejection is still
+  // reported by the await below.
+  agentPromise.catch(() => {});
+
+  if (continued) {
+    const project = await helpers.resolveApiConversationProject(
+      { userId, tenantId, ...continued },
+      {
+        getConvo: db.getConvo,
+        getChatProject: helpers.projectReaderFor({ ...principal, id: userId }, db),
+        getProjectFiles: db.getProjectFiles,
+        canUseProjects: helpers.projectsAccessFor(principal, db),
+        projectsConfig: appConfig?.projects,
+        logger,
+        logPrefix,
+      },
+    );
+    if (!project.ok) {
+      const { status, message, reason } = project;
+      return { ok: false, error: { code: reason, status, message } };
+    }
+    services.publish({
+      resolvedConversation: project.conversation,
+      chatProjectContext: project.context,
+    });
+  }
+
+  const agent = await agentPromise;
+  if (!agent) {
+    return { ok: false, error: { code: 'agent_not_found' } };
+  }
+
+  await helpers.assertAgentModelAllowed({ agent, getEndpointModels });
+  const { fileSharing: policy, capabilities = [] } = appConfig?.endpoints?.agents ?? {};
+  if (isRunFileSharingRequested({ policy, capabilities, agent })) {
+    throw new AgentFileSharingError();
+  }
+  services.publish({ turnStartedAt: receivedAt });
+  const { decision, conversation } = await helpers.resolveAdmittedCodeEnvironmentDecision({
+    appConfig,
+    conversation: services.resolvedConversation,
+    conversationId,
+    requestedMode: payload.code_environment_mode,
+    requestedSelections: payload.code_workspaces,
+    readDecision: (id) => db.readAdmittedConvoCodeEnvironmentDecision(userId, id),
+  });
+  services.publish({ resolvedConversation: conversation });
+  const runtime = helpers.createAgentExecutionContext({
+    user: services.user,
+    appConfig,
+    requestBody: payload,
+    turnStartedAt: receivedAt,
+    conversationCreatedAt: services.conversationCreatedAt,
+    resolvedConversation: services.resolvedConversation,
+    hasResolvedConversation: services.hasResolvedConversation,
+    chatProjectContext: services.chatProjectContext,
+  });
+  return { ok: true, value: { agent, runtime, codeEnvironmentDecision: decision } };
+}

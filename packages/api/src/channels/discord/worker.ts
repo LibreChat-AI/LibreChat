@@ -10,10 +10,13 @@ import { AgentTriggerExecutionError } from '~/agents/triggers/host';
 import { DiscordKeyError, discordInboxScope } from './keys';
 import { discordSnowflakeTime } from './telemetry';
 import { discordAskReceipt } from './generation';
+import { discordPrivateReply } from './webhook';
 import { discordWebOrigin } from './commands';
 import { discordHandle } from './normalize';
 import copy from './locales/en.json';
 
+/** Failed processing attempts before the member is told the command failed, unless configured. */
+const maxAttempts = 5;
 const ownerSchema = z.object({ userId: z.string().min(1), revision: z.uuid() });
 /**
  * Queued payloads and saved replies keep the admission-time sender as `askOwner`, the name every
@@ -45,29 +48,6 @@ const captured: z.ZodType<AdmittedInteraction> = z.object({
   bindingRevision: z.uuid().nullable(),
   registrationGeneration: z.uuid().nullable(),
 });
-const reply: z.ZodType<DiscordPrivateReply> = z.object({
-  content: z.string().min(1).max(2000),
-  attachment: z.string().optional(),
-  components: z
-    .array(
-      z.object({
-        type: z.literal(1),
-        components: z
-          .array(
-            z.object({
-              type: z.literal(2),
-              style: z.union([z.literal(1), z.literal(5)]),
-              label: z.string().max(80),
-              url: z.string().max(2048).optional(),
-              custom_id: z.string().max(100).optional(),
-            }),
-          )
-          .max(2),
-      }),
-    )
-    .max(1)
-    .optional(),
-});
 export function createDiscordCommandWorker(deps: {
   effects: ReturnType<typeof createDiscordEffectStorage>;
   webhook: ReturnType<typeof createDiscordWebhookClient>;
@@ -75,6 +55,8 @@ export function createDiscordCommandWorker(deps: {
   keys: Pick<DiscordKeyring, 'seal' | 'open'>;
   scoped: <T>(tenantId: string | undefined, work: () => Promise<T>) => Promise<T>;
   timeoutMs: () => Promise<number>;
+  /** `worker.maxAttempts`; a failed read keeps the default. */
+  attempts?: () => Promise<number>;
   ask?: {
     generation: ReturnType<typeof createDiscordAskGeneration>;
     authorize: (
@@ -91,15 +73,39 @@ export function createDiscordCommandWorker(deps: {
   now?: () => number;
 }) {
   let cursor: string | undefined;
-  const now = deps.now ?? Date.now;
-  return async (): Promise<boolean> => {
-    const next =
-      (await deps.effects.discover(cursor)) ?? (cursor && (await deps.effects.discover()));
-    if (!next) {
-      cursor = undefined;
-      return false;
+  const wall = deps.now ?? Date.now;
+  /**
+   * Walks applications with due rows from the cursor, wrapping once, until one yields a claim.
+   * A sweep in which every candidate is blocked behind a leased lane head returns null, so the
+   * caller backs off instead of spinning between blocked applications.
+   */
+  async function sweep(): Promise<{
+    next: { applicationId: string; tenantId?: string };
+    job: DiscordEffectClaim;
+  } | null> {
+    const start = cursor;
+    let wrapped = false;
+    for (;;) {
+      const next = await deps.effects.discover(cursor);
+      if (!next) {
+        cursor = undefined;
+        if (!start || wrapped) return null;
+        wrapped = true;
+        continue;
+      }
+      if (wrapped && start && next.applicationId > start) {
+        cursor = undefined;
+        return null;
+      }
+      cursor = next.applicationId;
+      const job = await deps.scoped(next.tenantId, () => deps.effects.claim(next.applicationId));
+      if (job) return { next, job };
     }
-    cursor = next.applicationId;
+  }
+  return async (): Promise<boolean> => {
+    const found = await sweep();
+    if (!found) return false;
+    const { next, job } = found;
     let seen: Omit<DiscordWorkerDecision, 'outcome' | 'reason'> | undefined;
     let decision: Pick<DiscordWorkerDecision, 'outcome' | 'reason'> | undefined;
     const decide = (
@@ -109,10 +115,10 @@ export function createDiscordCommandWorker(deps: {
       decision = { outcome, reason };
     };
     const step = deps.scoped(next.tenantId, async () => {
-      const job = await deps.effects.claim(next.applicationId);
-      // A due row may be behind a leased lane head. Continue to the next app
-      // immediately, then idle after one sweep if every candidate was blocked.
-      if (!job) return (await deps.effects.discover(next.applicationId)) !== null;
+      const sample = job.clock;
+      const now = sample ? () => sample.serverMs + performance.now() - sample.monotonicMs : wall;
+      // Webhook clients take wall-clock dates; lease and retry storage use database time.
+      const offset = Math.round(wall() - now());
       // Stored payloads and replies open only for the interaction they were sealed for.
       const bound = discordInboxScope(next.tenantId, job.applicationId, job.eventId);
       const open = (value: string) => deps.keys.open('inbox', value, bound);
@@ -157,7 +163,7 @@ export function createDiscordCommandWorker(deps: {
           if (event.command === 'ask' && saved.generation)
             receipt = discordAskReceipt.parse(saved.generation);
           else {
-            prepared = reply.parse(saved);
+            prepared = discordPrivateReply.parse(saved);
             revokePublic = event.command === 'ask' && saved.revokePublic === true;
           }
         }
@@ -195,12 +201,12 @@ export function createDiscordCommandWorker(deps: {
           const outcome = await deps.webhook({
             applicationId: job.applicationId,
             token: event.token,
-            expiresAt: job.expiresAt,
+            expiresAt: new Date(+job.expiresAt + offset),
             attempts: job.attempts,
             timeoutMs: Math.min(timeout, remaining),
             reply,
             ...(revokePublic && { revokePublic }),
-            ackDeadline: job.ackDeadline,
+            ackDeadline: job.ackDeadline && new Date(+job.ackDeadline + offset),
             report: (call) =>
               deps.telemetry?.delivery({
                 ...call,
@@ -217,7 +223,7 @@ export function createDiscordCommandWorker(deps: {
           }
           if (outcome.state === 'retry') {
             decide('deferred', 'delivery_retry');
-            await effects.defer(job, outcome.at, outcome.consumedAckRetry);
+            await effects.defer(job, new Date(+outcome.at - offset), outcome.consumedAckRetry);
             return false;
           }
           return true;
@@ -254,10 +260,14 @@ export function createDiscordCommandWorker(deps: {
             let result;
             try {
               result = {
+                // The dispatch ends with this lease; a retry converges on the same turn.
                 generation: await generation.start(
                   { ...event, sender: owner },
                   access.agentId,
                   key(!job.encryptedPayload.startsWith('v4:')),
+                  AbortSignal.timeout(
+                    Math.max(1, Math.floor(job.leaseUntil.getTime() - now() - 1000)),
+                  ),
                 ),
               };
             } catch (error) {
@@ -286,12 +296,13 @@ export function createDiscordCommandWorker(deps: {
             );
             if (!answer) {
               decide('deferred', 'generation_pending');
-              await effects.defer(
-                job,
-                new Date(Math.min(at + timing.workerPollMs, cutoffAt)),
-                false,
-                false,
+              // Long runs are checked less often: a tenth of their age, up to five seconds, and
+              // never more often than the configured poll.
+              const pause = Math.max(
+                timing.workerPollMs,
+                Math.min(5000, Math.floor(view.lagMs / 10)),
               );
+              await effects.defer(job, new Date(Math.min(at + pause, cutoffAt)), false, false);
               return true;
             }
             prepared = answer;
@@ -306,7 +317,7 @@ export function createDiscordCommandWorker(deps: {
           }
         }
         const value = await deps.execute(event, job);
-        const checked = reply.safeParse(value);
+        const checked = discordPrivateReply.safeParse(value);
         if (!checked.success) {
           decide('discarded', 'invalid_reply');
           await discard();
@@ -316,12 +327,21 @@ export function createDiscordCommandWorker(deps: {
         await effects.prepare(job, seal(JSON.stringify(checked.data)));
       } catch {
         const at = now() + Math.min(30000, 1000 * 2 ** Math.min(job.attempts, 5));
-        if (at >= job.expiresAt.getTime() - 1000) {
+        // Only failed processing steps count toward the cap; delivery retries have their own.
+        const limit = deps.attempts ? await deps.attempts().catch(() => maxAttempts) : maxAttempts;
+        const exhausted =
+          (job.stage === 'processing' && (job.failures ?? 0) + 1 >= limit) ||
+          at >= job.expiresAt.getTime() - 1000;
+        if (exhausted && job.stage === 'processing' && !revokePublic) {
+          // Tell the member instead of letting the token lapse; delivery has its own retries.
+          decide('prepared', 'failed');
+          await effects.prepare(job, seal(JSON.stringify({ content: copy.failed })));
+        } else if (exhausted) {
           decide('discarded', 'expired');
           await discard();
         } else {
           decide('deferred', 'error');
-          await effects.defer(job, new Date(at));
+          await effects.defer(job, new Date(at), false, true, true);
         }
       }
       return true;

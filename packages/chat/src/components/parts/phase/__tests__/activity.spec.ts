@@ -105,6 +105,28 @@ describe('getFailedLines', () => {
   });
 });
 
+describe('getLiveActivity commentary', () => {
+  const line = (text: string) =>
+    getLiveActivity([{ type: ContentTypes.TEXT, text }], localize, []).text;
+
+  it.each([
+    ['a citation', 'The docs confirm it.\ue202turn0search2 Reading on.'],
+    ['an escaped citation', 'The docs confirm it.\\ue202turn0search2 Reading on.'],
+    ['a resource', 'The docs confirm it. \\ui{a} Reading on.'],
+  ])('leaves out the marker of %s', (_name, text) => {
+    expect(line(text)).toBe('The docs confirm it. Reading on.');
+  });
+
+  it.each(['\\ui{a', '\\ue202turn0sea', '\ue202tur'])('holds back %j while it arrives', (tail) => {
+    expect(line(`Reading on. ${tail}`)).toBe('Reading on.');
+  });
+
+  it('keeps a marker in code, and text that only looks like one', () => {
+    const text = 'Write `\\ui{a}` or `\\ue202turn0search0`, as in turn0search0.';
+    expect(line(text)).toBe(text);
+  });
+});
+
 describe('getLiveActivity reasoning preview', () => {
   /** The collapsed header's line for a span that is one streaming thought. */
   const preview = (think: string): string =>
@@ -156,6 +178,10 @@ describe('getLiveActivity reasoning preview', () => {
     );
   });
 
+  it('removes the marker of a resource', () => {
+    expect(preview('The chart shows it. \\ui{a} Now')).toBe('The chart shows it.');
+  });
+
   it('removes citation anchors in both forms, ending the sentence they follow', () => {
     expect(
       preview('The docs confirm it. \ue202turn0search2 - The notes say it shipped in 2.1. Now'),
@@ -174,5 +200,28 @@ describe('getLiveActivity reasoning preview', () => {
       'The gain was 3.5 points on v2.1 today.',
     );
     expect(preview('先检查引用。然后比较')).toBe('先检查引用。');
+  });
+});
+
+describe('the line of an artifact call', () => {
+  const named = (key: TranslationKeys, values?: TOptions): string =>
+    values ? `${key}:${String(values[0])}` : key;
+  const text = (call: Record<string, unknown>) =>
+    getLiveActivity([toPart(call, 'artifact')], named, []).text;
+
+  it('names the artifact as soon as its title has arrived', () => {
+    const call = { name: 'create_artifact', progress: 0.1 };
+    expect(text({ ...call, args: '{"title":"Report","files":[{"pa' })).toBe(
+      'com_ui_exhibit_creating:Report',
+    );
+    expect(text({ ...call, args: '' })).toBe('com_ui_exhibit_creating:com_ui_exhibit_untitled');
+  });
+
+  it('says what was published, and that a refusal is a failure', () => {
+    const output = '{"artifact_id":"artifact_a","version":2,"kind":"html","title":"Report"}';
+    expect(text({ name: 'update_artifact', output })).toBe('com_ui_exhibit_updated:Report');
+    expect(
+      text({ name: 'update_artifact', output: '{"saved":false,"error":{"code":"busy"}}' }),
+    ).toBe('com_ui_failed_subject:com_ui_tool_name_update_artifact');
   });
 });

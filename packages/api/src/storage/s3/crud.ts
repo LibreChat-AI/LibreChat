@@ -32,12 +32,12 @@ import type {
   S3FileRef,
 } from '~/storage/types';
 import type { FileStorageDeletionObserver } from '~/files/dispatch';
+import type { RemoteFileDownloader } from '~/storage/url';
 import type { StoredFileRef } from '~/storage/path';
-import type { ServerRequest } from '~/types';
+import type { TurnCaller } from '~/agents/scope';
 import {
-  assertRemoteFileURL,
+  createRemoteFileDownloader,
   getRemoteFileFetchMaxBytes,
-  getRemoteFileFetchTimeoutMs,
   assertRemoteFileContentLength,
   createRemoteFileByteLimitTransform,
 } from '~/storage/url';
@@ -564,26 +564,41 @@ async function saveReadableToS3({
   }
 }
 
-export async function saveURLToS3WithMetadata({
-  userId,
-  URL,
-  fileName,
-  basePath = defaultBasePath,
-  tenantId = null,
-  storageRegion = null,
-  includeRegionInPath = false,
-  useInlinePath,
-  urlBuilder,
-}: SaveURLParams & { urlBuilder?: UrlBuilder }): Promise<SaveURLResult> {
+let defaultRemoteFiles: RemoteFileDownloader | undefined;
+
+/** Built on first use so importing this module does not touch undici. */
+function getDefaultRemoteFiles(): RemoteFileDownloader {
+  defaultRemoteFiles ??= createRemoteFileDownloader();
+  return defaultRemoteFiles;
+}
+
+export async function saveURLToS3WithMetadata(
+  {
+    userId,
+    URL,
+    fileName,
+    basePath = defaultBasePath,
+    tenantId = null,
+    storageRegion = null,
+    includeRegionInPath = false,
+    useInlinePath,
+    urlBuilder,
+  }: SaveURLParams & { urlBuilder?: UrlBuilder },
+  download: RemoteFileDownloader['fetchRemoteFile'] = getDefaultRemoteFiles().fetchRemoteFile,
+): Promise<SaveURLResult> {
   try {
     const maxBytes = getRemoteFileFetchMaxBytes();
-    const response = await fetch(assertRemoteFileURL(URL), {
-      signal: AbortSignal.timeout(getRemoteFileFetchTimeoutMs()),
-    });
+    const response = await download(URL);
     if (!response.ok) {
+      await response.body?.cancel();
       throw new Error(`Failed to fetch URL: ${response.status} ${response.statusText}`);
     }
-    assertRemoteFileContentLength(response.headers, maxBytes);
+    try {
+      assertRemoteFileContentLength(response.headers, maxBytes);
+    } catch (error) {
+      await response.body?.cancel();
+      throw error;
+    }
 
     const contentType = response.headers.get('content-type') ?? '';
     if (response.body) {
@@ -738,7 +753,7 @@ export function extractKeyFromS3Url(fileUrlOrKey: string): string {
 }
 
 export async function deleteFileFromS3(
-  req: ServerRequest,
+  req: TurnCaller,
   file: TFile,
   _client?: unknown,
   onDelete?: FileStorageDeletionObserver,
@@ -895,7 +910,7 @@ export async function uploadFileToS3({
 }
 
 export async function getS3FileStream(
-  _req: ServerRequest,
+  _req: TurnCaller,
   filePath: string,
   { signal }: { signal?: AbortSignal } = {},
 ): Promise<Readable> {

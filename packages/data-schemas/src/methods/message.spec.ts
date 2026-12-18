@@ -19,11 +19,13 @@ import {
   SUBAGENT_TRANSCRIPT_SOURCE_BYTE_LIMIT,
 } from './message';
 import { tenantStorage, runAsSystem } from '~/config/tenantContext';
+import { createChatPublicationMethods } from './chatPublication';
 import { MAX_MCP_APP_MESSAGE_BSON_BYTES } from './appSnapshots';
 import { createConversationRetention } from './retention';
 import { historyLeaseKey } from '~/utils/lease';
 import { createShareMethods } from './share';
 import { createModels } from '../models';
+import { createMethods } from './index';
 import logger from '~/config/winston';
 
 const waitForTimestampTick = () => new Promise((resolve) => setTimeout(resolve, 2));
@@ -845,6 +847,16 @@ describe('Message Operations', () => {
     };
   });
 
+  it('records terminal response failures and clears the flag when a tool call recovers', async () => {
+    const failure = { type: 'tool_call', tool_call: { output: 'Error processing tool: timeout' } };
+    const persist = (content: unknown[]) =>
+      saveMessage(mockCtx, { ...mockMessageData, isCreatedByUser: false, content });
+    expect((await persist([failure]))?.error).toBe(true);
+    expect((await persist([failure, { type: 'text', text: 'Recovered' }]))?.error).toBe(false);
+    expect((await persist([{ type: 'error', error: 'Generation failed' }]))?.error).toBe(true);
+    expect((await saveMessage(mockCtx, { ...mockMessageData, tokenCount: 1 }))?.error).toBe(true);
+  });
+
   describe('stopped compaction response', () => {
     it.each(['before write', 'after write', 'never'])(
       'saves a response only with its anchor when deletion occurs %s @scenario:abort-anchor',
@@ -1195,6 +1207,103 @@ describe('Message Operations', () => {
         );
         const stored = await Message.findOne({ messageId: 'msg123' }).lean();
         expect(stored?.createdAt).toEqual(turnStartedAt);
+      });
+
+      it('orders materialized Chat input and reply after existing history in both readers', async () => {
+        const scope = { user: mockCtx.userId, conversationId: uuidv4() };
+        await mongoose.models.Conversation.create({ ...scope, endpoint: 'agents' });
+        const inputTime = new Date(Date.now() - 1000);
+        await saveMessage(
+          mockCtx,
+          { ...scope, messageId: 'old' },
+          {
+            createdAtOnInsert: new Date(0),
+          },
+        );
+        const publication = await createChatPublicationMethods(mongoose).reserveChatPublication(
+          scope.user,
+          scope.conversationId,
+          true,
+          1,
+        );
+        const [inputRow, replyRow] = publication!.messageRefs;
+        const input = await saveMessage(
+          mockCtx,
+          { ...scope, messageId: 'input', isCreatedByUser: true },
+          {
+            insertOnly: true,
+            chatPublicationRow: inputRow,
+            createdAtOnInsert: inputTime,
+          },
+        );
+        const reply = await saveMessage(
+          mockCtx,
+          {
+            ...scope,
+            messageId: 'reply',
+            parentMessageId: 'input',
+            isCreatedByUser: false,
+          },
+          { insertOnly: true, chatPublicationRow: replyRow },
+        );
+        expect(String(input?._id)).toBe(inputRow);
+        expect(String(reply?._id)).toBe(replyRow);
+        expect((await getMessages(scope)).map((row) => row.messageId)).toEqual([
+          'old',
+          'input',
+          'reply',
+        ]);
+        expect(input?.createdAt).toEqual(inputTime);
+        expect(reply?.createdAt?.getTime()).toBeGreaterThan(inputTime.getTime());
+        const { getMessagesByCursor } = createMessageMethods(mongoose);
+        const page = await getMessagesByCursor(scope, { limit: 2 });
+        expect(page.messages.map((row) => row.messageId)).toEqual(['reply', 'input']);
+        const rest = await getMessagesByCursor(scope, { limit: 2, cursor: page.nextCursor });
+        expect(rest.messages).toMatchObject([{ messageId: 'old', createdAt: new Date(0) }]);
+      });
+
+      it('keeps a consumed Chat reservation and its creation time immutable on retry', async () => {
+        const scope = { user: mockCtx.userId, conversationId: uuidv4() };
+        const publications = createChatPublicationMethods(mongoose);
+        const publication = await publications.reserveChatPublication(
+          scope.user,
+          scope.conversationId,
+          false,
+          0,
+        );
+        const [chatPublicationRow] = publication!.messageRefs;
+        const params = {
+          ...scope,
+          messageId: 'canonical',
+          text: 'original',
+          userSubmittedPaths: ['/text'],
+        };
+        const metadata = { insertOnly: true, chatPublicationRow, createdAtOnInsert: turnStartedAt };
+        const attempts = await Promise.all([
+          saveMessage(mockCtx, params, metadata),
+          saveMessage(mockCtx, params, metadata),
+        ]);
+        expect(attempts.filter(Boolean)).toHaveLength(1);
+        expect(attempts.find(Boolean)?.createdAt).toEqual(turnStartedAt);
+        const retry = { ...metadata, createdAtOnInsert: new Date('2027-01-01') };
+        expect(await saveMessage(mockCtx, { ...params, text: 'retry' }, retry)).toBeNull();
+        expect(await saveMessage(mockCtx, { ...params, messageId: 'different' }, retry)).toBeNull();
+        expect(await saveMessage({ userId: 'another-user' }, params, retry)).toBeNull();
+        expect(await Message.findById(chatPublicationRow).lean()).toMatchObject({
+          ...scope,
+          messageId: 'canonical',
+          text: 'original',
+          createdAt: turnStartedAt,
+        });
+        expect(
+          await publications.reconcileChatPublication(
+            scope.user,
+            scope.conversationId,
+            publication!,
+          ),
+        ).toBe(false);
+        expect(await saveMessage(mockCtx, params, retry)).toBeNull();
+        expect(await Message.countDocuments({ conversationId: scope.conversationId })).toBe(0);
       });
 
       it('applies on the insert-only writer', async () => {
@@ -3858,6 +3967,74 @@ describe('Message Operations', () => {
       }
       for (const message of wire(await getMessages(filter, 'text messageId'))) {
         expect(message).not.toHaveProperty('trigger');
+      }
+    });
+
+    it('keeps _id-only message reads pure inclusion when playground history witnessing is wired', async () => {
+      const conversationId = uuidv4();
+      const userId = 'docdb-proj-user';
+      const first = await Message.create({
+        messageId: 'docdb-msg-1',
+        conversationId,
+        user: userId,
+        isCreatedByUser: true,
+        sender: 'User',
+        text: 'full body that must not be over-fetched',
+        createdAt: new Date('2026-01-01T00:00:00.000Z'),
+        playgroundEdge: 'pending-op',
+      });
+      const second = await Message.create({
+        messageId: 'docdb-msg-2',
+        conversationId,
+        user: userId,
+        isCreatedByUser: false,
+        sender: 'Agent',
+        text: 'second page body',
+        createdAt: new Date('2026-01-01T00:01:00.000Z'),
+      });
+      const wired = createMethods(mongoose);
+      const projections: Array<Record<string, number> | undefined> = [];
+      const originalFind = Message.collection.find.bind(Message.collection);
+      const findSpy = jest
+        .spyOn(Message.collection, 'find')
+        .mockImplementation((queryFilter, options) => {
+          projections.push(options?.projection);
+          return originalFind(queryFilter, options);
+        });
+      try {
+        const listed = await wired.getMessages({ conversationId, user: userId }, '_id');
+        const page1 = await wired.getMessagesByCursor(
+          { conversationId, user: userId },
+          { select: '_id', limit: 1 },
+        );
+        const page2 = await wired.getMessagesByCursor(
+          { conversationId, user: userId },
+          { select: '_id', limit: 1, cursor: page1.nextCursor },
+        );
+        const saved = await wired.saveConvo(
+          { userId },
+          { conversationId, endpoint: EModelEndpoint.agents, title: 'DocDB test' },
+        );
+
+        expect(listed).toEqual([{ _id: first._id }, { _id: second._id }]);
+        expect(page1.messages).toEqual([{ _id: second._id }]);
+        expect(page1.nextCursor).toBeTruthy();
+        expect(page2.messages).toEqual([{ _id: first._id }]);
+        expect(page2.nextCursor).toBeNull();
+        expect(saved).toMatchObject({ messages: [first._id, second._id] });
+      } finally {
+        findSpy.mockRestore();
+      }
+      expect(projections.length).toBeGreaterThanOrEqual(4);
+      for (const projection of projections) {
+        expect(projection).toBeDefined();
+        expect(Object.values(projection!)).not.toContain(0);
+        expect(projection).toMatchObject({
+          _id: 1,
+          playgroundEdge: 1,
+          playgroundTurn: 1,
+          playgroundSequence: 1,
+        });
       }
     });
 

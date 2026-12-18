@@ -24,6 +24,8 @@ export interface ResponseReviewCheckpoint {
   expiresAt: number;
   /** Private seed for the resumed output; never part of the public response view. */
   partialResponseJSON: string;
+  /** Optional private reasoning and tool-round state for the same checkpoint. */
+  projectionJSON?: string;
   /** Visible assistant token counter, separate from billed multi-model usage. */
   visibleOutputTokens?: number;
   /** Private reviewed graph/tool/checkpoint bindings retained after the job consumes its action. */
@@ -67,7 +69,9 @@ export interface ResponseTerminalReceipt {
 export interface ResponseDispatchOutbox {
   kind: 'create' | 'resume';
   id: string;
-  state: 'pending' | 'settled';
+  /** `reserved` until the run is admitted and gets its delivery key. Servers that do not know this
+   * state leave such a row alone, so they cannot start a run that is then refused. */
+  state: 'reserved' | 'pending' | 'settled';
 }
 
 export interface StoredResponseRecord {
@@ -154,7 +158,7 @@ export function createStoredResponseModel(
           {
             kind: { type: String, required: true, enum: ['create', 'resume'] },
             id: { type: String, required: true, maxlength: 256 },
-            state: { type: String, required: true, enum: ['pending', 'settled'] },
+            state: { type: String, required: true, enum: ['reserved', 'pending', 'settled'] },
           },
           { _id: false },
         ),
@@ -179,6 +183,7 @@ export function createStoredResponseModel(
             providerExecutionId: { type: String, required: true, maxlength: 128 },
             expiresAt: { type: Number, required: true, min: 1 },
             partialResponseJSON: { type: String, required: true },
+            projectionJSON: String,
             visibleOutputTokens: {
               type: Number,
               min: 0,

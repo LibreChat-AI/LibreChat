@@ -1,8 +1,8 @@
 import React, { useState } from 'react';
 import { RecoilRoot } from 'recoil';
 import userEvent from '@testing-library/user-event';
-import { render, screen, act, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { render, screen, act, waitFor, fireEvent } from '@testing-library/react';
 import { dataService, EModelEndpoint, QueryKeys } from 'librechat-data-provider';
 import type { TPreset, TModelsConfig } from 'librechat-data-provider';
 import { startupConfigKey } from '~/data-provider/Endpoints/queries';
@@ -170,4 +170,46 @@ it('leaves an empty destination unresolved rather than preserving an inherited m
   await waitFor(() => expect(dataService.getModels).toHaveBeenCalledWith('anthropic'));
   expect(screen.getByLabelText('Selected model')).toHaveValue('');
   expect(screen.getByRole('button', { name: 'com_ui_save' })).toBeDisabled();
+});
+
+it('preserves custom defaultParamsEndpoint fields when editing an unrelated field', async () => {
+  jest
+    .spyOn(dataService, 'getModels')
+    .mockResolvedValue({ CustomAnthropic: ['claude-sonnet-4-5', 'claude-opus-4-5'] });
+  const customPreset = {
+    presetId: 'preset-custom-anthropic',
+    title: 'Original Title',
+    endpoint: 'CustomAnthropic',
+    endpointType: EModelEndpoint.custom,
+    model: 'claude-sonnet-4-5',
+    maxOutputTokens: 4096,
+    topP: 0.9,
+    thinkingBudget: 2048,
+  } as TPreset;
+
+  const { client, user, submit } = setup(customPreset);
+  act(() => {
+    client.setQueryData([QueryKeys.endpoints], {
+      CustomAnthropic: {
+        order: 0,
+        type: EModelEndpoint.custom,
+        customParams: { defaultParamsEndpoint: EModelEndpoint.anthropic },
+      },
+    });
+  });
+
+  fireEvent.change(screen.getByLabelText('Selected model'), {
+    target: { value: 'claude-opus-4-5' },
+  });
+  await user.click(screen.getByRole('button', { name: 'com_ui_save' }));
+
+  expect(submit).toHaveBeenCalledWith(
+    expect.objectContaining({
+      endpoint: 'CustomAnthropic',
+      model: 'claude-opus-4-5',
+      maxOutputTokens: 4096,
+      topP: 0.9,
+      thinkingBudget: 2048,
+    }),
+  );
 });

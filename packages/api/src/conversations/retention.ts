@@ -14,6 +14,8 @@ export interface ForcedRetentionWrite {
   messageId?: string;
   /** Stored messages belonging to a resumed turn. */
   messageIds?: string[];
+  /** The deadline to give a chat that stores none; one it already has wins. */
+  proposed?: Date;
 }
 
 /**
@@ -27,16 +29,20 @@ export interface ForcedRetentionWrite {
  */
 export async function applyForcedRetention(
   { stampForcedRetention }: ForcedRetentionStore,
-  { ctx, conversationId, messageId, messageIds = [] }: ForcedRetentionWrite,
+  { ctx, conversationId, messageId, messageIds = [], proposed }: ForcedRetentionWrite,
 ): Promise<Date | undefined> {
   if (!conversationId || !isForcedTemporaryRetention(ctx.interfaceConfig?.retentionMode)) {
     return;
   }
 
-  return stampForcedRetention(
-    { userId: ctx.userId, interfaceConfig: ctx.interfaceConfig },
-    { conversationId, messageIds: messageId == null ? messageIds : [...messageIds, messageId] },
-  );
+  const owner = { userId: ctx.userId, interfaceConfig: ctx.interfaceConfig };
+  const target = {
+    conversationId,
+    messageIds: messageId == null ? messageIds : [...messageIds, messageId],
+  };
+  return proposed == null
+    ? stampForcedRetention(owner, target)
+    : stampForcedRetention(owner, target, proposed);
 }
 
 export interface ForcedTemporaryRequest {

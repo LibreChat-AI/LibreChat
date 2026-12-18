@@ -15,7 +15,10 @@ export interface DuplicateMCPResult {
   mcpServerGrants: AgentMCPGrant[];
 }
 
-/** Authorize a copy independently of the source agent's tool and server grants. */
+/**
+ * Authorize a copy independently of the source agent's tool and server grants. A tool whose server
+ * the user reaches only through an agent is left out, the source agent included.
+ */
 export async function prepareDuplicateMCP<T extends DuplicateMCPInput>(
   data: T,
   source: Pick<DuplicateMCPInput, 'mcpServerNames' | 'mcpServerGrants'>,
@@ -30,6 +33,7 @@ export async function prepareDuplicateMCP<T extends DuplicateMCPInput>(
   const tools = await deps.filterAuthorizedTools({
     tools: data.tools,
     existingTools: data.tools,
+    copied: true,
     availableTools,
     configServers,
     resolvedServerNames: names,

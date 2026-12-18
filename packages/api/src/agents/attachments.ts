@@ -7,11 +7,13 @@ import {
   getEndpointFileConfig,
 } from 'librechat-data-provider';
 import type { IMongoFile } from '@librechat/data-schemas';
+import type { TextCaller } from '~/files/context';
 import type { TokenCountFn } from '~/utils/text';
-import type { ServerRequest } from '~/types';
+import type { TurnCaller } from '~/agents/scope';
 import { filterFilesByEndpointRuntimeConfig } from '~/files/filter';
 import { AGENT_ATTACHMENT_LIMIT_EXCEEDED } from './errors';
 import { AttachmentSizeError } from '~/files/encode/utils';
+import { readChatTurnState } from '~/agents/chat/state';
 import { countTokens } from '~/utils/tokenizer';
 import { extractFileContext } from '~/files';
 
@@ -374,7 +376,7 @@ export function assertAgentAttachmentTopology({
 }: {
   sharedAttachments?: IMongoFile[];
   scopedAttachmentsByAgentId?: Map<string, IMongoFile[]>;
-  req?: ServerRequest;
+  req?: TurnCaller;
   endpoint?: string | null;
   endpointType?: string | null;
   endpointsByAgentId?: AgentAttachmentEndpointsByAgentId;
@@ -440,7 +442,7 @@ type AgentMemoryPhase =
   | 'after_final_publish';
 
 interface AgentMemoryContext {
-  req?: ServerRequest;
+  req?: TurnCaller;
   conversationId?: string | null;
   messageId?: string | null;
   attachments?: Iterable<AttachmentTelemetryFile | null | undefined> | null;
@@ -468,8 +470,7 @@ export function logAgentMemorySnapshot(
     arrayBuffers: memory.arrayBuffers ?? 0,
     conversationId: context.conversationId,
     messageId: context.messageId,
-    jobId: (context.req as (ServerRequest & { _resumableStreamId?: string }) | undefined)
-      ?._resumableStreamId,
+    jobId: readChatTurnState(context.req).streamId,
     userId: context.req?.user?.id,
     tenantId: context.req?.user?.tenantId,
     modelRunId,
@@ -546,8 +547,8 @@ export function collectFileIds<TFile extends FileWithId>(
  * primed again beside them. Agent setup hands both over in one list: a file that is sent to the
  * model and also placed in the code environment (a screenshot in a chat whose agent runs code)
  * is primed for the tools again on every turn. Such a file is in the list on every turn after
- * the one that attached it, so being there does not make it new, and because the history replay
- * skips what the list already holds, nothing else says it is old either.
+ * the one that attached it, so being there does not make it new; the history replay sends it
+ * again with the message that carries it (`splitCarriedAttachments`).
  *
  * With `requested` unknown, every attachment is read as named, which is how a caller that does
  * not report it has always been counted.
@@ -646,6 +647,57 @@ export function collectTurnHistoricalIds({
 }): Set<string> {
   const { named, primed } = partitionRequestAttachments(attachments, requested);
   return collectHistoricalAttachmentIds([...historical, ...primed], named);
+}
+
+/**
+ * Splits a turn's attachments into the files new to it and the files an earlier message already
+ * carries (a file the code environment primes again every turn). A carried file is replayed with
+ * its own message, so the latest message takes only the new ones and the history in front of the
+ * turn keeps its bytes. `messageFiles` maps each replayed message to the files it carries; the
+ * latest message's own entry carries nothing earlier.
+ */
+export function splitCarriedAttachments<T extends FileWithId | null | undefined>({
+  attachments,
+  modelBound,
+  messageFiles,
+  latestMessageId,
+}: {
+  attachments: T[];
+  modelBound: T[];
+  messageFiles: Record<string, Array<FileWithId | null | undefined> | undefined> | null | undefined;
+  latestMessageId?: string | null;
+}): { turn: T[]; turnModelBound: T[]; carried: T[] } {
+  const carriedIds = new Set<string>();
+  for (const messageId in messageFiles ?? {}) {
+    if (messageId !== latestMessageId) {
+      for (const file of messageFiles?.[messageId] ?? []) {
+        if (file?.file_id) {
+          carriedIds.add(file.file_id);
+        }
+      }
+    }
+  }
+  if (carriedIds.size === 0) {
+    return { turn: attachments, turnModelBound: modelBound, carried: [] };
+  }
+  const isCarried = (file: T) => file?.file_id != null && carriedIds.has(file.file_id);
+  const turn: T[] = [];
+  const carried: T[] = [];
+  for (const file of attachments) {
+    (isCarried(file) ? carried : turn).push(file);
+  }
+  return { turn, turnModelBound: modelBound.filter((file) => !isCarried(file)), carried };
+}
+
+/** The `files` whose ids `present` does not hold, so a file replayed with its message counts once. */
+export function withoutFilesIn<T extends FileWithId | null | undefined>(
+  files: T[],
+  present: Array<FileWithId | null | undefined>,
+): T[] {
+  const presentIds = collectFileIds(present);
+  return presentIds.size === 0
+    ? files
+    : files.filter((file) => !presentIds.has(file?.file_id ?? ''));
 }
 
 interface SteerAttachmentHistory {
@@ -775,7 +827,7 @@ export function buildAgentScopedAttachmentMap({
   agentIds: string[];
   attachmentsByAgentId: AgentContextAttachmentsByAgentId<IMongoFile>;
   sharedRunAttachmentIds?: Set<string>;
-  req?: ServerRequest;
+  req?: TurnCaller;
   endpoint?: string | null;
   endpointType?: string | null;
   endpointsByAgentId?: AgentAttachmentEndpointsByAgentId;
@@ -812,7 +864,7 @@ type TurnScopeAgent = { id?: string; endpoint?: string | null };
  * options are cleared when the turn's request is cleaned up.
  */
 export interface AgentTurnScope {
-  req?: ServerRequest;
+  req?: TurnCaller;
   agent?: TurnScopeAgent | null;
   endpoint?: string | null;
   endpointType?: string | null;
@@ -902,7 +954,7 @@ export async function buildAgentScopedContext({
   sharedRunAttachmentIds?: Set<string>;
   sharedAttachments?: IMongoFile[];
   historicalFileIds?: ReadonlySet<string>;
-  req?: ServerRequest;
+  req?: TextCaller;
   tokenCountFn?: TokenCountFn;
   endpoint?: string | null;
   endpointType?: string | null;

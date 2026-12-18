@@ -231,6 +231,17 @@ describe('Experimental server configuration', () => {
     expect(source).toContain("app.use('/api/share', preAuthTenantMiddleware, routes.share);");
   });
 
+  it("serves an artifact's public link in both server entries, before the other shared routes", () => {
+    const standard = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
+    for (const entry of [source, standard]) {
+      const visitor = entry.indexOf("app.use('/api/share/artifact', routes.artifactShare);");
+      const shared = entry.indexOf("app.use('/api/share', preAuthTenantMiddleware, routes.share);");
+      expect(visitor).toBeGreaterThan(-1);
+      expect(visitor).toBeLessThan(shared);
+      expect(entry).toContain("app.use('/share/artifact', publicPageHeaders);");
+    }
+  });
+
   it('warms the durable agent checkpointer before reporting readiness in both server entries', () => {
     const standard = fs.readFileSync(path.join(__dirname, 'index.js'), 'utf8');
     const call = 'await getAgentCheckpointer(appConfig?.endpoints?.agents?.checkpointer);';

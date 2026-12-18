@@ -16,6 +16,7 @@ const emptyInputs: BuildCatalogInputs = {
     runCode: true,
     fileSearch: true,
     agentBuilder: true,
+    artifacts: true,
   },
 };
 
@@ -124,6 +125,22 @@ describe('buildCatalog', () => {
           iconKey: 'agent_builder',
         });
       }
+    },
+  );
+
+  test.each([
+    { capability: true, use: true, shown: true },
+    { capability: true, use: false, shown: false },
+    { capability: false, use: true, shown: false },
+  ])(
+    'artifact library card: capability $capability, ARTIFACTS USE $use -> shown $shown',
+    ({ capability, use, shown }) => {
+      const items = buildCatalog({
+        ...emptyInputs,
+        agentsConfig: { capabilities: capability ? [AgentCapabilities.artifact_tools] : [] },
+        permissions: { ...emptyInputs.permissions, artifacts: use },
+      });
+      expect(items.some((i) => i.id === AgentCapabilities.artifact_tools)).toBe(shown);
     },
   );
 

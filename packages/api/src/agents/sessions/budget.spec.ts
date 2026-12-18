@@ -11,6 +11,7 @@ import {
   sessionBudgetFailure,
   sessionRunBudgetPolicy,
 } from './budget';
+import { asTurn } from '~/agents/chat/turn.helper';
 
 const model = 'gpt-4o-mini-2024-07-18';
 const url = 'https://api.openai.com/v1/chat/completions';
@@ -116,7 +117,7 @@ it('keeps the whole hold if usage is missing and refuses an unbounded wire reque
 it('pins trusted deliveries across generation attempts and ignores browser budget fields', () => {
   const owner = { user: 'owner', tenant: 'tenant', stream: 'stream', createdAt: 1, existing: true };
   const body = { sessionRunBudget: { id: 'delivery', ceiling } };
-  const req = { _isAgentTrigger: true, body };
+  const req = { ...asTurn({ triggered: true }), body };
   const first = sessionRunBudgetPolicy(req, ceiling, owner);
   expect(first).toMatchObject({ ceiling, required: true });
   expect(sessionRunBudgetPolicy(req, undefined, { ...owner, createdAt: 2 })).toEqual(first);

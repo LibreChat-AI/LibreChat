@@ -8,7 +8,15 @@ export interface SlackWorkspaceRecord extends SlackWorkspace {
   encryptedBotToken?: string;
   installOrder: number;
   removedAt?: Date;
+  /** Raised to change the document, so that an older server's transaction on it conflicts. */
   authorityWrites?: number;
+  /**
+   * Who manages the bot, valid for one revision of the workspace. Without a valid list the
+   * permission entries decide, which older servers write. Newer ones keep them as a copy.
+   */
+  managers?: { revision: string; userIds: string[] };
+  /** The permission entries may not match the list yet. */
+  unchecked?: boolean;
 }
 
 export interface SlackInstallRecord {
@@ -57,6 +65,16 @@ export function createSlackWorkspaceModel(
       installOrder: { type: Number, required: true },
       authorityWrites: { type: Number, default: 0 },
       removedAt: Date,
+      managers: {
+        type: new Schema(
+          {
+            revision: { type: String, required: true },
+            userIds: { type: [String], required: true },
+          },
+          { _id: false },
+        ),
+      },
+      unchecked: Boolean,
     },
     { timestamps: true },
   );
@@ -70,6 +88,7 @@ export function createSlackWorkspaceModel(
   schema.index({ tenantId: 1, workspaceId: 1 });
   // Team names for a page of Slack links are read by tenant and team.
   schema.index({ tenantId: 1, teamId: 1 });
+  schema.index({ unchecked: 1 }, { sparse: true });
   applyTenantIsolation(schema);
   return (
     mongoose.models.SlackWorkspace ?? mongoose.model<SlackWorkspaceRecord>('SlackWorkspace', schema)

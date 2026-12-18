@@ -432,7 +432,7 @@ export function createChannelIdentityService(deps: ChannelIdentityDependencies) 
     },
     /**
      * Reads the whole unexpired active snapshot first in pages of `limit`, confirms its size, then
-     * revokes exactly those (row, revision) pairs, one transaction per channel. Nothing is read after the first write, so rows created or
+     * revokes exactly those (row, revision) pairs in one update. Nothing is read after the first write, so rows created or
      * renewed meanwhile are never matched.
      */
     async revokeAll(

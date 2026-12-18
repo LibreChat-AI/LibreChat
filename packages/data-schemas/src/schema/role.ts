@@ -50,6 +50,7 @@ const rolePermissionsSchema = new Schema(
     },
     [PermissionTypes.MARKETPLACE]: {
       [Permissions.USE]: { type: Boolean },
+      [Permissions.PUBLISH]: { type: Boolean },
     },
     [PermissionTypes.FILE_SEARCH]: {
       [Permissions.USE]: { type: Boolean },
@@ -79,6 +80,13 @@ const rolePermissionsSchema = new Schema(
       [Permissions.SHARE_GROUPS]: { type: Boolean },
       [Permissions.SHARE_PUBLIC]: { type: Boolean },
     },
+    [PermissionTypes.ARTIFACTS]: {
+      [Permissions.USE]: { type: Boolean },
+      [Permissions.CREATE]: { type: Boolean },
+      [Permissions.SHARE]: { type: Boolean },
+      [Permissions.SHARE_GROUPS]: { type: Boolean },
+      [Permissions.SHARE_PUBLIC]: { type: Boolean },
+    },
     [PermissionTypes.SHARED_LINKS]: {
       [Permissions.CREATE]: { type: Boolean },
       [Permissions.SHARE]: { type: Boolean },
@@ -91,6 +99,9 @@ const rolePermissionsSchema = new Schema(
     [PermissionTypes.PROJECTS]: {
       [Permissions.USE]: { type: Boolean },
       [Permissions.CREATE]: { type: Boolean },
+      [Permissions.SHARE]: { type: Boolean },
+      [Permissions.SHARE_GROUPS]: { type: Boolean },
+      [Permissions.SHARE_PUBLIC]: { type: Boolean },
     },
     [PermissionTypes.AGENT_EVENTS]: {
       [Permissions.USE]: { type: Boolean },

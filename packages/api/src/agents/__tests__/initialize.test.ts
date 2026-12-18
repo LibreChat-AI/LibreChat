@@ -53,6 +53,7 @@ import {
   PermissionTypes,
   RetentionMode,
   AgentCapabilities,
+  exhibitsConfigSchema,
   configSchema,
   setFileConfigRegexCompiler,
 } from 'librechat-data-provider';
@@ -80,6 +81,7 @@ import { getMCPRequestContext } from '~/mcp/request';
 import type { ProjectFileRecord } from '../../projects/resources';
 import { toCanonicalProjectResource } from '../../projects/resources';
 import { DEFAULT_MAX_CONTEXT_TOKENS } from '../initialize';
+import { resolveMarkerTools } from '../markers';
 import { resolveToolApprovalPolicy } from '../hitl/policy';
 import { resolveAgentBuilderRunApproval } from '../builder';
 import { discoverConnectedAgents, resolveSubagentGraphs } from '../discovery';
@@ -122,6 +124,7 @@ const mockOptionalChainWithEmptyCheck = jest.fn();
 const mockGetThreadData = jest.fn();
 
 jest.mock('~/utils', () => ({
+  ...jest.requireActual('~/utils'),
   createCodeApiRateLimitBudget: (...args: unknown[]) =>
     jest.requireActual('~/utils').createCodeApiRateLimitBudget(...args),
   getSafeErrorMetadata: (...args: unknown[]) =>
@@ -171,11 +174,15 @@ import { getOpenAILLMConfig } from '~/endpoints/openai/llm';
 import { createProvisionFilesCallback } from '~/files/provision/callback';
 import { createFileProvisionRecovery } from '~/files/operations';
 import { selectCodeFiles } from '~/files/code/priming';
+import { getProjectFileOwner, markProjectFile } from '~/files/rag/owner';
 import { primeResources } from '../resources';
 import { isFatalAgentInitializationError } from '../errors';
 import { canAgentGraphPause } from '../hitl/admission';
 import { ContentFilterError } from '~/middleware/contentFilter';
 import { configureFileConfigRegexEngine } from '../../files/regexEngine';
+import type { LCTool } from '@librechat/agents';
+import type { MCPSignIn } from '~/mcp/signin';
+import { getMCPSignInRunner } from '~/mcp/signin';
 
 const realUtils = jest.requireActual<typeof import('~/utils')>('~/utils');
 
@@ -610,7 +617,7 @@ describe('initializeAgent: ChatProject context', () => {
     projectId: 'project-1',
     contextRevision: 3,
     instructions: 'Prefer concise project answers.',
-    file_ids: ['project-file'],
+    files: [{ file_id: 'project-file', user: 'user-1' }],
     resources: [toCanonicalProjectResource(canonicalFile)],
   };
   const projectFilePolicy: FiltersConfig = {
@@ -707,7 +714,7 @@ describe('initializeAgent: ChatProject context', () => {
       {
         getAgent: jest.fn().mockResolvedValue(agent),
         checkPermission: jest.fn().mockResolvedValue(true),
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: projectDb,
         validateAgentModel: jest.fn().mockResolvedValue({ isValid: true }),
       },
@@ -715,7 +722,9 @@ describe('initializeAgent: ChatProject context', () => {
 
     const childConfig = result.agentConfigs.get('child-agent');
     expect(childConfig?.additional_instructions).toContain(projectContext.instructions);
-    expect(childConfig?.tool_resources?.[EToolResources.file_search]?.files).toEqual([projectFile]);
+    expect(childConfig?.tool_resources?.[EToolResources.file_search]?.files).toEqual([
+      markProjectFile(projectFile),
+    ]);
   });
   it('propagates Project guidance and files to a saved graph member through real initialization', async () => {
     const { agent, req, res, loadTools, db } = createMocks();
@@ -776,7 +785,7 @@ describe('initializeAgent: ChatProject context', () => {
       {
         getAgent: jest.fn().mockResolvedValue(agent),
         checkPermission: jest.fn().mockResolvedValue(true),
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: projectDb,
         validateAgentModel: jest.fn().mockResolvedValue({ isValid: true }),
       },
@@ -784,7 +793,9 @@ describe('initializeAgent: ChatProject context', () => {
 
     const graphMember = primaryConfig.subagentGraphConfigs?.[0]?.memberConfigs[0];
     expect(graphMember?.additional_instructions).toContain(projectContext.instructions);
-    expect(graphMember?.tool_resources?.[EToolResources.file_search]?.files).toEqual([projectFile]);
+    expect(graphMember?.tool_resources?.[EToolResources.file_search]?.files).toEqual([
+      markProjectFile(projectFile),
+    ]);
   });
 
   it('adds ready Project files only to enabled File Search resources', async () => {
@@ -805,12 +816,43 @@ describe('initializeAgent: ChatProject context', () => {
     );
 
     expect(result.tool_resources).toEqual({
-      [EToolResources.file_search]: { files: [projectFile] },
+      [EToolResources.file_search]: { files: [markProjectFile(projectFile)] },
     });
     expect(result.tool_resources?.[EToolResources.file_search]).not.toHaveProperty('file_ids');
     expect(agent.tools).toEqual(originalTools);
     expect(agent).not.toHaveProperty('tool_resources');
     expect(db.getFiles).not.toHaveBeenCalled();
+  });
+  it('looks Project files up with the person who added them and keeps their name', async () => {
+    const { agent, loadTools, db } = createMocks();
+    agent.tools = [Tools.file_search];
+    const added = { ...canonicalFile, user: 'editor' };
+    const runtime = projectRuntime();
+    runtime.appConfig.filters = projectFilePolicy;
+    runtime.chatProjectContext = {
+      ...projectContext,
+      files: [{ file_id: added.file_id, user: 'editor' }],
+      resources: [toCanonicalProjectResource(added)],
+    };
+    const getProjectFiles = jest.fn().mockResolvedValue([added]);
+
+    const result = await initializeAgent(
+      {
+        runtime,
+        agent,
+        loadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+        useChatProjectContext: true,
+      },
+      { ...db, getProjectFiles },
+    );
+
+    expect(getProjectFiles).toHaveBeenCalledWith(
+      expect.objectContaining({ files: [{ file_id: added.file_id, user: 'editor' }] }),
+    );
+    const files = result.tool_resources?.[EToolResources.file_search]?.files;
+    expect(files?.map(getProjectFileOwner)).toEqual(['editor']);
   });
   it('queues cleared Project files for the first search in a new conversation', async () => {
     const { agent, loadTools, db } = createMocks();
@@ -904,7 +946,7 @@ describe('initializeAgent: ChatProject context', () => {
       runtime.appConfig.filters = filters;
       runtime.chatProjectContext = {
         ...projectContext,
-        file_ids: projectFiles.map((file) => file.file_id),
+        files: projectFiles.map(({ file_id, user }) => ({ file_id, user })),
         resources: projectFiles.map(toCanonicalProjectResource),
       };
       const getFiles = jest.fn().mockResolvedValue(persistent);
@@ -1180,7 +1222,9 @@ describe('initializeAgent: ChatProject context', () => {
     );
 
     expect(loadTools).toHaveBeenCalledWith(expect.objectContaining({ tools: [Tools.file_search] }));
-    expect(result.tool_resources?.[EToolResources.file_search]?.files).toEqual([projectFile]);
+    expect(result.tool_resources?.[EToolResources.file_search]?.files).toEqual([
+      markProjectFile(projectFile),
+    ]);
   });
 
   it('does not hydrate or inject Project files when file_search is role-disabled', async () => {
@@ -3839,7 +3883,7 @@ describe('initializeAgent — skill `allowed-tools` union (Phase 6)', () => {
             projectId: 'project-1',
             contextRevision: 1,
             instructions: '',
-            file_ids: [projectFile.file_id],
+            files: [{ file_id: projectFile.file_id, user: projectFile.user }],
             resources: [
               {
                 file_id: projectFile.file_id,
@@ -3865,7 +3909,7 @@ describe('initializeAgent — skill `allowed-tools` union (Phase 6)', () => {
 
     expect(loadTools).toHaveBeenCalledTimes(2);
     expect(loadTools.mock.calls[0][0].tool_resources).toEqual({
-      [EToolResources.file_search]: { files: [projectFile] },
+      [EToolResources.file_search]: { files: [markProjectFile(projectFile)] },
     });
     expect(loadTools.mock.calls[1][0].tools).toEqual([]);
     expect(loadTools.mock.calls[1][0].tool_resources).toBeUndefined();
@@ -4927,6 +4971,8 @@ describe('initializeAgent — execute_code capability expansion', () => {
     expect(readFile?.description).toContain('SKILL.md');
     const createFile = result.toolDefinitions?.find((d) => d.name === 'create_file');
     expect(createFile?.description).toContain('skills/');
+    expect(createFile?.description).toContain('Do NOT use it for general documents');
+    expect(createFile?.description).not.toContain('/mnt/data/');
     expect(result.skillAuthoringAvailable).toBe(true);
     expect(result.fileAuthoringToolNames).toEqual(new Set(['create_file', 'edit_file']));
   });
@@ -7781,6 +7827,119 @@ describe('initializeAgent — deferred system tools', () => {
   });
 });
 
+describe('initializeAgent — MCP sign-in tools', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  async function initialize(
+    mcpSignIns: MCPSignIn[] | undefined,
+    toolOptions?: Agent['tool_options'],
+    target?: { provider: Providers; model: string },
+  ): Promise<Awaited<ReturnType<typeof initializeAgent>>> {
+    const { agent, req, res, loadTools, db } = createMocks(target);
+    agent.tools = [Tools.web_search, 'read_mcp_Notes'];
+    agent.tool_options = toolOptions;
+    const loaded = { name: Tools.web_search, description: 'Search', parameters: {} };
+    loadTools.mockResolvedValue({
+      tools: [],
+      toolContextMap: {},
+      userMCPAuthMap: undefined,
+      toolRegistry: new Map([[loaded.name, { ...loaded, allowed_callers: ['direct'] }]]),
+      toolDefinitions: [loaded],
+      hasDeferredTools: false,
+      deferredToolsEnabled: true,
+      mcpSignIns,
+    });
+    return initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI, Providers.BEDROCK]),
+        isInitialAgent: true,
+      },
+      db,
+    );
+  }
+
+  it('leaves the definitions byte for byte alone when every server loaded', async () => {
+    const before = await initialize(undefined);
+    const after = await initialize([]);
+    expect(JSON.stringify(after.toolDefinitions)).toBe(JSON.stringify(before.toolDefinitions));
+    expect([...(after.toolRegistry?.keys() ?? [])]).toEqual([
+      ...(before.toolRegistry?.keys() ?? []),
+    ]);
+  });
+
+  it('appends one tool per server, after every definition the agent already had', async () => {
+    const before = (await initialize(undefined)).toolDefinitions ?? [];
+    const result = await initialize([{ serverName: 'Notes' }]);
+    const after = result.toolDefinitions ?? [];
+    expect(JSON.stringify(after.slice(0, -1))).toBe(JSON.stringify(before));
+    expect(after[after.length - 1].name).toBe('sign_in_mcp_Notes');
+    expect(result.toolRegistry?.get('sign_in_mcp_Notes')).toBe(after[after.length - 1]);
+  });
+
+  it('never defers the tool itself, and defers the tools it adds as the agent asks', async () => {
+    const added: LCTool = { name: 'read_mcp_Notes', description: 'Read a note' };
+    const result = await initialize(
+      [
+        {
+          serverName: 'Notes',
+          attended: {
+            signIn: async () => 'signed_in',
+            reload: async () => ({
+              toolDefinitions: [added],
+              toolRegistry: new Map([[added.name, added]]),
+            }),
+          },
+        },
+      ],
+      { '*': { defer_loading: true } },
+    );
+    const signIn = result.toolDefinitions?.find(({ name }) => name === 'sign_in_mcp_Notes');
+    expect(signIn?.defer_loading).toBeUndefined();
+
+    const { toolAdditions } = await getMCPSignInRunner(signIn)!.run({ toolCallId: 'call-1' });
+    expect(toolAdditions).toEqual([
+      expect.objectContaining({ name: 'read_mcp_Notes', defer_loading: true }),
+    ]);
+  });
+
+  it.each([
+    ['openai.gpt-oss-120b-1:0', 10000],
+    ['anthropic.claude-opus-5-5', 50000],
+  ])('fits the schemas of added tools to %s', async (model, maxLength) => {
+    const added: LCTool = {
+      name: 'read_mcp_Notes',
+      parameters: { type: 'object', properties: { text: { type: 'string', maxLength: 50000 } } },
+    };
+    const result = await initialize(
+      [
+        {
+          serverName: 'Notes',
+          attended: {
+            signIn: async () => 'signed_in',
+            reload: async () => ({
+              toolDefinitions: [added],
+              toolRegistry: new Map([[added.name, added]]),
+            }),
+          },
+        },
+      ],
+      undefined,
+      { provider: Providers.BEDROCK, model },
+    );
+    const signIn = result.toolDefinitions?.find(({ name }) => name === 'sign_in_mcp_Notes');
+    const { toolAdditions } = await getMCPSignInRunner(signIn)!.run({ toolCallId: 'call-1' });
+    expect(toolAdditions?.[0].parameters?.properties?.text).toEqual({ type: 'string', maxLength });
+    expect(result.toolRegistry?.get(added.name)).toBe(added);
+  });
+});
+
 describe('initializeAgent — agent_builder marker', () => {
   beforeEach(() => {
     jest.clearAllMocks();
@@ -8573,6 +8732,39 @@ describe("initializeAgent: under a schedule's grant", () => {
     expect((await run()).catalog).toBe(true);
   });
 
+  it('tells the model about the servers it goes without until their owner signs in', async () => {
+    const { agent, req, res, loadTools, db } = createMocks();
+    agent.id = 'root';
+    agent.tools = [...selected];
+    loadTools.mockResolvedValue({ toolDefinitions: [] });
+    const fixture = await executionFixture('invoke', readTool);
+    const servers = ['warehouse', 'archive'];
+    await fixture.factory.attach(
+      getMCPRequestContext(req, res)!,
+      fixture.identity,
+      'invoke',
+      false,
+      { without: { skip: servers, servers, signIn: servers } },
+    );
+    const result = await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([agent.provider]),
+        isInitialAgent: true,
+      },
+      db,
+    );
+    const asked = loadTools.mock.calls.flatMap(([call]) => call.tools as string[]);
+    expect(asked.filter((name) => name.includes('_mcp_'))).toEqual([]);
+    /** The owner allowed nothing on the archive server, so the model is not told of it. */
+    const names = (result.toolDefinitions ?? []).map((tool) => tool.name);
+    expect(names.filter((name) => name.includes('_mcp_'))).toEqual(['sign_in_mcp_warehouse']);
+  });
+
   it('loads everything the agent selects for a request with no grant', async () => {
     const [tools] = await initialize(false);
     expect(tools).toEqual(expect.arrayContaining(selected));
@@ -9203,7 +9395,7 @@ describe('initializeAgent: conversation image fallback for image-edit tools', ()
       projectId: 'project-1',
       contextRevision: 1,
       instructions: '',
-      file_ids: [projectFile.file_id],
+      files: [{ file_id: projectFile.file_id, user: projectFile.user }],
       resources: [toCanonicalProjectResource(projectFile)],
     } as unknown as ServerRequest['chatProjectContext'];
 
@@ -9316,5 +9508,128 @@ describe('initializeAgent — inline memory on temporary turns', () => {
     ],
   ])('registers no memory tool for %s', async (_name, turn) => {
     await expect(inlineMemory(turn)).resolves.toEqual({ tools: [], registered: false });
+  });
+});
+
+describe('initializeAgent — artifact_tools marker', () => {
+  const V1_PROMPT = 'Artifact guidance';
+
+  async function initialize(
+    artifactToolsEnabled: boolean,
+    options: {
+      v1?: boolean;
+      create?: boolean;
+      isRoleDown?: boolean;
+      tool_options?: Agent['tool_options'];
+    } = {},
+  ) {
+    const { generateArtifactsPrompt } = jest.requireMock('~/prompts') as {
+      generateArtifactsPrompt: jest.Mock;
+    };
+    generateArtifactsPrompt.mockReturnValueOnce(V1_PROMPT);
+    const { agent, req, res, loadTools, db } = createMocks();
+    req.user = { id: 'user-1', role: 'USER' } as never;
+    db.getRoleByName = jest.fn().mockResolvedValue({
+      permissions: { ARTIFACTS: { USE: true, CREATE: options.create ?? true } },
+    });
+    if (options.isRoleDown) {
+      db.getRoleByName = jest.fn().mockRejectedValue(new Error('down'));
+    }
+    agent.tools = [AgentCapabilities.artifact_tools];
+    agent.tool_options = options.tool_options;
+    if (options.v1 !== false) {
+      agent.artifacts = 'enabled' as never;
+    }
+    loadTools.mockResolvedValue({
+      tools: [],
+      toolContextMap: {},
+      toolRegistry: new Map(),
+      toolDefinitions: [],
+      hasDeferredTools: false,
+      deferredToolsEnabled: true,
+      artifactToolsEnabled,
+    });
+    const result = await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+        isInitialAgent: true,
+      },
+      db,
+    );
+    generateArtifactsPrompt.mockReset();
+    return {
+      tools: new Map((result.toolDefinitions ?? []).map((def) => [def.name, def])),
+      prompt: result.additional_instructions ?? '',
+    };
+  }
+
+  it('adds the tools in place of the v1 prompt', async () => {
+    const { tools, prompt } = await initialize(true);
+    expect([...tools.keys()]).toEqual([
+      'create_artifact',
+      'update_artifact',
+      'read_artifact',
+      'list_artifacts',
+      'inspect_artifact',
+      'artifact_guide',
+    ]);
+    expect(prompt).not.toContain(V1_PROMPT);
+  });
+
+  it('leaves v1 as it was where the tools are not available', async () => {
+    const { tools, prompt } = await initialize(false);
+    expect(tools.size).toBe(0);
+    expect(prompt).toContain(V1_PROMPT);
+  });
+
+  it.each([
+    { v1: true, v2: false, available: true, gets: 'the v1 prompt' },
+    { v1: true, v2: false, available: false, gets: 'the v1 prompt' },
+    { v1: false, v2: true, available: true, gets: 'the tools' },
+    { v1: false, v2: true, available: false, gets: 'neither' },
+    { v1: true, v2: true, available: true, gets: 'the tools' },
+    { v1: true, v2: true, available: false, gets: 'the v1 prompt' },
+  ])('gives $gets with v1 $v1, v2 $v2, v2 available $available', async (agent) => {
+    const { artifactToolsEnabled } = resolveMarkerTools({
+      tools: agent.v2 ? [AgentCapabilities.artifact_tools] : [],
+      config: {
+        exhibits: exhibitsConfigSchema.parse({
+          enabled: agent.available,
+          origin: { url: 'https://artifacts.example.com' },
+        }),
+      },
+      checkCapability: () => true,
+      canUseTool: () => true,
+      filter: () => true,
+    });
+    const { tools, prompt } = await initialize(artifactToolsEnabled, agent);
+    expect(tools.has('create_artifact')).toBe(agent.gets === 'the tools');
+    expect(prompt.includes(V1_PROMPT)).toBe(agent.gets === 'the v1 prompt');
+  });
+
+  it('keeps v1 when the role cannot be read and no tool is added', async () => {
+    const { tools, prompt } = await initialize(true, { isRoleDown: true });
+    expect(tools.size).toBe(0);
+    expect(prompt).toContain(V1_PROMPT);
+  });
+
+  it('offers no create_artifact to a role that may not create', async () => {
+    const { tools } = await initialize(true, { create: false });
+    expect(tools.has('create_artifact')).toBe(false);
+    expect(tools.has('update_artifact')).toBe(true);
+  });
+
+  it('applies the options of the marker, but never opens the tools to code', async () => {
+    const options = { defer_loading: true, allowed_callers: ['code_execution' as const] };
+    const { tools } = await initialize(true, { tool_options: { artifact_tools: options } });
+    expect(tools.get('update_artifact')).toMatchObject({
+      defer_loading: true,
+      allowed_callers: ['direct'],
+    });
   });
 });

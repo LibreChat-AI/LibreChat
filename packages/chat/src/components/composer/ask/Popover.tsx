@@ -191,19 +191,12 @@ function QuestionPanel({
               : localize('com_ui_ask_type_below')}
           </Button>
           <div className="flex items-center gap-2">
-            <Button
-              size="compact"
-              shape="round"
-              variant="outline"
-              disabled={locked}
-              onClick={() => skip()}
-            >
+            <Button size="compact" variant="outline-tray" disabled={locked} onClick={() => skip()}>
               {localize('com_ui_skip')}
             </Button>
             {multiSelect && options.length > 0 && (
               <Button
                 size="compact"
-                shape="round"
                 variant="submit"
                 disabled={locked || (!canSubmit && !composerHasText)}
                 onClick={() => submit(composerText)}

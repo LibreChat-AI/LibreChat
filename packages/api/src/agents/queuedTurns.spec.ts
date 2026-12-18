@@ -11,13 +11,10 @@ import type {
 } from '@librechat/data-schemas';
 import type { AgentQueuedTurnResolverDeps, AgentQueuedTurnSchedulerDeps } from './queuedTurns';
 import type { AgentContinueTriggerEnvelope } from './triggers/envelope';
-import {
-  createQueuedTurnDeliveryReservation,
-  AGENT_QUEUED_TURN_SOURCE,
-  createAgentQueuedTurnLifecycle,
-} from './queuedTurns';
+import { createQueuedTurnDeliveryReservation, createAgentQueuedTurnLifecycle } from './queuedTurns';
 import { getAgentTriggerIdempotencyKey } from './triggers/envelope';
 import { AgentTriggerExecutionError } from './triggers/host';
+import { AGENT_QUEUED_TURN_SOURCE } from './chat/origin';
 
 const NOW = Date.parse('2026-08-30T12:00:00Z');
 const USER_ID = '507f191e810c19729de860ea';

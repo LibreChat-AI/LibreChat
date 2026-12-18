@@ -1,10 +1,40 @@
 import express from 'express';
 import request from 'supertest';
 import { Types } from 'mongoose';
-import { PermissionBits } from 'librechat-data-provider';
+import { PermissionBits, ResourceType } from 'librechat-data-provider';
 import { createCheckAgentTriggerAccess, createCheckRemoteAgentAccess } from './middleware';
 
 describe('createCheckRemoteAgentAccess', () => {
+  it('hands the settled external id of the owner to every permission lookup', async () => {
+    const getEffectivePermissions = jest.fn(async () => PermissionBits.VIEW);
+    const checkAccess = createCheckRemoteAgentAccess({
+      getAgent: jest.fn(async () => ({ _id: new Types.ObjectId() })),
+      getEffectivePermissions,
+    });
+    const app = express();
+    app.use(express.json());
+    app.use((req, _res, next) => {
+      Object.assign(req, { user: { id: 'owner', role: 'USER', idOnTheSource: null } });
+      next();
+    });
+    app.post('/chat', checkAccess, (_req, res) => {
+      res.status(204).send();
+    });
+
+    await request(app).post('/chat').send({ model: 'agent-1' }).expect(204);
+
+    for (const resourceType of [ResourceType.AGENT, ResourceType.REMOTE_AGENT]) {
+      expect(getEffectivePermissions).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userId: 'owner',
+          role: 'USER',
+          idOnTheSource: null,
+          resourceType,
+        }),
+      );
+    }
+  });
+
   it('preserves model-based authorization for existing remote agent routes', async () => {
     const getAgent = jest.fn(async () => ({ _id: new Types.ObjectId() }));
     const checkAccess = createCheckRemoteAgentAccess({

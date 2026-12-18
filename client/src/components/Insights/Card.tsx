@@ -2,15 +2,9 @@ import { useId } from 'react';
 import type { ReactNode } from 'react';
 import { cn } from '~/utils';
 
-/**
- * One dashboard card: a title, a line saying what it shows, a control at the top right, and
- * an optional footer. The description replaces help icons, so a reader never has to hover to
- * learn what a number means. It clips to its radius, so a table bleeding to its edges keeps
- * row fills inside the rounded corners.
- */
+/** Clip edge-to-edge tables to the rounded corners of the card. */
 export default function Card({
   title,
-  description,
   action,
   footer,
   children,
@@ -18,7 +12,6 @@ export default function Card({
   actionClassName,
 }: {
   title: string;
-  description?: string;
   action?: ReactNode;
   /** For a control that takes its own row below the title in a narrow card, such as a search
    *  field. */
@@ -48,7 +41,6 @@ export default function Card({
             <div className={cn('flex shrink-0 items-center gap-3', actionClassName)}>{action}</div>
           )}
         </div>
-        {description != null && <p className="text-text-secondary text-xs">{description}</p>}
       </div>
       <div className="flex min-h-0 flex-1 flex-col px-4 pt-3 pb-4 @xl/insights:px-5 @xl/insights:pt-4 @xl/insights:pb-5">
         {children}

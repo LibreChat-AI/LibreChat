@@ -16,10 +16,9 @@ jest.mock('@tanstack/react-query', () => ({
 jest.mock('@librechat/client', () => {
   const React = jest.requireActual<typeof ReactModule>('react');
   return {
+    cn: (...classes: Array<string | false | null | undefined>) => classes.filter(Boolean).join(' '),
     Button: ({ children, ...props }: React.ButtonHTMLAttributes<HTMLButtonElement>) =>
       React.createElement('button', props, children),
-    Label: ({ children, ...props }: React.LabelHTMLAttributes<HTMLLabelElement>) =>
-      React.createElement('label', props, children),
     Textarea: React.forwardRef<
       HTMLTextAreaElement,
       React.TextareaHTMLAttributes<HTMLTextAreaElement>
@@ -36,31 +35,16 @@ jest.mock('@librechat/client', () => {
     }) => React.createElement('button', { type: 'button', 'aria-label': label ?? text, disabled }),
     OGDialog: ({ open, children }: { open: boolean; children: ReactNode }) =>
       open ? React.createElement(React.Fragment, null, children) : null,
-    OGDialogTemplate: ({
-      title,
-      main,
-      buttons,
-      showCancelButton = true,
-      cancelDisabled = false,
-    }: {
-      title: ReactNode;
-      main: ReactNode;
-      buttons: ReactNode;
-      showCancelButton?: boolean;
-      cancelDisabled?: boolean;
-    }) =>
-      React.createElement('section', { role: 'dialog' }, [
-        React.createElement('h2', { key: 'title' }, title),
-        React.createElement('div', { key: 'main' }, main),
-        showCancelButton
-          ? React.createElement(
-              'button',
-              { key: 'cancel', type: 'button', disabled: cancelDisabled },
-              'Cancel',
-            )
-          : null,
-        React.createElement('div', { key: 'buttons' }, buttons),
-      ]),
+    OGDialogContent: ({ children }: { children: ReactNode }) =>
+      React.createElement('section', { role: 'dialog' }, children),
+    OGDialogHeader: ({ children }: { children: ReactNode }) =>
+      React.createElement('header', null, children),
+    OGDialogTitle: ({ children }: { children: ReactNode }) =>
+      React.createElement('h2', null, children),
+    OGDialogFooter: ({ children }: { children: ReactNode }) =>
+      React.createElement('footer', null, children),
+    OGDialogClose: ({ children }: { children: ReactNode }) =>
+      React.createElement(React.Fragment, null, children),
     useToastContext: () => ({ showToast: mockShowToast }),
   };
 });
@@ -133,7 +117,7 @@ describe('ProjectInstructionsDialog', () => {
       callbacks.onError(new Error('Save unavailable')),
     );
     render(<Editor />);
-    const textarea = screen.getByRole('textbox', { name: 'Workspace instructions' });
+    const textarea = screen.getByRole('textbox', { name: 'Instructions' });
     fireEvent.change(textarea, { target: { value: 'Keep this unsaved draft.' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(mockMutate).toHaveBeenCalledTimes(1));
@@ -151,7 +135,7 @@ describe('ProjectInstructionsDialog', () => {
       callbacks.onError({ response: { status: 409, data: { code: 'CHAT_PROJECT_CONFLICT' } } }),
     );
     render(<ProjectInstructionsDialog open onOpenChange={onOpenChange} project={project} />);
-    const textarea = screen.getByRole('textbox', { name: 'Workspace instructions' });
+    const textarea = screen.getByRole('textbox', { name: 'Instructions' });
     fireEvent.change(textarea, { target: { value: 'Keep this unsaved draft.' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 
@@ -174,7 +158,7 @@ describe('ProjectInstructionsDialog', () => {
     });
 
     render(<ProjectInstructionsDialog open onOpenChange={jest.fn()} project={project} />);
-    const textarea = screen.getByRole('textbox', { name: 'Workspace instructions' });
+    const textarea = screen.getByRole('textbox', { name: 'Instructions' });
     fireEvent.change(textarea, { target: { value: 'Draft A' } });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
 
@@ -199,7 +183,7 @@ describe('ProjectInstructionsDialog', () => {
       <ProjectInstructionsDialog open={open} onOpenChange={onOpenChange} project={project} />
     );
     const { rerender } = render(dialog(true));
-    fireEvent.change(screen.getByRole('textbox', { name: 'Workspace instructions' }), {
+    fireEvent.change(screen.getByRole('textbox', { name: 'Instructions' }), {
       target: { value: 'Draft A' },
     });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));

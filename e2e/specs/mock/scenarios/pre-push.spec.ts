@@ -118,6 +118,7 @@ test.describe('the pre-push gate', () => {
       expect(checked).toEqual([
         'check -p packages/chat/tsconfig.json',
         'check -p packages/chat/test/tsconfig.json',
+        'check -p packages/chat/workbench/tsconfig.json',
         'check -p client/tsconfig.json',
       ]);
     } finally {

@@ -87,6 +87,7 @@ export default function Content({
             heading={localize(section.labelKey)}
             icon={section.icon}
             danger={section.danger}
+            bare={section.bare}
           >
             {entries.map((e) => {
               const Cmp = e.Component;

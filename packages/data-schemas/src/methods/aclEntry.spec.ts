@@ -1055,6 +1055,33 @@ describe('AclEntry Model Tests', () => {
     });
   });
 
+  describe('revokePermission', () => {
+    test("removes one user's entry given string ids and keeps another user's", async () => {
+      const other = new mongoose.Types.ObjectId();
+      for (const principal of [userId.toString(), other.toString()]) {
+        await methods.grantPermission(
+          PrincipalType.USER,
+          principal,
+          ResourceType.MCPSERVER,
+          resourceId,
+          PermissionBits.VIEW,
+          grantedById,
+        );
+      }
+
+      const removed = await methods.revokePermission({
+        principalType: PrincipalType.USER,
+        principalId: userId.toString(),
+        resourceType: ResourceType.MCPSERVER,
+        resourceId: resourceId.toString(),
+      });
+
+      expect(removed).toBe(1);
+      expect(await AclEntry.countDocuments({ principalId: userId })).toBe(0);
+      expect(await AclEntry.countDocuments({ principalId: other })).toBe(1);
+    });
+  });
+
   describe('deletePrincipalAclEntries', () => {
     const grantTo = (principalType: PrincipalType, principalId: string | mongoose.Types.ObjectId) =>
       methods.grantPermission(
@@ -1757,6 +1784,116 @@ describe('AclEntry Model Tests', () => {
             PermissionBits.VIEW,
           );
           expect(result).toHaveLength(2);
+        });
+      });
+
+      describe('bounded ordered limit', () => {
+        test('merges overlapping user, group, and role grants in descending id order while skipping expired and insufficient grants', async () => {
+          const groupA = new mongoose.Types.ObjectId();
+          const groupB = new mongoose.Types.ObjectId();
+          const ids = Array.from({ length: 6 }, () => new mongoose.Types.ObjectId()).sort((a, b) =>
+            a.toString() < b.toString() ? -1 : 1,
+          );
+          const past = new Date(Date.now() - 60_000);
+          /** ids[5] expired, ids[4] lacks VIEW, ids[0..3] active across overlapping principals. */
+          await methods.grantPermission(
+            PrincipalType.USER,
+            userId,
+            ResourceType.LISTING,
+            ids[5],
+            PermissionBits.VIEW,
+            grantedById,
+            undefined,
+            undefined,
+            past,
+          );
+          await methods.grantPermission(
+            PrincipalType.GROUP,
+            groupA,
+            ResourceType.LISTING,
+            ids[4],
+            PermissionBits.EDIT,
+            grantedById,
+          );
+          for (const id of [ids[3], ids[2], ids[1]]) {
+            await methods.grantPermission(
+              PrincipalType.GROUP,
+              groupA,
+              ResourceType.LISTING,
+              id,
+              PermissionBits.VIEW,
+              grantedById,
+            );
+            await methods.grantPermission(
+              PrincipalType.GROUP,
+              groupB,
+              ResourceType.LISTING,
+              id,
+              PermissionBits.VIEW,
+              grantedById,
+            );
+          }
+          await methods.grantPermission(
+            PrincipalType.USER,
+            userId,
+            ResourceType.LISTING,
+            ids[3],
+            PermissionBits.VIEW,
+            grantedById,
+          );
+          await methods.grantPermission(
+            PrincipalType.ROLE,
+            'MEMBER',
+            ResourceType.LISTING,
+            ids[0],
+            PermissionBits.VIEW,
+            grantedById,
+          );
+          await methods.grantPermission(
+            PrincipalType.ROLE,
+            'MEMBER',
+            ResourceType.LISTING,
+            ids[2],
+            PermissionBits.VIEW,
+            grantedById,
+          );
+
+          const principals = [
+            { principalType: PrincipalType.USER, principalId: userId },
+            { principalType: PrincipalType.GROUP, principalId: groupA },
+            { principalType: PrincipalType.GROUP, principalId: groupB },
+            { principalType: PrincipalType.ROLE, principalId: 'MEMBER' },
+          ];
+          const top3 = await methods.findAccessibleResources(
+            principals,
+            ResourceType.LISTING,
+            PermissionBits.VIEW,
+            undefined,
+            false,
+            3,
+          );
+          expect(top3.map(String)).toEqual([ids[3], ids[2], ids[1]].map(String));
+
+          const all = await methods.findAccessibleResources(
+            principals,
+            ResourceType.LISTING,
+            PermissionBits.VIEW,
+            undefined,
+            false,
+            10,
+          );
+          expect(all.map(String)).toEqual([ids[3], ids[2], ids[1], ids[0]].map(String));
+
+          expect(
+            await methods.findAccessibleResources(
+              principals,
+              ResourceType.LISTING,
+              PermissionBits.VIEW,
+              undefined,
+              false,
+              0,
+            ),
+          ).toEqual([]);
         });
       });
     });

@@ -1,12 +1,13 @@
 import { getDefaultStore } from 'jotai';
-import { render, screen, fireEvent } from '@testing-library/react';
 import { BarChart3, MessagesSquare, NotebookPen } from 'lucide-react';
+import { act, render, screen, fireEvent } from '@testing-library/react';
 import type { NavLink } from '~/common';
 import {
   DEFAULT_PANEL,
   activePanelAtom,
   ActivePanelProvider,
 } from '~/Providers/ActivePanelContext';
+import { useRegisterLeaveGuard } from '~/components/Workspace/Page/guard';
 import ShortcutTargets from '../ShortcutTargets';
 
 const links = [
@@ -61,6 +62,28 @@ describe('ShortcutTargets', () => {
     fireEvent.click(screen.getByTestId('nav-panel-prompts'));
 
     expect(screen.getByTestId('nav-panel-prompts')).toHaveAttribute('aria-pressed', 'true');
+    expect(getDefaultStore().get(activePanelAtom)).toBe('prompts');
+  });
+
+  it('asks an unsaved editor in the open section before switching', () => {
+    const asked: Array<() => void> = [];
+    const ask = (go: () => void) => {
+      asked.push(go);
+    };
+    function Editor() {
+      useRegisterLeaveGuard(true, ask, { panel: true });
+      return null;
+    }
+    render(<Editor />);
+    renderTargets();
+
+    fireEvent.click(screen.getByTestId('nav-panel-conversations'));
+    expect(asked).toHaveLength(0);
+    fireEvent.click(screen.getByTestId('nav-panel-prompts'));
+    expect(asked).toHaveLength(1);
+    expect(getDefaultStore().get(activePanelAtom)).toBe(DEFAULT_PANEL);
+
+    act(() => asked[0]());
     expect(getDefaultStore().get(activePanelAtom)).toBe('prompts');
   });
 

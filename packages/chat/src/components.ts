@@ -21,6 +21,7 @@ export type {
   ContentPartsSlots,
   SubagentAttachmentCallsResult,
 } from './components/contentTypes';
+export type { ResourceSlotProps } from './react/parts/resources';
 export { partRenderers, extendPartRenderers } from './components/partRenderers';
 export { ParallelColumns, ParallelContentRenderer } from './components/Parallel';
 export { default as ColumnHeader } from './components/ColumnHeader';
@@ -64,6 +65,8 @@ export type {
   AgentToolCall,
   PartRenderers,
   ToolInfoProps,
+  ToolInfoMatch,
+  ToolInfoMatcher,
   PartRenderProps,
   ToolRenderProps,
   ToolInfo,

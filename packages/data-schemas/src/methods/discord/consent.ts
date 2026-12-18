@@ -4,6 +4,7 @@ import { channelSnowflakeSchema } from 'librechat-data-provider';
 import type { ConsentRecord } from '~/models/discord/consent';
 import { consentCleared as cleared, createConsentModel } from '~/models/discord/consent';
 import { createApplicationModel } from '~/models/discord/application';
+import { createDiscordInboxModel } from '~/models/discord/inbox';
 import { createChannelIndexGate } from '../channelIndexes';
 import { finishDiscordConfirmation } from './confirmation';
 import { active, tenant } from './authority';
@@ -47,6 +48,12 @@ type PersonalConsent = Pick<
   | 'bindingRevision'
   | 'actorHandle'
 >;
+export interface DiscordDirectAdmission {
+  eventId: string;
+  fingerprint: string;
+  remainingMs: () => number;
+  authority: string;
+}
 interface Worker {
   eventId: string;
   leaseUntil: Date;
@@ -72,6 +79,33 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
     ...scope(),
     ...destination.parse(value),
   });
+  /**
+   * A slot written while a takeover moved the application's member links can keep the previous
+   * owner, which then hides it from every later request. It moves to the application's current
+   * owner, never to one a request supplies; true when it moved.
+   */
+  async function converge(
+    key: Omit<ReturnType<typeof locate>, 'bindingRevision' | 'registrationGeneration'>,
+  ): Promise<boolean> {
+    const app = await createApplicationModel(db)
+      .findOne({ ...scope(), _id: key.applicationId })
+      .select('createdBy')
+      .read('primary')
+      .lean();
+    if (!app || app.createdBy !== key.applicationOwner) return false;
+    const moved = await model.updateOne(
+      {
+        ...scope(),
+        installationId: key.installationId,
+        channelId: key.channelId,
+        actorId: key.actorId,
+        applicationOwner: { $ne: app.createdBy },
+      },
+      { $set: { applicationOwner: app.createdBy } },
+      { overwriteImmutable: true, writeConcern: majority },
+    );
+    return moved.modifiedCount === 1;
+  }
   /**
    * Elects one activation of an accepted consent through a receipt on the application record,
    * which serializes it with registration changes and credential rotation. The elector is a
@@ -195,9 +229,9 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
       ]);
       return row && row.expiresAt > now && (await current(row)) ? row : null;
     },
-    async issue(
+    issue: async function issue(
       value: DiscordConsentDestination,
-      fence: Worker,
+      fence: Worker | DiscordDirectAdmission,
       input: {
         ticketHash: string;
         linkId: string;
@@ -210,7 +244,30 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
     ): Promise<ConsentRecord | null> {
       const current = locate(value);
       const { bindingRevision, registrationGeneration, ...key } = current;
-      const worker = parseWorker(fence);
+      const eventId = channelSnowflakeSchema.parse(fence.eventId);
+      let deadline: Date;
+      if ('fingerprint' in fence) {
+        const now = await readServerTime(db);
+        const remaining = z.number().finite().parse(fence.remainingMs());
+        if (remaining <= 0) return null;
+        deadline = new Date(+now + remaining);
+        const admitted = await createDiscordInboxModel(db)
+          .exists({
+            ...scope(),
+            applicationId: value.applicationId,
+            eventId,
+            fingerprint: digest.parse(fence.fingerprint),
+            direct: true,
+            state: 'direct',
+            directAuthority: digest.parse(fence.authority),
+            expiresAt: { $gt: now },
+            $or: [{ leaseUntil: { $exists: false } }, { leaseUntil: { $gt: now } }],
+          })
+          .read('primary');
+        if (!admitted) return null;
+      } else {
+        deadline = z.date().parse(fence.leaseUntil);
+      }
       const ticketHash = digest.parse(input.ticketHash);
       const linkId = z.uuid().parse(input.linkId);
       const expiresAt = z.date().parse(input.expiresAt);
@@ -228,7 +285,7 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
               state: 'empty',
               ticketHash,
               revision: randomUUID(),
-              issuedBy: worker.eventId,
+              issuedBy: eventId,
               expiresAt,
             },
           },
@@ -236,17 +293,14 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
         );
       } catch (error) {
         if (!(error instanceof db.mongo.MongoServerError) || error.code !== 11000) throw error;
+        if (await converge(key)) return issue(value, fence, input);
       }
       const [row, readNow] = await Promise.all([
         model.findOne(key).read('primary').lean(),
         readServerTime(db),
       ]);
-      if (!row || BigInt(row.issuedBy) > BigInt(worker.eventId)) return null;
-      if (
-        row.issuedBy === worker.eventId &&
-        !(row.expiresAt > readNow && worker.leaseUntil > readNow)
-      )
-        return null;
+      if (!row || BigInt(row.issuedBy) > BigInt(eventId)) return null;
+      if (row.issuedBy === eventId && !(row.expiresAt > readNow && deadline > readNow)) return null;
       const [applicationOwner, installationOwner, publishNow] = await Promise.all([
         active(db, value.applicationOwner, tenant()),
         value.applicationOwner === value.installationOwner
@@ -262,20 +316,21 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
           );
         return null;
       }
-      if (row.issuedBy === worker.eventId && row.state !== 'empty')
+      if (row.issuedBy === eventId && row.state !== 'empty')
         return row.bindingRevision === bindingRevision &&
           row.registrationGeneration === registrationGeneration &&
           row.state !== 'revoked'
           ? row
           : null;
-      if (!(worker.leaseUntil > publishNow && expiresAt > publishNow)) return null;
-      return model
+      if (!(deadline > publishNow && expiresAt > publishNow)) return null;
+      const published = await model
         .findOneAndUpdate(
           {
             ...key,
             revision: row.revision,
             $or: [
-              { state: { $in: ['empty', 'pending', 'revoked'] } },
+              // A staged row approved nothing yet; one an accept left behind must not block /link.
+              { state: { $in: ['empty', 'pending', 'staged', 'revoked'] } },
               ...(input.replace ? [{ state: 'accepted' as const }] : []),
               { bindingRevision: { $ne: bindingRevision } },
               { state: { $ne: 'active' }, registrationGeneration: { $ne: registrationGeneration } },
@@ -288,7 +343,7 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
               bindingRevision,
               registrationGeneration,
               ticketHash,
-              issuedBy: worker.eventId,
+              issuedBy: eventId,
               expiresAt,
               revision: randomUUID(),
               ...(actorHandle && { actorHandle }),
@@ -306,6 +361,20 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
           { returnDocument: 'after', writeConcern: majority },
         )
         .lean();
+      const settledAt = await readServerTime(db);
+      if (deadline <= settledAt || expiresAt <= settledAt) return null;
+      if (published) return published;
+      const winner = await model.findOne(key).read('primary').readConcern('majority').lean();
+      if (!winner) return null;
+      if (winner.revision !== row.revision && BigInt(winner.issuedBy) < BigInt(eventId))
+        return issue(value, fence, input);
+      return winner.issuedBy === eventId &&
+        winner.bindingRevision === bindingRevision &&
+        winner.registrationGeneration === registrationGeneration &&
+        winner.state === 'pending' &&
+        winner.expiresAt > settledAt
+        ? winner
+        : null;
     },
     async accept(
       input: {
@@ -609,28 +678,35 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
         next: found.length > limit ? String(page[page.length - 1]._id) : null,
       };
     },
-    /** One keyset batch of the user's unexpired active rows, after the `after` id when given. */
+    /**
+     * One keyset batch of the user's unexpired active rows, approved rows still awaiting
+     * confirmation and approvals the browser is still saving, after the `after` id when given.
+     */
     async revocable(
       userId: string,
       limit: number,
       after?: string,
-    ): Promise<Array<{ id: string; revision: string }>> {
+    ): Promise<Array<{ id: string; revision: string; state: 'staged' | 'accepted' | 'active' }>> {
       const now = await readServerTime(db);
       const start = after === undefined ? undefined : objectId.parse(after);
       const rows = await model
         .find({
           ...scope(),
           userId,
-          state: 'active',
+          state: { $in: ['staged', 'accepted', 'active'] },
           expiresAt: { $gt: now },
           ...(start && { _id: { $gt: new db.Types.ObjectId(start) } }),
         })
         .sort({ _id: 1 })
         .limit(bound.parse(limit))
-        .select('_id revision')
+        .select('_id revision state')
         .read('primary')
         .lean();
-      return rows.map((row) => ({ id: String(row._id), revision: row.revision }));
+      return rows.map((row) => ({
+        id: String(row._id),
+        revision: row.revision,
+        state: row.state as 'staged' | 'accepted' | 'active',
+      }));
     },
     /** Revokes only the exact (id, revision) snapshot; rows created or renewed since are not matched. */
     async revokeMany(
@@ -642,7 +718,7 @@ export function createDiscordConsentStorage(db: typeof import('mongoose')) {
         {
           ...scope(),
           userId,
-          state: { $in: ['accepted', 'active'] },
+          state: { $in: ['staged', 'accepted', 'active'] },
           $or: rows.map((row) => ({
             _id: new db.Types.ObjectId(objectId.parse(row.id)),
             revision: z.uuid().parse(row.revision),

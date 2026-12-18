@@ -83,10 +83,38 @@ function expectRawFreeFilterError(
   expect(JSON.stringify(body)).not.toContain(rawValue);
 }
 
+it('bounds native stored writes without restricting stateless history', () => {
+  const messages = Array.from({ length: 4096 }, () => ({ role: 'user', content: 'x' }));
+  const payload = { model: 'agent', store: true, messages };
+  expect(validateRequest({ ...payload, messages: messages.slice(0, 256) }).valid).toBe(true);
+  expect(validateRequest({ ...payload, messages: messages.slice(0, 257) })).toEqual({
+    valid: false,
+    error: 'store:true supports at most 256 input messages',
+  });
+  expect(validateRequest(payload).valid).toBe(false);
+  expect(validateRequest({ ...payload, store: false }).valid).toBe(true);
+  expect(validateRequest({ model: 'agent', messages }).valid).toBe(true);
+});
+
 describe('createAgentChatCompletion - MCP permission user propagation', () => {
   let createRun: jest.Mock;
   let processStream: jest.Mock;
   let deps: ChatCompletionDependencies;
+
+  it('reports an unavailable store before running a graph in the standalone host', async () => {
+    const res = createMockRes();
+    await createAgentChatCompletion(
+      createMockReq(undefined, {
+        model: 'test',
+        store: true,
+        messages: [{ role: 'user', content: 'hello' }],
+      }),
+      res,
+      deps,
+    );
+    expect(getResponseMock(res, 'status')).toHaveBeenCalledWith(501);
+    expect(deps.getAgent).not.toHaveBeenCalled();
+  });
 
   beforeEach(() => {
     processStream = jest.fn().mockResolvedValue(undefined);

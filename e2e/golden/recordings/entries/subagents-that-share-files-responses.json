@@ -1,0 +1,40 @@
+{
+  "caller": {
+    "answer": {
+      "body": {
+        "error": {
+          "code": "file_sharing_unsupported",
+          "message": "This agent shares files with its subagents, which this API does not support. Turn off file sharing for its subagents to use it here.",
+          "param": null,
+          "type": "invalid_request"
+        }
+      },
+      "status": 400,
+      "type": "application/json"
+    }
+  },
+  "mcp": [],
+  "provider": [],
+  "stored": {
+    "conversations": [],
+    "keyRuns": [
+      {
+        "agentId": "<agent main>",
+        "background": false,
+        "endedAt": "<time>",
+        "entry": "responses",
+        "expiresAt": "<time>",
+        "inputTokens": 0,
+        "keyId": "<object:1>",
+        "outputTokens": 0,
+        "reason": "file_sharing_unsupported",
+        "runId": "<resp:1>",
+        "startedAt": "<time>",
+        "state": "failed",
+        "user": "<user>"
+      }
+    ],
+    "messages": [],
+    "usage": []
+  }
+}

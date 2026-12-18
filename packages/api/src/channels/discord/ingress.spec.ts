@@ -23,10 +23,10 @@ import {
   createDiscordConsentStorage,
   createDiscordBindingStorage,
 } from '@librechat/data-schemas';
+import { createDiscordCommandAuthority, createDiscordAskSender } from './commandAuthority';
 import { createDiscordBrowserConsent, createDiscordConsentScope } from './browser';
 import { createDiscordCommandService, discordConsentReference } from './commands';
 import { createDiscordDeploymentKeys, discordInboxScope } from './keys';
-import { createDiscordAskSender } from './commandAuthority';
 import { normalizeDiscordInteraction } from './normalize';
 import { encryptCredential } from '~/crypto/credentials';
 import { createDiscordProviderFactory } from './runtime';
@@ -67,10 +67,13 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
   let mongo: MongoMemoryReplSet | MongoMemoryServer;
   let enabled = true;
   let mode: 'oauth' | 'modal_pin' = 'oauth';
-  let delayReads = false;
-  let delayMs = 200;
+  /** Answer time for a test about the reply itself, so a slow machine does not defer it. */
+  let answerMs: number | undefined;
   const askPhase = new AsyncLocalStorage<'sender'>();
   let simulatedRttMs = 0;
+  let fastDelay = 0;
+  let onFinish: ((stage: 'before' | 'after') => Promise<void>) | undefined;
+  let onFast: (() => Promise<void>) | undefined;
   let clockBase = 0;
   let virtualElapsedMs = 0;
   let waveCount = 0;
@@ -132,7 +135,6 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
           await openWave;
           return;
         }
-        if (delayReads) await new Promise((resolve) => setTimeout(resolve, delayMs));
       });
     });
     createModels(db);
@@ -180,15 +182,52 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
       });
       if (!installed.ok) throw new Error(installed.code);
     });
+    const fast = createDiscordCommandService({
+      consent: createDiscordConsentStorage(db),
+      current: createDiscordCommandAuthority({
+        security: createDiscordApplicationLookup(db),
+        admission: createDiscordAdmissionLookup(db),
+        bindings: createDiscordBindingStorage(db),
+      }),
+      canUse: async () => true,
+      settings: policy('oauth'),
+      key: Buffer.alloc(32, 1),
+      webBase: 'https://app.example.test',
+      components,
+    });
     const runtime = createDiscordIngressRuntime({
       channels: { normalize: normalizeDiscordInteraction },
       sender,
-      now: () => (simulatedRttMs > 0 ? clockBase + virtualElapsedMs : Date.now()),
-      readSettings: async () => discordChannelConfigSchema.parse({ enabled, linking: { mode } }),
+      fast: async (interaction, fence) => {
+        await onFast?.();
+        return fast(interaction, fence);
+      },
+      now: () => (simulatedRttMs > 0 ? clockBase + virtualElapsedMs : Date.now() + fastDelay),
+      readSettings: async () => {
+        const settings = discordChannelConfigSchema.parse({
+          enabled,
+          linking: { mode },
+          // One member sends every command here and no worker drains them.
+          inbox: { maxPendingPerActor: 20 },
+        });
+        if (answerMs !== undefined) settings.ingress.interactionTimeoutMs = answerMs;
+        return settings;
+      },
       serviceToken: () => discord,
       slackToken: () => slack,
       security: createDiscordApplicationLookup(db),
-      inbox: createDiscordInboxStorage.bind(null, db),
+      inbox: (...args) => {
+        const storage = createDiscordInboxStorage(db, ...args);
+        return {
+          ...storage,
+          finishDirect: async (...args) => {
+            await onFinish?.('before');
+            const result = await storage.finishDirect(...args);
+            await onFinish?.('after');
+            return result;
+          },
+        };
+      },
       admission: createDiscordAdmissionLookup(db),
       markFlushed: createDiscordAckMarker(db),
       keys: createDiscordDeploymentKeys(process.env),
@@ -202,6 +241,149 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
   afterAll(async () => {
     await db.disconnect();
     await mongo?.stop();
+  });
+  afterEach(() => {
+    answerMs = undefined;
+  });
+
+  /**
+   * Runs requests against a database whose every round trip takes `rttMs` on a clock of its
+   * own, so a time budget is compared with the number of trips, not with the machine's speed.
+   */
+  const simulateRtt = (rttMs: number) => {
+    clockBase = Date.now();
+    virtualElapsedMs = 0;
+    waveCount = 0;
+    openWave = null;
+    simulatedRttMs = rttMs;
+  };
+  const stopSimulation = () => {
+    simulatedRttMs = 0;
+    openWave = null;
+  };
+
+  it('returns private status and link replies directly and stores no webhook token or worker job', async () => {
+    answerMs = 60_000;
+    const channelId = '881';
+    const guild = await tenantStorage.run({ tenantId }, () =>
+      createDiscordGuildStorage(db).read(applicationId, '456'),
+    );
+    if (!guild) throw new Error('Expected test installation');
+    const bound = await tenantStorage.run({ tenantId }, () =>
+      createDiscordBindingStorage(db).assign({
+        applicationId,
+        installationId: guild.installationId,
+        guildId: '456',
+        externalChannelId: channelId,
+        agentId: 'agent',
+        actorId: String(actor),
+        channelName: 'direct',
+        operationId: randomUUID(),
+        installationRevision: guild.revision,
+        applicationRevision: revision,
+      }),
+    );
+    expect(bound.ok).toBe(true);
+    for (const [name, id, offset] of [
+      ['status', '432', 0],
+      ['link', '431', -5000],
+      ['link', '431', 5000],
+    ]) {
+      const interaction = { ...event(2), channel_id: channelId, data: { name, id, type: 1 } };
+      const signed = envelope(interaction);
+      const send = () => submit(signed).set('X-Discord-Direct', '1').expect(200);
+      // API time may lag the database by more than the entire direct-response budget.
+      fastDelay = Number(offset);
+      const [response, simultaneous] = await Promise.all([send(), send()]).finally(() => {
+        fastDelay = 0;
+      });
+      expect(simultaneous.body).toEqual(response.body);
+      expect(response.body).toMatchObject({
+        type: 4,
+        data: { flags: 64, allowed_mentions: { parse: [] } },
+      });
+      if (name === 'link')
+        expect(response.body.data.components[0].components[0].url).toMatch(
+          /^https:\/\/app\.example\.test\/channels\/link#discord\./,
+        );
+      if (name === 'status') expect(response.body.data.content).toBe(copy.notLinked);
+      const replay = await send();
+      expect(replay.body).toEqual(response.body);
+      const row = await db.connection
+        .collection('discordinboxes')
+        .findOne({ applicationId, eventId: interaction.id });
+      expect(row).toMatchObject({ state: 'completed', direct: true });
+      expect(row).not.toHaveProperty('encryptedPayload');
+      await submit(signed)
+        .expect(200)
+        .expect((res) => expect(res.body.type).toBe(5));
+      const prepared = await db.connection
+        .collection('discordinboxes')
+        .findOne({ applicationId, eventId: interaction.id });
+      expect(prepared).toMatchObject({ state: 'reply', encryptedReply: row?.encryptedReply });
+      expect(prepared?.encryptedPayload).toMatch(/^v4:/);
+    }
+  });
+
+  it.each(['before', 'after'] as const)(
+    'settles once when persistence stalls %s the direct commit',
+    async (stage) => {
+      let release!: () => void;
+      const stall = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const slow = jest.fn(async (phase) => {
+        if (phase === stage) await stall;
+      });
+      onFinish = slow;
+      try {
+        const interaction = { ...event(2), data: { name: 'status', id: '432', type: 1 } };
+        const response = await submit(envelope(interaction))
+          .set('X-Discord-Direct', '1')
+          .expect(200);
+        expect(slow).toHaveBeenCalledWith(stage);
+        expect(response.body.type).toBe(stage === 'before' ? 5 : 4);
+        const row = await db.connection
+          .collection('discordinboxes')
+          .findOne({ applicationId, eventId: interaction.id });
+        expect(row?.state).toBe(stage === 'before' ? 'queued' : 'completed');
+        if (stage === 'after') expect(row).not.toHaveProperty('encryptedPayload');
+      } finally {
+        release();
+        onFinish = undefined;
+      }
+    },
+  );
+
+  it('returns a deferred receipt when direct execution exhausts its budget', async () => {
+    let release!: () => void;
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const entered = jest.fn(() => {
+      fastDelay = 10_000;
+      return pending;
+    });
+    fastDelay = -5000;
+    onFast = entered;
+    try {
+      const interaction = { ...event(2), data: { name: 'status', id: '432', type: 1 } };
+      const response = await submit(envelope(interaction)).set('X-Discord-Direct', '1').expect(200);
+      expect(entered).toHaveBeenCalledTimes(1);
+      expect(response.body).toMatchObject({ type: 5, data: { flags: 64 } });
+      const row = await db.connection
+        .collection('discordinboxes')
+        .findOne({ applicationId, eventId: interaction.id });
+      expect(row?.state).toBe('queued');
+      expect(row?.encryptedPayload).toMatch(/^v4:/);
+      expect(row?.ackDeadline.getTime()).toBeGreaterThan(Date.now());
+      const fallback = discordChannelConfigSchema.parse({}).inbox.receiptFallbackMs;
+      expect(row?.ackDeadline.getTime() - row?.replyReadyAt.getTime()).toBe(3000 - fallback);
+    } finally {
+      release();
+      fastDelay = 0;
+      onFast = undefined;
+    }
   });
 
   it('projects only a private label and rejects the wrong account, tenant or stale binding', () =>
@@ -394,9 +576,7 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
         installationRevision: guild.revision,
         eventId: '953',
       };
-      expect((await status(command, fence)).content).toBe(
-        'Your LibreChat account is linked to this channel.',
-      );
+      expect((await status(command, fence)).content).toBe('Linked here. Try /ask.');
       const payloads: Record<string, unknown> = {
         '/applications/@me': {
           id: applicationId,
@@ -501,7 +681,7 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
       expect((await personal.revoke(userId, visible.linkId, issued.revision)).ok).toBe(false);
       expect((await personal.revoke(userId, visible.linkId, visible.revision)).ok).toBe(true);
       expect((await status(command, fence)).content).toBe(
-        "This channel is connected. Your LibreChat account isn't linked.",
+        'No usable link here. Run /link in this channel.',
       );
     }));
 
@@ -969,13 +1149,14 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
       }
       const send = () => submit(envelope({ ...event(2), channel_id: channelId }));
       await send().expect(200);
-      delayReads = true;
+      const budgetMs = discordChannelConfigSchema.parse({}).ingress.interactionTimeoutMs;
+      simulateRtt(200);
       try {
-        const start = Date.now();
         await send().expect(200);
-        expect(Date.now() - start).toBeLessThan(2200);
+        expect(virtualElapsedMs).toBeGreaterThan(0);
+        expect(virtualElapsedMs).toBeLessThan(budgetMs);
       } finally {
-        delayReads = false;
+        stopSimulation();
         await db.models.DiscordInbox.collection.deleteMany({});
       }
     },
@@ -1076,12 +1257,8 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
       const rttMs = 250;
       const budgetMs = discordChannelConfigSchema.parse({}).ingress.interactionTimeoutMs;
       const publicCheckBudgetMs = Math.floor(budgetMs * 0.6);
-      clockBase = Date.now();
-      virtualElapsedMs = 0;
-      waveCount = 0;
       preAskWaves = 0;
-      openWave = null;
-      simulatedRttMs = rttMs;
+      simulateRtt(rttMs);
       await send().expect(200, { type: 5, data: { flags: 64 } });
       const totalWaves = waveCount;
       const postAskWaves = totalWaves - preAskWaves;
@@ -1091,12 +1268,9 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
       expect(totalWaves).toBeLessThanOrEqual(8);
       expect(simulatedAckMs).toBeLessThan(budgetMs);
     } finally {
-      simulatedRttMs = 0;
-      openWave = null;
+      stopSimulation();
       await pendingAsk?.catch(() => undefined);
       sender.mockReset();
-      delayReads = false;
-      delayMs = 200;
       await db.models.DiscordInbox.collection.deleteMany({});
     }
   });

@@ -19,6 +19,7 @@ const mockCreateProjectHandlers = jest.fn(() => ({
   updateProject: mockHandler,
   deleteProject: mockHandler,
   listProjectFiles: mockHandler,
+  openProjectFile: mockHandler,
   listAvailableProjectFiles: mockHandler,
   addProjectFile: mockHandler,
   removeProjectFile: mockHandler,
@@ -35,6 +36,7 @@ const mockConfigMiddleware = jest.fn((req, _res, next) => {
 const mockGetRoleByName = jest.fn(async () => ({ name: 'USER', permissions: {} }));
 
 jest.mock('@librechat/api', () => ({
+  createFileResponder: jest.fn(),
   createProjectHandlers: mockCreateProjectHandlers,
   requireProjectsPermission: jest.requireActual('@librechat/api').requireProjectsPermission,
 }));
@@ -42,7 +44,7 @@ jest.mock('~/models', () => ({
   getRoleByName: (...args) => mockGetRoleByName(...args),
   listChatProjects: jest.fn(),
   createChatProject: jest.fn(),
-  getChatProject: jest.fn(),
+  getChatProjectGrant: jest.fn(),
   updateChatProject: jest.fn(),
   deleteChatProject: jest.fn(),
   assignConversationToProject: jest.fn(),
@@ -51,6 +53,7 @@ jest.mock('~/models', () => ({
   getProjectFiles: jest.fn(),
   getAvailableProjectFiles: jest.fn(),
 }));
+jest.mock('~/server/services/Files/strategies', () => ({ getStrategyFunctions: jest.fn() }));
 jest.mock('~/server/middleware', () => ({
   requireJwtAuth: mockRequireJwtAuth,
   configMiddleware: mockConfigMiddleware,
@@ -87,6 +90,12 @@ const routeCases = [
     name: 'add project files',
     method: 'post',
     path: '/api/projects/project-id/files',
+    resolvesConfig: true,
+  },
+  {
+    name: 'open project files',
+    method: 'get',
+    path: '/api/projects/project-id/files/file-id',
     resolvesConfig: true,
   },
   {

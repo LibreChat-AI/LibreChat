@@ -1,5 +1,6 @@
+import { AxiosError } from 'axios';
 import userEvent from '@testing-library/user-event';
-import { dataService } from 'librechat-data-provider';
+import { dataService, QueryKeys } from 'librechat-data-provider';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import Binding from './Binding';
@@ -224,4 +225,51 @@ it('lists managed bindings and requires confirmation before removing an existing
       expectedRevision: 'bound-rev',
     }),
   );
+});
+
+it('shows the refreshed inspection after a rejected assignment and keeps the draft on a guild refetch error', async () => {
+  const { client } = renderBinding();
+  const user = userEvent.setup();
+  const input = await screen.findByLabelText('com_ui_discord_channel_link');
+  await user.type(input, '789');
+  const action = screen.getByRole('button', { name: 'com_ui_discord_assign' });
+  await waitFor(() => expect(action).toBeEnabled());
+  jest.spyOn(dataService, 'assignDiscordBinding').mockRejectedValueOnce(new Error('changed'));
+  jest.spyOn(dataService, 'getDiscordBinding').mockResolvedValue({
+    assignedToThisAgent: false,
+    occupied: true,
+    revision: 'new-revision',
+    inspection: {
+      canAssign: true,
+      applicationRevision: 'app-rev',
+      installationRevision: guild.revision,
+    },
+  });
+  await user.click(action);
+  expect(await screen.findByText('com_ui_discord_changed')).toBeVisible();
+  expect(screen.getByRole('status')).toHaveTextContent('com_ui_discord_occupied');
+
+  expect(screen.getByRole('button', { name: 'com_ui_discord_replace_assignment' })).toBeEnabled();
+  jest.spyOn(dataService, 'getDiscordGuilds').mockRejectedValueOnce(new Error('unavailable'));
+  await act(async () => {
+    await client.invalidateQueries([QueryKeys.discordGuilds]);
+  });
+  expect(await screen.findByText('com_ui_discord_guild_error')).toBeVisible();
+  expect(input).toHaveValue('789');
+  expect(screen.getByRole('button', { name: 'com_ui_discord_assign' })).toBeDisabled();
+});
+
+it('says why a write was refused instead of reporting a change', async () => {
+  renderBinding();
+  const user = userEvent.setup();
+  await user.type(await screen.findByLabelText('com_ui_discord_channel_link'), '789');
+  const action = screen.getByRole('button', { name: 'com_ui_discord_assign' });
+  await waitFor(() => expect(action).toBeEnabled());
+  const refused = Object.assign(new AxiosError('refused'), {
+    response: { status: 403, data: { error: { code: 'outgoing_share_required' } } },
+  });
+  jest.spyOn(dataService, 'assignDiscordBinding').mockRejectedValueOnce(refused);
+  await user.click(action);
+  expect(await screen.findByText('com_ui_discord_share_required')).toBeVisible();
+  expect(screen.queryByText('com_ui_discord_changed')).toBeNull();
 });

@@ -13,6 +13,7 @@ import {
   hasActivePiiFields,
   hasActivePiiPatterns,
   hasToolCallErrorPrefix,
+  isUserEditableSkillSource,
 } from 'librechat-data-provider';
 import type {
   LCTool,
@@ -67,6 +68,7 @@ import type { CodeExecutionContext } from './execution';
 import type { TextContentFragment } from '~/protection';
 import type { AuthoredSkillBinding } from './authored';
 import type { RunFileSession } from './files/session';
+import type { CodeApiUploadRegistry } from '~/utils';
 import type { ServerRequest } from '~/types';
 import type { TextEdit } from './edits';
 import {
@@ -445,7 +447,7 @@ export interface ToolExecuteOptions {
      *  prior cache entry. */
     version: number;
     fileCount: number;
-    source?: 'inline' | 'github' | 'notion' | 'deployment';
+    source?: 'inline' | 'github' | 'notion' | 'deployment' | 'marketplace';
     /** True for deployment-directory skills that are loaded in memory. */
     deployment?: boolean;
     /**
@@ -480,7 +482,7 @@ export interface ToolExecuteOptions {
     _id: Types.ObjectId;
     version: number;
     fileCount: number;
-    source?: 'inline' | 'github' | 'notion' | 'deployment';
+    source?: 'inline' | 'github' | 'notion' | 'deployment' | 'marketplace';
     disableModelInvocation?: boolean;
   } | null>;
   /** Creates a skill from a tool-authored SKILL.md body. */
@@ -555,6 +557,8 @@ export interface ToolExecuteOptions {
     getDownloadStream?: (req: ServerRequest, filepath: string) => Promise<NodeJS.ReadableStream>;
     [key: string]: unknown;
   };
+  /** Limits concurrent uploads. Skill files are not uploaded without it. */
+  uploadRegistry?: CodeApiUploadRegistry;
   /** Batch uploads files to the code execution environment. `kind`/`id`/
    *  `version?` carry the resource identity codeapi uses to derive the
    *  sessionKey for the batch's storage bucket. */
@@ -3744,7 +3748,7 @@ async function writeSkillMd({
   if (editDenied) {
     return editDenied;
   }
-  if (skill.source != null && skill.source !== 'inline') {
+  if (!isUserEditableSkillSource(skill.source)) {
     return errorResult(tc, 'Externally managed skills are read-only.');
   }
   if (!options.updateSkill) {
@@ -3837,7 +3841,7 @@ async function writeBundledSkillFile({
   if (!req || !options.saveSkillFileContent) {
     return errorResult(tc, 'Skill file writing is not configured.');
   }
-  if (skill.source != null && skill.source !== 'inline') {
+  if (!isUserEditableSkillSource(skill.source)) {
     return errorResult(tc, 'Externally managed skill files are read-only.');
   }
   if (!created && !fileId) {
@@ -5270,6 +5274,7 @@ async function handleSkillToolCall(
   const {
     getSkillByName,
     listSkillFiles,
+    uploadRegistry,
     getStrategyFunctions,
     batchUploadCodeEnvFiles,
     getSessionInfo,
@@ -5397,6 +5402,7 @@ async function handleSkillToolCall(
     skill.fileCount > 0 &&
     req &&
     listSkillFiles &&
+    uploadRegistry &&
     getStrategyFunctions &&
     batchUploadCodeEnvFiles
   ) {
@@ -5409,6 +5415,7 @@ async function handleSkillToolCall(
         skill,
         skillFiles,
         req,
+        uploadRegistry,
         getStrategyFunctions,
         batchUploadCodeEnvFiles,
         getSessionInfo,
@@ -5860,7 +5867,11 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
               ? await provisionFiles(toolNames, agentId, runSignal, executionContext)
               : undefined;
 
-            const { loadedTools, configurable: toolConfigurable } = await loadTools(
+            const {
+              loadedTools,
+              mcpSignIns,
+              configurable: toolConfigurable,
+            } = await loadTools(
               toolNames,
               agentId,
               sourceConfigurable,
@@ -7455,6 +7466,27 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                     !(tc.args as { path: string }).path.startsWith(SKILL_FILE_PREFIX);
                   if (runSignal?.reason instanceof SteerToolInterrupt) {
                     return interruptedToolResult(tc.id);
+                  }
+                  const signIn = mcpSignIns?.get(tc.name);
+                  if (signIn) {
+                    try {
+                      const { content, toolAdditions } = await observeToolExecution(
+                        toolTelemetryIdentity(tc, 'foreground'),
+                        () =>
+                          signIn.run({
+                            toolCallId: tc.id,
+                            stepId: tc.stepId,
+                            runId: eventRunId,
+                            signal: runSignal,
+                          }),
+                      );
+                      return { toolCallId: tc.id, status: 'success', content, toolAdditions };
+                    } catch {
+                      /** It only rejects when the run was stopped while the user was asked. */
+                      return runSignal?.reason instanceof SteerToolInterrupt
+                        ? interruptedToolResult(tc.id)
+                        : errorResult(tc, 'The sign-in was stopped.');
+                    }
                   }
                   let sandboxReadSucceeded = false;
                   if (

@@ -19,9 +19,25 @@ import {
   applyResumeModelParameters,
   exemptAskUserQuestionFromApproval,
   isToolApprovalPauseCapable,
+  keepOnlyDenials,
   isToolDeniedByApprovalPolicy,
   isToolBlockedByApprovalPolicy,
 } from './policy';
+
+describe('keepOnlyDenials', () => {
+  it('asks for nothing and still denies what the policy denies', () => {
+    const policy = keepOnlyDenials({
+      enabled: true,
+      ask: ['*'],
+      allow: ['read_*'],
+      deny: ['sign_in_mcp_Vault'],
+    });
+    expect(isToolApprovalPauseCapable(policy)).toBe(false);
+    expect(isToolDeniedByApprovalPolicy(policy, 'sign_in_mcp_Vault')).toBe(true);
+    expect(isToolBlockedByApprovalPolicy(policy, 'sign_in_mcp_Notes')).toBe(false);
+    expect(keepOnlyDenials(undefined)).toBeUndefined();
+  });
+});
 
 describe('isToolApprovalPauseCapable', () => {
   it('recognizes the default ask fallback and explicit ask rules', () => {

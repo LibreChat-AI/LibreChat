@@ -12,7 +12,6 @@ import type { Subject } from './trigger';
 /** A request a run is being initialized for, with what its host knows of it. */
 export interface SubjectInput {
   req: {
-    _isAgentTrigger?: boolean;
     body?: Record<string, unknown>;
     /** The user the request authenticated. The run's tool calls are held to this user. */
     user?: { id: string; tenantId?: string };
@@ -40,6 +39,8 @@ export interface Resolved<Identity extends RunGrantIdentity = RunGrantIdentity> 
   /** The agent a refusal for want of a place names. */
   agentId?: string;
   options?: Omit<RunGrantExecutionOptions, 'without'>;
+  /** What the delivery goes without, where finding the subject already read it. */
+  without?: Without;
   /** Claim run capacity only after its authorization is attached. */
   admit?: () => Promise<void>;
 }

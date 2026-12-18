@@ -57,6 +57,8 @@ type THoverButtons = {
   /** Controls this row leaves out whatever the message supports. Every control is offered when
    *  absent, as in LibreChat's own chat view. */
   withheld?: ReadonlySet<ToolbarAction>;
+  /** A surface's own buttons, after the toolbar's. Keep the same element between renders. */
+  extra?: ReactNode;
 };
 
 /** A toolbar control a surface can leave out of its rows. */
@@ -103,7 +105,7 @@ const noCompaction = () => false;
  */
 const CONCEALED = 'max-lg:hidden lg:invisible';
 
-const HoverButton = memo(
+export const HoverButton: NamedExoticComponent<HoverButtonProps> = memo(
   ({
     id,
     onClick,
@@ -232,6 +234,7 @@ const Toolbar: NamedExoticComponent<MessageToolbarProps> = memo(function Toolbar
   isSubmitting,
   readOnly,
   withheld = noneWithheld,
+  extra,
 }: MessageToolbarProps): ReactNode {
   const localize = useLocalize();
   const [isCopied, setIsCopied] = useState(false);
@@ -521,6 +524,7 @@ const Toolbar: NamedExoticComponent<MessageToolbarProps> = memo(function Toolbar
             dataTestId={isLast ? 'continue-generation-button' : undefined}
           />
         )}
+      {extra}
       {!renderPlaygroundGap &&
         (canRate || canDelete ? (
           menu

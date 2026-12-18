@@ -54,6 +54,37 @@ describe.each(['standalone', 'replica set'])('Discord destination consent on %s'
     await server?.stop();
   });
 
+  it('preserves the newest ticket across concurrent deliveries and replays its saved revision', () =>
+    scoped(async () => {
+      for (const order of [
+        ['62', '63'],
+        ['63', '62'],
+      ]) {
+        const scope = destination();
+        expect(await storage.issue(scope, worker('61'), ticket())).toBeTruthy();
+        await Promise.all(order.map((id) => storage.issue(scope, worker(id), ticket())));
+        const newest = await storage.actor(scope);
+        expect(newest?.issuedBy).toBe('63');
+        expect(await storage.issue(scope, worker('62'), ticket())).toBeNull();
+        expect((await storage.issue(scope, worker('63'), ticket()))?.revision).toBe(
+          newest?.revision,
+        );
+      }
+    }));
+
+  it('issues a link after a takeover left a slot with the previous owner', () =>
+    scoped(async () => {
+      const before = { ...destination(), applicationId: '11' };
+      expect(await storage.issue(before, worker('71'), ticket())).toBeTruthy();
+      const next = new mongoose.Types.ObjectId();
+      await db.models.User.collection.insertOne({ _id: next, tenantId });
+      const apps = createApplicationModel(db).collection;
+      await apps.insertOne({ _id: '11' as never, tenantId, createdBy: String(next) });
+      const after = { ...before, applicationOwner: String(next) };
+      expect(await storage.issue(after, worker('72'), ticket())).toBeTruthy();
+      await apps.deleteOne({ _id: '11' as never });
+    }));
+
   it('requires a separate actor-bound confirmation and converges on event replay', () =>
     scoped(async () => {
       const scope = destination();
@@ -531,6 +562,20 @@ describe.each(['standalone', 'replica set'])('Discord destination consent on %s'
       expect(await storage.issue(scope, worker('82'), second)).toBeNull();
     }));
 
+  it('lets the member run /link again when a browser acceptance was left staged', () =>
+    scoped(async () => {
+      const scope = destination();
+      const first = await storage.issue(scope, worker('83'), ticket());
+      if (!first) throw new Error('ticket missing');
+      await createConsentModel(db).updateOne(
+        { revision: first.revision },
+        { $set: { state: 'staged', userId } },
+      );
+      const again = await storage.issue(scope, worker('84'), ticket());
+      expect(again?.state).toBe('pending');
+      expect(again?.userId).toBeUndefined();
+    }));
+
   it('fences out a paused confirmation helper once an expired receipt is cleared and replaced', () =>
     scoped(async () => {
       const scope = { ...destination(), applicationId: '11', channelId: '31', actorId: '41' };
@@ -709,7 +754,7 @@ describe.each(['standalone', 'replica set'])('Discord destination consent on %s'
     const operator = () => String(new mongoose.Types.ObjectId());
     const row = (
       owner: string,
-      state: 'accepted' | 'active' | 'revoked' | 'pending',
+      state: 'accepted' | 'active' | 'revoked' | 'pending' | 'staged',
       extra: Record<string, unknown> = {},
     ) => ({
       ...destination(),
@@ -776,14 +821,22 @@ describe.each(['standalone', 'replica set'])('Discord destination consent on %s'
         });
       }));
 
-    it('revokes exactly the snapshot set and returns the modified count', () =>
+    it('revokes exactly the snapshot set, unconfirmed approvals included, and returns the count', () =>
       scoped(async () => {
-        const rows = [row(userId, 'active'), row(userId, 'active'), row(userId, 'accepted')];
+        const rows = [
+          row(userId, 'active'),
+          row(userId, 'active'),
+          row(userId, 'accepted'),
+          row(userId, 'staged'),
+        ];
         await insert(...rows, row(userId, 'active', { expiresAt: new Date(Date.now() - 1000) }));
         const snapshot = await storage.revocable(userId, 200);
+        const id = expect.stringMatching(/^[a-f0-9]{24}$/);
         expect(snapshot).toEqual([
-          { id: expect.stringMatching(/^[a-f0-9]{24}$/), revision: rows[0].revision },
-          { id: expect.stringMatching(/^[a-f0-9]{24}$/), revision: rows[1].revision },
+          { id, revision: rows[0].revision, state: 'active' },
+          { id, revision: rows[1].revision, state: 'active' },
+          { id, revision: rows[2].revision, state: 'accepted' },
+          { id, revision: rows[3].revision, state: 'staged' },
         ]);
         expect(await storage.revocable(userId, 1)).toEqual([snapshot[0]]);
         expect(await storage.revocable(userId, 1, snapshot[0].id)).toEqual([snapshot[1]]);
@@ -795,7 +848,7 @@ describe.each(['standalone', 'replica set'])('Discord destination consent on %s'
           { $set: { state: 'revoked' } },
         );
         expect(await storage.revokeMany(operator(), snapshot)).toBe(0);
-        expect(await storage.revokeMany(userId, snapshot)).toBe(1);
+        expect(await storage.revokeMany(userId, snapshot)).toBe(3);
         expect(await storage.revokeMany(userId, [])).toBe(0);
         const states = await createConsentModel(db)
           .find({ userId })
@@ -804,7 +857,9 @@ describe.each(['standalone', 'replica set'])('Discord destination consent on %s'
         const byId = new Map(states.map((item) => [item.linkId, item]));
         expect(byId.get(rows[0].linkId)?.state).toBe('revoked');
         expect(byId.get(rows[0].linkId)?.revision).not.toBe(rows[0].revision);
-        expect(byId.get(rows[2].linkId)?.state).toBe('accepted');
+        // Approvals still being saved or awaiting confirmation are revoked with the active links.
+        expect(byId.get(rows[2].linkId)?.state).toBe('revoked');
+        expect(byId.get(rows[3].linkId)?.state).toBe('revoked');
         expect(byId.get(late.linkId)?.state).toBe('active');
       }));
 

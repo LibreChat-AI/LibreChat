@@ -21,6 +21,7 @@ const {
   Tokenizer,
 } = require('@librechat/api');
 const { FakeClient, initializeFakeClient } = require('./FakeClient');
+const { asTurn } = require('../../../test/helpers/turn');
 
 function deferred() {
   let resolve;
@@ -141,7 +142,7 @@ describe('BaseClient', () => {
       occurredAt: new Date('2026-08-21T12:00:00.000Z'),
       expectedActionToolName: 'submit_move',
     };
-    TestClient.options.req = { _agentEventTriggerProjection: projection };
+    TestClient.options.req = { ...asTurn({ projection }) };
 
     expect(
       TestClient.createUserMessage({
@@ -164,7 +165,7 @@ describe('BaseClient', () => {
       text: 'A task has settled.',
       trigger: { event: { type: 'forged' } },
     };
-    TestClient.options.req = { _messageTrigger: trigger, body: { trigger: turn.trigger } };
+    TestClient.options.req = { ...asTurn({ trigger }), body: { trigger: turn.trigger } };
 
     expect(TestClient.createUserMessage(turn).trigger).toBe(trigger);
 
@@ -1113,11 +1114,10 @@ describe('BaseClient', () => {
         return { completion: 'Safe response', metadata: undefined };
       });
 
-      await TestClient.sendMessage('Safe new message');
+      const response = await TestClient.sendMessage('Safe new message');
 
-      expect(saveMessage.mock.calls.some(([, message]) => message.isCreatedByUser === true)).toBe(
-        true,
-      );
+      const input = saveMessage.mock.calls.find(([, message]) => message.isCreatedByUser)?.[1];
+      expect(input?.model).toBe(response.model);
     });
 
     describe('seeding the conversation for a deferred user message', () => {

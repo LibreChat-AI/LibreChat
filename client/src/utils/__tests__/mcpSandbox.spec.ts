@@ -24,7 +24,7 @@ type JsonRpcMessage = {
   result?: unknown;
 };
 
-type FakeEvent = { data: unknown; origin: string; source: unknown };
+type FakeEvent = { data: unknown; origin: string; source: unknown; ports?: unknown[] };
 
 type Harness = {
   parentPosts: Array<{ msg: JsonRpcMessage; targetOrigin: string }>;
@@ -37,6 +37,7 @@ type Harness = {
   revoked: string[];
   bootstrapNonce: (index?: number) => string;
   attest: () => void;
+  holdProof: () => void;
   deliverResource: (params?: Record<string, unknown>) => void;
   loadFrame: (frame?: HTMLIFrameElement | null) => void;
 };
@@ -114,22 +115,28 @@ function loadSandbox(
 
   const frame = () => document.body.querySelector('iframe');
 
-  const patchInnerPost = () => {
-    const current = frame();
-    if (!current || !current.contentWindow) {
-      return;
-    }
-    const win = current.contentWindow as unknown as { postMessage: unknown; __patched?: boolean };
-    if (win.__patched) {
-      return;
-    }
-    win.postMessage = (msg: JsonRpcMessage) => innerPosts.push(msg);
-    win.__patched = true;
+  let hold = false;
+  let transferred = false;
+  let challenge: string | undefined;
+  const port = {
+    onmessage: undefined as ((event: { data: string }) => void) | undefined,
+    postMessage: (msg: { message?: JsonRpcMessage; challenge?: string }) => {
+      if (msg.message) {
+        innerPosts.push(msg.message);
+      }
+      if (msg.challenge) {
+        challenge = msg.challenge;
+        if (!hold) port.onmessage?.({ data: challenge });
+      }
+    },
+    close: () => {
+      port.onmessage = undefined;
+    },
   };
 
   const bootstrapNonce = (index?: number) => {
     const blob = blobs[index ?? blobs.length - 1];
-    const match = blob?.match(/var N="([0-9a-f]+)"/);
+    const match = blob?.match(/nonce:"([0-9a-f]+)"/);
     return match ? match[1] : '';
   };
 
@@ -147,8 +154,23 @@ function loadSandbox(
     frame,
     innerPosts: () => innerPosts,
     bootstrapNonce,
-    attest: () =>
-      fromInner({ jsonrpc: '2.0', method: ATTEST, params: { nonce: bootstrapNonce() } }),
+    holdProof: () => {
+      hold = true;
+    },
+    attest: () => {
+      hold = false;
+      if (transferred && challenge) {
+        port.onmessage?.({ data: challenge });
+        return;
+      }
+      transferred = true;
+      dispatch({
+        data: { jsonrpc: '2.0', method: ATTEST, params: { nonce: bootstrapNonce() } },
+        origin: 'null',
+        source: frame()?.contentWindow,
+        ports: [port],
+      });
+    },
     deliverResource: (params = {}) => {
       dispatch({
         data: {
@@ -163,7 +185,6 @@ function loadSandbox(
       if (document && blobs[blobs.length - 1] !== document) {
         blobs.push(document);
       }
-      patchInnerPost();
     },
     loadFrame: (target) => {
       const element = target ?? frame();
@@ -174,7 +195,7 @@ function loadSandbox(
 
 /** What the proxy puts ahead of the App: the policy, the bootstrap, then the storage stand-ins. */
 const VIEW_INJECTION =
-  /<meta http-equiv="Content-Security-Policy"[^>]*><script>\(function\(\)\{var N=[\s\S]*?<\/script><script>[\s\S]*?<\/script>/;
+  /<meta http-equiv="Content-Security-Policy"[^>]*><script>\(function\(\)\{var C=[\s\S]*?<\/script><script>[\s\S]*?<\/script>/;
 
 /** The inline scripts the proxy adds to a View document, in order: bootstrap, then stand-ins. */
 function injectedScripts(srcdoc: string): string[] {
@@ -307,7 +328,7 @@ describe('mcp-sandbox proxy', () => {
       const sandbox = loadSandbox();
       expect(sandbox.parentPosts).toHaveLength(1);
       expect(sandbox.parentPosts[0]).toEqual({
-        msg: { jsonrpc: '2.0', method: PROXY_READY, params: {} },
+        msg: { jsonrpc: '2.0', method: PROXY_READY, params: { documentPort: true } },
         targetOrigin: PARENT_ORIGIN,
       });
     });
@@ -413,7 +434,7 @@ describe('mcp-sandbox proxy', () => {
       expect(blob.replace(injection, '')).toBe(html);
       if (/<head/i.test(html)) {
         expect(blob).toMatch(
-          /<head[^>]*><meta http-equiv="Content-Security-Policy"[^>]*><script>\(function\(\)\{var N=/,
+          /<head[^>]*><meta http-equiv="Content-Security-Policy"[^>]*><script>\(function\(\)\{var C=/,
         );
       }
       if (/^\s*<!doctype/i.test(html)) {
@@ -488,11 +509,11 @@ describe('mcp-sandbox proxy', () => {
       const blob = sandbox.blobs[0];
 
       expect(blob).toMatch(
-        /<head><meta http-equiv="Content-Security-Policy"[^>]*><script>\(function\(\)\{var N=[\s\S]*?<\/script><script>[\s\S]*?<\/script><title>t<\/title>/,
+        /<head><meta http-equiv="Content-Security-Policy"[^>]*><script>\(function\(\)\{var C=[\s\S]*?<\/script><script>[\s\S]*?<\/script><title>t<\/title>/,
       );
       const [bootstrap, standIns] = injectedScripts(blob);
-      expect(bootstrap).toContain('var N=');
-      expect(standIns).not.toContain('var N=');
+      expect(bootstrap).toContain('var C=');
+      expect(standIns).not.toContain('var C=');
       expect(standIns).toContain('localStorage');
       expect(standIns).toContain('sessionStorage');
       expect(standIns).toContain('cookie');
@@ -818,6 +839,7 @@ describe('mcp-sandbox proxy', () => {
       sandbox.deliverResource();
       sandbox.attest();
 
+      sandbox.holdProof();
       jest.advanceTimersByTime(1200);
       sandbox.fromParent(HOST_REQUEST);
       sandbox.fromInner(APP_NOTIFICATION);
@@ -840,6 +862,7 @@ describe('mcp-sandbox proxy', () => {
       const sandbox = loadSandbox();
       sandbox.deliverResource();
       sandbox.attest();
+      sandbox.holdProof();
       jest.advanceTimersByTime(1200);
       for (let i = 0; i < 60; i += 1) {
         sandbox.fromParent({ ...HOST_REQUEST, id: i });
@@ -855,6 +878,7 @@ describe('mcp-sandbox proxy', () => {
       const sandbox = loadSandbox();
       sandbox.deliverResource();
       sandbox.attest();
+      sandbox.holdProof();
       jest.advanceTimersByTime(1200);
       sandbox.fromParent(HOST_REQUEST);
       sandbox.fromInner({
@@ -889,41 +913,82 @@ describe('mcp-sandbox proxy', () => {
       ).toHaveLength(0);
     });
 
-    it('invalidates every load and requires a fresh bootstrap challenge response', () => {
+    it('revokes the document port after replacement even if pagehide could not signal', () => {
+      const sandbox = loadSandbox();
+      sandbox.deliverResource();
+      sandbox.loadFrame();
+      sandbox.attest();
+      sandbox.fromParent(HOST_REQUEST);
+      sandbox.loadFrame();
+      sandbox.fromParent(HOST_REQUEST);
+      sandbox.fromInner(APP_NOTIFICATION);
+      expect(sandbox.innerPosts()).toEqual([HOST_REQUEST]);
+      expect(sandbox.parentPosts.some(({ msg }) => msg.method === APP_NOTIFICATION.method)).toBe(
+        false,
+      );
+      expect(
+        sandbox.parentPosts.some(({ msg }) => msg.method === 'ui/notifications/sandbox-view-ended'),
+      ).toBe(true);
+    });
+
+    it('revokes a first load that cannot answer through the View port', () => {
       const sandbox = loadSandbox();
       sandbox.deliverResource();
       sandbox.attest();
       sandbox.loadFrame();
-      const challenge = sandbox.innerPosts().at(-1)?.params?.challenge;
-      const forwarded = () => sandbox.innerPosts().filter((msg) => msg.id === HOST_REQUEST.id);
-      sandbox.fromParent(HOST_REQUEST);
-      sandbox.attest(); // A queued heartbeat from the old realm cannot restore authority.
-      expect(forwarded()).toHaveLength(0);
-      sandbox.fromInner({
-        jsonrpc: '2.0',
-        method: ATTEST,
-        params: { nonce: sandbox.bootstrapNonce(), challenge },
+      jest.advanceTimersByTime(5000);
+      expect(
+        sandbox.parentPosts.some(({ msg }) => msg.method === 'ui/notifications/sandbox-view-ended'),
+      ).toBe(true);
+    });
+
+    it('ends the bridge explicitly when the proof queue fills', () => {
+      const sandbox = loadSandbox();
+      sandbox.deliverResource();
+      sandbox.attest();
+      sandbox.holdProof();
+      for (let i = 0; i < 52; i++) sandbox.fromInner({ ...APP_NOTIFICATION, id: i });
+      expect(sandbox.parentPosts.at(-1)?.msg).toMatchObject({
+        method: 'ui/notifications/sandbox-view-ended',
+        params: { reason: 'overloaded' },
       });
-      expect(forwarded()).toHaveLength(1);
-      sandbox.loadFrame();
-      sandbox.fromParent(HOST_REQUEST);
-      sandbox.fromInner({
-        jsonrpc: '2.0',
-        method: ATTEST,
-        params: { nonce: sandbox.bootstrapNonce(), challenge },
-      });
-      expect(forwarded()).toHaveLength(1);
-      const nextChallenge = sandbox
-        .innerPosts()
-        .filter((msg) => msg.method === 'ui/notifications/sandbox-frame-challenge')
-        .at(-1)?.params?.challenge;
-      sandbox.fromInner({
-        jsonrpc: '2.0',
-        method: ATTEST,
-        params: { nonce: sandbox.bootstrapNonce(), challenge: nextChallenge },
-      });
-      expect(forwarded()).toHaveLength(2);
-      expect(sandbox.frame()).not.toBeNull();
+    });
+
+    describe.each(['notifications/message', 'notifications/tools/list_changed'])(
+      'when the proof queue fills with %s',
+      (floodMethod) => {
+        it.each(['ui/notifications/initialized', 'notifications/cancelled'])(
+          'preserves %s and admits a request',
+          (method) => {
+            const sandbox = loadSandbox();
+            sandbox.deliverResource();
+            sandbox.attest();
+            sandbox.holdProof();
+            sandbox.fromInner(APP_NOTIFICATION);
+            sandbox.fromInner({ ...APP_NOTIFICATION, method });
+            for (let i = 0; i < 55; i++) {
+              sandbox.fromInner({ ...APP_NOTIFICATION, method: floodMethod });
+            }
+            sandbox.fromInner({ ...APP_NOTIFICATION, id: 101 });
+            sandbox.attest();
+            expect(sandbox.parentPosts.some(({ msg }) => msg.method === method)).toBe(true);
+            expect(sandbox.parentPosts.some(({ msg }) => msg.id === 101)).toBe(true);
+          },
+        );
+      },
+    );
+
+    it('retries the same batch when an active document responds late', () => {
+      const sandbox = loadSandbox();
+      sandbox.deliverResource();
+      sandbox.attest();
+      sandbox.holdProof();
+      sandbox.fromInner(APP_NOTIFICATION);
+      jest.advanceTimersByTime(1200);
+      sandbox.fromInner({ ...APP_NOTIFICATION, method: 'another-request' });
+      sandbox.attest();
+      const delivered = sandbox.parentPosts.map(({ msg }) => msg.method);
+      expect(delivered.slice(-2)).toEqual([APP_NOTIFICATION.method, 'another-request']);
     });
 
     it('does not let stale load events restore a detached frame', () => {

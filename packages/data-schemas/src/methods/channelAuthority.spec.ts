@@ -180,7 +180,7 @@ it('blocks other principals as soon as channel-owner account admission closes', 
   }));
 
 it.each(['direct', 'account'] as const)(
-  'rolls back channel status and credential changes when %s closure fails',
+  'ends authority at once and can be repeated when the closure of a %s deletion fails',
   (mode) =>
     scope(async () => {
       const collection = mongoose.models.ChannelScope.collection;
@@ -188,7 +188,7 @@ it.each(['direct', 'account'] as const)(
       const failure = jest
         .spyOn(collection, 'updateOne')
         .mockImplementation(async (filter, update, options) => {
-          if (!Array.isArray(update) && update.$set?.closed === true && options?.session)
+          if (!Array.isArray(update) && update.$set?.closed === true)
             throw new Error('closure unavailable');
           return original(filter, update, options);
         });
@@ -202,21 +202,16 @@ it.each(['direct', 'account'] as const)(
         failure.mockRestore();
       }
       expect(await channels().getAgentChannel('channel')).toMatchObject({
-        status: 'active',
-        encryptedBotToken: 'private-token',
+        status: 'deleting',
       });
       expect(await mongoose.models.ChannelScope.findOne({ closed: true }).lean()).toBeNull();
-      if (mode === 'direct')
-        await expect(runs().admit(event(), Date.now())).resolves.toMatchObject({
-          duplicate: false,
-        });
-      else
-        await expect(runs().admit(event(), Date.now())).rejects.toMatchObject({
-          code: 'invalid_transition',
-        });
+      await expect(runs().admit(event(), Date.now())).rejects.toMatchObject({
+        code: 'invalid_transition',
+      });
       await expect(
         channels().beginAgentChannelDeletion('channel', creatorId),
       ).resolves.toMatchObject({ status: 'deleting' });
+      expect(await mongoose.models.ChannelScope.findOne({ closed: true }).lean()).not.toBeNull();
     }),
 );
 
@@ -247,7 +242,7 @@ it('commits closure and credential redaction before retryable account identity e
     });
   }));
 
-it('serializes a revision update already in flight before admitting an older event', () =>
+it('accepts an event until an update of the revision takes effect, and not afterwards', () =>
   scope(async () => {
     const entered = gate();
     const release = gate();
@@ -262,27 +257,18 @@ it('serializes a revision update already in flight before admitting an older eve
     });
     const updating = channels().updateAgentChannel('channel', creatorId, { revision: 'two' });
     await waitForPause(entered.wait, updating);
-    const admissionReached = gate();
-    const fences = mongoose.models.ChannelScope.collection;
-    const touch = fences.updateOne.bind(fences);
-    const observe = jest.spyOn(fences, 'updateOne').mockImplementation(async (...args) => {
-      if (!Array.isArray(args[1]) && args[1].$inc?.revision === 1) admissionReached.release();
-      return touch(...args);
-    });
-    const admission = runs().admit(event(), Date.now());
-    const drained = Promise.allSettled([updating, admission]);
     try {
-      await waitForPause(admissionReached.wait, admission);
+      await expect(runs().admit(event(), Date.now())).resolves.toMatchObject({ duplicate: false });
       release.release();
       await expect(updating).resolves.toMatchObject({ revision: 'two' });
-      await expect(admission).rejects.toMatchObject({ code: 'invalid_transition' });
     } finally {
       release.release();
       pause.mockRestore();
-      observe.mockRestore();
-      await drained;
+      await Promise.allSettled([updating]);
     }
-    expect(await mongoose.models.ChannelRun.countDocuments({})).toBe(0);
+    await expect(runs().admit(event(), Date.now())).rejects.toMatchObject({
+      code: 'invalid_transition',
+    });
   }));
 
 it.each(['revoked', 'expired', 'revision', 'user', 'external-user'] as const)(
@@ -367,11 +353,10 @@ it('inherits the authenticated tenant before creating its owner and channel fenc
     ).toMatchObject({ tenantId, revision: 'two' });
   }));
 
-it('lets an already admitted transaction finish before rotating authority', () =>
+it('refuses an event whose channel revision changes while it is stored', () =>
   scope(async () => {
     const entered = gate();
     const release = gate();
-    const attempted = gate();
     const collection = mongoose.models.ChannelRun.collection;
     const insert = collection.insertOne.bind(collection);
     const pause = jest.spyOn(collection, 'insertOne').mockImplementation(async (...args) => {
@@ -381,38 +366,23 @@ it('lets an already admitted transaction finish before rotating authority', () =
     });
     const admission = runs().admit(event(), Date.now());
     await waitForPause(entered.wait, admission);
-    const owners = mongoose.models.ResponseScope.collection;
-    const touch = owners.updateOne.bind(owners);
-    const observe = jest.spyOn(owners, 'updateOne').mockImplementation(async (...args) => {
-      if (!Array.isArray(args[1]) && args[1].$inc?.revision === 1) attempted.release();
-      return touch(...args);
-    });
-    const updating = channels().updateAgentChannel('channel', creatorId, { revision: 'two' });
-    const drained = Promise.allSettled([admission, updating]);
     try {
-      await waitForPause(attempted.wait, updating);
-      release.release();
-      await expect(admission).resolves.toMatchObject({
-        run: { principal: { channelRevision: 'one' } },
-      });
-      await expect(updating).resolves.toMatchObject({ revision: 'two' });
+      await expect(
+        channels().updateAgentChannel('channel', creatorId, { revision: 'two' }),
+      ).resolves.toMatchObject({ revision: 'two' });
     } finally {
       release.release();
       pause.mockRestore();
-      observe.mockRestore();
-      await drained;
     }
-    await expect(runs().admit(event(), Date.now())).rejects.toMatchObject({
-      code: 'invalid_transition',
-    });
+    await expect(admission).rejects.toMatchObject({ code: 'invalid_transition' });
+    expect(await mongoose.models.ChannelRun.countDocuments({})).toBe(0);
   }));
 
-it('serializes linked admission with bulk revocation without creating another event', () =>
+it('accepts a linked event until a bulk revocation takes effect, and not afterwards', () =>
   scope(async () => {
     await identities().saveChannelIdentity(link(), null);
     const entered = gate();
     const release = gate();
-    const attempted = gate();
     const collection = mongoose.models.ChannelIdentity.collection;
     const update = collection.updateMany.bind(collection);
     const pause = jest.spyOn(collection, 'updateMany').mockImplementation(async (...args) => {
@@ -422,26 +392,17 @@ it('serializes linked admission with bulk revocation without creating another ev
     });
     const revoking = identities().revokeChannelIdentities(tenantId, 'channel', 'revoked');
     await waitForPause(entered.wait, revoking);
-    const fences = mongoose.models.ChannelScope.collection;
-    const touch = fences.updateOne.bind(fences);
-    const observe = jest.spyOn(fences, 'updateOne').mockImplementation(async (...args) => {
-      if (!Array.isArray(args[1]) && args[1].$inc?.revision === 1) attempted.release();
-      return touch(...args);
-    });
-    const admission = runs().admit(linkedEvent(), Date.now());
-    const drained = Promise.allSettled([revoking, admission]);
+    const input = linkedEvent();
     try {
-      await waitForPause(attempted.wait, admission);
-      release.release();
-      await revoking;
-      await expect(admission).rejects.toMatchObject({ code: 'invalid_transition' });
+      await expect(runs().admit(input, Date.now())).resolves.toMatchObject({ duplicate: false });
     } finally {
       release.release();
-      pause.mockRestore();
-      observe.mockRestore();
-      await drained;
+      await revoking.finally(() => pause.mockRestore());
     }
-    expect(await mongoose.models.ChannelRun.countDocuments({})).toBe(0);
+    await expect(runs().admit(input, Date.now())).rejects.toMatchObject({
+      code: 'invalid_transition',
+    });
+    expect(await mongoose.models.ChannelRun.countDocuments({})).toBe(1);
   }));
 
 it.each(['opaque-revision'] as const)('preserves an explicit opaque revision %s', (revision) =>

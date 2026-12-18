@@ -1,8 +1,7 @@
 import { useId, useRef, useState, useEffect, useCallback } from 'react';
-import { useSetAtom } from 'jotai';
 import { X, Plus, Power, User, Users, Pencil, Settings } from 'lucide-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { dataService, MutationKeys, QueryKeys, SettingsTabValues } from 'librechat-data-provider';
+import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
 import {
   Alert,
   Button,
@@ -23,8 +22,8 @@ import { useWorkspace as usePagePresentation } from '~/components/Workspace/pres
 import { useDiscordApplicationsQuery } from '~/components/Channels/discord/queries';
 import { useSlackWorkspaces } from '~/components/Channels/useSlackWorkspaces';
 import ChannelSetup, { ManifestView, SetupActions } from './ChannelSetup';
+import { useOpenEventConnections } from '~/components/Events/state';
 import ChannelStatus, { statusColors } from './ChannelStatus';
-import { openSettingsAtom } from '~/components/Nav/Settings';
 import Binding from '~/components/Channels/discord/Binding';
 import { channelErrorLabel } from '~/utils/channelErrors';
 import DeleteChannelDialog from './DeleteChannelDialog';
@@ -489,7 +488,7 @@ function OwnedChannels({
     contentRef.current = element;
     setContentElement(element);
   }, []);
-  const showSettings = useSetAtom(openSettingsAtom);
+  const openIntegrations = useOpenEventConnections();
   const [handoff, setHandoff] = useState<{
     epoch: number;
     trigger: HTMLButtonElement | null;
@@ -501,14 +500,10 @@ function OwnedChannels({
     // Radix FocusScope's own setTimeout(0) unmount cleanup drain before Settings opens.
     const timer = window.setTimeout(() => {
       restoreFocusRef.current = true;
-      showSettings({
-        tab: SettingsTabValues.ACCOUNT,
-        section: 'connections',
-        trigger: handoff.trigger,
-      });
+      openIntegrations({ trigger: handoff.trigger });
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [handoff, showSettings]);
+  }, [handoff, openIntegrations]);
   const [dialog, setDialog] = useState<string | null>(null);
   const [newWorkspaceConnection, setNewWorkspaceConnection] = useState<string | null>(null);
   const [credentialMode, setCredentialMode] = useState<AgentChannel['credentialMode']>('per_user');
@@ -642,6 +637,19 @@ function OwnedChannels({
           {localize('com_ui_add')}
         </Button>
       </div>
+      {canBindDiscord && (
+        <Button
+          size="sm"
+          type="button"
+          variant="outline"
+          onClick={(event) => {
+            triggerRef.current = event.currentTarget;
+            setDialog('discord');
+          }}
+        >
+          {localize('com_ui_discord_manage_channels')}
+        </Button>
+      )}
       {!agentId && (
         <p className="text-text-secondary text-2xs leading-snug">
           {localize('com_ui_channels_save_first')}
@@ -794,11 +802,13 @@ function OwnedChannels({
                 dialog === 'add' ? 'pt-6' : 'pt-4',
               )}
             >
-              {dialog !== 'add' && selected && <ChannelHeaderIcon channel={selected} />}
+              {dialog !== 'add' && selected && (
+                <ChannelHeaderIcon channel={selected} onOpen={() => void channels.refetch()} />
+              )}
               <div className="min-w-0 space-y-1">
                 <OGDialogTitle>
                   {dialog === 'discord'
-                    ? localize('com_ui_discord_channel_link')
+                    ? localize('com_ui_discord_channels')
                     : localize(dialog === 'add' ? 'com_ui_channels_add_slack' : connectionTitle)}
                 </OGDialogTitle>
                 {dialog === 'add' && workspaces.isSuccess && !useWorkspace && (

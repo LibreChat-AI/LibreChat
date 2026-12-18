@@ -90,17 +90,10 @@ try {
     'channelGateway.mode': 'shared',
     'channelGateway.channelId': '',
   };
-  assert.throws(
-    () => render({ ...shared, 'mongodb.enabled': true }),
-    /transaction-capable MongoDB/,
-  );
-  assert.throws(
-    () => render({ ...shared, 'mongodb.enabled': true, 'mongodb.architecture': 'standalone' }),
-    /transaction-capable MongoDB/,
-  );
-  assert.doesNotThrow(() =>
-    render({ ...shared, 'mongodb.enabled': true, 'mongodb.architecture': 'replicaset' }),
-  );
+  for (const architecture of ['standalone', 'replicaset'])
+    assert.doesNotThrow(() =>
+      render({ ...shared, 'mongodb.enabled': true, 'mongodb.architecture': architecture }),
+    );
   for (const platform of [
     { librechat: { configEnv: { MONGO_URI: 'mongodb://external/LibreChat' } } },
     {
@@ -386,8 +379,17 @@ try {
   }
   assert(
     !webhookDeployment.spec.template.spec.containers[0].env.some(
-      (entry) => entry.name === 'SLACK_APP_TOKEN',
+      (entry) => entry.name === 'SLACK_APP_TOKEN' || entry.name === 'METRICS_SECRET',
     ),
+  );
+  const scraped = render(enabled, { channelGateway: { metricsSecretKey: 'METRICS_SECRET' } }).find(
+    (doc) =>
+      doc.kind === 'Deployment' && doc.spec.template.spec.containers[0].name === 'channel-gateway',
+  );
+  assert.equal(
+    scraped.spec.template.spec.containers[0].env.find((entry) => entry.name === 'METRICS_SECRET')
+      ?.valueFrom.secretKeyRef.key,
+    'METRICS_SECRET',
   );
   const ownClass = render(enabled, {
     channelGateway: {

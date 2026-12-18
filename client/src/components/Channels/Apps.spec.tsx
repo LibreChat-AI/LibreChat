@@ -4,6 +4,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { dataService, QueryKeys, request } from 'librechat-data-provider';
 import { act, render, screen, fireEvent, waitFor, within } from '@testing-library/react';
 import type { ComponentProps } from 'react';
+import { installSentinelObserver, reachListEnd } from 'test/sentinel';
 import Apps from './Apps';
 
 jest.mock('librechat-data-provider', () => {
@@ -47,8 +48,17 @@ function page(props: Partial<ComponentProps<typeof Apps>> = {}) {
   return { ...view, client };
 }
 
+async function openApp(user: ReturnType<typeof userEvent.setup>, app: RegExp | string = /A123/) {
+  const label = typeof app === 'string' ? app : app.source;
+  await user.click(
+    await screen.findByRole('button', {
+      name: new RegExp(`^com_ui_slack_manage_named:.*${label}`),
+    }),
+  );
+}
+
 async function action(name: string) {
-  await screen.findByText('A123');
+  await openApp(userEvent.setup(), /./);
   const key =
     name === 'com_ui_slack_apps_update'
       ? 'com_ui_slack_apps_edit_named'
@@ -79,7 +89,7 @@ afterEach(() => jest.restoreAllMocks());
 test('shows only scoped connection URLs without a generated Slack manifest', async () => {
   const user = userEvent.setup();
   page();
-  await user.click(await screen.findByRole('button', { name: /A123/, expanded: false }));
+  await openApp(user, /A123/);
   expect(screen.queryByText('com_ui_slack_apps_settings')).not.toBeInTheDocument();
   expect(screen.queryByLabelText('com_ui_slack_apps_events')).not.toBeInTheDocument();
   const settings = await screen.findByRole('button', {
@@ -113,7 +123,11 @@ test('shows only scoped connection URLs without a generated Slack manifest', asy
     'https://api.slack.com/apps',
   );
   await user.click(within(dialog).getByRole('button', { name: 'com_ui_close' }));
-  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('dialog', { name: 'com_ui_slack_apps_connection_settings' }),
+    ).not.toBeInTheDocument(),
+  );
   expect(settings).toHaveFocus();
   await user.click(screen.getByRole('button', { name: 'com_ui_slack_workspaces_connect' }));
   expect(install).toHaveBeenCalledWith('A123');
@@ -125,14 +139,18 @@ test('edits credentials with a revision fence and clears secrets after saving', 
   expect(screen.getByRole('button', { name: /^com_ui_slack_apps_remove_named:/ })).toBeEnabled();
   expect(screen.queryByRole('button', { name: 'com_ui_more_options' })).not.toBeInTheDocument();
   await user.click(edit);
-  expect(screen.getByLabelText('com_ui_slack_apps_app_id')).toBeDisabled();
+  expect(screen.getByRole('textbox', { name: 'com_ui_slack_apps_app_id' })).toBeDisabled();
   const secret = screen.getByLabelText(/com_ui_slack_apps_client_secret/);
   expect(secret).toHaveAttribute('type', 'password');
   await user.type(secret, 'private-client');
   await user.type(screen.getByLabelText(/com_ui_slack_apps_signing_secret/), 'private-signing');
   await user.click(screen.getByRole('button', { name: 'com_ui_save' }));
   await screen.findByRole('status');
-  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('dialog', { name: 'com_ui_slack_apps_update' }),
+    ).not.toBeInTheDocument(),
+  );
   expect(dataService.configureSlackApp).toHaveBeenCalledWith({
     appId: 'A123',
     clientId: '123.456',
@@ -151,6 +169,48 @@ test('edits credentials with a revision fence and clears secrets after saving', 
     ),
   ).not.toContain('private-');
 });
+test('closing the app dialog after a cancelled inner dialog returns focus to its Manage row', async () => {
+  const user = userEvent.setup();
+  page();
+  await user.click(await action('com_ui_slack_apps_update'));
+  await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: /cancel/i }));
+  await user.keyboard('{Escape}');
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  expect(screen.getByRole('button', { name: /^com_ui_slack_manage_named:/ })).toHaveFocus();
+});
+
+test('the app dialog loads the next page of workspaces when its list end is reached', async () => {
+  const user = userEvent.setup();
+  const more = jest.fn();
+  installSentinelObserver();
+  page({
+    workspaces: [workspace],
+    hasMoreWorkspaces: true,
+    onLoadMore: more,
+    renderWorkspace: (value) => <li key={value.workspaceId}>{value.teamName}</li>,
+  });
+  await openApp(user, /A123/);
+  await reachListEnd();
+  expect(more).toHaveBeenCalled();
+});
+
+test('a failed workspace page shows its error and Retry in the app dialog', async () => {
+  const user = userEvent.setup();
+  const more = jest.fn();
+  page({
+    workspaces: [workspace],
+    hasMoreWorkspaces: true,
+    loadFailed: true,
+    onLoadMore: more,
+    renderWorkspace: (value) => <li key={value.workspaceId}>{value.teamName}</li>,
+  });
+  await openApp(user, /A123/);
+  await user.click(
+    within(screen.getByRole('dialog')).getByRole('button', { name: 'com_ui_retry' }),
+  );
+  expect(more).toHaveBeenCalled();
+});
+
 test('requires confirmation and handles an in-use app without exposing remote details', async () => {
   jest.spyOn(dataService, 'removeSlackApp').mockRejectedValue({
     response: { data: { error: { code: 'workspace_in_use' }, private: 'secret-detail' } },
@@ -179,7 +239,11 @@ test('cancels removal and returns focus to its trigger', async () => {
   const trigger = await action('com_ui_slack_apps_remove');
   await user.click(trigger);
   await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: /cancel/i }));
-  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('dialog', { name: 'com_ui_slack_apps_remove_title' }),
+    ).not.toBeInTheDocument(),
+  );
   expect(dataService.removeSlackApp).not.toHaveBeenCalled();
   expect(trigger).toHaveFocus();
 });
@@ -226,7 +290,7 @@ test('failed registration retains no submitted secrets in mutation variables or 
       config: {
         data: JSON.stringify({ clientSecret: 'private-client', signingSecret: 'private-signing' }),
       },
-      response: { data: { error: { code: 'transactions_unavailable' } } },
+      response: { data: { error: { code: 'private-code' } } },
     }),
   );
   const user = userEvent.setup();
@@ -239,7 +303,6 @@ test('failed registration retains no submitted secrets in mutation variables or 
   const mutations = client.getMutationCache().getAll();
   expect(mutations).toHaveLength(1);
   const error = mutations[0].state.error as Error;
-  expect(error).toMatchObject({ code: 'transactions_unavailable' });
   expect(
     JSON.stringify({
       state: mutations[0].state,
@@ -261,7 +324,7 @@ const workspace = {
   scopes: [],
 };
 
-test('groups workspaces by app and expands only search matches', async () => {
+test('lists apps flat and shows an app’s workspaces in its Manage dialog', async () => {
   const user = userEvent.setup();
   jest.spyOn(dataService, 'getSlackApps').mockResolvedValue({
     configured: true,
@@ -274,45 +337,17 @@ test('groups workspaces by app and expands only search matches', async () => {
       { ...workspace, workspaceId: 'design', teamName: 'Design' },
       { ...workspace, appId: 'A456', workspaceId: 'support', teamName: 'Support' },
     ],
-    renderWorkspace: (value) => <p key={value.workspaceId}>{value.teamName}</p>,
+    renderWorkspace: (value) => <li key={value.workspaceId}>{value.teamName}</li>,
   });
-  const first = await screen.findByRole('button', { name: /A123/, expanded: false });
-  expect(first).toHaveAttribute('aria-expanded', 'false');
+  await screen.findByRole('button', { name: /^com_ui_slack_manage_named:.*A456/ });
   expect(screen.queryByText('Engineering')).not.toBeInTheDocument();
-  await user.click(first);
+  await openApp(user, /A123/);
   expect(screen.getByText('Engineering')).toBeInTheDocument();
   expect(screen.getByText('Design')).toBeInTheDocument();
   expect(screen.queryByText('Support')).not.toBeInTheDocument();
-  await user.type(screen.getByRole('textbox', { name: 'com_ui_slack_search' }), 'Engineering');
-  expect(screen.getByText('Engineering')).toBeInTheDocument();
-  expect(screen.queryByText('Design')).not.toBeInTheDocument();
-  expect(screen.queryByRole('button', { name: /A456/ })).not.toBeInTheDocument();
 });
 
-test('retains workspace-only groups without requesting admin app metadata', async () => {
-  const user = userEvent.setup();
-  page({
-    canManage: false,
-    workspaces: [workspace],
-    renderWorkspace: (value) => <p key={value.workspaceId}>{value.teamName}</p>,
-  });
-  await user.click(await screen.findByRole('button', { name: /A123/, expanded: false }));
-  expect(screen.getByText('Engineering')).toBeInTheDocument();
-  expect(dataService.getSlackApps).not.toHaveBeenCalled();
-  expect(
-    screen.queryByRole('button', { name: /^com_ui_slack_apps_connection_settings_named:/ }),
-  ).not.toBeInTheDocument();
-  expect(screen.queryByRole('button', { name: 'com_ui_slack_apps_add' })).not.toBeInTheDocument();
-  expect(screen.queryByRole('button', { name: 'com_ui_more_options' })).not.toBeInTheDocument();
-  expect(
-    screen.queryByRole('button', { name: /^com_ui_slack_apps_edit_named:/ }),
-  ).not.toBeInTheDocument();
-  expect(
-    screen.queryByRole('button', { name: /^com_ui_slack_apps_remove_named:/ }),
-  ).not.toBeInTheDocument();
-});
-
-test('uses authorized workspace app names for manager display and search without admin metadata', async () => {
+test('members see workspace-only apps by their authorized names without admin controls', async () => {
   const user = userEvent.setup();
   page({
     canManage: false,
@@ -320,50 +355,21 @@ test('uses authorized workspace app names for manager display and search without
       { ...workspace, appName: 'Support Bot' },
       { ...workspace, appId: 'A456', workspaceId: 'other', appName: 'Other Bot' },
     ],
-    renderWorkspace: (value) => <p key={value.workspaceId}>{value.teamName}</p>,
+    renderWorkspace: (value) => <li key={value.workspaceId}>{value.teamName}</li>,
   });
-  const group = await screen.findByRole('button', { name: /Support Bot.*A123/, expanded: false });
-  const search = screen.getByRole('textbox', { name: 'com_ui_slack_search' });
+  const search = await screen.findByRole('textbox', { name: 'com_ui_slack_search' });
   await user.type(search, 'support');
-  expect(group).toHaveAttribute('aria-expanded', 'true');
+  expect(screen.queryByRole('button', { name: /Other Bot/ })).not.toBeInTheDocument();
+  await openApp(user, /Support Bot/);
   expect(screen.getByText('Engineering')).toBeVisible();
-  expect(screen.queryByRole('button', { name: /A456/ })).not.toBeInTheDocument();
   expect(dataService.getSlackApps).not.toHaveBeenCalled();
-  expect(
-    screen.queryByRole('button', { name: /^com_ui_slack_apps_edit_named:/ }),
-  ).not.toBeInTheDocument();
-  await user.clear(search);
-  await user.type(search, 'unknown');
-  expect(screen.getByText('com_ui_slack_search_empty')).toBeVisible();
-  expect(screen.queryByRole('button', { name: /A123/ })).not.toBeInTheDocument();
-});
-
-test('displays and searches friendly app names while retaining their IDs', async () => {
-  const user = userEvent.setup();
-  jest.spyOn(dataService, 'getSlackApps').mockResolvedValue({
-    configured: true,
-    canManage: true,
-    apps: [
-      { ...registration, name: 'Support Bot' },
-      { ...registration, appId: 'A456', name: 'Engineering Bot' },
-    ],
-  });
-  page({
-    workspaces: [workspace],
-    renderWorkspace: (value) => <p key={value.workspaceId}>{value.teamName}</p>,
-  });
-  const group = await screen.findByRole('button', { name: /Support Bot.*A123/, expanded: false });
-  expect(
-    screen.getByRole('button', { name: 'com_ui_slack_apps_edit_named: Support Bot (A123)' }),
-  ).toBeInTheDocument();
-  expect(
-    screen.getByRole('button', { name: 'com_ui_slack_apps_remove_named: Engineering Bot (A456)' }),
-  ).toBeInTheDocument();
-  expect(group).toHaveAccessibleName(/A123/);
-  await user.type(screen.getByRole('textbox', { name: 'com_ui_slack_search' }), 'support');
-  expect(group).toHaveAttribute('aria-expanded', 'true');
-  expect(screen.getByText('Engineering')).toBeInTheDocument();
-  expect(screen.queryByRole('button', { name: /A456/ })).not.toBeInTheDocument();
+  for (const name of [
+    /^com_ui_slack_apps_edit_named:/,
+    /^com_ui_slack_apps_remove_named:/,
+    /^com_ui_slack_apps_connection_settings_named:/,
+  ])
+    expect(screen.queryByRole('button', { name })).not.toBeInTheDocument();
+  expect(screen.queryByRole('button', { name: 'com_ui_slack_apps_add' })).not.toBeInTheDocument();
 });
 
 test('saves a trimmed friendly name without resubmitting unchanged secrets', async () => {
@@ -383,7 +389,7 @@ test('saves a trimmed friendly name without resubmitting unchanged secrets', asy
   expect(screen.getByLabelText(/com_ui_slack_apps_client_secret/)).not.toBeRequired();
   expect(screen.getByLabelText(/com_ui_slack_apps_signing_secret/)).not.toBeRequired();
   await user.click(screen.getByRole('button', { name: 'com_ui_save' }));
-  await screen.findByRole('button', { name: /Support Bot.*A123/, expanded: true });
+  await screen.findByRole('button', { name: 'com_ui_slack_manage_named: Support Bot' });
   expect(dataService.configureSlackApp).toHaveBeenCalledWith({
     appId: 'A123',
     clientId: '123.456',
@@ -410,7 +416,7 @@ test('clears the optional name and falls back to the app ID', async () => {
   await user.click(screen.getByRole('button', { name: 'com_ui_save' }));
   await waitFor(() => expect(screen.queryByText('Support Bot')).not.toBeInTheDocument());
   expect(
-    screen.getByRole('button', { name: /com_ui_slack_app.*A123/, expanded: true }),
+    screen.getByRole('button', { name: 'com_ui_slack_manage_named: A123' }),
   ).toBeInTheDocument();
   expect(dataService.configureSlackApp).toHaveBeenCalledWith({
     appId: 'A123',
@@ -542,49 +548,13 @@ test('a signing-secret-only edit omits the untouched client secret', async () =>
   );
 });
 
-test('keeps app header controls independently keyboard accessible without toggling the disclosure', async () => {
-  const user = userEvent.setup();
-  page({
-    workspaces: [workspace],
-    renderWorkspace: (value) => <p key={value.workspaceId}>{value.teamName}</p>,
-  });
-  const trigger = await screen.findByRole('button', { name: /A123/, expanded: false });
-  const edit = await screen.findByRole('button', { name: 'com_ui_slack_apps_edit_named: A123' });
-  const remove = screen.getByRole('button', { name: 'com_ui_slack_apps_remove_named: A123' });
-  expect(trigger).toHaveAttribute('aria-expanded', 'false');
-  expect(trigger.contains(edit)).toBe(false);
-  expect(trigger.contains(remove)).toBe(false);
-  await user.click(edit);
-  expect(trigger).toHaveAttribute('aria-expanded', 'false');
-  await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: /cancel/i }));
-  expect(edit).toHaveFocus();
-  trigger.focus();
-  await user.keyboard('{Enter}');
-  expect(trigger).toHaveAttribute('aria-expanded', 'true');
-  expect(screen.getByText('Engineering')).toBeInTheDocument();
-  await user.tab();
-  expect(edit).toHaveFocus();
-  await user.tab();
-  expect(remove).toHaveFocus();
-  await user.keyboard('{Enter}');
-  expect(
-    screen.getByRole('dialog', { name: 'com_ui_slack_apps_remove_title' }),
-  ).toBeInTheDocument();
-  expect(trigger).toHaveAttribute('aria-expanded', 'true');
-  await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: /cancel/i }));
-  expect(remove).toHaveFocus();
-  trigger.focus();
-  await user.keyboard(' ');
-  expect(trigger).toHaveAttribute('aria-expanded', 'false');
-});
-
 test.each([
   ['empty', undefined],
   ['disconnected', 'disconnected'],
 ] as const)('allows the initial installation for an %s app', async (_name, status) => {
   const user = userEvent.setup();
   page({ workspaces: status ? [{ ...workspace, status }] : [] });
-  await user.click(await screen.findByRole('button', { name: /A123/, expanded: false }));
+  await openApp(user, /A123/);
   await user.click(screen.getByRole('button', { name: 'com_ui_slack_workspaces_connect' }));
   expect(install).toHaveBeenCalledWith('A123');
 });
@@ -597,7 +567,7 @@ test.each([
   async (props) => {
     const user = userEvent.setup();
     page(props);
-    await user.click(await screen.findByRole('button', { name: /A123/, expanded: false }));
+    await openApp(user, /A123/);
     expect(
       screen.queryByRole('button', { name: 'com_ui_slack_workspaces_connect' }),
     ).not.toBeInTheDocument();
@@ -621,7 +591,7 @@ test('connection settings use the selected app and friendly name', async () => {
     },
   });
   page();
-  await user.click(await screen.findByRole('button', { name: /A456/, expanded: false }));
+  await openApp(user, /Support bot/);
   await user.click(
     screen.getByRole('button', {
       name: 'com_ui_slack_apps_connection_settings_named: Support bot (A456)',
@@ -680,7 +650,9 @@ test('adds an already configured app directly and closes without opening setup a
     clientSecret: 'new-client-secret',
     signingSecret: 'new-signing-secret',
   });
-  expect(screen.getByRole('button', { name: /New bot.*A999/, expanded: true })).toBeInTheDocument();
+  expect(
+    screen.getByRole('button', { name: 'com_ui_slack_manage_named: New bot' }),
+  ).toBeInTheDocument();
   expect(screen.queryByLabelText('com_ui_slack_apps_manifest_json')).not.toBeInTheDocument();
   await act(async () => {
     await client.invalidateQueries([QueryKeys.slackApps]);

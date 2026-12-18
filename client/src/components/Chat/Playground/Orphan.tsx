@@ -1,6 +1,6 @@
 import { useAtom } from 'jotai';
-import { useLocalize } from '@librechat/client';
 import { playgroundSession } from './state';
+import { useLocalize } from '~/hooks';
 import Editor from './Editor';
 
 /** A draft whose conversation lost every message keeps its text, with nowhere to insert it. */

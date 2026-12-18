@@ -1,5 +1,6 @@
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { batchUploadCodeEnvFiles } = require('~/server/services/Files/Code/crud');
+const { uploadRegistry } = require('~/server/services/Files/Code/uploads');
 const {
   getSessionInfo,
   checkIfActive,
@@ -16,6 +17,7 @@ const {
 const {
   checkAccess,
   isMemoryEnabled,
+  canAuthorSkillFiles,
   resolveRequestTenantId,
   enrichWithSkillConfigurable,
   mergeDeploymentSkillIds,
@@ -34,7 +36,6 @@ const {
   PrincipalType,
   PermissionTypes,
   AgentCapabilities,
-  isEphemeralAgentId,
 } = require('librechat-data-provider');
 const { checkPermission, grantPermission } = require('~/server/services/PermissionService');
 const { getFileStrategy } = require('~/server/utils/getFileStrategy');
@@ -108,43 +109,6 @@ function canEditSkill({ req, skillId }) {
     resourceId: skillId,
     requiredPermission: PermissionBits.EDIT,
   });
-}
-
-function isAgentSkillAuthoringEnabledForRun({
-  agent,
-  skillsCapabilityEnabled,
-  ephemeralSkillsToggle,
-}) {
-  if (!skillsCapabilityEnabled) {
-    return false;
-  }
-  if (isEphemeralAgentId(agent.id)) {
-    if (agent.skills_enabled === false) {
-      return false;
-    }
-    if (agent.skills_enabled === true) {
-      return true;
-    }
-    return ephemeralSkillsToggle === true;
-  }
-  return agent.skills_enabled === true || agent.skill_authoring_enabled === true;
-}
-
-function canAuthorSkillFiles({
-  agent,
-  scopedEditableSkillIds = [],
-  skillCreateAllowed,
-  skillsCapabilityEnabled,
-  ephemeralSkillsToggle,
-}) {
-  return (
-    isAgentSkillAuthoringEnabledForRun({
-      agent,
-      skillsCapabilityEnabled,
-      ephemeralSkillsToggle,
-    }) &&
-    (scopedEditableSkillIds.length > 0 || skillCreateAllowed === true)
-  );
 }
 
 function grantSkillOwner({ req, skillId }) {
@@ -336,6 +300,7 @@ const skillToolDeps = {
   saveSkillFileContent,
   listSkillFiles: deploymentSkillMethods.listSkillFiles,
   getStrategyFunctions: getSkillStrategyFunctions,
+  uploadRegistry,
   batchUploadCodeEnvFiles,
   getSessionInfo,
   checkIfActive,

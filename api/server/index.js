@@ -20,7 +20,6 @@ const {
   createSearchOwnerReader,
   createSearchTitleReader,
   createPostgresDatabase,
-  createGenerationFenceStorage,
 } = require('@librechat/data-schemas');
 const { CacheKeys } = require('librechat-data-provider');
 const getLogStores = require('~/cache/getLogStores');
@@ -42,12 +41,9 @@ const {
   handleJsonParseError,
   excludeRumBodyParser,
   GenerationJobManager,
-  createFixedDrainRecorder,
-  createConversationClaims,
-  conversationClaimsEnabled,
+  checkDiscordWorkerStreams,
+  startDiscordApiWorker,
   QUERY_DEVTOOLS_HEADER,
-  createStreamServices,
-  createCompactionRetirement,
   agentStartupIngressMiddleware,
   initializeFileStorage,
   initializeDeploymentSkills,
@@ -95,13 +91,13 @@ const {
   mountProtectedSearch,
   waitForKeyvRedisClient,
   warnOnUnreachableDeliveryPaths,
-  createCodeApiUploadRegistry,
   createSdkModelHost,
   createSdkFileHost,
   createRequestSanitizer,
   reportEndpointOverrides,
   getAgentCheckpointer,
   parseTrustedProxyHops,
+  publicPageHeaders,
 } = require('@librechat/api');
 const { connectDb, indexSync } = require('~/db');
 const {
@@ -122,6 +118,8 @@ const { capabilityContextMiddleware } = require('./middleware/roles/capabilities
 const createValidateImageRequest = require('./middleware/validateImageRequest');
 const { initializeGitHubSkillSync } = require('./services/Skills/sync');
 const { startSkillDeletionSweep } = require('./services/Skills/deletion');
+const { startArtifactSweep, mountArtifactOrigin } = require('./services/Exhibits');
+const { startMarketplaceJobs } = require('./services/Marketplace');
 const {
   initializeAgentTriggerService,
   enqueueAgentTrigger,
@@ -164,6 +162,7 @@ const {
 const staticCache = require('./utils/staticCache');
 const noIndex = require('./middleware/noIndex');
 const agentEventMethods = require('~/models');
+const configureGenerationStorage = require('./services/GenerationStorage');
 
 /** Route admin file-config MIME patterns through a linear-time engine (ReDoS-safe) on upload. */
 configureFileConfigRegexEngine();
@@ -179,7 +178,6 @@ const host = HOST || 'localhost';
 const trustedProxy = parseTrustedProxyHops(TRUST_PROXY);
 
 const app = express();
-app.locals.codeApiUploadRegistry = createCodeApiUploadRegistry();
 let serverReady = false;
 /** @type {import('@librechat/api').ScheduleEngineState} */
 let scheduleEngineState = 'starting';
@@ -192,27 +190,8 @@ const rejectScheduleWritesUntilReady = createScheduleWriteGate({
   retryAfterSeconds: CHAT_START_RETRY_AFTER_SECONDS,
 });
 
-const configureGenerationStreams = () => {
-  const streamServices = createStreamServices();
-  GenerationJobManager.configure({
-    ...streamServices,
-    generationFence: createGenerationFenceStorage(mongoose),
-    conversationClaims: {
-      enabled: () => getAppConfig({ baseOnly: true }).then(conversationClaimsEnabled),
-      acquire: createConversationClaims({
-        acquireResourceLock: agentEventMethods.acquireResourceLock,
-        renewResourceLock: agentEventMethods.renewResourceLock,
-        releaseResourceLock: agentEventMethods.releaseResourceLock,
-        ...agentEventMethods.fixedScheduleWrites,
-      }),
-    },
-    retireCompaction: createCompactionRetirement(agentEventMethods),
-    recordFixedDrain: createFixedDrainRecorder(agentEventMethods.recordFixedScheduleDrain, {
-      getJob: (streamId) => streamServices.jobStore.getJob(streamId),
-      recordPause: agentEventMethods.recordFixedSchedulePause,
-    }),
-    cleanupOnComplete: !isEnabled(process.env.STREAM_KEEP_COMPLETED_JOBS),
-  });
+const configureGenerationStreams = (appConfig) => {
+  configureGenerationStorage(appConfig);
   GenerationJobManager.setApprovalExpiredHandler(recordExpiredScheduleApproval);
   GenerationJobManager.setAdmissionGuard(agentEventMethods.isAgentTriggerPrincipalActive);
   GenerationJobManager.setTerminalHostActionHandler(
@@ -329,6 +308,7 @@ const startServer = async () => {
       usePkce: isEnabled(process.env.OPENID_USE_PKCE),
     },
   );
+  await mountArtifactOrigin(app, appConfig);
   await mountProtectedSearch(
     app,
     appConfig,
@@ -351,6 +331,7 @@ const startServer = async () => {
       logger,
     }),
   );
+  registerShutdownTask('stored Chat recovery', agentEventMethods.startChatPublicationRecovery());
   registerShutdownTask(
     'playground history recovery',
     startPlaygroundRecovery(
@@ -402,6 +383,8 @@ const startServer = async () => {
   });
   initializeGitHubSkillSync(appConfig);
   startSkillDeletionSweep(appConfig.skillDeletion);
+  startArtifactSweep(appConfig);
+  startMarketplaceJobs(appConfig.config);
   startExpiredFileSweep({ appConfig, loadAppConfig: getAppConfig });
   // Register any programmatic tool-approval policy hooks declared in
   // `endpoints.agents.toolApproval.hooks`. Honor the `enabled` kill switch: when tool
@@ -517,6 +500,7 @@ const startServer = async () => {
   app.use('/api/agents/chat', agentStartupIngressMiddleware);
   app.use(metricsMiddleware);
   app.use(noIndex);
+  app.use('/share/artifact', publicPageHeaders);
   /** Signed provider deliveries: before every body parser, since the signature covers the raw body. */
   app.use('/api/agents/events/in', routes.ingress);
   app.use(excludeRumBodyParser(express.json({ limit: '3mb' })));
@@ -607,8 +591,10 @@ const startServer = async () => {
   app.use('/api/traces', routes.traces);
   app.use('/api/presets', routes.presets);
   app.use('/api/projects', routes.projects);
+  app.use('/api/marketplace', routes.marketplace);
   app.use('/api/prompts', routes.prompts);
   app.use('/api/skills', routes.skills);
+  app.use('/api/artifacts', routes.exhibits);
   app.use('/api/categories', routes.categories);
   app.use('/api/endpoints', routes.endpoints);
   app.use('/api/balance', routes.balance);
@@ -623,6 +609,8 @@ const startServer = async () => {
     }),
     routes.staticRoute,
   );
+  /** Before `/api/share`, whose `/:shareId` routes would otherwise read `artifact` as a chat link. */
+  app.use('/api/share/artifact', routes.artifactShare);
   app.use('/api/share', preAuthTenantMiddleware, routes.share);
   app.use('/api/roles', routes.roles);
   app.use('/api/agents/chat', rejectChatStartsUntilReady);
@@ -660,7 +648,11 @@ const startServer = async () => {
   /** Error handler (must be last - Express identifies error middleware by its 4-arg signature) */
   app.use(ErrorController);
 
-  configureGenerationStreams();
+  configureGenerationStreams(appConfig);
+  checkDiscordWorkerStreams(
+    appConfig?.endpoints?.agents?.channels?.discord?.worker?.placement,
+    GenerationJobManager.isRedis,
+  );
 
   configureBackgroundResponseQueue({
     enqueue: enqueueAgentTrigger,
@@ -738,6 +730,7 @@ const startServer = async () => {
       registerShutdownTask('channel feedback export', stopChannelFeedback, { priority: 100 });
       registerShutdownTask('channel authority cleanup', stopChannelCleanup, { priority: 100 });
       await initializeChannelCleanup();
+      startDiscordApiWorker(require('~/server/services/DiscordControl'));
       scheduleEngineState = scheduleEngineArmed ? 'armed' : 'unavailable';
       if (!scheduleEngineArmed) {
         // Terminal, not transient: arming is attempted once, so schedule writes are refused

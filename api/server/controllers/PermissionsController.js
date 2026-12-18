@@ -8,12 +8,12 @@ const {
   enrichRemoteAgentPrincipals,
   createPrincipalSearch,
   backfillRemoteAgentPermissions,
-  runAuditedPermissionUpdate,
   permissionErrorCode,
   getInsightsPrincipalState,
   maskAgentInsightsBit,
   sanitizeInsightsPermissionPrincipals,
   validateInsightsPermissionUpdates,
+  runPermissionUpdate,
 } = require('@librechat/api');
 const {
   bulkUpdateResourcePermissions,
@@ -134,30 +134,30 @@ const updateResourcePermissions = async (req, res) => {
       });
     }
 
-    const results = await runAuditedPermissionUpdate({
+    const results = await runPermissionUpdate({
       req,
       resourceType,
       resourceId,
-      deps: {
+      listing: {
+        syncListingVisibility: (id, attempts, fence) =>
+          db.syncListingVisibility(id, attempts, fence),
+        preserveInstallGrants: db.preserveInstallGrants,
+        lowerListingVisibility: (id, options) => db.lowerListingVisibility(id, options),
+      },
+      audit: {
         recordAuditEntries: db.recordAuditEntries,
         recordAuditEntry: db.recordAuditEntry,
         getAgent: db.getAgent,
         logger,
       },
-      update: (beforeWrite, afterWrite) =>
+      write: (options) =>
         bulkUpdateResourcePermissions({
           resourceType,
           resourceId,
-          maxWriteAttempts: req.config?.config?.permissions?.maxWriteAttempts,
-          leaseTtlMs: req.config?.config?.permissions?.leaseTtlMs,
-          leaseWaitMs: req.config?.config?.permissions?.leaseWaitMs,
-          leasePollMs: req.config?.config?.permissions?.leasePollMs,
-          leaseIndexBuildWaitMs: req.config?.config?.permissions?.leaseIndexBuildWaitMs,
           updatedPrincipals: validatedPrincipals,
           revokedPrincipals,
           grantedBy: userId,
-          beforeWrite,
-          afterWrite,
+          ...options,
         }),
     });
 

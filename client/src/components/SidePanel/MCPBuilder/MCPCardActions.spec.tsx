@@ -1,6 +1,6 @@
 import React from 'react';
 import '@testing-library/jest-dom/extend-expect';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import type { MCPServerStatus } from 'librechat-data-provider';
 import MCPCardActions from './MCPCardActions';
 
@@ -92,4 +92,100 @@ describe('MCPCardActions', () => {
     expect(screen.getByRole('button', { name: 'com_ui_configure' })).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'com_nav_mcp_connect' })).not.toBeInTheDocument();
   });
+
+  describe('a server with saved custom variables', () => {
+    const renderActions = (props: Partial<React.ComponentProps<typeof MCPCardActions>> = {}) => {
+      const onConfigClick = jest.fn();
+      const onInitialize = jest.fn();
+      render(
+        <MCPCardActions
+          serverName="server"
+          isInitializing={false}
+          canCancel={false}
+          hasCustomUserVars={true}
+          canEdit={false}
+          onEditClick={jest.fn()}
+          onConfigClick={onConfigClick}
+          onInitialize={onInitialize}
+          onCancel={jest.fn()}
+          {...props}
+        />,
+      );
+      return { onConfigClick, onInitialize };
+    };
+    const configured = (connectionState: MCPServerStatus['connectionState']): MCPServerStatus => ({
+      connectionState,
+      requiresOAuth: false,
+      configurationState: 'configured',
+    });
+
+    test.each(['disconnected', 'error'] as const)(
+      'offers Configure beside Connect while %s',
+      (state) => {
+        const { onConfigClick, onInitialize } = renderActions({ serverStatus: configured(state) });
+
+        fireEvent.click(screen.getByRole('button', { name: 'com_ui_configure' }));
+        expect(onConfigClick).toHaveBeenCalledTimes(1);
+        expect(onInitialize).not.toHaveBeenCalled();
+
+        fireEvent.click(screen.getByRole('button', { name: 'com_nav_mcp_connect' }));
+        expect(onInitialize).toHaveBeenCalledTimes(1);
+      },
+    );
+
+    test('offers Configure after a failed Connect, whatever the polled transport says', () => {
+      renderActions({
+        serverStatus: configured('connected'),
+        view: { state: 'failed', canUse: false },
+      });
+
+      expect(screen.getByRole('button', { name: 'com_ui_configure' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'com_nav_mcp_connect' })).toBeInTheDocument();
+    });
+
+    test('offers Configure while the status cannot be read', () => {
+      renderActions({ serverStatus: undefined });
+
+      expect(screen.getByRole('button', { name: 'com_ui_configure' })).toBeInTheDocument();
+    });
+
+    test('keeps Configure beside Reconnect while connected', () => {
+      renderActions({ serverStatus: configured('connected') });
+
+      expect(screen.getByRole('button', { name: 'com_ui_configure' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: 'com_nav_mcp_reconnect' })).toBeInTheDocument();
+    });
+
+    test.each([
+      ['connecting', { serverStatus: configured('connecting') }],
+      ['initializing', { serverStatus: configured('error'), isInitializing: true }],
+    ])('offers no Configure while %s', (_state, props) => {
+      renderActions(props);
+
+      expect(screen.queryByRole('button', { name: 'com_ui_configure' })).not.toBeInTheDocument();
+    });
+  });
+
+  test.each(['disconnected', 'error'] as const)(
+    'offers only Connect while %s without custom variables',
+    (state) => {
+      render(
+        <MCPCardActions
+          serverName="server"
+          serverStatus={{ connectionState: state, requiresOAuth: false }}
+          isInitializing={false}
+          canCancel={false}
+          hasCustomUserVars={false}
+          canEdit={false}
+          onEditClick={jest.fn()}
+          onConfigClick={jest.fn()}
+          onInitialize={jest.fn()}
+          onCancel={jest.fn()}
+        />,
+      );
+
+      expect(screen.getByRole('button', { name: 'com_nav_mcp_connect' })).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'com_ui_configure' })).not.toBeInTheDocument();
+    },
+  );
 });

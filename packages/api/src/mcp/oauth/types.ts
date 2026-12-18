@@ -30,8 +30,10 @@ export interface OAuthMetadata {
 export type OAuthClientSource = 'configured' | 'dynamic';
 
 export interface OAuthStoredClientMetadata extends OAuthMetadata {
-  /** Random identifier shared by the access, refresh, and client records from one authorization. */
+  /** Random identifier shared by the access, refresh, and client records from one token generation. */
   credential_set_id?: string;
+  /** Internal approval identity retained across refreshes of one interactive authorization. */
+  authorization_id?: string;
   /** Internal upstream rejection marker, valid only while it matches this credential generation. */
   rejected_credential_set_id?: string;
   /** Canonical MCP server URL the tokens and client registration are bound to. */
@@ -115,6 +117,8 @@ export interface MCPOAuthFlowMetadata extends FlowMetadata {
 export interface MCPOAuthTokens extends OAuthTokens {
   /** Internal identifier for the persisted credential set; never sent to the OAuth provider. */
   credential_set_id?: string;
+  /** Internal approval identity retained across refreshes of one interactive authorization. */
+  authorization_id?: string;
   /** When the tokens were obtained */
   obtained_at: number;
   /** Calculated expiry time */

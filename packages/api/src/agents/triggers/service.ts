@@ -47,7 +47,7 @@ import { isShutdownInProgress, registerShutdownTask } from '../../app/shutdown';
 import { createIdleRecoveryLoop, resolveIdleCeilingMs } from '../recovery';
 import { SUBAGENT_COMPLETION_SOURCE } from '../subagentCompletionWakeup';
 import { withDetachedTelemetry } from '~/protection/detached';
-import { AGENT_QUEUED_TURN_SOURCE } from '../queuedTurns';
+import { AGENT_QUEUED_TURN_SOURCE } from '../chat/origin';
 import { prepareAgentTriggerDelivery } from './delivery';
 import { selfOriginFromAddress } from '../../app/origin';
 import { createAgentTriggerExecutionHost } from './host';
@@ -92,6 +92,11 @@ export type AgentTriggerCompletionExpedite =
 export interface AgentTriggerSourceDispatcher {
   workerCapability: string;
   dispatch: AgentTriggerExecutionHost['dispatch'];
+  /** Ends what the delivery was for before the queue gives it up. Must be repeatable. */
+  settleBeforeDeadLetter?: (
+    envelope: AgentTriggerEnvelope,
+    failure: AgentTriggerDeliveryFailure,
+  ) => Promise<void>;
   /** Bounded source publication recovery. The canonical queue owns scheduling. */
   recoverPending?: (limit: number, activity: { found: boolean }) => Promise<number>;
 }
@@ -259,6 +264,8 @@ export interface AgentTriggerDeliveryPersistence {
 export interface AgentTriggerService {
   /** Canonical producer admission capability, including shutdown and durable queue readiness. */
   isReady: () => boolean;
+  /** Set the dispatch origin without starting a queue consumer or maintenance. */
+  bindDispatch: (address: AgentTriggerServiceOptions['address']) => void;
   initialize: (options?: AgentTriggerServiceOptions) => Promise<void>;
   stop: () => Promise<void>;
   dispatch: (
@@ -445,6 +452,9 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
     throw new TypeError('purgeRecoveryLimit must be a positive integer');
   }
   let boundOrigin: string | undefined;
+  const bindDispatch = (address: AgentTriggerServiceOptions['address']) => {
+    boundOrigin = selfOriginFromAddress(address) ?? boundOrigin;
+  };
   let backgroundCompletionResultBatchSize = 8;
   let backgroundCompletionReceiptBatching = AGENT_BACKGROUND_COMPLETION_RECEIPT_BATCHING_DEFAULT;
   let completionSettleMs = AGENT_COMPLETION_SETTLE_MS_DEFAULT;
@@ -539,6 +549,22 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
     const source = deps.sourceDispatchers?.get(parsed.event.source.type);
     if (source) return source.dispatch(parsed, options);
     return host.dispatch(parsed, options);
+  };
+
+  /** A source with its own dispatcher settles its own deliveries. */
+  const settleSource: NonNullable<
+    AgentTriggerDeliveryEngineDeps['settleSourceBeforeDeadLetter']
+  > = async (envelope, failure) => {
+    let parsed: AgentTriggerEnvelope | undefined;
+    try {
+      parsed = parseAgentTriggerEnvelope(envelope);
+    } catch {
+      /* A malformed envelope names no source. */
+    }
+    const source = parsed && deps.sourceDispatchers?.get(parsed.event.source.type);
+    if (parsed && source?.settleBeforeDeadLetter)
+      return source.settleBeforeDeadLetter(parsed, failure);
+    await deps.settleSourceBeforeDeadLetter?.(envelope, failure);
   };
 
   const drainUser = async (userId: string): Promise<void> => {
@@ -759,6 +785,7 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
 
   return {
     isReady: () => readyMethods() != null,
+    bindDispatch,
     initialize: (options = {}) => {
       backgroundCompletionResultBatchSize = options.completionResultBatchSize ?? 8;
       backgroundCompletionReceiptBatching =
@@ -766,7 +793,7 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
       completionSettleMs = options.completionSettleMs ?? AGENT_COMPLETION_SETTLE_MS_DEFAULT;
       completionWaitMaxIntervalMs =
         options.idlePolling?.completionWaitMaxIntervalMs ?? WAITING_RETRY_CAP_MS;
-      boundOrigin = selfOriginFromAddress(options.address) ?? boundOrigin;
+      bindDispatch(options.address);
       if (deps.methods == null || deliveryReady) {
         return Promise.resolve();
       }
@@ -821,9 +848,7 @@ export function createAgentTriggerService(deps: AgentTriggerServiceDeps = {}): A
               ],
             ),
             dispatch: dispatchForActivePrincipal,
-            ...(deps.settleSourceBeforeDeadLetter != null && {
-              settleSourceBeforeDeadLetter: deps.settleSourceBeforeDeadLetter,
-            }),
+            settleSourceBeforeDeadLetter: settleSource,
           },
           {
             ...deps.deliveryOptions,

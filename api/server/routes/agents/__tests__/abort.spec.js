@@ -42,10 +42,6 @@ jest.mock('@librechat/api', () => ({
   ...jest.requireActual('@librechat/api'),
   isEnabled: jest.fn().mockReturnValue(false),
   isAgentTriggerRequest: jest.fn(() => false),
-  captureScheduleFireContext: jest.fn((req) => {
-    req._isScheduledFire = false;
-    req._isManualScheduledFire = false;
-  }),
   GenerationJobManager: mockGenerationJobManager,
 }));
 
