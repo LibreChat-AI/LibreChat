@@ -19,10 +19,21 @@ export const MODELS = {
   successor: 'golden-native-successor',
 } as const;
 
+/**
+ * What a count needs of the server, and no other run does (`Setup.counted`): the leader no longer
+ * renews its lease, a timer that would land in counted turns, and roles stay cached for the
+ * longest the app allows, longer than a count takes. `count.mts` refuses to count without them.
+ */
+export const COUNTED = {
+  env: { LEADER_RENEW_INTERVAL: '3600', LEADER_LEASE_DURATION: '7200' },
+  /* The TTL applies only to an enabled cache; without change streams nothing else is started. */
+  config: { roleCache: { enabled: true, changeStreamsEnabled: false, ttlMs: 300_000 } },
+} as const;
+
 /** The whole server configuration. Written as JSON, which is also YAML. */
 export function createConfig(
   urls: { provider: string; mcp: string },
-  { approvalSeconds, limited, filtered, delegated, exhibits, shown }: Setup,
+  { approvalSeconds, limited, filtered, delegated, exhibits, shown, counted }: Setup,
 ): Record<string, unknown> {
   const { host } = new URL(urls.mcp);
   const server = (path: string, headers?: Record<string, string>) => ({
@@ -35,6 +46,7 @@ export function createConfig(
   return {
     version: '1.3.11',
     cache: true,
+    ...(counted && COUNTED.config),
     sessionHandoff: true,
     ...(exhibits && {
       exhibits: {

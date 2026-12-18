@@ -4,8 +4,9 @@ import type { Route } from './remote.mts';
 import type { Json } from './json.mts';
 import { ask, over, received, Remote, ROUTES } from './remote.mts';
 import { Case, Harness } from './harness.mts';
-import { REDIS_URI } from './server.mts';
-import { text } from './json.mts';
+import { REDIS_KEY_PREFIX, REDIS_URI } from './server.mts';
+import { at, text } from './json.mts';
+import { COUNTED } from './config.mts';
 import { Chat } from './chat.mts';
 
 /**
@@ -18,6 +19,17 @@ import { Chat } from './chat.mts';
  * Not a test: its table is compared by hand before and after a change that must not add any. It
  * needs Redis (`GOLDEN_REDIS_URI`), which may be shared, as only the database in that address is
  * counted. Nothing else may use that database meanwhile.
+ *
+ * The counts compared are exact: two counts of the same build give the same numbers. What would
+ * make them vary is kept out of them and shown apart with each case:
+ * - Redis `ping`, the client's keepalive, which follows the clock.
+ * - Server timers that have no switch (`BACKGROUND`). Leader renewal does have one, and the server
+ *   runs with it off (`COUNTED` in `config.mts`); the script refuses to count without it.
+ * - Cache refills. Roles stay cached longer than a count takes (`COUNTED`); the configuration
+ *   cache expires every minute, so a run that refills it is run again. A refill in every try is
+ *   the run's own work and is counted.
+ * Some operations still vary on one build (`VARYING`, marked in the report): compare those with
+ * the range of the build before.
  */
 const [RUNS_ARG = '5', ONLY = ''] = process.argv.slice(2).filter((arg) => !arg.startsWith('--'));
 const RUNS = Number(RUNS_ARG);
@@ -30,6 +42,8 @@ type Counts = Record<string, number>;
 interface Sample {
   mongo: Counts;
   redis: Counts;
+  /** Keepalives and background timers: shown, not compared. */
+  aside: Counts;
   ms: number;
 }
 
@@ -43,7 +57,33 @@ interface Scene {
   }>;
 }
 
-const harness = new Harness({ replicated: true, redis: true, exhibits: EXHIBITS });
+/** Timers of the server with no switch: their operations are shown, never compared. */
+const BACKGROUND = {
+  mongo: ['schedules', 'scheduleruns', 'browser_setup_budget', 'browser_setup_sessions'],
+  redis: ['::stream:schedule_reconcile:v1', '::LeadingServerUUID'],
+};
+/** Reads that refill a cache whose entries expire on a clock. */
+const REFILLS = ['find roles', 'find configs'];
+/** Tries of a run that each refilled a cache, before the refill is counted as its own. */
+const TRIES = 3;
+/**
+ * Operations that still vary between runs of the same build, with what was found about each. They
+ * are compared, but against the range of the build before, not one number.
+ */
+const VARYING: Record<string, string> = {
+  'Redis srem': 'job sets are sometimes tidied twice in one turn',
+  'Redis hgetall': 'with that second tidying',
+  'MongoDB find agenttriggerdeliveries': 'the trigger poller, a timer, reads it too',
+  'Redis get': 'an MCP cache refill, seen only in Redis',
+  'Redis set': 'the same refill',
+};
+
+const harness = new Harness({
+  replicated: true,
+  redis: true,
+  exhibits: EXHIBITS,
+  counted: true,
+});
 const remote = new Remote(harness);
 const chat = new Chat(harness);
 
@@ -203,13 +243,26 @@ function add(counts: Counts, key: string): void {
   counts[key] = (counts[key] ?? 0) + 1;
 }
 
+/** The key a Redis command names: a script's first key, or the command's first argument. */
+function key(args: string[]): string {
+  const name = args[0].toLowerCase();
+  return (name === 'eval' || name === 'evalsha' ? args[3] : args[1]) ?? '';
+}
+
 /** Counts what the server asks of both stores while `work` runs and until it has settled. */
 async function count(monitor: Redis, work: () => Promise<unknown>): Promise<Sample> {
   const { db } = harness.store;
   const redis: Counts = {};
+  const aside: Counts = {};
   const listen = (_time: string, args: string[], source: string, database: string) => {
     /* What a script does inside Redis is part of the one command that ran it. */
-    if (database === DATABASE && source !== 'lua') add(redis, args[0].toLowerCase());
+    if (database !== DATABASE || source === 'lua') return;
+    const name = args[0].toLowerCase();
+    const named = key(args);
+    if (name === 'ping') add(aside, 'Redis ping');
+    else if (BACKGROUND.redis.some((end) => named.endsWith(end)))
+      add(aside, `Redis ${name} ${named.slice(REDIS_KEY_PREFIX.length)}`);
+    else add(redis, name);
   };
   monitor.on('monitor', listen);
   const from = new Date();
@@ -224,8 +277,28 @@ async function count(monitor: Redis, work: () => Promise<unknown>): Promise<Samp
     .find({ ts: { $gte: from, $lte: until }, appName: { $ne: 'golden' } })
     .toArray();
   const mongo: Counts = {};
-  for (const entry of entries) add(mongo, operation(entry));
-  return { mongo, redis, ms: until.getTime() - from.getTime() };
+  for (const entry of entries) {
+    const name = operation(entry);
+    const collection = name.slice(name.indexOf(' ') + 1);
+    if (BACKGROUND.mongo.includes(collection)) add(aside, `MongoDB ${name}`);
+    else add(mongo, name);
+  }
+  return { mongo, redis, aside, ms: until.getTime() - from.getTime() };
+}
+
+/** Refuses to count on a server without the settings that keep counts exact. */
+function assertCounted(): void {
+  const { env, config } = harness.server;
+  const missing = [
+    ...Object.entries(COUNTED.env)
+      .filter(([name, value]) => env[name] !== value)
+      .map(([name]) => name),
+    ...Object.entries(COUNTED.config.roleCache)
+      .filter(([name, value]) => at(config, 'roleCache', name) !== value)
+      .map(([name]) => `roleCache.${name}`),
+  ];
+  if (missing.length)
+    throw new Error(`Not counting: the server runs without ${missing.join(', ')} (COUNTED)`);
 }
 
 const sum = (counts: Counts) => Object.values(counts).reduce((total, value) => total + value, 0);
@@ -239,9 +312,12 @@ function spread(values: number[]): string {
   return low === high ? String(low) : `${low} (to ${high})`;
 }
 
-function detail(samples: Counts[]): string[] {
+function detail(samples: Counts[], store = ''): string[] {
   const keys = [...new Set(samples.flatMap((counts) => Object.keys(counts)))].sort();
-  return keys.map((key) => `  ${spread(samples.map((counts) => counts[key] ?? 0))} ${key}`);
+  return keys.map((key) => {
+    const note = VARYING[`${store} ${key}`];
+    return `  ${spread(samples.map((counts) => counts[key] ?? 0))} ${key}${note ? `  (varies: ${note})` : ''}`;
+  });
 }
 
 const DATABASE = new URL(REDIS_URI).pathname.slice(1) || '0';
@@ -251,32 +327,50 @@ async function main(): Promise<void> {
   const monitor = await client.monitor();
   await harness.start();
   try {
+    assertCounted();
     const { db } = harness.store;
     await db.createCollection('system.profile', { capped: true, size: PROFILE_BYTES });
     await db.command({ profile: 2 });
 
     const idle = await count(monitor, () => pause(30_000));
-    console.log(`Idle for 30 s: ${sum(idle.mongo)} MongoDB, ${sum(idle.redis)} Redis`);
-    console.log([...detail([idle.mongo]), ...detail([idle.redis])].join('\n'));
+    const quiet = sum(idle.mongo) + sum(idle.redis);
+    console.log(`Idle for 30 s: ${quiet} compared, ${sum(idle.aside)} aside`);
+    console.log(
+      [...detail([idle.mongo]), ...detail([idle.redis]), ...detail([idle.aside])].join('\n'),
+    );
 
     const table = ['| Case | MongoDB | Redis |', '|---|---|---|'];
     for (const scene of SCENES.filter(({ name }) => name.includes(ONLY))) {
       const { before, request } = await scene.create(new Case(harness));
       const samples: Sample[] = [];
+      let again = 0;
       /* The first run fills the caches and is not counted. */
       for (let index = 0; index <= RUNS; index++) {
-        harness.provider.clear();
-        await harness.store.mark();
-        const previous = (await before?.()) ?? {};
-        if (before) await harness.store.settled(async () => true);
-        const sample = await count(monitor, () => request(previous));
-        if (index > 0) samples.push(sample);
+        for (let tries = 1; ; tries++) {
+          harness.provider.clear();
+          await harness.store.mark();
+          const previous = (await before?.()) ?? {};
+          if (before) await harness.store.settled(async () => true);
+          const sample = await count(monitor, () => request(previous));
+          const refilled = REFILLS.some((name) => sample.mongo[name]);
+          if (index > 0 && refilled && tries < TRIES) {
+            again++;
+            continue;
+          }
+          if (index > 0) samples.push(sample);
+          break;
+        }
       }
       const mongo = samples.map((sample) => sample.mongo);
       const redis = samples.map((sample) => sample.redis);
+      const aside = samples.map((sample) => sample.aside);
       table.push(`| ${scene.name} | ${spread(mongo.map(sum))} | ${spread(redis.map(sum))} |`);
       console.log(`\n${scene.name} (${spread(samples.map(({ ms }) => ms))} ms)`);
-      console.log([' MongoDB', ...detail(mongo), ' Redis', ...detail(redis)].join('\n'));
+      console.log(
+        [' MongoDB', ...detail(mongo, 'MongoDB'), ' Redis', ...detail(redis, 'Redis')].join('\n'),
+      );
+      console.log([' Not compared', ...detail(aside)].join('\n'));
+      if (again) console.log(`  ${again} run again after a cache refill`);
     }
     console.log(`\n${table.join('\n')}`);
   } finally {
