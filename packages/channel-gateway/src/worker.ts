@@ -130,6 +130,21 @@ function messageAddress(run: ChannelRunView, key: string): { channel: string; ts
   return { channel, ts };
 }
 
+type Leftover = { kind: 'preview' | 'progress'; key: string };
+
+/**
+ * The streamed copy of the answer and the status message. Once the reply is delivered they say
+ * nothing new: every reply says how its run ended, also one that was stopped early or failed.
+ */
+function leftovers({ preview, progress }: ChannelRunView): Leftover[] {
+  const messages: Leftover[] = [];
+  if (preview?.outcome === 'confirmed' && preview.externalMessageKey)
+    messages.push({ kind: 'preview', key: preview.externalMessageKey });
+  if (progress?.externalMessageKey)
+    messages.push({ kind: 'progress', key: progress.externalMessageKey });
+  return messages;
+}
+
 /** A run whose answer may still grow: not paused, stopping, finished or delivering. */
 function writing(run: ChannelRunView): boolean {
   return (
@@ -566,9 +581,14 @@ export class ChannelWorker {
     }
     check();
     // Short, because the thread's next request waits for the commit.
-    const left =
-      !deliveryFailed &&
-      (await this.cleanUp(run, token, AbortSignal.any([signal, AbortSignal.timeout(CLEANUP_MS)])));
+    const left = deliveryFailed
+      ? []
+      : await this.cleanUp(
+          run,
+          token,
+          leftovers(run),
+          AbortSignal.any([signal, AbortSignal.timeout(CLEANUP_MS)]),
+        );
     check();
     run = await this.client.mutate(fence, 'commit', {}, signal);
     if (!terminalStates.has(run.state) || (deliveryFailed && run.state !== 'failed'))
@@ -576,7 +596,10 @@ export class ChannelWorker {
     // Release the lane before the best-effort failure notice.
     if (deliveryFailed) await this.reportUndelivered(run, token, signal);
     await this.lifecycle(run, bundle, run.state === 'delivered' ? 'completed' : 'failed', signal);
-    if (left) await this.cleanUp(run, token, signal, true);
+    if (left.length) {
+      const limit = AbortSignal.timeout(this.config.API_CALL_TIMEOUT_MS);
+      await this.cleanUp(run, token, left, AbortSignal.any([signal, limit]), true);
+    }
   }
 
   /**
@@ -841,32 +864,28 @@ export class ChannelWorker {
   }
 
   /**
-   * The reply is out and says how the run ended, so the streamed copy of its start and the status
-   * message have nothing to add. Returns whether something is left that another try may remove.
+   * Deletes messages that the delivered reply made pointless and returns those that another try may
+   * still remove. Only the last try warns about one that failed for a passing reason.
    */
   private async cleanUp(
     run: ChannelRunView,
     token: string,
+    messages: Leftover[],
     signal: AbortSignal,
     last = false,
-  ): Promise<boolean> {
-    const preview = run.preview?.outcome === 'confirmed' && run.preview.externalMessageKey;
-    const status = run.progress?.externalMessageKey;
-    let left = false;
-    for (const [key, warning] of [
-      [preview, 'optional_preview_cleanup_unavailable'],
-      [status, 'optional_progress_cleanup_unavailable'],
-    ] as const) {
-      if (!key) continue;
+  ): Promise<Leftover[]> {
+    const left: Leftover[] = [];
+    for (const message of messages) {
+      const { key, kind } = message;
       try {
         if (run.receipts.some((receipt) => receipt.externalMessageKey === key))
           throw new SlackWriteError('permanent');
         await this.slack.deleteMessage(token, messageAddress(run, key), signal);
-        if (key === preview) this.previews.forget(run.runId);
+        if (kind === 'preview') this.previews.forget(run.runId);
       } catch (error) {
-        const retry = !last && error instanceof SlackWriteError && error.outcome !== 'permanent';
-        left ||= retry;
-        if (!retry) this.log.warn(warning);
+        if (!last && error instanceof SlackWriteError && error.outcome !== 'permanent')
+          left.push(message);
+        else this.log.warn(`optional_${kind}_cleanup_unavailable`);
       }
     }
     return left;
