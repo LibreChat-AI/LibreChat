@@ -421,7 +421,7 @@ describe('using a sign-in', () => {
 
     await service.recheck(user);
     isPermitted.mockResolvedValue(true);
-    expect(await service.status(user)).toEqual({ enabled: true, connected: false });
+    expect(await service.status(user)).toMatchObject({ enabled: true, connected: false });
   });
 
   it('never sends a token to a provider configured after it was issued', async () => {
@@ -517,7 +517,7 @@ describe('refreshing', () => {
     await expect(service.resolve(user)).rejects.toMatchObject(required('refused'));
     await expect(service.resolve(user)).rejects.toMatchObject(required('refused'));
     expect(provider.refresh).toHaveBeenCalledTimes(1);
-    expect(await service.status(user)).toEqual({ enabled: true, connected: false });
+    expect(await service.status(user)).toMatchObject({ enabled: true, connected: false });
     const [{ expiresAt }] = await rows();
     expect(expiresAt.getTime() - Date.now()).toBeLessThanOrEqual(5 * 60 * 1000);
 
@@ -976,14 +976,16 @@ describe('what the user and the log see', () => {
     expect(expiresAt).toBe(connectedAt + 7 * DAY);
   });
 
-  it('reports dates and never tokens', async () => {
-    const { connect, service, user } = setup();
-    expect(await service.status(user)).toEqual({ enabled: true, connected: false });
+  it('reports dates and what it is for, and never tokens', async () => {
+    const { connect, service, user, settings } = setup();
+    const { runs } = settings;
+    expect(await service.status(user)).toEqual({ enabled: true, connected: false, runs });
     await connect();
 
     expect(await service.status(user)).toEqual({
       enabled: true,
       connected: true,
+      runs,
       connectedAt: expect.any(Number),
       expiresAt: expect.any(Number),
     });
@@ -994,7 +996,7 @@ describe('what the user and the log see', () => {
     await connect();
     await service.revoke(user, 'user_request');
 
-    expect(await service.status(user)).toEqual({ enabled: true, connected: false });
+    expect(await service.status(user)).toMatchObject({ enabled: true, connected: false });
   });
 
   it('logs a use for the run, not for each check made before it', async () => {

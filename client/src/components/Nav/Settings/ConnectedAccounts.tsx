@@ -46,7 +46,7 @@ const UNNAMED_PROVIDER: (typeof PROVIDERS)[PullRequestProvider] = {
  * Whether focus went with a removed button: to the page, or to the dialog holding the row, where
  * a dialog's focus trap puts it.
  */
-function focusLost(anchor: Element | null | undefined): boolean {
+export function focusLost(anchor: Element | null | undefined): boolean {
   const active = document.activeElement;
   return (
     active == null ||

@@ -126,6 +126,8 @@ export interface BackgroundSignInStatus {
   /** Whether this user can store a sign-in. */
   enabled: boolean;
   connected: boolean;
+  /** The runs that need it here, so the user is told what it is for. */
+  runs?: readonly BackgroundSignInRun[];
   connectedAt?: number;
   /** When it ends if no run uses it before then. */
   expiresAt?: number;
@@ -804,14 +806,16 @@ export function createBackgroundSignIn({
     if (!settings.enabled || user.provider !== 'openid' || !user.openidId)
       return { enabled: false, connected: false };
     if (!(await permitted(user))) return { enabled: false, connected: false };
+    const { runs } = settings;
     const current = await read(user);
     if (current.state !== 'signed_in' || invalidity(user, current.record, settings))
-      return { enabled: true, connected: false };
+      return { enabled: true, connected: false, runs };
     const { capturedAt, usedAt, refusedAt } = current.record;
-    if (refusedAt != null) return { enabled: true, connected: false };
+    if (refusedAt != null) return { enabled: true, connected: false, runs };
     return {
       enabled: true,
       connected: true,
+      runs,
       connectedAt: capturedAt,
       expiresAt: Math.min(capturedAt + settings.maxAgeMs, usedAt + settings.idleMs),
     };

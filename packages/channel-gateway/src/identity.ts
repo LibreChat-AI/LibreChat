@@ -163,7 +163,7 @@ export class IdentityFlow {
     await this.notify(
       channelId,
       actorId,
-      'Sign in to LibreChat so this bot can act for you. Then send your message again.',
+      'This bot needs its own sign-in to act as you while you are not in LibreChat. Yours is missing or has ended. Sign in, then send your message again.',
       bundle,
       { label: 'Sign in', action: 'channel_sign_in_open', url },
       signal,
