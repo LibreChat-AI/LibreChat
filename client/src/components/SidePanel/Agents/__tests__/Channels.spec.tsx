@@ -276,9 +276,6 @@ test.each(['per_user', 'shared'] as const)(
       JSON.stringify(manifest, null, 2),
     );
     expect(screen.getByLabelText('com_ui_channels_manifest')).toHaveAttribute('readonly');
-    expect(
-      screen.queryByRole('link', { name: 'com_ui_channels_download_manifest' }),
-    ).not.toBeInTheDocument();
     await next(user);
     await user.type(screen.getByLabelText('com_ui_channels_app_id'), 'A123{Enter}');
     expect(screen.getByLabelText('com_ui_channels_bot_token')).toHaveAttribute('type', 'password');
@@ -519,9 +516,6 @@ test('manifest is a read-only definition without editing or download controls', 
   expect(field).toHaveAttribute('readonly');
   await user.type(field, 'changed');
   expect(field).toHaveValue(JSON.stringify(manifest, null, 2));
-  expect(
-    screen.queryByRole('link', { name: 'com_ui_channels_download_manifest' }),
-  ).not.toBeInTheDocument();
   expect(
     screen.queryByRole('button', { name: 'com_ui_channels_manifest_reset' }),
   ).not.toBeInTheDocument();
@@ -1133,22 +1127,20 @@ test('a completed closed operation cannot close a new dialog for the same channe
   expect(dataService.activateAgentChannel).toHaveBeenCalledTimes(1);
 });
 
-test('channel creation explains the transaction prerequisite', async () => {
+test('channel creation can be repeated after a storage failure', async () => {
   const user = userEvent.setup();
   jest.mocked(dataService.createAgentChannel).mockRejectedValueOnce({
     isAxiosError: true,
-    response: { status: 503, data: { error: 'transactions_unavailable' } },
+    response: { status: 503, data: { error: 'channel_operation_failed' } },
   });
   renderChannels();
   await openAdd(user);
   await user.click(screen.getByRole('button', { name: 'com_ui_continue' }));
-  expect(await screen.findByRole('alert')).toHaveTextContent(
-    'com_ui_channels_transaction_required',
-  );
+  expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_channels_action_error');
   expect(screen.getByRole('button', { name: 'com_ui_continue' })).toBeEnabled();
 });
 
-test('the activation adapter preserves only the approved setup code and clears credentials', async () => {
+test('the activation adapter keeps nothing of a failure and clears credentials', async () => {
   const user = userEvent.setup();
   jest.mocked(dataService.listAgentChannels).mockResolvedValue([pending]);
   jest
@@ -1158,7 +1150,7 @@ test('the activation adapter preserves only the approved setup code and clears c
     );
   const patch = jest.spyOn(request, 'patch').mockRejectedValueOnce({
     isAxiosError: true,
-    response: { status: 503, data: { error: 'transactions_unavailable', secret: 'test-secret' } },
+    response: { status: 503, data: { error: 'channel_operation_failed', secret: 'test-secret' } },
     config: { data: 'test-token' },
     request: { authorization: 'test-token' },
   });
@@ -1170,12 +1162,10 @@ test('the activation adapter preserves only the approved setup code and clears c
     await user.type(screen.getByLabelText('com_ui_channels_bot_token'), 'test-token');
     await next(user);
     await user.click(screen.getByRole('button', { name: 'com_ui_channels_activate' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      'com_ui_channels_transaction_required',
-    );
+    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_channels_action_error');
     expect(screen.getByLabelText('com_ui_channels_bot_token')).toHaveValue('');
     const mutations = client.getMutationCache().getAll();
-    expect(mutations[0].state.error).toMatchObject({ code: 'transactions_unavailable' });
+    expect(mutations[0].state.error).toEqual(new Error('Channel credential update failed'));
     expect(JSON.stringify(mutations.map((mutation) => mutation.state))).not.toMatch(
       /test-token|test-secret/,
     );

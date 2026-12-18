@@ -503,10 +503,10 @@ test('a grant for an app no longer configured remains removable and is not prese
   expect(await workspaceAction('com_ui_slack_workspaces_disconnect')).toBeEnabled();
 });
 
-test('explains the storage requirement without displaying a remote error body', async () => {
+test('reports a failed connection without displaying a remote error body', async () => {
   connect.mockRejectedValueOnce({
     isAxiosError: true,
-    response: { data: { error: { code: 'transactions_unavailable' }, private: 'not-for-display' } },
+    response: { data: { error: { code: 'unavailable' }, private: 'not-for-display' } },
   });
   const user = userEvent.setup();
   response.workspaces = [];
@@ -514,7 +514,7 @@ test('explains the storage requirement without displaying a remote error body', 
   await user.click(
     await screen.findByRole('button', { name: /com_ui_slack_workspaces_connect(?:_another)?/ }),
   );
-  await screen.findByText('com_ui_channels_transaction_required');
+  await screen.findByText('com_ui_slack_workspaces_error');
   expect(screen.queryByText('not-for-display')).not.toBeInTheDocument();
 });
 
@@ -543,6 +543,37 @@ test('a workspace row is a dot, a name and Manage, with its actions in its dialo
   ).toBeEnabled();
   await user.click(within(dialog).getByRole('button', { name: 'com_ui_slack_reconnect_named' }));
   await waitFor(() => expect(connect).toHaveBeenCalledWith('workspace-1', undefined));
+});
+
+test('a workspace without a scope the settings need asks for a reconnect', async () => {
+  const user = userEvent.setup();
+  response = {
+    ...response,
+    workspaces: [{ ...workspace, missingScopes: ['assistant:write'] }],
+  };
+  await page();
+  const row = await screen.findByRole('listitem', { name: 'Engineering' });
+  expect(within(row).getByRole('img', { name: 'com_ui_slack_workspaces_reinstall' })).toBeVisible();
+  await user.click(within(row).getByRole('button', { name: 'com_ui_slack_manage_named' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Engineering' });
+  expect(within(dialog).getByText('com_ui_slack_workspaces_reinstall_info')).toBeVisible();
+  await user.click(within(dialog).getByRole('button', { name: 'com_ui_slack_reconnect_named' }));
+  await waitFor(() => expect(connect).toHaveBeenCalledWith('workspace-1', undefined));
+});
+
+test.each([
+  ['with every scope', ['chat:write', 'assistant:write']],
+  // Without native sessions the server names no missing scope, although assistant:write is absent.
+  ['without the agent scope while native sessions are off', ['chat:write']],
+])('a workspace %s shows no reconnect notice', async (_name, scopes) => {
+  const user = userEvent.setup();
+  response = { ...response, workspaces: [{ ...workspace, scopes }] };
+  await page();
+  const row = await screen.findByRole('listitem', { name: 'Engineering' });
+  expect(within(row).getByRole('img', { name: 'com_ui_slack_workspaces_active' })).toBeVisible();
+  await user.click(within(row).getByRole('button', { name: 'com_ui_slack_manage_named' }));
+  const dialog = await screen.findByRole('dialog', { name: 'Engineering' });
+  expect(within(dialog).queryByText('com_ui_slack_workspaces_reinstall_info')).toBeNull();
 });
 
 test('closing a workspace dialog after a cancelled confirmation returns focus to its Manage row', async () => {

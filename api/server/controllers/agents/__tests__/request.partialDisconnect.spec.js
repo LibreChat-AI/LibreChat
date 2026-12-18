@@ -51,6 +51,7 @@ jest.mock('@librechat/data-schemas', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  bindViolationReporter: jest.requireActual('@librechat/api').bindViolationReporter,
   classifyTurnFailure: jest.requireActual('@librechat/api').classifyTurnFailure,
   isTriggered: jest.requireActual('@librechat/api').isTriggered,
   readTurnKind: jest.requireActual('@librechat/api').readTurnKind,

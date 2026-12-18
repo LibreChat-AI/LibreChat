@@ -38,7 +38,7 @@ export interface OriginHandlerDeps<File extends ServedFile = ServedFile> {
   /** Our own two scripts: one for the page around an artifact, one inside it. */
   scripts: { view: string; shim: string };
   reader: ReaderBundle;
-  /** The version, if it still exists and the person of the grant may still read it. */
+  /** The version, if it still exists and the person or link of the grant still opens it. */
   loadVersion: (grant: ViewGrant) => Promise<ServedVersion<File> | null>;
   loadContent: (grant: ViewGrant, file: File) => Promise<string | Buffer | null>;
   /** Called without address or content: the address is a credential. */
@@ -106,7 +106,7 @@ const STANDALONE = new Set(['document', 'object', 'embed']);
 
 /**
  * Whether a request does not come from LibreChat's frame. A page opened in a tab of its own has no
- * frame around it and could navigate anywhere. The check of the person is what protects the
+ * frame around it and could navigate anywhere. The check of the grant is what protects the
  * content; this only makes a copied address useless in a browser.
  *
  * `Sec-Fetch-Site` would not help: the artifact has no origin, so its own requests count as

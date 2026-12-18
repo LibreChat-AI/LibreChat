@@ -2,10 +2,9 @@ const { ViolationTypes } = require('librechat-data-provider');
 const {
   isEnabled,
   math,
-  removePorts,
   getBanIp,
   persistViolationBan,
-  clearSessionHintCookie,
+  dropSessionCookies,
   GenerationJobManager,
 } = require('@librechat/api');
 const { deleteAllUserSessions } = require('~/models');
@@ -59,12 +58,7 @@ const banViolation = async (req, res, errorMessage) => {
     delete req.session.openidTokens;
   }
 
-  res.clearCookie('refreshToken');
-  res.clearCookie('openid_access_token');
-  res.clearCookie('openid_id_token');
-  res.clearCookie('openid_user_id');
-  res.clearCookie('token_provider');
-  clearSessionHintCookie(res);
+  dropSessionCookies(res);
 
   const banLogs = getLogStores(ViolationTypes.BAN);
   const duration = errorMessage.duration || banLogs.opts.ttl;
@@ -72,7 +66,6 @@ const banViolation = async (req, res, errorMessage) => {
     return;
   }
 
-  req.ip = removePorts(req);
   await persistViolationBan(errorMessage, banLogs, duration, getBanIp(req), {
     tenantId: req.user?.tenantId ?? undefined,
     generations: GenerationJobManager,

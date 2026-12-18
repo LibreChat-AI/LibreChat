@@ -4,6 +4,7 @@ import type { ReactNode } from 'react';
 import useUnifiedSidebarLinks from '../useUnifiedSidebarLinks';
 
 let mockCanUse = true;
+let mockCanUseLibrary = false;
 let mockPresentation: 'panel' | 'workspace' = 'panel';
 let mockRole = 'USER';
 let mockConfig: Record<string, unknown> = {};
@@ -43,6 +44,11 @@ jest.mock('~/data-provider', () => ({
     isSuccess: true,
   }),
 }));
+jest.mock('~/components/Exhibit/library/access', () => ({
+  ...jest.requireActual('~/components/Exhibit/library/access'),
+  __esModule: true,
+  default: () => ({ loaded: true, canUse: mockCanUseLibrary }),
+}));
 jest.mock('~/hooks', () => ({
   useAuthContext: () => ({ user: { id: 'user', role: mockRole } }),
   useProjectsAccess: () => ({ loaded: true, canUse: mockCanUse, canCreate: mockCanUse }),
@@ -65,6 +71,30 @@ function render(path = '/c/new') {
     wrapper,
   });
 }
+
+describe('Artifacts sidebar link', () => {
+  afterEach(() => {
+    mockCanUseLibrary = false;
+    mockPresentation = 'panel';
+  });
+
+  it.each(['panel', 'workspace'] as const)('opens the library as a page from the %s', (kind) => {
+    mockCanUse = true;
+    mockCanUseLibrary = true;
+    mockPresentation = kind;
+    const { result } = render();
+    const link = result.current.links[2];
+    expect(link).toMatchObject({ id: 'artifacts', title: 'com_ui_exhibits' });
+    expect(link.Component).toBeUndefined();
+    act(() => link.onClick?.());
+    expect(result.current.location.pathname).toBe('/workspace/artifacts');
+  });
+
+  it('is not there without access', () => {
+    const { result } = render();
+    expect(result.current.links.map(({ id }) => id)).not.toContain('artifacts');
+  });
+});
 
 describe('Projects sidebar link', () => {
   beforeEach(() => {

@@ -1,13 +1,21 @@
-import type { ViewTokens, ViewGrant } from './token';
+import type { ViewTokens, PersonGrant, LinkGrant } from './token';
 import { createViewTokens } from './token';
 
 const HOUR = 3_600_000;
 const START = Date.UTC(2030, 0, 1, 10, 20);
 const key = 'a1'.repeat(32);
 const otherKey = 'b2'.repeat(32);
-const grant: ViewGrant = {
+const grant: PersonGrant = {
   userId: 'viewer_1',
   credentials: 1_700_000_000_000,
+  artifactId: 'artifact_1',
+  version: 3,
+  tenantId: 'acme',
+};
+const linkGrant: LinkGrant = {
+  linkId: 'link_'.repeat(6),
+  revision: 2,
+  newest: false,
   artifactId: 'artifact_1',
   version: 3,
   tenantId: 'acme',
@@ -54,6 +62,23 @@ describe('createViewTokens', () => {
     /** Two addresses side by side do not give away what their contents have in common. */
     const [first, second] = ['viewer_1', 'viewer_2'].map((id) => of(id).slice(0, 8));
     expect(first).not.toBe(second);
+  });
+
+  it('gives back a public link as one, and never one form for the other', () => {
+    const tokens = create(key);
+    const { tenantId: _tenantId, ...plain } = linkGrant;
+    for (const signed of [linkGrant, plain, { ...linkGrant, newest: true }]) {
+      expect(tokens.verify(tokens.sign(signed).token)).toEqual(signed);
+    }
+    /** Names that people do not choose, but that must not matter either. */
+    const named = { ...grant, artifactId: 'link' };
+    expect(tokens.verify(tokens.sign(named).token)).toEqual(named);
+  });
+
+  it('tells the page nothing about the link it was opened with', () => {
+    for (const part of create(key).sign(linkGrant).token.split('.')) {
+      expect(Buffer.from(part, 'base64url').toString('latin1')).not.toMatch(/link|artifact|acme/);
+    }
   });
 
   it('refuses a changed payload, a changed signature and another key', () => {

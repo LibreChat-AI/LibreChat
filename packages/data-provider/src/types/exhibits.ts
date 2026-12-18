@@ -17,6 +17,8 @@ export type TArtifact = {
   revision: number;
   /** Permission bits the caller holds. `0` for someone who only manages artifacts. */
   permissions: number;
+  /** The caller may archive and delete it because they manage artifacts, not by a grant. */
+  managed?: true;
   archivedAt?: string;
   createdAt: string;
   updatedAt: string;
@@ -74,7 +76,15 @@ export type TUpdateArtifact = {
 
 export type TArtifactDetail = { artifact: TArtifact; version: TArtifactVersion };
 /** `version` is null for a caller who may see the artifact but not its content. */
-export type TArtifactView = { artifact: TArtifact; version: TArtifactVersion | null };
+export type TArtifactView = {
+  artifact: TArtifact;
+  version: TArtifactVersion | null;
+  /** Name of whoever made it. Only for someone who manages artifacts and may not see this one. */
+  owner?: string;
+};
+
+/** A version by its number, or whichever is the newest when the server is asked. */
+export type TArtifactVersionRef = number | 'live';
 
 /** Where a version can be seen. Whoever has `url` can read that version until it expires. */
 export type TArtifactAddress = TArtifactDetail & { url: string; expiresAt: string };
@@ -112,12 +122,22 @@ export type TArtifactDecline = {
 };
 
 export type TArtifactListParams = {
-  scope?: 'mine' | 'shared';
+  scope?: 'mine' | 'shared' | 'all';
   archived?: boolean;
+  /** Part of the title. */
+  query?: string;
   limit?: number;
   cursor?: string;
 };
-export type TArtifactList = { data: TArtifact[]; nextCursor: string | null };
+
+/** `owner` and `everyone` are only told about what others have shared. */
+export type TArtifactEntry = TArtifact & {
+  /** Name of whoever made it. Absent if they have none, or no account any more. */
+  owner?: string;
+  /** It is shared with everyone, and not only with this person. */
+  everyone?: true;
+};
+export type TArtifactList = { data: TArtifactEntry[]; nextCursor: string | null };
 
 export type TArtifactVersionListParams = { limit?: number; before?: number };
 export type TArtifactVersionList = {

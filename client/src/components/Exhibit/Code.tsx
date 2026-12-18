@@ -1,14 +1,18 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import copy from 'copy-to-clipboard';
 import * as Ariakit from '@ariakit/react';
-import { Check, ChevronDown, Download } from 'lucide-react';
+import { Check, ChevronDown, Download, Pencil } from 'lucide-react';
 import { CopyButton, langFromPath, useLazyHighlight } from '@librechat/chat/components';
 import { Button, Spinner, DropdownPopup, RetryableError, useToastContext } from '@librechat/client';
 import type { TArtifactVersion } from 'librechat-data-provider';
 import type { MenuItemProps } from '~/common/menus';
+import type { Edit } from './edit/useEdit';
 import { useArtifactFileQuery, useSaveArtifactFileMutation } from '~/data-provider/Exhibits';
 import useLocalize from '~/hooks/useLocalize';
+import { toEditable } from './edit/text';
+import Field from './edit/Field';
 import Loading from './Loading';
+import Bar from './edit/Bar';
 
 /**
  * Bytes of a file that is shown, and characters of one that is shown in colors. The text becomes
@@ -102,10 +106,24 @@ interface CodeProps {
   /** The file that was chosen. Another version may not have it, and then shows its entry. */
   path: string | null;
   onChoose: (path: string) => void;
+  /** For a person who may change the artifact. */
+  edit?: Edit;
+  /** The newest version, which saving publishes on top of. */
+  newest?: number;
+  /** An agent is changing the artifact: saving waits. */
+  isChanging?: boolean;
 }
 
 /** The files of a version as text, one at a time. They are only read here, never run. */
-export default function Code({ artifactId, version, path, onChoose }: CodeProps) {
+export default function Code({
+  artifactId,
+  version,
+  path,
+  onChoose,
+  edit,
+  newest,
+  isChanging = false,
+}: CodeProps) {
   const localize = useLocalize();
   const menuId = useId();
   const [isOpen, setOpen] = useState(false);
@@ -122,6 +140,10 @@ export default function Code({ artifactId, version, path, onChoose }: CodeProps)
   if (!file) {
     return null;
   }
+  /** The draft of this version, while the person edits it. */
+  const draft = edit?.draft?.from === number ? edit.draft : undefined;
+  /** Mixed line endings could not be given back as they were, so such a file is only shown. */
+  const editable = data?.text != null && !isLarge ? toEditable(data.text, data.bom) : null;
 
   const items: MenuItemProps[] = files.map((one) => ({
     id: `${menuId}-${one.path}`,
@@ -141,6 +163,17 @@ export default function Code({ artifactId, version, path, onChoose }: CodeProps)
           version={number}
           artifactId={artifactId}
           reason={localize(isLarge ? 'com_ui_exhibit_file_large' : 'com_ui_exhibit_file_binary')}
+        />
+      );
+    }
+    if (draft && editable && edit) {
+      const { text: original, crlf, bom } = editable;
+      return (
+        <Field
+          key={file.path}
+          path={file.path}
+          text={draft.files[file.path]?.text ?? original}
+          onChange={(text) => edit.write(file.path, text, { original, crlf, bom })}
         />
       );
     }
@@ -194,8 +227,23 @@ export default function Code({ artifactId, version, path, onChoose }: CodeProps)
             {file.path}
           </span>
         )}
-        {data?.text && <Copy key={file.path} text={data.text} />}
+        <span className="flex shrink-0 items-center gap-1">
+          {edit && !edit.draft && editable && newest !== undefined && (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              onClick={() => edit.start(number, newest)}
+              aria-label={localize('com_ui_exhibit_editor_start', { 0: file.path })}
+            >
+              <Pencil className="size-4" aria-hidden="true" />
+              {localize('com_ui_edit')}
+            </Button>
+          )}
+          {data?.text && <Copy key={file.path} text={draft?.files[file.path]?.text ?? data.text} />}
+        </span>
       </div>
+      {draft && edit && <Bar edit={edit} artifactId={artifactId} isChanging={isChanging} />}
       {draw()}
     </>
   );

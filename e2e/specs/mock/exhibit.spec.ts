@@ -11,6 +11,7 @@ import {
 } from './helpers';
 import { cleanupAgent, selectAgent, uniqueAgentName } from './agents.helpers';
 import { getSecondaryE2EUser } from '../../setup/users.mock';
+import { login } from '../../setup/authenticate';
 import cleanupUser from '../../setup/cleanupUser';
 
 const TITLE = 'Garden report';
@@ -456,5 +457,202 @@ test('another person has an artifact only for as long as it is shared', async ({
   } finally {
     await api.dispose();
     await cleanupUser(reader);
+  }
+});
+
+test('the address of an artifact leads through the sign-in to the version it names', async ({
+  page,
+  browser,
+  baseURL,
+}) => {
+  test.setTimeout(120_000);
+  const title = 'Linked report';
+  const reader = getSecondaryE2EUser();
+  const { name, email, password } = reader;
+  await cleanupUser(reader);
+  await page.goto('/c/new');
+  const token = await getAccessToken(page);
+  const send = <T>(path: string, body: object, method = 'POST') =>
+    requestJson<T>(page, { path, token, method, body });
+  const { artifact } = await send<{ artifact: Listed }>('/api/artifacts', {
+    title,
+    kind: 'html',
+    files: [{ path: 'index.html', content: heading('First half') }],
+  });
+  const path = `/api/artifacts/${artifact.artifactId}`;
+  await send(`${path}/versions`, {
+    baseVersion: 1,
+    files: [{ path: 'index.html', content: heading('Full year') }],
+  });
+
+  const context = await browser.newContext({
+    baseURL,
+    locale: 'en-US',
+    storageState: { cookies: [], origins: [] },
+  });
+  try {
+    const registered = await context.request.post('/api/auth/register', {
+      data: { name, email, password, confirm_password: password },
+    });
+    expect(registered.ok()).toBe(true);
+    const visitor = await context.newPage();
+    const main = visitor.getByRole('main', { name: title });
+    const shown = main.frameLocator('iframe[src]').frameLocator('iframe').locator('h1');
+    const address = `/a/${artifact.artifactId}?v=1`;
+
+    await visitor.goto(address);
+    await expect(visitor).toHaveURL(/\/login/);
+    await login(visitor, reader);
+    await expect(visitor).toHaveURL(address);
+    await expect(
+      visitor.getByRole('heading', { name: 'This artifact is not available' }),
+    ).toBeVisible();
+    await expect(visitor.getByText(title)).toHaveCount(0);
+
+    const { user } = await (
+      await context.request.post('/api/auth/login', { data: { email, password } })
+    ).json();
+    await send(
+      `/api/permissions/artifact/${artifact._id}`,
+      {
+        updated: [
+          {
+            type: 'user',
+            id: user.id,
+            name,
+            email,
+            source: 'local',
+            accessRoleId: 'artifact_viewer',
+          },
+        ],
+        removed: [],
+      },
+      'PUT',
+    );
+    const asked: string[] = [];
+    visitor.on('request', (request) => {
+      const { pathname } = new URL(request.url());
+      if (pathname.startsWith('/api/artifacts')) asked.push(pathname);
+    });
+    await visitor.reload();
+    await expect(shown).toHaveText('First half');
+    expect(asked).toEqual([`${path}/versions/1/view`]);
+    await expect(visitor).toHaveTitle(title);
+    await expect(main.getByRole('heading', { level: 1, name: title })).toBeVisible();
+    const scan = await new AxeBuilder({ page: visitor })
+      .include('main')
+      .exclude('iframe')
+      .withTags(['wcag2a', 'wcag2aa', 'wcag21aa'])
+      .analyze();
+    expect(scan.violations).toEqual([]);
+
+    /** With the keyboard alone, to the newest version and on to a chat about it. */
+    await main.getByRole('button', { name: 'Show the newest version' }).press('Enter');
+    await expect(shown).toHaveText('Full year');
+    await expect(visitor).toHaveURL(`/a/${artifact.artifactId}?v=2`);
+    await expect(main.getByRole('button', { name: 'Ask for a change' })).toHaveCount(0);
+
+    await page.goto(`/a/${artifact.artifactId}?v=2`);
+    const own = page.getByRole('main', { name: title });
+    await own.getByRole('button', { name: 'Ask for a change' }).press('Enter');
+    await expect(page).toHaveURL('/c/new');
+    const composer = page.getByRole('textbox', { name: 'Message input' });
+    await expect(composer).toHaveValue(
+      `Change the artifact "${title}" (${artifact.artifactId}) as follows: `,
+    );
+    await expect(composer).toBeFocused();
+    await page.goBack();
+    await expect(page).toHaveURL(`/a/${artifact.artifactId}?v=2`);
+    await expect(own).toBeVisible();
+  } finally {
+    await context.close();
+    await requestJson(page, { path, token, method: 'DELETE' }).catch(() => undefined);
+    await cleanupUser(reader);
+  }
+});
+
+test('a person finds, renames, archives and deletes artifacts with the keyboard', async ({
+  page,
+}) => {
+  const [title, other, renamed] = ['Harvest 2026', 'Seed order', 'Harvest of 2026'];
+  await page.goto('/c/new');
+  const token = await getAccessToken(page);
+  const made: string[] = [];
+  const asked: string[] = [];
+  const accessible = async (scope: string) => {
+    const scan = await new AxeBuilder({ page })
+      .include(scope)
+      .withTags(['wcag2a', 'wcag2aa', 'wcag21aa'])
+      .analyze();
+    expect(scan.violations).toEqual([]);
+  };
+  try {
+    for (const name of [title, other]) {
+      const { artifact } = await requestJson<{ artifact: Listed }>(page, {
+        path: '/api/artifacts',
+        token,
+        method: 'POST',
+        body: {
+          title: name,
+          kind: 'html',
+          files: [{ path: 'index.html', content: heading(name) }],
+        },
+      });
+      made.push(artifact.artifactId);
+    }
+    page.on('request', (request) => {
+      const { pathname } = new URL(request.url());
+      if (pathname.startsWith('/api/artifacts')) asked.push(pathname);
+    });
+    await page.reload();
+    await page.getByRole('button', { name: 'Artifacts', exact: true }).press('Enter');
+    await expect(page).toHaveURL('/workspace/artifacts');
+    const list = page.getByRole('main');
+    const entry = (name: string) => list.getByRole('link', { name });
+    const options = (name: string) => list.getByRole('button', { name: `Options for ${name}` });
+    await expect(entry(title)).toBeVisible();
+    await expect(entry(other)).toBeVisible();
+    expect(asked).toEqual(['/api/artifacts']);
+    await accessible('main');
+
+    await list.getByRole('textbox', { name: 'Search artifacts' }).fill('harvest');
+    await expect(entry(other)).toHaveCount(0);
+    await expect(page).toHaveURL('/workspace/artifacts?q=harvest');
+    await page.reload();
+    await expect(entry(title)).toBeVisible();
+    await expect(entry(other)).toHaveCount(0);
+
+    const choose = async (name: string, action: string) => {
+      await options(name).press('Enter');
+      const item = page.getByRole('menuitem', { name: action });
+      await expect(page.getByRole('menu')).toBeVisible();
+      await item.press('Enter');
+    };
+    await choose(title, 'Edit details');
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.getByLabel('Title')).toBeFocused();
+    await accessible('[role=dialog]');
+    await dialog.getByLabel('Title').fill(renamed);
+    await dialog.getByRole('button', { name: 'Save' }).press('Enter');
+    await expect(entry(renamed)).toBeVisible();
+    await expect(options(renamed)).toBeFocused();
+
+    await choose(renamed, 'Archive');
+    await expect(entry(renamed)).toHaveCount(0);
+    await list.getByRole('tab', { name: 'Archived' }).press('Enter');
+    await expect(entry(renamed)).toBeVisible();
+
+    await choose(renamed, 'Delete');
+    const question = page.getByRole('alertdialog');
+    await accessible('[role=alertdialog]');
+    await question.getByRole('button', { name: 'Delete' }).press('Enter');
+    await expect(entry(renamed)).toHaveCount(0);
+    await expect(question).toHaveCount(0);
+  } finally {
+    for (const id of made) {
+      await requestJson(page, { path: `/api/artifacts/${id}`, token, method: 'DELETE' }).catch(
+        () => undefined,
+      );
+    }
   }
 });

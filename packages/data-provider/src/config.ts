@@ -1553,8 +1553,22 @@ export const discordChannelConfigSchema = z
   .strict();
 export type DiscordChannelConfig = z.infer<typeof discordChannelConfigSchema>;
 
+/**
+ * Showing an answer while the agent writes it. `auto` streams it where Slack allows streaming and
+ * otherwise waits for the whole answer, as `off` always does.
+ */
+export const channelPreviewConfigSchema = z
+  .object({
+    mode: z.enum(['auto', 'off']).default('auto'),
+    /** Least time between two writes of the text so far for one run. */
+    intervalMs: z.number().int().min(250).max(10_000).default(1000),
+  })
+  .strict();
+export type ChannelPreviewConfig = z.infer<typeof channelPreviewConfigSchema>;
+
 /** Channel runtime and operator policy; execution remains disabled by default. */
 export const channelConfigSchema = channelStorageConfigSchema.extend({
+  preview: channelPreviewConfigSchema.prefault({}),
   discord: discordChannelConfigSchema.optional(),
   /** Account link listing shared by every provider; scans bound the database-only summary. */
   links: z
@@ -5184,6 +5198,10 @@ export type TStartupConfig = {
   /** `endpoints.agents.events.enabled`; signed in only. Without it the client never asks who
    *  may set events up. */
   agentEventsEnabled?: boolean;
+  /** `exhibits.enabled`; signed in only. Without it the client shows no artifact library. */
+  exhibitsEnabled?: boolean;
+  /** `exhibits.fileSizeLimit` in bytes, with the library; the editor checks a file before sending. */
+  exhibitsFileSizeLimit?: number;
   /** Present only when the server entrypoint cannot run Automations. */
   automationsUnavailable?: 'clustered';
   /** Whether pull requests are active (on unless turned off, with a token and a repository scope);
@@ -6298,6 +6316,23 @@ export const exhibitsConfigSchema = z
       })
       .strict()
       .default({ retentionDays: 30, maxPerMinute: 30 }),
+    /**
+     * Links that open one artifact for people without an account. Only who may share the artifact,
+     * and whose role has SHARE_PUBLIC, can make one. `ALLOW_SHARED_LINKS=false` ends them as well.
+     *
+     * Turn this on once every server runs a release that knows it. An older one does not see that a
+     * link needs a version, and can remove it with the other old versions.
+     */
+    publicLinks: z
+      .object({
+        enabled: z.boolean().default(false),
+        /** Days until a link ends when the person chooses nothing else. */
+        defaultDays: z.number().int().min(1).max(3_650).default(30),
+        /** The most days a link may last. Also ends links that were made without this limit. */
+        maxDays: z.number().int().min(1).max(3_650).optional(),
+      })
+      .strict()
+      .default({ enabled: false, defaultDays: 30 }),
     /** Background removal of content that deleted artifacts and pruned versions left behind. */
     sweep: z
       .object({
@@ -7456,6 +7491,10 @@ export enum ErrorTypes {
    * A manual compaction whose summarizer produced nothing; history is untouched
    */
   COMPACTION_FAILED = 'compaction_failed',
+  /**
+   * The newest message's PDFs hold more pages than one request may carry; `pages` and `limit`
+   */
+  DOCUMENT_PAGE_LIMIT = 'document_page_limit',
 }
 
 /**

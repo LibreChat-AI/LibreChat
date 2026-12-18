@@ -1,0 +1,817 @@
+import os from 'node:os';
+import path from 'node:path';
+import express from 'express';
+import request from 'supertest';
+import mongoose from 'mongoose';
+import { promises as fs } from 'node:fs';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import {
+  SystemCapabilities,
+  tenantStorage,
+  createMethods,
+  createModels,
+  AppService,
+  logger,
+} from '@librechat/data-schemas';
+import {
+  Permissions,
+  SystemRoles,
+  ResourceType,
+  AccessRoleIds,
+  PrincipalType,
+  PermissionTypes,
+  exhibitsConfigSchema,
+} from 'librechat-data-provider';
+import type { AllMethods, AppConfig } from '@librechat/data-schemas';
+import type {
+  PublicLink,
+  PublicLinks,
+  OpenPublicLink,
+  PublicLinkAudit,
+  PublicLinkInput,
+  PublicLinkOutcome,
+} from './public';
+import type { AdminAuditEvent } from '~/admin/audit';
+import type { LinkGrant } from './origin';
+import { createPublicAccess, createPublicLinks } from './public';
+import { createViewLinks, createViewTokens } from './origin';
+import { createArtifactMount } from './origin/mount';
+import { createArtifactAccess } from './access';
+
+const DAY_MS = 86_400_000;
+const ROLE = 'PUBLISHER';
+const limits = {
+  fileSize: 1_000,
+  versionSize: 10_000,
+  files: 10,
+  versions: 10,
+  labelled: 5,
+  uploads: 2,
+};
+
+let server: MongoMemoryServer;
+let db: AllMethods;
+let base: AppConfig;
+let links: PublicLinks;
+let publicLinks: Record<string, unknown>;
+let enabled: boolean;
+const env: NodeJS.ProcessEnv = {};
+const banned = new Set<string>();
+const managers = new Set<string>();
+const events: AdminAuditEvent[] = [];
+let announce: jest.Mock<Promise<void>, [AdminAuditEvent]>;
+let audit: PublicLinkAudit;
+
+const configNow = (): AppConfig => ({
+  ...base,
+  exhibits: exhibitsConfigSchema.parse({ enabled, publicLinks }),
+});
+const getAppConfig = jest.fn(async () => configNow());
+
+/** Another server: the same database, and a memory of its own. */
+const openOn = (methods: AllMethods = db): OpenPublicLink =>
+  createPublicAccess({
+    env,
+    getAppConfig,
+    db: methods,
+    check,
+    isBanned: async (id) => banned.has(id),
+  });
+const check: ReturnType<typeof createArtifactAccess> = (...args) =>
+  createArtifactAccess({
+    db,
+    hasCapability: async ({ id }, capability) =>
+      capability === SystemCapabilities.MANAGE_ARTIFACTS && managers.has(id),
+  })(...args);
+
+beforeAll(async () => {
+  logger.silent = true;
+  server = await MongoMemoryServer.create();
+  await mongoose.connect(server.getUri());
+  createModels(mongoose);
+  db = createMethods(mongoose);
+  base = await AppService({ config: {} });
+  links = createPublicLinks({ db, env, check, logger: { error: jest.fn() } });
+});
+
+afterAll(async () => {
+  await mongoose.disconnect();
+  await server.stop();
+});
+
+const setRole = (shares: boolean) =>
+  db.updateAccessPermissions(ROLE, {
+    [PermissionTypes.ARTIFACTS]: {
+      [Permissions.USE]: true,
+      [Permissions.SHARE]: true,
+      [Permissions.SHARE_PUBLIC]: shares,
+    },
+  });
+
+beforeEach(async () => {
+  enabled = true;
+  publicLinks = { enabled: true };
+  delete env.ALLOW_SHARED_LINKS;
+  banned.clear();
+  managers.clear();
+  events.length = 0;
+  announce = jest.fn(async (event) => void events.push(event));
+  audit = { announce, settle: async (event) => void events.push(event) };
+  jest.restoreAllMocks();
+  getAppConfig.mockImplementation(async () => configNow());
+  await mongoose.connection.dropDatabase();
+  await db.seedDefaultRoles();
+  await db.createRoleByName({ name: ROLE, permissions: {} });
+  await setRole(true);
+});
+
+type Person = { id: string; role: string; tenantId?: string; idOnTheSource: null };
+
+async function join(name: string, tenantId?: string): Promise<Person> {
+  const user = await mongoose.models.User.create({
+    name,
+    role: ROLE,
+    tenantId,
+    email: `${name}@example.com`,
+    provider: 'local',
+  });
+  return { id: user._id.toString(), role: ROLE, tenantId, idOnTheSource: null };
+}
+
+async function grant(person: Person, resource: string, as: AccessRoleIds): Promise<void> {
+  const role = await db.findRoleByIdentifier(as);
+  if (!role) {
+    throw new Error(`${as} was not seeded`);
+  }
+  await db.grantPermission(
+    PrincipalType.USER,
+    person.id,
+    ResourceType.ARTIFACT,
+    resource,
+    role.permBits,
+    person.id,
+  );
+}
+
+async function publish(artifactId: string, baseVersion: number, user: string): Promise<void> {
+  const files = [{ path: 'index.html', content: `${baseVersion + 1}` }];
+  const done = await db.publishArtifact({ artifactId, baseVersion, user, files }, limits);
+  expect(done.ok).toBe(true);
+}
+
+/** An artifact with two versions. */
+async function make(owner: Person): Promise<{ id: string; resource: string }> {
+  const made = await db.createArtifact(
+    {
+      author: owner.id,
+      title: 'Report',
+      description: 'Internal notes',
+      kind: 'html',
+      files: [{ path: 'index.html', content: '1' }],
+    },
+    limits,
+  );
+  if (!made.ok) {
+    throw new Error(made.error.code);
+  }
+  const { artifactId: id, _id } = made.value.artifact;
+  await publish(id, 1, owner.id);
+  await grant(owner, _id.toString(), AccessRoleIds.ARTIFACT_OWNER);
+  return { id, resource: _id.toString() };
+}
+
+const save = (person: Person, id: string, input: Partial<PublicLinkInput> = {}) =>
+  links.save(
+    { user: person, config: configNow() },
+    id,
+    { seen: null, version: 1, ...input },
+    audit,
+  );
+
+function unwrap<T>(result: PublicLinkOutcome<T>): T {
+  if (!result.ok) {
+    throw new Error(`Expected success, got ${result.error.code}`);
+  }
+  return result.value;
+}
+
+interface Shared {
+  owner: Person;
+  id: string;
+  resource: string;
+  link: PublicLink;
+}
+
+async function share(input: Partial<PublicLinkInput> = {}): Promise<Shared> {
+  const owner = await join('owner');
+  const { id, resource } = await make(owner);
+  return { owner, id, resource, link: unwrap(await save(owner, id, input)) };
+}
+
+describe('opening a public link', () => {
+  it('shows the version it names, and says nothing about people or other versions', async () => {
+    const { id, link } = await share();
+    expect(await openOn()(link.linkId)).toEqual({
+      artifactId: id,
+      tenantId: undefined,
+      title: 'Report',
+      kind: 'html',
+      revision: link.revision,
+      version: 1,
+      newest: false,
+      expiresAt: link.expiresAt,
+    });
+  });
+
+  it('follows the live version only if that was chosen', async () => {
+    const { owner, id, link } = await share({ version: null });
+    expect(await openOn()(link.linkId)).toMatchObject({ version: 2, newest: true });
+    await publish(id, 2, owner.id);
+    expect(await openOn()(link.linkId)).toMatchObject({ version: 3, newest: true });
+  });
+
+  const artifacts = () => mongoose.models.Artifact;
+  /** Each of these alone closes a link for which everything else is in order. */
+  const reasons: [string, (shared: Shared) => unknown][] = [
+    ['artifacts are switched off', () => (enabled = false)],
+    ['public links are switched off', () => (publicLinks = { enabled: false })],
+    ['shared links are switched off', () => (env.ALLOW_SHARED_LINKS = 'false')],
+    ['the link was withdrawn', ({ id }) => db.withdrawArtifactLink(id)],
+    ['the artifact is archived', ({ id }) => db.setArtifactArchived(id, true)],
+    ['the artifact is being deleted', ({ id }) => db.tombstoneArtifact(id)],
+    ['the artifact is gone', ({ id }) => artifacts().deleteOne({ artifactId: id })],
+    [
+      'the version is gone',
+      ({ id }) => mongoose.models.ArtifactVersion.deleteOne({ artifactId: id, number: 1 }),
+    ],
+    ['the person is banned', ({ owner }) => banned.add(owner.id)],
+    ['the person is gone', ({ owner }) => mongoose.models.User.deleteOne({ _id: owner.id })],
+    [
+      'the account of the person is being deleted',
+      ({ owner }) =>
+        mongoose.models.User.updateOne(
+          { _id: owner.id },
+          { $set: { agentTriggerDeletionStartedAt: new Date() } },
+        ),
+    ],
+    [
+      'the person is in another tenant',
+      ({ owner }) =>
+        /** Past the model, which does not let anybody change the tenant. */
+        mongoose.models.User.collection.updateOne(
+          { _id: new mongoose.Types.ObjectId(owner.id) },
+          { $set: { tenantId: 'b' } },
+        ),
+    ],
+    ['the role may not share with the public', () => setRole(false)],
+    [
+      'the person got a role that may not',
+      ({ owner }) =>
+        mongoose.models.User.updateOne({ _id: owner.id }, { $set: { role: SystemRoles.USER } }),
+    ],
+    [
+      'the person may only edit it now',
+      ({ owner, resource }) => grant(owner, resource, AccessRoleIds.ARTIFACT_EDITOR),
+    ],
+    ['the person lost the grant', () => db.deleteAclEntries({})],
+  ];
+
+  it.each(reasons)('is refused when %s', async (_reason, change) => {
+    const shared = await share();
+    expect(await openOn()(shared.link.linkId)).not.toBeNull();
+    await change(shared);
+    expect(await openOn()(shared.link.linkId)).toBeNull();
+  });
+
+  it('is not saved by the right to manage artifacts', async () => {
+    const { owner, link } = await share();
+    managers.add(owner.id);
+    await db.deleteAclEntries({});
+    expect(await openOn()(link.linkId)).toBeNull();
+  });
+
+  it('ends at its end and at the limit of the deployment, also while it is remembered', async () => {
+    const { link } = await share({ days: 2 });
+    const open = openOn();
+    expect(await open(link.linkId)).not.toBeNull();
+    const later = Date.now() + 2 * DAY_MS;
+    jest.spyOn(Date, 'now').mockImplementation(() => later);
+    expect(await openOn()(link.linkId)).toBeNull();
+
+    jest.restoreAllMocks();
+    const owner = await join('second');
+    const { id } = await make(owner);
+    const endless = unwrap(await save(owner, id, { days: null }));
+    expect(endless.expiresAt).toBeNull();
+    publicLinks = { enabled: true, maxDays: 1 };
+    expect((await openOn()(endless.linkId))?.expiresAt).toBeInstanceOf(Date);
+    const shown = unwrap(await links.get({ user: owner, config: configNow() }, id));
+    expect(shown?.expiresAt).toBeInstanceOf(Date);
+    const tomorrow = Date.now() + DAY_MS + 1_000;
+    jest.spyOn(Date, 'now').mockImplementation(() => tomorrow);
+    expect(await openOn()(endless.linkId)).toBeNull();
+  });
+
+  it('fails when something cannot be looked up, and does not remember that', async () => {
+    const { link } = await share();
+    const open = openOn();
+    getAppConfig.mockRejectedValueOnce(new Error('down'));
+    await expect(open(link.linkId)).rejects.toThrow('down');
+    expect(await open(link.linkId)).not.toBeNull();
+    expect(getAppConfig).toHaveBeenLastCalledWith(expect.objectContaining({ failClosed: true }));
+  });
+});
+
+describe('what a server remembers', () => {
+  let now: number;
+  let lookups: jest.Mock;
+  let open: OpenPublicLink;
+
+  beforeEach(() => {
+    lookups = jest.fn((linkId: string) => db.findArtifactLinkTenant(linkId));
+    open = openOn({ ...db, findArtifactLinkTenant: lookups });
+    now = Date.now();
+  });
+  const passTime = (ms: number): void => {
+    now += ms;
+    const at = now;
+    jest.spyOn(Date, 'now').mockImplementation(() => at);
+  };
+  const idOf = (number: number): string => `${number}`.padStart(32, '0');
+
+  it('lets a withdrawn link work for 30 seconds at most', async () => {
+    const { id, link } = await share();
+    passTime(0);
+    await Promise.all([open(link.linkId), open(link.linkId)]);
+    expect(lookups).toHaveBeenCalledTimes(1);
+    await db.withdrawArtifactLink(id);
+    passTime(29_000);
+    expect(await open(link.linkId)).not.toBeNull();
+    passTime(1_000);
+    expect(await open(link.linkId)).toBeNull();
+    expect(lookups).toHaveBeenCalledTimes(2);
+  });
+
+  it('refuses again without a lookup for 5 seconds', async () => {
+    const { id, link } = await share();
+    await db.setArtifactArchived(id, true);
+    passTime(0);
+    expect(await open(link.linkId)).toBeNull();
+    await db.setArtifactArchived(id, false);
+    passTime(4_900);
+    expect(await open(link.linkId)).toBeNull();
+    expect(lookups).toHaveBeenCalledTimes(1);
+    passTime(100);
+    expect(await open(link.linkId)).not.toBeNull();
+  });
+
+  it('looks up nothing for an id of another form', async () => {
+    for (const id of ['', 'short', `${idOf(1)}0`, `${idOf(1).slice(1)}$`, `${idOf(1)}\n`]) {
+      expect(await open(id)).toBeNull();
+    }
+    expect(lookups).not.toHaveBeenCalled();
+  });
+
+  it('keeps real answers however many made-up ids are tried, and no more than 1,000 of those', async () => {
+    const { link } = await share();
+    passTime(0);
+    await open(link.linkId);
+    lookups.mockResolvedValue(null);
+    for (let number = 0; number < 1_001; number++) {
+      await open(idOf(number));
+    }
+    expect(lookups).toHaveBeenCalledTimes(1_002);
+    expect(await open(link.linkId)).not.toBeNull();
+    await open(idOf(1_000));
+    expect(lookups).toHaveBeenCalledTimes(1_002);
+    await open(idOf(0));
+    expect(lookups).toHaveBeenCalledTimes(1_003);
+  });
+});
+
+describe('managing a public link', () => {
+  it('needs the setting, the role and the right to share this artifact', async () => {
+    const [owner, editor] = [await join('owner'), await join('editor')];
+    const { id, resource } = await make(owner);
+    expect(await save(editor, id)).toEqual({ ok: false, error: { code: 'not_found' } });
+    await grant(editor, resource, AccessRoleIds.ARTIFACT_EDITOR);
+    expect(await save(editor, id)).toEqual({ ok: false, error: { code: 'forbidden' } });
+    managers.add(editor.id);
+    expect(await save(editor, id)).toEqual({ ok: false, error: { code: 'forbidden' } });
+    const asEditor = { user: editor, config: configNow() };
+    expect(await links.get(asEditor, id)).toEqual({ ok: false, error: { code: 'forbidden' } });
+
+    await setRole(false);
+    expect(await save(owner, id)).toEqual({ ok: false, error: { code: 'forbidden' } });
+    await setRole(true);
+    publicLinks = {};
+    expect(await save(owner, id)).toEqual({ ok: false, error: { code: 'links_disabled' } });
+    publicLinks = { enabled: true };
+    env.ALLOW_SHARED_LINKS = 'false';
+    expect(await save(owner, id)).toEqual({ ok: false, error: { code: 'links_disabled' } });
+    expect(await db.getArtifactLink(id)).toBeNull();
+    expect(events).toEqual([]);
+  });
+
+  it('can be ended by whoever manages artifacts, also while links are switched off', async () => {
+    const { id, owner } = await share();
+    const manager = await join('manager');
+    const asManager = { user: manager, config: configNow() };
+    expect(await links.withdraw(asManager, id, audit)).toMatchObject({ ok: false });
+    managers.add(manager.id);
+    publicLinks = {};
+    expect(await links.withdraw(asManager, id, audit)).toEqual({
+      ok: true,
+      value: { withdrawn: true },
+    });
+    const asOwner = { user: owner, config: configNow() };
+    expect(await links.get(asOwner, id)).toEqual({ ok: true, value: null });
+    expect(unwrap(await links.withdraw(asOwner, id, audit))).toEqual({ withdrawn: false });
+  });
+
+  it('ends after 30 days unless something else is chosen, within the limit', async () => {
+    const { owner, id, link } = await share();
+    const days = (at: Date | null) => Math.round(((at?.getTime() ?? 0) - Date.now()) / DAY_MS);
+    expect(days(link.expiresAt)).toBe(30);
+    const kept = unwrap(await save(owner, id, { seen: link, version: 2 }));
+    expect(kept.expiresAt).toEqual(link.expiresAt);
+    publicLinks = { enabled: true, maxDays: 7 };
+    for (const wrong of [null, 8, 0, -1, 1.5, Number.NaN]) {
+      expect(await save(owner, id, { seen: kept, days: wrong })).toEqual({
+        ok: false,
+        error: { code: 'invalid_end', maxDays: 7 },
+      });
+    }
+    expect(days(unwrap(await save(owner, id, { seen: kept, days: 7 })).expiresAt)).toBe(7);
+    await db.withdrawArtifactLink(id);
+    expect(days(unwrap(await save(owner, id)).expiresAt)).toBe(7);
+  });
+
+  it('does not last longer because its version or address is changed', async () => {
+    const { owner, id, link } = await share({ days: null });
+    publicLinks = { enabled: true, maxDays: 1 };
+    const { updatedAt } = (await db.getArtifactLink(id)) ?? {};
+    const end = new Date((updatedAt?.getTime() ?? 0) + DAY_MS);
+    const changed = unwrap(await save(owner, id, { seen: link, version: 2, replace: true }));
+    expect(Math.abs((changed.expiresAt?.getTime() ?? 0) - end.getTime())).toBeLessThan(5);
+
+    const past = { $set: { endChosenAt: new Date(Date.now() - 2 * DAY_MS) } };
+    await mongoose.models.ArtifactLink.updateOne({ artifactId: id }, past);
+    const again = unwrap(await save(owner, id, { seen: changed, version: 1 }));
+    expect(await openOn()(again.linkId)).toBeNull();
+    const renewed = unwrap(await save(owner, id, { seen: again, days: 1 }));
+    expect(await openOn()(renewed.linkId)).not.toBeNull();
+  });
+
+  it('rests on the one of two people whose change came first, and tells the other', async () => {
+    const { owner, id, resource, link } = await share();
+    const colleague = await join('colleague');
+    await grant(colleague, resource, AccessRoleIds.ARTIFACT_OWNER);
+    const people = [owner, colleague];
+    const results = await Promise.all(
+      people.map((person) => save(person, id, { seen: link, replace: true })),
+    );
+    const won = results.findIndex((result) => result.ok);
+    const current = unwrap(results[won]);
+    expect(results[1 - won]).toEqual({ ok: false, error: { code: 'link_conflict', current } });
+    expect(await openOn()(link.linkId)).toBeNull();
+
+    banned.add(people[1 - won].id);
+    expect(await openOn()(current.linkId)).not.toBeNull();
+    banned.add(people[won].id);
+    expect(await openOn()(current.linkId)).toBeNull();
+  });
+
+  it('is written to the audit log, without the address', async () => {
+    const { owner, id, link } = await share();
+    const next = unwrap(await save(owner, id, { seen: link, version: null, days: null }));
+    unwrap(await save(owner, id, { seen: next, replace: true }));
+    await save(owner, id, { seen: next });
+    await links.withdraw({ user: owner, config: configNow() }, id, audit);
+    expect(events.map(({ action, outcome }) => `${action} ${outcome}`)).toEqual([
+      'artifact_link.created pending',
+      'artifact_link.created success',
+      'artifact_link.updated pending',
+      'artifact_link.updated success',
+      'artifact_link.replaced pending',
+      'artifact_link.replaced success',
+      'artifact_link.updated pending',
+      'artifact_link.updated failure',
+      'artifact_link.withdrawn success',
+    ]);
+    expect(events[3]).toMatchObject({
+      target: { type: 'artifact', id },
+      metadata: { version: 'newest', expiresAt: null },
+    });
+    const text = JSON.stringify(events);
+    expect(text).not.toContain(link.linkId);
+    expect(text).not.toContain('Report');
+  });
+
+  it('changes nothing when the audit log is required and cannot be written', async () => {
+    const owner = await join('owner');
+    const { id } = await make(owner);
+    announce.mockRejectedValueOnce(new Error('no log'));
+    await expect(save(owner, id)).rejects.toThrow('no log');
+    expect(await db.getArtifactLink(id)).toBeNull();
+  });
+});
+
+describe('tenants', () => {
+  const within = async <T>(tenantId: string, run: () => Promise<T>): Promise<T> =>
+    tenantStorage.run({ tenantId }, run);
+
+  it('decides everything in the tenant of the link, whoever looks', async () => {
+    const link = await within('a', async () => {
+      await db.seedDefaultRoles();
+      await db.createRoleByName({ name: ROLE, permissions: {} });
+      await setRole(true);
+      const owner = await join('owner', 'a');
+      const { id } = await make(owner);
+      return unwrap(await save(owner, id));
+    });
+    const found = { tenantId: 'a', title: 'Report', version: 1 };
+    expect(await openOn()(link.linkId)).toMatchObject(found);
+    expect(getAppConfig).toHaveBeenLastCalledWith(expect.objectContaining({ tenantId: 'a' }));
+    expect(await within('b', () => openOn()(link.linkId))).toMatchObject(found);
+
+    await within('a', () => setRole(false));
+    expect(await openOn()(link.linkId)).toBeNull();
+  });
+
+  it('opens a link without a tenant also for a visitor who has one', async () => {
+    const { link } = await share();
+    expect(await within('b', () => openOn()(link.linkId))).toMatchObject({ title: 'Report' });
+  });
+});
+
+describe('the address a visitor loads an artifact from', () => {
+  const HOST = 'artifacts.example.com';
+  const keys = { DOMAIN_CLIENT: 'https://chat.example.com', CREDS_KEY: 'c3'.repeat(32) };
+  const read = jest.fn();
+  let root: string;
+  let now: number;
+
+  beforeAll(async () => {
+    root = await fs.mkdtemp(path.join(os.tmpdir(), 'exhibit-public-'));
+    await fs.mkdir(path.join(root, 'exhibit'));
+    const bundle = { 'src/exhibit/reader/main.tsx': { file: 'main-1.js' } };
+    await Promise.all([
+      fs.writeFile(path.join(root, 'exhibit/manifest.json'), JSON.stringify(bundle)),
+      fs.writeFile(path.join(root, 'exhibit/view.js'), ''),
+      fs.writeFile(path.join(root, 'exhibit/shim.js'), ''),
+    ]);
+  });
+  afterAll(() => fs.rm(root, { recursive: true, force: true }));
+  beforeEach(() => {
+    now = Date.now();
+  });
+
+  const passTime = (ms: number): void => {
+    now += ms;
+    const at = now;
+    jest.spyOn(Date, 'now').mockImplementation(() => at);
+  };
+
+  const originConfig = (): AppConfig => ({
+    ...base,
+    paths: { dist: root, publicPath: root, uploads: root, imageOutput: root },
+    exhibits: exhibitsConfigSchema.parse({
+      enabled,
+      publicLinks,
+      origin: { url: `https://${HOST}` },
+    }),
+  });
+
+  /** A server with a memory of its own: what shows the page, and what serves its files. */
+  async function start(methods: AllMethods = db) {
+    const open = openOn(methods);
+    const app = express();
+    const config = originConfig();
+    const mount = createArtifactMount({
+      env: keys,
+      check,
+      getAppConfig,
+      db: methods,
+      store: { read },
+      openPublicLink: open,
+      loadConfig: async () => config,
+      isBanned: async (id) => banned.has(id),
+      logger: { error: jest.fn() },
+    });
+    await mount(app, config);
+
+    /** What a visitor is given when they open the link on this server. */
+    const visit = async (linkId: string): Promise<string> => {
+      const shown = await open(linkId);
+      if (!shown) {
+        throw new Error('The link does not work');
+      }
+      const { artifactId, tenantId, version, newest, revision } = shown;
+      const grant = { linkId, artifactId, tenantId, version, newest, revision };
+      return new URL(createViewLinks(keys)(grant, config)?.url ?? '').pathname;
+    };
+    const load = (address: string): request.Test =>
+      request(app).get(address).set({ Host: HOST, 'Sec-Fetch-Dest': 'iframe' });
+    /** The text of the page at an address, or the status it is refused with. */
+    const page = async (address: string): Promise<string | number> => {
+      const { status, text } = await load(address.replace(/view$/, 'files/index.html'));
+      return status === 200 ? text.replace(/<script.*<\/script>/, '') : status;
+    };
+    return { visit, load, page };
+  }
+
+  const change = async ({ owner, id }: Shared, input: Partial<PublicLinkInput>) => {
+    const seen = await db.getArtifactLink(id);
+    return unwrap(await save(owner, id, { seen, ...input }));
+  };
+
+  it('gives a visitor neither the artifact, nor its owner, nor its link, in any answer', async () => {
+    const { owner, id, link } = await share();
+    const { visit, load } = await start();
+    const address = await visit(link.linkId);
+    const answers = [
+      await load(address.replace(/view$/, 'files/index.html')),
+      await load(address),
+      await load(`${address.slice(0, -10)}x/files/index.html`),
+    ];
+    expect(answers.map(({ status }) => status)).toEqual([200, 200, 404]);
+    for (const { text, headers } of answers) {
+      const seen = [address, text ?? '', JSON.stringify(headers)].join('\n');
+      for (const secret of [id, owner.id, link.linkId]) {
+        expect(seen).not.toContain(secret);
+      }
+    }
+  });
+
+  it('opens the version that the link shows, under the same rules as for a person', async () => {
+    const { owner, id, link } = await share();
+    const { visit, load, page } = await start();
+    const address = await visit(link.linkId);
+    expect(await page(address)).toBe('1');
+
+    const person = createViewTokens({ current: keys.CREDS_KEY })?.sign({
+      userId: owner.id,
+      credentials: 0,
+      artifactId: id,
+      version: 1,
+    });
+    const [visited, signedIn] = await Promise.all([
+      load(address),
+      load(`/exhibit/${person?.token}/view`),
+    ]);
+    /** The same page and the same policy, apart from the address and its length. */
+    const plain = ({ text, headers }: request.Response): string => {
+      const { date: _date, etag: _etag, 'content-length': _length, ...rest } = headers;
+      return JSON.stringify([text, rest]).replace(/exhibit\/[\w-]+\.[\w-]{43}/g, 'exhibit/TOKEN');
+    };
+    expect(visited.status).toBe(200);
+    expect(plain(visited)).toBe(plain(signedIn));
+  });
+
+  it.each<[string, number | null, number]>([
+    ['from version 2 to version 1', 2, 1],
+    ['from the newest version to version 1', null, 1],
+  ])('closes within 30 seconds when a link is changed %s', async (_name, before, after) => {
+    const shared = await share({ version: before });
+    const { visit, page } = await start();
+    passTime(0);
+    const address = await visit(shared.link.linkId);
+    expect(await page(address)).toBe('2');
+    await change(shared, { version: after });
+    passTime(29_000);
+    expect(await page(address)).toBe('2');
+    passTime(1_000);
+    expect(await page(address)).toBe(404);
+    expect(await page(await visit(shared.link.linkId))).toBe('1');
+  });
+
+  it('closes an address for a named version when the link follows another, newer one', async () => {
+    const shared = await share({ version: 1 });
+    const { visit, page } = await start();
+    passTime(0);
+    const address = await visit(shared.link.linkId);
+    expect(await page(address)).toBe('1');
+    await change(shared, { version: null });
+    passTime(30_000);
+    expect(await page(address)).toBe(404);
+  });
+
+  it('leaves a page open while the link follows the newest version, until the address ends', async () => {
+    const shared = await share({ version: null });
+    const { visit, page } = await start();
+    passTime(0);
+    const address = await visit(shared.link.linkId);
+    expect(await page(address)).toBe('2');
+    await publish(shared.id, 2, shared.owner.id);
+    await change(shared, { version: null, days: 5 });
+    passTime(60_000);
+    expect(await page(address)).toBe('2');
+    expect(await page(await visit(shared.link.linkId))).toBe('3');
+    /** Pinned to the very version that is open, there is nothing to take back. */
+    await change(shared, { version: 2 });
+    passTime(60_000);
+    expect(await page(address)).toBe('2');
+    passTime(2 * 3_600_000);
+    expect(await page(address)).toBe(404);
+  });
+
+  it.each<[string, (shared: Shared) => unknown]>([
+    ['withdrawn', ({ id }) => db.withdrawArtifactLink(id)],
+    ['replaced', (shared) => change(shared, { replace: true })],
+    ['closed because its artifact is archived', ({ id }) => db.setArtifactArchived(id, true)],
+    ['closed because its maker is banned', ({ owner }) => banned.add(owner.id)],
+    ['closed because the setting is off', () => (publicLinks = { enabled: false })],
+  ])('closes within 30 seconds once the link is %s', async (_name, act) => {
+    const shared = await share();
+    const { visit, page } = await start();
+    passTime(0);
+    const address = await visit(shared.link.linkId);
+    expect(await page(address)).toBe('1');
+    await act(shared);
+    /** Kept busy all the time, so that nothing is remembered on top of something remembered. */
+    for (let passed = 0; passed < 30_000; passed += 10_000) {
+      passTime(passed === 0 ? 9_000 : 10_000);
+      expect(await page(address)).toBe('1');
+    }
+    passTime(1_000);
+    expect(await page(address)).toBe(404);
+  });
+
+  it('closes on every server within 30 seconds of the withdrawal', async () => {
+    const shared = await share();
+    const [first, second] = await Promise.all([start(), start()]);
+    passTime(0);
+    const address = await first.visit(shared.link.linkId);
+    expect(await first.page(address)).toBe('1');
+    /** The second server learns of the link later, just before it is withdrawn. */
+    passTime(20_000);
+    expect(await second.page(address)).toBe('1');
+    passTime(1_000);
+    await db.withdrawArtifactLink(shared.id);
+    /** Each keeps what it learned for 30 seconds from when it learned it, never longer. */
+    passTime(9_500);
+    expect(await Promise.all([first.page(address), second.page(address)])).toEqual([404, '1']);
+    passTime(19_000);
+    expect(await second.page(address)).toBe('1');
+    passTime(1_000);
+    expect(await Promise.all([first.page(address), second.page(address)])).toEqual([404, 404]);
+  });
+
+  it('opens at once on a server that remembers the link as it was before a change', async () => {
+    const shared = await share({ version: 1 });
+    const lookups = jest.fn((linkId: string) => db.findArtifactLinkTenant(linkId));
+    const [first, second] = await Promise.all([
+      start(),
+      start({ ...db, findArtifactLinkTenant: lookups }),
+    ]);
+    passTime(0);
+    const before = await first.visit(shared.link.linkId);
+    expect(await second.page(before)).toBe('1');
+    await change(shared, { version: 2 });
+    const fresh = await start();
+    const after = await fresh.visit(shared.link.linkId);
+    expect(await Promise.all([1, 2, 3].map(() => second.page(after)))).toEqual(['2', '2', '2']);
+    expect(lookups).toHaveBeenCalledTimes(2);
+    /** An old address asks for nothing new, however often it is used. */
+    expect(await second.page(before)).toBe(404);
+    expect(await second.page(before)).toBe(404);
+    expect(lookups).toHaveBeenCalledTimes(2);
+  });
+
+  it('looks up nothing for an address that was not signed here', async () => {
+    const { id, link } = await share();
+    const { load } = await start();
+    const grant: LinkGrant = {
+      linkId: link.linkId,
+      artifactId: id,
+      version: 2,
+      revision: 1,
+      newest: true,
+    };
+    const forged = createViewTokens({ current: 'd4'.repeat(32) })?.sign(grant);
+    const queries: string[] = [];
+    mongoose.set('debug', (collection: string) => queries.push(collection));
+    try {
+      expect((await load(`/exhibit/${forged?.token}/view`)).status).toBe(404);
+      expect((await load(`/exhibit/${link.linkId}/view`)).status).toBe(404);
+      expect(queries).toEqual([]);
+    } finally {
+      mongoose.set('debug', false);
+    }
+  });
+
+  it('does not open another artifact, or one in another tenant, with the id of a link', async () => {
+    const { owner, link, id } = await share();
+    const other = await make(owner);
+    const { page } = await start();
+    const addressOf = (artifactId: string, tenantId?: string): string => {
+      const grant = { linkId: link.linkId, version: 1, revision: 1, newest: false };
+      const signed = createViewTokens({ current: keys.CREDS_KEY });
+      return `/exhibit/${signed?.sign({ ...grant, artifactId, tenantId }).token}/view`;
+    };
+    expect(await page(addressOf(id))).toBe('1');
+    expect(await page(addressOf(other.id))).toBe(404);
+    expect(await page(addressOf(id, 'b'))).toBe(404);
+  });
+});

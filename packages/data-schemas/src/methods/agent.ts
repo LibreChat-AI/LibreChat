@@ -12,7 +12,14 @@ import {
   isActionTool,
   pruneSubagentReferences,
 } from 'librechat-data-provider';
-import type { QueryFilter, Model, PipelineStage, ProjectionType, Types } from 'mongoose';
+import type {
+  QueryFilter,
+  QueryOptions,
+  Model,
+  PipelineStage,
+  ProjectionType,
+  Types,
+} from 'mongoose';
 import type { AgentSortOption, AgentToolResources } from 'librechat-data-provider';
 import type { IAgent, IAclEntry, IMongoFile, IUser, ActionQuery, CacheStore } from '~/types';
 import type { AuthorOrderRecord, AuthorOversizeRecord } from '~/utils/authorOrder';
@@ -1782,7 +1789,7 @@ export function createAgentMethods(
   ): Promise<IAgent | null> {
     const Agent = mongoose.models.Agent as Model<IAgent>;
     const { updatingUserId = null, forceVersion = false, skipVersioning = false } = options;
-    const mongoOptions = { new: true, upsert: false };
+    const mongoOptions = { returnDocument: 'after', upsert: false } satisfies QueryOptions;
     /** Set when the update would snapshot a version identical to the newest one. The write
      *  still lands; only the `versions` entry is dropped. */
     let suppressedVersionEntry = false;
@@ -2158,7 +2165,7 @@ export function createAgentMethods(
 
     const updatePullData = { $pullAll: pullAllOps };
     const agentAfterPull = (await Agent.findOneAndUpdate(searchParameter, updatePullData, {
-      new: true,
+      returnDocument: 'after',
     }).lean()) as IAgent | null;
 
     if (!agentAfterPull) {
@@ -3468,7 +3475,7 @@ export function createAgentMethods(
         await Agent.findOneAndUpdate(
           { ...searchParameter, _id: agent._id, updatedAt: originalRevision },
           revertUpdate,
-          { new: true },
+          { returnDocument: 'after' },
         ).lean<IAgent>(),
       async (agentAfterRevert, lostEnvironmentId) => {
         if (agentAfterRevert == null) {

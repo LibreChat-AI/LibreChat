@@ -1,5 +1,3 @@
-import type { ChannelReplyMapping, ChannelFeedbackVote } from 'librechat-data-provider';
-import type { ClientSession } from 'mongoose';
 import type { ChannelFeedbackLedger, ChannelFeedbackEventRecord } from '~/models/channelFeedback';
 import {
   CHANNEL_FEEDBACK_RECEIPT_RETENTION_MS,
@@ -9,127 +7,55 @@ import {
 } from './channelFeedbackProtocol';
 import { sameFeedbackSource, ChannelFeedbackAuthorityError } from './channelFeedbackScope';
 
-export interface FeedbackCheckpoint {
-  key: string;
-  revision: number;
-  mapping: ChannelReplyMapping;
-  ids: Set<string>;
-  slots: Map<string, ChannelFeedbackVote>;
-}
-const slotKey = (message: string, reaction: string) =>
-  JSON.stringify([message, channelFeedbackReactionIdentity(reaction)]);
-
-/** A transaction-local snapshot, never retained by the shared storage instance. */
-export function feedbackCheckpoint(record: ChannelFeedbackLedger): FeedbackCheckpoint {
-  if (record.votes.length > CHANNEL_FEEDBACK_VOTE_SLOTS_HARD_MAX)
-    throw new TypeError('Invalid feedback checkpoint footprint');
-  return {
-    key: record.key,
-    revision: record.revision,
-    mapping: { ...record.mapping },
-    ids: new Set(record.votes.map((vote) => vote.eventId)),
-    slots: new Map(
-      record.votes.map((vote) => [slotKey(vote.externalMessageKey, vote.reaction), { ...vote }]),
-    ),
-  };
+/** Both names Slack may use for one reaction. */
+function reactionNames(reaction: string): string[] {
+  const name = channelFeedbackReactionIdentity(reaction);
+  const alias = name.replace(/^thumbsup(?=::|$)/, '+1').replace(/^thumbsdown(?=::|$)/, '-1');
+  return [...new Set([name, alias])];
 }
 
-/** Only rows already classified as pinned can be superseded inline: this is bounded by vote slots. */
-export async function pinFeedbackCheckpoint(
-  mongoose: typeof import('mongoose'),
-  record: ChannelFeedbackLedger,
-  session: ClientSession,
-): Promise<void> {
-  const checkpoint = feedbackCheckpoint(record);
-  const model = mongoose.model<ChannelFeedbackEventRecord>('ChannelFeedbackEvent');
-  const filter = { tenantId: record.tenantId, ledgerKey: record.key, processed: true };
-  await model.updateMany(
-    { ...filter, eventId: { $in: [...checkpoint.ids] }, receiptExpiresAt: { $exists: true } },
-    { $unset: { receiptExpiresAt: '' } },
-    { session, timestamps: false },
-  );
-  await model.updateMany(
-    {
-      ...filter,
-      receiptExpiresAt: null,
-      eventId: { $nin: [...checkpoint.ids] },
-    },
-    { $set: { receiptExpiresAt: new Date(Date.now() + CHANNEL_FEEDBACK_RECEIPT_RETENTION_MS) } },
-    { session, timestamps: false },
-  );
-}
-
-async function expireReceipts(
-  mongoose: typeof import('mongoose'),
-  filter: object,
-  expiresAt: Date,
-  session: ClientSession,
-  set: { processed: true },
-): Promise<number> {
-  const model = mongoose.model<ChannelFeedbackEventRecord>('ChannelFeedbackEvent');
-  const first = await model.updateMany(
-    { ...filter, $or: [{ receiptExpiresAt: null }, { receiptExpiresAt: { $gt: expiresAt } }] },
-    { $set: { ...set, receiptExpiresAt: expiresAt } },
-    { session, timestamps: false },
-  );
-  const earlier = await model.updateMany(
-    { ...filter, receiptExpiresAt: { $lte: expiresAt } },
-    { $set: set },
-    { session, timestamps: false },
-  );
-  return first.modifiedCount + earlier.modifiedCount;
-}
-
-/** Checkpoint and receipt acknowledgement share one transaction and ledger serialization anchor. */
+/**
+ * Marks an event as processed. Its receipt is kept while its vote counts, and those of older votes
+ * with the same reaction expire. A vote that has been replaced never counts again, so this stays
+ * right when the ledger changes meanwhile, and every write can be repeated. The event itself comes
+ * last: until then the feedback worker repeats all of it.
+ */
 export async function acknowledgeFeedbackReceipt(
   mongoose: typeof import('mongoose'),
   record: ChannelFeedbackEventRecord,
-  checkpoint: FeedbackCheckpoint,
-  session: ClientSession,
 ): Promise<void> {
-  if (
-    record.tenantId !== record.mapping.tenantId ||
-    record.channelId !== record.mapping.channelId ||
-    checkpoint.key !== record.ledgerKey ||
-    !sameFeedbackSource(checkpoint.mapping, record.mapping)
-  )
+  const ledgers = mongoose.model<ChannelFeedbackLedger>('ChannelFeedback');
+  const events = mongoose.model<ChannelFeedbackEventRecord>('ChannelFeedbackEvent');
+  const { tenantId, channelId, eventId, digest, ledgerKey, event } = record;
+  if (tenantId !== record.mapping.tenantId || channelId !== record.mapping.channelId)
     throw new ChannelFeedbackAuthorityError();
-  const anchored = await mongoose
-    .model<ChannelFeedbackLedger>('ChannelFeedback')
-    .updateOne(
-      { tenantId: record.tenantId, key: checkpoint.key, revision: checkpoint.revision },
-      { $inc: { receiptEpoch: 1 } },
-      { session, timestamps: false },
-    );
-  if (!anchored.matchedCount) throw new Error('Feedback checkpoint changed before acknowledgement');
-  const filter = {
-    tenantId: record.tenantId,
-    channelId: record.channelId,
-    eventId: record.eventId,
-    digest: record.digest,
-  };
-  const model = mongoose.model<ChannelFeedbackEventRecord>('ChannelFeedbackEvent');
-  const current = checkpoint.slots.get(
-    slotKey(record.event.externalMessageKey, record.event.reaction),
+  const ledger = await ledgers.findOne({ tenantId, key: ledgerKey }).read('primary').lean();
+  if (!ledger || !sameFeedbackSource(ledger.mapping, record.mapping))
+    throw new ChannelFeedbackAuthorityError();
+  if (ledger.votes.length > CHANNEL_FEEDBACK_VOTE_SLOTS_HARD_MAX)
+    throw new TypeError('Invalid feedback checkpoint footprint');
+  const names = reactionNames(event.reaction);
+  const current = ledger.votes.find(
+    (vote) => vote.externalMessageKey === event.externalMessageKey && names.includes(vote.reaction),
   );
-  if (
-    !current ||
-    (current.eventId !== record.eventId && !isLaterChannelFeedbackEvent(current, record.event))
-  )
+  if (!current || (current.eventId !== eventId && !isLaterChannelFeedbackEvent(current, event)))
     throw new Error('Feedback acknowledgement precedes its canonical checkpoint');
-  if (current.eventId === record.eventId) {
-    await model.updateOne(
-      filter,
-      { $set: { processed: true }, $unset: { receiptExpiresAt: '' } },
-      { session },
-    );
-  } else {
-    await expireReceipts(
-      mongoose,
-      filter,
-      new Date(Date.now() + CHANNEL_FEEDBACK_RECEIPT_RETENTION_MS),
-      session,
-      { processed: true },
-    );
-  }
+  const { eventTimestampUs } = current;
+  // Also those not processed yet: their own acknowledgement may still see an older ledger.
+  await events.updateMany(
+    {
+      tenantId,
+      ledgerKey,
+      'event.externalMessageKey': event.externalMessageKey,
+      'event.reaction': { $in: names },
+      $or: [
+        { 'event.eventTimestampUs': { $lt: eventTimestampUs } },
+        { 'event.eventTimestampUs': eventTimestampUs, 'event.eventId': { $lt: current.eventId } },
+      ],
+      receiptExpiresAt: null,
+    },
+    { $set: { receiptExpiresAt: new Date(Date.now() + CHANNEL_FEEDBACK_RECEIPT_RETENTION_MS) } },
+    { timestamps: false },
+  );
+  await events.updateOne({ tenantId, channelId, eventId, digest }, { $set: { processed: true } });
 }

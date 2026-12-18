@@ -17,6 +17,7 @@ const {
   OPENID_EXPIRY_BUFFER_SECONDS,
   clearCloudFrontCookies,
   createLocalRefreshHandler,
+  createRefreshUserLookup,
   generateTwoFactorSetupToken,
   getValidOpenIDReuseCredential,
   isTokenRetired,
@@ -49,6 +50,7 @@ const {
   generateRefreshToken,
 } = require('~/models');
 const { exchangeOboToken } = require('~/server/services/OboTokenService');
+const accountIsBanned = require('~/cache/accountBan');
 const { getRefreshTokenBridge } = require('~/server/services/RefreshTokenBridge');
 const {
   recoverOpenIDRefreshBridge,
@@ -203,11 +205,15 @@ const resetPasswordController = createResetPasswordController({
   updateUser,
 });
 
+/** A banned account reads as missing on every refresh path. */
+const getRefreshUser = createRefreshUserLookup({ getUserById, isBanned: accountIsBanned });
+
 const refreshLocalSession = createLocalRefreshHandler({
   endpoint: azureEndpoint,
   getAppConfig,
   userProjection: AUTH_REFRESH_USER_PROJECTION,
   getUserById,
+  isBanned: accountIsBanned,
   findSession,
   generateToken,
   generateRefreshToken,
@@ -260,7 +266,7 @@ const refreshController = async (req, res) => {
             },
             async (sendAuthorized) => {
               const user = await runAsSystem(async () =>
-                getUserById(reuseUserId, AUTH_REFRESH_USER_PROJECTION),
+                getRefreshUser(reuseUserId, AUTH_REFRESH_USER_PROJECTION),
               );
               if (
                 !user ||
@@ -305,7 +311,7 @@ const refreshController = async (req, res) => {
       }
 
       const refreshUser = await runAsSystem(async () =>
-        getUserById(refreshUserId, AUTH_REFRESH_USER_PROJECTION),
+        getRefreshUser(refreshUserId, AUTH_REFRESH_USER_PROJECTION),
       );
       if (!refreshUser) {
         clearSessionHintCookie(res);
@@ -452,7 +458,7 @@ const refreshController = async (req, res) => {
         if (userId) {
           try {
             const bridgeUser = await runAsSystem(async () =>
-              getUserById(userId, AUTH_REFRESH_USER_PROJECTION),
+              getRefreshUser(userId, AUTH_REFRESH_USER_PROJECTION),
             );
             if (!bridgeUser) {
               clearSessionHintCookie(res);

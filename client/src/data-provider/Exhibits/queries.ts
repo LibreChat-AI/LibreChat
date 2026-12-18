@@ -3,10 +3,16 @@ import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-quer
 import type {
   TArtifact,
   TArtifactAddress,
+  TArtifactList,
   TArtifactView,
+  TArtifactListParams,
+  TArtifactVersionRef,
   TArtifactVersionList,
 } from 'librechat-data-provider';
 import { isArtifactGone } from './errors';
+
+/** A file as text. `bom`: the stored bytes begin with a byte order mark, which `text` leaves out. */
+export type TArtifactFileText = { text: string | null; bom: boolean };
 
 /** Going from the page inside the panel to the chat counts as coming back, so not each time. */
 const FRESH_MS = 5_000;
@@ -15,7 +21,7 @@ const FRESH_MS = 5_000;
  * Where a version can be seen. Asked again each time a version is opened, because access may have
  * ended, and never by itself: a new address loads the page again and loses what was done in it.
  */
-export const useArtifactAddressQuery = (id: string, version: number) => {
+export const useArtifactAddressQuery = (id: string, version: TArtifactVersionRef) => {
   const client = useQueryClient();
   return useQuery<TArtifactAddress>(
     [QueryKeys.artifactView, id, version],
@@ -79,12 +85,45 @@ export const useArtifactQuery = (id: string) => {
  * The artifact as it is now, for a person whose `version` is no longer kept. Loaded when they ask
  * for it. Each version has its own, so a failure is not shown again at another version.
  */
-export const useNewestArtifactQuery = (id: string, version: number) =>
+export const useNewestArtifactQuery = (id: string, version: TArtifactVersionRef) =>
   useQuery<TArtifactView>([QueryKeys.artifact, id, version], () => dataService.getArtifact(id), {
     enabled: false,
     retry: false,
     cacheTime: 0,
   });
+
+/** A page of the library. Changed last comes first, so an entry can move between two pages. */
+export const useArtifactsQuery = (params: Omit<TArtifactListParams, 'limit' | 'cursor'>) =>
+  useInfiniteQuery<TArtifactList>(
+    [QueryKeys.artifacts, params],
+    ({ pageParam }) =>
+      dataService.listArtifacts({
+        ...params,
+        ...(typeof pageParam === 'string' && { cursor: pageParam }),
+      }),
+    { keepPreviousData: true, getNextPageParam: ({ nextCursor }) => nextCursor ?? undefined },
+  );
+
+/**
+ * What there is to know about an artifact that the person may not see. An answer only for people
+ * who manage artifacts; for everybody else there is no such artifact.
+ */
+export const useManagedArtifactQuery = (id: string, enabled: boolean) =>
+  useQuery<TArtifactView | null>(
+    [QueryKeys.artifact, id, 'managed'],
+    async () => {
+      try {
+        const view = await dataService.getArtifact(id);
+        return view.version ? null : view;
+      } catch (error) {
+        if (isArtifactGone(error)) {
+          return null;
+        }
+        throw error;
+      }
+    },
+    { enabled, retry: false, cacheTime: 0 },
+  );
 
 /** Newest first. */
 export const useArtifactVersionsQuery = (id: string, enabled: boolean) => {
@@ -108,6 +147,7 @@ export const useArtifactVersionsQuery = (id: string, enabled: boolean) => {
 };
 
 /** Text as it was stored, or null for a file that is not text. */
+/** The text of a file, or `null` for one that is not text. The decoder drops a byte order mark. */
 function decode(content: ArrayBuffer): string | null {
   try {
     const text = new TextDecoder('utf-8', { fatal: true }).decode(content);
@@ -128,11 +168,14 @@ export const useArtifactFileQuery = (
   enabled: boolean,
 ) => {
   const client = useQueryClient();
-  return useQuery<{ text: string | null }>(
+  return useQuery<TArtifactFileText>(
     [QueryKeys.artifactFile, id, version, path],
     async () => {
       const content = await dataService.getArtifactFile(id, version, path);
-      return { text: decode(await content.arrayBuffer()) };
+      const bytes = await content.arrayBuffer();
+      const head = new Uint8Array(bytes, 0, Math.min(3, bytes.byteLength));
+      const bom = head[0] === 0xef && head[1] === 0xbb && head[2] === 0xbf;
+      return { text: decode(bytes), bom };
     },
     {
       enabled,

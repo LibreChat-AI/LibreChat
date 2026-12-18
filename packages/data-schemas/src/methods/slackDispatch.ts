@@ -3,7 +3,6 @@ import type { ChannelStorageConfig } from 'librechat-data-provider';
 import { getTenantId, SYSTEM_TENANT_ID } from '~/config/tenantContext';
 import { createChannelIdentityModel } from '~/models/channelIdentity';
 import { createSlackThreadRouteModel } from '~/models/slackRoute';
-import { withRequiredTransaction } from '~/utils/transactions';
 import { createChannelRunModel } from '~/models/channelRun';
 import { createChannelIndexGate } from './channelIndexes';
 import { activeStates } from './channelProtocol';
@@ -35,9 +34,7 @@ export function createSlackDispatchStorage(
     return id || undefined;
   };
   return {
-    async ready() {
-      await withRequiredTransaction(mongoose, async () => true, ensureIndexes);
-    },
+    ready: ensureIndexes,
     async discover(limit, now) {
       if (getTenantId() !== SYSTEM_TENANT_ID)
         throw new Error('Slack discovery requires system scope');

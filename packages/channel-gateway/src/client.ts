@@ -88,6 +88,15 @@ export class ChannelClient extends ServiceClient {
     if (!delivery.success) throw new Error('Invalid channel delivery policy');
     return { ...value, gateway: policy.data, delivery: delivery.data };
   }
+  /** Tells LibreChat once that this gateway finished starting, for the connection's admin page. */
+  async started(signal?: AbortSignal): Promise<void> {
+    await this.request(
+      `/api/channels/service/slack/${encodeURIComponent(this.config.CHANNEL_TENANT_ID)}/${encodeURIComponent(this.config.CHANNEL_ID)}/started`,
+      {},
+      signal,
+      true,
+    );
+  }
   async runs<T>(suffix: string, body: object, signal?: AbortSignal, empty?: T): Promise<T> {
     return this.request<T>(this.root + '/runs' + suffix, body, signal, empty);
   }

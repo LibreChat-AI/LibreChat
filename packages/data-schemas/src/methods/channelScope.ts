@@ -1,14 +1,13 @@
 import { createHash } from 'node:crypto';
-import type { ClientSession } from 'mongoose';
 import type { AgentChannelRecord } from '~/models/channel';
-import { isSlackWorkspaceActive, touchSlackWorkspace } from './slackWorkspaceScope';
-import { isChannelOwnerOpen, touchChannelOwnerAdmission } from './channelOwner';
 import { getTenantId, SYSTEM_TENANT_ID } from '~/config/tenantContext';
 import { createChannelIdentityModel } from '~/models/channelIdentity';
 import { createChannelScopeModel } from '~/models/channelScope';
+import { isSlackWorkspaceActive } from './slackWorkspaceScope';
 import { createSlackRouteModel } from '~/models/slackRoute';
 import { createAgentChannelModel } from '~/models/channel';
 import { slackIdentityFilter } from './channelProvider';
+import { isChannelOwnerOpen } from './channelOwner';
 import { restoreRoute } from './slackRouteScope';
 
 export function assertChannelTenant(tenantId: string | undefined): void {
@@ -46,22 +45,6 @@ export async function initializeChannelScope(
   }
 }
 
-/** Must share the transaction that inserts or mutates channel-owned private data. */
-export async function touchChannelScope(
-  mongoose: typeof import('mongoose'),
-  tenantId: string | undefined,
-  channelId: string,
-  session: ClientSession,
-): Promise<boolean> {
-  assertChannelTenant(tenantId);
-  const result = await createChannelScopeModel(mongoose).updateOne(
-    { _id: key(tenantId, channelId), closed: false },
-    { $inc: { revision: 1 } },
-    { session },
-  );
-  return result.matchedCount === 1;
-}
-
 export async function isChannelScopeClosed(
   mongoose: typeof import('mongoose'),
   tenantId: string | undefined,
@@ -94,7 +77,6 @@ type ChannelParent = Pick<
 async function findParent(
   mongoose: typeof import('mongoose'),
   authority: ChannelAuthority,
-  session?: ClientSession,
 ): Promise<ChannelParent | null> {
   return createAgentChannelModel(mongoose)
     .findOne({
@@ -113,7 +95,6 @@ async function findParent(
     })
     .select('createdBy tenantId credentialMode workspaceId slack')
     .read('primary')
-    .session(session ?? null)
     .lean();
 }
 
@@ -138,7 +119,6 @@ async function isPrincipalLinked(
   mongoose: typeof import('mongoose'),
   authority: ChannelAuthority,
   parent: ChannelParent,
-  session?: ClientSession,
 ): Promise<boolean> {
   const principal = authority.principal;
   if (!principal) return true;
@@ -163,34 +143,8 @@ async function isPrincipalLinked(
         'identity.teamId': authority.teamId,
         'identity.externalUserId': authority.externalUserId,
       })
-      .read('primary')
-      .session(session ?? null),
+      .read('primary'),
   );
-}
-
-/** Read canonical authority only after joining the same fence as every parent mutation. */
-export async function touchChannelAuthority(
-  mongoose: typeof import('mongoose'),
-  authority: ChannelAuthority,
-  session: ClientSession,
-): Promise<boolean> {
-  if (!(await touchChannelScope(mongoose, authority.tenantId, authority.channelId, session)))
-    return false;
-  const parent = await findParent(mongoose, authority, session);
-  if (
-    !parent ||
-    !(await touchChannelOwnerAdmission(
-      mongoose,
-      { userId: parent.createdBy, tenantId: parent.tenantId || undefined },
-      session,
-    ))
-  )
-    return false;
-  const installed = installation(parent, authority);
-  if (!installed) return false;
-  if (installed !== true && !(await touchSlackWorkspace(mongoose, installed, session)))
-    return false;
-  return isPrincipalLinked(mongoose, authority, parent, session);
 }
 
 /**
@@ -260,7 +214,7 @@ export async function retireAgentChannel(
           $unset: { encryptedBotToken: '', encryptedSigningSecret: '' },
         }),
       },
-      { new: true },
+      { returnDocument: 'after' },
     )
     .select('+encryptedBotToken +encryptedSigningSecret')
     .lean();

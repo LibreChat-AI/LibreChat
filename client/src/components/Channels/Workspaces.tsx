@@ -3,6 +3,7 @@ import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { MutationKeys, QueryKeys, dataService } from 'librechat-data-provider';
 import { Alert, Button, OGDialog, OGDialogTemplate, SlackIcon, Spinner } from '@librechat/client';
 import type { SlackWorkspace } from 'librechat-data-provider';
+import type { Tone } from './discord/Icon';
 import { watchOAuthSettlements } from '~/data-provider/PullRequest/signIn';
 import { ScrollSentinel, ErrorCard } from '~/components/ui';
 import { useSlackWorkspaces } from './useSlackWorkspaces';
@@ -15,6 +16,7 @@ import Apps from './Apps';
 
 function workspaceStatusLabel(workspace: SlackWorkspace, configured?: boolean) {
   if (workspace.status === 'disconnected') return 'com_ui_slack_workspaces_disconnected';
+  if (configured && workspace.missingScopes?.length) return 'com_ui_slack_workspaces_reinstall';
   if (configured) return 'com_ui_slack_workspaces_active';
   return 'com_ui_slack_workspaces_unavailable';
 }
@@ -269,12 +271,15 @@ function OwnedWorkspaces({ principalKey }: { principalKey: string }) {
   const workspaceRow = (workspace: SlackWorkspace) => {
     const disconnected = workspace.status === 'disconnected';
     const name = workspace.teamName;
+    let tone: Tone = activeTone;
+    if (disconnected) tone = 'neutral';
+    else if (workspace.missingScopes?.length) tone = 'warning';
     return (
       <Entry
         key={workspace.workspaceId}
         name={name}
         status={{
-          tone: disconnected ? 'neutral' : activeTone,
+          tone,
           label: localize(workspaceStatusLabel(workspace, first?.configured)),
         }}
         label={localize('com_ui_slack_manage_named', { 0: `${name} (${workspace.workspaceId})` })}
@@ -389,6 +394,15 @@ function OwnedWorkspaces({ principalKey }: { principalKey: string }) {
                     {localize(channelErrorLabel(retire.error, 'com_ui_slack_workspaces_error'))}
                   </Alert>
                 )}
+                {first?.configured &&
+                managed.status !== 'disconnected' &&
+                managed.missingScopes?.length ? (
+                  <Alert variant="warning">
+                    {localize('com_ui_slack_workspaces_reinstall_info', {
+                      0: managed.missingScopes.join(', '),
+                    })}
+                  </Alert>
+                ) : null}
                 {first?.configured && managed.status !== 'disconnected' && (
                   <BotManagers workspace={managed} principalKey={principalKey} disabled={busy} />
                 )}

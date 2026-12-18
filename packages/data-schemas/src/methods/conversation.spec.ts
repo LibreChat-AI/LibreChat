@@ -4136,7 +4136,7 @@ describe('Conversation Operations', () => {
       await Conversation.findOneAndUpdate(
         { conversationId: mockConversationData.conversationId, user: 'user123' },
         { $unset: { lastSeenAt: '' } },
-        { timestamps: false, new: true },
+        { timestamps: false, returnDocument: 'after' },
       );
       const { conversations } = await getConvosByCursor('user123');
       expect(conversations[0].isMarkedUnread).toBe(false);

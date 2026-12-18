@@ -1,7 +1,8 @@
 import type { AppConfig, ConversationRecord } from '@librechat/data-schemas';
 import type { TFile } from 'librechat-data-provider';
-import type { RequestBody, RequestUser, ServerRequest } from '~/types';
 import type { ResolvedChatProjectContext } from '../projects/context';
+import type { RequestBody, RequestUser } from '~/types';
+import type { TurnSource } from '~/agents/scope';
 
 /**
  * Runtime-only state required to initialize and execute an Agent run.
@@ -82,7 +83,7 @@ export function createAgentExecutionContext({
 
 /** Temporary adapter for request-backed Agent entry points. */
 export function createRequestAgentExecutionContext(
-  req: ServerRequest,
+  req: TurnSource,
   requestBody: RequestBody = req.body ?? {},
 ): AgentExecutionContext {
   const turnStartedAt = req.turnStartedAt ?? Date.now();

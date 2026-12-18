@@ -34,6 +34,9 @@ const statuses: Partial<Record<TArtifactErrorCode, number>> = {
   view_unavailable: 503,
 };
 
+/** Stands for the number of the newest version, which a link to the artifact does not know. */
+const LIVE = 'live';
+
 /** A wildcard parameter arrives as its decoded segments. */
 type ArtifactRequest = Request<Record<string, string | string[]>> & {
   user?: TokenRetirementSignals & {
@@ -187,7 +190,10 @@ export function createArtifactHandlers({
     list: handleInput(
       'List',
       (req) => parseList(req.query),
-      async (caller, _id, input) => ({ ok: true, value: await service.list(caller, input) }),
+      async (caller, _id, input) => ({
+        ok: true,
+        value: await service.list(caller, { ...input, withOwners: input.scope !== 'mine' }),
+      }),
     ),
     create: handleInput(
       'Create',
@@ -222,16 +228,23 @@ export function createArtifactHandlers({
     getVersion: handleNumber('Version', async (req, res, caller, number) => {
       send(res, await service.getVersion(caller, param(req, 'id'), number));
     }),
-    view: handleNumber('View', async (req, res, { user, config }, number) => {
+    view: handle('View', async (req, res, { user, config }) => {
+      const asked = param(req, 'number');
+      const number = asked === LIVE ? undefined : parseNumber(asked);
+      if (number === null) {
+        sendFailure(res, { code: 'not_found' });
+        return;
+      }
       const opened = await service.getVersion({ user, config }, param(req, 'id'), number);
       if (!opened.ok) {
         sendFailure(res, opened.error);
         return;
       }
       const { artifactId } = opened.value.artifact;
+      const version = opened.value.version.number;
       const { id: userId, tenantId } = user;
       const credentials = credentialsOf(req.user ?? {});
-      const link = links({ userId, credentials, artifactId, version: number, tenantId }, config);
+      const link = links({ userId, credentials, artifactId, version, tenantId }, config);
       if (!link) {
         sendFailure(res, { code: 'view_unavailable' });
         return;

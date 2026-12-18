@@ -9,7 +9,15 @@ import {
   isForcedTemporaryRetention,
   RetentionMode,
 } from 'librechat-data-provider';
-import type { ClientSession, DeleteResult, QueryFilter, Model, Types, UpdateQuery } from 'mongoose';
+import type {
+  ClientSession,
+  DeleteResult,
+  QueryFilter,
+  QueryOptions,
+  Model,
+  Types,
+  UpdateQuery,
+} from 'mongoose';
 import type { UserSubmittedMessageFieldPath } from 'librechat-data-provider';
 import type { SearchParams } from 'meilisearch';
 import type {
@@ -529,7 +537,7 @@ async function findOneAndMergeMessageProvenance(
         },
         {
           upsert: options.upsert && current == null,
-          new: true,
+          returnDocument: 'after',
           timestamps: options.materializing
             ? { createdAt: false }
             : getSaveTimestamps(options.timestamps, options.createdAtOnInsert),
@@ -1254,7 +1262,10 @@ type SteplessToolCallFallback = {
 export interface MessageDependencies extends FixedScheduleWrites {
   readPlaygroundHistory?: PlaygroundHistory['read'];
   readPlaygroundMessage?: PlaygroundHistory['readMessage'];
-  /** Private data-schemas port: only canonical turn saves participate in this transaction. */
+  /**
+   * The transactional finisher of earlier releases, kept so the mixed-version spec can play it;
+   * no production caller.
+   */
   saveSession?: ClientSession;
   /** Acknowledge message writes only once they survive a failover. */
   durable?: boolean;
@@ -1369,7 +1380,7 @@ export function createMessageMethods(
           }),
           {
             upsert: options.upsert,
-            new: true,
+            returnDocument: 'after',
             timestamps: options.materializing
               ? { createdAt: false }
               : getSaveTimestamps(options.timestamps, options.createdAtOnInsert),
@@ -1739,7 +1750,7 @@ export function createMessageMethods(
           },
           {
             upsert: !reservation,
-            new: true,
+            returnDocument: 'after',
             timestamps: false,
             includeResultMetadata: true,
             session: deps.saveSession,
@@ -2349,12 +2360,12 @@ export function createMessageMethods(
     };
     const claimWrite = claim && (() => claim({ user: userId, conversationId }));
     const settleOptions = {
-      new: true,
+      returnDocument: 'after',
       projection: { unfinished: 1 },
       ...(Object.keys(partPatch).length > 0 || disarmWakeup
         ? { arrayFilters: [partIdentityFilter] }
         : {}),
-    };
+    } satisfies QueryOptions;
     try {
       const Message = mongoose.models.Message as Model<IMessage>;
       /** A supplied claim is stamped BEFORE the settle write, on parts that
@@ -3005,7 +3016,7 @@ export function createMessageMethods(
            * aggregation-pipeline form this replaces. */
           { $set: { 'content.$[part].tool_call.backgroundTask.resultClaim': claimStamp } },
           {
-            new: true,
+            returnDocument: 'after',
             projection: { content: 1 },
             arrayFilters: [
               {
@@ -3130,7 +3141,7 @@ export function createMessageMethods(
       { user: userId, conversationId, messageId, content: { $type: 'array' } },
       { $unset: { 'content.$[part].tool_call.backgroundTask.resultClaim': 1 } },
       {
-        new: true,
+        returnDocument: 'after',
         projection: { content: 1 },
         arrayFilters: [
           {
@@ -3371,7 +3382,7 @@ export function createMessageMethods(
       const updated = await Message.findOneAndUpdate(
         { ...identity, ...currentFilter },
         { $set: { 'subagentTask.controlReceipts': next } },
-        { new: false, projection: { messageId: 1 } },
+        { returnDocument: 'before', projection: { messageId: 1 } },
       ).lean<{ messageId: string } | null>();
       if (updated != null) return true;
     }
@@ -3617,7 +3628,7 @@ export function createMessageMethods(
         ...claimable,
       },
       { $set: { 'subagentTask.resultClaim': claim } },
-      { new: true, projection },
+      { returnDocument: 'after', projection },
     ).lean<IMessage | null>();
     if (acquired != null) {
       return { status: 'acquired', message: acquired };

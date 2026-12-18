@@ -30,10 +30,11 @@ import type {
   ArtifactService,
   ArtifactServiceDeps,
 } from './service';
+import type { HasCapabilityFn } from '~/middleware/capabilities';
 import type { ArtifactStorageStrategy } from './store';
+import { createArtifactService, exhibitCapabilities } from './service';
 import { ContentFilterError } from '~/middleware/contentFilter';
 import { createArtifactHandlers } from './handlers';
-import { createArtifactService } from './service';
 import { createArtifactAccess } from './access';
 import { createArtifactStore } from './store';
 
@@ -104,23 +105,25 @@ beforeAll(async () => {
   grantPermission = jest.fn(({ principalId, resourceId, accessRoleId }) =>
     grant(principalId, resourceId, accessRoleId),
   );
+  const hasCapability: HasCapabilityFn = async ({ id }, capability) =>
+    capability === SystemCapabilities.MANAGE_ARTIFACTS && managers.has(id);
   service = createArtifactService({
     db,
+    hasCapability,
     grantPermission,
     logger: { error: errors },
     store: createArtifactStore({
       getFileStrategy: () => FileSources.local,
       getStrategyFunctions: () => disk,
     }),
-    check: createArtifactAccess({
-      db,
-      hasCapability: async ({ id }, capability) =>
-        capability === SystemCapabilities.MANAGE_ARTIFACTS && managers.has(id),
-    }),
+    check: createArtifactAccess({ db, hasCapability }),
   });
   const { requireEnabled, ...handlers } = createArtifactHandlers({
     logger: { error: errors },
-    links: () => null,
+    links: ({ artifactId, version }) => ({
+      url: `https://view.example/${artifactId}/${version}`,
+      expiresAt: new Date('2027-01-01'),
+    }),
     service,
   });
 
@@ -151,6 +154,7 @@ beforeAll(async () => {
   router.get('/:id/versions', on(handlers.listVersions));
   router.post('/:id/versions', on(handlers.publish));
   router.get('/:id/versions/:number', on(handlers.getVersion));
+  router.get('/:id/versions/:number/view', on(handlers.view));
   router.patch('/:id/versions/:number', on(handlers.label));
   router.post('/:id/versions/:number/report', on(handlers.report));
   router.get('/:id/versions/:number/files/*path', on(handlers.getFile));
@@ -196,6 +200,26 @@ async function create(user: string, body: object = page(), tenant?: string) {
   const detail: TArtifactDetail = response.body;
   return { ...detail, url: `/${detail.artifact.artifactId}` };
 }
+
+describe('what a signed-in client is told', () => {
+  it('gives the largest file in bytes with the library, and nothing without it', () => {
+    const on = (settings: object): AppConfig => ({
+      ...config,
+      exhibits: exhibitsConfigSchema.parse(settings),
+    });
+    expect(exhibitCapabilities(on({ enabled: true, fileSizeLimit: 0.5 }))).toEqual({
+      exhibitsEnabled: true,
+      exhibitsFileSizeLimit: 524_288,
+    });
+    expect(exhibitCapabilities(on({ enabled: true }))).toEqual({
+      exhibitsEnabled: true,
+      exhibitsFileSizeLimit: 2 * 1024 * 1024,
+    });
+    expect(exhibitCapabilities(on({ enabled: false, fileSizeLimit: 5 }))).toEqual({
+      exhibitsEnabled: false,
+    });
+  });
+});
 
 describe('life of an artifact', () => {
   it('creates, reads, renames, archives and deletes', async () => {
@@ -323,6 +347,54 @@ describe('lists', () => {
     expect((await call(owner, 'get', '?scope=shared')).body.data).toEqual([]);
   });
 
+  it('names who made what others shared, and says what everyone can see', async () => {
+    const [{ _id }, { _id: nameless }] = await mongoose.models.User.create([
+      { name: 'Ada', email: 'ada@example.com', provider: 'local', role: SystemRoles.USER },
+      { email: 'nameless@example.com', provider: 'local', role: SystemRoles.USER },
+    ]);
+    const [ada, reader] = [_id.toString(), newUser()];
+    const [first, second] = [await create(ada), await create(nameless.toString())];
+    await grant(reader, first.artifact._id, AccessRoleIds.ARTIFACT_VIEWER);
+    const role = await db.findRoleByIdentifier(AccessRoleIds.ARTIFACT_VIEWER);
+    await db.grantPermission(
+      PrincipalType.PUBLIC,
+      null,
+      ResourceType.ARTIFACT,
+      second.artifact._id,
+      role?.permBits ?? 0,
+    );
+    const { body } = await call(reader, 'get', '?scope=shared');
+    expect(body.data).toEqual([
+      { ...second.artifact, permissions: 1, everyone: true },
+      { ...first.artifact, permissions: 1, owner: 'Ada' },
+    ]);
+    expect(JSON.stringify(body)).not.toContain('example.com');
+    expect((await call(ada, 'get')).body.data).toEqual([first.artifact]);
+    expect((await call(ada, 'get', '?scope=all')).body.data).toEqual([
+      { ...second.artifact, permissions: 1, everyone: true },
+      first.artifact,
+    ]);
+  });
+
+  it('finds part of a title, taken literally, only in what the person may see', async () => {
+    const [user, other] = [newUser(), newUser()];
+    for (const title of ['Budget 2026', 'budget (draft)', 'Plan']) {
+      await create(user, { ...page(), title });
+    }
+    await create(other, { ...page(), title: 'Secret budget' });
+    const find = async (query: string, scope = 'mine') => {
+      const url = `?scope=${scope}&query=${encodeURIComponent(query)}`;
+      const { body } = await call(user, 'get', url);
+      return body.data.map(({ title }: { title: string }) => title);
+    };
+    expect(await find('BUDGET')).toEqual(['budget (draft)', 'Budget 2026']);
+    expect(await find('budget (')).toEqual(['budget (draft)']);
+    expect(await find('.*')).toEqual([]);
+    expect(await find('secret', 'shared')).toEqual([]);
+    expect(await find('  ')).toHaveLength(3);
+    expect((await call(user, 'get', `?query=${'x'.repeat(201)}`)).status).toBe(400);
+  });
+
   it('pages through everything once and refuses a cursor it did not give out', async () => {
     const user = newUser();
     for (let i = 0; i < 5; i++) {
@@ -336,7 +408,7 @@ describe('lists', () => {
       cursor = body.nextCursor;
     }
     expect(titles).toEqual(['4', '3', '2', '1', '0']);
-    for (const query of ['?cursor=nonsense', '?limit=0', '?limit=x', '?scope=all']) {
+    for (const query of ['?cursor=nonsense', '?limit=0', '?limit=x', '?scope=every']) {
       const response = await call(user, 'get', query);
       expect(response.status).toBe(400);
       expect(response.body).toEqual({ error: { code: 'invalid_request' } });
@@ -355,6 +427,44 @@ describe('lists', () => {
   });
 });
 
+describe('the address of the newest version', () => {
+  const view = (user: string, url: string, number: string | number = 'live') =>
+    call(user, 'get', `${url}/versions/${number}/view`);
+
+  it('follows what is published, and names the version that it shows', async () => {
+    const user = newUser();
+    const { artifact, url } = await create(user);
+    const address = `https://view.example/${artifact.artifactId}`;
+    expect((await view(user, url)).body).toMatchObject({
+      artifact: { title: 'Report', currentVersion: 1 },
+      version: { number: 1 },
+      url: `${address}/1`,
+    });
+    await call(user, 'post', `${url}/versions`, { baseVersion: 1, files: [text('b.css')] });
+    const second = await view(user, url);
+    expect(second.body).toMatchObject({ version: { number: 2 }, url: `${address}/2` });
+    expect(second.headers['cache-control']).toBe('no-store');
+    expect((await view(user, url, 1)).body.url).toBe(`${address}/1`);
+  });
+
+  it('is there when the version was replaced between two reads', async () => {
+    const user = newUser();
+    const { url } = await create(user);
+    jest.spyOn(db, 'getArtifactVersion').mockResolvedValueOnce(null);
+    expect((await view(user, url)).body.version.number).toBe(1);
+  });
+
+  it('is only asked for by that name', async () => {
+    const user = newUser();
+    const { url } = await create(user);
+    for (const number of ['newest', '0', '-1', 'LIVE']) {
+      expect((await view(user, url, number)).body).toEqual(notFound);
+    }
+    expect((await view(user, url, 2)).body).toEqual({ error: { code: 'version_not_found' } });
+    expect((await call(user, 'get', `${url}/versions/live`)).body).toEqual(notFound);
+  });
+});
+
 const report = {
   renderId: 'one',
   status: 'errors',
@@ -369,6 +479,8 @@ describe('access', () => {
     ['versions', 'get', '/versions'],
     ['version', 'get', '/versions/1'],
     ['file', 'get', '/versions/1/files/index.html'],
+    ['view', 'get', '/versions/1/view'],
+    ['newest', 'get', '/versions/live/view'],
     ['report', 'post', '/versions/1/report', report],
     ['rename', 'patch', '', { expectedRevision: 1, title: 'Other' }],
     ['publish', 'post', '/versions', { baseVersion: 1, files: [text('b.css')] }],
@@ -378,7 +490,8 @@ describe('access', () => {
     ['delete', 'delete', ''],
   ];
   const all = (status: number) => Object.fromEntries(routes.map(([name]) => [name, status]));
-  const reads = { get: 200, versions: 200, version: 200, file: 200, report: 204 };
+  const looks = { view: 200, newest: 200 };
+  const reads = { get: 200, versions: 200, version: 200, file: 200, report: 204, ...looks };
   const life = { archive: 200, unarchive: 200, delete: 204 };
 
   it.each<[string, AccessRoleIds | 'manager' | null, Record<string, number>]>([
@@ -427,10 +540,40 @@ describe('access', () => {
     const manager = newUser();
     managers.add(manager);
     expect((await call(manager, 'get', url)).body).toEqual({
-      artifact: { ...artifact, permissions: 0 },
+      artifact: { ...artifact, permissions: 0, managed: true },
       version: null,
     });
+    await mongoose.models.User.create({
+      _id: artifact.author,
+      name: 'Ada',
+      email: 'ada@example.com',
+      provider: 'local',
+    });
+    expect((await call(manager, 'get', url)).body.owner).toBe('Ada');
     expect((await call(manager, 'get', '?scope=shared')).body.data).toEqual([]);
+  });
+
+  it('tells a manager who may also view an artifact that they can archive and delete it', async () => {
+    const owner = newUser();
+    const { artifact, url } = await create(owner);
+    const manager = newUser();
+    await grant(manager, artifact._id, AccessRoleIds.ARTIFACT_VIEWER);
+    const reader = newUser();
+    await grant(reader, artifact._id, AccessRoleIds.ARTIFACT_VIEWER);
+    managers.add(manager);
+    expect((await call(manager, 'get', url)).body.artifact.managed).toBe(true);
+    expect((await call(manager, 'get', '?scope=shared')).body.data[0].managed).toBe(true);
+    /** A grant that allows it already needs no mark, and a mere viewer gets none. */
+    for (const [who, query] of [
+      [owner, url],
+      [owner, '?scope=mine'],
+      [reader, url],
+      [reader, '?scope=shared'],
+    ] as const) {
+      const { body } = await call(who, 'get', query);
+      expect((body.artifact ?? body.data[0]).managed).toBeUndefined();
+    }
+    expect((await call(manager, 'delete', url)).status).toBeLessThan(300);
   });
 
   it('stops at an expired grant', async () => {

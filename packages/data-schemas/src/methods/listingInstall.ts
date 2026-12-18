@@ -423,7 +423,7 @@ export function createListingInstallMethods(
               ...(!dependencies && { dependencies: '' }),
             },
           },
-          { new: true },
+          { returnDocument: 'after' },
         )
         .lean<IInstall>();
       return (retried && toRecord(retried)) ?? (await getInstall(userId, listingId)) ?? existing;
@@ -451,7 +451,7 @@ export function createListingInstallMethods(
           dependencies
             ? { $set: { versionId, dependencies } }
             : { $set: { versionId }, $unset: { dependencies: '' } },
-          { new: true },
+          { returnDocument: 'after' },
         )
         .lean<IInstall>();
       return (updated && toRecord(updated)) ?? (await getInstall(userId, listingId)) ?? existing;
@@ -529,7 +529,7 @@ export function createListingInstallMethods(
             },
           }),
         },
-        { new: false },
+        { returnDocument: 'before' },
       )
       .lean<IInstall>();
     if (
@@ -735,7 +735,7 @@ export function createListingInstallMethods(
           attempts: { $lt: params.maxAttempts },
         },
         { $inc: { attempts: 1 } },
-        { new: true, sort: { updatedAt: 1 } },
+        { returnDocument: 'after', sort: { updatedAt: 1 } },
       )
       .lean<IInstall>();
     return row && toRecord(row);
@@ -772,7 +772,7 @@ export function createListingInstallMethods(
           updatedAt: { $lt: params.before },
         },
         { $set: { updatedAt: new Date() } },
-        { new: true, sort: { updatedAt: 1 } },
+        { returnDocument: 'after', sort: { updatedAt: 1 } },
       )
       .lean<IInstall>();
     return row && toRecord(row);

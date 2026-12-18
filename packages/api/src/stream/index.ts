@@ -112,7 +112,7 @@ export type { GenerationSettledSource, GenerationSettledWaitOptions } from './se
 
 export type { GenerationSettlementState } from './interfaces/IJobStore';
 
-export { buildGenerationStartedResponse, partialAssistantFields } from './metadata';
+export { ownsGeneration, partialAssistantFields, buildGenerationStartedResponse } from './metadata';
 
 export { createChatFinalization } from './chatFinalization';
 
@@ -124,3 +124,4 @@ export {
   projectAssistantPendingAction,
 } from './replay';
 export { createApiGenerationStorage } from './storage';
+export { canSendAttachment } from './delivery';

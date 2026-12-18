@@ -61,7 +61,7 @@ export function playgroundPublication(
           $set: { playgroundPublication: { ...ticket, until: expires(date), published: false } },
           $inc: { playgroundSequence: 1 },
         },
-        { new: true, timestamps: false },
+        { returnDocument: 'after', timestamps: false },
       ),
     )
       .select('+playgroundSequence')
@@ -91,7 +91,7 @@ export function playgroundPublication(
             'playgroundPublication.until': expires(date),
           },
         },
-        { new: true, timestamps: false },
+        { returnDocument: 'after', timestamps: false },
       ),
     )
       .select('+playgroundSequence')

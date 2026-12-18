@@ -356,7 +356,7 @@ export async function refreshChatProjectStatsForUser(
           lastConversationId: latestConversation?.conversationId ?? null,
         },
       },
-      { new: true },
+      { returnDocument: 'after' },
     ).lean<IChatProject>();
     if (updatedProject) {
       return updatedProject;
@@ -633,7 +633,7 @@ export function createChatProjectMethods(
           instructions: instructions === '' ? { $nin: ['', null] } : { $ne: instructions },
         },
         { $set: { ...update, instructions }, $inc: { contextRevision: 1 } },
-        { new: true, runValidators: true },
+        { returnDocument: 'after', runValidators: true },
       ).lean<IChatProject>();
       if (changed) {
         return changed;
@@ -649,7 +649,7 @@ export function createChatProjectMethods(
     const saved = await ChatProject.findOneAndUpdate(
       filter,
       { $set: update },
-      { new: true, runValidators: true },
+      { returnDocument: 'after', runValidators: true },
     ).lean<IChatProject>();
     return saved ?? (await conflictOrNull());
   }
@@ -804,7 +804,7 @@ export function createChatProjectMethods(
           ...(adder !== user && { $push: { contributed: { file_id: fileId, user: adder } } }),
           $inc: { contextRevision: 1 },
         },
-        { new: true, runValidators: true },
+        { returnDocument: 'after', runValidators: true },
       ).lean<IChatProject>();
       if (updated) {
         /** The project keeps the file for as long as it lives. Only an attach that won the slot
@@ -862,7 +862,7 @@ export function createChatProjectMethods(
         $pull: { file_ids: fileId, contributed: { file_id: fileId } },
         $inc: { contextRevision: 1 },
       },
-      { new: true },
+      { returnDocument: 'after' },
     ).lean<IChatProject>();
     return project ?? getOwnedChatProject(user, projectId);
   }
@@ -929,7 +929,7 @@ export function createChatProjectMethods(
     const updatedConversation = await Conversation.findOneAndUpdate(
       { user, conversationId },
       update,
-      { new: true },
+      { returnDocument: 'after' },
     ).lean<IConversation>();
 
     if (!updatedConversation) {

@@ -3,14 +3,13 @@ import { MongoMemoryReplSet, MongoMemoryServer } from 'mongodb-memory-server';
 import type { ChannelRunEnrollment, ChannelRunStorage } from './channelRun';
 import type { ChannelRunRecord } from '~/models/channelRun';
 import { closeResponseScopes, initializeResponseScopes, responseScopeKeys } from './responseScope';
-import { closeChannelScope, initializeChannelScope, touchChannelAuthority } from './channelScope';
 import { ChannelRunConflict, activeStates, laneKey, stopScopeKey } from './channelProtocol';
 import { createChannelRunModel, createChannelLaneModel } from '~/models/channelRun';
+import { closeChannelScope, initializeChannelScope } from './channelScope';
 import { createSlackWorkspaceModel } from '~/models/slackWorkspace';
 import { runAsSystem, tenantStorage } from '~/config/tenantContext';
 import { eraseChannelPersistenceForUser } from './channelErasure';
 import { createStoredResponseModel } from '~/models/response';
-import { prepareChannelOwnerAdmission } from './channelOwner';
 import { createChannelRunStorage } from './channelRun';
 import { interceptWrites } from './test-helpers';
 import { createModels } from '~/models';
@@ -317,31 +316,26 @@ const endings = {
 
 /** How a server without this change admits and claims: in one transaction each. */
 async function admitInTransaction(input: ChannelRunEnrollment): Promise<void> {
-  const owner = await prepareChannelOwnerAdmission(mongoose, {
-    userId: input.principal.userId,
-    tenantId,
-  });
+  const accounts = [input.principal.userId, users.creator].map(
+    (userId) => responseScopeKeys({ userId, tenantId }, '')[0],
+  );
+  await initializeResponseScopes(mongoose, accounts);
   await initializeChannelScope(mongoose, tenantId, channelId);
   await mongoose.connection.transaction(async (session) => {
-    const { actor } = input.admission;
-    const allowed =
-      (await owner(session)) &&
-      (await touchChannelAuthority(
-        mongoose,
-        {
-          ...input,
-          ...actor,
-          channelRevision: input.principal.channelRevision,
-          now: clock,
-        },
-        session,
-      ));
-    if (!allowed) throw new Error('Refused');
+    const bump = [{ closed: false }, { $inc: { revision: 1 } }, { session }] as const;
+    const channel = await mongoose.models.ChannelScope.updateOne(...bump);
+    const owners = await mongoose.models.ResponseScope.updateMany(
+      { _id: { $in: accounts }, ...bump[0] },
+      bump[1],
+      bump[2],
+    );
+    if (!channel.matchedCount || owners.matchedCount !== accounts.length)
+      throw new Error('Refused');
     const laneId = laneKey(input);
     const lane = await mongoose.models.ChannelLane.findOneAndUpdate(
       { tenantId, laneId },
       { $inc: { nextSequence: 1 }, $setOnInsert: { channelId, userId: input.principal.userId } },
-      { upsert: true, new: true, session },
+      { upsert: true, returnDocument: 'after', session },
     );
     const row = {
       ...input,
@@ -381,7 +375,7 @@ async function claimInTransaction(): Promise<ChannelRunRecord | null> {
         .findOneAndUpdate(
           { tenantId, runId, leaseEpoch },
           { $set: { leaseOwner: 'old', leaseExpiresAt: clock + LEASE }, $inc: { leaseEpoch: 1 } },
-          { new: true, session },
+          { returnDocument: 'after', session },
         )
         .lean();
     }

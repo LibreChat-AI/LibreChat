@@ -14,8 +14,8 @@ import type {
   UpdateQuery,
 } from 'mongoose';
 import type { CodeApprovalMode } from 'librechat-data-provider';
+import type { ClientSession, QueryOptions } from 'mongoose';
 import type { SearchParams } from 'meilisearch';
-import type { ClientSession } from 'mongoose';
 import type {
   IAgentEventActorCheckpoint,
   IAgentEventActorReconciliation,
@@ -871,7 +871,10 @@ export interface ConversationMethods extends ReturnType<typeof createChatPublica
 export interface ConversationMethodDeps
   extends Pick<MessageMethods, 'getMessages' | 'deleteMessages'>,
     FixedScheduleWrites {
-  /** Private data-schemas transaction for canonical response turn saves. */
+  /**
+   * The transactional finisher of earlier releases, kept so the mixed-version spec can play it;
+   * no production caller.
+   */
   saveSession?: ClientSession;
   /** Acknowledge the conversation write only once it survives a failover. */
   durable?: boolean;
@@ -957,7 +960,7 @@ export function createConversationMethods(
           $unset: { lastResponseIsManual: '' },
           $max: { updatedAt: stamp },
         },
-        { new: true, projection, timestamps: false },
+        { returnDocument: 'after', projection, timestamps: false },
       ).lean<Partial<IConversation> | null>();
       if (stamped) {
         return { stamp, conversation: stamped };
@@ -1277,7 +1280,7 @@ export function createConversationMethods(
         ...(input.invalidateHead === true ? { agentEventActor: { $exists: true } } : {}),
       },
       storeUpdate,
-      { new: false, timestamps: false },
+      { returnDocument: 'before', timestamps: false },
     )
       .select('_id')
       .lean<IConversation>();
@@ -1291,7 +1294,7 @@ export function createConversationMethods(
             agentEventActorSuspension: suspension,
           },
         },
-        { new: false, timestamps: false },
+        { returnDocument: 'before', timestamps: false },
       )
         .select('_id')
         .lean<IConversation>();
@@ -1347,7 +1350,7 @@ export function createConversationMethods(
           'agentEventActorSuspension.closedAt': 1,
         },
       },
-      { new: false, timestamps: false },
+      { returnDocument: 'before', timestamps: false },
     )
       .select('_id')
       .lean<IConversation>();
@@ -1406,7 +1409,7 @@ export function createConversationMethods(
           },
         },
       },
-      { new: false, timestamps: false },
+      { returnDocument: 'before', timestamps: false },
     )
       .select('_id')
       .lean<IConversation>();
@@ -1481,7 +1484,7 @@ export function createConversationMethods(
           },
         },
       },
-      { new: false, timestamps: false },
+      { returnDocument: 'before', timestamps: false },
     )
       .select('_id')
       .lean<IConversation>();
@@ -1683,7 +1686,7 @@ export function createConversationMethods(
             }),
         $unset: { 'agentEventActorReconciliations.$.error': 1 },
       },
-      { new: false, timestamps: false },
+      { returnDocument: 'before', timestamps: false },
     )
       .select('+agentEventActor +agentEventActorSuspension')
       .lean<IConversation>();
@@ -1725,7 +1728,7 @@ export function createConversationMethods(
             'agentEventActorSuspension.observedAt': new Date(),
           },
         },
-        { new: false, timestamps: false },
+        { returnDocument: 'before', timestamps: false },
       )
         .select('+agentEventActor +agentEventActorSuspension')
         .lean<IConversation>();
@@ -1807,7 +1810,7 @@ export function createConversationMethods(
           'agentEventActor.requiresColdStart': true,
         },
       },
-      { new: true, timestamps: false },
+      { returnDocument: 'after', timestamps: false },
     ).lean<IConversation>();
     if (openedWithHead != null) {
       return true;
@@ -1815,7 +1818,7 @@ export function createConversationMethods(
     const openedHeadless = await Conversation.findOneAndUpdate(
       { ...ownership, 'agentEventActor.generation': { $exists: false } },
       { $set: { agentEventActorLegacyTurn: legacyTurn } },
-      { new: true, timestamps: false },
+      { returnDocument: 'after', timestamps: false },
     ).lean<IConversation>();
     return openedHeadless != null;
   }
@@ -1847,7 +1850,7 @@ export function createConversationMethods(
         $unset: { agentEventActorLegacyTurn: 1 },
         $inc: { agentEventActorEpoch: 1 },
       },
-      { new: true, timestamps: false },
+      { returnDocument: 'after', timestamps: false },
     ).lean<IConversation>();
     return sealed != null;
   }
@@ -1935,7 +1938,7 @@ export function createConversationMethods(
           },
         },
         { $set: { 'agentEventActorReconciliations.$': input.reconciliation } },
-        { new: true, timestamps: false },
+        { returnDocument: 'after', timestamps: false },
       )
         .select('+agentEventActorReconciliations')
         .lean<IConversation>();
@@ -1956,7 +1959,7 @@ export function createConversationMethods(
         'agentEventActorReconciliations.invocationId': { $ne: input.reconciliation.invocationId },
       },
       { $push: { agentEventActorReconciliations: input.reconciliation } },
-      { new: true, timestamps: false },
+      { returnDocument: 'after', timestamps: false },
     )
       .select('+agentEventActorReconciliations')
       .lean<IConversation>();
@@ -2031,7 +2034,7 @@ export function createConversationMethods(
           },
           $unset: { 'agentEventActorReconciliations.$.error': 1 },
         },
-        { new: true, timestamps: false },
+        { returnDocument: 'after', timestamps: false },
       )
         .select('+agentEventActorReconciliations')
         .lean<IConversation>();
@@ -2087,7 +2090,7 @@ export function createConversationMethods(
       const abandoned = await Conversation.findOneAndUpdate(
         ownership,
         { $pull: { agentEventActorReconciliations: checkpointFilter } },
-        { new: true, timestamps: false },
+        { returnDocument: 'after', timestamps: false },
       )
         .select('+agentEventActorReconciliations')
         .lean<IConversation>();
@@ -2107,7 +2110,7 @@ export function createConversationMethods(
     const resolved = await Conversation.findOneAndUpdate(
       { ...ownership, agentEventActor: { $exists: true } },
       { $set: { ...retainedReceipt, 'agentEventActor.requiresColdStart': true } },
-      { new: true, timestamps: false },
+      { returnDocument: 'after', timestamps: false },
     )
       .select('+agentEventActorReconciliations')
       .lean<IConversation>();
@@ -2119,7 +2122,7 @@ export function createConversationMethods(
     const resolvedWithoutHead = await Conversation.findOneAndUpdate(
       { ...ownership, agentEventActor: { $exists: false } },
       { $set: retainedReceipt },
-      { new: true, timestamps: false },
+      { returnDocument: 'after', timestamps: false },
     )
       .select('+agentEventActorReconciliations')
       .lean<IConversation>();
@@ -2206,7 +2209,7 @@ export function createConversationMethods(
           : { $set: { 'agentEventActor.requiresColdStart': true } }),
         $pull: { agentEventActorReconciliations: lifecycle },
       },
-      { new: true, timestamps: false },
+      { returnDocument: 'after', timestamps: false },
     )
       .select('+agentEventActorReconciliations')
       .lean<IConversation>();
@@ -2221,7 +2224,7 @@ export function createConversationMethods(
           agentEventActorReconciliations: { $elemMatch: lifecycle },
         },
         { $pull: { agentEventActorReconciliations: lifecycle } },
-        { new: true, timestamps: false },
+        { returnDocument: 'after', timestamps: false },
       )
         .select('+agentEventActorReconciliations')
         .lean<IConversation>();
@@ -2401,7 +2404,12 @@ export function createConversationMethods(
             messages: [],
           },
         },
-        { new: true, upsert: true, includeResultMetadata: true, setDefaultsOnInsert: true },
+        {
+          returnDocument: 'after',
+          upsert: true,
+          includeResultMetadata: true,
+          setDefaultsOnInsert: true,
+        },
       ).select('+agentEventBinding')) as unknown as ConversationUpdateResult;
       if (result.value == null) {
         throw new Error('Unable to reserve the subagent thread.');
@@ -3021,7 +3029,7 @@ export function createConversationMethods(
           materializing = false,
         ) =>
           Conversation.findOneAndUpdate(where, update, {
-            new: true,
+            returnDocument: 'after',
             upsert: insert,
             includeResultMetadata: true,
             projection,
@@ -3574,7 +3582,7 @@ export function createConversationMethods(
       return await Conversation.findOneAndUpdate(
         { conversationId, user },
         { $set: { pinned } },
-        { new: true, timestamps: false },
+        { returnDocument: 'after', timestamps: false },
       ).lean<IConversation>();
     } catch (error) {
       logger.error('[setConvoPinned] Error updating pinned state', error);
@@ -3621,7 +3629,11 @@ export function createConversationMethods(
   ): Promise<FileExclusionResult> {
     try {
       const Conversation = mongoose.models.Conversation as Model<IConversation>;
-      const options = { new: true, timestamps: false, projection: 'excludedFiles' };
+      const options = {
+        returnDocument: 'after',
+        timestamps: false,
+        projection: 'excludedFiles',
+      } satisfies QueryOptions;
       if (!excluded) {
         const updated = await Conversation.findOneAndUpdate(
           { conversationId, user },
@@ -3687,7 +3699,7 @@ export function createConversationMethods(
       return await Conversation.findOneAndUpdate(
         { conversationId, user, ...scope },
         { $addToSet: { messages: new mongoose.Types.ObjectId(messageId) } },
-        { new: true, timestamps: false },
+        { returnDocument: 'after', timestamps: false },
       ).lean<IConversation>();
     } catch (error) {
       logger.error('[appendConvoMessageReference] Error appending the message reference', error);
@@ -3767,7 +3779,7 @@ export function createConversationMethods(
       Conversation.findOneAndUpdate(
         { user, conversationId, ...activeExpirationFilter<IConversation>() },
         { $inc: { laneGitSeq: 1 } },
-        { new: true, timestamps: false },
+        { returnDocument: 'after', timestamps: false },
       ),
     )
       .select('laneGitSeq')
@@ -4054,7 +4066,7 @@ export function createConversationMethods(
       Conversation.findOneAndUpdate(
         { user, conversationId },
         { $inc: { codeEnvironmentRevision: 1 } },
-        { new: true, timestamps: false },
+        { returnDocument: 'after', timestamps: false },
       ),
     )
       .select('conversationId codeEnvironmentMode codeWorkspaces +codeAttachmentEpoch')
@@ -4134,7 +4146,7 @@ export function createConversationMethods(
               },
               $inc: { codeEnvironmentRevision: 1, codeAttachmentEpoch: 1 },
             },
-        { new: true, timestamps: false },
+        { returnDocument: 'after', timestamps: false },
       ).lean<IConversation>();
     } catch (error) {
       logger.error('[replaceConvoCodeEnvironmentDecision] Error moving code environment', error);
@@ -5436,7 +5448,7 @@ export function createConversationMethods(
           $set: { lastResponseAt: new Date(), lastResponseIsManual: true, isMarkedUnread: true },
           $unset: { lastSeenAt: '', lastResponseMessageId: '' },
         },
-        { timestamps: false, new: true, projection },
+        { timestamps: false, returnDocument: 'after', projection },
       ).lean<
         Pick<
           IConversation,
@@ -5456,7 +5468,7 @@ export function createConversationMethods(
       const cleared = await Conversation.findOneAndUpdate(
         { conversationId, user },
         { $set: { isMarkedUnread: true }, $unset: { lastSeenAt: '' } },
-        { timestamps: false, new: true, projection },
+        { timestamps: false, returnDocument: 'after', projection },
       ).lean<
         Pick<
           IConversation,

@@ -4,6 +4,18 @@ import { composeResponseReasoning } from './projectionState';
 import { combineResponseAccounting } from './accounting';
 import { responseToolRound } from './types';
 
+/** The answer text of a Response: its assistant `output_text` items, joined as they stand. */
+export function responseOutputText(response: Pick<Response, 'output'>): string {
+  let text = '';
+  for (const item of response.output) {
+    if (item.type !== 'message' || item.role !== 'assistant') continue;
+    for (const content of item.content) {
+      if (content.type === 'output_text') text += content.text;
+    }
+  }
+  return text;
+}
+
 /** Restore tool state only; prior text/reasoning and item IDs remain immutable in the saved prefix. */
 export function seedResponseAggregator(aggregator: ResponseAggregator, previous: Response): void {
   for (const item of previous.output) {
