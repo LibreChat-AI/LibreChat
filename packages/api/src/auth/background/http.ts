@@ -30,10 +30,8 @@ export interface BackgroundSignInHttpDependencies {
   /** Where the identity provider returns to: the ordinary OpenID callback. */
   redirectUri: string;
   clientUrl: string;
-  /** Whether a key belongs to an integration, such as a channel, rather than to its owner. */
-  isBoundKey(keyId: string, userId: string): Promise<boolean>;
-  /** Whether a bound key runs for a channel in which every member acts as themselves. */
-  isPerUserKey(keyId: string, userId: string): Promise<boolean>;
+  /** Which kind of run a key starts; null where it must not carry its owner's stored sign-in. */
+  runOfKey(keyId: string, userId: string): Promise<BackgroundSignInRun | null>;
 }
 
 /** Express handlers. Each sits behind the authentication that fills the fields it reads. */
@@ -76,8 +74,7 @@ export function createBackgroundSignInHttp({
   signIn,
   clientUrl,
   redirectUri,
-  isBoundKey,
-  isPerUserKey,
+  runOfKey,
 }: BackgroundSignInHttpDependencies): BackgroundSignInHttp {
   /** Read per request: a deployment without OpenID need not have a usable address here. */
   const cookieOptions = () => ({ path: new URL(redirectUri).pathname });
@@ -109,22 +106,15 @@ export function createBackgroundSignInHttp({
     };
 
   /** Which kind of unattended run a request is; null when its user sent it, or sent a token. */
-  async function runOf(req: RunRequest): Promise<BackgroundSignInRun | null> {
-    if (req.user?.federatedTokens?.access_token) return null;
-    /** In a shared channel another person's message can run as the owner, so none gets a sign-in. */
-    const channelRun = async (keyId: string, userId: string) =>
-      (await isPerUserKey(keyId, userId)) ? 'channels' : null;
+  async function runOf(req: RunRequest, user: IUser): Promise<BackgroundSignInRun | null> {
+    if (user.federatedTokens?.access_token) return null;
     if (req.apiKeyId && !req.apiKeyBound) return 'apiKeys';
-    if (req.apiKeyId) {
-      if (!req.user || !(await signIn.isEnabled())) return null;
-      return channelRun(req.apiKeyId, toBackgroundSignInPrincipal(req.user).id);
-    }
     const record = getBackgroundResponseWorkerRecord(req);
-    if (record?.sourceKeyId) {
+    const keyId = req.apiKeyId ?? record?.sourceKeyId;
+    if (keyId) {
       /** Reading the key costs a query, so not while this is turned off. */
       if (!(await signIn.isEnabled())) return null;
-      const { sourceKeyId, userId } = record;
-      return (await isBoundKey(sourceKeyId, userId)) ? channelRun(sourceKeyId, userId) : 'apiKeys';
+      return runOfKey(keyId, record?.userId ?? toBackgroundSignInPrincipal(user).id);
     }
     if (isChannelMessage(req)) return 'channels';
     return isTriggered(req) ? 'automations' : null;
@@ -180,7 +170,7 @@ export function createBackgroundSignInHttp({
       try {
         const { user } = req;
         const worker = getBackgroundResponseWorkerRecord(req);
-        const run = user ? await runOf(req) : null;
+        const run = user ? await runOf(req, user) : null;
         if (!user || !run) return next();
         const principal = toBackgroundSignInPrincipal(user);
         /** A queued run is logged when a worker takes it up, not when it is accepted. */

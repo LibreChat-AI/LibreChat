@@ -1,6 +1,7 @@
 import express from 'express';
 import request from 'supertest';
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
+import type { BackgroundSignInRun } from 'librechat-data-provider';
 import type { IUser } from '@librechat/data-schemas';
 import { AGENT_QUEUED_TURN_SOURCE, captureChatTurnOrigin } from '~/agents/chat/origin';
 import { BackgroundSignInError, BackgroundSignInRequiredError } from './errors';
@@ -59,12 +60,10 @@ function setup(identity: Identity = { user: owner() }, body?: object) {
     recheck: jest.fn(),
     revoke: jest.fn(async () => undefined),
   };
-  const isBoundKey = jest.fn(async () => false);
-  const isPerUserKey = jest.fn(async () => true);
+  const runOfKey = jest.fn(async (): Promise<BackgroundSignInRun | null> => 'channels');
   const http = createBackgroundSignInHttp({
     signIn,
-    isBoundKey,
-    isPerUserKey,
+    runOfKey,
     redirectUri,
     clientUrl: 'https://chat.example.test/base/',
   });
@@ -91,7 +90,7 @@ function setup(identity: Identity = { user: owner() }, body?: object) {
   app.post('/run', as(http.attach), (_req, res) => {
     res.json({ ran: true, token: identity.user?.federatedTokens?.access_token });
   });
-  return { app, signIn, isBoundKey, isPerUserKey };
+  return { app, signIn, runOfKey };
 }
 
 describe('isReturnPath', () => {
@@ -217,20 +216,19 @@ describe('attaching the sign-in to a run', () => {
   });
 
   it.each(['accepted', 'taken up'])(
-    'gives a run of a shared channel no sign-in when it is %s',
+    'gives no sign-in to a run whose key must not carry one, when it is %s',
     async (stage) => {
       const queued = stage === 'taken up';
       if (queued) mockWorker.mockReturnValue({ sourceKeyId: 'key', userId: 'user-1' });
-      const { app, signIn, isBoundKey, isPerUserKey } = setup({
+      const { app, signIn, runOfKey } = setup({
         user: owner(),
         ...(!queued && { apiKeyId: 'key', apiKeyBound: true }),
       });
-      isBoundKey.mockResolvedValue(true);
-      isPerUserKey.mockResolvedValue(false);
+      runOfKey.mockResolvedValue(null);
 
       const { body } = await request(app).post('/run').expect(200);
       expect(body).toEqual({ ran: true });
-      expect(isPerUserKey).toHaveBeenCalledWith('key', 'user-1');
+      expect(runOfKey).toHaveBeenCalledWith('key', 'user-1');
       expect(signIn.source).not.toHaveBeenCalled();
     },
   );
@@ -243,18 +241,14 @@ describe('attaching the sign-in to a run', () => {
 
     mockWorker.mockReturnValue({ sourceKeyId: 'key', userId: 'user-1' });
     const taken = setup();
-    taken.isBoundKey.mockResolvedValue(true);
     await request(taken.app).post('/run').send(body);
     expect(taken.signIn.source).toHaveBeenCalledWith('channels', expect.anything(), 'used');
   });
 
-  it.each([
-    [true, 'channels'],
-    [false, 'apiKeys'],
-  ])('reads the key of a background worker (bound: %s)', async (bound, run) => {
-    const { app, signIn, isBoundKey } = setup();
+  it.each(['channels', 'apiKeys'] as const)('reads the key of a worker (%s)', async (run) => {
+    const { app, signIn, runOfKey } = setup();
     mockWorker.mockReturnValue({ sourceKeyId: 'key', userId: 'user-1' });
-    isBoundKey.mockResolvedValue(bound);
+    runOfKey.mockResolvedValue(run);
     await request(app).post('/run');
 
     expect(signIn.source).toHaveBeenCalledWith(run, expect.anything(), 'used');
@@ -325,12 +319,12 @@ describe('attaching the sign-in to a run', () => {
   });
 
   it('reads no key of a background worker while it is turned off', async () => {
-    const { app, signIn, isBoundKey } = setup();
+    const { app, signIn, runOfKey } = setup();
     mockWorker.mockReturnValue({ sourceKeyId: 'key', userId: 'user-1' });
     signIn.isEnabled.mockResolvedValue(false);
 
     expect((await request(app).post('/run')).body.ran).toBe(true);
-    expect(isBoundKey).not.toHaveBeenCalled();
+    expect(runOfKey).not.toHaveBeenCalled();
   });
 
   it('does not let a dispatcher take the refusal for its own credential', async () => {

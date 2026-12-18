@@ -125,12 +125,14 @@ describe('createBackgroundSignInHost', () => {
   it.each([
     ['per_user', 401],
     ['shared', 200],
-    ['unknown', 200],
+    ['deleted', 200],
+    ['expired key', 200],
   ])('looks for the sign-in of a %s channel only when it is per_user', async (mode, status) => {
-    const { host, methods } = setup(on);
+    const { host, methods } = setup({ ...on, runs: ['channels', 'apiKeys'] });
     methods.getAgentChannelMetadata.mockResolvedValue(
-      mode === 'unknown' ? null : { credentialMode: mode },
+      mode === 'deleted' ? null : { credentialMode: mode },
     );
+    if (mode === 'expired key') methods.getAgentApiKeyById.mockResolvedValue(null);
     const app = express();
     app.post(
       '/run',
@@ -147,7 +149,8 @@ describe('createBackgroundSignInHost', () => {
     );
 
     await request(app).post('/run').expect(status);
-    expect(methods.getAgentChannelMetadata).toHaveBeenCalledWith('channel');
+    if (mode !== 'expired key')
+      expect(methods.getAgentChannelMetadata).toHaveBeenCalledWith('channel');
     expect(methods.findToken).toHaveBeenCalledTimes(status === 401 ? 1 : 0);
   });
 

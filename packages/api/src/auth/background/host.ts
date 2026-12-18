@@ -133,14 +133,18 @@ export function createBackgroundSignInHost({
       signIn,
       clientUrl,
       redirectUri,
-      isBoundKey: async (keyId, userId) =>
-        (await methods.getAgentApiKeyById(keyId, userId))?.binding != null,
-      async isPerUserKey(keyId, userId) {
-        const binding = (await methods.getAgentApiKeyById(keyId, userId))?.binding;
-        if (binding?.kind !== 'channel_run') return false;
-        const [channelId] = binding.id.split('/');
+      /**
+       * In a shared channel another person's message can run as the owner, so only channels where
+       * every member acts as themselves count. Neither does a key that is gone by now.
+       */
+      async runOfKey(keyId, userId) {
+        const key = await methods.getAgentApiKeyById(keyId, userId);
+        if (!key) return null;
+        if (!key.binding) return 'apiKeys';
+        if (key.binding.kind !== 'channel_run') return null;
+        const [channelId] = key.binding.id.split('/');
         const channel = await methods.getAgentChannelMetadata(channelId);
-        return channel?.credentialMode === 'per_user';
+        return channel?.credentialMode === 'per_user' ? 'channels' : null;
       },
     }),
     require,

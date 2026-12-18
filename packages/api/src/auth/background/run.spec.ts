@@ -52,8 +52,7 @@ async function run(
       recheck: jest.fn(),
       revoke: jest.fn(),
     },
-    isBoundKey: async () => false,
-    isPerUserKey: async () => false,
+    runOfKey: async () => null,
     redirectUri: 'https://chat.example.test/oauth/openid/callback',
     clientUrl: 'https://chat.example.test',
   });
