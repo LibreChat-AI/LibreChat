@@ -21,17 +21,9 @@ const {
   createChatSdkFileSession,
   createArtifactChannel,
   getCodeApiAuthHeaders,
-  createScheduleUpstreamTokenProviderResolver,
-  initializeWithScheduledMCPBearer,
-  initializeWithAuthority,
-  retainScheduleMCPCompletion,
-  scheduleSubject,
-  subscriptionSubject,
-  keySubject,
-  getMCPRequestContext,
   hasEntityEmbeddings,
-  readChatTurnState,
   prepareChatRun,
+  runUnderGrant,
 } = require('@librechat/api');
 const { CacheKeys, EModelEndpoint, isEphemeralAgentId } = require('librechat-data-provider');
 const {
@@ -555,57 +547,27 @@ const initializeClientWithProvider = async ({
  * @param {import('@librechat/api').ScheduledMCPBearerHost} [dependencies.scheduledBearerHost]
  */
 function createInitializeClient(dependencies = {}) {
-  return async (params) => {
-    const upstreamTokenProviderResolver = createScheduleUpstreamTokenProviderResolver(
-      params.req,
-      dependencies.resolveUpstreamTokenProvider,
-      params.signal,
-      params.executionContext,
-    );
-    return initializeWithAuthority(
-      {
-        req: params.req,
-        signal: params.signal,
-        context: require('~/server/services/MCPRequestContext').getMCPRequestContext(params.req),
-        executionContext: params.executionContext,
-        restoredJob: params.scheduleJobIdentity,
-        approvedToolCalls: params.approvedToolCalls,
-      },
-      [
-        scheduleSubject(
-          () => require('~/server/services/Schedules/consent'),
-          (identity) =>
-            retainScheduleMCPCompletion(
-              identity,
-              {
-                streamId: readChatTurnState(params.req).streamId,
-                createdAt: params.jobCreatedAt,
-              },
-              GenerationJobManager.getJobStore(),
-            ),
-        ),
-        keySubject(() => require('~/server/services/ApiKeys/grants')),
-        subscriptionSubject(() => require('~/server/services/Events/subject')),
-      ],
-      () =>
-        initializeWithScheduledMCPBearer(
-          {
-            req: params.req,
-            context: getMCPRequestContext(params.req),
-            executionContext: params.executionContext,
-            host: dependencies.scheduledBearerHost,
-            signal: params.signal,
-            streamId: readChatTurnState(params.req).streamId,
-            jobCreatedAt: params.jobCreatedAt,
-            recordFailure: (input) =>
-              require('~/server/services/Schedules').recordMCPToolAuthFailure(input),
-            registerSettlement: (input) =>
-              require('~/server/services/Schedules').registerMCPSettlement(input),
-          },
-          () => initializeClientWithProvider({ ...params, upstreamTokenProviderResolver }),
-        ),
-    );
+  const grantDeps = {
+    hosts: {
+      schedule: () => require('~/server/services/Schedules/consent'),
+      key: () => require('~/server/services/ApiKeys/grants'),
+      subscription: () => require('~/server/services/Events/subject'),
+    },
+    getJobStore: () => GenerationJobManager.getJobStore(),
+    bearerHost: dependencies.scheduledBearerHost,
+    resolveTokenProvider: dependencies.resolveUpstreamTokenProvider,
+    recordFailure: (input) =>
+      require('~/server/services/Schedules').recordMCPToolAuthFailure(input),
+    registerSettlement: (input) =>
+      require('~/server/services/Schedules').registerMCPSettlement(input),
   };
+  return async (params) =>
+    runUnderGrant(
+      { ...params, restoredJob: params.scheduleJobIdentity },
+      grantDeps,
+      (upstreamTokenProviderResolver) =>
+        initializeClientWithProvider({ ...params, upstreamTokenProviderResolver }),
+    );
 }
 
 const initializeClient = createInitializeClient();
