@@ -2190,9 +2190,11 @@ describe('dynamic native session and Assistant thread titles', () => {
     expect(reviewCalls).toBe(1);
     expect(f.slackRequests.filter((r) => r.method === 'chat.postEphemeral')).toHaveLength(0);
 
-    // A definite retryable ephemeral failure (429) clears the key so the next tick retries cleanly.
-    const eligibleFetch = withRepeatableClaim(() =>
-      json({
+    // A rate-limited ephemeral failure (429) honors Retry-After cooldown before retrying.
+    let retryReviewCalls = 0;
+    const eligibleFetch = withRepeatableClaim(() => {
+      retryReviewCalls++;
+      return json({
         url: 'https://chat.example/review',
         actionId: 'act-retry',
         pendingAction: {
@@ -2210,8 +2212,8 @@ describe('dynamic native session and Assistant thread titles', () => {
             ],
           },
         },
-      }),
-    );
+      });
+    });
     f.hooks.advance = () => {
       f.state.state = 'requires_action';
       f.state.snapshot = {
@@ -2227,13 +2229,25 @@ describe('dynamic native session and Assistant thread titles', () => {
       if (method === 'chat.postEphemeral' && ephemeralAttempts++ === 0)
         return new Response(JSON.stringify({ ok: false, error: 'ratelimited' }), {
           status: 429,
-          headers: { 'Content-Type': 'application/json', 'Retry-After': '1' },
+          headers: { 'Content-Type': 'application/json', 'Retry-After': '30' },
         });
       return slackOK({ channel: 'C1', ts: '123.800' });
     };
     expect(await makeWorker(eligibleFetch).tick(new AbortController().signal)).toBe(true);
+    expect(ephemeralAttempts).toBe(1);
+    expect(retryReviewCalls).toBe(1);
+    const retryKey = [...sentApprovals.keys()].find((entry) => entry.endsWith(':act-retry'));
+    expect(retryKey).toBeDefined();
+    expect(sentApprovals.get(retryKey!)).toBeGreaterThan(Date.now() + 20_000);
+    // Still inside the 30s Retry-After window: neither /review nor Slack is hit again.
+    expect(await makeWorker(eligibleFetch).tick(new AbortController().signal)).toBe(true);
+    expect(ephemeralAttempts).toBe(1);
+    expect(retryReviewCalls).toBe(1);
+    // Once the cooldown elapses, the next tick retries and suppresses further sends until expiry.
+    sentApprovals.set(retryKey!, Date.now() - 1);
     expect(await makeWorker(eligibleFetch).tick(new AbortController().signal)).toBe(true);
     expect(ephemeralAttempts).toBe(2);
+    expect(retryReviewCalls).toBe(2);
     expect(await makeWorker(eligibleFetch).tick(new AbortController().signal)).toBe(true);
     expect(ephemeralAttempts).toBe(2);
   });

@@ -1434,13 +1434,14 @@ export class ChannelWorker {
     const now = Date.now();
     if (!pending?.actionId || pending.kind !== 'tool_approval' || pending.expiresAt <= now) return;
     const key = `${bundle.channel.tenantId}:${run.channelId}:${run.runId}:${pending.actionId}`;
-    if (this.sentApprovals.has(key)) return;
-    const markHandled = () => {
+    const suppressUntil = this.sentApprovals.get(key);
+    if (suppressUntil != null && suppressUntil > now) return;
+    const markHandled = (until: number = pending.expiresAt) => {
       const current = Date.now();
       for (const [entry, expiresAt] of this.sentApprovals) {
         if (expiresAt <= current) this.sentApprovals.delete(entry);
       }
-      if (this.sentApprovals.size >= MAX_PROACTIVE_APPROVAL_CARDS) {
+      if (!this.sentApprovals.has(key) && this.sentApprovals.size >= MAX_PROACTIVE_APPROVAL_CARDS) {
         let soonestKey: string | undefined;
         let soonestExpiry = Number.POSITIVE_INFINITY;
         for (const [entry, expiresAt] of this.sentApprovals) {
@@ -1451,17 +1452,16 @@ export class ChannelWorker {
         }
         if (soonestKey) this.sentApprovals.delete(soonestKey);
       }
-      this.sentApprovals.set(key, pending.expiresAt);
+      this.sentApprovals.set(key, Math.min(pending.expiresAt, until));
     };
     const target = address(run);
-    const limited = AbortSignal.any([signal, AbortSignal.timeout(3000)]);
     try {
       const review = await this.client.review(
         run.runId,
         run.admission.actor,
         run.revision,
         target.channel,
-        limited,
+        signal,
       );
       if (review.actionId !== pending.actionId) return;
       if (
@@ -1500,11 +1500,13 @@ export class ChannelWorker {
             thread_ts: target.thread_ts,
             ...card,
           },
-          limited,
+          signal,
         );
       } catch (error) {
-        if (error instanceof SlackWriteError && error.outcome === 'retryable')
-          this.sentApprovals.delete(key);
+        if (error instanceof SlackWriteError && error.outcome === 'retryable') {
+          if (error.retryAfterMs > 0) markHandled(Date.now() + error.retryAfterMs);
+          else this.sentApprovals.delete(key);
+        }
         throw error;
       }
     } catch {
