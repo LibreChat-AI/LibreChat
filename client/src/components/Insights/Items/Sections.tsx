@@ -8,6 +8,7 @@ import type {
   TInsightsParams,
   UsagePeriod,
 } from 'librechat-data-provider';
+import type { ReactElement } from 'react';
 import type { TranslationKeys } from '~/hooks';
 import { useAuthContext, useLocalize } from '~/hooks';
 import { definitions, Metric } from './Item';
@@ -24,6 +25,7 @@ const labels: Record<UsageKind, TranslationKeys> = {
 };
 
 type Props = {
+  fallback: ReactElement | null;
   range: TInsightsResponse['range'];
   period: TInsightsParams['range'];
   locale: string;
@@ -31,7 +33,7 @@ type Props = {
 
 const day = 86400000;
 
-export default function Sections({ range, period, locale }: Props) {
+export default function Sections({ range, period, locale, fallback }: Props) {
   const localize = useLocalize();
   const { user } = useAuthContext();
   const end = Date.parse(range.to);
@@ -48,7 +50,7 @@ export default function Sections({ range, period, locale }: Props) {
     { enabled: !!user?.id && !expired, retry: false, cacheTime: 0, refetchOnMount: 'always' },
   );
   const status = query.error?.response?.status;
-  if (!user?.id || status === 401 || status === 403 || status === 404) return null;
+  if (!user?.id || status === 401 || status === 403 || status === 404) return fallback;
   if (expired) return <Quiet>{localize('com_ui_usage_expired')}</Quiet>;
   if (query.isError) {
     return (

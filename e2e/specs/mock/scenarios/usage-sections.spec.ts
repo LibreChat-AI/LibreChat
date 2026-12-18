@@ -53,6 +53,10 @@ test('usage follows the dashboard period even without conversations @scenario:us
   const usage = page.getByRole('region', { name: 'Usage', exact: true });
   await expect(usage.getByText('Project notes').first()).toBeVisible();
   await expect(usage.getByText('59', { exact: true }).first()).toBeVisible();
-  await page.getByText('Last 30 days', { exact: true }).click();
+  await page.getByText(/^(Last 30 days|30d)$/).click();
   await expect(usage.getByText('214', { exact: true }).first()).toBeVisible();
+  await page.route('**/api/insights/usage/sections?*', (route) => route.fulfill({ status: 403 }));
+  await page.getByText(/^(Last 7 days|7d)$/).click();
+  await expect(page.getByText('No activity in this period')).toBeVisible();
+  await expect(usage).toHaveCount(0);
 });

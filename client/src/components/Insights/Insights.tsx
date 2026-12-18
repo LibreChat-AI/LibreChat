@@ -220,6 +220,18 @@ export default function Insights() {
     if (!data) {
       return null;
     }
+    /** Empty only when nothing happened in either window and nobody went quiet: a quiet
+     *  period still has its comparison and the people who stopped. */
+    const idle = (summary: TInsightsResponse['summary']) =>
+      summary.totalMessages === 0 && summary.totalConversations === 0;
+    const empty = idle(data.summary) && idle(data.previous) && data.churnedUsers.length === 0;
+    const fallback = empty ? (
+      <EmptyState
+        icon={BarChart3}
+        title={localize('com_insights_empty_period')}
+        description={localize('com_insights_empty_period_detail')}
+      />
+    ) : null;
     const usage =
       startup.data?.interface?.usageStats === true &&
       data.scope === 'all' &&
@@ -227,23 +239,13 @@ export default function Insights() {
       scopes.includes('all') &&
       !insights.isPreviousData &&
       !insights.isError ? (
-        <Sections range={data.range} period={params.range} locale={locale} />
+        <Sections fallback={fallback} range={data.range} period={params.range} locale={locale} />
       ) : null;
-    /** Empty only when nothing happened in either window and nobody went quiet: a quiet
-     *  period still has its comparison and the people who stopped. */
-    const idle = (summary: TInsightsResponse['summary']) =>
-      summary.totalMessages === 0 && summary.totalConversations === 0;
-    if (idle(data.summary) && idle(data.previous) && data.churnedUsers.length === 0) {
+    if (empty) {
       return (
         <>
           {refreshError}
-          {usage ?? (
-            <EmptyState
-              icon={BarChart3}
-              title={localize('com_insights_empty_period')}
-              description={localize('com_insights_empty_period_detail')}
-            />
-          )}
+          {usage ?? fallback}
         </>
       );
     }
