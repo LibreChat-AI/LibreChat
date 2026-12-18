@@ -14,9 +14,9 @@ import type {
   WorkspaceAttachmentDeps,
   WorkspaceAttachmentToolContext,
 } from '~/code/attachments';
-import type { CallerCapabilityProjectionSnapshot, ToolBatchLoader } from '~/protection/calculator';
 import type { ProvisionCallbackDeps } from '~/files/provision/callback';
 import type { ChatRunFileBindings } from '~/agents/files/binding';
+import type { ToolBatchLoader } from '~/protection/calculator';
 import type { RunFileToolContext } from '~/agents/files/host';
 import type { InitializedAgent } from '~/agents/initialize';
 import type { SubagentCodeRouting } from '~/code/targets';
@@ -40,13 +40,13 @@ type GeneratedFileQueue = ReturnType<typeof createGeneratedFileQueue>;
 type BackgroundCompletion = NonNullable<ToolExecuteOptions['backgroundToolCompletion']>;
 
 /** One tool batch the SDK asks the host to load, with the context resolved for it. */
-export interface ChatToolLoad<TToolContext extends ChatToolContext> {
-  ctx: Partial<TToolContext>;
+export interface ChatToolLoad {
+  ctx: Partial<ChatToolContext>;
   toolNames: string[];
   agentId?: string;
   signal: AbortSignal;
   requestBody: unknown;
-  callerCapabilityProjection?: CallerCapabilityProjectionSnapshot;
+  callerCapabilityProjection?: Parameters<ToolBatchLoader>[3];
   runFileCodeExecutionContext: ReturnType<ChatRunFileBindings['getCodeExecutionContext']>;
 }
 
@@ -76,11 +76,11 @@ export interface ChatToolsRun<TToolContext extends ChatToolContext> {
 /** What `api/` binds: its CommonJS services, and the two fields `request.js` writes after setup. */
 export interface ChatToolsDeps<TToolContext extends ChatToolContext> {
   createArtifactToolEnd: (queueGeneratedFile: GeneratedFileQueue) => ToolEndCallback;
-  loadForExecution: (load: ChatToolLoad<TToolContext>) => ReturnType<ToolBatchLoader>;
+  loadForExecution: (load: ChatToolLoad) => ReturnType<ToolBatchLoader>;
   /** Narrows a loaded batch to what the executing agent may run (`skillDeps.js`). */
   enrichLoaded: (input: {
     result: Awaited<ReturnType<ToolBatchLoader>>;
-    ctx: Partial<TToolContext>;
+    ctx: Partial<ChatToolContext>;
   }) => ReturnType<ToolBatchLoader> | Awaited<ReturnType<ToolBatchLoader>>;
   /** Read per tool end: the event actor's action recorder, bound after setup. */
   getActionObserver: () => ((data: ToolEndCallbackData) => void) | undefined;
@@ -243,6 +243,11 @@ export function createChatTools<TToolContext extends ChatToolContext>(
     string,
     Parameters<NonNullable<ToolExecuteOptions['onSkillResolved']>>[0]
   >();
+  const provisionFiles = deps.createProvisionFiles({
+    agentToolContexts,
+    resolvePrimaryAgentId: () => run.primaryConfig()?.id,
+    resolveExecutionContext: getRoutedToolContext,
+  });
   const toolExecuteOptions: ToolExecuteOptions = {
     scheduledMCPExecution: scheduleExecution(getMCPRequestContext(req)),
     runContext,
@@ -263,7 +268,7 @@ export function createChatTools<TToolContext extends ChatToolContext>(
       runSignal,
       executionContext,
     ) => {
-      const ctx: Partial<TToolContext> =
+      const ctx: Partial<ChatToolContext> =
         getRoutedToolContext(agentId, executionContext) ??
         requireRunFiles().getContext(agentId ?? '', executionContext) ??
         {};
@@ -321,11 +326,7 @@ export function createChatTools<TToolContext extends ChatToolContext>(
       }
     },
     ...deps.skillTools,
-    provisionFiles: deps.createProvisionFiles({
-      agentToolContexts,
-      resolvePrimaryAgentId: () => run.primaryConfig()?.id,
-      resolveExecutionContext: getRoutedToolContext,
-    }),
+    provisionFiles,
   };
 
   const primeAttachments = createWorkspaceAttachmentPrimer({
@@ -380,7 +381,7 @@ export function createChatTools<TToolContext extends ChatToolContext>(
     });
     runFileBindings = bindings;
     toolExecuteOptions.runFiles = bindings.session;
-    toolExecuteOptions.provisionFiles = bindings.wrapProvision(toolExecuteOptions.provisionFiles);
+    toolExecuteOptions.provisionFiles = bindings.wrapProvision(provisionFiles);
     await primeAttachments(agents, { signal });
     return { runFiles: bindings, eventChildActivity };
   };
