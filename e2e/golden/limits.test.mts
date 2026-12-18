@@ -21,13 +21,7 @@ function golden(name: string, run: (current: Case) => Promise<Seen>): void {
   record(harness, `limits/${name}`, run, { done: () => chat.idle() });
 }
 
-/** Sets what the owner has left; a user's first run would set it to the start balance. */
-async function balance(credits: number): Promise<void> {
-  const balances = harness.store.db.collection('balances');
-  const left = { $set: { tokenCredits: credits } };
-  const { matchedCount } = await balances.updateMany({}, left);
-  if (matchedCount === 0) throw new Error('The owner has no balance yet');
-}
+const balance = (credits: number) => harness.store.balance(credits);
 
 for (const { route, mode } of ENTRIES) {
   golden(`${route}-${mode}-empty-balance`, async (run) => {
