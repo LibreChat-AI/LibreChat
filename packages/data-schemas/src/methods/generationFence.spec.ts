@@ -237,6 +237,60 @@ describe('a fenced chat turn', () => {
     expect(await messages().countDocuments({ conversationId, expiredAt: { $ne: null } })).toBe(0);
   });
 
+  test('stores new rows with the same fields as a save without a fence', async () => {
+    const save = async (conversationId: string) => {
+      const ctx = { userId: scope.user };
+      await store.saveMessage(ctx, {
+        messageId: `${conversationId}-user`,
+        conversationId,
+        text: 'question',
+        isCreatedByUser: true,
+      });
+      await store.saveConvo(ctx, { conversationId, endpoint: 'agents', tags: ['kept'] });
+    };
+    const rows = async (conversationId: string) => ({
+      conversation: await conversations().findOne({ conversationId }),
+      message: await messages().findOne({ conversationId }),
+    });
+    /** Leaves out the values of one row and the bookkeeping: the fence's own field, Mongoose's
+     * version counter, and the search flag, which message saves leave to the search plugin. */
+    const fields = (row: Record<string, unknown> | null) => {
+      const own = ['_id', 'messageId', 'conversationId', 'createdAt', 'updatedAt', 'messages'];
+      const {
+        generationWriteEpoch: _epoch,
+        __v: _version,
+        _meiliIndex: _indexed,
+        expiredAt,
+        ...rest
+      } = row ?? {};
+      expect(expiredAt ?? null).toBeNull();
+      return Object.fromEntries(
+        Object.entries(rest).map(([key, value]) => [key, own.includes(key) ? 'own' : value]),
+      );
+    };
+
+    const unfenced = randomUUID();
+    const fenced = { user: scope.user, conversationId: randomUUID() };
+    await save(unfenced);
+    await withGenerationWrites(async () => {
+      bindGenerationWrites(fenced, 1);
+      expect(await fence.advance(fenced, 1)).toBe(true);
+      await save(fenced.conversationId);
+    });
+
+    const [plain, stored] = [await rows(unfenced), await rows(fenced.conversationId)];
+    expect(stored.conversation).toMatchObject({
+      title: 'New Chat',
+      isArchived: false,
+      chatProjectId: null,
+      tags: ['kept'],
+      files: [],
+    });
+    expect(stored.message).toMatchObject({ model: null, error: false, isCreatedByUser: true });
+    expect(fields(stored.conversation)).toEqual(fields(plain.conversation));
+    expect(fields(stored.message)).toEqual(fields(plain.message));
+  });
+
   test('a revoked predecessor writes nothing through the reservations it already holds', async () => {
     const conversationId = randomUUID();
     const lane = { user, conversationId };
