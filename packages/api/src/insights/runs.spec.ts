@@ -1,0 +1,51 @@
+import { runWithDetachedSubagentUsage } from '~/agents/subagentTaskContext';
+import { createAgentUsage } from './runs';
+
+function turn() {
+  const uses: { id: string; failed: boolean }[] = [];
+  const usage = createAgentUsage((id, failed) => uses.push({ id, failed }));
+  return { uses, usage };
+}
+
+it('counts active saved agents once through retries, handoffs and child calls', () => {
+  const { usage, uses } = turn();
+  const root = usage.callback('agent_root', false)!;
+  const handoff = usage.callback('agent_other____1', false)!;
+  const child = usage.callback('agent_child', true)!;
+  usage.callback('agent_unused', false);
+  root.handleChatModelStart({}, [], 'first');
+  root.handleLLMError(new Error(), 'first');
+  root.handleChatModelStart({}, [], 'retry');
+  root.handleLLMEnd({}, 'retry');
+  child.handleChatModelStart({}, [], 'child');
+  child.handleLLMEnd({}, 'child');
+  handoff.handleChatModelStart({}, [], 'next');
+  handoff.handleLLMError(new Error(), 'next');
+  expect(uses).toEqual([]);
+  usage.finish(true);
+  usage.finish(true);
+  expect(uses).toEqual([
+    { id: 'agent_root', failed: false },
+    { id: 'agent_child', failed: false },
+    { id: 'agent_other', failed: true },
+  ]);
+});
+
+it('skips ephemeral, summary and unstarted calls and settles detached failures separately', async () => {
+  const { usage, uses } = turn();
+  usage.callback('openAI', false)?.handleChatModelStart({}, [], 'ephemeral');
+  usage
+    .callback('agent_root', false)
+    ?.handleChatModelStart({}, [], 'summary', undefined, undefined, [], { summarization: true });
+  await expect(
+    runWithDetachedSubagentUsage([], async () => {
+      const child = usage.callback('agent_background', true)!;
+      child.handleChatModelStart({}, [], 'work');
+      child.handleLLMEnd({}, 'work');
+      usage.finish(true);
+      expect(uses).toEqual([]);
+      throw new Error('child failed after inference');
+    }),
+  ).rejects.toThrow('child failed');
+  expect(uses).toEqual([{ id: 'agent_background', failed: true }]);
+});
