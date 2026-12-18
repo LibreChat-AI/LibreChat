@@ -1138,7 +1138,7 @@ const initializeClientWithProvider = async ({
       primeAttachments,
     },
     {
-      initializeAgent: (params) => initializeAgent(params, agentDeps),
+      initializeAgent: (params) => initializeAgent({ ...params, req }, agentDeps),
       validateAgentModel: (agent) =>
         validateAgentModel({ config: appConfig, agent, getEndpointModels, reportViolation }),
       loadTools: (toolSignal) =>

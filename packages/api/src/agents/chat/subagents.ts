@@ -32,7 +32,7 @@ import type { SubagentThreadTaskStore } from '~/agents/subagentThreads';
 import type { CodeCapabilityConfigLoader } from '~/code/capabilities';
 import type { GraphSubagentHostConfig } from '~/agents/discovery';
 import type { LazySubagentAgent } from '~/agents/run';
-import type { ServerRequest } from '~/types';
+import type { TurnScope } from '~/agents/scope';
 import {
   createViewableSubagentLoader,
   createGraphMemberInitializer,
@@ -131,7 +131,7 @@ type SkillParams = Pick<
 export interface SubagentRun<TToolContext extends WorkspaceAttachmentToolContext>
   extends SharedAgentParams,
     SkillParams {
-  req: ServerRequest;
+  req: TurnScope;
   signal: AbortSignal;
   appConfig: AppConfig;
   enabledCapabilities: ReadonlySet<string>;
@@ -159,8 +159,8 @@ export interface SubagentRun<TToolContext extends WorkspaceAttachmentToolContext
 
 /** The app functions subagent setup calls. Setup binds the first three to the run. */
 export interface SubagentDeps<TToolContext extends WorkspaceAttachmentToolContext> {
-  /** `initializeAgent` with the app's database methods. */
-  initializeAgent: (params: InitializeAgentParams) => Promise<InitializedAgent>;
+  /** `initializeAgent` with the request and the app's database methods. */
+  initializeAgent: (params: Omit<InitializeAgentParams, 'req'>) => Promise<InitializedAgent>;
   /** `validateAgentModel` with the run's config and violation reporter. */
   validateAgentModel: (agent: Agent) => ReturnType<typeof validateModel>;
   /** The run's tool loader for a subagent, which defers its tools. */
@@ -177,7 +177,7 @@ export interface SubagentDeps<TToolContext extends WorkspaceAttachmentToolContex
   getAccessibleMcpServerNames: CreateLazyAgentHistoryResolverParams['getAccessibleMcpServerNames'];
   buildAgentToolContext: (input: { agent: Agent; config: InitializedAgent }) => TToolContext;
   createProvisionFilesCallback: (input: {
-    req: ServerRequest;
+    req: TurnScope;
     agentToolContexts: Map<string, TToolContext>;
   }) => Parameters<ReturnType<typeof createWorkspaceAttachmentPrimer>>[1] extends infer O
     ? O extends { provisionFiles?: infer P }
@@ -645,7 +645,6 @@ export async function prepareSubagents<TToolContext extends WorkspaceAttachmentT
       subagentCodeRouting.settle(
         placement,
         initializeAgent({
-          req,
           agent: routedAgent,
           loadTools: loadTools(context.signal),
           requestFiles,
@@ -823,7 +822,7 @@ export async function prepareSubagents<TToolContext extends WorkspaceAttachmentT
                 onCommit: () => publishSharedConfig(context),
               }),
             ...guardRoutableSubagent({
-              description: metadata.description ?? undefined,
+              description: metadata.description,
               codeWorkspaceUnavailable: metadata.codeWorkspaceUnavailable,
               subagentHostArgs: metadata.subagentHostArgs,
               resolve: async (context: SubagentResolveContext) => {
