@@ -1,0 +1,42 @@
+const mongoose = require('mongoose');
+const {
+  createSlackWorkspaceAdminHandlers,
+  createSlackWorkspaceSettingsReader,
+  createSlackWorkspaceAdminGuard,
+  createProxyAwareFetch,
+} = require('@librechat/api');
+const {
+  logger,
+  createSlackRouteStorage,
+  createSlackWorkspaceStorage,
+  createChannelIdentityStorage,
+} = require('@librechat/data-schemas');
+const { hasCapability } = require('~/server/middleware/roles/capabilities');
+const { getAppConfig } = require('./Config');
+const db = require('~/models');
+
+const storage = createSlackWorkspaceStorage(mongoose);
+const readSettings = createSlackWorkspaceSettingsReader({
+  storage,
+  readAppConfig: getAppConfig,
+  publicBaseUrl: process.env.DOMAIN_SERVER || 'http://localhost:3080',
+  clientBaseUrl: process.env.DOMAIN_CLIENT || process.env.DOMAIN_SERVER || 'http://localhost:3080',
+});
+const identities = createChannelIdentityStorage(mongoose);
+
+module.exports = createSlackWorkspaceAdminHandlers({
+  storage,
+  routes: createSlackRouteStorage(mongoose, async () => (await readSettings()).channels),
+  channels: db,
+  listLinks: (tenantId, userId) => identities.listChannelLinks(tenantId, userId),
+  getAgentName: db.getAgentName,
+  isPrincipalActive: db.isAgentTriggerPrincipalActive,
+  canManage: createSlackWorkspaceAdminGuard({
+    findUser: (id) => db.findUser({ _id: id }),
+    isPrincipalActive: db.isAgentTriggerPrincipalActive,
+    hasCapability,
+  }),
+  readSettings,
+  fetch: createProxyAwareFetch(),
+  logError: (metadata) => logger.error('[SlackWorkspaceAdmin] Operation failed', metadata),
+});

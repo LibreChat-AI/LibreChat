@@ -15,7 +15,7 @@ import {
   PermissionTypes,
   PrincipalType,
   channelConfigSchema,
-  SLACK_CHANNEL_BOT_SCOPES,
+  slackWorkspaceBotScopes,
 } from 'librechat-data-provider';
 import type { AppConfig, SlackWorkspaceStorage } from '@librechat/data-schemas';
 import type { SlackWorkspaceApp, SlackWorkspaceService } from './workspaces';
@@ -46,7 +46,7 @@ describe('Slack workspace installation', () => {
     access_token: 'xoxb-test-only-token',
     bot_user_id: 'U123',
     team: { id: 'T123', name: 'Test workspace' },
-    scope: SLACK_CHANNEL_BOT_SCOPES.join(','),
+    scope: slackWorkspaceBotScopes(false).join(','),
   };
   const reply = (body = grant) => new Response(JSON.stringify(body), { status: 200 });
   const browserCookie = (response: supertest.Response, name: string): string => {
@@ -319,7 +319,7 @@ describe('Slack workspace installation', () => {
   });
 
   describe('with native sessions', () => {
-    const sessionScopes = [...SLACK_CHANNEL_BOT_SCOPES, 'assistant:write'];
+    const sessionScopes = slackWorkspaceBotScopes(true);
     const requested = (url: string) => new URL(url).searchParams.get('scope')?.split(',');
     const installWithout = async () => {
       const { flow } = await start();
@@ -343,7 +343,7 @@ describe('Slack workspace installation', () => {
     };
 
     it('asks Slack for the agent scope only while they are on', async () => {
-      expect(requested((await start()).url)).toEqual([...SLACK_CHANNEL_BOT_SCOPES]);
+      expect(requested((await start()).url)).toEqual(slackWorkspaceBotScopes(false));
       app = { ...app!, nativeSessions: true };
       expect(requested((await start()).url)).toEqual(sessionScopes);
     });
@@ -367,7 +367,7 @@ describe('Slack workspace installation', () => {
     it('keeps an earlier installation without the agent scope working while they are off', async () => {
       const workspaceId = await installWithout();
       const workspace = await read(workspaceId);
-      expect(workspace).toMatchObject({ status: 'active', scopes: [...SLACK_CHANNEL_BOT_SCOPES] });
+      expect(workspace).toMatchObject({ status: 'active', scopes: slackWorkspaceBotScopes(false) });
       expect(workspace).not.toHaveProperty('missingScopes');
     });
 

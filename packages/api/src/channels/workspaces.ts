@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { createHash, randomBytes } from 'node:crypto';
 import { getTenantId, SYSTEM_TENANT_ID } from '@librechat/data-schemas';
-import { slackBotScopes, configureSlackAppSchema } from 'librechat-data-provider';
+import { slackWorkspaceBotScopes, configureSlackAppSchema } from 'librechat-data-provider';
 import type {
   ChannelConfig,
   SlackWorkspace,
@@ -113,7 +113,7 @@ export function resolveSlackWorkspaceApp(
 
 /** The scopes an installation needs under the current settings that Slack did not grant it. */
 export function missingSlackScopes(granted: readonly string[], nativeSessions: boolean): string[] {
-  return slackBotScopes(nativeSessions).filter((scope) => !granted.includes(scope));
+  return slackWorkspaceBotScopes(nativeSessions).filter((scope) => !granted.includes(scope));
 }
 
 export async function readSlackJSON(response: Response, limit: number): Promise<unknown> {
@@ -221,7 +221,7 @@ export function createSlackWorkspaceService(deps: {
       const url = new URL('https://slack.com/oauth/v2/authorize');
       url.searchParams.set('client_id', app.clientId);
       url.searchParams.set('redirect_uri', app.redirectUri);
-      url.searchParams.set('scope', slackBotScopes(app.nativeSessions).join(','));
+      url.searchParams.set('scope', slackWorkspaceBotScopes(app.nativeSessions).join(','));
       url.searchParams.set('state', state);
       if (current) url.searchParams.set('team', current.teamId);
       return {

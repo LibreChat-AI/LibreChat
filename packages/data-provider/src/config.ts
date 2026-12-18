@@ -7618,6 +7618,10 @@ export enum CacheKeys {
    * Key for Discord bot-token metadata reads (application, channel, guild, member), short TTL.
    */
   DISCORD_METADATA = 'DISCORD_METADATA',
+  /**
+   * Key for the Slack channel gateway's latest check-in, read by the workspace status.
+   */
+  SLACK_GATEWAY_PULSE = 'SLACK_GATEWAY_PULSE',
 }
 
 export const AUTH_USER_DOC_BY_ID_PREFIX = 'auth-user-doc-byid';

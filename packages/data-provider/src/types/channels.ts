@@ -20,6 +20,8 @@ export const SLACK_CHANNEL_BOT_SCOPES = [
   'groups:history',
   'users:read',
 ] as const;
+/** A shared workspace's routing picker lists public channels and the private ones the bot is in. */
+export const SLACK_WORKSPACE_PICKER_SCOPES = ['channels:read', 'groups:read'] as const;
 /** Slack's agent view needs this scope; it is requested only with native sessions. */
 export const SLACK_CHANNEL_SESSION_SCOPES = ['assistant:write'] as const;
 export const SLACK_CHANNEL_BOT_EVENTS = [
@@ -41,6 +43,11 @@ export function slackBotScopes(nativeSessions: boolean): string[] {
   return nativeSessions
     ? [...SLACK_CHANNEL_BOT_SCOPES, ...SLACK_CHANNEL_SESSION_SCOPES]
     : [...SLACK_CHANNEL_BOT_SCOPES];
+}
+
+/** The bot scopes a shared workspace installation needs: a dedicated app's, plus the picker's. */
+export function slackWorkspaceBotScopes(nativeSessions: boolean): string[] {
+  return [...slackBotScopes(nativeSessions), ...SLACK_WORKSPACE_PICKER_SCOPES];
 }
 
 /** The bot events a Slack app subscribes to under the deployment's native-sessions setting. */
@@ -141,6 +148,8 @@ export interface SlackWorkspace {
    * this installation was not granted. Reconnecting the workspace asks Slack for them.
    */
   missingScopes?: string[];
+  /** Only present in browser metadata: when the gateway last delivered an event from this team. */
+  lastEventAt?: string;
 }
 
 export interface SlackWorkspaceStatus {
@@ -154,6 +163,55 @@ export interface SlackWorkspaceDetail {
   configured: boolean;
   canManage: boolean;
   workspace: SlackWorkspace;
+  /** Whether a gateway checked in recently; only present for a configured deployment. */
+  gatewaySeen?: boolean;
+}
+
+/** A Slack channel the workspace bot can see, for the routing table's picker. */
+export interface SlackChannelOption {
+  id: string;
+  name: string;
+  private: boolean;
+  /** A route already sends this channel to an agent. */
+  routed: boolean;
+}
+export interface SlackChannelOptions {
+  channels: SlackChannelOption[];
+  /** Slack listed more channels than one request reads; narrow the search to find the rest. */
+  truncated?: boolean;
+}
+
+/** One row of a workspace's routing table; no externalChannelId is the workspace's default route. */
+export interface SlackWorkspaceRouteRow {
+  externalChannelId?: string;
+  /** Absent when the bot cannot read the channel, for example before a reconnect grants the scope. */
+  channelName?: string;
+  /** The agent connection that receives the channel. */
+  channelId: string;
+  agentId: string;
+  /** Only present when the requesting user has VIEW access to the agent. */
+  agentName?: string;
+  revision: string;
+}
+/** An agent connected to the workspace that the requesting user can view. */
+export interface SlackWorkspaceAgentOption {
+  channelId: string;
+  agentId: string;
+  name: string;
+}
+export interface SlackWorkspaceRoutes {
+  routes: SlackWorkspaceRouteRow[];
+  agents: SlackWorkspaceAgentOption[];
+  next?: string;
+}
+export interface AssignSlackWorkspaceRoute {
+  externalChannelId?: string;
+  channelId: string;
+  expectedRevision?: string;
+}
+export interface RemoveSlackWorkspaceRoute {
+  externalChannelId?: string;
+  expectedRevision: string;
 }
 
 export interface SlackWorkspaceRouteTarget {
