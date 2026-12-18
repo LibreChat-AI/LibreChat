@@ -4,7 +4,8 @@ const { logger } = require('@librechat/data-schemas');
 const {
   createAgent,
   updateAgent,
-  refreshS3Url,
+  refreshAgentS3AvatarUrl,
+  persistAgentWithCopiedS3Avatar,
   toCreatedAgent,
   sendAgentRefusal,
   checkAgentContent,
@@ -511,7 +512,9 @@ const getAgentHandler = async (req, res, expandProperties) => {
       try {
         agent.avatar = {
           ...agent.avatar,
-          filepath: await refreshS3Url(agent.avatar),
+          filepath:
+            (await refreshAgentS3AvatarUrl(agent.avatar, 3600, agent.id, req.user.tenantId)) ??
+            agent.avatar.filepath,
         };
       } catch (e) {
         logger.warn('[/Agents/:id] Failed to refresh S3 URL', e);
@@ -863,7 +866,16 @@ const duplicateAgentHandler = async (req, res) => {
 
     let newAgent;
     try {
-      newAgent = await db.createAgent(newAgentData);
+      newAgent = await persistAgentWithCopiedS3Avatar(
+        {
+          avatar: newAgentData.avatar,
+          sourceAgentId: id,
+          agentId: newAgentId,
+          userId,
+          tenantId: req.user.tenantId,
+        },
+        (avatar) => db.createAgent({ ...newAgentData, avatar }),
+      );
     } catch (error) {
       await db.deleteActions({ agentId: newAgentId, user: userId }).catch((cleanupError) => {
         logger.error(
@@ -1067,7 +1079,8 @@ const getListAgentsHandler = async (req, res) => {
       coverageLimit: avatarRefresh?.coverageLimit,
       maxAgents: avatarRefresh?.maxAgents,
       batchSize: avatarRefresh?.batchSize,
-      refreshS3Url,
+      refreshS3Url: (avatar, buffer, id) =>
+        refreshAgentS3AvatarUrl(avatar, buffer, id, req.user.tenantId),
       updateAgent: db.updateAgentAvatar,
     });
 
