@@ -370,6 +370,7 @@ it('uses one policy snapshot and supplies the verified webhook credentials only 
     lifecycleReactions: true,
     signatureToleranceSeconds: 60,
     socketReconnectDelayMs: 100,
+    workerConcurrency: 16,
   });
   expect(result.body.delivery).toEqual({
     maxDeliveryParts: 1,
