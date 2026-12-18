@@ -159,7 +159,7 @@ export function buildAppHomeView(snapshot: SlackHomeSnapshot, appTitle = 'LibreC
       if (!agent.linked) tags.push('Links on first message');
       const headerLine = tags.length ? `${agent.name} (${tags.join(', ')})` : agent.name;
       const body = agent.description ? `${headerLine}\n${agent.description}` : headerLine;
-      const canSwitch = snapshot.agents.length > 1 && !agent.selected;
+      const canSwitch = !agent.selected;
       blocks.push({
         type: 'section',
         text: plain(body),
@@ -191,14 +191,15 @@ export function buildAppHomeView(snapshot: SlackHomeSnapshot, appTitle = 'LibreC
     });
   }
 
-  if (snapshot.agents.length > 1 && active && !active.isDefault) {
+  const hasDefault = snapshot.agents.some((agent) => agent.isDefault);
+  if (active && !active.isDefault) {
     blocks.push({
       type: 'actions',
       elements: [
         {
           type: 'button',
           action_id: HOME_ACTION_IDS.RESET_INLINE,
-          text: plain('Use workspace default', 75),
+          text: plain(hasDefault ? 'Use workspace default' : 'Clear selection', 75),
           value: 'reset',
         },
       ],
@@ -319,7 +320,8 @@ export function buildAgentPickerResponse(
   }
 
   const blocks: SlackBlocks = [{ type: 'section', text: plain(summary) }];
-  if (agents.length > 1) {
+  const hasDefault = agents.some((agent) => agent.isDefault);
+  if (agents.length > 1 || !selected) {
     const options = selectOptions(agents);
     const initial = selected ? options.find((opt) => opt.value === selected.channelId) : undefined;
     blocks.push({
@@ -337,7 +339,7 @@ export function buildAgentPickerResponse(
               {
                 type: 'button' as const,
                 action_id: HOME_ACTION_IDS.RESET_INLINE,
-                text: plain('Use default', 75),
+                text: plain(hasDefault ? 'Use default' : 'Clear selection', 75),
                 value: 'reset',
               },
             ]
