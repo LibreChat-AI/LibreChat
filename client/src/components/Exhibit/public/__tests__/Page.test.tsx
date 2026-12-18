@@ -15,10 +15,13 @@ jest.mock('librechat-data-provider', () => {
   return { ...actual, dataService: { ...actual.dataService, ...replaced } };
 });
 let mockFrame: FrameProps | undefined;
+let mockLayer: HTMLElement | undefined;
 jest.mock('../../Frame', () => ({
   __esModule: true,
-  default: (props: FrameProps) => {
+  default: function MockFrame(props: FrameProps) {
+    const { usePortalContainer } = jest.requireActual('@librechat/client');
     mockFrame = props;
+    mockLayer = usePortalContainer();
     return <div data-testid="frame">{props.url}</div>;
   },
 }));
@@ -60,6 +63,7 @@ const meta = (name: string) => document.head.querySelector(`meta[name="${name}"]
 beforeEach(() => {
   jest.clearAllMocks();
   mockFrame = undefined;
+  mockLayer = undefined;
   open.mockResolvedValue(answer());
 });
 
@@ -78,6 +82,15 @@ it('shows the artifact under a bar that says who made it and that nobody checked
   unmount();
   expect(meta('robots')).toBeNull();
   expect(meta('referrer')).toBeNull();
+});
+
+it('opens the questions of the artifact inside the part that goes full screen', async () => {
+  visit();
+  const frame = await screen.findByTestId('frame');
+  await waitFor(() => expect(mockLayer).toBeInstanceOf(HTMLElement));
+  const box = frame.parentElement;
+  expect(box?.contains(mockLayer ?? null)).toBe(true);
+  expect(mockLayer).not.toBe(document.body);
 });
 
 it('sends nothing back about what the page found', async () => {

@@ -7,6 +7,7 @@ import { GenericGrantAccessDialog } from '~/components/Sharing';
 import PublicLink from '../public/Section';
 import Details from './Details';
 import Remove from './Remove';
+import Unlink from './Unlink';
 
 /** What the menu of an artifact asks about. */
 export default function Dialogs({
@@ -29,6 +30,9 @@ export default function Dialogs({
   }
   if (dialog === 'delete') {
     return <Remove artifact={artifact} onClose={onClose} triggerRef={triggerRef} />;
+  }
+  if (dialog === 'unlink') {
+    return <Unlink artifact={artifact} onClose={onClose} triggerRef={triggerRef} />;
   }
   return (
     <GenericGrantAccessDialog

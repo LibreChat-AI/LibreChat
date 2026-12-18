@@ -2,7 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import axios from 'axios';
 import { useParams } from 'react-router-dom';
 import { Maximize2, Minimize2 } from 'lucide-react';
-import { Button, Spinner } from '@librechat/client';
+import { Button, PortalProvider, Spinner } from '@librechat/client';
 import { usePublicArtifactQuery } from '~/data-provider/Exhibits';
 import { useGetStartupConfig } from '~/data-provider';
 import useLocalize from '~/hooks/useLocalize';
@@ -67,6 +67,7 @@ export default function PublicPage() {
   const { data: config } = useGetStartupConfig();
   const shown = usePublicArtifactQuery(linkId);
   const { box, isFull, toggle, isOffered } = useFullScreen();
+  const [layer, setLayer] = useState<HTMLDivElement | null>(null);
   usePrivatePage(localize('com_ui_exhibit_public_title'));
 
   const app = config?.appTitle || 'LibreChat';
@@ -122,13 +123,18 @@ export default function PublicPage() {
         )}
       </header>
       <div ref={box} className="bg-surface-primary flex min-h-0 flex-1 flex-col">
-        <Frame
-          title={data.title}
-          url={data.url}
-          expiresAt={Date.parse(data.expiresAt)}
-          onRenew={renew}
-          onFindings={ignore}
-        />
+        {/* In full screen only this element is shown: the question before a link opens has to
+            render inside it, not on the page behind. */}
+        <PortalProvider container={layer}>
+          <Frame
+            title={data.title}
+            url={data.url}
+            expiresAt={Date.parse(data.expiresAt)}
+            onRenew={renew}
+            onFindings={ignore}
+          />
+        </PortalProvider>
+        <div ref={setLayer} />
       </div>
     </main>
   );
