@@ -871,7 +871,10 @@ export interface ConversationMethods extends ReturnType<typeof createChatPublica
 export interface ConversationMethodDeps
   extends Pick<MessageMethods, 'getMessages' | 'deleteMessages'>,
     FixedScheduleWrites {
-  /** Private data-schemas transaction for canonical response turn saves. */
+  /**
+   * The transactional finisher of earlier releases, kept so the mixed-version spec can play it;
+   * no production caller.
+   */
   saveSession?: ClientSession;
   /** Acknowledge the conversation write only once it survives a failover. */
   durable?: boolean;

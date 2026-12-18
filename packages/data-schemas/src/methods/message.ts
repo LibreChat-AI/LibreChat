@@ -1262,7 +1262,10 @@ type SteplessToolCallFallback = {
 export interface MessageDependencies extends FixedScheduleWrites {
   readPlaygroundHistory?: PlaygroundHistory['read'];
   readPlaygroundMessage?: PlaygroundHistory['readMessage'];
-  /** Private data-schemas port: only canonical turn saves participate in this transaction. */
+  /**
+   * The transactional finisher of earlier releases, kept so the mixed-version spec can play it;
+   * no production caller.
+   */
   saveSession?: ClientSession;
   /** Acknowledge message writes only once they survive a failover. */
   durable?: boolean;
