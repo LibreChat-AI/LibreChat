@@ -5,6 +5,7 @@ import { FileSources } from 'librechat-data-provider';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import {
   UploadPartCommand,
+  CopyObjectCommand,
   PutObjectCommand,
   GetObjectCommand,
   CreateMultipartUploadCommand,
@@ -18,7 +19,7 @@ import type {
   GetObjectCommandInput,
   PutObjectCommandInput,
 } from '@aws-sdk/client-s3';
-import type { TFile } from 'librechat-data-provider';
+import type { AgentAvatar, TFile } from 'librechat-data-provider';
 import type {
   UploadFileParams,
   SaveBufferParams,
@@ -1095,26 +1096,81 @@ export async function refreshS3Url(fileObj: S3FileRef, bufferSeconds = 3600): Pr
   }
 }
 
-/** Signs only objects in the tenant's avatar namespace that were named for this agent.
- * The uploader can be an editor, so its user ID need not match the agent's author.
- */
+/** The uploader can be an editor, so its user ID need not match the agent's author. */
+function getAgentS3AvatarKey(filepath: string, agentId: string, tenantId?: string | null) {
+  const storageKey = extractKeyFromS3Url(filepath);
+  const key = parseS3Key(storageKey);
+  const prefix = `agent-${agentId}-avatar-`;
+  if (
+    key?.basePath !== AVATAR_BASE_PATH ||
+    (key.tenantId ?? null) !== (tenantId ?? null) ||
+    !key.fileName.startsWith(prefix)
+  ) {
+    return undefined;
+  }
+
+  const suffix = key.fileName.slice(prefix.length);
+  return /^\d+\.[a-z0-9]+$/i.test(suffix) ? { storageKey, key, suffix } : undefined;
+}
+
+/** Renews only an object in the tenant's avatar namespace that was named for this agent. */
 export async function refreshAgentS3AvatarUrl(
   avatar: S3FileRef,
   bufferSeconds: number,
   agentId: string,
   tenantId?: string | null,
 ): Promise<string | undefined> {
-  const storageKey = extractKeyFromS3Url(avatar.filepath);
-  const key = parseS3Key(storageKey);
-  const prefix = `agent-${agentId}-avatar-`;
-  if (
-    key?.basePath !== AVATAR_BASE_PATH ||
-    (key.tenantId ?? null) !== (tenantId ?? null) ||
-    !key.fileName.startsWith(prefix) ||
-    !/^\d+\.[a-z0-9]+$/i.test(key.fileName.slice(prefix.length))
-  ) {
-    return undefined;
-  }
+  const source = getAgentS3AvatarKey(avatar.filepath, agentId, tenantId);
+  return source
+    ? refreshS3Url({ ...avatar, storageKey: source.storageKey }, bufferSeconds)
+    : undefined;
+}
 
-  return refreshS3Url({ ...avatar, storageKey }, bufferSeconds);
+/** Copies a verified avatar so subsequent reads can renew it under the new agent's ID. */
+export async function copyAgentS3Avatar({
+  avatar,
+  sourceAgentId,
+  agentId,
+  userId,
+  tenantId,
+}: {
+  avatar?: AgentAvatar | null;
+  sourceAgentId: string;
+  agentId: string;
+  userId: string;
+  tenantId?: string | null;
+}): Promise<{ avatar?: AgentAvatar | null; discard?: () => Promise<void> }> {
+  if (avatar?.source !== FileSources.s3 || !avatar.filepath) return { avatar };
+
+  const source = getAgentS3AvatarKey(avatar.filepath, sourceAgentId, tenantId);
+  if (!source) return { avatar };
+  const s3 = initializeS3();
+  if (!s3) return { avatar };
+  const key = getS3Key({
+    ...source.key,
+    userId,
+    fileName: `agent-${agentId}-avatar-${source.suffix}`,
+  });
+  const discard = async () => {
+    try {
+      await s3.send(new DeleteObjectCommand({ Bucket: bucketName, Key: key }));
+    } catch (error) {
+      logger.warn(
+        '[copyAgentS3Avatar] Could not remove copied avatar',
+        getSafeErrorMetadata(error),
+      );
+    }
+  };
+  const copySource = [bucketName, ...source.storageKey.split('/')]
+    .map(encodeURIComponent)
+    .join('/');
+  try {
+    await s3.send(new CopyObjectCommand({ Bucket: bucketName, Key: key, CopySource: copySource }));
+    const filepath = await getS3URLForKey({ key });
+    return { avatar: { ...avatar, filepath }, discard };
+  } catch (error) {
+    await discard();
+    logger.warn('[copyAgentS3Avatar] Could not copy agent avatar', getSafeErrorMetadata(error));
+    return { avatar };
+  }
 }
