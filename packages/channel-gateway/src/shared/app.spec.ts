@@ -340,6 +340,17 @@ function parity(enabled: boolean | undefined) {
     ).toBe(200);
     expect(current.calls.some(({ path }) => path.endsWith('/runs'))).toBe(false);
   });
+  it('admits the text of a message sent with a file', async () => {
+    const event = {
+      ...envelope().event,
+      type: 'message',
+      channel_type: 'im',
+      subtype: 'file_share',
+      files: [{ id: 'F1' }],
+    };
+    expect((await send({ ...envelope(), event })).status).toBe(200);
+    expect(current.calls.some(({ path }) => path.endsWith('/runs'))).toBe(true);
+  });
   it('isolates callback tenants and validates each app with its own secret', async () => {
     const wrongTenant = await send(envelope(), true, 'org.b');
     expect(wrongTenant.status).toBe(503);
