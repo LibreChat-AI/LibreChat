@@ -1688,6 +1688,11 @@ describe('a stopped run keeps its output', () => {
       .post(`/api/agents/v1/responses/${id}/cancel`)
       .auth(f.credential.key, { type: 'bearer' })
       .send({});
+  /** The canceller can end the response first, and the worker announces the reply after that. */
+  const announced = async (f: Fixture) => {
+    while (!f.announceReply.mock.calls.length) await new Promise((next) => setTimeout(next, 10));
+    expect(f.announceReply).toHaveBeenCalledTimes(1);
+  };
   /** The messages of every conversation, in the order they were asked and answered. */
   const rows = () =>
     scoped(async () => mongoose.models.Message.find({}).sort({ createdAt: 1, _id: 1 }).lean());
@@ -1728,7 +1733,7 @@ describe('a stopped run keeps its output', () => {
       },
     ]);
     expect(saved[1].parentMessageId).toBe(saved[0].messageId);
-    expect(f.announceReply).toHaveBeenCalledTimes(1);
+    await announced(f);
     expect(f.errors).toEqual([]);
   });
 
@@ -1935,7 +1940,7 @@ describe('a stopped run keeps its output', () => {
 
     expect(body).toMatchObject({ status: 'cancelled', output: [cut('The whole answer')] });
     expect((await rows())[1]).toMatchObject({ text: 'The whole answer', unfinished: true });
-    expect(f.announceReply).toHaveBeenCalledTimes(1);
+    await announced(f);
   });
 
   it('still cancels when the output cannot be saved', async () => {

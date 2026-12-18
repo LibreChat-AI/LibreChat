@@ -804,7 +804,7 @@ export function createResponsePersistence(
   };
   return {
     /** `saved`: the questions and files of the turn are stored already, as after a pause. */
-    async prepare(result: Response, { saved = false } = {}): Promise<string> {
+    async prepare(result: Response, { saved = false }: { saved?: boolean } = {}): Promise<string> {
       const interfaceConfig = context.interfaceConfig;
       const isTemporary =
         isForcedTemporaryRetention(interfaceConfig?.retentionMode) || context.isTemporary;

@@ -24,6 +24,7 @@ import {
   pausedOutput,
   stoppedOutput,
   stoppedResponse,
+  withoutOpenCalls,
   responseOutputText,
   seedResponseAggregator,
   combineResponseSegments,
@@ -574,10 +575,9 @@ export function createResponseExecutionRuntime(
   async function saveStopped(prepareTurn?: (response: Response) => Promise<string>): Promise<void> {
     if (!admission || !live || !enrolledExecution) return;
     const pending = buildPendingBackgroundResponse(admission.record);
-    const { output } = composeResponse({
-      ...pending,
-      output: stoppedOutput(buildAggregatedOutput(live), finishedCalls),
-    });
+    const written = stoppedOutput(buildAggregatedOutput(live), finishedCalls);
+    // What was saved at a pause still has the call that the run paused for.
+    const output = withoutOpenCalls(composeResponse({ ...pending, output: written }).output);
     if (!output.length) return;
     // The local signal also ends for other reasons; only the job records a Stop.
     const job = await continuation.jobs?.getJob(admission.record.responseId);
