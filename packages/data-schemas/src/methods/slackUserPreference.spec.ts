@@ -40,6 +40,10 @@ describe('Slack user preference and App Home storage', () => {
     const channelModel = createAgentChannelModel(db);
     const prefModel = createSlackUserPreferenceModel(db);
 
+    const ownerId = '000000000000000000000001';
+    const user1 = '000000000000000000000002';
+    const user2 = '000000000000000000000003';
+
     await scoped('org-a', async () => {
       await workspaceModel.create({
         tenantId: 'org-a',
@@ -58,7 +62,7 @@ describe('Slack user preference and App Home storage', () => {
         channelId: 'ch-1',
         tenantId: 'org-a',
         agentId: 'agent-1',
-        createdBy: 'owner-1',
+        createdBy: ownerId,
         type: 'slack',
         status: 'active',
         credentialMode: 'per_user',
@@ -68,19 +72,19 @@ describe('Slack user preference and App Home storage', () => {
       });
 
       const key = { tenantId: 'org-a', workspaceId: 'ws-1', externalUserId: 'U1' };
-      expect(await prefs.set({ ...key, userId: 'user-1', channelId: 'ch-1', now: 1000 })).toBe(
+      expect(await prefs.set({ ...key, userId: user1, channelId: 'ch-1', now: 1000 })).toBe(
         'stored',
       );
       expect(await prefs.read(key)).toMatchObject({
-        userId: 'user-1',
+        userId: user1,
         channelId: 'ch-1',
         updatedAtMs: 1000,
       });
 
       // Channel retirement deletes preferences referencing that channel and blocks re-writes.
-      await retireAgentChannel(db, { tenantId: 'org-a', channelId: 'ch-1', createdBy: 'owner-1' });
+      await retireAgentChannel(db, { tenantId: 'org-a', channelId: 'ch-1', createdBy: ownerId });
       expect(await prefs.read(key)).toBeNull();
-      expect(await prefs.set({ ...key, userId: 'user-1', channelId: 'ch-1', now: 2000 })).toBe(
+      expect(await prefs.set({ ...key, userId: user1, channelId: 'ch-1', now: 2000 })).toBe(
         'closed',
       );
 
@@ -89,7 +93,7 @@ describe('Slack user preference and App Home storage', () => {
         channelId: 'ch-2',
         tenantId: 'org-a',
         agentId: 'agent-2',
-        createdBy: 'owner-1',
+        createdBy: ownerId,
         type: 'slack',
         status: 'active',
         credentialMode: 'per_user',
@@ -97,7 +101,7 @@ describe('Slack user preference and App Home storage', () => {
         workspaceId: 'ws-1',
         slack: { teamId: 'T1', appId: 'A1', botUserId: 'UBOT' },
       });
-      expect(await prefs.set({ ...key, userId: 'user-1', channelId: 'ch-2', now: 3000 })).toBe(
+      expect(await prefs.set({ ...key, userId: user1, channelId: 'ch-2', now: 3000 })).toBe(
         'stored',
       );
       expect(
@@ -105,16 +109,16 @@ describe('Slack user preference and App Home storage', () => {
           tenantId: 'org-a',
           workspaceId: 'ws-1',
           externalUserId: 'U2',
-          userId: 'user-2',
+          userId: user2,
           channelId: 'ch-2',
           now: 3000,
         }),
       ).toBe('stored');
 
-      await closeResponseScopes(db, { userId: 'user-1', tenantId: 'org-a' });
-      await eraseChannelPersistenceForUser(db, { userId: 'user-1', tenantId: 'org-a' });
+      await closeResponseScopes(db, { userId: user1, tenantId: 'org-a' });
+      await eraseChannelPersistenceForUser(db, { userId: user1, tenantId: 'org-a' });
       expect(await prefs.read(key)).toBeNull();
-      expect(await prefs.set({ ...key, userId: 'user-1', channelId: 'ch-2', now: 4000 })).toBe(
+      expect(await prefs.set({ ...key, userId: user1, channelId: 'ch-2', now: 4000 })).toBe(
         'closed',
       );
 
