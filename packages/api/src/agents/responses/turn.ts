@@ -1,10 +1,12 @@
 import type { ResponseStageInput, ResponsePersistenceDependencies } from './foreground';
 import type { ResponseExecutionRuntime } from './runtime';
+import type { ResponseFileWrites } from './files';
 import {
   createResponseTerminal,
   createResponsePersistence,
   stageResponseResult,
 } from './foreground';
+import { savedResponseFiles } from './files';
 
 type TurnSaved = Awaited<ReturnType<ReturnType<typeof createResponsePersistence>['saveOutput']>>;
 type TurnExecution = Parameters<ResponseExecutionRuntime['completeTurn']>[0]['execution'];
@@ -64,9 +66,12 @@ export async function stageResponseTurn(
     run: Parameters<ResponseExecutionRuntime['completeTurn']>[0]['run'];
     execution: Parameters<ResponseExecutionRuntime['completeTurn']>[0]['execution'];
     agents: Parameters<ResponseExecutionRuntime['completeTurn']>[0]['agents'];
+    /** The files that the run's tools are saving. */
+    fileWrites?: ResponseFileWrites;
   },
   deps: ResponsePersistenceDependencies,
 ): Promise<void> {
+  const { fileWrites } = input;
   const visibleOutputTokens = input.visibleOutputTokens ?? input.response.usage?.output_tokens ?? 0;
   const clientToolNames =
     input.clientToolNames ??
@@ -81,6 +86,9 @@ export async function stageResponseTurn(
       mcpIdentityRoots: input.mcpIdentityRoots ?? agents,
       clientToolNames,
       visibleOutputTokens: runtime.visibleOutputTokens(visibleOutputTokens),
+      ...(fileWrites && {
+        files: async () => runtime.composeFiles(await savedResponseFiles(fileWrites)),
+      }),
     },
     deps,
   );
