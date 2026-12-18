@@ -16,12 +16,15 @@ import { Chat } from './chat.mts';
  * Compares how long a chat run takes to start on two builds of the server.
  *
  *   npm run build:api   (in both checkouts)
- *   node e2e/golden/first.mts --before <checkout> [--runs 1000] [--block 10] [--warm 30] [--delays 0,5]
- *     [--scenes plain,setup,long] [--calibrate] [--out result.json]
+ *   node e2e/golden/first.mts --before <checkout> [--runs 1000] [--block 10] [--warm 30] [--rounds 5]
+ *     [--delays 0,5] [--scenes plain,setup,long] [--calibrate] [--out result.json]
  *
  * Not a test: it is read by hand, or by the manual "Golden first token" workflow. Two servers run
  * side by side on one database, one from `--before` and one from this checkout, and the runs
- * alternate between them in blocks, so that a slower machine slows both alike.
+ * alternate between them in blocks, so that a slower machine slows both alike. Both are started
+ * the same way, beside the server that sets each scene up, and both are replaced each round: one
+ * server process can be a few percent faster or slower than another of the same build, and
+ * fresh pairs average that out.
  *
  * Each run records two times from sending the message: until the model receives its request,
  * which is the part the server controls, and until the browser receives the first text.
@@ -45,6 +48,8 @@ const RUNS = Number(option('runs', '1000'));
 const BLOCK = Number(option('block', '10'));
 /** Runs per side before measuring, so neither server measures while it still compiles. */
 const WARM = Number(option('warm', '30'));
+/** Pairs of servers per scene, each started fresh, sharing the runs. */
+const ROUNDS = Number(option('rounds', '5'));
 const DELAYS = option('delays', '0,5').split(',').map(Number);
 const SCENES = option('scenes', 'plain,setup,long').split(',');
 const OUT = option('out', '');
@@ -312,43 +317,70 @@ function compare(scene: string, delayMs: number, samples: Record<Side['name'], S
   });
 }
 
+/** Starts one server per side, `first` first, and stops both however the round ends. */
+async function round(
+  harness: Harness,
+  delayMs: number,
+  roots: Record<Side['name'], string | undefined>,
+  first: Side['name'],
+  body: (sides: Side[]) => Promise<void>,
+): Promise<void> {
+  const started: Partial<Record<Side['name'], Awaited<ReturnType<Harness['beside']>>>> = {};
+  try {
+    for (const name of first === 'before'
+      ? (['before', 'after'] as const)
+      : (['after', 'before'] as const))
+      started[name] = await harness.beside({ queryMs: delayMs, root: roots[name] });
+    const { before, after } = started;
+    if (!before || !after) throw new Error('A server did not start');
+    await body([
+      { name: 'before', client: before.client },
+      { name: 'after', client: after.client },
+    ]);
+  } finally {
+    await Promise.all(Object.values(started).map(({ server }) => server.stop()));
+  }
+}
+
 async function measureScenes(delayMs: number, root: string, names: string[]): Promise<Row[]> {
   const harness = new Harness({ queryMs: delayMs });
   await harness.start();
   try {
-    const other = await harness.beside({ queryMs: delayMs, root });
-    try {
-      const sides: Side[] = [
-        { name: 'before', client: other.client },
-        { name: 'after', client: harness.client },
-      ];
-      const rows: Row[] = [];
-      for (const name of names) {
-        const { next, check } = await SCENE_BY_NAME[name](harness);
-        /** A few runs on each side first, which load what the first run of a server loads. */
-        for (const side of sides)
-          for (let warm = 0; warm < WARM; warm++) {
-            await measure(harness, side, await next());
-            check?.(harness.provider.attempts[harness.provider.attempts.length - 1]);
-          }
-        const samples: Record<Side['name'], Sample[]> = { before: [], after: [] };
-        for (let done = 0; done < RUNS; done += BLOCK) {
-          /** Each pair of blocks runs before, after, after, before, so going first or second
-           *  costs both sides alike. */
-          const order = (done / BLOCK) % 2 === 0 ? sides : [...sides].reverse();
-          for (const side of order) {
-            for (let run = 0; run < Math.min(BLOCK, RUNS - done); run++) {
-              samples[side.name].push(await measure(harness, side, await next()));
+    const rows: Row[] = [];
+    for (const name of names) {
+      const { next, check } = await SCENE_BY_NAME[name](harness);
+      const samples: Record<Side['name'], Sample[]> = { before: [], after: [] };
+      for (let r = 0; r < ROUNDS; r++) {
+        const runs = Math.floor(RUNS / ROUNDS) + (r < RUNS % ROUNDS ? 1 : 0);
+        await round(
+          harness,
+          delayMs,
+          { before: root, after: undefined },
+          r % 2 ? 'after' : 'before',
+          async (sides) => {
+            /** A few runs on each side first, which load what the first run of a server loads. */
+            for (const side of sides)
+              for (let warm = 0; warm < WARM; warm++) {
+                await measure(harness, side, await next());
+                check?.(harness.provider.attempts[harness.provider.attempts.length - 1]);
+              }
+            for (let done = 0; done < runs; done += BLOCK) {
+              /** Each pair of blocks runs before, after, after, before, so going first or second
+               *  costs both sides alike. */
+              const order = (done / BLOCK) % 2 === 0 ? sides : [...sides].reverse();
+              for (const side of order) {
+                for (let run = 0; run < Math.min(BLOCK, runs - done); run++) {
+                  samples[side.name].push(await measure(harness, side, await next()));
+                }
+              }
             }
-          }
-        }
-        rows.push(...compare(name, delayMs, samples));
-        console.log(`${name}, ${delayMs} ms per query: done`);
+          },
+        );
       }
-      return rows;
-    } finally {
-      await other.server.stop();
+      rows.push(...compare(name, delayMs, samples));
+      console.log(`${name}, ${delayMs} ms per query: done`);
     }
+    return rows;
   } finally {
     await harness.stop();
   }
