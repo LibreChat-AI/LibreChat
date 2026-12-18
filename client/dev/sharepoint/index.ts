@@ -189,7 +189,7 @@ async function handle(req: IncomingMessage, res: ServerResponse, backend: string
 
   if (path === '/api/user') {
     const answer = await relay(req, res, backend);
-    if (answer.body == null || answer.status !== 200 || scenario === 'unavailable') {
+    if (answer.body == null || answer.status !== 200) {
       send(
         res,
         answer.status,
@@ -198,7 +198,8 @@ async function handle(req: IncomingMessage, res: ServerResponse, backend: string
       );
       return true;
     }
-    json(res, 200, { ...answer.body, provider: 'openid' });
+    /** `unavailable` stands for a user who signed in some other way, even on an Entra login. */
+    json(res, 200, { ...answer.body, provider: scenario === 'unavailable' ? 'local' : 'openid' });
     return true;
   }
 
