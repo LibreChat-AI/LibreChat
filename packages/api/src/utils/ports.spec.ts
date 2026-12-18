@@ -1,7 +1,7 @@
 import express from 'express';
 import request from 'supertest';
 import type { Request } from 'express';
-import { parseTrustedProxyHops, removePorts } from './ports';
+import { getSecureCookieProxyWarning, parseTrustedProxyHops, removePorts } from './ports';
 
 const req = (ip: string | undefined): Request => ({ ip }) as Request;
 
@@ -135,5 +135,22 @@ describe('parseTrustedProxyHops', () => {
       .set('X-Forwarded-For', '198.51.100.10, 203.0.113.10')
       .expect(200);
     expect(result.body.ip).toBe('203.0.113.10');
+  });
+});
+
+describe('getSecureCookieProxyWarning', () => {
+  test.each([undefined, '', '0', 'true'])(
+    'warns when cookies are Secure and TRUST_PROXY is %p',
+    (value) => {
+      expect(getSecureCookieProxyWarning(true, value)).toContain('TRUST_PROXY');
+    },
+  );
+
+  it('stays silent when a proxy hop is trusted', () => {
+    expect(getSecureCookieProxyWarning(true, '1')).toBeNull();
+  });
+
+  it('stays silent when cookies are not Secure', () => {
+    expect(getSecureCookieProxyWarning(false, undefined)).toBeNull();
   });
 });

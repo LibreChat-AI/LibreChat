@@ -6,6 +6,7 @@ const {
   isEnabled,
   shouldUseSecureCookie,
   registerOpenIdWithRetry,
+  getSecureCookieProxyWarning,
 } = require('@librechat/api');
 const { logger, DEFAULT_SESSION_EXPIRY } = require('@librechat/data-schemas');
 const {
@@ -90,6 +91,13 @@ const configureSocialLogins = async (app, appConfig, openIdReadiness) => {
     secureCookie: shouldUseSecureCookie(),
     maxAgeMs: appConfig?.registration?.oauthStateTtlMs,
   };
+  const proxyWarning = getSecureCookieProxyWarning(
+    stateOptions.secureCookie,
+    process.env.TRUST_PROXY,
+  );
+  if (proxyWarning) {
+    logger.warn(`[socialLogins] ${proxyWarning}`);
+  }
 
   if (process.env.GOOGLE_CLIENT_ID && process.env.GOOGLE_CLIENT_SECRET) {
     passport.use(googleLogin(stateOptions));
