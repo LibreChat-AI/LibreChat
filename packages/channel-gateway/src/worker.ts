@@ -18,6 +18,7 @@ import {
   supportedRenderer,
 } from './render';
 import { Previews, previewText, previewRefusal, PREVIEW_LIFETIME_MS } from './preview';
+import { approvalCardMessage, simpleToolApproval } from './review';
 import { SlackClient, SlackWriteError } from './slack';
 import { ServiceError } from './transport';
 import { ChannelClient } from './client';
@@ -37,6 +38,7 @@ const fallbackStreamErrors = new Set([
   'method_not_supported_for_channel_type',
 ]);
 const THREAD_TITLE_MAX_POINTS = 60;
+const MAX_PROACTIVE_APPROVAL_CARDS = 2000;
 class YieldRun extends Error {}
 
 /** Derives a concise dynamic Slack thread title from the user's first prompt. */
@@ -269,6 +271,8 @@ export class ChannelWorker {
     private readonly log: Logger,
     /** Streamed replies of this gateway process; shared by the workers it creates. */
     private readonly previews = new Previews(),
+    /** Bounded set of `(tenant:channel:run:action)` keys whose proactive approval card was sent. */
+    private readonly sentApprovals = new Map<string, number>(),
   ) {}
 
   async run(signal: AbortSignal): Promise<void> {
@@ -531,6 +535,13 @@ export class ChannelWorker {
         break;
       }
       if (terminalStates.has(run.state)) return;
+      if (
+        run.state === 'requires_action' &&
+        pendingReview(run) &&
+        run.snapshot?.pendingAction?.kind === 'tool_approval'
+      ) {
+        await this.proactiveApprovalCard(run, bundle, signal);
+      }
       if (run.state === 'blocked' || run.state === 'requires_action' || polls >= 4) canYield(run);
       await delay(1000, undefined, { signal });
     }
@@ -1303,6 +1314,100 @@ export class ChannelWorker {
       }
     } catch {
       this.log.warn('optional_lifecycle_unavailable');
+    }
+  }
+
+  /**
+   * Sends one actor-private ephemeral key-value approval card when a run pauses for a simple
+   * single-tool approval, bounded per `(tenant, channel, run, action)` in-process so re-yielding
+   * never duplicates the card and the thread's Review request button always remains usable.
+   */
+  private async proactiveApprovalCard(
+    run: ChannelRunView,
+    bundle: ChannelBundle,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const pending = run.snapshot?.pendingAction;
+    const now = Date.now();
+    if (!pending?.actionId || pending.kind !== 'tool_approval' || pending.expiresAt <= now) return;
+    const key = `${bundle.channel.tenantId}:${run.channelId}:${run.runId}:${pending.actionId}`;
+    const suppressUntil = this.sentApprovals.get(key);
+    if (suppressUntil != null && suppressUntil > now) return;
+    const markHandled = (until: number = pending.expiresAt) => {
+      const current = Date.now();
+      for (const [entry, expiresAt] of this.sentApprovals) {
+        if (expiresAt <= current) this.sentApprovals.delete(entry);
+      }
+      if (!this.sentApprovals.has(key) && this.sentApprovals.size >= MAX_PROACTIVE_APPROVAL_CARDS) {
+        let soonestKey: string | undefined;
+        let soonestExpiry = Number.POSITIVE_INFINITY;
+        for (const [entry, expiresAt] of this.sentApprovals) {
+          if (expiresAt < soonestExpiry) {
+            soonestExpiry = expiresAt;
+            soonestKey = entry;
+          }
+        }
+        if (soonestKey) this.sentApprovals.delete(soonestKey);
+      }
+      this.sentApprovals.set(key, Math.min(pending.expiresAt, until));
+    };
+    const target = address(run);
+    try {
+      const review = await this.client.review(
+        run.runId,
+        run.admission.actor,
+        run.revision,
+        target.channel,
+        signal,
+      );
+      if (review.actionId !== pending.actionId) return;
+      if (
+        !review.pendingAction?.expiresAt ||
+        review.pendingDecision ||
+        review.pendingAction.actionId !== pending.actionId ||
+        !simpleToolApproval(review.pendingAction)
+      ) {
+        markHandled();
+        return;
+      }
+      const card = approvalCardMessage(
+        {
+          runId: run.runId,
+          revision: run.revision,
+          actionId: review.actionId,
+          channelId: target.channel,
+          actorId: run.admission.actor.externalUserId,
+          expiresAt: review.pendingAction.expiresAt,
+        },
+        review.pendingAction,
+        review.url,
+        this.config.APP_TITLE,
+      );
+      if (!card) {
+        markHandled();
+        return;
+      }
+      markHandled();
+      try {
+        await this.slack.ephemeral(
+          bundle.credentials.botToken,
+          {
+            channel: target.channel,
+            user: run.admission.actor.externalUserId,
+            thread_ts: target.thread_ts,
+            ...card,
+          },
+          signal,
+        );
+      } catch (error) {
+        if (error instanceof SlackWriteError && error.outcome === 'retryable') {
+          if (error.retryAfterMs > 0) markHandled(Date.now() + error.retryAfterMs);
+          else this.sentApprovals.delete(key);
+        }
+        throw error;
+      }
+    } catch {
+      this.log.warn('proactive_approval_card_unavailable');
     }
   }
 }
