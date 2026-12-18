@@ -31,6 +31,7 @@ import type {
   ChannelRunSnapshot,
   ChannelRunSummary,
   ChannelDeliveryPlan,
+  ChannelRunLive,
 } from 'librechat-data-provider';
 import type { IUser, ChannelRunRecord } from '@librechat/data-schemas';
 import type { ChannelResponseCredentialDependencies } from './credentials';
@@ -57,6 +58,7 @@ let retired: ChannelRunRecord[];
 let retirement: 'stopped' | 'pending';
 let artifactRead: () => Promise<void>;
 let nextSnapshot: ChannelRunSnapshot;
+let nextLive: ChannelRunLive | undefined;
 let summarize: jest.Mock<Promise<ChannelRunSummary>, [ChannelRunRecord, ChannelRunSnapshot]>;
 let responseCredential: jest.Mock<Promise<string>, [ChannelRunRecord]>;
 let app: express.Express;
@@ -133,6 +135,7 @@ beforeEach(async () => {
   retirement = 'stopped';
   artifactRead = async () => {};
   nextSnapshot = { status: 'running', text: '', elapsedMs: 1 };
+  nextLive = undefined;
   summarize = jest.fn<Promise<ChannelRunSummary>, [ChannelRunRecord, ChannelRunSnapshot]>(
     async () => ({
       version: 1,
@@ -244,7 +247,7 @@ beforeEach(async () => {
         run.execution = bound.execution;
         nextSnapshot.responseId = responseId;
       }
-      return { snapshot: { ...nextSnapshot } };
+      return { snapshot: { ...nextSnapshot }, live: nextLive };
     },
     retireForAuthorityLoss: async (run) => {
       retired.push(run);
@@ -694,6 +697,26 @@ it(
     const replay = await post(route).send(body).expect(200);
     expect(replay.body.snapshot.summary).toEqual(first.body.snapshot.summary);
     expect(summarize).toHaveBeenCalledTimes(3);
+  }),
+);
+
+it(
+  'returns the answer so far while a run executes without storing it on the run',
+  scoped(async () => {
+    await link('U1', users[0]);
+    const admitted = await post('runs').send(event()).expect(201);
+    const claimed = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+    const route = `runs/${admitted.body.runId}/advance`;
+    nextLive = { text: 'Partial answer', length: 14 };
+    const running = await post(route).send({ fence: claimed.body.fence }).expect(200);
+    expect(running.body.live).toEqual({ text: 'Partial answer', length: 14 });
+    expect(running.body.snapshot).toMatchObject({ status: 'running', text: '' });
+    const persisted = await storage.read(tenantId, 'channel', admitted.body.runId);
+    expect(JSON.stringify(persisted)).not.toContain('Partial answer');
+    nextSnapshot = { status: 'completed', text: 'Answer', elapsedMs: 12 };
+    const done = await post(route).send({ fence: claimed.body.fence }).expect(200);
+    expect(done.body.snapshot).toMatchObject({ status: 'completed', text: 'Answer' });
+    expect(done.body).not.toHaveProperty('live');
   }),
 );
 

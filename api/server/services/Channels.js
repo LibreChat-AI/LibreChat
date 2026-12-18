@@ -16,6 +16,7 @@ const {
   createChannelCleanupRuntime,
   createChannelSummaryService,
   createChannelSummaryTraceResolver,
+  GenerationJobManager,
 } = require('@librechat/api');
 const {
   logger,
@@ -61,6 +62,7 @@ const execution = createChannelExecutionAdapter({
     storage: responseStorage,
     readResponse: readBackgroundResponse,
     cancelResponse: cancelBackgroundResponse,
+    readJob: (responseId) => GenerationJobManager.getJob(responseId),
   }),
 });
 const artifactReader = createChannelArtifactReader({

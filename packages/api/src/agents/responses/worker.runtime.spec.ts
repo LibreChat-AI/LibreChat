@@ -3,7 +3,12 @@ import jwt from 'jsonwebtoken';
 import request from 'supertest';
 import mongoose from 'mongoose';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
-import { Constants, FileSources, PermissionBits } from 'librechat-data-provider';
+import {
+  Constants,
+  FileSources,
+  PermissionBits,
+  channelConfigSchema,
+} from 'librechat-data-provider';
 import {
   createModels,
   createMethods,
@@ -646,6 +651,68 @@ describe('background Responses execution handoff', () => {
       .expect(200, { ordinary: true });
     expect(processStream).toHaveBeenCalledTimes(1);
     expect(resume).not.toHaveBeenCalled();
+  });
+  it('publishes the answer so far only for a channel run whose preview is on', async () => {
+    const update = jest.spyOn(GenerationJobManager, 'updateMetadata').mockResolvedValue(undefined);
+    const channel = await scope(async () => {
+      const result = await storage.reserve({
+        ...owner,
+        responseId: 'resp_channel',
+        requestKey: 'channel:run-1',
+        fingerprint: 'fingerprint',
+        agentId: 'agent',
+        sourceKeyId: 'original-key',
+        requestJSON: record.requestJSON,
+        conversationId: '2cb257b0-56a6-40a6-b096-cd6e05f26963',
+        parentMessageId: String(Constants.NO_PARENT),
+      });
+      if (!result.ok) throw new Error('Reservation failed');
+      return result.record;
+    });
+    const seen: Array<boolean> = [];
+    let mode: 'auto' | 'off' = 'auto';
+    const { app } = fixture(async (req, res) => {
+      (req as ServerRequest).config = {
+        config: {},
+        fileStrategy: FileSources.local,
+        imageOutputType: 'png',
+        endpoints: { agents: { channels: channelConfigSchema.parse({ preview: { mode } }) } },
+      };
+      const preview = createResponseExecutionRuntime(req, res, {
+        describeFailure: (error) => failure.describe(error, []),
+        getMessage: async () => null,
+        jobs: GenerationJobManager,
+      }).answerPreview?.({ createdAt: 5 });
+      seen.push(preview != null);
+      preview?.([{ type: 'text', text: 'Partial' }]);
+      res.json({ ok: true });
+    });
+    try {
+      for (const stored of [record, channel]) {
+        await request(app)
+          .post('/')
+          .set('x-lc-response-worker', '1')
+          .auth(mintBackgroundResponseWorkerToken(stored, secret), { type: 'bearer' })
+          .send({})
+          .expect(200);
+      }
+      mode = 'off';
+      await request(app)
+        .post('/')
+        .set('x-lc-response-worker', '1')
+        .auth(mintBackgroundResponseWorkerToken(channel, secret), { type: 'bearer' })
+        .send({})
+        .expect(200);
+      expect(seen).toEqual([false, true, false]);
+      expect(update).toHaveBeenCalledTimes(1);
+      expect(update).toHaveBeenCalledWith(
+        'resp_channel',
+        { preview: 'Partial', previewLength: 7 },
+        5,
+      );
+    } finally {
+      update.mockRestore();
+    }
   });
   it('marks only a worker-admitted run as background, whatever the caller sends', async () => {
     let admitted: boolean | undefined;

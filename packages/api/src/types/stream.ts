@@ -40,6 +40,10 @@ export interface GenerationJobMetadata {
   checkpointNamespace?: string;
   /** Server-pinned saver settings retained for expired background-response cleanup. */
   responseCheckpointConfigJSON?: string;
+  /** The start of the answer written so far, for a channel that shows it while the run works. */
+  preview?: string;
+  /** The full length of that answer so far; `preview` may hold only its start. */
+  previewLength?: number;
   /** Immutable generation protocol. Missing on legacy records means v1. */
   sessionBudgetExecutionId?: string;
   sessionMessageCapable?: true;

@@ -20,6 +20,7 @@ import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
 import type { RemoteRunSetup, RemoteSetupParams } from './setup';
 import type { AgentExecutionEnrollment } from './lifecycle';
 import type { AgentRunPrincipal } from '../envelope';
+import type { AnswerPreview } from './preview';
 import {
   recordCollectedUsage,
   resolveRunUsageContext,
@@ -215,6 +216,8 @@ export interface RemoteRunParams
   sdkFiles?: RunParams['sdkFiles'];
   processRun?: ResponseExecutionRuntime['processRun'];
   settleUsage: SettleUsage;
+  /** Publishes the answer so far, for a run whose caller shows it while it is written. */
+  preview?: AnswerPreview;
 }
 
 export interface RemoteRun {
@@ -243,14 +246,17 @@ const ANSWER_EVENTS = [
 ];
 
 /** Keeps what a run answers beside the handlers that send it, with the web chat's aggregator, so
- *  that both count the same. */
-function collectAnswer(handlers: RunParams['customHandlers']) {
+ *  that both count the same, and hands it to the preview when the run has one. */
+function collectAnswer(handlers: RunParams['customHandlers'], preview?: AnswerPreview) {
   const { contentParts, aggregateContent } = createContentAggregator();
   const collecting: RunParams['customHandlers'] = { ...handlers };
   for (const event of ANSWER_EVENTS) {
     collecting[event] = {
       handle: (name, data: AnswerEvent | undefined, ...rest) => {
-        if (data) aggregateContent({ event, data });
+        if (data) {
+          aggregateContent({ event, data });
+          preview?.(contentParts);
+        }
         return handlers?.[event]?.handle(name, data, ...rest);
       },
     };
@@ -280,6 +286,7 @@ export async function createRemoteRun(
     processRun = (run, ...args) => run.processStream(...args),
     settleUsage,
     logPrefix,
+    preview,
   }: RemoteRunParams,
   services: RemoteAgentServices,
   helpers: RunHelpers = {
@@ -303,7 +310,7 @@ export async function createRemoteRun(
     encoding,
     appConfig?.endpoints?.[EModelEndpoint.agents]?.tokenCountCache,
   );
-  const answer = collectAnswer(handlers);
+  const answer = collectAnswer(handlers, preview);
   const run = await helpers.createRun({
     messages,
     ...options,

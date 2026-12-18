@@ -790,6 +790,7 @@ export async function runRemoteResponse(
             sdkFiles: sdkFiles?.session,
             processRun: responseRuntime.processRun,
             settleUsage: helpers.createRemoteUsageSettlement(step, services, deps),
+            preview: responseRuntime.answerPreview?.(execution),
           },
           services,
         );

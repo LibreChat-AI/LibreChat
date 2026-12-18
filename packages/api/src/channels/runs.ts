@@ -29,6 +29,7 @@ import type {
 import type { Request, Response, RequestHandler } from 'express';
 import type { ResponseDecisionSubmission } from '~/agents/responses/decision';
 import type { createChannelArtifactService } from './artifacts';
+import type { ChannelResponseProjection } from './responses';
 import type { ChannelServiceGuard } from './types';
 import { ChannelExecutionError } from './execution';
 import { ChannelArtifactError } from './artifacts';
@@ -51,9 +52,8 @@ export interface ChannelRunDependencies {
     channel: AgentChannelRecord,
     actor: ChannelRunAdmission['actor'],
   ) => Promise<ChannelRunPrincipal | null>;
-  advance: (
-    run: ChannelRunRecord,
-  ) => Promise<{ snapshot: ChannelRunSnapshot; generationCreatedAt?: number }>;
+  /** The response's state, and the answer so far, which the view carries but storage never sees. */
+  advance: (run: ChannelRunRecord) => Promise<ChannelResponseProjection>;
   retireForAuthorityLoss: (run: ChannelRunRecord) => Promise<'stopped' | 'pending'>;
   now?: () => number;
   leaseMs?: number;
@@ -774,7 +774,9 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         now(),
         result.generationCreatedAt,
       );
-      res.json(await presentRun(channel, run));
+      const view = await presentRun(channel, run);
+      if (result.live && run.state === 'executing' && !run.plan) view.live = result.live;
+      res.json(view);
     }),
     plan: guarded(async (req, res, channel) => {
       const parsed = planBody.safeParse(req.body);

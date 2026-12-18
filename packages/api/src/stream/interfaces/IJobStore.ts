@@ -154,6 +154,9 @@ export interface SerializableJobData {
    * Legacy paused jobs omit it and use the historical unscoped storage. */
   checkpointNamespace?: string;
   responseCheckpointConfigJSON?: string;
+  /** See `GenerationJobMetadata.preview`. */
+  preview?: string;
+  previewLength?: number;
   completedAt?: number;
   conversationId?: string;
   error?: string;
@@ -593,6 +596,8 @@ export type JobMetadataPatch = Partial<
     | 'messageHistoryRevision'
     | 'conversationCreatedAt'
     | 'responseCheckpointConfigJSON'
+    | 'preview'
+    | 'previewLength'
     | 'agentEventDeliveryKey'
     | 'agentEventInvocationKey'
     | 'agentEventInvocationGenerationCreatedAt'
