@@ -20,25 +20,28 @@ export const definitions: Record<UsageKind, TranslationKeys> = {
   agent: 'com_ui_item_agent_help',
 };
 
-type Props = { kind: UsageKind; itemId: string };
+type Props = { kind: UsageKind; itemId: string; initialDays?: UsageDays; dialog?: boolean };
 
-export default function Item({ kind, itemId }: Props) {
+export default function Item(props: Props) {
+  const { kind, itemId } = props;
   const { data } = useGetStartupConfig();
   if (!itemId || data?.interface?.usageStats !== true) return null;
-  return <Report key={kind + ':' + itemId} kind={kind} itemId={itemId} />;
+  return <Report key={kind + ':' + itemId} {...props} />;
 }
 
-function Report({ kind, itemId }: Props) {
+function Report({ kind, itemId, initialDays = 30, dialog }: Props) {
   const localize = useLocalize();
   const { user } = useAuthContext();
-  const [days, setDays] = useState<UsageDays>(30);
+  const [days, setDays] = useState<UsageDays>(initialDays);
   const query = useQuery<UsageDetail, { response?: { status?: number } }>(
     [QueryKeys.itemUsage, user?.tenantId, user?.id, user?.role, kind, itemId, days],
     () => dataService.getItemUsage(kind, itemId, days),
     { enabled: !!user?.id, cacheTime: 0, retry: false, refetchOnMount: 'always' },
   );
   const status = query.error?.response?.status;
-  if (!user?.id || status === 401 || status === 403 || status === 404) return null;
+  if (!user?.id || status === 401 || status === 403 || status === 404) {
+    return dialog ? <Quiet>{localize('com_ui_usage_unavailable')}</Quiet> : null;
+  }
   // A retry without cached data returns to loading. Keep the countdown
   // mounted until success so a persistent failure exhausts the retry budget.
   const failed = query.isError || (query.isLoading && query.errorUpdatedAt > 0);
@@ -46,7 +49,7 @@ function Report({ kind, itemId }: Props) {
   return (
     <Card
       title={title}
-      className={kind === 'prompt' || kind === 'skill' ? 'mt-4' : undefined}
+      className={!dialog && (kind === 'prompt' || kind === 'skill') ? 'mt-4' : undefined}
       hint={
         <InfoHoverCard
           icon="info"

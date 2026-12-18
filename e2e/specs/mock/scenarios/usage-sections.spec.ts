@@ -1,8 +1,6 @@
 import { expect, test } from '../fixtures';
 
-test('usage follows the dashboard period even without conversations @scenario:usage-sections', async ({
-  page,
-}) => {
+test.beforeEach(async ({ page }) => {
   await page.addInitScript(() => {
     localStorage.setItem('sidebarPresentation', JSON.stringify('workspace'));
   });
@@ -49,6 +47,14 @@ test('usage follows the dashboard period even without conversations @scenario:us
       })),
     });
   });
+  await page.route('**/api/insights/usage/comparison?*', (route) =>
+    route.fulfill({ json: { page: 1, items: [], hasMore: false } }),
+  );
+});
+
+test('usage follows the dashboard period even without conversations @scenario:usage-sections', async ({
+  page,
+}) => {
   await page.goto('/workspace/insights');
   const usage = page.getByRole('region', { name: 'Usage', exact: true });
   await expect(usage.getByText('Project notes').first()).toBeVisible();
@@ -59,4 +65,30 @@ test('usage follows the dashboard period even without conversations @scenario:us
   await page.getByText(/^(Last 7 days|7d)$/).click();
   await expect(page.getByText('No activity in this period')).toBeVisible();
   await expect(usage).toHaveCount(0);
+});
+
+test('comparison sorts, filters, and rechecks the item on open @scenario:usage-comparison', async ({
+  page,
+}) => {
+  const skill = { kind: 'skill', itemId: 'brief', name: 'Research brief', uses: 83, users: 21 };
+  const prompt = { kind: 'prompt', itemId: 'recap', name: 'Weekly recap', uses: 46, users: 24 };
+  await page.route('**/api/insights/usage/comparison?*', (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    let items = [skill, prompt];
+    if (params.get('order') === 'asc') items.reverse();
+    if (params.has('kind')) items = items.filter((item) => item.kind === params.get('kind'));
+    return route.fulfill({ json: { page: 1, items, hasMore: false } });
+  });
+  await page.route('**/api/insights/usage/item?*', (route) => route.fulfill({ status: 404 }));
+  await page.goto('/workspace/insights');
+  const table = page.getByRole('region', { name: 'Compare usage' });
+  const first = table.getByRole('row').nth(1);
+  await expect(first).toContainText('Research brief');
+  await table.getByRole('button', { name: 'Uses', exact: true }).click();
+  await expect(first).toContainText('Weekly recap');
+  await table.getByText('All', { exact: true }).click();
+  await page.getByRole('option', { name: 'Skill', exact: true }).click();
+  await expect(table.getByText('Weekly recap')).toHaveCount(0);
+  await table.getByRole('button', { name: 'Research brief' }).press('Enter');
+  await expect(page.getByRole('dialog')).toContainText('This item is no longer available.');
 });

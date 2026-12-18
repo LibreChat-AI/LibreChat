@@ -15,6 +15,7 @@ import { useAuthContext, useLocalize } from '~/hooks';
 import { periodDays, usageEnd } from '../state';
 import { definitions, Metric } from './Item';
 import Card, { Quiet } from '../Card';
+import Comparison from './Comparison';
 import { exact } from '../format';
 import Daily from './Daily';
 
@@ -112,6 +113,11 @@ export default function Sections({ range, period, locale, fallback }: Props) {
           </Card>
         ))}
       </div>
+      <Comparison
+        key={JSON.stringify([user.tenantId, user.id, user.role, selection])}
+        period={selection}
+        locale={locale}
+      />
     </section>
   );
 }
