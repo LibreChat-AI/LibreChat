@@ -1,6 +1,8 @@
 import { Types } from 'mongoose';
+import { HumanMessage } from '@langchain/core/messages';
 import { modelSpecAgentId, loadModelSpecHandoff } from '../specs';
 import { createTurnUsage } from '~/insights/record';
+import { injectSkillPrimes } from '../skills';
 /**
  * Stub `buildBashExecutionToolDescription` since the installed SDK version
  * may pre-date the export. Kept as a partial mock so `Providers` and the
@@ -1614,12 +1616,22 @@ describe('initializeAgent — current content policy preflight', () => {
         },
       );
     await run(true);
+    const config = await run(false);
+    const prime = () =>
+      injectSkillPrimes({
+        initialMessages: [new HumanMessage('Start')],
+        indexTokenCountMap: undefined,
+        manualSkillPrimes: config.manualSkillPrimes,
+        alwaysApplySkillPrimes: config.alwaysApplySkillPrimes,
+        onSkillPrimed: turnUsage?.skill,
+      });
+    // Discovery alone prepares a config without inserting its skills into the prompt.
     await new Promise((resolve) => setImmediate(resolve));
     expect(uses).toEqual([]);
-    await run(false);
-    await run(false);
+    prime();
+    prime();
     await new Promise((resolve) => setImmediate(resolve));
-    expect(uses).toEqual([manual.toString(), automatic.toString()]);
+    expect(uses.sort()).toEqual([manual.toString(), automatic.toString()].sort());
   });
 
   it('inspects only the deduped model-bound skill definition when manual invocation wins', async () => {

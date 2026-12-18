@@ -643,6 +643,7 @@ export async function runRemoteResponse(
       runFileTurn = services.openRunFiles(agent);
       const prompt = await prepareRemoteResponsePrompt(
         {
+          onSkillPrimed: setup.turnUsage?.skill,
           primaryConfig,
           handoffAgents: handoffAgentConfigs.values(),
           modelBoundAgents,

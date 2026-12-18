@@ -441,6 +441,7 @@ const initializeClientWithProvider = async ({
     collectedThoughtSignatures,
     aggregateContent,
     artifactPromises,
+    onSkillPrimed: turnUsage?.skill,
     primeInvokedSkills,
     invokedSkillIdentities,
     agent: primaryConfig,

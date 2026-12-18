@@ -4656,6 +4656,7 @@ class AgentClient extends BaseClient {
         (alwaysApplySkillPrimes && alwaysApplySkillPrimes.length > 0)
       ) {
         const primeResult = injectSkillPrimes({
+          onSkillPrimed: this.options.onSkillPrimed,
           initialMessages,
           indexTokenCountMap,
           manualSkillPrimes,

@@ -91,6 +91,7 @@ export interface OpenAIRunContextDeps {
 }
 
 export interface PrepareOpenAIRunPromptParams {
+  onSkillPrimed?: InjectSkillPrimesParams['onSkillPrimed'];
   messages: ChatMessage[];
   primaryConfig: RemotePromptAgent;
   handoffAgents: Iterable<RemotePromptAgent>;
@@ -192,7 +193,7 @@ export async function applyRemoteAgentContext(
  * so the stable agent + MCP prefix precedes per-request client prompts.
  */
 export function prepareOpenAIRunPrompt(
-  { messages, primaryConfig, handoffAgents, logger }: PrepareOpenAIRunPromptParams,
+  { messages, primaryConfig, handoffAgents, logger, onSkillPrimed }: PrepareOpenAIRunPromptParams,
   deps: PrepareOpenAIRunPromptDeps = {},
 ): PreparedOpenAIRunPrompt {
   const convertMessages = deps.convertMessages ?? defaultConvertMessages;
@@ -231,6 +232,7 @@ export function prepareOpenAIRunPrompt(
     (alwaysApplySkillPrimes && alwaysApplySkillPrimes.length > 0)
   ) {
     const primeResult = injectSkillPrimes({
+      onSkillPrimed,
       initialMessages: formattedMessages,
       indexTokenCountMap,
       manualSkillPrimes,
@@ -269,6 +271,7 @@ export function prepareOpenAIRunPrompt(
 }
 
 export interface PrepareResponseRunPromptParams {
+  onSkillPrimed?: InjectSkillPrimesParams['onSkillPrimed'];
   primaryConfig: RemotePromptAgent;
   handoffAgents: Iterable<RemotePromptAgent>;
   modelBoundAgents: readonly RemotePromptAgent[];
@@ -309,6 +312,7 @@ export function prepareResponseRunPrompt(
   {
     primaryConfig,
     handoffAgents,
+    onSkillPrimed,
     modelBoundAgents,
     previousMessages,
     requestInput,
@@ -365,6 +369,7 @@ export function prepareResponseRunPrompt(
     (alwaysApplySkillPrimes && alwaysApplySkillPrimes.length > 0)
   ) {
     const primeResult = injectSkillPrimes({
+      onSkillPrimed,
       initialMessages: formattedMessages,
       indexTokenCountMap,
       manualSkillPrimes,

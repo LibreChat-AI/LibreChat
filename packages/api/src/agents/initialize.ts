@@ -3424,14 +3424,5 @@ export async function initializeAgent(
     db?.turnUsage?.prompt(instructionsPromptFacts.groupId);
   }
 
-  if (db?.turnUsage && params.recordLinkedPromptUsage !== false) {
-    for (const prime of manualSkillPrimes ?? []) {
-      db.turnUsage.skill(prime._id.toString());
-    }
-    for (const prime of alwaysApplySkillPrimes ?? []) {
-      db.turnUsage.skill(prime._id.toString());
-    }
-  }
-
   return initializedAgent;
 }
