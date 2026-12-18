@@ -1,0 +1,130 @@
+import { useState } from 'react';
+import { CalendarDays } from 'lucide-react';
+import { useTranslation } from 'react-i18next';
+import { useQuery } from '@tanstack/react-query';
+import { QueryKeys, dataService } from 'librechat-data-provider';
+import { Dropdown, InfoHoverCard, RetryableError, Skeleton } from '@librechat/client';
+import type { UsageDays, UsageKind, UsageDetail } from 'librechat-data-provider';
+import type { TranslationKeys } from '~/hooks';
+import { useAuthContext, useLocalize } from '~/hooks';
+import { useGetStartupConfig } from '~/data-provider';
+import { formatRecentChatDate } from '../dates';
+import Card, { Quiet } from '../Card';
+import { exact } from '../format';
+import Daily from './Daily';
+
+const definitions: Record<UsageKind, TranslationKeys> = {
+  skill: 'com_ui_item_skill_help',
+  prompt: 'com_ui_item_prompt_help',
+  mcp: 'com_ui_item_mcp_help',
+  agent: 'com_ui_item_agent_help',
+};
+
+type Props = { kind: UsageKind; itemId: string };
+
+export default function Item({ kind, itemId }: Props) {
+  const { data } = useGetStartupConfig();
+  if (!itemId || data?.interface?.usageStats !== true) return null;
+  return <Report key={kind + ':' + itemId} kind={kind} itemId={itemId} />;
+}
+
+function Report({ kind, itemId }: Props) {
+  const localize = useLocalize();
+  const { user } = useAuthContext();
+  const [days, setDays] = useState<UsageDays>(30);
+  const query = useQuery<UsageDetail, { response?: { status?: number } }>(
+    [QueryKeys.itemUsage, user?.tenantId, user?.id, user?.role, kind, itemId, days],
+    () => dataService.getItemUsage(kind, itemId, days),
+    { enabled: !!user?.id, cacheTime: 0, retry: false, refetchOnMount: 'always' },
+  );
+  const status = query.error?.response?.status;
+  if (!user?.id || status === 401 || status === 403 || status === 404) return null;
+  const title = localize('com_ui_usage');
+  return (
+    <Card
+      title={title}
+      hint={
+        <InfoHoverCard
+          icon="info"
+          label={localize('com_ui_item_about')}
+          text={localize(definitions[kind]) + ' ' + localize('com_ui_item_period_help')}
+        />
+      }
+      action={
+        <Dropdown
+          icon={<CalendarDays className="size-4" aria-hidden />}
+          variant="compact"
+          ariaLabel={localize('com_insights_period')}
+          value={String(days)}
+          onChange={(value) => setDays(Number(value) as UsageDays)}
+          options={[7, 30, 90].map((value) => ({
+            value: String(value),
+            label: localize('com_ui_item_days', { days: value }),
+          }))}
+        />
+      }
+    >
+      {query.isError && (
+        <RetryableError
+          title={localize('com_ui_item_error')}
+          onRetry={() => void query.refetch()}
+          isRetrying={query.isFetching}
+          labels={{
+            retry: localize('com_agents_error_retry'),
+            retrying: localize('com_agents_error_retrying'),
+            countdown: (seconds) => localize('com_agents_error_retry_countdown', { seconds }),
+          }}
+        />
+      )}
+      {!query.isError && (query.isFetching || !query.data) && (
+        <Skeleton className="h-28 rounded-lg" />
+      )}
+      {!query.isError && !query.isFetching && query.data && (
+        <Details data={query.data} days={days} />
+      )}
+    </Card>
+  );
+}
+
+function Details({ data, days }: { data: UsageDetail; days: UsageDays }) {
+  const localize = useLocalize();
+  const { i18n } = useTranslation();
+  const locale = i18n.resolvedLanguage ?? i18n.language ?? 'en';
+  return (
+    <>
+      {data.uses === 0 ? (
+        <Quiet>{localize('com_ui_item_empty')}</Quiet>
+      ) : (
+        <>
+          <dl className="grid grid-cols-3 gap-2">
+            <Metric label={localize('com_ui_item_uses')} value={exact(data.uses, locale)} />
+            <Metric label={localize('com_ui_item_users')} value={exact(data.users, locale)} />
+            {!data.limited && data.lastUsed && (
+              <Metric
+                label={localize('com_ui_item_last')}
+                value={formatRecentChatDate(data.lastUsed, locale)}
+              />
+            )}
+          </dl>
+          {data.limited ? (
+            <Quiet>{localize('com_ui_item_limited')}</Quiet>
+          ) : (
+            <Daily daily={data.daily} days={days} locale={locale} />
+          )}
+        </>
+      )}
+      {!data.limited && data.partial && (
+        <p className="text-text-secondary mt-2 text-xs">{localize('com_ui_item_partial')}</p>
+      )}
+    </>
+  );
+}
+
+function Metric({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="min-w-0">
+      <dt className="text-text-secondary text-xs">{label}</dt>
+      <dd className="text-text-primary mt-1 text-base font-semibold tabular-nums">{value}</dd>
+    </div>
+  );
+}
