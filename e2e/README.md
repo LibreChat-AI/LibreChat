@@ -234,6 +234,11 @@ every fixture server the mock profiles start as a `webServer` passes its server 
 `e2e/setup/keepalive.js`. A new fixture server that specs reach from Node does the same.
 `fixtures.spec.ts` checks that each harness server answers without an idle deadline.
 
+A spec that requests a TLS fixture server from Node uses its IP address, as `GIT_HOST_URL` in
+`e2e/specs/mock/git.helpers.ts` does for the fake git host. By host name, Node.js 24.24.0 fails the
+request with `socket hang up` when the worker stalls while it connects
+([nodejs/node#68144](https://github.com/nodejs/node/issues/68144)).
+
 ## Agent events
 
 The lane runs with agent events off, as a deployment does until an operator turns them on, so no

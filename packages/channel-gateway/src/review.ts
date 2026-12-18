@@ -15,6 +15,8 @@ export interface ReviewInteraction {
   appId: string;
   actorId: string;
   channelId: string;
+  /** The thread of the message whose button was clicked. */
+  threadTs?: string;
   triggerId?: string;
   view?: { callbackId: string; privateMetadata: string; values?: ReviewValues };
 }
@@ -376,6 +378,7 @@ export class ReviewFlow {
           bundle,
           undefined,
           signal,
+          interaction.threadTs,
         );
       }
       if (actionId !== 'channel_run_review' && actionId !== 'channel_native_write')
@@ -420,7 +423,7 @@ export class ReviewFlow {
           ref.savedIntentId = review.pendingDecision.intentId;
           modal = decisionReceipt(ref, review.pendingAction, review.pendingDecision.decision);
         } else if (actionId !== 'channel_native_write' && simpleChoices(review.pendingAction)) {
-          return this.choices(ref, review.pendingAction, bundle, signal);
+          return this.choices(ref, review.pendingAction, bundle, signal, interaction.threadTs);
         } else modal = reviewModal(ref, review.pendingAction);
         if (modal) {
           if (safePrivateURL(review.url)) {
@@ -459,6 +462,7 @@ export class ReviewFlow {
         bundle,
         { label: `Review in ${this.appTitle}`, action: 'channel_run_open', url: review.url },
         signal,
+        interaction.threadTs,
       );
     } catch (error) {
       if (!expectedFailure(error)) throw error;
@@ -479,6 +483,7 @@ export class ReviewFlow {
       bundle,
       undefined,
       signal,
+      interaction.threadTs,
     );
   }
 
@@ -487,6 +492,7 @@ export class ReviewFlow {
     action: PendingAction,
     bundle: ChannelBundle,
     signal?: AbortSignal,
+    threadTs?: string,
   ): Promise<void> {
     if (action.payload.type !== 'ask_user_question') throw new Error('Invalid question');
     const question = action.payload.question;
@@ -510,6 +516,7 @@ export class ReviewFlow {
       {
         channel: ref.channelId,
         user: ref.actorId,
+        ...(threadTs ? { thread_ts: threadTs } : {}),
         text: 'The Agent has a question for you.',
         blocks,
       },
@@ -559,6 +566,7 @@ export class ReviewFlow {
         bundle,
         undefined,
         signal,
+        interaction.threadTs,
       );
     } catch (error) {
       if (isExhausted(error)) return this.reject(interaction, bundle, signal, EXHAUSTED);
