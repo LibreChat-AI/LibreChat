@@ -19,6 +19,7 @@ import {
   richSlackBlockSchema,
   parsePresentation,
   presentComponent,
+  presentationFence,
   richBlockCount,
   withoutOpenPresentation,
 } from './presentation';
@@ -126,6 +127,8 @@ export interface SlackMessage {
 /** Semantic text is construction state, never part of a durable or SDK message. */
 interface RenderedMessage extends SlackMessage {
   plain: string;
+  /** Stands in for a formatted view that could not be shown. */
+  degraded?: boolean;
 }
 
 /** Every presentation path uses the same block and serialized-payload boundary. */
@@ -615,7 +618,11 @@ export function renderAgentAnswer(value: string): RenderedMessage[] {
 export function renderRichAnswer(value: string, native = false, notice = ''): RenderedMessage[] {
   const parsed = parsePresentation(value);
   const prose = native ? renderAgentAnswer : renderSlackDocument;
-  if (!parsed) return prose(value + notice);
+  if (!parsed) {
+    const messages = prose(value + notice);
+    messages[0].degraded = value.includes(presentationFence);
+    return messages;
+  }
   const messages = parsed.text.trim() ? prose(parsed.text) : [];
   for (const component of parsed.presentation.blocks) {
     const rendered = presentComponent(component);
@@ -629,7 +636,8 @@ export function renderRichAnswer(value: string, native = false, notice = ''): Re
     if (Buffer.byteLength(message.text) <= chunkLimit && presentationFor(message))
       messages.push(message);
     else
-      messages.push(...plainChunks(rendered.plain, chunkLimit).filter(Boolean).map(plainMessage));
+      for (const chunk of plainChunks(rendered.plain, chunkLimit).filter(Boolean))
+        messages.push({ ...plainMessage(chunk), degraded: true });
   }
   if (notice) messages.push(...prose(notice.trim()));
   return messages;
@@ -909,6 +917,11 @@ export function validArtifact(artifact: ChannelArtifact): boolean {
   );
 }
 
+/** The API offers the answer itself as a file; only the rendered reply shows whether it is needed. */
+function isAnswerFile(artifact: ChannelArtifact): boolean {
+  return artifact.artifactId === `answer:${artifact.sha256}`;
+}
+
 export function makeSlackPlan(
   run: ChannelRunView,
   native = false,
@@ -955,6 +968,7 @@ export function makeSlackPlan(
     appendStopped(messages, notice);
   } else
     messages = native ? renderAgentAnswer(answer + notice) : renderSlackDocument(answer + notice);
+  let lossy = messages.some((message) => message.degraded);
   appendFooter(messages, run);
   if (native && snapshot.status === 'completed' && !empty) {
     appendFeedback(messages);
@@ -967,8 +981,16 @@ export function makeSlackPlan(
       messages.map((message) => message.plain).join('\n\n'),
       chunkLimit - Buffer.byteLength(notice),
     );
-    const selected = plain.slice(0, budget);
-    if (plain.length > budget) selected[selected.length - 1] += notice;
+    let selected = plain;
+    if (plain.length > budget) {
+      const file =
+        snapshot.status === 'completed' &&
+        snapshot.artifacts?.some((artifact) => isAnswerFile(artifact) && validArtifact(artifact));
+      // The file that makes up for the cut text, and its status line, need two parts of their own.
+      selected = plain.slice(0, file && budget > 2 ? budget - 2 : budget);
+      selected[selected.length - 1] += notice;
+      lossy = true;
+    }
     messages = selected.map(plainMessage);
   }
   if (!messages.length || messages.length > budget) {
@@ -999,6 +1021,7 @@ export function makeSlackPlan(
   let invalid = false;
   if (snapshot.status === 'completed') {
     for (const [index, artifact] of (snapshot.artifacts ?? []).entries()) {
+      if (isAnswerFile(artifact) && !lossy) continue;
       if (index >= 20 || !validArtifact(artifact) || seen.has(artifact.artifactId)) {
         invalid = true;
         continue;

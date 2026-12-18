@@ -678,6 +678,51 @@ describe('immutable Slack plans', () => {
     ).toBe(false);
   });
 
+  describe('the answer as a file', () => {
+    const sha256 = 'b'.repeat(64);
+    const answer: ChannelArtifact = {
+      artifactId: `answer:${sha256}`,
+      filename: 'agent-response.md',
+      mediaType: 'text/markdown',
+      bytes: 10,
+      sha256,
+    };
+    const files = (text: string, budget?: number) => {
+      const view = run();
+      view.snapshot!.text = text;
+      view.snapshot!.artifacts = [answer];
+      const { parts } = makeSlackPlan(view, false, budget);
+      return parts.filter(
+        ({ kind, operationId }) => kind === 'artifact' || operationId.endsWith(':artifact-status'),
+      );
+    };
+    const table = {
+      type: 'table',
+      title: 'Sizes',
+      columns: ['Name'],
+      rows: [['small']],
+    };
+    const view = (blocks: object[]) =>
+      '```librechat-presentation\n' + JSON.stringify({ version: 1, blocks }) + '\n```';
+
+    it.each([
+      ['a code block', '```sql\nSELECT 1\n```'],
+      ['a Markdown table', '| a |\n| - |\n| 1 |'],
+      ['a long answer Slack shows in full', 'word '.repeat(2000)],
+      ['a formatted view', 'Sizes:\n\n' + view([table])],
+    ])('is not attached to %s', (_name, text) => expect(files(text)).toEqual([]));
+
+    it('is attached when a formatted view could not be shown', () =>
+      expect(files(view([{ type: 'unknown' }]))).toHaveLength(2));
+
+    it.each([3, 5])('replaces the last text when the reply is shortened to %i parts', (budget) =>
+      expect(files('word '.repeat(40_000), budget)).toHaveLength(2),
+    );
+
+    it('leaves the only parts to the text', () =>
+      expect(files('word '.repeat(40_000), 2)).toEqual([]));
+  });
+
   it('bounds, deduplicates and validates optional artifact operations', () => {
     const view = run();
     view.snapshot!.artifacts = [
