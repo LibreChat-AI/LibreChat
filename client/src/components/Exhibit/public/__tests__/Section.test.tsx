@@ -75,12 +75,29 @@ it('shows nothing and asks nothing where public links are not offered', async ()
   expect(read).not.toHaveBeenCalled();
 });
 
-it('shows nothing and asks nothing to a role that may not make links', async () => {
+it('shows nothing to a role that may not make links while there is no link', async () => {
   mockMayPublish = false;
   const { container } = show();
+  await waitFor(() => expect(read).toHaveBeenCalledWith('one'));
   expect(container).toBeEmptyDOMElement();
-  await new Promise((resolve) => setTimeout(resolve, 0));
-  expect(read).not.toHaveBeenCalled();
+});
+
+it('lets a sharer whose role may not make links see and withdraw one that exists', async () => {
+  mockMayPublish = false;
+  read.mockResolvedValue({ link: link() });
+  show();
+  const address = await screen.findByRole('textbox', { name: 'Public address' });
+  expect(address).toHaveValue(`${window.location.origin}/share/artifact/${LINK_ID}`);
+  expect(screen.getByText(/may not make or change public links/)).toBeInTheDocument();
+  expect(screen.queryByRole('radiogroup')).not.toBeInTheDocument();
+  for (const name of ['Make public link', 'Save link', 'Replace address']) {
+    expect(screen.queryByRole('button', { name })).not.toBeInTheDocument();
+  }
+  await userEvent.click(screen.getByRole('button', { name: 'Withdraw link' }));
+  const asked = screen.getByRole('group', { name: 'Withdraw link' });
+  await userEvent.click(within(asked).getByRole('button', { name: 'Withdraw' }));
+  await waitFor(() => expect(withdraw).toHaveBeenCalledTimes(1));
+  expect(save).not.toHaveBeenCalled();
 });
 
 it('makes a link for the version on screen unless the newest is chosen', async () => {
@@ -99,7 +116,9 @@ it('makes a link for the version on screen unless the newest is chosen', async (
 it('says what following the newest version means before it is chosen', async () => {
   show();
   await userEvent.click(await screen.findByRole('radio', { name: 'Always the newest' }));
-  expect(screen.getByText(/also one an agent makes, is public/)).toBeInTheDocument();
+  expect(
+    screen.getByText(/also one an agent makes, becomes public within 30 seconds/),
+  ).toBeInTheDocument();
   await userEvent.click(screen.getByRole('button', { name: 'Make public link' }));
   expect(save).toHaveBeenCalledWith('one', { seen: null, version: null });
   expect(await screen.findByText(/Follows the newest version/)).toBeInTheDocument();

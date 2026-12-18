@@ -75,6 +75,11 @@ const CREDENTIAL_ROUTES = [
   /\/api\/artifacts\/[^/]+\/versions\/[^/]+\/view\/?$/i,
   // A report holds what the page says, which can include that address. The server removes it later.
   /\/api\/artifacts\/[^/]+\/versions\/[^/]+\/report\/?$/i,
+  // The id of a public link is its address: anyone who has it can open the artifact. A change
+  // sends the id it saw, and every answer, also a conflict, carries the link.
+  /\/api\/artifacts\/[^/]+\/link\/?$/i,
+  // A visitor's answer holds the signed address of the artifact.
+  /\/api\/share\/artifact\/[^/]+\/?$/i,
 ];
 
 const SEARCH_BODY_ROUTE = /\/api\/(?:messages|convos)\/{0,2}$/i;

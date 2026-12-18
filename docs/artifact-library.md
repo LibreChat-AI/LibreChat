@@ -109,7 +109,7 @@ Anyone with the address sees one version of the artifact, with all its files, wi
 Update every server before turning it on.
 
 - A link shows the version it was made for, or always the newest one. With "always the newest",
-  each change, also one an agent makes, is public as soon as it is saved.
+  each change, also one an agent makes, becomes public within 30 seconds of being saved.
 - A page someone already has open keeps its version for up to two hours after a newer one is
   published. To take a version back, withdraw the link or pin it to another version: that ends it
   on open pages within 30 seconds, on every server. Replacing the address does the same for the old

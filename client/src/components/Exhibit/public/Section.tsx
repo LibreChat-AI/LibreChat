@@ -37,7 +37,7 @@ const choiceOf = (link: TArtifactLink | null, shown: number): string => {
 
 const NOTICES = {
   conflict: 'com_ui_exhibit_public_conflict',
-  too_many: 'com_ui_exhibit_public_too_many',
+  too_many: 'com_ui_exhibit_public_limited',
   failed: 'com_ui_exhibit_public_failed_save',
   disabled: 'com_ui_exhibit_public_disabled',
 } as const;
@@ -50,12 +50,13 @@ export default function Section({ artifactId, shown }: { artifactId: string; sho
   const localize = useLocalize();
   const id = useId();
   const isOffered = usePublicLinksOffered();
-  const mayPublish =
-    useHasAccess({
-      permissionType: PermissionTypes.ARTIFACTS,
-      permission: Permissions.SHARE_PUBLIC,
-    }) && isOffered;
-  const query = useArtifactLinkQuery(artifactId, mayPublish);
+  /** Making or changing a link needs the role's permission. Seeing and withdrawing one only
+   *  needs the right to share the artifact, which the dialog around this section stands for. */
+  const mayPublish = useHasAccess({
+    permissionType: PermissionTypes.ARTIFACTS,
+    permission: Permissions.SHARE_PUBLIC,
+  });
+  const query = useArtifactLinkQuery(artifactId, isOffered);
   const save = useSaveArtifactLinkMutation(artifactId);
   const withdraw = useWithdrawArtifactLinkMutation(artifactId);
   const link = query.data?.link ?? null;
@@ -70,7 +71,7 @@ export default function Section({ artifactId, shown }: { artifactId: string; sho
     setEnd(KEEP);
   }, [link, shown]);
 
-  if (!mayPublish) {
+  if (!isOffered || (!mayPublish && !link)) {
     return null;
   }
 
@@ -185,27 +186,36 @@ export default function Section({ artifactId, shown }: { artifactId: string; sho
               {endText(link)}
             </p>
           )}
-          <Radio
-            options={options}
-            value={choice}
-            onChange={setChoice}
-            disabled={isBusy}
-            aria-label={localize('com_ui_exhibit_public_which')}
-            wrap
-          />
-          {choice === NEWEST && (
+          {mayPublish && (
+            <>
+              <Radio
+                options={options}
+                value={choice}
+                onChange={setChoice}
+                disabled={isBusy}
+                aria-label={localize('com_ui_exhibit_public_which')}
+                wrap
+              />
+              {choice === NEWEST && (
+                <p className="text-text-secondary text-xs">
+                  {localize('com_ui_exhibit_public_newest_info')}
+                </p>
+              )}
+              <Dropdown
+                value={end}
+                onChange={setEnd}
+                options={ends}
+                variant="field"
+                disabled={isBusy}
+                ariaLabel={localize('com_ui_exhibit_public_end')}
+              />
+            </>
+          )}
+          {!mayPublish && (
             <p className="text-text-secondary text-xs">
-              {localize('com_ui_exhibit_public_newest_info')}
+              {localize('com_ui_exhibit_public_withdraw_only')}
             </p>
           )}
-          <Dropdown
-            value={end}
-            onChange={setEnd}
-            options={ends}
-            variant="field"
-            disabled={isBusy}
-            ariaLabel={localize('com_ui_exhibit_public_end')}
-          />
           <p className="text-text-secondary text-xs">{localize('com_ui_exhibit_public_files')}</p>
           {link && (
             <p className="text-text-secondary text-xs">
@@ -218,10 +228,12 @@ export default function Section({ artifactId, shown }: { artifactId: string; sho
             </p>
           )}
           <div className="flex flex-wrap items-center gap-2">
-            <Button type="button" size="sm" disabled={isBusy || !isChanged} onClick={() => run()}>
-              {localize(link ? 'com_ui_exhibit_public_save' : 'com_ui_exhibit_public_make')}
-            </Button>
-            {link && (
+            {mayPublish && (
+              <Button type="button" size="sm" disabled={isBusy || !isChanged} onClick={() => run()}>
+                {localize(link ? 'com_ui_exhibit_public_save' : 'com_ui_exhibit_public_make')}
+              </Button>
+            )}
+            {mayPublish && link && (
               <Button
                 type="button"
                 size="sm"
