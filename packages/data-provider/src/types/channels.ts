@@ -164,7 +164,7 @@ export interface SlackChannelOption {
 }
 export interface SlackChannelOptions {
   channels: SlackChannelOption[];
-  /** Slack listed more channels than one request reads; narrow the search to find the rest. */
+  /** Slack listed more channels than one request reads; a pasted channel link finds the rest. */
   truncated?: boolean;
 }
 
