@@ -594,7 +594,7 @@ export function createSkillRevisionMethods(
     const filter = {
       _id: new ObjectId(params.revisionId),
       skillId: new ObjectId(params.skillId),
-      status: 'committed',
+      status: 'committed' as const,
     };
     /** Deleting history cannot refund today's automatic edits. Strip the content and attribution
      * atomically so concurrent counts see the same edit throughout. The original timestamp
