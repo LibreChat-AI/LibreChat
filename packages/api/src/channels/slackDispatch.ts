@@ -15,6 +15,7 @@ import type {
 import type { Request, Response, RequestHandler } from 'express';
 import type { SharedSlackRoute } from 'librechat-data-provider';
 import type { createSlackWorkspaceSettingsReader } from './workspaceRuntime';
+import type { SlackGatewayPulse } from './workspaceAdmin';
 import type { SlackWorkspaceFetch } from './workspaces';
 import { decryptCredential } from '~/crypto/credentials';
 import { acceptsChannelServiceToken } from './service';
@@ -50,6 +51,9 @@ export function createSlackDispatchHandlers(deps: {
   channels: AgentChannelMethods;
   serviceToken: () => string | undefined;
   fetch: SlackWorkspaceFetch;
+  /** Records the gateway's check-in and a team's events for the workspace status. */
+  pulse?: Pick<SlackGatewayPulse, 'beat'>;
+  markEvent?: (workspaceId: string) => void;
   logError: (metadata: ReturnType<typeof getSafeErrorMetadata>) => void;
 }): {
   bootstrap: RequestHandler;
@@ -125,6 +129,7 @@ export function createSlackDispatchHandlers(deps: {
         return;
       }
       await prepare();
+      deps.pulse?.beat();
       const workers = slack.gateway;
       res.json({
         messageAdapter: slack.messageAdapter,
@@ -162,6 +167,8 @@ export function createSlackDispatchHandlers(deps: {
         return;
       }
       await tenantStorage.run({ tenantId: workspace.tenantId }, async () => {
+        // Threads come from the Events API; the other targets come from interactions.
+        if (target.kind === 'thread') deps.markEvent?.(workspace.workspaceId);
         let channelId: string | null;
         let retiredThread = false;
         if (target.kind === 'thread') {

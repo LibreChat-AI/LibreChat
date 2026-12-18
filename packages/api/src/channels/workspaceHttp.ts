@@ -70,6 +70,8 @@ export function createSlackWorkspaceHandlers(deps: {
     };
   }>;
   canManage: (principal: SlackWorkspacePrincipal) => Promise<boolean>;
+  /** Whether a channel gateway checked in recently; absent, the detail omits the check. */
+  gatewaySeen?: () => Promise<boolean>;
   clientBaseUrl: string;
   logError: (metadata: ReturnType<typeof getSafeErrorMetadata>) => void;
 }): SlackWorkspaceHandlers {
@@ -247,10 +249,11 @@ export function createSlackWorkspaceHandlers(deps: {
         res.sendStatus(400);
         return;
       }
-      const [workspace, settings, canManage] = await Promise.all([
+      const [workspace, settings, canManage, gatewaySeen] = await Promise.all([
         deps.storage.metadata(id.data, principal.id),
         deps.settings(),
         deps.canManage(principal),
+        deps.gatewaySeen?.(),
       ]);
       if (!workspace) {
         res.sendStatus(404);
@@ -259,6 +262,7 @@ export function createSlackWorkspaceHandlers(deps: {
       res.json({
         configured: settings.configured,
         canManage,
+        ...(settings.configured && gatewaySeen !== undefined ? { gatewaySeen } : {}),
         workspace: {
           ...workspace,
           ...missing(workspace, settings.nativeSessions),

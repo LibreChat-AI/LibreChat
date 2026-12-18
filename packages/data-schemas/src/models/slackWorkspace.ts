@@ -4,8 +4,10 @@ import type { Model } from 'mongoose';
 import { applyTenantIsolation } from './plugins/tenantIsolation';
 
 /** An organization installation; the person who installed it is not its execution owner. */
-export interface SlackWorkspaceRecord extends SlackWorkspace {
+export interface SlackWorkspaceRecord extends Omit<SlackWorkspace, 'lastEventAt'> {
   encryptedBotToken?: string;
+  /** When the gateway last resolved an event from this team; written at most once per interval. */
+  lastEventAt?: Date;
   installOrder: number;
   removedAt?: Date;
   /** Raised to change the document, so that an older server's transaction on it conflicts. */
@@ -75,6 +77,7 @@ export function createSlackWorkspaceModel(
         ),
       },
       unchecked: Boolean,
+      lastEventAt: Date,
     },
     { timestamps: true },
   );
