@@ -409,6 +409,14 @@ describe('the answer so far', () => {
       expect(JSON.stringify(result.snapshot)).not.toContain('The answer so');
     }));
 
+  it('says what the run does before it has written anything', () =>
+    scoped(async () => {
+      await running();
+      const thinking = job({ preview: '', previewLength: 0, previewActivity: 'thinking' });
+      const result = await fixture(async () => thinking).project(run);
+      expect(result.live).toEqual({ text: '', length: 0, activity: 'thinking' });
+    }));
+
   it.each([
     ['another generation of the same stream', job({}, 999)],
     ['another owner', job({ userId: 'someone-else' })],

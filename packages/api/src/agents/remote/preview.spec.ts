@@ -84,7 +84,7 @@ describe('createAnswerPreview', () => {
     const parts = [text('One')];
     preview.update(parts);
     await settle();
-    expect(write).toHaveBeenLastCalledWith('One', 3);
+    expect(write).toHaveBeenLastCalledWith('One', 3, undefined);
 
     parts[0] = text('One two');
     preview.update(parts);
@@ -96,7 +96,7 @@ describe('createAnswerPreview', () => {
 
     await advance(400);
     expect(write).toHaveBeenCalledTimes(2);
-    expect(write).toHaveBeenLastCalledWith('One two three', 13);
+    expect(write).toHaveBeenLastCalledWith('One two three', 13, undefined);
   });
 
   it('writes nothing before there is text, and nothing when the text did not change', async () => {
@@ -113,6 +113,25 @@ describe('createAnswerPreview', () => {
     preview.update([text('Same')]);
     await advance(2000);
     expect(write).toHaveBeenCalledTimes(1);
+  });
+
+  it('writes what the run does once per change, before there is text', async () => {
+    const write = jest.fn(async () => {});
+    const preview = createAnswerPreview({ intervalMs: 1000, write, now });
+    preview.report('thinking');
+    await settle();
+    expect(write).toHaveBeenLastCalledWith('', 0, 'thinking');
+    for (let i = 0; i < 5; i++) {
+      await advance(1000);
+      preview.report('thinking');
+    }
+    expect(write).toHaveBeenCalledTimes(1);
+
+    preview.report('writing');
+    preview.update([text('First')]);
+    await settle();
+    await advance(1000);
+    expect(write).toHaveBeenLastCalledWith('First', 5, 'writing');
   });
 
   it('never runs two writes at once', async () => {
@@ -134,7 +153,7 @@ describe('createAnswerPreview', () => {
     await settle();
     await advance(100);
     expect(write).toHaveBeenCalledTimes(2);
-    expect(write).toHaveBeenLastCalledWith('AB', 2);
+    expect(write).toHaveBeenLastCalledWith('AB', 2, undefined);
   });
 
   it('carries at most the preview limit and the full length', async () => {
@@ -143,7 +162,11 @@ describe('createAnswerPreview', () => {
     const long = 'x'.repeat(CHANNEL_PREVIEW_MAX_CHARS + 50);
     preview.update([text(long)]);
     await settle();
-    expect(write).toHaveBeenCalledWith(long.slice(0, CHANNEL_PREVIEW_MAX_CHARS), long.length);
+    expect(write).toHaveBeenCalledWith(
+      long.slice(0, CHANNEL_PREVIEW_MAX_CHARS),
+      long.length,
+      undefined,
+    );
   });
 
   it('starts with the text written before a pause, as a paragraph of its own', async () => {
@@ -151,7 +174,7 @@ describe('createAnswerPreview', () => {
     const preview = createAnswerPreview({ intervalMs: 1000, prefix: 'Before.', write, now });
     preview.update([text('After.')]);
     await settle();
-    expect(write).toHaveBeenCalledWith('Before.\n\nAfter.', 15);
+    expect(write).toHaveBeenCalledWith('Before.\n\nAfter.', 15, undefined);
   });
 
   it('keeps going after a failed write and tries the same text again', async () => {
@@ -166,7 +189,7 @@ describe('createAnswerPreview', () => {
     preview.update([text('Kept')]);
     await settle();
     expect(write).toHaveBeenCalledTimes(2);
-    expect(write).toHaveBeenLastCalledWith('Kept', 4);
+    expect(write).toHaveBeenLastCalledWith('Kept', 4, undefined);
   });
 });
 
@@ -189,7 +212,7 @@ describe('closing a segment', () => {
     jest.advanceTimersByTime(2000);
     await Promise.resolve();
     expect(write).toHaveBeenCalledTimes(1);
-    expect(write).toHaveBeenLastCalledWith('Before', 6);
+    expect(write).toHaveBeenLastCalledWith('Before', 6, undefined);
   });
 });
 
@@ -200,6 +223,7 @@ describe('channel preview settings', () => {
       intervalMs: 1000,
       appendsPerMinute: 60,
       startsPerMinute: 10,
+      statusIntervalMs: 10_000,
     });
   });
   it('accepts the off switch and refuses an interval Slack could not keep up with', () => {
