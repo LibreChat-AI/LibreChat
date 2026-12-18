@@ -3187,6 +3187,21 @@ export class RedisJobStore implements IJobStoreV2 {
     return this.cleanupMembershipReady;
   }
 
+  /** Whether the owner's set lists the job: it is live, or still has terminal work to finish. */
+  private isOwnerListed(job: SerializableJobData): boolean {
+    return (
+      this.statusSetKey(job.status) != null ||
+      job.providerDrained === false ||
+      job.terminalPersistencePending === true ||
+      job.terminalHostActionPending === true
+    );
+  }
+
+  /** Whether any set lists the job. One that none lists is tidied exactly like a deleted job. */
+  private isListed(job: SerializableJobData): boolean {
+    return this.isOwnerListed(job) || job.preserveForScheduleReconcile === true;
+  }
+
   private async applyMembershipSnapshot(
     streamId: string,
     job: SerializableJobData | null,
@@ -3194,13 +3209,7 @@ export class RedisJobStore implements IJobStoreV2 {
   ): Promise<SerializableJobData | null> {
     const statusKey = job ? this.statusSetKey(job.status) : null;
     const activeUserKey =
-      job &&
-      (statusKey != null ||
-        job.providerDrained === false ||
-        job.terminalPersistencePending === true ||
-        job.terminalHostActionPending === true)
-        ? KEYS.userJobs(job.userId, job.tenantId)
-        : null;
+      job && this.isOwnerListed(job) ? KEYS.userJobs(job.userId, job.tenantId) : null;
     const ownerMembershipTtl = this.ownerMembershipTtl(job);
     const terminalMember = job == null ? null : terminalHostActionMember(streamId, job.createdAt);
     const terminalHostActionIndex =
@@ -3354,6 +3363,10 @@ export class RedisJobStore implements IJobStoreV2 {
         this.addObservedUserKey(observedUserKeys, verifiedJob);
         if (this.sameMembershipSource(currentJob, verifiedJob)) {
           return verifiedJob;
+        }
+        // Deleted after it was read, with nothing left to remove: another pass would repeat this one.
+        if (currentJob && !verifiedJob && !this.isListed(currentJob)) {
+          return null;
         }
         currentJob = verifiedJob;
       }

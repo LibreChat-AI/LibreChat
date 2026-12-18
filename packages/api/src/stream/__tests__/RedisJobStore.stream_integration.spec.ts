@@ -3373,6 +3373,100 @@ describe('RedisJobStore Integration Tests', () => {
       await store.destroy();
     });
 
+    describe('when another replica changes the job after the poll reads it', () => {
+      /** Counts the set removals sent through the shared client, alone or in a pipeline. */
+      function countRemovals(client: Redis | Cluster): () => number {
+        const removals: { mock: { calls: unknown[][] } }[] = [jest.spyOn(client, 'srem')];
+        const build = client.pipeline.bind(client);
+        jest.spyOn(client, 'pipeline').mockImplementation((...args) => {
+          const pipeline = build(...args);
+          removals.push(jest.spyOn(pipeline, 'srem'));
+          return pipeline;
+        });
+        return () => removals.reduce((total, spy) => total + spy.mock.calls.length, 0);
+      }
+
+      /** A finished job its owner's set still lists, as a turn leaves it until the job is deleted. */
+      async function finish(drained: boolean) {
+        const { RedisJobStore } = await import('../implementations/RedisJobStore');
+        const poll = new RedisJobStore(ioredisClient!);
+        const replica = new RedisJobStore(ioredisClient!);
+        const user = `poll-user-${Date.now()}`;
+        const id = `poll-stream-${Date.now()}`;
+        const job = await replica.createJob(id, user, id, undefined, {
+          providerExecutionId: 'run',
+        });
+        expect(await replica.beginProviderExecution(id, job.createdAt, 'run')).toBe(true);
+        await replica.updateJob(id, { status: 'complete', completedAt: Date.now() });
+        if (drained) {
+          expect(await replica.markProviderExecutionDrained(id, job.createdAt, 'run')).toBe(true);
+        }
+        const owned = `stream:user:{${user}}:jobs`;
+        expect(await ioredisClient!.smembers(owned)).toEqual([id]);
+
+        /** Runs `change` between the poll's read of the job and its tidying. */
+        const interleave = (change: () => Promise<unknown>) => {
+          const read = poll.getJob.bind(poll);
+          jest.spyOn(poll, 'getJob').mockImplementationOnce(async (streamId) => {
+            const found = await read(streamId);
+            await change();
+            return found;
+          });
+        };
+        return { poll, replica, user, id, job, owned, interleave };
+      }
+
+      afterEach(() => {
+        jest.restoreAllMocks();
+        jest.spyOn(console, 'log').mockImplementation();
+      });
+
+      test('tidies once for a finished job deleted meanwhile', async () => {
+        const { poll, replica, user, id, job, owned, interleave } = await finish(true);
+        let removals = () => 0;
+        interleave(async () => {
+          expect(await replica.deleteJob(id, job.createdAt)).toBe(true);
+          removals = countRemovals(ioredisClient!);
+        });
+
+        expect(await poll.getActiveJobIdsByUser(user)).toEqual([]);
+
+        expect(removals()).toBe(5);
+        expect(await ioredisClient!.smembers(owned)).toEqual([]);
+        expect(await ioredisClient!.sismember('stream:running', id)).toBe(0);
+      });
+
+      test('tidies once for a finished job that still exists', async () => {
+        const { poll, user, id, owned } = await finish(true);
+        const removals = countRemovals(ioredisClient!);
+
+        expect(await poll.getActiveJobIdsByUser(user)).toEqual([]);
+
+        expect(removals()).toBe(5);
+        expect(await ioredisClient!.smembers(owned)).toEqual([]);
+        expect(await poll.getJob(id)).toMatchObject({ status: 'complete' });
+      });
+
+      test('keeps the memberships of a job that replaced the finished one', async () => {
+        const { poll, replica, user, id, owned, interleave } = await finish(true);
+        interleave(() => replica.createJob(id, user, id));
+
+        expect(await poll.getActiveJobIdsByUser(user)).toEqual([id]);
+
+        expect(await ioredisClient!.smembers(owned)).toEqual([id]);
+        expect(await ioredisClient!.sismember('stream:running', id)).toBe(1);
+      });
+
+      test('removes the owner membership it wrote for an undrained job deleted meanwhile', async () => {
+        const { poll, replica, user, id, job, owned, interleave } = await finish(false);
+        interleave(() => replica.deleteJob(id, job.createdAt));
+
+        expect(await poll.getActiveJobIdsByUser(user)).toEqual([]);
+
+        expect(await ioredisClient!.smembers(owned)).toEqual([]);
+      });
+    });
+
     test('should isolate jobs between different users', async () => {
       if (!ioredisClient) {
         return;
