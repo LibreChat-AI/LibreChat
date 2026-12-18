@@ -377,6 +377,25 @@ export class ReviewFlow {
           interaction.threadTs,
         );
       }
+      if (actionId === 'channel_run_retry') {
+        const retried = await this.client.retry(
+          control.runId,
+          caller,
+          control.revision,
+          interaction.channelId,
+          signal,
+        );
+        if (!retried.runId) throw new Error('Retry was not accepted');
+        return this.identity.notify(
+          interaction.channelId,
+          interaction.actorId,
+          retried.duplicate ? 'This request is already being retried.' : 'Retrying your request.',
+          bundle,
+          undefined,
+          signal,
+          interaction.threadTs,
+        );
+      }
       if (actionId !== 'channel_run_review' && actionId !== 'channel_native_write')
         throw new Error('Unsupported run control');
       let review: Review;

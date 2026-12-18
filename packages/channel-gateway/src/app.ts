@@ -226,9 +226,12 @@ export class GatewayApp {
         else if (action.action_id.startsWith('channel_native_choice_'))
           await this.review.choice(action.value ?? '', interaction, bundle, signal);
         else if (
-          ['channel_run_cancel', 'channel_run_review', 'channel_native_write'].includes(
-            action.action_id,
-          )
+          [
+            'channel_run_cancel',
+            'channel_run_retry',
+            'channel_run_review',
+            'channel_native_write',
+          ].includes(action.action_id)
         )
           await this.review.control(
             action.action_id,

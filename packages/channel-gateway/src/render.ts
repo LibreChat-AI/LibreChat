@@ -23,6 +23,7 @@ import {
   richBlockCount,
   withoutOpenPresentation,
 } from './presentation';
+import { previewText } from './preview';
 
 export const rendererVersion = 'slack-structured-v1';
 export const presentationFormat = 'slack-blocks-v1';
@@ -101,6 +102,19 @@ const blockSchema = z.union([
           action_id: z.literal('channel_feedback'),
           positive_button: feedbackButton.refine((button) => button.value === '+1'),
           negative_button: feedbackButton.refine((button) => button.value === '-1'),
+        }),
+      )
+      .length(1),
+  }),
+  z.strictObject({
+    type: z.literal('actions'),
+    elements: z
+      .array(
+        z.strictObject({
+          type: z.literal('button'),
+          text: text('plain_text', 75),
+          action_id: z.literal('channel_run_retry'),
+          value: boundedText(1024),
         }),
       )
       .length(1),
@@ -764,6 +778,24 @@ export function safeSummarySessionURL(raw: string): boolean {
   }
 }
 
+export function safeConversationURL(raw: string): boolean {
+  if (raw.length > 2048 || /[<>|\s\p{Cc}\p{Cf}]/u.test(raw)) return false;
+  try {
+    const url = new URL(raw);
+    return (
+      !url.username &&
+      !url.password &&
+      !url.search &&
+      !url.hash &&
+      /\/c\/[^/?#]+$/.test(url.pathname) &&
+      (url.protocol === 'https:' ||
+        (url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)))
+    );
+  } catch {
+    return false;
+  }
+}
+
 function shortRunId(id: string): string {
   return model.test(id) && !/[/:]/.test(id)
     ? id.slice(0, 8)
@@ -934,10 +966,71 @@ function isAnswerFile(artifact: ChannelArtifact): boolean {
   return artifact.artifactId === `answer:${artifact.sha256}`;
 }
 
+function continueLabel(appTitle: string): string {
+  const title = appTitle.trim() || 'LibreChat';
+  return `Continue in ${title}`;
+}
+
+function continueBlock(url: string, appTitle: string): SlackBlock {
+  return {
+    type: 'context',
+    elements: [
+      {
+        type: 'mrkdwn',
+        text: `<${escapeSlackText(url)}|${escapeSlackText(continueLabel(appTitle))}>`,
+      },
+    ],
+  };
+}
+
+function appendContinueLink(parts: RenderedMessage[], url: string, appTitle: string): void {
+  const label = continueLabel(appTitle);
+  const link = `<${escapeSlackText(url)}|${escapeSlackText(label)}>`;
+  const plainLink = `${label} (${url})`;
+  let last = parts[parts.length - 1];
+  if (
+    !last ||
+    (last.blocks?.length ?? 0) >= 40 ||
+    Buffer.byteLength(last.text + (last.text ? '\n\n' : '') + link) > chunkLimit
+  ) {
+    last = { text: '', plain: '', blocks: [] };
+    parts.push(last);
+  }
+  const separator = last.text ? '\n\n' : '';
+  last.plain = (last.plain ?? decodeSlackText(last.text)) + separator + plainLink;
+  last.text += separator + link;
+  (last.blocks ??= []).push(continueBlock(url, appTitle));
+}
+
+function appendRetry(parts: RenderedMessage[], run: ChannelRunView): void {
+  let last = parts[parts.length - 1];
+  if (!last || (last.blocks?.length ?? 0) >= 40) {
+    last = { text: 'Retry', plain: 'Retry', blocks: [] };
+    parts.push(last);
+  }
+  (last.blocks ??= []).push({
+    type: 'actions',
+    elements: [
+      {
+        type: 'button',
+        text: { type: 'plain_text', text: 'Retry' },
+        action_id: 'channel_run_retry',
+        value: JSON.stringify({ runId: run.runId, revision: run.revision }),
+      },
+    ],
+  });
+}
+
+export interface SlackPlanOptions {
+  telemetryFooter?: boolean;
+  appTitle?: string;
+}
+
 export function makeSlackPlan(
   run: ChannelRunView,
   native = false,
   maxDeliveryParts = channelStorageConfigSchema.shape.maxDeliveryParts.parse(undefined),
+  options: SlackPlanOptions = {},
 ): ChannelDeliveryPlan {
   const budget = channelStorageConfigSchema.shape.maxDeliveryParts.parse(maxDeliveryParts);
   if (run.plan) {
@@ -958,8 +1051,7 @@ export function makeSlackPlan(
   if (stopped) {
     answer = kept;
   } else if (snapshot.status === 'failed') {
-    answer =
-      'Sorry — something went wrong while talking to the agent. Please try again in a moment.';
+    answer = 'Something went wrong while generating a reply. Please try again.';
   } else if (snapshot.status === 'cancelled') {
     answer = 'This request was cancelled.';
   }
@@ -982,18 +1074,37 @@ export function makeSlackPlan(
     messages = native ? renderAgentAnswer(answer + notice) : renderSlackDocument(answer + notice);
   let lossy = messages.some((message) => message.degraded);
   let hidden = messages.filter((message) => message.view).length;
-  appendFooter(messages, run);
+  if (options.telemetryFooter) {
+    appendFooter(messages, run);
+  }
+  const continueUrl =
+    run.conversationUrl && safeConversationURL(run.conversationUrl)
+      ? run.conversationUrl
+      : undefined;
+  const appTitle = options.appTitle?.trim() || 'LibreChat';
+  const showContinue = Boolean(continueUrl && (snapshot.status === 'completed' || stopped));
+  const plainBeforeContinue = messages.map((message) => message.plain).join('\n\n');
+  if (showContinue && continueUrl) {
+    appendContinueLink(messages, continueUrl, appTitle);
+  }
   if (native && snapshot.status === 'completed' && !empty) {
     appendFeedback(messages);
   }
+  if (snapshot.status === 'failed' && snapshot.retryable) {
+    appendRetry(messages, run);
+  }
   if (messages.length > budget) {
-    const notice =
+    const label = continueLabel(appTitle);
+    const continueFallback =
+      showContinue && continueUrl
+        ? `\n\n<${escapeSlackText(continueUrl)}|${escapeSlackText(label)}>`
+        : '';
+    const shortNotice =
       (stopped ? '\n\nStopped.' : '') +
-      '\n\nReply shortened to fit this channel’s delivery limit. The full answer remains in the saved execution.';
-    const plain = plainChunks(
-      messages.map((message) => message.plain).join('\n\n'),
-      chunkLimit - Buffer.byteLength(notice),
-    );
+      '\n\nReply shortened to fit this channel’s delivery limit.' +
+      (showContinue ? '' : ' The full answer remains in the saved execution.');
+    const reserved = Buffer.byteLength(shortNotice) + Buffer.byteLength(continueFallback);
+    const plain = plainChunks(plainBeforeContinue, chunkLimit - reserved);
     let selected = plain;
     if (plain.length > budget) {
       const file =
@@ -1001,10 +1112,16 @@ export function makeSlackPlan(
         snapshot.artifacts?.some((artifact) => isAnswerFile(artifact) && validArtifact(artifact));
       // The file that makes up for the cut text, and its status line, need two parts of their own.
       selected = plain.slice(0, file && budget > 2 ? budget - 2 : budget);
-      selected[selected.length - 1] += notice;
+      selected[selected.length - 1] += shortNotice;
       lossy = true;
     }
     messages = selected.map(plainMessage);
+    if (showContinue && continueUrl) {
+      const last = messages[messages.length - 1];
+      last.text += continueFallback;
+      last.plain += `\n\n${label} (${continueUrl})`;
+      (last.blocks ??= []).push(continueBlock(continueUrl, appTitle));
+    }
   }
   if (!messages.length || messages.length > budget) {
     throw new Error('Durable answer exceeds part budget');
@@ -1103,4 +1220,96 @@ export function makeSlackPlan(
   const plan = { revision: '', rendererVersion, parts };
   plan.revision = createHash('sha256').update(JSON.stringify(plan)).digest('hex');
   return plan;
+}
+
+const trailingBlockTypes = new Set<SlackBlock['type']>(['context', 'actions', 'context_actions']);
+const nonStreamableBodyTypes = new Set<SlackBlock['type']>([
+  'table',
+  'data_visualization',
+  'data_table',
+  'card',
+  'carousel',
+  'container',
+  'layout',
+]);
+
+function hasUnsafeMarkdownLink(document: MarkdownDocument): boolean {
+  if (!document.sourcePositions) return true;
+  const pending: Nodes[] = [document.root];
+  while (pending.length) {
+    const node = pending.pop()!;
+    if (
+      node.type === 'link' ||
+      node.type === 'image' ||
+      node.type === 'linkReference' ||
+      node.type === 'imageReference'
+    ) {
+      const target = 'url' in node ? node : document.definitions.get(node.identifier);
+      if (!target?.url || !displayUrl(target.url)) return true;
+    } else if (node.type === 'definition') {
+      if (!displayUrl(node.url)) return true;
+    }
+    if ('children' in node) {
+      for (const child of node.children) pending.push(child);
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns the remaining markdown tail and trailing blocks needed to finalize a single-part
+ * streamed reply in place via `chat.stopStream`, or null when delivery must fall back to
+ * posting the durable plan via `chat.postMessage`.
+ */
+export function streamFinalization(
+  run: ChannelRunView,
+  parts: readonly ChannelDeliveryPart[],
+  shown: string,
+  renderer: string,
+): { tail: string; blocks: SlackBlock[] } | null {
+  const snapshot = run.snapshot;
+  if (
+    !snapshot ||
+    snapshot.status !== 'completed' ||
+    !snapshot.text.trim() ||
+    parts.filter((part) => part.required).length !== 1
+  )
+    return null;
+  const part = parts[0];
+  if (!part || part.kind !== 'message' || !part.required || !part.presentation) return null;
+  const notice = snapshot.artifactsUnavailable
+    ? '\n\nAttachments are unavailable. The answer is preserved.'
+    : '';
+  const finalSource = snapshot.text + notice;
+  if (
+    /<[@!#]/.test(finalSource) ||
+    parsePresentation(snapshot.text) ||
+    isBrokenPresentation(snapshot.text)
+  )
+    return null;
+  if (hasUnsafeMarkdownLink(parseMarkdown(finalSource))) return null;
+  const finalPreview = previewText(finalSource);
+  if (finalPreview.note || !finalPreview.text || !finalPreview.text.startsWith(shown)) return null;
+  const message = durableSlackMessage(part, renderer);
+  const blocks = message.blocks ?? [];
+  if (!blocks.length) return null;
+  let split = blocks.length;
+  while (split > 0 && trailingBlockTypes.has(blocks[split - 1].type)) split--;
+  if (split === 0) return null;
+  const bodyBlocks = blocks.slice(0, split);
+  if (
+    bodyBlocks.some(
+      (block) =>
+        nonStreamableBodyTypes.has(block.type) ||
+        (block.type === 'section' &&
+          block.text.type === 'plain_text' &&
+          (block.text.text.includes('Reply shortened') || block.text.text.includes('omitted'))),
+    ) ||
+    part.text.includes('omitted by this channel')
+  )
+    return null;
+  return {
+    tail: finalPreview.text.slice(shown.length),
+    blocks: blocks.slice(split),
+  };
 }

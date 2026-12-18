@@ -304,7 +304,10 @@ export interface SlackChannelServiceBundle {
   agent: { id: string; name?: string };
   gateway: ChannelGatewayWirePolicy;
   /** `preview` is absent from servers that cannot show an answer while it is written. */
-  delivery: Pick<ChannelStorageConfig, 'maxDeliveryParts'> & { preview?: ChannelPreviewConfig };
+  delivery: Pick<ChannelStorageConfig, 'maxDeliveryParts'> & {
+    preview?: ChannelPreviewConfig;
+    telemetryFooter?: boolean;
+  };
 }
 
 export type ChannelServiceBundle = SlackChannelServiceBundle;

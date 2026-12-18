@@ -444,7 +444,11 @@ export function createChannelHandlers(deps: ChannelDependencies): {
       },
       credentials: { botToken, signingSecret },
       agent: { id: agent.id, name: agent.name ?? 'Agent' },
-      delivery: { maxDeliveryParts: config.maxDeliveryParts, preview: config.preview },
+      delivery: {
+        maxDeliveryParts: config.maxDeliveryParts,
+        preview: config.preview,
+        telemetryFooter: config.telemetryFooter,
+      },
       gateway: channelGatewayWirePolicySchema.parse({
         version: CHANNEL_GATEWAY_POLICY_VERSION,
         ...config,
