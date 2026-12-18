@@ -218,12 +218,17 @@ export function isContinuation(req: Carrier): boolean {
   });
 }
 
-/** The type of the event that began the work a turn reports, as the trigger host kept it. */
-function readBeganWith(report: unknown): unknown {
+/**
+ * Whether a Discord message began the work a turn reports, from what the trigger host kept of it.
+ * An outside system names the type of its own event, but the server records the key or the
+ * subscription that brought it as the trigger's subject. A Discord message has no subject.
+ */
+function beganInDiscord(report: unknown): boolean {
   const trigger = isRecord(report) ? report.trigger : undefined;
-  const origin = isRecord(trigger) ? trigger.origin : undefined;
-  const delivery = isRecord(origin) ? origin.delivery : undefined;
-  return isRecord(delivery) && isRecord(delivery.event) ? delivery.event.type : undefined;
+  if (!isRecord(trigger) || trigger.subject != null) return false;
+  const delivery = isRecord(trigger.origin) ? trigger.origin.delivery : undefined;
+  const event = isRecord(delivery) ? delivery.event : undefined;
+  return isRecord(event) && event.type === DISCORD_ASK_EVENT;
 }
 
 /**
@@ -235,7 +240,7 @@ export function isChannelMessage(req: Carrier): boolean {
   if (kind !== 'event') return false;
   const trigger = delivery?.agentTrigger;
   const reports = [delivery?.agentCompletion, delivery?.agentEventDelivery];
-  if (reports.some((report) => readBeganWith(report) === DISCORD_ASK_EVENT)) return true;
+  if (reports.some(beganInDiscord)) return true;
   return (
     isRecord(trigger) &&
     isRecord(trigger.event) &&

@@ -16,7 +16,11 @@ import {
 import type { IUser, ChannelRunRecord } from '@librechat/data-schemas';
 import type { ChannelIdentityResult } from 'librechat-data-provider';
 import type { UpstreamTokenProvider } from '~/mcp/oauth/obo';
-import { createSlackProfileReader, SLACK_PROFILE_CACHE_MS } from './slackProfile';
+import {
+  createSlackProfileReader,
+  SLACK_NAME_CACHE_MS,
+  SLACK_PROFILE_CACHE_MS,
+} from './slackProfile';
 import { createChannelAuthority, channelExternalIdentity } from './authority';
 import { createOpenIDRefreshFlightService } from '~/auth/openid/flight';
 import { createBackgroundSignInHost } from '~/auth/background/host';
@@ -50,6 +54,7 @@ let authority: ReturnType<typeof createChannelAuthority>;
 let storage: ReturnType<typeof createChannelRunStorage>;
 let host: ReturnType<typeof createBackgroundSignInHost>;
 let owner: IUser;
+let enabled: boolean;
 let requireEmailMatch: boolean;
 let clock: number;
 /** What Slack answers about `U2`, the person who writes in the channel. */
@@ -89,13 +94,14 @@ beforeEach(async () => {
     ),
   );
   clock = Date.now();
+  enabled = true;
   requireEmailMatch = false;
   slackAnswer = undefined;
   slackUser = {
     id: 'U2',
     team_id: 'T1',
     is_email_confirmed: true,
-    profile: { email: 'Owner@Example.test ', display_name: 'Owner' },
+    profile: { email: 'Owner@Example.test ', real_name: 'Owner' },
   };
   slack.mockReset();
   slack.mockImplementation(
@@ -160,7 +166,7 @@ beforeEach(async () => {
       fileStrategy: FileSources.local,
       imageOutputType: 'png',
       backgroundSignIn: {
-        enabled: true,
+        enabled,
         maxAgeDays: 30,
         idleDays: 14,
         runs: ['channels'],
@@ -322,6 +328,23 @@ it('stops giving it to a run whose channel becomes shared meanwhile', () =>
     expect(body).toEqual({ ...withToken, last: null });
   }));
 
+it.each<[string, () => Promise<unknown>]>([
+  ['signs out', () => host.signOut(owner, async () => undefined)],
+  ['removes a link', () => host.revokeById(String(owner._id), 'unlinked')],
+])('brings back no sign-in of a user who %s while this is off', (_name, leave) =>
+  scope(async () => {
+    await storeSignIn();
+    const run = await messageFromOther();
+    expect(await start(run)).toEqual(withToken);
+
+    enabled = false;
+    await leave();
+    enabled = true;
+    expect(await mongoose.models.Token.countDocuments()).toBe(0);
+    expect(await start(run)).toMatchObject({ error: { reason: 'missing' } });
+  }),
+);
+
 describe('matching emails', () => {
   const requires = async () => {
     const channel = (await db.getAgentChannelMetadata('channel'))!;
@@ -371,7 +394,7 @@ describe('matching emails', () => {
 
   it.each<[string, { user?: object; answer?: object }]>([
     ['missing_scope', { answer: { ok: false, error: 'missing_scope' } }],
-    ['no_email', { user: { profile: { display_name: 'Owner' } } }],
+    ['no_email', { user: { profile: { real_name: 'Owner' } } }],
     ['unconfirmed', { user: { is_email_confirmed: false } }],
     ['unconfirmed', { user: { is_email_confirmed: undefined } }],
     ['guest', { user: { is_restricted: true } }],
@@ -400,6 +423,20 @@ describe('matching emails', () => {
       const run = await messageFromOther();
       slack.mockRejectedValueOnce(new Error('network down'));
       expect(await start(run)).toEqual(without);
+      expect(await start(run)).toEqual(withToken);
+    }));
+
+  it('asks Slack again soon for an email it left out, and not for every look at the name', () =>
+    scope(async () => {
+      requireEmailMatch = true;
+      await storeSignIn();
+      slackUser = { ...slackUser, profile: { real_name: 'Owner' } };
+      const run = await messageFromOther();
+      expect(await start(run)).toEqual(without);
+      slackUser = { ...slackUser, profile: { email: 'owner@example.test', real_name: 'Owner' } };
+      expect(await start(run)).toEqual(without);
+      expect(slack).toHaveBeenCalledTimes(1);
+      clock += SLACK_NAME_CACHE_MS;
       expect(await start(run)).toEqual(withToken);
     }));
 

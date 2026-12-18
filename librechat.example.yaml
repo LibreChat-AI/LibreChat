@@ -693,6 +693,8 @@ interface:
 #   # Slack: add the optional bot scopes `users:read` and `users:read.email`, then reinstall the
 #   # app. Until then no Slack run carries a sign-in. Discord tells the app no email, so no
 #   # Discord run carries one while this is on.
+#   # This trusts the admins of every workspace a channel is connected to, because they decide
+#   # which emails its accounts have. If that is too much, limit who may create channels.
 #   requireEmailMatch: false
 
 # Two-factor credential lifetimes in seconds (positive integers).

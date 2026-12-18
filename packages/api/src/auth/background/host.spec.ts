@@ -4,8 +4,10 @@ import { Permissions, PermissionTypes } from 'librechat-data-provider';
 import type { AgentApiKeyBinding, AppConfig, IRole, IUser } from '@librechat/data-schemas';
 import type { BackgroundSignInHostDependencies } from './host';
 import { createBackgroundSignInHost, resolveBackgroundSignInOffer } from './host';
+import { createTriggerExecutionContext } from '~/agents/authority/context';
 import { createOpenIDRefreshFlightService } from '~/auth/openid/flight';
 import { captureChatTurnOrigin } from '~/agents/chat/origin';
+import { captureTrigger } from '~/agents/authority/trigger';
 import { BackgroundSignInRequiredError } from './errors';
 
 /** Stored records are not read here, and the real cipher needs a key when its module loads. */
@@ -75,6 +77,7 @@ function setup(section?: AppConfig['backgroundSignIn']) {
     Parameters<BackgroundSignInHostDependencies['getAppConfig']>
   >(async () => ({ backgroundSignIn: section }) as AppConfig);
   const readSlackProfile = jest.fn(async () => ({}));
+  const revoke = jest.fn();
   const host = createBackgroundSignInHost({
     methods,
     getAppConfig,
@@ -86,13 +89,21 @@ function setup(section?: AppConfig['backgroundSignIn']) {
       authorizationUrl: jest.fn(),
       exchange: jest.fn(),
       refresh: jest.fn(),
-      revoke: jest.fn(),
+      revoke,
     },
     flowSecret: 'secret',
     redirectUri: 'https://chat.example.test/oauth/openid/callback',
     clientUrl: 'https://chat.example.test',
   });
-  return { host, methods, getAppConfig, readSlackProfile };
+  return { host, methods, getAppConfig, readSlackProfile, revoke };
+}
+
+/** What work keeps of the run a `discord.ask` event from this source started. */
+function keptFrom(source: { type: string; id: string }) {
+  const event = { id: 'event', type: 'discord.ask', occurredAt: 1, source };
+  const req = { user: { id: 'user-1' }, body: { agent_id: 'agent', agentTrigger: { event } } };
+  captureChatTurnOrigin(req, { triggered: true, body: req.body });
+  return captureTrigger(createTriggerExecutionContext(req));
 }
 
 const on = {
@@ -192,7 +203,7 @@ describe('createBackgroundSignInHost', () => {
       requireEmailMatch: match,
     });
     const asked = { agentTrigger: { event: { source: { type: 'discord' } } } };
-    const trigger = { origin: { delivery: { event: { type: 'discord.ask' } } } };
+    const trigger = keptFrom({ type: 'discord', id: 'message' });
     const app = express();
     app.use(express.json());
     app.post(
@@ -212,6 +223,35 @@ describe('createBackgroundSignInHost', () => {
     await request(app).post('/run').send({ agentEventDelivery: { trigger } });
     expect(methods.findToken).toHaveBeenCalledTimes(match ? 0 : 3);
   });
+
+  it.each(['remote_api_key', 'subscription'])(
+    'gives a %s event that calls itself a Discord message no sign-in meant for channels',
+    async (type) => {
+      const { host, methods } = setup(on);
+      const trigger = keptFrom({ type, id: 'outside' });
+      const event = { type: 'discord.ask', source: { type, id: 'outside' } };
+      const app = express();
+      app.use(express.json());
+      app.post(
+        '/run',
+        (req, res, next) => {
+          captureChatTurnOrigin(req, { triggered: true, body: req.body });
+          void host.attach(Object.assign(req, { user }), res, next);
+        },
+        (_req, res) => {
+          res.json({ ran: true });
+        },
+      );
+
+      for (const body of [
+        { agentTrigger: { event } },
+        { agentCompletion: { trigger } },
+        { agentEventDelivery: { trigger } },
+      ])
+        await request(app).post('/run').send(body).expect(200);
+      expect(methods.findToken).not.toHaveBeenCalled();
+    },
+  );
 
   it('never blocks a user who does not sign in with OpenID', async () => {
     const { host, methods } = setup(on);
@@ -297,14 +337,27 @@ describe('createBackgroundSignInHost', () => {
       await expect(host.signOut(user, endSession)).rejects.toBe(failure);
     });
 
-    it('touches nothing but the session while this is off', async () => {
-      const { host, methods, readSlackProfile } = setup();
-      const failure = new Error('session store unavailable');
-
+    it('still removes the sign-in while this is off, and never fails over it', async () => {
+      const { host, methods, revoke } = setup();
       expect(await host.signOut(user, async () => ended)).toBe(ended);
-      await expect(host.signOut(user, () => Promise.reject(failure))).rejects.toBe(failure);
-      await host.revoke(user, 'signed_out');
       await host.revokeById('user-1', 'unlinked');
+      expect(methods.deleteTokens).toHaveBeenCalledTimes(2);
+
+      methods.deleteTokens.mockRejectedValue(new Error('store unavailable'));
+      expect(await host.signOut(user, async () => ended)).toBe(ended);
+      await expect(host.revokeById('user-1', 'unlinked')).resolves.toBeUndefined();
+      methods.getUserById.mockRejectedValue(new Error('store unavailable'));
+      await expect(host.revokeById('user-1', 'unlinked')).resolves.toBeUndefined();
+      const failure = new Error('session store unavailable');
+      await expect(host.signOut(user, () => Promise.reject(failure))).rejects.toBe(failure);
+
+      expect(methods.findToken).not.toHaveBeenCalled();
+      expect(methods.replaceTokenIfCurrent).not.toHaveBeenCalled();
+      expect(revoke).not.toHaveBeenCalled();
+    });
+
+    it('checks nothing else while this is off', async () => {
+      const { host, methods, readSlackProfile } = setup();
       await host.recheck('user-1');
       await host.requireInChannel(channelOf('per_user'), 'U1', 'user-1');
       for (const method of Object.values(methods)) expect(method).not.toHaveBeenCalled();

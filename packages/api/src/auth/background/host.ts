@@ -22,7 +22,8 @@ import type { BackgroundSignInHttp } from './http';
 import { createBackgroundSignInHttp, toBackgroundSignInPrincipal } from './http';
 import { BackgroundSignInRequiredError } from './errors';
 import { createBackgroundSignIn } from './service';
-import { normalizeEmail } from '~/auth/email';
+import { getSafeErrorMetadata } from '~/utils';
+import { isSameEmail } from '~/auth/email';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 const PRINCIPAL_FIELDS = '_id provider tenantId openidId openidIssuer role';
@@ -158,7 +159,7 @@ export function createBackgroundSignInHost({
       readSlackProfile(channel, externalUserId),
       methods.getUserById(userId, 'email'),
     ]);
-    if (email && user?.email && normalizeEmail(email) === normalizeEmail(user.email)) return true;
+    if (isSameEmail(email, user?.email)) return true;
     logger.warn('[backgroundSignIn] Channel run goes without the stored sign-in', {
       userId,
       channelId,
@@ -168,9 +169,15 @@ export function createBackgroundSignInHost({
     return false;
   }
 
-  /** While this is off it does nothing at all: what was stored before ends on its own dates. */
+  /**
+   * Also while this is off, or a sign-in its user ended would work again once it is back on. But
+   * then nobody can be asked to try again for a feature they do not have, so a failure is logged.
+   */
   async function remove(work: () => Promise<void>): Promise<void> {
-    if ((await getSettings()).enabled) await work();
+    if ((await getSettings()).enabled) return work();
+    await work().catch((error) =>
+      logger.warn('[backgroundSignIn] Not removed while off', getSafeErrorMetadata(error)),
+    );
   }
 
   const revoke: BackgroundSignInHost['revoke'] = async (user, reason) => {

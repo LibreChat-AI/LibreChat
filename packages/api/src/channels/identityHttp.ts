@@ -11,6 +11,7 @@ import type { SlackProfileReader } from './slackProfile';
 import type { SafeErrorMetadata } from '~/utils/errors';
 import type { ChannelServiceGuard } from './types';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { isSameEmail } from '~/auth/email';
 
 export interface ChannelIdentityHttpDependencies {
   personal?: ReturnType<typeof import('./discord/personal').createDiscordPersonalLinks>;
@@ -20,7 +21,7 @@ export interface ChannelIdentityHttpDependencies {
   };
   identity: ReturnType<typeof createChannelIdentityService>;
   guard: ChannelServiceGuard;
-  /** Names the Slack account on the page that links it. */
+  /** Says more about the Slack account on the page that links it. */
   readSlackProfile?: SlackProfileReader;
   /** Told once a link is removed, so the sign-in stored for its runs goes too. */
   onUnlink?: (userId: string) => Promise<void>;
@@ -55,6 +56,7 @@ const acceptBody = previewBody
   );
 const confirmBody = z.object({ linkId: revision, revision }).strict();
 const revisionBody = z.object({ revision }).strict();
+const accountEmail = z.object({ email: z.string().min(1) });
 
 type BrowserHandler = (
   req: Request,
@@ -166,9 +168,16 @@ export function createChannelIdentityHandlers(
         { channelId, revision: channelRevision },
         externalUserId,
       );
+      const account = accountEmail.safeParse(req.user);
       res.json({
         ok: true,
-        value: { ...result.value, ...(profile?.name && { actorName: profile.name }) },
+        value: {
+          ...result.value,
+          ...(profile?.name && { actorName: profile.name }),
+          /** Only whether they are the same: the address itself is nobody else's to see. */
+          ...(profile?.email &&
+            account.success && { emailMatches: isSameEmail(profile.email, account.data.email) }),
+        },
       } satisfies ChannelIdentityResult<ChannelLinkView>);
     }),
     accept: route(async (req, res, principal, name) => {

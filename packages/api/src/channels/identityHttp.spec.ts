@@ -171,8 +171,16 @@ test('the page that links an account names the Slack account, and works without 
   const ticket = new URL(issued.body.value.url).hash.slice(1);
   readSlackProfile.mockResolvedValueOnce({ name: 'Ada', email: 'ada@example.test' });
   const named = await browser('/links/preview').send({ ticket }).expect(200);
-  expect(named.body.value).toMatchObject({ state: 'pending', actorName: 'Ada' });
-  expect(JSON.stringify(named.body)).not.toContain('ada@example.test');
+  expect(named.body.value).toMatchObject({
+    state: 'pending',
+    actorName: 'Ada',
+    emailMatches: false,
+  });
+  expect(JSON.stringify(named.body)).not.toMatch(/ada@example|private@example/);
+  readSlackProfile.mockResolvedValueOnce({ email: ' Private@Example.com' });
+  const same = await browser('/links/preview').send({ ticket }).expect(200);
+  expect(same.body.value).toMatchObject({ emailMatches: true });
+  expect(JSON.stringify(same.body)).not.toMatch(/private@example/i);
   expect(readSlackProfile).toHaveBeenCalledWith(
     { channelId: 'channel-a', revision: 'rev-1' },
     'U1',
@@ -182,6 +190,7 @@ test('the page that links an account names the Slack account, and works without 
   const unnamed = await browser('/links/preview').send({ ticket }).expect(200);
   expect(unnamed.body.value.state).toBe('pending');
   expect(unnamed.body.value).not.toHaveProperty('actorName');
+  expect(unnamed.body.value).not.toHaveProperty('emailMatches');
 
   readSlackProfile.mockClear();
   await browser('/links/preview', 'stranger').send({ ticket }).expect(200);

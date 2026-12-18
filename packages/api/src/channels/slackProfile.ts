@@ -5,7 +5,7 @@ import { readSlackJSON } from './workspaces';
 
 /** What Slack says about an account right now. Reading it needs optional scopes of the app. */
 export interface SlackProfile {
-  /** Chosen by the account's owner, so it says who they claim to be. Needs `users:read`. */
+  /** Chosen by the account's owner, so it proves nothing. Needs `users:read`. */
   name?: string;
   /**
    * Only an address Slack confirmed, of a full member of the channel's own workspace. Needs
@@ -30,6 +30,8 @@ export interface SlackProfileDependencies {
 
 /** How long a changed address can go unnoticed. Each run asks several times, Slack once. */
 export const SLACK_PROFILE_CACHE_MS: number = 5 * 60 * 1000;
+/** An answer without an email may only lack a scope, so a scope added soon counts. */
+export const SLACK_NAME_CACHE_MS: number = 30 * 1000;
 const CACHE_ENTRIES = 2000;
 /** A person waits for both uses: the page that links an account, and their message's admission. */
 const TIMEOUT_MS = 5000;
@@ -53,7 +55,6 @@ const userSchema = z.object({
       .optional(),
     profile: z
       .object({
-        display_name: z.string().nullish(),
         real_name: z.string().nullish(),
         email: z.string().nullish(),
       })
@@ -63,8 +64,12 @@ const userSchema = z.object({
 type SlackUser = z.infer<typeof userSchema>['user'];
 
 function toName({ profile }: SlackUser): string | undefined {
-  const name = profile?.display_name?.trim() || profile?.real_name?.trim();
-  return name?.replace(/[\p{Cc}\p{Cf}]/gu, '').slice(0, NAME_CHARS) || undefined;
+  return (
+    profile?.real_name
+      ?.replace(/[\p{Cc}\p{Cf}]/gu, '')
+      .trim()
+      .slice(0, NAME_CHARS) || undefined
+  );
 }
 
 function toEmail(user: SlackUser, teamId: string): Pick<SlackProfile, 'email' | 'missing'> {
@@ -117,11 +122,12 @@ export function createSlackProfileReader({
     const profile = await ask(channelId, externalUserId).catch(
       (): SlackProfile => ({ missing: 'slack_unavailable' }),
     );
-    /** Only a full answer is kept, so a scope added or an outage over counts at once. */
-    if (profile.email) {
+    /** A failure is not kept, so an outage that is over counts at once. */
+    if (profile.email || profile.name) {
       const [oldest] = known.keys();
       if (known.size >= CACHE_ENTRIES && oldest) known.delete(oldest);
-      known.set(key, { profile, until: now() + SLACK_PROFILE_CACHE_MS });
+      const lifetime = profile.email ? SLACK_PROFILE_CACHE_MS : SLACK_NAME_CACHE_MS;
+      known.set(key, { profile, until: now() + lifetime });
     }
     return profile;
   };
