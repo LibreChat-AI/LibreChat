@@ -40,9 +40,12 @@ export function projectCanonicalResponseTurn(
     throw new Error('Response turn projection identity changed');
   const request = readBackgroundFileRequest(record, getFileCipher);
   const inputs = convertInputToMessages(request.input, intent.version === 1 ? 1 : 2);
+  // A pause has stored them, so a run that is resumed or stopped after it brings none.
+  const stored = record.resume != null || record.review != null;
   if (
-    (!record.resume && inputs.length !== intent.inputs.length) ||
-    (record.resume && intent.inputs.length !== 0)
+    intent.inputs.length === 0
+      ? inputs.length !== 0 && !stored
+      : record.resume != null || inputs.length !== intent.inputs.length
   )
     throw new Error('Response input projection changed');
   const response = JSON.parse(receipt.responseJSON) as Response;

@@ -21,6 +21,15 @@ import type { ServerRequest } from '~/types/http';
 import type { ResponseFile } from './files';
 import type { createRun } from '../run';
 import {
+  pausedOutput,
+  stoppedOutput,
+  stoppedResponse,
+  withoutOpenCalls,
+  responseOutputText,
+  seedResponseAggregator,
+  combineResponseSegments,
+} from './segments';
+import {
   createResponseCompletion,
   createResponseExecutionRelease,
   createResponseExecutionConfirmation,
@@ -40,12 +49,6 @@ import {
   resolveCheckpointerConfig,
   LIBRECHAT_CHECKPOINT_NAMESPACE_KEY,
 } from '../checkpointer';
-import {
-  stoppedOutput,
-  responseOutputText,
-  seedResponseAggregator,
-  combineResponseSegments,
-} from './segments';
 import { cleanupMCPRequestContextForReq, getMCPRequestContext } from '~/mcp/request';
 import { checkpointOwnerNamespacePrefix } from '~/stream/checkpoints';
 import { buildAggregatedOutput, generateResponseId } from './service';
@@ -151,6 +154,7 @@ export interface ResponseExecutionRuntime {
         saveConversation: () => Promise<void>;
         saveInput: () => Promise<void>;
         saveOutput: (partial: Response) => Promise<Partial<TMessage> | void>;
+        prepareStopped?: (stopped: Response) => Promise<string>;
       };
     },
     complete: () => Promise<T>,
@@ -476,7 +480,7 @@ export function createResponseExecutionRuntime(
           if (!current || current.generationCreatedAt !== execution.createdAt)
             throw new Error('Background response settlement identity changed');
           if (['completed', 'failed', 'cancelled', 'incomplete'].includes(current.status)) {
-            await completion!.finish(current);
+            admission.record = await completion!.finish(current);
             return;
           }
           if (current.pendingTerminal || current.preparedTerminal) {
@@ -498,9 +502,12 @@ export function createResponseExecutionRuntime(
             ...(!cancelled && { mcp: refusedMCP(error) }),
           };
           let final = result;
+          // Nothing of a resumed run was kept, so it ends as if it was stopped while it paused.
+          const paused = cancelled && !candidate ? current.review : undefined;
           if (cancelled)
             final = {
               ...result,
+              ...(paused && { output: pausedOutput(paused.partialResponseJSON) }),
               status: 'cancelled',
               completed_at: Math.floor(Date.now() / 1000),
               error: null,
@@ -521,6 +528,7 @@ export function createResponseExecutionRuntime(
             ...identity,
             status: final.status,
             responseJSON: JSON.stringify(final),
+            ...(paused?.stoppedTurnJSON != null && { turnJSON: paused.stoppedTurnJSON }),
             ...(checkpoint ??
               (admission.resume && current.review?.checkpointConfigJSON
                 ? {
@@ -568,34 +576,27 @@ export function createResponseExecutionRuntime(
    * Once a stopped run has drained, its canceller may end the response as well, and only this
    * process has the output. Saving it before the drain makes either of them end with it.
    */
-  async function saveStopped(): Promise<void> {
+  async function saveStopped(prepareTurn?: (response: Response) => Promise<string>): Promise<void> {
     if (!admission || !live || !enrolledExecution) return;
     const pending = buildPendingBackgroundResponse(admission.record);
-    const { output } = composeResponse({
-      ...pending,
-      output: stoppedOutput(buildAggregatedOutput(live), finishedCalls),
-    });
+    const written = stoppedOutput(buildAggregatedOutput(live), finishedCalls);
+    // What was saved at a pause still has the call that the run paused for.
+    const output = withoutOpenCalls(composeResponse({ ...pending, output: written }).output);
     if (!output.length) return;
     // The local signal also ends for other reasons; only the job records a Stop.
     const job = await continuation.jobs?.getJob(admission.record.responseId);
     if (job?.createdAt !== enrolledExecution.createdAt || job.status !== 'aborted') return;
-    await prepare({
-      ...(previous() ?? pending),
-      output,
-      status: 'cancelled',
-      completed_at: Math.floor(Date.now() / 1000),
-      required_action: undefined,
-      error: null,
-    });
+    const response = stoppedResponse(previous() ?? pending, output);
+    await prepare(response, await prepareTurn?.(response));
   }
   return {
     completion:
       admission && completion && settle
         ? {
             prepare,
-            prepareStopped: () =>
+            prepareStopped: (prepareTurn) =>
               withTimeout(
-                saveStopped(),
+                saveStopped(prepareTurn),
                 agentsConfig?.remoteApi?.background?.stoppedOutputTimeoutMs ??
                   STOPPED_OUTPUT_TIMEOUT_MS,
                 'Saving stopped output timed out',
@@ -817,6 +818,7 @@ export function createResponseExecutionRuntime(
             await input.persistence.saveInput();
             await input.persistence.saveOutput(response);
           },
+          prepareStopped: input.persistence.prepareStopped,
           buildAction: async (interrupt) => {
             const payload =
               interrupt.payload.type === 'tool_approval'

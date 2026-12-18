@@ -34,16 +34,7 @@
         "metadata": {},
         "model": "<agent main>",
         "object": "response",
-        "output": [
-          {
-            "arguments": "{\"value\":\"one\"}",
-            "call_id": "call_golden_101_1",
-            "id": "<item:1>",
-            "name": "guarded_mcp_plain",
-            "status": "completed",
-            "type": "function_call"
-          }
-        ],
+        "output": [],
         "parallel_tool_calls": true,
         "presence_penalty": 0,
         "previous_response_id": null,
@@ -134,16 +125,7 @@
         "metadata": {},
         "model": "<agent main>",
         "object": "response",
-        "output": [
-          {
-            "arguments": "{\"value\":\"one\"}",
-            "call_id": "call_golden_101_1",
-            "id": "<item:1>",
-            "name": "guarded_mcp_plain",
-            "status": "completed",
-            "type": "function_call"
-          }
-        ],
+        "output": [],
         "parallel_tool_calls": true,
         "presence_penalty": 0,
         "previous_response_id": null,
@@ -230,10 +212,11 @@
         "createdAt": "<time>",
         "endpoint": "agents",
         "files": [],
+        "fixedScheduleClaim": "<id:4>",
         "initial_agent_id": "<agent main>",
         "isArchived": false,
         "isTemporary": false,
-        "messages": [],
+        "messages": ["<object:1>"],
         "model": "golden-main",
         "tags": [],
         "title": "Golden main",
@@ -249,7 +232,7 @@
         "entry": "responses",
         "expiresAt": "<time>",
         "inputTokens": 1101,
-        "keyId": "<object:1>",
+        "keyId": "<object:2>",
         "outputTokens": 101,
         "runId": "<resp:1>",
         "startedAt": "<time>",
@@ -272,7 +255,7 @@
         "isCreatedByUser": true,
         "isTemporary": false,
         "isUserSubmitted": true,
-        "messageId": "<id:4>",
+        "messageId": "<id:5>",
         "metadata": {
           "responseInputRole": "user"
         },
@@ -290,7 +273,7 @@
         "createdAt": "<time>",
         "endpoint": "agents",
         "error": false,
-        "finish_reason": "in_progress",
+        "finish_reason": "cancelled",
         "isCreatedByUser": false,
         "isTemporary": false,
         "isUserSubmitted": false,
@@ -323,15 +306,9 @@
             "completedAt": "<time>",
             "createdAt": "<time>",
             "error": null,
-            "outputLayout": [
-              {
-                "callId": "call_golden_101_1",
-                "id": "<item:1>",
-                "type": "function_call"
-              }
-            ],
+            "outputLayout": [],
             "previousResponseId": null,
-            "status": "in_progress",
+            "status": "cancelled",
             "usage": {
               "input_tokens": 1101,
               "input_tokens_details": {
@@ -356,7 +333,7 @@
           }
         },
         "model": "<agent main>",
-        "parentMessageId": "<id:4>",
+        "parentMessageId": "<id:5>",
         "sender": "Agent",
         "text": "",
         "tokenCount": 101,
@@ -370,7 +347,7 @@
         "context": "message",
         "conversationId": "<id:3>",
         "createdAt": "<time>",
-        "keyId": "<object:1>",
+        "keyId": "<object:2>",
         "messageId": "<resp:1>",
         "model": "golden-main",
         "rate": 6,
@@ -384,7 +361,7 @@
         "context": "message",
         "conversationId": "<id:3>",
         "createdAt": "<time>",
-        "keyId": "<object:1>",
+        "keyId": "<object:2>",
         "messageId": "<resp:1>",
         "model": "golden-main",
         "rate": 6,

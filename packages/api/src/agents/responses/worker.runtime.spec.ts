@@ -1850,7 +1850,7 @@ describe('background Responses execution handoff', () => {
       ).toMatchObject({
         text: 'Candidate answer',
         finish_reason: mode === 'stop' ? 'cancelled' : 'failed',
-        unfinished: false,
+        unfinished: mode === 'stop',
       });
     },
   );
