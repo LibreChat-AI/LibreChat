@@ -19,6 +19,7 @@ jest.mock('@librechat/api', () => ({
   },
   sendEvent: jest.fn(),
   writeAttachmentEvent: jest.fn(),
+  toAttachmentData: jest.requireActual('@librechat/api').toAttachmentData,
   createOwnedToolEndHandler: jest.fn((callback) => ({ handle: callback })),
   getAttachmentOwnership: jest.fn((metadata) => {
     const agentId = metadata?.executingAgentId ?? metadata?.agentId ?? metadata?.agent_id;

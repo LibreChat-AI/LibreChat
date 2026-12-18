@@ -5,6 +5,8 @@ import type { Agent } from 'librechat-data-provider';
 import type { Response } from 'express';
 import type {
   RemoteRunDb,
+  RunFileInputs,
+  RemoteRunFiles,
   RemoteAgentDeps,
   RemoteAgentHost,
   RemoteChatOutput,
@@ -25,6 +27,7 @@ import type { AgentRunBalance } from '../balance';
 import type { KeyRunRecorder } from '../keyRuns';
 import type { MCPStrictDeps } from './mcp';
 import { createResponseExecutionRuntime, retireWorkerResponse } from '../responses/runtime';
+import { toAttachmentData, writeAttachmentEvent, writeDone } from '../responses/handlers';
 import { createChatCompletionOutput, handleChatStorageError } from '../openai/output';
 import { hasModelBoundContentProtection } from '~/middleware/modelBoundContent';
 import { GenerationJobManager } from '~/stream/GenerationJobManager';
@@ -48,7 +51,7 @@ import { buildInlineMemoryContext } from '../memory';
 import { isGranted } from '../authority/execution';
 import { getAgentErrorMetadata } from '../errors';
 import { hasEntityEmbeddings } from '~/files/rag';
-import { writeDone } from '../responses/handlers';
+import { createRemoteRunFileTurn } from './files';
 import { setupStreamingResponse } from '../sse';
 import { writeSSE } from '../openai/handlers';
 
@@ -135,7 +138,11 @@ export interface RemoteAgentWiring extends AppDeps, AppInitialization {
   provisionFiles(
     params: GeneratedFileQueueDeps & Pick<Http, 'req'>,
   ): ReturnType<RemoteAgentServices['provisionFiles']>;
+  createRunFiles(run: RunFileInputs): RemoteRunFiles;
   toolEnd(params: RemoteToolEndOptions & Http): ReturnType<RemoteChatOutput['toolEnd']>;
+  attachments(
+    params: Pick<RemoteToolEndOptions, 'streamId' | 'jobCreatedAt'> & Pick<Http, 'res'>,
+  ): ReturnType<RemoteChatOutput['attachments']>;
   streamToolEnd(
     params: Parameters<RemoteResponsesOutput['streamToolEnd']>[0] & Http,
   ): ReturnType<RemoteResponsesOutput['streamToolEnd']>;
@@ -206,6 +213,15 @@ function bindServices(
           wiring.filterFilesByAgentAccess({ ...params, resourceType: ResourceType.REMOTE_AGENT }),
         getStrategyFunctions: wiring.getStrategyFunctions,
         audit: (event) => logger.warn('[agents:sdk-files]', event),
+      }),
+    openRunFiles: (agent) =>
+      createRemoteRunFileTurn({
+        agent,
+        req,
+        loadFiles: (ids) => db.getRunFileCandidates(ids, resolveRequestTenantId(req)),
+        filterFiles: (params) =>
+          wiring.filterFilesByAgentAccess({ ...params, resourceType: ResourceType.REMOTE_AGENT }),
+        create: wiring.createRunFiles,
       }),
     proxy: wiring.proxy,
     get conversationCreatedAt() {
@@ -318,6 +334,7 @@ function bindChatOutput(
     executionError: (failure, message) =>
       handleChatStorageError(failure, res, () => providerError(failure, message)),
     toolEnd: (options) => wiring.toolEnd({ ...options, req, res }),
+    attachments: (options) => wiring.attachments({ ...options, res }),
     summarization: (isStreaming) => wiring.summarization({ isStreaming, res }),
     createCompletion: (options) =>
       createChatCompletionOutput({ ...options, req, writer: res, storage: wiring.db }),
@@ -360,7 +377,17 @@ function bindResponsesOutput(
       else error(status, message, type, code, failure);
     },
     toolEnd: (options) => wiring.toolEnd({ ...options, req, res }),
+    attachments: (options) => wiring.attachments({ ...options, res }),
     streamToolEnd: (options) => wiring.streamToolEnd({ ...options, req, res }),
+    streamAttachments:
+      ({ tracker, runId, conversationId }) =>
+      (file) => {
+        if (!res.headersSent || res.writableEnded) return;
+        writeAttachmentEvent(res, tracker.nextSequence(), toAttachmentData(file), {
+          messageId: runId,
+          conversationId,
+        });
+      },
     summarization: (isStreaming) => wiring.summarization({ isStreaming, res }),
     retire: () => retireWorkerResponse(req, GenerationJobManager),
     createRuntime: (options) =>

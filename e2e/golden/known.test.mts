@@ -21,20 +21,6 @@ const ROUTES = ['completions', 'responses'];
 
 const KNOWN: Difference[] = [
   {
-    id: 'D12',
-    says: 'an agent whose subagents share files is refused on the API routes',
-    holds: () =>
-      ROUTES.every(
-        (route) =>
-          at(
-            recording(`entries/subagents-that-share-files-${route}`),
-            'caller',
-            'answer',
-            'status',
-          ) === 400,
-      ),
-  },
-  {
     id: 'D13',
     says: 'a run resumed with an empty balance goes on, where a new one is refused',
     holds: () =>

@@ -30,6 +30,8 @@ describe('createRunFileBindings', () => {
     req: { user: { id: 'user-1', tenantId: 'tenant-1' } },
     contexts: new Map(),
     createdAt: 1,
+    loadFiles: async () => [],
+    filterFiles: async ({ files }) => files,
     requestFiles: [],
     getInputs: () => [],
     artifactPromises: [],
@@ -41,6 +43,7 @@ describe('createRunFileBindings', () => {
 
     expect(findMissing(options)).toEqual([]);
     expect(options).toMatchObject(run);
+    expect(options.filterFiles).toBe(run.filterFiles);
     expect(options.provisioning.provisionToCodeEnv).toBe(provision.provisionToCodeEnv);
     expect(options.provisioning.provisionToVectorDB).toBe(provision.provisionToVectorDB);
   });

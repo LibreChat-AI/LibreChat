@@ -213,6 +213,8 @@ endpoints:
   agents:
     sessionSend: true
     remoteApi:
+      background:
+        enabled: true
       integrations:
         # The API-key grant e2e needs an offer to accept; `owner`, the default, has none.
         mode: delegated

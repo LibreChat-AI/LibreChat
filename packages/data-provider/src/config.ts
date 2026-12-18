@@ -1563,6 +1563,10 @@ export const channelPreviewConfigSchema = z
     mode: z.enum(['auto', 'off']).default('auto'),
     /** Least time between two writes of the text so far for one run. */
     intervalMs: z.number().int().min(250).max(10_000).default(1000),
+    /** Streamed writes one gateway process may make in a minute, per Slack workspace. */
+    appendsPerMinute: z.number().int().min(1).max(600).default(60),
+    /** Streamed messages one gateway process may start in a minute, per Slack workspace. */
+    startsPerMinute: z.number().int().min(1).max(60).default(10),
   })
   .strict();
 export type ChannelPreviewConfig = z.infer<typeof channelPreviewConfigSchema>;

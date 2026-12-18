@@ -4,9 +4,9 @@ import type { TFile } from 'librechat-data-provider';
 import type { PublishedCodeOutputResult } from '~/files/code/publication';
 import type { ServerRequest, StrategyFunctions } from '~/types';
 import type { CodeExecutionContext } from '~/agents/execution';
+import type { RunFileHost, RunFileToolContext } from './host';
 import type { RunFileMessageEncoderDeps } from './encode';
 import type { ToolEndCallback } from '~/agents/handlers';
-import type { RunFileHost } from './host';
 import { createRunArtifactSnapshotAdapter } from '~/files/code/snapshot';
 import { createRunArtifactPublisher } from '~/files/code/publication';
 import { createRunFileSnapshotStore } from './snapshots';
@@ -23,7 +23,8 @@ type ProvisionCallback = (
   context?: SubagentExecutionContext,
 ) => Promise<CodeEnvFile[] | void>;
 
-export interface ChatRunFileBindings extends RunFileHost {
+export interface ChatRunFileBindings<TContext extends RunFileToolContext = RunFileToolContext>
+  extends RunFileHost<TContext> {
   getCodeExecutionContext: (
     agentId: string,
     context?: SubagentExecutionContext,
@@ -40,7 +41,7 @@ export interface ChatRunFileBindings extends RunFileHost {
 }
 
 /** Binds the existing storage, preview, and SSE adapters without giving shared files another pipeline. */
-export function createChatRunFileBindings({
+export function createChatRunFileBindings<TContext extends RunFileToolContext>({
   req,
   contexts,
   createdAt = Date.now(),
@@ -61,7 +62,7 @@ export function createChatRunFileBindings({
   emitAttachment,
 }: {
   req: ServerRequest;
-  contexts: HostOptions['contexts'];
+  contexts: Map<string, TContext>;
   createdAt?: number;
   audit?: HostOptions['audit'];
   requestFiles: readonly { file_id?: string }[];
@@ -85,9 +86,10 @@ export function createChatRunFileBindings({
   }) => void;
   encoder: Omit<RunFileMessageEncoderDeps, 'req' | 'getStrategyFunctions'>;
   getStrategyFunctions: (source: string) => StrategyFunctions;
-  artifactPromises: Array<Promise<TFile | null>>;
+  /** Collects the published files, so the run waits for them with its other artifacts. */
+  artifactPromises: { push(file: Promise<TFile | null>): unknown };
   emitAttachment: (file: TFile) => void;
-}): ChatRunFileBindings {
+}): ChatRunFileBindings<TContext> {
   const policy =
     req.config?.endpoints?.agents?.fileSharing ??
     agentsEndpointSchema.parse({ fileSharing: {} }).fileSharing!;

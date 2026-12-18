@@ -156,7 +156,12 @@ describe('closing a segment', () => {
 
 describe('channel preview settings', () => {
   it('shows the answer so far by default, written once a second', () => {
-    expect(channelConfigSchema.parse({}).preview).toEqual({ mode: 'auto', intervalMs: 1000 });
+    expect(channelConfigSchema.parse({}).preview).toEqual({
+      mode: 'auto',
+      intervalMs: 1000,
+      appendsPerMinute: 60,
+      startsPerMinute: 10,
+    });
   });
   it('accepts the off switch and refuses an interval Slack could not keep up with', () => {
     expect(channelConfigSchema.parse({ preview: { mode: 'off' } }).preview.mode).toBe('off');
