@@ -129,7 +129,7 @@ interface RenderedMessage extends SlackMessage {
   plain: string;
   /** Stands in for a formatted view that could not be shown. */
   degraded?: boolean;
-  /** A formatted view, which the plain text of a reply over its delivery limit cannot show. */
+  /** A formatted view, shown as one only if its blocks are still part of the finished plan. */
   view?: boolean;
 }
 
@@ -972,6 +972,7 @@ export function makeSlackPlan(
   } else
     messages = native ? renderAgentAnswer(answer + notice) : renderSlackDocument(answer + notice);
   let lossy = messages.some((message) => message.degraded);
+  let hidden = messages.filter((message) => message.view).length;
   appendFooter(messages, run);
   if (native && snapshot.status === 'completed' && !empty) {
     appendFeedback(messages);
@@ -984,7 +985,6 @@ export function makeSlackPlan(
       messages.map((message) => message.plain).join('\n\n'),
       chunkLimit - Buffer.byteLength(notice),
     );
-    lossy ||= messages.some((message) => message.view);
     let selected = plain;
     if (plain.length > budget) {
       const file =
@@ -1002,6 +1002,7 @@ export function makeSlackPlan(
   }
   const parts: ChannelDeliveryPart[] = messages.map((message, index) => {
     const presentation = presentationFor(message);
+    if (message.view && presentation) hidden--;
     return {
       operationId: `${run.runId}:reply:${index}`,
       kind: 'message',
@@ -1010,6 +1011,8 @@ export function makeSlackPlan(
       ...(presentation ? { presentation } : {}),
     };
   });
+  // Shortening, the footer or the feedback buttons can each cost a view its formatting.
+  lossy ||= hidden > 0;
   const summary = snapshot.summary;
   const traceUrl = validSummary(summary, run.sequence) && summary.session?.url;
   if (traceUrl && safeSummarySessionURL(traceUrl)) {

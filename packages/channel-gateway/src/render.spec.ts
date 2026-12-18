@@ -6,6 +6,7 @@ import {
   makeSlackPlan,
   validArtifact,
   renderAgentAnswer,
+  renderRichAnswer,
   supportedRenderer,
   presentationFormat,
   durableSlackMessage,
@@ -721,6 +722,25 @@ describe('immutable Slack plans', () => {
       const text = view([table, table, table, table]);
       expect(files(text)).toEqual([]);
       expect(files(text, 3)).toHaveLength(2);
+    });
+
+    it('is attached when the footer makes a formatted view too large to show', () => {
+      // The largest view Slack can still be sent: escaped quotes fill the payload faster than the text.
+      const quotes = (length: number) => {
+        const text = { type: 'text', text: '"'.repeat(length) };
+        const container = { type: 'container', title: 'Quotes', blocks: Array(6).fill(text) };
+        return view([{ type: 'layout', title: 'Quotes', rows: [[container]] }]);
+      };
+      const shown = (text: string) => renderRichAnswer(text)[0].blocks?.length === 1;
+      let [fits, over] = [1000, 3000];
+      expect([shown(quotes(fits)), shown(quotes(over))]).toEqual([true, false]);
+      while (over - fits > 1) {
+        const middle = Math.floor((fits + over) / 2);
+        if (shown(quotes(middle))) fits = middle;
+        else over = middle;
+      }
+      const text = quotes(fits);
+      expect(files(text)).toHaveLength(2);
     });
 
     it.each([3, 5])('replaces the last text when the reply is shortened to %i parts', (budget) =>
