@@ -1264,6 +1264,8 @@ const remoteApiSchema = z.object({
     .object({
       enabled: z.boolean().default(false),
       acknowledgementTimeoutMs: z.number().int().min(100).max(60_000).default(10_000),
+      /** Longest a Stop waits for the output so far to be saved. After it, the run ends without it. */
+      stoppedOutputTimeoutMs: z.number().int().min(100).max(30_000).default(2_000),
     })
     .optional(),
   /** The record kept of each run an API key starts: who, when, how it ended, tokens used. */

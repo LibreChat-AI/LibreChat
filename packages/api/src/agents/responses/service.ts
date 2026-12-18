@@ -1420,16 +1420,8 @@ export function createResponseAggregator(): ResponseAggregator {
   return aggregator;
 }
 
-/**
- * Build a non-streaming response from aggregator
- * Includes all required fields per Open Responses spec
- */
-export function buildAggregatedResponse(
-  context: ResponseContext,
-  aggregator: ResponseAggregator,
-  usageOverride?: Usage,
-  accounting?: ResponseAccounting,
-): Response {
+/** The items of everything aggregated so far, in the order a response lists them. */
+export function buildAggregatedOutput(aggregator: ResponseAggregator): Response['output'] {
   const output: Response['output'] = [];
 
   // Add reasoning item if present
@@ -1482,7 +1474,20 @@ export function buildAggregatedResponse(
     }
   }
   if (offset < parts.length || output.length === 0) emitText(parts.length);
+  return output;
+}
 
+/**
+ * Build a non-streaming response from aggregator
+ * Includes all required fields per Open Responses spec
+ */
+export function buildAggregatedResponse(
+  context: ResponseContext,
+  aggregator: ResponseAggregator,
+  usageOverride?: Usage,
+  accounting?: ResponseAccounting,
+): Response {
+  const output = buildAggregatedOutput(aggregator);
   return {
     // Required fields per Open Responses spec
     id: context.responseId,

@@ -412,7 +412,8 @@ export function createResponseCompletion(deps: ResponseCompletionDependencies): 
     }
     if (!current || !sameExecution(record, current, receipt))
       throw new Error('Response terminal receipt publication conflicted');
-    if (terminal(current)) return finish(current);
+    // The run's own output can land here after its time limit; it then ends the response.
+    if (terminal(current) || (!prepared && current.preparedTerminal)) return finish(current);
     throw new Error('Response terminal receipt publication conflicted');
   }
   return {

@@ -455,6 +455,8 @@ export interface ForegroundResponseTerminal<Saved> {
 export interface ResponseTerminalCompletion<Execution = AgentExecutionEnrollment> {
   /** Required storage finished; persist a proposal while the provider still owns cleanup. */
   prepare: (response: Response, turnJSON?: string) => Promise<void>;
+  /** Keeps the output of a run that was stopped, while the provider still owns cleanup. */
+  prepareStopped: () => Promise<void>;
   afterSettle: (execution: Execution, error: unknown) => Promise<Response | void>;
 }
 
@@ -563,6 +565,20 @@ export function createResponseTerminal<
       execution: Pick<AgentExecutionEnrollment, 'signal' | 'track' | 'trackCompletionWrite'>,
       error: unknown,
     ): void {
+      if (completion && execution.signal.aborted) {
+        // Its turn is not saved to the conversation, so there is no reply to announce either.
+        staged = undefined;
+        phase = 'done';
+        execution.track(
+          completion.prepareStopped().catch((stopError) => {
+            logger.error(
+              '[Responses API] Error keeping stopped output',
+              getSafeErrorMetadata(stopError),
+            );
+          }),
+        );
+        return;
+      }
       if (!staged) return;
       if (phase !== 'staged') throw new Error('Response persistence was already prepared');
       phase = 'prepared';

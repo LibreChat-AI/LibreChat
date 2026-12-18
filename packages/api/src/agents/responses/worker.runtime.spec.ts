@@ -1773,7 +1773,13 @@ describe('background Responses execution handoff', () => {
           imageOutputType: 'png',
           endpoints: {
             agents: {
-              remoteApi: { background: { enabled: true, acknowledgementTimeoutMs: 1000 } },
+              remoteApi: {
+                background: {
+                  enabled: true,
+                  acknowledgementTimeoutMs: 1000,
+                  stoppedOutputTimeoutMs: 2000,
+                },
+              },
             },
           },
         }),

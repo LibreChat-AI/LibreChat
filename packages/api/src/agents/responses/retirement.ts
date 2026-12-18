@@ -11,6 +11,7 @@ import {
 } from './completion';
 import { buildPendingBackgroundResponse } from './background';
 import { responseTenantId } from './scope';
+import { pausedOutput } from './segments';
 
 export interface ResponseRetirementDependencies {
   getFileCipher?: ResponseFileCipherFactory;
@@ -317,6 +318,9 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
         ...buildPendingBackgroundResponse(current),
         model: current.agentId,
         ...ending,
+        ...(ending.status === 'cancelled' && {
+          output: pausedOutput(current.review?.partialResponseJSON),
+        }),
         completed_at: Math.floor((deps.now ?? Date.now)() / 1000),
       };
       const receipt = {
@@ -351,6 +355,7 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
           !saved ||
           saved.generationCreatedAt !== epoch ||
           (!terminal(saved) &&
+            saved.preparedTerminal?.providerExecutionId !== receipt.providerExecutionId &&
             (saved.pendingTerminal?.providerExecutionId !== receipt.providerExecutionId ||
               saved.pendingTerminal.responseJSON !== receipt.responseJSON))
         )
