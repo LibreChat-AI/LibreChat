@@ -12,6 +12,7 @@ type Terminal = (failed: boolean) => void;
 const detachedUsageStorage = new AsyncLocalStorage<{
   usage: UsageMetadata[];
   agents?: Map<string, Terminal>;
+  active?: string;
 }>();
 
 export function runWithDetachedSubagentUsage<T>(
@@ -25,9 +26,11 @@ export function runWithDetachedSubagentUsage<T>(
       failed = false;
       return result;
     } finally {
-      const agents = detachedUsageStorage.getStore()?.agents;
-      if (agents) {
-        for (const finish of agents.values()) finish(failed);
+      const context = detachedUsageStorage.getStore();
+      if (context?.agents) {
+        for (const [invocation, finish] of context.agents) {
+          finish(failed && invocation === context.active);
+        }
       }
     }
   });
@@ -39,6 +42,7 @@ export function onDetachedAgentEnd(id: string, finish: Terminal): 'new' | 'updat
   if (!context) return;
   context.agents ??= new Map();
   const existing = context.agents.has(id);
+  context.active = id;
   context.agents.set(id, finish);
   return existing ? 'updated' : 'new';
 }

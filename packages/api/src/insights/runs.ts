@@ -64,23 +64,27 @@ export function createAgentUsage(record: (id: string, failed: boolean) => void) 
           if (metadata?.summarization === true || recorded.has(id)) return;
           const execution = { failed: true };
           pending.set(call, execution);
-          if (child) {
-            const tasks = detached.get(id) ?? { pending: 0, failed: false };
-            const task = onDetachedAgentEnd(id, (failed) => {
-              tasks.pending--;
-              tasks.failed ||= failed || execution.failed;
-              commit(id);
-            });
-            if (task) {
-              if (task === 'new') tasks.pending++;
+          // A self-spawn can inherit the parent's callback. Only the task
+          // context identifies whether this call has a detached lifetime.
+          const invocation = JSON.stringify([runtimeId, parent]);
+          const task = onDetachedAgentEnd(invocation, (failed) => {
+            const tasks = detached.get(id)!;
+            tasks.pending--;
+            tasks.failed ||= failed || execution.failed;
+            commit(id);
+          });
+          if (task) {
+            if (task === 'new') {
+              const tasks = detached.get(id) ?? { pending: 0, failed: false };
+              tasks.pending++;
               detached.set(id, tasks);
-              return;
             }
+            return;
           }
           // A retry replaces the previous model attempt for this invocation.
           // Concurrent foreground children have distinct parent runs.
           const invocations = started.get(id) ?? new Map<string, Execution>();
-          invocations.set(child ? JSON.stringify([runtimeId, parent]) : runtimeId, execution);
+          invocations.set(child ? invocation : runtimeId, execution);
           started.set(id, invocations);
           if (!child) last = id;
         },

@@ -86,13 +86,43 @@ it('waits for all detached copies of an agent before reporting the outcome', asy
   expect(uses).toEqual([{ id: 'agent_background', failed: true }]);
 });
 
-it('retains the failure of a foreground child when a sibling succeeds', () => {
+it.each([false, true])('retains sibling failures with detached execution %s', async (detached) => {
   const { usage, uses } = turn();
   const child = usage.callback('agent_child', true)!;
-  child.handleChatModelStart({}, [], 'first', 'left');
-  child.handleChatModelStart({}, [], 'second', 'right');
-  child.handleLLMError(new Error(), 'first');
-  child.handleLLMEnd({}, 'second');
+  async function invoke() {
+    child.handleChatModelStart({}, [], 'first', 'left');
+    child.handleChatModelStart({}, [], 'second', 'right');
+    child.handleLLMError(new Error(), 'first');
+    child.handleLLMEnd({}, 'second');
+  }
+  if (detached) {
+    await runWithDetachedSubagentUsage([], invoke);
+  } else {
+    await invoke();
+  }
   usage.finish(false);
   expect(uses).toEqual([{ id: 'agent_child', failed: true }]);
+});
+
+it('waits for inherited self-spawns and assigns a detached handoff error to the last member', async () => {
+  const { usage, uses } = turn();
+  const root = usage.callback('agent_root', false)!;
+  root.handleChatModelStart({}, [], 'turn');
+  root.handleLLMEnd({}, 'turn');
+  await expect(
+    runWithDetachedSubagentUsage([], async () => {
+      root.handleChatModelStart({}, [], 'copy');
+      root.handleLLMEnd({}, 'copy');
+      const next = usage.callback('agent_next', true)!;
+      next.handleChatModelStart({}, [], 'handoff');
+      next.handleLLMEnd({}, 'handoff');
+      usage.finish(false);
+      expect(uses).toEqual([]);
+      throw new Error('terminal failure');
+    }),
+  ).rejects.toThrow('terminal failure');
+  expect(uses).toEqual([
+    { id: 'agent_root', failed: false },
+    { id: 'agent_next', failed: true },
+  ]);
 });
