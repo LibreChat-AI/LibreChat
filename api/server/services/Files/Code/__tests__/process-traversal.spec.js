@@ -30,6 +30,7 @@ jest.mock('@librechat/api', () => {
     sanitizeArtifactPath: mockSanitizeArtifactPath,
     flattenArtifactPath: mockFlattenArtifactPath,
     createAxiosInstance: jest.fn(() => mockAxios),
+    createCodeApiUploadRegistry: () => ({ scopes: new Map() }),
     getCodeApiAuthHeaders: jest.fn(async () => ({})),
     codeExecutionHeaders: jest.fn(() => ({})),
     getCodeExecutionBaseUrl: jest.fn(() => 'http://localhost:8000'),

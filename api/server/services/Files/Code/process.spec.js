@@ -3124,11 +3124,11 @@ describe('Code Process', () => {
       });
 
       const { withCodeApiUploadRecovery } = require('@librechat/api');
-      const { getUploadRegistry } = require('./uploads');
+      const { uploadRegistry } = require('./uploads');
       expect(withCodeApiUploadRecovery).toHaveBeenCalledWith(
         expect.objectContaining({ signal: controller.signal }),
       );
-      expect(withCodeApiUploadRecovery.mock.calls[0][0].registry).toBe(getUploadRegistry());
+      expect(withCodeApiUploadRecovery.mock.calls[0][0].registry).toBe(uploadRegistry);
       expect(handleFileUpload).toHaveBeenCalledTimes(2);
       expect(handleFileUpload).toHaveBeenCalledWith(
         expect.objectContaining({ signal: controller.signal }),

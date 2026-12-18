@@ -2,7 +2,6 @@ const { createProvisionService } = require('@librechat/api');
 const { loadAuthValues } = require('~/server/services/Tools/credentials');
 const { uploadVectors } = require('./VectorDB/crud');
 const { getStrategyFunctions } = require('./strategies');
-const { getUploadRegistry } = require('./Code/uploads');
 
 /* Wiring only: the provisioning logic lives in packages/api, where it is type checked.
  * Storage strategies, vector upload, and credential lookup are api-workspace concerns,
@@ -15,7 +14,7 @@ let service;
 const getService = () =>
   (service ??= createProvisionService({
     env: process.env,
-    uploadRegistry: getUploadRegistry(),
+    uploadRegistry: require('./Code/uploads').uploadRegistry,
     getStrategyFunctions,
     uploadVectors,
     loadAuthValues,

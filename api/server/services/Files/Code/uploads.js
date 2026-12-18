@@ -1,9 +1,6 @@
 const { createCodeApiUploadRegistry } = require('@librechat/api');
 
-/** @type {ReturnType<typeof createCodeApiUploadRegistry> | undefined} */
-let registry;
+/** Every Code API upload of this process counts against this one registry. */
+const uploadRegistry = createCodeApiUploadRegistry();
 
-/** The one registry of this process: every Code API upload counts against the same limits. */
-const getUploadRegistry = () => (registry ??= createCodeApiUploadRegistry());
-
-module.exports = { getUploadRegistry };
+module.exports = { uploadRegistry };

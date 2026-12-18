@@ -36,6 +36,7 @@ jest.mock('@librechat/api', () => ({
   sanitizeFilename: jest.fn((n) => n),
   parseText: jest.fn().mockResolvedValue({ text: '', bytes: 0 }),
   processAudioFile: jest.fn(),
+  createCodeApiUploadRegistry: () => ({ scopes: new Map() }),
 }));
 
 jest.mock('~/server/services/Tools/credentials', () => ({
