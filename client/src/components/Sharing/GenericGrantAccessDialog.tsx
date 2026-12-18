@@ -47,6 +47,7 @@ export default function GenericGrantAccessDialog({
   compact = false,
   canSharePublic: sharePublic,
   children,
+  extra,
   open,
   onOpenChange,
   triggerRef,
@@ -68,6 +69,8 @@ export default function GenericGrantAccessDialog({
    */
   canSharePublic?: boolean;
   children?: React.ReactNode;
+  /** A section of the resource's own below the people, which saves by itself. */
+  extra?: React.ReactNode;
   /** Opens the dialog from elsewhere, such as a menu item, instead of its own trigger. */
   open?: boolean;
   onOpenChange?: (open: boolean) => void;
@@ -479,6 +482,7 @@ export default function GenericGrantAccessDialog({
               className={showPrincipals ? 'pt-2' : undefined}
             />
           )}
+          {extra}
         </div>
 
         <OGDialogFooter className="shrink-0 flex-row items-center justify-between gap-3 px-6 pt-4 pb-6">

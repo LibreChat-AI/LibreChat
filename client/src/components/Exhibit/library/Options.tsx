@@ -8,10 +8,13 @@ import Menu from './Menu';
 export default function Options({
   artifact,
   managed,
+  shown,
 }: {
   artifact: TArtifact;
   /** See `Menu`. */
   managed?: boolean;
+  /** See `Dialogs`. */
+  shown?: number;
 }) {
   const trigger = useRef<HTMLButtonElement | null>(null);
   const [dialog, setDialog] = useState<Dialog | null>(null);
@@ -30,6 +33,7 @@ export default function Options({
         <Dialogs
           dialog={dialog}
           artifact={artifact}
+          shown={shown}
           triggerRef={trigger}
           onClose={() => setDialog(null)}
         />

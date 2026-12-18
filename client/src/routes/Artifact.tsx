@@ -1,5 +1,6 @@
 import { useCallback } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { PublicLinksContext } from '~/components/Exhibit/public/offer';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import WorkspaceToggle from '~/components/Workspace/Toggle';
 import useResetNewConvo from '~/hooks/useResetNewConvo';
@@ -40,15 +41,17 @@ export default function Artifact() {
   );
 
   return (
-    <Page
-      key={artifactId}
-      artifactId={artifactId}
-      version={VERSION.test(asked) ? Number(asked) : 'live'}
-      userName={user?.name || user?.username || user?.email || ''}
-      onShow={show}
-      onAsk={ask}
-      fileLimit={config?.exhibitsFileSizeLimit}
-      lead={isDrawer && <WorkspaceToggle />}
-    />
+    <PublicLinksContext.Provider value={config?.exhibitsPublicLinks === true}>
+      <Page
+        key={artifactId}
+        artifactId={artifactId}
+        version={VERSION.test(asked) ? Number(asked) : 'live'}
+        userName={user?.name || user?.username || user?.email || ''}
+        onShow={show}
+        onAsk={ask}
+        fileLimit={config?.exhibitsFileSizeLimit}
+        lead={isDrawer && <WorkspaceToggle />}
+      />
+    </PublicLinksContext.Provider>
   );
 }

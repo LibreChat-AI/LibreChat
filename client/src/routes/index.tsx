@@ -158,6 +158,15 @@ export const router = createBrowserRouter(
       errorElement: <RouteErrorBoundary />,
     },
     {
+      /** A public link of an artifact. Outside sign-in, like a shared chat. */
+      path: 'share/artifact/:linkId',
+      lazy: () =>
+        importWithRecovery(() => import('~/components/Exhibit/public/Page')).then((m) => ({
+          Component: m.default,
+        })),
+      errorElement: <RouteErrorBoundary />,
+    },
+    {
       path: 'share/:shareId',
       element: <ShareEntry />,
       errorElement: <RouteErrorBoundary />,

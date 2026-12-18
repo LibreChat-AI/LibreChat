@@ -5202,6 +5202,9 @@ export type TStartupConfig = {
   exhibitsEnabled?: boolean;
   /** `exhibits.fileSizeLimit` in bytes, with the library; the editor checks a file before sending. */
   exhibitsFileSizeLimit?: number;
+  /** `exhibits.publicLinks.enabled`, and shared links are on; signed in only. Making one also
+   *  needs the role's SHARE_PUBLIC and the right to share the artifact. */
+  exhibitsPublicLinks?: boolean;
   /** Present only when the server entrypoint cannot run Automations. */
   automationsUnavailable?: 'clustered';
   /** Whether pull requests are active (on unless turned off, with a token and a repository scope);
@@ -6330,9 +6333,24 @@ export const exhibitsConfigSchema = z
         defaultDays: z.number().int().min(1).max(3_650).default(30),
         /** The most days a link may last. Also ends links that were made without this limit. */
         maxDays: z.number().int().min(1).max(3_650).optional(),
+        /**
+         * Opens of public links from one network address in a minute. Visitors have no account
+         * and no tenant yet, so the three limits are read from librechat.yaml only.
+         */
+        opensPerMinute: z.number().int().min(1).max(10_000).default(100),
+        /** Of those, the ones that found no working link. Each costs a lookup. */
+        refusalsPerMinute: z.number().int().min(1).max(10_000).default(30),
+        /** Links one person may make, change or replace in a minute. */
+        changesPerMinute: z.number().int().min(1).max(1_000).default(7),
       })
       .strict()
-      .default({ enabled: false, defaultDays: 30 }),
+      .default({
+        enabled: false,
+        defaultDays: 30,
+        opensPerMinute: 100,
+        refusalsPerMinute: 30,
+        changesPerMinute: 7,
+      }),
     /** Background removal of content that deleted artifacts and pruned versions left behind. */
     sweep: z
       .object({

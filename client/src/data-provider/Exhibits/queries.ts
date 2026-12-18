@@ -2,7 +2,9 @@ import { QueryKeys, PermissionBits, dataService } from 'librechat-data-provider'
 import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query';
 import type {
   TArtifact,
+  TPublicArtifact,
   TArtifactAddress,
+  TArtifactLinkState,
   TArtifactList,
   TArtifactView,
   TArtifactListParams,
@@ -13,6 +15,31 @@ import { isArtifactGone } from './errors';
 
 /** A file as text. `bom`: the stored bytes begin with a byte order mark, which `text` leaves out. */
 export type TArtifactFileText = { text: string | null; bom: boolean };
+
+/** The public link of an artifact. Only for people who may share it. */
+export const useArtifactLinkQuery = (id: string, enabled: boolean) =>
+  useQuery<TArtifactLinkState>(
+    [QueryKeys.artifactLink, id],
+    () => dataService.getArtifactLink(id),
+    { enabled, retry: false, refetchOnWindowFocus: false },
+  );
+
+/**
+ * What a public link shows, without sign-in. Asked again only when the address ends: a new one
+ * loads the page again.
+ */
+export const usePublicArtifactQuery = (linkId: string) =>
+  useQuery<TPublicArtifact>(
+    [QueryKeys.publicArtifact, linkId],
+    () => dataService.getPublicArtifact(linkId),
+    {
+      retry: false,
+      cacheTime: 0,
+      staleTime: Infinity,
+      refetchOnReconnect: false,
+      refetchOnWindowFocus: false,
+    },
+  );
 
 /** Going from the page inside the panel to the chat counts as coming back, so not each time. */
 const FRESH_MS = 5_000;

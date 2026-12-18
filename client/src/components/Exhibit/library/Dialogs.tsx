@@ -4,18 +4,23 @@ import type { RefObject } from 'react';
 import type { Dialog } from './Menu';
 import { useRefreshSharedArtifact } from '~/data-provider/Exhibits';
 import { GenericGrantAccessDialog } from '~/components/Sharing';
+import PublicLink from '../public/Section';
 import Details from './Details';
 import Remove from './Remove';
+import Unlink from './Unlink';
 
 /** What the menu of an artifact asks about. */
 export default function Dialogs({
   artifact,
   dialog,
+  shown,
   onClose,
   triggerRef,
 }: {
   artifact: TArtifact;
   dialog: Dialog;
+  /** The version on screen, which a new public link shows. Without one, the newest. */
+  shown?: number;
   onClose: () => void;
   triggerRef: RefObject<HTMLElement | null>;
 }) {
@@ -26,6 +31,9 @@ export default function Dialogs({
   if (dialog === 'delete') {
     return <Remove artifact={artifact} onClose={onClose} triggerRef={triggerRef} />;
   }
+  if (dialog === 'unlink') {
+    return <Unlink artifact={artifact} onClose={onClose} triggerRef={triggerRef} />;
+  }
   return (
     <GenericGrantAccessDialog
       open
@@ -35,6 +43,9 @@ export default function Dialogs({
       resourceType={ResourceType.ARTIFACT}
       onOpenChange={(open) => !open && onClose()}
       onGrantAccess={refresh}
+      extra={
+        <PublicLink artifactId={artifact.artifactId} shown={shown ?? artifact.currentVersion} />
+      }
     />
   );
 }
