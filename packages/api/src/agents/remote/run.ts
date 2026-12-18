@@ -89,6 +89,7 @@ export function createRemoteToolOptions(
     return context;
   };
   return {
+    turnUsage: setup.turnUsage,
     runSignal: execution.signal,
     foregroundRunId: runId,
     ordinaryToolCancellation: background?.ordinaryToolCancellation === true,
@@ -317,7 +318,7 @@ export async function createRemoteRun(
     execution,
     conversationId,
     requestBody,
-    setup: { primaryConfig, runAgents, userMCPAuthMap },
+    setup: { primaryConfig, runAgents, userMCPAuthMap, turnUsage },
     messages,
     indexTokenCountMap,
     initialSummary,
@@ -372,6 +373,7 @@ export async function createRemoteRun(
     appConfig,
     signal,
     customHandlers: answer.handlers,
+    onSkillPrimed: turnUsage?.skill,
     modelCallbacks,
     requestBody,
     user: { ...helpers.createSafeUser(services.user), id: userId },

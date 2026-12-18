@@ -10,6 +10,7 @@ import { user, config, makeAgent, makeConfig } from './__tests__/helpers/agents'
 import { makeRunFiles, makeStore } from './__tests__/helpers/host';
 import { AgentNotFoundError } from '~/agents/errors';
 import { getMCPRequestContext } from '~/mcp/request';
+import { createTurnUsage } from '~/insights/record';
 import { createTurnScope } from '~/agents/scope';
 import { readChatTurnState } from './state';
 import { prepareChatRun } from './prepare';
@@ -141,6 +142,30 @@ const toolLoad = {
 };
 
 describe('prepareChatRun', () => {
+  it('counts a shared skill once across the added agent and foreground tools', async () => {
+    const { run, deps } = setup();
+    const recorded: string[] = [];
+    run.turnUsage = createTurnUsage({
+      enabled: true,
+      user,
+      secret: 'test',
+      write: async ({ itemId }) => {
+        recorded.push(itemId);
+      },
+    });
+    deps.processAddedConvo = async ({ turnUsage }) => {
+      turnUsage?.skill('shared');
+      turnUsage?.skill('added');
+      return {};
+    };
+
+    const { toolExecuteOptions } = await prepareChatRun(run, deps);
+    toolExecuteOptions.turnUsage?.skill('shared');
+    toolExecuteOptions.turnUsage?.skill('foreground');
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(recorded).toEqual(['shared', 'added', 'foreground']);
+  });
+
   it('starts every independent read before any of them has finished', async () => {
     const { run, deps, calls } = setup();
     let release = () => {};

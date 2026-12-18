@@ -9,6 +9,7 @@ const {
   SEND_MESSAGE,
   isEnabled,
   initializeAgent,
+  withTurnUsage,
   primeInvokedSkillsForProfiles,
   validateAgentModel,
   requestRun,
@@ -115,6 +116,7 @@ const initializeClientWithProvider = async ({
   upstreamTokenProvider,
   upstreamTokenProviderResolver,
   isResume,
+  turnUsage,
   admitAgent,
 }) => {
   if (!endpointOption) {
@@ -139,6 +141,7 @@ const initializeClientWithProvider = async ({
   const getEndpointModels = (endpoint) => getEndpointModelsConfig(req, endpoint);
   /** The app's database methods for every agent this run initializes. */
   const agentDeps = {
+    turnUsage,
     getProjectFiles: db.getProjectFiles,
     getFiles: db.getFiles,
     getUserKey: db.getUserKey,
@@ -189,6 +192,7 @@ const initializeClientWithProvider = async ({
   } = await prepareChatRun(
     {
       scope,
+      turnUsage,
       signal,
       streamId,
       isResume,
@@ -437,6 +441,7 @@ const initializeClientWithProvider = async ({
     collectedThoughtSignatures,
     aggregateContent,
     artifactPromises,
+    onSkillPrimed: turnUsage?.skill,
     primeInvokedSkills,
     invokedSkillIdentities,
     agent: primaryConfig,
@@ -550,6 +555,10 @@ const initializeClientWithProvider = async ({
  * @param {import('@librechat/api').ScheduledMCPBearerHost} [dependencies.scheduledBearerHost]
  */
 function createInitializeClient(dependencies = {}) {
+  const initialize = withTurnUsage(initializeClientWithProvider, {
+    secret: process.env.CREDS_KEY,
+    write: db.recordItemUsage,
+  });
   const grantDeps = {
     hosts: {
       schedule: () => require('~/server/services/Schedules/consent'),
@@ -568,8 +577,7 @@ function createInitializeClient(dependencies = {}) {
     runUnderGrant(
       { ...params, restoredJob: params.scheduleJobIdentity },
       grantDeps,
-      (upstreamTokenProviderResolver) =>
-        initializeClientWithProvider({ ...params, upstreamTokenProviderResolver }),
+      (upstreamTokenProviderResolver) => initialize({ ...params, upstreamTokenProviderResolver }),
     );
 }
 

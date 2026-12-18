@@ -1,4 +1,8 @@
+import { Types } from 'mongoose';
+import { HumanMessage } from '@langchain/core/messages';
 import { modelSpecAgentId, loadModelSpecHandoff } from '../specs';
+import { createTurnUsage } from '~/insights/record';
+import { injectSkillPrimes } from '../skills';
 /**
  * Stub `buildBashExecutionToolDescription` since the installed SDK version
  * may pre-date the export. Kept as a partial mock so `Providers` and the
@@ -1560,6 +1564,74 @@ describe('initializeAgent — current content policy preflight', () => {
     expect(primeResources).not.toHaveBeenCalled();
     expect(loadTools).not.toHaveBeenCalled();
     expect(mockGetProviderConfig).not.toHaveBeenCalled();
+  });
+
+  it('counts only successful manual and automatic loads once across retries and resume', async () => {
+    const { agent, req, res, loadTools, db } = createMocks();
+    const manual = new Types.ObjectId();
+    const automatic = new Types.ObjectId();
+    const disabled = new Types.ObjectId();
+    const author = new Types.ObjectId();
+    if (!req.user) {
+      throw new Error('Expected authenticated request');
+    }
+    req.user.id = author.toString();
+    const uses: string[] = [];
+    const turnUsage = createTurnUsage({
+      enabled: true,
+      user: req.user,
+      secret: 'test',
+      write: async ({ itemId }) => {
+        uses.push(itemId);
+      },
+    });
+    const run = (resume: boolean) =>
+      initializeAgent(
+        {
+          req,
+          res,
+          agent,
+          loadTools,
+          endpointOption: { endpoint: EModelEndpoint.agents },
+          allowedProviders: new Set([Providers.OPENAI]),
+          isInitialAgent: true,
+          accessibleSkillIds: [manual, automatic, disabled],
+          skillStates: { [disabled.toString()]: false },
+          manualSkills: ['first'],
+          recordLinkedPromptUsage: !resume,
+        },
+        {
+          ...db,
+          turnUsage,
+          getSkillByName: async () => ({ _id: manual, name: 'first', author, body: 'Manual' }),
+          listAlwaysApplySkills: async () => ({
+            skills: [
+              { _id: automatic, name: 'second', author, body: 'Automatic' },
+              { _id: disabled, name: 'third', author, body: 'Disabled' },
+            ],
+            has_more: false,
+            after: null,
+          }),
+          listSkillsByAccess: async () => ({ skills: [], has_more: false, after: null }),
+        },
+      );
+    await run(true);
+    const config = await run(false);
+    const prime = () =>
+      injectSkillPrimes({
+        initialMessages: [new HumanMessage('Start')],
+        indexTokenCountMap: undefined,
+        manualSkillPrimes: config.manualSkillPrimes,
+        alwaysApplySkillPrimes: config.alwaysApplySkillPrimes,
+        onSkillPrimed: turnUsage?.skill,
+      });
+    // Discovery alone prepares a config without inserting its skills into the prompt.
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(uses).toEqual([]);
+    prime();
+    prime();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(uses.sort()).toEqual([manual.toString(), automatic.toString()].sort());
   });
 
   it('inspects only the deduped model-bound skill definition when manual invocation wins', async () => {
@@ -6746,10 +6818,12 @@ describe('initializeAgent — linked instructions', () => {
 
   const run = async ({
     agentOverrides,
+    turnUsage,
     reqOverrides,
     params = {},
     loadToolsOverride,
   }: {
+    turnUsage?: InitializeAgentDbMethods['turnUsage'];
     agentOverrides?: Partial<Agent>;
     reqOverrides?: Partial<ServerRequest>;
     params?: Partial<Parameters<typeof initializeAgent>[0]>;
@@ -6770,7 +6844,7 @@ describe('initializeAgent — linked instructions', () => {
         isInitialAgent: true,
         ...params,
       },
-      db,
+      { ...db, turnUsage },
     );
   };
 
@@ -6786,12 +6860,22 @@ describe('initializeAgent — linked instructions', () => {
       facts: { source: 'native', groupId: 'group-1', promptId: 'prompt-1' },
     });
 
+    const groups: string[] = [];
     const result = await run({
+      turnUsage: createTurnUsage({
+        enabled: true,
+        user: { id: 'user-1' },
+        secret: 'test',
+        write: async ({ itemId }) => {
+          groups.push(itemId);
+        },
+      }),
       agentOverrides: { instructionsPrompt: link },
       reqOverrides: { user: { id: 'user-1', name: 'Ada' } as never },
       params: { resolveLinkedInstructions },
     });
     await flush();
+    expect(groups).toEqual(['group-1']);
 
     expect(resolveLinkedInstructions).toHaveBeenCalledWith(expect.objectContaining({ link }));
     expect(result.instructions).toBe('Hello Ada, be concise.');

@@ -87,7 +87,7 @@ export type ChatEndpointOption = Partial<TEndpointOption> & {
 
 /** A web chat run's values, as `initialize.js` reads them from the request and the job. */
 export interface ChatRun
-  extends Pick<ChatToolsRun<ChatAgentContext>, 'signal' | 'foregroundRunId'> {
+  extends Pick<ChatToolsRun<ChatAgentContext>, 'signal' | 'foregroundRunId' | 'turnUsage'> {
   scope: TurnScope;
   streamId: string;
   runContext?: ExecutionContext;
@@ -148,6 +148,7 @@ export type AddedAgentRun = Pick<
   | 'resolveLinkedInstructions'
   | 'statefulSessionsAvailable'
 > & {
+  turnUsage?: ChatRun['turnUsage'];
   loadTools: LoadTools;
   primaryAgent: Agent;
   primaryAgentId: string;
@@ -463,6 +464,7 @@ export async function prepareChatRun(run: ChatRun, deps: ChatRunDeps): Promise<P
   } = createChatTools<ChatAgentContext>(
     {
       req: scope,
+      turnUsage: run.turnUsage,
       signal,
       streamId,
       conversationId,
@@ -729,6 +731,7 @@ export async function prepareChatRun(run: ChatRun, deps: ChatRunDeps): Promise<P
 
   /** Multi-Convo: Process addedConvo for parallel agent execution */
   const { userMCPAuthMap: updatedMCPAuthMap } = await deps.processAddedConvo({
+    turnUsage: run.turnUsage,
     loadTools,
     requestFiles,
     agentConfigs,

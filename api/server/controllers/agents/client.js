@@ -4656,6 +4656,7 @@ class AgentClient extends BaseClient {
         (alwaysApplySkillPrimes && alwaysApplySkillPrimes.length > 0)
       ) {
         const primeResult = injectSkillPrimes({
+          onSkillPrimed: this.options.onSkillPrimed,
           initialMessages,
           indexTokenCountMap,
           manualSkillPrimes,
@@ -4822,6 +4823,7 @@ class AgentClient extends BaseClient {
           (activityLabel ? createAssistantPhaseStampingHandlers(offsetHandlers) : offsetHandlers);
         const createRunPromise = createRun({
           sessionSpend,
+          onSkillPrimed: this.options.onSkillPrimed,
           sdkModelHost: this.options.req?.app?.locals?.sdkModelHost,
           sdkFiles: this.options.sdkFiles,
           grantExecution: runGrant,
