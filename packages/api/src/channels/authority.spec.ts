@@ -303,6 +303,31 @@ it(
 );
 
 it(
+  'asks for no sign-in in a shared channel, where a second member can run as its owner',
+  scoped(async () => {
+    await db.updateAgentChannel('channel', users[0].id, { credentialMode: 'shared' });
+    await link('U1', users[0]);
+    await link('U2', users[0]);
+    requireSignIn.mockClear();
+    requireSignIn.mockRejectedValue(new BackgroundSignInRequiredError('missing'));
+    try {
+      const admitted = await post('runs').send(event('U2')).expect(201);
+      const run = await storage.read(tenantId, 'channel', admitted.body.runId);
+      expect(run?.principal.userId).toBe(users[0].id);
+      const { body: lease } = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+      const { body } = await post(`runs/${admitted.body.runId}/response/prepare`)
+        .send({ fence: lease.fence })
+        .expect(200);
+      expect(body).toHaveProperty('apiKey');
+      expect(requireSignIn).not.toHaveBeenCalled();
+    } finally {
+      requireSignIn.mockReset();
+      requireSignIn.mockResolvedValue(undefined);
+    }
+  }),
+);
+
+it(
   'ends a message whose user lost the sign-in before it ran, and says where to sign in',
   scoped(async () => {
     await link('U1', users[0]);

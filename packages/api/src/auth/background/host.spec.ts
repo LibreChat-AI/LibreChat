@@ -1,5 +1,7 @@
+import express from 'express';
+import request from 'supertest';
 import { Permissions, PermissionTypes } from 'librechat-data-provider';
-import type { AppConfig, IRole, IUser } from '@librechat/data-schemas';
+import type { AgentApiKeyBinding, AppConfig, IRole, IUser } from '@librechat/data-schemas';
 import type { BackgroundSignInHostDependencies } from './host';
 import { createBackgroundSignInHost, resolveBackgroundSignInOffer } from './host';
 import { createOpenIDRefreshFlightService } from '~/auth/openid/flight';
@@ -49,7 +51,14 @@ function setup(section?: AppConfig['backgroundSignIn']) {
           permissions: { [PermissionTypes.SCHEDULES]: { [Permissions.USE]: true } },
         }) as unknown as IRole,
     ),
-    getAgentApiKeyById: jest.fn(async () => null),
+    getAgentApiKeyById: jest.fn(
+      async (): Promise<{ binding?: AgentApiKeyBinding } | null> => ({
+        binding: { kind: 'channel_run', id: 'channel/run' },
+      }),
+    ),
+    getAgentChannelMetadata: jest.fn(
+      async (): Promise<{ credentialMode?: string } | null> => ({ credentialMode: 'per_user' }),
+    ),
   };
   const getAppConfig = jest.fn<
     ReturnType<BackgroundSignInHostDependencies['getAppConfig']>,
@@ -111,6 +120,35 @@ describe('createBackgroundSignInHost', () => {
     await expect(host.require('channels', 'user-1')).rejects.toBeInstanceOf(
       BackgroundSignInRequiredError,
     );
+  });
+
+  it.each([
+    ['per_user', 401],
+    ['shared', 200],
+    ['unknown', 200],
+  ])('looks for the sign-in of a %s channel only when it is per_user', async (mode, status) => {
+    const { host, methods } = setup(on);
+    methods.getAgentChannelMetadata.mockResolvedValue(
+      mode === 'unknown' ? null : { credentialMode: mode },
+    );
+    const app = express();
+    app.post(
+      '/run',
+      (req, res, next) => {
+        void host.attach(
+          Object.assign(req, { user, apiKeyId: 'key', apiKeyBound: true }),
+          res,
+          next,
+        );
+      },
+      (_req, res) => {
+        res.json({ ran: true });
+      },
+    );
+
+    await request(app).post('/run').expect(status);
+    expect(methods.getAgentChannelMetadata).toHaveBeenCalledWith('channel');
+    expect(methods.findToken).toHaveBeenCalledTimes(status === 401 ? 1 : 0);
   });
 
   it('never blocks a user who does not sign in with OpenID', async () => {

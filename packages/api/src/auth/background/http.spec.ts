@@ -60,9 +60,11 @@ function setup(identity: Identity = { user: owner() }, body?: object) {
     revoke: jest.fn(async () => undefined),
   };
   const isBoundKey = jest.fn(async () => false);
+  const isPerUserKey = jest.fn(async () => true);
   const http = createBackgroundSignInHttp({
     signIn,
     isBoundKey,
+    isPerUserKey,
     redirectUri,
     clientUrl: 'https://chat.example.test/base/',
   });
@@ -89,7 +91,7 @@ function setup(identity: Identity = { user: owner() }, body?: object) {
   app.post('/run', as(http.attach), (_req, res) => {
     res.json({ ran: true, token: identity.user?.federatedTokens?.access_token });
   });
-  return { app, signIn, isBoundKey };
+  return { app, signIn, isBoundKey, isPerUserKey };
 }
 
 describe('isReturnPath', () => {
@@ -213,6 +215,25 @@ describe('attaching the sign-in to a run', () => {
       'used',
     );
   });
+
+  it.each(['accepted', 'taken up'])(
+    'gives a run of a shared channel no sign-in when it is %s',
+    async (stage) => {
+      const queued = stage === 'taken up';
+      if (queued) mockWorker.mockReturnValue({ sourceKeyId: 'key', userId: 'user-1' });
+      const { app, signIn, isBoundKey, isPerUserKey } = setup({
+        user: owner(),
+        ...(!queued && { apiKeyId: 'key', apiKeyBound: true }),
+      });
+      isBoundKey.mockResolvedValue(true);
+      isPerUserKey.mockResolvedValue(false);
+
+      const { body } = await request(app).post('/run').expect(200);
+      expect(body).toEqual({ ran: true });
+      expect(isPerUserKey).toHaveBeenCalledWith('key', 'user-1');
+      expect(signIn.source).not.toHaveBeenCalled();
+    },
+  );
 
   it('logs a queued run when a worker takes it up, not when it is accepted', async () => {
     const body = { background: true };

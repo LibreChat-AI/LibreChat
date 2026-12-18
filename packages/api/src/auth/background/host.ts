@@ -38,6 +38,7 @@ export interface BackgroundSignInHostDependencies {
       keyId: string,
       userId: string,
     ): Promise<{ binding?: AgentApiKeyBinding } | null>;
+    getAgentChannelMetadata(channelId: string): Promise<{ credentialMode?: string } | null>;
   };
   flights: BackgroundSignInDependencies['flights'];
   provider: BackgroundSignInDependencies['provider'];
@@ -134,6 +135,13 @@ export function createBackgroundSignInHost({
       redirectUri,
       isBoundKey: async (keyId, userId) =>
         (await methods.getAgentApiKeyById(keyId, userId))?.binding != null,
+      async isPerUserKey(keyId, userId) {
+        const binding = (await methods.getAgentApiKeyById(keyId, userId))?.binding;
+        if (binding?.kind !== 'channel_run') return false;
+        const [channelId] = binding.id.split('/');
+        const channel = await methods.getAgentChannelMetadata(channelId);
+        return channel?.credentialMode === 'per_user';
+      },
     }),
     require,
     getUpstreamTokens: (user) =>
