@@ -119,7 +119,7 @@ export interface ResponseExecutionRuntime {
   responseId: string;
   /** A background worker run, whose events go to a stream the owner can follow. */
   background: boolean;
-  inputChain: <T extends { parentMessageId?: string }>(chain: {
+  inputChain: <T extends { messageId?: string; parentMessageId?: string }>(chain: {
     messages: T[];
     parentMessageId: string;
   }) => {
