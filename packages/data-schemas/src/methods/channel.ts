@@ -228,6 +228,7 @@ export function createAgentChannelMethods(
               .findOne({ tenantId: record.tenantId || '_', channelId: record.channelId })
               .sort({ receivedAt: -1 })
               .select({ _id: 0, receivedAt: 1 })
+              .read('primary')
               .lean(),
           ),
         ),
