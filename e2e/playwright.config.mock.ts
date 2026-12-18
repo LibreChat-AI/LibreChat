@@ -204,6 +204,10 @@ const vanillaOverrides = {
   STREAM_KEEP_COMPLETED_JOBS: 'true',
   FORK_IP_MAX: '100',
   FORK_USER_MAX: '100',
+  /** Every spec that calls the Agents API does so as one of a few shared users, so specs that
+   *  happen to share a shard would use up the 40 runs a minute between them. */
+  AGENT_RUN_USER_MAX: '10000',
+  AGENT_RUN_KEY_MAX: '10000',
   /** A local `.env` may enable balance enforcement, which `neutralizeCredentialEnv`
    *  does not blank (not credential-shaped); the fresh e2e user has no balance
    *  record, so every streaming spec would be refused with a token_balance
