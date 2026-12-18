@@ -458,6 +458,38 @@ export async function runRemoteChat(
           },
         );
 
+      const mcpManager = deps.getMCPManager();
+      const configServers: OpenAIRunContextParams['configServers'] =
+        await services.getConfigServers();
+      await services.applyContext(
+        applyContext,
+        {
+          runAgents,
+          userId: principal.userId,
+          memoryAvailable,
+          getUserMemories: deps.db.getUserMemories,
+          getFormattedMemories: deps.db.getFormattedMemories,
+          mcpManager,
+          configServers,
+          user: services.user,
+          logger,
+        },
+        {
+          buildAgentContextAttachmentsByAgentId: helpers.buildAgentContextAttachmentsByAgentId,
+          buildAgentScopedContext: services.buildScopedContext,
+          buildInlineMemoryContext: services.buildMemory,
+          applyContextToAgent: helpers.applyContextToAgent,
+        },
+      );
+      // The instructions now include memories and files. Blocked content is refused here, before
+      // the stream opens, so that the caller gets an HTTP status.
+      helpers.assertModelBoundContent({
+        onTraversalFailure: reportLocatorTraversalFailure,
+        filters: appConfig?.filters,
+        legacyPii,
+        agents: modelBoundAgents,
+      });
+
       // Determine if streaming is enabled (check both request and agent config)
       const parameters = primaryConfig.model_parameters;
       const streamingDisabled =
@@ -564,29 +596,6 @@ export async function runRemoteChat(
         ...(appConfig?.summarization?.enabled !== false ? output.summarization(isStreaming) : {}),
       };
 
-      const mcpManager = deps.getMCPManager();
-      const configServers: OpenAIRunContextParams['configServers'] =
-        await services.getConfigServers();
-      await services.applyContext(
-        applyContext,
-        {
-          runAgents,
-          userId: principal.userId,
-          memoryAvailable,
-          getUserMemories: deps.db.getUserMemories,
-          getFormattedMemories: deps.db.getFormattedMemories,
-          mcpManager,
-          configServers,
-          user: services.user,
-          logger,
-        },
-        {
-          buildAgentContextAttachmentsByAgentId: helpers.buildAgentContextAttachmentsByAgentId,
-          buildAgentScopedContext: services.buildScopedContext,
-          buildInlineMemoryContext: services.buildMemory,
-          applyContextToAgent: helpers.applyContextToAgent,
-        },
-      );
       const initialSessions = helpers.buildInitialToolSessions({ agents: runAgents });
 
       const run = await helpers.createRemoteRun(
