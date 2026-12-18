@@ -224,6 +224,22 @@ describe('attaching the sign-in to a run', () => {
     expect(signIn.source).toHaveBeenCalledWith('automations', expect.anything());
   });
 
+  it('covers a Discord message as a channel, with the sign-in of its sender', async () => {
+    const sender = owner({ openidId: 'sender' });
+    const { app, signIn } = setup(
+      { user: sender },
+      { agentTrigger: { event: { source: { type: 'discord' } } } },
+    );
+
+    await request(app).post('/run');
+
+    expect(signIn.source).toHaveBeenCalledTimes(1);
+    expect(signIn.source).toHaveBeenCalledWith(
+      'channels',
+      expect.objectContaining({ openidId: 'sender' }),
+    );
+  });
+
   it.each([
     ['a person in the browser', { user: owner() }],
     [

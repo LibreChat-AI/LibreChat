@@ -1,5 +1,8 @@
 import type { Request, Response, NextFunction } from 'express';
 
+/** The event source of a message sent in Discord. The server stamps it, never the sender. */
+export const DISCORD_EVENT_SOURCE = 'discord';
+
 /** The admission source of a turn its owner queued while another one ran. */
 export const AGENT_QUEUED_TURN_SOURCE = 'agent-queued-turn';
 
@@ -212,6 +215,18 @@ export function isContinuation(req: Carrier): boolean {
     const carrier = delivery[field];
     return isRecord(carrier) && readInternalSource(carrier.event);
   });
+}
+
+/** Whether the trigger host starts a run for a message its user sent in a channel. */
+export function isChannelMessage(req: Carrier): boolean {
+  const origin = readChatTurnOrigin(req);
+  const trigger = origin?.kind === 'event' ? origin.delivery?.agentTrigger : undefined;
+  return (
+    isRecord(trigger) &&
+    isRecord(trigger.event) &&
+    isRecord(trigger.event.source) &&
+    trigger.event.source.type === DISCORD_EVENT_SOURCE
+  );
 }
 
 /**

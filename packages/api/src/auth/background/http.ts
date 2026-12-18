@@ -9,8 +9,8 @@ import {
   BackgroundSignInError,
   BackgroundSignInRequiredError,
 } from './errors';
+import { isChannelMessage, isContinuation, isTriggered } from '~/agents/chat/origin';
 import { getBackgroundResponseWorkerRecord } from '~/agents/responses/worker';
-import { isContinuation, isTriggered } from '~/agents/chat/origin';
 import { bindUpstreamTokens } from '~/auth/openid/upstream';
 import { shouldUseSecureCookie } from '~/oauth/csrf';
 import { getSafeErrorMetadata } from '~/utils';
@@ -115,6 +115,7 @@ export function createBackgroundSignInHttp({
       if (!(await signIn.isEnabled())) return null;
       return (await isBoundKey(record.sourceKeyId, record.userId)) ? 'channels' : 'apiKeys';
     }
+    if (isChannelMessage(req)) return 'channels';
     return isTriggered(req) ? 'automations' : null;
   }
 

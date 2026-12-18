@@ -3,6 +3,7 @@ import { getTenantId } from '@librechat/data-schemas';
 import type { AgentTriggerExecutionResult } from '~/agents/triggers/host';
 import type { AdmittedInteraction } from './commands';
 import { createAgentTriggerEnvelope } from '~/agents/triggers/envelope';
+import { DISCORD_EVENT_SOURCE } from '~/agents/chat/origin';
 import { discordAskAnswer, discordAskTurn } from './ask';
 import { ownsGeneration } from '~/stream/metadata';
 import copy from './locales/en.json';
@@ -172,7 +173,12 @@ export function createDiscordAskGeneration(deps: {
           deliveryId: id,
           receivedAt: at,
           principal,
-          event: { id, type: 'discord.ask', occurredAt: at, source: { type: 'discord', id } },
+          event: {
+            id,
+            type: 'discord.ask',
+            occurredAt: at,
+            source: { type: DISCORD_EVENT_SOURCE, id },
+          },
           input: turn.text,
           target: { agentId },
           run: { conversationId },
