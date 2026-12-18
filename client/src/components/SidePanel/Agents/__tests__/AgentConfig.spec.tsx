@@ -1,105 +1,219 @@
 import React from 'react';
+import { RecoilRoot } from 'recoil';
+import { MemoryRouter } from 'react-router-dom';
 import { ToastProvider } from '@librechat/client';
 import { FormProvider, useForm } from 'react-hook-form';
 import { render, screen } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { AgentCapabilities, EModelEndpoint, mergeFileConfig } from 'librechat-data-provider';
 import type { AgentForm } from '~/common';
 import { WorkspaceContext } from '~/components/Workspace/presentation';
 import AgentConfig from '../AgentConfig';
 
+const mockEndpointsConfig = {
+  [EModelEndpoint.openAI]: { userProvide: false, order: 0 },
+  [EModelEndpoint.agents]: { userProvide: false, order: 1 },
+};
+
+const mockModelsData = { [EModelEndpoint.openAI]: ['gpt-4o'] };
+const mockCapabilities = [AgentCapabilities.context, AgentCapabilities.skills];
+const mockFileConfig = mergeFileConfig({ endpoints: { default: { fileLimit: 10 } } });
+
+jest.mock('~/data-provider', () => ({
+  useGetEndpointsQuery: ({ select }: { select?: (data: unknown) => unknown } = {}) => ({
+    data: select ? select(mockEndpointsConfig) : mockEndpointsConfig,
+    isLoading: false,
+    failureCount: 0,
+  }),
+  useModelCatalog: () => ({
+    data: mockModelsData,
+    endpointQueries: {},
+  }),
+  useGetStartupConfig: () => ({
+    data: {
+      modelSpecs: { list: [] },
+      sharePointFilePickerEnabled: false,
+      interface: {},
+    },
+    isLoading: false,
+    failureCount: 0,
+  }),
+  useGetFileConfig: ({ select }: { select?: (data: unknown) => unknown } = {}) => ({
+    data: select ? select(mockFileConfig) : mockFileConfig,
+  }),
+  useGetModelsQuery: () => ({ data: mockModelsData }),
+  useGetFavoritesQuery: () => ({ data: [] }),
+  useListAgentsQuery: () => ({ data: { data: [] } }),
+  useSkillsInfiniteQuery: () => ({ data: { pages: [{ skills: [] }] } }),
+  useDeleteAgentAction: () => ({ mutate: jest.fn() }),
+  useGetAgentVersionsQuery: () => ({
+    data: { versions: [] },
+    isLoading: false,
+    error: null,
+    refetch: jest.fn(),
+  }),
+  useRevertAgentVersionMutation: () => ({ mutate: jest.fn(), isLoading: false }),
+  useGetExpandedAgentByIdQuery: () => ({ data: undefined }),
+  useGetAgentCategoriesQuery: () => ({
+    data: [
+      { label: 'General', value: 'general' },
+      { label: 'Research', value: 'research' },
+    ],
+  }),
+  useGetUserKeyExpiry: () => ({ data: undefined }),
+  useUpdateUserKeysMutation: () => ({ mutate: jest.fn() }),
+  useUserKeyQuery: () => ({ data: undefined }),
+  useGetAgentFiles: () => ({ data: [] }),
+  useGetFiles: () => ({ data: [] }),
+  useUploadFileMutation: () => ({ mutate: jest.fn() }),
+  useDeleteFilesMutation: () => ({ mutate: jest.fn() }),
+  useDeleteFilesFromTable: () => ({ deleteFiles: jest.fn() }),
+  useUpdateFilesMutation: () => ({ mutate: jest.fn() }),
+  useGetToolCalls: () => ({ data: [] }),
+  useReasoningCapabilitiesQuery: () => ({ data: undefined, isError: false, isFetching: false }),
+  useVerifyAgentToolAuth: () => ({ data: undefined }),
+  useRemoveUserKeyMutation: () => ({ mutate: jest.fn() }),
+}));
+
+jest.mock('~/data-provider/Endpoints/models', () => ({
+  useModelCatalog: () => ({
+    data: mockModelsData,
+    endpointQueries: {},
+  }),
+}));
+
+jest.mock('~/hooks/AuthContext', () => ({
+  useAuthContext: () => ({
+    user: { id: 'user-1', role: 'USER' },
+    isAuthenticated: true,
+  }),
+}));
+
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
-  useAgentCapabilities: () => ({ contextEnabled: false }),
+  useAuthContext: () => ({
+    user: { id: 'user-1', role: 'USER' },
+    isAuthenticated: true,
+  }),
+  useHasAccess: () => true,
+  useHasMemoryAccess: () => false,
+  useShowMarketplace: () => false,
+  useAgentCapabilities: jest.requireActual('~/hooks/Agents/useAgentCapabilities').default,
+  useAgentFileConfig: jest.requireActual('~/hooks/Agents/useAgentFileConfig').default,
+  useAgentDefaultPermissionLevel: () => 2,
   useAgentCategories: () => ({
     categories: [
       { label: 'General', value: 'general' },
       { label: 'Research', value: 'research' },
     ],
   }),
-}));
-
-jest.mock('~/hooks/Endpoint', () => ({
-  useProviderIcon: () => ({ provider: 'openai', imageURL: undefined }),
+  useSkillActiveState: () => ({
+    isActive: () => true,
+    isLoading: false,
+    isError: false,
+    refetch: jest.fn(),
+  }),
+  useLazyEffect: () => {},
+  useClockFormat: () => false,
+  useEndpoints: jest.requireActual('~/hooks/Endpoint/useEndpoints').default,
+  useKeyDialog: jest.requireActual('~/hooks/Endpoint/useKeyDialog').default,
+  useSelectorEffects: () => {},
+  useNewConvo: () => ({ newConversation: jest.fn() }),
+  useDefaultConvo: () => jest.fn(),
+  useGetConversation: () => jest.fn(),
+  useCopyToClipboard: () => jest.fn(),
+  useSharePointPicker: () => ({
+    openSharePointPicker: jest.fn(),
+    closeSharePointPicker: jest.fn(),
+    cleanup: jest.fn(),
+  }),
 }));
 
 jest.mock('~/Providers', () => ({
   useAgentPanelContext: () => ({
+    agent_id: 'agent-1',
     setActivePanel: jest.fn(),
-    endpointsConfig: {},
-    agentsConfig: { capabilities: [] },
+    endpointsConfig: mockEndpointsConfig,
+    agentsConfig: {
+      capabilities: mockCapabilities,
+    },
+    startupConfig: { modelSpecs: { list: [] } },
+    regularTools: [],
+    mcpServersMap: new Map(),
+    actions: [],
+    files: new Map(),
+    setFiles: jest.fn(),
+  }),
+  useAgentsMapContext: () => ({}),
+  useFileMapContext: () => ({}),
+  useLiveAnnouncer: () => ({
+    announcePolite: jest.fn(),
+    announceAssertive: jest.fn(),
+  }),
+  useChatContext: () => ({
+    conversation: null,
+    index: 0,
   }),
 }));
 
-jest.mock('~/components/Endpoints/ResolvedProviderIcon', () => ({
-  ResolvedProviderIcon: () => null,
+jest.mock('~/hooks/Files/useFileHandling', () => ({
+  useFileHandlingNoChatContext: () => ({ handleFileChange: jest.fn() }),
 }));
 
-jest.mock('../Tools/hooks', () => ({
-  useAgentFileEntries: () => ({ contextFiles: [], knowledgeFiles: [], codeFiles: [] }),
+jest.mock('~/hooks/Files/useSharePointFileHandling', () => ({
+  useSharePointFileHandlingNoChatContext: () => ({
+    handleSharePointFiles: jest.fn(),
+    isProcessing: false,
+    downloadProgress: 0,
+  }),
 }));
 
-jest.mock('../Tools/ToolsSection', () => ({
-  __esModule: true,
-  default: () => <div data-testid="tools-section" />,
+jest.mock('~/hooks/MCP', () => ({
+  useRemoveMCPTool: () => ({ removeTool: jest.fn() }),
+  useVisibleTools: jest.requireActual('~/hooks/MCP/useVisibleTools').useVisibleTools,
 }));
-jest.mock('../Instructions', () => ({
-  __esModule: true,
-  default: () => <div data-testid="instructions-section" />,
-}));
-jest.mock('../FileContext', () => ({
-  __esModule: true,
-  default: () => <div data-testid="file-context-section" />,
-}));
-jest.mock('../AgentAvatar', () => ({
-  __esModule: true,
-  default: () => <div data-testid="agent-avatar" />,
-}));
-jest.mock('../Starters', () => ({
-  __esModule: true,
-  default: () => <div data-testid="starters-section" />,
-}));
-jest.mock('../Advanced/AdvancedPanel', () => ({
-  __esModule: true,
-  default: () => <div data-testid="advanced-panel" />,
-}));
-jest.mock('../Version/VersionPanel', () => ({
-  __esModule: true,
-  default: () => <div data-testid="version-panel" />,
-}));
-jest.mock('../ModelSelect', () => ({
-  __esModule: true,
-  default: ({ id = 'provider', labelledBy }: { id?: string; labelledBy?: string }) => (
-    <button
-      type="button"
-      id={id}
-      aria-labelledby={labelledBy ? `${labelledBy} ${id}-value` : undefined}
-    >
-      <span id={`${id}-value`}>{'gpt-4o'}</span>
-    </button>
-  ),
-}));
+
+const providers = [{ label: 'OpenAI', value: EModelEndpoint.openAI }];
 
 function renderConfig(workspace: boolean) {
+  const queryClient = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+  });
+
   function Harness() {
     const methods = useForm<AgentForm>({
       defaultValues: {
         id: 'agent-1',
         name: 'Test Agent',
         description: '',
-        provider: 'openai',
+        instructions: '',
+        instructionsSource: 'inline',
+        instructionsPrompt: null,
+        provider: EModelEndpoint.openAI,
         model: 'gpt-4o',
+        model_parameters: {} as AgentForm['model_parameters'],
         category: 'general',
+        conversation_starters: [],
+        conversation_starter_draft: '',
+        tools: [],
         support_contact: { name: '', email: '' },
       } as Partial<AgentForm>,
     });
 
     return (
-      <ToastProvider>
-        <WorkspaceContext.Provider value={workspace}>
-          <FormProvider {...methods}>
-            <AgentConfig />
-          </FormProvider>
-        </WorkspaceContext.Provider>
-      </ToastProvider>
+      <RecoilRoot>
+        <QueryClientProvider client={queryClient}>
+          <MemoryRouter>
+            <ToastProvider>
+              <WorkspaceContext.Provider value={workspace}>
+                <FormProvider {...methods}>
+                  <AgentConfig providers={providers} />
+                </FormProvider>
+              </WorkspaceContext.Provider>
+            </ToastProvider>
+          </MemoryRouter>
+        </QueryClientProvider>
+      </RecoilRoot>
     );
   }
 
@@ -129,6 +243,12 @@ describe('AgentConfig accessible labels and groups', () => {
       'label[for="category-selector"]',
     ) as HTMLLabelElement;
     expect(categoryLabel.control).toBe(categoryTrigger);
+
+    expect(screen.getByRole('heading', { name: 'com_ui_instructions' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'com_ui_tools_section_title' })).toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', { name: 'com_agents_file_context_label' }),
+    ).toBeInTheDocument();
 
     const supportGroup = screen.getByRole('group', { name: 'com_ui_support_contact' });
     expect(supportGroup).toContainElement(screen.getByLabelText('com_ui_support_contact_name'));
