@@ -64,6 +64,7 @@ import useLoadedSkill from '~/hooks/Skills/useLoadedSkill';
 import useBalanceDisplay from '~/hooks/useBalanceDisplay';
 import { chatDirectionAtom } from '~/store/chatDirection';
 import { showThinkingAtom } from '~/store/showThinking';
+import useSkillUndo from '~/hooks/Skills/useSkillUndo';
 import { reportBoundaryError } from '~/lib/rum/logs';
 import { fontSizeAtom } from '~/store/fontSize';
 import { logger, openInNewTab } from '~/utils';
@@ -257,6 +258,7 @@ export const appMessagePartsHost: MessagePartsHost = {
     return useMemo(() => ({ isSharedConvo, shareId }), [isSharedConvo, shareId]);
   },
   useLoadedSkill,
+  useSkillUndo,
   useToolCallChrome: useAppToolCallChrome,
   renderCodeBlock: (props) => getAppMarkdownSlots()?.renderCodeBlock(props) ?? null,
   renderMermaid: (props) => getAppMarkdownSlots()?.renderMermaid(props) ?? null,

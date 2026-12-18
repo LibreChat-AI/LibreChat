@@ -135,6 +135,10 @@ export enum QueryKeys {
   skill = 'skill',
   skillFiles = 'skillFiles',
   skillFileContent = 'skillFileContent',
+  skillRevisions = 'skillRevisions',
+  skillRevision = 'skillRevision',
+  skillSuggestions = 'skillSuggestions',
+  skillSuggestion = 'skillSuggestion',
   /* Artifact library */
   artifacts = 'artifacts',
   artifact = 'artifact',

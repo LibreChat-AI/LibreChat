@@ -199,7 +199,12 @@ export interface ChatRunDeps {
     prime: (
       input: Pick<
         PrimeInvokedSkillsForProfilesDeps,
-        'signal' | 'payload' | 'skillNames' | 'accessibleSkillIds' | 'executionProfiles'
+        | 'signal'
+        | 'payload'
+        | 'skillNames'
+        | 'accessibleSkillIds'
+        | 'skillAuthoringAvailable'
+        | 'executionProfiles'
       >,
     ) => Promise<PrimeInvokedSkillsResult>;
   };
@@ -870,7 +875,14 @@ export async function prepareChatRun(run: ChatRun, deps: ChatRunDeps): Promise<P
   });
   const primeInvokedSkills: PreparedChatRun['primeInvokedSkills'] = skillsCapabilityEnabled
     ? (payload, skillNames) =>
-        skills.prime({ payload, skillNames, signal, accessibleSkillIds, executionProfiles })
+        skills.prime({
+          payload,
+          skillNames,
+          signal,
+          accessibleSkillIds,
+          skillAuthoringAvailable: primaryConfig.skillAuthoringAvailable,
+          executionProfiles,
+        })
     : undefined;
 
   /** Per-agent resolved endpoint token config, keyed by agent id. Built from

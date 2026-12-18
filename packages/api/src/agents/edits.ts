@@ -1,5 +1,12 @@
 import { HOST_FILE_EDIT_HARD_MAX_COUNT } from 'librechat-data-provider';
 
+export const FILE_CHANGE_TITLE = {
+  type: 'string',
+  minLength: 1,
+  description:
+    'Briefly describe what changes in this file in plain text, under 60 characters. For example, "Use emoji only on section titles". Avoid generic labels like "Suggested edit".',
+};
+
 export type TextEdit = {
   old_text: string;
   new_text: string;
