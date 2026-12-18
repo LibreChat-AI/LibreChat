@@ -77,7 +77,6 @@ const {
   isHITLEnabled,
   resolveToolApprovalPolicy,
   resolveChatSkillLearning,
-  noteSkillLearningFiles,
   buildToolApprovalHooks,
   buildToolApprovalExecutionConfig,
   collectAttachedCodeEnvironmentAgentIds,
@@ -128,14 +127,14 @@ const {
   hydrateResumeRunSteps,
   createContentIndexOffsetHandlers,
   createSteerIndexOffsetHandlers,
-  createSteerDrainHook,
-  createSteerPreemptBoundaryHook,
-  createSteerTerminalContinuationHook,
-  createSteerPreemptPoll,
+  wireSteering,
+  applySteer,
+  admitSteerFiles,
+  stripSteerFiles,
+  rollbackSteerFiles,
   isSteeringSupported,
   isSteerPreemptSupported,
   isSteerTerminalContinuationSupported,
-  buildSteerMedia,
   collectSteerStampTargets,
   stampSteerPartMedia,
   createActivityLabelWiring,
@@ -187,9 +186,6 @@ const {
   splitCarriedAttachments,
   withoutFilesIn,
   assertAgentAttachmentTopology,
-  collectHistoricalAttachmentIds,
-  admitSteerAttachmentHistory,
-  rollbackSteerAttachmentHistory,
   isModelBoundAttachmentFile,
   isAgentAttachmentLimitError,
   isAttachmentObjectNotFoundError,
@@ -278,7 +274,6 @@ const {
 } = require('@librechat/agents');
 const {
   Constants,
-  SteerEvents,
   ActivityLabelEvents,
   UsageEvents,
   Permissions,
@@ -506,43 +501,7 @@ class AgentClient extends BaseClient {
   }
 
   admitSteerAttachments(files, steerId) {
-    const modelBoundFiles = files.filter(isModelBoundAttachmentFile);
-    noteSkillLearningFiles(this.options.req, modelBoundFiles);
-    assertModelBoundContent({
-      onTraversalFailure: reportLocatorTraversalFailure,
-      filters: this.options.req?.config?.filters,
-      files: modelBoundFiles,
-    });
-    const historicalFileIds = collectHistoricalAttachmentIds(
-      this.turnHistoricalAttachmentIds ?? [],
-      modelBoundFiles,
-    );
-    const sharedAttachments = [...(this.turnSharedAttachmentFiles ?? []), ...modelBoundFiles];
-    const scopedAttachmentsByAgentId = this.turnScopedAttachmentsByAgentId ?? new Map();
-    assertAgentAttachmentTopology({
-      sharedAttachments,
-      historicalFileIds,
-      scopedAttachmentsByAgentId,
-      req: this.options.req,
-      endpoint: this.options.agent?.endpoint ?? this.options.endpoint,
-      endpointType: this.options.endpointType,
-      endpointsByAgentId: this.turnAttachmentEndpointsByAgentId,
-    });
-    this.assertTurnAttachmentLimits(
-      [...sharedAttachments, ...(this.turnAggregateOnlyAttachmentFiles ?? [])],
-      [...scopedAttachmentsByAgentId.values()].flat(),
-    );
-    this.turnSteerAttachmentHistory = admitSteerAttachmentHistory({
-      state: this.turnSteerAttachmentHistory,
-      historicalFileIds: this.turnHistoricalAttachmentIds,
-      attachments: modelBoundFiles,
-    });
-    this.turnHistoricalAttachmentIds = this.turnSteerAttachmentHistory.historicalFileIds;
-    this.turnSharedAttachmentFiles = sharedAttachments;
-    this.attachmentMemoryContext?.attachments?.push(...modelBoundFiles);
-    if (steerId && modelBoundFiles.length > 0) {
-      this.admittedSteerAttachments.set(steerId, modelBoundFiles);
-    }
+    admitSteerFiles(this, files, steerId);
   }
 
   async assertHistoricalAttachmentLimits(historicalAttachments) {
@@ -835,173 +794,35 @@ class AgentClient extends BaseClient {
   }
 
   /**
-   * Apply one drained steer to host state: append the steer content part at
-   * the live content index, bump the shared index offset so subsequent SDK
-   * step indices land past it, and emit `on_steer_applied` so the live client
-   * replaces its pending chip with the inline part (the emitted chunk also
-   * reaches the Redis chunk log for reconnect reconstruction).
-   *
-   * Runs BEFORE the drain hook's media encode so an abort during the encode
-   * cannot lose the steer. File refs persist from the queue item (sanitized at
-   * enqueue); replay/token accounting re-fetch owner-scoped and re-encode per
-   * turn (stampSteerPartMedia), so unauthorized ids drop out there.
-   *
+   * Applies one drained steer to this turn; see `applySteer` in `@librechat/api`.
    * @param {string} streamId
    * @param {import('@librechat/api').SteerQueueItem} item
    */
   async applySteerPart(streamId, item) {
-    const index = this.contentParts.length;
-    const part = {
-      type: ContentTypes.STEER,
-      [ContentTypes.STEER]: item.text,
-      steerId: item.steerId,
-      ...(item.clientSteerId && { clientSteerId: item.clientSteerId }),
-      createdAt: item.createdAt,
-      ...(item.files?.length && { files: item.files }),
-      // Persisted separately from the text (mirroring `message.quotes`) so the
-      // UI renders reference blocks and replay re-merges them per turn.
-      ...(item.quotes?.length && { quotes: item.quotes }),
-    };
-    this.contentParts.push(part);
-    this.steerOffsetState.offset += 1;
-    // durable: the chunk-log XADD is this event's recovery record — it must
-    // commit before the publish or a cross-replica reconnect that missed the
-    // pub/sub delivery reconstructs content without the steer part.
-    try {
-      await GenerationJobManager.emitChunk(
-        streamId,
-        {
-          event: SteerEvents.ON_STEER_APPLIED,
-          data: {
-            steerId: item.steerId,
-            ...(item.clientSteerId && { clientSteerId: item.clientSteerId }),
-            index,
-            part,
-            responseMessageId: this.responseMessageId,
-            conversationId: this.conversationId,
-          },
-        },
-        {
-          durable: true,
-          expectedCreatedAt: this.jobCreatedAt,
-          deliveredSteer: item,
-        },
-      );
-      this.appliedSteerParts.set(item.steerId, { index, part });
-      /** Only a COMMITTED steer is a hard semantic boundary. If its durable
-       *  append failed, the drain restores the queue item and the current
-       *  phase evidence must remain intact for the eventual retry. */
-      this.activityPhaseWiring?.drop?.();
-    } catch (error) {
-      /** The part and its receipt commit as one durable unit. Roll the local
-       * projection back when that commit fails so the drain can restore the
-       * claimed item instead of injecting an instruction absent from replay. */
-      if (this.contentParts[index] === part) {
-        this.contentParts.splice(index, 1);
-        this.steerOffsetState.offset -= 1;
-      }
-      this.appliedSteerParts.delete(item.steerId);
-      throw error;
-    }
+    await applySteer(this, GenerationJobManager, streamId, item);
   }
 
   async stripSteerAttachmentRefs(streamId, item) {
-    this.rollbackSteerAttachmentAdmission(item.steerId);
-    const applied = this.appliedSteerParts.get(item.steerId);
-    if (!applied?.part?.files?.length) {
-      return;
-    }
-    const part = { ...applied.part };
-    delete part.files;
-    this.contentParts[applied.index] = part;
-    this.appliedSteerParts.set(item.steerId, { index: applied.index, part });
-    await GenerationJobManager.emitChunk(
-      streamId,
-      {
-        event: SteerEvents.ON_STEER_APPLIED,
-        data: {
-          steerId: item.steerId,
-          ...(item.clientSteerId && { clientSteerId: item.clientSteerId }),
-          index: applied.index,
-          part,
-          responseMessageId: this.responseMessageId,
-          conversationId: this.conversationId,
-        },
-      },
-      {
-        durable: true,
-        expectedCreatedAt: this.jobCreatedAt,
-      },
-    );
+    await stripSteerFiles(this, GenerationJobManager, streamId, item);
   }
 
   rollbackSteerAttachmentAdmission(steerId) {
-    const admitted = this.admittedSteerAttachments.get(steerId);
-    this.admittedSteerAttachments.delete(steerId);
-    if (!admitted?.length) {
-      return;
-    }
-    const removeOccurrences = (files) => {
-      if (!Array.isArray(files)) {
-        return;
-      }
-      for (let index = admitted.length - 1; index >= 0; index--) {
-        const occurrence = files.lastIndexOf(admitted[index]);
-        if (occurrence >= 0) {
-          files.splice(occurrence, 1);
-        }
-      }
-    };
-    removeOccurrences(this.turnSharedAttachmentFiles);
-    removeOccurrences(this.attachmentMemoryContext?.attachments);
-    this.turnHistoricalAttachmentIds = rollbackSteerAttachmentHistory({
-      state: this.turnSteerAttachmentHistory,
-      historicalFileIds: this.turnHistoricalAttachmentIds,
-      attachments: admitted,
-    });
+    rollbackSteerFiles(this, steerId);
   }
 
   /**
-   * The `steering` fragment for `createRun`: the run-scoped PostToolBatch
-   * drain hook — plus the capability-gated PreemptBoundary and terminal Stop
-   * twins built from the SAME drain closures, so every boundary injects
-   * byte-identical shapes. `undefined` when there is no
-   * resumable job surface or the installed SDK cannot inject hook messages
-   * (draining would drop them).
-   *
+   * The `steering` option for `createRun`; see `wireSteering` in `@librechat/api`.
    * @param {string | undefined} streamId
    */
   buildSteerWiring(streamId) {
-    if (!streamId || !isSteeringSupported()) {
-      return undefined;
-    }
-    const drainOptions = {
-      streamId,
-      jobCreatedAt: this.jobCreatedAt,
-      applySteer: (item) => this.applySteerPart(streamId, item),
-      onMediaError: (item) => this.stripSteerAttachmentRefs(streamId, item),
-      buildMedia: async (item) => {
-        const media = await buildSteerMedia({
-          client: this,
-          user: this.options.req?.user,
-          item,
-          getFiles: db.getFiles,
-          assertFilesAllowed: (files) => this.admitSteerAttachments(files, item.steerId),
-        });
-        this.admittedSteerAttachments.delete(item.steerId);
-        return media;
+    return wireSteering(this, streamId, {
+      getFiles: db.getFiles,
+      support: {
+        steering: isSteeringSupported,
+        preempt: isSteerPreemptSupported,
+        terminal: isSteerTerminalContinuationSupported,
       },
-    };
-    return {
-      hook: createSteerDrainHook(drainOptions),
-      ...(isSteerPreemptSupported() && {
-        preemptHook: createSteerPreemptBoundaryHook(drainOptions),
-        preemption: createSteerPreemptPoll(streamId, this.jobCreatedAt),
-      }),
-      ...(isSteerTerminalContinuationSupported() && {
-        terminalHook: createSteerTerminalContinuationHook(drainOptions),
-      }),
-    };
+    });
   }
 
   /**

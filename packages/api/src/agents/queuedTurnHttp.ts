@@ -18,7 +18,6 @@ import type {
   AgentQueuedTurnActiveRecord,
   AgentQueuedTurnMethods,
   AgentQueuedTurnRecord,
-  IMongoFile,
 } from '@librechat/data-schemas';
 import type {
   CodeApprovalMode,
@@ -280,7 +279,7 @@ async function resolveFiles(
     return { error: { status: 400, body: { code: 'INVALID_FILES' } } };
   }
   const docs = (await deps.getFiles(filter, {}, {})) ?? [];
-  const byId = new Map(docs.map((doc: IMongoFile) => [doc.file_id, doc]));
+  const byId = new Map(docs.map((doc) => [doc.file_id, doc]));
   const resolved = ids.flatMap((id): TAgentQueuedTurnFileRef[] => {
     const doc = byId.get(id);
     const ref = doc == null ? null : toSteerFileRef(sanitizeFileForTransmit(doc));

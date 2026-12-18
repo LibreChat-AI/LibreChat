@@ -206,10 +206,7 @@ export function release(state: SkillLearningState, toolCallId: string): void {
  * Records that files reached the model mid-turn (a steer with attachments), which no tool hook
  * sees, so no later edit in the turn applies unreviewed.
  */
-export function noteSkillLearningFiles(
-  req: ServerRequest | undefined,
-  files: readonly unknown[],
-): void {
+export function noteSkillLearningFiles(req: object | undefined, files: readonly unknown[]): void {
   const state = getSkillLearningState(req);
   if (state && files.length > 0) {
     state.taint ??= 'files';
