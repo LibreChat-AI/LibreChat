@@ -2,8 +2,8 @@ import { useMemo } from 'react';
 import { useAtomValue } from 'jotai';
 import { useRecoilValue } from 'recoil';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { BarChart3, MessagesSquare, Shapes } from 'lucide-react';
 import { useUserKeyQuery } from 'librechat-data-provider/react-query';
+import { ChartNoAxesColumn, MessagesSquare, Shapes } from 'lucide-react';
 import { getConfigDefaults, getEndpointField } from 'librechat-data-provider';
 import type { TEndpointsConfig } from 'librechat-data-provider';
 import type { NavLink } from '~/common';
@@ -142,7 +142,7 @@ export default function useUnifiedSidebarLinks() {
     const insightsLink: NavLink = {
       title: 'com_insights_navigation',
       label: '',
-      icon: BarChart3,
+      icon: ChartNoAxesColumn,
       id: 'insights',
       disabled: isInsightsAccessLoading,
       Component: Insights,
