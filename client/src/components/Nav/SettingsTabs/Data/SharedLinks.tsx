@@ -25,6 +25,7 @@ import { formatDate, showTooltipOnOverflow, suppressUnclippedFocusTooltip } from
 import { useDeleteSharedLinkMutation, useSharedLinksQuery } from '~/data-provider';
 import { withBasePath } from '~/utils/redirect';
 import { NotificationSeverity } from '~/common';
+import Row from '~/components/Nav/Settings/Row';
 import { useLocalize } from '~/hooks';
 import store from '~/store';
 
@@ -291,11 +292,7 @@ export default function SharedLinks() {
   );
 
   return (
-    <div className="flex items-center justify-between">
-      <Label variant="row" id="shared-links-label">
-        {localize('com_nav_shared_links')}
-      </Label>
-
+    <Row id="shared-links-label" label={localize('com_nav_shared_links')}>
       <OGDialog open={isOpen} onOpenChange={setIsOpen}>
         <OGDialogTrigger asChild onClick={() => setIsOpen(true)}>
           <Button aria-labelledby="shared-links-label" variant="outline">
@@ -383,6 +380,6 @@ export default function SharedLinks() {
           }
         />
       </OGDialog>
-    </div>
+    </Row>
   );
 }

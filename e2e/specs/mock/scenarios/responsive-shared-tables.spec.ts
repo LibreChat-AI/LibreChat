@@ -220,7 +220,10 @@ async function settledBox(locator: ReturnType<Page['locator']>) {
 
 async function openArchivedChatsDialog(page: Page) {
   await openUserMenu(page);
-  await page.getByRole('menuitem', { name: 'Archived chats' }).click();
+  await page.getByRole('menuitem', { name: 'Settings' }).click();
+  const settingsDialog = page.getByRole('dialog', { name: 'Settings' });
+  await settingsDialog.getByRole('tab', { name: 'Data controls' }).click();
+  await settingsDialog.getByRole('button', { name: 'Archived chats' }).click();
   const dialog = page.getByRole('dialog', { name: 'Archived chats' });
   await expect(dialog).toBeVisible({ timeout: 15_000 });
   return dialog;
