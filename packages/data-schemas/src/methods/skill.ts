@@ -28,6 +28,7 @@ import { stripYamlTrailingComment } from '~/utils/yaml';
 import { createListingMethods } from './listing';
 import { escapeRegExp } from '~/utils/string';
 import { untrackInstalls } from './installs';
+import { purgeUsage } from './usageScope';
 import logger from '~/config/winston';
 
 /** ---------- Validation helpers (pure) ---------- */
@@ -1949,6 +1950,7 @@ export function createSkillMethods(
       };
     }
     const result = await Skill.deleteOne({ _id: objectId, deletingAt: { $exists: true } });
+    await purgeUsage(mongoose, 'skill', [objectId]);
     return {
       deleted: result.deletedCount === 1,
       skillAbsent: true,

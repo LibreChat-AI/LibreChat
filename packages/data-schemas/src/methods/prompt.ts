@@ -22,6 +22,7 @@ import { markPromptCleanup, untrackInstalls } from './installs';
 import { isValidObjectIdString } from '~/utils/objectId';
 import { createListingMethods } from './listing';
 import { escapeRegExp } from '~/utils/string';
+import { purgeUsage } from './usageScope';
 import logger from '~/config/winston';
 
 export interface PromptDeps {
@@ -373,6 +374,7 @@ export function createPromptMethods(
     await prepareGroupDeletion([_id]);
     const response = await PromptGroup.deleteOne(query);
     const deleted = (response?.deletedCount ?? 0) > 0;
+    if (deleted) await purgeUsage(mongoose, 'prompt', [_id]);
 
     await Prompt.deleteMany(groupQuery);
     await untrackInstalls(mongoose, ResourceType.PROMPTGROUP, [_id]);
@@ -1028,6 +1030,7 @@ export function createPromptMethods(
     if (remainingPrompts.length === 0) {
       await prepareGroupDeletion([groupId]);
       await PromptGroup.deleteOne({ _id: groupId });
+      await purgeUsage(mongoose, 'prompt', [groupId]);
       await untrackInstalls(mongoose, ResourceType.PROMPTGROUP, [groupId]);
       try {
         await deps.removeAllPermissions({
@@ -1107,6 +1110,7 @@ export function createPromptMethods(
       await prepareGroupDeletion(allGroupIdsToDelete);
       await Prompt.deleteMany({ groupId: { $in: allGroupIdsToDelete } });
       await PromptGroup.deleteMany({ _id: { $in: allGroupIdsToDelete } });
+      await purgeUsage(mongoose, 'prompt', allGroupIdsToDelete);
       await untrackInstalls(mongoose, ResourceType.PROMPTGROUP, allGroupIdsToDelete);
       await AclEntry.deleteMany({
         resourceType: ResourceType.PROMPTGROUP,

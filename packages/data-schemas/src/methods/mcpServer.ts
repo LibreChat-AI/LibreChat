@@ -12,6 +12,7 @@ import type { MCPServerDocument } from '../types';
 import { runAsSystem } from '~/config/tenantContext';
 import { permissionBitSupersets } from './aclEntry';
 import { createListingMethods } from './listing';
+import { purgeUsage } from './usageScope';
 import logger from '~/config/winston';
 
 const NORMALIZED_LIMIT_DEFAULT = 20;
@@ -517,6 +518,7 @@ export function createMCPServerMethods(
     const deleted = await MCPServer.findOneAndDelete({ serverName }).lean<MCPServerDocument>();
     if (deleted) {
       await detachServerListings([deleted._id]);
+      await purgeUsage(mongoose, 'mcp', [deleted._id], deleted.tenantId ?? null);
     }
     return deleted;
   }
@@ -856,6 +858,7 @@ export function createMCPServerMethods(
       ),
     );
     const result = await MCPServer.deleteMany({ _id: { $in: objectIds } });
+    await purgeUsage(mongoose, 'mcp', objectIds);
     await detachServerListings(objectIds);
     /** ACL entries are the retry discovery key for sole-owned servers, so they go last. */
     await mongoose.models.AclEntry.deleteMany({

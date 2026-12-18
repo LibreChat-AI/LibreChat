@@ -1,0 +1,136 @@
+import { PrincipalType, ResourceType, usageKinds } from 'librechat-data-provider';
+import type { UsageKind, UsageItem } from 'librechat-data-provider';
+import { OWNER_ACL_PERMISSION_BIT_SUPERSETS, createAclEntryMethods } from './aclEntry';
+import { createPromptGroupModel } from '~/models/promptGroup';
+import { createMCPServerModel } from '~/models/mcpServer';
+import { createSkillModel } from '~/models/skill';
+import { createAgentModel } from '~/models/agent';
+import { usagePartition } from './usageScope';
+
+export type Catalog = {
+  tenantId: string | undefined;
+  configured: readonly string[];
+};
+type Key = Pick<UsageItem, 'kind' | 'itemId'>;
+type Entry = UsageItem & { resourceId?: string };
+
+const resources = {
+  skill: ResourceType.SKILL,
+  prompt: ResourceType.PROMPTGROUP,
+  mcp: ResourceType.MCPSERVER,
+  agent: ResourceType.AGENT,
+};
+
+export function usageCatalog(mongoose: typeof import('mongoose')): {
+  resolveUsageItem(input: Catalog & Key & { ownerId?: string }): Promise<UsageItem | null>;
+  names(scope: Catalog, keys: Key[]): Promise<Map<string, string>>;
+} {
+  const acl = createAclEntryMethods(mongoose);
+  async function lookup(scope: Catalog, kind: UsageKind, ids: string[]): Promise<Entry[]> {
+    const tenantId = usagePartition(scope.tenantId);
+    if (!ids.length) return [];
+    if (kind === 'agent') {
+      const agents = await createAgentModel(mongoose)
+        .find({ tenantId, id: { $in: ids } })
+        .select('id name')
+        .read('primary')
+        .lean();
+      return agents.map(({ _id, id, name }) => ({
+        kind,
+        itemId: id,
+        name: name || id,
+        resourceId: String(_id),
+      }));
+    }
+    const filter = {
+      tenantId,
+      _id: { $in: ids.filter((id) => mongoose.isObjectIdOrHexString(id)) },
+    };
+    if (kind === 'skill') {
+      const skills = await createSkillModel(mongoose)
+        .find({ ...filter, deletingAt: { $exists: false } })
+        .select('name displayTitle')
+        .read('primary')
+        .lean();
+      return skills.map(({ _id, name, displayTitle }) => ({
+        kind,
+        itemId: String(_id),
+        name: displayTitle || name,
+        resourceId: String(_id),
+      }));
+    }
+    if (kind === 'prompt') {
+      const prompts = await createPromptGroupModel(mongoose)
+        .find(filter)
+        .select('name')
+        .read('primary')
+        .lean();
+      return prompts.map(({ _id, name }) => ({
+        kind,
+        itemId: String(_id),
+        name,
+        resourceId: String(_id),
+      }));
+    }
+    const servers = await createMCPServerModel(mongoose)
+      .find(filter)
+      .select('serverName listingId')
+      .read('primary')
+      .lean();
+    const entries: Entry[] = servers.map(({ _id, serverName, listingId }) => ({
+      kind,
+      itemId: String(_id),
+      name: serverName,
+      resourceId: listingId ? undefined : String(_id),
+    }));
+    const keys = new Set(ids);
+    for (const name of scope.configured) {
+      const itemId = 'config:' + name;
+      if (keys.has(itemId)) entries.push({ kind, itemId, name });
+    }
+    return entries;
+  }
+
+  async function resolveUsageItem(
+    input: Catalog & Key & { ownerId?: string },
+  ): Promise<UsageItem | null> {
+    const { kind, itemId, ownerId } = input;
+    const [item] = await lookup(input, kind, [itemId]);
+    if (!item) return null;
+    if (ownerId != null) {
+      if (!item.resourceId || !mongoose.isObjectIdOrHexString(ownerId)) return null;
+      // Only a live, direct user ownership grant includes author analytics. It
+      // must include VIEW. Display authors and group grants confer no ownership.
+      const entries = await acl.findEntriesByPrincipalsAndResource(
+        [{ principalType: PrincipalType.USER, principalId: new mongoose.Types.ObjectId(ownerId) }],
+        resources[kind],
+        item.resourceId,
+        undefined,
+        true,
+      );
+      if (
+        !entries.some(
+          (entry) =>
+            (entry.tenantId ?? null) === (input.tenantId ?? null) &&
+            OWNER_ACL_PERMISSION_BIT_SUPERSETS.includes(entry.permBits),
+        )
+      )
+        return null;
+    }
+    return { kind, itemId: item.itemId, name: item.name };
+  }
+
+  async function names(scope: Catalog, keys: Key[]) {
+    const batches = await Promise.all(
+      usageKinds.map((kind) =>
+        lookup(
+          scope,
+          kind,
+          keys.filter((key) => key.kind === kind).map((key) => key.itemId),
+        ),
+      ),
+    );
+    return new Map(batches.flat().map((item) => [item.kind + ':' + item.itemId, item.name]));
+  }
+  return { resolveUsageItem, names };
+}

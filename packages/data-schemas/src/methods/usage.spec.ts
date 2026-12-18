@@ -1,6 +1,11 @@
 import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
+import { PrincipalType, ResourceType, PermissionBits } from 'librechat-data-provider';
+import { createAclEntryModel } from '~/models/aclEntry';
+import { OWNER_ACL_PERMISSION_BITS } from './aclEntry';
 import { tenantStorage } from '~/config/tenantContext';
+import { createAgentModel } from '~/models/agent';
+import { createSkillModel } from '~/models/skill';
 import { createUsageModel } from '~/models/usage';
 import { createUsageMethods } from './usage';
 
@@ -91,4 +96,89 @@ it('honors shorter retention before TTL cleanup without extending an existing de
   const tomorrow = new Date('2100-01-02T00:00:00Z');
   expect((await getItemUsage({ ...query, now: tomorrow })).uses).toBe(0);
   expect(await model.countDocuments({ expiresAt: tomorrow })).toBe(1);
+});
+
+it('requires a current direct owner grant, even for the displayed author of a copy', async () => {
+  const owner = new mongoose.Types.ObjectId();
+  const copy = new mongoose.Types.ObjectId();
+  const publisher = new mongoose.Types.ObjectId();
+  const skills = createSkillModel(mongoose);
+  const grants = createAclEntryModel(mongoose);
+  const { resolveUsageItem } = createUsageMethods(mongoose);
+  const request = {
+    tenantId: 'one',
+    configured: [],
+    kind: 'skill' as const,
+    itemId: String(copy),
+    ownerId: String(owner),
+  };
+  await skills.collection.insertOne({
+    _id: copy,
+    tenantId: 'one',
+    name: 'copy',
+    author: publisher,
+    marketplace: { listingId: new mongoose.Types.ObjectId() },
+  });
+  const grant = {
+    principalType: PrincipalType.USER,
+    resourceType: ResourceType.SKILL,
+    resourceId: copy,
+    tenantId: 'one',
+  };
+  await grants.collection.insertMany([
+    { ...grant, principalId: publisher, permBits: PermissionBits.VIEW },
+    { ...grant, principalId: owner, permBits: OWNER_ACL_PERMISSION_BITS },
+  ]);
+  expect(await resolveUsageItem(request)).toMatchObject({ name: 'copy' });
+  expect(await resolveUsageItem({ ...request, ownerId: String(publisher) })).toBeNull();
+  await grants.updateOne({ principalId: owner }, { $set: { expiredAt: new Date(0) } });
+  expect(await resolveUsageItem(request)).toBeNull();
+  await skills.updateOne({ _id: copy }, { $set: { deletingAt: new Date() } });
+  expect(await resolveUsageItem({ ...request, ownerId: undefined })).toBeNull();
+});
+
+it('paginates live items, drops removed servers and counts accounts once across each section', async () => {
+  const { getUsageComparison, getUsageSections } = createUsageMethods(mongoose);
+  const scope = {
+    tenantId: 'one',
+    configured: ['a', 'b'],
+    now,
+    start: new Date('2099-12-26'),
+    end: new Date('2100-01-02'),
+    limit: 1,
+  };
+  const servers = ['a', 'b', 'b', 'gone', 'gone', 'gone'];
+  for (const name of servers) {
+    await recordItemUsage({ ...use, itemId: 'config:' + name, at: now });
+  }
+  await recordItemUsage({
+    ...use,
+    itemId: 'config:b',
+    userId: 'second',
+    at: new Date(now.getTime() - 1),
+  });
+  await recordItemUsage({ ...use, itemId: 'config:a', tenantId: 'two', at: now });
+  const agents = createAgentModel(mongoose);
+  await agents.collection.insertOne({ tenantId: 'one', id: 'agent_a', name: 'Analyst' });
+  await recordItemUsage({ ...use, kind: 'agent', itemId: 'agent_a', at: now, failed: true });
+  expect(await getUsageComparison({ ...scope, kind: 'mcp', page: 1 })).toMatchObject({
+    items: [{ name: 'b', uses: 3, users: 2 }],
+    hasMore: true,
+  });
+  expect(await getUsageComparison({ ...scope, kind: 'mcp', page: 2 })).toMatchObject({
+    items: [{ name: 'a', uses: 1, users: 1 }],
+    hasMore: false,
+  });
+  const result = await getUsageSections(scope);
+  expect(result.find((row) => row.kind === 'mcp')).toMatchObject({
+    uses: 4,
+    users: 2,
+    items: [{ name: 'b' }],
+    daily: [{ uses: 1 }, { uses: 3 }],
+  });
+  expect(result.find((row) => row.kind === 'agent')).toMatchObject({
+    uses: 1,
+    failed: 1,
+    items: [{ name: 'Analyst' }],
+  });
 });

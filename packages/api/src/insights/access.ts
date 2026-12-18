@@ -75,6 +75,14 @@ export type InsightsAccessOptions = {
   adminDefault?: boolean;
 };
 
+export function hasAdminInsights(
+  role: string | undefined,
+  adminDefault: boolean,
+  enabled: boolean,
+) {
+  return role === SystemRoles.ADMIN && (adminDefault || enabled);
+}
+
 export function createInsightsAccessResolver(deps: InsightsAgentAccessDeps) {
   return async (
     user: InsightsAccessUser,
@@ -85,7 +93,7 @@ export function createInsightsAccessResolver(deps: InsightsAgentAccessDeps) {
       : { tenantId: { $exists: false } };
     const enabled = deps.isInsightsEnabled();
 
-    if (user.role === SystemRoles.ADMIN && (adminDefault || enabled)) {
+    if (hasAdminInsights(user.role, adminDefault, enabled)) {
       const agents = await deps.getAgents(tenantFilter, '_id id name tenantId avatar');
       return { enabled: true, scopes: ['all', 'agents'], agents: sortChoices(agents) };
     }
