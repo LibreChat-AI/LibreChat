@@ -18,6 +18,7 @@ export async function runSharedWorkers(
 ): Promise<void> {
   const slack = new SlackClient(config, log);
   const previews = new Previews();
+  const sentApprovals = new Set<string>();
   while (!signal.aborted) {
     let wait = 1000;
     try {
@@ -42,6 +43,7 @@ export async function runSharedWorkers(
                   slack,
                   log,
                   previews,
+                  sentApprovals,
                 ).tick(signal);
               } catch (error) {
                 if (!signal.aborted) log.warn(recoveryEvent(error));

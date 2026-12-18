@@ -18,6 +18,7 @@ import {
   supportedRenderer,
 } from './render';
 import { Previews, previewText, previewRefusal, PREVIEW_LIFETIME_MS } from './preview';
+import { approvalCardMessage, simpleToolApproval } from './review';
 import { SlackClient, SlackWriteError } from './slack';
 import { ServiceError } from './transport';
 import { ChannelClient } from './client';
@@ -49,6 +50,7 @@ const fallbackStreamErrors = new Set([
   'method_not_supported_for_channel_type',
 ]);
 const THREAD_TITLE_MAX_POINTS = 60;
+const MAX_PROACTIVE_APPROVAL_CARDS = 500;
 class YieldRun extends Error {}
 
 /** Derives a concise dynamic Slack thread title from the user's first prompt. */
@@ -296,6 +298,8 @@ export class ChannelWorker {
     private readonly log: Logger,
     /** Streamed replies of this gateway process; shared by the workers it creates. */
     private readonly previews = new Previews(),
+    /** Bounded set of `(tenant:channel:run:action)` keys whose proactive approval card was sent. */
+    private readonly sentApprovals = new Set<string>(),
   ) {}
 
   /** Works on up to `concurrency` runs at once, so that none waits for another one to end. */
@@ -599,6 +603,13 @@ export class ChannelWorker {
         break;
       }
       if (terminalStates.has(run.state)) return;
+      if (
+        run.state === 'requires_action' &&
+        pendingReview(run) &&
+        run.snapshot?.pendingAction?.kind === 'tool_approval'
+      ) {
+        await this.proactiveApprovalCard(run, bundle, signal);
+      }
       if (run.state === 'blocked' || run.state === 'requires_action' || polls >= 4) canYield(run);
       await delay(1000, undefined, { signal });
     }
@@ -1406,6 +1417,72 @@ export class ChannelWorker {
       }
     } catch {
       this.log.warn('optional_lifecycle_unavailable');
+    }
+  }
+
+  /**
+   * Sends one actor-private ephemeral key-value approval card when a run pauses for a simple
+   * single-tool approval, bounded per `(tenant, channel, run, action)` in-process so re-yielding
+   * never duplicates the card and the thread's Review request button always remains usable.
+   */
+  private async proactiveApprovalCard(
+    run: ChannelRunView,
+    bundle: ChannelBundle,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const pending = run.snapshot?.pendingAction;
+    if (!pending?.actionId || pending.kind !== 'tool_approval') return;
+    const key = `${bundle.channel.tenantId}:${run.channelId}:${run.runId}:${pending.actionId}`;
+    if (this.sentApprovals.has(key)) return;
+    const target = address(run);
+    const limited = AbortSignal.any([signal, AbortSignal.timeout(3000)]);
+    try {
+      const review = await this.client.review(
+        run.runId,
+        run.admission.actor,
+        run.revision,
+        target.channel,
+        limited,
+      );
+      if (
+        !review.pendingAction?.expiresAt ||
+        review.pendingDecision ||
+        review.actionId !== pending.actionId ||
+        review.pendingAction.actionId !== pending.actionId ||
+        !simpleToolApproval(review.pendingAction)
+      )
+        return;
+      const card = approvalCardMessage(
+        {
+          runId: run.runId,
+          revision: run.revision,
+          actionId: review.actionId,
+          channelId: target.channel,
+          actorId: run.admission.actor.externalUserId,
+          expiresAt: review.pendingAction.expiresAt,
+        },
+        review.pendingAction,
+        review.url,
+        this.config.APP_TITLE,
+      );
+      if (!card) return;
+      if (this.sentApprovals.size >= MAX_PROACTIVE_APPROVAL_CARDS) {
+        const oldest = this.sentApprovals.values().next().value;
+        if (oldest) this.sentApprovals.delete(oldest);
+      }
+      this.sentApprovals.add(key);
+      await this.slack.ephemeral(
+        bundle.credentials.botToken,
+        {
+          channel: target.channel,
+          user: run.admission.actor.externalUserId,
+          thread_ts: target.thread_ts,
+          ...card,
+        },
+        limited,
+      );
+    } catch {
+      this.log.warn('proactive_approval_card_unavailable');
     }
   }
 }
