@@ -11,6 +11,7 @@ import { eraseChannelFeedbackForChannel } from './channelFeedbackErasure';
 import { isChannelOwnerClosed, openChannelOwner } from './channelOwner';
 import { getTenantId, SYSTEM_TENANT_ID } from '~/config/tenantContext';
 import { isSlackWorkspaceActive } from './slackWorkspaceScope';
+import { createChannelRunModel } from '~/models/channelRun';
 import { createChannelIndexGate } from './channelIndexes';
 import { CONTENTION_ATTEMPTS } from '~/utils/contention';
 
@@ -36,7 +37,13 @@ export type AgentChannelDeletionResult =
 
 export interface AgentChannelMethods {
   createAgentChannel(input: AgentChannelRecord): Promise<AgentChannelRecord>;
+  /** Lists an agent's connections, each with when its newest message arrived. */
   listAgentChannels(agentId: string): Promise<AgentChannelRecord[]>;
+  /**
+   * Records that a gateway bound to this active connection finished starting. A shared-workspace
+   * connection has no bound gateway and is left as it is. Returns whether the connection matched.
+   */
+  recordAgentChannelStart(channelId: string, at: number): Promise<boolean>;
   listAgentChannelTenants(
     cursor: string | undefined,
     limit: number,
@@ -207,17 +214,40 @@ export function createAgentChannelMethods(
             .flatMap((record) => (record.workspaceId ? [record.workspaceId] : [])),
         ),
       ];
-      if (!workspaceIds.length) return records;
-      const workspaces = await createSlackWorkspaceModel(mongoose)
-        .find({ workspaceId: { $in: workspaceIds }, status: 'active' })
-        .read('primary')
-        .lean();
+      const runs = createChannelRunModel(mongoose);
+      const [workspaces, latest] = await Promise.all([
+        workspaceIds.length
+          ? createSlackWorkspaceModel(mongoose)
+              .find({ workspaceId: { $in: workspaceIds }, status: 'active' })
+              .read('primary')
+              .lean()
+          : [],
+        Promise.all(
+          records.map((record) =>
+            runs
+              .findOne({ tenantId: record.tenantId || '_', channelId: record.channelId })
+              .sort({ receivedAt: -1 })
+              .select({ _id: 0, receivedAt: 1 })
+              .lean(),
+          ),
+        ),
+      ]);
       const byId = new Map(workspaces.map((workspace) => [workspace.workspaceId, workspace]));
-      return records.map((record) =>
-        record.workspaceId && record.status === 'active'
+      return records.map((stored, index) => {
+        const receivedAt = latest[index]?.receivedAt;
+        const record = receivedAt === undefined ? stored : { ...stored, lastMessageAt: receivedAt };
+        return record.workspaceId && record.status === 'active'
           ? withInstallation(record, byId.get(record.workspaceId))
-          : record,
+          : record;
+      });
+    },
+    async recordAgentChannelStart(channelId: string, at: number): Promise<boolean> {
+      const result = await channel().updateOne(
+        { channelId, status: 'active', workspaceId: { $exists: false } },
+        { $max: { gatewayStartedAt: at } },
+        { timestamps: false },
       );
+      return result.matchedCount > 0;
     },
     async listAgentChannelTenants(cursor, limit) {
       await validateMetadataPage(cursor, limit);

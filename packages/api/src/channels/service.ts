@@ -84,6 +84,8 @@ export function publicChannel(
   | 'revision'
   | 'workspaceId'
   | 'slack'
+  | 'gatewayStartedAt'
+  | 'lastMessageAt'
 > {
   return {
     channelId: channel.channelId,
@@ -96,6 +98,8 @@ export function publicChannel(
     revision: channel.revision,
     workspaceId: channel.workspaceId,
     slack: channel.slack,
+    gatewayStartedAt: channel.gatewayStartedAt,
+    lastMessageAt: channel.lastMessageAt,
   };
 }
 
@@ -148,6 +152,7 @@ export function createChannelHandlers(deps: ChannelDependencies): {
   remove: RequestHandler;
   manifest: RequestHandler;
   bundle: RequestHandler;
+  started: RequestHandler;
   getThread: RequestHandler;
   putThread: RequestHandler;
   service: ChannelServiceGuard;
@@ -445,11 +450,34 @@ export function createChannelHandlers(deps: ChannelDependencies): {
     } satisfies ChannelServiceBundle);
   });
 
+  /**
+   * A bound gateway reports once that it finished starting; the admin page shows when. A
+   * shared-workspace connection has no gateway of its own, so storage records nothing for it.
+   */
+  const started = serviceWithConfig(async (_req, res, channel) => {
+    if (await deps.db.recordAgentChannelStart(channel.channelId, Date.now())) {
+      res.sendStatus(204);
+      return;
+    }
+    res.status(404).json({ error: 'channel_not_found' });
+  });
+
   const getThread = service(async (_req, res) => {
     res.status(410).json({ error: 'use_actor_scoped_runs' });
   });
 
   const putThread = getThread;
 
-  return { list, create, update, remove, manifest, bundle, getThread, putThread, service };
+  return {
+    list,
+    create,
+    update,
+    remove,
+    manifest,
+    bundle,
+    started,
+    getThread,
+    putThread,
+    service,
+  };
 }

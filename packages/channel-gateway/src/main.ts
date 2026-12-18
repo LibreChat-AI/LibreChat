@@ -44,6 +44,7 @@ async function main(): Promise<void> {
     let application: GatewayApp | SharedGatewayApp | DiscordGatewayApp;
     let startWorker: () => Promise<void>;
     let startSocket: (() => Promise<SocketConnection>) | undefined;
+    let announce: (() => Promise<void>) | undefined;
     const registry = new Registry();
     collectDefaultMetrics({ register: registry, prefix: 'channel_gateway_' });
     const httpRequests = new Counter({
@@ -101,6 +102,7 @@ async function main(): Promise<void> {
         startSocket = () =>
           connectSocket(runtime, boundApp, bundle.channel.slack.appId, logger, controller.signal);
       startWorker = () => new ChannelWorker(runtime, client, slack, logger).run(controller.signal);
+      announce = () => client.started(controller.signal);
     }
     app = application;
     const listener = createServer((request, response) => {
@@ -141,6 +143,7 @@ async function main(): Promise<void> {
     if (startSocket) connection = await startSocket();
     application.ready = true;
     logger.info('channel_gateway_started');
+    void announce?.().catch(() => logger.warn('channel_gateway_start_unrecorded'));
     worker = startWorker();
     if (connection)
       await Promise.race([

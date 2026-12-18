@@ -33,6 +33,7 @@ export function createAgentChannelModel(
       encryptedBotToken: { type: String, select: false },
       encryptedSigningSecret: { type: String, select: false },
       unchecked: Boolean,
+      gatewayStartedAt: Number,
     },
     { timestamps: true },
   );
