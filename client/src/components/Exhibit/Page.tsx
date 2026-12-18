@@ -22,13 +22,23 @@ export interface PageProps {
   onAsk: (request: string) => void;
   /** Before the title, such as the way to the sidebar. */
   lead?: ReactNode;
+  /** See `Panel`. */
+  fileLimit?: number;
 }
 
 /**
  * An artifact on a page of its own, for people who are signed in. One text for every reason that
  * there is nothing to see: telling them apart would say which artifacts exist.
  */
-export default function Page({ artifactId, version, userName, onShow, onAsk, lead }: PageProps) {
+export default function Page({
+  artifactId,
+  version,
+  userName,
+  onShow,
+  onAsk,
+  lead,
+  fileLimit,
+}: PageProps) {
   const localize = useLocalize();
   const { data: known } = useArtifactQuery(artifactId);
   const title = localize('com_ui_exhibit');
@@ -44,6 +54,7 @@ export default function Page({ artifactId, version, userName, onShow, onAsk, lea
   return (
     <Panel
       lead={lead}
+      fileLimit={fileLimit}
       title={title}
       version={version}
       artifactId={artifactId}

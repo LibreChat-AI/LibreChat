@@ -32,9 +32,9 @@ import type {
 } from './service';
 import type { HasCapabilityFn } from '~/middleware/capabilities';
 import type { ArtifactStorageStrategy } from './store';
+import { createArtifactService, exhibitCapabilities } from './service';
 import { ContentFilterError } from '~/middleware/contentFilter';
 import { createArtifactHandlers } from './handlers';
-import { createArtifactService } from './service';
 import { createArtifactAccess } from './access';
 import { createArtifactStore } from './store';
 
@@ -200,6 +200,26 @@ async function create(user: string, body: object = page(), tenant?: string) {
   const detail: TArtifactDetail = response.body;
   return { ...detail, url: `/${detail.artifact.artifactId}` };
 }
+
+describe('what a signed-in client is told', () => {
+  it('gives the largest file in bytes with the library, and nothing without it', () => {
+    const on = (settings: object): AppConfig => ({
+      ...config,
+      exhibits: exhibitsConfigSchema.parse(settings),
+    });
+    expect(exhibitCapabilities(on({ enabled: true, fileSizeLimit: 0.5 }))).toEqual({
+      exhibitsEnabled: true,
+      exhibitsFileSizeLimit: 524_288,
+    });
+    expect(exhibitCapabilities(on({ enabled: true }))).toEqual({
+      exhibitsEnabled: true,
+      exhibitsFileSizeLimit: 2 * 1024 * 1024,
+    });
+    expect(exhibitCapabilities(on({ enabled: false, fileSizeLimit: 5 }))).toEqual({
+      exhibitsEnabled: false,
+    });
+  });
+});
 
 describe('life of an artifact', () => {
   it('creates, reads, renames, archives and deletes', async () => {

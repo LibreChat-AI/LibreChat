@@ -11,12 +11,15 @@ jest.mock('~/hooks/AuthContext', () => ({
 }));
 jest.mock('~/hooks/Nav/useDrawerViewport', () => ({ __esModule: true, default: () => false }));
 jest.mock('~/components/Workspace/Toggle', () => ({ __esModule: true, default: () => null }));
+jest.mock('~/data-provider', () => ({
+  useGetStartupConfig: () => ({ data: { exhibitsFileSizeLimit: 1_048_576 } }),
+}));
 /** What it shows is covered by its own test. */
 jest.mock('~/components/Exhibit/Page', () => ({
   __esModule: true,
-  default: ({ artifactId, version, userName, onShow, onAsk }: PageProps) => (
+  default: ({ artifactId, version, userName, onShow, onAsk, fileLimit }: PageProps) => (
     <>
-      <output>{`${artifactId} ${version} ${userName}`}</output>
+      <output>{`${artifactId} ${version} ${userName} ${fileLimit}`}</output>
       <button type="button" aria-label="show" onClick={() => onShow(2)} />
       <button type="button" aria-label="ask" onClick={() => onAsk('Change it')} />
     </>
@@ -54,7 +57,8 @@ it.each([
   ['/a/one?v=3/../../x', 'live'],
 ])('reads the version from %s', (address, version) => {
   open(address);
-  expect(screen.getByRole('status')).toHaveTextContent(`one ${version} ana`);
+  /** The largest file comes from the server's settings, for the editor to say so before saving. */
+  expect(screen.getByRole('status')).toHaveTextContent(`one ${version} ana 1048576`);
 });
 
 it('puts the version that is chosen into the address', () => {

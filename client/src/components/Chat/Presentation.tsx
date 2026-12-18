@@ -355,11 +355,12 @@ export default function Presentation({
             onShow={showExhibitVersion}
             onClose={closeExhibit}
             onAsk={hasAgent ? askAgent : undefined}
+            fileLimit={startupConfig?.exhibitsFileSizeLimit}
           />
         </Suspense>
       )
     );
-  }, [draft, exhibit, showExhibitVersion, closeExhibit, hasAgent, askAgent]);
+  }, [draft, exhibit, showExhibitVersion, closeExhibit, hasAgent, askAgent, startupConfig]);
 
   /* Undocked, the pane renders into its own window: the side panel gives its
    * width back to the conversation instead of holding an empty column. */

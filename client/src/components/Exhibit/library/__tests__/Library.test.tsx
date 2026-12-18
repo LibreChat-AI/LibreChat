@@ -233,6 +233,8 @@ it('offers only what the person may do', async () => {
     await userEvent.click(await screen.findByRole('button', { name: `Options for ${title}` }));
     const found = (await screen.findAllByRole('menuitem')).map(({ textContent }) => textContent);
     await userEvent.keyboard('{Escape}');
+    /** A closing menu stays until its animation ends; the next one must not be read with it. */
+    await waitFor(() => expect(screen.queryAllByRole('menuitem')).toHaveLength(0));
     return found;
   };
   expect(await names('Seen')).toEqual(['Copy link']);

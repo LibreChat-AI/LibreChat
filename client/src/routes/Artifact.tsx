@@ -3,6 +3,7 @@ import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import WorkspaceToggle from '~/components/Workspace/Toggle';
 import useResetNewConvo from '~/hooks/useResetNewConvo';
+import { useGetStartupConfig } from '~/data-provider';
 import { useAuthContext } from '~/hooks/AuthContext';
 import Page from '~/components/Exhibit/Page';
 
@@ -14,6 +15,7 @@ export default function Artifact() {
   const { artifactId = '' } = useParams();
   const [search, setSearch] = useSearchParams();
   const { user } = useAuthContext();
+  const { data: config } = useGetStartupConfig();
   const isDrawer = useDrawerViewport();
   const navigate = useNavigate();
   const resetNewConversation = useResetNewConvo();
@@ -45,6 +47,7 @@ export default function Artifact() {
       userName={user?.name || user?.username || user?.email || ''}
       onShow={show}
       onAsk={ask}
+      fileLimit={config?.exhibitsFileSizeLimit}
       lead={isDrawer && <WorkspaceToggle />}
     />
   );

@@ -15,12 +15,15 @@ import {
   useArtifactAddressQuery,
   useRefreshSharedArtifact,
 } from '~/data-provider/Exhibits';
+import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
 import { GenericGrantAccessDialog } from '~/components/Sharing';
 import useLocalize from '~/hooks/useLocalize';
 import useFindings from './useFindings';
 import Options from './library/Options';
 import { changingAtom } from './state';
 import { artifactUrl } from './links';
+import Leaving from './edit/Leaving';
+import useEdit from './edit/useEdit';
 import Versions from './Versions';
 import Outdated from './Outdated';
 import Problems from './Problems';
@@ -63,27 +66,56 @@ export interface PanelProps {
   lead?: ReactNode;
   /** See `Viewer`. */
   absent?: ReactNode;
+  /** Largest file in bytes the server takes, so that the editor can say so before sending. */
+  fileLimit?: number;
 }
 
 /** A standalone artifact with its versions, as far as the person may see and change them. */
 export default function Panel({
   artifactId,
-  version,
+  version: chosen,
   title,
   kind,
-  onShow,
-  onClose,
+  onShow: display,
+  onClose: hide,
   onAsk,
   onRequest,
   quiet,
   drawn,
   lead,
   absent,
+  fileLimit,
 }: PanelProps) {
   const localize = useLocalize();
   const [isCode, setCode] = useState(false);
   const [path, setPath] = useState<string | null>(null);
   const isChanging = useAtomValue(changingAtom).has(artifactId);
+  const guard = useAskBeforeLeaving();
+  /** Showing another version, or closing, asks first while there are unsaved edits. */
+  /** As a restore does: the address of the newest version is not asked again by itself. */
+  const edit = useEdit(artifactId, fileLimit, (saved) => display(saved, false));
+  const { drop } = edit;
+  /**
+   * Edits without a change are dropped as well: they would keep their version on screen. Unsaved
+   * ones were saved or dropped by the question first.
+   */
+  const onShow = useCallback(
+    (next: number, held: boolean) =>
+      guard(() => {
+        drop();
+        display(next, held);
+      }),
+    [guard, display, drop],
+  );
+  const onClose =
+    hide &&
+    (() =>
+      guard(() => {
+        drop();
+        hide();
+      }));
+  /** The version being edited stays on screen, even when another one is published meanwhile. */
+  const version = edit.draft?.from ?? chosen;
   const { data, error, refetch } = useArtifactAddressQuery(artifactId, version);
   /** Also keeps the title and the versions in place while another version loads. */
   const { data: known } = useArtifactQuery(artifactId);
@@ -134,126 +166,140 @@ export default function Panel({
   /** A link to the newest version stays with the newest one. */
   const url = artifactUrl(artifactId, shown === newest ? undefined : shown);
   return (
-    <Viewer
-      kind={known?.kind ?? kind}
-      title={known?.title ?? title}
-      version={version}
-      address={address}
-      artifactId={artifactId}
-      onClose={onClose}
-      quiet={quiet}
-      lead={lead}
-      absent={absent}
-      onRenew={load}
-      onFindings={take}
-      footer={
-        address.status === 'ready' && findings && <Problems findings={findings} onFix={ask} />
-      }
-      cover={draft && <Drawing draft={draft} title={title} />}
-      code={
-        isCode &&
-        data && (
-          <Code artifactId={artifactId} version={data.version} path={path} onChoose={setPath} />
-        )
-      }
-      actions={
-        known &&
-        address.status !== 'gone' && (
-          <>
-            {isChanging && (
-              <span role="status" className="text-text-secondary flex items-center gap-1.5 text-xs">
-                <Spinner className="size-3.5" aria-hidden="true" />
-                <span className="@max-md/exhibit:sr-only">{localize('com_ui_updating')}</span>
-              </span>
-            )}
-            {onRequest && can(PermissionBits.EDIT) && (
+    <>
+      <Leaving edit={edit} onFailed={() => setCode(true)} />
+      <Viewer
+        kind={known?.kind ?? kind}
+        title={known?.title ?? title}
+        version={version}
+        address={address}
+        artifactId={artifactId}
+        onClose={onClose}
+        quiet={quiet}
+        lead={lead}
+        absent={absent}
+        onRenew={load}
+        onFindings={take}
+        footer={
+          address.status === 'ready' && findings && <Problems findings={findings} onFix={ask} />
+        }
+        cover={draft && <Drawing draft={draft} title={title} />}
+        code={
+          isCode &&
+          data && (
+            <Code
+              artifactId={artifactId}
+              version={data.version}
+              path={path}
+              onChoose={setPath}
+              edit={can(PermissionBits.EDIT) ? edit : undefined}
+              newest={newest}
+              isChanging={isChanging}
+            />
+          )
+        }
+        actions={
+          known &&
+          address.status !== 'gone' && (
+            <>
+              {isChanging && (
+                <span
+                  role="status"
+                  className="text-text-secondary flex items-center gap-1.5 text-xs"
+                >
+                  <Spinner className="size-3.5" aria-hidden="true" />
+                  <span className="@max-md/exhibit:sr-only">{localize('com_ui_updating')}</span>
+                </span>
+              )}
+              {onRequest && can(PermissionBits.EDIT) && (
+                <TooltipAnchor
+                  side="bottom"
+                  description={localize('com_ui_exhibit_change')}
+                  render={
+                    <Button
+                      size="icon"
+                      type="button"
+                      variant="ghost"
+                      onClick={() => onRequest(known.title)}
+                      aria-label={localize('com_ui_exhibit_change')}
+                      className="size-9"
+                    >
+                      <MessageSquarePlus className="size-4" aria-hidden="true" />
+                    </Button>
+                  }
+                />
+              )}
               <TooltipAnchor
                 side="bottom"
-                description={localize('com_ui_exhibit_change')}
+                description={codeLabel}
                 render={
                   <Button
                     size="icon"
                     type="button"
                     variant="ghost"
-                    onClick={() => onRequest(known.title)}
-                    aria-label={localize('com_ui_exhibit_change')}
+                    onClick={() => setCode(!isCode)}
+                    aria-label={codeLabel}
                     className="size-9"
                   >
-                    <MessageSquarePlus className="size-4" aria-hidden="true" />
+                    <CodeIcon className="size-4" aria-hidden="true" />
                   </Button>
                 }
               />
-            )}
-            <TooltipAnchor
-              side="bottom"
-              description={codeLabel}
-              render={
-                <Button
-                  size="icon"
-                  type="button"
-                  variant="ghost"
-                  onClick={() => setCode(!isCode)}
-                  aria-label={codeLabel}
-                  className="size-9"
-                >
-                  <CodeIcon className="size-4" aria-hidden="true" />
-                </Button>
-              }
-            />
-            {onClose && (
-              <TooltipAnchor
-                side="bottom"
-                description={localize('com_ui_exhibit_open_page')}
-                render={
-                  <Button
-                    asChild
-                    size="icon"
-                    variant="ghost"
-                    className="size-9 @max-md/exhibit:hidden"
-                  >
-                    <a
-                      href={url}
-                      target="_blank"
-                      rel="noreferrer"
-                      aria-label={localize('com_ui_exhibit_open_page')}
+              {onClose && (
+                <TooltipAnchor
+                  side="bottom"
+                  description={localize('com_ui_exhibit_open_page')}
+                  render={
+                    <Button
+                      asChild
+                      size="icon"
+                      variant="ghost"
+                      className="size-9 @max-md/exhibit:hidden"
                     >
-                      <ExternalLink className="size-4" aria-hidden="true" />
-                    </a>
-                  </Button>
-                }
-              />
-            )}
-            <CopyLink url={url} />
-            {shown !== undefined && (
-              <Versions artifactId={artifactId} version={shown} onShow={show} />
-            )}
-            {can(PermissionBits.SHARE) && (
-              <GenericGrantAccessDialog
-                compact
-                resourceDbId={known._id}
-                resourceName={known.title}
-                resourceType={ResourceType.ARTIFACT}
-                onGrantAccess={refresh}
-              />
-            )}
-            {!onClose && <Options artifact={known} />}
-          </>
-        )
-      }
-      notice={
-        address.status === 'ready' &&
-        shown !== undefined &&
-        newest !== undefined &&
-        shown < newest && (
-          <Outdated
-            artifactId={artifactId}
-            version={shown}
-            newest={newest}
-            canRestore={can(PermissionBits.EDIT)}
-            onShow={show}
-          />
-        )
-      }
-    />
+                      <a
+                        href={url}
+                        target="_blank"
+                        rel="noreferrer"
+                        aria-label={localize('com_ui_exhibit_open_page')}
+                      >
+                        <ExternalLink className="size-4" aria-hidden="true" />
+                      </a>
+                    </Button>
+                  }
+                />
+              )}
+              <CopyLink url={url} />
+              {shown !== undefined && (
+                <Versions artifactId={artifactId} version={shown} onShow={show} />
+              )}
+              {can(PermissionBits.SHARE) && (
+                <GenericGrantAccessDialog
+                  compact
+                  resourceDbId={known._id}
+                  resourceName={known.title}
+                  resourceType={ResourceType.ARTIFACT}
+                  onGrantAccess={refresh}
+                />
+              )}
+              {!onClose && <Options artifact={known} />}
+            </>
+          )
+        }
+        notice={
+          address.status === 'ready' &&
+          shown !== undefined &&
+          newest !== undefined &&
+          shown < newest && (
+            <Outdated
+              artifactId={artifactId}
+              version={shown}
+              newest={newest}
+              canRestore={can(PermissionBits.EDIT)}
+              onShow={show}
+            />
+          )
+        }
+      />
+    </>
   );
 }

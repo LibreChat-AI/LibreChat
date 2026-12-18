@@ -4,7 +4,7 @@ import { AxiosError, AxiosHeaders } from 'axios';
 import userEvent from '@testing-library/user-event';
 import { PermissionBits, dataService } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { act, render, screen, waitFor, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type {
   TArtifact,
   TArtifactView,
@@ -20,12 +20,18 @@ import Panel from '../Panel';
 
 let mockTell: (findings: TArtifactFindings) => void = () => {};
 
+const mockCopy = jest.fn((_text: string) => true);
+jest.mock('copy-to-clipboard', () => ({
+  __esModule: true,
+  default: (text: string) => mockCopy(text),
+}));
 /** Only the requests are replaced; the module's exports cannot be spied on. */
 jest.mock('librechat-data-provider', () => {
   const actual = jest.requireActual('librechat-data-provider');
   const replaced = {
     getArtifact: jest.fn(),
     getArtifactFile: jest.fn(),
+    getArtifactVersion: jest.fn(),
     reportArtifact: jest.fn(),
     publishArtifact: jest.fn(),
     getArtifactAddress: jest.fn(),
@@ -636,4 +642,283 @@ it('notices in the list of versions that access has ended', async () => {
   get.mockRejectedValueOnce(failure(404, 'not_found'));
   await userEvent.click(screen.getByRole('button', { name: 'Version 3' }));
   expect(await screen.findByText(/This artifact is not available/)).toBeVisible();
+});
+
+describe('editing the text', () => {
+  const read = jest.mocked(dataService.getArtifactFile);
+  const versionOf = jest.mocked(dataService.getArtifactVersion);
+  let store: ReturnType<typeof createStore>;
+
+  beforeAll(() => {
+    /** jsdom has files, but no way to read them as a promise. */
+    Object.defineProperty(Blob.prototype, 'arrayBuffer', {
+      configurable: true,
+      value(this: Blob) {
+        return new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.onerror = reject;
+          reader.readAsArrayBuffer(this);
+        });
+      },
+    });
+  });
+
+  beforeEach(() => {
+    /** Drafts are kept above the panel: every test begins without one. */
+    store = createStore();
+    read.mockResolvedValue(new Blob(['<h1>Garden</h1>\n']));
+    versionOf.mockImplementation(async (_id, number) => ({
+      artifact: artifact(),
+      version: version(number),
+    }));
+  });
+
+  const start = (first: number) =>
+    render(
+      <Provider store={store}>
+        <QueryClientProvider client={new QueryClient()}>
+          <Host first={first} />
+        </QueryClientProvider>
+      </Provider>,
+    );
+  const edit = async (text: string) => {
+    await userEvent.click(await screen.findByRole('button', { name: 'Show Code' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Edit index.html' }));
+    fireEvent.change(await screen.findByLabelText('Text of index.html'), {
+      target: { value: text },
+    });
+  };
+  /** Someone else published `number` first; `sha256` is what it holds for index.html. */
+  const conflict = (
+    number: number,
+    sha256: string,
+    files = [{ path: 'index.html', size: 10, sha256 }],
+  ): AxiosError => {
+    const config = { headers: new AxiosHeaders() };
+    const current: TArtifactView = {
+      artifact: { ...artifact(), currentVersion: number },
+      version: { ...version(number), files },
+    };
+    const data = { error: { code: 'version_conflict', current } };
+    const response: AxiosResponse = { status: 409, data, config, headers: {}, statusText: '' };
+    return new AxiosError('failed', undefined, config, undefined, response);
+  };
+
+  it('saves the changed files as one version, with the bytes as they were and a note', async () => {
+    const mark = new Uint8Array([0xef, 0xbb, 0xbf]);
+    read.mockResolvedValue(new Blob([mark, '<h1>Garden</h1>\r\n<p>old</p>\r\n']));
+    start(3);
+    await frame(3);
+    await edit('<h1>Garden</h1>\n<p>new</p>\n');
+    expect(screen.getByText('1 file changed')).toBeInTheDocument();
+    await userEvent.type(screen.getByLabelText('Note for this version (optional)'), 'Fixed');
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(publish).toHaveBeenCalledWith('one', {
+      baseVersion: 3,
+      files: [{ path: 'index.html', content: '\uFEFF<h1>Garden</h1>\r\n<p>new</p>\r\n' }],
+      label: 'Fixed',
+    });
+    expect(await frame(4)).toBeInTheDocument();
+    expect(screen.queryByLabelText('Text of index.html')).not.toBeInTheDocument();
+  });
+
+  it('shows the saved version also where the newest one is followed', async () => {
+    const onShow = jest.fn();
+    render(
+      <Provider store={store}>
+        <QueryClientProvider client={new QueryClient()}>
+          <Panel
+            kind="html"
+            artifactId="one"
+            version="live"
+            title="Garden"
+            onShow={onShow}
+            onClose={onClose}
+          />
+        </QueryClientProvider>
+      </Provider>,
+    );
+    await screen.findByText('https://view.example/live');
+    await edit('<h1>Mine</h1>');
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await waitFor(() => expect(onShow).toHaveBeenCalledWith(4, false));
+  });
+
+  it('keeps the edits while the page is shown, and asks before they are dropped', async () => {
+    start(3);
+    await frame(3);
+    await edit('<h1>Changed</h1>');
+    await userEvent.click(screen.getByRole('button', { name: 'Preview' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Show Code' }));
+    expect(await screen.findByLabelText('Text of index.html')).toHaveValue('<h1>Changed</h1>');
+
+    await userEvent.click(screen.getByRole('button', { name: 'Version 3' }));
+    await userEvent.click(await screen.findByRole('menuitemradio', { name: /Version 2/ }));
+    const asked = await screen.findByRole('dialog', { name: 'Leave without saving?' });
+    await userEvent.click(within(asked).getByRole('button', { name: 'Keep editing' }));
+    expect(screen.getByLabelText('Text of index.html')).toHaveValue('<h1>Changed</h1>');
+
+    await userEvent.click(screen.getByRole('button', { name: 'Close artifact' }));
+    const again = await screen.findByRole('dialog', { name: 'Leave without saving?' });
+    expect(onClose).not.toHaveBeenCalled();
+    await userEvent.click(within(again).getByRole('button', { name: 'Discard changes' }));
+    expect(onClose).toHaveBeenCalledTimes(1);
+    expect(publish).not.toHaveBeenCalled();
+  });
+
+  it('shows why a save from the question failed, also when the page was shown', async () => {
+    start(3);
+    await frame(3);
+    await edit('<h1>Mine</h1>');
+    await userEvent.click(screen.getByRole('button', { name: 'Preview' }));
+    publish.mockRejectedValue(conflict(4, 'b'));
+    await userEvent.click(screen.getByRole('button', { name: 'Close artifact' }));
+    const asked = await screen.findByRole('dialog', { name: 'Leave without saving?' });
+    await userEvent.click(within(asked).getByRole('button', { name: 'Save and leave' }));
+    expect(
+      await screen.findByText(/Version 4 was published in the meantime and changed index.html/),
+    ).toBeInTheDocument();
+    expect(await screen.findByLabelText('Text of index.html')).toHaveValue('<h1>Mine</h1>');
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
+  it('publishes an edit of an older version on top of the newest one', async () => {
+    start(2);
+    await frame(2);
+    await edit('<h1>From two</h1>');
+    expect(screen.getByText(/Saving publishes on top of version 3/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(publish).toHaveBeenCalledWith('one', {
+      baseVersion: 3,
+      from: 2,
+      files: [{ path: 'index.html', content: '<h1>From two</h1>' }],
+    });
+  });
+
+  it('saves on top of a version that changed none of the files', async () => {
+    start(3);
+    await frame(3);
+    await edit('<h1>Mine</h1>');
+    publish.mockRejectedValueOnce(conflict(4, ''));
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText(/It changed none of your files/)).toBeInTheDocument();
+    expect(await screen.findByLabelText('Text of index.html')).toHaveValue('<h1>Mine</h1>');
+    await userEvent.click(screen.getByRole('button', { name: 'Save on top of version 4' }));
+    expect(publish).toHaveBeenLastCalledWith('one', {
+      baseVersion: 4,
+      files: [{ path: 'index.html', content: '<h1>Mine</h1>' }],
+    });
+  });
+
+  it('names the files a newer version changed, and replaces them only after asking', async () => {
+    start(3);
+    await frame(3);
+    await edit('<h1>Mine</h1>');
+    publish.mockRejectedValueOnce(conflict(4, 'changed'));
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(
+      await screen.findByText(/Version 4 was published in the meantime and changed index.html/),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('link', { name: 'Open version 4' })).toHaveAttribute(
+      'target',
+      '_blank',
+    );
+    expect(publish).toHaveBeenCalledTimes(1);
+
+    await userEvent.click(screen.getByRole('button', { name: 'Replace with yours' }));
+    const asked = await screen.findByRole('alertdialog', {
+      name: 'Replace index.html in version 4?',
+    });
+    await userEvent.click(within(asked).getByRole('button', { name: 'Replace and save' }));
+    expect(publish).toHaveBeenLastCalledWith('one', {
+      baseVersion: 4,
+      files: [{ path: 'index.html', content: '<h1>Mine</h1>' }],
+    });
+  });
+
+  it('asks again when other files were changed after a conflict', async () => {
+    const files = (css: string) => [
+      { path: 'index.html', size: 10, sha256: 'a' },
+      { path: 'style.css', size: 10, sha256: css },
+    ];
+    view.mockImplementation(async (_id, number) => ({
+      artifact: artifact(),
+      version: { ...version(number === 'live' ? newest : number), files: files('a') },
+      url: `https://view.example/${number}`,
+      expiresAt: '2026-12-01T11:00:00.000Z',
+    }));
+    versionOf.mockImplementation(async (_id, number) => ({
+      artifact: artifact(),
+      version: { ...version(number), files: files('a') },
+    }));
+    start(3);
+    await frame(3);
+    await edit('<h1>Mine</h1>');
+    /** Version 4 changed only the style, which the person had not changed yet. */
+    publish.mockRejectedValue(conflict(4, 'a', files('b')));
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText(/It changed none of your files/)).toBeInTheDocument();
+
+    await userEvent.click(screen.getByRole('button', { name: 'File index.html, choose another' }));
+    await userEvent.click(await screen.findByRole('menuitemradio', { name: 'style.css' }));
+    fireEvent.change(await screen.findByLabelText('Text of style.css'), {
+      target: { value: 'h1 { color: red; }' },
+    });
+    expect(button('Save on top of version 4')).toBeNull();
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(
+      await screen.findByText(/Version 4 was published in the meantime and changed style.css/),
+    ).toBeInTheDocument();
+    expect(publish).toHaveBeenCalledTimes(2);
+  });
+
+  it('gives way to another version when nothing was changed', async () => {
+    start(3);
+    await frame(3);
+    await userEvent.click(await screen.findByRole('button', { name: 'Show Code' }));
+    await userEvent.click(await screen.findByRole('button', { name: 'Edit index.html' }));
+    await userEvent.click(screen.getByRole('button', { name: 'Version 3' }));
+    await userEvent.click(await screen.findByRole('menuitemradio', { name: /Version 2/ }));
+    expect(await screen.findByText('https://view.example/2')).toBeInTheDocument();
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('Text of index.html')).not.toBeInTheDocument();
+  });
+
+  it('copies the text as it is shown while editing', async () => {
+    start(3);
+    await frame(3);
+    await edit('<h1>Mine</h1>');
+    await userEvent.click(screen.getByRole('button', { name: 'Copy code' }));
+    expect(mockCopy).toHaveBeenCalledWith('<h1>Mine</h1>');
+  });
+
+  it('says so before sending more than one request carries', async () => {
+    start(3);
+    await frame(3);
+    await edit('x'.repeat(3 * 1024 * 1024));
+    await userEvent.click(screen.getByRole('button', { name: 'Save' }));
+    expect(await screen.findByText(/too large to send at once/)).toBeInTheDocument();
+    expect(publish).not.toHaveBeenCalled();
+  });
+
+  it('waits while an agent changes the artifact', async () => {
+    start(3);
+    await frame(3);
+    await edit('<h1>Mine</h1>');
+    act(() =>
+      store.set(followExhibitAtom, { callId: 'call', args: '{}', artifactId: 'one' }, true),
+    );
+    expect(await screen.findByText(/Saving waits until it is done/)).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Save' })).toBeDisabled();
+  });
+
+  it('is not offered to a person who may only view', async () => {
+    permissions = PermissionBits.VIEW;
+    start(3);
+    await frame(3);
+    await userEvent.click(await screen.findByRole('button', { name: 'Show Code' }));
+    expect(await screen.findByLabelText('Content of index.html')).toBeInTheDocument();
+    expect(button('Edit index.html')).toBeNull();
+  });
 });
