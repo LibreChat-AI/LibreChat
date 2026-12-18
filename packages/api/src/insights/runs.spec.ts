@@ -50,22 +50,32 @@ it('skips ephemeral, summary and unstarted calls and settles detached failures s
   expect(uses).toEqual([{ id: 'agent_background', failed: true }]);
 });
 
-it('counts a child tool failure after inference without failing the parent', () => {
-  const { usage, uses } = turn();
-  const child = usage.callback('agent_child', true)!;
-  child.handleChatModelStart({}, [], 'work');
-  child.handleLLMEnd({}, 'work');
-  usage.children().handle('on_subagent_update', {
-    runId: 'parent',
-    subagentRunId: 'child',
-    subagentType: 'worker',
-    subagentAgentId: 'agent_child',
-    phase: 'error',
-    timestamp: new Date().toISOString(),
-  });
-  usage.finish(false);
-  expect(uses).toEqual([{ id: 'agent_child', failed: true }]);
-});
+it.each([false, true])(
+  'counts child tool failures after inference with detached execution %s',
+  async (detached) => {
+    const { usage, uses } = turn();
+    const child = usage.callback('agent_child', true)!;
+    async function invoke() {
+      child.handleChatModelStart({}, [], 'work');
+      child.handleLLMEnd({}, 'work');
+      usage.children().handle('on_subagent_update', {
+        runId: 'parent',
+        subagentRunId: 'child',
+        subagentType: 'worker',
+        subagentAgentId: 'agent_child',
+        phase: 'error',
+        timestamp: new Date().toISOString(),
+      });
+    }
+    if (detached) {
+      await runWithDetachedSubagentUsage([], invoke);
+    } else {
+      await invoke();
+    }
+    usage.finish(false);
+    expect(uses).toEqual([{ id: 'agent_child', failed: true }]);
+  },
+);
 
 it('waits for all detached copies of an agent before reporting the outcome', async () => {
   const { usage, uses } = turn();

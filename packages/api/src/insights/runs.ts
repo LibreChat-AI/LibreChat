@@ -32,7 +32,7 @@ export function createAgentUsage(record: (id: string, failed: boolean) => void) 
             if (phase === 'error' || phase === 'stop') {
               const id = stripAgentIdSuffix(members.get(subagentRunId) ?? subagentAgentId);
               members.delete(subagentRunId);
-              if (started.has(id) && phase === 'error') failures.add(id);
+              if (phase === 'error' && (started.has(id) || detached.has(id))) failures.add(id);
             }
           }
           return next?.handle(event, data, metadata, graph);
