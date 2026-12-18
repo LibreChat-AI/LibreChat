@@ -51,6 +51,8 @@ export interface SlackInstallGeneration {
   ownerTenant?: string;
   /** True while the first workspace activation or transfer for this app is still settling. */
   unchecked?: boolean;
+  /** Lease deadline for an unchecked `#owner` claim so cleanup never deletes an in-flight install. */
+  claimExpiresAt?: Date;
 }
 
 export function createSlackWorkspaceModel(
@@ -139,6 +141,7 @@ export function createSlackInstallGenerationModel(
     encryptedSigningSecret: { type: String, select: false },
     ownerTenant: String,
     unchecked: Boolean,
+    claimExpiresAt: Date,
   });
   schema.index({ partition: 1, appId: 1 }, { unique: true });
   schema.index({ unchecked: 1 }, { sparse: true });
