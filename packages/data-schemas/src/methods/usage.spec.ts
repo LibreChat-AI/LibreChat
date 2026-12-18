@@ -201,3 +201,39 @@ it('keeps the earliest observed enablement across restarts without relying on it
   await updateUsageCoverage('one', resumed, 90);
   expect(await getUsageSince('one')).toEqual(resumed);
 });
+
+it('counts one user across batches of active skills without including pending deletions', async () => {
+  const { getUsageSections } = createUsageMethods(mongoose);
+  const skills = createSkillModel(mongoose);
+  const docs = Array.from({ length: 102 }, (_, index) => ({
+    _id: new mongoose.Types.ObjectId(),
+    tenantId: 'one',
+    name: 'skill-' + index,
+    ...(index === 0 && { deletingAt: now }),
+  }));
+  await skills.collection.insertMany(docs);
+  await model.collection.insertMany(
+    docs.map(({ _id }) => ({
+      tenantId: 'one',
+      kind: 'skill',
+      itemId: String(_id),
+      actor: 'digest',
+      uses: 1,
+      failed: 0,
+      lastUsed: now,
+      day: now,
+      expiresAt: new Date('2100-01-03'),
+    })),
+  );
+  const sections = await getUsageSections({
+    tenantId: 'one',
+    configured: [],
+    now,
+    start: now,
+    end: new Date('2100-01-02'),
+    limit: 1,
+  });
+  const result = sections.find(({ kind }) => kind === 'skill');
+  expect(result).toMatchObject({ users: 1, uses: 101, daily: [{ uses: 101 }] });
+  expect(result?.items).toHaveLength(1);
+});

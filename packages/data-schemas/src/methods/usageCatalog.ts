@@ -1,5 +1,6 @@
 import { PrincipalType, ResourceType, usageKinds } from 'librechat-data-provider';
 import type { UsageKind, UsageItem } from 'librechat-data-provider';
+import type { PipelineStage } from 'mongoose';
 import { OWNER_ACL_PERMISSION_BIT_SUPERSETS, createAclEntryMethods } from './aclEntry';
 import { createPromptGroupModel } from '~/models/promptGroup';
 import { createMCPServerModel } from '~/models/mcpServer';
@@ -24,6 +25,7 @@ const resources = {
 export function usageCatalog(mongoose: typeof import('mongoose')): {
   resolveUsageItem(input: Catalog & Key & { ownerId?: string }): Promise<UsageItem | null>;
   names(scope: Catalog, keys: Key[]): Promise<Map<string, string>>;
+  liveStages(scope: Catalog, kind: UsageKind): PipelineStage[];
 } {
   const acl = createAclEntryMethods(mongoose);
   async function lookup(scope: Catalog, kind: UsageKind, ids: string[]): Promise<Entry[]> {
@@ -132,5 +134,55 @@ export function usageCatalog(mongoose: typeof import('mongoose')): {
     );
     return new Map(batches.flat().map((item) => [item.kind + ':' + item.itemId, item.name]));
   }
-  return { resolveUsageItem, names };
+  // The simple lookup form also works on DocumentDB. Joining by agent id
+  // can match another tenant, so require a live match in this partition.
+  function liveStages(scope: Catalog, kind: UsageKind): PipelineStage[] {
+    const models = {
+      skill: createSkillModel,
+      prompt: createPromptGroupModel,
+      mcp: createMCPServerModel,
+      agent: createAgentModel,
+    };
+    const { collection } = models[kind](mongoose);
+    const stages: PipelineStage[] = [];
+    if (kind !== 'agent') {
+      stages.push({
+        $addFields: {
+          resource: { $convert: { input: '$itemId', to: 'objectId', onError: null, onNull: null } },
+        },
+      });
+    }
+    const active = {
+      matches: {
+        $elemMatch: {
+          tenantId: usagePartition(scope.tenantId),
+          ...(kind === 'skill' && { deletingAt: { $exists: false } }),
+        },
+      },
+    };
+    stages.push(
+      {
+        $lookup: {
+          from: collection.name,
+          localField: kind === 'agent' ? 'itemId' : 'resource',
+          foreignField: kind === 'agent' ? 'id' : '_id',
+          as: 'matches',
+        },
+      },
+      {
+        $match:
+          kind === 'mcp'
+            ? {
+                $or: [
+                  active,
+                  { itemId: { $in: scope.configured.map((name) => 'config:' + name) } },
+                ],
+              }
+            : active,
+      },
+    );
+    return stages;
+  }
+
+  return { resolveUsageItem, names, liveStages };
 }

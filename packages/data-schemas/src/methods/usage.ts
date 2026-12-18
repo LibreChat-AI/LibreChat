@@ -9,12 +9,14 @@ import type {
   UsageDays,
   UsageKind,
 } from 'librechat-data-provider';
+import type { PipelineStage } from 'mongoose';
 import type { Catalog } from './usageCatalog';
 import { createUsageModel, createUsageCoverageModel } from '~/models/usage';
 import { usageCatalog } from './usageCatalog';
 import { usagePartition } from './usageScope';
 
 const dayMs = 86_400_000;
+const batchSize = 100;
 
 type Item = { tenantId: string | undefined; kind: UsageKind; itemId: string };
 type Use = Item & {
@@ -95,7 +97,7 @@ export function createUsageMethods(mongoose: typeof import('mongoose')): UsageMe
     const first = midnight(now).getTime() - (row.retentionDays - 1) * dayMs;
     return new Date(Math.max(first, row.since.getTime()));
   }
-  const { resolveUsageItem, names } = usageCatalog(mongoose);
+  const { resolveUsageItem, names, liveStages } = usageCatalog(mongoose);
 
   async function recordItemUsage(input: Use) {
     const { userId, secret, at = new Date(), failed = false, retentionDays = 90 } = input;
@@ -130,7 +132,11 @@ export function createUsageMethods(mongoose: typeof import('mongoose')): UsageMe
     return series({ ...identity(input), day, expiresAt: { $gt: now } }, false);
   }
 
-  async function series(match: Record<string, unknown>, acrossItems: boolean) {
+  async function series(
+    match: Record<string, unknown>,
+    acrossItems: boolean,
+    stages: PipelineStage[] = [],
+  ) {
     // Each account contributes at most one row per day. Count it on its first
     // active day in this window so the series and totals come from one read.
     const rows = await model.aggregate<{
@@ -142,6 +148,7 @@ export function createUsageMethods(mongoose: typeof import('mongoose')): UsageMe
     }>(
       [
         { $match: match },
+        ...stages,
         ...(acrossItems
           ? [
               {
@@ -239,7 +246,7 @@ export function createUsageMethods(mongoose: typeof import('mongoose')): UsageMe
         ],
         { allowDiskUse: true },
       )
-      .cursor({ batchSize: 100 });
+      .cursor({ batchSize });
   }
 
   /** Resolve names in bounded batches before pagination. A missing item
@@ -257,7 +264,7 @@ export function createUsageMethods(mongoose: typeof import('mongoose')): UsageMe
     try {
       for await (const row of cursor) {
         batch.push(row);
-        if (batch.length === 100) {
+        if (batch.length === batchSize) {
           yield* resolve(batch);
           batch = [];
         }
@@ -288,22 +295,25 @@ export function createUsageMethods(mongoose: typeof import('mongoose')): UsageMe
     );
     for await (const row of live(input)) {
       const group = groups.get(row.kind)!;
-      group.ids.push(row.itemId);
+      // One extra id selects the database join for larger catalogs.
+      if (group.ids.length <= batchSize) group.ids.push(row.itemId);
       if (group.items.length < input.limit) group.items.push(row);
     }
     return Promise.all(
       usageKinds.map(async (kind) => {
         const { ids, items } = groups.get(kind)!;
+        const join = ids.length > batchSize;
         const totals = ids.length
           ? await series(
               {
                 tenantId: usagePartition(input.tenantId),
                 kind,
-                itemId: { $in: ids },
+                ...(!join && { itemId: { $in: ids } }),
                 day: { $gte: input.start, $lt: input.end },
                 expiresAt: { $gt: input.now },
               },
               true,
+              join ? liveStages(input, kind) : [],
             )
           : empty();
         return { kind, items, ...totals };
