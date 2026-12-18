@@ -592,6 +592,7 @@ describe('Slack Stop after API restart', () => {
     let authorized = true;
     // The durable journal survived; the restarted API has a fresh job store.
     const host = createBackgroundResponsesHost({
+      balance: { isExhausted: async () => false },
       storage: responses,
       jobs,
       publicBaseURL: 'https://librechat.example',

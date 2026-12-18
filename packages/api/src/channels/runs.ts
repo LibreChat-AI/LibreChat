@@ -267,6 +267,7 @@ export type ChannelRunHandlers = Record<
   | 'review'
   | 'submitReview'
   | 'cancel'
+  | 'retry'
   | 'stopThread'
   | 'admit'
   | 'claim'
@@ -318,11 +319,24 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
   async function hasAuthority(channel: AgentChannelRecord, run: ChannelRunRecord) {
     return hasChannelRunAuthority(channel, run, deps.resolvePrincipal);
   }
+  function conversationUrl(run: ChannelRunRecord): string | undefined {
+    if (!deps.publicBaseUrl || !run.execution?.conversationId || !run.execution.responseId) return;
+    try {
+      return new URL(
+        `c/${encodeURIComponent(run.execution.conversationId)}`,
+        `${deps.publicBaseUrl.replace(/\/+$/, '')}/`,
+      ).toString();
+    } catch {
+      return undefined;
+    }
+  }
   async function presentRun(
     channel: AgentChannelRecord,
     run: ChannelRunRecord,
   ): Promise<ChannelRunView> {
     const view = channelRunView(run);
+    const link = conversationUrl(run);
+    if (link) view.conversationUrl = link;
     let traceUrl: string | undefined;
     if (run.snapshot?.summary && deps.summarize) {
       try {
@@ -578,6 +592,38 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
       res
         .status(accepted ? 202 : 409)
         .json(accepted ? { cancellationRequested: true } : { error: 'run_not_cancellable' });
+    }),
+    retry: guarded(async (req, res, channel) => {
+      const run = await actionRun(req, res, channel);
+      if (!run) return;
+      if (
+        !req.body.externalChannelId ||
+        run.workspaceId !== channel.workspaceId ||
+        run.agentId !== channel.agentId ||
+        run.state !== 'failed' ||
+        run.snapshot?.status !== 'failed' ||
+        !run.snapshot.retryable
+      ) {
+        res.status(409).json({ error: 'run_not_retryable' });
+        return;
+      }
+      const result = await deps.storage.admit(
+        {
+          tenantId: channel.tenantId ?? '_',
+          channelId: channel.channelId,
+          agentId: channel.agentId,
+          workspaceId: channel.workspaceId,
+          principal: run.principal,
+          admission: {
+            ...run.admission,
+            eventId: `retry:${run.runId}`,
+          },
+        },
+        now(),
+      );
+      res
+        .status(result.duplicate ? 200 : 201)
+        .json({ runId: result.run.runId, duplicate: result.duplicate });
     }),
     admit: guarded(async (req, res, channel) => {
       const parsed = admissionSchema.safeParse(req.body);

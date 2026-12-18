@@ -1111,9 +1111,9 @@ export const baseEndpointSchema = z.object({
    */
   promptCacheScope: z.union([z.literal('user'), z.literal('shared')]).optional(),
   /**
-   * `prompt_cache_retention`. Omitted by default, which is the provider's own
-   * in-memory lifetime; `24h` opts into extended retention and is billed for
-   * it.
+   * `prompt_cache_retention`. Omit to use the provider's default.
+   * `24h` requests up to 24 hours of retention on supported models
+   * without an additional cache-write charge.
    */
   promptCacheRetention: z.union([z.literal('in-memory'), z.literal('24h')]).optional(),
 });
@@ -1601,6 +1601,8 @@ export const channelConfigSchema = channelStorageConfigSchema.extend({
   lifecycleReactions: channelGatewayPolicySchema.shape.lifecycleReactions.default(
     DEFAULT_CHANNEL_GATEWAY_POLICY.lifecycleReactions,
   ),
+  /** Show per-run and thread cost, duration and run ID in a Slack reply context footer. */
+  telemetryFooter: z.boolean().default(false),
   signatureToleranceSeconds: channelGatewayPolicySchema.shape.signatureToleranceSeconds.default(
     DEFAULT_CHANNEL_GATEWAY_POLICY.signatureToleranceSeconds,
   ),
@@ -2724,6 +2726,22 @@ export const agentsEndpointSchema = baseEndpointSchema
       codeApiUploadConcurrency: z.number().int().min(1).max(100).optional().default(3),
       /** Maximum wall-clock time spent waiting on Code API rate limits per operation. */
       codeApiMaxRetryWaitMs: z.number().int().min(0).max(300_000).optional().default(20_000),
+      /** Milliseconds a file rejected by the Code API with HTTP 413 stays skipped on that route; 0 disables caching. */
+      codeApiTooLargeCacheTtlMs: z
+        .number()
+        .int()
+        .min(0)
+        .max(86_400_000)
+        .optional()
+        .default(900_000),
+      /** Maximum entries kept in the in-memory Code API HTTP 413 rejection cache. */
+      codeApiTooLargeCacheMaxEntries: z
+        .number()
+        .int()
+        .min(1)
+        .max(100_000)
+        .optional()
+        .default(1_024),
       /** S3 avatar re-signing for agent list responses. */
       avatarRefresh: z
         .object({
@@ -5235,6 +5253,96 @@ export function resolveMCPAppsPolicy(
   };
 }
 
+export const DEFAULT_MCP_FILE_TRANSFER_MAX_FILES = 10;
+export const MAX_MCP_FILE_TRANSFER_FILES = 50;
+export const DEFAULT_MCP_FILE_TRANSFER_MAX_FILE_BYTES = 20 * 1024 * 1024;
+export const MAX_MCP_FILE_TRANSFER_FILE_BYTES = 100 * 1024 * 1024;
+export const DEFAULT_MCP_FILE_TRANSFER_MAX_TOTAL_BYTES = 50 * 1024 * 1024;
+export const MAX_MCP_FILE_TRANSFER_TOTAL_BYTES = 250 * 1024 * 1024;
+
+export type TMCPFileTransferConfig = {
+  enabled?: boolean;
+  maxFiles?: number;
+  maxFileBytes?: number;
+  maxTotalBytes?: number;
+  allowedMimeTypes?: string[];
+};
+
+export type TMCPServerFileTransferConfig = {
+  enabled?: boolean;
+  allowedMimeTypes?: string[];
+};
+
+export type TMCPFileTransferPolicy = {
+  enabled: boolean;
+  maxFiles: number;
+  maxFileBytes: number;
+  maxTotalBytes: number;
+  allowedMimeTypes?: string[];
+};
+
+function normalizeMCPFileTransferMimeList(types?: readonly string[]): string[] | undefined {
+  if (types == null) {
+    return undefined;
+  }
+  const normalized: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of types) {
+    if (typeof entry !== 'string') {
+      continue;
+    }
+    const base = (entry.split(';')[0] ?? '').trim().toLowerCase();
+    if (base && !seen.has(base)) {
+      seen.add(base);
+      normalized.push(base);
+    }
+  }
+  return normalized;
+}
+
+/**
+ * Resolves the effective MCP binary file-transfer policy for one server.
+ * Global opt-in (`mcpSettings.fileTransfer.enabled: true`) is required; a server may
+ * disable transfer (`enabled: false`) or narrow the allowed MIME list, never widen it.
+ */
+export function resolveMCPFileTransferPolicy(
+  globalPolicy?: TMCPFileTransferConfig | null,
+  serverPolicy?: TMCPServerFileTransferConfig | null,
+): TMCPFileTransferPolicy {
+  const maxFiles =
+    typeof globalPolicy?.maxFiles === 'number' && globalPolicy.maxFiles > 0
+      ? Math.min(globalPolicy.maxFiles, MAX_MCP_FILE_TRANSFER_FILES)
+      : DEFAULT_MCP_FILE_TRANSFER_MAX_FILES;
+  const maxFileBytes =
+    typeof globalPolicy?.maxFileBytes === 'number' && globalPolicy.maxFileBytes > 0
+      ? Math.min(globalPolicy.maxFileBytes, MAX_MCP_FILE_TRANSFER_FILE_BYTES)
+      : DEFAULT_MCP_FILE_TRANSFER_MAX_FILE_BYTES;
+  const maxTotalBytes =
+    typeof globalPolicy?.maxTotalBytes === 'number' && globalPolicy.maxTotalBytes > 0
+      ? Math.min(globalPolicy.maxTotalBytes, MAX_MCP_FILE_TRANSFER_TOTAL_BYTES)
+      : DEFAULT_MCP_FILE_TRANSFER_MAX_TOTAL_BYTES;
+
+  const enabled = globalPolicy?.enabled === true && serverPolicy?.enabled !== false;
+  const globalMimes = normalizeMCPFileTransferMimeList(globalPolicy?.allowedMimeTypes);
+  const serverMimes = normalizeMCPFileTransferMimeList(serverPolicy?.allowedMimeTypes);
+
+  let allowedMimeTypes: string[] | undefined;
+  if (globalMimes !== undefined && serverMimes !== undefined) {
+    const serverSet = new Set(serverMimes);
+    allowedMimeTypes = globalMimes.filter((mime) => serverSet.has(mime));
+  } else {
+    allowedMimeTypes = serverMimes ?? globalMimes;
+  }
+
+  return {
+    enabled,
+    maxFiles,
+    maxFileBytes,
+    maxTotalBytes,
+    ...(allowedMimeTypes !== undefined ? { allowedMimeTypes } : {}),
+  };
+}
+
 export const CONVERSATION_TITLE_OWNERSHIP_VERSION = 1 as const;
 
 /** Missing capability means an older replica, even when its YAML has the new option. */
@@ -6699,6 +6807,30 @@ export const configSchema = z.object({
         })
         .prefault({}),
       apps: z.boolean().optional(),
+      fileTransfer: z
+        .object({
+          enabled: z.boolean().default(false),
+          maxFiles: z
+            .number()
+            .int()
+            .positive()
+            .max(MAX_MCP_FILE_TRANSFER_FILES)
+            .default(DEFAULT_MCP_FILE_TRANSFER_MAX_FILES),
+          maxFileBytes: z
+            .number()
+            .int()
+            .positive()
+            .max(MAX_MCP_FILE_TRANSFER_FILE_BYTES)
+            .default(DEFAULT_MCP_FILE_TRANSFER_MAX_FILE_BYTES),
+          maxTotalBytes: z
+            .number()
+            .int()
+            .positive()
+            .max(MAX_MCP_FILE_TRANSFER_TOTAL_BYTES)
+            .default(DEFAULT_MCP_FILE_TRANSFER_MAX_TOTAL_BYTES),
+          allowedMimeTypes: z.array(z.string().trim().min(1)).max(100).optional(),
+        })
+        .optional(),
     })
     .optional(),
   interface: interfaceSchema,

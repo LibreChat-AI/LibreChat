@@ -5,6 +5,7 @@ import {
   HoverCardContent,
   HoverCardPortal,
   HoverCardTrigger,
+  SlackIcon,
 } from '@librechat/client';
 import type { AgentChannel } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
@@ -107,8 +108,8 @@ export function ChannelHeaderIcon({
           className="relative size-10 shrink-0"
           aria-label={localize('com_ui_channels_connection_details')}
         >
-          <span className="border-border-light bg-surface-secondary flex size-10 items-center justify-center rounded-xl border">
-            <img src="assets/slack.svg" alt="" className="size-5" />
+          <span className="border-border-light bg-surface-secondary text-text-primary flex size-10 items-center justify-center rounded-xl border">
+            <SlackIcon className="size-5" />
           </span>
           <span
             aria-hidden="true"

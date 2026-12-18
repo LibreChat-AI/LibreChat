@@ -253,7 +253,7 @@ export class SlackClient {
         const code =
           platformCode === 'invalid_blocks' ||
           platformCode === 'invalid_attachments' ||
-          (method === 'chat.postMessage' &&
+          ((method === 'chat.postMessage' || method === 'chat.stopStream') &&
             status === 200 &&
             platformCode === 'msg_blocks_too_long')
             ? platformCode
@@ -450,6 +450,41 @@ export class SlackClient {
         return;
       throw error;
     }
+  }
+
+  /**
+   * Finalizes a live streamed reply in place with any remaining markdown tail and trailing
+   * blocks. Unlike best-effort `stopStream`, `message_not_in_streaming_state` throws so the
+   * caller knows the tail and blocks were not applied and can fall back to `chat.postMessage`.
+   */
+  async finalizeStream(
+    token: string,
+    stream: SlackMessageReceipt & {
+      text?: string;
+      blocks?: SlackBlocks;
+      sessionStatus?: 'processing' | 'suspended' | 'active' | 'closed';
+    },
+    signal?: AbortSignal,
+  ): Promise<SlackMessageReceipt> {
+    const result = await this.call(
+      token,
+      'chat.stopStream',
+      {
+        channel: stream.channel,
+        ts: stream.ts,
+        ...(stream.text ? { markdown_text: stream.text } : {}),
+        ...(stream.blocks?.length ? { blocks: stream.blocks } : {}),
+        ...(stream.sessionStatus ? { session_status: stream.sessionStatus } : {}),
+      },
+      signal,
+      true,
+    );
+    if (
+      (result.channel !== undefined && result.channel !== stream.channel) ||
+      (result.ts !== undefined && result.ts !== stream.ts)
+    )
+      throw new SlackWriteError('unknown');
+    return { channel: stream.channel, ts: stream.ts };
   }
 
   async ephemeral(

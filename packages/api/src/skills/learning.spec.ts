@@ -4,6 +4,7 @@ import type { ServerRequest } from '~/types';
 import { authorizeSkillWrite, resolveSkillLearningRun, shouldGuideSkill } from './learning';
 import { resolveToolApprovalPolicy } from '~/agents/hitl/policy';
 import { isToolAllowAlwaysEligible } from '~/agents/hitl/allow';
+import { captureChatTurnOrigin } from '~/agents/chat/origin';
 
 type Input = Parameters<HookCallback<'PreToolUse'>>[0];
 
@@ -18,6 +19,13 @@ function makeReq({
     body: { isTemporary: temporary },
     config: { endpoints: { agents: { skills: { learning } } } },
   } as unknown as ServerRequest;
+}
+
+/** A run an event, channel or schedule started. */
+function triggeredReq(): ServerRequest {
+  const req = makeReq();
+  captureChatTurnOrigin(req, { triggered: true });
+  return req;
 }
 
 function makeDeps(rows: SkillLearningTarget[], editable = true): SkillLearningDeps {
@@ -283,11 +291,7 @@ describe('skill learning guidance', () => {
     ['the skill is off', {}, { ...own, learning: 'off' as const }],
     ['the skill has no mode', {}, { ...own, learning: undefined }],
     ['the turn is temporary', { req: makeReq({ temporary: true }) }, own],
-    [
-      'a trigger started the run',
-      { req: Object.assign(makeReq(), { _isAgentTrigger: true }) },
-      own,
-    ],
+    ['a trigger started the run', { req: triggeredReq() }, own],
     ['the prime is for a subagent', { subagent: true }, own],
     ['the agent cannot author skills', { authoring: false }, own],
     ['someone else wrote the skill', {}, { ...own, author: 'user_2' }],

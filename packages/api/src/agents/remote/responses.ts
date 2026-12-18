@@ -497,10 +497,7 @@ export async function runRemoteResponse(
       const inputChain = responseRuntime.inputChain(
         buildResponseInputChain(submitted, previousMessageId, previousMessages),
       );
-      const { parentMessageId } = inputChain;
-      // The files of earlier turns are found from the last stored message. New inputs are stored
-      // when the turn ends; those of a resumed run have been stored, so it brings none here.
-      const lastStoredId = inputChain.messages[0]?.parentMessageId ?? parentMessageId;
+      const { parentMessageId, lastStoredId } = inputChain;
       const requestBody = createMCPRuntimeRequestBody({
         messageId: responseId,
         conversationId,
@@ -519,6 +516,7 @@ export async function runRemoteResponse(
 
       const setup = await helpers.setUpRemoteAgentRun(
         {
+          isResume: turn.hooks.resume != null,
           agent,
           runtime,
           envelope,
@@ -645,6 +643,7 @@ export async function runRemoteResponse(
       runFileTurn = services.openRunFiles(agent);
       const prompt = await prepareRemoteResponsePrompt(
         {
+          onSkillPrimed: setup.turnUsage?.skill,
           primaryConfig,
           handoffAgents: handoffAgentConfigs.values(),
           modelBoundAgents,

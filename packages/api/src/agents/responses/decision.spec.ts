@@ -1,8 +1,9 @@
 import mongoose from 'mongoose';
+import { FileSources } from 'librechat-data-provider';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import { createResponseStorage, tenantStorage, runAsSystem } from '@librechat/data-schemas';
-import type { ResponseStorage, StoredResponseRecord } from '@librechat/data-schemas';
-import type { Agents } from 'librechat-data-provider';
+import type { AppConfig, ResponseStorage, StoredResponseRecord } from '@librechat/data-schemas';
+import type { Agents, ResponseReviewDecision } from 'librechat-data-provider';
 import type { ResponseDecisionDependencies } from './decision';
 import {
   createResponseCompletion,
@@ -129,9 +130,16 @@ async function setup(
   return { action, record: (await storage.read(owner, responseId))! };
 }
 
+const appConfig: AppConfig = {
+  config: {},
+  fileStrategy: FileSources.local,
+  imageOutputType: 'png',
+};
+
 function fixture(
   options: {
     authorize?: () => boolean;
+    isExhausted?: () => boolean;
     validate?: ResponseDecisionDependencies['validate'];
     now?: () => number;
   } = {},
@@ -145,7 +153,8 @@ function fixture(
       storage,
       jobs,
       enqueue,
-      authorize: async () => options.authorize?.() ?? true,
+      authorize: async () => (options.authorize?.() ?? true) && appConfig,
+      isExhausted: async () => options.isExhausted?.() ?? false,
       validate,
       now: options.now,
     }),
@@ -220,6 +229,47 @@ it('preserves tool edits and scope while canonicalizing equivalent object and ba
     });
     expect(JSON.parse(record.resume!.decisionJSON!).decisions[1].scope).toBe('session');
   }));
+
+const toolCall: Agents.HumanInterruptPayload = {
+  type: 'tool_approval',
+  action_requests: [{ name: 'first', tool_call_id: 'a', arguments: {} }],
+  review_configs: [
+    { action_name: 'first', tool_call_id: 'a', allowed_decisions: ['approve', 'reject'] },
+  ],
+};
+it.each<
+  [string, Agents.HumanInterruptPayload | undefined, Omit<ResponseReviewDecision, 'actionId'>]
+>([
+  ['an approval', toolCall, { decisions: [{ tool_call_id: 'a', decision: 'approve' }] }],
+  ['a rejection', toolCall, { decisions: [{ tool_call_id: 'a', decision: 'reject' }] }],
+  ['an answer', undefined, { answer: 'staging' }],
+])('refuses %s on an empty balance and accepts the same one later', (_name, payload, body) =>
+  scoped(async () => {
+    const { action } = await setup(payload);
+    let exhausted = true;
+    const f = fixture({ isExhausted: () => exhausted });
+    const decision = { actionId: action.actionId, ...body };
+
+    expect(await f.submit(owner, responseId, decision)).toEqual({
+      ok: false,
+      status: 429,
+      code: 'token_balance',
+    });
+    const kept = (await storage.read(owner, responseId))!;
+    expect(kept.resume).toBeUndefined();
+    expect(kept.status).toBe('requires_action');
+    expect((await jobs.getJob(responseId))?.status).toBe('requires_action');
+    expect(f.enqueue).not.toHaveBeenCalled();
+
+    exhausted = false;
+    const accepted = await f.submit(owner, responseId, decision);
+    expect(accepted).toMatchObject({ ok: true, receipt: { status: 'queued' } });
+
+    // Sending a saved decision again only confirms it, so it needs no balance.
+    exhausted = true;
+    expect(await f.submit(owner, responseId, decision)).toEqual(accepted);
+  }),
+);
 
 it('rejects a changed decision without replacing or requeueing the original intent', () =>
   scoped(async () => {

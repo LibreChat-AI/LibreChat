@@ -20,6 +20,7 @@ router.post('/service/:channelId/runs/:runId/advance', handlers.runs.advance);
 router.post('/service/:channelId/runs/:runId/response/prepare', handlers.runs.prepareResponse);
 router.post('/service/:channelId/runs/:runId/response/bind', handlers.runs.bindResponse);
 router.post('/service/:channelId/runs/:runId/cancel', handlers.runs.cancel);
+router.post('/service/:channelId/runs/:runId/retry', handlers.runs.retry);
 router.post('/service/:channelId/runs/:runId/review', handlers.runs.review);
 router.post('/service/:channelId/runs/:runId/review/decision', handlers.runs.submitReview);
 router.post('/service/:channelId/runs/:runId/plan', handlers.runs.plan);

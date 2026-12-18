@@ -464,6 +464,64 @@ describe('durable Slack ingress', () => {
     expect(slack).toHaveBeenCalledTimes(1);
   });
 
+  test.each([
+    ['the message', { message: { thread_ts: '1793000000.000001' } }, 'r1'],
+    ['its container', { container: { channel_id: 'C1', thread_ts: '1793000000.000001' } }, 'r1'],
+    ['the message, for a stale button', { message: { thread_ts: '1793000000.000001' } }, 'old'],
+  ])('answers a Stop in the thread named by %s', async (_source, where, revision) => {
+    const { app, backend, slack } = setup();
+    backend.mockImplementation(async (url) =>
+      json(String(url).includes('/service/slack/') ? bundle : { cancellationRequested: true }),
+    );
+    const value = JSON.stringify({ runId: 'run', revision });
+    await app.dispatch({ ...callback('channel_run_cancel', value), ...where }, true);
+    const [[url, init]] = slack.mock.calls;
+    expect(String(url)).toContain('chat.postEphemeral');
+    const body = new URLSearchParams(String(init?.body));
+    expect(body.get('thread_ts')).toBe('1793000000.000001');
+    expect(body.get('text')).toContain('this thread');
+  });
+
+  test('answers a button outside a thread in the conversation itself', async () => {
+    const { app, slack } = setup();
+    await app.dispatch(
+      callback('channel_run_cancel', JSON.stringify({ runId: 'run', revision: 'old' })),
+      true,
+    );
+    const body = new URLSearchParams(String(slack.mock.calls[0][1]?.body));
+    expect(body.has('thread_ts')).toBe(false);
+  });
+
+  test('retries a failed run through the service endpoint and reports duplicate clicks privately in thread', async () => {
+    const { app, backend, slack } = setup();
+    backend
+      .mockResolvedValueOnce(json(bundle))
+      .mockResolvedValueOnce(json({ runId: 'run-2', duplicate: false }, 201))
+      .mockResolvedValueOnce(json(bundle))
+      .mockResolvedValueOnce(json({ runId: 'run-2', duplicate: true }, 200));
+    const retryAction = {
+      ...callback('channel_run_retry', JSON.stringify({ runId: 'run-1', revision: 'r1' })),
+      message: { thread_ts: '1793000000.000001' },
+    };
+    await app.dispatch(retryAction, true);
+    await app.dispatch(retryAction, true);
+    const retryCalls = backend.mock.calls.filter(([url]) =>
+      String(url).endsWith('/runs/run-1/retry'),
+    );
+    expect(retryCalls).toHaveLength(2);
+    expect(JSON.parse(String(retryCalls[0][1]?.body))).toEqual({
+      actor: { teamId: 'T1', appId: 'A1', externalUserId: 'U1' },
+      revision: 'r1',
+      externalChannelId: 'C1',
+    });
+    expect(
+      slack.mock.calls.map(([, init]) => new URLSearchParams(String(init?.body)).get('text')),
+    ).toEqual(['Retrying your request.', 'This request is already being retried.']);
+    expect(
+      slack.mock.calls.map(([, init]) => new URLSearchParams(String(init?.body)).get('thread_ts')),
+    ).toEqual(['1793000000.000001', '1793000000.000001']);
+  });
+
   test('keeps overload unacknowledged rather than queueing memory', async () => {
     const { app, backend } = setup();
     let release: (response: Response) => void = () => {};

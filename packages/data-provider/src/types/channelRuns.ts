@@ -108,6 +108,8 @@ export interface ChannelRunSnapshot {
   responseId?: string;
   text: string;
   status: 'running' | 'requires_action' | 'completed' | 'failed' | 'cancelled';
+  /** True when a failed run hit a transient error and may be retried by its actor. */
+  retryable?: boolean;
   elapsedMs: number;
   usage?: ChannelRunUsage;
   accounting?: ResponseAccounting;
@@ -201,6 +203,8 @@ export interface ChannelRunView {
   plan?: ChannelDeliveryPlan;
   receipts: ChannelDeliveryReceipt[];
   cancellationRequested: boolean;
+  /** Public web link to continue this run's conversation in LibreChat; never stored on the run. */
+  conversationUrl?: string;
   /** The answer so far while the run works; never stored with the run. */
   live?: ChannelRunLive;
 }

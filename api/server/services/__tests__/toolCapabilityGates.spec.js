@@ -49,6 +49,9 @@ const CLASSIFIED = {
    *  grant resolved by the caller, plus two `recordCapabilityToolNames`
    *  bookkeeping reads that describe what was built. */
   'packages/api/src/agents/initialize.ts': 4,
+  /** MCP binary file-transfer gate in `resolveMCPFileTransferContext`, paired
+   *  with `PermissionTypes.RUN_CODE` via `checkToolRolePermission` / `checkRunCodePermission`. */
+  'packages/api/src/mcp/fileTransfer.ts': 1,
 
   // -- Not gates ---------------------------------------------------------------
   /** Historical-name prediction only: a marker entry and expansion controlled by

@@ -8,8 +8,10 @@ import {
   resolveMCPAppsPolicy,
   resolveMCPUIResourceMimeType,
 } from 'librechat-data-provider';
-import type { UIResource, TMCPAppsPolicy } from 'librechat-data-provider';
+import type { TFile, UIResource, TMCPAppsPolicy } from 'librechat-data-provider';
+import type { MCPResourceTransferOutcome } from './fileTransfer';
 import type * as t from './types';
+import { formatMCPTransferOutcome } from './fileTransfer';
 
 export const DEFAULT_MCP_IMAGE_DATA_MAX_BYTES: number = 10 * 1024 * 1024;
 
@@ -351,14 +353,18 @@ function stringifyStructuredContent(result: t.MCPToolCallResponse): string | und
   }
 }
 
-function parseAsString(result: t.MCPToolCallResponse): string {
+function parseAsString(
+  result: t.MCPToolCallResponse,
+  fileTransfers?: ReadonlyMap<number, MCPResourceTransferOutcome>,
+  sandboxDirectory?: string,
+): string {
   const content = result?.content ?? [];
   if (!content.length) {
     return '';
   }
 
   const text = content
-    .map((item) => {
+    .map((item, index) => {
       if (item.type === 'text') {
         return item.text;
       }
@@ -366,9 +372,12 @@ function parseAsString(result: t.MCPToolCallResponse): string {
         return describeResourceLink(item).join('\n');
       }
       if (item.type === 'resource') {
-        const resourceText = [];
-        // A ui:// HTML body is a whole document meant for the sandbox, never model context.
-        if (!isRenderableUiResource(item)) {
+        const resourceText: string[] = [];
+        const transferOutcome = fileTransfers?.get(index);
+        if (transferOutcome != null) {
+          resourceText.push(...formatMCPTransferOutcome(transferOutcome, sandboxDirectory));
+        } else if (!isRenderableUiResource(item)) {
+          // A ui:// HTML body is a whole document meant for the sandbox, never model context.
           const body = readResourceBody(item.resource);
           if (body.text) {
             resourceText.push(body.text);
@@ -382,8 +391,12 @@ function parseAsString(result: t.MCPToolCallResponse): string {
         if (item.resource.uri) {
           resourceText.push(`Resource URI: ${flattenMetadata(item.resource.uri)}`);
         }
-        if (item.resource.mimeType != null && item.resource.mimeType) {
-          resourceText.push(`Type: ${flattenMetadata(item.resource.mimeType)}`);
+        const effectiveMimeType =
+          transferOutcome?.status === 'transferred'
+            ? transferOutcome.mimeType
+            : item.resource.mimeType;
+        if (effectiveMimeType != null && effectiveMimeType) {
+          resourceText.push(`Type: ${flattenMetadata(effectiveMimeType)}`);
         }
         return resourceText.join('\n');
       }
@@ -444,6 +457,10 @@ export function formatToolContent(
     /** Image MIME types the request's endpoint explicitly accepts
      *  (`fileConfig.endpoints.<name>.supportedMimeTypes`); see `resolveMCPImageInputMimeTypes`. */
     imageInputMimeTypes?: readonly string[];
+    /** Per-content-index outcomes produced by `transferMCPToolResources`. */
+    fileTransfers?: ReadonlyMap<number, MCPResourceTransferOutcome>;
+    /** Sandbox directory advertised for transferred MCP binary files (defaults to `/mnt/data`). */
+    sandboxDirectory?: string;
   },
 ): t.FormattedContentResult {
   const mcpApps = metadata?.mcpApps ?? resolveMCPAppsPolicy();
@@ -467,10 +484,13 @@ export function formatToolContent(
 
   const imageUrls: t.FormattedContent[] = [];
   const uiResources: UIResource[] = [];
+  const mcpFiles: TFile[] = [];
   let placementMarkerCount = 0;
-  let currentTextBlock = isRecognizedProvider ? '' : parseAsString(result);
+  let currentTextBlock = isRecognizedProvider
+    ? ''
+    : parseAsString(result, metadata?.fileTransfers, metadata?.sandboxDirectory);
 
-  type ContentHandler = undefined | ((item: t.ToolContentPart) => void);
+  type ContentHandler = undefined | ((item: t.ToolContentPart, index: number) => void);
 
   const appendTextBlock = (text: string): void => {
     currentTextBlock += (currentTextBlock ? '\n\n' : '') + text;
@@ -493,7 +513,7 @@ export function formatToolContent(
   const contentHandlers: {
     text: (item: Extract<t.ToolContentPart, { type: 'text' }>) => void;
     image: (item: t.ToolContentPart) => void;
-    resource: (item: Extract<t.ToolContentPart, { type: 'resource' }>) => void;
+    resource: (item: Extract<t.ToolContentPart, { type: 'resource' }>, index: number) => void;
     resource_link: (item: t.ResourceLink) => void;
   } = {
     text: (item) => {
@@ -509,7 +529,29 @@ export function formatToolContent(
       collectImage(item);
     },
 
-    resource: (item) => {
+    resource: (item, index) => {
+      const transferOutcome = metadata?.fileTransfers?.get(index);
+      if (transferOutcome != null) {
+        if (transferOutcome.status === 'transferred') {
+          mcpFiles.push(transferOutcome.file);
+        }
+        if (isRecognizedProvider) {
+          const lines = formatMCPTransferOutcome(transferOutcome, metadata?.sandboxDirectory);
+          if (item.resource.uri.length) {
+            lines.push(`Resource URI: ${flattenMetadata(item.resource.uri)}`);
+          }
+          const effectiveMimeType =
+            transferOutcome.status === 'transferred'
+              ? transferOutcome.mimeType
+              : item.resource.mimeType;
+          if (effectiveMimeType != null && effectiveMimeType) {
+            lines.push(`Resource MIME Type: ${flattenMetadata(effectiveMimeType)}`);
+          }
+          appendTextBlock(lines.join('\n'));
+        }
+        return;
+      }
+
       const isDeclaredEcho = hasSyntheticApp && item.resource.uri === metadata?.resourceUri;
       const resourceText: string[] = [];
       const inlineText =
@@ -599,10 +641,11 @@ export function formatToolContent(
     },
   };
 
-  for (const item of content) {
+  for (let i = 0; i < content.length; i++) {
+    const item = content[i];
     const handler = contentHandlers[item.type as keyof typeof contentHandlers] as ContentHandler;
     if (handler) {
-      handler(item as never);
+      handler(item as never, i);
     } else if (isRecognizedProvider) {
       const stringified = JSON.stringify(item, null, 2);
       appendTextBlock(stringified);
@@ -706,6 +749,13 @@ UI Resource Markers Available:
     artifacts = {
       ...artifacts,
       [Tools.ui_resources]: { data: uiResources },
+    };
+  }
+
+  if (mcpFiles.length > 0) {
+    artifacts = {
+      ...artifacts,
+      mcp_files: mcpFiles,
     };
   }
 

@@ -22,6 +22,7 @@ import type {
 } from './skillFiles';
 import { primeInvokedSkills, primeInvokedSkillsForProfiles, primeSkillFiles } from './skillFiles';
 import { createSkillContentDigest } from './compatibility';
+import { captureChatTurnOrigin } from './chat/origin';
 import { buildSkillPrimeMessage } from './skills';
 import { createCodeApiUploadRegistry } from '~/utils';
 
@@ -119,8 +120,10 @@ describe('primeInvokedSkills — execute_code capability gate', () => {
     );
     expect(guided.skillManifest?.[0].contentDigest).toBe(createSkillContentDigest('skill body'));
 
-    const triggered = await primeInvokedSkills(learning({ _isAgentTrigger: true }));
-    expect(triggered.skills?.get('brand-guidelines')).toBe(buildSkillPrimeMessage(skill).content);
+    const triggered = {};
+    captureChatTurnOrigin(triggered, { triggered: true });
+    const unguided = await primeInvokedSkills(learning(triggered));
+    expect(unguided.skills?.get('brand-guidelines')).toBe(buildSkillPrimeMessage(skill).content);
   });
 
   it('enters the batch-upload path when codeEnvAvailable is true', async () => {

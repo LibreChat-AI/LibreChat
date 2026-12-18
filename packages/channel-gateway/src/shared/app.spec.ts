@@ -467,23 +467,25 @@ it('routes action references by durable run/link/message identity and rejects a 
     kind: 'link',
     linkId: 'link-a',
   });
-  expect(
-    slackRouteLookup(
-      {
-        kind: 'interaction',
-        payload: {
-          ...payload,
-          actions: [
-            {
-              action_id: 'channel_run_cancel',
-              value: JSON.stringify({ runId: 'run-a', revision: 'r1' }),
-            },
-          ],
+  for (const actionId of ['channel_run_cancel', 'channel_run_retry']) {
+    expect(
+      slackRouteLookup(
+        {
+          kind: 'interaction',
+          payload: {
+            ...payload,
+            actions: [
+              {
+                action_id: actionId,
+                value: JSON.stringify({ runId: 'run-a', revision: 'r1' }),
+              },
+            ],
+          },
         },
-      },
-      'A1',
-    )?.target,
-  ).toEqual({ kind: 'run', runId: 'run-a' });
+        'A1',
+      )?.target,
+    ).toEqual({ kind: 'run', runId: 'run-a' });
+  }
   expect(() => slackRouteLookup({ kind: 'interaction', payload }, 'A2')).toThrow(
     'Slack app mismatch',
   );

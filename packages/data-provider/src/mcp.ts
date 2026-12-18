@@ -420,6 +420,17 @@ const BaseOptionsSchema = z.object({
       custom_header: z.string().optional(),
     })
     .optional(),
+  /**
+   * Optional per-server policy for transferring embedded MCP binary resources
+   * (`resource.blob`) into file storage and the code execution environment.
+   * Requires `mcpSettings.fileTransfer.enabled: true` globally.
+   */
+  fileTransfer: z
+    .object({
+      enabled: z.boolean().optional(),
+      allowedMimeTypes: z.array(z.string().trim().min(1)).max(100).optional(),
+    })
+    .optional(),
   customUserVars: z
     .record(
       z.string(),
@@ -657,6 +668,7 @@ const omitServerManagedFields = <T extends z.ZodObject<z.ZodRawShape>>(schema: T
     oauth_headers: true,
     toolFilter: true,
     omitEmptyOptionalArgs: true,
+    fileTransfer: true,
   });
 
 const userManagedServerFields = <T extends z.ZodObject<z.ZodRawShape>>(schema: T) =>

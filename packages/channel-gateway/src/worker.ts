@@ -11,8 +11,13 @@ import type {
 } from 'librechat-data-provider';
 import type { ChannelBundle, Lease, Logger, ResponseGrant } from './types';
 import type { GatewayConfig } from './config';
+import {
+  durableSlackMessage,
+  makeSlackPlan,
+  streamFinalization,
+  supportedRenderer,
+} from './render';
 import { Previews, previewText, previewRefusal, PREVIEW_LIFETIME_MS } from './preview';
-import { durableSlackMessage, makeSlackPlan, supportedRenderer } from './render';
 import { SlackClient, SlackWriteError } from './slack';
 import { ServiceError } from './transport';
 import { ChannelClient } from './client';
@@ -21,6 +26,17 @@ const progressRenderer = 'slack-progress-v1';
 const CLEANUP_MS = 2000;
 const workingText = ':hourglass_flowing_sand: Working…';
 const terminalStates = new Set(['delivered', 'failed', 'cancelled']);
+const fallbackStreamErrors = new Set([
+  'message_not_in_streaming_state',
+  'message_not_owned_by_app',
+  'invalid_blocks',
+  'invalid_attachments',
+  'msg_blocks_too_long',
+  'invalid_arguments',
+  'invalid_arg_name',
+  'unknown_method',
+  'method_not_supported_for_channel_type',
+]);
 class YieldRun extends Error {}
 
 export function terminalSnapshot(run: ChannelRunView): boolean {
@@ -47,7 +63,7 @@ export function progressText(run: ChannelRunView): string {
   if (run.snapshot?.recovery === 'execution_state_unavailable')
     return (
       (run.cancellationRequested ? 'Cancellation requested. ' : '') +
-      ':warning: This request’s execution status is unavailable, possibly after a restart. Sign-in may be saved, but continuation and completion are not confirmed. Check the result; do not repeat actions that may already have run. If this stays unavailable, ask an administrator to reconcile the request before retrying. Stop requests cancellation, not proof that work has stopped.'
+      ':warning: Status is unavailable, possibly after a restart. Check the result and do not repeat actions that may already have run. If this continues, ask an administrator to reconcile the request.'
     );
   if (run.cancellationRequested) return 'Cancellation requested.';
   if (run.snapshot?.status === 'requires_action')
@@ -459,8 +475,10 @@ export class ChannelWorker {
         run.progress.text !== progressText(run)
       )
         run = await syncProgress(run);
-      run = await this.preview(run, fence, bundle, signal, check);
-      await this.liveStatus(run, bundle, signal, check);
+      if (run.state !== 'delivering' || !run.snapshot) {
+        run = await this.preview(run, fence, bundle, signal, check);
+        await this.liveStatus(run, bundle, signal, check);
+      }
       if (run.state === 'delivering' && run.snapshot) {
         if (
           terminalSnapshot(run) &&
@@ -476,6 +494,10 @@ export class ChannelWorker {
               run,
               bundle.gateway.nativeSessions,
               bundle.delivery.maxDeliveryParts,
+              {
+                telemetryFooter: bundle.delivery.telemetryFooter,
+                appTitle: this.config.APP_TITLE,
+              },
             ),
           },
           signal,
@@ -493,8 +515,9 @@ export class ChannelWorker {
       run.plan.parts.length > 100
     )
       throw new Error('Unsupported delivery plan');
-    await this.stopPreview(run, bundle, signal);
     const { rendererVersion: renderer, parts } = run.plan;
+    const inPlace = this.inPlaceStream(run, parts, renderer);
+    if (!inPlace) await this.stopPreview(run, bundle, signal);
     let deliveryFailed = run.receipts.some(
       (receipt) =>
         receipt.outcome === 'permanent_failure' &&
@@ -556,11 +579,39 @@ export class ChannelWorker {
         if (receipt.outcome !== 'inflight') throw new Error('Delivery begin not persisted');
         check();
         try {
-          const result = await this.slack.deliverPart(
-            token,
-            { ...address(run), ...message },
-            signal,
-          );
+          let result: { channel: string; ts: string };
+          if (inPlace && part.operationId === inPlace.operationId) {
+            try {
+              result = await this.slack.finalizeStream(
+                token,
+                {
+                  channel: inPlace.channel,
+                  ts: inPlace.ts,
+                  text: inPlace.tail || undefined,
+                  blocks: inPlace.blocks?.length ? inPlace.blocks : undefined,
+                  ...streamSession(run, bundle),
+                },
+                signal,
+              );
+              const current = this.previews.stream(run.runId, Date.now());
+              if (current?.key === inPlace.key) current.closed = true;
+            } catch (error) {
+              if (
+                !(error instanceof SlackWriteError) ||
+                !fallbackStreamErrors.has(error.platform || error.code)
+              )
+                throw error;
+              if (error.platform === 'message_not_in_streaming_state') {
+                const current = this.previews.stream(run.runId, Date.now());
+                if (current?.key === inPlace.key) current.closed = true;
+              } else {
+                await this.stopPreview(run, bundle, signal);
+              }
+              result = await this.slack.deliverPart(token, { ...address(run), ...message }, signal);
+            }
+          } else {
+            result = await this.slack.deliverPart(token, { ...address(run), ...message }, signal);
+          }
           receipt = {
             ...receipt,
             outcome: 'confirmed',
@@ -809,6 +860,52 @@ export class ChannelWorker {
     return { ...settled, live: run.live };
   }
 
+  /** Checks whether the sole required message part can finalize the live stream in place. */
+  private inPlaceStream(
+    run: ChannelRunView,
+    parts: readonly ChannelDeliveryPart[],
+    renderer: string,
+  ): {
+    operationId: string;
+    key: string;
+    channel: string;
+    ts: string;
+    tail: string;
+    blocks: ReturnType<typeof durableSlackMessage>['blocks'];
+  } | null {
+    const key = run.preview?.outcome === 'confirmed' ? run.preview.externalMessageKey : undefined;
+    if (!key) return null;
+    const now = Date.now();
+    const stream = this.previews.stream(run.runId, now);
+    if (
+      !stream ||
+      stream.key !== key ||
+      stream.closed ||
+      now - stream.startedAt >= PREVIEW_LIFETIME_MS
+    )
+      return null;
+    const part = parts[0];
+    if (!part) return null;
+    const receipt = deliveryReceipt(run, part.operationId);
+    if (
+      !['planned', 'retryable'].includes(receipt.outcome) ||
+      receipt.externalMessageKey ||
+      receipt.attempts >= 5 ||
+      (receipt.retryAt ?? 0) > now
+    )
+      return null;
+    const finalized = streamFinalization(run, parts, stream.shown, renderer);
+    if (!finalized) return null;
+    return {
+      operationId: part.operationId,
+      key,
+      channel: stream.channel,
+      ts: stream.ts,
+      tail: finalized.tail,
+      blocks: finalized.blocks,
+    };
+  }
+
   /** Ends the run's streamed reply where it is, once; it keeps its text until the final answer. */
   private async stopPreview(
     run: ChannelRunView,
@@ -877,9 +974,14 @@ export class ChannelWorker {
     const left: Leftover[] = [];
     for (const message of messages) {
       const { key, kind } = message;
+      const isReply = run.receipts.some((receipt) => receipt.externalMessageKey === key);
+      if (isReply && kind === 'preview') {
+        // Finished in place: the streamed message is the reply.
+        this.previews.forget(run.runId);
+        continue;
+      }
       try {
-        if (run.receipts.some((receipt) => receipt.externalMessageKey === key))
-          throw new SlackWriteError('permanent');
+        if (isReply) throw new SlackWriteError('permanent');
         await this.slack.deleteMessage(token, messageAddress(run, key), signal);
         if (kind === 'preview') this.previews.forget(run.runId);
       } catch (error) {

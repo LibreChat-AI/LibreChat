@@ -512,7 +512,7 @@ test.describe('reduced motion residuals', () => {
         const manageDialog = page.getByRole('dialog', { name: 'Manage connection', exact: true });
         await expect(manageDialog).toBeVisible();
         await manageDialog.getByRole('button', { name: 'Change identity mode' }).click();
-        const confirm = page.getByRole('dialog', {
+        const confirm = page.getByRole('alertdialog', {
           name: 'Disable to change who can use it?',
           exact: true,
         });

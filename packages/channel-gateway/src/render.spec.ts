@@ -11,6 +11,7 @@ import {
   presentationFormat,
   durableSlackMessage,
   renderSlackDocument,
+  safeConversationURL,
   safeSummarySessionURL,
   accountingPriceDescription,
 } from './render';
@@ -697,11 +698,11 @@ describe('immutable Slack plans', () => {
       bytes: 10,
       sha256,
     };
-    const files = (text: string, budget?: number) => {
+    const files = (text: string, budget?: number, telemetryFooter = false) => {
       const view = run();
       view.snapshot!.text = text;
       view.snapshot!.artifacts = [answer];
-      const { parts } = makeSlackPlan(view, false, budget);
+      const { parts } = makeSlackPlan(view, false, budget, { telemetryFooter });
       return parts.filter(
         ({ kind, operationId }) => kind === 'artifact' || operationId.endsWith(':artifact-status'),
       );
@@ -749,7 +750,7 @@ describe('immutable Slack plans', () => {
         else over = middle;
       }
       const text = quotes(fits);
-      expect(files(text)).toHaveLength(2);
+      expect(files(text, undefined, true)).toHaveLength(2);
     });
 
     it.each([3, 5])('replaces the last text when the reply is shortened to %i parts', (budget) =>
@@ -835,7 +836,7 @@ describe('accounting and actor-lane summary', () => {
         knownValue: { inputTokens: 90, outputTokens: 30, totalTokens: 120 },
       },
     };
-    const text = makeSlackPlan(view).parts[0].text;
+    const text = makeSlackPlan(view, false, 100, { telemetryFooter: true }).parts[0].text;
     expect(text).toContain('Your thread · 3 runs · $0.12 · 4.2s processing');
     expect(text).toContain('at least 120 tokens (2 of 3 runs counted)');
     expect(text).not.toContain('USD');
@@ -863,7 +864,7 @@ describe('accounting and actor-lane summary', () => {
       tokens: { coverage: 'unavailable', coveredRuns: 0 },
       session: { url: 'https://chat.example.com/c/session' },
     };
-    const part = makeSlackPlan(view).parts[0];
+    const part = makeSlackPlan(view, false, 100, { telemetryFooter: true }).parts[0];
     expect(part.text).toContain('at least $0.04 (2 of 3 runs priced)');
     expect(part.text).toContain('at least 5.0s processing (1 of 3 runs timed)');
     expect(part.text).not.toContain('application billing');
@@ -872,7 +873,7 @@ describe('accounting and actor-lane summary', () => {
       (block) => block.type === 'context',
     );
     expect(JSON.stringify(context)).not.toContain('View session');
-    const plan = makeSlackPlan(view);
+    const plan = makeSlackPlan(view, false, 100, { telemetryFooter: true });
     expect(plan.parts.filter((part) => part.traceUrl)).toEqual([
       expect.objectContaining({
         kind: 'message',
@@ -888,7 +889,9 @@ describe('accounting and actor-lane summary', () => {
     ).not.toContain('https://chat.example.com/c/session');
     expect(JSON.stringify(context)).toContain('at least $0.04');
     view.snapshot!.summary.throughSequence = 4;
-    expect(makeSlackPlan(view).parts[0].text).toContain('Your thread: totals unavailable');
+    expect(makeSlackPlan(view, false, 100, { telemetryFooter: true }).parts[0].text).toContain(
+      'Your thread: totals unavailable',
+    );
   });
 
   it.each([
@@ -919,9 +922,94 @@ describe('accounting and actor-lane summary', () => {
       elapsedMs: { coverage: 'unavailable', coveredRuns: 0 },
       tokens: { coverage: 'unavailable', coveredRuns: 0 },
     };
-    const message = durableSlackMessage(makeSlackPlan(view).parts[0], rendererVersion);
+    const message = durableSlackMessage(
+      makeSlackPlan(view, false, 100, { telemetryFooter: true }).parts[0],
+      rendererVersion,
+    );
     expect(message.text).toContain('Your thread');
     expect(JSON.stringify(message.blocks)).not.toContain('Your thread');
+  });
+
+  it('omits the telemetry footer by default and includes it only when enabled', () => {
+    const view = run();
+    const defaultMessage = durableSlackMessage(makeSlackPlan(view).parts[0], rendererVersion);
+    expect(defaultMessage.text).not.toContain('Cost unavailable');
+    expect(defaultMessage.text).not.toContain('Run ');
+    expect(defaultMessage.blocks?.some((block) => block.type === 'context')).toBe(false);
+    const optIn = durableSlackMessage(
+      makeSlackPlan(view, false, 100, { telemetryFooter: true }).parts[0],
+      rendererVersion,
+    );
+    expect(optIn.text).toContain('Cost unavailable');
+    expect(optIn.blocks?.some((block) => block.type === 'context')).toBe(true);
+  });
+
+  it('adds a Continue in LibreChat link on completed and truncated replies and rejects unsafe URLs', () => {
+    const view = run();
+    view.conversationUrl = 'https://chat.example.com/c/conv-1';
+    const normal = durableSlackMessage(makeSlackPlan(view).parts[0], rendererVersion);
+    expect(normal.text).toContain('<https://chat.example.com/c/conv-1|Continue in LibreChat>');
+    expect(normal.blocks).toContainEqual({
+      type: 'context',
+      elements: [
+        {
+          type: 'mrkdwn',
+          text: '<https://chat.example.com/c/conv-1|Continue in LibreChat>',
+        },
+      ],
+    });
+    const truncated = run();
+    truncated.conversationUrl = 'https://chat.example.com/c/conv-2';
+    truncated.snapshot!.text = 'word '.repeat(20_000);
+    const shortPart = makeSlackPlan(truncated, false, 1).parts[0];
+    const shortMessage = durableSlackMessage(shortPart, rendererVersion);
+    expect(Buffer.byteLength(shortMessage.text)).toBeLessThanOrEqual(39_000);
+    expect(shortMessage.text).toContain('Reply shortened');
+    expect(shortMessage.text).toContain(
+      '<https://chat.example.com/c/conv-2|Continue in LibreChat>',
+    );
+    expect(shortMessage.blocks?.at(-1)).toEqual({
+      type: 'context',
+      elements: [
+        {
+          type: 'mrkdwn',
+          text: '<https://chat.example.com/c/conv-2|Continue in LibreChat>',
+        },
+      ],
+    });
+    expect(safeConversationURL('http://localhost:3080/c/conv-1')).toBe(true);
+    expect(safeConversationURL('http://chat.example.com/c/conv-1')).toBe(false);
+    expect(safeConversationURL('https://chat.example.com/admin')).toBe(false);
+    expect(safeConversationURL('https://user:pass@chat.example.com/c/conv-1')).toBe(false);
+  });
+
+  it('uses plain error copy without em dashes and shows Retry only for transient failures', () => {
+    const transient = run();
+    transient.snapshot = { status: 'failed', retryable: true, text: '', elapsedMs: 500 };
+    const retryMessage = durableSlackMessage(makeSlackPlan(transient).parts[0], rendererVersion);
+    expect(retryMessage.text).toBe(
+      'Something went wrong while generating a reply. Please try again.',
+    );
+    expect(retryMessage.text).not.toContain('\u2014');
+    expect(retryMessage.blocks).toContainEqual({
+      type: 'actions',
+      elements: [
+        {
+          type: 'button',
+          text: { type: 'plain_text', text: 'Retry' },
+          action_id: 'channel_run_retry',
+          value: JSON.stringify({ runId: transient.runId, revision: transient.revision }),
+        },
+      ],
+    });
+    const permanent = run();
+    permanent.snapshot = { status: 'failed', text: '', elapsedMs: 500 };
+    const permanentMessage = durableSlackMessage(
+      makeSlackPlan(permanent).parts[0],
+      rendererVersion,
+    );
+    expect(permanentMessage.text).not.toContain('\u2014');
+    expect(permanentMessage.blocks?.some((block) => block.type === 'actions')).toBe(false);
   });
 });
 

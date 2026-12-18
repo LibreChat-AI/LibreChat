@@ -1293,6 +1293,7 @@ it.each([
         ).toEqual({
           messages: [],
           parentMessageId: 'original-user-message',
+          lastStoredId: responseId,
         });
         expect(await runtime.graphOptions([])).toMatchObject({
           sessionStartSource: 'resume',
@@ -1573,7 +1574,8 @@ it('uses production validation for a real retained question and rejects changed 
     const submit = createResponseDecisionSubmission({
       storage,
       jobs: manager,
-      authorize: async () => true,
+      authorize: async () => config,
+      isExhausted: async () => false,
       validate: validation.validateDecision,
       enqueue: async (record) => {
         enqueued.push(record.resume!.intentId);

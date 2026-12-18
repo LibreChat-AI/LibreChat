@@ -1744,16 +1744,17 @@ export function collectFreshSkillPrimeNames({
 }
 
 export interface InjectSkillPrimesParams {
+  onSkillPrimed?: (id: string) => void;
   /** Formatted LangChain messages produced by `formatAgentMessages`. Mutated in place. */
   initialMessages: BaseMessage[];
   /** Per-index token count map returned by `formatAgentMessages`. */
   indexTokenCountMap: Record<number, number> | undefined;
   /** Resolved manual-invocation primes ($-popover). */
   manualSkillPrimes?: (Pick<ResolvedManualSkill, 'name' | 'body'> &
-    Partial<Pick<ResolvedManualSkill, 'codeFileLocation' | 'guidance'>>)[];
+    Partial<Pick<ResolvedManualSkill, '_id' | 'codeFileLocation' | 'guidance'>>)[];
   /** Resolved `always-apply` primes (frontmatter-driven, auto-applied every turn). */
   alwaysApplySkillPrimes?: (Pick<ResolvedAlwaysApplySkill, 'name' | 'body'> &
-    Partial<Pick<ResolvedAlwaysApplySkill, 'codeFileLocation' | 'guidance'>>)[];
+    Partial<Pick<ResolvedAlwaysApplySkill, '_id' | 'codeFileLocation' | 'guidance'>>)[];
   /** Default runtime code-file root when individual primes do not specify one. */
   codeFileLocation?: SkillInstructionLocation;
   /** Reachable agents sharing `initialMessages`; overrides per-agent prime location when mixed. */
@@ -1932,6 +1933,14 @@ export function injectSkillPrimes(params: InjectSkillPrimesParams): InjectSkillP
     ...manualSkillPrimes.map((p) => buildPrime(p, SKILL_TRIGGER_MANUAL)),
   ];
   initialMessages.splice(insertIdx, 0, ...primeMessages);
+  if (params.onSkillPrimed) {
+    for (const prime of manualSkillPrimes) {
+      if (prime._id) params.onSkillPrimed(prime._id.toString());
+    }
+    for (const prime of alwaysApply) {
+      if (prime._id) params.onSkillPrimed(prime._id.toString());
+    }
+  }
 
   return {
     initialMessages,

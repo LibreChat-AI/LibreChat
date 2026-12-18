@@ -135,4 +135,6 @@ export interface MCPOAuthTokens extends OAuthTokens {
 export interface ExtendedOAuthTokens extends OAuthTokens {
   /** Refresh token expiry in seconds (non-standard, some providers include this) */
   refresh_token_expires_in?: number;
+  /** Keycloak's name for `refresh_token_expires_in`; `0` means the refresh token has no expiry */
+  refresh_expires_in?: number;
 }

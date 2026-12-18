@@ -219,7 +219,7 @@ test('requires confirmation and handles an in-use app without exposing remote de
   page();
   await user.click(await action('com_ui_slack_apps_remove'));
   expect(dataService.removeSlackApp).not.toHaveBeenCalled();
-  const dialog = screen.getByRole('dialog', { name: 'com_ui_slack_apps_remove_title' });
+  const dialog = screen.getByRole('alertdialog', { name: 'com_ui_slack_apps_remove_title' });
   expect(within(dialog).getByText('A123')).toBeInTheDocument();
   await user.click(within(dialog).getByRole('button', { name: 'com_ui_slack_apps_remove' }));
   await screen.findByRole('alert');
@@ -229,7 +229,7 @@ test('requires confirmation and handles an in-use app without exposing remote de
   expect(dialog).toBeInTheDocument();
   jest.spyOn(dataService, 'removeSlackApp').mockResolvedValue(undefined);
   await user.click(within(dialog).getByRole('button', { name: 'com_ui_slack_apps_remove' }));
-  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
   expect(dataService.removeSlackApp).toHaveBeenCalledTimes(2);
 });
 
@@ -238,10 +238,12 @@ test('cancels removal and returns focus to its trigger', async () => {
   page();
   const trigger = await action('com_ui_slack_apps_remove');
   await user.click(trigger);
-  await user.click(within(screen.getByRole('dialog')).getByRole('button', { name: /cancel/i }));
+  await user.click(
+    within(screen.getByRole('alertdialog')).getByRole('button', { name: /cancel/i }),
+  );
   await waitFor(() =>
     expect(
-      screen.queryByRole('dialog', { name: 'com_ui_slack_apps_remove_title' }),
+      screen.queryByRole('alertdialog', { name: 'com_ui_slack_apps_remove_title' }),
     ).not.toBeInTheDocument(),
   );
   expect(dataService.removeSlackApp).not.toHaveBeenCalled();
@@ -259,7 +261,7 @@ test('prevents dismissal and repeated submission while removing, then updates th
   const user = userEvent.setup();
   page();
   await user.click(await action('com_ui_slack_apps_remove'));
-  const dialog = screen.getByRole('dialog');
+  const dialog = screen.getByRole('alertdialog');
   const remove = within(dialog).getByRole('button', { name: 'com_ui_slack_apps_remove' });
   await user.click(remove);
   expect(remove).toBeDisabled();
@@ -273,9 +275,62 @@ test('prevents dismissal and repeated submission while removing, then updates th
     .spyOn(dataService, 'getSlackApps')
     .mockResolvedValue({ configured: true, canManage: true, apps: [] });
   await act(async () => finish());
-  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
   expect(screen.queryByText('A123')).not.toBeInTheDocument();
   expect(screen.getByRole('heading', { name: 'com_ui_slack_apps_title' })).toHaveFocus();
+});
+
+test('Manage App dialog has a visible close button that dismisses it', async () => {
+  const user = userEvent.setup();
+  page();
+  await openApp(user, /A123/);
+  const dialog = screen.getByRole('dialog', { name: 'A123' });
+  await user.click(within(dialog).getByRole('button', { name: 'Close' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+});
+
+test('Add Slack app dialog provides a pre-filled Create in Slack link and manifest copy fallback', async () => {
+  const manifest = {
+    display_information: { name: 'LibreChat' },
+    features: {
+      bot_user: { display_name: 'librechat' },
+      app_home: {
+        messages_tab_enabled: true as const,
+        messages_tab_read_only_enabled: false as const,
+      },
+    },
+    oauth_config: {
+      redirect_urls: ['https://chat.example/api/channels/workspaces/oauth/callback'],
+      scopes: { bot: ['chat:write'] },
+    },
+    settings: {
+      socket_mode_enabled: false as const,
+      org_deploy_enabled: false as const,
+      token_rotation_enabled: false as const,
+    },
+  };
+  jest.spyOn(dataService, 'getSlackApps').mockResolvedValue({
+    configured: true,
+    canManage: true,
+    apps: [],
+    setup: {
+      redirectUri: 'https://chat.example/api/channels/workspaces/oauth/callback',
+      eventsBaseUrl: 'https://gateway.example/slack/events',
+      interactionsBaseUrl: 'https://gateway.example/slack/interactions',
+      manifest,
+    },
+  });
+  const user = userEvent.setup();
+  page();
+  await user.click(await screen.findByRole('button', { name: 'com_ui_slack_apps_add' }));
+  const dialog = screen.getByRole('dialog', { name: 'com_ui_slack_apps_add' });
+  const createLink = within(dialog).getByRole('link', { name: 'com_ui_channels_create_in_slack' });
+  expect(createLink).toHaveAttribute(
+    'href',
+    `https://api.slack.com/apps?new_app=1&manifest_json=${encodeURIComponent(JSON.stringify(manifest))}`,
+  );
+  await user.click(within(dialog).getByRole('button', { name: 'com_ui_channels_copy_manifest' }));
+  expect(mockCopy).toHaveBeenCalledWith(JSON.stringify(manifest, null, 2));
 });
 
 test('failed registration retains no submitted secrets in mutation variables or errors', async () => {

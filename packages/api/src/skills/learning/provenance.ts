@@ -22,6 +22,7 @@ import type { ServerRequest } from '~/types';
 import { OBJECT_ID, WRITE_TOOL_SET, skillNameFromPath } from './mode';
 import { matchesToolApprovalPatterns } from '~/agents/hitl/policy';
 import { branches, noteSkillUsed, usedByRequest } from './state';
+import { isTriggered } from '~/agents/chat/origin';
 
 /** A skill's own sharing check includes readers. Other inputs matter when someone can edit them. */
 export function createSkillLearningDeps(
@@ -274,7 +275,7 @@ function checkBranch(state: SkillLearningState): Promise<TaintSource | undefined
     const { req, branch, agents, deps } = inputs;
     const userId = req.user?.id;
     /** An event, channel or schedule run starts from text the caller did not type in the chat. */
-    if ((req as { _isAgentTrigger?: boolean })._isAgentTrigger === true) {
+    if (isTriggered(req)) {
       return 'trigger';
     }
     const stored: string[] = [];
