@@ -60,6 +60,7 @@ export type GatewayConfig = z.infer<typeof environment>;
 export type GatewayRuntimeConfig = GatewayConfig & {
   SLACK_TRANSPORT: ChannelGatewayPolicy['transport'];
   socketReconnectDelayMs: number;
+  workerConcurrency: number;
 };
 
 export type SharedGatewayConfig = Omit<
@@ -263,5 +264,6 @@ export function resolveGatewayConfig(
     ...config,
     SLACK_TRANSPORT: policy.transport,
     socketReconnectDelayMs: policy.socketReconnectDelayMs,
+    workerConcurrency: policy.workerConcurrency,
   };
 }

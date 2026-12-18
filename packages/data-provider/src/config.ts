@@ -1368,6 +1368,7 @@ export const CHANNEL_ARTIFACT_READ_TIMEOUT_HARD_MAX_MS = 60_000;
 
 /** One policy controls installation, ingress and optional Slack effects across gateway replicas. */
 const SOCKET_RECONNECT_DELAY_DEFAULT_MS = 5000;
+const WORKER_CONCURRENCY_DEFAULT = 16;
 export const channelGatewayPolicySchema = z.object({
   transport: z.enum(['socket_mode', 'webhook']),
   nativeSessions: z.boolean(),
@@ -1379,6 +1380,11 @@ export const channelGatewayPolicySchema = z.object({
     .min(100)
     .max(60_000)
     .default(SOCKET_RECONNECT_DELAY_DEFAULT_MS),
+  /**
+   * Runs that a gateway bound to one connection works on at once; 1 works on them one by one.
+   * Shared workspaces have their own `slackApp.gateway.workerConcurrency`.
+   */
+  workerConcurrency: z.number().int().min(1).max(64).default(WORKER_CONCURRENCY_DEFAULT),
 });
 export type ChannelGatewayPolicy = z.infer<typeof channelGatewayPolicySchema>;
 export const DEFAULT_CHANNEL_GATEWAY_POLICY: ChannelGatewayPolicy = {
@@ -1387,8 +1393,10 @@ export const DEFAULT_CHANNEL_GATEWAY_POLICY: ChannelGatewayPolicy = {
   lifecycleReactions: false,
   signatureToleranceSeconds: 300,
   socketReconnectDelayMs: SOCKET_RECONNECT_DELAY_DEFAULT_MS,
+  workerConcurrency: WORKER_CONCURRENCY_DEFAULT,
 };
 export const CHANNEL_GATEWAY_POLICY_VERSION = 1;
+/** `workerConcurrency` keeps its default here: an older server does not send it. */
 export const channelGatewayWirePolicySchema = channelGatewayPolicySchema.extend({
   version: z.literal(CHANNEL_GATEWAY_POLICY_VERSION),
   socketReconnectDelayMs: channelGatewayPolicySchema.shape.socketReconnectDelayMs.removeDefault(),
@@ -1607,6 +1615,7 @@ export const channelConfigSchema = channelStorageConfigSchema.extend({
     DEFAULT_CHANNEL_GATEWAY_POLICY.signatureToleranceSeconds,
   ),
   socketReconnectDelayMs: channelGatewayPolicySchema.shape.socketReconnectDelayMs,
+  workerConcurrency: channelGatewayPolicySchema.shape.workerConcurrency,
   gatewayUrl: z.string().url().optional(),
   /** Operator enablement and OAuth limits; app credentials are managed by organization admins. */
   slackApp: z

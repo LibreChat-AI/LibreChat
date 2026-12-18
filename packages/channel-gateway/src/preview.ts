@@ -68,6 +68,7 @@ export function previewRefusal(error: unknown): PreviewStartFailure {
 /** A streamed reply this process started and may still add to. */
 export interface PreviewStream {
   key: string;
+  team: string;
   channel: string;
   ts: string;
   /** The text the stream shows, as `previewText` made it. */
@@ -146,6 +147,16 @@ export class Previews {
     if (calls.length >= limit) return false;
     calls.push(now);
     return true;
+  }
+
+  /**
+   * Least time between two updates of one stream, so that all open streams of the workspace share
+   * its budget evenly. Without it a few of them would use it up and every one would then stand still.
+   */
+  spacing(team: string, limit: number): number {
+    let open = 0;
+    for (const stream of this.streams.values()) if (stream.team === team && !stream.closed) open++;
+    return (open * 60_000) / limit;
   }
 
   /** After a rate limit, no preview call for the workspace until Slack's wait has passed. */

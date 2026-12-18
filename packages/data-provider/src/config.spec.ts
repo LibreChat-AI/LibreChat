@@ -48,6 +48,8 @@ import {
   resolveEndpointType,
   webSearchSchema,
   isSafeLinkUrl,
+  DEFAULT_CHANNEL_GATEWAY_POLICY,
+  channelGatewayWirePolicySchema,
 } from './config';
 
 describe('stream runtime reconciliation', () => {
@@ -4438,6 +4440,7 @@ describe('complete channel operator configuration', () => {
       lifecycleReactions: false,
       signatureToleranceSeconds: 300,
       socketReconnectDelayMs: 5000,
+      workerConcurrency: 16,
     });
     expect(
       configSchema.parse({
@@ -4451,6 +4454,7 @@ describe('complete channel operator configuration', () => {
               lifecycleReactions: true,
               signatureToleranceSeconds: 60,
               socketReconnectDelayMs: 100,
+              workerConcurrency: 1,
             },
           },
         },
@@ -4461,13 +4465,23 @@ describe('complete channel operator configuration', () => {
       lifecycleReactions: true,
       signatureToleranceSeconds: 60,
       socketReconnectDelayMs: 100,
+      workerConcurrency: 1,
     });
+  });
+  it('reads the gateway policy of a server that does not send its worker concurrency', () => {
+    const { workerConcurrency: _, ...older } = DEFAULT_CHANNEL_GATEWAY_POLICY;
+    expect(channelGatewayWirePolicySchema.parse({ ...older, version: 1 }).workerConcurrency).toBe(
+      16,
+    );
   });
   it.each([
     { socketReconnectDelayMs: 99 },
     { socketReconnectDelayMs: 60001 },
     { socketReconnectDelayMs: 100.5 },
     { socketReconnectDelayMs: '5000' },
+    { workerConcurrency: 0 },
+    { workerConcurrency: 65 },
+    { workerConcurrency: 1.5 },
     { nativeSessions: 'true' },
     { lifecycleReactions: 'false' },
     { signatureToleranceSeconds: 0 },
