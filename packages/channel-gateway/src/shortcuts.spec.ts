@@ -6,13 +6,15 @@ import {
   SHORTCUT_CALLBACK_IDS,
   SHORTCUT_MODAL_CALLBACK_ID,
   buildAskShortcutModal,
+  parseAskShortcutMetadata,
 } from './shortcuts';
 import { fetchThreadMessages, formatThreadTranscript } from './threadContext';
 import { loadConfig, resolveGatewayConfig } from './config';
 import { SlackClient, SlackWriteError } from './slack';
+import { GatewayApp, interactionSchema } from './app';
 import { slackRouteLookup } from './shared/route';
+import { ServiceError } from './transport';
 import { ChannelClient } from './client';
-import { GatewayApp } from './app';
 
 function makeBundle() {
   return {
@@ -38,24 +40,45 @@ function makeBundle() {
 }
 
 describe('Slack thread context reader (Part 2 seam)', () => {
-  it('fetches and bounds thread replies and maps missing_scope and not_in_channel gracefully', async () => {
-    const ok = await fetchThreadMessages(
+  it('paginates conversations.replies, preserves has_more truncation, and maps scope errors gracefully', async () => {
+    const pages = [
       {
-        listThreadReplies: async () => [
+        messages: [
           { ts: '1.001', user: 'U1', text: 'First message' },
           { ts: '1.002', bot_id: 'B1', text: 'Second reply' },
+        ],
+        hasMore: true,
+        nextCursor: 'cursor-2',
+      },
+      {
+        messages: [
+          // Slack repeats the parent message on subsequent pages.
+          { ts: '1.001', user: 'U1', text: 'First message' },
           { ts: '1.003', user: 'U2', text: 'Third reply' },
         ],
+        hasMore: true,
+        nextCursor: 'cursor-3',
+      },
+    ];
+    const seenCursors: Array<string | undefined> = [];
+    const ok = await fetchThreadMessages(
+      {
+        listThreadReplies: async (_tok, input) => {
+          seenCursors.push(input.cursor);
+          return pages[seenCursors.length - 1];
+        },
       },
       'xoxb-tok',
-      { channel: 'C1', threadTs: '1.001', limit: 2 },
+      { channel: 'C1', threadTs: '1.001', limit: 3 },
     );
+    expect(seenCursors).toEqual([undefined, 'cursor-2']);
     expect(ok).toEqual({
       ok: true,
       truncated: true,
       messages: [
         { ts: '1.001', author: 'U1', text: 'First message' },
         { ts: '1.002', author: 'bot:B1', text: 'Second reply' },
+        { ts: '1.003', author: 'U2', text: 'Third reply' },
       ],
     });
     if (ok.ok) {
@@ -64,6 +87,23 @@ describe('Slack thread context reader (Part 2 seam)', () => {
       expect(transcript).toContain('[U1]: First message');
       expect(transcript).toContain('truncated');
     }
+
+    // Partial page with has_more: true and no cursor still marks the thread truncated
+    const partialTruncated = await fetchThreadMessages(
+      {
+        listThreadReplies: async () => ({
+          messages: [{ ts: '1.001', user: 'U1', text: 'Only page returned' }],
+          hasMore: true,
+        }),
+      },
+      'xoxb-tok',
+      { channel: 'C1', threadTs: '1.001', limit: 30 },
+    );
+    expect(partialTruncated).toEqual({
+      ok: true,
+      truncated: true,
+      messages: [{ ts: '1.001', author: 'U1', text: 'Only page returned' }],
+    });
 
     const missing = await fetchThreadMessages(
       {
@@ -90,7 +130,7 @@ describe('Slack thread context reader (Part 2 seam)', () => {
 });
 
 describe('Slack Ask LibreChat and Summarize thread message shortcuts', () => {
-  it('routes message_action and ask modal submissions through shared thread lookup', () => {
+  it('routes real message_action payloads without api_app_id and enforces serialized private_metadata bounds', () => {
     const askLookup = slackRouteLookup(
       {
         kind: 'interaction',
@@ -98,7 +138,6 @@ describe('Slack Ask LibreChat and Summarize thread message shortcuts', () => {
           type: 'message_action',
           callback_id: SHORTCUT_CALLBACK_IDS.ASK,
           team: { id: 'T1' },
-          api_app_id: 'A1',
           user: { id: 'U1' },
           channel: { id: 'C1' },
           message: { ts: '1.002', thread_ts: '1.001', text: 'hi' },
@@ -117,6 +156,33 @@ describe('Slack Ask LibreChat and Summarize thread message shortcuts', () => {
       },
     });
 
+    // Mismatched api_app_id on message_action is still rejected, and non-shortcut interactions still require api_app_id
+    expect(() =>
+      slackRouteLookup(
+        {
+          kind: 'interaction',
+          payload: {
+            type: 'message_action',
+            callback_id: SHORTCUT_CALLBACK_IDS.ASK,
+            team: { id: 'T1' },
+            api_app_id: 'A2',
+            user: { id: 'U1' },
+            channel: { id: 'C1' },
+            message: { ts: '1.002', thread_ts: '1.001', text: 'hi' },
+          },
+        },
+        'A1',
+      ),
+    ).toThrow('Slack app mismatch');
+    expect(
+      interactionSchema.safeParse({
+        type: 'block_actions',
+        team: { id: 'T1' },
+        user: { id: 'U1' },
+        actions: [{ action_id: 'channel_run_cancel', value: '{}' }],
+      }).success,
+    ).toBe(false);
+
     const modal = buildAskShortcutModal({
       channelId: 'C1',
       messageTs: '1.002',
@@ -124,6 +190,25 @@ describe('Slack Ask LibreChat and Summarize thread message shortcuts', () => {
       messageText: '<!channel> *secret*',
     });
     expect(JSON.stringify(modal)).not.toContain('"type":"mrkdwn"');
+
+    // Escape-heavy text (quotes and control chars) never exceeds Slack's 3,000-char private_metadata cap
+    const escapedQuotesModal = buildAskShortcutModal({
+      channelId: 'C1',
+      messageTs: '1.002',
+      threadTs: '1.001',
+      messageText: '"'.repeat(1800),
+    });
+    expect(escapedQuotesModal.private_metadata!.length).toBeLessThanOrEqual(3000);
+    expect(parseAskShortcutMetadata(escapedQuotesModal.private_metadata)).not.toBeNull();
+
+    const escapedControlModal = buildAskShortcutModal({
+      channelId: 'C1',
+      messageTs: '1.002',
+      threadTs: '1.001',
+      messageText: '\u0000'.repeat(1000),
+    });
+    expect(escapedControlModal.private_metadata!.length).toBeLessThanOrEqual(3000);
+    expect(parseAskShortcutMetadata(escapedControlModal.private_metadata)).not.toBeNull();
 
     const submitLookup = slackRouteLookup(
       {
@@ -144,7 +229,7 @@ describe('Slack Ask LibreChat and Summarize thread message shortcuts', () => {
     expect(submitLookup).toEqual(askLookup);
   });
 
-  it('opens the Ask modal and admits a durable run on modal submission', async () => {
+  it('opens the Ask modal for a message_action without api_app_id and admits a durable run on modal submission', async () => {
     const bundle = makeBundle();
     const config = resolveGatewayConfig(
       loadConfig({
@@ -172,7 +257,6 @@ describe('Slack Ask LibreChat and Summarize thread message shortcuts', () => {
         type: 'message_action',
         callback_id: SHORTCUT_CALLBACK_IDS.ASK,
         team: { id: 'T1' },
-        api_app_id: 'A1',
         user: { id: 'U1' },
         channel: { id: 'C1' },
         trigger_id: 'trig-1',
@@ -239,11 +323,12 @@ describe('Slack Ask LibreChat and Summarize thread message shortcuts', () => {
     );
     expect(admitted).toHaveLength(1);
     expect(admitted[0].externalThreadKey).toBe('C1:1.001');
+    expect(admitted[0].actor.appId).toBe('A1');
     expect(admitted[0].input).toContain('What does warning 42 mean?');
     expect(admitted[0].input).toContain('Deploy finished with warning 42');
   });
 
-  it('summarizes fetched thread replies and degrades cleanly to the selected message on missing_scope', async () => {
+  it('summarizes fetched thread replies stably across redelivery and degrades cleanly on missing_scope', async () => {
     const bundle = makeBundle();
     const config = resolveGatewayConfig(
       loadConfig({
@@ -258,40 +343,67 @@ describe('Slack Ask LibreChat and Summarize thread message shortcuts', () => {
     const client = {
       admit: jest.fn(async (input: ChannelRunAdmission) => {
         admitted.push(input);
-        return { runId: `run-${admitted.length}`, duplicate: false };
+        return { runId: `run-${admitted.length}`, duplicate: admitted.length > 1 };
       }),
     } as unknown as ChannelClient;
     let failHistory = false;
-    const slack = {
-      listThreadReplies: jest.fn(async () => {
-        if (failHistory) throw new SlackWriteError('permanent', 0, '', 'missing_scope');
-        return [
+    let extraReply = false;
+    const listThreadReplies = jest.fn(async () => {
+      if (failHistory) throw new SlackWriteError('permanent', 0, '', 'missing_scope');
+      return {
+        messages: [
           { ts: '1.001', user: 'U1', text: 'Should we ship Friday?' },
           { ts: '1.002', user: 'U2', text: 'Yes, after QA signs off.' },
-        ];
-      }),
+          ...(extraReply ? [{ ts: '2.500', user: 'U3', text: 'Late reply after click' }] : []),
+        ],
+        hasMore: false,
+      };
+    });
+    const slack = {
+      listThreadReplies,
       ephemeral: jest.fn(async () => {}),
     } as unknown as SlackClient;
     const log = { info: jest.fn(), warn: jest.fn(), error: jest.fn() };
     const app = new GatewayApp(config, client, slack, log);
 
-    await app.dispatch(
-      {
-        type: 'message_action',
-        callback_id: SHORTCUT_CALLBACK_IDS.SUMMARIZE,
-        action_ts: '2.001',
-        team: { id: 'T1' },
-        api_app_id: 'A1',
-        user: { id: 'U1' },
-        channel: { id: 'C1' },
-        message: { ts: '1.002', thread_ts: '1.001', text: 'Yes, after QA signs off.' },
-      },
-      true,
-      undefined,
-      bundle,
-    );
+    const summarizePayload = {
+      type: 'message_action',
+      callback_id: SHORTCUT_CALLBACK_IDS.SUMMARIZE,
+      action_ts: '2.001',
+      team: { id: 'T1' },
+      user: { id: 'U1' },
+      channel: { id: 'C1' },
+      message: { ts: '1.002', thread_ts: '1.001', text: 'Yes, after QA signs off.' },
+    };
+
+    await app.dispatch(summarizePayload, true, undefined, bundle);
+    expect(admitted[0].actor.appId).toBe('A1');
     expect(admitted[0].input).toContain('Should we ship Friday?');
     expect(admitted[0].input).toContain('Yes, after QA signs off.');
+    expect(listThreadReplies).toHaveBeenCalledWith(
+      'xoxb-test-token',
+      expect.objectContaining({ channel: 'C1', ts: '1.001', latest: '2.001' }),
+      expect.anything(),
+    );
+
+    // Redelivering the exact same shortcut event after another reply arrives keeps input byte-identical
+    extraReply = true;
+    await app.dispatch(summarizePayload, true, undefined, bundle);
+    expect(admitted).toHaveLength(2);
+    expect(admitted[1].eventId).toBe(admitted[0].eventId);
+    expect(admitted[1].input).toBe(admitted[0].input);
+    expect(listThreadReplies).toHaveBeenCalledTimes(1);
+
+    // Cross-restart redelivery hitting event_conflict is treated as already admitted
+    const conflictClient = {
+      admit: jest.fn(async () => {
+        throw new ServiceError(409, 'event_conflict');
+      }),
+    } as unknown as ChannelClient;
+    const freshApp = new GatewayApp(config, conflictClient, slack, log);
+    await expect(
+      freshApp.dispatch(summarizePayload, true, undefined, bundle),
+    ).resolves.toBeUndefined();
 
     failHistory = true;
     await app.dispatch(
@@ -300,7 +412,6 @@ describe('Slack Ask LibreChat and Summarize thread message shortcuts', () => {
         callback_id: SHORTCUT_CALLBACK_IDS.SUMMARIZE,
         action_ts: '2.002',
         team: { id: 'T1' },
-        api_app_id: 'A1',
         user: { id: 'U1' },
         channel: { id: 'C1' },
         message: { ts: '1.002', thread_ts: '1.001', text: 'Fallback message text' },
@@ -309,7 +420,7 @@ describe('Slack Ask LibreChat and Summarize thread message shortcuts', () => {
       undefined,
       bundle,
     );
-    expect(admitted[1].input).toContain('Fallback message text');
-    expect(admitted[1].input).toContain('channel history scopes are not enabled');
+    expect(admitted[2].input).toContain('Fallback message text');
+    expect(admitted[2].input).toContain('channel history scopes are not enabled');
   });
 });

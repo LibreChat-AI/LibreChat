@@ -22,6 +22,17 @@ export interface SlackMessageReceipt {
   channel: string;
   ts: string;
 }
+export interface SlackThreadReply {
+  ts: string;
+  user?: string;
+  bot_id?: string;
+  text: string;
+}
+export interface SlackThreadRepliesPage {
+  messages: SlackThreadReply[];
+  hasMore: boolean;
+  nextCursor?: string;
+}
 interface SlackResult extends WebAPICallResult {
   channel?: unknown;
   ts?: unknown;
@@ -527,31 +538,47 @@ export class SlackClient {
 
   async listThreadReplies(
     token: string,
-    input: { channel: string; ts: string; limit?: number },
+    input: { channel: string; ts: string; limit?: number; cursor?: string; latest?: string },
     signal?: AbortSignal,
-  ): Promise<Array<{ ts: string; user?: string; bot_id?: string; text: string }>> {
+  ): Promise<SlackThreadRepliesPage> {
     const limit = Math.min(Math.max(1, Math.trunc(input.limit ?? 30)), 100);
     const result = await this.call(
       token,
       'conversations.replies',
-      { channel: input.channel, ts: input.ts, limit },
+      {
+        channel: input.channel,
+        ts: input.ts,
+        limit,
+        ...(input.cursor ? { cursor: input.cursor } : {}),
+        ...(input.latest ? { latest: input.latest, inclusive: true } : {}),
+      },
       signal,
     );
     const raw = (result as { messages?: unknown }).messages;
-    if (!Array.isArray(raw)) return [];
-    const out: Array<{ ts: string; user?: string; bot_id?: string; text: string }> = [];
-    for (const item of raw) {
-      if (!item || typeof item !== 'object') continue;
-      const msg = item as Record<string, unknown>;
-      if (typeof msg.ts !== 'string' || !msg.ts) continue;
-      out.push({
-        ts: msg.ts,
-        ...(typeof msg.user === 'string' && msg.user ? { user: msg.user } : {}),
-        ...(typeof msg.bot_id === 'string' && msg.bot_id ? { bot_id: msg.bot_id } : {}),
-        text: typeof msg.text === 'string' ? msg.text : '',
-      });
+    const messages: SlackThreadReply[] = [];
+    if (Array.isArray(raw)) {
+      for (const item of raw) {
+        if (!item || typeof item !== 'object') continue;
+        const msg = item as Record<string, unknown>;
+        if (typeof msg.ts !== 'string' || !msg.ts) continue;
+        messages.push({
+          ts: msg.ts,
+          ...(typeof msg.user === 'string' && msg.user ? { user: msg.user } : {}),
+          ...(typeof msg.bot_id === 'string' && msg.bot_id ? { bot_id: msg.bot_id } : {}),
+          text: typeof msg.text === 'string' ? msg.text : '',
+        });
+      }
     }
-    return out;
+    const meta = (result as { response_metadata?: unknown }).response_metadata;
+    const nextCursor =
+      meta &&
+      typeof meta === 'object' &&
+      typeof (meta as { next_cursor?: unknown }).next_cursor === 'string' &&
+      (meta as { next_cursor: string }).next_cursor.trim()
+        ? (meta as { next_cursor: string }).next_cursor.trim()
+        : undefined;
+    const hasMore = (result as { has_more?: unknown }).has_more === true || Boolean(nextCursor);
+    return { messages, hasMore, ...(nextCursor ? { nextCursor } : {}) };
   }
 
   async openView(

@@ -14,6 +14,7 @@ export const SHORTCUT_ASK_ACTION_ID = 'question';
 
 const MAX_PREVIEW_POINTS = 400;
 const MAX_QUOTED_METADATA_CHARS = 1800;
+const MAX_PRIVATE_METADATA_CHARS = 3000;
 
 const askMetadataSchema = z
   .object({
@@ -38,10 +39,48 @@ function plain(text: string, maxPoints = 3000): PlainTextElement {
   return { type: 'plain_text', text: bounded || ' ', emoji: false };
 }
 
-function clampChars(raw: string, maxChars: number): string {
-  const trimmed = raw.trim();
-  if (trimmed.length <= maxChars) return trimmed;
-  return `${trimmed.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`;
+function truncateCodePoints(points: readonly string[], count: number): string {
+  if (count <= 0) return '';
+  if (count >= points.length) return points.join('');
+  if (count === 1) return '…';
+  return `${points
+    .slice(0, count - 1)
+    .join('')
+    .trimEnd()}…`;
+}
+
+function serializeAskMetadata(
+  base: { channelId: string; messageTs: string; threadTs: string },
+  rawText: string,
+): { quotedText: string; serialized: string } {
+  const trimmed = rawText.trim();
+  const encode = (quotedText: string) =>
+    JSON.stringify({ ...base, quotedText } satisfies AskShortcutMetadata);
+  const full = encode(trimmed);
+  if (trimmed.length <= MAX_QUOTED_METADATA_CHARS && full.length <= MAX_PRIVATE_METADATA_CHARS) {
+    return { quotedText: trimmed, serialized: full };
+  }
+  const points = [...trimmed];
+  let lo = 0;
+  let hi = points.length;
+  let bestQuote = '';
+  let bestJson = encode('');
+  while (lo <= hi) {
+    const mid = (lo + hi) >>> 1;
+    const candidate = truncateCodePoints(points, mid);
+    const serialized = encode(candidate);
+    if (
+      candidate.length <= MAX_QUOTED_METADATA_CHARS &&
+      serialized.length <= MAX_PRIVATE_METADATA_CHARS
+    ) {
+      bestQuote = candidate;
+      bestJson = serialized;
+      lo = mid + 1;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  return { quotedText: bestQuote, serialized: bestJson };
 }
 
 /** Builds the "Ask LibreChat" modal using plain_text for all untrusted quoted message text. */
@@ -54,13 +93,14 @@ export function buildAskShortcutModal(
   },
   appTitle = 'LibreChat',
 ): SlackView {
-  const quotedText = clampChars(input.messageText ?? '', MAX_QUOTED_METADATA_CHARS);
-  const metadata: AskShortcutMetadata = {
-    channelId: input.channelId,
-    messageTs: input.messageTs,
-    threadTs: input.threadTs,
-    quotedText,
-  };
+  const { quotedText, serialized } = serializeAskMetadata(
+    {
+      channelId: input.channelId,
+      messageTs: input.messageTs,
+      threadTs: input.threadTs,
+    },
+    input.messageText ?? '',
+  );
   const blocks: SlackView['blocks'] = [];
   if (quotedText) {
     blocks.push({
@@ -85,7 +125,7 @@ export function buildAskShortcutModal(
     title: plain(`Ask ${appTitle}`, 24),
     submit: plain('Ask', 24),
     close: plain('Cancel', 24),
-    private_metadata: JSON.stringify(metadata),
+    private_metadata: serialized,
     blocks,
   };
 }

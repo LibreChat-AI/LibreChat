@@ -2,6 +2,7 @@ import { SLACK_CHANNEL_LIFECYCLE_EVENTS } from 'librechat-data-provider';
 import type { SharedSlackGatewayBootstrap } from 'librechat-data-provider';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { SharedGatewayConfig } from '../config';
+import type { ShortcutPromptCache } from '../app';
 import type { SlackChannels } from '../providers';
 import type { Logger } from '../types';
 import {
@@ -12,6 +13,7 @@ import {
   parseSelectedChannelId,
 } from '../home';
 import { parseSignedWebhook, parseSlashCommand, normalizeEvent, isSlackMessage } from '../events';
+import { SHORTCUT_ASK_BLOCK_ID, SHORTCUT_MODAL_CALLBACK_ID } from '../shortcuts';
 import { ingressReaders, resolveGatewayConfig } from '../config';
 import { SlackClient, SlackWriteError } from '../slack';
 import { GatewayApp, interactionSchema } from '../app';
@@ -27,6 +29,7 @@ const lifecycleEvents = new Set<string>(SLACK_CHANNEL_LIFECYCLE_EVENTS);
 export class SharedGatewayApp {
   ready = false;
   private readonly ingress: SlackHTTPServer;
+  private readonly shortcutPrompts: ShortcutPromptCache = new Map();
   constructor(
     config: SharedGatewayConfig,
     client: WorkspaceClient,
@@ -297,6 +300,23 @@ export class SharedGatewayApp {
             }
           } else if (request.kind === 'interaction') {
             const parsedShortcut = interactionSchema.safeParse(request.payload);
+            const routeMessage =
+              route.kind === 'retired_thread'
+                ? 'This thread’s agent connection is no longer available. Start a new thread after an administrator updates the connection.'
+                : 'No agent is configured for this Slack conversation. Ask your LibreChat administrator to connect an agent.';
+            if (
+              parsedShortcut.success &&
+              parsedShortcut.data.type === 'view_submission' &&
+              parsedShortcut.data.view?.callback_id === SHORTCUT_MODAL_CALLBACK_ID
+            ) {
+              return {
+                status: 200,
+                body: {
+                  response_action: 'errors',
+                  errors: { [SHORTCUT_ASK_BLOCK_ID]: routeMessage },
+                },
+              };
+            }
             if (
               parsedShortcut.success &&
               parsedShortcut.data.type === 'message_action' &&
@@ -308,10 +328,7 @@ export class SharedGatewayApp {
                   {
                     channel: parsedShortcut.data.channel.id,
                     user: parsedShortcut.data.user.id,
-                    text:
-                      route.kind === 'retired_thread'
-                        ? 'This thread’s agent connection is no longer available. Start a new thread after an administrator updates the connection.'
-                        : 'No agent is configured for this Slack conversation. Ask your LibreChat administrator to connect an agent.',
+                    text: routeMessage,
                   },
                   signal,
                 );
@@ -337,7 +354,7 @@ export class SharedGatewayApp {
           bundle.channel.slack.teamId !== lookup.teamId
         )
           throw new Error('Slack installation changed during dispatch');
-        const app = new GatewayApp(scoped, channel, slack, log);
+        const app = new GatewayApp(scoped, channel, slack, log, this.shortcutPrompts);
         const payload = request.kind === 'event' ? request.envelope : request.payload;
         return {
           status: 200,

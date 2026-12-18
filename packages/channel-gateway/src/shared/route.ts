@@ -66,7 +66,11 @@ export function slackRouteLookup(
     };
   }
   const callback = interactionSchema.parse(request.payload);
-  if (callback.api_app_id !== appId) throw new Error('Slack app mismatch');
+  if (
+    (callback.api_app_id !== undefined && callback.api_app_id !== appId) ||
+    (callback.type !== 'message_action' && callback.api_app_id !== appId)
+  )
+    throw new Error('Slack app mismatch');
   if (callback.type === 'view_closed') return;
   const root = { appId, teamId: callback.team.id };
   if (callback.type === 'message_action') {
