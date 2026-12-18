@@ -109,9 +109,25 @@ it('declares only bot capabilities used by channels, without public ingress in S
     'files:write',
     'im:write',
     'im:history',
+    'channels:history',
+    'groups:history',
     'assistant:write',
   ]);
-  expect(JSON.stringify(manifest)).not.toMatch(/users:read|channels:history|user_scope/);
+  expect(manifest.features.shortcuts).toEqual([
+    {
+      name: 'Ask LibreChat',
+      type: 'message',
+      callback_id: 'librechat_ask',
+      description: 'Ask your LibreChat agent about this message',
+    },
+    {
+      name: 'Summarize thread',
+      type: 'message',
+      callback_id: 'librechat_summarize_thread',
+      description: 'Summarize this Slack thread with your LibreChat agent',
+    },
+  ]);
+  expect(JSON.stringify(manifest)).not.toMatch(/users:read|user_scope/);
 });
 
 it('binds both signed HTTP routes to the same exact configured channel', () => {
@@ -169,6 +185,8 @@ describe('buildSlackWorkspaceManifest', () => {
             'files:write',
             'im:write',
             'im:history',
+            'channels:history',
+            'groups:history',
             'assistant:write',
           ],
         },
@@ -214,6 +232,20 @@ describe('buildSlackWorkspaceManifest', () => {
         description: 'Switch or view your active LibreChat agent',
         usage_hint: '[agent name | reset]',
         url: 'https://gateway.example/slack/commands/org-a/A123',
+      },
+    ]);
+    expect(manifest.features.shortcuts).toEqual([
+      {
+        name: 'Ask LibreChat',
+        type: 'message',
+        callback_id: 'librechat_ask',
+        description: 'Ask your LibreChat agent about this message',
+      },
+      {
+        name: 'Summarize thread',
+        type: 'message',
+        callback_id: 'librechat_summarize_thread',
+        description: 'Summarize this Slack thread with your LibreChat agent',
       },
     ]);
     expect(manifest.settings.event_subscriptions).toEqual({
