@@ -30,12 +30,13 @@ export interface BackgroundResponse {
 export interface Logger {
   /** `fields` carries only bounded identifiers and numbers, never request content. */
   info(event: string, fields?: Record<string, string | number>): void;
-  warn(event: string): void;
+  /** `fields` carries only bounded identifiers and numbers, never request content. */
+  warn(event: string, fields?: Record<string, string | number>): void;
   /** `fields` carries only bounded identifiers and numbers, never request content. */
   error(event: string, fields?: Record<string, string | number>): void;
 }
 export const logger: Logger = {
   info: (event, fields) => console.info(JSON.stringify({ level: 'info', event, ...fields })),
-  warn: (event) => console.warn(JSON.stringify({ level: 'warn', event })),
+  warn: (event, fields) => console.warn(JSON.stringify({ level: 'warn', event, ...fields })),
   error: (event, fields) => console.error(JSON.stringify({ level: 'error', event, ...fields })),
 };
