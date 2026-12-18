@@ -369,3 +369,53 @@ export interface SlackAssistantThreadResult {
   agentName?: string;
   suggestedPrompts?: SlackSuggestedPrompt[];
 }
+
+/** One authorized agent channel exposed to a linked Slack user in App Home or `/agent`. */
+export interface SlackHomeAgent {
+  channelId: string;
+  agentId: string;
+  name: string;
+  description?: string;
+  linked: boolean;
+  selected: boolean;
+  isDefault?: boolean;
+}
+
+/** One recent Slack thread belonging strictly to the linked user on this workspace/channel. */
+export interface SlackHomeThread {
+  runId: string;
+  channelId: string;
+  agentName: string;
+  externalChannelId: string;
+  externalThreadKey: string;
+  state: string;
+  updatedAt: number;
+  url?: string;
+}
+
+/** Gateway projection for Slack App Home (`views.publish`) and Messages tab starter refresh. */
+export interface SlackHomeSnapshot {
+  linked: boolean;
+  accountLabel?: string;
+  /** Returned only by workspace-scoped home lookups so the gateway can call `views.publish`. */
+  botToken?: string;
+  nativeSessions: boolean;
+  activeChannelId?: string;
+  agents: SlackHomeAgent[];
+  recentThreads: SlackHomeThread[];
+  suggestedPrompts?: SlackSuggestedPrompt[];
+}
+
+/** Result of listing, selecting, or resetting the user's preferred Slack DM/Assistant agent. */
+export type SlackAgentSwitchResult =
+  | {
+      ok: true;
+      selected: SlackHomeAgent | null;
+      cleared?: boolean;
+      agents: SlackHomeAgent[];
+    }
+  | {
+      ok: false;
+      error: 'unlinked' | 'not_found' | 'ambiguous' | 'unauthorized' | 'single_agent';
+      agents?: SlackHomeAgent[];
+    };

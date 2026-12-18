@@ -18,6 +18,7 @@ import {
 import { isChannelOwnerClosed, isChannelOwnerOpen, openChannelOwner } from './channelOwner';
 import { createSlackBotAccess, listedManagers, settleBotManagers } from './slackBotAccess';
 import { getTenantId, runAsSystem, SYSTEM_TENANT_ID } from '~/config/tenantContext';
+import { createSlackUserPreferenceModel } from '~/models/slackUserPreference';
 import { createChannelIndexGate } from './channelIndexes';
 import { CONTENTION_ATTEMPTS } from '~/utils/contention';
 import { createAclEntryModel } from '~/models/aclEntry';
@@ -774,6 +775,10 @@ export function createSlackWorkspaceStorage(
         );
         if (!disconnected.matchedCount) continue;
         await settleBotManagers(mongoose, current._id);
+        await createSlackUserPreferenceModel(mongoose).deleteMany({
+          tenantId: tenant() || '_',
+          workspaceId,
+        });
         if (!(await isActive(current.appId))) {
           const stillFenced = await generations
             .exists({
@@ -803,6 +808,12 @@ export function createSlackWorkspaceStorage(
         },
         { $set: { removedAt: new Date(), revision, managers: { revision, userIds: [] } } },
       );
+      if (removed.matchedCount === 1) {
+        await createSlackUserPreferenceModel(mongoose).deleteMany({
+          tenantId: tenant() || '_',
+          workspaceId,
+        });
+      }
       return removed.matchedCount === 1;
     },
     async route(appId, teamId) {

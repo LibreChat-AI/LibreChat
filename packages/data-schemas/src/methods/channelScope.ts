@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { AgentChannelRecord } from '~/models/channel';
 import { createSlackAssistantContextModel } from '~/models/slackAssistantContext';
+import { createSlackUserPreferenceModel } from '~/models/slackUserPreference';
 import { getTenantId, SYSTEM_TENANT_ID } from '~/config/tenantContext';
 import { createChannelIdentityModel } from '~/models/channelIdentity';
 import { createChannelScopeModel } from '~/models/channelScope';
@@ -237,6 +238,10 @@ export async function retireAgentChannel(
     'identity.channelId': channelId,
   });
   await createSlackAssistantContextModel(mongoose).deleteMany({
+    tenantId: tenantId || '_',
+    channelId,
+  });
+  await createSlackUserPreferenceModel(mongoose).deleteMany({
     tenantId: tenantId || '_',
     channelId,
   });
