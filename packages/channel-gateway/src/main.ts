@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { Registry, collectDefaultMetrics, Counter, Histogram } from 'prom-client';
 import type { Server } from 'node:http';
 import type { SocketConnection } from './socket';
-import { GatewayStartupError, startupFailure, systemCode, reach } from './startup';
+import { GatewayStartupError, startupFailure, reportStart, systemCode, reach } from './startup';
 import { loadBootstrap, resolveGatewayConfig } from './config';
 import { runSharedWorkers } from './shared/worker';
 import { DiscordGatewayApp } from './discord/app';
@@ -158,7 +158,7 @@ async function main(): Promise<void> {
       });
     application.ready = true;
     logger.info('channel_gateway_started');
-    void announce?.().catch(() => logger.warn('channel_gateway_start_unrecorded'));
+    if (announce) void reportStart(announce, logger);
     worker = startWorker();
     if (connection)
       await Promise.race([

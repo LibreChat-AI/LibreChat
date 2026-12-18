@@ -434,9 +434,11 @@ export function createChannelHandlers(deps: ChannelDependencies): {
       res.status(409).json({ error: 'channel_signing_secret_required' });
       return;
     }
+    // Activity is for the admin page; the gateway's copy of its connection never carries it.
+    const { gatewayStartedAt: _started, lastMessageAt: _message, ...wire } = publicChannel(channel);
     res.json({
       channel: {
-        ...publicChannel(channel),
+        ...wire,
         revision: channel.revision,
         slack,
       },

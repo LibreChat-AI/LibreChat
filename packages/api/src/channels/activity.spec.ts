@@ -53,6 +53,7 @@ beforeEach(async () => {
   app.get('/ui/:agentId/channels', handlers.list);
   app.post('/ui/:agentId/channels', handlers.create);
   app.patch('/ui/:agentId/channels/:channelId', handlers.update);
+  app.get('/service/slack/:tenantId/:channelId', handlers.bundle);
   app.post('/service/slack/:tenantId/:channelId/started', handlers.started);
 });
 
@@ -98,6 +99,25 @@ describe('gateway start and newest message', () => {
     const [listed] = (await request(app).get('/ui/agent-test/channels').expect(200)).body;
     expect(listed.gatewayStartedAt).toBeGreaterThanOrEqual(before);
     expect(listed.lastMessageAt).toBe(1234);
+  });
+
+  it('changes neither the revision, the update time nor the gateway bundle', async () => {
+    const id = await activeChannel();
+    const stored = () =>
+      runAsSystem(async () => mongoose.models.AgentChannel.collection.findOne({ channelId: id }));
+    const before = await stored();
+    await started(`/service/slack/${tenantId}/${id}/started`).expect(204);
+    const after = await stored();
+    expect(after?.gatewayStartedAt).toEqual(expect.any(Number));
+    expect(after?.revision).toBe(before?.revision);
+    expect(after?.updatedAt).toEqual(before?.updatedAt);
+    const bundle = await request(app)
+      .get(`/service/slack/${tenantId}/${id}`)
+      .set('Authorization', `Bearer ${serviceToken}`)
+      .expect(200);
+    expect(bundle.body.channel.revision).toBe(before?.revision);
+    expect(bundle.body.channel).not.toHaveProperty('gatewayStartedAt');
+    expect(bundle.body.channel).not.toHaveProperty('lastMessageAt');
   });
 
   it('records no start for a shared-workspace connection, which has no gateway of its own', async () => {
