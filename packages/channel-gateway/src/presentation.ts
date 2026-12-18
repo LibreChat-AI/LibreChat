@@ -475,6 +475,26 @@ export function richBlockCount(block: NativeBlock): number {
   return 1;
 }
 
+/** How a formatted view begins in an answer. */
+export const presentationFence = '```librechat-presentation';
+
+/**
+ * A stopped answer without the formatted view it had begun; a view cut short is only raw JSON.
+ * Like `parsePresentation`, only a final top-level fence counts: an example inside another code
+ * block is ordinary text, and the view's own JSON may contain the marker.
+ */
+export function withoutOpenPresentation(value: string): string {
+  if (Buffer.byteLength(value) > 128_000 || !value.includes('```l')) return value;
+  const last = fromMarkdown(value).children.at(-1);
+  const start = last?.position?.start.offset;
+  if (last?.type !== 'code' || start === undefined) return value;
+  const [opening, ...body] = value.slice(start).trimEnd().split(/\r?\n/);
+  const begun = body.length
+    ? opening.trimEnd() === presentationFence && !/^ {0,3}`{3,}$/.test(body[body.length - 1])
+    : opening.length > 3 && presentationFence.startsWith(opening);
+  return begun ? value.slice(0, start).trimEnd() : value;
+}
+
 /** An explicit final top-level fence is the only presentation entry point; quoted examples are ordinary text. */
 export function parsePresentation(
   value: string,

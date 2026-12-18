@@ -66,7 +66,10 @@ export interface Setup {
   shown?: boolean;
   /** Milliseconds added to each query, as with a database on another machine. */
   queryMs?: number;
-  /** Agents may use memories, and instructions with the word `BLOCKED` may not reach a model. */
+  /**
+   * Agents may use memories. Instructions with the word `BLOCKED` and memories with the word
+   * `UNWANTED` may not reach a model.
+   */
   filtered?: boolean;
   /** Another checkout whose build this server runs, such as the one before a change. */
   root?: string;

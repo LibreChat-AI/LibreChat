@@ -276,6 +276,7 @@ describe('createRemoteAgentPorts', () => {
       agent: { id: 'agent-1', memoryToolsRegistered: true },
       userId: 'user-1',
       memoryAvailable: true,
+      getUserMemories: jest.fn(),
       getFormattedMemories,
     });
     expect(memory).toContain('likes blue');

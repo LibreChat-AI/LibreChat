@@ -613,7 +613,15 @@ describe('Slack Stop after API restart', () => {
         fileStrategy: FileSources.local,
         imageOutputType: 'png',
         endpoints: {
-          agents: { remoteApi: { background: { enabled: true, acknowledgementTimeoutMs: 1000 } } },
+          agents: {
+            remoteApi: {
+              background: {
+                enabled: true,
+                acknowledgementTimeoutMs: 1000,
+                stoppedOutputTimeoutMs: 2000,
+              },
+            },
+          },
         },
       }),
       isPrincipalActive: async () => true,
