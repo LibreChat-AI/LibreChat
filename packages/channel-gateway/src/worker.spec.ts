@@ -1637,4 +1637,82 @@ describe('dynamic native session and Assistant thread titles', () => {
         .every((r) => r.body.get('title') === null),
     ).toBe(true);
   });
+
+  test('proactively sends an actor-private ephemeral approval card once per tool_approval pause', async () => {
+    const f = fixture();
+    const expiresAt = Date.now() + 60_000;
+    const sentApprovals = new Set<string>();
+    const originalFetch = (f.worker as unknown as { client: { transport: typeof fetch } }).client
+      .transport;
+    const wrappedFetch: typeof fetch = async (input, init) => {
+      if (String(input).endsWith('/review')) {
+        return json({
+          url: 'https://chat.example/review',
+          actionId: 'act-1',
+          pendingAction: {
+            actionId: 'act-1',
+            expiresAt,
+            payload: {
+              type: 'tool_approval',
+              action_requests: [
+                { name: 'query_db', arguments: { env: 'staging' }, tool_call_id: 'tc-1' },
+              ],
+              review_configs: [
+                {
+                  action_name: 'query_db',
+                  tool_call_id: 'tc-1',
+                  allowed_decisions: ['approve', 'reject'],
+                  allow_always: true,
+                },
+              ],
+            },
+          },
+        });
+      }
+      return originalFetch(input, init);
+    };
+    const worker = new ChannelWorker(
+      (f.worker as unknown as { config: ReturnType<typeof loadConfig> }).config,
+      new ChannelClient(
+        (f.worker as unknown as { config: ReturnType<typeof loadConfig> }).config,
+        wrappedFetch,
+      ),
+      (f.worker as unknown as { slack: SlackClient }).slack,
+      f.log,
+      new Previews(),
+      sentApprovals,
+    );
+    f.hooks.advance = () => {
+      f.state.state = 'requires_action';
+      f.state.snapshot = {
+        status: 'requires_action',
+        text: '',
+        responseId: 'resp_test',
+        elapsedMs: 10,
+        pendingAction: { actionId: 'act-1', kind: 'tool_approval', expiresAt },
+      };
+    };
+    await worker.tick(new AbortController().signal);
+    const ephemerals = f.slackRequests.filter((r) => r.method === 'chat.postEphemeral');
+    expect(ephemerals).toHaveLength(1);
+    expect(ephemerals[0].body.get('user')).toBe('U1');
+    expect(ephemerals[0].body.get('blocks')).toContain('channel_native_approve_once');
+    expect(ephemerals[0].body.get('blocks')).toContain('channel_native_approve_session');
+    expect(ephemerals[0].body.get('blocks')).toContain('env\\nstaging');
+
+    // A second tick sharing sentApprovals does not spam duplicate ephemeral cards.
+    const secondWorker = new ChannelWorker(
+      (f.worker as unknown as { config: ReturnType<typeof loadConfig> }).config,
+      new ChannelClient(
+        (f.worker as unknown as { config: ReturnType<typeof loadConfig> }).config,
+        wrappedFetch,
+      ),
+      (f.worker as unknown as { slack: SlackClient }).slack,
+      f.log,
+      new Previews(),
+      sentApprovals,
+    );
+    await secondWorker.tick(new AbortController().signal);
+    expect(f.slackRequests.filter((r) => r.method === 'chat.postEphemeral')).toHaveLength(1);
+  });
 });

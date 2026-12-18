@@ -1,4 +1,5 @@
 import { z } from 'zod';
+import { isSlackReplyURL } from 'librechat-data-provider';
 import type { Agents, ChannelRunActor, ResponseReviewDecision } from 'librechat-data-provider';
 import type { PlainTextElement, ModalView, InputBlock, Button } from '@slack/types';
 import type { SlackClient, SlackBlocks } from './slack';
@@ -18,6 +19,7 @@ export interface ReviewInteraction {
   /** The thread of the message whose button was clicked. */
   threadTs?: string;
   triggerId?: string;
+  responseUrl?: string;
   view?: { callbackId: string; privateMetadata: string; values?: ReviewValues };
 }
 export type ReviewValues = Record<
@@ -44,8 +46,24 @@ const referenceSchema = controlSchema
   })
   .strict();
 const choiceSchema = referenceSchema.extend({ choice: z.number().int().min(0).max(3) }).strict();
+const inlineApprovalSchema = referenceSchema
+  .extend({
+    decision: z.enum(['approve', 'reject']),
+    scope: z.enum(['once', 'session']),
+  })
+  .strict();
 type Reference = z.infer<typeof referenceSchema>;
 const modalContentLimit = 99; // Slack allows 100 blocks; reserve one for browser recovery.
+const MAX_APPROVAL_CARD_FIELDS = 10;
+const MAX_APPROVAL_FIELD_LENGTH = 400;
+const MAX_APPROVAL_CARD_TOTAL_LENGTH = 2400;
+const MAX_BUTTON_VALUE_LENGTH = 2000;
+
+export const INLINE_APPROVAL_ACTION_IDS = [
+  'channel_native_approve_once',
+  'channel_native_approve_session',
+  'channel_native_decline',
+] as const;
 class NativeDecisionError extends Error {
   constructor(
     readonly blockId: string,
@@ -131,6 +149,159 @@ export function simpleChoices(action: PendingAction): boolean {
   );
 }
 
+export function formatToolArguments(raw: unknown): {
+  fields: Array<{ key: string; value: string }>;
+  plainLines: string;
+} {
+  let source = raw;
+  if (typeof source === 'string') {
+    const rawText = source;
+    const trimmed = rawText.trim();
+    if (!trimmed) return { fields: [], plainLines: 'none' };
+    try {
+      const parsed: unknown = JSON.parse(trimmed);
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) source = parsed;
+      else return { fields: [{ key: 'Input', value: rawText }], plainLines: `Input: ${rawText}` };
+    } catch {
+      return { fields: [{ key: 'Input', value: rawText }], plainLines: `Input: ${rawText}` };
+    }
+  }
+  if (source == null) return { fields: [], plainLines: 'none' };
+  if (typeof source !== 'object' || Array.isArray(source)) {
+    const value = typeof source === 'object' ? JSON.stringify(source) : String(source);
+    return { fields: [{ key: 'Input', value }], plainLines: `Input: ${value}` };
+  }
+  const entries = Object.entries(source as Record<string, unknown>);
+  if (!entries.length) return { fields: [], plainLines: 'none' };
+  const fields = entries.map(([key, value]) => {
+    let text: string;
+    if (typeof value === 'string') text = value;
+    else if (value === null || typeof value === 'number' || typeof value === 'boolean')
+      text = String(value);
+    else text = JSON.stringify(value) ?? '';
+    return { key, value: text };
+  });
+  return {
+    fields,
+    plainLines: fields.map(({ key, value }) => `${key}: ${value}`).join('\n'),
+  };
+}
+
+/**
+ * True when a single tool-approval pause can be rendered as an inline key-value card without
+ * truncating any argument or tool metadata. Larger or multi-call approvals use the modal or browser.
+ */
+export function simpleToolApproval(action: PendingAction): boolean {
+  const payload = action.payload;
+  if (payload.type !== 'tool_approval' || payload.action_requests.length !== 1) return false;
+  const call = payload.action_requests[0];
+  const config = payload.review_configs.find((item) => item.tool_call_id === call.tool_call_id);
+  const allowed = config?.allowed_decisions ?? [];
+  if (!allowed.includes('approve') && !allowed.includes('reject')) return false;
+  if (!call.name || call.name.length > 120 || (call.description?.length ?? 0) > 500) return false;
+  const { fields } = formatToolArguments(call.arguments);
+  if (fields.length > MAX_APPROVAL_CARD_FIELDS) return false;
+  let total = call.name.length + (call.description?.length ?? 0);
+  for (const field of fields) {
+    const combined = field.key.length + 1 + field.value.length;
+    if (!field.key || combined > MAX_APPROVAL_FIELD_LENGTH) return false;
+    total += combined;
+  }
+  return total <= MAX_APPROVAL_CARD_TOTAL_LENGTH;
+}
+
+/**
+ * Builds an actor-private ephemeral key-value approval card using plain_text for all untrusted
+ * tool names, descriptions, and arguments so Slack mrkdwn cannot be injected.
+ */
+export function approvalCardMessage(
+  ref: Reference,
+  action: PendingAction,
+  reviewUrl: string | undefined,
+  appTitle: string,
+): { text: string; blocks: SlackBlocks } | null {
+  if (
+    action.actionId !== ref.actionId ||
+    !action.expiresAt ||
+    action.expiresAt <= Date.now() ||
+    !simpleToolApproval(action) ||
+    action.payload.type !== 'tool_approval'
+  )
+    return null;
+  const call = action.payload.action_requests[0];
+  const config = action.payload.review_configs.find(
+    (item) => item.tool_call_id === call.tool_call_id,
+  );
+  const allowed = config?.allowed_decisions ?? [];
+  const { fields } = formatToolArguments(call.arguments);
+  const header = call.description
+    ? `Tool approval requested: ${call.name}\n${call.description}`
+    : `Tool approval requested: ${call.name}`;
+  const blocks: SlackBlocks = [{ type: 'section', text: plain(header) }];
+  if (fields.length) {
+    blocks.push({
+      type: 'section',
+      fields: fields.map(({ key, value }) => plain(`${key}\n${value}`)),
+    });
+  } else {
+    blocks.push({ type: 'context', elements: [plain('No arguments')] });
+  }
+  const elements: Button[] = [];
+  if (allowed.includes('approve')) {
+    const approveValue = JSON.stringify({ ...ref, decision: 'approve', scope: 'once' });
+    if (approveValue.length > MAX_BUTTON_VALUE_LENGTH) return null;
+    elements.push({
+      type: 'button',
+      style: 'primary',
+      text: plain('Approve'),
+      action_id: 'channel_native_approve_once',
+      value: approveValue,
+    });
+    if (config?.allow_always === true) {
+      const sessionValue = JSON.stringify({ ...ref, decision: 'approve', scope: 'session' });
+      if (sessionValue.length > MAX_BUTTON_VALUE_LENGTH) return null;
+      elements.push({
+        type: 'button',
+        text: plain('Approve for thread'),
+        action_id: 'channel_native_approve_session',
+        value: sessionValue,
+      });
+    }
+  }
+  if (allowed.includes('reject')) {
+    const declineValue = JSON.stringify({ ...ref, decision: 'reject', scope: 'once' });
+    if (declineValue.length > MAX_BUTTON_VALUE_LENGTH) return null;
+    elements.push({
+      type: 'button',
+      style: 'danger',
+      text: plain('Decline'),
+      action_id: 'channel_native_decline',
+      value: declineValue,
+    });
+  }
+  const detailsValue = JSON.stringify({ runId: ref.runId, revision: ref.revision });
+  if (detailsValue.length > MAX_BUTTON_VALUE_LENGTH) return null;
+  elements.push({
+    type: 'button',
+    text: plain('Full details'),
+    action_id: 'channel_native_write',
+    value: detailsValue,
+  });
+  if (reviewUrl && safePrivateURL(reviewUrl)) {
+    elements.push({
+      type: 'button',
+      text: plain(`Open in ${appTitle}`),
+      action_id: 'channel_run_open',
+      url: reviewUrl,
+    });
+  }
+  blocks.push({ type: 'actions', elements });
+  return {
+    text: `Tool approval requested: ${call.name}`,
+    blocks,
+  };
+}
+
 export function reviewModal(ref: Reference, action: PendingAction): ModalView | null {
   if (action.actionId !== ref.actionId || !action.expiresAt || action.expiresAt <= Date.now())
     throw new Error('Review expired');
@@ -187,20 +358,32 @@ export function reviewModal(ref: Reference, action: PendingAction): ModalView | 
   } else if (payload.type === 'tool_approval') {
     if (!payload.action_requests.length || payload.action_requests.length > 20) return null;
     for (const [i, call] of payload.action_requests.entries()) {
-      const text = `${call.name}\n${call.description ?? ''}\nArguments: ${typeof call.arguments === 'string' ? call.arguments : JSON.stringify(call.arguments)}`;
-      const allowed =
-        payload.review_configs.find((config) => config.tool_call_id === call.tool_call_id)
-          ?.allowed_decisions ?? [];
-      const options = [...new Set(allowed)]
-        .filter((value) => value === 'approve' || value === 'reject')
-        .map((value) => ({ text: plain(value === 'approve' ? 'Approve' : 'Decline'), value }));
+      const { fields, plainLines } = formatToolArguments(call.arguments);
+      const args = fields.length ? `Arguments:\n${plainLines}` : 'Arguments: none';
+      const text = [call.name, call.description, args].filter(Boolean).join('\n');
+      const config = payload.review_configs.find((item) => item.tool_call_id === call.tool_call_id);
+      const allowed = config?.allowed_decisions ?? [];
+      const options: Array<{ text: PlainTextElement; value: string }> = [];
+      for (const value of new Set(allowed)) {
+        if (value === 'approve') {
+          options.push({ text: plain('Approve'), value: 'approve' });
+          if (config?.allow_always === true)
+            options.push({ text: plain('Approve for this thread'), value: 'approve_session' });
+        } else if (value === 'reject') {
+          options.push({ text: plain('Decline'), value: 'reject' });
+        }
+      }
       if (text.length > 2800 || !options.length) return null;
       blocks.push(
         { type: 'section', text: plain(text) },
         {
           type: 'input',
           block_id: `tool_${i}`,
-          label: plain('Decision for this call only'),
+          label: plain(
+            config?.allow_always === true && allowed.includes('approve')
+              ? 'Decision'
+              : 'Decision for this call only',
+          ),
           element: { type: 'radio_buttons', action_id: 'decision', options },
         },
       );
@@ -227,13 +410,19 @@ export function nativeDecision(
     return {
       actionId: action.actionId,
       decisions: payload.action_requests.map((call, i) => {
-        const decision = values[`tool_${i}`]?.decision?.selected_option?.value;
-        const allowed = payload.review_configs.find(
-          (config) => config.tool_call_id === call.tool_call_id,
-        )?.allowed_decisions;
-        if ((decision !== 'approve' && decision !== 'reject') || !allowed?.includes(decision))
+        const selected = values[`tool_${i}`]?.decision?.selected_option?.value;
+        const config = payload.review_configs.find(
+          (item) => item.tool_call_id === call.tool_call_id,
+        );
+        const allowed = config?.allowed_decisions;
+        if (selected === 'approve_session') {
+          if (!allowed?.includes('approve') || config?.allow_always !== true)
+            throw new NativeDecisionError(`tool_${i}`, 'Decision not allowed');
+          return { tool_call_id: call.tool_call_id, decision: 'approve', scope: 'session' };
+        }
+        if ((selected !== 'approve' && selected !== 'reject') || !allowed?.includes(selected))
           throw new NativeDecisionError(`tool_${i}`, 'Decision not allowed');
-        return { tool_call_id: call.tool_call_id, decision, scope: 'once' };
+        return { tool_call_id: call.tool_call_id, decision: selected, scope: 'once' };
       }),
     };
   }
@@ -321,11 +510,15 @@ function decisionReceipt(
 }
 function decisionConfirmation(action: PendingAction, decision: ResponseReviewDecision): string {
   if (action.payload.type !== 'tool_approval') return 'Answer received.';
-  const approved = decision.decisions?.filter((item) => item.decision === 'approve').length ?? 0;
-  const declined = decision.decisions?.filter((item) => item.decision === 'reject').length ?? 0;
-  if (approved === 1 && !declined) return 'Tool call approved.';
-  if (declined === 1 && !approved) return 'Tool call declined.';
-  return `Tool calls approved: ${approved}; declined: ${declined}.`;
+  const approved = decision.decisions?.filter((item) => item.decision === 'approve') ?? [];
+  const declined = decision.decisions?.filter((item) => item.decision === 'reject') ?? [];
+  if (approved.length === 1 && !declined.length) {
+    return approved[0].scope === 'session'
+      ? 'Tool call approved for this thread.'
+      : 'Tool call approved.';
+  }
+  if (declined.length === 1 && !approved.length) return 'Tool call declined.';
+  return `Tool calls approved: ${approved.length}; declined: ${declined.length}.`;
 }
 
 export class ReviewFlow {
@@ -417,7 +610,7 @@ export class ReviewFlow {
           signal,
         );
       }
-      if (review.pendingAction && interaction.triggerId) {
+      if (review.pendingAction) {
         if (!review.pendingAction.expiresAt) throw new Error('Review expiry unavailable');
         const ref: Reference = {
           ...control,
@@ -428,43 +621,70 @@ export class ReviewFlow {
         };
         if (!matches(ref, review) || !validReference(ref, interaction, bundle))
           throw new Error('Review changed');
-        let modal: ModalView | null;
-        if (review.pendingDecision) {
-          if (
-            !review.pendingDecision.intentId ||
-            review.pendingDecision.decision.actionId !== ref.actionId
-          )
-            throw new Error('Invalid saved decision');
-          ref.savedIntentId = review.pendingDecision.intentId;
-          modal = decisionReceipt(ref, review.pendingAction, review.pendingDecision.decision);
-        } else if (actionId !== 'channel_native_write' && simpleChoices(review.pendingAction)) {
+        if (
+          !review.pendingDecision &&
+          actionId !== 'channel_native_write' &&
+          simpleChoices(review.pendingAction)
+        ) {
           return this.choices(ref, review.pendingAction, bundle, signal, interaction.threadTs);
-        } else modal = reviewModal(ref, review.pendingAction);
-        if (modal) {
-          if (safePrivateURL(review.url)) {
-            modal.blocks.push({
-              type: 'actions',
-              elements: [
-                {
-                  type: 'button',
-                  text: plain(`Open in ${this.appTitle}`),
-                  action_id: 'channel_run_open',
-                  url: review.url,
-                },
-              ],
-            });
-          }
-          try {
-            await this.slack.openView(
+        }
+        if (
+          !review.pendingDecision &&
+          actionId !== 'channel_native_write' &&
+          simpleToolApproval(review.pendingAction)
+        ) {
+          const card = approvalCardMessage(ref, review.pendingAction, review.url, this.appTitle);
+          if (card) {
+            await this.slack.ephemeral(
               bundle.credentials.botToken,
-              interaction.triggerId,
-              modal,
+              {
+                channel: ref.channelId,
+                user: ref.actorId,
+                ...(interaction.threadTs ? { thread_ts: interaction.threadTs } : {}),
+                ...card,
+              },
               signal,
             );
             return;
-          } catch (error) {
-            if (signal?.aborted) throw error;
-            // No decision was submitted. The actor-private browser path remains usable.
+          }
+        }
+        if (interaction.triggerId) {
+          let modal: ModalView | null;
+          if (review.pendingDecision) {
+            if (
+              !review.pendingDecision.intentId ||
+              review.pendingDecision.decision.actionId !== ref.actionId
+            )
+              throw new Error('Invalid saved decision');
+            ref.savedIntentId = review.pendingDecision.intentId;
+            modal = decisionReceipt(ref, review.pendingAction, review.pendingDecision.decision);
+          } else modal = reviewModal(ref, review.pendingAction);
+          if (modal) {
+            if (safePrivateURL(review.url)) {
+              modal.blocks.push({
+                type: 'actions',
+                elements: [
+                  {
+                    type: 'button',
+                    text: plain(`Open in ${this.appTitle}`),
+                    action_id: 'channel_run_open',
+                    url: review.url,
+                  },
+                ],
+              });
+            }
+            try {
+              await this.slack.openView(
+                bundle.credentials.botToken,
+                interaction.triggerId,
+                modal,
+                signal,
+              );
+              return;
+            } catch (error) {
+              if (signal?.aborted) throw error;
+              // No decision was submitted. The actor-private browser path remains usable.
+            }
           }
         }
       }
@@ -582,6 +802,95 @@ export class ReviewFlow {
         signal,
         interaction.threadTs,
       );
+    } catch (error) {
+      if (!expectedFailure(error)) throw error;
+      await this.reject(interaction, bundle, signal);
+    }
+  }
+
+  async decideInline(
+    actionId: string,
+    value: string,
+    interaction: ReviewInteraction,
+    bundle: ChannelBundle,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const caller = actor(interaction, bundle);
+    if (value.length > 3000) throw new Error('Invalid private approval');
+    const ref = inlineApprovalSchema.parse(JSON.parse(value));
+    const expectedAction =
+      (actionId === 'channel_native_approve_once' &&
+        ref.decision === 'approve' &&
+        ref.scope === 'once') ||
+      (actionId === 'channel_native_approve_session' &&
+        ref.decision === 'approve' &&
+        ref.scope === 'session') ||
+      (actionId === 'channel_native_decline' && ref.decision === 'reject' && ref.scope === 'once');
+    if (!expectedAction) throw new Error('Mismatched approval action');
+    if (!validReference(ref, interaction, bundle)) return this.reject(interaction, bundle, signal);
+    try {
+      const review = await this.client.review(
+        ref.runId,
+        caller,
+        ref.revision,
+        ref.channelId,
+        signal,
+      );
+      if (
+        !matches(ref, review) ||
+        review.pendingDecision ||
+        !simpleToolApproval(review.pendingAction) ||
+        review.pendingAction.payload.type !== 'tool_approval'
+      )
+        return this.reject(interaction, bundle, signal);
+      const call = review.pendingAction.payload.action_requests[0];
+      const config = review.pendingAction.payload.review_configs.find(
+        (item) => item.tool_call_id === call.tool_call_id,
+      );
+      if (
+        !config?.allowed_decisions.includes(ref.decision) ||
+        (ref.scope === 'session' && (ref.decision !== 'approve' || config.allow_always !== true))
+      )
+        return this.reject(interaction, bundle, signal);
+      const decision: ResponseReviewDecision = {
+        actionId: ref.actionId,
+        decisions: [
+          {
+            tool_call_id: call.tool_call_id,
+            decision: ref.decision,
+            scope: ref.scope,
+          },
+        ],
+      };
+      await this.client.decide(ref.runId, caller, ref.revision, ref.channelId, decision, signal);
+      const confirmation = decisionConfirmation(review.pendingAction, decision);
+      const summary = `${confirmation} (${call.name})`;
+      if (interaction.responseUrl && isSlackReplyURL(interaction.responseUrl)) {
+        try {
+          await this.slack.replacePrivateReply(
+            interaction.responseUrl,
+            {
+              text: summary,
+              blocks: [{ type: 'section', text: plain(summary) }],
+            },
+            signal,
+          );
+          return;
+        } catch {
+          /* Decision is authoritative; fall back to a fresh actor-private notice on replace failure. */
+        }
+      }
+      await this.identity
+        .notify(
+          ref.channelId,
+          ref.actorId,
+          confirmation,
+          bundle,
+          undefined,
+          signal,
+          interaction.threadTs,
+        )
+        .catch(() => {});
     } catch (error) {
       if (!expectedFailure(error)) throw error;
       await this.reject(interaction, bundle, signal);

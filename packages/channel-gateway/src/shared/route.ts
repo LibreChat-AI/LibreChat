@@ -2,6 +2,7 @@ import { z } from 'zod';
 import type { SharedSlackRouteLookup } from 'librechat-data-provider';
 import type { SlackWebhookRequest } from '../events';
 import { isSlackMessage, isSlackNotice } from '../events';
+import { INLINE_APPROVAL_ACTION_IDS } from '../review';
 import { interactionSchema } from '../app';
 
 const reference = z.object({ runId: z.string().min(1).max(256) });
@@ -100,6 +101,7 @@ export function slackRouteLookup(
       'channel_run_review',
       'channel_native_write',
     ].includes(action.action_id) &&
+    !(INLINE_APPROVAL_ACTION_IDS as readonly string[]).includes(action.action_id) &&
     !action.action_id.startsWith('channel_native_choice_')
   )
     throw new Error('Unsupported Slack action');

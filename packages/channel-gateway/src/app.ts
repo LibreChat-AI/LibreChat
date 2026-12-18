@@ -13,12 +13,12 @@ import {
   parseEnvelope,
   parseWebhookRequest,
 } from './events';
+import { INLINE_APPROVAL_ACTION_IDS, ReviewFlow } from './review';
 import { ServiceError } from './transport';
 import { ingressReaders } from './config';
 import { IdentityFlow } from './identity';
 import { ChannelClient } from './client';
 import { SlackHTTPServer } from './http';
-import { ReviewFlow } from './review';
 import { SlackClient } from './slack';
 
 const id = z.string().min(1).max(256);
@@ -158,6 +158,7 @@ export class GatewayApp {
           channelId,
           threadTs: callback.message?.thread_ts ?? callback.container?.thread_ts,
           triggerId: callback.trigger_id,
+          responseUrl: callback.response_url,
           view: callback.view
             ? {
                 callbackId: callback.view.callback_id,
@@ -225,6 +226,14 @@ export class GatewayApp {
           );
         else if (action.action_id.startsWith('channel_native_choice_'))
           await this.review.choice(action.value ?? '', interaction, bundle, signal);
+        else if ((INLINE_APPROVAL_ACTION_IDS as readonly string[]).includes(action.action_id))
+          await this.review.decideInline(
+            action.action_id,
+            action.value ?? '',
+            interaction,
+            bundle,
+            signal,
+          );
         else if (
           [
             'channel_run_cancel',
