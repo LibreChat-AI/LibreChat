@@ -53,6 +53,7 @@ const updates = new Set([
   'agents.sessions.setStatus',
   'assistant.threads.setSuggestedPrompts',
   'assistant.threads.setTitle',
+  'views.publish',
 ]);
 const methods = new Set([
   ...updates,
@@ -541,6 +542,21 @@ export class SlackClient {
       token,
       'views.update',
       { view_id: viewId, view, ...(hash ? { hash } : {}) },
+      signal,
+    );
+  }
+
+  async publishHome(
+    token: string,
+    userId: string,
+    view: SlackView,
+    hash?: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    await this.call(
+      token,
+      'views.publish',
+      { user_id: userId, view, ...(hash ? { hash } : {}) },
       signal,
     );
   }
