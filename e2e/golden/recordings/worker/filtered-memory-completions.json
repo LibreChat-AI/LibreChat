@@ -4,23 +4,6 @@
       "events": [
         {
           "data": {
-            "choices": [
-              {
-                "delta": {
-                  "role": "assistant"
-                },
-                "finish_reason": null,
-                "index": 0
-              }
-            ],
-            "created": "<time>",
-            "id": "<completion:1>",
-            "model": "<agent main>",
-            "object": "chat.completion.chunk"
-          }
-        },
-        {
-          "data": {
             "error": {
               "code": "content_filter_block",
               "message": "Submitted content contains a unwanted word. Remove it and try again.",
@@ -28,13 +11,10 @@
               "type": "invalid_request_error"
             }
           }
-        },
-        {
-          "data": "[DONE]"
         }
       ],
-      "status": 200,
-      "type": "text/event-stream"
+      "status": 400,
+      "type": "application/json"
     }
   },
   "mcp": [],
