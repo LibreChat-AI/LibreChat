@@ -11,6 +11,7 @@ export type StartupReason =
   | 'transport_mismatch'
   | 'socket_token_missing'
   | 'discord_token_invalid'
+  | 'channel_service_unreachable'
   | 'listen_failed'
   | 'slack_socket_failed';
 
@@ -51,6 +52,24 @@ export function startupFailure(error: unknown): Record<string, string> {
       return { reason: 'channel_service_failed', status: String(error.status) };
   }
   return { reason: 'unexpected' };
+}
+
+/**
+ * Names a first call to LibreChat that never got an answer. `fetch` rejects only a network
+ * failure with a `TypeError`, whose cause carries Node's system code.
+ */
+export async function reach<T>(call: Promise<T>): Promise<T> {
+  try {
+    return await call;
+  } catch (error) {
+    if (!(error instanceof TypeError)) throw error;
+    throw new GatewayStartupError(
+      'channel_service_unreachable',
+      'LibreChat did not answer the gateway',
+      ['LIBRECHAT_INTERNAL_URL'],
+      systemCode(error.cause),
+    );
+  }
 }
 
 /** Node's own code for a failed listen, such as `EADDRINUSE`, and nothing else from the error. */

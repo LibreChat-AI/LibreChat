@@ -2,7 +2,7 @@ import { createServer } from 'node:http';
 import { Registry, collectDefaultMetrics, Counter, Histogram } from 'prom-client';
 import type { Server } from 'node:http';
 import type { SocketConnection } from './socket';
-import { GatewayStartupError, startupFailure, systemCode } from './startup';
+import { GatewayStartupError, startupFailure, systemCode, reach } from './startup';
 import { loadBootstrap, resolveGatewayConfig } from './config';
 import { runSharedWorkers } from './shared/worker';
 import { DiscordGatewayApp } from './discord/app';
@@ -81,7 +81,7 @@ async function main(): Promise<void> {
       startWorker = gateway.run;
     } else if (bootstrap.mode === 'shared') {
       const client = new WorkspaceClient(bootstrap.config);
-      const settings = await client.bootstrap(controller.signal);
+      const settings = await reach(client.bootstrap(controller.signal));
       application = new SharedGatewayApp(
         bootstrap.config,
         client,
@@ -92,7 +92,7 @@ async function main(): Promise<void> {
       startWorker = () => runSharedWorkers(bootstrap.config, client, logger, controller.signal);
     } else {
       const client = new ChannelClient(bootstrap.config);
-      const bundle = await client.channel(controller.signal);
+      const bundle = await reach(client.channel(controller.signal));
       const runtime = resolveGatewayConfig(bootstrap.config, bundle.gateway);
       const slack = new SlackClient(runtime, logger);
       const boundApp = new GatewayApp(runtime, client, slack, logger);

@@ -1,7 +1,7 @@
 import { createServer } from 'node:net';
 import { DEFAULT_CHANNEL_GATEWAY_POLICY } from 'librechat-data-provider';
 import { loadBootstrap, loadConfig, resolveGatewayConfig } from './config';
-import { startupFailure, systemCode } from './startup';
+import { startupFailure, systemCode, reach } from './startup';
 import { ServiceError } from './transport';
 
 const SECRET = 'xoxb-private-secret-value-0123456789';
@@ -111,6 +111,21 @@ describe('startup failure reasons', () => {
     expect(systemCode(error)).toBe('EADDRINUSE');
     expect(systemCode(new Error(SECRET))).toBeUndefined();
     expect(systemCode({ code: SECRET })).toBeUndefined();
+  });
+
+  test('names a LibreChat that never answered, with only its system code', async () => {
+    const refused = Object.assign(new Error(SECRET), { code: 'ECONNREFUSED' });
+    const error = await reach(
+      Promise.reject(new TypeError('fetch failed', { cause: refused })),
+    ).catch((failure: unknown) => failure);
+    expect(startupFailure(error)).toEqual({
+      reason: 'channel_service_unreachable',
+      settings: 'LIBRECHAT_INTERNAL_URL',
+      code: 'ECONNREFUSED',
+    });
+    const refusedByService = new ServiceError(404);
+    await expect(reach(Promise.reject(refusedByService))).rejects.toBe(refusedByService);
+    await expect(reach(Promise.resolve('bundle'))).resolves.toBe('bundle');
   });
 
   test('says nothing of an unexpected error but that it was unexpected', () => {
