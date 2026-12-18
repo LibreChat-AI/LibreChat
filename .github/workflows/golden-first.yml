@@ -51,7 +51,7 @@ jobs:
       - name: Check out the build before the change
         uses: actions/checkout@v5
         with:
-          ref: ${{ inputs.before || 'dev' }}
+          ref: ${{ inputs.before || 'bfdf8563695269f7511a15714bece47b81b2220e' }}
           path: builds/before
 
       - name: Check out the build with the change
