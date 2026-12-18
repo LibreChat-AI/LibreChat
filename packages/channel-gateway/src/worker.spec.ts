@@ -454,13 +454,36 @@ describe('durable Channels worker', () => {
     expect(f.state.state).toBe('delivered');
   });
 
-  test.each(['failed', 'cancelled'] as const)('retains %s progress', async (status) => {
+  const deletes = (f: ReturnType<typeof fixture>) =>
+    f.slackRequests.filter((request) => request.method === 'chat.delete');
+
+  test.each(['failed', 'cancelled'] as const)(
+    'a %s run leaves only its reply, which says how it ended',
+    async (status) => {
+      const f = fixture();
+      f.savedPlan();
+      f.state.snapshot!.status = status;
+      f.savedProgress();
+      await f.execute();
+      expect(deletes(f).map(({ body }) => body.get('ts'))).toEqual(['123.700']);
+      expect(f.state.state).toBe('delivered');
+    },
+  );
+
+  test('a delete that is cut off is tried again after the run is closed', async () => {
     const f = fixture();
     f.savedPlan();
-    f.state.snapshot!.status = status;
     f.savedProgress();
+    const closed: boolean[] = [];
+    f.hooks.slack = async (method) => {
+      if (method !== 'chat.delete') return slackOK({ channel: 'C1', ts: '123.789' });
+      closed.push(f.state.state === 'delivered');
+      if (closed.length === 1) throw new DOMException('too slow', 'TimeoutError');
+      return closed.length <= 3 ? json({ ok: false, error: 'internal_error' }, 500) : slackOK();
+    };
     await f.execute();
-    expect(f.slackRequests.some((request) => request.method === 'chat.delete')).toBe(false);
+    expect(closed).toEqual([false, false, false, true]);
+    expect(f.log.warn).not.toHaveBeenCalledWith('optional_progress_cleanup_unavailable');
   });
 
   test.each(['network', 'permanent'] as const)(
@@ -483,7 +506,7 @@ describe('durable Channels worker', () => {
         f.slackRequests.filter((request) => request.method === 'chat.postMessage'),
       ).toHaveLength(1);
       expect(f.slackRequests.filter((request) => request.method === 'chat.delete')).toHaveLength(
-        failure === 'network' ? 3 : 1,
+        failure === 'network' ? 6 : 1,
       );
     },
   );
