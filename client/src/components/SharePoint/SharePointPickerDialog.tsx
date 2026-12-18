@@ -160,14 +160,14 @@ export default function SharePointPickerDialog({
           <div
             ref={containerCallbackRef}
             className={cn(
-              'absolute inset-0 transition-all duration-200 motion-reduce:transition-none',
+              'transition-overlay duration-theme-normal absolute inset-0 motion-reduce:transition-none',
               !ready && 'invisible opacity-0',
             )}
           />
           <div
             aria-hidden={ready || undefined}
             className={cn(
-              'absolute inset-0 transition-all duration-200 motion-reduce:transition-none',
+              'transition-overlay duration-theme-normal absolute inset-0 motion-reduce:transition-none',
               ready && 'invisible opacity-0',
             )}
           >
