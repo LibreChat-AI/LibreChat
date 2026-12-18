@@ -1,9 +1,9 @@
 import { z } from 'zod';
 import { configureSlackAppSchema } from 'librechat-data-provider';
 import { getTenantId, tenantStorage } from '@librechat/data-schemas';
+import type { SlackWorkspace, SlackWorkspaceManifest } from 'librechat-data-provider';
 import type { SlackWorkspaceStorage } from '@librechat/data-schemas';
 import type { Request, Response, RequestHandler } from 'express';
-import type { SlackWorkspace } from 'librechat-data-provider';
 import type { SlackWorkspaceService, SlackWorkspacePrincipal } from './workspaces';
 import { SLACK_WORKSPACE_CALLBACK_PATH, missingSlackScopes, slackPublicURL } from './workspaces';
 import { setOAuthCsrfCookie, validateOAuthCsrf, validateOAuthSession } from '~/oauth/csrf';
@@ -62,7 +62,12 @@ export function createSlackWorkspaceHandlers(deps: {
     nativeSessions: boolean;
     pageSize: number;
     maxBotManagers: number;
-    setup?: { redirectUri: string; eventsBaseUrl: string; interactionsBaseUrl: string };
+    setup?: {
+      redirectUri: string;
+      eventsBaseUrl: string;
+      interactionsBaseUrl: string;
+      manifest?: SlackWorkspaceManifest;
+    };
   }>;
   canManage: (principal: SlackWorkspacePrincipal) => Promise<boolean>;
   clientBaseUrl: string;

@@ -1,7 +1,21 @@
 import { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { MutationKeys, QueryKeys, dataService } from 'librechat-data-provider';
-import { Alert, Button, OGDialog, OGDialogTemplate, SlackIcon, Spinner } from '@librechat/client';
+import {
+  Alert,
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
+  Button,
+  OGDialog,
+  OGDialogTemplate,
+  SlackIcon,
+  Spinner,
+} from '@librechat/client';
 import type { SlackWorkspace } from 'librechat-data-provider';
 import type { Tone } from './discord/Icon';
 import { watchOAuthSettlements } from '~/data-provider/PullRequest/signIn';
@@ -55,6 +69,8 @@ function OwnedWorkspaces({ principalKey }: { principalKey: string }) {
   const popupBlocked = useRef(false);
   const connectionTrigger = useRef<HTMLElement | null>(null);
   const deadline = useRef<ReturnType<typeof setTimeout>>();
+  const popupWatch = useRef<ReturnType<typeof setInterval>>();
+  const popupGrace = useRef<ReturnType<typeof setTimeout>>();
   const mounted = useRef(true);
   const refresh = useCallback(
     () =>
@@ -97,8 +113,16 @@ function OwnedWorkspaces({ principalKey }: { principalKey: string }) {
     mutationFn: (flowId: string) => dataService.cancelSlackWorkspaceInstall(flowId),
   });
 
+  const clearPopupWatch = () => {
+    clearInterval(popupWatch.current);
+    clearTimeout(popupGrace.current);
+    popupWatch.current = undefined;
+    popupGrace.current = undefined;
+  };
+
   const finish = () => {
     clearTimeout(deadline.current);
+    clearPopupWatch();
     attempt.current?.popup?.close();
     attempt.current?.retryPopup?.close();
     attempt.current = null;
@@ -107,6 +131,7 @@ function OwnedWorkspaces({ principalKey }: { principalKey: string }) {
 
   const retireAttempt = async (current: ConnectionAttempt) => {
     current.cancelling = true;
+    clearPopupWatch();
     current.popup?.close();
     clearTimeout(deadline.current);
     setConnection('cancelling');
@@ -139,6 +164,7 @@ function OwnedWorkspaces({ principalKey }: { principalKey: string }) {
       const current = attempt.current;
       if (!current?.flowId || data.flowId !== current.flowId) return;
       clearTimeout(deadline.current);
+      clearPopupWatch();
       current.flowId = undefined;
       current.popup?.close();
       if (data.outcome === 'failed') setConnection('failed');
@@ -151,6 +177,7 @@ function OwnedWorkspaces({ principalKey }: { principalKey: string }) {
     return () => {
       mounted.current = false;
       clearTimeout(deadline.current);
+      clearPopupWatch();
       stopSettlements();
       const current = attempt.current;
       attempt.current = null;
@@ -213,6 +240,32 @@ function OwnedWorkspaces({ principalKey }: { principalKey: string }) {
           void failAttempt(current);
           void refresh();
         }, result.expiresInSeconds * 1000);
+        clearPopupWatch();
+        popupWatch.current = setInterval(() => {
+          if (!mounted.current || attempt.current !== current || current.cancelling) {
+            clearPopupWatch();
+            return;
+          }
+          if (!current.popup?.closed) return;
+          clearInterval(popupWatch.current);
+          popupWatch.current = undefined;
+          // Brief grace lets an in-flight BroadcastChannel/storage settlement arrive before cancelling.
+          popupGrace.current = setTimeout(() => {
+            if (
+              !mounted.current ||
+              attempt.current !== current ||
+              current.cancelling ||
+              !current.flowId
+            )
+              return;
+            void retireAttempt(current).then((retired) => {
+              if (retired && mounted.current && attempt.current === current) {
+                finish();
+                void refresh();
+              }
+            });
+          }, 250);
+        }, 500);
         if (current.popup) current.popup.location.href = result.url;
       },
       () => {
@@ -378,7 +431,8 @@ function OwnedWorkspaces({ principalKey }: { principalKey: string }) {
         <OGDialogTemplate
           className="max-w-xl"
           title={managed?.teamName ?? ''}
-          headerClassName="text-start [overflow-wrap:anywhere]"
+          headerClassName="me-10 text-start [overflow-wrap:anywhere]"
+          showCloseButton
           showCancelButton={false}
           footerClassName="hidden"
           onCloseAutoFocus={(event) => {
@@ -449,20 +503,14 @@ function OwnedWorkspaces({ principalKey }: { principalKey: string }) {
           }
         />
       </OGDialog>
-      <OGDialog
-        triggerRef={actionRef}
+      <AlertDialog
         open={confirm !== null && first?.canManage === true}
         onOpenChange={(open) => {
           if (!open && !retire.isLoading) setConfirm(null);
         }}
       >
-        <OGDialogTemplate
-          className="max-w-md"
-          footerClassName="sm:justify-between"
-          title={localize(confirmAction)}
-          description={confirm?.teamName}
-          main={<p className="text-text-secondary text-sm">{localize(confirmLabel)}</p>}
-          cancelDisabled={retire.isLoading}
+        <AlertDialogContent
+          className="w-11/12 max-w-md"
           onCloseAutoFocus={(event) => {
             event.preventDefault();
             if (actionRef.current?.isConnected) actionRef.current.focus();
@@ -470,7 +518,24 @@ function OwnedWorkspaces({ principalKey }: { principalKey: string }) {
             else if (settingsRef.current?.isConnected) settingsRef.current.focus();
             else headingRef.current?.focus();
           }}
-          selection={
+        >
+          <AlertDialogHeader>
+            <AlertDialogTitle>{localize(confirmAction)}</AlertDialogTitle>
+            <AlertDialogDescription asChild>
+              <div className="space-y-1 text-sm">
+                {confirm?.teamName && (
+                  <p className="text-text-primary font-medium">{confirm.teamName}</p>
+                )}
+                <p className="text-text-secondary">{localize(confirmLabel)}</p>
+              </div>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel asChild className="mt-0">
+              <Button type="button" variant="outline" disabled={retire.isLoading}>
+                {localize('com_ui_cancel')}
+              </Button>
+            </AlertDialogCancel>
             <Button
               type="button"
               variant="destructive"
@@ -483,9 +548,9 @@ function OwnedWorkspaces({ principalKey }: { principalKey: string }) {
               {retire.isLoading && <Spinner className="size-4" aria-hidden="true" />}
               {localize(confirmAction)}
             </Button>
-          }
-        />
-      </OGDialog>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </>
   );
   return (

@@ -5138,6 +5138,7 @@
   "com_ui_channels_slack_bot_search": "Search bots",
   "com_ui_channels_slack_app_fallback": "Slack app ({{0}})",
   "com_ui_channels_workspace_connect_first": "No Slack bots are available.",
+  "com_ui_channels_open_slack_settings": "Open Slack settings",
   "com_ui_channels_workspace_default": "Default",
   "com_ui_channels_workspace_default_help": "Use this agent for messages to <strong>{{botName}}</strong> in <strong>{{workspaceName}}</strong>.",
   "com_ui_channels_workspace_delete_confirm": "Remove this agent connection?",

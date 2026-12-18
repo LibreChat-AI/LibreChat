@@ -4,6 +4,13 @@ import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
   Alert,
+  AlertDialog,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogTitle,
   Chip,
   SecretInput,
   labelVariants,
@@ -22,9 +29,10 @@ import type {
 import type { ReactNode, ChangeEvent } from 'react';
 import type { TranslationKeys } from '~/hooks';
 import SharedLinkCopyButton from '~/components/Conversations/ConvoOptions/SharedLinkCopyButton';
+import { ManifestView, slackCreateUrl } from '~/components/SidePanel/Agents/ChannelSetup';
+import { useAuthContext, useCopyToClipboard, useLocalize } from '~/hooks';
 import { ScrollSentinel, ErrorCard } from '~/components/ui';
 import { channelErrorLabel } from '~/utils/channelErrors';
-import { useAuthContext, useLocalize } from '~/hooks';
 import Configuration from './Configuration';
 import Loading from './Loading';
 import Entry from './Entry';
@@ -71,6 +79,7 @@ export default function Apps({
   const submission = useRef<ConfigureSlackApp | null>(null);
   const original = useRef({ name: '', clientId: '' });
   const [saved, setSaved] = useState(false);
+  const [manifestCopied, setManifestCopied] = useState(false);
   const [search, setSearch] = useState('');
   const [managing, setManaging] = useState<string | null>(null);
   const apps = useInfiniteQuery(
@@ -123,6 +132,8 @@ export default function Apps({
         form.signingSecret?.trim()),
   );
   const page = apps.data?.pages[0];
+  const manifestText = page?.setup?.manifest ? JSON.stringify(page.setup.manifest, null, 2) : '';
+  const copyManifest = useCopyToClipboard({ text: manifestText });
   const registrations =
     canManage && configured ? (apps.data?.pages.flatMap((p) => p.apps) ?? []) : [];
   const appIds = [
@@ -236,8 +247,9 @@ export default function Apps({
         <OGDialogTemplate
           className="max-w-xl"
           title={managedName}
-          headerClassName="text-start [overflow-wrap:anywhere]"
+          headerClassName="me-10 text-start [overflow-wrap:anywhere]"
           mainClassName="max-h-[65dvh] overflow-y-auto"
+          showCloseButton
           showCancelButton={false}
           footerClassName="hidden"
           onCloseAutoFocus={(event) => {
@@ -360,6 +372,7 @@ export default function Apps({
             form?.expectedRevision ? 'com_ui_slack_apps_update' : 'com_ui_slack_apps_add',
           )}
           className="max-w-md"
+          mainClassName="max-h-[65dvh] overflow-y-auto"
           cancelDisabled={save.isLoading}
           onCloseAutoFocus={(event) => {
             if (actionRef.current?.isConnected) {
@@ -369,6 +382,28 @@ export default function Apps({
           }}
           main={
             <div className="space-y-3">
+              {form && !form.expectedRevision && manifestText !== '' && (
+                <div className="space-y-2">
+                  <Button asChild variant="outline">
+                    <a
+                      href={slackCreateUrl(manifestText)}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                    >
+                      {localize('com_ui_channels_create_in_slack')}
+                      <ExternalLink className="size-4" aria-hidden="true" />
+                    </a>
+                  </Button>
+                  <ManifestView
+                    id={`${id}-manifest`}
+                    text={manifestText}
+                    copied={manifestCopied}
+                    onCopy={() => copyManifest(setManifestCopied)}
+                    defaultOpen={false}
+                    fallback
+                  />
+                </div>
+              )}
               {form && (
                 <form
                   id={`${id}-form`}
@@ -461,12 +496,18 @@ export default function Apps({
                       );
                     },
                   )}
-                  <Button asChild variant="inline-link" className="w-fit">
-                    <a href="https://api.slack.com/apps" target="_blank" rel="noopener noreferrer">
-                      {localize('com_ui_slack_apps_dashboard')}
-                      <ExternalLink className="size-3.5" aria-hidden="true" />
-                    </a>
-                  </Button>
+                  {(form.expectedRevision || manifestText === '') && (
+                    <Button asChild variant="inline-link" className="w-fit">
+                      <a
+                        href="https://api.slack.com/apps"
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        {localize('com_ui_slack_apps_dashboard')}
+                        <ExternalLink className="size-3.5" aria-hidden="true" />
+                      </a>
+                    </Button>
+                  )}
                 </form>
               )}
               {save.isError && (
@@ -477,8 +518,14 @@ export default function Apps({
             </div>
           }
           selection={
-            <Button type="submit" form={`${id}-form`} disabled={disabled || !dirty}>
-              {save.isLoading && <Spinner className="size-4" />}
+            <Button
+              type="submit"
+              variant="submit"
+              form={`${id}-form`}
+              disabled={disabled || !dirty}
+              aria-busy={save.isLoading}
+            >
+              {save.isLoading && <Spinner className="size-4" aria-hidden="true" />}
               {localize('com_ui_save')}
             </Button>
           }
@@ -529,35 +576,46 @@ export default function Apps({
         disabled={apps.isError}
         onReach={() => void apps.fetchNextPage({ cancelRefetch: false })}
       />
-      <OGDialog
+      <AlertDialog
         open={confirm !== null && canManage && configured}
-        triggerRef={actionRef}
         onOpenChange={(open) => {
           if (!open && !remove.isLoading) setConfirm(null);
         }}
       >
-        <OGDialogTemplate
-          className="max-w-md"
-          footerClassName="sm:justify-between"
-          title={localize('com_ui_slack_apps_remove_title')}
-          description={confirm?.name ? `${confirm.name} · ${confirm.appId}` : confirm?.appId}
-          cancelDisabled={remove.isLoading}
+        <AlertDialogContent
+          className="w-11/12 max-w-md"
           onCloseAutoFocus={(event) => {
             event.preventDefault();
             if (actionRef.current?.isConnected) actionRef.current.focus();
             else headingRef.current?.focus();
           }}
-          main={
-            <div className="space-y-3 text-sm">
-              <p className="text-text-secondary">{localize('com_ui_slack_apps_confirm_remove')}</p>
-              {remove.isError && (
-                <Alert variant="error">
-                  {localize(channelErrorLabel(remove.error, 'com_ui_slack_apps_remove_error'))}
-                </Alert>
-              )}
-            </div>
-          }
-          selection={
+        >
+          <AlertDialogHeader>
+            <AlertDialogTitle>{localize('com_ui_slack_apps_remove_title')}</AlertDialogTitle>
+            <AlertDialogDescription asChild>
+              <div className="space-y-1 text-sm">
+                {confirm && (
+                  <p className="text-text-primary font-medium">
+                    {confirm.name ? `${confirm.name} · ${confirm.appId}` : confirm.appId}
+                  </p>
+                )}
+                <p className="text-text-secondary">
+                  {localize('com_ui_slack_apps_confirm_remove')}
+                </p>
+              </div>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          {remove.isError && (
+            <Alert variant="error">
+              {localize(channelErrorLabel(remove.error, 'com_ui_slack_apps_remove_error'))}
+            </Alert>
+          )}
+          <AlertDialogFooter>
+            <AlertDialogCancel asChild className="mt-0">
+              <Button type="button" variant="outline" disabled={remove.isLoading}>
+                {localize('com_ui_cancel')}
+              </Button>
+            </AlertDialogCancel>
             <Button
               type="button"
               variant="destructive"
@@ -570,9 +628,9 @@ export default function Apps({
               {remove.isLoading && <Spinner className="size-4" aria-hidden="true" />}
               {localize('com_ui_slack_apps_remove')}
             </Button>
-          }
-        />
-      </OGDialog>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </section>
   );
 }
