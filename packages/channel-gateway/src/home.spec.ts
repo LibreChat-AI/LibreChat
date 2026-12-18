@@ -15,7 +15,6 @@ import { HOME_ACTION_IDS, buildAgentPickerResponse, buildAppHomeView } from './h
 import { WorkspaceClient } from './shared/client';
 import { SharedGatewayApp } from './shared/app';
 import { loadBootstrap } from './config';
-import { SlackClient } from './slack';
 import { slack } from './providers';
 
 const settings: SharedSlackGatewayBootstrap = {
@@ -169,9 +168,43 @@ describe('SharedGatewayApp App Home and /agent slash command integration', () =>
     });
 
     const switchCalls: Array<Record<string, unknown>> = [];
+    const slackCalls: Array<{
+      url: string;
+      auth: string | null;
+      body: Record<string, unknown>;
+    }> = [];
+    const parseBody = (raw: BodyInit | null | undefined): Record<string, unknown> => {
+      if (!raw) return {};
+      const text = String(raw);
+      if (text.startsWith('{')) return JSON.parse(text) as Record<string, unknown>;
+      const params = new URLSearchParams(text);
+      const out: Record<string, unknown> = {};
+      for (const [key, value] of params) {
+        if (value.startsWith('{') || value.startsWith('[')) {
+          try {
+            out[key] = JSON.parse(value);
+            continue;
+          } catch {
+            // plain string
+          }
+        }
+        out[key] = value;
+      }
+      return out;
+    };
     const transport: typeof fetch = async (input, init) => {
-      const path = new URL(String(input)).pathname;
-      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+      const url = new URL(String(input));
+      const path = url.pathname;
+      const body = parseBody(init?.body);
+      if (url.hostname === 'slack.com' || url.hostname === 'hooks.slack.com') {
+        const headers = new Headers(init?.headers);
+        slackCalls.push({
+          url: url.toString(),
+          auth: headers.get('authorization'),
+          body,
+        });
+        return json({ ok: true });
+      }
       if (path.endsWith('/service/workspaces')) return json(settings);
       if (path.endsWith('/app'))
         return json({
@@ -195,15 +228,6 @@ describe('SharedGatewayApp App Home and /agent slash command integration', () =>
       }
       throw new Error(`Unexpected path: ${path}`);
     };
-
-    const publishedViews: unknown[] = [];
-    const publishSpy = jest
-      .spyOn(SlackClient.prototype, 'publishHome')
-      .mockImplementation(async (_token, _userId, view) => {
-        publishedViews.push(view);
-      });
-    const promptsSpy = jest.spyOn(SlackClient.prototype, 'setSuggestedPrompts').mockResolvedValue();
-    const replySpy = jest.spyOn(SlackClient.prototype, 'replacePrivateReply').mockResolvedValue();
 
     const log = { info: jest.fn(), warn: jest.fn(), error: jest.fn() };
     const app = new SharedGatewayApp(
@@ -234,13 +258,16 @@ describe('SharedGatewayApp App Home and /agent slash command integration', () =>
         body: homeEvent,
       });
       expect(r1.status).toBe(200);
-      expect(publishSpy).toHaveBeenCalledWith(
-        'xoxb-workspace-token',
-        'U1',
-        expect.objectContaining({ type: 'home' }),
-        undefined,
-        expect.anything(),
-      );
+      const publishCalls = () =>
+        slackCalls.filter((call) => call.url.endsWith('/api/views.publish'));
+      expect(publishCalls()).toHaveLength(1);
+      expect(publishCalls()[0]).toMatchObject({
+        auth: 'Bearer xoxb-workspace-token',
+        body: {
+          user_id: 'U1',
+          view: expect.objectContaining({ type: 'home' }),
+        },
+      });
 
       // 2. app_home_opened (tab: messages) refreshes suggested prompts without threadTs
       const msgTabEvent = JSON.stringify({
@@ -256,11 +283,18 @@ describe('SharedGatewayApp App Home and /agent slash command integration', () =>
         body: msgTabEvent,
       });
       expect(r2.status).toBe(200);
-      expect(promptsSpy).toHaveBeenCalledWith(
-        'xoxb-workspace-token',
-        { channelId: 'D1', prompts: [{ title: 'Ask research', message: 'Ask research' }] },
-        expect.anything(),
+      const promptCalls = slackCalls.filter((call) =>
+        call.url.endsWith('/api/assistant.threads.setSuggestedPrompts'),
       );
+      expect(promptCalls).toHaveLength(1);
+      expect(promptCalls[0]).toMatchObject({
+        auth: 'Bearer xoxb-workspace-token',
+        body: {
+          channel_id: 'D1',
+          prompts: [{ title: 'Ask research', message: 'Ask research' }],
+        },
+      });
+      expect(promptCalls[0].body.thread_ts).toBeUndefined();
 
       // 3. Signed /agent Research slash command switches agent and returns ephemeral picker
       const slashBody = new URLSearchParams({
@@ -304,11 +338,14 @@ describe('SharedGatewayApp App Home and /agent slash command integration', () =>
         body: selectPayload,
       });
       expect(r4.status).toBe(200);
-      expect(replySpy).toHaveBeenCalledWith(
-        'https://hooks.slack.com/actions/T1/123/abc',
-        expect.objectContaining({ text: expect.stringContaining('Research') }),
-        expect.anything(),
+      const replyCalls = slackCalls.filter(
+        (call) => call.url === 'https://hooks.slack.com/actions/T1/123/abc',
       );
+      expect(replyCalls).toHaveLength(1);
+      expect(replyCalls[0].body).toMatchObject({
+        replace_original: true,
+        text: expect.stringContaining('Research'),
+      });
 
       // 5. App Home select button switches agent and republishes App Home with active selection
       selectedChannel = 'ch-1';
@@ -328,9 +365,8 @@ describe('SharedGatewayApp App Home and /agent slash command integration', () =>
         body: homeClick,
       });
       expect(r5.status).toBe(200);
-      expect(JSON.stringify(publishedViews[publishedViews.length - 1])).toContain(
-        'Research (Active)',
-      );
+      expect(publishCalls()).toHaveLength(2);
+      expect(JSON.stringify(publishCalls()[1].body.view)).toContain('Research (Active)');
     } finally {
       server.close();
     }
