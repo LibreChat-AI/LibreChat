@@ -351,10 +351,13 @@ describe('GET /api/messages/:conversationId/:messageId/parts/:partIndex', () => 
     const events: string[] = [];
     let release: (result: MessageValidationResult) => void = () => undefined;
     const pending = new Promise<MessageValidationResult>((resolve) => (release = resolve));
+    let begin: () => void = () => undefined;
+    const reading = new Promise<void>((resolve) => (begin = resolve));
     const server = mount(
       handler(
         (filter, select) => {
           events.push('read');
+          begin();
           return methods.getMessages(filter, select);
         },
         { validate: () => ({ conversationId, shouldFetchMessages: true, promise: pending }) },
@@ -363,7 +366,7 @@ describe('GET /api/messages/:conversationId/:messageId/parts/:partIndex', () => 
     const response = request(server)
       .get(partUrl(1))
       .then((res) => res);
-    await new Promise((resolve) => setTimeout(resolve, 50));
+    await reading;
     events.push('validated');
     release({ ok: true });
     expect((await response).status).toBe(200);
