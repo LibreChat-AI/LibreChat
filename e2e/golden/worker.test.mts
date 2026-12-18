@@ -1,5 +1,5 @@
 import { golden, setup } from './harness.mts';
-import { ask, Remote, ROUTES } from './remote.mts';
+import { ask, ENTRIES, Remote, ROUTES } from './remote.mts';
 import { BLOCKED, UNWANTED } from './config.mts';
 import { workerCases } from './worker.mts';
 import { Chat } from './chat.mts';
@@ -14,16 +14,20 @@ const chat = new Chat(harness);
 
 workerCases(harness);
 
-for (const route of ROUTES) {
-  golden(harness, `worker/blocked-memory-${route}`, async (run) => {
-    const { token } = harness.owner;
-    const body = { key: 'golden_note', value: `They like ${BLOCKED} paint` };
-    await harness.client.expect('/api/memories', { token, body });
-    const agent = await run.agent('main', { tools: ['memory'] });
-    const answer = await remote.run({ route, mode: 'stream' }, ask(route, agent, 'Hi'));
-    await harness.client.expect('/api/memories/golden_note', { method: 'DELETE', token });
-    return { answer };
-  });
+for (const { route, mode } of ENTRIES) {
+  golden(
+    harness,
+    `worker/blocked-memory-${route}${mode === 'json' ? '-json' : ''}`,
+    async (run) => {
+      const { token } = harness.owner;
+      const body = { key: 'golden_note', value: `They like ${BLOCKED} paint` };
+      await harness.client.expect('/api/memories', { token, body });
+      const agent = await run.agent('main', { tools: ['memory'] });
+      const answer = await remote.run({ route, mode }, ask(route, agent, 'Hi'));
+      await harness.client.expect('/api/memories/golden_note', { method: 'DELETE', token });
+      return { answer };
+    },
+  );
 }
 
 /** Runs `work` with a memory that was stored before its word was filtered, so saving let it in. */
