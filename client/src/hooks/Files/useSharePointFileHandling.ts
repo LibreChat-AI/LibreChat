@@ -2,7 +2,7 @@ import { useCallback } from 'react';
 import type { EModelEndpoint } from 'librechat-data-provider';
 import type { SharePointFile } from '~/data-provider/Files/sharepoint';
 import type { FileHandlingState } from './useFileHandling';
-import { GENERIC_MIME_TYPE, getMimeTypeFromFileName } from '~/data-provider/Files/sharepoint';
+import { GENERIC_MIME_TYPE, resolveSharePointContentType } from '~/data-provider/Files/sharepoint';
 import useFileHandling, { useFileHandlingNoChatContext } from './useFileHandling';
 import useSharePointDownload from './useSharePointDownload';
 
@@ -24,9 +24,10 @@ type FileHandling = Pick<
   'holdFiles' | 'captureUploadLifecycle'
 >;
 
-/** An image's chip is a plain tile until its bytes arrive and it can show a thumbnail. */
+/** The type the download will settle on, so the chip keeps its icon; an image's chip is a plain
+ * tile until its bytes arrive and it can show a thumbnail. */
 const heldType = (name: string) => {
-  const type = getMimeTypeFromFileName(name);
+  const type = resolveSharePointContentType(null, name);
   return type.startsWith('image/') ? GENERIC_MIME_TYPE : type;
 };
 
