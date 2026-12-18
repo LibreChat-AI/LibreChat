@@ -6023,5 +6023,8 @@
   "com_ui_slack_agent_hidden": "Agent you can't view",
   "com_ui_slack_channel_unnamed": "Channel the bot can't read ({{0}})",
   "com_ui_slack_dm_route": "Direct message ({{0}})",
-  "com_ui_slack_no_agents": "Connect an agent to this workspace to route channels."
+  "com_ui_slack_no_agents": "Connect an agent to this workspace to route channels.",
+  "com_ui_slack": "Slack",
+  "com_ui_slack_origin_named": "Slack · #{{0}}",
+  "com_ui_open_in_slack": "Open in Slack"
 }

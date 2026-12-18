@@ -34,6 +34,7 @@ import ProjectBadge from './ProjectBadge';
 import ConvoActions from './ConvoActions';
 import UnpinButton from './UnpinButton';
 import RenameForm from './RenameForm';
+import SlackMark from './SlackMark';
 import ConvoLink from './ConvoLink';
 import store from '~/store';
 
@@ -88,6 +89,7 @@ function Conversation({
   const isSharedBadgeVisible = conversation.isShared === true && sharedLinksEnabled;
   const projectLabelId = useId();
   const pullRequestLabelId = useId();
+  const slackLabelId = useId();
   /** The mark owns the description text; the row points at it only while it is in the page. */
   const [pullRequestDescribed, setPullRequestDescribed] = useState(false);
   const showPullRequest =
@@ -482,9 +484,15 @@ function Conversation({
           isSmallScreen={isSmallScreen}
           localize={localize}
           keyShortcuts={keyShortcuts}
+          caption={
+            workspace && conversation.channel ? (
+              <SlackMark channel={conversation.channel} labelId={slackLabelId} caption />
+            ) : undefined
+          }
           describedBy={
             [
               projectBadgeProjectId ? projectLabelId : null,
+              conversation.channel ? slackLabelId : null,
               showPullRequest && pullRequestDescribed ? pullRequestLabelId : null,
             ]
               .filter(Boolean)
@@ -543,6 +551,11 @@ function Conversation({
       )}
       {workspace && leading}
       {!workspace && sharedBadge}
+      {!workspace && conversation.channel && (
+        <span className="me-1 flex shrink-0 items-center">
+          <SlackMark channel={conversation.channel} labelId={slackLabelId} />
+        </span>
+      )}
       {conversation.pinned === true && !workspace && (
         <UnpinButton {...unpinProps} className="me-1" />
       )}
