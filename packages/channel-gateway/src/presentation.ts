@@ -475,6 +475,24 @@ export function richBlockCount(block: NativeBlock): number {
   return 1;
 }
 
+/** How a formatted view begins in an answer. */
+export const presentationFence = '```librechat-presentation';
+
+/** A stopped answer without the formatted view it had begun; a view cut short is only raw JSON. */
+export function withoutOpenPresentation(value: string): string {
+  const start = value.lastIndexOf(presentationFence);
+  if (
+    start >= 0 &&
+    (start === 0 || value[start - 1] === '\n') &&
+    !/\n```[ \t]*(\r?\n|$)/.test(value.slice(start))
+  )
+    return value.slice(0, start).trimEnd();
+  const line = value.slice(value.lastIndexOf('\n') + 1);
+  return line.length > 3 && presentationFence.startsWith(line)
+    ? value.slice(0, value.length - line.length).trimEnd()
+    : value;
+}
+
 /** An explicit final top-level fence is the only presentation entry point; quoted examples are ordinary text. */
 export function parsePresentation(
   value: string,
