@@ -10,6 +10,7 @@ import type {
   SkillLearningHoldReason,
 } from 'librechat-data-provider';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { isDuplicateKeyError } from './errors';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -176,9 +177,17 @@ export async function withSkillRevision<R extends SkillWriteOutcome>(
     }
   };
 
-  // An error can mean a lost acknowledgement. Keep the pre-image for recovery if the
-  // attempt landed. Otherwise its pending row expires without entering history.
-  const outcome = await write(attemptId);
+  let outcome: R;
+  try {
+    outcome = await write(attemptId);
+  } catch (error) {
+    // A duplicate name proves the write failed. A lost acknowledgement does not, so
+    // leave uncertain attempts for recovery or expiry.
+    if (isDuplicateKeyError(error)) {
+      await discard();
+    }
+    throw error;
+  }
   if (outcome.status !== 'updated') {
     await discard();
     return outcome;
