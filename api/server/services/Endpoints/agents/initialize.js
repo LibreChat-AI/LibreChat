@@ -22,7 +22,7 @@ const {
   createWorkspaceAttachmentPrimer,
   createGeneratedFileQueue,
   validateAgentModel,
-  requestScope,
+  requestRun,
   extractManualSkills,
   GenerationJobManager,
   getCustomEndpointConfig,
@@ -274,7 +274,7 @@ const initializeClientWithProvider = async ({
   if (!endpointOption) {
     throw new Error('Endpoint option not provided');
   }
-  requestScope(req);
+  const { streamId } = requestRun(req);
   const appConfig = req.config;
   const completionWakeupsEnabled = backgroundCompletionWakeupsEnabled(
     appConfig?.endpoints?.[EModelEndpoint.agents],
@@ -295,12 +295,6 @@ const initializeClientWithProvider = async ({
     loadConversation: (conversationId) => db.getConvo(req.user.id, conversationId),
   });
   const startupTelemetry = getAgentStartupTelemetry(req);
-
-  /** Setup sends its events to the run's stream; without one they would have nowhere to go. */
-  const streamId = readChatTurnState(req).streamId;
-  if (!streamId) {
-    throw new Error('A chat run needs its stream before setup');
-  }
 
   /** @type {Array<UsageMetadata>} */
   const collectedUsage = [];
