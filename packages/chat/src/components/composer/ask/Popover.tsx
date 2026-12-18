@@ -26,6 +26,8 @@ export interface AskAnswerView {
   locked: boolean;
   /** The last answer failed; the question stays answerable. */
   errored: boolean;
+  /** Whether it failed because the user's balance is empty. */
+  exhausted?: boolean;
   canSubmit: boolean;
   toggleChecked: (index: number) => void;
   /** Submits the checked options, folding in any free-form text. */
@@ -102,6 +104,7 @@ function QuestionPanel({
     multiSelect,
     locked,
     errored,
+    exhausted,
     toggleChecked,
     canSubmit,
     submit,
@@ -181,7 +184,7 @@ function QuestionPanel({
             className="text-text-warning flex shrink-0 items-center gap-1.5 px-2 pt-1 text-xs"
           >
             <TriangleAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
-            {localize('com_ui_ask_answer_error')}
+            {localize(exhausted ? 'com_error_token_balance_hidden' : 'com_ui_ask_answer_error')}
           </div>
         )}
         <div className="flex shrink-0 items-center justify-between gap-2 p-2">
