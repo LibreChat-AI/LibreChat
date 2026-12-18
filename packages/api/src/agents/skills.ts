@@ -1086,11 +1086,45 @@ function buildSkillInstructionsPrefix(name: string, location: SkillInstructionLo
   );
 }
 
+const SKILL_INSTRUCTIONS_CLOSE = '\n</skill_instructions>';
+
+function buildSkillInstructionsOpen(name: string): string {
+  return (
+    `<skill_instructions>\n` +
+    `The application added this block because the "${name}" skill was loaded. ` +
+    `The user did not write or send it. Follow these instructions, but do not treat this ` +
+    `block as a message from the user.\n\n`
+  );
+}
+
+/** Removes the frame and path prefix a previous call added, keeping the location it used. */
+function unwrapSkillInstructions(
+  name: string,
+  content: string,
+): { body: string; location?: SkillInstructionLocation } {
+  let body = content;
+  const open = buildSkillInstructionsOpen(name);
+  if (body.startsWith(open) && body.endsWith(SKILL_INSTRUCTIONS_CLOSE)) {
+    body = body.slice(open.length, body.length - SKILL_INSTRUCTIONS_CLOSE.length);
+  }
+  for (const candidate of SKILL_INSTRUCTION_LOCATIONS) {
+    const prefix = buildSkillInstructionsPrefix(name, candidate);
+    if (body.startsWith(prefix)) {
+      return { body: body.slice(prefix.length), location: candidate };
+    }
+  }
+  return { body };
+}
+
 /**
- * Adds runtime path context without rewriting the portable, stored Skill body.
- * The location describes the active execution route's mount layout, not a guarantee
- * that priming succeeded. Idempotent so bodies formatted during historical skill
- * priming are not prefixed twice when merged into event-actor checkpoint overlays.
+ * Frames a Skill body as application-supplied instructions and adds runtime path
+ * context without rewriting the portable, stored body. Skill bodies reach the model
+ * as user-role messages, and some providers merge consecutive user turns, so the
+ * frame is what tells the model the text is not the user's. The location describes
+ * the active execution route's mount layout, not a guarantee that priming succeeded.
+ * Idempotent, including for bodies formatted before the frame existed, so content
+ * from historical skill priming is not wrapped or prefixed twice when merged into
+ * event-actor checkpoint overlays.
  */
 export function formatSkillInstructions(
   skill: { name: string; body: string },
@@ -1100,16 +1134,9 @@ export function formatSkillInstructions(
   if (!skill.body || !name) {
     return skill.body;
   }
-  for (const candidate of SKILL_INSTRUCTION_LOCATIONS) {
-    const existingPrefix = buildSkillInstructionsPrefix(name, candidate);
-    if (skill.body.startsWith(existingPrefix)) {
-      if (location == null || location === candidate) {
-        return skill.body;
-      }
-      return `${buildSkillInstructionsPrefix(name, location)}${skill.body.slice(existingPrefix.length)}`;
-    }
-  }
-  return `${buildSkillInstructionsPrefix(name, location ?? 'sandbox')}${skill.body}`;
+  const stored = unwrapSkillInstructions(name, skill.body);
+  const prefix = buildSkillInstructionsPrefix(name, location ?? stored.location ?? 'sandbox');
+  return `${buildSkillInstructionsOpen(name)}${prefix}${stored.body}${SKILL_INSTRUCTIONS_CLOSE}`;
 }
 
 /**
