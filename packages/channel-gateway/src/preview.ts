@@ -129,10 +129,10 @@ export interface PreviewStream {
   taskDisplayMode?: 'timeline' | 'plan';
   /** Last confirmed task status sent to this stream, keyed by task id. */
   tasks?: Map<string, ChannelRunTaskStatus>;
-  /** Sanitized task titles sent to this stream, keyed by task id. */
-  taskTitles?: Map<string, string>;
   /** Whether an initial `plan_update` chunk was already sent on this stream. */
   planAnnounced?: boolean;
+  /** Terminal tool-call outcomes reported when the response finished, before planning overwrites the view. */
+  terminalTasks?: ChannelRunLiveTask[];
 }
 
 /** What a run's status message shows since its last recorded text, and when it was last updated. */

@@ -3,6 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { CHANNEL_PREVIEW_RENDERER } from 'librechat-data-provider';
 import type {
   ChannelDeliveryReceipt,
+  ChannelRunTaskStatus,
   ChannelRunActivity,
   ChannelDeliveryPart,
   ChannelRunPreview,
@@ -44,6 +45,7 @@ const fallbackStreamErrors = new Set([
   'unknown_method',
   'method_not_supported_for_channel_type',
 ]);
+const MAX_FINALIZE_NEW_TASKS = 20;
 class YieldRun extends Error {}
 
 export function terminalSnapshot(run: ChannelRunView): boolean {
@@ -465,6 +467,10 @@ export class ChannelWorker {
       assertView(run, fence, this.config.CHANNEL_ID);
       if (grant && run.snapshot?.responseId && run.snapshot.responseId !== grant.responseId)
         throw new Error('Response projection changed');
+      if (run.tasks?.length) {
+        const stream = this.previews.stream(run.runId, Date.now());
+        if (stream) stream.terminalTasks = run.tasks;
+      }
       if (run.plan) break;
       run = await syncProgress(run);
       if (
@@ -605,6 +611,11 @@ export class ChannelWorker {
                 const current = this.previews.stream(run.runId, Date.now());
                 if (current?.key === inPlace.key) current.closed = true;
               } else {
+                if (
+                  inPlace.chunks?.length &&
+                  (error.platform === 'invalid_arguments' || error.platform === 'invalid_arg_name')
+                )
+                  this.previews.refuseChunks(run.admission.actor.teamId, Date.now());
                 await this.stopPreview(run, bundle, signal);
               }
               result = await this.slack.deliverPart(token, { ...address(run), ...message }, signal);
@@ -755,10 +766,8 @@ export class ChannelWorker {
                 signal,
               );
               stream.tasks ??= new Map();
-              stream.taskTitles ??= new Map();
               for (const item of taskUpdates.updates) {
                 stream.tasks.set(item.id, item.status);
-                stream.taskTitles.set(item.id, item.title);
               }
               if (taskUpdates.planAdded) stream.planAnnounced = true;
             } catch (chunkError) {
@@ -929,7 +938,6 @@ export class ChannelWorker {
     }
     if (started && receipt.externalMessageKey) {
       const sentTasks = new Map(initialTasks?.updates.map((u) => [u.id, u.status]) ?? []);
-      const taskTitles = new Map(initialTasks?.updates.map((u) => [u.id, u.title]) ?? []);
       this.previews.keep(run.runId, {
         key: receipt.externalMessageKey,
         channel: started.channel,
@@ -942,7 +950,6 @@ export class ChannelWorker {
           ? {
               taskDisplayMode: taskMode,
               tasks: sentTasks,
-              taskTitles,
               planAnnounced: initialTasks?.planAdded ?? false,
             }
           : {}),
@@ -990,17 +997,20 @@ export class ChannelWorker {
     const finalized = streamFinalization(run, parts, stream.shown, renderer);
     if (!finalized) return null;
     const closingTasks: SlackStreamChunk[] = [];
-    if (stream.taskDisplayMode && stream.tasks) {
-      for (const [id, status] of stream.tasks) {
-        if (status === 'in_progress') {
-          closingTasks.push({
-            type: 'task_update',
-            id,
-            title: stream.taskTitles?.get(id) ?? id,
-            status: 'complete',
-          });
-        }
-      }
+    if (stream.taskDisplayMode && stream.terminalTasks?.length) {
+      const sent = stream.tasks ?? new Map<string, ChannelRunTaskStatus>();
+      const unseen = stream.terminalTasks.filter((task) => !sent.has(task.id));
+      const keptUnseen = new Set(unseen.slice(-MAX_FINALIZE_NEW_TASKS).map((task) => task.id));
+      const relevant = stream.terminalTasks.filter(
+        (task) => sent.has(task.id) || keptUnseen.has(task.id),
+      );
+      const terminal = buildTaskChunks(
+        relevant,
+        sent,
+        stream.taskDisplayMode,
+        stream.planAnnounced === true,
+      );
+      closingTasks.push(...terminal.chunks);
     }
     const chunks = closingTasks.length
       ? [

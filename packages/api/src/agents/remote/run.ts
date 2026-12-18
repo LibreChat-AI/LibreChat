@@ -314,7 +314,17 @@ function collectAnswer(handlers: RunParams['customHandlers'], preview?: AnswerPr
           let updated = false;
           const stamp = (part: (typeof contentParts)[number]) => {
             if (part?.type === ContentTypes.TOOL_CALL && part.tool_call != null) {
-              (part.tool_call as { runStepStatus?: string }).runStepStatus = closed.status;
+              const tc = part.tool_call as {
+                output?: unknown;
+                progress?: unknown;
+                runStepStatus?: string;
+              };
+              if (
+                (closed.status === 'failed' || closed.status === 'cancelled') &&
+                (tc.output != null || tc.progress === 1)
+              )
+                return;
+              tc.runStepStatus = closed.status;
               updated = true;
             }
           };

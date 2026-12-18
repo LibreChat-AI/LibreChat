@@ -840,6 +840,7 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
       );
       const view = await presentRun(channel, run);
       if (result.live && run.state === 'executing' && !run.plan) view.live = result.live;
+      if (result.tasks?.length && !run.plan) view.tasks = result.tasks;
       res.json(view);
     }),
     plan: guarded(async (req, res, channel) => {

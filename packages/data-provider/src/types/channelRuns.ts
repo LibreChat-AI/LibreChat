@@ -207,6 +207,8 @@ export interface ChannelRunView {
   conversationUrl?: string;
   /** The answer so far while the run works; never stored with the run. */
   live?: ChannelRunLive;
+  /** Terminal tool-step outcomes from the final response; never stored with the run. */
+  tasks?: ChannelRunLiveTask[];
 }
 
 /** What an agent is doing while it works; never what it thinks or raw tool arguments. */

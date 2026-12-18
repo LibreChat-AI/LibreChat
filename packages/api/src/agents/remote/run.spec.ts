@@ -438,12 +438,20 @@ describe('createRemoteRun', () => {
       { id: 'tc-1', name: 'query_logs', status: 'in_progress' },
       { id: 'tc-2', name: 'fetch_metrics', status: 'in_progress' },
     ]);
+    customHandlers?.[GraphEvents.ON_RUN_STEP_COMPLETED]?.handle(GraphEvents.ON_RUN_STEP_COMPLETED, {
+      result: {
+        id: 'step-tool-1',
+        index: 0,
+        type: 'tool_call',
+        tool_call: { id: 'tc-1', name: 'query_logs', args: '{}', output: 'ok', progress: 1 },
+      },
+    } as never);
     customHandlers?.[GraphEvents.ON_RUN_STEP_CLOSED]?.handle(GraphEvents.ON_RUN_STEP_CLOSED, {
       id: 'step-tool-1',
       status: 'failed',
     } as never);
     expect(snapshots[snapshots.length - 1]).toEqual([
-      { id: 'tc-1', name: 'query_logs', status: 'error' },
+      { id: 'tc-1', name: 'query_logs', status: 'complete' },
       { id: 'tc-2', name: 'fetch_metrics', status: 'error' },
     ]);
   });

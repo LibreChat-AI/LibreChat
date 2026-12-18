@@ -1,14 +1,20 @@
 import { logger } from '@librechat/data-schemas';
+import { isFailedToolOutput } from 'librechat-data-provider';
 import type {
   ChannelRunRecord,
   ChannelRunStorage,
   ResponseStorage,
   ResponseOwner,
 } from '@librechat/data-schemas';
-import type { ChannelRunSnapshot, ChannelRunLive } from 'librechat-data-provider';
+import type {
+  ChannelRunSnapshot,
+  ChannelRunLiveTask,
+  ChannelRunLive,
+} from 'librechat-data-provider';
+import type { FunctionCallOutputItem, Response } from '~/agents/responses/types';
 import type { BackgroundResponseResult } from '~/agents/responses/background';
-import type { Response } from '~/agents/responses/types';
 import type { GenerationJobMetadata } from '~/types';
+import { sanitizePreviewTaskIdentity } from '~/agents/remote/preview';
 import { responseOutputText } from '~/agents/responses/segments';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { ownsGeneration } from '~/stream/metadata';
@@ -28,6 +34,8 @@ export interface ChannelResponseProjection {
   generationCreatedAt?: number;
   /** The answer so far while the response runs; for the gateway only, never stored. */
   live?: ChannelRunLive;
+  /** Terminal tool-call outcomes projected from response.output; for the gateway only, never stored. */
+  tasks?: ChannelRunLiveTask[];
 }
 
 export interface ChannelResponseProjectionDependencies {
@@ -115,6 +123,30 @@ function snapshotStatus(response: Response): ChannelRunSnapshot['status'] {
   }
 }
 
+/** Projects terminal tool-call outcomes from `response.output` without reading the job store. */
+function responseTasks(response: Response): ChannelRunLiveTask[] {
+  const outputs = new Map<string, FunctionCallOutputItem>();
+  for (const item of response.output) {
+    if (item.type === 'function_call_output') outputs.set(item.call_id, item);
+  }
+  const tasks: ChannelRunLiveTask[] = [];
+  let index = 0;
+  for (const item of response.output) {
+    if (item.type !== 'function_call') continue;
+    index++;
+    const identity = sanitizePreviewTaskIdentity(item.call_id, item.name, index);
+    if (!identity) continue;
+    const result = outputs.get(item.call_id);
+    const succeeded =
+      result != null &&
+      item.status === 'completed' &&
+      result.status === 'completed' &&
+      !isFailedToolOutput(result.output);
+    tasks.push({ ...identity, status: succeeded ? 'complete' : 'error' });
+  }
+  return tasks;
+}
+
 /** Delivery projection only: never starts an Agent, rebuilds a transcript or infers completion. */
 export function createChannelResponseProjection(deps: ChannelResponseProjectionDependencies) {
   /** What the run does and has written, only from its own recorded generation and for its owner. */
@@ -187,9 +219,11 @@ export function createChannelResponseProjection(deps: ChannelResponseProjectionD
       status === 'running' && !run.cancellationRequested
         ? await live(response.id, owner, stored.generationCreatedAt)
         : undefined;
+    const tasks = terminal ? responseTasks(response) : undefined;
     return {
       generationCreatedAt: stored.generationCreatedAt,
       ...(preview ? { live: preview } : {}),
+      ...(tasks?.length ? { tasks } : {}),
       snapshot: {
         responseId: response.id,
         status,
