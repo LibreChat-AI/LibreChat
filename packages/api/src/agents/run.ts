@@ -95,6 +95,7 @@ import type { RunFileSession } from './files/session';
 import type { SessionTools } from './sessions/tools';
 import type { PromptClock } from './contextUpdates';
 import type { SdkAgentRuntimeLoader } from './sdk';
+import type { AgentUsage } from '~/insights/runs';
 import type { RunFadingTiers } from './fading';
 import type { ServerRequest } from '~/types';
 import type * as t from '~/types';
@@ -198,6 +199,7 @@ import { buildEffectiveToolApprovalPolicy } from '~/agents/hitl/allow';
 import { supportsQueuedCompaction } from '~/agents/queuedCompaction';
 import { prepareQueuedCodeFileContext } from '~/files/code/queued';
 import { getProviderConfig } from '~/endpoints/config/providers';
+import { processAssistantStream } from '~/protection/assistant';
 import { createSafeUser, createSafeAgent } from '~/utils/env';
 import { shareDeferredDefinitions } from '~/agents/deferral';
 import { buildToolApprovalHooks } from '~/agents/hitl/hooks';
@@ -1977,7 +1979,8 @@ type RunModelCallback =
     }
   | ModelBoundChatModelCallback
   | ModelErrorTrackerCallback
-  | OverflowSignalCallback;
+  | OverflowSignalCallback
+  | NonNullable<ReturnType<AgentUsage['callback']>>;
 
 /**
  * Installs run-stable callbacks on the model client itself. Subagent child
@@ -2753,7 +2756,21 @@ function resolveRunTraceContext({
   };
 }
 
+export async function processAgentStream(
+  usage: AgentUsage | undefined,
+  ...args: Parameters<typeof processAssistantStream>
+): Promise<void> {
+  let failed = true;
+  try {
+    await processAssistantStream(...args);
+    failed = false;
+  } finally {
+    usage?.finish(failed);
+  }
+}
+
 export async function createRun({
+  agentUsage,
   runId,
   signal,
   conversationId,
@@ -2887,6 +2904,7 @@ export async function createRun({
   initialSummary?: { text: string; tokenCount: number };
   /** Model callbacks inherited by root, summary, fallback, and subagent clients. */
   modelCallbacks?: readonly RunModelCallback[];
+  agentUsage?: AgentUsage;
   /** Caller-executed tools must never run eagerly before handoff is decided. */
   clientToolNames?: ReadonlySet<string>;
   /** Calibration ratio from previous run's contextMeta, seeds the pruner EMA */
@@ -3348,6 +3366,10 @@ export async function createRun({
       modelParameters ?? {},
       'streamUsage',
     );
+    const observer =
+      !registration && !summarizeOnly && messages?.length
+        ? agentUsage?.callback(agent.id, isSubagent)
+        : undefined;
     const llmConfig = withModelCallbacks(
       Object.assign(
         {
@@ -3357,7 +3379,7 @@ export async function createRun({
         },
         modelParameters,
       ) as t.RunLLMConfig,
-      agentCallbacks,
+      observer ? [...(agentCallbacks ?? []), observer] : agentCallbacks,
     );
     /**
      * The cache partition identity, taken from the authenticated user of this run rather than
@@ -4148,6 +4170,14 @@ export async function createRun({
     };
   }
 
+  if (agentUsage && !summarizeOnly && messages?.length) {
+    runHandlers = {
+      ...runHandlers,
+      [GraphEvents.ON_SUBAGENT_UPDATE]: agentUsage.children(
+        runHandlers?.[GraphEvents.ON_SUBAGENT_UPDATE],
+      ),
+    };
+  }
   if (protection != null) {
     runHandlers = {
       ...runHandlers,
@@ -4318,6 +4348,7 @@ export async function createRun({
         registration,
         config: runConfig,
         loadModule: loadSdkRuntime,
+        onStart: !summarizeOnly && messages?.length ? agentUsage?.sdk : undefined,
         modelHost: sdkModelHost,
         files: sdkFiles,
         resumeState: sdkResumeState,

@@ -2,9 +2,12 @@ import { logger } from '@librechat/data-schemas';
 import type { createMethods } from '@librechat/data-schemas';
 import type { ServerRequest } from '~/types';
 
+import { createAgentUsage } from './runs';
+
 export type UsageWriter = ReturnType<typeof createMethods>['recordItemUsage'];
 
 export type TurnUsage = {
+  agents: ReturnType<typeof createAgentUsage>;
   skill(id: string): void;
   prompt(id: string): void;
   mcp(id: string, failed: boolean): void;
@@ -39,7 +42,7 @@ export function createTurnUsage({
 
   const tenantId = user?.tenantId;
   const skills = new Set<string>();
-  const record = (kind: 'skill' | 'prompt' | 'mcp', itemId: string, failed = false) => {
+  const record = (kind: 'agent' | 'skill' | 'prompt' | 'mcp', itemId: string, failed = false) => {
     const at = new Date();
     setImmediate(() => {
       void Promise.resolve()
@@ -49,6 +52,7 @@ export function createTurnUsage({
   };
 
   return {
+    agents: createAgentUsage((id, failed) => record('agent', id, failed)),
     skill(id) {
       if (!skills.has(id)) {
         skills.add(id);
