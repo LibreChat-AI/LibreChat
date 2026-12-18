@@ -6010,5 +6010,17 @@
   "com_ui_slack_apps_remove_title": "Remove Slack app?",
   "com_ui_slack_apps_confirm_remove": "Removes the saved credentials. The app stays in Slack.",
   "com_ui_slack_apps_remove_error": "Could not remove the Slack app. Try again.",
-  "com_ui_slack_apps_remove_in_use": "A workspace still uses this app. Disconnect it first."
+  "com_ui_slack_apps_remove_in_use": "A workspace still uses this app. Disconnect it first.",
+  "com_ui_slack_routing": "Routing",
+  "com_ui_slack_dms_mentions": "DMs and mentions",
+  "com_ui_slack_add_channel": "Add channel",
+  "com_ui_slack_choose_agent": "Choose agent",
+  "com_ui_slack_search_channels": "Search channels",
+  "com_ui_slack_routed": "Routed",
+  "com_ui_slack_channels_truncated": "Not listed? Paste the channel's link.",
+  "com_ui_slack_route_error": "Couldn't update routing. Try again.",
+  "com_ui_slack_route_agent_named": "Agent for {{0}}",
+  "com_ui_slack_agent_hidden": "Agent you can't view",
+  "com_ui_slack_channel_unnamed": "Channel the bot can't read",
+  "com_ui_slack_no_agents": "Connect an agent to this workspace to route channels."
 }
