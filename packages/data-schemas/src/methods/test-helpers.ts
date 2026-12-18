@@ -98,6 +98,7 @@ export async function overtaken<T>(
   let phase: 'before' | 'during' | 'after' = 'before';
   let count = 0;
   let done = 0;
+  let happened: Promise<unknown> | undefined;
   const halt = () => {
     if (phase === 'after' && done >= last) throw new Error('Server stopped');
   };
@@ -106,7 +107,8 @@ export async function overtaken<T>(
       halt();
       if (phase !== 'before' || ++count !== index) return;
       phase = 'during';
-      await event();
+      happened = event();
+      await happened;
       phase = 'after';
     },
     after: ({ name }: DatabaseWrite) => {
@@ -120,6 +122,9 @@ export async function overtaken<T>(
     (error: Error) => ({ error: error.message }),
   );
   restore();
+  // The work can end while the event still runs: a read beside the one it interrupted may fail
+  // first and end a `Promise.all`. Its error, if any, has already reached that interrupted call.
+  await happened?.catch(() => undefined);
   return { ran: count >= index, stopped: done >= last, outcome };
 }
 

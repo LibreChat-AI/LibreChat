@@ -1,5 +1,8 @@
+import { FileSources, EImageOutputType } from 'librechat-data-provider';
+import type { AppConfig } from '@librechat/data-schemas';
 import type { TurnCaller, TurnSource, TurnScope } from './scope';
-import type { ServerRequest } from '~/types/http';
+import type { ServerRequest, RequestUser } from '~/types/http';
+import { requestScope, createTurnScope } from './scope';
 
 /** Types only: `tsc` checks this file, and an expected error that is missing fails it. */
 describe('the scope of a chat turn', () => {
@@ -41,5 +44,43 @@ describe('the scope of a chat turn', () => {
       setup(source);
     };
     expect(caller).toBeInstanceOf(Function);
+  });
+});
+
+const user: RequestUser = {
+  _id: 'user-1',
+  id: 'user-1',
+  email: 'user@example.test',
+  emailVerified: true,
+  provider: 'local',
+};
+const config: AppConfig = {
+  config: {},
+  fileStrategy: FileSources.local,
+  imageOutputType: EImageOutputType.PNG,
+};
+
+describe('requestScope', () => {
+  it('is the request itself', () => {
+    const req: TurnSource = { user, config, body: {} };
+    expect(requestScope(req)).toBe(req);
+  });
+
+  it.each([
+    ['user', { config, body: {} }],
+    ['config', { user, body: {} }],
+  ])('refuses a request without its %s', (_missing, req: TurnSource) => {
+    expect(() => requestScope(req)).toThrow('signed-in user and the loaded config');
+  });
+});
+
+describe('createTurnScope', () => {
+  it('makes a new object with its own body', () => {
+    const facts: TurnScope = { user, config, body: { conversationId: 'convo' } };
+    const scope = createTurnScope(facts);
+
+    expect(scope).not.toBe(facts);
+    expect(scope.body).not.toBe(facts.body);
+    expect(scope).toEqual(facts);
   });
 });

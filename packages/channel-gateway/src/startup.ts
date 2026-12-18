@@ -1,3 +1,4 @@
+import type { Logger } from './types';
 import { GatewayStartupError } from './config';
 import { ServiceError } from './transport';
 import { recoveryEvent } from './worker';
@@ -47,6 +48,18 @@ export async function reach<T>(call: Promise<T>): Promise<T> {
       ['LIBRECHAT_INTERNAL_URL'],
       systemCode(error.cause),
     );
+  }
+}
+
+/**
+ * Tells LibreChat that this gateway started, for the connection's admin page. A LibreChat older than
+ * this report answers 404; the gateway runs on either way and only notes that it went unrecorded.
+ */
+export async function reportStart(started: () => Promise<void>, logger: Logger): Promise<void> {
+  try {
+    await started();
+  } catch {
+    logger.warn('channel_gateway_start_unrecorded');
   }
 }
 

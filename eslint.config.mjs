@@ -25,6 +25,15 @@ const compat = new FlatCompat({
   allConfig: js.configs.all,
 });
 
+/** Mongoose 9 warns on every query that passes these; `returnDocument` says the same thing. */
+const deprecatedQueryOptions = [
+  {
+    selector: 'Property[key.name=/^(new|returnOriginal)$/][value.raw=/^(true|false)$/]',
+    message:
+      "Use returnDocument: 'after' (or 'before') instead of the deprecated new/returnOriginal query option.",
+  },
+];
+
 const tenantModelRestrictions = [
   {
     selector: "CallExpression[callee.property.name='bulkSave']",
@@ -661,7 +670,7 @@ export default [
     files: ['packages/data-schemas/**/*.ts', 'packages/api/**/*.{ts,js}', 'api/**/*.{ts,js}'],
     ignores: ['**/*.spec.{ts,js}', '**/*.test.{ts,js}'],
     rules: {
-      'no-restricted-syntax': ['error', ...tenantModelRestrictions],
+      'no-restricted-syntax': ['error', ...tenantModelRestrictions, ...deprecatedQueryOptions],
     },
   },
   {
@@ -678,6 +687,7 @@ export default [
             'Run an envelope with createRemoteAgentExecutor() instead of building a run in the controller.',
         },
         ...tenantModelRestrictions,
+        ...deprecatedQueryOptions,
       ],
     },
   },
@@ -701,6 +711,7 @@ export default [
             'Avoid Model.collection.* — raw driver calls bypass all Mongoose middleware including tenant isolation. Use Mongoose model methods or tenantSafeBulkWrite() instead.',
         },
         ...tenantModelRestrictions,
+        ...deprecatedQueryOptions,
       ],
     },
   },

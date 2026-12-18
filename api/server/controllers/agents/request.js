@@ -126,6 +126,7 @@ const {
   readChatTurnState,
   updateChatTurnState,
   isConcurrencyExempt,
+  bindViolationReporter,
 } = require('@librechat/api');
 const { disposeClient } = require('~/server/cleanup');
 const {
@@ -2315,6 +2316,7 @@ async function continueRequest({
     const result = await initializeClient({
       req,
       res,
+      reportViolation: bindViolationReporter(req, res, logViolation),
       endpointOption,
       executionContext,
       // Use the job's abort controller signal - allows abort via GenerationJobManager.abortJob()

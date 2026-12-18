@@ -98,7 +98,7 @@ export async function joinResponseScope(
       .findOneAndUpdate(
         { ...filter, ...guard },
         { $inc: { revision: 1 }, ...(deadline ? { $min: { expiredAt: deadline } } : {}) },
-        { new: true, session },
+        { returnDocument: 'after', session },
       )
       .lean();
     if (!scope && guard.revision !== undefined) continue;

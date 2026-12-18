@@ -335,7 +335,7 @@ async function admitInTransaction(input: ChannelRunEnrollment): Promise<void> {
     const lane = await mongoose.models.ChannelLane.findOneAndUpdate(
       { tenantId, laneId },
       { $inc: { nextSequence: 1 }, $setOnInsert: { channelId, userId: input.principal.userId } },
-      { upsert: true, new: true, session },
+      { upsert: true, returnDocument: 'after', session },
     );
     const row = {
       ...input,
@@ -375,7 +375,7 @@ async function claimInTransaction(): Promise<ChannelRunRecord | null> {
         .findOneAndUpdate(
           { tenantId, runId, leaseEpoch },
           { $set: { leaseOwner: 'old', leaseExpiresAt: clock + LEASE }, $inc: { leaseEpoch: 1 } },
-          { new: true, session },
+          { returnDocument: 'after', session },
         )
         .lean();
     }

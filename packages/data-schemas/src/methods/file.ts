@@ -791,7 +791,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
       const published = await File.findOneAndUpdate(
         filter,
         { $setOnInsert: insert },
-        { upsert: true, new: true, runValidators: true, timestamps: false },
+        { upsert: true, returnDocument: 'after', runValidators: true, timestamps: false },
       ).lean<RunArtifactDocument>();
       if (published == null) {
         throw new Error('Run artifact publication did not produce a file');
@@ -1326,7 +1326,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
        *  bumping it here would make a failed sweep look like a newer writer
        *  and a background harvest would drop its attachment. Same reasoning
        *  as `claimCodeFile`. */
-      { new: true, projection: { deletionAttempts: 1 }, timestamps: false },
+      { returnDocument: 'after', projection: { deletionAttempts: 1 }, timestamps: false },
     ).lean<Pick<IMongoFile, 'deletionAttempts'> | null>();
 
     return file?.deletionAttempts ?? 0;
@@ -1708,7 +1708,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
          *  write — bumping `updatedAt` here would make the row look freshly
          *  written to the background harvest's out-of-order guard, which
          *  compares `updatedAt` against the harvest's start time. */
-        { upsert: true, new: true, timestamps: false },
+        { upsert: true, returnDocument: 'after', timestamps: false },
       ).lean<IMongoFile>();
     } catch (error) {
       rethrowCodeFileStorageConflict(error);
@@ -1760,7 +1760,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
           ...fileContentUpdate(fileData),
           $setOnInsert: { embeddingOwnersComplete: true, embeddingOwnersTrackedAt: new Date() },
         },
-        { new: true, upsert: true },
+        { returnDocument: 'after', upsert: true },
       ).lean<IMongoFile>();
     } catch (error) {
       if (generatedOutput) rethrowCodeFileStorageConflict(error);
@@ -1803,7 +1803,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
     return File.findOneAndUpdate(
       query,
       { ...update, $unset: { expiresAt: '' } },
-      { new: true, timestamps: writesFileContent(update) },
+      { returnDocument: 'after', timestamps: writesFileContent(update) },
     ).lean<IMongoFile>();
   }
 
@@ -1858,7 +1858,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
     return File.findOneAndUpdate(
       { file_id },
       { $set: update, $unset: { expiresAt: '' } },
-      { new: true },
+      { returnDocument: 'after' },
     ).lean<IMongoFile>();
   }
 
@@ -2080,7 +2080,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
         $addToSet: { 'metadata.embeddedEntities': data.entityId },
         $unset: { expiresAt: '' },
       },
-      { new: true },
+      { returnDocument: 'after' },
     ).lean<IMongoFile>();
   }
 
@@ -2148,7 +2148,7 @@ export function createFileMethods(mongoose: typeof import('mongoose')): ReturnTy
     const scope = user ? { userId: user, tenantId } : undefined;
     /** Usage and temporary-upload cleanup are bookkeeping, not content writes. */
     return File.findOneAndUpdate(fileUsageFilter(file_id, scope), fileUsageUpdate(inc), {
-      new: true,
+      returnDocument: 'after',
       timestamps: false,
     }).lean<IMongoFile>();
   }
