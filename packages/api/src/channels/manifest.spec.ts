@@ -1,4 +1,4 @@
-import { buildSlackChannelManifest } from './manifest';
+import { buildSlackChannelManifest, buildSlackWorkspaceManifest } from './manifest';
 
 const binding = { name: 'Test Agent', tenantId: 'tenant-a', channelId: 'channel-a' };
 
@@ -112,4 +112,90 @@ it.each([
   expect(() =>
     buildSlackChannelManifest({ ...binding, transport: 'webhook', gatewayUrl }),
   ).toThrow();
+});
+
+describe('buildSlackWorkspaceManifest', () => {
+  const redirectUri = 'https://chat.example/api/channels/workspaces/oauth/callback';
+
+  it('builds a pre-creation manifest with OAuth redirect, bot scopes, and no webhook URLs', () => {
+    const manifest = buildSlackWorkspaceManifest({ redirectUri });
+    expect(manifest).toEqual({
+      display_information: { name: 'LibreChat' },
+      features: {
+        bot_user: { display_name: 'librechat' },
+        app_home: { messages_tab_enabled: true, messages_tab_read_only_enabled: false },
+      },
+      oauth_config: {
+        redirect_urls: [redirectUri],
+        scopes: {
+          bot: [
+            'app_mentions:read',
+            'chat:write',
+            'reactions:read',
+            'reactions:write',
+            'files:write',
+            'im:write',
+            'im:history',
+          ],
+        },
+      },
+      settings: {
+        socket_mode_enabled: false,
+        org_deploy_enabled: false,
+        token_rotation_enabled: false,
+      },
+    });
+  });
+
+  it('includes agent_view and assistant:write only when nativeSessions is enabled', () => {
+    const manifest = buildSlackWorkspaceManifest({
+      name: 'Support Bot',
+      redirectUri,
+      nativeSessions: true,
+    });
+    expect(manifest.features.agent_view).toEqual({ agent_description: 'Support Bot' });
+    expect(manifest.oauth_config.scopes.bot).toContain('assistant:write');
+  });
+
+  it('includes tenant/app webhook URLs and lifecycle events when appId is supplied', () => {
+    const manifest = buildSlackWorkspaceManifest({
+      redirectUri,
+      tenantId: 'org-a',
+      appId: 'A123',
+      eventsBaseUrl: 'https://gateway.example/slack/events/',
+      interactionsBaseUrl: 'https://gateway.example/slack/interactions/',
+      nativeSessions: true,
+    });
+    expect(manifest.settings.event_subscriptions).toEqual({
+      bot_events: [
+        'app_mention',
+        'message.im',
+        'reaction_added',
+        'reaction_removed',
+        'agent_session_stopped',
+        'app_uninstalled',
+        'tokens_revoked',
+      ],
+      request_url: 'https://gateway.example/slack/events/org-a/A123',
+    });
+    expect(manifest.settings.interactivity).toEqual({
+      is_enabled: true,
+      request_url: 'https://gateway.example/slack/interactions/org-a/A123',
+    });
+  });
+
+  it('rejects untrusted redirect or webhook URLs', () => {
+    expect(() =>
+      buildSlackWorkspaceManifest({ redirectUri: 'http://chat.example/callback' }),
+    ).toThrow();
+    expect(() =>
+      buildSlackWorkspaceManifest({
+        redirectUri,
+        tenantId: 'org-a',
+        appId: 'A123',
+        eventsBaseUrl: 'http://gateway.example/slack/events',
+        interactionsBaseUrl: 'https://gateway.example/slack/interactions',
+      }),
+    ).toThrow();
+  });
 });
