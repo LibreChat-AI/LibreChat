@@ -113,6 +113,26 @@ describe('Slack answer rendering', () => {
       },
     );
 
+    it('keeps an example of a formatted view inside another code block, and what follows it', () => {
+      const example = '````markdown\n```librechat-presentation\n{}\n';
+      const text = stopped('Example:\n' + example + '````\nExplanation');
+      expect(text).toContain('librechat-presentation');
+      expect(text).toMatch(/Explanation\n\nStopped\./);
+      expect(stopped('Example:\n' + example)).toContain('librechat-presentation');
+    });
+
+    it('leaves out an unfinished view whose own JSON mentions the marker', () => {
+      const text = stopped(
+        'Here it is:\n```librechat-presentation\n{"blocks":[{"code":"```librechat-presentation',
+      );
+      expect(text).toMatch(/Here it is:\n\nStopped\./);
+      expect(text).not.toContain('"blocks"');
+    });
+
+    it('keeps an unfinished code block in another language', () => {
+      expect(stopped('Run:\n```lua\nprint(1)')).toContain('print(1)');
+    });
+
     it('still says it was stopped when the text is shortened to the delivery limit', () => {
       const text = stopped('word '.repeat(20_000), false, 1);
       expect(text).toContain('Stopped.');
