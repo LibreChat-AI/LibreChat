@@ -102,7 +102,7 @@ export function createAgentUsage(record: (id: string, failed: boolean) => void) 
         execution.failed = failed;
       }
       return {
-        name: 'librechat-agent-usage',
+        name: 'librechat-agent-usage' as const,
         awaitHandlers: true,
         handleChatModelStart(
           _model: unknown,
