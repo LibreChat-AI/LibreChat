@@ -28,6 +28,7 @@ let app: express.Express;
 let consent: ReturnType<typeof createDiscordConsentStorage>;
 let slackStorage: ReturnType<typeof createChannelIdentityStorage>;
 let inspect: jest.Mock;
+const onUnlink = jest.fn(async (_userId: string) => undefined);
 let discordAccess: (userId: string, agentId: string) => Promise<boolean> = async () => true;
 
 const consentRow = (
@@ -151,6 +152,7 @@ function build(withDiscord = true, summaryScanLimit = 200, enabled = true, snaps
   const legacy = createChannelIdentityHandlers({
     identity,
     personal,
+    onUnlink,
     guard: () => async () => undefined,
   });
   const links = createChannelLinkHandlers({
@@ -158,6 +160,7 @@ function build(withDiscord = true, summaryScanLimit = 200, enabled = true, snaps
       { name: 'slack', channels: { links: createSlackLinkAdapter(identity) } },
       { name: 'discord', channels: withDiscord ? { links: personal.links } : {} },
     ],
+    onUnlink,
     links: async () => ({ pageSize: 20, summaryScanLimit, snapshotLimit }),
   });
   const server = express();
@@ -406,6 +409,26 @@ test('rejects unknown providers and malformed page input', async () => {
     error: { code: 'unavailable' },
   });
   expect((await get('/links/summary').expect(200)).body.providers).toHaveLength(1);
+});
+
+test('every way to unlink first removes what is stored for the runs of that user', async () => {
+  const [row] = slackRows;
+  const ways = [
+    () => del(`/links/slack/${row.linkId}`).send({ revision: 'stale' }),
+    () => del('/links/slack').send({ expectedActiveCount: 99 }),
+    () => del(`/links/${row.linkId}`).send({ revision: 'stale' }),
+    () => del(`/links/discord.${randomUUID()}`).send({ revision: randomUUID() }),
+  ];
+  for (const unlink of ways) {
+    onUnlink.mockClear();
+    await unlink();
+    expect(onUnlink.mock.calls).toEqual([['user-a']]);
+  }
+
+  onUnlink.mockRejectedValueOnce(new Error('store unavailable'));
+  await del(`/links/slack/${row.linkId}`).send({ revision: row.revision }).expect(503);
+  const { all } = await pages('slack');
+  expect(all.find(({ linkId }) => linkId === row.linkId)).toMatchObject({ state: 'active' });
 });
 
 test('single revoke is a revision CAS that returns the new revision', async () => {

@@ -39,6 +39,8 @@ const revokeAllBody = z.object({ expectedActiveCount: z.number().int().min(0) })
 export function createChannelLinkHandlers(deps: {
   registrations: readonly ApiChannelRegistration[];
   links: () => Promise<{ pageSize: number; summaryScanLimit: number; snapshotLimit: number }>;
+  /** Runs before a link is removed, so nothing stored for its runs can outlive it. */
+  onUnlink?: (userId: string) => Promise<void>;
   /** Receives sanitized metadata for a failure a route answers with 503. */
   logError?: (metadata: SafeErrorMetadata) => void;
 }): ChannelLinkHandlers {
@@ -117,6 +119,7 @@ export function createChannelLinkHandlers(deps: {
         res.status(400).json(failure('invalid_input'));
         return;
       }
+      await deps.onUnlink?.(principal.userId);
       send(res, await adapter.revoke(principal, String(req.params.linkId), parsed.data.revision));
     }),
     revokeAll: scoped(async (req, res, principal, adapter) => {
@@ -126,6 +129,7 @@ export function createChannelLinkHandlers(deps: {
         return;
       }
       const { summaryScanLimit, snapshotLimit } = await deps.links();
+      await deps.onUnlink?.(principal.userId);
       const result = await adapter.revokeAll(
         principal,
         parsed.data.expectedActiveCount,

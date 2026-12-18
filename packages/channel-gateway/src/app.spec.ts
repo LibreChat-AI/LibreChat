@@ -299,6 +299,39 @@ describe('durable Slack ingress', () => {
     controller.abort();
   });
 
+  test('asks the sender alone to sign in again and runs nothing', async () => {
+    const { app, backend, slack } = setup();
+    const url = 'https://chat.example/background-sign-in';
+    backend.mockImplementation(async (target) =>
+      String(target).includes('/service/slack/')
+        ? json(bundle)
+        : json({ error: 'channel_sign_in_required', url }, 403),
+    );
+    await app.dispatch(envelope(), false);
+
+    expect(slack).toHaveBeenCalledTimes(1);
+    expect(String(slack.mock.calls[0][0])).toContain('chat.postEphemeral');
+    expect(decodeURIComponent(String(slack.mock.calls[0][1]?.body))).toContain(url);
+    expect(backend.mock.calls.some(([target]) => String(target).includes('/identity/'))).toBe(
+      false,
+    );
+  });
+
+  test.each(['http://evil.test/x', 'javascript:alert(1)', undefined])(
+    'never shows a sign-in address it cannot trust: %s',
+    async (url) => {
+      const { app, backend, slack } = setup();
+      backend.mockImplementation(async (target) =>
+        String(target).includes('/service/slack/')
+          ? json(bundle)
+          : json({ error: 'channel_sign_in_required', url }, 403),
+      );
+
+      await expect(app.dispatch(envelope(), false)).rejects.toThrow();
+      expect(slack).not.toHaveBeenCalled();
+    },
+  );
+
   test('only explicit link_required invokes private linking', async () => {
     const { app, backend, slack } = setup();
     backend.mockImplementation(async (url) => {

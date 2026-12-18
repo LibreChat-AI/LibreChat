@@ -5,6 +5,8 @@ import {
   sameChannelRunActor,
   channelActorMatchesChannel,
   responseReviewDecisionSchema,
+  BACKGROUND_SIGN_IN_PATH,
+  CHANNEL_SIGN_IN_REQUIRED,
   CHANNEL_DELIVERY_PARTS_HARD_MAX,
   CHANNEL_DELIVERY_TEXT_MAX_CHARS,
   CHANNEL_DELIVERY_PRESENTATION_MAX_BYTES,
@@ -31,6 +33,7 @@ import type { ResponseDecisionSubmission } from '~/agents/responses/decision';
 import type { createChannelArtifactService } from './artifacts';
 import type { ChannelResponseProjection } from './responses';
 import type { ChannelServiceGuard } from './types';
+import { BackgroundSignInRequiredError } from '~/auth/background/errors';
 import { ChannelExecutionError } from './execution';
 import { ChannelArtifactError } from './artifacts';
 
@@ -52,6 +55,11 @@ export interface ChannelRunDependencies {
     channel: AgentChannelRecord,
     actor: ChannelRunAdmission['actor'],
   ) => Promise<ChannelRunPrincipal | null>;
+  /**
+   * Throws `BackgroundSignInRequiredError` when the linked user must sign in before a run may act
+   * for them, so the run is refused here instead of failing after it started.
+   */
+  requireSignIn?: (userId: string) => Promise<void>;
   /** The response's state, and the answer so far, which the view carries but storage never sees. */
   advance: (run: ChannelRunRecord) => Promise<ChannelResponseProjection>;
   retireForAuthorityLoss: (run: ChannelRunRecord) => Promise<'stopped' | 'pending'>;
@@ -575,6 +583,16 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
       const principal = await deps.resolvePrincipal(channel, admission.actor);
       if (!principal) {
         res.status(403).json({ error: 'channel_link_required' });
+        return;
+      }
+      try {
+        await deps.requireSignIn?.(principal.userId);
+      } catch (error) {
+        if (!(error instanceof BackgroundSignInRequiredError)) throw error;
+        const base = (deps.publicBaseUrl ?? 'http://localhost:3080').replace(/\/+$/, '');
+        res
+          .status(403)
+          .json({ error: CHANNEL_SIGN_IN_REQUIRED, url: `${base}${BACKGROUND_SIGN_IN_PATH}` });
         return;
       }
       const result = await deps.storage.admit(

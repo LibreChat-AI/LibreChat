@@ -40,6 +40,8 @@ function getService() {
     // Reuse the merged trigger/deletion admission fence. A schedule fire and every
     // generic trigger now fail closed on the same durable principal state.
     isUserDeleting,
+    isSignInRequired: (userId) =>
+      require('~/server/services/BackgroundSignIn').isBlocked('automations', userId),
   });
   return service;
 }

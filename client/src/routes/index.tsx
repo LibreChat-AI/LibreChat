@@ -237,6 +237,13 @@ export const router = createBrowserRouter(
             dashboardRoutes,
             codeSetupRoute,
             {
+              path: 'background-sign-in',
+              lazy: () =>
+                importWithRecovery(() => import('./BackgroundSignInRoute')).then((m) => ({
+                  Component: m.default,
+                })),
+            },
+            {
               path: '/',
               element: <Root />,
               children: [

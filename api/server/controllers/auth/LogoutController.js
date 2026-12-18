@@ -9,6 +9,7 @@ const { logger, DEFAULT_REFRESH_TOKEN_EXPIRY } = require('@librechat/data-schema
 const { logoutUser } = require('~/server/services/AuthService');
 const { deleteAllRefreshTokenBridges } = require('~/server/services/RefreshTokenBridge');
 const { revokeOpenIDRefreshTokenChain } = require('~/server/services/OpenIDRefreshRecovery');
+const backgroundSignIn = require('~/server/services/BackgroundSignIn');
 const { getOpenIdConfig } = require('~/strategies');
 
 /** Parses and validates OPENID_MAX_LOGOUT_URL_LENGTH, returning defaultValue on invalid input */
@@ -52,6 +53,7 @@ const logoutController = async (req, res) => {
   try {
     if (isOpenIdUser) {
       const userId = req.user?.id ?? req.user?._id?.toString?.();
+      await backgroundSignIn.revoke(req.user, 'signed_out');
       const refreshIdentity = {
         appUserId: userId,
         openidSubject: req.session?.openidTokens?.openidSubject ?? req.user?.openidId,

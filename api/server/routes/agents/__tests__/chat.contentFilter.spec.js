@@ -38,6 +38,9 @@ jest.mock('@librechat/api', () => ({
   getSafeErrorMetadata: mockGetSafeErrorMetadata,
 }));
 
+jest.mock('~/server/services/BackgroundSignIn', () => ({
+  attach: (_req, _res, next) => next(),
+}));
 jest.mock('~/server/middleware', () => ({
   moderateText: (_req, _res, next) => next(),
   validateConvoAccess: (_req, _res, next) => next(),

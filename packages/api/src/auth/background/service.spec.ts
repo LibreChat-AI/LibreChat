@@ -2,6 +2,7 @@ import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import type {
   BackgroundSignInGrant,
+  BackgroundSignInSettings,
   BackgroundSignInPrincipal,
   BackgroundSignInDependencies,
 } from './service';
@@ -86,7 +87,12 @@ function setup() {
     exchange: jest.fn(async () => grant()),
     refresh: jest.fn(async (_refreshToken: string) => grant()),
   };
-  const settings = { enabled: true, maxAgeMs: 30 * DAY, idleMs: 7 * DAY };
+  const settings: BackgroundSignInSettings = {
+    enabled: true,
+    maxAgeMs: 30 * DAY,
+    idleMs: 7 * DAY,
+    runs: ['channels'],
+  };
   const isPermitted = jest.fn(async () => true);
   const getPrincipal = jest.fn(async (): Promise<BackgroundSignInPrincipal | null> => user);
   const store = {
@@ -147,7 +153,7 @@ const required = (reason: string) => ({
 describe('capturing a sign-in', () => {
   it('stores one encrypted record that a run can use', async () => {
     const { connect, service, user, rows } = setup();
-    await expect(connect()).resolves.toEqual({ returnTo: '/settings' });
+    await connect();
 
     expect(await service.resolve(user)).toMatchObject({ access_token: 'access-secret-1' });
     const stored = await rows();
@@ -189,8 +195,8 @@ describe('capturing a sign-in', () => {
     const { start, service, provider, callback } = setup();
     const { flow } = await start();
 
-    expect(await service.matches(flow, 'other')).toBe(false);
-    expect(await service.matches('not-a-flow', 'other')).toBe(false);
+    expect(await service.recognize(flow, 'other')).toBeNull();
+    expect(await service.recognize('not-a-flow', 'other')).toBeNull();
     await expect(service.complete(flow, callback('other'))).rejects.toMatchObject({
       code: 'flow_invalid',
     });
@@ -200,6 +206,7 @@ describe('capturing a sign-in', () => {
   it('refuses a flow that took too long', async () => {
     const { start, service, advance } = setup();
     const { flow, url } = await start();
+    expect(await service.recognize(flow, url.searchParams.get('state') ?? '')).toBe('/settings');
     advance(11 * 60 * 1000);
 
     await expect(service.complete(flow, url)).rejects.toMatchObject({ code: 'flow_invalid' });
@@ -250,6 +257,31 @@ describe('capturing a sign-in', () => {
     else isPermitted.mockResolvedValue(false);
 
     await expect(service.begin(user, '/')).rejects.toMatchObject({ code });
+  });
+});
+
+describe('which runs need a sign-in', () => {
+  it('refuses a listed run and leaves the others alone', async () => {
+    const { service, user, settings, connect } = setup();
+
+    await expect(service.provide('channels', user)).rejects.toMatchObject(required('missing'));
+    expect(await service.provide('apiKeys', user)).toBeNull();
+    expect(await service.provide('channels', { ...user, provider: 'local' })).toBeNull();
+    await connect();
+    expect(await service.provide('channels', user)).toMatchObject({
+      access_token: 'access-secret-1',
+    });
+    settings.enabled = false;
+    expect(await service.provide('channels', user)).toBeNull();
+  });
+
+  it('clears a record left from before it was turned off', async () => {
+    const { service, user, settings, connect, rows } = setup();
+    await connect();
+    settings.enabled = false;
+    await service.revoke(user, 'signed_out');
+
+    expect(await rows()).toHaveLength(0);
   });
 });
 
@@ -426,6 +458,19 @@ describe('refreshing', () => {
 
     await expect(service.resolve(user)).rejects.toMatchObject(required('identity_mismatch'));
     expect(await rows()).toHaveLength(0);
+  });
+
+  it('does not bring back a record erased with the account while it refreshed', async () => {
+    const { connect, service, user, provider, grant, store, advance, rows } = setup();
+    await connect();
+    advance(HOUR);
+    provider.refresh.mockImplementationOnce(async () => {
+      await store.deleteTokens({ userId: user.id });
+      return grant();
+    });
+
+    await expect(service.resolve(user)).rejects.toMatchObject(required('missing'));
+    expect(await rows()).toEqual([]);
   });
 
   it('does not bring back a record revoked while it refreshed', async () => {

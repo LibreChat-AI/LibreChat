@@ -16,6 +16,8 @@ export * from './code';
 export * from './pulls';
 /* Auth */
 export * from './auth';
+/** Not part of './auth', which the modules it uses import. */
+export * from './auth/background';
 /* API Keys */
 export * from './apiKeys';
 /* MCP */

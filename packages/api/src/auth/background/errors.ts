@@ -14,7 +14,7 @@ export type BackgroundSignInRequiredReason =
 
 /** The run needs the user's sign-in and has none it may use. Only the user can fix it. */
 export class BackgroundSignInRequiredError extends OpenIDReauthRequiredError {
-  readonly code = BACKGROUND_SIGN_IN_REQUIRED_CODE;
+  readonly code: typeof BACKGROUND_SIGN_IN_REQUIRED_CODE = BACKGROUND_SIGN_IN_REQUIRED_CODE;
 
   constructor(readonly reason: BackgroundSignInRequiredReason) {
     super('Sign in again to let this run act for you');

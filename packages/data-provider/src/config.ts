@@ -1363,6 +1363,28 @@ export const CHANNEL_DELIVERY_PARTS_HARD_MAX = 100;
 export const CHANNEL_ARTIFACT_FILES_HARD_MAX = 20;
 export const CHANNEL_ARTIFACT_READ_TIMEOUT_HARD_MAX_MS = 60_000;
 
+/**
+ * Runs that act for a user who is not there. `automations` covers schedules and event triggers.
+ */
+export const BACKGROUND_SIGN_IN_RUNS = ['channels', 'automations', 'apiKeys'] as const;
+export type BackgroundSignInRun = (typeof BACKGROUND_SIGN_IN_RUNS)[number];
+
+/**
+ * Lets a user who signs in with OpenID store a separate sign-in, so runs that act for them can
+ * send their own access token. Read from librechat.yaml only.
+ */
+export const backgroundSignInSchema = z.object({
+  enabled: z.boolean().default(false),
+  /** Counted from the sign-in; a refresh does not extend it. */
+  maxAgeDays: z.number().int().min(1).max(365).default(30),
+  /** Counted from the last run that used it. */
+  idleDays: z.number().int().min(1).max(365).default(7),
+  /** Runs that need it, and are refused without it. `apiKeys` is left out by default, because it
+   *  stops every API key of a user who has not signed in. */
+  runs: z.array(z.enum(BACKGROUND_SIGN_IN_RUNS)).default(['channels', 'automations']),
+});
+export type TBackgroundSignInConfig = z.infer<typeof backgroundSignInSchema>;
+
 /** One policy controls installation, ingress and optional Slack effects across gateway replicas. */
 const SOCKET_RECONNECT_DELAY_DEFAULT_MS = 5000;
 export const channelGatewayPolicySchema = z.object({
@@ -6665,6 +6687,7 @@ export const configSchema = z.object({
     })
     .default({ socialLogins: defaultSocialLogins }),
   nameChange: z.object({ enabled: z.boolean().optional() }).optional(),
+  backgroundSignIn: backgroundSignInSchema.optional(),
   /** Changing the registered email address. An unset field falls back to its env var, then the
    *  documented default, so an existing deployment keeps the behavior it has today. */
   emailChange: z

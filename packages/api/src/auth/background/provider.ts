@@ -1,0 +1,132 @@
+import type { BackgroundSignInGrant, BackgroundSignInProvider } from './service';
+import { BackgroundSignInError, BackgroundSignInRefusedError } from './errors';
+import { applyGoogleOfflineAuth, getOpenIdIssuer } from '~/auth/openid';
+import { getOpenIDAuthorizationAudience } from '~/utils/oidc';
+import { buildOpenIDRefreshParams } from '~/auth/refresh';
+
+const OFFLINE_ACCESS = 'offline_access';
+/** Every other failure says nothing about the token, so it must not cost the user their sign-in. */
+const REFUSED = 'invalid_grant';
+
+interface OpenIDServerMetadata {
+  issuer: string;
+  scopes_supported?: string[];
+}
+
+interface OpenIDConfiguration {
+  serverMetadata(): Readonly<OpenIDServerMetadata>;
+}
+
+interface OpenIDTokens {
+  access_token: string;
+  refresh_token?: string;
+  id_token?: string;
+  expiresIn(): number | undefined;
+  claims(): { sub: string; iss: string } | undefined;
+}
+
+/** The parts of `openid-client` this needs, bound to its configuration type by the host. */
+export interface OpenIDClient<Configuration> {
+  buildAuthorizationUrl(config: Configuration, parameters: URLSearchParams): URL;
+  authorizationCodeGrant(
+    config: Configuration,
+    currentUrl: URL,
+    checks: {
+      pkceCodeVerifier: string;
+      expectedState: string;
+      expectedNonce: string;
+      idTokenExpected: true;
+    },
+  ): Promise<OpenIDTokens>;
+  refreshTokenGrant(
+    config: Configuration,
+    refreshToken: string,
+    parameters: Record<string, string>,
+  ): Promise<OpenIDTokens>;
+}
+
+export interface OpenIDBackgroundProviderDependencies<Configuration extends OpenIDConfiguration> {
+  client: OpenIDClient<Configuration>;
+  /** Throws until OpenID sign-in has been set up. */
+  getConfig(): Configuration;
+  redirectUri: string;
+  now?: () => number;
+}
+
+function isRefusal(error: unknown): boolean {
+  return typeof error === 'object' && error !== null && 'error' in error && error.error === REFUSED;
+}
+
+/** The scopes of an ordinary sign-in, plus offline access where the provider advertises it. */
+function requestedScope(supported: string[] = []): string {
+  const scopes = new Set((process.env.OPENID_SCOPE || 'openid').split(/\s+/).filter(Boolean));
+  if (supported.includes(OFFLINE_ACCESS)) scopes.add(OFFLINE_ACCESS);
+  return [...scopes].join(' ');
+}
+
+/** Background sign-in through the deployment's own OpenID provider, client and callback URL. */
+export function createOpenIDBackgroundProvider<Configuration extends OpenIDConfiguration>({
+  client,
+  getConfig,
+  redirectUri,
+  now = Date.now,
+}: OpenIDBackgroundProviderDependencies<Configuration>): BackgroundSignInProvider {
+  const config = (): Configuration => {
+    try {
+      return getConfig();
+    } catch {
+      throw new BackgroundSignInError('unavailable');
+    }
+  };
+
+  function toGrant(tokens: OpenIDTokens): BackgroundSignInGrant {
+    const claims = tokens.claims();
+    const seconds = tokens.expiresIn();
+    return {
+      accessToken: tokens.access_token,
+      refreshToken: tokens.refresh_token,
+      idToken: tokens.id_token,
+      ...(seconds != null ? { expiresAt: now() + seconds * 1000 } : {}),
+      ...(claims ? { subject: claims.sub, issuer: claims.iss } : {}),
+    };
+  }
+
+  return {
+    issuer: () => getOpenIdIssuer(config()),
+    async authorizationUrl({ state, nonce, codeChallenge }) {
+      const current = config();
+      const metadata = current.serverMetadata();
+      const params = new URLSearchParams({
+        state,
+        nonce,
+        redirect_uri: redirectUri,
+        code_challenge: codeChallenge,
+        code_challenge_method: 'S256',
+        scope: requestedScope(metadata.scopes_supported),
+      });
+      const audience = getOpenIDAuthorizationAudience(process.env.OPENID_AUDIENCE);
+      if (audience) params.set('audience', audience);
+      applyGoogleOfflineAuth(params, { issuer: metadata.issuer, reuse: true });
+      return client.buildAuthorizationUrl(current, params).href;
+    },
+    async exchange(callback, { state, nonce, codeVerifier }) {
+      return toGrant(
+        await client.authorizationCodeGrant(config(), callback, {
+          pkceCodeVerifier: codeVerifier,
+          expectedState: state,
+          expectedNonce: nonce,
+          idTokenExpected: true,
+        }),
+      );
+    },
+    async refresh(refreshToken) {
+      try {
+        const params = { ...buildOpenIDRefreshParams() };
+        return toGrant(await client.refreshTokenGrant(config(), refreshToken, params));
+      } catch (error) {
+        if (isRefusal(error)) throw new BackgroundSignInRefusedError();
+        throw error;
+      }
+    },
+  };
+}

@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import { createHash, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto';
 import { logger, decryptV2, encryptV2, tenantStorage } from '@librechat/data-schemas';
+import type { BackgroundSignInRun } from 'librechat-data-provider';
 import type { TokenMethods } from '@librechat/data-schemas';
 import type { BackgroundSignInRequiredReason } from './errors';
 import {
@@ -63,6 +64,8 @@ export interface BackgroundSignInSettings {
   enabled: boolean;
   maxAgeMs: number;
   idleMs: number;
+  /** The runs that need a stored sign-in. */
+  runs: readonly BackgroundSignInRun[];
 }
 
 export interface BackgroundSignInDependencies {
@@ -100,16 +103,20 @@ export type BackgroundSignInRevocation =
   | 'permission_lost';
 
 export interface BackgroundSignIn {
-  enabled(): Promise<boolean>;
   /** Where to send the user, and the sealed flow their browser brings back. */
   begin(
     user: BackgroundSignInPrincipal,
     returnTo: string,
   ): Promise<{ url: string; flow: string; maxAgeMs: number }>;
-  /** Whether `state` belongs to this flow; false for an ordinary sign-in's callback. */
-  matches(flow: string, state: string): Promise<boolean>;
-  complete(flow: string, callback: URL): Promise<{ returnTo: string }>;
+  /** The page to return to when `state` is this flow's; null for an ordinary sign-in's callback. */
+  recognize(flow: string, state: string): Promise<string | null>;
+  complete(flow: string, callback: URL): Promise<void>;
   resolve(user: BackgroundSignInPrincipal): Promise<BackgroundSignInTokens>;
+  /** The tokens a run must carry, or null when this kind of run or this user needs none. */
+  provide(
+    run: BackgroundSignInRun,
+    user: BackgroundSignInPrincipal,
+  ): Promise<BackgroundSignInTokens | null>;
   status(user: BackgroundSignInPrincipal): Promise<BackgroundSignInStatus>;
   /** Removes the sign-in, and voids one that was started before this and has not finished. */
   revoke(user: BackgroundSignInPrincipal, reason: BackgroundSignInRevocation): Promise<void>;
@@ -214,6 +221,8 @@ export function createBackgroundSignIn({
       throw new BackgroundSignInError('unavailable');
     }
   }
+
+  const permitted = (user: BackgroundSignInPrincipal) => persist(user, () => isPermitted(user));
 
   async function read(user: BackgroundSignInPrincipal): Promise<Current> {
     const row = await persist(user, () => store.findToken({ scope: scopeOf(user) }));
@@ -342,6 +351,11 @@ export function createBackgroundSignIn({
     user: BackgroundSignInPrincipal,
     reason: BackgroundSignInRevocation,
   ): Promise<void> {
+    if (!(await getSettings()).enabled) {
+      /** Nothing can land later either, so a record left from before needs no marker. */
+      await persist(user, () => store.deleteTokens({ scope: scopeOf(user) }));
+      return;
+    }
     for (let attempt = 0; attempt < WRITE_ATTEMPTS; attempt++) {
       const current = await read(user);
       const expected = current.state === 'absent' ? null : current.token;
@@ -357,7 +371,7 @@ export function createBackgroundSignIn({
   async function assertAllowed(user: BackgroundSignInPrincipal): Promise<void> {
     if (user.provider !== 'openid' || !user.openidId)
       throw new BackgroundSignInRequiredError('identity_mismatch');
-    if (await isPermitted(user)) return;
+    if (await permitted(user)) return;
     await revoke(user, 'permission_lost');
     throw new BackgroundSignInRequiredError('permission_lost');
   }
@@ -447,7 +461,7 @@ export function createBackgroundSignIn({
     };
   }
 
-  async function complete(sealed: string, callback: URL): Promise<{ returnTo: string }> {
+  async function complete(sealed: string, callback: URL): Promise<void> {
     const flow = await openFlow(sealed);
     const state = callback.searchParams.get('state');
     if (
@@ -460,7 +474,7 @@ export function createBackgroundSignIn({
     const settings = await getSettings();
     if (!settings.enabled) throw new BackgroundSignInError('disabled');
     const user = await loadOwner(flow);
-    if (!(await isPermitted(user))) throw new BackgroundSignInError('forbidden');
+    if (!(await permitted(user))) throw new BackgroundSignInError('forbidden');
     const record = await exchange(flow, callback, user);
 
     for (let attempt = 0; attempt < WRITE_ATTEMPTS; attempt++) {
@@ -478,14 +492,14 @@ export function createBackgroundSignIn({
         throw error;
       }
       audit('captured', user);
-      return { returnTo: flow.returnTo };
+      return;
     }
     throw new BackgroundSignInError('unavailable');
   }
 
   async function begin(user: BackgroundSignInPrincipal, returnTo: string) {
     if (!(await getSettings()).enabled) throw new BackgroundSignInError('disabled');
-    if (user.provider !== 'openid' || !user.openidId || !(await isPermitted(user)))
+    if (user.provider !== 'openid' || !user.openidId || !(await permitted(user)))
       throw new BackgroundSignInError('forbidden');
     const flow: Flow = {
       returnTo,
@@ -531,10 +545,14 @@ export function createBackgroundSignIn({
     resolve,
     revoke,
     status,
-    enabled: async () => (await getSettings()).enabled,
-    matches: async (sealed, state) => {
+    async recognize(sealed, state) {
       const flow = await openFlow(sealed);
-      return flow != null && sameText(flow.state, state);
+      return flow && sameText(flow.state, state) ? flow.returnTo : null;
+    },
+    async provide(run, user) {
+      const { enabled, runs } = await getSettings();
+      if (!enabled || !runs.includes(run) || user.provider !== 'openid') return null;
+      return resolve(user);
     },
   };
 }

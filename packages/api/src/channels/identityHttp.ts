@@ -15,6 +15,8 @@ export interface ChannelIdentityHttpDependencies {
   };
   identity: ReturnType<typeof createChannelIdentityService>;
   guard: ChannelServiceGuard;
+  /** Runs before a link is removed, so nothing stored for its runs can outlive it. */
+  onUnlink?: (userId: string) => Promise<void>;
   /** Receives sanitized metadata for a failure the route answers with 503. */
   logError?: (metadata: SafeErrorMetadata) => void;
 }
@@ -186,6 +188,7 @@ export function createChannelIdentityHandlers(
           res.status(503).json({ ok: false, error: { code: 'unavailable' } });
           return;
         }
+        await deps.onUnlink?.(principal.userId);
         const result = await deps.personal.revoke(
           principal.userId,
           req.params.linkId,
@@ -199,6 +202,7 @@ export function createChannelIdentityHandlers(
         res.status(400).json({ ok: false, error: { code: 'changed' } });
         return;
       }
+      await deps.onUnlink?.(principal.userId);
       res.json(await deps.identity.revoke(principal, linkId.data, parsed.data.revision));
     }),
     inspectActor: actor(async (_req, res, identity) => {

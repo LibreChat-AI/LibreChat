@@ -346,6 +346,14 @@ export async function fireSchedule(
       return { fired: false, skipped: 'terms_not_accepted' as const };
     }
 
+    // The owner's stored sign-in is missing or ended. Only they can renew it, so the schedule is
+    // turned off and says why. A store or provider outage throws, and the occurrence is retried.
+    if (await deps.isSignInRequired?.(user)) {
+      await methods.disableSchedule(schedule.id, 'sign_in_required', claimToken);
+      await advance();
+      return { fired: false, skipped: 'sign_in_required' as const };
+    }
+
     // The owner-config generation this occurrence was CLAIMED under, stamped onto every
     // run row (fired or skipped) so bookkeeping can derive its fence from the row.
     const claimedRevision =

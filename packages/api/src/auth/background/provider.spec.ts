@@ -1,0 +1,122 @@
+import { BackgroundSignInError, BackgroundSignInRefusedError } from './errors';
+import { createOpenIDBackgroundProvider } from './provider';
+
+const issuer = 'https://issuer.example.test';
+const redirectUri = 'https://chat.example.test/oauth/openid/callback';
+
+function setup(metadata: { issuer?: string; scopes_supported?: string[] } = {}) {
+  const config = { serverMetadata: () => ({ issuer, ...metadata }) };
+  const tokens = {
+    access_token: 'access',
+    refresh_token: 'refresh',
+    id_token: 'id',
+    expiresIn: () => 600,
+    claims: () => ({ sub: 'subject', iss: issuer }),
+  };
+  const client = {
+    buildAuthorizationUrl: jest.fn(
+      (_config: typeof config, params: URLSearchParams) => new URL(`${issuer}/authorize?${params}`),
+    ),
+    authorizationCodeGrant: jest.fn(async () => tokens),
+    refreshTokenGrant: jest.fn(async () => tokens),
+  };
+  const getConfig = jest.fn(() => config);
+  const provider = createOpenIDBackgroundProvider({
+    client,
+    getConfig,
+    redirectUri,
+    now: () => 1_000,
+  });
+  return { client, config, provider, getConfig };
+}
+
+const request = { state: 'state', nonce: 'nonce', codeChallenge: 'challenge' };
+const { OPENID_SCOPE, OPENID_AUDIENCE, OPENID_REFRESH_AUDIENCE } = process.env;
+
+beforeEach(() => {
+  process.env.OPENID_SCOPE = 'openid email';
+  delete process.env.OPENID_AUDIENCE;
+  delete process.env.OPENID_REFRESH_AUDIENCE;
+});
+afterAll(() => {
+  Object.assign(process.env, { OPENID_SCOPE, OPENID_AUDIENCE, OPENID_REFRESH_AUDIENCE });
+});
+
+describe('createOpenIDBackgroundProvider', () => {
+  it('binds the request with state, nonce and PKCE on the ordinary callback', async () => {
+    const { provider } = setup();
+    const { searchParams } = new URL(await provider.authorizationUrl(request));
+
+    expect(Object.fromEntries(searchParams)).toEqual({
+      state: 'state',
+      nonce: 'nonce',
+      code_challenge: 'challenge',
+      code_challenge_method: 'S256',
+      redirect_uri: redirectUri,
+      scope: 'openid email',
+    });
+  });
+
+  it('asks for offline access only where the provider offers it', async () => {
+    const { provider } = setup({ scopes_supported: ['openid', 'offline_access'] });
+    const { searchParams } = new URL(await provider.authorizationUrl(request));
+
+    expect(searchParams.get('scope')).toBe('openid email offline_access');
+  });
+
+  it('asks Google for a refresh token its own way', async () => {
+    const { provider } = setup({ issuer: 'https://accounts.google.com' });
+    const { searchParams } = new URL(await provider.authorizationUrl(request));
+
+    expect(searchParams.get('access_type')).toBe('offline');
+    expect(searchParams.get('prompt')).toBe('consent');
+  });
+
+  it('checks every binding when it exchanges the code', async () => {
+    const { client, config, provider } = setup();
+    const callback = new URL(`${redirectUri}?code=c&state=state`);
+    const grant = await provider.exchange(callback, {
+      state: 'state',
+      nonce: 'nonce',
+      codeVerifier: 'verifier',
+    });
+
+    expect(client.authorizationCodeGrant).toHaveBeenCalledWith(config, callback, {
+      pkceCodeVerifier: 'verifier',
+      expectedState: 'state',
+      expectedNonce: 'nonce',
+      idTokenExpected: true,
+    });
+    expect(grant).toEqual({
+      accessToken: 'access',
+      refreshToken: 'refresh',
+      idToken: 'id',
+      expiresAt: 601_000,
+      subject: 'subject',
+      issuer,
+    });
+  });
+
+  it('tells a refused refresh token from every other failure', async () => {
+    const { client, provider } = setup();
+    client.refreshTokenGrant.mockRejectedValueOnce(
+      Object.assign(new Error('refused'), { error: 'invalid_grant' }),
+    );
+    await expect(provider.refresh('r')).rejects.toBeInstanceOf(BackgroundSignInRefusedError);
+
+    for (const error of ['invalid_client', 'temporarily_unavailable', undefined]) {
+      client.refreshTokenGrant.mockRejectedValueOnce(Object.assign(new Error('failed'), { error }));
+      await expect(provider.refresh('r')).rejects.not.toBeInstanceOf(BackgroundSignInRefusedError);
+    }
+  });
+
+  it('is unavailable until OpenID sign-in is set up', async () => {
+    const { provider, getConfig } = setup();
+    getConfig.mockImplementation(() => {
+      throw new Error('not configured');
+    });
+
+    await expect(provider.refresh('r')).rejects.toBeInstanceOf(BackgroundSignInError);
+    expect(() => provider.issuer()).toThrow(BackgroundSignInError);
+  });
+});

@@ -920,6 +920,42 @@ describe('fireSchedule', () => {
    * Refusing at admission instead keeps the schedule enabled for the owner to resume by
    * accepting, and starts no MCP preflight, balance write, capacity slot or run row for them.
    */
+  describe('owner must sign in again', () => {
+    it('turns the schedule off with that reason before any admission work', async () => {
+      const { methods, runs, calls } = makeMethods();
+      const enqueueTrigger = jest.fn(async () => undefined);
+      const isSignInRequired = jest.fn(async () => true);
+
+      const result = await fireSchedule(
+        makeDeps(methods, { isSignInRequired, enqueueTrigger }),
+        makeSchedule(),
+        LIMITS,
+        dueAt(),
+      );
+
+      expect(result).toEqual({ fired: false, skipped: 'sign_in_required' });
+      expect(isSignInRequired).toHaveBeenCalledWith(OWNER);
+      expect(calls.disable).toEqual(['sign_in_required']);
+      expect(calls.advance).toBe(1);
+      expect(enqueueTrigger).not.toHaveBeenCalled();
+      expect(runs.size).toBe(0);
+    });
+
+    it('keeps the schedule on and the occurrence due through an outage', async () => {
+      const { methods, calls } = makeMethods();
+      const outage = new Error('store unavailable');
+      const isSignInRequired = async () => {
+        throw outage;
+      };
+
+      await expect(
+        fireSchedule(makeDeps(methods, { isSignInRequired }), makeSchedule(), LIMITS, dueAt()),
+      ).rejects.toBe(outage);
+      expect(calls.disable).toEqual([]);
+      expect(calls.advance).toBe(0);
+    });
+  });
+
   describe('owner has not accepted the terms of service', () => {
     it('skips the occurrence before any admission work and keeps the schedule enabled', async () => {
       const { methods, runs, calls } = makeMethods();

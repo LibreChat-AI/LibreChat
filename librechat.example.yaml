@@ -664,6 +664,18 @@ interface:
 #   enabled: true
 #   tokenTTLSeconds: 900
 
+# Background sign-in (OpenID users). Off by default.
+# Runs that act for a user who is away use a sign-in that user stored on purpose, encrypted,
+# from Settings > Integrations. Without a valid one the run is refused and the user is asked
+# to sign in again. Deploy the channel gateway before turning this on.
+# backgroundSignIn:
+#   enabled: true
+#   maxAgeDays: 30   # Sign in again after this long, however often it is used
+#   idleDays: 7      # Sign in again after this long without a run
+#   # Which runs need it. `automations` covers schedules and event triggers. Adding `apiKeys`
+#   # stops every API key of a user who has not signed in this way.
+#   runs: ["channels", "automations"]
+
 # Two-factor credential lifetimes in seconds (positive integers).
 # twoFactor:
 #   setupTtlSeconds: 600

@@ -77,6 +77,7 @@ export type {
 export * from './types/subagents';
 export * from './types/background';
 export * from './types/pullRequest';
+export * from './types/backgroundSignIn';
 export * from './types/eventTypes';
 export * from './events/fields';
 export type { ProviderDescriptor } from './descriptor';
