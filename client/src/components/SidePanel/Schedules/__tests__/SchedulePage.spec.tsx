@@ -145,6 +145,14 @@ jest.mock('~/data-provider', () => ({
   useRunScheduleNowMutation: () => ({ mutate: jest.fn(), isLoading: false }),
 }));
 
+jest.mock('~/data-provider/Schedules/obo', () => ({
+  useScheduledObo: () => ({ data: { targets: [] } }),
+  useScheduledOboMutations: () => ({
+    authorize: { mutate: jest.fn(), isLoading: false },
+    revoke: { mutate: jest.fn(), isLoading: false },
+  }),
+}));
+
 jest.mock('~/data-provider/Schedules/consent', () => ({
   useScheduleMCPConsentMutations: () => ({
     confirm: {

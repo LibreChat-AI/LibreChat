@@ -1417,6 +1417,33 @@ describe('unattended MCP admission', () => {
     },
   );
 
+  it('creates a strict schedule paused when only offline OBO authorization is missing', async () => {
+    const deps = makeCreateDeps({
+      isUserDeleting: async () => false,
+      preflightMCP: async () => {
+        throw new PreflightError([
+          {
+            server: 'Graph',
+            status: 'mcp_configuration_missing',
+            detail: 'unattended_auth_required',
+          },
+        ]);
+      },
+    });
+    const req = makeCreateReq();
+    Object.assign(req.body, { mcpStrict: true });
+    const { res, captured } = makeRes();
+
+    await createSchedulesHandlers(deps).createSchedule(req, res);
+
+    expect(captured.status).toBe(201);
+    expect(deps.methods.createScheduleWithSlot).toHaveBeenCalledWith(
+      expect.objectContaining({ enabled: false, mcpStrict: true }),
+      expect.anything(),
+    );
+    expect(deps.methods.armSchedule).not.toHaveBeenCalled();
+  });
+
   it.each([
     'mcp_reauth_required',
     'mcp_configuration_missing',

@@ -478,7 +478,13 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
      * that is not ready does not refuse the write: each run is started without it.
      */
     strict = false,
-  ): Promise<boolean> {
+    /**
+     * A new schedule does not exist yet, so an owner cannot have authorized its offline OBO
+     * grants. When the only unready servers need that authorization, create it paused instead
+     * of refusing the write before there is a schedule to authorize.
+     */
+    deferUnattended = false,
+  ): Promise<boolean | 'defer_unattended'> {
     try {
       await deps.preflightMCP(agentId, requestUser(req), {
         scheduleId,
@@ -492,7 +498,15 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
     } catch (error) {
       if (signal.aborted) return false;
       // With no outcome there is no server to leave out: the owner could not be resolved.
-      if (error instanceof PreflightError && !strict && error.outcomes.length > 0) return true;
+      if (error instanceof PreflightError && error.outcomes.length > 0) {
+        if (!strict) return true;
+        if (
+          deferUnattended &&
+          error.outcomes.every((outcome) => outcome.detail === 'unattended_auth_required')
+        ) {
+          return 'defer_unattended';
+        }
+      }
       if (error instanceof PreflightError) {
         res.status(mcpRefusalStatus(error.code)).json({
           code: error.code,
@@ -812,7 +826,8 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
       return;
     }
     const id = `sched_${randomUUID()}`;
-    const { authorization, ...fields } = parsed.data;
+    const { authorization, ...parsedFields } = parsed.data;
+    const fields = { ...parsedFields };
     /**
      * Where consent is on, a schedule is authorized as it is created: the grant is written
      * in the same insert. One created without a choice needs authorization from the start,
@@ -854,9 +869,8 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
     }
     // After the grant: readiness is about the MCP tools the owner allowed, and a server
     // they left out is neither connected to nor a reason to refuse the schedule.
-    if (
-      fields.enabled &&
-      !(await validateMCP(
+    if (fields.enabled) {
+      const readiness = await validateMCP(
         fields.agent_id,
         req,
         res,
@@ -865,9 +879,13 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
         id,
         consent.mcpConsent,
         fields.mcpStrict === true,
-      ))
-    )
-      return;
+        true,
+      );
+      if (!readiness) return;
+      if (readiness === 'defer_unattended') {
+        fields.enabled = false;
+      }
+    }
     // Project policy applies to a NEW insert only, and is therefore resolved AFTER every
     // replay lookup above. A committed create whose response was lost must still be
     // recoverable by an identical retry: applying today's policy first let a raised
@@ -904,10 +922,10 @@ export function createSchedulesHandlers(deps: SchedulesHandlersDeps): SchedulesH
     if (!withinIntervalFloor(res, parsed.data.cadence, parsed.data.timezone, limits)) {
       return;
     }
-    const nextRunAt = parsed.data.enabled
+    const nextRunAt = fields.enabled
       ? computeNextRunAt({
-          cadence: parsed.data.cadence,
-          timezone: parsed.data.timezone,
+          cadence: fields.cadence,
+          timezone: fields.timezone,
           scheduleId: id,
         })
       : undefined;

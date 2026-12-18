@@ -659,6 +659,9 @@ export const fixedSchedulePause = (runId: string) =>
 export const fixedScheduleStop = (runId: string) =>
   `${schedules()}/runs/${encodeURIComponent(runId)}/stop`;
 export const scheduleMCPConsent = (id: string) => `${schedule(id)}/mcp-consent`;
+export const scheduleObo = (id: string) => `${schedule(id)}/obo`;
+export const scheduleOboServer = (id: string, server: string) =>
+  `${scheduleObo(id)}/${encodeURIComponent(server)}`;
 /** What a schedule of an agent could be allowed, asked before the schedule exists. */
 export const scheduleMCPOffer = () => `${schedules()}/mcp-consent/offer`;
 export const runSchedule = (id: string) => `${schedule(id)}/run`;
