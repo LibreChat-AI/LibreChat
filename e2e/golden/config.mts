@@ -36,7 +36,7 @@ export const COUNTED = {
 /** The whole server configuration. Written as JSON, which is also YAML. */
 export function createConfig(
   urls: { provider: string; mcp: string },
-  { approvalSeconds, limited, filtered, delegated, exhibits, shown, counted }: Setup,
+  { approvalSeconds, limited, filtered, delegated, exhibits, shown, counted, code }: Setup,
 ): Record<string, unknown> {
   const { host } = new URL(urls.mcp);
   const server = (path: string, headers?: Record<string, string>) => ({
@@ -124,6 +124,7 @@ export function createConfig(
           'run_in_background',
           'skills',
           ...(filtered ? ['memory'] : []),
+          ...(code ? ['execute_code'] : []),
         ],
         fileSharing: { enabled: true },
         ...(approvalSeconds && { checkpointer: { ttl: approvalSeconds } }),
