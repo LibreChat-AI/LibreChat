@@ -167,7 +167,11 @@ export function planCodeFileUploads({
   const advertisedNames = new Map<string, string>();
   if (useAdvertisedNames) {
     // An agent's frozen plan survives later discovery in other execution contexts, while
-    // rejecting collisions when independent contexts persisted or recorded the same name.
+    // rejecting duplicate destinations within the agent's own advertised map.
+    const ownAdvertised = createCodeDestinationSet();
+    for (const name of snapshotMounts.values()) {
+      reserveCodeDestination(ownAdvertised, name);
+    }
     for (const [id, name] of state.codeEnvDestinations ?? []) {
       if (!queued.has(id)) continue;
       const snapshotDestination = snapshotMounts.get(id);
@@ -175,9 +179,9 @@ export function planCodeFileUploads({
         advertisedNames.set(id, snapshotDestination);
         continue;
       }
-      if (reserveCodeDestination(destinations, name)) {
-        advertisedNames.set(id, name);
-      }
+      if (!reserveCodeDestination(ownAdvertised, name)) continue;
+      reserveCodeDestination(destinations, name);
+      advertisedNames.set(id, name);
     }
     // Inherited paths are hints until checked against this agent's live mounts.
     for (const [id, candidate] of queued) {
