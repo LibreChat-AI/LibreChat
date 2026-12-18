@@ -587,6 +587,7 @@ export async function runRemoteResponse(
             agent: runAgent,
             userId: principal.userId,
             memoryAvailable,
+            getUserMemories: deps.db.getUserMemories,
             getFormattedMemories: deps.db.getFormattedMemories,
           });
           return helpers.applyContextToAgent({

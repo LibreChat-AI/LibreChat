@@ -652,35 +652,48 @@ export function agentHasInlineMemoryTools(agent: InlineMemoryAgent): boolean {
   );
 }
 
-/** Builds the memory system context for an inline-memory agent. */
+/**
+ * Builds the memory system context for an inline-memory agent. Refuses the run with a
+ * `ContentFilterError` when a stored memory fails the current `filters.memories` policy, which may
+ * be newer than the memory.
+ */
 export async function buildInlineMemoryContext({
   agent,
   req,
   userId,
   memoryAvailable,
+  getUserMemories,
   getFormattedMemories,
 }: {
   agent: InlineMemoryAgent;
   req: TurnCaller;
   userId: string | ObjectId;
   memoryAvailable: boolean;
+  /** Read only when a memory filter is set, which may apply to keys and values apart. */
+  getUserMemories: MemoryMethods['getUserMemories'];
   getFormattedMemories: MemoryMethods['getFormattedMemories'];
 }): Promise<string> {
   if (!memoryAvailable || !agentHasInlineMemoryTools(agent)) {
     return '';
   }
+  const agentId = getMemoryAgentId(agent);
+  const filters = req.config?.filters;
+  const filtered = hasActivePiiPatterns(filters?.memories?.pii);
+  let formatted: FormattedMemoriesResult;
+  let entries: Awaited<ReturnType<MemoryMethods['getUserMemories']>>;
   try {
-    const memories = await getRequestMemories({
-      req,
-      userId,
-      agentId: getMemoryAgentId(agent),
-      getFormattedMemories,
-    });
-    return formatMemoryContext(memories.withKeys) ?? '';
+    [formatted, entries] = await Promise.all([
+      getRequestMemories({ req, userId, agentId, getFormattedMemories }),
+      filtered ? getUserMemories({ userId, agentId }) : [],
+    ]);
   } catch (error) {
     logger.error('[memory] Error loading inline agent memory context', error);
     return '';
   }
+  if (filtered) {
+    assertModelBoundContent({ filters, memories: [...entries, formatted.withoutKeys] });
+  }
+  return formatMemoryContext(formatted.withKeys) ?? '';
 }
 
 /**
