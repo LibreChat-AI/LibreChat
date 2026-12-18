@@ -26,6 +26,8 @@ export interface ResponseReviewCheckpoint {
   partialResponseJSON: string;
   /** Optional private reasoning and tool-round state for the same checkpoint. */
   projectionJSON?: string;
+  /** The turn as it is saved if the run is stopped while it waits; its questions are stored. */
+  stoppedTurnJSON?: string;
   /** Visible assistant token counter, separate from billed multi-model usage. */
   visibleOutputTokens?: number;
   /** Private reviewed graph/tool/checkpoint bindings retained after the job consumes its action. */
@@ -184,6 +186,7 @@ export function createStoredResponseModel(
             expiresAt: { type: Number, required: true, min: 1 },
             partialResponseJSON: { type: String, required: true },
             projectionJSON: String,
+            stoppedTurnJSON: String,
             visibleOutputTokens: {
               type: Number,
               min: 0,

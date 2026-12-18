@@ -78,6 +78,14 @@ export interface PreviewStream {
   closed: boolean;
 }
 
+/** What a run's status message shows since its last recorded text, and when it was last updated. */
+export interface LiveStatus {
+  /** The recorded status text this one took the place of. */
+  revision: number;
+  text: string;
+  at: number;
+}
+
 interface Budget {
   starts: number[];
   appends: number[];
@@ -93,6 +101,7 @@ export class Previews {
   private readonly streams = new Map<string, PreviewStream>();
   private readonly budgets = new Map<string, Budget>();
   private readonly refused = new Map<string, number>();
+  private readonly statuses = new Map<string, LiveStatus>();
 
   stream(runId: string, now: number): PreviewStream | undefined {
     this.sweep(now);
@@ -105,6 +114,17 @@ export class Previews {
 
   forget(runId: string): void {
     this.streams.delete(runId);
+    this.statuses.delete(runId);
+  }
+
+  status(runId: string, revision: number, now: number): LiveStatus | undefined {
+    this.sweep(now);
+    const status = this.statuses.get(runId);
+    return status?.revision === revision ? status : undefined;
+  }
+
+  setStatus(runId: string, status: LiveStatus): void {
+    this.statuses.set(runId, status);
   }
 
   /** Whether the workspace refused streaming within the last hour. */
@@ -138,6 +158,8 @@ export class Previews {
   private sweep(now: number): void {
     for (const [runId, stream] of this.streams)
       if (now - Math.max(stream.lastWrite, stream.startedAt) > IDLE_MS) this.streams.delete(runId);
+    for (const [runId, status] of this.statuses)
+      if (now - status.at > IDLE_MS) this.statuses.delete(runId);
     for (const [team, until] of this.refused) if (until <= now) this.refused.delete(team);
     for (const [team, budget] of this.budgets)
       if (

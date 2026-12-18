@@ -113,7 +113,7 @@ export function projectResponseMessage(
     content,
     ...(response.status == null
       ? {}
-      : { unfinished: response.status === 'in_progress' || response.status === 'queued' }),
+      : { unfinished: ['in_progress', 'queued', 'cancelled'].includes(response.status) }),
   };
 }
 

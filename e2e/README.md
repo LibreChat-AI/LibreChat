@@ -273,6 +273,9 @@ the server may send, and holds them to the same recordings. The `standalone*.tes
 background cases to the recordings made on a replica set.
 For every case the harness compares, with `recordings/<entry>/<case>.json`:
 
+`files.test.mts` has no recordings. It checks which files of earlier turns an agent's code gets, with
+`setup/fake-code-server.js` as the code service.
+
 - what the caller got: the status and the body, or every event in order;
 - what the provider was asked, and which headers each MCP tool call carried;
 - the stored conversations, messages, usage records and API runs.

@@ -17,6 +17,7 @@ import type { ChannelLaneScope, ChannelRunEnrollment } from './channelProtocol';
 import type { ChannelRunRecord, ChannelLaneRecord } from '~/models/channelRun';
 import type { SlackThreadRouteRecord } from '~/models/slackRoute';
 import type { StoredResponseRecord } from '~/models/response';
+import type { IMessage } from '~/types';
 import {
   digest,
   laneKey,
@@ -439,6 +440,23 @@ export function createChannelRunStorage(
       channelId,
       pending: true,
     });
+  }
+  /** Whether a stopped run left an answer that the next run can continue from: text that the thread
+   * shows, and a reply in the conversation. The reply can be missing, for example after a deletion. */
+  async function leftReply({ execution, snapshot, principal, tenantId }: ChannelRunRecord) {
+    if (!execution?.responseId || !snapshot?.text) return false;
+    const { tenantId: tenant, userId } = responseOwnerFilter(ownerOf(tenantId, principal.userId));
+    const reply = await mongoose
+      .model<IMessage>('Message')
+      .exists({
+        messageId: execution.responseId,
+        user: userId,
+        tenantId: tenant,
+        conversationId: execution.conversationId,
+        finish_reason: 'cancelled',
+      })
+      .read('primary');
+    return reply != null;
   }
   async function responseBinding(
     run: ChannelRunRecord,
@@ -1192,6 +1210,7 @@ export function createChannelRunStorage(
         const run = await owned(tenantId, fence, now);
         const { laneId, runId, execution } = run;
         const state = deliveryDisposition(run, CHANNEL_DELIVERY_PARTS_HARD_MAX);
+        const moves = state === 'delivered' || (state === 'cancelled' && (await leftReply(run)));
         const cursor = {
           conversationId: execution?.conversationId,
           responseId: execution?.responseId,
@@ -1200,7 +1219,7 @@ export function createChannelRunStorage(
         // the lease expires it is claimed and committed again. Its receipts are all settled.
         const released = await lanes().updateOne(
           { tenantId, laneId, activeRunId: runId },
-          { $unset: { activeRunId: 1 }, ...(state === 'delivered' ? { $set: cursor } : {}) },
+          { $unset: { activeRunId: 1 }, ...(moves ? { $set: cursor } : {}) },
         );
         if (
           released.matchedCount !== 1 &&

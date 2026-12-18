@@ -1,15 +1,16 @@
 import type { Response, OutputItem, Usage } from './types';
 import {
+  pausedOutput,
+  stoppedOutput,
+  withoutOpenCalls,
+  seedResponseAggregator,
+  combineResponseSegments,
+} from './segments';
+import {
   buildAggregatedResponse,
   createResponseAggregator,
   createAggregatorEventHandlers,
 } from './service';
-import {
-  pausedOutput,
-  stoppedOutput,
-  seedResponseAggregator,
-  combineResponseSegments,
-} from './segments';
 import { captureResponseProjectionState, readResponseProjectionState } from './projectionState';
 import { createResponseAccountingCollector, combineResponseAccounting } from './accounting';
 import { responsePrivateReasoning, responseToolRound } from './types';
@@ -173,6 +174,30 @@ it('adds what a resumed run wrote before its Stop to what it had saved at the pa
     { type: 'function_call_output', output: 'ok' },
     { id: 'after', status: 'incomplete' },
   ]);
+});
+
+it('leaves out the call a run had paused for when it is stopped before that call has a result', () => {
+  const paused = call('fc', 'reviewed');
+  const join = (saved: OutputItem[], now: OutputItem[]) => {
+    const previous = response(saved, 1, '0.1');
+    const current = { ...previous, output: stoppedOutput(now, new Set()) };
+    return withoutOpenCalls(combineResponseSegments(previous, current, 'intent').output);
+  };
+  const interrupted: OutputItem[] = [
+    call('fc_now', 'reviewed'),
+    {
+      type: 'function_call_output',
+      id: 'fco',
+      call_id: 'reviewed',
+      output: 'Error: aborted',
+      status: 'completed',
+    },
+  ];
+
+  expect(join([message('before', 'Before.'), paused], interrupted)).toEqual([
+    message('before', 'Before.'),
+  ]);
+  expect(join([paused], interrupted)).toEqual([]);
 });
 
 it('marks only the item a run was stopped in as incomplete', () => {

@@ -92,6 +92,7 @@ export function sanitizeJobMetadata(metadata: Partial<GenerationJobMetadata>): J
     patch.responseCheckpointConfigJSON = metadata.responseCheckpointConfigJSON;
   if (metadata.preview !== undefined) patch.preview = metadata.preview;
   if (metadata.previewLength !== undefined) patch.previewLength = metadata.previewLength;
+  if (metadata.previewActivity !== undefined) patch.previewActivity = metadata.previewActivity;
   if (metadata.responseMessageId) {
     patch.responseMessageId = metadata.responseMessageId;
   }

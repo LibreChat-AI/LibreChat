@@ -3,6 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { CHANNEL_PREVIEW_RENDERER } from 'librechat-data-provider';
 import type {
   ChannelDeliveryReceipt,
+  ChannelRunActivity,
   ChannelDeliveryPart,
   ChannelRunPreview,
   ChannelRunView,
@@ -17,6 +18,7 @@ import { ServiceError } from './transport';
 import { ChannelClient } from './client';
 
 const progressRenderer = 'slack-progress-v1';
+const workingText = ':hourglass_flowing_sand: Working…';
 const terminalStates = new Set(['delivered', 'failed', 'cancelled']);
 class YieldRun extends Error {}
 
@@ -51,7 +53,25 @@ export function progressText(run: ChannelRunView): string {
     return pendingReview(run)
       ? '⏸ Your input is needed. Open the private review to continue.'
       : '⏸ Waiting for input. The review action is unavailable or expired.';
-  return ':hourglass_flowing_sand: Working…';
+  return workingText;
+}
+
+const activities: Record<ChannelRunActivity, string> = {
+  thinking: 'Thinking…',
+  tools: 'Using tools…',
+  writing: 'Writing…',
+};
+
+/** What the status message says of a working run: what it does and, until it writes, for how long. */
+export function liveStatusText(run: ChannelRunView, stepMs: number): string {
+  const activity = run.live?.activity;
+  const text = activity ? `:hourglass_flowing_sand: ${activities[activity]}` : workingText;
+  const seconds = (Math.floor((run.snapshot?.elapsedMs ?? 0) / stepMs) * stepMs) / 1000;
+  if (activity === 'writing' || !seconds) return text;
+  const minutes = Math.floor(seconds / 60);
+  const rest = Math.floor(seconds % 60);
+  const time = [minutes && `${minutes} min`, rest && `${rest} s`].filter(Boolean).join(' ');
+  return `${text} ${time}`;
 }
 
 export function deliveryReceipt(run: ChannelRunView, operationId: string): ChannelDeliveryReceipt {
@@ -118,6 +138,36 @@ function writing(run: ChannelRunView): boolean {
     !terminalSnapshot(run) &&
     run.snapshot?.status !== 'requires_action'
   );
+}
+
+/** A status message: its text and, while the run can still be stopped, its buttons. */
+function statusBlocks(
+  run: ChannelRunView,
+  text: string,
+): Parameters<SlackClient['postMessage']>[1]['blocks'] {
+  const section = {
+    type: 'section' as const,
+    text: { type: 'mrkdwn' as const, text },
+    expand: true,
+  };
+  if (terminalSnapshot(run) || run.cancellationRequested) return [section];
+  const value = JSON.stringify({ runId: run.runId, revision: run.revision });
+  const elements = [
+    {
+      type: 'button' as const,
+      text: { type: 'plain_text' as const, text: 'Stop' },
+      action_id: 'channel_run_cancel',
+      value,
+    },
+  ];
+  if (pendingReview(run))
+    elements.push({
+      type: 'button',
+      text: { type: 'plain_text', text: 'Review request' },
+      action_id: 'channel_run_review',
+      value,
+    });
+  return [section, { type: 'actions', elements }];
 }
 
 function assertView(run: ChannelRunView, fence: ChannelRunFence, channelId: string): void {
@@ -394,6 +444,7 @@ export class ChannelWorker {
       )
         run = await syncProgress(run);
       run = await this.preview(run, fence, bundle, signal, check);
+      await this.liveStatus(run, bundle, signal, check);
       if (run.state === 'delivering' && run.snapshot) {
         if (
           terminalSnapshot(run) &&
@@ -524,6 +575,50 @@ export class ChannelWorker {
     // Release the lane before the best-effort failure notice.
     if (deliveryFailed) await this.finishProgress(run, token, true, signal);
     await this.lifecycle(run, bundle, run.state === 'delivered' ? 'completed' : 'failed', signal);
+  }
+
+  /**
+   * Says in the status message what the agent is doing. Unlike a recorded status text, such an
+   * update is never saved or repeated: one that fails is dropped and cannot hold up the run.
+   */
+  private async liveStatus(
+    run: ChannelRunView,
+    bundle: ChannelBundle,
+    signal: AbortSignal,
+    check: () => void,
+  ): Promise<void> {
+    const { progress } = run;
+    const settings = bundle.delivery.preview;
+    if (
+      settings?.mode !== 'auto' ||
+      !writing(run) ||
+      progress?.outcome !== 'confirmed' ||
+      !progress.externalMessageKey ||
+      progress.text !== workingText ||
+      progressText(run) !== workingText
+    )
+      return;
+    const now = Date.now();
+    const shown = this.previews.status(run.runId, progress.revision, now);
+    const text = liveStatusText(run, settings.statusIntervalMs);
+    if (text === (shown?.text ?? progress.text)) return;
+    const early = shown && now - shown.at < settings.statusIntervalMs;
+    if (early && run.live?.activity !== 'writing') return;
+    const team = run.admission.actor.teamId;
+    if (!this.previews.take(team, 'append', settings.appendsPerMinute, now)) return;
+    this.previews.setStatus(run.runId, { revision: progress.revision, text, at: now });
+    check();
+    try {
+      await this.slack.updateMessageOnce(
+        bundle.credentials.botToken,
+        { ...progressAddress(run), text, blocks: statusBlocks(run, text) },
+        signal,
+      );
+    } catch (error) {
+      if (error instanceof SlackWriteError && error.outcome === 'retryable')
+        this.previews.pause(team, error.retryAfterMs, now);
+      this.log.warn('live_status_unavailable');
+    }
   }
 
   /**
@@ -894,28 +989,7 @@ export class ChannelWorker {
     )
       throw new Error('Progress begin not persisted');
     const target = address(run);
-    const blocks: Parameters<SlackClient['postMessage']>[1]['blocks'] = [
-      { type: 'section', text: { type: 'mrkdwn', text: progress.text }, expand: true },
-    ];
-    if (!terminalSnapshot(run) && !run.cancellationRequested) {
-      const value = JSON.stringify({ runId: run.runId, revision: run.revision });
-      const elements = [
-        {
-          type: 'button' as const,
-          text: { type: 'plain_text' as const, text: 'Stop' },
-          action_id: 'channel_run_cancel',
-          value,
-        },
-      ];
-      if (pendingReview(run))
-        elements.push({
-          type: 'button',
-          text: { type: 'plain_text', text: 'Review request' },
-          action_id: 'channel_run_review',
-          value,
-        });
-      blocks.push({ type: 'actions', elements });
-    }
+    const blocks = statusBlocks(run, progress.text);
     let receipt: Omit<ChannelDeliveryReceipt, 'operationId'>;
     check();
     try {

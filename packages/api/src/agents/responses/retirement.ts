@@ -331,6 +331,8 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
           : { ownerId: proof.providerExecutionOwnerId }),
         status: ending.status,
         responseJSON: JSON.stringify(response),
+        ...(ending.status === 'cancelled' &&
+          current.review?.stoppedTurnJSON != null && { turnJSON: current.review.stoppedTurnJSON }),
         ...(current.review
           ? {
               checkpointNamespace: proof.checkpointNamespace,

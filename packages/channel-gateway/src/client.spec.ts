@@ -128,11 +128,23 @@ describe('ChannelClient service boundary', () => {
   test.each([
     [
       { mode: 'auto', intervalMs: 500 },
-      { mode: 'auto', intervalMs: 500, appendsPerMinute: 60, startsPerMinute: 10 },
+      {
+        mode: 'auto',
+        intervalMs: 500,
+        appendsPerMinute: 60,
+        startsPerMinute: 10,
+        statusIntervalMs: 10_000,
+      },
     ],
     [
       { mode: 'off', intervalMs: 1000, futureField: true },
-      { mode: 'off', intervalMs: 1000, appendsPerMinute: 60, startsPerMinute: 10 },
+      {
+        mode: 'off',
+        intervalMs: 1000,
+        appendsPerMinute: 60,
+        startsPerMinute: 10,
+        statusIntervalMs: 10_000,
+      },
     ],
     [{ mode: 'update' }, undefined],
     [{ intervalMs: 5 }, undefined],

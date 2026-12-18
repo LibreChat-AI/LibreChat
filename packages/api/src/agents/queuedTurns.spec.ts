@@ -186,6 +186,35 @@ describe('Agent queued-turn continuation', () => {
     },
   );
 
+  it.each([undefined, 'ask', 'acceptEdits', 'fullAccess'] as const)(
+    'uses the recipient conversation approval mode %s for an agent-sent turn',
+    async (codeApprovalMode) => {
+      const { methods, spies } = resolverMethods();
+      const conversation = {
+        _id: 'target-document',
+        tenantId: 'tenant-1',
+        agent_id: 'agent-1',
+        lastResponseMessageId: 'assistant-2',
+        codeApprovalMode,
+      };
+      spies.getConvo.mockResolvedValue(conversation);
+      const turn = {
+        ...claim(),
+        parentMessageId: 'assistant-2',
+        sessionTarget: { document: 'target-document', revision: null },
+      };
+      spies.claimNextAgentQueuedTurn.mockResolvedValue({ outcome: 'acquired', claim: turn });
+      const resolve = createAgentQueuedTurnResolver({
+        methods,
+        getGenerationJob: async () => null,
+      });
+
+      await expect(
+        resolve(envelope(), { idempotencyKey: 'delivery-1' } as never),
+      ).resolves.toMatchObject({ status: 'ready', codeApprovalMode: codeApprovalMode ?? 'ask' });
+    },
+  );
+
   it('dead-letters a delivery while preserving an admission-indeterminate source', async () => {
     const deadLetterAgentQueuedTurn = jest.fn(async () => ({
       outcome: 'admission_indeterminate' as const,
