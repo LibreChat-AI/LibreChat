@@ -4168,6 +4168,14 @@ export async function createRun({
     };
   }
 
+  if (agentUsage && !summarizeOnly && messages?.length) {
+    runHandlers = {
+      ...runHandlers,
+      [GraphEvents.ON_SUBAGENT_UPDATE]: agentUsage.children(
+        runHandlers?.[GraphEvents.ON_SUBAGENT_UPDATE],
+      ),
+    };
+  }
   if (protection != null) {
     runHandlers = {
       ...runHandlers,

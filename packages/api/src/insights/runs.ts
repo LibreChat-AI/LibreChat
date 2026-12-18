@@ -1,4 +1,5 @@
 import { isEphemeralAgentId, stripAgentIdSuffix } from 'librechat-data-provider';
+import type { EventHandler } from '@librechat/agents';
 import { onDetachedAgentEnd } from '~/agents/subagentTaskContext';
 
 type Execution = { failed: boolean };
@@ -17,6 +18,24 @@ export function createAgentUsage(record: (id: string, failed: boolean) => void) 
   }
 
   return {
+    children(next?: EventHandler): EventHandler {
+      const members = new Map<string, string>();
+      return {
+        handle(event, data, metadata, graph) {
+          if (data && 'subagentRunId' in data && 'subagentAgentId' in data) {
+            const { subagentRunId, subagentAgentId, memberAgentId, phase } = data;
+            if (memberAgentId) members.set(subagentRunId, memberAgentId);
+            if (phase === 'error' || phase === 'stop') {
+              const id = stripAgentIdSuffix(members.get(subagentRunId) ?? subagentAgentId);
+              members.delete(subagentRunId);
+              const execution = started.get(id);
+              if (execution && phase === 'error') execution.failed = true;
+            }
+          }
+          return next?.handle(event, data, metadata, graph);
+        },
+      };
+    },
     callback(runtimeId: string, child: boolean) {
       if (isEphemeralAgentId(runtimeId)) return;
       const id = stripAgentIdSuffix(runtimeId);

@@ -49,3 +49,20 @@ it('skips ephemeral, summary and unstarted calls and settles detached failures s
   ).rejects.toThrow('child failed');
   expect(uses).toEqual([{ id: 'agent_background', failed: true }]);
 });
+
+it('counts a child tool failure after inference without failing the parent', () => {
+  const { usage, uses } = turn();
+  const child = usage.callback('agent_child', true)!;
+  child.handleChatModelStart({}, [], 'work');
+  child.handleLLMEnd({}, 'work');
+  usage.children().handle('on_subagent_update', {
+    runId: 'parent',
+    subagentRunId: 'child',
+    subagentType: 'worker',
+    subagentAgentId: 'agent_child',
+    phase: 'error',
+    timestamp: new Date().toISOString(),
+  });
+  usage.finish(false);
+  expect(uses).toEqual([{ id: 'agent_child', failed: true }]);
+});
