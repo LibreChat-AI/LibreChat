@@ -131,6 +131,51 @@ describe('banViolation', () => {
     expect(errorMessage.ban).toBe(true);
   });
 
+  it.each([
+    ['IPv4', '203.0.113.7:48198', '203.0.113.7:51002', '203.0.113.7'],
+    ['bracketed IPv6', '[2001:db8::7]:48198', '[2001:db8::7]:51002', '2001:db8::7'],
+  ])(
+    'keeps an IP ban for the next connection behind a proxy that adds the port: %s',
+    async (_label, first, next, address) => {
+      const banLogs = getLogStores(ViolationTypes.BAN);
+      const app = express();
+      app.set('trust proxy', 1);
+      app.post('/violate', async (incoming, outgoing) => {
+        errorMessage.violation_count = 20;
+        await banViolation(incoming, outgoing, errorMessage);
+        outgoing.json({ ok: true });
+      });
+      app.post('/open', checkBan, (_req, outgoing) => outgoing.json({ ok: true }));
+      const send = (path, ip) => request(app).post(path).set('X-Forwarded-For', ip);
+
+      try {
+        expect((await send('/open', next)).status).toBe(200);
+        expect((await send('/violate', first)).status).toBe(200);
+        expect(await banLogs.get(address)).toEqual(
+          expect.objectContaining({ user_id: errorMessage.user_id }),
+        );
+        expect((await send('/open', next)).status).toBe(403);
+        expect((await send('/open', '198.51.100.9:48198')).status).toBe(200);
+      } finally {
+        await banLogs.delete(address);
+      }
+    },
+  );
+
+  it('blocks nobody by a ban that was stored with a port', async () => {
+    const banLogs = getLogStores(ViolationTypes.BAN);
+    const stored = '203.0.113.8:48198';
+    await banLogs.set(stored, { type: 'someViolation', expiresAt: Date.now() + 60_000 }, 60_000);
+    const app = express();
+    app.set('trust proxy', 1);
+    app.post('/open', checkBan, (_req, outgoing) => outgoing.json({ ok: true }));
+
+    const opened = await request(app).post('/open').set('X-Forwarded-For', stored);
+
+    expect(opened.status).toBe(200);
+    await banLogs.delete(stored);
+  });
+
   it('keeps the rate-limit response path when ban persistence fails', async () => {
     const banLogs = getLogStores(ViolationTypes.BAN);
     const set = jest.spyOn(banLogs, 'set').mockRejectedValueOnce(new Error('database unavailable'));

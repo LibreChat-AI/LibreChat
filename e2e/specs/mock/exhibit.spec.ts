@@ -570,3 +570,89 @@ test('the address of an artifact leads through the sign-in to the version it nam
     await cleanupUser(reader);
   }
 });
+
+test('a person finds, renames, archives and deletes artifacts with the keyboard', async ({
+  page,
+}) => {
+  const [title, other, renamed] = ['Harvest 2026', 'Seed order', 'Harvest of 2026'];
+  await page.goto('/c/new');
+  const token = await getAccessToken(page);
+  const made: string[] = [];
+  const asked: string[] = [];
+  const accessible = async (scope: string) => {
+    const scan = await new AxeBuilder({ page })
+      .include(scope)
+      .withTags(['wcag2a', 'wcag2aa', 'wcag21aa'])
+      .analyze();
+    expect(scan.violations).toEqual([]);
+  };
+  try {
+    for (const name of [title, other]) {
+      const { artifact } = await requestJson<{ artifact: Listed }>(page, {
+        path: '/api/artifacts',
+        token,
+        method: 'POST',
+        body: {
+          title: name,
+          kind: 'html',
+          files: [{ path: 'index.html', content: heading(name) }],
+        },
+      });
+      made.push(artifact.artifactId);
+    }
+    page.on('request', (request) => {
+      const { pathname } = new URL(request.url());
+      if (pathname.startsWith('/api/artifacts')) asked.push(pathname);
+    });
+    await page.reload();
+    await page.getByRole('button', { name: 'Artifacts', exact: true }).press('Enter');
+    await expect(page).toHaveURL('/workspace/artifacts');
+    const list = page.getByRole('main');
+    const entry = (name: string) => list.getByRole('link', { name });
+    const options = (name: string) => list.getByRole('button', { name: `Options for ${name}` });
+    await expect(entry(title)).toBeVisible();
+    await expect(entry(other)).toBeVisible();
+    expect(asked).toEqual(['/api/artifacts']);
+    await accessible('main');
+
+    await list.getByRole('textbox', { name: 'Search artifacts' }).fill('harvest');
+    await expect(entry(other)).toHaveCount(0);
+    await expect(page).toHaveURL('/workspace/artifacts?q=harvest');
+    await page.reload();
+    await expect(entry(title)).toBeVisible();
+    await expect(entry(other)).toHaveCount(0);
+
+    const choose = async (name: string, action: string) => {
+      await options(name).press('Enter');
+      const item = page.getByRole('menuitem', { name: action });
+      await expect(page.getByRole('menu')).toBeVisible();
+      await item.press('Enter');
+    };
+    await choose(title, 'Edit details');
+    const dialog = page.getByRole('dialog');
+    await expect(dialog.getByLabel('Title')).toBeFocused();
+    await accessible('[role=dialog]');
+    await dialog.getByLabel('Title').fill(renamed);
+    await dialog.getByRole('button', { name: 'Save' }).press('Enter');
+    await expect(entry(renamed)).toBeVisible();
+    await expect(options(renamed)).toBeFocused();
+
+    await choose(renamed, 'Archive');
+    await expect(entry(renamed)).toHaveCount(0);
+    await list.getByRole('tab', { name: 'Archived' }).press('Enter');
+    await expect(entry(renamed)).toBeVisible();
+
+    await choose(renamed, 'Delete');
+    const question = page.getByRole('alertdialog');
+    await accessible('[role=alertdialog]');
+    await question.getByRole('button', { name: 'Delete' }).press('Enter');
+    await expect(entry(renamed)).toHaveCount(0);
+    await expect(question).toHaveCount(0);
+  } finally {
+    for (const id of made) {
+      await requestJson(page, { path: `/api/artifacts/${id}`, token, method: 'DELETE' }).catch(
+        () => undefined,
+      );
+    }
+  }
+});

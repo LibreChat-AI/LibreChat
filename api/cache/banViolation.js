@@ -2,7 +2,6 @@ const { ViolationTypes } = require('librechat-data-provider');
 const {
   isEnabled,
   math,
-  removePorts,
   getBanIp,
   persistViolationBan,
   dropSessionCookies,
@@ -67,7 +66,6 @@ const banViolation = async (req, res, errorMessage) => {
     return;
   }
 
-  req.ip = removePorts(req);
   await persistViolationBan(errorMessage, banLogs, duration, getBanIp(req), {
     tenantId: req.user?.tenantId ?? undefined,
     generations: GenerationJobManager,

@@ -7,6 +7,7 @@ import { UserIcon } from '~/svgs';
 
 export interface AvatarProps {
   user?: TUser;
+  variant?: 'default' | 'neutral';
   size?: number;
   className?: string;
   alt?: string;
@@ -15,12 +16,13 @@ export interface AvatarProps {
 
 const Avatar: React.FC<AvatarProps> = ({
   user,
+  variant,
   size = 32,
   className = '',
   alt,
   showDefaultWhenEmpty = true,
 }) => {
-  const avatarSrc = useAvatar(user);
+  const avatarSrc = useAvatar(variant === 'neutral' ? null : user);
   const candidateSrc = useMemo(
     () => normalizeImageSrc(user?.avatar) ?? (avatarSrc || null),
     [user?.avatar, avatarSrc],
@@ -63,6 +65,29 @@ const Avatar: React.FC<AvatarProps> = ({
           onError={onError}
         />
       </div>
+    );
+  }
+
+  const name = variant === 'neutral' && (user?.name?.trim() || user?.username?.trim());
+  if (name) {
+    const words = name.split(/\s+/);
+    const initials = [words[0], ...(words.length > 1 ? [words[words.length - 1]] : [])]
+      .map((word) => Array.from(word)[0])
+      .join('')
+      .toUpperCase();
+    return (
+      <span
+        className={cn(
+          'bg-surface-active-alt text-text-secondary inline-flex shrink-0 items-center justify-center rounded-full text-xs font-medium',
+          className,
+        )}
+        style={{ width: dimension, height: dimension }}
+        role={isDecorative ? undefined : 'img'}
+        aria-label={isDecorative ? undefined : altText}
+        aria-hidden={isDecorative || undefined}
+      >
+        {initials}
+      </span>
     );
   }
 

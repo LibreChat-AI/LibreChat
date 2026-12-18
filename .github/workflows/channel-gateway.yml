@@ -153,7 +153,7 @@ jobs:
             echo 'Gateway unexpectedly started without a channel binding.'
             exit 1
           fi
-          if ! grep -q 'channel_gateway_startup_failed' <<< "$output"; then
+          if ! grep -q '"event":"channel_gateway_startup_failed","reason":"invalid_configuration"' <<< "$output"; then
             echo 'Gateway did not report its expected safe startup failure.'
             exit 1
           fi

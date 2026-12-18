@@ -30,6 +30,7 @@ import type {
   ArtifactService,
   ArtifactServiceDeps,
 } from './service';
+import type { HasCapabilityFn } from '~/middleware/capabilities';
 import type { ArtifactStorageStrategy } from './store';
 import { ContentFilterError } from '~/middleware/contentFilter';
 import { createArtifactHandlers } from './handlers';
@@ -104,19 +105,18 @@ beforeAll(async () => {
   grantPermission = jest.fn(({ principalId, resourceId, accessRoleId }) =>
     grant(principalId, resourceId, accessRoleId),
   );
+  const hasCapability: HasCapabilityFn = async ({ id }, capability) =>
+    capability === SystemCapabilities.MANAGE_ARTIFACTS && managers.has(id);
   service = createArtifactService({
     db,
+    hasCapability,
     grantPermission,
     logger: { error: errors },
     store: createArtifactStore({
       getFileStrategy: () => FileSources.local,
       getStrategyFunctions: () => disk,
     }),
-    check: createArtifactAccess({
-      db,
-      hasCapability: async ({ id }, capability) =>
-        capability === SystemCapabilities.MANAGE_ARTIFACTS && managers.has(id),
-    }),
+    check: createArtifactAccess({ db, hasCapability }),
   });
   const { requireEnabled, ...handlers } = createArtifactHandlers({
     logger: { error: errors },
@@ -327,6 +327,54 @@ describe('lists', () => {
     expect((await call(owner, 'get', '?scope=shared')).body.data).toEqual([]);
   });
 
+  it('names who made what others shared, and says what everyone can see', async () => {
+    const [{ _id }, { _id: nameless }] = await mongoose.models.User.create([
+      { name: 'Ada', email: 'ada@example.com', provider: 'local', role: SystemRoles.USER },
+      { email: 'nameless@example.com', provider: 'local', role: SystemRoles.USER },
+    ]);
+    const [ada, reader] = [_id.toString(), newUser()];
+    const [first, second] = [await create(ada), await create(nameless.toString())];
+    await grant(reader, first.artifact._id, AccessRoleIds.ARTIFACT_VIEWER);
+    const role = await db.findRoleByIdentifier(AccessRoleIds.ARTIFACT_VIEWER);
+    await db.grantPermission(
+      PrincipalType.PUBLIC,
+      null,
+      ResourceType.ARTIFACT,
+      second.artifact._id,
+      role?.permBits ?? 0,
+    );
+    const { body } = await call(reader, 'get', '?scope=shared');
+    expect(body.data).toEqual([
+      { ...second.artifact, permissions: 1, everyone: true },
+      { ...first.artifact, permissions: 1, owner: 'Ada' },
+    ]);
+    expect(JSON.stringify(body)).not.toContain('example.com');
+    expect((await call(ada, 'get')).body.data).toEqual([first.artifact]);
+    expect((await call(ada, 'get', '?scope=all')).body.data).toEqual([
+      { ...second.artifact, permissions: 1, everyone: true },
+      first.artifact,
+    ]);
+  });
+
+  it('finds part of a title, taken literally, only in what the person may see', async () => {
+    const [user, other] = [newUser(), newUser()];
+    for (const title of ['Budget 2026', 'budget (draft)', 'Plan']) {
+      await create(user, { ...page(), title });
+    }
+    await create(other, { ...page(), title: 'Secret budget' });
+    const find = async (query: string, scope = 'mine') => {
+      const url = `?scope=${scope}&query=${encodeURIComponent(query)}`;
+      const { body } = await call(user, 'get', url);
+      return body.data.map(({ title }: { title: string }) => title);
+    };
+    expect(await find('BUDGET')).toEqual(['budget (draft)', 'Budget 2026']);
+    expect(await find('budget (')).toEqual(['budget (draft)']);
+    expect(await find('.*')).toEqual([]);
+    expect(await find('secret', 'shared')).toEqual([]);
+    expect(await find('  ')).toHaveLength(3);
+    expect((await call(user, 'get', `?query=${'x'.repeat(201)}`)).status).toBe(400);
+  });
+
   it('pages through everything once and refuses a cursor it did not give out', async () => {
     const user = newUser();
     for (let i = 0; i < 5; i++) {
@@ -340,7 +388,7 @@ describe('lists', () => {
       cursor = body.nextCursor;
     }
     expect(titles).toEqual(['4', '3', '2', '1', '0']);
-    for (const query of ['?cursor=nonsense', '?limit=0', '?limit=x', '?scope=all']) {
+    for (const query of ['?cursor=nonsense', '?limit=0', '?limit=x', '?scope=every']) {
       const response = await call(user, 'get', query);
       expect(response.status).toBe(400);
       expect(response.body).toEqual({ error: { code: 'invalid_request' } });
@@ -472,10 +520,40 @@ describe('access', () => {
     const manager = newUser();
     managers.add(manager);
     expect((await call(manager, 'get', url)).body).toEqual({
-      artifact: { ...artifact, permissions: 0 },
+      artifact: { ...artifact, permissions: 0, managed: true },
       version: null,
     });
+    await mongoose.models.User.create({
+      _id: artifact.author,
+      name: 'Ada',
+      email: 'ada@example.com',
+      provider: 'local',
+    });
+    expect((await call(manager, 'get', url)).body.owner).toBe('Ada');
     expect((await call(manager, 'get', '?scope=shared')).body.data).toEqual([]);
+  });
+
+  it('tells a manager who may also view an artifact that they can archive and delete it', async () => {
+    const owner = newUser();
+    const { artifact, url } = await create(owner);
+    const manager = newUser();
+    await grant(manager, artifact._id, AccessRoleIds.ARTIFACT_VIEWER);
+    const reader = newUser();
+    await grant(reader, artifact._id, AccessRoleIds.ARTIFACT_VIEWER);
+    managers.add(manager);
+    expect((await call(manager, 'get', url)).body.artifact.managed).toBe(true);
+    expect((await call(manager, 'get', '?scope=shared')).body.data[0].managed).toBe(true);
+    /** A grant that allows it already needs no mark, and a mere viewer gets none. */
+    for (const [who, query] of [
+      [owner, url],
+      [owner, '?scope=mine'],
+      [reader, url],
+      [reader, '?scope=shared'],
+    ] as const) {
+      const { body } = await call(who, 'get', query);
+      expect((body.artifact ?? body.data[0]).managed).toBeUndefined();
+    }
+    expect((await call(manager, 'delete', url)).status).toBeLessThan(300);
   });
 
   it('stops at an expired grant', async () => {
