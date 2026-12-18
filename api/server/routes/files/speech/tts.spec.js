@@ -52,6 +52,7 @@ const {
   contentFilterBlockResponse,
 } = require('@librechat/api');
 const { textToSpeech } = require('~/server/services/Files/Audio');
+const { getLogStores } = require('~/cache');
 const router = require('./tts');
 
 const createApp = (config) => {
@@ -124,5 +125,62 @@ describe('manual TTS content filtering', () => {
     expect(response.status).toBe(200);
     expect(inspectContent).not.toHaveBeenCalled();
     expect(textToSpeech).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("AUDIO_RUNS run lock", () => {
+  const createAuthedApp = (userId) => {
+    const app = express();
+    app.use(express.json());
+    app.use((req, res, next) => {
+      req.user = { id: userId };
+      req.config = {};
+      next();
+    });
+    app.use(router);
+    return app;
+  };
+
+  const store = () => {
+    const map = new Map();
+    return {
+      get: jest.fn(async (k) => map.get(k)),
+      set: jest.fn(async (k, v) => map.set(k, v)),
+      delete: jest.fn(async (k) => map.delete(k)),
+      map,
+    };
+  };
+
+  it("releases the run key after the stream completes, so the same runId can run again", async () => {
+    const cache = store();
+    getLogStores.mockReturnValue(cache);
+    const app = createAuthedApp("user-1");
+
+    const first = await request(app).post("/").send({ runId: "run-1" });
+    expect(first.status).toBe(200);
+    expect(cache.map.size).toBe(0);
+
+    const second = await request(app).post("/").send({ runId: "run-1" });
+    expect(second.status).toBe(200);
+  });
+
+  it("scopes the run key by user, so two users with the same runId do not collide", async () => {
+    const cache = store();
+    getLogStores.mockReturnValue(cache);
+
+    const first = await request(createAuthedApp("user-1")).post("/").send({ runId: "shared" });
+    const second = await request(createAuthedApp("user-2")).post("/").send({ runId: "shared" });
+    expect(first.status).toBe(200);
+    expect(second.status).toBe(200);
+  });
+
+  it("rejects a non-string runId instead of stringifying it into the key", async () => {
+    const cache = store();
+    getLogStores.mockReturnValue(cache);
+    const app = createAuthedApp("user-1");
+
+    const response = await request(app).post("/").send({ runId: { evil: true } });
+    expect(response.status).toBe(400);
+    expect(cache.set).not.toHaveBeenCalled();
   });
 });
