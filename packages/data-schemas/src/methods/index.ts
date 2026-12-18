@@ -305,6 +305,8 @@ import {
   type MCPAuthorityCredentialSourceDocument,
 } from './mcpAuthority';
 /* Insights */
+import type { UsageMethods } from './usage';
+import { createUsageMethods } from './usage';
 import { createInsightsMethods, type InsightsMethods } from './insights';
 
 export {
@@ -431,6 +433,7 @@ export type AllMethods = {
   ConfigMethods &
   PrincipalMethods &
   MCPAuthorityMethods &
+  UsageMethods &
   InsightsMethods &
   SessionReadStorage;
 
@@ -738,6 +741,7 @@ export function createMethods(
     ...createMCPAuthorityMethods(mongoose),
     /* Insights */
     ...createInsightsMethods(mongoose),
+    ...createUsageMethods(mongoose),
   };
 }
 
@@ -879,6 +883,7 @@ export type {
   MCPAuthorityMethodHooks,
   MCPAuthorityConfigSourceDocument,
   MCPAuthorityCredentialSourceDocument,
+  UsageMethods,
   InsightsMethods,
 };
 

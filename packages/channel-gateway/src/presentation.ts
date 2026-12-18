@@ -495,6 +495,13 @@ export function withoutOpenPresentation(value: string): string {
   return begun ? value.slice(0, start).trimEnd() : value;
 }
 
+/** Whether an answer that `parsePresentation` refused still ends in a formatted view, not an example. */
+export function isBrokenPresentation(value: string): boolean {
+  if (!value.includes(presentationFence)) return false;
+  const last = fromMarkdown(value).children.at(-1);
+  return last?.type === 'code' && last.lang === 'librechat-presentation';
+}
+
 /** An explicit final top-level fence is the only presentation entry point; quoted examples are ordinary text. */
 export function parsePresentation(
   value: string,
