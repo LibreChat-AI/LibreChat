@@ -76,7 +76,8 @@ export function answerTasks(
     const id = rawId || `step-${index}`;
     const name = [...cleanedName].slice(0, MAX_TASK_NAME_CHARS).join('');
     let status: ChannelRunLiveTask['status'] = 'in_progress';
-    if (tc.error != null || tc.runStepStatus === 'failed') status = 'error';
+    if (tc.error != null || tc.runStepStatus === 'failed' || tc.runStepStatus === 'cancelled')
+      status = 'error';
     else if (tc.output != null || tc.progress === 1 || tc.runStepStatus === 'completed')
       status = 'complete';
     tasks.push({ id, name, status });

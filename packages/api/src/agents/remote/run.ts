@@ -1,5 +1,5 @@
 import { logger } from '@librechat/data-schemas';
-import { EModelEndpoint, ResourceType } from 'librechat-data-provider';
+import { ContentTypes, EModelEndpoint, ResourceType } from 'librechat-data-provider';
 import {
   Callback,
   StepTypes,
@@ -281,7 +281,7 @@ const ANSWER_EVENTS = [
 /** Keeps what a run answers beside the handlers that send it, with the web chat's aggregator, so
  *  that both count the same, and hands it to the preview when the run has one. */
 function collectAnswer(handlers: RunParams['customHandlers'], preview?: AnswerPreview) {
-  const { contentParts, aggregateContent } = createContentAggregator();
+  const { contentParts, stepMap, aggregateContent } = createContentAggregator();
   const collecting: RunParams['customHandlers'] = { ...handlers };
   for (const event of ANSWER_EVENTS) {
     collecting[event] = {
@@ -296,6 +296,47 @@ function collectAnswer(handlers: RunParams['customHandlers'], preview?: AnswerPr
       },
     };
   }
+  const closedHandler = handlers?.[GraphEvents.ON_RUN_STEP_CLOSED];
+  collecting[GraphEvents.ON_RUN_STEP_CLOSED] = {
+    handle: (name, data, ...rest) => {
+      const closed = data as { id?: string; status?: string } | undefined;
+      if (closed?.id && closed.status) {
+        const step = stepMap.get(closed.id);
+        if (step != null) {
+          step.status = closed.status as typeof step.status;
+          const stepCallIds = new Set(
+            step.stepDetails?.type === StepTypes.TOOL_CALLS
+              ? (step.stepDetails.tool_calls ?? [])
+                  .map((call) => call.id)
+                  .filter((callId): callId is string => Boolean(callId))
+              : [],
+          );
+          let updated = false;
+          const stamp = (part: (typeof contentParts)[number]) => {
+            if (part?.type === ContentTypes.TOOL_CALL && part.tool_call != null) {
+              (part.tool_call as { runStepStatus?: string }).runStepStatus = closed.status;
+              updated = true;
+            }
+          };
+          stamp(contentParts[step.index]);
+          if (stepCallIds.size > 0) {
+            for (let i = 0; i < contentParts.length; i++) {
+              if (i === step.index) continue;
+              const part = contentParts[i];
+              if (
+                part?.type === ContentTypes.TOOL_CALL &&
+                part.tool_call?.id &&
+                stepCallIds.has(part.tool_call.id)
+              )
+                stamp(part);
+            }
+          }
+          if (updated) preview?.update(contentParts);
+        }
+      }
+      return closedHandler?.handle(name, data, ...rest);
+    },
+  };
   /** Reasoning is no part of the answer: it is not kept here, only that the run is thinking. */
   if (preview) {
     const reasoning = handlers?.[GraphEvents.ON_REASONING_DELTA];

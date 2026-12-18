@@ -748,18 +748,36 @@ export class ChannelWorker {
           if (taskUpdates?.chunks.length) {
             const chunks: SlackStreamChunk[] = [...taskUpdates.chunks];
             if (textDelta) chunks.push({ type: 'markdown_text', text: textDelta });
-            await this.slack.appendStream(
-              token,
-              { channel: stream.channel, ts: stream.ts, chunks },
-              signal,
-            );
-            stream.tasks ??= new Map();
-            stream.taskTitles ??= new Map();
-            for (const item of taskUpdates.updates) {
-              stream.tasks.set(item.id, item.status);
-              stream.taskTitles.set(item.id, item.title);
+            try {
+              await this.slack.appendStream(
+                token,
+                { channel: stream.channel, ts: stream.ts, chunks },
+                signal,
+              );
+              stream.tasks ??= new Map();
+              stream.taskTitles ??= new Map();
+              for (const item of taskUpdates.updates) {
+                stream.tasks.set(item.id, item.status);
+                stream.taskTitles.set(item.id, item.title);
+              }
+              if (taskUpdates.planAdded) stream.planAnnounced = true;
+            } catch (chunkError) {
+              if (
+                !(chunkError instanceof SlackWriteError) ||
+                (chunkError.platform !== 'invalid_arguments' &&
+                  chunkError.platform !== 'invalid_arg_name')
+              )
+                throw chunkError;
+              this.previews.refuseChunks(team, now);
+              stream.taskDisplayMode = undefined;
+              this.log.info('stream_task_chunks_unsupported', { reason: chunkError.platform });
+              if (!textDelta) return run;
+              await this.slack.appendStream(
+                token,
+                { channel: stream.channel, ts: stream.ts, text: textDelta },
+                signal,
+              );
             }
-            if (taskUpdates.planAdded) stream.planAnnounced = true;
           } else {
             await this.slack.appendStream(
               token,
@@ -823,6 +841,7 @@ export class ChannelWorker {
     let receipt: Omit<ChannelRunPreview, 'rendererVersion'>;
     let started: { channel: string; ts: string } | undefined;
     const useChunks = Boolean(taskMode && initialTasks?.chunks.length);
+    const sendsTaskModeParam = useChunks || taskMode === 'plan';
     check();
     try {
       const target = address(begun);
@@ -851,6 +870,7 @@ export class ChannelWorker {
             teamId: team,
             userId: run.admission.actor.externalUserId,
             text: first.text + (first.note ?? ''),
+            ...(taskMode === 'plan' ? { taskDisplayMode: taskMode } : {}),
           },
           signal,
         );
@@ -862,7 +882,7 @@ export class ChannelWorker {
       };
     } catch (error) {
       if (
-        useChunks &&
+        sendsTaskModeParam &&
         error instanceof SlackWriteError &&
         (error.platform === 'invalid_arguments' || error.platform === 'invalid_arg_name')
       ) {
@@ -918,7 +938,7 @@ export class ChannelWorker {
         startedAt: now,
         lastWrite: now,
         closed: false,
-        ...(useChunks && taskMode
+        ...(taskMode
           ? {
               taskDisplayMode: taskMode,
               tasks: sentTasks,
