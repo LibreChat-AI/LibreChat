@@ -460,3 +460,65 @@ describe('ControlCombobox search actions', () => {
     );
   });
 });
+
+describe('ControlCombobox search input accessible label', () => {
+  it('associates an explicit label with the search input that persists when a value is entered', () => {
+    render(
+      <ControlCombobox
+        selectedValue="a"
+        displayValue="Option A"
+        items={items}
+        setValue={() => undefined}
+        ariaLabel="Agent"
+        searchPlaceholder="Search agents by name"
+        isCollapsed={false}
+      />,
+    );
+    expect(screen.queryByLabelText('Search agents by name')).not.toBeInTheDocument();
+    openPopover();
+
+    const search = screen.getByLabelText('Search agents by name');
+    expect(search).toBe(screen.getByRole('combobox', { name: 'Search agents by name' }));
+    expect(search).toHaveAttribute('placeholder', 'Search agents by name');
+
+    fireEvent.change(search, { target: { value: 'Option B' } });
+    expect(search).toHaveValue('Option B');
+    expect(screen.getByRole('combobox', { name: 'Search agents by name' })).toBe(search);
+
+    fireEvent.click(screen.getByRole('option', { name: 'Option B' }));
+    expect(screen.queryByLabelText('Search agents by name')).not.toBeInTheDocument();
+  });
+
+  it('uses searchAriaLabel when provided and falls back to the localized search label when omitted', () => {
+    const { rerender } = render(
+      <ControlCombobox
+        selectedValue="a"
+        displayValue="Option A"
+        items={items}
+        setValue={() => undefined}
+        ariaLabel="Version"
+        isCollapsed={false}
+      />,
+    );
+    openPopover();
+
+    const fallbackSearch = screen.getByLabelText('com_ui_search');
+    expect(fallbackSearch).toBe(screen.getByRole('combobox', { name: 'com_ui_search' }));
+
+    rerender(
+      <ControlCombobox
+        selectedValue="a"
+        displayValue="Option A"
+        items={items}
+        setValue={() => undefined}
+        ariaLabel="Category"
+        searchPlaceholder="Search categories..."
+        searchAriaLabel="Filter agent categories"
+        isCollapsed={false}
+      />,
+    );
+
+    const customSearch = screen.getByLabelText('Filter agent categories');
+    expect(customSearch).toHaveAttribute('placeholder', 'Search categories...');
+  });
+});
