@@ -37,6 +37,11 @@ const eventSchema = z.object({
   item: z.unknown().optional(),
   files: z.array(z.unknown()).optional().catch(undefined),
   assistant_thread: assistantThreadSchema.optional().catch(undefined),
+  tab: z.enum(['home', 'messages']).optional().catch(undefined),
+  view: z
+    .object({ hash: z.string().max(256).optional() })
+    .optional()
+    .catch(undefined),
 });
 const authorizationSchema = z.object({
   team_id: address.nullish(),
@@ -46,6 +51,7 @@ const orgNormalizedEvents = new Set([
   'agent_session_stopped',
   'assistant_thread_started',
   'assistant_thread_context_changed',
+  'app_home_opened',
 ]);
 /**
  * For session and assistant events in a workspace that belongs to an organization, Slack may put
@@ -107,6 +113,32 @@ export type NormalizedEvent =
       threadTs: string;
       eventAtUs?: number;
       context?: { channelId?: string; teamId?: string };
+    }
+  | {
+      kind: 'app_home_opened';
+      actor: ChannelRunAdmission['actor'];
+      tab: 'home' | 'messages';
+      externalChannelId?: string;
+      viewHash?: string;
+    };
+
+export interface SlackSlashCommand {
+  teamId: string;
+  appId: string;
+  userId: string;
+  channelId: string;
+  command: string;
+  text: string;
+  responseUrl?: string;
+  triggerId?: string;
+}
+
+export type SlackSlashCommandResult =
+  | { ok: true; command: SlackSlashCommand }
+  | {
+      ok: false;
+      status: 400 | 401 | 413;
+      code: 'invalid_signature' | 'invalid_payload' | 'payload_too_large';
     };
 
 export function eventTimestampUs(value: string): number {
@@ -232,6 +264,59 @@ export function parseSignedWebhook(
   }
 }
 
+/** Authenticate and parse a Slack slash command form-urlencoded webhook. */
+export function parseSlashCommand(
+  body: Buffer,
+  headers: { signature?: unknown; timestamp?: unknown; contentType?: unknown },
+  security: SlackWebhookSecurity,
+  now = Date.now(),
+): SlackSlashCommandResult {
+  if (body.byteLength > SLACK_REQUEST_MAX_BYTES)
+    return { ok: false, status: 413, code: 'payload_too_large' };
+  if (
+    typeof headers.signature !== 'string' ||
+    typeof headers.timestamp !== 'string' ||
+    !verifySignature(
+      body,
+      headers.signature,
+      headers.timestamp,
+      security.signingSecret,
+      security.signatureToleranceSeconds,
+      now,
+    )
+  )
+    return { ok: false, status: 401, code: 'invalid_signature' };
+  if (
+    typeof headers.contentType !== 'string' ||
+    headers.contentType.split(';')[0].trim() !== 'application/x-www-form-urlencoded'
+  )
+    return { ok: false, status: 400, code: 'invalid_payload' };
+  const form = new URLSearchParams(body.toString());
+  const parsed = z
+    .object({
+      teamId: address,
+      appId: address,
+      userId: address,
+      channelId: address,
+      command: z.string().min(1).max(64).startsWith('/'),
+      text: z.string().max(4000),
+      responseUrl: z.string().max(2048).optional(),
+      triggerId: z.string().max(512).optional(),
+    })
+    .safeParse({
+      teamId: form.get('team_id') ?? '',
+      appId: form.get('api_app_id') ?? '',
+      userId: form.get('user_id') ?? '',
+      channelId: form.get('channel_id') ?? '',
+      command: form.get('command') ?? '',
+      text: form.get('text') ?? '',
+      responseUrl: form.get('response_url') || undefined,
+      triggerId: form.get('trigger_id') || undefined,
+    });
+  if (!parsed.success) return { ok: false, status: 400, code: 'invalid_payload' };
+  return { ok: true, command: parsed.data };
+}
+
 /** The manual gateway additionally binds every accepted event to its configured installation. */
 export function parseWebhookRequest(
   body: Buffer,
@@ -291,6 +376,20 @@ export function normalizeEvent(
       threadTs: thread.thread_ts,
       ...(eventAtUs == null ? {} : { eventAtUs }),
       ...(Object.keys(context).length ? { context } : {}),
+    };
+  }
+  if (event.type === 'app_home_opened') {
+    if (!event.user || event.bot_id || event.user === bot) return null;
+    return {
+      kind: 'app_home_opened',
+      actor: {
+        teamId: envelope.team_id,
+        appId: envelope.api_app_id,
+        externalUserId: event.user,
+      },
+      tab: event.tab ?? 'home',
+      ...(event.channel ? { externalChannelId: event.channel } : {}),
+      ...(event.view?.hash ? { viewHash: event.view.hash } : {}),
     };
   }
   const reaction = event.type === 'reaction_added' || event.type === 'reaction_removed';

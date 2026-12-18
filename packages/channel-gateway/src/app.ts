@@ -11,8 +11,10 @@ import {
   eventTimestampUs,
   normalizeEvent,
   parseEnvelope,
+  parseSlashCommand,
   parseWebhookRequest,
 } from './events';
+import { HOME_ACTION_IDS, buildAgentPickerResponse, buildAppHomeView } from './home';
 import { INLINE_APPROVAL_ACTION_IDS, ReviewFlow } from './review';
 import { ServiceError } from './transport';
 import { ingressReaders } from './config';
@@ -54,14 +56,21 @@ export const interactionSchema = z.object({
   message: z.object({ ts: z.string().optional(), thread_ts: z.string().optional() }).optional(),
   actions: z
     .array(
-      z.object({ action_id: id, value: z.string().optional(), action_ts: z.string().optional() }),
+      z.object({
+        action_id: id,
+        value: z.string().optional(),
+        action_ts: z.string().optional(),
+        selected_option: z.object({ value: z.string().max(512) }).optional(),
+      }),
     )
     .max(1)
     .optional(),
   view: z
     .object({
-      callback_id: z.string(),
-      private_metadata: z.string().max(3000),
+      type: z.string().max(64).optional(),
+      hash: z.string().max(256).optional(),
+      callback_id: z.string().optional(),
+      private_metadata: z.string().max(3000).optional(),
       state: z
         .object({ values: z.record(z.string(), z.record(z.string(), stateValue)) })
         .optional(),
@@ -94,7 +103,7 @@ export class GatewayApp {
       readers: ingressReaders(this.config),
       log,
       match: (path) => {
-        const route = path.match(/^\/slack\/(events|interactions)\/([^/]+)\/([^/]+)$/);
+        const route = path.match(/^\/slack\/(events|interactions|commands)\/([^/]+)\/([^/]+)$/);
         if (
           !route ||
           this.config.SLACK_TRANSPORT !== 'webhook' ||
@@ -102,12 +111,28 @@ export class GatewayApp {
           route[3] !== encodeURIComponent(this.config.CHANNEL_ID)
         )
           return undefined;
-        return route[1] === 'interactions';
+        return route[1] !== 'events';
       },
-      dispatch: async (body, headers, interactive, signal) => {
+      dispatch: async (body, headers, interactive, signal, path) => {
         const bundle = await this.client.channel(signal);
         signal.throwIfAborted();
         this.assertPolicy(bundle);
+        if (path.startsWith('/slack/commands/')) {
+          const parsed = parseSlashCommand(body, headers, {
+            signingSecret: bundle.credentials.signingSecret ?? '',
+            signatureToleranceSeconds: bundle.gateway.signatureToleranceSeconds,
+          });
+          if (!parsed.ok) return { status: parsed.status, body: { error: parsed.code } };
+          if (
+            parsed.command.teamId !== bundle.channel.slack.teamId ||
+            parsed.command.appId !== bundle.channel.slack.appId
+          )
+            return { status: 400, body: { error: 'invalid_payload' } };
+          return {
+            status: 200,
+            body: await this.dispatchCommand(parsed.command.command, bundle, signal),
+          };
+        }
         const parsed = parseWebhookRequest(body, headers, bundle, interactive);
         if (!parsed.ok) return { status: parsed.status, body: { error: parsed.code } };
         if (parsed.request.kind === 'challenge')
@@ -120,6 +145,34 @@ export class GatewayApp {
         };
       },
     });
+  }
+
+  async dispatchCommand(
+    command: string,
+    verifiedBundle?: ChannelBundle,
+    parent?: AbortSignal,
+    socketPayload?: unknown,
+  ): Promise<object> {
+    const signal = AbortSignal.any([AbortSignal.timeout(2000), ...(parent ? [parent] : [])]);
+    const bundle = verifiedBundle ?? (await this.client.channel(signal));
+    this.assertPolicy(bundle);
+    if (socketPayload !== undefined) {
+      const parsed = z
+        .object({ team_id: id, api_app_id: id, command: z.string().min(1).max(64) })
+        .parse(socketPayload);
+      if (
+        parsed.team_id !== bundle.channel.slack.teamId ||
+        parsed.api_app_id !== bundle.channel.slack.appId
+      )
+        throw new Error('Command workspace or app changed');
+      command = parsed.command;
+    }
+    if (command === '/agent')
+      return buildAgentPickerResponse(
+        { ok: false, error: 'single_agent' },
+        { appTitle: this.config.APP_TITLE, singleAgentName: bundle.agent.name },
+      );
+    return { response_type: 'ephemeral', text: 'Unsupported command.' };
   }
 
   /** No queue before admission: overload is left unacknowledged for Slack redelivery. */
@@ -161,8 +214,8 @@ export class GatewayApp {
           responseUrl: callback.response_url,
           view: callback.view
             ? {
-                callbackId: callback.view.callback_id,
-                privateMetadata: callback.view.private_metadata,
+                callbackId: callback.view.callback_id ?? '',
+                privateMetadata: callback.view.private_metadata ?? '',
                 values: callback.view.state?.values,
               }
             : undefined,
@@ -253,6 +306,7 @@ export class GatewayApp {
           ![
             'channel_link_open',
             'channel_run_open',
+            HOME_ACTION_IDS.OPEN_THREAD,
             'channel_presentation_link_0',
             'channel_presentation_link_1',
             'channel_presentation_link_2',
@@ -291,7 +345,46 @@ export class GatewayApp {
       if (envelope.event.type === 'agent_session_stopped' && !event)
         this.log.warn('native_stop_actor_ignored');
       if (!event) return;
-      if (event.kind === 'assistant_thread') {
+      if (event.kind === 'app_home_opened') {
+        try {
+          const snapshot = await this.client.home(event.actor, signal);
+          if (event.tab === 'home') {
+            try {
+              await this.slack.publishHome(
+                bundle.credentials.botToken,
+                event.actor.externalUserId,
+                buildAppHomeView(snapshot, this.config.APP_TITLE),
+                event.viewHash,
+                signal,
+              );
+            } catch {
+              this.log.warn('slack_home_publish_unavailable');
+            }
+          } else if (
+            bundle.gateway.nativeSessions &&
+            snapshot.linked &&
+            snapshot.suggestedPrompts?.length &&
+            event.externalChannelId
+          ) {
+            try {
+              await this.slack.setSuggestedPrompts(
+                bundle.credentials.botToken,
+                {
+                  channelId: event.externalChannelId,
+                  prompts: snapshot.suggestedPrompts,
+                },
+                signal,
+              );
+            } catch {
+              this.log.warn('slack_assistant_prompts_unavailable');
+            }
+          }
+        } catch (error) {
+          if (!(error instanceof ServiceError && [400, 403, 404].includes(error.status)))
+            throw error;
+          this.log.warn('slack_home_rejected');
+        }
+      } else if (event.kind === 'assistant_thread') {
         try {
           const result = await this.client.assistantThread(
             {

@@ -9,8 +9,11 @@ import type {
   SharedSlackRoute,
   SharedSlackRouteLookup,
   SharedSlackAppSecurity,
+  SlackHomeSnapshot,
+  SlackAgentSwitchResult,
 } from 'librechat-data-provider';
 import type { SharedGatewayConfig } from '../config';
+import { slackHomeSnapshotSchema, slackAgentSwitchResultSchema } from '../client';
 import { ServiceClient } from '../transport';
 
 const identifier = z
@@ -103,5 +106,30 @@ export class WorkspaceClient extends ServiceClient {
     signal?: AbortSignal,
   ): Promise<void> {
     await this.request(`${root}/lifecycle`, { tenantId, appId, teamId }, signal, true);
+  }
+  async home(
+    tenantId: string,
+    input: { appId: string; teamId: string; externalUserId: string },
+    signal?: AbortSignal,
+  ): Promise<SlackHomeSnapshot> {
+    return slackHomeSnapshotSchema.parse(
+      await this.request<unknown>(`${root}/home`, { tenantId, ...input }, signal),
+    );
+  }
+  async switchAgent(
+    tenantId: string,
+    input: {
+      appId: string;
+      teamId: string;
+      externalUserId: string;
+      channelId?: string;
+      query?: string;
+      reset?: boolean;
+    },
+    signal?: AbortSignal,
+  ): Promise<SlackAgentSwitchResult> {
+    return slackAgentSwitchResultSchema.parse(
+      await this.request<unknown>(`${root}/agent`, { tenantId, ...input }, signal),
+    );
   }
 }

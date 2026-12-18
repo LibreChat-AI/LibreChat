@@ -4,17 +4,24 @@ import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { SharedGatewayConfig } from '../config';
 import type { SlackChannels } from '../providers';
 import type { Logger } from '../types';
-import { parseSignedWebhook, normalizeEvent, isSlackMessage } from '../events';
+import {
+  HOME_ACTION_IDS,
+  WORKSPACE_HOME_ACTION_IDS,
+  buildAgentPickerResponse,
+  buildAppHomeView,
+  parseSelectedChannelId,
+} from '../home';
+import { parseSignedWebhook, parseSlashCommand, normalizeEvent, isSlackMessage } from '../events';
 import { ingressReaders, resolveGatewayConfig } from '../config';
 import { SlackClient, SlackWriteError } from '../slack';
+import { GatewayApp, interactionSchema } from '../app';
 import { ServiceError } from '../transport';
 import { WorkspaceClient } from './client';
 import { slackRouteLookup } from './route';
 import { SlackHTTPServer } from '../http';
 import { ChannelClient } from '../client';
-import { GatewayApp } from '../app';
 
-const callback = /^\/slack\/(events|interactions)\/([-\w.]{1,128})\/(A[A-Z0-9]{1,255})$/;
+const callback = /^\/slack\/(events|interactions|commands)\/([-\w.]{1,128})\/(A[A-Z0-9]{1,255})$/;
 const lifecycleEvents = new Set<string>(SLACK_CHANNEL_LIFECYCLE_EVENTS);
 
 export class SharedGatewayApp {
@@ -28,20 +35,20 @@ export class SharedGatewayApp {
     channels: SlackChannels,
     transport: typeof fetch = fetch,
   ) {
-    const slack = new SlackClient(config, log);
+    const slack = new SlackClient(config, log, transport);
     this.ingress = new SlackHTTPServer({
       ready: () => this.ready,
       capacity: initial.workers.ingressConcurrency,
       readers: ingressReaders(config),
       match: (path) => {
         const match = callback.exec(path);
-        return match ? match[1] === 'interactions' : undefined;
+        return match ? match[1] !== 'events' : undefined;
       },
       log,
       dispatch: async (body, headers, interactive, signal, path) => {
         const scope = callback.exec(path);
         if (!scope) return { status: 404, body: { error: 'not_found' } };
-        const [, , tenantId, appId] = scope;
+        const [, kind, tenantId, appId] = scope;
         const settings = await client.bootstrap(signal);
         let security;
         try {
@@ -50,6 +57,52 @@ export class SharedGatewayApp {
           if (error instanceof ServiceError && error.status === 404)
             return { status: 404, body: { error: 'not_found' } };
           throw error;
+        }
+        if (kind === 'commands') {
+          const parsedCommand = parseSlashCommand(body, headers, {
+            signingSecret: security.signingSecret,
+            signatureToleranceSeconds: settings.gateway.signatureToleranceSeconds,
+          });
+          if (!parsedCommand.ok)
+            return { status: parsedCommand.status, body: { error: parsedCommand.code } };
+          const cmd = parsedCommand.command;
+          if (cmd.appId !== appId) return { status: 400, body: { error: 'invalid_payload' } };
+          if (cmd.command !== '/agent')
+            return {
+              status: 200,
+              body: { response_type: 'ephemeral', text: 'Unsupported command.' },
+            };
+          const arg = cmd.text.trim();
+          const lower = arg.toLowerCase();
+          let switchInput: { reset?: boolean; query?: string } = {};
+          if (lower === 'reset' || lower === 'default') switchInput = { reset: true };
+          else if (arg && lower !== 'list') switchInput = { query: arg };
+          try {
+            const result = await client.switchAgent(
+              tenantId,
+              {
+                appId,
+                teamId: cmd.teamId,
+                externalUserId: cmd.userId,
+                ...switchInput,
+              },
+              signal,
+            );
+            return {
+              status: 200,
+              body: buildAgentPickerResponse(result, { appTitle: config.APP_TITLE }),
+            };
+          } catch (error) {
+            if (error instanceof ServiceError && error.status === 404)
+              return {
+                status: 200,
+                body: {
+                  response_type: 'ephemeral',
+                  text: `This Slack workspace is not connected to ${config.APP_TITLE}.`,
+                },
+              };
+            throw error;
+          }
         }
         const parsed = parseSignedWebhook(
           body,
@@ -69,6 +122,130 @@ export class SharedGatewayApp {
             return { status: 400, body: { error: 'invalid_payload' } };
           await client.lifecycle(tenantId, appId, request.envelope.team_id, signal);
           return { status: 200, body: {} };
+        }
+        if (request.kind === 'event' && request.envelope.event.type === 'app_home_opened') {
+          if (request.envelope.api_app_id !== appId)
+            return { status: 400, body: { error: 'invalid_payload' } };
+          const homeEvent = request.envelope.event;
+          if (!homeEvent.user || homeEvent.bot_id) return { status: 200, body: {} };
+          let snapshot;
+          try {
+            snapshot = await client.home(
+              tenantId,
+              {
+                appId,
+                teamId: request.envelope.team_id,
+                externalUserId: homeEvent.user,
+              },
+              signal,
+            );
+          } catch (error) {
+            if (error instanceof ServiceError && error.status === 404)
+              return { status: 200, body: {} };
+            throw error;
+          }
+          if (snapshot.botToken) {
+            if ((homeEvent.tab ?? 'home') === 'home') {
+              try {
+                await slack.publishHome(
+                  snapshot.botToken,
+                  homeEvent.user,
+                  buildAppHomeView(snapshot, config.APP_TITLE),
+                  homeEvent.view?.hash,
+                  signal,
+                );
+              } catch {
+                log.warn('slack_home_publish_unavailable');
+              }
+            } else if (
+              snapshot.nativeSessions &&
+              snapshot.linked &&
+              snapshot.suggestedPrompts?.length &&
+              homeEvent.channel
+            ) {
+              try {
+                await slack.setSuggestedPrompts(
+                  snapshot.botToken,
+                  {
+                    channelId: homeEvent.channel,
+                    prompts: snapshot.suggestedPrompts,
+                  },
+                  signal,
+                );
+              } catch {
+                log.warn('slack_assistant_prompts_unavailable');
+              }
+            }
+          }
+          return { status: 200, body: {} };
+        }
+        if (request.kind === 'interaction') {
+          const parsedAction = interactionSchema.safeParse(request.payload);
+          const action =
+            parsedAction.success && parsedAction.data.type === 'block_actions'
+              ? parsedAction.data.actions?.[0]
+              : undefined;
+          if (parsedAction.success && action && WORKSPACE_HOME_ACTION_IDS.has(action.action_id)) {
+            const cb = parsedAction.data;
+            if (cb.api_app_id !== appId) return { status: 400, body: { error: 'invalid_payload' } };
+            if (action.action_id === HOME_ACTION_IDS.OPEN_THREAD) return { status: 200, body: {} };
+            const reset = action.action_id === HOME_ACTION_IDS.RESET_INLINE;
+            const channelId = reset
+              ? undefined
+              : parseSelectedChannelId(action.selected_option?.value ?? action.value);
+            if (!reset && !channelId) return { status: 200, body: {} };
+            let result;
+            try {
+              result = await client.switchAgent(
+                tenantId,
+                {
+                  appId,
+                  teamId: cb.team.id,
+                  externalUserId: cb.user.id,
+                  ...(reset ? { reset: true } : { channelId: channelId! }),
+                },
+                signal,
+              );
+            } catch (error) {
+              if (error instanceof ServiceError && error.status === 404)
+                return { status: 200, body: {} };
+              throw error;
+            }
+            const fromHome =
+              action.action_id === HOME_ACTION_IDS.SELECT_HOME || cb.view?.type === 'home';
+            if (fromHome) {
+              try {
+                const snapshot = await client.home(
+                  tenantId,
+                  { appId, teamId: cb.team.id, externalUserId: cb.user.id },
+                  signal,
+                );
+                if (snapshot.botToken) {
+                  await slack.publishHome(
+                    snapshot.botToken,
+                    cb.user.id,
+                    buildAppHomeView(snapshot, config.APP_TITLE),
+                    undefined,
+                    signal,
+                  );
+                }
+              } catch {
+                log.warn('slack_home_publish_unavailable');
+              }
+            } else if (cb.response_url) {
+              const picker = buildAgentPickerResponse(result, { appTitle: config.APP_TITLE });
+              try {
+                await slack.replacePrivateReply(
+                  cb.response_url,
+                  { text: picker.text, blocks: picker.blocks },
+                  signal,
+                );
+              } catch {
+                log.warn('slack_agent_picker_update_unavailable');
+              }
+            }
+            return { status: 200, body: {} };
+          }
         }
         const adapter =
           settings.messageAdapter &&
