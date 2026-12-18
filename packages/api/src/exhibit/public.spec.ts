@@ -33,6 +33,7 @@ import type {
   PublicLinkOutcome,
 } from './public';
 import type { AdminAuditEvent } from '~/admin/audit';
+import type { LinkHandlers } from './links';
 import type { LinkGrant } from './origin';
 import { createLinkHandlers, createLinkLimiters, createBaseConfigMiddleware } from './links';
 import { createPublicAccess, createPublicLinks, publicLinkCapabilities } from './public';
@@ -862,14 +863,35 @@ describe('the address a visitor loads an artifact from', () => {
       const withConfig = createBaseConfigMiddleware(async () => originConfig(), {
         error: jest.fn(),
       });
-      app.get('/api/share/artifact/:linkId', withConfig, opens, refusals, handlers.open);
-      const signedIn: express.RequestHandler = (req, _res, next) => {
-        Object.assign(req, { user: person, config: originConfig() });
-        next();
-      };
-      app.get('/api/artifacts/:id/link', signedIn, handlers.get);
-      app.put('/api/artifacts/:id/link', signedIn, changes, handlers.save);
-      app.delete('/api/artifacts/:id/link', signedIn, handlers.withdraw);
+      /** What the routes' sign-in does: a visitor has no account, a person has theirs. */
+      const as =
+        (
+          run: LinkHandlers['open'],
+          signedIn?: Person,
+          limit?: express.RequestHandler,
+        ): express.RequestHandler =>
+        (req, res, next) =>
+          void (async () => {
+            if (!signedIn) {
+              return run(Object.assign(req, { user: undefined }), res);
+            }
+            const found = await db.getUserById(signedIn.id);
+            if (!found) {
+              throw new Error(`No user ${signedIn.id}`);
+            }
+            /** A stored record has no `id`; the session's user does. */
+            const user = Object.assign(found, { id: signedIn.id });
+            const ready = Object.assign(req, { user, config: originConfig() });
+            if (!limit) {
+              return run(ready, res);
+            }
+            /** After sign-in, as on the server: the limit counts per person. */
+            return limit(ready, res, () => void run(ready, res).catch(next));
+          })().catch(next);
+      app.get('/api/share/artifact/:linkId', withConfig, opens, refusals, as(handlers.open));
+      app.get('/api/artifacts/:id/link', as(handlers.get, person));
+      app.put('/api/artifacts/:id/link', as(handlers.save, person, changes));
+      app.delete('/api/artifacts/:id/link', as(handlers.withdraw, person));
       return app;
     }
     const visit = (app: express.Express, linkId: string, from = '203.0.113.1') =>

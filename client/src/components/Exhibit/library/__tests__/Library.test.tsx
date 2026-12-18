@@ -40,7 +40,7 @@ jest.mock('~/hooks/Sharing/useShareScopes', () => ({
   __esModule: true,
   default: () => ({ canShare: mockCanShare }),
 }));
-let mockAccess: { loaded: boolean; canUse: boolean };
+let mockAccess: { loaded: boolean; canUse: boolean; publicLinks: boolean };
 jest.mock('../access', () => ({ __esModule: true, default: () => mockAccess }));
 jest.mock('~/components/Workspace/Shell', () => ({
   __esModule: true,
@@ -122,7 +122,7 @@ const asked = (): TArtifactListParams | undefined => listed.mock.lastCall?.[0];
 beforeEach(() => {
   jest.clearAllMocks();
   mockCanShare = true;
-  mockAccess = { loaded: true, canUse: true };
+  mockAccess = { loaded: true, canUse: true, publicLinks: false };
   listed.mockResolvedValue({ data: [entry('Garden')], nextCursor: null });
 });
 
@@ -361,11 +361,11 @@ it('deletes only after asking, and stays with the person when that fails', async
 });
 
 it('sends a person without access to a new chat, and asks for nothing', async () => {
-  mockAccess = { loaded: false, canUse: false };
+  mockAccess = { loaded: false, canUse: false, publicLinks: false };
   open(undefined, <Gate />);
   expect(address).toBe('/workspace/artifacts');
   cleanup();
-  mockAccess = { loaded: true, canUse: false };
+  mockAccess = { loaded: true, canUse: false, publicLinks: false };
   await act(async () => void open(undefined, <Gate />));
   expect(address).toBe('/c/new');
   expect(listed).not.toHaveBeenCalled();

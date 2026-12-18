@@ -89,7 +89,7 @@ it('makes a link for the version on screen unless the newest is chosen', async (
   expect(radio('Version 3')).toHaveAttribute('aria-checked', 'true');
   expect(save).toHaveBeenCalledWith('one', { seen: null, version: 3 });
   const address = await screen.findByRole('textbox', { name: 'Public address' });
-  expect(address).toHaveValue(`http://localhost/share/artifact/${LINK_ID}`);
+  expect(address).toHaveValue(`${window.location.origin}/share/artifact/${LINK_ID}`);
   expect(screen.getByText(/Shows version 3/)).toBeInTheDocument();
   expect(screen.getByText(/can see all files of this version/)).toBeInTheDocument();
   expect(screen.getByText(/keeps its version for up to 2 hours/)).toBeInTheDocument();

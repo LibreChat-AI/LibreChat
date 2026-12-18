@@ -101,6 +101,26 @@ larger artifact has to be built up over several versions. `librechat.example.yam
 - What a page reports about itself is kept for the person who opened it. Others, and their agents,
   never see it.
 
+## Public links
+
+With `exhibits.publicLinks.enabled`, `ALLOW_SHARED_LINKS` and a role that may share with everyone
+(`interface.artifacts.public`), whoever may share an artifact can make a link in its share dialog.
+Anyone with the address sees one version of the artifact, with all its files, without an account.
+Update every server before turning it on.
+
+- A link shows the version it was made for, or always the newest one. With "always the newest",
+  each change, also one an agent makes, is public as soon as it is saved.
+- A page someone already has open keeps its version for up to two hours after a newer one is
+  published. To take a version back, withdraw the link or pin it to another version: that ends it
+  on open pages within 30 seconds, on every server. Replacing the address does the same for the old
+  address.
+- Links end after `defaultDays` (30) unless the person chooses otherwise; `maxDays` sets the most.
+- An address that does not work, has ended or was withdrawn always answers "not found". So does
+  one network address that opens more than `opensPerMinute` links, or more than
+  `refusalsPerMinute` that do not work. With several servers the counts are shared through Redis.
+  Behind a proxy, `TRUST_PROXY` has to be set, or every visitor shares the proxy's address.
+- The page is not indexed by search engines and sends no referrer.
+
 ## If something does not work
 
 | You see                                                                | Check                                                                                                             |

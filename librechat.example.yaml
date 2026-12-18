@@ -2284,6 +2284,15 @@ endpoints:
 #     intervalMs: 300000
 #     batchSize: 100
 #     concurrency: 5
+#   publicLinks:             # An address anyone can open without an account, one per artifact.
+#                            # Also needs ALLOW_SHARED_LINKS and the role's `interface.artifacts.public`.
+#                            # Update every server before turning it on. See docs/artifact-library.md
+#     enabled: false         # (default: false)
+#     defaultDays: 30        # Days until a link ends when the person chooses nothing else
+#     maxDays: 365           # (optional) The most days a link may last; also ends older links
+#     opensPerMinute: 100    # Opens from one network address in a minute (TRUST_PROXY must be right)
+#     refusalsPerMinute: 30  # Of those, opens of links that do not work. Over either: "not found"
+#     changesPerMinute: 7    # Links one person makes, changes or replaces in a minute
 
 # Memory configuration for user memories
 # memory:
