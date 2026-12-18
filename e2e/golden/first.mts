@@ -16,7 +16,7 @@ import { Chat } from './chat.mts';
  * Compares how long a chat run takes to start on two builds of the server.
  *
  *   npm run build:api   (in both checkouts)
- *   node e2e/golden/first.mts --before <checkout> [--runs 1000] [--block 10] [--warm 30] [--rounds 5]
+ *   node e2e/golden/first.mts --before <checkout> [--runs 1000] [--block 10] [--warm 20] [--rounds 10]
  *     [--delays 0,5] [--scenes plain,setup,long] [--calibrate] [--out result.json]
  *
  * Not a test: it is read by hand, or by the manual "Golden first token" workflow. Two servers run
@@ -47,9 +47,9 @@ const BEFORE = option('before', '');
 const RUNS = Number(option('runs', '1000'));
 const BLOCK = Number(option('block', '10'));
 /** Runs per side before measuring, so neither server measures while it still compiles. */
-const WARM = Number(option('warm', '30'));
+const WARM = Number(option('warm', '20'));
 /** Pairs of servers per scene, each started fresh, sharing the runs. */
-const ROUNDS = Number(option('rounds', '5'));
+const ROUNDS = Number(option('rounds', '10'));
 const DELAYS = option('delays', '0,5').split(',').map(Number);
 const SCENES = option('scenes', 'plain,setup,long').split(',');
 const OUT = option('out', '');
@@ -268,15 +268,19 @@ function percentile(values: number[], share: number): number {
 }
 
 /**
- * The range that holds the true change of the median 95% of the time, from resampling the runs:
- * a range that includes 0 means the runs cannot tell the two builds apart.
+ * The range that holds the true change of the median 95% of the time, from resampling: whole
+ * rounds first, each with its pair of servers, then the runs within each round, so that the range
+ * holds how much one server process differs from another as well as how much runs differ. A range
+ * that includes 0 means the runs cannot tell the two builds apart.
  */
-function interval(before: number[], after: number[], rounds = 1000): [number, number] {
-  const pick = (values: number[]) =>
+function interval(before: number[][], after: number[][], draws = 1000): [number, number] {
+  const pick = <T,>(values: T[]): T[] =>
     Array.from({ length: values.length }, () => values[Math.floor(Math.random() * values.length)]);
-  const changes = Array.from({ length: rounds }, () => {
-    const base = median(pick(before));
-    return (median(pick(after)) - base) / base;
+  const indexes = before.map((_, index) => index);
+  const changes = Array.from({ length: draws }, () => {
+    const chosen = pick(indexes);
+    const base = median(chosen.flatMap((index) => pick(before[index])));
+    return (median(chosen.flatMap((index) => pick(after[index]))) - base) / base;
   });
   return [percentile(changes, 0.025), percentile(changes, 0.975)];
 }
@@ -293,10 +297,15 @@ interface Row {
   within: boolean;
 }
 
-function compare(scene: string, delayMs: number, samples: Record<Side['name'], Sample[]>): Row[] {
+/** Runs of each side, one list per round. */
+type Samples = Record<Side['name'], Sample[][]>;
+
+function compare(scene: string, delayMs: number, samples: Samples): Row[] {
   return (['model', 'text'] as const).map((point) => {
-    const before = samples.before.map((sample) => sample[point]);
-    const after = samples.after.map((sample) => sample[point]);
+    const rounds = (side: Side['name']) =>
+      samples[side].map((runs) => runs.map((sample) => sample[point]));
+    const before = rounds('before').flat();
+    const after = rounds('after').flat();
     const stats = (values: number[]) => ({
       p10: percentile(values, 0.1),
       p50: median(values),
@@ -311,7 +320,7 @@ function compare(scene: string, delayMs: number, samples: Record<Side['name'], S
       before: stats(before),
       after: stats(after),
       change,
-      range: interval(before, after),
+      range: interval(rounds('before'), rounds('after')),
       within: median(after) - median(before) <= allowed,
     };
   });
@@ -349,9 +358,12 @@ async function measureScenes(delayMs: number, root: string, names: string[]): Pr
     const rows: Row[] = [];
     for (const name of names) {
       const { next, check } = await SCENE_BY_NAME[name](harness);
-      const samples: Record<Side['name'], Sample[]> = { before: [], after: [] };
+      const samples: Samples = { before: [], after: [] };
       for (let r = 0; r < ROUNDS; r++) {
         const runs = Math.floor(RUNS / ROUNDS) + (r < RUNS % ROUNDS ? 1 : 0);
+        const these: Record<Side['name'], Sample[]> = { before: [], after: [] };
+        samples.before.push(these.before);
+        samples.after.push(these.after);
         await round(
           harness,
           delayMs,
@@ -370,7 +382,7 @@ async function measureScenes(delayMs: number, root: string, names: string[]): Pr
               const order = (done / BLOCK) % 2 === 0 ? sides : [...sides].reverse();
               for (const side of order) {
                 for (let run = 0; run < Math.min(BLOCK, runs - done); run++) {
-                  samples[side.name].push(await measure(harness, side, await next()));
+                  these[side.name].push(await measure(harness, side, await next()));
                 }
               }
             }
