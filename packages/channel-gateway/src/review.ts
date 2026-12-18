@@ -639,17 +639,22 @@ export class ReviewFlow {
         ) {
           const card = approvalCardMessage(ref, review.pendingAction, review.url, this.appTitle);
           if (card) {
-            await this.slack.ephemeral(
-              bundle.credentials.botToken,
-              {
-                channel: ref.channelId,
-                user: ref.actorId,
-                ...(interaction.threadTs ? { thread_ts: interaction.threadTs } : {}),
-                ...card,
-              },
-              signal,
-            );
-            return;
+            try {
+              await this.slack.ephemeral(
+                bundle.credentials.botToken,
+                {
+                  channel: ref.channelId,
+                  user: ref.actorId,
+                  ...(interaction.threadTs ? { thread_ts: interaction.threadTs } : {}),
+                  ...card,
+                },
+                signal,
+              );
+              return;
+            } catch (error) {
+              if (signal?.aborted) throw error;
+              // Fall through to the modal or actor-private browser path when ephemeral delivery fails.
+            }
           }
         }
         if (interaction.triggerId) {

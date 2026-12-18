@@ -2034,10 +2034,18 @@ describe('dynamic native session and Assistant thread titles', () => {
   test('proactively sends an actor-private ephemeral approval card once per tool_approval pause', async () => {
     const f = fixture();
     const expiresAt = Date.now() + 60_000;
-    const sentApprovals = new Set<string>();
+    const sentApprovals = new Map<string, number>([['expired:entry', Date.now() - 1000]]);
     const originalFetch = (f.worker as unknown as { client: { transport: typeof fetch } }).client
       .transport;
     const wrappedFetch: typeof fetch = async (input, init) => {
+      if (String(input).endsWith('/claim')) {
+        const body = init?.body ? (JSON.parse(String(init.body)) as { owner?: string }) : {};
+        return json({
+          run: structuredClone(f.state),
+          fence: { ...f.lease.fence, owner: body.owner ?? '' },
+          leaseExpiresAt: Date.now() + 60_000,
+        });
+      }
       if (String(input).endsWith('/review')) {
         return json({
           url: 'https://chat.example/review',
@@ -2085,7 +2093,7 @@ describe('dynamic native session and Assistant thread titles', () => {
         pendingAction: { actionId: 'act-1', kind: 'tool_approval', expiresAt },
       };
     };
-    await worker.tick(new AbortController().signal);
+    expect(await worker.tick(new AbortController().signal)).toBe(true);
     const ephemerals = f.slackRequests.filter((r) => r.method === 'chat.postEphemeral');
     expect(ephemerals).toHaveLength(1);
     expect(ephemerals[0].body.get('user')).toBe('U1');
@@ -2093,6 +2101,7 @@ describe('dynamic native session and Assistant thread titles', () => {
     expect(ephemerals[0].body.get('blocks')).toContain('channel_native_approve_session');
     expect(ephemerals[0].body.get('blocks')).toContain('env\\nstaging');
 
+    expect(sentApprovals.has('expired:entry')).toBe(false);
     // A second tick sharing sentApprovals does not spam duplicate ephemeral cards.
     const secondWorker = new ChannelWorker(
       (f.worker as unknown as { config: ReturnType<typeof loadConfig> }).config,
@@ -2105,7 +2114,127 @@ describe('dynamic native session and Assistant thread titles', () => {
       new Previews(),
       sentApprovals,
     );
-    await secondWorker.tick(new AbortController().signal);
+    expect(await secondWorker.tick(new AbortController().signal)).toBe(true);
     expect(f.slackRequests.filter((r) => r.method === 'chat.postEphemeral')).toHaveLength(1);
+  });
+
+  test('caches inline-ineligible approvals across ticks and retries definite retryable ephemeral failures', async () => {
+    const f = fixture();
+    const expiresAt = Date.now() + 60_000;
+    const sentApprovals = new Map<string, number>();
+    let reviewCalls = 0;
+    const originalFetch = (f.worker as unknown as { client: { transport: typeof fetch } }).client
+      .transport;
+    const withRepeatableClaim =
+      (onReview: () => Response): typeof fetch =>
+      async (input, init) => {
+        if (String(input).endsWith('/claim')) {
+          const body = init?.body ? (JSON.parse(String(init.body)) as { owner?: string }) : {};
+          return json({
+            run: structuredClone(f.state),
+            fence: { ...f.lease.fence, owner: body.owner ?? '' },
+            leaseExpiresAt: Date.now() + 60_000,
+          });
+        }
+        if (String(input).endsWith('/review')) return onReview();
+        return originalFetch(input, init);
+      };
+    const makeWorker = (transport: typeof fetch) =>
+      new ChannelWorker(
+        (f.worker as unknown as { config: ReturnType<typeof loadConfig> }).config,
+        new ChannelClient(
+          (f.worker as unknown as { config: ReturnType<typeof loadConfig> }).config,
+          transport,
+        ),
+        (f.worker as unknown as { slack: SlackClient }).slack,
+        f.log,
+        new Previews(),
+        sentApprovals,
+      );
+
+    // Inline-ineligible multi-call approval should only read /review once across ticks.
+    const ineligibleFetch = withRepeatableClaim(() => {
+      reviewCalls++;
+      return json({
+        url: 'https://chat.example/review',
+        actionId: 'act-multi',
+        pendingAction: {
+          actionId: 'act-multi',
+          expiresAt,
+          payload: {
+            type: 'tool_approval',
+            action_requests: [
+              { name: 'tool_a', arguments: {}, tool_call_id: 'tc-a' },
+              { name: 'tool_b', arguments: {}, tool_call_id: 'tc-b' },
+            ],
+            review_configs: [
+              { action_name: 'tool_a', tool_call_id: 'tc-a', allowed_decisions: ['approve'] },
+              { action_name: 'tool_b', tool_call_id: 'tc-b', allowed_decisions: ['approve'] },
+            ],
+          },
+        },
+      });
+    });
+    f.hooks.advance = () => {
+      f.state.state = 'requires_action';
+      f.state.snapshot = {
+        status: 'requires_action',
+        text: '',
+        responseId: 'resp_test',
+        elapsedMs: 10,
+        pendingAction: { actionId: 'act-multi', kind: 'tool_approval', expiresAt },
+      };
+    };
+    expect(await makeWorker(ineligibleFetch).tick(new AbortController().signal)).toBe(true);
+    expect(await makeWorker(ineligibleFetch).tick(new AbortController().signal)).toBe(true);
+    expect(reviewCalls).toBe(1);
+    expect(f.slackRequests.filter((r) => r.method === 'chat.postEphemeral')).toHaveLength(0);
+
+    // A definite retryable ephemeral failure (429) clears the key so the next tick retries cleanly.
+    const eligibleFetch = withRepeatableClaim(() =>
+      json({
+        url: 'https://chat.example/review',
+        actionId: 'act-retry',
+        pendingAction: {
+          actionId: 'act-retry',
+          expiresAt,
+          payload: {
+            type: 'tool_approval',
+            action_requests: [{ name: 'query_db', arguments: {}, tool_call_id: 'tc-1' }],
+            review_configs: [
+              {
+                action_name: 'query_db',
+                tool_call_id: 'tc-1',
+                allowed_decisions: ['approve', 'reject'],
+              },
+            ],
+          },
+        },
+      }),
+    );
+    f.hooks.advance = () => {
+      f.state.state = 'requires_action';
+      f.state.snapshot = {
+        status: 'requires_action',
+        text: '',
+        responseId: 'resp_test',
+        elapsedMs: 10,
+        pendingAction: { actionId: 'act-retry', kind: 'tool_approval', expiresAt },
+      };
+    };
+    let ephemeralAttempts = 0;
+    f.hooks.slack = async (method) => {
+      if (method === 'chat.postEphemeral' && ephemeralAttempts++ === 0)
+        return new Response(JSON.stringify({ ok: false, error: 'ratelimited' }), {
+          status: 429,
+          headers: { 'Content-Type': 'application/json', 'Retry-After': '1' },
+        });
+      return slackOK({ channel: 'C1', ts: '123.800' });
+    };
+    expect(await makeWorker(eligibleFetch).tick(new AbortController().signal)).toBe(true);
+    expect(await makeWorker(eligibleFetch).tick(new AbortController().signal)).toBe(true);
+    expect(ephemeralAttempts).toBe(2);
+    expect(await makeWorker(eligibleFetch).tick(new AbortController().signal)).toBe(true);
+    expect(ephemeralAttempts).toBe(2);
   });
 });
