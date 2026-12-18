@@ -6,6 +6,7 @@ export * from './attachable';
 export * from './chain';
 export * from './chat/origin';
 export * from './chat/state';
+export * from './chat/usage';
 export * from './callerCapabilities';
 export * from './client';
 export * from './config';
