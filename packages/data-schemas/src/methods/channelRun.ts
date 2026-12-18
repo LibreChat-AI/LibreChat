@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import {
   channelStorageConfigSchema,
+  CHANNEL_PREVIEW_RENDERER,
   CHANNEL_DELIVERY_PARTS_HARD_MAX,
 } from 'librechat-data-provider';
 import type {
@@ -10,11 +11,13 @@ import type {
   ChannelDeliveryPlan,
   ChannelDeliveryReceipt,
   ChannelRunProgress,
+  ChannelRunPreview,
 } from 'librechat-data-provider';
 import type { ChannelLaneScope, ChannelRunEnrollment } from './channelProtocol';
 import type { ChannelRunRecord, ChannelLaneRecord } from '~/models/channelRun';
 import type { SlackThreadRouteRecord } from '~/models/slackRoute';
 import type { StoredResponseRecord } from '~/models/response';
+import type { IMessage } from '~/types';
 import {
   digest,
   laneKey,
@@ -143,6 +146,17 @@ export interface ChannelRunStorage {
     receipt: Omit<ChannelRunProgress, 'rendererVersion' | 'text'>,
     now: number,
   ): Promise<ChannelRunRecord>;
+  /**
+   * Records that the streamed message for the answer so far is about to start. Only an executing
+   * run without one gets it, or one whose start Slack deferred; otherwise the record is unchanged.
+   */
+  beginPreview(tenantId: string, fence: ChannelRunFence, now: number): Promise<ChannelRunRecord>;
+  settlePreview(
+    tenantId: string,
+    fence: ChannelRunFence,
+    receipt: Omit<ChannelRunPreview, 'rendererVersion'>,
+    now: number,
+  ): Promise<ChannelRunRecord>;
   reconcileProgress(
     tenantId: string,
     fence: ChannelRunFence,
@@ -203,11 +217,22 @@ const decided = [
   'execution',
   'snapshot',
   'progress',
+  'preview',
   'plan',
   'receipts',
   'cancellationRequested',
   'errorCode',
 ] as const;
+
+/** The most times one run may ask Slack to start its streamed message. */
+const PREVIEW_ATTEMPTS = 3;
+
+/** A start whose outcome nobody recorded may have reached Slack; it is never repeated. */
+function unsettledPreview(run: ChannelRunRecord): Partial<ChannelRunRecord> {
+  return run.preview?.outcome === 'inflight'
+    ? { preview: { ...run.preview, outcome: 'unknown' } }
+    : {};
+}
 
 /**
  * Matches a run only while these fields are exactly as they were read. The stored values are
@@ -234,6 +259,7 @@ function authorityLost(run: ChannelRunRecord): Partial<ChannelRunRecord> {
     ...(run.progress?.outcome === 'inflight'
       ? { progress: { ...run.progress, outcome: 'unknown' as const } }
       : {}),
+    ...unsettledPreview(run),
   };
 }
 
@@ -415,6 +441,23 @@ export function createChannelRunStorage(
       pending: true,
     });
   }
+  /** Whether a stopped run left an answer that the next run can continue from: text that the thread
+   * shows, and a reply in the conversation. The reply can be missing, for example after a deletion. */
+  async function leftReply({ execution, snapshot, principal, tenantId }: ChannelRunRecord) {
+    if (!execution?.responseId || !snapshot?.text) return false;
+    const { tenantId: tenant, userId } = responseOwnerFilter(ownerOf(tenantId, principal.userId));
+    const reply = await mongoose
+      .model<IMessage>('Message')
+      .exists({
+        messageId: execution.responseId,
+        user: userId,
+        tenantId: tenant,
+        conversationId: execution.conversationId,
+        finish_reason: 'cancelled',
+      })
+      .read('primary');
+    return reply != null;
+  }
   async function responseBinding(
     run: ChannelRunRecord,
     responseId?: string,
@@ -513,7 +556,7 @@ export function createChannelRunStorage(
         if (!current) return null;
         const claimed = await runs()
           .findOneAndUpdate(
-            { ...filter, ...unchanged(current, ['receipts', 'progress']) },
+            { ...filter, ...unchanged(current, ['receipts', 'progress', 'preview']) },
             {
               $set: {
                 ...authorityLost(current),
@@ -715,7 +758,7 @@ export function createChannelRunStorage(
               leaseEpoch,
               leaseExpiresAt,
               state: { $in: activeStates },
-              ...unchanged(run, ['receipts', 'progress']),
+              ...unchanged(run, ['receipts', 'progress', 'preview']),
             },
             {
               $set: {
@@ -726,6 +769,7 @@ export function createChannelRunStorage(
                 ...(run.progress?.outcome === 'inflight'
                   ? { progress: { ...run.progress, outcome: 'unknown' } }
                   : {}),
+                ...unsettledPreview(run),
               },
               $inc: { leaseEpoch: 1 },
             },
@@ -1029,6 +1073,51 @@ export function createChannelRunStorage(
         };
       });
     },
+    async beginPreview(tenantId, fence, now) {
+      return mutate(tenantId, fence, now, async (run) => {
+        const previous = run.preview;
+        if (run.plan || run.state !== 'executing' || run.cancellationRequested)
+          throw new ChannelRunConflict('invalid_transition');
+        if (
+          previous &&
+          (previous.outcome !== 'retryable' ||
+            (previous.retryAt ?? 0) > now ||
+            previous.attempts >= PREVIEW_ATTEMPTS)
+        )
+          return {};
+        return {
+          preview: {
+            rendererVersion: CHANNEL_PREVIEW_RENDERER,
+            outcome: 'inflight',
+            attempts: (previous?.attempts ?? 0) + 1,
+          },
+        };
+      });
+    },
+    async settlePreview(tenantId, fence, receipt, now) {
+      return mutate(tenantId, fence, now, async (run) => {
+        const previous = run.preview;
+        const outcomes = ['confirmed', 'retryable', 'unknown', 'permanent_failure'];
+        if (
+          previous &&
+          previous.outcome !== 'inflight' &&
+          outcomes.includes(receipt.outcome) &&
+          previous.attempts === receipt.attempts &&
+          digest({ ...previous, ...receipt }) === digest(previous)
+        )
+          return {};
+        if (
+          !previous ||
+          previous.outcome !== 'inflight' ||
+          previous.attempts !== receipt.attempts ||
+          !outcomes.includes(receipt.outcome) ||
+          (receipt.outcome === 'confirmed') !== Boolean(receipt.externalMessageKey) ||
+          (receipt.outcome === 'retryable') !== (receipt.retryAt != null)
+        )
+          throw new ChannelRunConflict('invalid_transition');
+        return { preview: { rendererVersion: previous.rendererVersion, ...receipt } };
+      });
+    },
     async reconcileProgress(tenantId, fence, receipt, now) {
       return mutate(tenantId, fence, now, async (run) => {
         if (run.progress?.revision !== receipt.revision || !receipt.externalMessageKey)
@@ -1121,6 +1210,7 @@ export function createChannelRunStorage(
         const run = await owned(tenantId, fence, now);
         const { laneId, runId, execution } = run;
         const state = deliveryDisposition(run, CHANNEL_DELIVERY_PARTS_HARD_MAX);
+        const moves = state === 'delivered' || (state === 'cancelled' && (await leftReply(run)));
         const cursor = {
           conversationId: execution?.conversationId,
           responseId: execution?.responseId,
@@ -1129,7 +1219,7 @@ export function createChannelRunStorage(
         // the lease expires it is claimed and committed again. Its receipts are all settled.
         const released = await lanes().updateOne(
           { tenantId, laneId, activeRunId: runId },
-          { $unset: { activeRunId: 1 }, ...(state === 'delivered' ? { $set: cursor } : {}) },
+          { $unset: { activeRunId: 1 }, ...(moves ? { $set: cursor } : {}) },
         );
         if (
           released.matchedCount !== 1 &&

@@ -24,6 +24,7 @@ import {
 } from '../steering/runtime';
 import { assertModelBoundContent } from '~/middleware/modelBoundContent';
 import { reportLocatorTraversalFailure } from '~/app/metrics';
+import { noteSkillLearningFiles } from '~/skills/learning';
 import { buildSteerMedia } from '../steering/media';
 
 type SteerPart = TSteerAppliedEvent['part'];
@@ -105,6 +106,7 @@ export function admitSteerFiles(
   steerId?: string,
 ): void {
   const modelBoundFiles = files.filter(isModelBoundAttachmentFile);
+  noteSkillLearningFiles(client.options.req, modelBoundFiles);
   assertModelBoundContent({
     onTraversalFailure: reportLocatorTraversalFailure,
     filters: client.options.req?.config?.filters,

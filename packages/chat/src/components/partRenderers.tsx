@@ -163,6 +163,7 @@ const renderFileAuthoring =
       runStepStatus={toolCall.runStepStatus}
       attachments={attachments}
       hideAttachments={hideAttachments}
+      skillLearning={toolCall.skillLearning}
       onExpand={onToolExpand}
     />
   );

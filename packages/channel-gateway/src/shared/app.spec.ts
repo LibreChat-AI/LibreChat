@@ -324,8 +324,15 @@ function parity(enabled: boolean | undefined) {
       thread_ts: '1.000001',
       event_ts: '1.000002',
     };
-    expect((await send({ ...envelope(), event })).status).toBe(200);
-    expect(current.calls.at(-1)?.path).toBe('/api/channels/service/binding-a/runs/stop-thread');
+    const organization = {
+      team_id: 'E1',
+      authorizations: [{ enterprise_id: 'E1', team_id: 'T1' }],
+    };
+    for (const origin of [{}, organization]) {
+      current.calls.length = 0;
+      expect((await send({ ...envelope(), ...origin, event })).status).toBe(200);
+      expect(current.calls.at(-1)?.path).toBe('/api/channels/service/binding-a/runs/stop-thread');
+    }
     expect(current.normalize).not.toHaveBeenCalled();
   });
   it.each([
@@ -339,6 +346,17 @@ function parity(enabled: boolean | undefined) {
       (await send({ ...envelope(), event: { ...envelope().event, ...overrides } })).status,
     ).toBe(200);
     expect(current.calls.some(({ path }) => path.endsWith('/runs'))).toBe(false);
+  });
+  it('admits the text of a message sent with a file', async () => {
+    const event = {
+      ...envelope().event,
+      type: 'message',
+      channel_type: 'im',
+      subtype: 'file_share',
+      files: [{ id: 'F1' }],
+    };
+    expect((await send({ ...envelope(), event })).status).toBe(200);
+    expect(current.calls.some(({ path }) => path.endsWith('/runs'))).toBe(true);
   });
   it('isolates callback tenants and validates each app with its own secret', async () => {
     const wrongTenant = await send(envelope(), true, 'org.b');

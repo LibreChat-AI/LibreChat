@@ -1312,7 +1312,7 @@ export async function resolveAgentBuilderWrites({
   config: TAgentBuilderConfig | undefined;
   /** `endpoints.agents.toolApproval`; see {@link getAgentBuilderWriteApproval}. */
   toolApproval: TToolApprovalPolicy | undefined;
-  req?: CheckAccessParams['req'];
+  req?: object;
   user?: CheckAccessParams['user'] | null;
   getRoleByName?: CheckAccessParams['getRoleByName'];
 }): Promise<AgentBuilderWrites> {

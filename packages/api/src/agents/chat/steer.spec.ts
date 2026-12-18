@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
-import { ContentTypes, SteerEvents } from 'librechat-data-provider';
+import { ContentTypes, SteerEvents, resolveSkillLearningConfig } from 'librechat-data-provider';
 import type { PostToolBatchHookInput } from '@librechat/agents';
 import type { FileRecord } from '@librechat/data-schemas';
 import type { SteerQueueItem } from '~/stream/interfaces/IJobStore';
+import type { SkillLearningState } from '~/skills/learning';
 import type { SteerClient, SteerSupport } from './steer';
 import {
   applySteer,
@@ -14,6 +15,7 @@ import {
 import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { GenerationJobManager } from '~/stream/GenerationJobManager';
+import { states } from '~/skills/learning/state';
 
 jest.spyOn(console, 'log').mockImplementation();
 
@@ -153,6 +155,32 @@ describe('admitSteerFiles and rollbackSteerFiles', () => {
     expect(client.turnSteerAttachmentHistory).toBeUndefined();
     expect(client.attachmentMemoryContext?.attachments).toEqual([]);
     expect(client.admittedSteerAttachments.size).toBe(0);
+  });
+
+  it('marks the turn for skill learning when files arrive, even over the limits', () => {
+    const req = {};
+    const learning: SkillLearningState = {
+      config: resolveSkillLearningConfig(),
+      temporary: false,
+      origin: {},
+      ledger: new Map(),
+      slots: new Set(),
+      applied: new Set(),
+      shared: new Map(),
+    };
+    states.set(req, learning);
+    const client = createClient({
+      options: { endpoint: 'openAI', req },
+      assertTurnAttachmentLimits: () => {
+        throw new Error('over the limit');
+      },
+    });
+
+    expect(() => admitSteerFiles(client, [], 's1')).toThrow('over the limit');
+    expect(learning.taint).toBeUndefined();
+
+    expect(() => admitSteerFiles(client, [file('f1')], 's2')).toThrow('over the limit');
+    expect(learning.taint).toBe('files');
   });
 
   it('keeps one occurrence of a file two steers brought when one of them rolls back', () => {

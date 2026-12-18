@@ -137,7 +137,8 @@ export function isArtifactToolsConfigured(
   return exhibits?.enabled === true && Boolean(exhibits.origin?.url?.trim());
 }
 
-type RoleAccess = Pick<CheckAccessParams, 'req' | 'getRoleByName'> & {
+type RoleAccess = Pick<CheckAccessParams, 'getRoleByName'> & {
+  req?: object;
   user?: CheckAccessParams['user'] | null;
 };
 

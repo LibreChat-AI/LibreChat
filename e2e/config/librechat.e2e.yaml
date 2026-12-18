@@ -213,6 +213,8 @@ endpoints:
   agents:
     sessionSend: true
     remoteApi:
+      background:
+        enabled: true
       integrations:
         # The API-key grant e2e needs an offer to accept; `owner`, the default, has none.
         mode: delegated
@@ -223,6 +225,12 @@ endpoints:
             issuer: null
             audience: null
             scopes: []
+    # Skill learning is on so the skill-learning spec can exercise review and automatic
+    # modes. Every skill defaults to `off`, which this gate leaves untouched.
+    skills:
+      learning:
+        enabled: true
+        maxMode: automatic
     sdkHostFiles: {}
     sdkRuntimes:
       remote-example:

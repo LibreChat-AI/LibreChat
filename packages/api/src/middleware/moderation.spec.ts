@@ -1,7 +1,11 @@
-import axios from 'axios';
-import { isModerationEnabled, isTextFlagged } from './moderation';
+import { logger } from '@librechat/data-schemas';
+import axios, { AxiosError, AxiosHeaders } from 'axios';
+import { isModerationEnabled, isTextFlagged, logModerationFailure } from './moderation';
 
-jest.mock('axios', () => ({ __esModule: true, default: { post: jest.fn() } }));
+jest.mock('axios', () => {
+  const actual = jest.requireActual('axios');
+  return { ...actual, __esModule: true, default: { ...actual, post: jest.fn() } };
+});
 
 const post = jest.mocked(axios.post);
 const env = { OPENAI_MODERATION: 'true', OPENAI_MODERATION_API_KEY: 'moderation-key' };
@@ -58,5 +62,54 @@ describe('isTextFlagged', () => {
   it('throws when the service gives no verdict', async () => {
     post.mockRejectedValue(new Error('timeout'));
     await expect(isTextFlagged({ texts: ['hello'], env })).rejects.toThrow('timeout');
+  });
+});
+
+describe('logModerationFailure', () => {
+  const text = 'a private sentence';
+  const config = {
+    headers: new AxiosHeaders({ Authorization: 'Bearer moderation-key' }),
+    data: JSON.stringify({ input: text }),
+  };
+  const log = (error: unknown) => {
+    const spy = jest.spyOn(logger, 'error').mockImplementation(() => logger);
+    logModerationFailure(error);
+    const { calls } = spy.mock;
+    spy.mockRestore();
+    return calls;
+  };
+
+  it('logs the status and the message, not the answer, its headers or the request', () => {
+    const error = new AxiosError('Request failed with status code 429', 'ERR', config, undefined, {
+      status: 429,
+      statusText: 'Too Many Requests',
+      headers: { 'x-request-id': 'service-header' },
+      config,
+      data: { error: { message: `service-answer about "${text}"` } },
+    });
+
+    expect(log(error)).toEqual([
+      ['Error in moderateText: Request failed with status code 429', { status: 429 }],
+    ]);
+  });
+
+  it('names the setting when the check ran out of time', () => {
+    const timeoutErrorMessage = 'Exceeded timeouts.moderationMs (5 ms)';
+    const signal = AbortSignal.abort(new DOMException('', 'TimeoutError'));
+    const error = new AxiosError('canceled', 'ERR_CANCELED', {
+      ...config,
+      timeoutErrorMessage,
+      signal,
+    });
+
+    expect(log(error)).toEqual([
+      [`Error in moderateText: ${timeoutErrorMessage}`, { status: undefined }],
+    ]);
+  });
+
+  it('copes with something that is not an error', () => {
+    expect(log(undefined)).toEqual([
+      ['Error in moderateText: Unknown error', { status: undefined }],
+    ]);
   });
 });

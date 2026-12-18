@@ -125,6 +125,41 @@ describe('ChannelClient service boundary', () => {
       maxDeliveryParts: 1,
     });
   });
+  test.each([
+    [
+      { mode: 'auto', intervalMs: 500 },
+      {
+        mode: 'auto',
+        intervalMs: 500,
+        appendsPerMinute: 60,
+        startsPerMinute: 10,
+        statusIntervalMs: 10_000,
+      },
+    ],
+    [
+      { mode: 'off', intervalMs: 1000, futureField: true },
+      {
+        mode: 'off',
+        intervalMs: 1000,
+        appendsPerMinute: 60,
+        startsPerMinute: 10,
+        statusIntervalMs: 10_000,
+      },
+    ],
+    [{ mode: 'update' }, undefined],
+    [{ intervalMs: 5 }, undefined],
+    ['auto', undefined],
+  ])(
+    'reads preview settings %p without letting them make the channel unusable',
+    async (preview, expected) => {
+      const transport = jest
+        .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
+        .mockResolvedValue(json({ ...bundle, delivery: { maxDeliveryParts: 1, preview } }));
+      const { delivery } = await new ChannelClient(config, transport).channel();
+      expect(delivery.maxDeliveryParts).toBe(1);
+      expect(delivery.preview).toEqual(expected);
+    },
+  );
   test('preserves identity domain results and null absence without converting conflicts to exceptions', async () => {
     const transport = jest
       .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()

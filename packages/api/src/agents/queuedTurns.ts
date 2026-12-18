@@ -854,6 +854,11 @@ function createAgentQueuedTurnResolver({
     }
     const effectivePredecessorCreatedAt = admission.turn.admissionEffectivePredecessorCreatedAt;
     const lineagePredecessorId = admission.turn.admissionLineagePredecessorId;
+    // An agent's permission to send text does not choose the recipient's workspace mode.
+    const codeApprovalMode =
+      claim.sessionTarget != null
+        ? (conversation.codeApprovalMode ?? 'ask')
+        : claim.codeApprovalMode;
 
     return {
       status: 'ready',
@@ -865,7 +870,7 @@ function createAgentQueuedTurnResolver({
       ...(claim.files != null && { files: claim.files }),
       ...(claim.quotes != null && { quotes: claim.quotes }),
       ...(claim.manualSkills != null && { manualSkills: claim.manualSkills }),
-      ...(claim.codeApprovalMode != null && { codeApprovalMode: claim.codeApprovalMode }),
+      ...(codeApprovalMode != null && { codeApprovalMode }),
       ...(claim.reasoningOverride != null && { reasoningOverride: claim.reasoningOverride }),
       ...(claim.ephemeralRun != null && { ephemeral: toEphemeralRequest(claim.ephemeralRun) }),
       ...(claim.sessionTarget && { sessionRecipient: true as const }),

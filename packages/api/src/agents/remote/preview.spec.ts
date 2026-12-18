@@ -1,16 +1,55 @@
 import { CHANNEL_PREVIEW_MAX_CHARS, channelConfigSchema } from 'librechat-data-provider';
 import type { MessageContentComplex } from '@librechat/agents';
-import { answerText, createAnswerPreview } from './preview';
+import { answerText, createAnswerPreview, joinAnswer } from './preview';
+import { responseOutputText } from '~/agents/responses/segments';
 
 const text = (value: string): MessageContentComplex => ({ type: 'text', text: value });
 
 describe('answerText', () => {
-  it('joins only the text parts, with nothing between them', () => {
+  const call: MessageContentComplex = {
+    type: 'tool_call',
+    tool_call: { id: 'call', name: 'search', args: '{}' },
+  };
+
+  it('starts a paragraph for text after a tool call, and only there', () => {
+    expect(answerText([text('I will list the services.'), call, text('337')])).toBe(
+      'I will list the services.\n\n337',
+    );
+    expect(answerText([text('One'), call, call, text('\nTwo')])).toBe('One\n\nTwo');
+    expect(answerText([call, text('Only')])).toBe('Only');
+    expect(answerText([text('Split by '), text('a citation')])).toBe('Split by a citation');
+  });
+
+  it('only ever grows while text arrives after a tool call', () => {
+    const answer = '\n\n 337 services';
+    let shown = answerText([text('Listing.'), call]);
+    for (let end = 1; end <= answer.length; end++) {
+      const next = answerText([text('Listing.'), call, text(answer.slice(0, end))]);
+      expect(next.startsWith(shown)).toBe(true);
+      shown = next;
+    }
+  });
+
+  it('matches the text of the finished Response', () => {
+    const message = (value: string, id: string) => ({
+      type: 'message' as const,
+      id,
+      role: 'assistant' as const,
+      status: 'completed' as const,
+      content: [{ type: 'output_text' as const, text: value, annotations: [], logprobs: [] }],
+    });
+    const output = [message('Listing.', 'msg_1'), message('337', 'msg_2')];
+    expect(responseOutputText({ output })).toBe(answerText([text('Listing.'), call, text('337')]));
+    expect(joinAnswer(responseOutputText({ output: [output[0]] }), '337')).toBe(
+      responseOutputText({ output }),
+    );
+  });
+
+  it('joins only the text parts', () => {
     const parts: Array<MessageContentComplex | undefined> = [
       { type: 'think', think: 'private reasoning' },
       text('Hello'),
       undefined,
-      { type: 'tool_call', tool_call: { id: 'call', name: 'search', args: '{}' } },
       text(' world'),
     ];
     expect(answerText(parts)).toBe('Hello world');
@@ -45,7 +84,7 @@ describe('createAnswerPreview', () => {
     const parts = [text('One')];
     preview.update(parts);
     await settle();
-    expect(write).toHaveBeenLastCalledWith('One', 3);
+    expect(write).toHaveBeenLastCalledWith('One', 3, undefined);
 
     parts[0] = text('One two');
     preview.update(parts);
@@ -57,7 +96,7 @@ describe('createAnswerPreview', () => {
 
     await advance(400);
     expect(write).toHaveBeenCalledTimes(2);
-    expect(write).toHaveBeenLastCalledWith('One two three', 13);
+    expect(write).toHaveBeenLastCalledWith('One two three', 13, undefined);
   });
 
   it('writes nothing before there is text, and nothing when the text did not change', async () => {
@@ -74,6 +113,25 @@ describe('createAnswerPreview', () => {
     preview.update([text('Same')]);
     await advance(2000);
     expect(write).toHaveBeenCalledTimes(1);
+  });
+
+  it('writes what the run does once per change, before there is text', async () => {
+    const write = jest.fn(async () => {});
+    const preview = createAnswerPreview({ intervalMs: 1000, write, now });
+    preview.report('thinking');
+    await settle();
+    expect(write).toHaveBeenLastCalledWith('', 0, 'thinking');
+    for (let i = 0; i < 5; i++) {
+      await advance(1000);
+      preview.report('thinking');
+    }
+    expect(write).toHaveBeenCalledTimes(1);
+
+    preview.report('writing');
+    preview.update([text('First')]);
+    await settle();
+    await advance(1000);
+    expect(write).toHaveBeenLastCalledWith('First', 5, 'writing');
   });
 
   it('never runs two writes at once', async () => {
@@ -95,7 +153,7 @@ describe('createAnswerPreview', () => {
     await settle();
     await advance(100);
     expect(write).toHaveBeenCalledTimes(2);
-    expect(write).toHaveBeenLastCalledWith('AB', 2);
+    expect(write).toHaveBeenLastCalledWith('AB', 2, undefined);
   });
 
   it('carries at most the preview limit and the full length', async () => {
@@ -104,15 +162,19 @@ describe('createAnswerPreview', () => {
     const long = 'x'.repeat(CHANNEL_PREVIEW_MAX_CHARS + 50);
     preview.update([text(long)]);
     await settle();
-    expect(write).toHaveBeenCalledWith(long.slice(0, CHANNEL_PREVIEW_MAX_CHARS), long.length);
+    expect(write).toHaveBeenCalledWith(
+      long.slice(0, CHANNEL_PREVIEW_MAX_CHARS),
+      long.length,
+      undefined,
+    );
   });
 
-  it('starts with the text written before a pause', async () => {
+  it('starts with the text written before a pause, as a paragraph of its own', async () => {
     const write = jest.fn(async () => {});
-    const preview = createAnswerPreview({ intervalMs: 1000, prefix: 'Before. ', write, now });
+    const preview = createAnswerPreview({ intervalMs: 1000, prefix: 'Before.', write, now });
     preview.update([text('After.')]);
     await settle();
-    expect(write).toHaveBeenCalledWith('Before. After.', 14);
+    expect(write).toHaveBeenCalledWith('Before.\n\nAfter.', 15, undefined);
   });
 
   it('keeps going after a failed write and tries the same text again', async () => {
@@ -127,7 +189,7 @@ describe('createAnswerPreview', () => {
     preview.update([text('Kept')]);
     await settle();
     expect(write).toHaveBeenCalledTimes(2);
-    expect(write).toHaveBeenLastCalledWith('Kept', 4);
+    expect(write).toHaveBeenLastCalledWith('Kept', 4, undefined);
   });
 });
 
@@ -150,13 +212,19 @@ describe('closing a segment', () => {
     jest.advanceTimersByTime(2000);
     await Promise.resolve();
     expect(write).toHaveBeenCalledTimes(1);
-    expect(write).toHaveBeenLastCalledWith('Before', 6);
+    expect(write).toHaveBeenLastCalledWith('Before', 6, undefined);
   });
 });
 
 describe('channel preview settings', () => {
   it('shows the answer so far by default, written once a second', () => {
-    expect(channelConfigSchema.parse({}).preview).toEqual({ mode: 'auto', intervalMs: 1000 });
+    expect(channelConfigSchema.parse({}).preview).toEqual({
+      mode: 'auto',
+      intervalMs: 1000,
+      appendsPerMinute: 60,
+      startsPerMinute: 10,
+      statusIntervalMs: 10_000,
+    });
   });
   it('accepts the off switch and refuses an interval Slack could not keep up with', () => {
     expect(channelConfigSchema.parse({ preview: { mode: 'off' } }).preview.mode).toBe('off');

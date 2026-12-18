@@ -42,6 +42,7 @@ import {
   DEFAULT_BALANCE_RESERVATION_TTL_MS,
   parseRefillAnchor,
 } from './balance';
+import { skillLearningModes, SKILL_BODY_MAX_LENGTH } from './types/skills';
 import { runGrantResourceBindingSchema } from './types/runGrant';
 import { connectionKinds } from './types/connections';
 import { partialWithoutDefaults } from './zod';
@@ -1264,6 +1265,8 @@ const remoteApiSchema = z.object({
     .object({
       enabled: z.boolean().default(false),
       acknowledgementTimeoutMs: z.number().int().min(100).max(60_000).default(10_000),
+      /** Longest a Stop waits for the output so far to be saved. After it, the run ends without it. */
+      stoppedOutputTimeoutMs: z.number().int().min(100).max(30_000).default(2_000),
     })
     .optional(),
   /** The record kept of each run an API key starts: who, when, how it ended, tokens used. */
@@ -1562,6 +1565,12 @@ export const channelPreviewConfigSchema = z
     mode: z.enum(['auto', 'off']).default('auto'),
     /** Least time between two writes of the text so far for one run. */
     intervalMs: z.number().int().min(250).max(10_000).default(1000),
+    /** Streamed writes and status updates one gateway process may make in a minute, per workspace. */
+    appendsPerMinute: z.number().int().min(1).max(600).default(60),
+    /** Streamed messages one gateway process may start in a minute, per Slack workspace. */
+    startsPerMinute: z.number().int().min(1).max(60).default(10),
+    /** Least time between two updates of what the status message says the agent is doing. */
+    statusIntervalMs: z.number().int().min(3000).max(60_000).default(10_000),
   })
   .strict();
 export type ChannelPreviewConfig = z.infer<typeof channelPreviewConfigSchema>;
@@ -1653,7 +1662,8 @@ export const channelConfigSchema = channelStorageConfigSchema.extend({
     .min(1000)
     .max(CHANNEL_ARTIFACT_READ_TIMEOUT_HARD_MAX_MS)
     .default(30_000),
-  /** New plain-text answer files require more than this many UTF-8 bytes; fenced answers still qualify. */
+  /** An answer the channel could not show in full is attached as a file when it has more than this
+   *  many UTF-8 bytes or a code fence. */
   artifactAnswerFileThresholdBytes: z
     .number()
     .int()
@@ -1846,6 +1856,67 @@ export const checkpointerSchema = z
   .optional();
 
 export type TCheckpointerConfig = z.infer<typeof checkpointerSchema>;
+
+export const skillLearningModeSchema = z.enum(skillLearningModes);
+
+/**
+ * `endpoints.agents.skills.learning`: lets an agent improve the skills it uses, within these
+ * limits. Off unless `enabled` is set, so a deployment without this block behaves as before.
+ * Read it through `resolveSkillLearningConfig`, which owns every default.
+ */
+export const skillLearningConfigSchema = z.object({
+  /** Master switch. While off, no learning work runs and skills are edited as they are today. */
+  enabled: z.boolean().optional(),
+  /**
+   * The highest mode an author can choose; a skill set above it behaves as this mode. Defaults
+   * to `review`: `automatic` is an explicit opt-in until real-model measurements support it.
+   */
+  maxMode: skillLearningModeSchema.exclude(['off']).optional(),
+  /** Review every edit an agent makes to any skill, whatever mode its author chose. */
+  requireReviewForModelEdits: z.boolean().optional(),
+  /** Automatic edits a single turn may apply. */
+  maxAutomaticEditsPerTurn: z.number().int().min(0).max(10).optional(),
+  /** Automatic edits a single skill may take per day. */
+  maxAutomaticEditsPerSkillPerDay: z.number().int().min(0).max(100).optional(),
+  /** Characters an automatic edit may add to a skill's body. */
+  maxGrowthChars: z.number().int().min(0).max(SKILL_BODY_MAX_LENGTH).optional(),
+  /** Tool names or patterns whose results do not stop automatic edits. None by default. */
+  trustedTools: z.array(z.string().min(1)).max(256).optional(),
+  revisions: z
+    .object({
+      /** Days a revision is kept. */
+      retentionDays: z.number().int().min(1).max(3650).optional(),
+      /** Revisions kept per skill; the oldest go first. */
+      maxPerSkill: z.number().int().min(1).max(100).optional(),
+    })
+    .optional(),
+});
+
+export type TSkillLearningConfig = z.infer<typeof skillLearningConfigSchema>;
+
+/** `TSkillLearningConfig` with every default applied. */
+export type ResolvedSkillLearningConfig = Required<Omit<TSkillLearningConfig, 'revisions'>> & {
+  revisions: Required<NonNullable<TSkillLearningConfig['revisions']>>;
+};
+
+/** The learning config with defaults filled in; absent input means learning is off. */
+export function resolveSkillLearningConfig(
+  config?: TSkillLearningConfig,
+): ResolvedSkillLearningConfig {
+  return {
+    enabled: config?.enabled ?? false,
+    maxMode: config?.maxMode ?? 'review',
+    requireReviewForModelEdits: config?.requireReviewForModelEdits ?? false,
+    maxAutomaticEditsPerTurn: config?.maxAutomaticEditsPerTurn ?? 2,
+    maxAutomaticEditsPerSkillPerDay: config?.maxAutomaticEditsPerSkillPerDay ?? 5,
+    maxGrowthChars: config?.maxGrowthChars ?? 2000,
+    trustedTools: [...(config?.trustedTools ?? [])],
+    revisions: {
+      retentionDays: config?.revisions?.retentionDays ?? 90,
+      maxPerSkill: config?.revisions?.maxPerSkill ?? 20,
+    },
+  };
+}
 
 const codeEnvironmentBaseURLSchema = z
   .string()
@@ -3383,6 +3454,7 @@ export const agentsEndpointSchema = baseEndpointSchema
       skills: z
         .object({
           maxCatalogSkills: z.number().int().min(1).max(100).optional(),
+          learning: skillLearningConfigSchema.optional(),
         })
         .optional(),
       managementApi: managementApiSchema.optional(),
@@ -4566,6 +4638,10 @@ export const interfaceSchema = z
      *  banner or the Settings toggle. */
     analyticsConsent: z.boolean().optional(),
     feedback: z.boolean().optional(),
+    /** Collect and expose daily item usage only when explicitly enabled. */
+    usageStats: z.boolean().default(false),
+    /** Maximum lifetime of newly recorded usage buckets, in UTC calendar days. */
+    usageStatsRetentionDays: z.number().int().min(1).max(90).default(90),
     /** Administrators read Insights by default; false leaves it to `ENABLE_INSIGHTS`, the switch
      *  that opens it to everyone with agent access, as it was before. The object form keeps that
      *  switch as `enabled` and sets how many rows each ranking returns. */
@@ -4866,6 +4942,8 @@ export const interfaceSchema = z
     sessionRailAutoOpen: true,
     feedback: true,
     insights: true,
+    usageStats: false,
+    usageStatsRetentionDays: 90,
     peoplePicker: {
       users: true,
       groups: true,
@@ -7187,6 +7265,7 @@ export enum CacheKeys {
    * Key for in-progress messages.
    */
   MESSAGES = 'MESSAGES',
+  TTS_MESSAGES = 'TTS_MESSAGES',
   /**
    * Key for in-progress flow states.
    */

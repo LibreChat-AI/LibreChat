@@ -1,9 +1,13 @@
+import { performance } from 'node:perf_hooks';
+
 /** Where a step was seen. All three live in the test process, so their order is real. */
 export type Source = 'client' | 'provider' | 'mcp';
 
 export interface Step {
   source: Source;
   name: string;
+  /** When it was seen, from `performance.now()`. */
+  at: number;
 }
 
 /** Holds whoever waits on it until the test opens it. */
@@ -24,7 +28,7 @@ export class Timeline {
   private waiters = new Set<() => void>();
 
   add(source: Source, name: string): void {
-    this.steps.push({ source, name });
+    this.steps.push({ source, name, at: performance.now() });
     for (const wake of [...this.waiters]) wake();
   }
 
@@ -54,6 +58,13 @@ export class Timeline {
       };
       this.waiters.add(check);
     });
+  }
+
+  /** When the source took the step for the given time, once it has. */
+  async time(source: Source, name: string, times = 1, timeoutMs = 20_000): Promise<number> {
+    await this.reached(source, name, times, timeoutMs);
+    const steps = this.steps.filter((step) => step.source === source && step.name === name);
+    return steps[times - 1].at;
   }
 
   /** Whether the source takes the step within a few seconds. */

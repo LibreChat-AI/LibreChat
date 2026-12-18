@@ -8,6 +8,9 @@ export const NATIVE = 'Golden Messages';
 /** A word that the content filter keeps from the model, where a setup has one. */
 export const BLOCKED = 'BLOCKED';
 
+/** The same for a word that only memories are filtered for. */
+export const UNWANTED = 'UNWANTED';
+
 /** Turns are scripted per model, so each role in a case has a model of its own. */
 export const MODELS = {
   main: 'golden-main',
@@ -33,7 +36,7 @@ export const COUNTED = {
 /** The whole server configuration. Written as JSON, which is also YAML. */
 export function createConfig(
   urls: { provider: string; mcp: string },
-  { approvalSeconds, limited, filtered, delegated, exhibits, shown, counted }: Setup,
+  { approvalSeconds, limited, filtered, delegated, exhibits, shown, counted, code }: Setup,
 ): Record<string, unknown> {
   const { host } = new URL(urls.mcp);
   const server = (path: string, headers?: Record<string, string>) => ({
@@ -66,6 +69,12 @@ export function createConfig(
           pii: {
             starterPatterns: [],
             customPatterns: [{ id: 'golden', label: 'blocked word', regex: BLOCKED }],
+          },
+        },
+        memories: {
+          pii: {
+            starterPatterns: [],
+            customPatterns: [{ id: 'golden', label: 'unwanted word', regex: UNWANTED }],
           },
         },
       },
@@ -115,6 +124,7 @@ export function createConfig(
           'run_in_background',
           'skills',
           ...(filtered ? ['memory'] : []),
+          ...(code ? ['execute_code'] : []),
         ],
         fileSharing: { enabled: true },
         ...(approvalSeconds && { checkpointer: { ttl: approvalSeconds } }),

@@ -736,6 +736,22 @@ export const skillFiles = (id: string) => `${getSkill(id)}/files`;
 export const skillFile = (id: string, relativePath: string) =>
   `${skillFiles(id)}/${encodeURIComponent(relativePath)}`;
 
+export const skillRevisions = (id: string) => `${getSkill(id)}/revisions`;
+
+export const skillRevision = (id: string, revisionId: string) =>
+  `${skillRevisions(id)}/${encodeURIComponent(revisionId)}`;
+
+export const restoreSkillRevision = (id: string, revisionId: string) =>
+  `${skillRevision(id, revisionId)}/restore`;
+
+export const skillSuggestions = (id: string) => `${getSkill(id)}/suggestions`;
+
+export const skillSuggestion = (id: string, suggestionId: string) =>
+  `${skillSuggestions(id)}/${encodeURIComponent(suggestionId)}`;
+
+export const approveSkillSuggestion = (id: string, suggestionId: string) =>
+  `${skillSuggestion(id, suggestionId)}/approve`;
+
 /* Artifact library */
 export const artifacts = (params: TArtifactListParams = {}) =>
   `${BASE_URL}/api/artifacts${buildQuery({ ...params })}`;

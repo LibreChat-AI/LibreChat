@@ -21,7 +21,9 @@ export const SUBAGENT_POLL_GUIDANCE =
   'Results are not pushed for this subagent. Check again after next_check_s, passing since: activity.cursor to get only new activity.';
 
 /** Automatic conversational completion is default-on and has one administrator opt-out. */
-export function backgroundCompletionWakeupsEnabled(config: TAgentsEndpoint | undefined): boolean {
+export function backgroundCompletionWakeupsEnabled(
+  config: Pick<TAgentsEndpoint, 'backgroundTasks'> | undefined,
+): boolean {
   return config?.backgroundTasks?.completionWakeups !== false;
 }
 

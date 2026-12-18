@@ -35,7 +35,7 @@ import type {
 } from 'librechat-data-provider';
 import type { GenericTool, LCToolRegistry, ToolMap, LCTool } from '@librechat/agents';
 import type { AppConfig, IMongoFile, FileOwnerScope } from '@librechat/data-schemas';
-import type { Request, Response as ServerResponse } from 'express';
+import type { Response as ServerResponse } from 'express';
 import type {
   TFileUpdate,
   ProvisionState,
@@ -79,6 +79,7 @@ import type { MCPToolAlias } from '~/tools/classification';
 import type { CodeExecutionContext } from './execution';
 import type { AgentExecutionContext } from './runtime';
 import type { MCPSignIn } from '~/mcp/signin';
+import type { TurnSource } from './scope';
 import {
   injectSkillCatalog,
   resolveSkillCatalog,
@@ -179,6 +180,7 @@ import { applyBackgroundToolCalls } from './background';
 import { admitCurrentFileBudget } from './files/budget';
 import { allowsFileResource } from '~/files/consumers';
 import { applyDeferredToolLoading } from './deferral';
+import { shouldGuideSkill } from '~/skills/learning';
 import { applyTurnDelivery } from './files/delivery';
 import { markProjectFile } from '~/files/rag/owner';
 import { generateArtifactsPrompt } from '~/prompts';
@@ -665,7 +667,7 @@ async function resolveWebSearchGrant({
   resolve,
   getRoleByName,
 }: {
-  req?: Request;
+  req?: TurnSource;
   user?: CheckAccessParams['user'] | null;
   resolve?: () => Promise<boolean>;
   getRoleByName?: CheckAccessParams['getRoleByName'];
@@ -937,6 +939,8 @@ export type InitializedAgent = Agent & {
   codeExecutionContext: CodeExecutionContext;
   /** Whether host-side skill file authoring is available for this agent/run. */
   skillAuthoringAvailable: boolean;
+  /** Whether the provider's own web search or URL retrieval is on for this agent. */
+  providerWebSearch?: boolean;
   /** Host-side file authoring tool names registered for this run. */
   fileAuthoringToolNames?: Set<string>;
   /** Accessible skill IDs for ACL checking at execute time */
@@ -1011,8 +1015,11 @@ export interface InitializeAgentParams {
   signal?: AbortSignal;
   /** Explicit transport-free execution state. */
   runtime?: AgentExecutionContext;
-  /** Request-backed compatibility adapter for callers not yet migrated. */
-  req?: ServerRequest;
+  /**
+   * The chat run's scope. What a run's grant allows is found by this object, so a run that has
+   * one passes it even where it also passes `runtime`.
+   */
+  req?: TurnSource;
   /** Deprecated response adapter retained only for source compatibility. */
   res?: ServerResponse;
   /** Agent to initialize */
@@ -1531,7 +1538,17 @@ export async function initializeAgent(
    * tool loading, then reuse the results below when expanding allowed tools.
    */
   const hasSkillAccess = (accessibleSkillIds?.length ?? 0) > 0;
-  const skillAuthoringAvailable = skillsGranted && params.skillAuthoringAvailable === true;
+  /** Runtime-only callers (Chat Completions, Responses) carry the same body and retention config. */
+  const temporaryTurn = isTemporaryTurn(
+    params.req ?? {
+      body: runtime.requestBody,
+      config: runtime.appConfig,
+      resolvedConversation: runtime.resolvedConversation,
+    },
+  );
+  /** A temporary turn is offered no skill authoring, as it is offered no memory tools. */
+  const skillAuthoringAvailable =
+    skillsGranted && params.skillAuthoringAvailable === true && !temporaryTurn;
   let manualSkillPrimes: ResolvedManualSkill[] | undefined;
   let alwaysApplySkillPrimes: ResolvedAlwaysApplySkill[] | undefined;
   let extraAllowedToolNames: string[] = [];
@@ -1707,7 +1724,7 @@ export async function initializeAgent(
   const webSearchDenied =
     hasProviderWebSearch(options.tools, llmConfig) &&
     !(await resolveWebSearchGrant({
-      req: params.req as Request | undefined,
+      req: params.req,
       user,
       resolve: params.resolveWebSearchGrant,
       getRoleByName: db.getRoleByName,
@@ -2674,14 +2691,6 @@ export async function initializeAgent(
    * A temporary turn never changes stored memories, so it registers neither tool.
    */
   const agentRequestsMemory = (agent.tools ?? []).includes(Tools.memory);
-  /** Runtime-only callers (Chat Completions, Responses) carry the same body and retention config. */
-  const temporaryTurn = isTemporaryTurn(
-    params.req ?? {
-      body: runtime.requestBody,
-      config: runtime.appConfig,
-      resolvedConversation: runtime.resolvedConversation,
-    },
-  );
   const inlineMemoryRegistered =
     params.memoryAvailable === true && agentRequestsMemory && !temporaryTurn;
   if (inlineMemoryRegistered) {
@@ -2699,7 +2708,6 @@ export async function initializeAgent(
     );
   }
 
-  const markerRequest = params.req as Request | undefined;
   if (agentBuilderEnabled === true) {
     const agentsConfig = appConfig?.endpoints?.[EModelEndpoint.agents];
     const builderConfig = agentsConfig?.builder;
@@ -2710,7 +2718,7 @@ export async function initializeAgent(
       writes: await resolveAgentBuilderWrites({
         config: builderConfig,
         toolApproval: agentsConfig?.toolApproval,
-        req: markerRequest,
+        req: params.req,
         user,
         getRoleByName: db.getRoleByName,
       }),
@@ -2726,7 +2734,7 @@ export async function initializeAgent(
       toolRegistry,
       toolDefinitions,
       user,
-      req: markerRequest,
+      req: params.req,
       getRoleByName: db.getRoleByName,
     });
     toolDefinitions = artifactResult.toolDefinitions;
@@ -2833,6 +2841,13 @@ export async function initializeAgent(
     webSearchDenied,
   });
   const hasProviderTools = (providerTools?.length ?? 0) > 0;
+  /** The provider's own search or URL retrieval returns web text no hook sees; skill learning
+   *  treats it as such. */
+  const providerWebSearch =
+    hasProviderWebSearch(providerTools, llmConfig) ||
+    providerTools?.some(
+      (tool) => tool != null && typeof tool === 'object' && 'urlContext' in tool,
+    ) === true;
 
   let tools: GenericTool[] = hasProviderTools
     ? (providerTools as GenericTool[])
@@ -3287,6 +3302,13 @@ export async function initializeAgent(
     skillCodeFileLocation === 'sandbox' || primes == null
       ? primes
       : primes.map((prime) => ({ ...prime, codeFileLocation: skillCodeFileLocation }));
+  /** Only the primary agent's primes reach the model, so only those can carry the learning footer. */
+  const guided = (prime: ResolvedSkillPrime): boolean =>
+    shouldGuideSkill({ req: params.req, skill: prime, authoring: skillAuthoringAvailable });
+  const guidePrimes = <T extends ResolvedSkillPrime>(primes: T[] | undefined): T[] | undefined =>
+    isInitialAgent && primes?.some(guided)
+      ? primes.map((prime) => (guided(prime) ? { ...prime, guidance: true } : prime))
+      : primes;
 
   const initializedAgent: InitializedAgent = {
     ...agent,
@@ -3322,11 +3344,12 @@ export async function initializeAgent(
     includeReasoningHistory: customEndpointConfig?.customParams?.includeReasoningHistory,
     skillAuthoringAvailable,
     fileAuthoringToolNames: fileAuthoringToolNames.size > 0 ? fileAuthoringToolNames : undefined,
+    ...(providerWebSearch && { providerWebSearch }),
     skillCount,
     accessibleSkillIds: executableSkillIds,
     activeSkillNames,
-    manualSkillPrimes: tagPrimeLocation(manualSkillPrimes),
-    alwaysApplySkillPrimes: tagPrimeLocation(alwaysApplySkillPrimes),
+    manualSkillPrimes: guidePrimes(tagPrimeLocation(manualSkillPrimes)),
+    alwaysApplySkillPrimes: guidePrimes(tagPrimeLocation(alwaysApplySkillPrimes)),
     attachments: compatibilityAttachments,
     requestAttachments,
     currentRequestAttachments,

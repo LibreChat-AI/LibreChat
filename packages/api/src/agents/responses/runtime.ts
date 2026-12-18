@@ -18,7 +18,17 @@ import type { Response, ResponseError } from './types';
 import type { ResponseAggregator } from './service';
 import type { ReachableAgent } from '../traversal';
 import type { ServerRequest } from '~/types/http';
+import type { ResponseFile } from './files';
 import type { createRun } from '../run';
+import {
+  pausedOutput,
+  stoppedOutput,
+  stoppedResponse,
+  withoutOpenCalls,
+  responseOutputText,
+  seedResponseAggregator,
+  combineResponseSegments,
+} from './segments';
 import {
   createResponseCompletion,
   createResponseExecutionRelease,
@@ -39,10 +49,9 @@ import {
   resolveCheckpointerConfig,
   LIBRECHAT_CHECKPOINT_NAMESPACE_KEY,
 } from '../checkpointer';
-import { combineResponseSegments, responseOutputText, seedResponseAggregator } from './segments';
 import { cleanupMCPRequestContextForReq, getMCPRequestContext } from '~/mcp/request';
-import { AgentFileSharingError, AgentRunBalanceError } from '../errors';
 import { checkpointOwnerNamespacePrefix } from '~/stream/checkpoints';
+import { buildAggregatedOutput, generateResponseId } from './service';
 import { getRunDiscoveredTools, getRunMCPToolAliases } from '../run';
 import { PreflightError, refusedMCP } from '../authority/readiness';
 import { markNativeCodeToolApprovalRequests } from '../hitl/byom';
@@ -53,15 +62,21 @@ import { readResponseProjectionState } from './projectionState';
 import { getBackgroundResponseWorkerAdmission } from './worker';
 import { getChatProjectContextKey } from '~/projects/context';
 import { buildPendingBackgroundResponse } from './background';
+import { resolveSkillLearningRun } from '~/skills/learning';
 import { resolveResponseContinuation } from './persistence';
 import { captureRunPendingAction } from '../hitl/capture';
 import { cleanupResponseCheckpoint } from './checkpoint';
 import { createAnswerPreview } from '../remote/preview';
 import { createResponseRetirement } from './retirement';
 import { collectReachableAgents } from '../traversal';
+import { AgentRunBalanceError } from '../errors';
 import { pauseResponseForReview } from './pause';
-import { generateResponseId } from './service';
+import { withTimeout } from '~/utils/promise';
+import { mergeResponseFiles } from './files';
 import { responseTenantId } from './scope';
+
+/** The default of `remoteApi.background.stoppedOutputTimeoutMs`, for a config without the block. */
+const STOPPED_OUTPUT_TIMEOUT_MS = 2000;
 
 type TerminalResponse = Response & { status: ResponseTerminalReceipt['status'] };
 type ReviewAgent = NonNullable<Parameters<typeof captureRunPendingAction>[0]['agents'][number]> &
@@ -104,9 +119,14 @@ export interface ResponseExecutionRuntime {
   responseId: string;
   /** A background worker run, whose events go to a stream the owner can follow. */
   background: boolean;
-  inputChain: <T>(chain: { messages: T[]; parentMessageId: string }) => {
+  inputChain: <T extends { messageId?: string; parentMessageId?: string }>(chain: {
     messages: T[];
     parentMessageId: string;
+  }) => {
+    messages: T[];
+    parentMessageId: string;
+    /** The newest message of the thread that is stored already; its files are found from there. */
+    lastStoredId: string;
   };
   graphOptions: (
     agents?: Parameters<typeof createRun>[0]['agents'],
@@ -119,10 +139,14 @@ export interface ResponseExecutionRuntime {
       | 'sessionStartSource'
       | 'toolApprovalStorage'
       | 'toolApprovalAllows'
+      | 'skillLearning'
     >
   >;
   seedAggregator: (aggregator: ResponseAggregator | null) => void;
   composeResponse: (response: Response) => Response;
+  /** The files of the whole run, with those a reply kept when it paused; nothing without new ones,
+   *  since a reply keeps the files it has. */
+  composeFiles: (files: ResponseFile[]) => Promise<unknown[] | undefined>;
   visibleOutputTokens: (current: number) => number;
   completeTurn: <T>(
     input: {
@@ -135,6 +159,7 @@ export interface ResponseExecutionRuntime {
         saveConversation: () => Promise<void>;
         saveInput: () => Promise<void>;
         saveOutput: (partial: Response) => Promise<Partial<TMessage> | void>;
+        prepareStopped?: (stopped: Response) => Promise<string>;
       };
     },
     complete: () => Promise<T>,
@@ -172,8 +197,6 @@ export interface ResponseExecutionRuntime {
 /** The error a failed background response reports; a refusal for balance keeps its OpenAI code. */
 function backgroundFailure(error: unknown, message: string): ResponseError {
   if (error instanceof AgentRunBalanceError) return { type: error.type, code: error.code, message };
-  if (error instanceof AgentFileSharingError)
-    return { type: 'invalid_request', code: error.code, message };
   // A strict run refused because an MCP server it needs did not load, as a foreground one is.
   if (error instanceof PreflightError)
     return {
@@ -221,6 +244,8 @@ export function createResponseExecutionRuntime(
     addConvoToolApprovalAllows?: Parameters<
       typeof recordToolApprovalAllows
     >[0]['addConvoToolApprovalAllows'];
+    /** Skill learning lookups, loaded only when an interactive run builds the gate. */
+    skillLearningDeps?: Parameters<typeof resolveSkillLearningRun>[0]['deps'];
   },
 ): ResponseExecutionRuntime {
   const admission = getBackgroundResponseWorkerAdmission(req);
@@ -229,17 +254,19 @@ export function createResponseExecutionRuntime(
     (!continuation.jobs?.finishProviderTerminalPersistence || !continuation.jobs.abortJob)
   )
     throw new Error('Response terminal publication release capability is unavailable');
+  const agentsConfig = (req as ServerRequest).config?.endpoints?.agents;
   const interactive =
     admission?.interactive === true &&
     continuation.jobs != null &&
-    resolveCheckpointerConfig((req as ServerRequest).config?.endpoints?.agents?.checkpointer)
-      .type === 'mongo';
+    resolveCheckpointerConfig(agentsConfig?.checkpointer).type === 'mongo';
   let checkpoint: { checkpointNamespace: string; checkpointConfigJSON: string } | undefined;
   let enrolledExecution: AgentExecutionEnrollment | undefined;
   let rememberedTools: string[] = [];
   let responseParentMessageId: string | undefined;
   let prefix: Response | undefined;
   const seeded = new WeakSet<ResponseAggregator>();
+  let live: ResponseAggregator | undefined;
+  let finishedCalls: ReadonlySet<string> | undefined;
   function previous(): Response | undefined {
     if (!admission?.resume) return;
     if (prefix) return prefix;
@@ -282,6 +309,13 @@ export function createResponseExecutionRuntime(
     return prior && admission?.resume
       ? combineResponseSegments(prior, response, admission.resume.intentId)
       : response;
+  }
+  async function composeFiles(files: ResponseFile[]): Promise<unknown[] | undefined> {
+    if (!files.length) return;
+    if (!admission?.resume) return files;
+    const { userId, responseId } = admission.record;
+    const paused = await continuation.getMessage({ user: userId, messageId: responseId });
+    return mergeResponseFiles(paused?.attachments ?? [], files);
   }
   let candidate: TerminalResponse | undefined;
   const completion = admission
@@ -451,7 +485,7 @@ export function createResponseExecutionRuntime(
           if (!current || current.generationCreatedAt !== execution.createdAt)
             throw new Error('Background response settlement identity changed');
           if (['completed', 'failed', 'cancelled', 'incomplete'].includes(current.status)) {
-            await completion!.finish(current);
+            admission.record = await completion!.finish(current);
             return;
           }
           if (current.pendingTerminal || current.preparedTerminal) {
@@ -473,9 +507,12 @@ export function createResponseExecutionRuntime(
             ...(!cancelled && { mcp: refusedMCP(error) }),
           };
           let final = result;
+          // Nothing of a resumed run was kept, so it ends as if it was stopped while it paused.
+          const paused = cancelled && !candidate ? current.review : undefined;
           if (cancelled)
             final = {
               ...result,
+              ...(paused && { output: pausedOutput(paused.partialResponseJSON) }),
               status: 'cancelled',
               completed_at: Math.floor(Date.now() / 1000),
               error: null,
@@ -496,6 +533,7 @@ export function createResponseExecutionRuntime(
             ...identity,
             status: final.status,
             responseJSON: JSON.stringify(final),
+            ...(paused?.stoppedTurnJSON != null && { turnJSON: paused.stoppedTurnJSON }),
             ...(checkpoint ??
               (admission.resume && current.review?.checkpointConfigJSON
                 ? {
@@ -509,38 +547,65 @@ export function createResponseExecutionRuntime(
     : {};
 
   const settle = hooks.afterSettle;
+  async function prepare(response: Response, turnJSON?: string): Promise<void> {
+    if (
+      !admission ||
+      !completion ||
+      !enrolledExecution ||
+      candidate ||
+      !responseBody(response) ||
+      response.id !== admission.record.responseId ||
+      response.model !== admission.record.agentId ||
+      response.store !== true
+    )
+      throw new Error('Background response output identity changed');
+    const prepared = { ...response, background: true, store: true };
+    const result = await completion.prepare(admission.record, {
+      ...enrolledExecution.getPersistenceIdentity(),
+      status: prepared.status,
+      responseJSON: JSON.stringify(prepared),
+      ...(turnJSON == null ? {} : { turnJSON }),
+      ...(checkpoint ??
+        (admission.resume && admission.record.review?.checkpointConfigJSON
+          ? {
+              checkpointNamespace: admission.resume.checkpointNamespace,
+              checkpointConfigJSON: admission.record.review.checkpointConfigJSON,
+            }
+          : {})),
+    });
+    if (result.retirement) return;
+    admission.record = result;
+    candidate = prepared;
+  }
+  /**
+   * Once a stopped run has drained, its canceller may end the response as well, and only this
+   * process has the output. Saving it before the drain makes either of them end with it.
+   */
+  async function saveStopped(prepareTurn?: (response: Response) => Promise<string>): Promise<void> {
+    if (!admission || !live || !enrolledExecution) return;
+    const pending = buildPendingBackgroundResponse(admission.record);
+    const written = stoppedOutput(buildAggregatedOutput(live), finishedCalls);
+    // What was saved at a pause still has the call that the run paused for.
+    const output = withoutOpenCalls(composeResponse({ ...pending, output: written }).output);
+    if (!output.length) return;
+    // The local signal also ends for other reasons; only the job records a Stop.
+    const job = await continuation.jobs?.getJob(admission.record.responseId);
+    if (job?.createdAt !== enrolledExecution.createdAt || job.status !== 'aborted') return;
+    const response = stoppedResponse(previous() ?? pending, output);
+    await prepare(response, await prepareTurn?.(response));
+  }
   return {
     completion:
       admission && completion && settle
         ? {
-            async prepare(response, turnJSON) {
-              if (
-                !enrolledExecution ||
-                candidate ||
-                !responseBody(response) ||
-                response.id !== admission.record.responseId ||
-                response.model !== admission.record.agentId ||
-                response.store !== true
-              )
-                throw new Error('Background response output identity changed');
-              const prepared = { ...response, background: true, store: true };
-              const result = await completion.prepare(admission.record, {
-                ...enrolledExecution.getPersistenceIdentity(),
-                status: prepared.status,
-                responseJSON: JSON.stringify(prepared),
-                ...(turnJSON == null ? {} : { turnJSON }),
-                ...(checkpoint ??
-                  (admission.resume && admission.record.review?.checkpointConfigJSON
-                    ? {
-                        checkpointNamespace: admission.resume.checkpointNamespace,
-                        checkpointConfigJSON: admission.record.review.checkpointConfigJSON,
-                      }
-                    : {})),
-              });
-              if (result.retirement) return;
-              admission.record = result;
-              candidate = prepared;
-            },
+            prepare,
+            prepareStopped: (prepareTurn) =>
+              withTimeout(
+                saveStopped(prepareTurn),
+                agentsConfig?.remoteApi?.background?.stoppedOutputTimeoutMs ??
+                  STOPPED_OUTPUT_TIMEOUT_MS,
+                'Saving stopped output timed out',
+              ),
             afterSettle: async (execution, error) => {
               await settle(execution, error);
               if (
@@ -555,10 +620,13 @@ export function createResponseExecutionRuntime(
           }
         : undefined,
     composeResponse,
+    composeFiles,
     inputChain(chain) {
       if (!admission?.resume) {
         responseParentMessageId = chain.parentMessageId;
-        return chain;
+        // New inputs are stored when the turn ends.
+        const lastStoredId = chain.messages[0]?.parentMessageId ?? chain.parentMessageId;
+        return { ...chain, lastStoredId };
       }
       const action: Agents.PendingAction = JSON.parse(
         admission.record.review?.pendingActionJSON ?? 'null',
@@ -567,14 +635,22 @@ export function createResponseExecutionRuntime(
       if (typeof parent !== 'string' || parent.length === 0)
         throw new Error('Response resumed input identity unavailable');
       responseParentMessageId = parent;
-      return { messages: [], parentMessageId: parent };
+      // The pause stored the reply, with the files the run had made by then.
+      return { messages: [], parentMessageId: parent, lastStoredId: admission.record.responseId };
     },
     visibleOutputTokens,
     seedAggregator(aggregator) {
       if (!aggregator || seeded.has(aggregator)) return;
+      live = aggregator;
       const prior = previous();
       if (prior) seedResponseAggregator(aggregator, prior);
       seeded.add(aggregator);
+      const signal = enrolledExecution?.signal;
+      const note = () => {
+        finishedCalls = new Set(aggregator.toolOutputs.keys());
+      };
+      if (signal?.aborted) note();
+      else signal?.addEventListener('abort', note, { once: true });
     },
     async graphOptions(agents) {
       const hitlCapable = interactive;
@@ -602,7 +678,19 @@ export function createResponseExecutionRuntime(
               ),
             }
           : {};
-      if (!admission?.resume) return { hitlCapable, ...policy() };
+      /** An interactive run can pause on a skill review; any other run leaves the handler to
+       *  refuse writes to skills that need one. */
+      const learning = (reviewed?: { decisions: Agents.ToolApprovalResolution[] }) =>
+        hitlCapable && agents && continuation.skillLearningDeps
+          ? resolveSkillLearningRun({
+              req: request,
+              agents,
+              deps: continuation.skillLearningDeps,
+              conversationId: admission?.record.conversationId,
+              reviewed,
+            })
+          : undefined;
+      if (!admission?.resume) return { hitlCapable, skillLearning: learning(), ...policy() };
       const action: Agents.PendingAction = JSON.parse(
         admission.record.review?.pendingActionJSON ?? 'null',
       );
@@ -697,6 +785,8 @@ export function createResponseExecutionRuntime(
       }
       return {
         hitlCapable,
+        /** A call the user just approved is written as reviewed, as on the chat resume path. */
+        skillLearning: learning({ decisions: decision.decisions ?? [] }),
         ...policy(),
         sessionStartSource: 'resume',
         ...(Array.isArray(discovered) ? { discoveredToolNames: discovered } : {}),
@@ -736,6 +826,7 @@ export function createResponseExecutionRuntime(
             await input.persistence.saveInput();
             await input.persistence.saveOutput(response);
           },
+          prepareStopped: input.persistence.prepareStopped,
           buildAction: async (interrupt) => {
             const payload =
               interrupt.payload.type === 'tool_approval'
@@ -888,8 +979,12 @@ export function createResponseExecutionRuntime(
       return createAnswerPreview({
         intervalMs: settings.data.intervalMs,
         prefix: prior ? responseOutputText(prior) : '',
-        write: async (preview, previewLength) => {
-          await jobs.updateMetadata?.(responseId, { preview, previewLength }, execution.createdAt);
+        write: async (preview, previewLength, previewActivity) => {
+          await jobs.updateMetadata?.(
+            responseId,
+            { preview, previewLength, previewActivity },
+            execution.createdAt,
+          );
         },
       });
     },

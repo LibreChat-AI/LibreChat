@@ -512,6 +512,10 @@ interface:
   #   enabled: true
   #   limit: 8
   insights: true
+  # Record daily item usage for 90 days. No historical activity is imported.
+  usageStats: false
+  # Set a shorter lifetime for new buckets (1 to 90 UTC days).
+  usageStatsRetentionDays: 90
   # Unseen-reply alerts: what this deployment lets a reader turn on. Each field gates a
   # capability; the preference itself stays per device, because notification permission and
   # audio output belong to the machine the reader is sitting at. Sidebar unread dots and
@@ -1049,6 +1053,16 @@ endpoints:
   #   # A bound agent can answer /ask only for a user linked to that channel with agent access.
   #   channels:
   #     enabled: false
+  #     # Shows an answer in Slack while the agent writes it, as one streamed reply below the status
+  #     # message. Workspaces that refuse Slack's streaming methods get the whole answer at the end,
+  #     # as with 'off'. The two limits are per Slack workspace and gateway process.
+  #     preview:
+  #       mode: auto
+  #       intervalMs: 1000
+  #       appendsPerMinute: 60
+  #       startsPerMinute: 10
+  #       # How often the status message updates what the agent is doing and for how long.
+  #       statusIntervalMs: 10000
   #     discord:
   #       enabled: false
   #   # Optional primary-model execution for remote SDK agents. Budgets are per process.

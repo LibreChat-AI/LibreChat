@@ -6,29 +6,9 @@ import type { GraphSubagentHostConfig } from '~/agents/discovery';
 import type { SubagentRun, SubagentDeps } from './subagents';
 import type { TurnScope } from '~/agents/scope';
 import { user, config, makeAgent, makeConfig } from './__tests__/helpers/agents';
-import { SubagentThreadTaskStore } from '~/agents/subagentThreads';
 import { createSubagentCodeRouting } from '~/code/targets';
+import { makeStore } from './__tests__/helpers/host';
 import { prepareSubagents } from './subagents';
-
-function makeStore(): SubagentThreadTaskStore {
-  return new SubagentThreadTaskStore({
-    acquireSubagentThreadLease: jest.fn(),
-    claimSubagentTaskResult: jest.fn(),
-    countActiveSubagentThreadLeases: jest.fn(),
-    deleteConvos: jest.fn(),
-    deleteMessages: jest.fn(),
-    getConvo: jest.fn(),
-    getSubagentTaskControlReplay: jest.fn(),
-    getMessages: jest.fn(),
-    listActiveSubagentThreadLeases: jest.fn(),
-    recordSubagentTaskControlReceipt: jest.fn(),
-    releaseSubagentThreadLease: jest.fn(),
-    reserveSubagentThread: jest.fn(),
-    renewSubagentThreadLease: jest.fn(),
-    saveConvo: jest.fn(),
-    saveMessage: jest.fn(),
-  });
-}
 
 const CHILD_ID = 'agent_child';
 const enabled: AgentSubagentsConfig = { enabled: true, allowSelf: false, agent_ids: [CHILD_ID] };

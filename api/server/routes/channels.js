@@ -27,6 +27,8 @@ router.post('/service/:channelId/runs/:runId/progress/plan', handlers.runs.planP
 router.post('/service/:channelId/runs/:runId/progress/begin', handlers.runs.beginProgress);
 router.post('/service/:channelId/runs/:runId/progress/settle', handlers.runs.settleProgress);
 router.post('/service/:channelId/runs/:runId/progress/reconcile', handlers.runs.reconcileProgress);
+router.post('/service/:channelId/runs/:runId/preview/begin', handlers.runs.beginPreview);
+router.post('/service/:channelId/runs/:runId/preview/settle', handlers.runs.settlePreview);
 router.post('/service/:channelId/runs/:runId/delivery/begin', handlers.runs.begin);
 router.post('/service/:channelId/runs/:runId/delivery/settle', handlers.runs.settle);
 router.post('/service/:channelId/runs/:runId/delivery/reconcile', handlers.runs.reconcileDelivery);

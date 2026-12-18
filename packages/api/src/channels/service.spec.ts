@@ -373,7 +373,13 @@ it('uses one policy snapshot and supplies the verified webhook credentials only 
   });
   expect(result.body.delivery).toEqual({
     maxDeliveryParts: 1,
-    preview: { mode: 'auto', intervalMs: 1000 },
+    preview: {
+      mode: 'auto',
+      intervalMs: 1000,
+      appendsPerMinute: 60,
+      startsPerMinute: 10,
+      statusIntervalMs: 10_000,
+    },
   });
   expect(result.body.gateway).not.toHaveProperty('enabled');
 });

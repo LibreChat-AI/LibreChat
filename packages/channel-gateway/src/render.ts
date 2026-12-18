@@ -17,9 +17,11 @@ import type {
 import type { Nodes, Root, Definition } from 'mdast';
 import {
   richSlackBlockSchema,
+  isBrokenPresentation,
   parsePresentation,
   presentComponent,
   richBlockCount,
+  withoutOpenPresentation,
 } from './presentation';
 
 export const rendererVersion = 'slack-structured-v1';
@@ -125,6 +127,10 @@ export interface SlackMessage {
 /** Semantic text is construction state, never part of a durable or SDK message. */
 interface RenderedMessage extends SlackMessage {
   plain: string;
+  /** Stands in for a formatted view that could not be shown. */
+  degraded?: boolean;
+  /** A formatted view, shown as one only if its blocks are still part of the finished plan. */
+  view?: boolean;
 }
 
 /** Every presentation path uses the same block and serialized-payload boundary. */
@@ -232,6 +238,12 @@ function labelText(node: Nodes): string {
   return text;
 }
 
+/** Slack's mrkdwn has no lists, so a `-`, `*` or `+` marker would be shown as typed. */
+function bullet(marker: string, node: Nodes): string {
+  const nested = (node.position?.start.column ?? 1) > 1;
+  return marker.replace(/^[-*+](?=\s)/, nested ? '◦' : '•');
+}
+
 /** Parse once; the AST owns grammar and emitted links/code never reenter a formatter. */
 function inlineDocument(document: MarkdownDocument, initial: Nodes, wire = true): InlineDocument {
   const output: InlineDocument = { text: '', plain: '', spans: [], replacements: [] };
@@ -331,7 +343,10 @@ function inlineDocument(document: MarkdownDocument, initial: Nodes, wire = true)
       let cursor = style && children.length ? bounds(children[0])[0] : start;
       for (const child of children) {
         const [childStart, childEnd] = bounds(child);
-        if (cursor < childStart) tasks.push(literal(document.source.slice(cursor, childStart)));
+        if (cursor < childStart) {
+          const gap = document.source.slice(cursor, childStart);
+          tasks.push(literal(wire && node.type === 'listItem' ? bullet(gap, node) : gap));
+        }
         tasks.push({ node: child });
         cursor = childEnd;
       }
@@ -614,7 +629,11 @@ export function renderAgentAnswer(value: string): RenderedMessage[] {
 export function renderRichAnswer(value: string, native = false, notice = ''): RenderedMessage[] {
   const parsed = parsePresentation(value);
   const prose = native ? renderAgentAnswer : renderSlackDocument;
-  if (!parsed) return prose(value + notice);
+  if (!parsed) {
+    const messages = prose(value + notice);
+    messages[0].degraded = isBrokenPresentation(value);
+    return messages;
+  }
   const messages = parsed.text.trim() ? prose(parsed.text) : [];
   for (const component of parsed.presentation.blocks) {
     const rendered = presentComponent(component);
@@ -622,13 +641,15 @@ export function renderRichAnswer(value: string, native = false, notice = ''): Re
       text: escapeSlackText(rendered.plain),
       plain: rendered.plain,
       blocks: [rendered.block],
+      view: true,
     };
     // Oversized nested layouts, JSON escaping and multibyte text all share the durable boundary.
     // Keep every datum in the text renderer when a component cannot fit in one rich message.
     if (Buffer.byteLength(message.text) <= chunkLimit && presentationFor(message))
       messages.push(message);
     else
-      messages.push(...plainChunks(rendered.plain, chunkLimit).filter(Boolean).map(plainMessage));
+      for (const chunk of plainChunks(rendered.plain, chunkLimit).filter(Boolean))
+        messages.push({ ...plainMessage(chunk), degraded: true });
   }
   if (notice) messages.push(...prose(notice.trim()));
   return messages;
@@ -848,6 +869,24 @@ function appendFooter(parts: RenderedMessage[], run: ChannelRunView): void {
   (last.blocks ??= []).push({ type: 'context', elements: [{ type: 'mrkdwn', text: line }] });
 }
 
+/** Its own block, not more text: the answer may have stopped inside a code block. */
+function appendStopped(parts: RenderedMessage[], notice: string): void {
+  const line = 'Stopped.' + notice;
+  let last = parts[parts.length - 1];
+  if (
+    !last?.blocks?.length ||
+    last.blocks.length >= 40 ||
+    Buffer.byteLength(last.text + line) + 2 > chunkLimit
+  ) {
+    last = { text: '', plain: '', blocks: [] };
+    parts.push(last);
+  }
+  const separator = last.text ? '\n\n' : '';
+  last.text += separator + line;
+  last.plain += separator + line;
+  (last.blocks ??= []).push({ type: 'section', text: { type: 'plain_text', text: line } });
+}
+
 function appendFeedback(parts: RenderedMessage[]): void {
   let last = parts[parts.length - 1];
   if (!last || (last.blocks?.length ?? 0) >= 40) {
@@ -890,6 +929,11 @@ export function validArtifact(artifact: ChannelArtifact): boolean {
   );
 }
 
+/** The API offers the answer itself as a file; only the rendered reply shows whether it is needed. */
+function isAnswerFile(artifact: ChannelArtifact): boolean {
+  return artifact.artifactId === `answer:${artifact.sha256}`;
+}
+
 export function makeSlackPlan(
   run: ChannelRunView,
   native = false,
@@ -907,8 +951,13 @@ export function makeSlackPlan(
     throw new Error('Completed snapshot has no response cursor');
   }
   const empty = snapshot.status === 'completed' && !snapshot.text.trim();
+  // A stopped run keeps what it had written; a run that stored nothing only says it was cancelled.
+  const kept = snapshot.status === 'cancelled' ? withoutOpenPresentation(snapshot.text) : '';
+  const stopped = Boolean(kept.trim());
   let answer = snapshot.text;
-  if (snapshot.status === 'failed') {
+  if (stopped) {
+    answer = kept;
+  } else if (snapshot.status === 'failed') {
     answer =
       'Sorry — something went wrong while talking to the agent. Please try again in a moment.';
   } else if (snapshot.status === 'cancelled') {
@@ -926,21 +975,35 @@ export function makeSlackPlan(
     : '';
   let messages: RenderedMessage[];
   if (snapshot.status === 'completed') messages = renderRichAnswer(answer, native, notice);
-  else
+  else if (stopped) {
+    messages = renderRichAnswer(answer, native);
+    appendStopped(messages, notice);
+  } else
     messages = native ? renderAgentAnswer(answer + notice) : renderSlackDocument(answer + notice);
+  let lossy = messages.some((message) => message.degraded);
+  let hidden = messages.filter((message) => message.view).length;
   appendFooter(messages, run);
   if (native && snapshot.status === 'completed' && !empty) {
     appendFeedback(messages);
   }
   if (messages.length > budget) {
     const notice =
+      (stopped ? '\n\nStopped.' : '') +
       '\n\nReply shortened to fit this channel’s delivery limit. The full answer remains in the saved execution.';
     const plain = plainChunks(
       messages.map((message) => message.plain).join('\n\n'),
       chunkLimit - Buffer.byteLength(notice),
     );
-    const selected = plain.slice(0, budget);
-    if (plain.length > budget) selected[selected.length - 1] += notice;
+    let selected = plain;
+    if (plain.length > budget) {
+      const file =
+        snapshot.status === 'completed' &&
+        snapshot.artifacts?.some((artifact) => isAnswerFile(artifact) && validArtifact(artifact));
+      // The file that makes up for the cut text, and its status line, need two parts of their own.
+      selected = plain.slice(0, file && budget > 2 ? budget - 2 : budget);
+      selected[selected.length - 1] += notice;
+      lossy = true;
+    }
     messages = selected.map(plainMessage);
   }
   if (!messages.length || messages.length > budget) {
@@ -948,6 +1011,7 @@ export function makeSlackPlan(
   }
   const parts: ChannelDeliveryPart[] = messages.map((message, index) => {
     const presentation = presentationFor(message);
+    if (message.view && presentation) hidden--;
     return {
       operationId: `${run.runId}:reply:${index}`,
       kind: 'message',
@@ -956,6 +1020,8 @@ export function makeSlackPlan(
       ...(presentation ? { presentation } : {}),
     };
   });
+  // Shortening, the footer or the feedback buttons can each cost a view its formatting.
+  lossy ||= hidden > 0;
   const summary = snapshot.summary;
   const traceUrl = validSummary(summary, run.sequence) && summary.session?.url;
   if (traceUrl && safeSummarySessionURL(traceUrl)) {
@@ -971,6 +1037,7 @@ export function makeSlackPlan(
   let invalid = false;
   if (snapshot.status === 'completed') {
     for (const [index, artifact] of (snapshot.artifacts ?? []).entries()) {
+      if (isAnswerFile(artifact) && !lossy) continue;
       if (index >= 20 || !validArtifact(artifact) || seen.has(artifact.artifactId)) {
         invalid = true;
         continue;

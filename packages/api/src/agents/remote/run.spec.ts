@@ -1,8 +1,10 @@
 import { createServer } from 'http';
 import { AIMessage, HumanMessage } from '@librechat/agents/langchain/messages';
+import type { SubagentExecutionContext } from '@librechat/agents';
 import type { AddressInfo } from 'net';
 import type { RemoteAgentDeps, RemoteAgentServices, RemoteToolContext } from './ports';
 import type { RemoteRun, RemoteRunParams, RemoteRunStep, SettleUsage } from './run';
+import type { CodeExecutionContext } from '../execution';
 import type { RemoteRunSetup } from './setup';
 import { createRemoteRun, createRemoteToolOptions, createRemoteUsageSettlement } from './run';
 import { countFormattedMessageTokens, createCachedTokenCounter } from '../client';
@@ -11,6 +13,8 @@ import { getBalanceConfig, getTransactionsConfig } from '~/app/config';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { resolveRecursionLimit } from '../config';
 import { createSafeUser } from '~/utils/env';
+
+type RunInput = { customHandlers: RemoteRunParams['handlers'] };
 
 const agent = { id: 'agent-1', provider: 'openAI' } as RemoteRunStep['agent'];
 const usage = [{ input_tokens: 3, output_tokens: 2 }] as RemoteRunParams['collectedUsage'];
@@ -114,6 +118,49 @@ describe('createRemoteRun', () => {
 
     expect(settleUsage.mock.calls).toEqual([[outcome, usage, undefined]]);
     expect(step.tracked).toEqual([settled]);
+  });
+
+  it('reports whether the run thinks, uses tools or writes, and still passes reasoning on', async () => {
+    const reasoned = jest.fn();
+    const preview = { update: jest.fn(), report: jest.fn(), close: jest.fn() };
+    const createRun = jest.fn(async () => ({}) as unknown as RemoteRun['run']);
+    await createRemoteRun(
+      {
+        ...createStep(),
+        messages: [],
+        handlers: { on_reasoning_delta: { handle: reasoned } },
+        collectedUsage: [],
+        settleUsage: async () => undefined,
+        preview,
+      },
+      createServices(),
+      {
+        createRun,
+        createSafeUser,
+        getSafeErrorMetadata,
+        resolveRecursionLimit,
+        createSubagentUsageSink,
+        createCachedTokenCounter,
+      },
+    );
+    const [[{ customHandlers }]] = createRun.mock.calls as unknown as [[RunInput]];
+    const emit = (event: string, data: object) =>
+      customHandlers?.[event].handle(event, data as never);
+    const step = (id: string, index: number, stepDetails: object) =>
+      emit('on_run_step', { id, index, type: 'x', stepDetails });
+    const reports = () => preview.report.mock.calls.map(([activity]) => activity);
+
+    step('message', 0, { type: 'message_creation', message_creation: { message_id: 'm' } });
+    emit('on_message_delta', { id: 'message', delta: { content: [{ type: 'text', text: '' }] } });
+    expect(reports()).toEqual([]);
+    emit('on_reasoning_delta', {
+      id: 'message',
+      delta: { content: [{ type: 'think', think: 'Hmm' }] },
+    });
+    step('tool', 1, { type: 'tool_calls', tool_calls: [{ id: 'call', name: 'search', args: '' }] });
+    emit('on_message_delta', { id: 'message', delta: { content: [{ type: 'text', text: 'Hi' }] } });
+    expect(reports()).toEqual(['thinking', 'tools', 'writing']);
+    expect(reasoned).toHaveBeenCalledTimes(1);
   });
 
   it('measures the prompt and the answer of a stopped run, and no run stopped before it began', async () => {
@@ -451,6 +498,70 @@ describe('createRemoteToolOptions', () => {
     expect(services.enrichTools).toHaveBeenCalledWith({
       result: { loadedTools: [] },
       ctx: child,
+    });
+  });
+
+  describe('when the agents share files', () => {
+    const context = { agent: { ...agent, id: 'agent-2' } } as RemoteToolContext;
+    const child = { rootRunId: 'run-1' } as SubagentExecutionContext;
+    const code = { codeSessionKey: 'shared' } as CodeExecutionContext;
+
+    function share({ active = true, prepared = true } = {}) {
+      const services = createServices();
+      const step = createStep();
+      const unshared = jest.spyOn(step.setup, 'getToolContext');
+      const provision = jest.fn();
+      const deliver = jest.fn();
+      services.provisionFiles.mockReturnValue(provision);
+      const runFiles = {
+        session: { isActive: () => active },
+        getContext: jest.fn(() => (prepared ? context : undefined)),
+        getCodeExecutionContext: jest.fn(() => (active ? code : undefined)),
+        wrapProvision: jest.fn(() => deliver),
+        wrapToolEnd: jest.fn(() => deliver),
+      };
+      const report = jest.fn();
+      const options = createRemoteToolOptions(
+        { ...step, runFiles: runFiles as unknown as RemoteRunStep['runFiles'] },
+        report,
+        services,
+        { getSkillToolDeps: () => ({}) },
+      );
+      const load = () =>
+        options.loadTools(['search'], 'agent-2', undefined, undefined, undefined, child);
+      return { options, services, runFiles, unshared, provision, deliver, report, load };
+    }
+
+    it('loads a subagent’s tools for the files and the code session it was given', async () => {
+      const { options, services, runFiles, unshared, provision, deliver, report, load } = share();
+
+      await load();
+
+      expect(runFiles.getContext).toHaveBeenCalledWith('agent-2', child);
+      expect(unshared).not.toHaveBeenCalled();
+      expect(services.loadTools).toHaveBeenCalledWith(
+        expect.objectContaining({ agent: context.agent, runFileCodeExecutionContext: code }),
+      );
+      expect(options.runFiles).toBe(runFiles.session);
+      expect(runFiles.wrapProvision).toHaveBeenCalledWith(provision);
+      expect(runFiles.wrapToolEnd).toHaveBeenCalledWith(report);
+      expect(options).toMatchObject({ provisionFiles: deliver, toolEndCallback: deliver });
+    });
+
+    it('fails a subagent’s call whose files were not prepared, instead of using another agent’s', async () => {
+      const { services, load } = share({ prepared: false });
+
+      await expect(load()).rejects.toThrow('has not been prepared');
+      expect(services.loadTools).not.toHaveBeenCalled();
+    });
+
+    it('loads tools as any other run while nothing is shared', async () => {
+      const { unshared, runFiles, load } = share({ active: false });
+
+      await load();
+
+      expect(unshared).toHaveBeenCalledWith('agent-2', child);
+      expect(runFiles.getContext).not.toHaveBeenCalled();
     });
   });
 });

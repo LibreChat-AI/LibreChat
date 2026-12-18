@@ -5,7 +5,7 @@ const {
   mergeQuotedText,
   getBoundedAskUserAnswerValues,
   serializeAskUserAnswerVariants,
-  logAxiosError,
+  logModerationFailure,
 } = require('@librechat/api');
 const { ErrorTypes } = require('librechat-data-provider');
 const denyRequest = require('./denyRequest');
@@ -90,7 +90,7 @@ async function moderateText(req, res, next) {
       return await denyRequest(req, res, errorMessage);
     }
   } catch (error) {
-    logAxiosError({ message: 'Error in moderateText:', error });
+    logModerationFailure(error);
     const errorMessage = 'error in moderation check';
     return await denyRequest(req, res, errorMessage);
   }

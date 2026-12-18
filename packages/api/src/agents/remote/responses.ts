@@ -1,8 +1,15 @@
 import { logger } from '@librechat/data-schemas';
 import type { EventHandler, ModelEndData } from '@librechat/agents';
-import type { TAttachment } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
-import type { RemoteAgentDeps, RemoteAgentHost, RemoteResponsesOutput } from './ports';
+import type {
+  RunFileInputs,
+  RemoteRunFiles,
+  RemoteAgentDeps,
+  RemoteAgentHost,
+  RemoteRunFileTurn,
+  RemoteToolEndOptions,
+  RemoteResponsesOutput,
+} from './ports';
 import type { ContentTraversalLimitError, TextContentFragment } from '~/protection';
 import type { ResponseTracker, StreamHandlerConfig } from '../responses/handlers';
 import type { InternalMessage, ResponseAggregator } from '../responses/service';
@@ -399,9 +406,10 @@ export async function runRemoteResponse(
     requestedStore: request.store,
     logger,
   });
-  const artifactPromises: Promise<TAttachment | null>[] = [];
+  const artifactPromises: RemoteToolEndOptions['artifactPromises'] = [];
   let artifactWritesCovered = false;
   let sdkFiles: RemoteSdkFileTurn | undefined;
+  let runFileTurn: RemoteRunFileTurn | undefined;
   /** Set once the caller's stream is open. From then on a failure is told there. */
   let failStream: Parameters<RemoteResponsesOutput['executionError']>[2];
   const waitForArtifacts = () =>
@@ -422,7 +430,7 @@ export async function runRemoteResponse(
     connection: responseRuntime.connection,
     ...turn.hooks,
     release: async () => {
-      await sdkFiles?.session.close();
+      await Promise.all([sdkFiles?.session.close(), runFileTurn?.close()]);
       await turn.hooks.release?.();
     },
     /** Conversation delete-all uses the shared owner-admission fence. Remote
@@ -489,7 +497,7 @@ export async function runRemoteResponse(
       const inputChain = responseRuntime.inputChain(
         buildResponseInputChain(submitted, previousMessageId, previousMessages),
       );
-      const { parentMessageId } = inputChain;
+      const { parentMessageId, lastStoredId } = inputChain;
       const requestBody = createMCPRuntimeRequestBody({
         messageId: responseId,
         conversationId,
@@ -513,7 +521,7 @@ export async function runRemoteResponse(
           envelope,
           executionContext,
           conversationId,
-          parentMessageId,
+          parentMessageId: lastStoredId,
           requestBody,
           manualSkills,
           signal: execution.signal,
@@ -579,6 +587,7 @@ export async function runRemoteResponse(
             agent: runAgent,
             userId: principal.userId,
             memoryAvailable,
+            getUserMemories: deps.db.getUserMemories,
             getFormattedMemories: deps.db.getFormattedMemories,
           });
           return helpers.applyContextToAgent({
@@ -630,6 +639,7 @@ export async function runRemoteResponse(
       context.tools = clientTools.appliedTools;
 
       sdkFiles = services.openSdkFiles(agent);
+      runFileTurn = services.openRunFiles(agent);
       const prompt = await prepareRemoteResponsePrompt(
         {
           primaryConfig,
@@ -653,10 +663,11 @@ export async function runRemoteResponse(
             principal,
             primaryConfig,
             recipients: runAgents,
-            getOwnedFiles: deps.db.getOwnedFiles,
+            getOwnedFiles: runFileTurn?.getOwnedFiles ?? deps.db.getOwnedFiles,
             getStrategyFunctions: deps.getStrategyFunctions,
             getFileCipher: () => createPrivateTextCipher(deps.getKey() ?? ''),
             selectSdkFiles: sdkFiles?.selectFiles,
+            selectRunFiles: runFileTurn?.selectFiles,
           }),
           buildRunToolSet: helpers.buildRunToolSet,
           formatResponseMessages,
@@ -691,6 +702,38 @@ export async function runRemoteResponse(
       const aggregator = isStreaming ? null : helpers.createResponseAggregator();
       responseRuntime.seedAggregator(aggregator);
 
+      const turnInput = {
+        agents: runAgents,
+        request: services.turn,
+        conversationId,
+        agentId,
+        agent,
+        codeEnvironmentDecision,
+        messages: inputChainMessages,
+        parentMessageId,
+        fileWrites: artifactPromises,
+      };
+      const turnStorage: Parameters<typeof turn.stage>[1] = {
+        saveConvo: deps.db.saveConvo,
+        saveMessage: deps.db.saveMessage,
+        announceReply: (announcement) => helpers.announceReply(deps.db, announcement),
+        resolveTitle: (_request, candidate) =>
+          helpers.resolveConversationTitle({
+            filters: appConfig?.filters,
+            candidate,
+            fallback: SAFE_CONVERSATION_TITLE,
+          }),
+        traceFields: helpers.getLangfuseTraceMessageFields,
+      };
+      turn.open(
+        {
+          ...turnInput,
+          clientToolNames: clientTools.clientToolNames,
+          mcpServerNames: aggregator?.mcpServerNames,
+        },
+        turnStorage,
+      );
+
       const collectedUsage: UsageMetadata[] = [];
       const snapshotAccounting = createResponseAccountingSnapshot({
         collectedUsage,
@@ -718,20 +761,29 @@ export async function runRemoteResponse(
         job: responseRuntime.toolContext(execution),
         logPrefix: LOG_PREFIX,
       };
+      let runFiles: RemoteRunFiles | undefined;
       const queueGeneratedFile = createGeneratedFileQueue({
         agentToolContexts,
         resolvePrimaryAgentId: () => primaryConfig.id,
         resolveExecutionContext: getRoutedToolContext,
+        resolveSharedContext: (id, child) => runFiles?.getContext(id ?? primaryConfig.id, child),
       });
 
       /** Runs the graph; `source` turns its events into the items of one wire mode. */
       const runGraph = async (
         source: ReturnType<typeof createAggregatorEventHandlers>,
         toolEndCallback: ReturnType<RemoteResponsesOutput['toolEnd']>,
+        openAttachments: () => RunFileInputs['emitAttachment'],
         onDeferral: Parameters<ClientToolHandoff['wrapToolExecute']>[1],
       ) => {
+        runFiles = runFileTurn?.bind({
+          contexts: agentToolContexts,
+          createdAt: execution.createdAt,
+          artifactPromises,
+          emitAttachment: openAttachments(),
+        });
         const toolExecuteOptions = helpers.createRemoteToolOptions(
-          step,
+          { ...step, runFiles },
           toolEndCallback,
           services,
           deps,
@@ -769,6 +821,7 @@ export async function runRemoteResponse(
         const { run, execute } = await helpers.createRemoteRun(
           {
             ...step,
+            runFiles,
             messages: formattedMessages,
             indexTokenCountMap,
             initialSummary,
@@ -807,33 +860,15 @@ export async function runRemoteResponse(
       ) =>
         turn.stage(
           {
+            ...turnInput,
             run,
             execution,
-            agents: runAgents,
-            request: services.turn,
             response,
-            conversationId,
-            agentId,
-            agent,
-            codeEnvironmentDecision,
-            messages: inputChainMessages,
-            parentMessageId,
             visibleOutputTokens: usage.outputTokens,
             mcpServerNames,
             transport,
           },
-          {
-            saveConvo: deps.db.saveConvo,
-            saveMessage: deps.db.saveMessage,
-            announceReply: (announcement) => helpers.announceReply(deps.db, announcement),
-            resolveTitle: (_request, candidate) =>
-              helpers.resolveConversationTitle({
-                filters: appConfig?.filters,
-                candidate,
-                fallback: SAFE_CONVERSATION_TITLE,
-              }),
-            traceFields: helpers.getLangfuseTraceMessageFields,
-          },
+          turnStorage,
         );
 
       if (aggregator == null) {
@@ -866,6 +901,7 @@ export async function runRemoteResponse(
         const run = await runGraph(
           handlers,
           output.streamToolEnd({ tracker, artifactPromises, queueGeneratedFile }),
+          () => output.streamAttachments({ tracker, runId: responseId, conversationId }),
           emitClientToolDeferral,
         );
 
@@ -896,6 +932,7 @@ export async function runRemoteResponse(
           ...responseRuntime.toolContext(execution),
           queueGeneratedFile,
         }),
+        () => output.attachments(responseRuntime.toolContext(execution)),
         (callId, answer) => aggregator.toolOutputs.set(callId, answer),
       );
 

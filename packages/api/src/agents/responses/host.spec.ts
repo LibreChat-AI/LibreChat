@@ -4,7 +4,13 @@ import mongoose from 'mongoose';
 import { createHash } from 'node:crypto';
 import { networkInterfaces } from 'node:os';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
-import { PermissionBits, FileSources, RetentionMode } from 'librechat-data-provider';
+import {
+  Constants,
+  FileContext,
+  FileSources,
+  PermissionBits,
+  RetentionMode,
+} from 'librechat-data-provider';
 import {
   createModels,
   createMethods,
@@ -22,7 +28,10 @@ import type { AgentExecutionEnrollment } from '../remote/lifecycle';
 import type { BackgroundResponsesHostDependencies } from './host';
 import type { ApiKeyAuthRequest } from '~/apiKeys/middleware';
 import type { AgentRunConcurrency } from '../limits/runs';
+import type { ResponseAggregator } from './service';
+import type { OutputItem, Response } from './types';
 import type { ServerRequest } from '~/types/http';
+import type { ResponseFileWrites } from './files';
 import type { RunSlots } from '../limits/slots';
 import {
   buildAggregatedResponse,
@@ -34,16 +43,18 @@ import { createAgentTriggerService, createAgentTriggerProducerBinding } from '..
 import { mintBackgroundResponseWorkerToken, mintResponseResumeWorkerToken } from './worker';
 import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
 import { createBackgroundResponseEnvelope, createResponseResumeEnvelope } from './queue';
+import { createResponsePersistence, loadForegroundResponseHistory } from './foreground';
 import { buildPendingBackgroundResponse, canonicalResponseJSON } from './background';
-import { AgentFileSharingError, MCP_NOT_READY_MESSAGE } from '~/agents/errors';
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { createCheckpointNamespace } from '~/stream/checkpoints';
 import { createRequireApiKeyAuth } from '~/apiKeys/middleware';
 import { PreflightError } from '~/agents/authority/preflight';
 import { createRemoteRunFailure } from '../failures/remote';
+import { stoppedOutput, stoppedResponse } from './segments';
 import { enrollAgentExecution } from '../remote/lifecycle';
 import { createResponseExecutionRuntime } from './runtime';
 import { createAgentRunConcurrency } from '../limits/runs';
+import { MCP_NOT_READY_MESSAGE } from '~/agents/errors';
 import { buildResponseInputChain } from './persistence';
 import { createBackgroundResponsesHost } from './host';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -156,7 +167,15 @@ async function fixture(
     fileStrategy: FileSources.local,
     imageOutputType: 'png',
     endpoints: {
-      agents: { remoteApi: { background: { enabled: true, acknowledgementTimeoutMs: 1000 } } },
+      agents: {
+        remoteApi: {
+          background: {
+            enabled: true,
+            acknowledgementTimeoutMs: 1000,
+            stoppedOutputTimeoutMs: 2000,
+          },
+        },
+      },
     },
   };
   const errors: unknown[] = [];
@@ -168,9 +187,14 @@ async function fixture(
     signal: AbortSignal,
     context: { streamId: string | null; jobCreatedAt?: number },
     execution: AgentExecutionEnrollment,
+    aggregator: ResponseAggregator,
   ) => Promise<string | { paused: true }> = async () => '# Real Responses lifecycle';
+  let fileWrites: ResponseFileWrites = [];
   let beforeReservation: (() => Promise<void>) | undefined;
   let onExecution: ((execution: Promise<void>) => void) | undefined;
+  /** Holds a worker between its drain and its own end of the response. */
+  let beforeAfterSettle: (() => Promise<void>) | undefined;
+  const announceReply = jest.fn(async () => {});
   let workerGate: RequestHandler = (_req, _res, next) => next();
   const producer = createAgentTriggerProducerBinding();
   const host = createBackgroundResponsesHost({
@@ -240,50 +264,67 @@ async function fixture(
         conversationId: continuation.conversationId,
         connection: runtime.connection,
         ...turn.hooks,
+        afterSettle: async (...args) => {
+          await beforeAfterSettle?.();
+          await turn.hooks.afterSettle(...args);
+        },
         captureTerminalOutcome: true,
         isPrincipalActive: async () => true,
         execute: async (execution) => {
           inputs.push(envelope.payload);
-          const text = await generate(execution.signal, runtime.toolContext(execution), execution);
-          if (typeof text !== 'string') return;
           const aggregator = createResponseAggregator();
+          runtime.seedAggregator(aggregator);
+          const input = {
+            agents: [],
+            request: {
+              ...(req as ServerRequest),
+              body: { isTemporary: envelope.payload.isTemporary },
+            },
+            conversationId: continuation.conversationId,
+            agentId: envelope.payload.model,
+            fileWrites,
+            agent: { id: envelope.payload.model, name: 'HTTP Test Agent' },
+            ...runtime.inputChain(
+              buildResponseInputChain(
+                convertInputToMessages(envelope.payload.input),
+                continuation.parentMessageId,
+              ),
+            ),
+          };
+          const deps: Parameters<typeof turn.stage>[1] = {
+            saveConvo: db.saveConvo,
+            saveMessage: async (...args) => {
+              const saved = await db.saveMessage(...args);
+              return saved
+                ? { conversationId: saved.conversationId, messageId: saved.messageId }
+                : null;
+            },
+            announceReply,
+            resolveTitle: () => null,
+            traceFields: async () => ({ langfuseSampled: false }),
+          };
+          turn.open(input, deps);
+          const text = await generate(
+            execution.signal,
+            runtime.toolContext(execution),
+            execution,
+            aggregator,
+          );
+          if (typeof text !== 'string') return;
           aggregator.addText(text);
           await turn.stage(
             {
-              request: {
-                ...(req as ServerRequest),
-                body: { isTemporary: envelope.payload.isTemporary },
-              },
+              ...input,
+              fileWrites,
               run: { getInterrupt: () => undefined, getRunMessages: () => [] },
               execution,
-              agents: [],
               response: buildAggregatedResponse(
                 createResponseContext(envelope.payload, runtime.responseId),
                 aggregator,
               ),
-              conversationId: continuation.conversationId,
-              agentId: envelope.payload.model,
-              agent: { id: envelope.payload.model, name: 'HTTP Test Agent' },
-              ...runtime.inputChain(
-                buildResponseInputChain(
-                  convertInputToMessages(envelope.payload.input),
-                  continuation.parentMessageId,
-                ),
-              ),
               transport: { type: 'json', response: res },
             },
-            {
-              saveConvo: db.saveConvo,
-              saveMessage: async (...args) => {
-                const saved = await db.saveMessage(...args);
-                return saved
-                  ? { conversationId: saved.conversationId, messageId: saved.messageId }
-                  : null;
-              },
-              announceReply: async () => {},
-              resolveTitle: () => null,
-              traceFields: async () => ({ langfuseSampled: false }),
-            },
+            deps,
           );
         },
         handleExecutionError: () => {
@@ -391,6 +432,10 @@ async function fixture(
     setBeforeReservation: (callback?: () => Promise<void>) => {
       beforeReservation = callback;
     },
+    announceReply,
+    holdAfterSettle: (hold: () => Promise<void>) => {
+      beforeAfterSettle = hold;
+    },
     stopQueue: () => service.stop(),
     observeExecution: (observe: NonNullable<typeof onExecution>) => {
       onExecution = observe;
@@ -411,14 +456,54 @@ async function fixture(
     setGenerate: (value: typeof generate) => {
       generate = value;
     },
+    setFileWrites: (value: typeof fileWrites) => {
+      fileWrites = value;
+    },
     setWorkerGate: (value: RequestHandler) => {
       workerGate = value;
     },
   };
 }
 
+/** Only messages of a conversation with a real ID are stored. */
+const reviewConversation = '5d1f7c52-7f0e-4d0b-9a43-3f6f0c1b2a10';
+
+/** Saves the turn of a paused run as the runtime does, and returns how it ends if it is stopped. */
+async function savePausedTurn(partial: Response): Promise<string> {
+  const persistence = createResponsePersistence(
+    {
+      request: { user: { id: String(user._id) }, body: {} },
+      conversationId: reviewConversation,
+      agentId: 'agent',
+      agent: { id: 'agent', name: 'HTTP Test Agent' },
+      ...buildResponseInputChain(convertInputToMessages('Question'), Constants.NO_PARENT),
+    },
+    {
+      saveConvo: db.saveConvo,
+      saveMessage: async (...args) => {
+        const saved = await db.saveMessage(...args);
+        return saved ? { conversationId: saved.conversationId, messageId: saved.messageId } : null;
+      },
+      announceReply: async () => {},
+      resolveTitle: () => null,
+      traceFields: async () => ({ langfuseSampled: false }),
+    },
+  );
+  await persistence.saveConversation();
+  await persistence.saveInput();
+  await persistence.saveOutput(partial);
+  return persistence.prepare(stoppedResponse(partial, stoppedOutput(partial.output)), {
+    saved: true,
+  });
+}
+
 /** `request`: the idempotency key and body a later POST can replay onto the paused response. */
-async function ownerPause(keyId: string, request?: { key: string; body: object }) {
+async function ownerPause(
+  keyId: string,
+  request?: { key: string; body: object },
+  output: OutputItem[] = [],
+  saveTurn = false,
+) {
   return scoped(async () => {
     const owner = { userId: String(user._id), tenantId };
     const id = 'resp_owner_review';
@@ -426,7 +511,7 @@ async function ownerPause(keyId: string, request?: { key: string; body: object }
       runId: id,
       ...owner,
       agentId: 'agent',
-      conversationId: 'review-conversation',
+      conversationId: reviewConversation,
       protocol: 'responses',
       isPrincipalActive: async () => true,
     });
@@ -441,7 +526,7 @@ async function ownerPause(keyId: string, request?: { key: string; body: object }
             .update(canonicalResponseJSON({ ...request.body, store: true }))
             .digest('hex')
         : id,
-      conversationId: 'review-conversation',
+      conversationId: reviewConversation,
       parentMessageId: 'root',
       requestJSON: '{"model":"agent","input":"Question","background":true,"store":true}',
     });
@@ -464,11 +549,13 @@ async function ownerPause(keyId: string, request?: { key: string; body: object }
       {
         streamId: id,
         responseMessageId: id,
-        conversationId: 'review-conversation',
-        threadId: 'review-conversation',
+        conversationId: reviewConversation,
+        threadId: reviewConversation,
         ttlMs: 60000,
       },
     );
+    const partial: Response = { ...JSON.parse(body), output };
+    const stoppedTurnJSON = saveTurn ? await savePausedTurn(partial) : undefined;
     expect(
       await execution.pauseForReview(action, async () => {
         const published = await storage.publishReview(
@@ -480,7 +567,8 @@ async function ownerPause(keyId: string, request?: { key: string; body: object }
             actionId: action.actionId,
             providerExecutionId: job.metadata.providerExecutionId!,
             expiresAt: action.expiresAt!,
-            partialResponseJSON: body,
+            partialResponseJSON: JSON.stringify(partial),
+            stoppedTurnJSON,
             pendingActionJSON: JSON.stringify(action),
             checkpointConfigJSON: JSON.stringify({
               type: 'mongo',
@@ -1235,6 +1323,71 @@ it('creates, executes and retrieves a background response through HTTP, real aut
   expect(f.errors).toEqual([]);
 });
 
+it('lists the files that a background response made in its own catalog only', async () => {
+  const f = await fixture();
+  const owner = String(user._id);
+  const run = async (previous?: string) => {
+    const created = await f.client
+      .post('/api/agents/v1/responses')
+      .auth(f.credential.key, { type: 'bearer' })
+      .send({
+        model: 'agent',
+        input: 'Make a chart',
+        background: true,
+        store: true,
+        previous_response_id: previous,
+      })
+      .expect(202);
+    await f.readUntil(created.body.id, 'completed');
+    return scoped(async () => (await db.getMessage({ user: owner, messageId: created.body.id }))!);
+  };
+  const list = (reply: { messageId: string; conversationId: string }, userId = owner) =>
+    scoped(() =>
+      db.readResponseArtifacts(
+        {
+          userId,
+          tenantId,
+          conversationId: reply.conversationId,
+          runId: reply.messageId,
+        },
+        { kind: 'list', limit: 10 },
+      ),
+    );
+  f.setGenerate(async (_signal, _context, { runId }) => {
+    const job = (await GenerationJobManager.getJob(runId))!;
+    const file = {
+      file_id: 'background-chart',
+      user: owner,
+      conversationId: job.metadata.conversationId,
+      messageId: runId,
+      filename: 'chart.png',
+      filepath: '/images/chart.png',
+      bytes: 5,
+      type: 'image/png',
+      object: 'file' as const,
+      embedded: false,
+      usage: 1,
+      source: FileSources.local,
+      context: FileContext.execute_code_snapshot,
+      metadata: { codeOutput: { messageId: runId, sha256: 'a'.repeat(64) } },
+    };
+    await mongoose.models.File.create(file);
+    f.setFileWrites([Promise.resolve(file)]);
+    return 'Here is the chart';
+  });
+
+  const made = await run();
+  f.setFileWrites([]);
+  f.setGenerate(async () => 'Nothing new');
+  const after = await run(made.messageId);
+
+  expect(after.conversationId).toBe(made.conversationId);
+  expect(await list(made)).toMatchObject([{ file_id: 'background-chart', filename: 'chart.png' }]);
+  expect(await list(after)).toEqual([]);
+  expect(await list(made, String(new mongoose.Types.ObjectId()))).toBeNull();
+  expect(f.errors).toEqual([]);
+});
+
 it.each([RetentionMode.ALL, RetentionMode.EPHEMERAL])(
   'captures %s retention before storing a new private background request',
   async (retentionMode) => {
@@ -1490,6 +1643,434 @@ it('cancels the exact running response and waits for actual execution settlement
   expect(cancelled.status).toBe(200);
   await f.readUntil(created.body.id, 'cancelled');
   expect(f.inputs).toHaveLength(1);
+});
+
+describe('a stopped run keeps its output', () => {
+  type Fixture = Awaited<ReturnType<typeof fixture>>;
+
+  /** Writes with `write`, then works until it is stopped, as a provider in the middle of a call. */
+  async function start(
+    f: Fixture,
+    write: (aggregator: ResponseAggregator) => void,
+    interrupt?: (aggregator: ResponseAggregator) => void,
+    request: object = {},
+  ) {
+    const written = Promise.withResolvers<void>();
+    f.setGenerate(async (signal, _context, _execution, aggregator) => {
+      write(aggregator);
+      written.resolve();
+      return new Promise((_resolve, reject) => {
+        signal.addEventListener(
+          'abort',
+          () => {
+            interrupt?.(aggregator);
+            reject(new Error('stopped'));
+          },
+          { once: true },
+        );
+      });
+    });
+    const created = await f.client
+      .post('/api/agents/v1/responses')
+      .auth(f.credential.key, { type: 'bearer' })
+      .send({
+        model: 'agent',
+        input: 'Write until Stop',
+        background: true,
+        store: true,
+        ...request,
+      });
+    await written.promise;
+    return String(created.body.id);
+  }
+  const stop = (f: Fixture, id: string) =>
+    f.client
+      .post(`/api/agents/v1/responses/${id}/cancel`)
+      .auth(f.credential.key, { type: 'bearer' })
+      .send({});
+  /** The canceller can end the response first, and the worker announces the reply after that. */
+  const announced = async (f: Fixture) => {
+    while (!f.announceReply.mock.calls.length) await new Promise((next) => setTimeout(next, 10));
+    expect(f.announceReply).toHaveBeenCalledTimes(1);
+  };
+  /** The messages of every conversation, in the order they were asked and answered. */
+  const rows = () =>
+    scoped(async () => mongoose.models.Message.find({}).sort({ createdAt: 1, _id: 1 }).lean());
+  const cut = (text: string) => ({
+    type: 'message',
+    role: 'assistant',
+    status: 'incomplete',
+    content: [{ type: 'output_text', text }],
+  });
+
+  it('returns the text so far, marked incomplete, and saves the turn for its owner', async () => {
+    const f = await fixture();
+    const id = await start(f, (aggregator) => aggregator.addText('Half an answer'));
+
+    const cancelled = await stop(f, id);
+
+    expect(cancelled.status).toBe(200);
+    expect(cancelled.body).toMatchObject({
+      id,
+      status: 'cancelled',
+      error: null,
+      usage: null,
+      completed_at: expect.any(Number),
+      output: [cut('Half an answer')],
+    });
+    expect((await f.readUntil(id, 'cancelled')).body).toEqual(cancelled.body);
+    const turn = { user: String(user._id), tenantId };
+    const saved = await rows();
+    expect(saved).toMatchObject([
+      { ...turn, isCreatedByUser: true, text: 'Write until Stop' },
+      {
+        ...turn,
+        messageId: id,
+        isCreatedByUser: false,
+        text: 'Half an answer',
+        unfinished: true,
+        finish_reason: 'cancelled',
+      },
+    ]);
+    expect(saved[1].parentMessageId).toBe(saved[0].messageId);
+    await announced(f);
+    expect(f.errors).toEqual([]);
+  });
+
+  it('never writes to a conversation with the same ID that another user owns', async () => {
+    const f = await fixture();
+    const id = await start(f, (aggregator) => aggregator.addText('Mine'));
+    const owner = { userId: String(user._id), tenantId };
+    const { conversationId } = (await scoped(() => storage.read(owner, id)))!;
+    const other = String(new mongoose.Types.ObjectId());
+    const theirs = { conversationId, user: other, title: 'Theirs', endpoint: 'agents' };
+    await scoped(async () => mongoose.models.Conversation.create(theirs));
+
+    await stop(f, id);
+
+    expect((await rows()).map((row) => row.user)).toEqual([owner.userId, owner.userId]);
+    const [kept] = await scoped(async () =>
+      mongoose.models.Conversation.find({ user: other }).lean(),
+    );
+    expect(kept).toMatchObject({ title: 'Theirs', messages: [] });
+  });
+
+  it('gives a stopped temporary turn the deadline of a temporary chat', async () => {
+    const f = await fixture();
+    const id = await start(f, (aggregator) => aggregator.addText('Soon gone'), undefined, {
+      isTemporary: true,
+    });
+
+    await stop(f, id);
+
+    const saved = await rows();
+    expect(saved.map((row) => row.text)).toEqual(['Write until Stop', 'Soon gone']);
+    for (const { expiredAt } of saved) expect(expiredAt.getTime()).toBeGreaterThan(Date.now());
+  });
+
+  it('does not bring back a conversation that was deleted while the run was working', async () => {
+    const f = await fixture();
+    f.setGenerate(async () => 'First');
+    const first = await f.client
+      .post('/api/agents/v1/responses')
+      .auth(f.credential.key, { type: 'bearer' })
+      .send({ model: 'agent', input: 'Begin', background: true, store: true });
+    await f.readUntil(first.body.id, 'completed');
+    const [{ conversationId }] = await rows();
+    const id = await start(f, (aggregator) => aggregator.addText('Too late'), undefined, {
+      previous_response_id: first.body.id,
+    });
+
+    await scoped(() => db.deleteConvos(String(user._id), { conversationId }));
+    await stop(f, id);
+
+    expect(await rows()).toEqual([]);
+    expect(
+      await scoped(async () => mongoose.models.Conversation.countDocuments({ conversationId })),
+    ).toBe(0);
+  });
+
+  it('lists the files that were saved by then, and does not wait for the others', async () => {
+    const f = await fixture();
+    const chart = {
+      file_id: 'chart',
+      user: String(user._id),
+      filename: 'chart.png',
+      filepath: '/images/chart.png',
+      bytes: 5,
+      type: 'image/png',
+      object: 'file' as const,
+      embedded: false,
+      usage: 1,
+    };
+    f.setFileWrites([Promise.resolve(chart), new Promise(() => {})]);
+    const id = await start(f, (aggregator) => aggregator.addText('One chart so far'));
+
+    const { body } = await stop(f, id);
+
+    expect(body.output).toMatchObject([cut('One chart so far')]);
+    expect((await rows())[1]).toMatchObject({ messageId: id, attachments: [chart] });
+  });
+
+  it('gives the next turn the question and the text so far, once each', async () => {
+    const f = await fixture();
+    const id = await start(f, (aggregator) => aggregator.addText('Half an answer'));
+    await stop(f, id);
+    f.setGenerate(async () => 'The rest');
+
+    const next = await f.client
+      .post('/api/agents/v1/responses')
+      .auth(f.credential.key, { type: 'bearer' })
+      .send({
+        model: 'agent',
+        input: 'Go on',
+        background: true,
+        store: true,
+        previous_response_id: id,
+      });
+
+    expect(next.status).toBe(202);
+    await f.readUntil(next.body.id, 'completed');
+    const owner = String(user._id);
+    const reply = await scoped(() => db.getMessage({ user: owner, messageId: next.body.id }));
+    const history = await scoped(() =>
+      loadForegroundResponseHistory(
+        {
+          userId: owner,
+          conversationId: reply!.conversationId,
+          previousResponseId: next.body.id,
+        },
+        { getMessages: db.getMessages },
+      ),
+    );
+    expect(history.map(({ text }) => text)).toEqual([
+      'Write until Stop',
+      'Half an answer',
+      'Go on',
+      'The rest',
+    ]);
+    expect(f.errors).toEqual([]);
+  });
+
+  it('returns the text when the canceller ends the response before the worker does', async () => {
+    const f = await fixture();
+    const held = Promise.withResolvers<void>();
+    f.holdAfterSettle(() => held.promise);
+    const worker = Promise.withResolvers<void>();
+    f.observeExecution((execution) => worker.resolve(execution));
+    const id = await start(f, (aggregator) => aggregator.addText('Only the worker has this'));
+    try {
+      const cancelled = await stop(f, id);
+      expect(cancelled.body).toMatchObject({
+        status: 'cancelled',
+        output: [cut('Only the worker has this')],
+      });
+      expect((await rows()).map((row) => row.text)).toEqual([
+        'Write until Stop',
+        'Only the worker has this',
+      ]);
+    } finally {
+      held.resolve();
+    }
+    await worker.promise;
+    expect((await f.readUntil(id, 'cancelled')).body.output).toMatchObject([
+      cut('Only the worker has this'),
+    ]);
+    expect(f.errors).toEqual([]);
+  });
+
+  it('keeps finished calls and leaves out the ones that were running or still open', async () => {
+    const f = await fixture();
+    const id = await start(
+      f,
+      (aggregator) => {
+        aggregator.addText('Looking it up');
+        aggregator.toolCalls.set('done', { id: 'done', name: 'search', arguments: '{}' });
+        aggregator.toolOutputs.set('done', 'Found');
+        aggregator.toolCalls.set('running', { id: 'running', name: 'search', arguments: '{}' });
+        aggregator.toolCalls.set('open', { id: 'open', name: 'search', arguments: '{"q' });
+      },
+      // As the SDK answers a call that the Stop interrupts.
+      (aggregator) => aggregator.toolOutputs.set('running', 'STOP. The run was stopped.'),
+    );
+
+    const { body } = await stop(f, id);
+
+    expect(body.output).toEqual([
+      expect.objectContaining({ type: 'function_call', call_id: 'done' }),
+      expect.objectContaining({ type: 'function_call_output', call_id: 'done', output: 'Found' }),
+      expect.objectContaining({ type: 'message', status: 'incomplete' }),
+    ]);
+    const [, reply] = await rows();
+    const calls = reply.content.filter((part: { type: string }) => part.type === 'tool_call');
+    expect(calls).toEqual([
+      { type: 'tool_call', tool_call: expect.objectContaining({ id: 'done', output: 'Found' }) },
+    ]);
+  });
+
+  it('stays empty when nothing was written', async () => {
+    const f = await fixture();
+    const prepare = jest.spyOn(storage, 'prepareTerminal');
+    const id = await start(f, () => {});
+
+    const { body } = await stop(f, id);
+
+    expect(body).toMatchObject({ status: 'cancelled', output: [] });
+    expect(prepare).not.toHaveBeenCalled();
+    expect(await rows()).toEqual([]);
+    expect(f.announceReply).not.toHaveBeenCalled();
+    prepare.mockRestore();
+  });
+
+  it('keeps, saves and announces an answer that finished just after the Stop', async () => {
+    const f = await fixture();
+    const started = Promise.withResolvers<void>();
+    f.setGenerate(async (signal) => {
+      started.resolve();
+      await new Promise((resolve) => signal.addEventListener('abort', resolve, { once: true }));
+      return 'The whole answer';
+    });
+    const created = await f.client
+      .post('/api/agents/v1/responses')
+      .auth(f.credential.key, { type: 'bearer' })
+      .send({ model: 'agent', input: 'Finish late', background: true, store: true });
+    await started.promise;
+
+    const { body } = await stop(f, created.body.id);
+
+    expect(body).toMatchObject({ status: 'cancelled', output: [cut('The whole answer')] });
+    expect((await rows())[1]).toMatchObject({ text: 'The whole answer', unfinished: true });
+    await announced(f);
+  });
+
+  it('still cancels when the output cannot be saved', async () => {
+    const f = await fixture();
+    const prepare = jest
+      .spyOn(storage, 'prepareTerminal')
+      .mockRejectedValue(new Error('storage is down'));
+    const id = await start(f, (aggregator) => aggregator.addText('Lost'));
+    try {
+      const cancelled = await stop(f, id);
+      expect(cancelled.status).toBe(200);
+      expect(cancelled.body).toMatchObject({ status: 'cancelled', output: [] });
+      expect(f.errors).toEqual([
+        expect.objectContaining({ message: '[Responses API] Error keeping stopped output' }),
+      ]);
+      expect(await rows()).toEqual([]);
+    } finally {
+      prepare.mockRestore();
+    }
+  });
+
+  describe('when saving the output takes too long', () => {
+    async function hang() {
+      const f = await fixture();
+      f.config.endpoints!.agents!.remoteApi!.background!.stoppedOutputTimeoutMs = 100;
+      const release = Promise.withResolvers<void>();
+      const late = Promise.withResolvers<void>();
+      const save = storage.prepareTerminal.bind(storage);
+      const prepare = jest.spyOn(storage, 'prepareTerminal').mockImplementation(async (...args) => {
+        await release.promise;
+        return save(...args).finally(late.resolve);
+      });
+      const id = await start(f, (aggregator) => aggregator.addText('Slow'));
+      return { f, id, release, late, prepare };
+    }
+
+    it('cancels without it once the limit is reached', async () => {
+      const { f, id, release, late, prepare } = await hang();
+      try {
+        const cancelled = await stop(f, id);
+        expect(cancelled.status).toBe(200);
+        expect(cancelled.body).toMatchObject({ status: 'cancelled', output: [] });
+        release.resolve();
+        await late.promise;
+        expect((await f.readUntil(id, 'cancelled')).body.output).toEqual([]);
+        expect(await rows()).toEqual([]);
+      } finally {
+        release.resolve();
+        prepare.mockRestore();
+      }
+    });
+
+    it('ends with it when it lands while the response is being ended', async () => {
+      const { f, id, release, late, prepare } = await hang();
+      const end = storage.stageTerminal.bind(storage);
+      const stage = jest.spyOn(storage, 'stageTerminal').mockImplementationOnce(async (...args) => {
+        release.resolve();
+        await late.promise;
+        return end(...args);
+      });
+      try {
+        const cancelled = await stop(f, id);
+        expect(cancelled.status).toBe(200);
+        expect((await f.readUntil(id, 'cancelled')).body.output).toMatchObject([cut('Slow')]);
+        expect((await rows()).map((row) => row.text)).toEqual(['Write until Stop', 'Slow']);
+      } finally {
+        release.resolve();
+        stage.mockRestore();
+        prepare.mockRestore();
+      }
+    });
+  });
+
+  it('does not keep the output of a run that failed', async () => {
+    const f = await fixture();
+    f.setGenerate(async (_signal, _context, _execution, aggregator) => {
+      aggregator.addText('Half an answer');
+      throw new Error('provider failed');
+    });
+    const created = await f.client
+      .post('/api/agents/v1/responses')
+      .auth(f.credential.key, { type: 'bearer' })
+      .send({ model: 'agent', input: 'Fail', background: true, store: true });
+
+    expect((await f.readUntil(created.body.id, 'failed')).body.output).toEqual([]);
+    expect(await rows()).toEqual([]);
+  });
+
+  it('keeps what a run had written before it paused for its owner', async () => {
+    const f = await fixture();
+    const output: OutputItem[] = [
+      {
+        type: 'message',
+        id: 'msg_before',
+        role: 'assistant',
+        status: 'completed',
+        content: [{ type: 'output_text', text: 'Before I go on', annotations: [], logprobs: [] }],
+      },
+      {
+        type: 'function_call',
+        id: 'fc_open',
+        call_id: 'open',
+        name: 'ask_user_question',
+        arguments: '{}',
+        status: 'completed',
+      },
+    ];
+    const { id } = await ownerPause(f.credential.id, undefined, output, true);
+    const paused = await rows();
+    expect(paused[1]).toMatchObject({ messageId: id, finish_reason: 'in_progress' });
+
+    const { body } = await stop(f, id);
+
+    expect(body).toMatchObject({
+      status: 'cancelled',
+      output: [{ id: 'msg_before', status: 'completed', content: [{ text: 'Before I go on' }] }],
+    });
+    expect(body.output).toHaveLength(1);
+    const saved = await rows();
+    expect(saved).toHaveLength(2);
+    expect(saved[0]).toEqual(paused[0]);
+    expect(saved[1]).toMatchObject({
+      messageId: id,
+      parentMessageId: paused[1].parentMessageId,
+      content: [{ type: 'text', text: 'Before I go on' }],
+      unfinished: true,
+      finish_reason: 'cancelled',
+    });
+    expect(saved[1].content).toHaveLength(1);
+  });
 });
 
 it('lets only the browser owner stop the exact response after provider settlement', async () => {
@@ -2173,27 +2754,6 @@ it('fails a background response whose worker finds the owner out of balance, wit
     message: 'Insufficient token balance for this request.',
   });
   expect(modelCalled).toBe(false);
-});
-
-it('fails a background response of an agent that shares files with its subagents, saying why', async () => {
-  const f = await fixture();
-  const refusal = new AgentFileSharingError();
-  f.setGenerate(async () => {
-    throw refusal;
-  });
-
-  const created = await f.client
-    .post('/api/agents/v1/responses')
-    .auth(f.credential.key, { type: 'bearer' })
-    .send({ model: 'agent', input: 'Delegate', background: true, store: true })
-    .expect(202);
-  const failed = await f.readUntil(created.body.id, 'failed');
-
-  expect(failed.body.error).toEqual({
-    type: 'invalid_request',
-    code: refusal.code,
-    message: refusal.message,
-  });
 });
 
 it('fails a background response refused for an MCP server it needs, with its code and servers', async () => {

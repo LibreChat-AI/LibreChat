@@ -40,6 +40,7 @@ async function select(apiKeyMCPStrict: boolean, onMCPLoad?: jest.Mock) {
       getRunContext: () => ({
         userId: 'owner',
         memoryAvailable: false,
+        getUserMemories: jest.fn(),
         getFormattedMemories: jest.fn(),
         mcpManager: {} as MCPManager,
       }),

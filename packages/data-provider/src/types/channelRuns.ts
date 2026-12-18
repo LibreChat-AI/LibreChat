@@ -176,6 +176,18 @@ export interface ChannelRunProgress
   text: string;
 }
 
+/** Renderer of the streamed message that shows an answer while it is written. */
+export const CHANNEL_PREVIEW_RENDERER = 'slack-preview-v1';
+
+/**
+ * The streamed message that shows an answer while it is written. Recorded before Slack is asked to
+ * start it, so a run never starts two; its text is never stored.
+ */
+export interface ChannelRunPreview
+  extends Omit<ChannelDeliveryReceipt, 'operationId' | 'externalFileId' | 'upload'> {
+  rendererVersion: string;
+}
+
 export interface ChannelRunView {
   runId: string;
   channelId: string;
@@ -185,6 +197,7 @@ export interface ChannelRunView {
   sequence: number;
   snapshot?: ChannelRunSnapshot;
   progress?: ChannelRunProgress;
+  preview?: ChannelRunPreview;
   plan?: ChannelDeliveryPlan;
   receipts: ChannelDeliveryReceipt[];
   cancellationRequested: boolean;
@@ -192,10 +205,16 @@ export interface ChannelRunView {
   live?: ChannelRunLive;
 }
 
+/** What an agent is doing while it works; never which tool, nor what it thinks. */
+export const CHANNEL_RUN_ACTIVITIES = ['thinking', 'tools', 'writing'] as const;
+export type ChannelRunActivity = (typeof CHANNEL_RUN_ACTIVITIES)[number];
+
 /** The start of an unfinished answer, at most `CHANNEL_PREVIEW_MAX_CHARS`, and its full length. */
 export interface ChannelRunLive {
+  /** Empty until the agent writes its first words. */
   text: string;
   length: number;
+  activity?: ChannelRunActivity;
 }
 
 /** Renewal extends a fence's lifetime without returning another run snapshot. */

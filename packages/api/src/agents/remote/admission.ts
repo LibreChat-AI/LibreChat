@@ -8,10 +8,8 @@ import type { AgentRunEnvelope } from '../envelope';
 import { resolveAdmittedCodeEnvironmentDecision } from '~/code/decision';
 import { projectReaderFor, projectsAccessFor } from '~/projects/access';
 import { resolveApiConversationProject } from '~/projects/turn';
-import { isRunFileSharingRequested } from '../files/session';
 import { createAgentExecutionContext } from '../runtime';
 import { assertAgentModelAllowed } from '../validation';
-import { AgentFileSharingError } from '../errors';
 
 type ProjectFailure = Extract<ApiConversationProjectResult, { ok: false }>;
 
@@ -105,10 +103,6 @@ export async function admitRemoteAgentRun(
   }
 
   await helpers.assertAgentModelAllowed({ agent, getEndpointModels });
-  const { fileSharing: policy, capabilities = [] } = appConfig?.endpoints?.agents ?? {};
-  if (isRunFileSharingRequested({ policy, capabilities, agent })) {
-    throw new AgentFileSharingError();
-  }
   services.publish({ turnStartedAt: receivedAt });
   const { decision, conversation } = await helpers.resolveAdmittedCodeEnvironmentDecision({
     appConfig,

@@ -2,6 +2,7 @@ import { logger } from '@librechat/data-schemas';
 import { EModelEndpoint, ResourceType } from 'librechat-data-provider';
 import {
   Callback,
+  StepTypes,
   GraphEvents,
   encodingForModel,
   createContentAggregator,
@@ -13,9 +14,10 @@ import type {
   RunStepDeltaEvent,
 } from '@librechat/agents';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
+import type { ChannelRunActivity } from 'librechat-data-provider';
+import type { RemoteAgentDeps, RemoteAgentServices, RemoteRunFiles } from './ports';
 import type { ToolExecuteOptions, ToolEndCallback } from '../handlers';
 import type { ResponseExecutionRuntime } from '../responses/runtime';
-import type { RemoteAgentDeps, RemoteAgentServices } from './ports';
 import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
 import type { RemoteRunSetup, RemoteSetupParams } from './setup';
 import type { AgentExecutionEnrollment } from './lifecycle';
@@ -47,6 +49,8 @@ export interface RemoteRunStep
   principal: AgentRunPrincipal;
   execution: Pick<AgentExecutionEnrollment, 'signal' | 'track'>;
   setup: RemoteRunSetup;
+  /** The files the agents share, for an agent that shares them. */
+  runFiles?: RemoteRunFiles;
   logPrefix: string;
 }
 
@@ -56,6 +60,7 @@ export function createRemoteToolOptions(
     runId,
     agent,
     setup,
+    runFiles,
     execution,
     executionContext,
     conversationId,
@@ -68,16 +73,28 @@ export function createRemoteToolOptions(
 ): ToolExecuteOptions {
   const { primaryConfig, agentToolContexts, getToolContext, getRoutedToolContext } = setup;
   const background = services.appConfig?.endpoints?.[EModelEndpoint.agents]?.backgroundTasks;
+  const provisionFiles = services.provisionFiles({
+    agentToolContexts,
+    resolvePrimaryAgentId: () => primaryConfig.id,
+    resolveExecutionContext: getRoutedToolContext,
+  });
+  /** An agent that works on shared files has a context of its own. Without it the call fails,
+   *  since another agent's context would show it that agent's files. */
+  const getContext: RemoteRunSetup['getToolContext'] = (agentId, childExecution) => {
+    if (!runFiles?.session.isActive()) return getToolContext(agentId, childExecution);
+    const context =
+      getRoutedToolContext?.(agentId, childExecution ?? undefined) ??
+      runFiles.getContext(agentId ?? primaryConfig.id, childExecution ?? undefined);
+    if (!context) throw new Error('The shared-file execution has not been prepared.');
+    return context;
+  };
   return {
     runSignal: execution.signal,
     foregroundRunId: runId,
     ordinaryToolCancellation: background?.ordinaryToolCancellation === true,
     backgroundCompletionResultMaxChars: background?.completionResultMaxChars,
-    provisionFiles: services.provisionFiles({
-      agentToolContexts,
-      resolvePrimaryAgentId: () => primaryConfig.id,
-      resolveExecutionContext: getRoutedToolContext,
-    }),
+    runFiles: runFiles?.session,
+    provisionFiles: runFiles?.wrapProvision(provisionFiles) ?? provisionFiles,
     loadTools: async (
       toolNames,
       agentId,
@@ -86,7 +103,7 @@ export function createRemoteToolOptions(
       runSignal,
       childExecution,
     ) => {
-      const ctx = getToolContext(agentId, childExecution);
+      const ctx = getContext(agentId, childExecution);
       const result = await services.loadTools({
         ...job,
         unattended: executionContext.unattended,
@@ -106,10 +123,14 @@ export function createRemoteToolOptions(
         tool_resources: ctx.tool_resources,
         actionsEnabled: ctx.actionsEnabled,
         accessibleMcpServerNames: ctx.accessibleMcpServerNames,
+        runFileCodeExecutionContext: runFiles?.getCodeExecutionContext(
+          agentId ?? primaryConfig.id,
+          childExecution,
+        ),
       });
       return services.enrichTools({ result, ctx });
     },
-    toolEndCallback,
+    toolEndCallback: runFiles?.wrapToolEnd(toolEndCallback) ?? toolEndCallback,
     ...deps.getSkillToolDeps(),
   };
 }
@@ -237,6 +258,15 @@ interface RunHelpers {
 
 type AnswerEvent = RunStep | RunStepDeltaEvent | MessageDeltaEvent | { result: ToolEndEvent };
 
+/** What an answer event says the run is doing; undefined where it does not tell. */
+function activityOf(event: string, data: AnswerEvent): ChannelRunActivity | undefined {
+  if (event === GraphEvents.ON_RUN_STEP_DELTA) return 'tools';
+  if ('stepDetails' in data)
+    return data.stepDetails.type === StepTypes.TOOL_CALLS ? 'tools' : undefined;
+  if ('delta' in data && 'content' in data.delta)
+    return data.delta.content?.some((part) => 'text' in part && part.text) ? 'writing' : undefined;
+}
+
 /** The events that write an answer's text and tool calls. */
 const ANSWER_EVENTS = [
   GraphEvents.ON_RUN_STEP,
@@ -255,9 +285,21 @@ function collectAnswer(handlers: RunParams['customHandlers'], preview?: AnswerPr
       handle: (name, data: AnswerEvent | undefined, ...rest) => {
         if (data) {
           aggregateContent({ event, data });
+          const activity = preview && activityOf(event, data);
+          if (activity) preview?.report(activity);
           preview?.update(contentParts);
         }
         return handlers?.[event]?.handle(name, data, ...rest);
+      },
+    };
+  }
+  /** Reasoning is no part of the answer: it is not kept here, only that the run is thinking. */
+  if (preview) {
+    const reasoning = handlers?.[GraphEvents.ON_REASONING_DELTA];
+    collecting[GraphEvents.ON_REASONING_DELTA] = {
+      handle: (...args) => {
+        preview.report('thinking');
+        return reasoning?.handle(...args);
       },
     };
   }
@@ -283,6 +325,7 @@ export async function createRemoteRun(
     collectedUsage,
     options,
     sdkFiles,
+    runFiles,
     processRun = (run, ...args) => run.processStream(...args),
     settleUsage,
     logPrefix,
@@ -317,6 +360,7 @@ export async function createRemoteRun(
     tokenCounter,
     sdkModelHost: services.sdkModelHost,
     sdkFiles,
+    runFiles: runFiles?.session,
     agents: runAgents,
     indexTokenCountMap,
     initialSessions,
