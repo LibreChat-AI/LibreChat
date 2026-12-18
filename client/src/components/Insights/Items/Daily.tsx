@@ -15,7 +15,7 @@ export default function Daily({ daily, days, locale, end = Date.now() }: Props) 
   const label = localize('com_ui_item_daily');
   const full = new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeZone: 'UTC' });
   const short = new Intl.DateTimeFormat(locale, {
-    month: 'short',
+    month: 'numeric',
     day: 'numeric',
     timeZone: 'UTC',
   });
@@ -23,7 +23,7 @@ export default function Daily({ daily, days, locale, end = Date.now() }: Props) 
   const dates = Array.from({ length: days }, (_, i) => new Date(end - (days - 1 - i) * 86400000));
   const values = dates.map((date) => counts.get(date.toISOString().slice(0, 10)) ?? 0);
   return (
-    <div className="mt-5 min-w-0">
+    <div className="mt-5 min-w-0 pe-6">
       <h3 className="text-text-primary mb-2 text-xs font-medium">{label}</h3>
       <BarChart
         striped

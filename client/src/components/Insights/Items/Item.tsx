@@ -43,6 +43,7 @@ function Report({ kind, itemId }: Props) {
   return (
     <Card
       title={title}
+      className={kind === 'prompt' || kind === 'skill' ? 'mt-4' : undefined}
       hint={
         <InfoHoverCard
           icon="info"
