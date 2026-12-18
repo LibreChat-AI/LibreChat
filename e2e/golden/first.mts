@@ -6,6 +6,8 @@ import type { Document } from 'mongodb';
 import type { Client, Stream } from './client.mts';
 import type { Attempt } from './provider.mts';
 import type { Json } from './json.mts';
+import type { Row, Verdict } from './rule.mts';
+import { calibrated, RULE, verdict } from './rule.mts';
 import { Case, Harness } from './harness.mts';
 import { Gate } from './timeline.mts';
 import { MODELS } from './config.mts';
@@ -29,16 +31,13 @@ import { Chat } from './chat.mts';
  * Each run records two times from sending the message: until the model receives its request,
  * which is the part the server controls, and until the browser receives the first text.
  *
- * The rule a change must pass:
- * - With 5 ms added per query, as with a database on another machine, the 95% range of the change
- *   stays under +2%.
- * - With no delay, every median is at most 1 ms slower. Without a database to wait for, one server
- *   process can be several percent faster than another of the same build, so these rows catch
- *   only a gross regression, such as added work on every turn; otherwise they are information.
+ * `rule.mts` holds the rule a change must pass, and `e2e/README.md` the reasons for its numbers.
+ * The rows with 5 ms added per query decide, as with a database on another machine. Without a
+ * database to wait for, one server process can be several percent faster than another of the same
+ * build, so the rows with no delay catch only a gross regression, such as added work on every turn.
  *
- * `--calibrate` first compares this checkout with itself at 5 ms per query. Its range must include
- * 0 and stay within ±1.5%; otherwise the machine or the method cannot tell builds apart, and the
- * comparison does not count.
+ * `--calibrate` first compares this checkout with itself at 5 ms per query. If that misses the
+ * rule, the machine or the method cannot tell builds apart, and the comparison does not count.
  */
 const PROTOCOL = { 'X-LibreChat-Generation-Protocol': '2' };
 /** The app refuses requests that do not look like a browser's on its own routes. */
@@ -64,12 +63,6 @@ const OUT = option('out', '');
 const CALIBRATE = process.argv.includes('--calibrate');
 /** Earlier turns of the long conversation. */
 const HISTORY = 20;
-/** Milliseconds added per query in the case that decides: the change's range stays under +2%. */
-const GATE = { delayMs: 5, share: 0.02 };
-/** Without that delay, a median at most this much slower: a gross regression only. */
-const FLOOR_MS = 1;
-/** How far the range of the same build against itself may reach, which must also include 0. */
-const NOISE = 0.015;
 
 if (!BEFORE && !CALIBRATE) {
   console.error('Name the checkout to compare with: --before <path>, or use --calibrate');
@@ -295,18 +288,6 @@ function interval(before: number[][], after: number[][], draws = 1000): [number,
   return [percentile(changes, 0.025), percentile(changes, 0.975)];
 }
 
-interface Row {
-  scene: string;
-  delayMs: number;
-  point: 'model' | 'text';
-  before: { p10: number; p50: number; p90: number };
-  after: { p10: number; p50: number; p90: number };
-  change: number;
-  /** The 95% confidence interval of `change`. */
-  range: [number, number];
-  within: boolean;
-}
-
 /** Runs of each side, one list per round. */
 type Samples = Record<Side['name'], Sample[][]>;
 
@@ -331,10 +312,6 @@ function compare(scene: string, delayMs: number, samples: Samples): Row[] {
       after: stats(after),
       change,
       range,
-      within:
-        delayMs === GATE.delayMs
-          ? range[1] < GATE.share
-          : median(after) - median(before) <= FLOOR_MS,
     };
   });
 }
@@ -414,19 +391,25 @@ async function measureScenes(delayMs: number, root: string, names: string[]): Pr
 const ms = (value: number) => `${value.toFixed(2)} ms`;
 const share = (value: number) => `${(value * 100).toFixed(2)}%`;
 
-function table(rows: Row[]): string {
+function table(rows: Row[], judge: (row: Row) => string): string {
   const head =
     '| Scene | Added per query | Until | Before p50 | After p50 | Change | 95% range | Within the limit |';
   const lines = rows.map(
     (row) =>
       `| ${row.scene} | ${row.delayMs} ms | ${row.point === 'model' ? 'the model' : 'first text'} | ` +
       `${ms(row.before.p50)} | ${ms(row.after.p50)} | ${share(row.change)} | ${share(row.range[0])} to ${share(row.range[1])} | ` +
-      `${row.within ? 'yes' : 'no'} |`,
+      `${judge(row)} |`,
   );
   return [head, '|---|---|---|---|---|---|---|---|', ...lines].join('\n');
 }
 
-const report: { runs: number; block: number; calibration?: Row[]; rows?: Row[]; busy?: boolean } = {
+const report: {
+  runs: number;
+  block: number;
+  calibration?: Row[];
+  rows?: (Row & { within: Verdict })[];
+  busy?: boolean;
+} = {
   runs: RUNS,
   block: BLOCK,
 };
@@ -434,20 +417,26 @@ const here = path.join(import.meta.dirname, '..', '..');
 const summary: string[] = [`Runs per side: ${RUNS}, in blocks of ${BLOCK}.`];
 
 if (CALIBRATE) {
-  report.calibration = await measureScenes(GATE.delayMs, here, ['plain']);
-  report.busy = report.calibration.some(
-    ({ range: [low, high] }) => low > 0 || high < 0 || low < -NOISE || high > NOISE,
+  report.calibration = await measureScenes(RULE.delayMs, here, ['plain']);
+  report.busy = !calibrated(report.calibration);
+  summary.push(
+    '\n**The same build on both sides**\n',
+    table(report.calibration, (row) => (calibrated([row]) ? 'yes' : 'no')),
   );
-  summary.push('\n**The same build on both sides**\n', table(report.calibration));
   if (report.busy)
     summary.push(
-      '\nThe same build is told apart from itself, or its range passes ±1.5%: the comparison below does not count.',
+      `\nThe same build is told apart from itself, or its range passes ±${RULE.noise * 100}%: the comparison below does not count.`,
     );
 }
 if (BEFORE) {
   report.rows = [];
-  for (const delay of DELAYS) report.rows.push(...(await measureScenes(delay, BEFORE, SCENES)));
-  summary.push('\n**Before against after**\n', table(report.rows));
+  for (const delay of DELAYS)
+    for (const row of await measureScenes(delay, BEFORE, SCENES))
+      report.rows.push({ ...row, within: verdict(row, report.calibration) });
+  summary.push(
+    '\n**Before against after**\n',
+    table(report.rows, (row) => verdict(row, report.calibration)),
+  );
 }
 
 const markdown = summary.join('\n');
@@ -455,4 +444,4 @@ console.log(`\n${markdown}\n`);
 if (OUT) fs.writeFileSync(OUT, JSON.stringify(report, null, 2));
 if (process.env.GITHUB_STEP_SUMMARY)
   fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, `${markdown}\n`);
-process.exit(report.busy || report.rows?.some((row) => !row.within) ? 1 : 0);
+process.exit(report.busy || report.rows?.some((row) => row.within === 'no') ? 1 : 0);
