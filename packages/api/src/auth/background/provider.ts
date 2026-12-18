@@ -1,8 +1,8 @@
 import type { BackgroundSignInGrant, BackgroundSignInProvider } from './service';
+import type { OpenIDRefreshParams } from '~/auth/refresh';
 import { BackgroundSignInError, BackgroundSignInRefusedError } from './errors';
 import { applyGoogleOfflineAuth, getOpenIdIssuer } from '~/auth/openid';
 import { getOpenIDAuthorizationAudience } from '~/utils/oidc';
-import { buildOpenIDRefreshParams } from '~/auth/refresh';
 
 const OFFLINE_ACCESS = 'offline_access';
 /** Every other failure says nothing about the token, so it must not cost the user their sign-in. */
@@ -56,6 +56,11 @@ export interface OpenIDBackgroundProviderDependencies<Configuration extends Open
   /** Throws until OpenID sign-in has been set up. */
   getConfig(): Configuration;
   redirectUri: string;
+  /** The scopes and audience of an ordinary sign-in, as the operator wrote them. */
+  scope?: string;
+  audience?: string;
+  /** What the deployment adds when it refreshes a token. */
+  getRefreshParams(): OpenIDRefreshParams;
   now?: () => number;
 }
 
@@ -64,8 +69,8 @@ function isRefusal(error: unknown): boolean {
 }
 
 /** The scopes of an ordinary sign-in, plus offline access where the provider advertises it. */
-function requestedScope(supported: string[] = []): string {
-  const scopes = new Set((process.env.OPENID_SCOPE || 'openid').split(/\s+/).filter(Boolean));
+function requestedScope(scope: string | undefined, supported: string[] = []): string {
+  const scopes = new Set((scope || 'openid').split(/\s+/).filter(Boolean));
   if (supported.includes(OFFLINE_ACCESS)) scopes.add(OFFLINE_ACCESS);
   return [...scopes].join(' ');
 }
@@ -75,6 +80,9 @@ export function createOpenIDBackgroundProvider<Configuration extends OpenIDConfi
   client,
   getConfig,
   redirectUri,
+  scope,
+  audience,
+  getRefreshParams,
   now = Date.now,
 }: OpenIDBackgroundProviderDependencies<Configuration>): BackgroundSignInProvider {
   const config = (): Configuration => {
@@ -110,10 +118,10 @@ export function createOpenIDBackgroundProvider<Configuration extends OpenIDConfi
         redirect_uri: redirectUri,
         code_challenge: codeChallenge,
         code_challenge_method: 'S256',
-        scope: requestedScope(metadata.scopes_supported),
+        scope: requestedScope(scope, metadata.scopes_supported),
       });
-      const audience = getOpenIDAuthorizationAudience(process.env.OPENID_AUDIENCE);
-      if (audience) params.set('audience', audience);
+      const requested = getOpenIDAuthorizationAudience(audience);
+      if (requested) params.set('audience', requested);
       applyGoogleOfflineAuth(params, { issuer: metadata.issuer, reuse: true });
       return client.buildAuthorizationUrl(current, params).href;
     },
@@ -129,8 +137,9 @@ export function createOpenIDBackgroundProvider<Configuration extends OpenIDConfi
     },
     async refresh(refreshToken) {
       try {
-        const params = { ...buildOpenIDRefreshParams() };
-        return toGrant(await client.refreshTokenGrant(config(), refreshToken, params));
+        return toGrant(
+          await client.refreshTokenGrant(config(), refreshToken, { ...getRefreshParams() }),
+        );
       } catch (error) {
         if (isRefusal(error)) throw new BackgroundSignInRefusedError();
         throw error;

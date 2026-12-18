@@ -97,6 +97,8 @@ export interface BackgroundSignInDependencies {
     | 'withOpenIDRefreshFlightLease'
   >;
   provider: BackgroundSignInProvider;
+  /** The deployment's secret, which the seal of a flow is derived from. */
+  flowSecret: string | undefined;
   getSettings(): Promise<BackgroundSignInSettings>;
   /** The active account, or null once it is gone or being deleted. */
   getPrincipal(userId: string): Promise<BackgroundSignInPrincipal | null>;
@@ -222,8 +224,7 @@ type Current =
  * `encryptV2` hides the flow but does not detect a change to it, and the browser holds it. The
  * tag does, under a key derived for this one purpose.
  */
-function tagOf(sealed: string): string {
-  const secret = process.env.CREDS_KEY;
+function tagOf(sealed: string, secret: string | undefined): string {
   /** An empty key would let anyone seal a flow. */
   if (!secret) throw new BackgroundSignInError('unavailable');
   const key = createHmac('sha256', secret).update('librechat:background-sign-in:flow:v1').digest();
@@ -257,6 +258,7 @@ export function createBackgroundSignIn({
   store,
   flights,
   provider,
+  flowSecret,
   getSettings,
   getPrincipal,
   isPermitted,
@@ -675,7 +677,7 @@ export function createBackgroundSignIn({
     const body = sealed.slice(0, split);
     if (split < 1) return null;
     try {
-      if (!sameText(sealed.slice(split + 1), tagOf(body))) return null;
+      if (!sameText(sealed.slice(split + 1), tagOf(body, flowSecret))) return null;
       return flowSchema.parse(JSON.parse(await decryptV2(body)));
     } catch {
       return null;
@@ -782,7 +784,11 @@ export function createBackgroundSignIn({
         throw new BackgroundSignInError('unavailable');
       });
     const sealed = await encryptV2(JSON.stringify(flow));
-    return { url, flow: `${sealed}.${tagOf(sealed)}`, maxAgeMs: BACKGROUND_SIGN_IN_FLOW_MS };
+    return {
+      url,
+      flow: `${sealed}.${tagOf(sealed, flowSecret)}`,
+      maxAgeMs: BACKGROUND_SIGN_IN_FLOW_MS,
+    };
   }
 
   async function status(user: BackgroundSignInPrincipal): Promise<BackgroundSignInStatus> {

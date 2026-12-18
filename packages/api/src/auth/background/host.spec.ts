@@ -1,9 +1,9 @@
 import { Permissions, PermissionTypes } from 'librechat-data-provider';
 import type { AppConfig, IRole, IUser } from '@librechat/data-schemas';
 import type { BackgroundSignInHostDependencies } from './host';
+import { createBackgroundSignInHost, resolveBackgroundSignInOffer } from './host';
 import { createOpenIDRefreshFlightService } from '~/auth/openid/flight';
 import { BackgroundSignInRequiredError } from './errors';
-import { createBackgroundSignInHost } from './host';
 
 /** Stored records are not read here, and the real cipher needs a key when its module loads. */
 jest.mock('@librechat/data-schemas', () => ({
@@ -66,6 +66,7 @@ function setup(section?: AppConfig['backgroundSignIn']) {
       refresh: jest.fn(),
       revoke: jest.fn(),
     },
+    flowSecret: 'secret',
     redirectUri: 'https://chat.example.test/oauth/openid/callback',
     clientUrl: 'https://chat.example.test',
   });
@@ -73,6 +74,17 @@ function setup(section?: AppConfig['backgroundSignIn']) {
 }
 
 const on = { enabled: true, maxAgeDays: 30, idleDays: 7, runs: ['channels' as const] };
+
+describe('resolveBackgroundSignInOffer', () => {
+  it('offers the sign-in only while an operator has it on', () => {
+    expect(resolveBackgroundSignInOffer({ backgroundSignIn: on })).toBe(true);
+    expect(resolveBackgroundSignInOffer({ backgroundSignIn: { ...on, enabled: false } })).toBe(
+      undefined,
+    );
+    expect(resolveBackgroundSignInOffer({})).toBe(undefined);
+    expect(resolveBackgroundSignInOffer()).toBe(undefined);
+  });
+});
 
 describe('createBackgroundSignInHost', () => {
   it('needs nothing and reads no stored sign-in until an operator turns it on', async () => {
@@ -128,6 +140,7 @@ describe('createBackgroundSignInHost', () => {
           refresh: jest.fn(),
           revoke: jest.fn(),
         },
+        flowSecret: 'secret',
         redirectUri: 'chat.example.test/oauth/openid/callback',
         clientUrl: '',
       }),

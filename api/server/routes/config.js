@@ -38,6 +38,7 @@ const {
   withSafePolicyLinks,
   resolveCompactionCapabilities,
   resolveHandoffCapability,
+  resolveBackgroundSignInOffer,
 } = require('@librechat/api');
 const {
   DEFAULT_MCP_APP_CSP_LIMITS,
@@ -185,7 +186,7 @@ function buildPostLoginPayload(appConfig) {
     allowNameChange: nameChangeEnabled(appConfig?.nameChange),
     allowEmailChange: resolveEmailChangeSettings(appConfig?.emailChange).enabled,
     maxPasskeysPerUser: resolveMaxPasskeysPerUser(appConfig?.passkeys),
-    ...(appConfig?.backgroundSignIn?.enabled === true && { backgroundSignIn: true }),
+    backgroundSignIn: resolveBackgroundSignInOffer(appConfig),
   };
 
   return payload;

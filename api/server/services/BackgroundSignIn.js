@@ -1,5 +1,9 @@
 const client = require('openid-client');
-const { createBackgroundSignInHost, createOpenIDBackgroundProvider } = require('@librechat/api');
+const {
+  buildOpenIDRefreshParams,
+  createBackgroundSignInHost,
+  createOpenIDBackgroundProvider,
+} = require('@librechat/api');
 const flights = require('~/server/services/OpenIDRefreshFlight');
 const methods = require('~/models');
 
@@ -10,6 +14,7 @@ const redirectUri = `${process.env.DOMAIN_SERVER || 'http://localhost:3080'}${
 module.exports = createBackgroundSignInHost({
   methods,
   flights,
+  flowSecret: process.env.CREDS_KEY,
   // Both loaded on first use: these modules load services that load this one.
   getAppConfig: (options) => require('~/server/services/Config').getAppConfig(options),
   redirectUri,
@@ -17,6 +22,9 @@ module.exports = createBackgroundSignInHost({
   provider: createOpenIDBackgroundProvider({
     client,
     redirectUri,
+    scope: process.env.OPENID_SCOPE,
+    audience: process.env.OPENID_AUDIENCE,
+    getRefreshParams: () => buildOpenIDRefreshParams(),
     getConfig: () => require('~/strategies/openidStrategy').getOpenIdConfig(),
   }),
 });

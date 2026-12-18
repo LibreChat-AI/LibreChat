@@ -24,6 +24,11 @@ const RUN_PERMISSIONS = [
   PermissionTypes.AGENT_EVENTS,
 ] as const;
 
+/** What the client is told: it asks for the sign-in's state only where an operator offers one. */
+export function resolveBackgroundSignInOffer(config?: Partial<AppConfig>): true | undefined {
+  return config?.backgroundSignIn?.enabled === true ? true : undefined;
+}
+
 export interface BackgroundSignInHostDependencies {
   methods: BackgroundSignInDependencies['store'] & {
     getUserById(userId: string, fields: string): Promise<IUser | null>;
@@ -36,6 +41,7 @@ export interface BackgroundSignInHostDependencies {
   };
   flights: BackgroundSignInDependencies['flights'];
   provider: BackgroundSignInDependencies['provider'];
+  flowSecret: BackgroundSignInDependencies['flowSecret'];
   getAppConfig(options: GetAppConfigOptions): Promise<AppConfig>;
   redirectUri: string;
   clientUrl: string;
@@ -64,6 +70,7 @@ export function createBackgroundSignInHost({
   methods,
   flights,
   provider,
+  flowSecret,
   getAppConfig,
   redirectUri,
   clientUrl,
@@ -88,6 +95,7 @@ export function createBackgroundSignInHost({
   const signIn = createBackgroundSignIn({
     flights,
     provider,
+    flowSecret,
     getSettings,
     getPrincipal,
     store: methods,

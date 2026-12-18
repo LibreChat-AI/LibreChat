@@ -6,6 +6,7 @@ const redirectUri = 'https://chat.example.test/oauth/openid/callback';
 
 function setup(
   metadata: { issuer?: string; scopes_supported?: string[]; revocation_endpoint?: string } = {},
+  settings: { scope?: string; audience?: string } = { scope: 'openid email' },
 ) {
   const config = { serverMetadata: () => ({ issuer, ...metadata }) };
   const tokens = {
@@ -28,22 +29,14 @@ function setup(
     client,
     getConfig,
     redirectUri,
+    ...settings,
+    getRefreshParams: () => ({ audience: 'refresh-api' }),
     now: () => 1_000,
   });
   return { client, config, provider, getConfig };
 }
 
 const request = { state: 'state', nonce: 'nonce', codeChallenge: 'challenge' };
-const { OPENID_SCOPE, OPENID_AUDIENCE, OPENID_REFRESH_AUDIENCE } = process.env;
-
-beforeEach(() => {
-  process.env.OPENID_SCOPE = 'openid email';
-  delete process.env.OPENID_AUDIENCE;
-  delete process.env.OPENID_REFRESH_AUDIENCE;
-});
-afterAll(() => {
-  Object.assign(process.env, { OPENID_SCOPE, OPENID_AUDIENCE, OPENID_REFRESH_AUDIENCE });
-});
 
 describe('createOpenIDBackgroundProvider', () => {
   it('binds the request with state, nonce and PKCE on the ordinary callback', async () => {
@@ -65,6 +58,23 @@ describe('createOpenIDBackgroundProvider', () => {
     const { searchParams } = new URL(await provider.authorizationUrl(request));
 
     expect(searchParams.get('scope')).toBe('openid email offline_access');
+  });
+
+  it('asks for the audience it is given, and for openid alone without a scope', async () => {
+    const { provider } = setup({}, { audience: 'api' });
+    const { searchParams } = new URL(await provider.authorizationUrl(request));
+
+    expect(searchParams.get('audience')).toBe('api');
+    expect(searchParams.get('scope')).toBe('openid');
+  });
+
+  it('refreshes with the parameters of the deployment', async () => {
+    const { client, config, provider } = setup();
+    await provider.refresh('r');
+
+    expect(client.refreshTokenGrant).toHaveBeenCalledWith(config, 'r', {
+      audience: 'refresh-api',
+    });
   });
 
   it('asks Google for a refresh token its own way', async () => {

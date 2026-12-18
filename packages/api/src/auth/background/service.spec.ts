@@ -113,13 +113,14 @@ function setup() {
     encrypt: encryptV2,
     decrypt: decryptV2,
   });
-  const create = () =>
+  const create = (flowSecret: string | undefined = 'secret') =>
     createBackgroundSignIn({
       store,
       flights,
       provider,
       isPermitted,
       getPrincipal,
+      flowSecret,
       getSettings: async () => settings,
       now: () => clock,
       wait: async (ms) => {
@@ -231,16 +232,12 @@ describe('capturing a sign-in', () => {
   });
 
   it('seals and opens no flow without the secret of the deployment', async () => {
-    const { start, service, user } = setup();
+    const { start, create, user } = setup();
     const { flow, url } = await start();
-    const secret = process.env.CREDS_KEY;
-    delete process.env.CREDS_KEY;
-    try {
-      await expect(service.begin(user, '/')).rejects.toMatchObject({ code: 'unavailable' });
-      expect(await service.recognize(flow, url.searchParams.get('state') ?? '')).toBeNull();
-    } finally {
-      process.env.CREDS_KEY = secret;
-    }
+    const without = create('');
+
+    await expect(without.begin(user, '/')).rejects.toMatchObject({ code: 'unavailable' });
+    expect(await without.recognize(flow, url.searchParams.get('state') ?? '')).toBeNull();
   });
 
   it('refuses a flow that lapsed while the provider answered', async () => {
