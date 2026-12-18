@@ -5,7 +5,7 @@ const {
   createAgent,
   updateAgent,
   refreshAgentS3AvatarUrl,
-  copyAgentS3Avatar,
+  persistAgentWithCopiedS3Avatar,
   toCreatedAgent,
   sendAgentRefusal,
   checkAgentContent,
@@ -865,19 +865,18 @@ const duplicateAgentHandler = async (req, res) => {
     newAgentData.actions = agentActions;
 
     let newAgent;
-    let copiedAvatar;
     try {
-      copiedAvatar = await copyAgentS3Avatar({
-        avatar: newAgentData.avatar,
-        sourceAgentId: id,
-        agentId: newAgentId,
-        userId,
-        tenantId: req.user.tenantId,
-      });
-      newAgentData.avatar = copiedAvatar.avatar;
-      newAgent = await db.createAgent(newAgentData);
+      newAgent = await persistAgentWithCopiedS3Avatar(
+        {
+          avatar: newAgentData.avatar,
+          sourceAgentId: id,
+          agentId: newAgentId,
+          userId,
+          tenantId: req.user.tenantId,
+        },
+        (avatar) => db.createAgent({ ...newAgentData, avatar }),
+      );
     } catch (error) {
-      await copiedAvatar?.discard?.();
       await db.deleteActions({ agentId: newAgentId, user: userId }).catch((cleanupError) => {
         logger.error(
           '[/agents/:id/duplicate] Failed to clean up cloned Actions after Agent creation failed:',

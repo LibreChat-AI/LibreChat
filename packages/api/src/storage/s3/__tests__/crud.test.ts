@@ -1782,7 +1782,7 @@ describe('S3 CRUD', () => {
     });
   });
 
-  describe('copyAgentS3Avatar', () => {
+  describe('persistAgentWithCopiedS3Avatar', () => {
     const input = {
       avatar: {
         source: FileSources.s3,
@@ -1795,29 +1795,49 @@ describe('S3 CRUD', () => {
       tenantId: 'tenant-1',
     };
 
-    it('copies to the duplicate’s avatar key and supports cleanup when persistence fails', async () => {
-      const { copyAgentS3Avatar } = await import('../crud');
+    it('persists the signed URL for the new agent key', async () => {
+      const { persistAgentWithCopiedS3Avatar } = await import('../crud');
       s3Mock.on(CopyObjectCommand).resolves({});
+      const persist = jest.fn(async (avatar) => avatar);
 
-      const result = await copyAgentS3Avatar(input);
-
-      expect(result.avatar?.filepath).toContain('signed=true');
+      await expect(persistAgentWithCopiedS3Avatar(input, persist)).resolves.toEqual(
+        expect.objectContaining({ filepath: expect.stringContaining('signed=true') }),
+      );
       expect(s3Mock.commandCalls(CopyObjectCommand)[0]?.args[0].input).toEqual({
         Bucket: 'test-bucket',
         CopySource: 'test-bucket/t/tenant-1/avatars/editor/agent-original-avatar-123.png',
         Key: 't/tenant-1/avatars/new-owner/agent-copy-avatar-123.png',
       });
-      await result.discard?.();
-      expect(s3Mock.commandCalls(DeleteObjectCommand)[0]?.args[0].input.Key).toBe(
-        't/tenant-1/avatars/new-owner/agent-copy-avatar-123.png',
-      );
+      expect(s3Mock.commandCalls(DeleteObjectCommand)).toHaveLength(0);
     });
 
+    it.each(['copy', 'persistence'])(
+      'cleans up after a %s failure and propagates the error',
+      async (stage) => {
+        const { persistAgentWithCopiedS3Avatar } = await import('../crud');
+        const error = new Error('fixture failure');
+        const persist = jest.fn(async () => {
+          throw error;
+        });
+        if (stage === 'copy') s3Mock.on(CopyObjectCommand).rejects(error);
+        else s3Mock.on(CopyObjectCommand).resolves({});
+
+        await expect(persistAgentWithCopiedS3Avatar(input, persist)).rejects.toBe(error);
+
+        expect(persist).toHaveBeenCalledTimes(stage === 'copy' ? 0 : 1);
+        expect(s3Mock.commandCalls(DeleteObjectCommand)[0]?.args[0].input.Key).toBe(
+          't/tenant-1/avatars/new-owner/agent-copy-avatar-123.png',
+        );
+      },
+    );
+
     it('never copies an avatar from an unrelated agent', async () => {
-      const { copyAgentS3Avatar } = await import('../crud');
-      await expect(copyAgentS3Avatar({ ...input, sourceAgentId: 'unrelated' })).resolves.toEqual({
-        avatar: input.avatar,
-      });
+      const { persistAgentWithCopiedS3Avatar } = await import('../crud');
+      const persist = jest.fn(async (avatar) => avatar);
+
+      await expect(
+        persistAgentWithCopiedS3Avatar({ ...input, sourceAgentId: 'unrelated' }, persist),
+      ).resolves.toEqual(input.avatar);
       expect(s3Mock.commandCalls(CopyObjectCommand)).toHaveLength(0);
       expect(getSignedUrl).not.toHaveBeenCalled();
     });

@@ -1126,26 +1126,29 @@ export async function refreshAgentS3AvatarUrl(
     : undefined;
 }
 
-/** Copies a verified avatar so subsequent reads can renew it under the new agent's ID. */
-export async function copyAgentS3Avatar({
-  avatar,
-  sourceAgentId,
-  agentId,
-  userId,
-  tenantId,
-}: {
-  avatar?: AgentAvatar | null;
-  sourceAgentId: string;
-  agentId: string;
-  userId: string;
-  tenantId?: string | null;
-}): Promise<{ avatar?: AgentAvatar | null; discard?: () => Promise<void> }> {
-  if (avatar?.source !== FileSources.s3 || !avatar.filepath) return { avatar };
+/** Persists a duplicate with its own verified avatar and cleans up storage on failure. */
+export async function persistAgentWithCopiedS3Avatar<T>(
+  {
+    avatar,
+    sourceAgentId,
+    agentId,
+    userId,
+    tenantId,
+  }: {
+    avatar?: AgentAvatar | null;
+    sourceAgentId: string;
+    agentId: string;
+    userId: string;
+    tenantId?: string | null;
+  },
+  persist: (avatar: AgentAvatar | null | undefined) => Promise<T>,
+): Promise<T> {
+  if (avatar?.source !== FileSources.s3 || !avatar.filepath) return persist(avatar);
 
   const source = getAgentS3AvatarKey(avatar.filepath, sourceAgentId, tenantId);
-  if (!source) return { avatar };
+  if (!source) return persist(avatar);
   const s3 = initializeS3();
-  if (!s3) return { avatar };
+  if (!s3) throw new Error('S3 is unavailable for agent avatar duplication.');
   const key = getS3Key({
     ...source.key,
     userId,
@@ -1156,7 +1159,7 @@ export async function copyAgentS3Avatar({
       await s3.send(new DeleteObjectCommand({ Bucket: bucketName, Key: key }));
     } catch (error) {
       logger.warn(
-        '[copyAgentS3Avatar] Could not remove copied avatar',
+        '[persistAgentWithCopiedS3Avatar] Could not remove copied avatar',
         getSafeErrorMetadata(error),
       );
     }
@@ -1167,10 +1170,9 @@ export async function copyAgentS3Avatar({
   try {
     await s3.send(new CopyObjectCommand({ Bucket: bucketName, Key: key, CopySource: copySource }));
     const filepath = await getS3URLForKey({ key });
-    return { avatar: { ...avatar, filepath }, discard };
+    return await persist({ ...avatar, filepath });
   } catch (error) {
     await discard();
-    logger.warn('[copyAgentS3Avatar] Could not copy agent avatar', getSafeErrorMetadata(error));
-    return { avatar };
+    throw error;
   }
 }
