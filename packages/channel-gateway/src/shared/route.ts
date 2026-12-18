@@ -1,6 +1,11 @@
 import { z } from 'zod';
 import type { SharedSlackRouteLookup } from 'librechat-data-provider';
 import type { SlackWebhookRequest } from '../events';
+import {
+  SHORTCUT_CALLBACK_IDS,
+  SHORTCUT_MODAL_CALLBACK_ID,
+  parseAskShortcutMetadata,
+} from '../shortcuts';
 import { isSlackMessage, isSlackNotice } from '../events';
 import { INLINE_APPROVAL_ACTION_IDS } from '../review';
 import { interactionSchema } from '../app';
@@ -64,7 +69,39 @@ export function slackRouteLookup(
   if (callback.api_app_id !== appId) throw new Error('Slack app mismatch');
   if (callback.type === 'view_closed') return;
   const root = { appId, teamId: callback.team.id };
+  if (callback.type === 'message_action') {
+    if (
+      callback.callback_id !== SHORTCUT_CALLBACK_IDS.ASK &&
+      callback.callback_id !== SHORTCUT_CALLBACK_IDS.SUMMARIZE
+    )
+      throw new Error('Unsupported Slack message shortcut');
+    const channel = callback.channel?.id;
+    const ts = callback.message?.thread_ts ?? callback.message?.ts;
+    if (!channel || !ts) throw new Error('Missing Slack shortcut message');
+    return {
+      ...root,
+      target: {
+        kind: 'thread',
+        actorId: callback.user.id,
+        externalChannelId: channel,
+        externalThreadKey: `${channel}:${ts}`,
+      },
+    };
+  }
   if (callback.type === 'view_submission') {
+    if (callback.view?.callback_id === SHORTCUT_MODAL_CALLBACK_ID) {
+      const meta = parseAskShortcutMetadata(callback.view.private_metadata);
+      if (!meta) throw new Error('Invalid shortcut modal metadata');
+      return {
+        ...root,
+        target: {
+          kind: 'thread',
+          actorId: callback.user.id,
+          externalChannelId: meta.channelId,
+          externalThreadKey: `${meta.channelId}:${meta.threadTs}`,
+        },
+      };
+    }
     const data = reference.parse(JSON.parse(callback.view?.private_metadata ?? ''));
     return { ...root, target: { kind: 'run', runId: data.runId } };
   }

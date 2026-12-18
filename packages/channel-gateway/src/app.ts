@@ -7,6 +7,16 @@ import type { ReviewInteraction } from './review';
 import type { SlackChannels } from './providers';
 import type { SlackMessage } from './events';
 import {
+  SHORTCUT_ASK_ACTION_ID,
+  SHORTCUT_ASK_BLOCK_ID,
+  SHORTCUT_CALLBACK_IDS,
+  SHORTCUT_MODAL_CALLBACK_ID,
+  buildAskPrompt,
+  buildAskShortcutModal,
+  buildSummarizePrompt,
+  parseAskShortcutMetadata,
+} from './shortcuts';
+import {
   bindingMismatch,
   eventTimestampUs,
   normalizeEvent,
@@ -15,6 +25,7 @@ import {
   parseWebhookRequest,
 } from './events';
 import { HOME_ACTION_IDS, buildAgentPickerResponse, buildAppHomeView } from './home';
+import { fetchThreadMessages, formatThreadTranscript } from './threadContext';
 import { INLINE_APPROVAL_ACTION_IDS, ReviewFlow } from './review';
 import { ServiceError } from './transport';
 import { ingressReaders } from './config';
@@ -39,7 +50,9 @@ const stateValue = z
     selected_options: value.selected_options ?? undefined,
   }));
 export const interactionSchema = z.object({
-  type: z.enum(['block_actions', 'view_submission', 'view_closed']),
+  type: z.enum(['block_actions', 'view_submission', 'view_closed', 'message_action']),
+  callback_id: id.optional(),
+  action_ts: z.string().max(64).optional(),
   team: z.object({ id }),
   api_app_id: id,
   user: z.object({ id }),
@@ -53,7 +66,14 @@ export const interactionSchema = z.object({
       thread_ts: z.string().optional(),
     })
     .optional(),
-  message: z.object({ ts: z.string().optional(), thread_ts: z.string().optional() }).optional(),
+  message: z
+    .object({
+      ts: z.string().optional(),
+      thread_ts: z.string().optional(),
+      user: id.optional(),
+      text: z.string().max(40_000).optional(),
+    })
+    .optional(),
   actions: z
     .array(
       z.object({
@@ -67,6 +87,7 @@ export const interactionSchema = z.object({
     .optional(),
   view: z
     .object({
+      id: z.string().max(128).optional(),
       type: z.string().max(64).optional(),
       hash: z.string().max(256).optional(),
       callback_id: z.string().optional(),
@@ -221,8 +242,17 @@ export class GatewayApp {
             : undefined,
         };
         if (callback.type === 'view_closed') return;
-        if (callback.type === 'view_submission')
+        if (callback.type === 'message_action') {
+          await this.handleMessageShortcut(callback, bundle, signal);
+          signal.throwIfAborted();
+          return;
+        }
+        if (callback.type === 'view_submission') {
+          if (callback.view?.callback_id === SHORTCUT_MODAL_CALLBACK_ID) {
+            return await this.handleAskModalSubmission(callback, bundle, signal);
+          }
           return await this.review.submit(interaction, bundle, signal);
+        }
         const action = callback.actions?.[0];
         if (!action) throw new Error('Missing Slack action');
         if (action.action_id === 'channel_feedback') {
@@ -469,6 +499,165 @@ export class GatewayApp {
     } finally {
       this.active--;
     }
+  }
+
+  private async admitShortcutRun(
+    admission: Parameters<ChannelClient['admit']>[0],
+    bundle: ChannelBundle,
+    signal: AbortSignal,
+  ): Promise<void> {
+    try {
+      const admitted = await this.client.admit(admission, signal);
+      if (!admitted.runId) throw new Error('Admission not confirmed');
+    } catch (error) {
+      if (!(error instanceof ServiceError && error.code === 'channel_link_required')) throw error;
+      await this.identity.prompt(
+        admission.externalChannelId,
+        admission.actor.externalUserId,
+        bundle,
+        signal,
+      );
+    }
+  }
+
+  private async handleMessageShortcut(
+    callback: z.infer<typeof interactionSchema>,
+    bundle: ChannelBundle,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const channelId = callback.channel?.id;
+    const messageTs = callback.message?.ts;
+    if (!channelId || !messageTs) throw new Error('Missing Slack shortcut message');
+    const threadTs = callback.message?.thread_ts ?? messageTs;
+    if (callback.callback_id === SHORTCUT_CALLBACK_IDS.ASK) {
+      if (!callback.trigger_id) throw new Error('Missing Slack shortcut trigger');
+      const modal = buildAskShortcutModal(
+        {
+          channelId,
+          messageTs,
+          threadTs,
+          messageText: callback.message?.text,
+        },
+        this.config.APP_TITLE,
+      );
+      await this.slack.openView(bundle.credentials.botToken, callback.trigger_id, modal, signal);
+      return;
+    }
+    if (callback.callback_id !== SHORTCUT_CALLBACK_IDS.SUMMARIZE)
+      throw new Error('Unsupported Slack message shortcut');
+    const fetched = await fetchThreadMessages(
+      this.slack,
+      bundle.credentials.botToken,
+      { channel: channelId, threadTs },
+      signal,
+    );
+    const prompt = buildSummarizePrompt(
+      fetched.ok && fetched.messages.length
+        ? { transcript: formatThreadTranscript(fetched.messages, fetched.truncated) }
+        : {
+            fallbackText: callback.message?.text,
+            historyFailure: fetched.ok ? undefined : fetched.reason,
+          },
+    );
+    if (!prompt) {
+      try {
+        await this.slack.ephemeral(
+          bundle.credentials.botToken,
+          {
+            channel: channelId,
+            user: callback.user.id,
+            text:
+              !fetched.ok && fetched.reason === 'missing_scope'
+                ? 'Cannot read channel thread history because channel history scopes are not enabled for this Slack app.'
+                : 'No readable message text was found in this thread. Invite the app to this channel or select a message with text.',
+          },
+          signal,
+        );
+      } catch {
+        this.log.warn('slack_shortcut_notice_failed');
+      }
+      return;
+    }
+    const eventId =
+      'slack-shortcut-summarize:' +
+      createHash('sha256')
+        .update(
+          [
+            callback.team.id,
+            callback.api_app_id,
+            channelId,
+            threadTs,
+            callback.user.id,
+            callback.action_ts ?? messageTs,
+          ].join(':'),
+        )
+        .digest('hex');
+    await this.admitShortcutRun(
+      {
+        eventId,
+        externalChannelId: channelId,
+        externalThreadKey: `${channelId}:${threadTs}`,
+        externalMessageKey: `${channelId}:${messageTs}`,
+        actor: {
+          teamId: callback.team.id,
+          appId: callback.api_app_id,
+          externalUserId: callback.user.id,
+        },
+        input: prompt,
+      },
+      bundle,
+      signal,
+    );
+  }
+
+  private async handleAskModalSubmission(
+    callback: z.infer<typeof interactionSchema>,
+    bundle: ChannelBundle,
+    signal: AbortSignal,
+  ): Promise<object | undefined> {
+    const metadata = parseAskShortcutMetadata(callback.view?.private_metadata);
+    if (!metadata) throw new Error('Invalid shortcut modal metadata');
+    const question =
+      callback.view?.state?.values?.[SHORTCUT_ASK_BLOCK_ID]?.[
+        SHORTCUT_ASK_ACTION_ID
+      ]?.value?.trim() ?? '';
+    if (!question) {
+      return {
+        response_action: 'errors',
+        errors: { [SHORTCUT_ASK_BLOCK_ID]: 'Please enter a question.' },
+      };
+    }
+    const eventId =
+      'slack-shortcut-ask:' +
+      createHash('sha256')
+        .update(
+          [
+            callback.team.id,
+            callback.api_app_id,
+            metadata.channelId,
+            metadata.threadTs,
+            callback.user.id,
+            callback.view?.id ?? `${metadata.messageTs}:${question}`,
+          ].join(':'),
+        )
+        .digest('hex');
+    await this.admitShortcutRun(
+      {
+        eventId,
+        externalChannelId: metadata.channelId,
+        externalThreadKey: `${metadata.channelId}:${metadata.threadTs}`,
+        externalMessageKey: `${metadata.channelId}:${metadata.messageTs}`,
+        actor: {
+          teamId: callback.team.id,
+          appId: callback.api_app_id,
+          externalUserId: callback.user.id,
+        },
+        input: buildAskPrompt(question, metadata.quotedText),
+      },
+      bundle,
+      signal,
+    );
+    return undefined;
   }
 
   /** Said to the sender alone. The run is already admitted, so a failed notice never undoes it. */
