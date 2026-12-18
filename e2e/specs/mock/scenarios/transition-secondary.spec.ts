@@ -659,7 +659,6 @@ test('McpOAuthDialog QR grid and SharePointPickerDialog loading fade preserve ge
     expect(loading?.outline.hidden).toBeNull();
     for (const layer of [loading?.picker, loading?.outline]) {
       expect(layer?.tp).toContain('opacity');
-      expect(layer?.tp).toContain('visibility');
       expect(layer?.tp).not.toBe('all');
     }
 
@@ -675,6 +674,7 @@ test('McpOAuthDialog QR grid and SharePointPickerDialog loading fade preserve ge
     expect(ready?.picker.visibility).toBe('visible');
     expect(ready?.picker.opacity).toBe('1');
     expect(ready?.outline.hidden).toBe('true');
+    /** The picker's layer turns visible as the fade starts, so the hand-off lands in the frame. */
     await expect(pickerFrame).toBeFocused();
 
     await page.emulateMedia({ reducedMotion: 'reduce' });

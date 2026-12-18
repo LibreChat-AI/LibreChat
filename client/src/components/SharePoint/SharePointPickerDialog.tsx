@@ -155,20 +155,22 @@ export default function SharePointPickerDialog({
           <OGDialogTitle>{localize('com_files_sharepoint')}</OGDialogTitle>
         </div>
         <div className="relative min-h-0 flex-1">
-          {/* The picker and its stand-in cross-fade; `invisible` keeps the hidden one out of
-              the tab order and stops the skeleton's pulse once the fade is over. */}
+          {/* The picker and its stand-in cross-fade. The layer coming in turns visible at once
+              and fades its opacity, so the picker can take focus as soon as it is ready; the one
+              going out keeps its visibility through the fade, then `invisible` keeps it out of
+              the tab order and stops the skeleton's pulse. */}
           <div
             ref={containerCallbackRef}
             className={cn(
-              'transition-overlay duration-theme-normal absolute inset-0 motion-reduce:transition-none',
-              !ready && 'invisible opacity-0',
+              'duration-theme-normal absolute inset-0 motion-reduce:transition-none',
+              ready ? 'transition-opacity' : 'transition-overlay invisible opacity-0',
             )}
           />
           <div
             aria-hidden={ready || undefined}
             className={cn(
-              'transition-overlay duration-theme-normal absolute inset-0 motion-reduce:transition-none',
-              ready && 'invisible opacity-0',
+              'duration-theme-normal absolute inset-0 motion-reduce:transition-none',
+              ready ? 'transition-overlay invisible opacity-0' : 'transition-opacity',
             )}
           >
             {failed ? (
