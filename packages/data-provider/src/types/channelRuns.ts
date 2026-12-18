@@ -209,9 +209,19 @@ export interface ChannelRunView {
   live?: ChannelRunLive;
 }
 
-/** What an agent is doing while it works; never which tool, nor what it thinks. */
+/** What an agent is doing while it works; never what it thinks or raw tool arguments. */
 export const CHANNEL_RUN_ACTIVITIES = ['thinking', 'tools', 'writing'] as const;
 export type ChannelRunActivity = (typeof CHANNEL_RUN_ACTIVITIES)[number];
+
+export const CHANNEL_RUN_TASK_STATUSES = ['pending', 'in_progress', 'complete', 'error'] as const;
+export type ChannelRunTaskStatus = (typeof CHANNEL_RUN_TASK_STATUSES)[number];
+
+/** Safe live tool-step summary for Slack native streaming task/plan cards; never holds args or output. */
+export interface ChannelRunLiveTask {
+  id: string;
+  name: string;
+  status: ChannelRunTaskStatus;
+}
 
 /** The start of an unfinished answer, at most `CHANNEL_PREVIEW_MAX_CHARS`, and its full length. */
 export interface ChannelRunLive {
@@ -219,6 +229,8 @@ export interface ChannelRunLive {
   text: string;
   length: number;
   activity?: ChannelRunActivity;
+  /** Bounded live tool-step names and states for native task_update/plan_update stream chunks. */
+  tasks?: ChannelRunLiveTask[];
 }
 
 /** Renewal extends a fence's lifetime without returning another run snapshot. */

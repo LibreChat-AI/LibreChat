@@ -1,3 +1,5 @@
+import type { ChannelRunLiveTask, ChannelRunTaskStatus } from 'librechat-data-provider';
+import type { SlackStreamChunk } from './slack';
 import { presentationFence } from './presentation';
 import { SlackWriteError } from './slack';
 
@@ -65,6 +67,53 @@ export function previewRefusal(error: unknown): PreviewStartFailure {
   return { kind: 'unknown' };
 }
 
+/** Sanitizes a live tool name for Slack task cards and status text, preventing mention injection. */
+export function formatTaskTitle(rawName: string): string {
+  const cleaned = rawName
+    .replace(/[\p{Cc}\p{Cf}]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .replace(/<(?=[@!#])/g, '<\u200B')
+    .trim();
+  const points = [...cleaned];
+  if (points.length <= 80) return cleaned || 'tool';
+  return `${points.slice(0, 79).join('').trimEnd()}…`;
+}
+
+/** Projects only new or changed tool steps into Slack native `task_update` / `plan_update` chunks. */
+export function buildTaskChunks(
+  tasks: readonly ChannelRunLiveTask[],
+  sentTasks: ReadonlyMap<string, ChannelRunTaskStatus>,
+  mode: 'timeline' | 'plan',
+  planAnnounced: boolean,
+): {
+  chunks: SlackStreamChunk[];
+  planAdded: boolean;
+  updates: Array<{ id: string; title: string; status: ChannelRunTaskStatus }>;
+} {
+  const updates: Array<{ id: string; title: string; status: ChannelRunTaskStatus }> = [];
+  for (const task of tasks) {
+    if (sentTasks.get(task.id) === task.status) continue;
+    updates.push({
+      id: task.id,
+      title: formatTaskTitle(task.name),
+      status: task.status,
+    });
+  }
+  if (!updates.length) return { chunks: [], planAdded: false, updates: [] };
+  const chunks: SlackStreamChunk[] = [];
+  const planAdded = mode === 'plan' && !planAnnounced;
+  if (planAdded) chunks.push({ type: 'plan_update', title: 'Working through steps' });
+  for (const item of updates) {
+    chunks.push({
+      type: 'task_update',
+      id: item.id,
+      title: item.title,
+      status: item.status,
+    });
+  }
+  return { chunks, planAdded, updates };
+}
+
 /** A streamed reply this process started and may still add to. */
 export interface PreviewStream {
   key: string;
@@ -76,6 +125,14 @@ export interface PreviewStream {
   lastWrite: number;
   /** Nothing more is written to it until the final answer. */
   closed: boolean;
+  /** Active Slack task display mode for this stream, if started with task/plan chunks. */
+  taskDisplayMode?: 'timeline' | 'plan';
+  /** Last confirmed task status sent to this stream, keyed by task id. */
+  tasks?: Map<string, ChannelRunTaskStatus>;
+  /** Sanitized task titles sent to this stream, keyed by task id. */
+  taskTitles?: Map<string, string>;
+  /** Whether an initial `plan_update` chunk was already sent on this stream. */
+  planAnnounced?: boolean;
 }
 
 /** What a run's status message shows since its last recorded text, and when it was last updated. */
@@ -101,6 +158,7 @@ export class Previews {
   private readonly streams = new Map<string, PreviewStream>();
   private readonly budgets = new Map<string, Budget>();
   private readonly refused = new Map<string, number>();
+  private readonly chunksRefused = new Map<string, number>();
   private readonly statuses = new Map<string, LiveStatus>();
 
   stream(runId: string, now: number): PreviewStream | undefined {
@@ -134,6 +192,15 @@ export class Previews {
 
   refuse(team: string, now: number): void {
     this.refused.set(team, now + REFUSAL_MEMORY_MS);
+  }
+
+  /** Whether the workspace rejected task/plan stream chunks within the last hour. */
+  chunksRefusedBy(team: string, now: number): boolean {
+    return (this.chunksRefused.get(team) ?? 0) > now;
+  }
+
+  refuseChunks(team: string, now: number): void {
+    this.chunksRefused.set(team, now + REFUSAL_MEMORY_MS);
   }
 
   /** Takes one call from the workspace's per-minute budget; false when there is none left. */

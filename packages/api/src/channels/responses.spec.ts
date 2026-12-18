@@ -417,6 +417,24 @@ describe('the answer so far', () => {
       expect(result.live).toEqual({ text: '', length: 0, activity: 'thinking' });
     }));
 
+  it('includes sanitized live tool tasks before text arrives', () =>
+    scoped(async () => {
+      await running();
+      const withTasks = job({
+        preview: '',
+        previewLength: 0,
+        previewActivity: 'tools',
+        previewTasks: [{ id: 'tc-1', name: 'search_docs', status: 'in_progress' }],
+      });
+      const result = await fixture(async () => withTasks).project(run);
+      expect(result.live).toEqual({
+        text: '',
+        length: 0,
+        activity: 'tools',
+        tasks: [{ id: 'tc-1', name: 'search_docs', status: 'in_progress' }],
+      });
+    }));
+
   it.each([
     ['another generation of the same stream', job({}, 999)],
     ['another owner', job({ userId: 'someone-else' })],

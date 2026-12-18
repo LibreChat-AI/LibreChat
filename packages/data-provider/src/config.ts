@@ -1563,6 +1563,8 @@ export type DiscordChannelConfig = z.infer<typeof discordChannelConfigSchema>;
 export const channelPreviewConfigSchema = z
   .object({
     mode: z.enum(['auto', 'off']).default('auto'),
+    /** How live tool calls appear in Slack native streams: inline timeline cards, grouped plan, or off. */
+    taskDisplayMode: z.enum(['timeline', 'plan', 'off']).default('timeline'),
     /** Least time between two writes of the text so far for one run. */
     intervalMs: z.number().int().min(250).max(10_000).default(1000),
     /** Streamed writes and status updates one gateway process may make in a minute, per workspace. */
