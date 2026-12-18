@@ -6,18 +6,18 @@ const {
 
 jest.mock('winston-daily-rotate-file', () => jest.fn());
 jest.mock('@librechat/api', () => ({
+  ...jest.requireActual('@librechat/api'),
   isModerationEnabled: () => true,
   isTextFlagged: jest.fn(),
   getReferencedQuotes: () => undefined,
   mergeQuotedText: jest.fn(),
   getBoundedAskUserAnswerValues: jest.fn(() => []),
   serializeAskUserAnswerVariants: jest.fn(() => []),
-  logAxiosError: jest.fn(),
 }));
-jest.mock('@librechat/data-schemas', () => ({ logger: { error: jest.fn() } }));
-jest.mock('librechat-data-provider', () => ({ ErrorTypes: { MODERATION: 'moderation' } }));
 jest.mock('./denyRequest', () => jest.fn());
 
+const { AxiosError } = require('axios');
+const { logger } = require('@librechat/data-schemas');
 const denyRequest = require('./denyRequest');
 const moderateText = require('./moderateText');
 
@@ -65,5 +65,38 @@ describe('moderateText', () => {
 
     expect(denyRequest).toHaveBeenCalledWith(req, {}, message);
     expect(next).not.toHaveBeenCalled();
+  });
+
+  it('logs why a check failed without what the service answered or the user wrote', async () => {
+    const text = 'a private sentence';
+    const config = { data: JSON.stringify({ input: text }), headers: {} };
+    const response = {
+      status: 429,
+      statusText: 'Too Many Requests',
+      headers: { 'x-request-id': 'service-header' },
+      config,
+      data: { error: { message: `service-answer about "${text}"` } },
+    };
+    isTextFlagged.mockRejectedValue(
+      new AxiosError(
+        'Request failed with status code 429',
+        'ERR_BAD_REQUEST',
+        config,
+        {},
+        response,
+      ),
+    );
+    const logged = ['error', 'warn', 'info', 'debug'].map((level) =>
+      jest.spyOn(logger, level).mockImplementation(() => logger),
+    );
+
+    await moderateText({ body: { text } }, {}, jest.fn());
+
+    const lines = JSON.stringify(logged.flatMap((spy) => spy.mock.calls));
+    logged.forEach((spy) => spy.mockRestore());
+    expect(lines).toContain('Request failed with status code 429');
+    expect(lines).toContain('"status":429');
+    expect(lines).not.toContain('service-');
+    expect(lines).not.toContain(text);
   });
 });

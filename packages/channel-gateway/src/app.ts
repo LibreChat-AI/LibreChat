@@ -6,7 +6,13 @@ import type { GatewayRuntimeConfig } from './config';
 import type { ReviewInteraction } from './review';
 import type { SlackChannels } from './providers';
 import type { SlackMessage } from './events';
-import { eventTimestampUs, normalizeEvent, parseEnvelope, parseWebhookRequest } from './events';
+import {
+  bindingMismatch,
+  eventTimestampUs,
+  normalizeEvent,
+  parseEnvelope,
+  parseWebhookRequest,
+} from './events';
 import { ServiceError } from './transport';
 import { ingressReaders } from './config';
 import { IdentityFlow } from './identity';
@@ -244,12 +250,14 @@ export class GatewayApp {
       try {
         envelope = parseEnvelope(body, bundle);
       } catch (error) {
-        if (nativeStop)
-          this.log.warn(
-            error instanceof z.ZodError
-              ? 'native_stop_envelope_rejected'
-              : 'native_stop_binding_rejected',
-          );
+        if (nativeStop) {
+          if (error instanceof z.ZodError) this.log.warn('native_stop_envelope_rejected');
+          else
+            this.log.warn(
+              'native_stop_binding_rejected',
+              bindingMismatch(body, bundle.channel.slack),
+            );
+        }
         throw error;
       }
       let event;

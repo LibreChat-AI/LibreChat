@@ -1,6 +1,7 @@
 import axios from 'axios';
+import { logger } from '@librechat/data-schemas';
 import type { AppConfig } from '@librechat/data-schemas';
-import { getOutboundTimeoutMs, outboundRequestBudget } from '~/utils/timeouts';
+import { getOutboundTimeout, getOutboundTimeoutMs, outboundRequestBudget } from '~/utils/timeouts';
 import { isEnabled } from '~/utils/common';
 
 const MODERATION_URL = 'https://api.openai.com/v1/moderations';
@@ -13,6 +14,17 @@ export interface ModerationEnv {
 
 export const isModerationEnabled = (env: ModerationEnv): boolean =>
   isEnabled(env.OPENAI_MODERATION);
+
+/**
+ * Logs why a check gave no verdict: the status and the error's message, nothing else. The service's
+ * answer and the request can repeat the text that was checked.
+ */
+export function logModerationFailure(error: unknown): void {
+  const reason = getOutboundTimeout(error) ?? error;
+  const message = reason instanceof Error ? reason.message : 'Unknown error';
+  const status = axios.isAxiosError(error) ? error.response?.status : undefined;
+  logger.error(`Error in moderateText: ${message}`, { status });
+}
 
 /** Whether the moderation service flags any of `texts`. Throws when it gives no verdict. */
 export async function isTextFlagged({

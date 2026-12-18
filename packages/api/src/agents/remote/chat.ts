@@ -573,6 +573,7 @@ export async function runRemoteChat(
           runAgents,
           userId: principal.userId,
           memoryAvailable,
+          getUserMemories: deps.db.getUserMemories,
           getFormattedMemories: deps.db.getFormattedMemories,
           mcpManager,
           configServers,

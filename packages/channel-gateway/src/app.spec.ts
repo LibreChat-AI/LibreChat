@@ -221,11 +221,41 @@ describe('durable Slack ingress', () => {
       app.dispatch(envelope({ type: 'agent_session_stopped', event_ts: '1793000001.1' }), false),
     ).rejects.toThrow();
     expect(log.warn.mock.calls).toEqual([
-      ['native_stop_binding_rejected'],
+      [
+        'native_stop_binding_rejected',
+        { app: 'match', team: 'other', contextTeam: 'missing', authorizedTeam: 'missing' },
+      ],
       ['native_stop_envelope_rejected'],
       ['native_stop_event_rejected'],
     ]);
     expect(JSON.stringify(log.warn.mock.calls)).not.toContain('foreign');
+  });
+
+  test('a rejected native Stop says how its workspace was named, without any ID', async () => {
+    const { app, log } = setup();
+    const stop = envelope({
+      type: 'agent_session_stopped',
+      thread_ts: '1792999999.5',
+      event_ts: '1793000001.1',
+    });
+    await expect(
+      app.dispatch(
+        {
+          ...stop,
+          team_id: 'E0ORG',
+          context_team_id: 'T1',
+          authorizations: [{ enterprise_id: 'E0ORG', team_id: 'T0AWAY' }],
+        },
+        false,
+      ),
+    ).rejects.toThrow();
+    expect(log.warn.mock.calls).toEqual([
+      [
+        'native_stop_binding_rejected',
+        { app: 'match', team: 'organization', contextTeam: 'match', authorizedTeam: 'other' },
+      ],
+    ]);
+    expect(JSON.stringify(log.warn.mock.calls)).not.toMatch(/E0ORG|T0AWAY/);
   });
 
   test.each(['1793000000.1', '1793000010.1'])(
