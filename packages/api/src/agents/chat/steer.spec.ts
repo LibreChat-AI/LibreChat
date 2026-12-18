@@ -1,7 +1,7 @@
-import { Types } from 'mongoose';
+import { randomUUID } from 'node:crypto';
 import { ContentTypes, SteerEvents } from 'librechat-data-provider';
 import type { PostToolBatchHookInput } from '@librechat/agents';
-import type { IMongoFile } from '@librechat/data-schemas';
+import type { FileRecord } from '@librechat/data-schemas';
 import type { SteerQueueItem } from '~/stream/interfaces/IJobStore';
 import type { SteerClient, SteerSupport } from './steer';
 import {
@@ -29,17 +29,18 @@ const everything: SteerSupport = {
   terminal: () => true,
 };
 
-function file(file_id: string): IMongoFile {
-  const fields = {
+function file(file_id: string): FileRecord {
+  return {
     file_id,
-    user: new Types.ObjectId(),
+    user: 'user-1',
+    object: 'file',
     type: 'image/png',
+    source: 'local',
     filename: `${file_id}.png`,
     filepath: `/uploads/${file_id}.png`,
     bytes: 10,
+    usage: 0,
   };
-  /* A lean record, as the database returns one; the type is the hydrated document's. */
-  return fields as IMongoFile;
 }
 
 const steer = (fields: Partial<SteerQueueItem> = {}): SteerQueueItem => ({
@@ -203,7 +204,7 @@ describe('wireSteering', () => {
 
   /** Drains a queued steer that has a file, noting how many files the turn counts as it goes. */
   async function drain(encode: () => void) {
-    const streamId = `steer-${new Types.ObjectId()}`;
+    const streamId = `steer-${randomUUID()}`;
     const job = await GenerationJobManager.createJob(streamId, 'user-1');
     await GenerationJobManager.steering.enqueue(streamId, steer({ files: [{ file_id: 'f1' }] }));
     const counted: string[] = [];

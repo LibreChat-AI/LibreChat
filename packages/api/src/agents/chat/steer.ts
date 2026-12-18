@@ -1,6 +1,6 @@
 import { ContentTypes, SteerEvents } from 'librechat-data-provider';
 import type { TSteerAppliedEvent } from 'librechat-data-provider';
-import type { IMongoFile } from '@librechat/data-schemas';
+import type { FileRecord } from '@librechat/data-schemas';
 import type { GenerationJobManager } from '~/stream/GenerationJobManager';
 import type { AgentAttachmentEndpointsByAgentId } from '../attachments';
 import type { SteerQueueItem } from '~/stream/interfaces/IJobStore';
@@ -53,19 +53,19 @@ export interface SteerClient extends SteerMediaClient {
   contentParts: Array<object | undefined>;
   steerOffsetState: SteerOffsetState;
   appliedSteerParts: Map<string, AppliedSteer>;
-  admittedSteerAttachments: Map<string, IMongoFile[]>;
+  admittedSteerAttachments: Map<string, FileRecord[]>;
   turnSteerAttachmentHistory?: History;
   turnHistoricalAttachmentIds?: ReadonlySet<string>;
-  turnSharedAttachmentFiles?: IMongoFile[];
-  turnAggregateOnlyAttachmentFiles?: IMongoFile[];
-  turnScopedAttachmentsByAgentId?: Map<string, IMongoFile[]>;
+  turnSharedAttachmentFiles?: FileRecord[];
+  turnAggregateOnlyAttachmentFiles?: FileRecord[];
+  turnScopedAttachmentsByAgentId?: Map<string, FileRecord[]>;
   turnAttachmentEndpointsByAgentId?: AgentAttachmentEndpointsByAgentId;
-  attachmentMemoryContext?: { attachments?: IMongoFile[] } | null;
+  attachmentMemoryContext?: { attachments?: FileRecord[] } | null;
   activityPhaseWiring?: { drop?: () => void } | null;
-  assertTurnAttachmentLimits(shared: IMongoFile[], scoped: IMongoFile[]): void;
+  assertTurnAttachmentLimits(shared: FileRecord[], scoped: FileRecord[]): void;
   applySteerPart(streamId: string, item: SteerQueueItem): Promise<void>;
   stripSteerAttachmentRefs(streamId: string, item: SteerQueueItem): Promise<void>;
-  admitSteerAttachments(files: IMongoFile[], steerId?: string): void;
+  admitSteerAttachments(files: FileRecord[], steerId?: string): void;
   rollbackSteerAttachmentAdmission(steerId: string): void;
 }
 
@@ -101,7 +101,7 @@ export function admitSteerFiles(
     | 'attachmentMemoryContext'
     | 'assertTurnAttachmentLimits'
   >,
-  files: IMongoFile[],
+  files: FileRecord[],
   steerId?: string,
 ): void {
   const modelBoundFiles = files.filter(isModelBoundAttachmentFile);
@@ -243,7 +243,7 @@ export function rollbackSteerFiles(
   if (!admitted?.length) {
     return;
   }
-  const remove = (files: IMongoFile[] | undefined) => {
+  const remove = (files: FileRecord[] | undefined) => {
     if (!Array.isArray(files)) {
       return;
     }

@@ -294,3 +294,8 @@ export interface IMongoFile extends Omit<Document, 'model'> {
   updatedAt?: Date;
   tenantId?: string;
 }
+
+/** A stored file as plain data: what a lean read returns, with no Mongoose type in its shape. */
+export type FileRecord = Omit<IMongoFile, keyof Omit<Document, 'model'> | 'user'> & {
+  user: { toString(): string };
+};
