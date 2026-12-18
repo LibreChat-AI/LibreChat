@@ -270,11 +270,22 @@ describe('answerTasks', () => {
           progress: 1,
         },
       },
+      {
+        type: ContentTypes.TOOL_CALL,
+        tool_call: {
+          id: 'tc-3',
+          name: 'fetch_status',
+          args: '{}',
+          output: 'Error: tool call failed: upstream timeout',
+          progress: 1,
+        },
+      },
     ]);
     expect(tasks).toEqual([
       { id: 'tc-1', name: 'search_docs', status: 'in_progress' },
       { id: 'tc-2', name: 'query_db', status: 'complete' },
+      { id: 'tc-3', name: 'fetch_status', status: 'error' },
     ]);
-    expect(JSON.stringify(tasks)).not.toMatch(/token-123|password|sensitive-row/);
+    expect(JSON.stringify(tasks)).not.toMatch(/token-123|password|sensitive-row|upstream timeout/);
   });
 });

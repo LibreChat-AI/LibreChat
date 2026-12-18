@@ -1,11 +1,37 @@
 import { logger } from '@librechat/data-schemas';
-import { ContentTypes, CHANNEL_PREVIEW_MAX_CHARS } from 'librechat-data-provider';
+import {
+  ContentTypes,
+  isFailedToolOutput,
+  CHANNEL_PREVIEW_MAX_CHARS,
+} from 'librechat-data-provider';
 import type { ChannelRunActivity, ChannelRunLiveTask } from 'librechat-data-provider';
 import type { MessageContentComplex } from '@librechat/agents';
 
 const MAX_PREVIEW_TASKS = 20;
 const MAX_TASK_ID_CHARS = 64;
 const MAX_TASK_NAME_CHARS = 80;
+
+/** Sanitizes a tool-call identifier and display name for live/terminal task chunks. */
+export function sanitizePreviewTaskIdentity(
+  rawId: unknown,
+  rawName: unknown,
+  fallbackIndex: number,
+): { id: string; name: string } | undefined {
+  const cleanedName =
+    typeof rawName === 'string'
+      ? rawName
+          .replace(/[\p{Cc}\p{Cf}]+/gu, ' ')
+          .replace(/\s+/g, ' ')
+          .trim()
+      : '';
+  if (!cleanedName) return undefined;
+  const cleanedId =
+    typeof rawId === 'string' ? rawId.replace(/[^\w:.-]/g, '').slice(0, MAX_TASK_ID_CHARS) : '';
+  return {
+    id: cleanedId || `step-${fallbackIndex}`,
+    name: [...cleanedName].slice(0, MAX_TASK_NAME_CHARS).join(''),
+  };
+}
 
 /** Publishes the answer so far of one run segment, and what the run is doing. */
 export interface AnswerPreview {
@@ -65,22 +91,19 @@ export function answerTasks(
       error?: unknown;
       runStepStatus?: unknown;
     };
-    const rawName = typeof tc.name === 'string' ? tc.name : '';
-    const cleanedName = rawName
-      .replace(/[\p{Cc}\p{Cf}]+/gu, ' ')
-      .replace(/\s+/g, ' ')
-      .trim();
-    if (!cleanedName) continue;
-    const rawId =
-      typeof tc.id === 'string' ? tc.id.replace(/[^\w:.-]/g, '').slice(0, MAX_TASK_ID_CHARS) : '';
-    const id = rawId || `step-${index}`;
-    const name = [...cleanedName].slice(0, MAX_TASK_NAME_CHARS).join('');
+    const identity = sanitizePreviewTaskIdentity(tc.id, tc.name, index);
+    if (!identity) continue;
     let status: ChannelRunLiveTask['status'] = 'in_progress';
-    if (tc.error != null || tc.runStepStatus === 'failed' || tc.runStepStatus === 'cancelled')
+    if (
+      tc.error != null ||
+      tc.runStepStatus === 'failed' ||
+      tc.runStepStatus === 'cancelled' ||
+      (typeof tc.output === 'string' && isFailedToolOutput(tc.output))
+    )
       status = 'error';
     else if (tc.output != null || tc.progress === 1 || tc.runStepStatus === 'completed')
       status = 'complete';
-    tasks.push({ id, name, status });
+    tasks.push({ ...identity, status });
   }
   return tasks.length > MAX_PREVIEW_TASKS ? tasks.slice(-MAX_PREVIEW_TASKS) : tasks;
 }

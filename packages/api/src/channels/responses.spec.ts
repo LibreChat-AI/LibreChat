@@ -468,7 +468,76 @@ describe('the answer so far', () => {
       const readJob = jest.fn(async () => job());
       const result = await fixture(readJob).project(run);
       expect(result.live).toBeUndefined();
+      expect(result.tasks).toBeUndefined();
       expect(result.snapshot.text).toBe('Done');
+      expect(readJob).not.toHaveBeenCalled();
+    }));
+
+  it('projects terminal tool outcomes from response.output without reading the job', () =>
+    scoped(async () => {
+      await publish({
+        ...buildPendingBackgroundResponse(stored),
+        status: 'completed',
+        completed_at: 5,
+        output: [
+          {
+            id: 'fc_1',
+            type: 'function_call',
+            call_id: 'tc-failed',
+            name: 'search_docs',
+            arguments: '{"q":"secret"}',
+            status: 'completed',
+          },
+          {
+            id: 'fco_1',
+            type: 'function_call_output',
+            call_id: 'tc-failed',
+            output: 'Error: tool call failed: connection refused',
+            status: 'completed',
+          },
+          {
+            id: 'fc_2',
+            type: 'function_call',
+            call_id: 'tc-aborted',
+            name: 'check_cache',
+            arguments: '{}',
+            status: 'incomplete',
+          },
+          {
+            id: 'fc_3',
+            type: 'function_call',
+            call_id: 'tc-ok',
+            name: 'fallback_docs',
+            arguments: '{}',
+            status: 'completed',
+          },
+          {
+            id: 'fco_3',
+            type: 'function_call_output',
+            call_id: 'tc-ok',
+            output: 'Recovered result',
+            status: 'completed',
+          },
+          {
+            id: 'message',
+            type: 'message',
+            role: 'assistant',
+            status: 'completed',
+            content: [
+              { type: 'output_text', text: 'Recovered answer', annotations: [], logprobs: [] },
+            ],
+          },
+        ],
+      });
+      const readJob = jest.fn(async () => job());
+      const result = await fixture(readJob).project(run);
+      expect(result.live).toBeUndefined();
+      expect(result.tasks).toEqual([
+        { id: 'tc-failed', name: 'search_docs', status: 'error' },
+        { id: 'tc-aborted', name: 'check_cache', status: 'error' },
+        { id: 'tc-ok', name: 'fallback_docs', status: 'complete' },
+      ]);
+      expect(result.snapshot.text).toBe('Recovered answer');
       expect(readJob).not.toHaveBeenCalled();
     }));
 
