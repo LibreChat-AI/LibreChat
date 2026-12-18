@@ -1079,6 +1079,7 @@ describe('what the status message says while the agent works', () => {
       maxDeliveryParts: 100,
       preview: {
         mode,
+        taskDisplayMode: 'timeline',
         intervalMs: 250,
         appendsPerMinute: 60,
         startsPerMinute: 10,
@@ -1201,6 +1202,7 @@ describe('streamed preview of the answer so far', () => {
       maxDeliveryParts: 100,
       preview: {
         mode: 'auto',
+        taskDisplayMode: 'timeline',
         intervalMs: 250,
         appendsPerMinute: 60,
         startsPerMinute: 10,
@@ -1564,6 +1566,351 @@ describe('streamed preview of the answer so far', () => {
     expect(calls(f, 'chat.stopStream')).toHaveLength(1);
     expect(calls(f, 'chat.stopStream')[0].body.get('blocks')).toBeNull();
     expect(calls(f, 'chat.delete').map((r) => r.body.get('ts'))).toContain('555.001');
+    expect(f.state.state).toBe('delivered');
+  }, 20_000);
+
+  test('names the active tool in liveStatusText while keeping mentions neutralized', () => {
+    const f = fixture();
+    f.state.snapshot = { status: 'running', text: '', responseId: 'resp_test', elapsedMs: 20_000 };
+    f.state.live = {
+      text: '',
+      length: 0,
+      activity: 'tools',
+      tasks: [
+        { id: 't1', name: 'init', status: 'complete' },
+        { id: 't2', name: 'search_docs <!channel>', status: 'in_progress' },
+      ],
+    };
+    const label = liveStatusText(f.state, 10_000);
+    expect(label).toContain('Running search_docs');
+    expect(label).toContain('20 s');
+    expect(label).not.toContain('<!channel>');
+  });
+
+  test('streams task_update and plan_update chunks in timeline/plan modes and completes open tasks on finalize', async () => {
+    const f = fixture();
+    f.bundle.delivery.preview = {
+      mode: 'auto',
+      taskDisplayMode: 'plan',
+      intervalMs: 250,
+      appendsPerMinute: 60,
+      startsPerMinute: 10,
+      statusIntervalMs: 10_000,
+    };
+    let step = 0;
+    f.hooks.advance = () => {
+      step++;
+      if (step === 1) {
+        f.state.snapshot = { status: 'running', text: '', responseId: 'resp_test', elapsedMs: 100 };
+        f.state.live = {
+          text: '',
+          length: 0,
+          activity: 'tools',
+          tasks: [{ id: 'tc-1', name: 'search_docs', status: 'in_progress' }],
+        };
+      } else if (step === 2) {
+        f.state.snapshot = {
+          status: 'running',
+          text: '',
+          responseId: 'resp_test',
+          elapsedMs: 1200,
+        };
+        f.state.live = {
+          text: 'Found it',
+          length: 8,
+          activity: 'writing',
+          tasks: [
+            { id: 'tc-1', name: 'search_docs', status: 'complete' },
+            { id: 'tc-2', name: 'format_reply', status: 'in_progress' },
+          ],
+        };
+      } else {
+        f.state.state = 'delivering';
+        delete f.state.live;
+        f.state.tasks = [
+          { id: 'tc-1', name: 'search_docs', status: 'complete' },
+          { id: 'tc-2', name: 'format_reply', status: 'complete' },
+        ];
+        f.state.snapshot = {
+          status: 'completed',
+          text: 'Found it in docs.',
+          responseId: 'resp_test',
+          elapsedMs: 2200,
+        };
+      }
+    };
+    f.hooks.slack = async (method) =>
+      method === 'chat.startStream' || method === 'chat.stopStream'
+        ? slackOK({ channel: 'C1', ts: '555.001' })
+        : slackOK({ channel: 'C1', ts: '123.800' });
+    await f.execute();
+
+    const start = calls(f, 'chat.startStream')[0];
+    expect(start.body.get('task_display_mode')).toBe('plan');
+    const startChunks = JSON.parse(start.body.get('chunks') ?? '[]') as Array<
+      Record<string, unknown>
+    >;
+    expect(startChunks).toEqual([
+      { type: 'plan_update', title: 'Working through steps' },
+      { type: 'task_update', id: 'tc-1', title: 'search_docs', status: 'in_progress' },
+    ]);
+
+    const append = calls(f, 'chat.appendStream')[0];
+    const appendChunks = JSON.parse(append.body.get('chunks') ?? '[]') as Array<
+      Record<string, unknown>
+    >;
+    expect(appendChunks).toEqual([
+      { type: 'task_update', id: 'tc-1', title: 'search_docs', status: 'complete' },
+      { type: 'task_update', id: 'tc-2', title: 'format_reply', status: 'in_progress' },
+      { type: 'markdown_text', text: 'Found it' },
+    ]);
+
+    const stop = calls(f, 'chat.stopStream')[0];
+    const stopChunks = JSON.parse(stop.body.get('chunks') ?? '[]') as Array<
+      Record<string, unknown>
+    >;
+    expect(stopChunks).toEqual([
+      { type: 'task_update', id: 'tc-2', title: 'format_reply', status: 'complete' },
+      { type: 'markdown_text', text: ' in docs.' },
+    ]);
+    expect(f.state.state).toBe('delivered');
+  }, 20_000);
+
+  test('falls back to plain markdown_text streaming when Slack rejects task chunks', async () => {
+    const f = fixture();
+    f.bundle.delivery.preview = {
+      mode: 'auto',
+      taskDisplayMode: 'timeline',
+      intervalMs: 250,
+      appendsPerMinute: 60,
+      startsPerMinute: 10,
+      statusIntervalMs: 10_000,
+    };
+    let step = 0;
+    f.hooks.advance = () => {
+      step++;
+      if (step === 1) {
+        f.state.snapshot = { status: 'running', text: '', responseId: 'resp_test', elapsedMs: 100 };
+        f.state.live = {
+          text: 'Hello',
+          length: 5,
+          activity: 'tools',
+          tasks: [{ id: 'tc-1', name: 'search_docs', status: 'in_progress' }],
+        };
+      } else if (step === 2) {
+        f.state.snapshot = {
+          status: 'running',
+          text: '',
+          responseId: 'resp_test',
+          elapsedMs: 1200,
+        };
+        f.state.live = {
+          text: 'Hello world',
+          length: 11,
+          activity: 'writing',
+          tasks: [{ id: 'tc-1', name: 'search_docs', status: 'complete' }],
+        };
+      } else {
+        f.state.state = 'delivering';
+        delete f.state.live;
+        f.state.snapshot = {
+          status: 'completed',
+          text: 'Hello world!',
+          responseId: 'resp_test',
+          elapsedMs: 2200,
+        };
+      }
+    };
+    f.hooks.slack = async (method, body) => {
+      if (method === 'chat.startStream' && body.get('chunks'))
+        return json({ ok: false, error: 'invalid_arg_name' });
+      if (method === 'chat.startStream' || method === 'chat.stopStream')
+        return slackOK({ channel: 'C1', ts: '555.001' });
+      return slackOK({ channel: 'C1', ts: '123.800' });
+    };
+    await f.execute();
+    const starts = calls(f, 'chat.startStream');
+    expect(starts).toHaveLength(2);
+    expect(starts[0].body.get('chunks')).toBeTruthy();
+    expect(starts[1].body.get('chunks')).toBeNull();
+    expect(starts[1].body.get('markdown_text')).toBe('Hello world');
+    expect(f.state.state).toBe('delivered');
+  }, 20_000);
+
+  test('appends task_update chunks when a stream starts with text preamble before calling a tool', async () => {
+    const f = fixture();
+    f.bundle.delivery.preview = {
+      mode: 'auto',
+      taskDisplayMode: 'timeline',
+      intervalMs: 250,
+      appendsPerMinute: 60,
+      startsPerMinute: 10,
+      statusIntervalMs: 10_000,
+    };
+    let step = 0;
+    f.hooks.advance = () => {
+      step++;
+      if (step === 1) {
+        f.state.snapshot = { status: 'running', text: '', responseId: 'resp_test', elapsedMs: 100 };
+        f.state.live = { text: 'Checking docs...', length: 16, activity: 'writing' };
+      } else if (step === 2) {
+        f.state.snapshot = {
+          status: 'running',
+          text: '',
+          responseId: 'resp_test',
+          elapsedMs: 1200,
+        };
+        f.state.live = {
+          text: 'Checking docs...',
+          length: 16,
+          activity: 'tools',
+          tasks: [{ id: 'tc-late', name: 'search_docs', status: 'in_progress' }],
+        };
+      } else {
+        f.state.state = 'delivering';
+        delete f.state.live;
+        f.state.tasks = [{ id: 'tc-late', name: 'search_docs', status: 'complete' }];
+        f.state.snapshot = {
+          status: 'completed',
+          text: 'Checking docs... All set.',
+          responseId: 'resp_test',
+          elapsedMs: 2200,
+        };
+      }
+    };
+    f.hooks.slack = async (method) =>
+      method === 'chat.startStream' || method === 'chat.stopStream'
+        ? slackOK({ channel: 'C1', ts: '555.001' })
+        : slackOK({ channel: 'C1', ts: '123.800' });
+    await f.execute();
+    expect(calls(f, 'chat.startStream')[0].body.get('markdown_text')).toBe('Checking docs...');
+    const appendChunks = JSON.parse(
+      calls(f, 'chat.appendStream')[0].body.get('chunks') ?? '[]',
+    ) as Array<Record<string, unknown>>;
+    expect(appendChunks).toEqual([
+      { type: 'task_update', id: 'tc-late', title: 'search_docs', status: 'in_progress' },
+    ]);
+    const stopChunks = JSON.parse(
+      calls(f, 'chat.stopStream')[0].body.get('chunks') ?? '[]',
+    ) as Array<Record<string, unknown>>;
+    expect(stopChunks).toEqual([
+      { type: 'task_update', id: 'tc-late', title: 'search_docs', status: 'complete' },
+      { type: 'markdown_text', text: ' All set.' },
+    ]);
+    expect(f.state.state).toBe('delivered');
+  }, 20_000);
+
+  test('preserves failed tool outcomes on stream finalization when the agent recovers between polls', async () => {
+    const f = fixture();
+    f.bundle.delivery.preview = {
+      mode: 'auto',
+      taskDisplayMode: 'timeline',
+      intervalMs: 250,
+      appendsPerMinute: 60,
+      startsPerMinute: 10,
+      statusIntervalMs: 10_000,
+    };
+    let step = 0;
+    f.hooks.advance = () => {
+      step++;
+      if (step === 1) {
+        f.state.snapshot = { status: 'running', text: '', responseId: 'resp_test', elapsedMs: 100 };
+        f.state.live = {
+          text: '',
+          length: 0,
+          activity: 'tools',
+          tasks: [{ id: 'tc-fail', name: 'search_docs', status: 'in_progress' }],
+        };
+      } else {
+        f.state.state = 'delivering';
+        delete f.state.live;
+        f.state.tasks = [
+          { id: 'tc-fail', name: 'search_docs', status: 'error' },
+          { id: 'tc-recover', name: 'cached_lookup', status: 'complete' },
+        ];
+        f.state.snapshot = {
+          status: 'completed',
+          text: 'Used cached answer after search failed.',
+          responseId: 'resp_test',
+          elapsedMs: 1200,
+        };
+      }
+    };
+    f.hooks.slack = async (method) =>
+      method === 'chat.startStream' || method === 'chat.stopStream'
+        ? slackOK({ channel: 'C1', ts: '555.001' })
+        : slackOK({ channel: 'C1', ts: '123.800' });
+    await f.execute();
+    const stopChunks = JSON.parse(
+      calls(f, 'chat.stopStream')[0].body.get('chunks') ?? '[]',
+    ) as Array<Record<string, unknown>>;
+    expect(stopChunks).toEqual([
+      { type: 'task_update', id: 'tc-fail', title: 'search_docs', status: 'error' },
+      { type: 'task_update', id: 'tc-recover', title: 'cached_lookup', status: 'complete' },
+      { type: 'markdown_text', text: 'Used cached answer after search failed.' },
+    ]);
+    expect(f.state.state).toBe('delivered');
+  }, 20_000);
+
+  test('preserves outcome for an early in_progress task even after more than 20 subsequent tool calls', async () => {
+    const f = fixture();
+    f.bundle.delivery.preview = {
+      mode: 'auto',
+      taskDisplayMode: 'timeline',
+      intervalMs: 250,
+      appendsPerMinute: 60,
+      startsPerMinute: 10,
+      statusIntervalMs: 10_000,
+    };
+    let step = 0;
+    f.hooks.advance = () => {
+      step++;
+      if (step === 1) {
+        f.state.snapshot = { status: 'running', text: '', responseId: 'resp_test', elapsedMs: 100 };
+        f.state.live = {
+          text: '',
+          length: 0,
+          activity: 'tools',
+          tasks: [{ id: 'tc-0', name: 'early_lookup', status: 'in_progress' }],
+        };
+      } else {
+        f.state.state = 'delivering';
+        delete f.state.live;
+        f.state.tasks = [
+          { id: 'tc-0', name: 'early_lookup', status: 'complete' },
+          ...Array.from({ length: 22 }, (_, i) => ({
+            id: `tc-${i + 1}`,
+            name: `step_${i + 1}`,
+            status: 'complete' as const,
+          })),
+        ];
+        f.state.snapshot = {
+          status: 'completed',
+          text: 'Finished many steps.',
+          responseId: 'resp_test',
+          elapsedMs: 1500,
+        };
+      }
+    };
+    f.hooks.slack = async (method) =>
+      method === 'chat.startStream' || method === 'chat.stopStream'
+        ? slackOK({ channel: 'C1', ts: '555.001' })
+        : slackOK({ channel: 'C1', ts: '123.800' });
+    await f.execute();
+    const stopChunks = JSON.parse(
+      calls(f, 'chat.stopStream')[0].body.get('chunks') ?? '[]',
+    ) as Array<Record<string, unknown>>;
+    expect(stopChunks[0]).toEqual({
+      type: 'task_update',
+      id: 'tc-0',
+      title: 'early_lookup',
+      status: 'complete',
+    });
+    expect(stopChunks.filter((c) => c.type === 'task_update')).toHaveLength(21);
+    expect(stopChunks[stopChunks.length - 1]).toEqual({
+      type: 'markdown_text',
+      text: 'Finished many steps.',
+    });
     expect(f.state.state).toBe('delivered');
   }, 20_000);
 });

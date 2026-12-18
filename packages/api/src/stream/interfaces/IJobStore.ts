@@ -4,6 +4,7 @@ import type {
   TPendingSteer,
   TMessageTrigger,
   ChannelRunActivity,
+  ChannelRunLiveTask,
   UserSubmittedMessageFieldPath,
 } from 'librechat-data-provider';
 import type {
@@ -159,6 +160,7 @@ export interface SerializableJobData {
   preview?: string;
   previewLength?: number;
   previewActivity?: ChannelRunActivity;
+  previewTasks?: ChannelRunLiveTask[];
   completedAt?: number;
   conversationId?: string;
   error?: string;
@@ -601,6 +603,7 @@ export type JobMetadataPatch = Partial<
     | 'preview'
     | 'previewLength'
     | 'previewActivity'
+    | 'previewTasks'
     | 'agentEventDeliveryKey'
     | 'agentEventInvocationKey'
     | 'agentEventInvocationGenerationCreatedAt'

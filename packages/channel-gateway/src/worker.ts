@@ -3,6 +3,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { CHANNEL_PREVIEW_RENDERER } from 'librechat-data-provider';
 import type {
   ChannelDeliveryReceipt,
+  ChannelRunTaskStatus,
   ChannelRunActivity,
   ChannelDeliveryPart,
   ChannelRunPreview,
@@ -10,14 +11,22 @@ import type {
   ChannelRunFence,
 } from 'librechat-data-provider';
 import type { ChannelBundle, Lease, Logger, ResponseGrant } from './types';
+import type { SlackStreamChunk } from './slack';
 import type { GatewayConfig } from './config';
+import {
+  Previews,
+  buildTaskChunks,
+  formatTaskTitle,
+  previewText,
+  previewRefusal,
+  PREVIEW_LIFETIME_MS,
+} from './preview';
 import {
   durableSlackMessage,
   makeSlackPlan,
   streamFinalization,
   supportedRenderer,
 } from './render';
-import { Previews, previewText, previewRefusal, PREVIEW_LIFETIME_MS } from './preview';
 import { SlackClient, SlackWriteError } from './slack';
 import { ServiceError } from './transport';
 import { ChannelClient } from './client';
@@ -36,6 +45,7 @@ const fallbackStreamErrors = new Set([
   'unknown_method',
   'method_not_supported_for_channel_type',
 ]);
+const MAX_FINALIZE_NEW_TASKS = 20;
 class YieldRun extends Error {}
 
 export function terminalSnapshot(run: ChannelRunView): boolean {
@@ -81,7 +91,13 @@ const activities: Record<ChannelRunActivity, string> = {
 /** What the status message says of a working run: what it does and, until it writes, for how long. */
 export function liveStatusText(run: ChannelRunView, stepMs: number): string {
   const activity = run.live?.activity;
-  const text = activity ? `:hourglass_flowing_sand: ${activities[activity]}` : workingText;
+  const activeTask =
+    activity === 'tools'
+      ? [...(run.live?.tasks ?? [])].reverse().find((task) => task.status === 'in_progress')
+      : undefined;
+  let text = workingText;
+  if (activeTask) text = `:hourglass_flowing_sand: Running ${formatTaskTitle(activeTask.name)}…`;
+  else if (activity) text = `:hourglass_flowing_sand: ${activities[activity]}`;
   const seconds = (Math.floor((run.snapshot?.elapsedMs ?? 0) / stepMs) * stepMs) / 1000;
   if (activity === 'writing' || !seconds) return text;
   const minutes = Math.floor(seconds / 60);
@@ -451,6 +467,10 @@ export class ChannelWorker {
       assertView(run, fence, this.config.CHANNEL_ID);
       if (grant && run.snapshot?.responseId && run.snapshot.responseId !== grant.responseId)
         throw new Error('Response projection changed');
+      if (run.tasks?.length) {
+        const stream = this.previews.stream(run.runId, Date.now());
+        if (stream) stream.terminalTasks = run.tasks;
+      }
       if (run.plan) break;
       run = await syncProgress(run);
       if (
@@ -571,7 +591,9 @@ export class ChannelWorker {
                 {
                   channel: inPlace.channel,
                   ts: inPlace.ts,
-                  text: inPlace.tail || undefined,
+                  ...(inPlace.chunks?.length
+                    ? { chunks: inPlace.chunks }
+                    : { text: inPlace.tail || undefined }),
                   blocks: inPlace.blocks?.length ? inPlace.blocks : undefined,
                   ...streamSession(run, bundle),
                 },
@@ -589,6 +611,11 @@ export class ChannelWorker {
                 const current = this.previews.stream(run.runId, Date.now());
                 if (current?.key === inPlace.key) current.closed = true;
               } else {
+                if (
+                  inPlace.chunks?.length &&
+                  (error.platform === 'invalid_arguments' || error.platform === 'invalid_arg_name')
+                )
+                  this.previews.refuseChunks(run.admission.actor.teamId, Date.now());
                 await this.stopPreview(run, bundle, signal);
               }
               result = await this.slack.deliverPart(token, { ...address(run), ...message }, signal);
@@ -689,6 +716,12 @@ export class ChannelWorker {
     const now = Date.now();
     const team = run.admission.actor.teamId;
     const token = bundle.credentials.botToken;
+    const taskMode =
+      settings.taskDisplayMode &&
+      settings.taskDisplayMode !== 'off' &&
+      !this.previews.chunksRefusedBy(team, now)
+        ? settings.taskDisplayMode
+        : undefined;
     const record = run.preview;
     if (record?.outcome === 'confirmed' && record.externalMessageKey) {
       const stream = this.previews.stream(run.runId, now);
@@ -698,31 +731,72 @@ export class ChannelWorker {
         return run;
       }
       const next = run.live ? previewText(run.live.text) : undefined;
+      const taskUpdates =
+        stream.taskDisplayMode && run.live?.tasks?.length
+          ? buildTaskChunks(
+              run.live.tasks,
+              stream.tasks ?? new Map(),
+              stream.taskDisplayMode,
+              stream.planAnnounced === true,
+            )
+          : undefined;
+      const textDelta =
+        next && (next.text.length > stream.shown.length || next.note)
+          ? next.text.slice(stream.shown.length) + (next.note ?? '')
+          : '';
       if (!writing(run) || now - stream.startedAt >= PREVIEW_LIFETIME_MS)
         await this.stopPreview(run, bundle, signal);
       else if (next && !next.text.startsWith(stream.shown)) {
         this.log.warn('preview_text_diverged');
         await this.stopPreview(run, bundle, signal);
       } else if (
-        next &&
         now - stream.lastWrite >= settings.intervalMs &&
-        (next.text.length > stream.shown.length || next.note) &&
+        (Boolean(taskUpdates?.chunks.length) || Boolean(textDelta)) &&
         this.previews.take(team, 'append', settings.appendsPerMinute, now)
       ) {
         check();
         try {
-          await this.slack.appendStream(
-            token,
-            {
-              channel: stream.channel,
-              ts: stream.ts,
-              text: next.text.slice(stream.shown.length) + (next.note ?? ''),
-            },
-            signal,
-          );
-          stream.shown = next.text;
+          if (taskUpdates?.chunks.length) {
+            const chunks: SlackStreamChunk[] = [...taskUpdates.chunks];
+            if (textDelta) chunks.push({ type: 'markdown_text', text: textDelta });
+            try {
+              await this.slack.appendStream(
+                token,
+                { channel: stream.channel, ts: stream.ts, chunks },
+                signal,
+              );
+              stream.tasks ??= new Map();
+              for (const item of taskUpdates.updates) {
+                stream.tasks.set(item.id, item.status);
+              }
+              if (taskUpdates.planAdded) stream.planAnnounced = true;
+            } catch (chunkError) {
+              if (
+                !(chunkError instanceof SlackWriteError) ||
+                (chunkError.platform !== 'invalid_arguments' &&
+                  chunkError.platform !== 'invalid_arg_name')
+              )
+                throw chunkError;
+              this.previews.refuseChunks(team, now);
+              stream.taskDisplayMode = undefined;
+              this.log.info('stream_task_chunks_unsupported', { reason: chunkError.platform });
+              if (!textDelta) return run;
+              await this.slack.appendStream(
+                token,
+                { channel: stream.channel, ts: stream.ts, text: textDelta },
+                signal,
+              );
+            }
+          } else {
+            await this.slack.appendStream(
+              token,
+              { channel: stream.channel, ts: stream.ts, text: textDelta },
+              signal,
+            );
+          }
+          if (next && textDelta) stream.shown = next.text;
           stream.lastWrite = now;
-          if (next.note) await this.stopPreview(run, bundle, signal);
+          if (next?.note) await this.stopPreview(run, bundle, signal);
         } catch (error) {
           if (error instanceof SlackWriteError && error.outcome === 'retryable') {
             this.previews.pause(team, error.retryAfterMs, now);
@@ -736,15 +810,20 @@ export class ChannelWorker {
       }
       return run;
     }
-    if (!writing(run) || !run.live?.text) return run;
+    const liveTasks = taskMode ? run.live?.tasks : undefined;
+    if (!writing(run) || (!run.live?.text && !liveTasks?.length)) return run;
     if (
       record &&
       (record.outcome !== 'retryable' || (record.retryAt ?? 0) > now || record.attempts >= 3)
     )
       return run;
-    const first = previewText(run.live.text);
+    const first = previewText(run.live?.text ?? '');
+    const initialTasks =
+      taskMode && liveTasks?.length
+        ? buildTaskChunks(liveTasks, new Map(), taskMode, false)
+        : undefined;
     if (
-      !first.text ||
+      (!first.text && !initialTasks?.chunks.length) ||
       this.previews.refusedBy(team, now) ||
       !this.previews.take(team, 'start', settings.startsPerMinute, now)
     )
@@ -770,40 +849,77 @@ export class ChannelWorker {
       return { ...begun, live: run.live };
     let receipt: Omit<ChannelRunPreview, 'rendererVersion'>;
     let started: { channel: string; ts: string } | undefined;
+    const useChunks = Boolean(taskMode && initialTasks?.chunks.length);
+    const sendsTaskModeParam = useChunks || taskMode === 'plan';
     check();
     try {
       const target = address(begun);
-      started = await this.slack.startStream(
-        token,
-        {
-          channel: target.channel,
-          threadTs: target.thread_ts,
-          teamId: team,
-          userId: run.admission.actor.externalUserId,
-          text: first.text + (first.note ?? ''),
-        },
-        signal,
-      );
+      if (useChunks && taskMode && initialTasks) {
+        const chunks: SlackStreamChunk[] = [...initialTasks.chunks];
+        if (first.text || first.note)
+          chunks.push({ type: 'markdown_text', text: first.text + (first.note ?? '') });
+        started = await this.slack.startStream(
+          token,
+          {
+            channel: target.channel,
+            threadTs: target.thread_ts,
+            teamId: team,
+            userId: run.admission.actor.externalUserId,
+            chunks,
+            taskDisplayMode: taskMode,
+          },
+          signal,
+        );
+      } else {
+        started = await this.slack.startStream(
+          token,
+          {
+            channel: target.channel,
+            threadTs: target.thread_ts,
+            teamId: team,
+            userId: run.admission.actor.externalUserId,
+            text: first.text + (first.note ?? ''),
+            ...(taskMode === 'plan' ? { taskDisplayMode: taskMode } : {}),
+          },
+          signal,
+        );
+      }
       receipt = {
         attempts,
         outcome: 'confirmed',
         externalMessageKey: `${started.channel}:${started.ts}`,
       };
     } catch (error) {
-      const failure = previewRefusal(error);
-      if (failure.kind === 'refused') {
-        this.previews.refuse(team, now);
-        this.log.info('stream_capability_refused', { reason: failure.reason });
-        receipt = { attempts, outcome: 'permanent_failure', errorCode: 'stream_refused' };
-      } else if (failure.kind === 'deferred') {
-        this.previews.pause(team, failure.retryAfterMs, now);
+      if (
+        sendsTaskModeParam &&
+        error instanceof SlackWriteError &&
+        (error.platform === 'invalid_arguments' || error.platform === 'invalid_arg_name')
+      ) {
+        // Workspace does not accept task_update/plan_update stream chunks yet; degrade to plain text.
+        this.previews.refuseChunks(team, now);
+        this.log.info('stream_task_chunks_unsupported', { reason: error.platform });
         receipt = {
           attempts,
           outcome: 'retryable',
-          errorCode: 'transport_retryable',
-          retryAt: now + failure.retryAfterMs,
+          errorCode: 'stream_chunks_unsupported',
+          retryAt: now,
         };
-      } else receipt = { attempts, outcome: 'unknown', errorCode: 'transport_uncertain' };
+      } else {
+        const failure = previewRefusal(error);
+        if (failure.kind === 'refused') {
+          this.previews.refuse(team, now);
+          this.log.info('stream_capability_refused', { reason: failure.reason });
+          receipt = { attempts, outcome: 'permanent_failure', errorCode: 'stream_refused' };
+        } else if (failure.kind === 'deferred') {
+          this.previews.pause(team, failure.retryAfterMs, now);
+          receipt = {
+            attempts,
+            outcome: 'retryable',
+            errorCode: 'transport_retryable',
+            retryAt: now + failure.retryAfterMs,
+          };
+        } else receipt = { attempts, outcome: 'unknown', errorCode: 'transport_uncertain' };
+      }
     }
     let settled: ChannelRunView;
     try {
@@ -821,6 +937,7 @@ export class ChannelWorker {
       throw error;
     }
     if (started && receipt.externalMessageKey) {
+      const sentTasks = new Map(initialTasks?.updates.map((u) => [u.id, u.status]) ?? []);
       this.previews.keep(run.runId, {
         key: receipt.externalMessageKey,
         channel: started.channel,
@@ -829,6 +946,13 @@ export class ChannelWorker {
         startedAt: now,
         lastWrite: now,
         closed: false,
+        ...(taskMode
+          ? {
+              taskDisplayMode: taskMode,
+              tasks: sentTasks,
+              planAnnounced: initialTasks?.planAdded ?? false,
+            }
+          : {}),
       });
       if (first.note) await this.stopPreview(settled, bundle, signal);
     }
@@ -846,6 +970,7 @@ export class ChannelWorker {
     channel: string;
     ts: string;
     tail: string;
+    chunks?: SlackStreamChunk[];
     blocks: ReturnType<typeof durableSlackMessage>['blocks'];
   } | null {
     const key = run.preview?.outcome === 'confirmed' ? run.preview.externalMessageKey : undefined;
@@ -871,12 +996,35 @@ export class ChannelWorker {
       return null;
     const finalized = streamFinalization(run, parts, stream.shown, renderer);
     if (!finalized) return null;
+    const closingTasks: SlackStreamChunk[] = [];
+    if (stream.taskDisplayMode && stream.terminalTasks?.length) {
+      const sent = stream.tasks ?? new Map<string, ChannelRunTaskStatus>();
+      const unseen = stream.terminalTasks.filter((task) => !sent.has(task.id));
+      const keptUnseen = new Set(unseen.slice(-MAX_FINALIZE_NEW_TASKS).map((task) => task.id));
+      const relevant = stream.terminalTasks.filter(
+        (task) => sent.has(task.id) || keptUnseen.has(task.id),
+      );
+      const terminal = buildTaskChunks(
+        relevant,
+        sent,
+        stream.taskDisplayMode,
+        stream.planAnnounced === true,
+      );
+      closingTasks.push(...terminal.chunks);
+    }
+    const chunks = closingTasks.length
+      ? [
+          ...closingTasks,
+          ...(finalized.tail ? [{ type: 'markdown_text' as const, text: finalized.tail }] : []),
+        ]
+      : undefined;
     return {
       operationId: part.operationId,
       key,
       channel: stream.channel,
       ts: stream.ts,
       tail: finalized.tail,
+      ...(chunks ? { chunks } : {}),
       blocks: finalized.blocks,
     };
   }

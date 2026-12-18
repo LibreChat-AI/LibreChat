@@ -130,6 +130,7 @@ describe('ChannelClient service boundary', () => {
       { mode: 'auto', intervalMs: 500 },
       {
         mode: 'auto',
+        taskDisplayMode: 'timeline',
         intervalMs: 500,
         appendsPerMinute: 60,
         startsPerMinute: 10,
@@ -140,6 +141,7 @@ describe('ChannelClient service boundary', () => {
       { mode: 'off', intervalMs: 1000, futureField: true },
       {
         mode: 'off',
+        taskDisplayMode: 'timeline',
         intervalMs: 1000,
         appendsPerMinute: 60,
         startsPerMinute: 10,
