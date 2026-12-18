@@ -767,6 +767,22 @@ describe('editing the text', () => {
     expect(publish).not.toHaveBeenCalled();
   });
 
+  it('shows why a save from the question failed, also when the page was shown', async () => {
+    start(3);
+    await frame(3);
+    await edit('<h1>Mine</h1>');
+    await userEvent.click(screen.getByRole('button', { name: 'Preview' }));
+    publish.mockRejectedValue(conflict(4, 'b'));
+    await userEvent.click(screen.getByRole('button', { name: 'Close artifact' }));
+    const asked = await screen.findByRole('dialog', { name: 'Leave without saving?' });
+    await userEvent.click(within(asked).getByRole('button', { name: 'Save and leave' }));
+    expect(
+      await screen.findByText(/Version 4 was published in the meantime and changed index.html/),
+    ).toBeInTheDocument();
+    expect(await screen.findByLabelText('Text of index.html')).toHaveValue('<h1>Mine</h1>');
+    expect(onClose).not.toHaveBeenCalled();
+  });
+
   it('publishes an edit of an older version on top of the newest one', async () => {
     start(2);
     await frame(2);
@@ -787,7 +803,7 @@ describe('editing the text', () => {
     publish.mockRejectedValueOnce(conflict(4, ''));
     await userEvent.click(screen.getByRole('button', { name: 'Save' }));
     expect(await screen.findByText(/It changed none of your files/)).toBeInTheDocument();
-    expect(screen.getByLabelText('Text of index.html')).toHaveValue('<h1>Mine</h1>');
+    expect(await screen.findByLabelText('Text of index.html')).toHaveValue('<h1>Mine</h1>');
     await userEvent.click(screen.getByRole('button', { name: 'Save on top of version 4' }));
     expect(publish).toHaveBeenLastCalledWith('one', {
       baseVersion: 4,

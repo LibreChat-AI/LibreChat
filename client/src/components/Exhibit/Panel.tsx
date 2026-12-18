@@ -167,7 +167,7 @@ export default function Panel({
   const url = artifactUrl(artifactId, shown === newest ? undefined : shown);
   return (
     <>
-      <Leaving edit={edit} />
+      <Leaving edit={edit} onFailed={() => setCode(true)} />
       <Viewer
         kind={known?.kind ?? kind}
         title={known?.title ?? title}

@@ -14,7 +14,7 @@ type Target = { go: () => void; cancel?: () => void };
  * Asks before unsaved edits are dropped: by leaving the page or the chat, by closing the panel, by
  * showing another version, or by reloading, which the browser asks about itself.
  */
-export default function Leaving({ edit }: { edit: Edit }) {
+export default function Leaving({ edit, onFailed }: { edit: Edit; onFailed: () => void }) {
   const localize = useLocalize();
   const isUnsaved = edit.changed.length > 0;
   const [target, setTarget] = useState<Target | null>(null);
@@ -40,8 +40,15 @@ export default function Leaving({ edit }: { edit: Edit }) {
         }}
         onSave={() => {
           setTarget(null);
-          /** A save that did not land keeps the person here, where the editor says why. */
-          void edit.save('').then((isSaved) => (isSaved ? target?.go() : target?.cancel?.()));
+          /** A save that did not land keeps the person here, and `onFailed` shows the editor saying why. */
+          void edit.save('').then((isSaved) => {
+            if (isSaved) {
+              target?.go();
+              return;
+            }
+            target?.cancel?.();
+            onFailed();
+          });
         }}
       />
     </>
