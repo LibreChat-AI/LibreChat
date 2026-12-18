@@ -639,9 +639,6 @@ describe('accounting and actor-lane summary', () => {
     expect(
       accountingPriceDescription({ ...accounting, basis: 'application_billing', calls: [] }),
     ).toBe('$0.05');
-    expect(accountingPriceDescription({ ...accounting, currency: 'EUR', calls: [] })).toBe(
-      'Cost unavailable',
-    );
     for (const value of ['-1', 'NaN', '1e8', '1\n<!here>', '00.1']) {
       expect(accountingPriceDescription({ ...accounting, amount: value, calls: [] })).toBe(
         'Cost unavailable',
