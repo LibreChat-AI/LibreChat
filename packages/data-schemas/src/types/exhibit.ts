@@ -8,8 +8,11 @@ import type { Types } from 'mongoose';
  */
 export type ArtifactKind = 'html' | 'react' | 'document' | 'diagram';
 
-/** Who can see an artifact, as the widest kind of grant on it. Names and numbers stay out of it. */
-export type ArtifactAudience = 'owner' | 'users' | 'groups' | 'everyone';
+/**
+ * Who can see an artifact, as the widest kind of grant on it. Names and numbers stay out of it.
+ * `link`: a public link follows the newest version, so anyone who has it sees a change at once.
+ */
+export type ArtifactAudience = 'owner' | 'users' | 'groups' | 'everyone' | 'link';
 
 export interface IArtifact {
   /** Public id. Version and blob rows reference it so they can be read in parallel with the row. */

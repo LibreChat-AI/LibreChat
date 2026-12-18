@@ -2,17 +2,27 @@ import { useEffect, useId, useRef, useState } from 'react';
 import * as Ariakit from '@ariakit/react';
 import { PermissionBits, ResourceType } from 'librechat-data-provider';
 import { Button, DropdownPopup, useToastContext } from '@librechat/client';
-import { Archive, ArchiveRestore, Ellipsis, Link, Pencil, Share2, Trash2 } from 'lucide-react';
+import {
+  Link,
+  Trash2,
+  Share2,
+  Pencil,
+  Archive,
+  Unlink,
+  Ellipsis,
+  ArchiveRestore,
+} from 'lucide-react';
 import type { TArtifact } from 'librechat-data-provider';
 import type { ButtonHTMLAttributes } from 'react';
 import type { MenuItemProps } from '~/common';
 import { useArchiveArtifactMutation } from '~/data-provider/Exhibits';
 import useCopyToClipboard from '~/hooks/Messages/useCopyToClipboard';
 import useShareScopes from '~/hooks/Sharing/useShareScopes';
+import { usePublicLinksOffered } from '../public/offer';
 import useLocalize from '~/hooks/useLocalize';
 import { artifactUrl } from '../links';
 
-export type Dialog = 'edit' | 'share' | 'delete';
+export type Dialog = 'edit' | 'share' | 'delete' | 'unlink';
 
 /**
  * What a person can do with an artifact without opening it. The server decides about each of them
@@ -46,6 +56,9 @@ export default function Menu({
   const isArchived = artifact.archivedAt != null;
   const can = (bit: PermissionBits): boolean => (permissions & bit) !== 0;
   const mayRemove = managed || artifact.managed === true || can(PermissionBits.DELETE);
+  /** Whoever may share it ends the link in the share dialog. A manager who may not has this. */
+  const mayUnlink =
+    usePublicLinksOffered() && (managed || artifact.managed === true) && !can(PermissionBits.SHARE);
 
   /** The menu stays below its dialog, so that the focus has a place to return to. */
   const asks = (next: Dialog): Partial<MenuItemProps> => ({
@@ -103,6 +116,12 @@ export default function Menu({
       label: localize(isArchived ? 'com_ui_unarchive' : 'com_ui_archive'),
       icon: isArchived ? <ArchiveRestore aria-hidden="true" /> : <Archive aria-hidden="true" />,
       onClick: () => void archive(),
+    },
+    {
+      show: mayUnlink,
+      label: localize('com_ui_exhibit_public_withdraw'),
+      icon: <Unlink aria-hidden="true" />,
+      ...asks('unlink'),
     },
     {
       show: mayRemove,

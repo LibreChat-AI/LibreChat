@@ -7,6 +7,7 @@ import { act, cleanup, render, screen, waitFor, within } from '@testing-library/
 import type { TArtifactEntry, TArtifactListParams } from 'librechat-data-provider';
 import type { AxiosResponse } from 'axios';
 import { WorkspaceContext } from '~/components/Workspace/presentation';
+import { PublicLinksContext } from '../../public/offer';
 import Library from '../Library';
 import Gate from '../Gate';
 
@@ -18,6 +19,7 @@ jest.mock('librechat-data-provider', () => {
     updateArtifact: jest.fn(),
     deleteArtifact: jest.fn(),
     archiveArtifact: jest.fn(),
+    withdrawArtifactLink: jest.fn(),
   };
   return { ...actual, dataService: { ...actual.dataService, ...replaced } };
 });
@@ -40,7 +42,7 @@ jest.mock('~/hooks/Sharing/useShareScopes', () => ({
   __esModule: true,
   default: () => ({ canShare: mockCanShare }),
 }));
-let mockAccess: { loaded: boolean; canUse: boolean };
+let mockAccess: { loaded: boolean; canUse: boolean; publicLinks: boolean };
 jest.mock('../access', () => ({ __esModule: true, default: () => mockAccess }));
 jest.mock('~/components/Workspace/Shell', () => ({
   __esModule: true,
@@ -61,6 +63,7 @@ const listed = jest.mocked(dataService.listArtifacts);
 const updated = jest.mocked(dataService.updateArtifact);
 const deleted = jest.mocked(dataService.deleteArtifact);
 const archived = jest.mocked(dataService.archiveArtifact);
+const unlinked = jest.mocked(dataService.withdrawArtifactLink);
 
 const { VIEW, EDIT, DELETE, SHARE } = PermissionBits;
 const OWNER = VIEW | EDIT | DELETE | SHARE;
@@ -122,7 +125,7 @@ const asked = (): TArtifactListParams | undefined => listed.mock.lastCall?.[0];
 beforeEach(() => {
   jest.clearAllMocks();
   mockCanShare = true;
-  mockAccess = { loaded: true, canUse: true };
+  mockAccess = { loaded: true, canUse: true, publicLinks: false };
   listed.mockResolvedValue({ data: [entry('Garden')], nextCursor: null });
 });
 
@@ -240,6 +243,35 @@ it('offers only what the person may do', async () => {
   expect(await names('Seen')).toEqual(['Copy link']);
   expect(await names('Edited')).toEqual(['Copy link', 'Edit details']);
   expect(await names('Managed')).toEqual(['Copy link', 'Archive', 'Delete']);
+});
+
+it('lets a manager withdraw a public link they may not see, where links are offered', async () => {
+  const data = [entry('Owned'), entry('Managed', { permissions: VIEW, managed: true })];
+  listed.mockResolvedValue({ data, nextCursor: null });
+  unlinked.mockResolvedValue({ withdrawn: true });
+  const offered = (
+    <PublicLinksContext.Provider value={true}>
+      <Library />
+    </PublicLinksContext.Provider>
+  );
+  open('/workspace/artifacts?tab=shared', offered);
+  await userEvent.click(await screen.findByRole('button', { name: 'Options for Owned' }));
+  /** Whoever may share it has the link in the share dialog. */
+  expect(screen.queryByRole('menuitem', { name: 'Withdraw link' })).not.toBeInTheDocument();
+  await userEvent.keyboard('{Escape}');
+  await waitFor(() => expect(screen.queryAllByRole('menuitem')).toHaveLength(0));
+  await choose('Managed', 'Withdraw link');
+  const asked = await screen.findByRole('alertdialog', {
+    name: 'Withdraw the public link of Managed?',
+  });
+  expect(unlinked).not.toHaveBeenCalled();
+  await userEvent.click(within(asked).getByRole('button', { name: 'Withdraw' }));
+  await waitFor(() => expect(unlinked).toHaveBeenCalledWith('Managed'));
+  expect(mockToast).toHaveBeenCalledWith({
+    status: 'success',
+    message: 'The public link of Managed was withdrawn.',
+  });
+  expect(screen.queryByText(/share\/artifact/)).not.toBeInTheDocument();
 });
 
 it('does not offer sharing to a role that cannot share', async () => {
@@ -361,11 +393,11 @@ it('deletes only after asking, and stays with the person when that fails', async
 });
 
 it('sends a person without access to a new chat, and asks for nothing', async () => {
-  mockAccess = { loaded: false, canUse: false };
+  mockAccess = { loaded: false, canUse: false, publicLinks: false };
   open(undefined, <Gate />);
   expect(address).toBe('/workspace/artifacts');
   cleanup();
-  mockAccess = { loaded: true, canUse: false };
+  mockAccess = { loaded: true, canUse: false, publicLinks: false };
   await act(async () => void open(undefined, <Gate />));
   expect(address).toBe('/c/new');
   expect(listed).not.toHaveBeenCalled();

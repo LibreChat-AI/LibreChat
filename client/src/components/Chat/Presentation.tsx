@@ -31,6 +31,7 @@ import useArtifactsLiveReply from '~/hooks/Artifacts/useArtifactsLiveReply';
 import DragDropWrapper from '~/components/Chat/Input/Files/DragDropWrapper';
 import UndockedArtifacts from '~/components/Artifacts/UndockedArtifacts';
 import { useLatestMessageId } from '~/hooks/Messages/useLatestMessage';
+import { PublicLinksContext } from '~/components/Exhibit/public/offer';
 import { appSideChatHost } from '~/Providers/SideChatHostContext';
 import { artifactsUndocked } from '~/components/Artifacts/state';
 import { EditorProvider, ArtifactsProvider } from '~/Providers';
@@ -349,14 +350,16 @@ export default function Presentation({
     return (
       exhibit && (
         <Suspense fallback={null}>
-          <ExhibitPanel
-            key={exhibit.artifactId}
-            {...exhibit}
-            onShow={showExhibitVersion}
-            onClose={closeExhibit}
-            onAsk={hasAgent ? askAgent : undefined}
-            fileLimit={startupConfig?.exhibitsFileSizeLimit}
-          />
+          <PublicLinksContext.Provider value={startupConfig?.exhibitsPublicLinks === true}>
+            <ExhibitPanel
+              key={exhibit.artifactId}
+              {...exhibit}
+              onShow={showExhibitVersion}
+              onClose={closeExhibit}
+              onAsk={hasAgent ? askAgent : undefined}
+              fileLimit={startupConfig?.exhibitsFileSizeLimit}
+            />
+          </PublicLinksContext.Provider>
         </Suspense>
       )
     );

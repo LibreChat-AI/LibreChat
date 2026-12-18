@@ -6,8 +6,15 @@ import { AuthContext } from '~/hooks/AuthContext';
 
 export const LIBRARY_PATH = '/workspace/artifacts';
 
-/** Whether this person has an artifact library. Nothing is allowed until both answers are there. */
-export default function useLibraryAccess(): { loaded: boolean; canUse: boolean } {
+/**
+ * Whether this person has an artifact library. Nothing is allowed until both answers are there.
+ * `publicLinks`: the server offers public links; the role decides whether this person makes one.
+ */
+export default function useLibraryAccess(): {
+  loaded: boolean;
+  canUse: boolean;
+  publicLinks: boolean;
+} {
   const auth = useContext(AuthContext);
   const { data: startup } = useGetStartupConfig();
   const mayUse = useHasAccess({
@@ -19,5 +26,6 @@ export default function useLibraryAccess(): { loaded: boolean; canUse: boolean }
   return {
     loaded: isRoleKnown && startup !== undefined,
     canUse: mayUse && startup?.exhibitsEnabled === true,
+    publicLinks: startup?.exhibitsPublicLinks === true,
   };
 }

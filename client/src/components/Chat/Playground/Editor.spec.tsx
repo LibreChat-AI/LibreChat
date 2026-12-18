@@ -2,10 +2,7 @@ import { NAV_CLEARANCE } from '@librechat/chat/components';
 import { fireEvent, render, screen } from '@testing-library/react';
 import Editor from './Editor';
 
-jest.mock('@librechat/client', () => ({
-  ...jest.requireActual('@librechat/client'),
-  useLocalize: () => (key: string) => key,
-}));
+jest.mock('~/hooks', () => ({ useLocalize: () => (key: string) => key }));
 
 const props = {
   draft: { role: 'user' as const, text: 'Walk north' },

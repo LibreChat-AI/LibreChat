@@ -89,6 +89,43 @@ export type TArtifactVersionRef = number | 'live';
 /** Where a version can be seen. Whoever has `url` can read that version until it expires. */
 export type TArtifactAddress = TArtifactDetail & { url: string; expiresAt: string };
 
+/** The public link of an artifact, as people who may share it see it. */
+export type TArtifactLink = {
+  /** The secret part of the address `/share/artifact/:linkId`. */
+  linkId: string;
+  /** Names this state of the link; sent back with a change. */
+  revision: number;
+  /** Null when it follows the newest version. */
+  version: number | null;
+  /** Null when it has no end. */
+  expiresAt: string | null;
+  createdAt: string;
+};
+
+/** Null: the artifact has no public link. */
+export type TArtifactLinkState = { link: TArtifactLink | null };
+
+export type TSaveArtifactLink = {
+  /** The link on the person's screen, or null when there was none. */
+  seen: Pick<TArtifactLink, 'linkId' | 'revision'> | null;
+  /** Null to follow the newest version. */
+  version: number | null;
+  /** Days from now, or null for no end. Left out, the end stays as it is. */
+  days?: number | null;
+  /** Gives the artifact another address. The old one stops working. */
+  replace?: boolean;
+};
+
+/** What a public link shows a visitor. Nothing names a person, a tenant or the artifact's id. */
+export type TPublicArtifact = {
+  title: string;
+  kind: TArtifactKind;
+  /** The signed address of the content, on the artifact host. */
+  url: string;
+  /** When that address ends; ask again before. */
+  expiresAt: string;
+};
+
 /**
  * What was found out when a version was displayed. The page writes it itself, so its texts are as
  * untrusted as the artifact.
@@ -173,6 +210,10 @@ export type TArtifactErrorCode =
   | 'view_unavailable'
   | 'report_too_large'
   | 'too_many_reports'
+  | 'links_disabled'
+  | 'link_conflict'
+  | 'invalid_end'
+  | 'too_many_links'
   | 'server_error';
 
 export type TArtifactError = {
@@ -182,5 +223,9 @@ export type TArtifactError = {
     path?: string;
     /** Set on conflicts: the state to start over from. */
     current?: TArtifactView;
+    /** Set on `link_conflict`: the link as it is now, or null when it was withdrawn. */
+    link?: TArtifactLink | null;
+    /** Set on `invalid_end`: the most days a link may last. */
+    maxDays?: number;
   };
 };

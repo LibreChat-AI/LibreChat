@@ -6,7 +6,7 @@ import type { TAuthContext } from '~/common';
 import { AuthContext } from '~/hooks/AuthContext';
 import useLibraryAccess from '../access';
 
-let mockStartup: { exhibitsEnabled?: boolean } | undefined;
+let mockStartup: { exhibitsEnabled?: boolean; exhibitsPublicLinks?: boolean } | undefined;
 jest.mock('~/data-provider', () => ({ useGetStartupConfig: () => ({ data: mockStartup }) }));
 
 const user: TUser = {
@@ -50,15 +50,20 @@ const read = (use: boolean | null) => {
 
 it('needs the role and a server that has the library', () => {
   mockStartup = { exhibitsEnabled: true };
-  expect(read(true)).toEqual({ loaded: true, canUse: true });
-  expect(read(false)).toEqual({ loaded: true, canUse: false });
+  expect(read(true)).toEqual({ loaded: true, canUse: true, publicLinks: false });
+  expect(read(false)).toEqual({ loaded: true, canUse: false, publicLinks: false });
   mockStartup = {};
-  expect(read(true)).toEqual({ loaded: true, canUse: false });
+  expect(read(true)).toEqual({ loaded: true, canUse: false, publicLinks: false });
 });
 
 it('waits for both answers', () => {
   mockStartup = undefined;
-  expect(read(true)).toEqual({ loaded: false, canUse: false });
+  expect(read(true)).toEqual({ loaded: false, canUse: false, publicLinks: false });
   mockStartup = { exhibitsEnabled: true };
-  expect(read(null)).toEqual({ loaded: false, canUse: false });
+  expect(read(null)).toEqual({ loaded: false, canUse: false, publicLinks: false });
+});
+
+it('says whether the server offers public links', () => {
+  mockStartup = { exhibitsEnabled: true, exhibitsPublicLinks: true };
+  expect(read(true)).toEqual({ loaded: true, canUse: true, publicLinks: true });
 });

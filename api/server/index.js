@@ -98,6 +98,7 @@ const {
   reportEndpointOverrides,
   getAgentCheckpointer,
   parseTrustedProxyHops,
+  publicPageHeaders,
 } = require('@librechat/api');
 const { connectDb, indexSync } = require('~/db');
 const {
@@ -501,6 +502,7 @@ const startServer = async () => {
   app.use('/api/agents/chat', agentStartupIngressMiddleware);
   app.use(metricsMiddleware);
   app.use(noIndex);
+  app.use('/share/artifact', publicPageHeaders);
   /** Signed provider deliveries: before every body parser, since the signature covers the raw body. */
   app.use('/api/agents/events/in', routes.ingress);
   app.use(excludeRumBodyParser(express.json({ limit: '3mb' })));
@@ -608,6 +610,8 @@ const startServer = async () => {
     }),
     routes.staticRoute,
   );
+  /** Before `/api/share`, whose `/:shareId` routes would otherwise read `artifact` as a chat link. */
+  app.use('/api/share/artifact', routes.artifactShare);
   app.use('/api/share', preAuthTenantMiddleware, routes.share);
   app.use('/api/roles', routes.roles);
   app.use('/api/agents/chat', rejectChatStartsUntilReady);

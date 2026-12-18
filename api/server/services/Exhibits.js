@@ -6,6 +6,9 @@ const {
   createArtifactSweeper,
   createArtifactHandlers,
   createPublicAccess,
+  createPublicLinks,
+  createLinkHandlers,
+  createPublicLinkAuditor,
   createViewLinks,
   createDraftChecker,
   draftWorkerPath,
@@ -42,10 +45,12 @@ const artifactService = createArtifactService({
   check,
 });
 
+const views = createViewLinks(process.env);
+
 const artifactHandlers = createArtifactHandlers({
   logger,
   service: artifactService,
-  links: createViewLinks(process.env),
+  links: views,
 });
 
 /** What the artifact tools of agents are built from. Starts no process before the first check. */
@@ -63,6 +68,14 @@ const openPublicLink = createPublicAccess({
   env: process.env,
 });
 
+const linkHandlers = createLinkHandlers({
+  views,
+  logger,
+  openLink: openPublicLink,
+  audit: createPublicLinkAuditor(db.recordAuditEntry),
+  links: createPublicLinks({ db, check, logger, env: process.env }),
+});
+
 const mountArtifactOrigin = createArtifactMount({
   db,
   check,
@@ -75,4 +88,10 @@ const mountArtifactOrigin = createArtifactMount({
   loadConfig: () => getAppConfig({ baseOnly: true }),
 });
 
-module.exports = { startArtifactSweep, artifactHandlers, artifactTools, mountArtifactOrigin };
+module.exports = {
+  startArtifactSweep,
+  artifactHandlers,
+  linkHandlers,
+  artifactTools,
+  mountArtifactOrigin,
+};

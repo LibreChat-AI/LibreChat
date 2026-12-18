@@ -5,6 +5,7 @@ export * from './service';
 export * from './origin';
 export * from './origin/mount';
 export * from './public';
+export * from './links';
 export { createArtifactReportLimiter } from './report';
 export * from './store';
 export * from './sweep';

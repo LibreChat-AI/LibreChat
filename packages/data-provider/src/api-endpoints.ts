@@ -741,6 +741,9 @@ export const artifacts = (params: TArtifactListParams = {}) =>
   `${BASE_URL}/api/artifacts${buildQuery({ ...params })}`;
 export const artifact = (id: string) => `${artifacts()}/${encodeURIComponent(id)}`;
 export const artifactArchive = (id: string) => `${artifact(id)}/archive`;
+export const artifactLink = (id: string) => `${artifact(id)}/link`;
+export const publicArtifact = (linkId: string) =>
+  `${BASE_URL}/api/share/artifact/${encodeURIComponent(linkId)}`;
 export const artifactVersions = (id: string, params: TArtifactVersionListParams = {}) =>
   `${artifact(id)}/versions${buildQuery({ ...params })}`;
 export const artifactVersion = (id: string, version: TArtifactVersionRef) =>
