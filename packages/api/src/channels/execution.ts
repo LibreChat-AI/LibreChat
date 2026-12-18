@@ -1,6 +1,9 @@
-import type { ChannelRunSnapshot } from 'librechat-data-provider';
 import type { ChannelRunRecord } from '@librechat/data-schemas';
-import type { createChannelResponseProjection, createChannelResponseRetirement } from './responses';
+import type {
+  ChannelResponseProjection,
+  createChannelResponseProjection,
+  createChannelResponseRetirement,
+} from './responses';
 import { ChannelExecutionError } from './errors';
 
 export { ChannelExecutionError } from './errors';
@@ -32,9 +35,7 @@ export function createChannelExecutionAdapter(deps: ChannelExecutionDependencies
         throw new ChannelExecutionError('execution_identity_changed');
       return deps.responseRetirement(run);
     },
-    async advance(
-      run: ChannelRunRecord,
-    ): Promise<{ snapshot: ChannelRunSnapshot; generationCreatedAt?: number }> {
+    async advance(run: ChannelRunRecord): Promise<ChannelResponseProjection> {
       if (run.execution?.protocol !== 'responses' || !run.execution.responseId)
         throw new ChannelExecutionError('execution_not_prepared');
       return deps.responseProjection(run);

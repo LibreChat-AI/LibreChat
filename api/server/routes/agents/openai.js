@@ -20,11 +20,14 @@
  */
 const express = require('express');
 const {
+  keyRunContext,
   reportLocatorTraversalFailure,
   createAgentEventBindingHandlers,
   createAgentTriggerIngressHandlers,
   createMessageFilterPii,
+  createRemoteModeration,
   admitChatCompletionOutputProtection,
+  createStoredChatReader,
 } = require('@librechat/api');
 const {
   OpenAIChatCompletionController,
@@ -33,7 +36,9 @@ const {
 } = require('~/server/controllers/agents/openai');
 const {
   checkBan,
+  agentRunLimiters,
   configMiddleware,
+  agentRunConcurrency,
   agentEventUserLimiter,
   requireTermsAcceptance,
 } = require('~/server/middleware');
@@ -70,6 +75,7 @@ router.use(checkBan);
 router.use(requireTermsAcceptance);
 router.use(configMiddleware);
 router.use(checkRemoteAgentsFeature);
+router.use(keyRunContext);
 
 /**
  * @route POST /v1/events/bindings
@@ -130,10 +136,17 @@ router.get('/events/:id', eventHandlers.getEvent);
  */
 router.post(
   '/chat/completions',
+  ...agentRunLimiters,
   admitChatCompletionOutputProtection,
   checkAgentPermission,
-  OpenAIChatCompletionController,
+  createRemoteModeration('chat.completions', process.env),
+  agentRunConcurrency.admit,
+  agentRunConcurrency.run(OpenAIChatCompletionController),
 );
+
+const storedChat = { getMessages: db.getMessages, getConvo: db.getConvo };
+router.get('/chat/completions/:id', createStoredChatReader(storedChat));
+router.get('/chat/completions/:id/messages', createStoredChatReader(storedChat, true));
 
 /**
  * @route GET /v1/models

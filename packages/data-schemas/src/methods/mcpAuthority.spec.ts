@@ -1243,12 +1243,142 @@ describe('MCP authority proofs', () => {
     await expect(assertCurrent(proof)).rejects.toEqual(expectReason(reason));
   });
 
-  test('rejects targeted Agent linkage revocation when Agent access was the only path', async () => {
-    const agentObjectId = new mongoose.Types.ObjectId();
+  test('accepts a server grant on the caller role when the base role is also present', async () => {
     await inTenant(async () => {
       await models.AclEntry.deleteMany({
         resourceType: ResourceType.MCPSERVER,
         resourceId: serverId,
+      });
+      await models.AclEntry.create({
+        principalType: PrincipalType.ROLE,
+        principalId: USER_ROLE,
+        principalModel: PrincipalModel.ROLE,
+        resourceType: ResourceType.MCPSERVER,
+        resourceId: serverId,
+        permBits: PermissionBits.VIEW,
+        grantedBy: userId,
+      });
+    });
+    const proof = await resolve();
+    expect(proof.servers[0]).toMatchObject({ directAccess: true });
+    await expect(assertCurrent(proof)).resolves.toBeUndefined();
+  });
+
+  test('accepts a group server grant when the caller belongs to multiple groups', async () => {
+    await inTenant(async () => {
+      await models.AclEntry.deleteMany({
+        resourceType: ResourceType.MCPSERVER,
+        resourceId: serverId,
+      });
+      await models.Group.create({
+        name: 'Second MCP group',
+        source: 'entra',
+        idOnTheSource: 'source-group-2',
+        memberIds: ['source-user-1'],
+      });
+      await models.AclEntry.create({
+        principalType: PrincipalType.GROUP,
+        principalId: groupId,
+        principalModel: PrincipalModel.GROUP,
+        resourceType: ResourceType.MCPSERVER,
+        resourceId: serverId,
+        permBits: PermissionBits.VIEW,
+        grantedBy: userId,
+      });
+    });
+    const proof = await resolve();
+    expect(proof.servers[0]).toMatchObject({ directAccess: true });
+    await expect(assertCurrent(proof)).resolves.toBeUndefined();
+  });
+
+  test('accepts a public-only server grant', async () => {
+    await inTenant(async () => {
+      await models.AclEntry.deleteMany({
+        resourceType: ResourceType.MCPSERVER,
+        resourceId: serverId,
+      });
+      await models.AclEntry.create({
+        principalType: PrincipalType.PUBLIC,
+        resourceType: ResourceType.MCPSERVER,
+        resourceId: serverId,
+        permBits: PermissionBits.VIEW,
+        grantedBy: userId,
+      });
+    });
+    const proof = await resolve();
+    expect(proof.servers[0]).toMatchObject({ directAccess: true });
+    await expect(assertCurrent(proof)).resolves.toBeUndefined();
+  });
+
+  test('accepts a public agent whose author still has server access', async () => {
+    const author = new mongoose.Types.ObjectId();
+    const agent = new mongoose.Types.ObjectId();
+    await inTenant(async () => {
+      await models.AclEntry.deleteMany({
+        resourceType: ResourceType.MCPSERVER,
+        resourceId: serverId,
+      });
+      await models.User.create({
+        _id: author,
+        email: 'public-agent-author@example.com',
+        role: USER_ROLE,
+        provider: 'local',
+      });
+      await models.AclEntry.create([
+        {
+          principalType: PrincipalType.USER,
+          principalId: author,
+          principalModel: PrincipalModel.USER,
+          resourceType: ResourceType.MCPSERVER,
+          resourceId: serverId,
+          permBits: PermissionBits.VIEW,
+          grantedBy: userId,
+        },
+        {
+          principalType: PrincipalType.PUBLIC,
+          resourceType: ResourceType.AGENT,
+          resourceId: agent,
+          permBits: PermissionBits.VIEW,
+          grantedBy: userId,
+        },
+      ]);
+      await models.Agent.create({
+        _id: agent,
+        id: 'public-proof-agent',
+        provider: 'openAI',
+        model: 'test-model',
+        author,
+        mcpServerNames: [SERVER_NAME],
+        mcpServerGrants: [{ name: SERVER_NAME, source: 'user', dbId: serverId.toHexString() }],
+      });
+    });
+    const proof = await resolve();
+    expect(proof.servers[0]).toMatchObject({ directAccess: false, agentAccess: true });
+    await expect(assertCurrent(proof)).resolves.toBeUndefined();
+  });
+
+  test('rejects targeted Agent linkage revocation when Agent access was the only path', async () => {
+    const agentObjectId = new mongoose.Types.ObjectId();
+    const authorId = new mongoose.Types.ObjectId();
+    await inTenant(async () => {
+      await models.AclEntry.deleteMany({
+        resourceType: ResourceType.MCPSERVER,
+        resourceId: serverId,
+      });
+      await models.User.create({
+        _id: authorId,
+        email: 'agent-author@example.com',
+        role: USER_ROLE,
+        provider: 'local',
+      });
+      await models.AclEntry.create({
+        principalType: PrincipalType.USER,
+        principalId: authorId,
+        principalModel: PrincipalModel.USER,
+        resourceType: ResourceType.MCPSERVER,
+        resourceId: serverId,
+        permBits: PermissionBits.VIEW,
+        grantedBy: userId,
       });
       await models.Agent.create({
         _id: agentObjectId,
@@ -1256,8 +1386,9 @@ describe('MCP authority proofs', () => {
         name: 'MCP agent',
         provider: 'openAI',
         model: 'test-model',
-        author: userId,
+        author: authorId,
         mcpServerNames: [SERVER_NAME],
+        mcpServerGrants: [{ name: SERVER_NAME, source: 'user', dbId: serverId.toHexString() }],
       });
       await models.AclEntry.create({
         principalType: PrincipalType.USER,
@@ -1278,6 +1409,62 @@ describe('MCP authority proofs', () => {
       ),
     );
 
+    await expect(assertCurrent(proof)).rejects.toEqual(expectReason('access_revoked'));
+  });
+
+  test('rejects agent access when its author loses server VIEW', async () => {
+    const author = new mongoose.Types.ObjectId();
+    const agent = new mongoose.Types.ObjectId();
+    await inTenant(async () => {
+      await models.AclEntry.deleteMany({
+        resourceType: ResourceType.MCPSERVER,
+        resourceId: serverId,
+      });
+      await models.User.create({
+        _id: author,
+        email: 'revoked-author@example.com',
+        role: USER_ROLE,
+        provider: 'local',
+      });
+      await models.AclEntry.create([
+        {
+          principalType: PrincipalType.USER,
+          principalModel: PrincipalModel.USER,
+          principalId: author,
+          resourceType: ResourceType.MCPSERVER,
+          resourceId: serverId,
+          permBits: PermissionBits.VIEW,
+          grantedBy: userId,
+        },
+        {
+          principalType: PrincipalType.USER,
+          principalModel: PrincipalModel.USER,
+          principalId: userId,
+          resourceType: ResourceType.AGENT,
+          resourceId: agent,
+          permBits: PermissionBits.VIEW,
+          grantedBy: userId,
+        },
+      ]);
+      await models.Agent.create({
+        _id: agent,
+        id: 'revocable-proof-agent',
+        provider: 'openAI',
+        model: 'test-model',
+        author,
+        mcpServerNames: [SERVER_NAME],
+        mcpServerGrants: [{ name: SERVER_NAME, source: 'user', dbId: serverId.toHexString() }],
+      });
+    });
+    const proof = await resolve();
+    expect(proof.servers[0]).toMatchObject({ directAccess: false, agentAccess: true });
+    await inTenant(() =>
+      models.AclEntry.deleteMany({
+        resourceType: ResourceType.MCPSERVER,
+        resourceId: serverId,
+        principalId: author,
+      }).then(() => undefined),
+    );
     await expect(assertCurrent(proof)).rejects.toEqual(expectReason('access_revoked'));
   });
 

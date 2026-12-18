@@ -1,7 +1,6 @@
 import React, { Profiler, useMemo, useState } from 'react';
 import { filesFamily, isSubmittingFamily, resetSubmitting } from '@librechat/chat/react';
 import '@testing-library/jest-dom';
-import axios from 'axios';
 import { DndProvider } from 'react-dnd';
 import { useForm } from 'react-hook-form';
 import { getDefaultStore, useAtom } from 'jotai';
@@ -25,6 +24,7 @@ import type { TranslationKeys } from '~/hooks/useLocalize';
 import { createMessageCache } from '~/Providers/ChatHostContext';
 import { getDraft, getPendingDraftId, setDraft } from '~/utils';
 import { ChatContext, ChatFormProvider } from '~/Providers';
+import { startupConfig, stubRequests } from 'test/requests';
 import { TargetContext } from '~/Providers/TargetContext';
 import { AuthContextProvider } from '~/hooks/AuthContext';
 import { SteerHostTestProvider } from 'test/steerHost';
@@ -32,21 +32,7 @@ import { startupConfigKey } from '~/data-provider';
 import ChatForm from '../ChatForm';
 import store from '~/store';
 
-const startupConfig = { interface: { contextUsage: true }, modelSpecs: { list: [] } };
-const originalAdapter = axios.defaults.adapter;
-
-beforeEach(() => {
-  axios.defaults.adapter = async (config) => {
-    if (config.url === '/api/config') {
-      return { data: startupConfig, status: 200, statusText: 'OK', headers: {}, config };
-    }
-    throw new Error('Composer fixture blocks external API requests');
-  };
-});
-
-afterEach(() => {
-  axios.defaults.adapter = originalAdapter;
-});
+stubRequests();
 
 const mockUpload = jest.fn();
 const mockAsk = jest.fn();
@@ -280,6 +266,11 @@ describe('ChatForm attachments', () => {
   });
 
   test('keeps the mic disabled until speech settings hydrate', async () => {
+    /** The mic is also disabled in a browser with no recognizer, which jsdom is. */
+    Object.defineProperty(window, 'webkitSpeechRecognition', {
+      configurable: true,
+      value: function Recognition() {},
+    });
     const pending = renderComposer({ speechSettingsInitialized: false });
     const micName = 'Use microphone';
 
@@ -289,6 +280,7 @@ describe('ChatForm attachments', () => {
     renderComposer({ speechSettingsInitialized: true });
 
     expect(await screen.findByRole('button', { name: micName })).toBeEnabled();
+    delete (window as { webkitSpeechRecognition?: unknown }).webkitSpeechRecognition;
   }, 20000);
 
   test('re-enables send once an attachment finishes uploading', async () => {

@@ -80,6 +80,7 @@ export interface ISubagentTaskControlReceipt {
 
 // @ts-ignore
 export interface IMessage extends Document {
+  generationWriteEpoch?: number;
   /** Public content capture version and expected terminal watermark; never a transcript. */
   subagentContent?: { version: 1; throughSequence?: number; deleted?: boolean };
   messageId: string;
@@ -99,7 +100,10 @@ export interface IMessage extends Document {
   /** Owner-history projection only. */
   hasCheckpointSummary?: boolean;
   /** Authenticated ciphertext, available only through the owner-view read. */
+  chatCompletionReceipt?: Record<string, unknown>;
   privateText?: string;
+  /** Authenticated source envelope for owner-scoped Responses document continuations. */
+  responseFileReplay?: string;
   privacyRevision?: string;
   privateTextTokens?: string[];
   isCreatedByUser: boolean;
@@ -139,7 +143,6 @@ export interface IMessage extends Document {
   };
   plugins?: unknown[];
   content?: unknown[];
-  thread_id?: string;
   iconURL?: string;
   addedConvo?: boolean;
   metadata?: Record<string, unknown>;

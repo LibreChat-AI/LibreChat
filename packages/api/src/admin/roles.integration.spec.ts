@@ -2,8 +2,7 @@ import mongoose from 'mongoose';
 import { SystemRoles } from 'librechat-data-provider';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { createMethods, createModels, logger } from '@librechat/data-schemas';
-import type { IUser, RecordAuditEntryInput } from '@librechat/data-schemas';
-import type { FilterQuery } from 'mongoose';
+import type { RecordAuditEntryInput } from '@librechat/data-schemas';
 import type { Response } from 'express';
 import type { ServerRequest } from '~/types/http';
 import type { AdminRolesDeps } from './roles';
@@ -123,7 +122,7 @@ describe('adding a member to a role while it is deleted', () => {
     const Role = mongoose.models.Role;
     const real = Role.findOneAndDelete.bind(Role);
     const spy = jest.spyOn(Role, 'findOneAndDelete').mockImplementationOnce(((
-      filter: mongoose.FilterQuery<unknown>,
+      filter: mongoose.QueryFilter<unknown>,
     ) => {
       const query = real(filter);
       const exec = query.exec.bind(query);
@@ -196,7 +195,7 @@ describe('adding a member to a role while it is deleted', () => {
           return methods.findUser(criteria, fields);
         },
         updateUser: async (id, data, expected) => {
-          const updated = await methods.updateUser(id, data, expected as FilterQuery<IUser>);
+          const updated = await methods.updateUser(id, data, expected);
           if (data.role === 'editor' && deleted.length === 1) {
             deleted.push(await call(handlers.deleteRole, { name: 'viewer' }));
             if (recreate) {
@@ -236,7 +235,7 @@ describe('adding a member to a role while it is deleted', () => {
      * the new role: the first add's undo must not take that assignment back. */
     const handlers = roleHandlers(entries, {
       updateUser: async (id, data, expected) => {
-        const updated = await methods.updateUser(id, data, expected as FilterQuery<IUser>);
+        const updated = await methods.updateUser(id, data, expected);
         if (data.role === 'editor' && deleted === undefined) {
           deleted = await call(handlers.deleteRole, { name: 'editor' });
           await methods.createRoleByName({ name: 'editor' });
@@ -285,10 +284,10 @@ describe('adding a member to a role while it is deleted', () => {
     const handlers = roleHandlers(entries, {
       updateUser: async (id, data, expected) => {
         if (data.role !== 'editor') {
-          return methods.updateUser(id, data, expected as FilterQuery<IUser>);
+          return methods.updateUser(id, data, expected);
         }
         await checked();
-        const updated = await methods.updateUser(id, data, expected as FilterQuery<IUser>);
+        const updated = await methods.updateUser(id, data, expected);
         await written(() => call(handlers.deleteRole, { name: 'editor' }));
         return updated;
       },

@@ -2,6 +2,7 @@ import { randomUUID } from 'crypto';
 import {
   CacheKeys,
   PermissionBits,
+  PrincipalType,
   ResourceType,
   SystemCategories,
   PromptGroupSources,
@@ -17,7 +18,9 @@ import type {
   IPromptGroupDocument,
 } from '~/types';
 import { getTenantId, scopedCacheKey, SYSTEM_TENANT_ID } from '~/config/tenantContext';
+import { markPromptCleanup, untrackInstalls } from './installs';
 import { isValidObjectIdString } from '~/utils/objectId';
+import { createListingMethods } from './listing';
 import { escapeRegExp } from '~/utils/string';
 import logger from '~/config/winston';
 
@@ -27,7 +30,7 @@ export interface PromptDeps {
   /** Returns resource IDs solely owned by the given user. From createAclEntryMethods. */
   getSoleOwnedResourceIds: (
     userObjectId: Types.ObjectId,
-    resourceTypes: string | string[],
+    resourceTypes: ResourceType | ResourceType[],
   ) => Promise<Types.ObjectId[]>;
   /** Returns a cache store for the given key. Injected from getLogStores. */
   getCache?: (key: string) => CacheStore | undefined;
@@ -35,18 +38,18 @@ export interface PromptDeps {
   getUserPrincipals: (params: {
     userId: string | Types.ObjectId;
     role?: string | null;
-  }) => Promise<Array<{ principalType: string; principalId?: string | Types.ObjectId }>>;
+  }) => Promise<Array<{ principalType: PrincipalType; principalId?: string | Types.ObjectId }>>;
   /** Finds resource IDs accessible to a set of principals. From createAclEntryMethods. */
   findAccessibleResources: (
-    principalsList: Array<{ principalType: string; principalId?: string | Types.ObjectId }>,
-    resourceType: string,
+    principalsList: Array<{ principalType: PrincipalType; principalId?: string | Types.ObjectId }>,
+    resourceType: ResourceType,
     requiredPermBit: number,
     resourceIds?: Types.ObjectId[],
     readPrimary?: boolean,
   ) => Promise<Types.ObjectId[]>;
   /** Finds publicly accessible resource IDs. From createAclEntryMethods. */
   findPublicResourceIds: (
-    resourceType: string,
+    resourceType: ResourceType,
     requiredPermissions: number,
     resourceIds?: Types.ObjectId[],
     readPrimary?: boolean,
@@ -146,7 +149,12 @@ export interface PromptMethods {
   }): Promise<{ prompt: IPromptRecord }>;
   getPrompts(filter: Record<string, unknown>): Promise<IPromptRecord[]>;
   getPrompt(filter: Record<string, unknown>): Promise<IPromptRecord | null>;
-  getPromptGroup(filter: Record<string, unknown>): Promise<Record<string, unknown> | null>;
+  getPromptGroup(
+    filter: Record<string, unknown>,
+    readPrimary?: boolean,
+  ): Promise<Record<string, unknown> | null>;
+  /** The ids among `ids` that are prompt groups, in one query. Ids that are not valid ids are absent. */
+  getExistingPromptGroupIds(ids: string[]): Promise<string[]>;
   getOwnedPromptGroupIds(author: string, readPrimary?: boolean): Promise<Types.ObjectId[]>;
   getPromptGroupAccessContext(params: { userId: string; role?: string }): Promise<{
     accessibleIds: Types.ObjectId[];
@@ -186,6 +194,13 @@ export function createPromptMethods(
 ): PromptMethods {
   const { getSoleOwnedResourceIds } = deps;
   const { ObjectId } = mongoose.Types;
+  const { detachListingSources } = createListingMethods(mongoose);
+
+  /** Detach sources while the group is still reachable and queue cleanup for installed copies. */
+  async function prepareGroupDeletion(ids: Array<string | Types.ObjectId>): Promise<void> {
+    await detachListingSources(ResourceType.PROMPTGROUP, ids);
+    await markPromptCleanup(mongoose, ids);
+  }
 
   /**
    * Batch-fetches production prompts for an array of prompt groups
@@ -355,13 +370,12 @@ export function createPromptMethods(
     const query: Record<string, unknown> = { _id };
     const groupQuery: Record<string, unknown> = { groupId: new ObjectId(_id) };
 
+    await prepareGroupDeletion([_id]);
     const response = await PromptGroup.deleteOne(query);
-
-    if (!response || response.deletedCount === 0) {
-      throw new Error('Prompt group not found');
-    }
+    const deleted = (response?.deletedCount ?? 0) > 0;
 
     await Prompt.deleteMany(groupQuery);
+    await untrackInstalls(mongoose, ResourceType.PROMPTGROUP, [_id]);
 
     try {
       await deps.removeAllPermissions({
@@ -374,6 +388,9 @@ export function createPromptMethods(
 
     await invalidatePromptGroupAccessContext();
 
+    if (!deleted) {
+      throw new Error('Prompt group not found');
+    }
     return { message: 'Prompt group deleted successfully' };
   }
 
@@ -402,6 +419,7 @@ export function createPromptMethods(
 
     const baseQuery: Record<string, unknown> = {
       _id: { $in: accessibleIds },
+      'marketplace.disabled': { $ne: true },
     };
     if (name) {
       baseQuery.name = new RegExp(escapeRegExp(name), 'i');
@@ -515,7 +533,7 @@ export function createPromptMethods(
     const result = await PromptGroup.findByIdAndUpdate(
       groupId,
       { $inc: { numberOfGenerations: 1 } },
-      { new: true, select: 'numberOfGenerations' },
+      { returnDocument: 'after', select: 'numberOfGenerations' },
     ).lean();
 
     if (!result) {
@@ -552,7 +570,7 @@ export function createPromptMethods(
           source: { $in: [PromptGroupSources.native, null] },
         },
         { $setOnInsert: { ...group, author, authorName, productionId: null } },
-        { new: true, upsert: true },
+        { returnDocument: 'after', upsert: true },
       )
         .lean()
         .select('-__v')
@@ -561,16 +579,16 @@ export function createPromptMethods(
       const newPrompt = await Prompt.findOneAndUpdate(
         { ...prompt, author, groupId: newPromptGroup!._id },
         { $setOnInsert: { ...prompt, author, groupId: newPromptGroup!._id } },
-        { new: true, upsert: true },
+        { returnDocument: 'after', upsert: true },
       )
-        .lean()
+        .lean<IPrompt & { _id: Types.ObjectId } & Record<string, unknown>>()
         .select('-__v')
         .exec();
 
       newPromptGroup = (await PromptGroup.findByIdAndUpdate(
         newPromptGroup!._id,
         { productionId: newPrompt!._id },
-        { new: true },
+        { returnDocument: 'after' },
       )
         .lean()
         .select('-__v')
@@ -699,7 +717,7 @@ export function createPromptMethods(
   /**
    * Get a single prompt group by filter, with productionPrompt populated via $lookup.
    */
-  async function getPromptGroup(filter: Record<string, unknown>) {
+  async function getPromptGroup(filter: Record<string, unknown>, readPrimary = false) {
     const PromptGroup = mongoose.models.PromptGroup as Model<IPromptGroupDocument>;
     // Cast string _id to ObjectId for aggregation (findOne auto-casts, aggregate does not)
     const matchFilter = { ...filter };
@@ -709,7 +727,7 @@ export function createPromptMethods(
     const tenantId = getTenantId();
     const useTenantFilter = tenantId && tenantId !== SYSTEM_TENANT_ID;
 
-    const result = await PromptGroup.aggregate([
+    const pipeline = PromptGroup.aggregate([
       { $match: matchFilter },
       {
         $lookup: {
@@ -721,6 +739,8 @@ export function createPromptMethods(
       },
       { $unwind: { path: '$productionPrompt', preserveNullAndEmptyArrays: true } },
     ]);
+    /** A decision to promote or reuse a copy must not read a lagging secondary. */
+    const result = await (readPrimary ? pipeline.read('primary') : pipeline);
     const group = result[0] || null;
     if (
       group?.productionPrompt &&
@@ -733,6 +753,18 @@ export function createPromptMethods(
       group.author = group.author.toString();
     }
     return group;
+  }
+
+  async function getExistingPromptGroupIds(ids: string[], readPrimary = false): Promise<string[]> {
+    const valid = ids.filter(isValidObjectIdString);
+    if (valid.length === 0) {
+      return [];
+    }
+    const PromptGroup = mongoose.models.PromptGroup as Model<IPromptGroupDocument>;
+    const query = PromptGroup.find({ _id: { $in: valid } }, { _id: 1 });
+    /** A decision to delete or keep a copy must not read a lagging secondary. */
+    const found = await (readPrimary ? query.read('primary') : query).lean();
+    return found.map((group) => group._id.toString());
   }
 
   /**
@@ -983,16 +1015,20 @@ export function createPromptMethods(
 
     const query: Record<string, unknown> = { _id: promptId, groupId };
     const { deletedCount } = await Prompt.deleteOne(query);
-    if (deletedCount === 0) {
-      throw new Error('Failed to delete the prompt');
-    }
 
     const remainingPrompts = await Prompt.find({ groupId })
       .select('_id')
       .sort({ createdAt: 1 })
       .lean();
+    /** A retry after a failed last-revision cleanup finds the revision gone and the group empty, and finishes it. */
+    if (deletedCount === 0 && remainingPrompts.length > 0) {
+      throw new Error('Failed to delete the prompt');
+    }
 
     if (remainingPrompts.length === 0) {
+      await prepareGroupDeletion([groupId]);
+      await PromptGroup.deleteOne({ _id: groupId });
+      await untrackInstalls(mongoose, ResourceType.PROMPTGROUP, [groupId]);
       try {
         await deps.removeAllPermissions({
           resourceType: ResourceType.PROMPTGROUP,
@@ -1001,8 +1037,6 @@ export function createPromptMethods(
       } catch (error) {
         logger.error('Error removing promptGroup permissions:', error);
       }
-
-      await PromptGroup.deleteOne({ _id: groupId });
 
       await invalidatePromptGroupAccessContext();
 
@@ -1070,8 +1104,10 @@ export function createPromptMethods(
       }
 
       /** ACL entries are the retry discovery key for sole-owned groups, so they go last. */
+      await prepareGroupDeletion(allGroupIdsToDelete);
       await Prompt.deleteMany({ groupId: { $in: allGroupIdsToDelete } });
       await PromptGroup.deleteMany({ _id: { $in: allGroupIdsToDelete } });
+      await untrackInstalls(mongoose, ResourceType.PROMPTGROUP, allGroupIdsToDelete);
       await AclEntry.deleteMany({
         resourceType: ResourceType.PROMPTGROUP,
         resourceId: { $in: allGroupIdsToDelete },
@@ -1092,7 +1128,7 @@ export function createPromptMethods(
   ): Promise<IPromptGroup> {
     const PromptGroup = mongoose.models.PromptGroup as Model<IPromptGroupDocument>;
     const updatedDoc = await PromptGroup.findOneAndUpdate(filter, data, {
-      new: true,
+      returnDocument: 'after',
       upsert: false,
     }).lean();
 
@@ -1110,13 +1146,17 @@ export function createPromptMethods(
     const Prompt = mongoose.models.Prompt as Model<IPrompt>;
     const PromptGroup = mongoose.models.PromptGroup as Model<IPromptGroupDocument>;
 
-    const prompt = await Prompt.findById(promptId).lean();
+    const prompt = await Prompt.findById(promptId).read('primary').lean();
 
     if (!prompt) {
       throw new Error('Prompt not found');
     }
 
-    await PromptGroup.findByIdAndUpdate(prompt.groupId, { productionId: prompt._id }, { new: true })
+    await PromptGroup.findByIdAndUpdate(
+      prompt.groupId,
+      { productionId: prompt._id },
+      { returnDocument: 'after' },
+    )
       .lean()
       .exec();
 
@@ -1158,6 +1198,7 @@ export function createPromptMethods(
     getPrompts,
     getPrompt,
     getPromptGroup,
+    getExistingPromptGroupIds,
     getOwnedPromptGroupIds,
     getPromptGroupAccessContext,
     invalidatePromptGroupAccessContext,

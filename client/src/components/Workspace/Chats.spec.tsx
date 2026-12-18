@@ -1,6 +1,8 @@
+import { Provider, createStore } from 'jotai';
 import { MemoryRouter } from 'react-router-dom';
 import { fireEvent, render, screen } from '@testing-library/react';
 import type { TConversation } from 'librechat-data-provider';
+import { resetChatFilterSessionAtom } from '~/components/Conversations/chatFilters';
 import Chats from './Chats';
 
 let mockHoldSearch = false;
@@ -20,17 +22,15 @@ jest.mock('~/hooks', () => ({
   useLocalize: () => (key) => key,
   useAuthContext: () => ({ isAuthenticated: true }),
   useDebounce: (value) => (mockHoldSearch ? '' : value),
+  useProjectsAccess: () => ({ canCreate: false }),
 }));
 
 const mockConversations = jest.fn();
-const mockPins = jest.fn();
 const fetchNextPage = jest.fn();
 const refetchListing = jest.fn();
-const refetchPins = jest.fn();
 
 jest.mock('~/data-provider', () => ({
   useConversationsInfiniteQuery: (...args: unknown[]) => mockConversations(...args),
-  usePinnedConversationsQuery: (...args: unknown[]) => mockPins(...args),
   useTitleGeneration: () => undefined,
   useActiveJobs: () => ({ data: { activeJobIds: [] } }),
 }));
@@ -51,7 +51,6 @@ jest.mock('~/components/Conversations/Convo', () => ({
 }));
 
 jest.mock('~/utils', () => ({
-  groupConversations: jest.requireActual('~/utils/convos').groupConversations,
   cn: (...args) => args.filter(Boolean).join(' '),
 }));
 
@@ -63,7 +62,7 @@ const convo = (id: string, title: string): TConversation =>
     createdAt: new Date().toISOString(),
   }) as TConversation;
 
-const rows = [convo('1', 'Alpha'), convo('2', 'Pinned chat')];
+const rows = [convo('1', 'Alpha'), convo('2', 'Beta')];
 
 function listing(over: Record<string, unknown> = {}) {
   return {
@@ -80,12 +79,17 @@ function listing(over: Record<string, unknown> = {}) {
   };
 }
 
-function mount() {
-  return render(
+/** Each test gets its own store, so a tab chosen in one does not open the next. */
+function page() {
+  return (
     <MemoryRouter>
       <Chats />
-    </MemoryRouter>,
+    </MemoryRouter>
   );
+}
+
+function mount() {
+  return render(page(), { wrapper: Provider });
 }
 
 /** The grid asks for the next page on its own once the last chats are in reach, which
@@ -102,17 +106,31 @@ describe('workspace chats page', () => {
     mockHoldSearch = false;
     fetchNextPage.mockClear();
     refetchListing.mockClear();
-    refetchPins.mockClear();
+    mockConversations.mockClear();
     mockConversations.mockReturnValue(listing());
-    mockPins.mockReturnValue({
-      data: { conversations: rows },
-      isLoading: false,
-      isError: false,
-      refetch: refetchPins,
-    });
   });
 
-  it('starts a chat from an icon button named New chat', () => {
+  it.each(['com_ui_pinned', 'com_ui_shared'])('keeps %s only within the session', (name) => {
+    const store = createStore();
+    const open = () => render(<Provider store={store}>{page()}</Provider>);
+    const tab = () => screen.getByRole('tab', { name });
+    const first = open();
+    fireEvent.click(tab());
+    first.unmount();
+
+    const next = open();
+    expect(tab()).toHaveAttribute('aria-selected', 'true');
+    next.unmount();
+
+    store.set(resetChatFilterSessionAtom);
+    open();
+    expect(screen.getByRole('tab', { name: 'com_ui_all_proper' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+  });
+
+  it('starts a chat from a button named New chat', () => {
     mount();
     expect(screen.getByRole('button', { name: 'com_ui_new_chat' })).toBeInTheDocument();
   });
@@ -130,7 +148,7 @@ describe('workspace chats page', () => {
     mockHoldSearch = true;
     mount();
     fetchNextPage.mockClear();
-    fireEvent.change(screen.getByRole('textbox', { name: 'com_nav_search_placeholder' }), {
+    fireEvent.change(screen.getByRole('textbox', { name: 'com_ui_search_chats' }), {
       target: { value: 'alpha' },
     });
     reachEnd();
@@ -143,24 +161,6 @@ describe('workspace chats page', () => {
     reachEnd();
     expect(fetchNextPage).not.toHaveBeenCalled();
     expect(screen.getByText('Alpha')).toBeInTheDocument();
-  });
-
-  it('keeps the pinned view whole, with no further page', () => {
-    mount();
-    fetchNextPage.mockClear();
-    fireEvent.click(screen.getByRole('button', { name: 'com_ui_pinned' }));
-    expect(mockConversations).toHaveBeenLastCalledWith(
-      expect.any(Object),
-      expect.objectContaining({ enabled: false }),
-    );
-    expect(mockPins).toHaveBeenLastCalledWith(expect.objectContaining({ enabled: true }));
-    reachEnd();
-    expect(fetchNextPage).not.toHaveBeenCalled();
-    fireEvent.change(screen.getByRole('textbox', { name: 'com_nav_search_placeholder' }), {
-      target: { value: 'pinned' },
-    });
-    expect(screen.getByText('Pinned chat')).toBeInTheDocument();
-    expect(screen.queryByText('Alpha')).not.toBeInTheDocument();
   });
 
   it('refetches a failed first page and retries only the failed cursor page', () => {
@@ -178,58 +178,32 @@ describe('workspace chats page', () => {
     expect(fetchNextPage).not.toHaveBeenCalled();
 
     mockConversations.mockReturnValue(listing({ isFetchingNextPage: true, isFetching: true }));
-    view.rerender(
-      <MemoryRouter>
-        <Chats />
-      </MemoryRouter>,
-    );
+    view.rerender(page());
     mockConversations.mockReturnValue(
       listing({ isFetchingNextPage: false, isFetching: false, isError: true }),
     );
-    view.rerender(
-      <MemoryRouter>
-        <Chats />
-      </MemoryRouter>,
-    );
+    view.rerender(page());
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
     expect(fetchNextPage).toHaveBeenCalledTimes(1);
     expect(refetchListing).toHaveBeenCalledTimes(1);
   });
 
-  it('shows a pinned chat the server matched on its messages when searching All', () => {
-    const match = { ...convo('3', 'Quarterly notes'), pinned: true } as TConversation;
-    mockConversations.mockReturnValue(
-      listing({
-        data: { pages: [{ conversations: [match], nextCursor: null }] },
-        hasNextPage: false,
-      }),
-    );
-    mockPins.mockReturnValue({
-      data: { conversations: [match] },
-      isLoading: false,
-      isError: false,
-      refetch: refetchPins,
-    });
+  it('narrows the one list to the chosen tab', () => {
     mount();
-    fireEvent.change(screen.getByRole('textbox', { name: 'com_nav_search_placeholder' }), {
-      target: { value: 'budget' },
-    });
-    expect(screen.getByText('Quarterly notes')).toBeInTheDocument();
-  });
+    const lastParams = () => mockConversations.mock.calls.at(-1)?.[0];
+    expect(lastParams()).toMatchObject({ pinned: undefined, isArchived: undefined });
 
-  it('keeps pinned chats in the list while the pins request has failed, and Retry asks for them again', () => {
-    mockConversations.mockReturnValue(listing({ hasNextPage: false }));
-    mockPins.mockReturnValue({
-      data: undefined,
-      isLoading: false,
-      isError: true,
-      refetch: refetchPins,
-    });
-    mount();
-    expect(screen.getByText('Pinned chat')).toBeInTheDocument();
-    expect(screen.getByText('Alpha')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
-    expect(refetchPins).toHaveBeenCalledTimes(1);
-    expect(refetchListing).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole('tab', { name: 'com_ui_pinned' }));
+    expect(lastParams()).toMatchObject({ pinned: true, isArchived: undefined });
+
+    fireEvent.click(screen.getByRole('tab', { name: 'com_ui_shared' }));
+    expect(lastParams()).toMatchObject({ pinned: undefined, sharedOnly: true });
+
+    fireEvent.click(screen.getByRole('tab', { name: 'com_ui_archived' }));
+    expect(lastParams()).toMatchObject({ isArchived: true, sharedOnly: undefined });
+    expect(screen.getByRole('tab', { name: 'com_ui_archived' })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
   });
 });

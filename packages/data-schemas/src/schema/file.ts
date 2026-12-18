@@ -80,6 +80,7 @@ const file: Schema<IMongoFile> = new Schema(
       provisioning: { type: [String], default: undefined },
       deleting: { type: String, default: undefined },
       deletionPending: { type: Boolean, default: undefined },
+      deletionComplete: { type: Boolean, default: undefined },
     },
     object: {
       type: String,

@@ -228,7 +228,7 @@ describe('DeploymentTheme', () => {
     renderTheme(queryClient);
 
     await waitFor(() => expect(warn).toHaveBeenCalledTimes(1));
-    expect(warn.mock.calls[0][0]).toContain('Invalid RGB value for rgb-not-a-token: red');
+    expect(warn).toHaveBeenCalledWith('[DeploymentTheme] Ignoring invalid interface.theme');
     expect(root().dataset.theme).toBe('stored');
   });
 
@@ -237,7 +237,7 @@ describe('DeploymentTheme', () => {
     renderTheme(queryClient);
 
     await waitFor(() => expect(warn).toHaveBeenCalledTimes(1));
-    expect(warn.mock.calls[0][0]).toContain('"high-contrast"');
+    expect(warn).toHaveBeenCalledWith('[DeploymentTheme] Ignoring invalid interface.theme');
     expect(root().dataset.theme).toBe('stored');
   });
 

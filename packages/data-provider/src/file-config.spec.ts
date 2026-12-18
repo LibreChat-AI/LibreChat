@@ -27,7 +27,8 @@ import {
   textMimeTypes,
   defaultTextMimeTypes,
 } from './file-config';
-import { resolveDefaultLLMDeliveryPath } from './resolve-llm-delivery-path';
+import { canToolResourceConsume, resolveDefaultLLMDeliveryPath } from './resolve-llm-delivery-path';
+import { EToolResources } from './types/tools';
 import { EModelEndpoint } from './schemas';
 
 describe('inferMimeType', () => {
@@ -130,6 +131,35 @@ describe('inferMimeType', () => {
       expect(baseFileConfig.checkType(normalized)).toBe(true);
       expect(retrievalMimeTypes.some((regex) => regex.test(normalized))).toBe(true);
       expect(baseFileConfig.checkType(browserType)).toBe(false);
+    },
+  );
+
+  it.each(['', 'text/vnd.typst', 'text/x-typst'])(
+    'should accept a .typ file the browser reports as "%s" as text/plain',
+    (browserType) => {
+      const inferred = inferMimeType('figure.typ', browserType);
+      expect(inferred).toBe('text/plain');
+      expect(baseFileConfig.checkType(inferred)).toBe(true);
+    },
+  );
+
+  it.each([
+    ['GeneralProfile_boot_modified.wprp', '', 'application/xml'],
+    ['GeneralProfile_boot_modified.wprp', 'application/octet-stream', 'application/xml'],
+    [
+      'GENERALPROFILE_BOOT_MODIFIED.WPRP',
+      'APPLICATION/OCTET-STREAM; charset=binary',
+      'application/xml',
+    ],
+    ['GeneralProfile_boot_modified.wprp', 'application/xml', 'application/xml'],
+    ['GeneralProfile_boot_modified.wprp', 'text/xml', 'text/xml'],
+  ])(
+    'should infer and accept %s reported as "%s" as %s for file search',
+    (fileName, browserType, expected) => {
+      const inferred = inferMimeType(fileName, browserType);
+      expect(inferred).toBe(expected);
+      expect(baseFileConfig.checkType(inferred)).toBe(true);
+      expect(canToolResourceConsume(EToolResources.file_search, inferred)).toBe(true);
     },
   );
 
@@ -1044,76 +1074,6 @@ describe('getEndpointFileConfig', () => {
 
       /** Config should not be mutated */
       expect(fileConfig.endpoints[EModelEndpoint.openAI]!.disabled).toBe(originalDisabled);
-    });
-  });
-
-  describe('assistants endpoint handling', () => {
-    it('should find assistants endpoint config', () => {
-      const fileConfig: FileConfig = {
-        ...baseFileConfig,
-        endpoints: {
-          ...baseFileConfig.endpoints,
-          [EModelEndpoint.assistants]: {
-            disabled: false,
-            fileLimit: 20,
-          },
-        },
-      };
-
-      const result = getEndpointFileConfig({
-        fileConfig,
-        endpoint: EModelEndpoint.assistants,
-      });
-
-      expect(result.disabled).toBe(false);
-      expect(result.fileLimit).toBe(20);
-    });
-
-    it('should find azureAssistants endpoint config', () => {
-      const fileConfig: FileConfig = {
-        ...baseFileConfig,
-        endpoints: {
-          ...baseFileConfig.endpoints,
-          [EModelEndpoint.azureAssistants]: {
-            disabled: true,
-            fileLimit: 15,
-          },
-        },
-      };
-
-      const result = getEndpointFileConfig({
-        fileConfig,
-        endpoint: EModelEndpoint.azureAssistants,
-      });
-
-      expect(result.disabled).toBe(true);
-      expect(result.fileLimit).toBe(15);
-    });
-
-    it('should not fallback to agents for assistants endpoints', () => {
-      const fileConfig: FileConfig = {
-        ...baseFileConfig,
-        endpoints: {
-          ...baseFileConfig.endpoints,
-          [EModelEndpoint.agents]: {
-            disabled: true,
-            fileLimit: 5,
-          },
-          default: {
-            disabled: false,
-            fileLimit: 10,
-          },
-        },
-      };
-
-      const result = getEndpointFileConfig({
-        fileConfig,
-        endpoint: 'unknownAssistants',
-        endpointType: EModelEndpoint.assistants,
-      });
-
-      /** Should use default, not agents */
-      expect(result.fileLimit).toBe(10);
     });
   });
 
@@ -2428,6 +2388,21 @@ describe('textFallbackWithoutTools config merging', () => {
         EModelEndpoint.openAI,
       ),
     ).toBe(false);
+  });
+});
+
+describe('text.allowWindows1252Fallback config merging', () => {
+  it('defaults to true and allows disabling through YAML config', () => {
+    expect(mergeFileConfig(undefined).text?.allowWindows1252Fallback).toBe(true);
+    expect(
+      mergeFileConfig({ text: { allowWindows1252Fallback: false } }).text?.allowWindows1252Fallback,
+    ).toBe(false);
+    expect(fileConfigSchema.safeParse({ text: { allowWindows1252Fallback: false } }).success).toBe(
+      true,
+    );
+    expect(fileConfigSchema.safeParse({ text: { allowWindows1252Fallback: 'no' } }).success).toBe(
+      false,
+    );
   });
 });
 

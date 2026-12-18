@@ -5,6 +5,8 @@ import { createStorageAtom } from '~/store/jotai-utils';
 /** Which slice of the user's chats the sidebar list is showing. */
 export type ChatFilterStatus = 'active' | 'archived';
 
+export type ChatTab = 'all' | 'pinned' | 'shared' | 'archived';
+
 export type ChatSortField = NonNullable<ConversationListParams['sortBy']>;
 export type ChatSortDirection = NonNullable<ConversationListParams['sortDirection']>;
 
@@ -52,6 +54,9 @@ const sanitizeSort = (value: unknown, status: ChatFilterStatus): ChatSort => {
 /** Which chats are listed. Deliberately not persisted: a filter that hides chats
  *  should not greet the user on the next visit. */
 export const chatFilterStatusAtom = atom<ChatFilterStatus>('active');
+
+/* Archived is shared with the sidebar through chatFilterStatusAtom. */
+export const chatTabAtom = atom<Exclude<ChatTab, 'archived'>>('all');
 
 /** Bookmark (tag) filter, OR-matched by the server. Session-scoped, like the status. */
 export const chatFilterTagsAtom = atom<string[]>([]);
@@ -118,6 +123,7 @@ export const setChatFilterStatusAtom = atom(null, (get, set, status: ChatFilterS
 
 /** Reset account-scoped filters without discarding the per-device sort preference. */
 export const resetChatFilterSessionAtom = atom(null, (_get, set) => {
+  set(chatTabAtom, 'all');
   set(chatFilterStatusAtom, 'active');
   set(chatFilterTagsAtom, []);
 });

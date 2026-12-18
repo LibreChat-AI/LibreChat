@@ -18,3 +18,16 @@ export class SpreadsheetBusyError extends Error {
     this.name = 'SpreadsheetBusyError';
   }
 }
+
+/** Uploaded text file cannot be decoded cleanly as supported plain text. */
+export class UnsupportedTextEncodingError extends Error {
+  readonly code = 'UNSUPPORTED_TEXT_ENCODING';
+  readonly userErrorStatusCode = 400;
+  readonly reason?: string;
+
+  constructor(reason?: string) {
+    super('com_error_files_unsupported_text_encoding');
+    this.name = 'UnsupportedTextEncodingError';
+    this.reason = reason;
+  }
+}

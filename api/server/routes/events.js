@@ -31,7 +31,7 @@ const { requireJwtAuth, messageIpLimiter } = require('~/server/middleware');
 const { getAppConfig } = require('~/server/services/Config/app');
 const {
   getRoleByName,
-  getChatProject,
+  getChatProjectGrant,
   recordAuditEntry,
   getManualSubscriptionReceipts,
 } = require('~/models');
@@ -56,7 +56,7 @@ const handlers = createSubscriptionHandlers({
   subscriptions: createSubscriptions(mongoose),
   connections: createConnections(mongoose),
   access: resolveAgentFireAccess,
-  projects: { getRoleByName, getChatProject },
+  projects: { getRoleByName, getChatProjectGrant },
   getAppConfig,
   manual: {
     enqueue: enqueueAgentTrigger,

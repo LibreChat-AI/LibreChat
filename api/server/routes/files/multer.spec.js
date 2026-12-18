@@ -427,6 +427,28 @@ describe('Multer Configuration', () => {
       expect(uploadedFile.mimetype).toBe('text/plain');
     });
 
+    it.each([
+      ['GeneralProfile_boot_modified.wprp', 'application/octet-stream'],
+      ['GeneralProfile_boot_modified.wprp', ''],
+    ])(
+      'should normalize %s (%s) to application/xml and accept the upload',
+      (originalname, mimetype) => {
+        const { mergeFileConfig } = require('librechat-data-provider');
+        const fileFilter = createFileFilter(mergeFileConfig());
+        const uploadedFile = {
+          ...mockFile,
+          originalname,
+          mimetype,
+        };
+
+        const cb = jest.fn();
+        fileFilter(mockReq, uploadedFile, cb);
+
+        expect(cb).toHaveBeenCalledWith(null, true);
+        expect(uploadedFile.mimetype).toBe('application/xml');
+      },
+    );
+
     it('should reject an unknown extension with application/octet-stream with a 415', () => {
       const { mergeFileConfig } = require('librechat-data-provider');
       const fileFilter = createFileFilter(mergeFileConfig());

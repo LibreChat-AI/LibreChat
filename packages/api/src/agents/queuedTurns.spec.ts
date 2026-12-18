@@ -1,5 +1,6 @@
 import { Types } from 'mongoose';
 import { ReasoningEffort } from 'librechat-data-provider';
+import { getProtectedTelemetryScope, logger } from '@librechat/data-schemas';
 import type {
   AgentQueuedTurnClaim,
   AgentQueuedTurnMethods,
@@ -10,13 +11,10 @@ import type {
 } from '@librechat/data-schemas';
 import type { AgentQueuedTurnResolverDeps, AgentQueuedTurnSchedulerDeps } from './queuedTurns';
 import type { AgentContinueTriggerEnvelope } from './triggers/envelope';
-import {
-  createQueuedTurnDeliveryReservation,
-  AGENT_QUEUED_TURN_SOURCE,
-  createAgentQueuedTurnLifecycle,
-} from './queuedTurns';
+import { createQueuedTurnDeliveryReservation, createAgentQueuedTurnLifecycle } from './queuedTurns';
 import { getAgentTriggerIdempotencyKey } from './triggers/envelope';
 import { AgentTriggerExecutionError } from './triggers/host';
+import { AGENT_QUEUED_TURN_SOURCE } from './chat/origin';
 
 const NOW = Date.parse('2026-08-30T12:00:00Z');
 const USER_ID = '507f191e810c19729de860ea';
@@ -924,6 +922,11 @@ describe('Agent queued-turn delivery scheduling', () => {
 
   it('waits for sibling lease discovery after an error before allowing shutdown or another scan', async () => {
     jest.useFakeTimers();
+    const scopes: ReturnType<typeof getProtectedTelemetryScope>[] = [];
+    const warn = jest.spyOn(logger, 'warn').mockImplementation(() => {
+      scopes.push(getProtectedTelemetryScope());
+      return logger;
+    });
     let release!: (turns: AgentQueuedTurnRecord[]) => void;
     const findQueuedTurnsNeedingDelivery = jest
       .fn()
@@ -959,7 +962,14 @@ describe('Agent queued-turn delivery scheduling', () => {
       await jest.advanceTimersByTimeAsync(120_000);
       expect(findQueuedTurnsNeedingDelivery).toHaveBeenCalledTimes(1);
       expect(claimQueuedTurnsForAdmissionReconciliation).toHaveBeenCalledTimes(1);
+      expect(warn).toHaveBeenCalledWith(
+        '[agentQueuedTurns] Delivery recovery pass failed',
+        expect.any(Error),
+      );
+      expect(scopes).toEqual([{ operationalLogs: 'queue' }]);
+      expect(getProtectedTelemetryScope()).toBeUndefined();
     } finally {
+      warn.mockRestore();
       await scheduler.stop();
       jest.useRealTimers();
     }

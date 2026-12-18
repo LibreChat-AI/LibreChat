@@ -14,8 +14,6 @@ type PersistedMessage = {
   isCreatedByUser?: boolean;
   unfinished?: boolean;
   error?: boolean;
-  endpoint?: string;
-  thread_id?: string;
   text?: string;
   content?: Array<{ type?: string }>;
 };
@@ -144,27 +142,6 @@ async function deleteConversation(page: Page, conversationId: string) {
         };
       }
 
-      const messagesResponse = await fetch(
-        new URL(`api/messages/${encodeURIComponent(id)}`, appBaseURL),
-        {
-          credentials: 'include',
-          headers: { Authorization: `Bearer ${token}` },
-          signal,
-        },
-      );
-      if (!messagesResponse.ok) {
-        return { ok: false, step: 'messages', status: messagesResponse.status };
-      }
-      const messages = (await messagesResponse.json()) as PersistedMessage[];
-      const latestMessageWithEndpoint = messages
-        .slice()
-        .reverse()
-        .find((message) => message.endpoint);
-      const latestMessageWithThread = messages
-        .slice()
-        .reverse()
-        .find((message) => message.thread_id);
-
       const deleteResponse = await fetch(new URL('api/convos', appBaseURL), {
         method: 'DELETE',
         credentials: 'include',
@@ -176,8 +153,6 @@ async function deleteConversation(page: Page, conversationId: string) {
         body: JSON.stringify({
           arg: {
             conversationId: id,
-            endpoint: latestMessageWithEndpoint?.endpoint,
-            thread_id: latestMessageWithThread?.thread_id,
             source: 'e2e-deployed',
           },
         }),

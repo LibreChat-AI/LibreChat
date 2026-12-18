@@ -43,6 +43,9 @@ jest.mock('~/server/middleware', () => {
   const strictRequests = new WeakSet();
   return {
     ...middleware,
+    /** Run limits have their own route spec; here they pass every request through. */
+    agentRunLimiters: [],
+    agentRunConcurrency: { admit: (_req, _res, next) => next(), run: (handler) => handler },
     strictConfigMiddleware: (req, res, next) => {
       if (strictRequests.has(req)) return next();
       strictRequests.add(req);

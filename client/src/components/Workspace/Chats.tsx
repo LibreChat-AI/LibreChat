@@ -1,23 +1,25 @@
 import { useCallback, useId, useMemo, useRef, useState } from 'react';
-import { useAtomValue } from 'jotai';
-import { Link } from 'react-router-dom';
-import { Plus, Folder } from 'lucide-react';
-import { Button, FilterInput, TooltipAnchor } from '@librechat/client';
+import { Plus } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
+import { Button, FilterInput } from '@librechat/client';
+import { useAtom, useAtomValue, useSetAtom } from 'jotai';
+import type { ChatTab } from '~/components/Conversations/chatFilters';
 import {
+  chatTabAtom,
   chatSortAtom,
-  isArchivedChatViewAtom,
   chatFilterTagsAtom,
+  chatFilterStatusAtom,
+  setChatFilterStatusAtom,
 } from '~/components/Conversations/chatFilters';
-import {
-  useConversationsInfiniteQuery,
-  usePinnedConversationsQuery,
-  useTitleGeneration,
-} from '~/data-provider';
 import { chatFacetParamsAtom, useFreshLocalDay } from '~/components/Conversations/facets';
+import { useLocalize, useAuthContext, useDebounce, useProjectsAccess } from '~/hooks';
+import { useConversationsInfiniteQuery, useTitleGeneration } from '~/data-provider';
+import ProjectCreateDialog from '~/components/Projects/ProjectCreateDialog';
 import ChatFilterMenu from '~/components/Conversations/ChatFilterMenu';
-import { useLocalize, useAuthContext, useDebounce } from '~/hooks';
 import { WorkspaceActions, WorkspaceSearch } from './presentation';
 import useNewChat from '~/hooks/Conversations/useNewChat';
+import { projectPath } from '~/components/Projects/links';
+import WorkspaceTabs from './Tabs';
 import ChatList from './ChatList';
 
 export default function Chats() {
@@ -26,178 +28,147 @@ export default function Chats() {
   useTitleGeneration(isAuthenticated);
   useFreshLocalDay();
   const searchId = useId();
+  const navigate = useNavigate();
+  const { canCreate: canCreateProject } = useProjectsAccess();
+  const [creatingProject, setCreatingProject] = useState(false);
   const [search, setSearch] = useState('');
-  const [pinned, setPinned] = useState(false);
   const query = useDebounce(search.trim(), 250);
   const sort = useAtomValue(chatSortAtom);
-  const archived = useAtomValue(isArchivedChatViewAtom);
+  const archived = useAtomValue(chatFilterStatusAtom) === 'archived';
+  const setStatus = useSetAtom(setChatFilterStatusAtom);
+  const [view, setView] = useAtom(chatTabAtom);
+  const tab: ChatTab = archived ? 'archived' : view;
   const tags = useAtomValue(chatFilterTagsAtom);
   const facets = useAtomValue(chatFacetParamsAtom);
   const listing = useConversationsInfiniteQuery(
     {
       search: query || undefined,
       isArchived: archived || undefined,
+      pinned: tab === 'pinned' || undefined,
       sortBy: sort.field,
       sortDirection: sort.direction,
       tags: tags.length ? tags : undefined,
       ...facets,
+      sharedOnly: tab === 'shared' || facets.sharedOnly,
     },
-    { enabled: isAuthenticated && !pinned },
+    { enabled: isAuthenticated },
   );
-  /* All leads with the pins under their own heading, unless a search or filter narrows the
-     list: the pinned query knows nothing of search, tags, archive or facets, so pins then come
-     from the server's own results and sort with the rest. */
-  const filtered =
-    query !== '' ||
-    archived ||
-    tags.length > 0 ||
-    Object.values(facets).some((value) => value !== undefined);
-  const pinsLead = !pinned && !filtered;
-  const pins = usePinnedConversationsQuery({ enabled: isAuthenticated && (pinned || pinsLead) });
-  const suspended = !pinned && (search.trim() !== query || listing.isPreviousData === true);
+  const selectTab = useCallback(
+    (next: ChatTab) => {
+      setStatus(next === 'archived' ? 'archived' : 'active');
+      if (next !== 'archived') {
+        setView(next);
+      }
+    },
+    [setStatus, setView],
+  );
+  const suspended = search.trim() !== query || listing.isPreviousData === true;
   /** A cursor page that failed has to be requested again. Refetching the pages
    *  already on screen would drop that cursor and can loop. The fetching flag
    *  is already clear on the render that reports the error, so the kind of
    *  request is remembered from the render before it. */
   const sawNextPageRef = useRef(false);
   const nextPageFailedRef = useRef(false);
-  if (!pinned && listing.isFetchingNextPage) {
+  if (listing.isFetchingNextPage) {
     sawNextPageRef.current = true;
   }
-  if (!pinned && listing.isError) {
+  if (listing.isError) {
     if (sawNextPageRef.current) {
       nextPageFailedRef.current = true;
     }
-  } else if (!pinned && !listing.isFetching && !listing.isFetchingNextPage) {
+  } else if (!listing.isFetching && !listing.isFetchingNextPage) {
     sawNextPageRef.current = false;
     nextPageFailedRef.current = false;
   }
-  /** Pins that could not be fetched leave the listing as the only source of them: they then
-   *  stay in their date groups, and Retry asks for the pins again too. */
-  const pinsFailed = pinsLead && pins.isError;
-  const leadingPins = pinsLead && !pinsFailed ? (pins.data?.conversations ?? []) : undefined;
   const conversations = useMemo(
-    () =>
-      pinned
-        ? (pins.data?.conversations ?? []).filter((row) =>
-            (row.title ?? '').toLocaleLowerCase().includes(query.toLocaleLowerCase()),
-          )
-        : (listing.data?.pages.flatMap((page) => page.conversations) ?? []),
-    [pinned, pins.data, listing.data, query],
+    () => listing.data?.pages.flatMap((page) => page.conversations) ?? [],
+    [listing.data],
   );
   const scrollKey = useMemo(
-    () =>
-      JSON.stringify({
-        pinned,
-        query,
-        sort,
-        archived: pinned ? false : archived,
-        tags: pinned ? [] : tags,
-        facets: pinned ? undefined : facets,
-      }),
-    [archived, facets, pinned, query, sort, tags],
+    () => JSON.stringify({ query, sort, tab, tags, facets }),
+    [facets, query, sort, tab, tags],
   );
   const loadMore = useCallback(() => {
-    if (
-      pinned ||
-      suspended ||
-      listing.isFetchingNextPage ||
-      listing.isError ||
-      !listing.hasNextPage
-    ) {
+    if (suspended || listing.isFetchingNextPage || listing.isError || !listing.hasNextPage) {
       return;
     }
     void listing.fetchNextPage({ cancelRefetch: false });
-  }, [listing, pinned, suspended]);
+  }, [listing, suspended]);
   const retry = useCallback(() => {
-    if (pinned) {
-      void pins.refetch();
-      return;
-    }
-    if (pinsFailed) {
-      void pins.refetch();
-    }
     if (nextPageFailedRef.current) {
       void listing.fetchNextPage({ cancelRefetch: false });
       return;
     }
-    if (listing.isError || !pinsFailed) {
-      void listing.refetch();
-    }
-  }, [listing, pinned, pins, pinsFailed]);
+    void listing.refetch();
+  }, [listing]);
   const { startNewChat } = useNewChat();
 
   return (
     <section className="flex h-full min-h-0 flex-col" aria-label={localize('com_ui_chats')}>
       <WorkspaceSearch>
-        <div className="min-w-0 flex-1">
-          <FilterInput
-            inputId={searchId}
-            label={localize('com_nav_search_placeholder')}
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-          />
+        <div role="search" className="flex min-w-0 flex-1 items-center gap-2">
+          <ChatFilterMenu field status={false} />
+          <div className="min-w-0 flex-1">
+            <FilterInput
+              inputId={searchId}
+              size="default"
+              label={localize('com_ui_search_chats')}
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+            />
+          </div>
         </div>
       </WorkspaceSearch>
       <WorkspaceActions>
-        <TooltipAnchor
-          description={localize('com_ui_new_chat')}
-          side="bottom"
-          render={
-            <Button
-              variant="ghost"
-              size="icon"
-              className="size-8 shrink-0"
-              aria-label={localize('com_ui_new_chat')}
-              onClick={startNewChat}
-            >
-              <Plus className="size-4" aria-hidden="true" />
-            </Button>
-          }
-        />
+        {canCreateProject && (
+          /* The phone's bar keeps room for the one action the page is for. */
+          <Button
+            variant="outline-toggle"
+            className="max-md:hidden"
+            onClick={() => setCreatingProject(true)}
+          >
+            {localize('com_ui_new_project')}
+          </Button>
+        )}
+        <Button onClick={startNewChat}>
+          <Plus className="size-4" aria-hidden="true" />
+          {localize('com_ui_new_chat')}
+        </Button>
       </WorkspaceActions>
-      <div className="mb-4 flex flex-wrap items-center gap-2">
-        <div className="flex items-center gap-2" role="group" aria-label={localize('com_ui_chats')}>
-          <Button
-            variant="outline-toggle"
-            size="compact"
-            aria-pressed={!pinned}
-            onClick={() => setPinned(false)}
-          >
-            {localize('com_ui_all_proper')}
-          </Button>
-          <Button
-            variant="outline-toggle"
-            size="compact"
-            aria-pressed={pinned}
-            onClick={() => setPinned(true)}
-          >
-            {localize('com_ui_pinned')}
-          </Button>
-          <Button asChild variant="outline-toggle" size="compact">
-            <Link to="/projects">
-              <Folder className="size-3.5" aria-hidden="true" />
-              {localize('com_ui_projects')}
-            </Link>
-          </Button>
-        </div>
-        {!pinned && <ChatFilterMenu />}
-      </div>
-      <ChatList
-        conversations={conversations}
-        sort={sort}
-        isLoading={pinned ? pins.isLoading : listing.isLoading}
-        isFetchingNextPage={!pinned && listing.isFetchingNextPage}
-        hasNextPage={!pinned && !suspended && listing.hasNextPage === true}
-        isError={pinned ? pins.isError : listing.isError || pinsFailed}
-        suspended={suspended}
-        query={query}
-        pinnedConversations={leadingPins}
-        onClearSearch={() => setSearch('')}
-        scrollKey={scrollKey}
-        onLoadMore={loadMore}
-        onRetry={retry}
-      />
+      {canCreateProject && (
+        <ProjectCreateDialog
+          open={creatingProject}
+          onOpenChange={setCreatingProject}
+          onCreated={(project) => navigate(projectPath(project._id))}
+        />
+      )}
+      <WorkspaceTabs
+        label={localize('com_ui_chats')}
+        tabs={[
+          { id: 'all', label: localize('com_ui_all_proper') },
+          { id: 'pinned', label: localize('com_ui_pinned') },
+          { id: 'shared', label: localize('com_ui_shared') },
+          { id: 'archived', label: localize('com_ui_archived') },
+        ]}
+        selected={tab}
+        onSelect={selectTab}
+      >
+        <ChatList
+          conversations={conversations}
+          sort={sort}
+          tab={tab}
+          isLoading={listing.isLoading}
+          isFetchingNextPage={listing.isFetchingNextPage}
+          hasNextPage={!suspended && listing.hasNextPage === true}
+          isError={listing.isError}
+          suspended={suspended}
+          query={query}
+          onClearSearch={() => setSearch('')}
+          scrollKey={scrollKey}
+          onLoadMore={loadMore}
+          onRetry={retry}
+        />
+      </WorkspaceTabs>
     </section>
   );
 }

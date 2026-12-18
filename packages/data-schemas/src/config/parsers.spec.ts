@@ -53,6 +53,9 @@ function buildInfo(level: string, meta: Record<string, unknown>): FormatterInfo 
 describe('redactMessage', () => {
   it('redacts sensitive token patterns anywhere in a message', () => {
     expect(redactMessage('token: sk-abc123def')).toBe('token: sk-[REDACTED]');
+    expect(redactMessage('DISCORD_SERVICE_TOKEN=private-value')).toBe(
+      'DISCORD_SERVICE_TOKEN=[REDACTED]',
+    );
     expect(redactMessage('auth Bearer secretvalue')).toBe('auth Bearer [REDACTED]');
     expect(redactMessage('api-key: secretvalue')).toBe('api-key: [REDACTED]');
     expect(redactMessage('Authorization: Basic basic-credentials')).toBe(
@@ -820,12 +823,14 @@ describe('redactFormat', () => {
     const info = runRedactFormat({
       level: 'error',
       message: 'lookup',
+      DISCORD_SERVICE_TOKEN: 'never-retain-this',
       contact: 'jane@example.com',
       stack: 'Error: failed for jane@example.com\n    at x',
       token: 'sk-abcdef',
       'top@example.net': 'missing',
       nested: { 'k@example.org': 1, 'j@example.org': 2, other: 3 },
     });
+    expect(info.DISCORD_SERVICE_TOKEN).toBe('[REDACTED]');
     expect(info.contact).toBe('[REDACTED_EMAIL]');
     expect(info.stack).toBe('Error: failed for [REDACTED_EMAIL]\n    at x');
     expect(info.token).toBe('[REDACTED]');

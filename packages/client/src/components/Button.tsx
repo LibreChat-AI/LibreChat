@@ -10,11 +10,13 @@ type ButtonVariantOptions =
       variant?:
         | 'default'
         | 'link'
+        | 'alert-action'
         | 'link-accent'
         | 'hyperlink'
         | 'submit'
         | 'outline'
         | 'outline-toggle'
+        | 'outline-tray'
         | 'floating'
         | 'choice'
         | 'subtle'
@@ -42,6 +44,7 @@ type ButtonVariantOptions =
         | 'panel-back'
         | 'inline-edit'
         | 'card'
+        | 'meter'
         | 'activity-card'
         | 'fold-header'
         | 'disclosure'
@@ -56,6 +59,7 @@ type ButtonVariantOptions =
         | 'pill-toggle'
         | 'composer-pill'
         | 'composer-trigger'
+        | 'composer-tool'
         | 'hit-area'
         | 'field-import'
         | null
@@ -77,12 +81,14 @@ type ButtonVariantOptions =
         | 'auth-action'
         | 'wide'
         | 'snug'
+        | 'snug-xs'
         | 'bare'
         | 'bare-xs'
         | 'theme'
         | 'row'
         | 'nav-row'
         | 'tile'
+        | 'stack'
         | null
         | undefined;
       shape?: 'default' | 'soft' | 'auth-action' | 'theme' | 'round' | 'nested' | null | undefined;
@@ -134,6 +140,10 @@ const buttonVariantRecipe = cva(
          *  consistent with neighboring toolbar controls (`FilterInput`, sibling buttons). */
         'outline-toggle':
           'text-text-primary border border-border-control bg-transparent transition-none hover:bg-surface-hover hover:active:bg-surface-pressed hover:text-text-primary aria-pressed:border-border-heavy aria-pressed:bg-surface-active-alt aria-pressed:hover:bg-surface-active-alt disabled:opacity-100 disabled:text-text-primary/50',
+        /** `outline-toggle` set on a tray's secondary fill, such as an approval decision: the
+         *  control outline matches that fill in dark themes, so this one takes the medium border. */
+        'outline-tray':
+          'text-text-primary border border-border-medium bg-transparent transition-none hover:bg-surface-hover hover:active:bg-surface-pressed hover:text-text-primary aria-pressed:border-border-heavy aria-pressed:bg-surface-active-alt aria-pressed:hover:bg-surface-active-alt disabled:opacity-100 disabled:text-text-primary/50',
         /**
          * A selectable answer inside a question card. `outline` is wrong here:
          * its `border-light` edge measures ~1.2:1 against the panel these sit
@@ -185,8 +195,9 @@ const buttonVariantRecipe = cva(
         toolbar:
           'rounded-sm bg-transparent px-2 py-1 text-xs font-normal text-text-secondary hover:bg-surface-hover',
         /** A destination in a navigation rail. The fills are the theme's navigation roles, and the
-         *  current destination is marked with `aria-pressed`, so a caller sets no class for it. */
-        nav: 'text-text-secondary hover:bg-surface-nav-hover hover:text-text-primary hover:active:bg-surface-pressed aria-pressed:bg-surface-nav-selected aria-pressed:text-text-primary aria-pressed:hover:bg-surface-nav-selected',
+         *  current destination is marked with `aria-pressed`, or `aria-current="page"` on a link, so a
+         *  caller sets no class for it. */
+        nav: 'text-text-secondary hover:bg-surface-nav-hover hover:text-text-primary hover:active:bg-surface-pressed aria-pressed:bg-surface-nav-selected aria-pressed:text-text-primary aria-pressed:hover:bg-surface-nav-selected aria-[current=page]:bg-surface-nav-selected aria-[current=page]:text-text-primary aria-[current=page]:hover:bg-surface-nav-selected',
         /**
          * A control drawn over the user's own media (a lightbox toolbar, an image preview's close):
          * ghost-shaped, with the media ink and a tint of it on hover, so it stays legible on the
@@ -207,6 +218,9 @@ const buttonVariantRecipe = cva(
         'row-action-reveal':
           'shrink-0 rounded-md text-text-secondary transition-opacity hover:bg-surface-hover-alt hover:text-text-primary data-[open]:bg-surface-active data-[open]:text-text-primary data-[open]:opacity-100 no-touch:opacity-0 no-touch:focus-visible:opacity-100 no-touch:group-focus-within:opacity-100 no-touch:group-hover:opacity-100',
         link: 'text-text-primary underline-offset-4 hover:underline',
+        /** Underlined recovery action inside an alert, using its current text color. */
+        'alert-action':
+          'rounded-sm align-baseline font-medium text-current underline underline-offset-2 hover:bg-transparent hover:opacity-80 focus-visible:ring-offset-0',
         /** A link-weight action in the accent color, such as the alternate way to confirm a sign-in. */
         'link-accent':
           'text-accent-primary underline-offset-4 hover:text-accent-primary-hover hover:underline',
@@ -309,6 +323,9 @@ const buttonVariantRecipe = cva(
           'w-full select-none justify-start gap-2.5 whitespace-normal text-start font-normal text-text-primary transition-opacity enabled:duration-500 disabled:duration-500 disabled:transition-[opacity,color,background-color,border-color] motion-reduce:transition-none motion-reduce:disabled:transition-none hover:bg-surface-hover hover:active:bg-surface-pressed data-[selected=true]:bg-surface-active data-[selected=true]:hover:bg-surface-active',
         'activity-card': '',
         'fold-header': '',
+        /** A soft filled card that is itself the button, with no hover fill: such as the sidebar's usage meter. */
+        meter:
+          'justify-start whitespace-normal rounded-2xl bg-surface-secondary text-start font-normal text-text-primary focus-visible:ring-inset focus-visible:ring-offset-0',
         card: 'justify-start whitespace-normal rounded-2xl text-start font-normal hover:bg-surface-hover focus-visible:ring-inset focus-visible:ring-offset-0',
         /** A small text action in the secondary ink beside a status line, such as a failed
          *  steer's Retry or a pending one's Cancel; it rises to the primary ink under the pointer. */
@@ -336,6 +353,13 @@ const buttonVariantRecipe = cva(
          *  rests in the secondary ink and takes the primary one while hovered or expanded. */
         'composer-trigger':
           'gap-1.5 rounded-xl text-text-secondary hover:bg-surface-hover hover:text-text-primary focus-visible:ring-offset-0 aria-expanded:bg-surface-hover aria-expanded:text-text-primary',
+        /** A tool on the composer bar that turns on and off for the next message. Off, it is an
+         *  outline with secondary ink, a shortcut waiting to be used; on (`aria-pressed`), it fills
+         *  with the accent, the same pressed language as `pill-toggle`. Without `aria-pressed` it
+         *  is a launcher that opens something, and keeps the outline. `data-split` squares its end
+         *  where a second control, such as a mode menu, continues the same pill. */
+        'composer-tool':
+          'gap-1.5 rounded-theme-control data-[split]:rounded-e-none border border-border-medium bg-transparent text-sm font-normal text-text-secondary hover:bg-surface-hover hover:text-text-primary focus-visible:ring-offset-0 aria-expanded:bg-surface-hover aria-expanded:text-text-primary aria-pressed:border-transparent aria-pressed:bg-accent-primary/15 aria-pressed:text-accent-primary-hover aria-pressed:hover:bg-accent-primary/25 aria-pressed:hover:text-accent-primary-hover',
         /** An invisible target laid over a custom-drawn control, such as a stop on a slider rail:
          *  it draws only its focus ring, inside its own box. */
         'hit-area':
@@ -368,6 +392,9 @@ const buttonVariantRecipe = cva(
         wide: 'h-theme-button px-8',
         /** Default height with a snug pad, for a text action that sits close to its neighbors. */
         snug: 'h-theme-button p-1',
+        /** The `xs` height and text with a snug pad, for a text action set among a list's icon
+         *  columns, such as a section's Show all, so its fill stays clear of the column before them. */
+        'snug-xs': 'h-theme-button-xs rounded-md px-1 text-xs',
         /** Sized by its own text with no pad, for an action set inside a sentence. */
         bare: 'h-auto p-0',
         /** `bare` at the small text size with a tight gap, for an inline toggle beside its glyph
@@ -396,6 +423,8 @@ const buttonVariantRecipe = cva(
           'h-auto min-h-theme-button justify-start gap-3 whitespace-normal px-2 py-2 text-start font-normal',
         /** The padding of a tile that reserves a corner for an overflow menu. */
         tile: 'h-auto gap-0 p-4 pe-12',
+        /** Content stacked in rows inside the button, as a card's figure, bar and caption. */
+        stack: 'h-auto flex-col items-stretch gap-2 px-3 py-2.5',
       },
       shape: {
         default: 'rounded-lg',
@@ -483,6 +512,7 @@ const buttonVariantRecipe = cva(
         class: 'rounded-theme-control',
       },
       /* These carry their own box, which the default size's height and padding would otherwise win. */
+      { variant: 'alert-action', size: 'default', class: 'h-auto p-0' },
       { variant: 'text-action', size: 'default', class: 'h-auto p-0' },
       { variant: 'hint', size: 'default', class: 'h-auto p-0' },
       { variant: 'row-content', size: 'default', class: 'h-auto px-2 py-0' },
@@ -490,6 +520,7 @@ const buttonVariantRecipe = cva(
       { variant: 'pill-toggle', size: 'default', class: 'h-auto px-2 py-0.5' },
       { variant: 'composer-pill', size: 'default', class: 'h-theme-button-compact px-2.5 py-0' },
       { variant: 'composer-trigger', size: 'default', class: 'h-theme-button-compact px-2 py-0' },
+      { variant: 'composer-tool', size: 'default', class: 'h-theme-button-compact px-2.5 py-0' },
       { variant: 'hit-area', size: 'default', class: 'h-auto p-0' },
       { variant: 'disclosure-line', size: 'default', class: 'h-auto p-0' },
       { variant: 'disclosure-panel', size: 'default', class: 'h-auto px-3' },

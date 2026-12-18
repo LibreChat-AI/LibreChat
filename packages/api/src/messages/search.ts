@@ -1,4 +1,4 @@
-import { parseTextParts } from 'librechat-data-provider';
+import { Constants, decideDestinationWrite, parseTextParts } from 'librechat-data-provider';
 import {
   CLIENT_MESSAGE_SELECT,
   MEILI_SEARCH_LIMIT,
@@ -25,6 +25,21 @@ type SearchMessage = Candidate & {
   title?: string;
   model?: string;
 };
+
+function allowsLegacyHit(row: Pick<IMessage, 'privacyRevision' | 'finish_reason'>): boolean {
+  const prefix =
+    row.finish_reason === Constants.ASSISTANT_OUTPUT_BLOCKED_FINISH_REASON ||
+    row.finish_reason === Constants.ASSISTANT_OUTPUT_FAILED_FINISH_REASON;
+  if (!prefix && row.privacyRevision == null) return true;
+  // An old index hit is not evidence that this protected row may be discovered through search.
+  return decideDestinationWrite({
+    destination: 'search_index',
+    scope: 'owner',
+    source: prefix ? 'assistant_reply' : 'user_message',
+    payload: prefix ? 'approved_prefix' : 'canonical_text',
+    binding: { tenantId: '', scopeId: '', writeId: '' },
+  }).ok;
+}
 
 export async function searchCurrentMessages(
   deps: SearchDeps,
@@ -67,7 +82,7 @@ export async function searchCurrentMessages(
   for (const hit of candidates) {
     const convo = convos.get(hit.conversationId);
     const row = byId.get(hit.messageId);
-    if (!convo || row?.conversationId !== hit.conversationId) {
+    if (!convo || row?.conversationId !== hit.conversationId || !allowsLegacyHit(row)) {
       continue;
     }
     /** Search does not expose the history-only trigger record. */

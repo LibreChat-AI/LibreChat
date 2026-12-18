@@ -166,12 +166,22 @@ export const tokenValues: Record<string, { prompt: number; completion: number }>
     'gpt-5.4-nano': { prompt: 0.2, completion: 1.25 },
     'gpt-5.5': { prompt: 5, completion: 30 },
     'gpt-5.5-pro': { prompt: 30, completion: 180 },
-    'gpt-5.6': { prompt: 4, completion: 20 },
+    'gpt-5.5-cyber': { prompt: 12.5, completion: 75 },
+    // OpenAI routes the bare alias to GPT-5.6 Sol.
+    'gpt-5.6': { prompt: 5, completion: 30 },
+    'gpt-5.6-cyber': { prompt: 12.5, completion: 75 },
+    'gpt-5.6-sol': { prompt: 5, completion: 30 },
     'gpt-5.6-terra': { prompt: 2, completion: 12 },
     'gpt-5.6-luna': { prompt: 0.2, completion: 1.2 },
     'gpt-6-cyber': { prompt: 20, completion: 100 },
     'gpt-6-astra': { prompt: 10, completion: 50 },
+    'gpt-6.2-astra': { prompt: 8, completion: 40 },
+    'gpt-6.3-astra': { prompt: 8, completion: 40 },
+    'gpt-6-rosalind': { prompt: 10, completion: 50 },
+    'gpt-rosalind-research': { prompt: 5, completion: 25 },
+    'gpt-rosalind-discovery': { prompt: 5, completion: 25 },
     'gpt-6-sol': { prompt: 2, completion: 10 },
+    'gpt-6.1-sol': { prompt: 2, completion: 10 },
     'gpt-6.2-sol': { prompt: 2, completion: 10 },
     'gpt-6.1-terra': { prompt: 1, completion: 5 },
     'gpt-6-luna': { prompt: 0.1, completion: 0.5 },
@@ -234,8 +244,11 @@ export const tokenValues: Record<string, { prompt: number; completion: number }>
     'deepseek-reasoner': { prompt: 0.28, completion: 0.42 },
     'deepseek-r1': { prompt: 0.4, completion: 2.0 },
     'deepseek-v3': { prompt: 0.2, completion: 0.8 },
-    'deepseek-v4-flash': { prompt: 0.14, completion: 0.28 },
-    'deepseek-v4-pro': { prompt: 0.435, completion: 0.87 },
+    /* Peak rates: the table has no time-of-day dimension, and DeepSeek bills half of
+       these off-peak. `deepseek-v4-flash` is a retired alias billed at the Flash price. */
+    'deepseek-flash': { prompt: 0.3, completion: 1.2 },
+    'deepseek-v4-flash': { prompt: 0.3, completion: 1.2 },
+    'deepseek-v4-pro': { prompt: 1.32, completion: 3.96 },
     'gemma-2': { prompt: 0.01, completion: 0.03 },
     'gemma-3': { prompt: 0.02, completion: 0.04 },
     'gemma-3-27b': { prompt: 0.09, completion: 0.16 },
@@ -248,20 +261,25 @@ export const tokenValues: Record<string, { prompt: number; completion: number }>
     'gemini-2.5': { prompt: 0.3, completion: 2.5 },
     'gemini-2.5-flash': { prompt: 0.3, completion: 2.5 },
     'gemini-2.5-flash-lite': { prompt: 0.1, completion: 0.4 },
+    // Routed to Gemini 3.8 Flash at its rates since 2026-12-01; recheck with the 2027-01-01 Flash rise.
+    // https://aistudio.google.com/docs/deprecations#gemini-2.5-pro-models
     'gemini-2.5-pro': { prompt: 1.25, completion: 10 },
     'gemini-2.5-flash-image': { prompt: 0.15, completion: 30 },
     'gemini-3': { prompt: 2, completion: 12 },
+    'gemini-3-flash': { prompt: 0.5, completion: 3 },
     'gemini-3-pro-image': { prompt: 2, completion: 120 },
     'gemini-3.1': { prompt: 2, completion: 12 },
     'gemini-3.1-flash-lite': { prompt: 0.25, completion: 1.5 },
     'gemini-3.5-flash': { prompt: 1.5, completion: 9 },
     'gemini-3.5-flash-lite': { prompt: 0.3, completion: 2.5 },
-    // Gemini 3.6/3.7/3.8 Flash introductory pricing through 2026-12-31; revert to { prompt: 1.5, completion: 7.5 } after.
+    // Gemini 3.6/3.7/3.8 Flash introductory pricing through 2026-12-31; change to { prompt: 1.5, completion: 7.5 } on 2027-01-01.
+    // https://aistudio.google.com/docs/pricing#gemini-3.8-flash
     'gemini-3.6-flash': { prompt: 0.75, completion: 3.75 },
     'gemini-3.7-flash': { prompt: 0.75, completion: 3.75 },
     'gemini-3.8-flash': { prompt: 0.75, completion: 3.75 },
-    // Gemini 4 Argon introductory pricing through 2026-11-30; revert to { prompt: 4, completion: 20 } on 2026-12-01.
-    'gemini-4-argon': { prompt: 2, completion: 10 },
+    // Google routes Gemini 4 Argon to Carbon at Carbon rates.
+    'gemini-4-argon': { prompt: 4, completion: 20 },
+    'gemini-4-carbon': { prompt: 4, completion: 20 },
     'gemini-4-hydrogen': getGeminiHydrogenRates(),
     'gemini-4-neon': { prompt: 3, completion: 15 },
     'gemini-pro-vision': { prompt: 0.5, completion: 1.5 },
@@ -279,6 +297,9 @@ export const tokenValues: Record<string, { prompt: number; completion: number }>
     'grok-3-mini': { prompt: 0.3, completion: 0.5 },
     'grok-3-mini-fast': { prompt: 0.6, completion: 4 },
     'grok-4': { prompt: 3.0, completion: 15.0 },
+    /* xAI grok-4.20 standard tier; the 200K+ tier lives in `premiumTokenValues`. */
+    'grok-4.20': { prompt: 1.25, completion: 2.5 },
+    'grok-4-20': { prompt: 1.25, completion: 2.5 },
     'grok-4-fast': { prompt: 0.2, completion: 0.5 },
     'grok-4-1-fast': { prompt: 0.2, completion: 0.5 },
     /* Standard tier. The doubled rate above a 200K prompt lives in
@@ -306,7 +327,9 @@ export const tokenValues: Record<string, { prompt: number; completion: number }>
     'mistral-large-2411': { prompt: 2.0, completion: 6.0 },
     'mistral-large-2512': { prompt: 0.5, completion: 1.5 },
     'mistral-large-3': { prompt: 0.5, completion: 1.5 },
-    'mistral-large-4': { prompt: 1.36, completion: 4.18 },
+    'mistral-large-4': { prompt: 0.7, completion: 2.1 },
+    /* Mistral's `-latest` alias tracks the newest Large, which is now Large 4. */
+    'mistral-large-latest': { prompt: 0.7, completion: 2.1 },
     'mixtral-8x22b': { prompt: 0.65, completion: 0.65 },
     kimi: { prompt: 0.6, completion: 2.5 },
     moonshot: { prompt: 2.0, completion: 5.0 },
@@ -408,8 +431,9 @@ export const cacheTokenValues: Record<string, CacheRates> = {
   'claude-sonnet-4-5': { write: 3.75, read: 0.3 },
   'claude-sonnet-4-6': { write: 3.75, read: 0.3 },
   'claude-sonnet-5': { write: 2.5, read: 0.2 },
-  'claude-sonnet-5-5': { write: 2.5, read: 0.2 },
-  'claude-sonnet-5.5': { write: 2.5, read: 0.2 },
+  // Sonnet 5.5 cache reads are 0.05x base input ($0.10 per MTok), half the Sonnet 5 rate.
+  'claude-sonnet-5-5': { write: 2.5, read: 0.1 },
+  'claude-sonnet-5.5': { write: 2.5, read: 0.1 },
   'claude-opus-4': { write: 18.75, read: 1.5 },
   'claude-opus-4-5': { write: 6.25, read: 0.5 },
   'claude-opus-4-6': { write: 6.25, read: 0.5 },
@@ -438,15 +462,26 @@ export const cacheTokenValues: Record<string, CacheRates> = {
   'gpt-5.4-mini': { write: 0.75, read: 0.075 },
   'gpt-5.4-nano': { write: 0.2, read: 0.02 },
   'gpt-5.5': { write: 5, read: 0.5 },
-  'gpt-5.6': { write: 5, read: 0.4 },
-  'gpt-5.6-terra': { write: 2.5, read: 0.2 },
-  'gpt-5.6-luna': { write: 0.25, read: 0.02 },
+  'gpt-5.5-cyber': { write: 12.5, read: 1.25 },
+  'gpt-5.6': { write: 6.25, write12h: 12.5, read: 0.5 },
+  'gpt-5.6-sol': { write: 6.25, write12h: 12.5, read: 0.5 },
+  'gpt-5.6-terra': { write: 2.5, write12h: 5, read: 0.2 },
+  'gpt-5.6-luna': { write: 0.25, write12h: 0.5, read: 0.02 },
+  'gpt-5.6-cyber': { write: 15.625, write12h: 31.25, read: 1.25 },
   'gpt-6-cyber': { write: 25, write12h: 50, read: 2 },
-  'gpt-6-astra': { write: 12.5, read: 1 },
-  'gpt-6-sol': { write: 2.5, read: 0.2 },
-  'gpt-6.2-sol': { write: 2.5, read: 0.1 },
-  'gpt-6.1-terra': { write: 1.25, read: 0.05 },
-  'gpt-6-luna': { write: 0.125, read: 0.01 },
+  'gpt-6-rosalind': { write: 12.5, write12h: 25, read: 1 },
+  'gpt-rosalind-research': { write: 5, read: 0.5 },
+  'gpt-rosalind-discovery': { write: 5, read: 0.5 },
+  'gpt-6-astra': { write: 12.5, write12h: 25, read: 1 },
+  'gpt-6.2-astra': { write: 10, write12h: 20, read: 0.4 },
+  'gpt-6.3-astra': { write: 10, write12h: 20, read: 0.4 },
+  'gpt-6-sol': { write: 2.5, write12h: 5, read: 0.2 },
+  'gpt-6.1-sol': { write: 2.5, write12h: 5, read: 0.1 },
+  'gpt-6.2-sol': { write: 2.5, write12h: 5, read: 0.1 },
+  'gpt-6.1-terra': { write: 1.25, write12h: 2.5, read: 0.05 },
+  'openai.gpt-6.1-terra': { write: 1.375, read: 0.055 },
+  'global.openai.gpt-6.1-terra': { write: 1.25, read: 0.05 },
+  'gpt-6-luna': { write: 0.125, write12h: 0.25, read: 0.01 },
   'chat-latest': { write: 5, read: 0.5 },
   'gpt-5-chat-latest': { write: 1.25, read: 0.125 },
   'gpt-5.1-chat-latest': { write: 1.25, read: 0.125 },
@@ -460,11 +495,18 @@ export const cacheTokenValues: Record<string, CacheRates> = {
   o3: { write: 2, read: 0.5 },
   'o3-mini': { write: 1.1, read: 0.275 },
   'o4-mini': { write: 1.1, read: 0.275 },
+  'grok-4.20': { write: 1.25, read: 0.2 },
+  'grok-4-20': { write: 1.25, read: 0.2 },
   'grok-4.7': { write: 2, read: 0.5 },
   'grok-4-7': { write: 2, read: 0.5 },
   deepseek: { write: 0.28, read: 0.028 },
   'deepseek-chat': { write: 0.28, read: 0.028 },
   'deepseek-reasoner': { write: 0.28, read: 0.028 },
+  'deepseek-flash': { write: 0.3, read: 0.006 },
+  'deepseek-v4-flash': { write: 0.3, read: 0.006 },
+  'deepseek-v4-pro': { write: 1.32, read: 0.044 },
+  'mistral-large-4': { write: 0.7, read: 0.07 },
+  'mistral-large-latest': { write: 0.7, read: 0.07 },
   kimi: { write: 0.6, read: 0.15 },
   'kimi-k2': { write: 0.6, read: 0.15 },
   'kimi-k2.5': { write: 0.6, read: 0.1 },
@@ -476,6 +518,9 @@ export const cacheTokenValues: Record<string, CacheRates> = {
   'kimi-k2-0711-preview': { write: 0.6, read: 0.15 },
   'kimi-k2-thinking': { write: 0.6, read: 0.15 },
   'kimi-k2-thinking-turbo': { write: 1.15, read: 0.15 },
+  'gemini-2.5-flash': { write: 0.3, read: 0.03 },
+  'gemini-2.5-flash-lite': { write: 0.1, read: 0.01 },
+  'gemini-3-flash': { write: 0.5, read: 0.05 },
   // Gemini 3.1 Pro - cache write: $2.00/1M, cache read: $0.20/1M
   'gemini-3.1': { write: 2, read: 0.2 },
   // Gemini 3.1 Flash-Lite - cache write: $0.25/1M, cache read: $0.025/1M
@@ -484,12 +529,17 @@ export const cacheTokenValues: Record<string, CacheRates> = {
   'gemini-3.5-flash': { write: 1.5, read: 0.15 },
   // Gemini 3.5 Flash-Lite - cache write: $0.30/1M, cache read: $0.03/1M
   'gemini-3.5-flash-lite': { write: 0.3, read: 0.03 },
-  // Gemini 3.6/3.7/3.8 Flash introductory pricing through 2026-12-31; revert to { write: 1.5, read: 0.15 } after.
+  // Gemini 3.6/3.7/3.8 Flash introductory pricing through 2026-12-31; change to { write: 1.5, read: 0.15 } on 2027-01-01.
+  // https://aistudio.google.com/docs/pricing#gemini-3.8-flash
   'gemini-3.6-flash': { write: 0.75, read: 0.075 },
   'gemini-3.7-flash': { write: 0.75, read: 0.075 },
   'gemini-3.8-flash': { write: 0.75, read: 0.075 },
-  // Gemini 4 Argon (implicit caching only) introductory pricing through 2026-11-30; revert to { write: 4, read: 0.2 } on 2026-12-01.
-  'gemini-4-argon': { write: 2, read: 0.1 },
+  // From 2027-01-12 cache writes on every Gemini 4 model cost 1.25x input: Argon and Carbon 5, Hydrogen 1.875, Neon 3.75.
+  // https://aistudio.google.com/docs/caching#gemini-4-caching-pricing-changes
+  // Gemini 4 Argon supports implicit caching only.
+  'gemini-4-argon': { write: 4, read: 0.2 },
+  // Gemini 4 Carbon supports implicit caching only.
+  'gemini-4-carbon': { write: 4, read: 0.2 },
   'gemini-4-hydrogen': { write: 1.5, read: getGeminiHydrogenRates().read },
   // Gemini 4 Neon supports implicit caching only.
   'gemini-4-neon': { write: 3, read: 0.15 },
@@ -509,15 +559,24 @@ export const premiumTokenValues: Record<
   'gpt-5.4-pro': { threshold: 272000, prompt: 60, completion: 270 },
   'gpt-5.5': { threshold: 272000, prompt: 10, completion: 45 },
   'gpt-5.5-pro': { threshold: 272000, prompt: 60, completion: 270 },
-  'gpt-5.6': { threshold: 272000, prompt: 8, completion: 30 },
+  'gpt-5.6': { threshold: 272000, prompt: 10, completion: 45 },
+  'gpt-5.6-sol': { threshold: 272000, prompt: 10, completion: 45 },
   'gpt-5.6-terra': { threshold: 272000, prompt: 4, completion: 18 },
   'gpt-5.6-luna': { threshold: 272000, prompt: 0.4, completion: 1.8 },
   'gpt-6-cyber': { threshold: 272000, prompt: 40, completion: 150 },
+  'gpt-6-rosalind': { threshold: 272000, prompt: 20, completion: 75 },
   'gpt-6-astra': { threshold: 272000, prompt: 20, completion: 75 },
+  'gpt-6.2-astra': { threshold: 272000, prompt: 16, completion: 60 },
+  'gpt-6.3-astra': { threshold: 272000, prompt: 16, completion: 60 },
   'gpt-6-sol': { threshold: 272000, prompt: 4, completion: 15 },
+  'gpt-6.1-sol': { threshold: 272000, prompt: 4, completion: 15 },
   'gpt-6.2-sol': { threshold: 272000, prompt: 4, completion: 15 },
   'gpt-6.1-terra': { threshold: 272000, prompt: 2, completion: 7.5 },
+  'openai.gpt-6.1-terra': { threshold: 272000, prompt: 2.2, completion: 8.25 },
+  'global.openai.gpt-6.1-terra': { threshold: 272000, prompt: 2, completion: 7.5 },
   'gpt-6-luna': { threshold: 272000, prompt: 0.2, completion: 0.75 },
+  'grok-4.20': { threshold: 199999, prompt: 2.5, completion: 5 },
+  'grok-4-20': { threshold: 199999, prompt: 2.5, completion: 5 },
   'grok-4.5': { threshold: 200000, prompt: 4, completion: 12 },
   'grok-4-5': { threshold: 200000, prompt: 4, completion: 12 },
   'grok-4.6': { threshold: 200000, prompt: 4, completion: 12 },
@@ -535,22 +594,31 @@ export const premiumTokenValues: Record<
  */
 export const premiumCacheTokenValues: Record<
   string,
-  { threshold: number; write?: number; read: number }
+  { threshold: number; write?: number; read: number; write12h?: number }
 > = {
   'claude-haiku-5-5': { threshold: 100000, write: 0.625, read: 0.05 },
   'claude-haiku-5.5': { threshold: 100000, write: 0.625, read: 0.05 },
+  'gemini-3.1': { threshold: 200000, write: 4, read: 0.4 },
   'gpt-5.4': { threshold: 272000, write: 5, read: 0.5 },
   'gpt-5.5': { threshold: 272000, write: 10, read: 1 },
-  'gpt-5.6': { threshold: 272000, write: 10, read: 0.8 },
-  'gpt-5.6-terra': { threshold: 272000, write: 5, read: 0.4 },
-  'gpt-5.6-luna': { threshold: 272000, write: 0.5, read: 0.04 },
-  // OpenAI publishes no long-context cache-write rate for Cyber.
-  'gpt-6-cyber': { threshold: 272000, read: 4 },
-  'gpt-6-astra': { threshold: 272000, write: 25, read: 2 },
-  'gpt-6-sol': { threshold: 272000, write: 5, read: 0.4 },
-  'gpt-6.2-sol': { threshold: 272000, write: 5, read: 0.2 },
-  'gpt-6.1-terra': { threshold: 272000, write: 2.5, read: 0.1 },
-  'gpt-6-luna': { threshold: 272000, write: 0.25, read: 0.02 },
+  'gpt-5.6': { threshold: 272000, write: 12.5, write12h: 25, read: 1 },
+  'gpt-5.6-sol': { threshold: 272000, write: 12.5, write12h: 25, read: 1 },
+  'gpt-5.6-terra': { threshold: 272000, write: 5, write12h: 10, read: 0.4 },
+  'gpt-5.6-luna': { threshold: 272000, write: 0.5, write12h: 1, read: 0.04 },
+  'gpt-6-cyber': { threshold: 272000, write: 50, write12h: 100, read: 4 },
+  'gpt-6-rosalind': { threshold: 272000, write: 25, write12h: 50, read: 2 },
+  'gpt-6-astra': { threshold: 272000, write: 25, write12h: 50, read: 2 },
+  'gpt-6.2-astra': { threshold: 272000, write: 20, write12h: 40, read: 0.8 },
+  'gpt-6.3-astra': { threshold: 272000, write: 20, write12h: 40, read: 0.8 },
+  'gpt-6-sol': { threshold: 272000, write: 5, write12h: 10, read: 0.4 },
+  'gpt-6.1-sol': { threshold: 272000, write: 5, write12h: 10, read: 0.2 },
+  'gpt-6.2-sol': { threshold: 272000, write: 5, write12h: 10, read: 0.2 },
+  'gpt-6.1-terra': { threshold: 272000, write: 2.5, write12h: 5, read: 0.1 },
+  'openai.gpt-6.1-terra': { threshold: 272000, write: 2.75, read: 0.11 },
+  'global.openai.gpt-6.1-terra': { threshold: 272000, write: 2.5, read: 0.1 },
+  'gpt-6-luna': { threshold: 272000, write: 0.25, write12h: 0.5, read: 0.02 },
+  'grok-4.20': { threshold: 199999, write: 2.5, read: 0.4 },
+  'grok-4-20': { threshold: 199999, write: 2.5, read: 0.4 },
   'grok-4.7': { threshold: 199999, write: 4, read: 1 },
   'grok-4-7': { threshold: 199999, write: 4, read: 1 },
 };
@@ -763,7 +831,7 @@ export function createTxMethods(
    */
   function getPremiumCacheRate(
     valueKey: string,
-    cacheType: 'write' | 'read',
+    cacheType: 'write' | 'read' | 'write12h',
     inputTokenCount?: number | null,
   ): number | null | undefined {
     if (inputTokenCount == null) {
@@ -802,13 +870,9 @@ export function createTxMethods(
       const override = getEndpointTokenConfigEntry(endpointTokenConfig, model);
       if (override != null) return override.write12h ?? null;
       const key = valueKey ?? (model ? getValueKey(model, endpoint) : undefined);
-      if (
-        !key ||
-        (inputTokenCount != null &&
-          inputTokenCount > (premiumCacheTokenValues[key]?.threshold ?? Infinity))
-      )
-        return null;
-      return cacheTokenValues[key]?.write12h ?? null;
+      if (!key) return null;
+      const premium = getPremiumCacheRate(key, cacheType, inputTokenCount);
+      return premium !== undefined ? premium : (cacheTokenValues[key]?.write12h ?? null);
     }
 
     if (cacheType === 'write1h') {

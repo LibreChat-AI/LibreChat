@@ -244,7 +244,6 @@ const messagesHost: MessagesHost = {
   useScreenshotTarget: () => undefined,
   useAutoScroll: () => false,
   useConversationMessages: () => undefined,
-  useAssistant: () => undefined,
   useGetAddedConvo: () => () => null,
   useStreamedAttachments: () => undefined,
   useMessageFeedback: () => () => undefined,
@@ -502,19 +501,22 @@ describe('a consumer built on the public entries', () => {
     const textarea = document.createElement('textarea');
     textarea.value = '@';
     document.body.appendChild(textarea);
-    const onSelectMention = jest.fn();
+    const pick = jest.fn();
     render(
       <ThemeProvider themeDefinition={clickHouseTheme} persistThemeDefinition={false}>
         <MentionPopover
           textAreaRef={{ current: textarea }}
           placeholder="Mention"
-          options={[
-            { type: 'preset', value: 'draft', label: 'Draft' },
-            { type: 'preset', value: 'review', label: 'Review' },
+          sources={[
+            {
+              id: 'presets',
+              search: () => [
+                { id: 'draft', label: 'Draft' },
+                { id: 'review', label: 'Review' },
+              ],
+              pick,
+            },
           ]}
-          isLoading={false}
-          assistantListMap={{}}
-          onSelectMention={onSelectMention}
           onClose={jest.fn()}
         />
       </ThemeProvider>,
@@ -525,7 +527,7 @@ describe('a consumer built on the public entries', () => {
     const active = combobox.getAttribute('aria-activedescendant') ?? '';
     expect(document.getElementById(active)).toHaveTextContent('Review');
     fireEvent.keyDown(combobox, { key: 'Enter' });
-    expect(onSelectMention).toHaveBeenCalledWith(expect.objectContaining({ value: 'review' }));
+    expect(pick).toHaveBeenCalledWith({ id: 'review', label: 'Review' });
     textarea.remove();
   });
 
@@ -610,7 +612,6 @@ describe('a consumer rendering subagent activity', () => {
   };
   const streamHost: StreamHost = {
     useResumableServices: unused,
-    useLegacyServices: unused,
     useTransport: () => null,
     useQueuedTurnReceipts: unused,
     useActiveJobs: unused,

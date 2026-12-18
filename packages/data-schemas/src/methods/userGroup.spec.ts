@@ -1255,13 +1255,13 @@ describe('userGroup methods', () => {
       });
       const cache = createFakeCache();
       const cachedMethods = createCachedMethods(cache);
-      const pipelineUpdate = [{ $set: { memberIds: ['pipe-ext-2'] } }] as unknown as Record<
-        string,
-        unknown
-      >;
+      const pipelineUpdate = [{ $set: { memberIds: ['pipe-ext-2'] } }];
 
       await cachedMethods.bulkUpdateGroups({ idOnTheSource: 'pipe-grp-1' }, pipelineUpdate);
 
+      expect(await Group.findOne({ idOnTheSource: 'pipe-grp-1' }).lean()).toMatchObject({
+        memberIds: ['pipe-ext-2'],
+      });
       expect(cache.clear).toHaveBeenCalledTimes(1);
     });
 

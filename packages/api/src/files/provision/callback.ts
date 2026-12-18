@@ -13,6 +13,7 @@ import { planCodeUploadBatches } from '../code/batch';
 import { withFileProvisioning } from '../operations';
 import { planCodeFileUploads } from '../code/queued';
 import { isCodeFileToolName } from '~/agents/tools';
+import { getProjectFileOwner } from '../rag/owner';
 import { createUploadBatch } from './batch';
 
 /** Deferred database write produced by a successful provisioning call. */
@@ -358,10 +359,17 @@ export function createProvisionFilesCallback({
         ? resolvedAgentId
         : undefined;
 
+    /** A project file added by somebody else is embedded for that person, so that it is found by
+     *  them and by every member, and not just by whoever happened to search first. */
+    const vectorEntityForFile = (file: TFile) => {
+      const owner = getProjectFileOwner(file);
+      return entityIdForFile(file) ?? (owner !== userId ? owner : undefined);
+    };
+
     /** Which vector namespace holds the file after this upload. Unscoped uploads are
      *  partitioned by the requesting user, so recording only agent namespaces would leave
      *  a foreign setup file looking unembedded here forever, re-embedding every turn. */
-    const namespaceForFile = (file: TFile) => entityIdForFile(file) ?? req?.user?.id;
+    const namespaceForFile = (file: TFile) => vectorEntityForFile(file) ?? userId;
 
     /** Two agents may resolve different code deployments, where the same file genuinely
      *  needs uploading to each, so the destination is part of the sharing key. */
@@ -562,29 +570,31 @@ export function createProvisionFilesCallback({
       const queuedVectorFiles = provisionState.vectorDBFiles;
       const results = await Promise.allSettled(
         queuedVectorFiles.map(async (file) => {
-          const result = await shareProvisioning(shareKey('search', file), () =>
-            withFileProvisioning({
-              file,
-              userId,
-              storage: fileStorage,
-              destination: JSON.stringify(['search', namespaceForFile(file)]),
-              operation: async (_claim, onUploadStart) => {
-                const provisioned = await provisionToVectorDB({
-                  req,
-                  file,
-                  entity_id: entityIdForFile(file),
-                  signal,
-                  onUploadStart,
-                });
-                if (!provisioned.embedded || !provisioned.fileUpdate) {
-                  throw new Error('Vector store did not confirm file provisioning');
-                }
-                return {
-                  value: provisioned,
-                  commit: { embedded: true, entityId: namespaceForFile(file) },
-                };
-              },
-            }),
+          const result = await shareProvisioning(
+            shareKey('search', file, namespaceForFile(file)),
+            () =>
+              withFileProvisioning({
+                file,
+                userId,
+                storage: fileStorage,
+                destination: JSON.stringify(['search', namespaceForFile(file)]),
+                operation: async (_claim, onUploadStart) => {
+                  const provisioned = await provisionToVectorDB({
+                    req,
+                    file,
+                    entity_id: vectorEntityForFile(file),
+                    signal,
+                    onUploadStart,
+                  });
+                  if (!provisioned.embedded || !provisioned.fileUpdate) {
+                    throw new Error('Vector store did not confirm file provisioning');
+                  }
+                  return {
+                    value: provisioned,
+                    commit: { embedded: true, entityId: namespaceForFile(file) },
+                  };
+                },
+              }),
           );
           if (result.embedded) {
             file.embedded = true;

@@ -26,6 +26,7 @@ jest.mock('~/server/services/Config', () => ({
   mergeAppTools: jest.fn().mockResolvedValue(undefined),
   loadCustomConfig: jest.fn(() => Promise.resolve({})),
   getAppConfig: jest.fn().mockResolvedValue({
+    config: {},
     paths: {
       uploads: '/tmp',
       dist: '/tmp/dist-csp',
@@ -68,6 +69,9 @@ jest.mock(
       status: 'disabled',
       shutdown: jest.fn(),
     })),
+    protectChatReplayTelemetry: (_req, _res, next) => next(),
+    protectDetachedDispatchTelemetry: (_req, _res, next) => next(),
+    protectChatTelemetry: (loadConfig) => loadConfig,
     telemetryMiddleware: jest.fn((_req, _res, next) => next()),
     telemetryErrorMiddleware: jest.fn((err, _req, _res, next) => next(err)),
   }),

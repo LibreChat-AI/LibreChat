@@ -63,6 +63,119 @@ it('preserves successful embedding, multipart fields and cancellation', async ()
   expect(onUploadStart.mock.calls).toEqual([[]]);
 });
 
+async function readMultipartBody(form: FormData): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const chunks: Buffer[] = [];
+    form.on('data', (chunk: Buffer | string) => {
+      chunks.push(Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk));
+    });
+    form.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    form.on('error', reject);
+    form.resume();
+  });
+}
+
+it('preserves original filename and resolved MIME type when forwarding to RAG', async () => {
+  const stagedPath = path.join(directory, 'staged-1234-GeneralProfile_boot_modified.wprp');
+  await writeFile(stagedPath, '<?xml version="1.0"?><WindowsPerformanceRecorder/>');
+
+  let multipartBody = '';
+  const post = jest.fn().mockImplementation(async (_url: string, body: FormData) => {
+    multipartBody = await readMultipartBody(body);
+    return { status: 200, data: { status: true, known_type: true, file_id: fileId } };
+  });
+  const upload = createVectorFileUploader({
+    baseUrl: 'http://rag.test',
+    httpClient: { post } as Pick<AxiosInstance, 'post'>,
+    generateToken: () => 'test-token',
+  });
+
+  await expect(
+    upload({
+      req: { user: { id: 'user' } },
+      file: {
+        path: stagedPath,
+        originalname: 'GeneralProfile_boot_modified.wprp',
+        mimetype: 'application/xml',
+        size: 50,
+      },
+      file_id: fileId,
+    }),
+  ).resolves.toEqual({
+    bytes: 50,
+    filename: 'GeneralProfile_boot_modified.wprp',
+    filepath: 'vectordb',
+    embedded: true,
+  });
+
+  expect(multipartBody).toContain(
+    'Content-Disposition: form-data; name="file"; filename="GeneralProfile_boot_modified.wprp"',
+  );
+  expect(multipartBody).toContain('Content-Type: application/xml\r\n');
+});
+
+it('infers MIME type from extension on generic fallback and sanitizes multipart metadata', async () => {
+  const stagedPath = path.join(directory, 'provision-abc.wprp');
+  await writeFile(stagedPath, '<?xml version="1.0"?><WindowsPerformanceRecorder/>');
+
+  const captured: string[] = [];
+  const post = jest.fn().mockImplementation(async (_url: string, body: FormData) => {
+    captured.push(await readMultipartBody(body));
+    return { status: 200, data: { status: true, known_type: true, file_id: fileId } };
+  });
+  const upload = createVectorFileUploader({
+    baseUrl: 'http://rag.test',
+    httpClient: { post } as Pick<AxiosInstance, 'post'>,
+    generateToken: () => 'test-token',
+  });
+
+  await upload({
+    req: { user: { id: 'user' } },
+    file: {
+      path: stagedPath,
+      originalname: 'C:\\Profiles\\GeneralProfile.wprp',
+      mimetype: 'application/octet-stream',
+      size: 50,
+    },
+    file_id: fileId,
+  });
+
+  expect(captured[0]).toContain(
+    'Content-Disposition: form-data; name="file"; filename="GeneralProfile.wprp"',
+  );
+  expect(captured[0]).toContain('Content-Type: application/xml\r\n');
+
+  await upload({
+    req: { user: { id: 'user' } },
+    file: {
+      path: stagedPath,
+      originalname: '../../profile.wprp',
+      mimetype: 'APPLICATION/XML; charset=utf-8',
+      size: 50,
+    },
+    file_id: fileId,
+  });
+
+  expect(captured[1]).toContain(
+    'Content-Disposition: form-data; name="file"; filename="profile.wprp"',
+  );
+  expect(captured[1]).toContain('Content-Type: application/xml\r\n');
+
+  await upload({
+    req: { user: { id: 'user' } },
+    file: {
+      path: stagedPath,
+      originalname: 'safe.wprp',
+      mimetype: 'text/plain\r\nX-Injected: bad',
+      size: 50,
+    },
+    file_id: fileId,
+  });
+
+  expect(captured[2]).not.toContain('X-Injected');
+  expect(captured[2]).toContain('Content-Type: application/octet-stream\r\n');
+});
+
 it('recognizes only a request-matched no-side-effect refusal receipt', async () => {
   const { upload, params, onUploadStart } = setup(receipt);
   const error = await upload(params).catch((error: Error) => error);

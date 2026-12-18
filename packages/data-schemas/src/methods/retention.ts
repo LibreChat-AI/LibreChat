@@ -1,7 +1,8 @@
 import { isForcedTemporaryRetention } from 'librechat-data-provider';
-import type { ClientSession, FilterQuery, Model, Types } from 'mongoose';
+import type { ClientSession, QueryFilter, Model, Types } from 'mongoose';
 import type { SchemaWithMeiliMethods } from '~/models/plugins/mongoMeili';
 import type { AppConfig, IConversation, IMessage } from '~/types';
+import type { FixedScheduleWrites } from './fixedSchedule';
 import { createTempChatExpirationDate } from '~/utils/tempChatRetention';
 import { withoutMeiliIndexing } from '~/models/plugins/mongoMeili';
 import { createFallbackRetentionDate } from '~/utils/retention';
@@ -11,6 +12,7 @@ import { createResponseRetention } from './responseScope';
 import { runAfterTransaction } from '~/utils/postCommit';
 import { releaseRetentionTags } from './retentionTags';
 import { decrementTagCounts } from './conversationTag';
+import { fixedScheduleClaim } from './fixedSchedule';
 import { deletionJournal } from './deletionJournal';
 import logger from '~/config/winston';
 
@@ -18,13 +20,14 @@ type Context = { userId: string; interfaceConfig?: AppConfig['interfaceConfig'] 
 type Target = { conversationId: string; messageIds?: string[] };
 type Conversion = {
   recoverable?: boolean;
-  filter?: FilterQuery<IConversation>;
+  filter?: QueryFilter<IConversation>;
   set?: Pick<IConversation, 'isArchived' | 'archivedAt'>;
 };
 
 export function createConversationRetention(
   mongoose: typeof import('mongoose'),
   session?: ClientSession,
+  deps?: FixedScheduleWrites,
 ): {
   stampForcedRetention: (
     ctx: Context,
@@ -62,7 +65,7 @@ export function createConversationRetention(
         recoverable
           ? { $set: { ...set, isTemporary: true, expiredAt }, $rename: { tags: 'retentionTags' } }
           : { $set: { ...set, isTemporary: true, expiredAt, tags: [] } },
-        { new: false, timestamps: false, session },
+        { returnDocument: 'before', timestamps: false, session },
       ),
     )
       .select('tags')
@@ -123,6 +126,8 @@ export function createConversationRetention(
       }
     }
 
+    const claim = fixedScheduleClaim(deps);
+    if (claim) await claim({ user: userId, conversationId }, { retention: true, session });
     if (stored.expiredAt == null && stored.retentionDeadline == null) {
       // Reserve the deadline before touching children, but leave a legacy parent
       // outside Mongo's TTL index until its dependent records are aligned.
@@ -130,7 +135,7 @@ export function createConversationRetention(
         Conversation.findOneAndUpdate(
           { _id: stored._id, expiredAt: null, retentionDeadline: null },
           { $set: { retentionDeadline: expiredAt } },
-          { new: true, timestamps: false, session },
+          { returnDocument: 'after', timestamps: false, session },
         ),
       )
         .select('_id')

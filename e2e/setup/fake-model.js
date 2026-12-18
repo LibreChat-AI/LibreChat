@@ -32,6 +32,9 @@ const CHUNK_DELAY_MS = Number(process.env.MOCK_LLM_CHUNK_DELAY_MS) || 10;
 
 const CREATE_SKILL_MARKER = 'E2E_CREATE_SKILL:';
 const EDIT_SKILL_MARKER = 'E2E_EDIT_SKILL:';
+/** Followed by JSON, `{"name","args","repair"?}`, up to the end of the message: the call to make, and
+ *  what to change if the result says that the artifact displays with errors. */
+const ARTIFACT_CALL_MARKER = 'E2E_ARTIFACT_CALL:';
 const ASSERT_SKILLS_MARKER = 'E2E_ASSERT_SKILLS:';
 const ASSERT_MANUAL_SKILL_MARKER = 'E2E_ASSERT_MANUAL_SKILL:';
 const INVOKE_SKILL_MARKER = 'E2E_INVOKE_SKILL:';
@@ -67,6 +70,10 @@ const OUTPUT_BUDGET_MARKER = 'E2E_OUTPUT_BUDGET:';
 /** `E2E_OUTPUT_BUDGET_PARTIAL:<label>`: the first call is cut off at `MAX_TOKENS` mid-answer;
  *  a later call for the same label (a Continue) finishes the answer. */
 const OUTPUT_BUDGET_PARTIAL_MARKER = 'E2E_OUTPUT_BUDGET_PARTIAL:';
+/** `E2E_TRUNCATED_TOOL_CALL:<label>`: streams a tool call whose arguments are cut off at `length`. */
+const TRUNCATED_TOOL_CALL_MARKER = 'E2E_TRUNCATED_TOOL_CALL:';
+/** `E2E_REPORT_TOOL_HISTORY:<label>`: reports every replayed AI tool_call and tool message in history. */
+const REPORT_TOOL_HISTORY_MARKER = 'E2E_REPORT_TOOL_HISTORY:';
 const COUNTED_REPLY_MARKER = 'E2E_COUNTED_REPLY:';
 const ORDERED_REPLY_MARKER = 'E2E_ORDERED_REPLY:';
 const SLOW_REPLY_MARKER = 'E2E_SLOW_REPLY:';
@@ -78,6 +85,9 @@ const EMPTY_REPLY_MARKER = 'E2E_EMPTY_REPLY:';
 const SLOW_COUNTED_REPLY_MARKER = 'E2E_SLOW_COUNTED_REPLY:';
 const STEER_TOOL_REPLY_MARKER = 'E2E_STEER_TOOL_REPLY:';
 const INTERRUPT_TOOL_REPLY_MARKER = 'E2E_INTERRUPT_TOOL_REPLY:';
+/** `E2E_INTERRUPT_SLOW_MS:<ms>` beside the interrupt marker: how long its slow call runs. */
+const INTERRUPT_SLOW_MS_MARKER = 'E2E_INTERRUPT_SLOW_MS:';
+const INTERRUPT_SLOW_DEFAULT_MS = 5000;
 const MCP_APP_MARKER = 'E2E_MCP_APP:';
 const MCP_APP_PHASE_MARKER = 'E2E_MCP_APP_PHASE:';
 /** `E2E_TOOL_LIMIT_PADDED:<spaces>`: call `padded_echo` on every model step, so the
@@ -176,6 +186,7 @@ const TOOL_APPROVAL_RESTRICTED_MARKER = 'E2E_TOOL_APPROVAL_RESTRICTED:';
 const TOOL_APPROVAL_REWRITE_MARKER = 'E2E_TOOL_APPROVAL_REWRITE:';
 const DEFERRED_HITL_MARKER = 'E2E_DEFERRED_HITL:';
 const DEFERRED_OAUTH_MARKER = 'E2E_DEFERRED_OAUTH:';
+const SIGN_IN_TOOL_MARKER = 'E2E_SIGN_IN_TOOL:';
 const HANDOFF_MARKER = 'E2E_HANDOFF:';
 const SUBAGENT_RESULT_MARKER = 'E2E_SUBAGENT_RESULT:';
 const SUBAGENT_VIA_SELF_MARKER = 'E2E_SUBAGENT_VIA_SELF:';
@@ -244,6 +255,7 @@ const DEFERRED_HITL_TOOL_NAME = BACKGROUND_TOOL_NAME;
 const DEFERRED_HITL_CONTROL_TOOL_NAME = 'recall_fact_mcp_e2e-memory';
 const TOOL_SEARCH_NAME = 'tool_search';
 const DEFERRED_OAUTH_TOOL_NAME = 'echo_mcp_e2e-oauth-deferred';
+const SIGN_IN_TOOL_NAME = 'sign_in_mcp_e2e-oauth-deferred';
 const ASK_USER_QUESTION_NAME = 'ask_user_question';
 const CHECK_BACKGROUND_TASK_TOOL_NAME = 'check_background_task';
 const APPROVAL_TOOL_NAME = 'approval_probe_mcp_e2e-memory';
@@ -600,6 +612,12 @@ function countImages(messages) {
   return counts;
 }
 
+/**
+ * An id inside of a reply. The chat reads replies as Markdown, where an id such as `agent_a-_b_`
+ * ends in italics and is not found as text any more.
+ */
+const asText = (id) => String(id).replace(/_/g, '\\_');
+
 function imageReportResponses(graph, text) {
   const label = getMarkerValue(text, REPORT_IMAGES_MARKER);
   if (!label) {
@@ -610,7 +628,7 @@ function imageReportResponses(graph, text) {
     resolveInvocation: (messages, options, runManager) => {
       const agentId = getAgentIdFromInvocationOptions(options, runManager);
       const { images, omitted } = countImages(messages);
-      const response = `E2E images ${label}: agent=${agentId}; images=${images}; omitted=${omitted}`;
+      const response = `E2E images ${label}: agent=${asText(agentId)}; images=${images}; omitted=${omitted}`;
       const handedOff = (messages ?? []).some(
         (message) =>
           messageType(message) === 'tool' && message.name?.startsWith(HANDOFF_TOOL_PREFIX),
@@ -1010,6 +1028,25 @@ function replyResponses(text) {
     };
   }
 
+  const truncatedToolName = getMarkerValue(text, TRUNCATED_TOOL_CALL_MARKER);
+  if (truncatedToolName) {
+    return {
+      responses: [''],
+      finishReason: 'length',
+      resolveInvocation: () => ({
+        response: '',
+        toolCalls: [
+          {
+            id: `call_e2e_trunc_${truncatedToolName}`,
+            name: 'calculator',
+            rawArgs: `{"input":"${'1+'.repeat(100)}`,
+            streamArgs: true,
+          },
+        ],
+      }),
+    };
+  }
+
   const thinkName = getMarkerValue(text, THINK_REPLY_MARKER);
   if (thinkName) {
     /** The `<think>` tags are parsed downstream by the agents stream pipeline, so this
@@ -1152,6 +1189,7 @@ class UsageEmittingFakeChatModel extends FakeChatModel {
     toolCalls,
     textDeltaBlocks,
     beforeToolsDelayMs,
+    beforeTools,
     runManager,
   }) {
     if (this.emitCustomEvent) {
@@ -1176,6 +1214,7 @@ class UsageEmittingFakeChatModel extends FakeChatModel {
     }
 
     if (toolCalls?.length) {
+      await beforeTools?.();
       await new Promise((resolve) => setTimeout(resolve, beforeToolsDelayMs ?? this.streamSleep));
       if (!toolCalls.some((toolCall) => toolCall.streamArgs)) {
         const toolCallChunks = toolCalls.map((toolCall, index) => ({
@@ -1191,10 +1230,16 @@ class UsageEmittingFakeChatModel extends FakeChatModel {
       }
 
       for (const [index, toolCall] of toolCalls.entries()) {
-        const serializedArgs = JSON.stringify(toolCall.args);
-        const chunks = toolCall.streamArgs
-          ? (serializedArgs.match(/.{1,64}/gs) ?? [''])
-          : [serializedArgs];
+        const serializedArgs =
+          typeof toolCall.rawArgs === 'string' ? toolCall.rawArgs : JSON.stringify(toolCall.args);
+        let chunks;
+        if (typeof toolCall.rawArgs === 'string') {
+          chunks = ['', serializedArgs];
+        } else if (toolCall.streamArgs) {
+          chunks = serializedArgs.match(/.{1,64}/gs) ?? [''];
+        } else {
+          chunks = [serializedArgs];
+        }
         for (const [chunkIndex, args] of chunks.entries()) {
           const toolCallChunk = {
             name: chunkIndex === 0 ? toolCall.name : undefined,
@@ -1257,6 +1302,7 @@ class UsageEmittingFakeChatModel extends FakeChatModel {
         toolCalls: scriptedResponse.toolCalls,
         textDeltaBlocks: scriptedResponse.textDeltaBlocks === true,
         beforeToolsDelayMs: scriptedResponse.beforeToolsDelayMs,
+        beforeTools: scriptedResponse.beforeTools,
         runManager,
       });
     } else if (dynamicResponse) {
@@ -1671,6 +1717,79 @@ function fileAuthoringResponses(operation, toolNames) {
         type: 'tool_call',
       },
     ],
+  };
+}
+
+/**
+ * Waits until a browser follows the run. A model takes seconds to write an artifact, so this is so in
+ * a real chat, while a scripted call would be there first and the tool would find nobody watching.
+ */
+async function untilFollowed(id, signal) {
+  const { GenerationJobManager } = require('@librechat/api');
+  const deadline = Date.now() + 30_000;
+  while (Date.now() < deadline) {
+    signal?.throwIfAborted();
+    const job = await GenerationJobManager.getJob(id);
+    if (job && (await GenerationJobManager.hasActiveSubscriber(id, job.createdAt))) {
+      return;
+    }
+    await new Promise((resolve) => setTimeout(resolve, 50));
+  }
+  throw new Error('No browser follows the run of this artifact call');
+}
+
+/** Makes one call of the artifact tools, as the prompt spells it out, and says what came of it. */
+function artifactCallResponses(text, toolNames, conversationId) {
+  const { name, args, repair } = JSON.parse(
+    text.slice(text.indexOf(ARTIFACT_CALL_MARKER) + ARTIFACT_CALL_MARKER.length),
+  );
+  if (!toolNames.has(name)) {
+    return { responses: [`E2E artifact call unavailable: ${name} was not advertised.`] };
+  }
+  const call = (tool, input) => ({
+    id: `call_e2e_${tool}_${Date.now()}`,
+    name: tool,
+    args: input,
+    type: 'tool_call',
+  });
+  const first = call(name, args);
+  let second;
+  return {
+    responses: [''],
+    resolveInvocation: async (messages, options) => {
+      /** A read has the text of the file below its first line, inside of a tag. */
+      const heard = ({ id }) => {
+        const message = findLastToolMessage(messages, id);
+        if (!message) return undefined;
+        const [header, , ...text] = getContentText(message.content).split('\n');
+        return { ...JSON.parse(header), text: text.slice(0, -1).join('\n') };
+      };
+      const saved = heard(first);
+      if (!saved) {
+        await untilFollowed(conversationId, options?.signal);
+        return { response: '', toolCalls: [first] };
+      }
+      const { artifact_id, version, render, error: refusal } = saved;
+      if (refusal) {
+        return { response: `E2E ${name} refused: ${refusal.code}, live ${saved.live_version}` };
+      }
+      if (!repair) {
+        return { response: `E2E ${name} done ${saved.text}`.trim() };
+      }
+      if (render?.status !== 'errors') {
+        return { response: `E2E artifact displayed: ${render?.status} ${render?.reason ?? ''}` };
+      }
+      if (!second) {
+        second = call('update_artifact', { artifact_id, base_version: version, ...repair });
+        return { response: '', toolCalls: [second] };
+      }
+      const [error] = render.errors ?? [];
+      const [absent] = render.failed_requests ?? [];
+      const problem = absent ? `${absent.url} ${absent.reason}` : error?.message;
+      return {
+        response: `E2E artifact repaired: ${problem}, then ${heard(second)?.render?.status}`,
+      };
+    },
   };
 }
 
@@ -2190,7 +2309,7 @@ function activityProseReplyResponses(label, toolNames) {
   };
 }
 
-function interruptToolReplyResponses(label, toolNames) {
+function interruptToolReplyResponses(label, toolNames, slowMs = INTERRUPT_SLOW_DEFAULT_MS) {
   const remember = Array.from(toolNames).find((name) => name.startsWith(STEER_TOOL_NAME_PREFIX));
   const slow = Array.from(toolNames).find((name) => name.startsWith(SLOW_ECHO_TOOL_NAME_PREFIX));
   if (!remember || !slow) return { responses: ['E2E interrupt tools unavailable'] };
@@ -2212,7 +2331,7 @@ function interruptToolReplyResponses(label, toolNames) {
             {
               id: `call_interrupt_slow_${label}`,
               name: slow,
-              args: { text: `late ${label}`, delay_ms: 5000 },
+              args: { text: `late ${label}`, delay_ms: slowMs },
               type: 'tool_call',
             },
           ],
@@ -3266,7 +3385,7 @@ function backgroundCompletionResponses(text) {
     resolveInvocation: async (_messages, options, runManager) => {
       const agentId = getAgentIdFromInvocationOptions(options, runManager) ?? 'missing';
       return {
-        response: `E2E background notified status=${status} echo=${echo} agent=${agentId}`,
+        response: `E2E background notified status=${status} echo=${echo} agent=${asText(agentId)}`,
       };
     },
   };
@@ -3568,6 +3687,10 @@ function deferredHitlInvocationResponse({ graph, messages, options, runManager }
 
   if (askResult) {
     const failures = validateDeferredHitlSchema(agentContext, { expectBound: true });
+    const catalog = getGraphTools(agentContext).get(TOOL_SEARCH_NAME)?.description ?? '';
+    if (!catalog.includes('recall_fact') || catalog.includes('slow_echo')) {
+      failures.push('The resumed catalog should list only the undiscovered tool');
+    }
     const expectedAnswer = `continue-${label}`;
     const answer = getContentText(askResult.content);
     if (!answer.includes(expectedAnswer)) {
@@ -3625,6 +3748,11 @@ function deferredHitlInvocationResponse({ graph, messages, options, runManager }
   const boundTools = getGraphTools(agentContext);
   if (!boundTools.has(TOOL_SEARCH_NAME)) {
     failures.push(`${TOOL_SEARCH_NAME} was not provider-bound`);
+  } else {
+    const catalog = boundTools.get(TOOL_SEARCH_NAME).description;
+    if (!catalog.includes('slow_echo(…)') || !catalog.includes('recall_fact')) {
+      failures.push('The initial catalog should list both deferred tools');
+    }
   }
   if (!boundTools.has(ASK_USER_QUESTION_NAME)) {
     failures.push(`${ASK_USER_QUESTION_NAME} was not provider-bound`);
@@ -3694,6 +3822,45 @@ function deferredOAuthInvocationResponse(messages) {
         args: { query: DEFERRED_OAUTH_TOOL_NAME, max_results: 1 },
         type: 'tool_call',
       },
+    ],
+  };
+}
+
+/**
+ * An agent going without a server's tools holds a sign-in tool in their place: the model calls it,
+ * and once the user has signed in, the server's tool is bound for the next model call of the turn.
+ */
+function signInToolInvocationResponse({ graph, messages, options, runManager }) {
+  const label = getMarkerValue(getLatestUserText(messages), SIGN_IN_TOOL_MARKER);
+  if (!label) {
+    return null;
+  }
+
+  const signInCallId = `call_e2e_sign_in_tool_${label}`;
+  const echoCallId = `call_e2e_sign_in_echo_${label}`;
+  const echoResult = findToolMessage(messages, echoCallId);
+  if (echoResult) {
+    return { response: `E2E sign-in tool passed ${label}: ${getContentText(echoResult.content)}` };
+  }
+
+  const boundTools = getGraphTools(getInvocationAgentContext(graph, options, runManager));
+  const hasEcho = boundTools.has(DEFERRED_OAUTH_TOOL_NAME);
+  const signInResult = findToolMessage(messages, signInCallId);
+  if (signInResult && !hasEcho) {
+    return { response: `E2E sign-in ended ${label}: ${getContentText(signInResult.content)}` };
+  }
+  if (!signInResult && (hasEcho || !boundTools.has(SIGN_IN_TOOL_NAME))) {
+    return {
+      response: `E2E sign-in tool failed ${label}: bound ${[...boundTools.keys()].join(', ')}`,
+    };
+  }
+
+  return {
+    response: '',
+    toolCalls: [
+      signInResult
+        ? { id: echoCallId, name: DEFERRED_OAUTH_TOOL_NAME, args: {}, type: 'tool_call' }
+        : { id: signInCallId, name: SIGN_IN_TOOL_NAME, args: {}, type: 'tool_call' },
     ],
   };
 }
@@ -3886,7 +4053,7 @@ function buildHandoffResponses(graph, parsed) {
       if (incomingRoute?.receipt != null && latestUserText !== incomingRoute.receipt.trim()) {
         return {
           response:
-            `E2E handoff receipt failed ${script.label}: agent=${agentId}; ` +
+            `E2E handoff receipt failed ${script.label}: agent=${asText(agentId)}; ` +
             `expected=${incomingRoute.receipt}; received=${latestUserText || '(empty)'}`,
         };
       }
@@ -3900,7 +4067,7 @@ function buildHandoffResponses(graph, parsed) {
         if (receptionFailures.length > 0) {
           return {
             response:
-              `E2E handoff reception failed ${script.label}: agent=${agentId}; ` +
+              `E2E handoff reception failed ${script.label}: agent=${asText(agentId)}; ` +
               receptionFailures.join('; '),
           };
         }
@@ -3926,12 +4093,12 @@ function buildHandoffResponses(graph, parsed) {
           if (!output.includes(targetToolCall.outputIncludes)) {
             return {
               response:
-                `E2E handoff target tool failed ${script.label}: agent=${agentId}; ` +
+                `E2E handoff target tool failed ${script.label}: agent=${asText(agentId)}; ` +
                 `expected=${targetToolCall.outputIncludes}; received=${output || '(empty)'}`,
             };
           }
           return {
-            response: `E2E handoff tool complete ${script.label}: agent=${agentId}`,
+            response: `E2E handoff tool complete ${script.label}: agent=${asText(agentId)}`,
           };
         }
       }
@@ -3941,12 +4108,12 @@ function buildHandoffResponses(graph, parsed) {
         const received =
           incomingRoute?.receipt == null ? '(no injected handoff content)' : latestUserText;
         return {
-          response: `E2E handoff complete ${script.label}: agent=${agentId}; received=${received}`,
+          response: `E2E handoff complete ${script.label}: agent=${asText(agentId)}; received=${received}`,
         };
       }
 
       return {
-        response: `E2E handoff continuing ${script.label}: agent=${agentId}`,
+        response: `E2E handoff continuing ${script.label}: agent=${asText(agentId)}`,
         toolCalls: outgoingRoutes.map((route, index) => ({
           id: `call_e2e_handoff_${invocationCount}_${index}_${route.to}`,
           name: `${HANDOFF_TOOL_PREFIX}${route.to}`,
@@ -4089,10 +4256,127 @@ function codeExecResponses({ filename, toolCallId, finalText, code }, toolNames)
   };
 }
 
-function resolveResponses({ graph, messages, text, toolNames }) {
+function sessionResponses(text) {
+  if (text.startsWith('E2E_SESSION_TOOL:')) {
+    const { id, tool, args } = JSON.parse(text.slice('E2E_SESSION_TOOL:'.length));
+    return {
+      responses: [''],
+      toolCalls: [{ id: `call_e2e_session_${id}`, name: tool, args, type: 'tool_call' }],
+    };
+  }
+  const id = /^E2E_SESSION_TARGET:([a-f0-9-]{36})$/.exec(text)?.[1];
+  if (!id) return;
+  const release = path.resolve(__dirname, '../.generated', `session-target-${id}.release`);
+  let started = false;
+  return {
+    responses: [''],
+    resolveInvocation: async (messages, options) => {
+      if (started) {
+        return { response: `Session target complete ${id} ${steerEchoSuffix(messages)}` };
+      }
+      started = true;
+      return {
+        response: `Session target ready ${id}`,
+        toolCalls: [
+          { id: `call_e2e_session_boundary_${id}`, name: 'calculator', args: { input: '2+2' } },
+        ],
+        // Keep the provider in flight until the browser has approved and replayed the decision.
+        beforeTools: async () => {
+          const deadline = Date.now() + 90_000;
+          while (!fs.existsSync(release)) {
+            options?.signal?.throwIfAborted();
+            if (Date.now() >= deadline) throw new Error('Session target gate timed out');
+            await new Promise((resolve) => setTimeout(resolve, 100));
+          }
+        },
+      };
+    },
+  };
+}
+
+function sessionOutcome(messages) {
+  for (let index = (messages?.length ?? 0) - 1; index >= 0; index--) {
+    const message = messages[index];
+    const type = messageType(message);
+    if (type === 'human' || type === 'user') return;
+    if (
+      type === 'tool' &&
+      message.tool_call_id?.startsWith('call_e2e_session_') &&
+      !message.tool_call_id.startsWith('call_e2e_session_boundary_')
+    ) {
+      return { responses: [`E2E session outcome: ${getContentText(message.content)}`] };
+    }
+  }
+}
+
+function fixedChatRace(text) {
+  const match = /^E2E_FIXED_CHAT_RACE:([a-f0-9-]{36}):(fixed|ordinary)$/.exec(text);
+  if (!match) return;
+  const [, id, turn] = match;
+  const artifact = (suffix) =>
+    path.resolve(__dirname, '../.generated', `fixed-chat-${id}.${suffix}`);
+  return {
+    responses: [''],
+    resolveInvocation: async (_messages, options) => {
+      fs.appendFileSync(artifact('calls'), `${turn}:${process.env.E2E_REPLICA_INDEX}\n`);
+      if (turn === 'fixed' || fs.existsSync(artifact('hold-both'))) {
+        const deadline = Date.now() + 60_000;
+        while (!fs.existsSync(artifact('release'))) {
+          options?.signal?.throwIfAborted();
+          if (Date.now() >= deadline) throw new Error('Fixed chat race gate timed out');
+          await new Promise((resolve) => setTimeout(resolve, 100));
+        }
+      }
+      return { response: `${turn} race reply ${id}` };
+    },
+  };
+}
+
+function resolveResponses({ graph, messages, text, toolNames, conversationId }) {
+  const race = fixedChatRace(text);
+  if (race) return race;
+  const session = sessionResponses(text);
+  if (session) return session;
+
+  if (text.startsWith('E2E_REMOTE_REASONING:')) {
+    const label = text.slice('E2E_REMOTE_REASONING:'.length);
+    const hasHistory = messages.some((message) =>
+      getContentText(message.content).includes(`history-${label}`),
+    );
+    if (!hasHistory) return { responses: ['missing caller history'] };
+    return { ...activityReplyResponses(label, toolNames), reasoning: `reason-${label}` };
+  }
+  if (text.startsWith('E2E_REMOTE_CONTINUE:')) {
+    const label = text.slice('E2E_REMOTE_CONTINUE:'.length);
+    const hasReasoning = messages.some(
+      (message) =>
+        message.tool_calls?.length &&
+        message.additional_kwargs?.reasoning_content?.includes(`reason-${label}`),
+    );
+    const hasResult = messages.some(
+      (message) =>
+        messageType(message) === 'tool' && getContentText(message.content).includes(label),
+    );
+    return { responses: [JSON.stringify({ hasReasoning, hasResult })] };
+  }
   if (text.startsWith('E2E_STORED_CLIENT_TOOLS:')) {
     const results = messages.filter((message) => messageType(message) === 'tool');
     if (results.length) {
+      if (text.endsWith(':reasoning')) {
+        const assistant = messages.find((message) => message.tool_calls?.length);
+        return {
+          responses: [
+            JSON.stringify({
+              reasoning: assistant?.additional_kwargs?.reasoning_content,
+              calls: assistant?.tool_calls?.map(({ id, name, args }) => ({ id, name, args })),
+              results: results.map((message) => ({
+                id: message.tool_call_id,
+                content: message.content,
+              })),
+            }),
+          ],
+        };
+      }
       return {
         responses: [
           `E2E_CLIENT_RESULTS:${JSON.stringify(
@@ -4104,13 +4388,18 @@ function resolveResponses({ graph, messages, text, toolNames }) {
         ],
       };
     }
-    const ids = text.includes(':parallel') ? ['call_a', 'call_b'] : ['call_a'];
+    const parallel = text.includes(':parallel');
+    const ids = parallel ? ['call_a', 'call_b'] : ['call_a'];
     return {
       responses: [''],
+      ...(text.endsWith(':reasoning') && { reasoning: 'check the client reply' }),
       toolCalls: ids.map((id) => ({
         id,
         name: 'client_lookup',
-        args: { key: id },
+        /* A parallel batch streams the way a provider sends it: the arguments are long enough
+           to continue past each call's opening chunk, so every later call opens on its own. */
+        args: parallel ? { key: id, note: 'x'.repeat(100) } : { key: id },
+        streamArgs: parallel,
       })),
     };
   }
@@ -4209,7 +4498,14 @@ function resolveResponses({ graph, messages, text, toolNames }) {
   }
 
   const interruptToolLabel = getMarkerValue(text, INTERRUPT_TOOL_REPLY_MARKER);
-  if (interruptToolLabel) return interruptToolReplyResponses(interruptToolLabel, toolNames);
+  if (interruptToolLabel) {
+    const slowMs = Number(getMarkerValue(text, INTERRUPT_SLOW_MS_MARKER));
+    return interruptToolReplyResponses(
+      interruptToolLabel,
+      toolNames,
+      slowMs > 0 ? slowMs : INTERRUPT_SLOW_DEFAULT_MS,
+    );
+  }
 
   const steerToolLabel = getMarkerValue(text, STEER_TOOL_REPLY_MARKER);
   if (steerToolLabel) {
@@ -4373,6 +4669,33 @@ function resolveResponses({ graph, messages, text, toolNames }) {
     };
   }
 
+  const toolHistoryLabel = getMarkerValue(text, REPORT_TOOL_HISTORY_MARKER);
+  if (toolHistoryLabel) {
+    return {
+      responses: [MOCK_REPLY],
+      resolveOnStream: (streamMessages) => {
+        const aiToolCalls = [];
+        const toolMessages = [];
+        for (const msg of streamMessages ?? []) {
+          const type = typeof msg?._getType === 'function' ? msg._getType() : msg?.type;
+          if (type === 'ai' && Array.isArray(msg.tool_calls)) {
+            for (const call of msg.tool_calls) {
+              aiToolCalls.push({ id: call?.id, name: call?.name, args: call?.args });
+            }
+          }
+          if (type === 'tool') {
+            toolMessages.push({ tool_call_id: msg?.tool_call_id, content: msg?.content });
+          }
+        }
+        return {
+          responses: [
+            `E2E tool history ${toolHistoryLabel}: ${JSON.stringify({ aiToolCalls, toolMessages })}`,
+          ],
+        };
+      },
+    };
+  }
+
   const providerFileAssertion = providerFileAssertionResponses({ messages, text });
   if (providerFileAssertion) {
     return providerFileAssertion;
@@ -4454,6 +4777,10 @@ function resolveResponses({ graph, messages, text, toolNames }) {
     );
   }
 
+  if (text.includes(ARTIFACT_CALL_MARKER)) {
+    return artifactCallResponses(text, toolNames, conversationId);
+  }
+
   const backgroundDispatchName = getMarkerValue(text, BACKGROUND_DISPATCH_MARKER);
   if (backgroundDispatchName) {
     return backgroundDispatchResponses(backgroundDispatchName, toolNames);
@@ -4504,6 +4831,7 @@ module.exports = function fakeModelHook(run, context) {
   }
 
   const text = getLatestUserText(context?.messages);
+  if (text?.startsWith('E2E_NATIVE_REASONING:')) return;
   // Protection and scheduled-admission fixtures use the loopback provider, even with policy off.
   if (
     text?.startsWith('E2E_ASSISTANT_OUTPUT:') &&
@@ -4531,6 +4859,7 @@ module.exports = function fakeModelHook(run, context) {
   ) {
     return;
   }
+  if (text?.startsWith('E2E_TYPED_CHAT_HISTORY:')) return;
   const toolNames = collectToolNames(context?.agents);
   const handoffScript = parseHandoffScript(text);
   const {
@@ -4551,6 +4880,7 @@ module.exports = function fakeModelHook(run, context) {
         messages: context?.messages,
         text,
         toolNames,
+        conversationId: context?.conversationId,
       });
   overrideModel({
     graph,
@@ -4572,9 +4902,16 @@ module.exports = function fakeModelHook(run, context) {
         runManager,
       }) ??
       deferredOAuthInvocationResponse(streamMessages) ??
+      signInToolInvocationResponse({
+        graph,
+        messages: streamMessages,
+        options: streamOptions,
+        runManager,
+      }) ??
       resolveInvocation?.(streamMessages, streamOptions, runManager) ??
       null,
     resolveOnStream: (streamMessages, streamOptions, runManager) =>
+      sessionOutcome(streamMessages) ??
       approvalOutcomeResponses(streamMessages) ??
       resolveOnStream?.(streamMessages, streamOptions, runManager) ??
       null,

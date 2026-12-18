@@ -1,4 +1,4 @@
-import type { FilterQuery, Model } from 'mongoose';
+import type { QueryFilter, Model } from 'mongoose';
 import type { IConversation, IMessage } from '~/types';
 import { closeResponseScopes, eraseResponseRecords } from './responseScope';
 import { runAsSystem, tenantStorage } from '~/config/tenantContext';
@@ -21,7 +21,7 @@ export const CONVERSATION_IMPORT_CLEANUP_CHUNK_SIZE = 10_000;
 function createImportCleanupFilter<T>(
   scope: ConversationImportCleanupScope,
   conversationIds: readonly string[],
-): FilterQuery<T> {
+): QueryFilter<T> {
   return {
     user: scope.user,
     conversationId: { $in: conversationIds },

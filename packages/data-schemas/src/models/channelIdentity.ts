@@ -1,5 +1,8 @@
 import { Schema } from 'mongoose';
-import type { ChannelExternalIdentity } from 'librechat-data-provider';
+import type {
+  ProviderChannelExternalIdentity,
+  ChannelExternalIdentity,
+} from 'librechat-data-provider';
 import type { Model } from 'mongoose';
 import { applyTenantIsolation } from './plugins/tenantIsolation';
 
@@ -20,16 +23,21 @@ export interface ChannelIdentityRecord {
     attempt: string;
     claimed?: boolean;
   };
+  /** Stored, and not yet compared with the deletion of its channel or account. */
+  unchecked?: boolean;
 }
 
 export function createChannelIdentityModel(
   mongoose: typeof import('mongoose'),
 ): Model<ChannelIdentityRecord> {
-  const identity = new Schema<ChannelExternalIdentity>(
+  const identity = new Schema<ProviderChannelExternalIdentity>(
     {
       tenantId: { type: String, required: true },
       channelId: { type: String, required: true },
       channelRevision: { type: String, required: true },
+      provider: { type: String, enum: ['discord'] },
+      applicationId: String,
+      guildId: String,
       teamId: { type: String, required: true },
       externalUserId: { type: String, required: true },
       agentId: { type: String, required: true },
@@ -60,6 +68,7 @@ export function createChannelIdentityModel(
         ),
         select: false,
       },
+      unchecked: Boolean,
     },
     { timestamps: true },
   );
@@ -69,7 +78,8 @@ export function createChannelIdentityModel(
   );
   schema.index({ tenantId: 1, linkId: 1 }, { unique: true });
   schema.index({ tenantId: 1, ticketHash: 1 }, { unique: true });
-  schema.index({ tenantId: 1, userId: 1 });
+  schema.index({ tenantId: 1, userId: 1, _id: 1 });
+  schema.index({ unchecked: 1 }, { sparse: true });
   applyTenantIsolation(schema);
   return (
     mongoose.models.ChannelIdentity ??

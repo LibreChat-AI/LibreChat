@@ -35,9 +35,35 @@
   height: 2.25rem;
 }
 
+/* A page that edits one item puts its way back in the search slot. The section's name then
+   stays for screen readers only, and the way back leads the bar at its full width. */
+[data-workspace-bar]:has([data-workspace-back]) [data-workspace-title] {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0, 0, 0, 0);
+  white-space: nowrap;
+  border-width: 0;
+}
+
+[data-workspace-bar]:has([data-workspace-back]) [data-workspace-search] {
+  order: 0;
+  width: auto;
+  flex: 1 1 auto;
+}
+
 /* An empty or no-match list fills the page area and sits in its middle, the same in every
    section, instead of hugging the toolbar. 16rem is the top banner, the bar, the section's
    own controls and the column's padding. */
 [data-workspace] [data-empty-state] {
   min-height: calc(100dvh - 16rem);
+}
+
+/* A page that lays out its own bounded panes, such as a project's instructions, files and
+   chats, keeps each pane's empty state inside its pane. */
+[data-workspace] [data-workspace-panes] [data-empty-state] {
+  min-height: 0;
 }

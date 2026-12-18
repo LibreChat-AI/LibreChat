@@ -24,7 +24,6 @@ export const testMessagesHost: MessagesHost = {
   useScreenshotTarget: () => undefined,
   useAutoScroll: () => false,
   useConversationMessages: () => undefined,
-  useAssistant: () => undefined,
   useGetAddedConvo: () => () => null,
   useStreamedAttachments: () => undefined,
   useMessageFeedback: () => () => undefined,

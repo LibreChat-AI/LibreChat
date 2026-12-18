@@ -23,10 +23,10 @@ import {
 } from './items/selectors';
 import { useAgentFileEntries, useAgentItems, useUninstallToolCredentials } from './hooks';
 import MarketplaceSidebar, { MarketplaceFilterBar } from './MarketplaceSidebar';
+import { computeToggleAction, replaceOtherArtifacts } from './items/mutations';
 import { setSubagentsEnabled, removeHandoffs } from './items/orchestration';
 import { requiresFileManagerRemoval } from './items/capabilities';
 import AddMcpServerDialog from './ItemDialog/AddMcpServerDialog';
-import { computeToggleAction } from './items/mutations';
 import { useLocalize, useToolFavorites } from '~/hooks';
 import MarketplaceCatalog from './MarketplaceCatalog';
 import { useAgentPanelContext } from '~/Providers';
@@ -129,6 +129,16 @@ export default function ToolsMarketplaceDialog({
         return;
       }
       const patch = computeToggleAction(item, { selected });
+      const replaced = replaceOtherArtifacts(patch, {
+        artifacts: getValues('artifacts'),
+        tools: getValues('tools'),
+      });
+      if (replaced.artifacts != null) {
+        setValue(AgentCapabilities.artifacts, replaced.artifacts, { shouldDirty: true });
+      }
+      if (replaced.tools) {
+        setValue('tools', replaced.tools, { shouldDirty: true });
+      }
       switch (patch.type) {
         case 'configure':
           setDetailItem(item);

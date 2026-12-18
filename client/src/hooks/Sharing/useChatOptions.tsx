@@ -4,7 +4,7 @@ import { useRecoilValue } from 'recoil';
 import { useToastContext } from '@librechat/client';
 import { useQueryClient } from '@tanstack/react-query';
 import { useNavigate, useParams } from 'react-router-dom';
-import { Constants, isAssistantsEndpoint } from 'librechat-data-provider';
+import { Constants, isRetiredEndpoint } from 'librechat-data-provider';
 import {
   Pen,
   Pin,
@@ -110,7 +110,8 @@ export default function useChatOptions({
     conversationId === routeConversationId &&
     !readOnly &&
     startupConfig?.interface?.playground === true &&
-    !isAssistantsEndpoint(current?.endpointType ?? current?.endpoint);
+    !isRetiredEndpoint(current?.endpointType) &&
+    !isRetiredEndpoint(current?.endpoint);
   const playground = usePlayground(conversationId, canOfferPlayground, isMenuOpen);
   /** The sidebar's rule: a running chat can only be renamed where the deployment can protect
    *  the manual title from the pending generated one. */
@@ -260,6 +261,17 @@ export default function useChatOptions({
 
   const items: t.MenuItemProps[] = [
     ...sharedItems,
+    {
+      id: 'conversation-playground',
+      icon: <FlaskConical className={iconClass} aria-hidden="true" />,
+      label: localize('com_ui_playground'),
+      show: canOfferPlayground,
+      ariaChecked: playground.active,
+      // Keep the menu geometry fixed when eligibility resolves after opening.
+      className: playground.offered ? undefined : 'invisible',
+      disabled: !playground.offered || playground.disabled || (!playground.active && isGenerating),
+      onClick: playground.toggle,
+    },
     { separate: true },
     {
       label: localize('com_ui_rename'),
@@ -306,17 +318,6 @@ export default function useChatOptions({
       hideOnClick: false,
       ref: deleteRef,
       render: (props) => <button {...props} />,
-    },
-    {
-      id: 'conversation-playground',
-      icon: <FlaskConical className={iconClass} aria-hidden="true" />,
-      label: localize('com_ui_playground'),
-      show: canOfferPlayground,
-      ariaChecked: playground.active,
-      // Keep the menu geometry fixed when eligibility resolves after opening.
-      className: playground.offered ? undefined : 'invisible',
-      disabled: !playground.offered || playground.disabled || (!playground.active && isGenerating),
-      onClick: playground.toggle,
     },
   ];
 

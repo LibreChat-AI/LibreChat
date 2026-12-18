@@ -8,6 +8,7 @@ interface McpToolDefinitionLike {
 }
 
 interface McpRegisteredToolLike {
+  name?: string;
   mcpRawServerName?: string;
 }
 

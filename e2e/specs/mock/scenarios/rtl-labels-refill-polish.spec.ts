@@ -18,7 +18,6 @@ const LONG_LATIN_TITLE =
 const ARABIC_TITLE =
   'نور الهدى عبد الرحمن — مساعد تحليل البيانات المالية للمؤسسات والتقارير الربعية المتكاملة';
 const SHORT_AGENT_TITLE = 'Sam Lee';
-const SHORT_MEMORY_KEY = 'short_key';
 
 const LONG_FILE_PDF = 'Q3 Board Deck — FINAL (revised) v12 [approved by legal].pdf';
 const MIXED_FILE_CSV = 'Benachrichtigungseinstellungen_Đặng Thị Ngọc Hân_نور الهدى عبد الرحمن.csv';
@@ -321,37 +320,6 @@ test.describe('RTL controls, overflow tooltips, file chips, and auto-refill form
       await route.continue();
     });
 
-    await page.route('**/api/memories**', async (route) => {
-      if (route.request().method() === 'GET') {
-        await route.fulfill({
-          json: {
-            memories: [
-              {
-                key: LONG_LATIN_TITLE,
-                value: 'Prefers concise structured technical explanations.',
-                updated_at: '2026-07-01T00:00:00.000Z',
-              },
-              {
-                key: ARABIC_TITLE,
-                value: 'تفضيل الشرح المختصر باللغة العربية.',
-                updated_at: '2026-07-01T00:00:00.000Z',
-              },
-              {
-                key: SHORT_MEMORY_KEY,
-                value: 'Short value',
-                updated_at: '2026-07-01T00:00:00.000Z',
-              },
-            ],
-            totalTokens: 50,
-            tokenLimit: 10000,
-            usagePercentage: 1,
-          },
-        });
-        return;
-      }
-      await route.continue();
-    });
-
     // 1. Interactive Agent tiles in RTL.
     await page.goto('/workspace/agents', { timeout: 20_000 });
     await setDirection(page, 'rtl');
@@ -386,30 +354,6 @@ test.describe('RTL controls, overflow tooltips, file chips, and auto-refill form
     await hoverAnchor(page, shortAgentTile);
     await page.waitForTimeout(350);
     await expect(page.getByRole('tooltip')).toHaveCount(0);
-
-    // 2. Non-interactive MemoryTile: overflowing key gets tabindex="0", unclipped key gets none.
-    await page.goto('/workspace/memories', { timeout: 20_000 });
-    await setDirection(page, 'rtl');
-
-    const longMemoryTitle = page.locator('span[dir="auto"]', { hasText: LONG_LATIN_TITLE }).first();
-    const shortMemoryTitle = page
-      .locator('span[dir="auto"]', { hasText: SHORT_MEMORY_KEY })
-      .first();
-    await expect(longMemoryTitle).toBeVisible({ timeout: 20_000 });
-    await expect(shortMemoryTitle).toBeVisible();
-
-    await expect(longMemoryTitle).toHaveAttribute('tabindex', '0');
-    await expect(shortMemoryTitle).not.toHaveAttribute('tabindex', '0');
-
-    await hoverAnchor(page, longMemoryTitle);
-    await expect(page.getByRole('tooltip')).toHaveText(LONG_LATIN_TITLE);
-    await movePointerAway(page);
-    await expect(page.getByRole('tooltip')).toHaveCount(0);
-
-    await hoverAnchor(page, shortMemoryTitle);
-    await page.waitForTimeout(350);
-    await expect(page.getByRole('tooltip')).toHaveCount(0);
-    await movePointerAway(page);
 
     const a11y = await new AxeBuilder({ page })
       .include('main')

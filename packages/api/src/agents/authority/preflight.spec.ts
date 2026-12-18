@@ -16,8 +16,12 @@ import type { AgentKeyMCPIdentity, RunGrant } from 'librechat-data-provider';
 import type { PreflightCredentials, PreflightDeps } from './preflight';
 import type { ReadyCache } from './ready';
 import { pinStorage, untouchedSince, admitsDefinitions } from './execution.helper';
+import { checkMCPLoad, resolveMCPStrict } from '~/agents/remote/mcp';
 import { createAgentKeyMCPGrantHost } from '~/apiKeys/grants';
+import { guardUnattendedOAuth } from '~/mcp/oauth/unattended';
 import { createPreflight, PreflightError } from './preflight';
+import { noteMCPLoadFailure, endMCPLoad } from './readiness';
+import { getMCPRequestContext } from '~/mcp/request';
 import { createReadyCache } from './ready';
 
 const warehouse = { type: 'streamable-http' as const, url: 'https://resource.example/mcp' };
@@ -609,4 +613,53 @@ describe('the ready cache', () => {
     expect(cache.pending(key('a', 3))).toBeUndefined();
     expect(cache.pending(key('b', 3))).toBeInstanceOf(Promise);
   });
+});
+
+describe("a server's state as a schedule's preflight and an API run's tool load find it", () => {
+  /**
+   * The API run's side connects as a remote run does: unattended, so the server's sign-in
+   * prompt ends its connection, and its tool load records the server it went without.
+   */
+  async function load(server: 'warehouse', fault: 'expired' | 'down') {
+    const req = { user: { id: 'owner' }, apiKeyId: 'key-1', apiKeyMCPStrict: true };
+    await resolveMCPStrict(req, null, { getAgentApiKeyById: async () => null });
+    const context = getMCPRequestContext(req, undefined, { cleanupOnResponse: false });
+    const guard = guardUnattendedOAuth();
+    const connect = async () => {
+      if (fault === 'down') throw new Error('connection refused');
+      await guard.oauthStart('https://resource.example/authorize');
+    };
+    await connect().catch((error: unknown) => noteMCPLoadFailure(context, server, { error }));
+    endMCPLoad(context, 'agent_a', [{ server, listed: false }]);
+    try {
+      checkMCPLoad(req);
+    } catch (error) {
+      return error;
+    }
+  }
+
+  it.each([
+    ['needs sign-in again', 'expired', 'mcp_reauth_required', 400],
+    ['does not answer', 'down', 'mcp_unavailable', 503],
+  ] as const)(
+    'refuses a server that %s with one code and status',
+    async (_, fault, code, status) => {
+      const { preflight, ready, expired } = await setup();
+      if (fault === 'expired') expired.add('warehouse');
+      else ready.delete('warehouse');
+      const scheduled = await preflight('agent_a', principal, { identity, concurrency: 2 }).catch(
+        (error: unknown) => error,
+      );
+      const run = await load('warehouse', fault);
+
+      expect(scheduled).toBeInstanceOf(PreflightError);
+      expect(run).toBeInstanceOf(PreflightError);
+      for (const refusal of [scheduled, run]) expect(refusal).toMatchObject({ code, status });
+      const statusOf = (refusal: unknown) =>
+        refusal instanceof PreflightError
+          ? refusal.outcomes.find((outcome) => outcome.server === 'warehouse')?.status
+          : undefined;
+      expect(statusOf(run)).toBe(statusOf(scheduled));
+    },
+  );
 });

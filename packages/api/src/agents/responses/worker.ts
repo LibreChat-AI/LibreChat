@@ -9,7 +9,7 @@ import type {
 } from '@librechat/data-schemas';
 import type { Request, RequestHandler } from 'express';
 import type { ResumedAgentExecutionIdentity } from '../remote/lifecycle';
-import type { TurnConversationRequest } from '~/conversations/save';
+import type { ResponseFileCipherFactory } from '../remote/fileCipher';
 import type { ResponseResumeAdmissionResult } from './types';
 import type { ContextRequest } from '~/middleware/tenant';
 import type { ServerRequest } from '~/types/http';
@@ -17,6 +17,8 @@ import { checkpointOwnerNamespacePrefix } from '~/stream/checkpoints';
 import { responseTenantId, isResponseTenantId } from './scope';
 import { rejectResponsesOutputProtection } from './admission';
 import { tenantContextMiddleware } from '~/middleware/tenant';
+import { readBackgroundFileRequest } from './fileRequest';
+import { updateChatTurnState } from '../chat/state';
 
 const audience = 'librechat-responses-worker';
 const purpose = 'responses_background';
@@ -71,6 +73,7 @@ function verifyWorkerToken(token: string, secret: string): WorkerTokenResult {
 }
 
 interface WorkerAdmission {
+  getFileCipher?: ResponseFileCipherFactory;
   record: StoredResponseRecord;
   storage: ResponseStorage;
   interactive: boolean;
@@ -79,6 +82,7 @@ interface WorkerAdmission {
 const admitted = new WeakMap<object, WorkerAdmission>();
 
 export interface BackgroundResponseWorkerDependencies {
+  getFileCipher?: ResponseFileCipherFactory;
   storage: ResponseStorage;
   signingSecret: () => string;
   findUser: (userId: string) => Promise<IUser | null>;
@@ -251,21 +255,19 @@ export function createBackgroundResponseWorkerAuth(
             checkpointNamespace: result.checkpointNamespace,
           };
         }
-        const request = req as ServerRequest &
-          Pick<ContextRequest, 'tenantId'> &
-          TurnConversationRequest;
+        const request = req as ServerRequest & Pick<ContextRequest, 'tenantId'>;
         // findUser supplies a lean auth DTO; do not mutate its cached tenant representation.
         request.user = Object.assign({}, user, { id: record.userId, tenantId: claims.tenantId });
         request.tenantId = claims.tenantId;
         // Caller body/headers cannot replace the persisted, already validated request.
-        request.body = JSON.parse(record.requestJSON);
+        request.body = readBackgroundFileRequest(record, deps.getFileCipher);
         if (record.expiredAt)
-          request._agentEventBindingRetention = {
-            expiredAt: record.expiredAt,
-            isTemporary: record.isTemporary,
-          };
+          updateChatTurnState(request, {
+            retention: { expiredAt: record.expiredAt, isTemporary: record.isTemporary },
+          });
         admitted.set(req, {
           record,
+          getFileCipher: deps.getFileCipher,
           storage: deps.storage,
           interactive: deps.admitResume != null,
           ...(resume ? { resume } : {}),

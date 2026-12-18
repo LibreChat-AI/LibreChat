@@ -10,6 +10,7 @@ import {
 } from 'librechat-data-provider';
 import type { NextFunction, Request as ServerRequest, Response as ServerResponse } from 'express';
 import type { IRole, IUser } from '@librechat/data-schemas';
+import type { RequestUser } from '~/types';
 
 /**
  * The 403 body for a refused resource permission check. A refused agent carries
@@ -61,7 +62,8 @@ export function skipAgentCheck(req?: ServerRequest): boolean {
 }
 
 export interface CheckAccessParams {
-  user: IUser;
+  /** Only what a role check reads of its user. */
+  user: Pick<RequestUser, 'id' | 'role'>;
   req?: ServerRequest;
   permissionType: PermissionTypes;
   permissions: Permissions[];

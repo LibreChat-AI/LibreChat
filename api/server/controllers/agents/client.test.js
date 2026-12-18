@@ -35,8 +35,10 @@ const {
   buildSkillPrimeMessage,
 } = require('@librechat/api');
 const BaseClient = require('~/app/clients/BaseClient');
+const { disposeClient } = require('~/server/cleanup');
 const AgentClient = require('./client');
 const { resolveConfigServers } = require('~/server/services/MCP');
+const { asTurn, setTurn } = require('../../../test/helpers/turn');
 
 describe('AgentClient code approval persistence', () => {
   it('persists a validated mode in agent conversation options', () => {
@@ -82,13 +84,15 @@ describe('AgentClient code approval persistence', () => {
       },
       req: {
         body: { codeApprovalMode: 'acceptEdits' },
-        _codeEnvironmentDecision: {
-          mode: 'attached',
-          codeWorkspaces: [
-            { environmentId: 'attached-vm', workspaceId: 'project-a' },
-            { environmentId: 'team-vm', workspaceId: 'project-b' },
-          ],
-        },
+        ...asTurn({
+          codeEnvironment: {
+            mode: 'attached',
+            codeWorkspaces: [
+              { environmentId: 'attached-vm', workspaceId: 'project-a' },
+              { environmentId: 'team-vm', workspaceId: 'project-b' },
+            ],
+          },
+        }),
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
       },
     };
@@ -114,7 +118,7 @@ describe('AgentClient code approval persistence', () => {
       agent,
       req: {
         body: { conversationId: 'convo-1', codeApprovalMode: requested },
-        _codeEnvironmentDecision: { mode: 'without_attached' },
+        ...asTurn({ codeEnvironment: { mode: 'without_attached' } }),
         resolvedConversation: {
           conversationId: 'convo-1',
           codeEnvironmentMode: 'without_attached',
@@ -200,10 +204,12 @@ describe('AgentClient code approval persistence', () => {
       agent: { id: 'attached-agent' },
       req: {
         body: { conversationId: 'convo-1' },
-        _codeEnvironmentDecision: {
-          mode: 'attached',
-          codeWorkspaces: [{ environmentId: 'mac', workspaceId: 'primary' }],
-        },
+        ...asTurn({
+          codeEnvironment: {
+            mode: 'attached',
+            codeWorkspaces: [{ environmentId: 'mac', workspaceId: 'primary' }],
+          },
+        }),
         resolvedConversation: {
           conversationId: 'convo-1',
           codeEnvironmentMode: 'attached',
@@ -228,7 +234,7 @@ describe('AgentClient code approval persistence', () => {
       agent: { id: 'attached-agent' },
       req: {
         body: { conversationId: 'convo-1' },
-        _codeEnvironmentDecision: { mode: 'attached', codeWorkspaces },
+        ...asTurn({ codeEnvironment: { mode: 'attached', codeWorkspaces } }),
         resolvedConversation: { conversationId: 'convo-1', codeWorkspaces },
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
       },
@@ -249,7 +255,7 @@ describe('AgentClient code approval persistence', () => {
         body: {
           codeWorkspaces: [{ environmentId: 'attached-vm', workspaceId: 'stale-project' }],
         },
-        _codeEnvironmentDecision: { mode: 'without_attached' },
+        ...asTurn({ codeEnvironment: { mode: 'without_attached' } }),
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
       },
     };
@@ -1608,7 +1614,7 @@ describe('AgentClient - interrupt discovery persistence', () => {
         user: { id: 'user-123' },
         body: { endpoint: EModelEndpoint.agents, agent_id: 'agent-123' },
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
-        _resumableStreamId: streamId,
+        ...asTurn({ streamId }),
       },
       res: {},
       agent: {
@@ -1678,7 +1684,7 @@ describe('AgentClient - interrupt discovery persistence', () => {
         user: { id: 'user-123' },
         body: { endpoint: EModelEndpoint.agents, agent_id: 'agent-123' },
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
-        _resumableStreamId: streamId,
+        ...asTurn({ streamId }),
       },
       res: {},
       agent: {
@@ -1735,7 +1741,7 @@ describe('AgentClient - interrupt discovery persistence', () => {
         user: { id: 'user-123' },
         body: { endpoint: EModelEndpoint.agents, agent_id: 'agent-123' },
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
-        _resumableStreamId: streamId,
+        ...asTurn({ streamId }),
       },
       res: {},
       agent: {
@@ -1794,7 +1800,7 @@ describe('AgentClient - interrupt discovery persistence', () => {
         user: { id: 'user-123' },
         body: { endpoint: EModelEndpoint.agents, agent_id: 'agent-123' },
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
-        _resumableStreamId: streamId,
+        ...asTurn({ streamId }),
       },
       res: {},
       agent: {
@@ -1856,7 +1862,7 @@ describe('AgentClient - interrupt discovery persistence', () => {
         user: { id: 'user-123' },
         body: { endpoint: EModelEndpoint.agents, agent_id: 'agent-123', isTemporary: true },
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
-        _resumableStreamId: streamId,
+        ...asTurn({ streamId }),
       },
       res: {},
       agent: {
@@ -1925,7 +1931,7 @@ describe('AgentClient - interrupt discovery persistence', () => {
         user: { id: 'user-123' },
         body: { endpoint: EModelEndpoint.agents, agent_id: 'agent-123', isTemporary: true },
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
-        _resumableStreamId: streamId,
+        ...asTurn({ streamId }),
       },
       res: {},
       agent: {
@@ -1964,7 +1970,7 @@ describe('AgentClient - interrupt discovery persistence', () => {
         user: { id: 'user-123' },
         body: { endpoint: EModelEndpoint.agents, agent_id: 'agent-123' },
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
-        _resumableStreamId: streamId,
+        ...asTurn({ streamId }),
       },
       res: {},
       agent: {
@@ -2019,7 +2025,7 @@ describe('AgentClient - interrupt discovery persistence', () => {
         user: { id: 'user-123' },
         body: { endpoint: EModelEndpoint.agents, agent_id: 'agent-123' },
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
-        _resumableStreamId: streamId,
+        ...asTurn({ streamId }),
       },
       res: {},
       agent: {
@@ -2059,7 +2065,7 @@ describe('AgentClient - interrupt discovery persistence', () => {
         user: { id: 'user-123' },
         body: { endpoint: EModelEndpoint.agents, agent_id: 'agent-123', isTemporary: true },
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
-        _resumableStreamId: streamId,
+        ...asTurn({ streamId }),
       },
       res: {},
       agent: {
@@ -2105,11 +2111,13 @@ describe('AgentClient - interrupt discovery persistence', () => {
         user: { id: 'user-123' },
         body: { endpoint: EModelEndpoint.agents, agent_id: 'agent-123' },
         config: { endpoints: { [EModelEndpoint.agents]: { checkpointer: { ttl: 3600 } } } },
-        _agentEventBindingRetention: {
-          /** RetentionMode.ALL conversations are not temporary but still have a deadline. */
-          isTemporary: false,
-          expiredAt: new Date(now + 5_000),
-        },
+        ...asTurn({
+          retention: {
+            /** RetentionMode.ALL conversations are not temporary but still have a deadline. */
+            isTemporary: false,
+            expiredAt: new Date(now + 5_000),
+          },
+        }),
       },
       res: {},
       agent: {
@@ -2155,10 +2163,12 @@ describe('AgentClient - interrupt discovery persistence', () => {
         user: { id: 'user-123' },
         body: { endpoint: EModelEndpoint.agents, agent_id: 'agent-123' },
         config: { endpoints: { [EModelEndpoint.agents]: { checkpointer: { ttl: 3600 } } } },
-        _agentEventBindingRetention: {
-          isTemporary: false,
-          expiredAt: new Date(Date.now() - 1),
-        },
+        ...asTurn({
+          retention: {
+            isTemporary: false,
+            expiredAt: new Date(Date.now() - 1),
+          },
+        }),
       },
       res: {},
       agent: {
@@ -2203,7 +2213,7 @@ describe('AgentClient - interrupt discovery persistence', () => {
         user: { id: 'user-123' },
         body: { endpoint: EModelEndpoint.agents, agent_id: 'agent-123' },
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
-        _isScheduledFire: true,
+        ...asTurn({ scheduled: true }),
       },
       res: {},
       agent: {
@@ -2249,7 +2259,7 @@ describe('AgentClient - interrupt discovery persistence', () => {
         user: { id: 'user-123' },
         body: { endpoint: EModelEndpoint.agents, agent_id: 'agent-123' },
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
-        _isScheduledFire: true,
+        ...asTurn({ scheduled: true }),
       },
       res: {},
       agent: {
@@ -2637,8 +2647,7 @@ describe('AgentClient - startup telemetry', () => {
         user: { id: 'user-123' },
         body: {},
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
-        _isScheduledFire: true,
-        _resumableStreamId: 'scheduled-hitl-no-redis',
+        ...asTurn({ scheduled: true, streamId: 'scheduled-hitl-no-redis' }),
       },
       res: {},
       agent: {
@@ -2672,8 +2681,7 @@ describe('AgentClient - startup telemetry', () => {
         user: { id: 'user-123' },
         body: {},
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
-        _isScheduledFire: true,
-        _resumableStreamId: 'scheduled-hitl-no-checkpointer',
+        ...asTurn({ scheduled: true, streamId: 'scheduled-hitl-no-checkpointer' }),
       },
       res: {},
       agent: {
@@ -2710,8 +2718,7 @@ describe('AgentClient - startup telemetry', () => {
           user: { id: 'user-123' },
           body: {},
           config: { endpoints: { [EModelEndpoint.agents]: {} } },
-          _isScheduledFire: true,
-          _resumableStreamId: id,
+          ...asTurn({ scheduled: true, streamId: id }),
         },
         res: {},
         agent: {
@@ -2771,8 +2778,7 @@ describe('AgentClient - startup telemetry', () => {
             },
           },
         },
-        _isScheduledFire: true,
-        _resumableStreamId: 'scheduled-background-tool',
+        ...asTurn({ scheduled: true, streamId: 'scheduled-background-tool' }),
       },
       res: {},
       agent: {
@@ -2886,8 +2892,7 @@ describe('AgentClient - startup telemetry', () => {
           user: { id: 'user-123' },
           body: {},
           config: { endpoints: { [EModelEndpoint.agents]: { toolApproval } } },
-          _isScheduledFire: true,
-          _resumableStreamId: 'scheduled-non-pausing-policy',
+          ...asTurn({ scheduled: true, streamId: 'scheduled-non-pausing-policy' }),
         },
         res: {},
         agent: {
@@ -2964,8 +2969,7 @@ describe('AgentClient - startup telemetry', () => {
               },
             },
           },
-          _isScheduledFire: true,
-          _resumableStreamId: 'scheduled-agent-mode',
+          ...asTurn({ scheduled: true, streamId: 'scheduled-agent-mode' }),
         },
         res: {},
         agent: {
@@ -3011,8 +3015,7 @@ describe('AgentClient - startup telemetry', () => {
               },
             },
           },
-          _isScheduledFire: true,
-          _resumableStreamId: 'scheduled-legacy-hook',
+          ...asTurn({ scheduled: true, streamId: 'scheduled-legacy-hook' }),
         },
         res: {},
         agent: {
@@ -3064,8 +3067,7 @@ describe('AgentClient - startup telemetry', () => {
             },
           },
         },
-        _isScheduledFire: true,
-        _resumableStreamId: 'scheduled-request-scoped-hook',
+        ...asTurn({ scheduled: true, streamId: 'scheduled-request-scoped-hook' }),
       },
       res: {},
       agent: {
@@ -3111,8 +3113,7 @@ describe('AgentClient - startup telemetry', () => {
             },
           },
         },
-        _isScheduledFire: true,
-        _resumableStreamId: 'scheduled-deployment-hook',
+        ...asTurn({ scheduled: true, streamId: 'scheduled-deployment-hook' }),
       },
       res: {},
       agent: {
@@ -3176,7 +3177,7 @@ describe('AgentClient - startup telemetry', () => {
         config: {
           endpoints: { [EModelEndpoint.agents]: { toolApproval: { enabled: true } } },
         },
-        _resumableStreamId: 'conversation-123',
+        ...asTurn({ streamId: 'conversation-123' }),
       },
       res: {},
       agent: {
@@ -3307,7 +3308,7 @@ describe('AgentClient - startup telemetry', () => {
         user: { id: 'user-123' },
         body: {},
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
-        _resumableStreamId: 'semantic-index-conversation',
+        ...asTurn({ streamId: 'semantic-index-conversation' }),
       },
       res: {},
       agent: {
@@ -3524,7 +3525,7 @@ describe('AgentClient - startup telemetry', () => {
         user: { id: 'user-123' },
         body: {},
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
-        _resumableStreamId: 'conversation-policy',
+        ...asTurn({ streamId: 'conversation-policy' }),
       },
       res: {},
       agent: {
@@ -3571,7 +3572,7 @@ describe('AgentClient - startup telemetry', () => {
         user: { id: 'user-123' },
         body: {},
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
-        _resumableStreamId: 'conversation-step-limit',
+        ...asTurn({ streamId: 'conversation-step-limit' }),
       },
       res: {},
       agent: {
@@ -3619,7 +3620,7 @@ describe('AgentClient - startup telemetry', () => {
         user: { id: 'user-123' },
         body: {},
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
-        _resumableStreamId: 'conversation-plain-error',
+        ...asTurn({ streamId: 'conversation-plain-error' }),
       },
       res: {},
       agent: {
@@ -3669,7 +3670,7 @@ describe('AgentClient - startup telemetry', () => {
             endpoints: { [EModelEndpoint.agents]: {} },
             messageFilter: { pii: { enabled: true } },
           },
-          _resumableStreamId: 'conversation-output-budget',
+          ...asTurn({ streamId: 'conversation-output-budget' }),
         },
         res: {},
         agent: {
@@ -3719,6 +3720,80 @@ describe('AgentClient - startup telemetry', () => {
 
       expect(client.metadata).toEqual({ finish_reason: 'stop' });
     });
+
+    it('drops an unexecuted tool call and records tool_call_truncated on OutputTruncationError', async () => {
+      jest.clearAllMocks();
+      const truncationError = Object.assign(
+        new Error(
+          'The model response was truncated at the maximum output token limit before the tool call arguments were complete (tool call: bash_tool).',
+        ),
+        { name: 'OutputTruncationError', stopReason: 'length', toolCallNames: ['bash_tool'] },
+      );
+      const completedTool = {
+        type: ContentTypes.TOOL_CALL,
+        tool_call: {
+          id: 'call_done',
+          name: 'bash_tool',
+          args: '{"command":"ls"}',
+          output: 'file.txt',
+          progress: 1,
+          runStepStatus: 'completed',
+        },
+      };
+      const truncatedTool = {
+        type: ContentTypes.TOOL_CALL,
+        tool_call: {
+          id: 'call_trunc',
+          name: 'bash_tool',
+          args: '',
+          runStepStatus: 'failed',
+        },
+      };
+      const contentParts = [completedTool, truncatedTool];
+      mockCreateRun.mockResolvedValue({
+        Graph: null,
+        processStream: jest.fn(async () => {
+          throw truncationError;
+        }),
+        getCalibrationRatio: jest.fn(() => 0),
+      });
+      mockIsHITLEnabled.mockReturnValue(false);
+      const client = new AgentClient({
+        req: {
+          user: { id: 'user-123' },
+          body: {},
+          config: { endpoints: { [EModelEndpoint.agents]: {} } },
+          ...asTurn({ streamId: 'conversation-tool-truncated' }),
+        },
+        res: {},
+        agent: {
+          id: 'agent-123',
+          endpoint: EModelEndpoint.openAI,
+          provider: EModelEndpoint.openAI,
+          model_parameters: { model: 'gpt-4o' },
+          hide_sequential_outputs: false,
+        },
+        endpointTokenConfig: {},
+        eventHandlers: {},
+        contentParts,
+        collectedUsage: [],
+        artifactPromises: [],
+      });
+      client.conversationId = 'conversation-tool-truncated';
+      client.responseMessageId = 'response-tool-truncated';
+      client.parentMessageId = 'parent-tool-truncated';
+      client.recordCollectedUsage = jest.fn().mockResolvedValue();
+
+      const result = await client.sendCompletion({ payload: [] });
+
+      expect(result.completion).toEqual([
+        completedTool,
+        {
+          type: ContentTypes.ERROR,
+          error: JSON.stringify({ type: ErrorTypes.TOOL_CALL_TRUNCATED }),
+        },
+      ]);
+    });
   });
 
   it('records collected usage as an abort when the run is stopped', async () => {
@@ -3737,7 +3812,7 @@ describe('AgentClient - startup telemetry', () => {
         user: { id: 'user-123' },
         body: {},
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
-        _resumableStreamId: 'conversation-stopped',
+        ...asTurn({ streamId: 'conversation-stopped' }),
       },
       res: {},
       agent: {
@@ -3779,7 +3854,7 @@ describe('AgentClient - startup telemetry', () => {
         user: { id: 'user-123' },
         body: {},
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
-        _resumableStreamId: 'conversation-completed',
+        ...asTurn({ streamId: 'conversation-completed' }),
       },
       res: {},
       agent: {
@@ -3858,7 +3933,7 @@ describe('AgentClient - startup telemetry', () => {
           endpoints: { [EModelEndpoint.agents]: {} },
           filters: { messages: { pii: {} } },
         },
-        _resumableStreamId: 'conversation-upstream-error',
+        ...asTurn({ streamId: 'conversation-upstream-error' }),
       },
       res: {},
       agent: {
@@ -3955,7 +4030,7 @@ describe('AgentClient - startup telemetry', () => {
             endpoints: { [EModelEndpoint.agents]: {} },
             filters: { messages: { pii: {} } },
           },
-          _resumableStreamId: `conversation-stream-${kind}`,
+          ...asTurn({ streamId: `conversation-stream-${kind}` }),
         },
         res: {},
         agent: {
@@ -4022,7 +4097,7 @@ describe('AgentClient - startup telemetry', () => {
         user: { id: 'user-123' },
         body: { compact: true },
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
-        _resumableStreamId: 'conversation-compaction-failure',
+        ...asTurn({ streamId: 'conversation-compaction-failure' }),
       },
       res: {},
       agent: {
@@ -4067,7 +4142,7 @@ describe('AgentClient - startup telemetry', () => {
         user: { id: 'user-123' },
         body: { compact: true },
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
-        _resumableStreamId: 'conversation-compaction-empty',
+        ...asTurn({ streamId: 'conversation-compaction-empty' }),
       },
       res: {},
       agent: {
@@ -4124,7 +4199,7 @@ describe('AgentClient - startup telemetry', () => {
         user: { id: 'user-123' },
         body: {},
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
-        _resumableStreamId: 'conversation-non-provider-error',
+        ...asTurn({ streamId: 'conversation-non-provider-error' }),
       },
       res: {},
       agent: {
@@ -4186,7 +4261,7 @@ describe('AgentClient - startup telemetry', () => {
         user: { id: 'user-123' },
         body: { files: [{ file_id: currentFile.file_id }] },
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
-        _resumableStreamId: 'conversation-attachment-limit',
+        ...asTurn({ streamId: 'conversation-attachment-limit' }),
       },
       res: {},
       agent: {
@@ -4247,7 +4322,7 @@ describe('AgentClient - startup telemetry', () => {
         user: { id: 'user-123' },
         body: { files: [{ file_id: currentFile.file_id }] },
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
-        _resumableStreamId: 'conversation-missing-attachment',
+        ...asTurn({ streamId: 'conversation-missing-attachment' }),
       },
       res: {},
       agent: {
@@ -4350,7 +4425,7 @@ describe('AgentClient - startup telemetry', () => {
         user: { id: 'user-123' },
         body: {},
         config: { endpoints: { [EModelEndpoint.agents]: {} } },
-        _resumableStreamId: 'conversation-123',
+        ...asTurn({ streamId: 'conversation-123' }),
       },
       res: {},
       agent: {
@@ -4474,7 +4549,7 @@ describe('AgentClient - startup telemetry', () => {
         config: {
           endpoints: { [EModelEndpoint.agents]: { toolApproval: { enabled: true } } },
         },
-        _resumableStreamId: 'conversation-123',
+        ...asTurn({ streamId: 'conversation-123' }),
       },
       res: {},
       agent: {
@@ -4551,7 +4626,7 @@ describe('AgentClient - startup telemetry', () => {
         config: {
           endpoints: { [EModelEndpoint.agents]: { toolApproval: { enabled: true } } },
         },
-        _resumableStreamId: 'conversation-123',
+        ...asTurn({ streamId: 'conversation-123' }),
       },
       res: {},
       agent: {
@@ -7729,6 +7804,67 @@ describe('AgentClient - titleConvo', () => {
       },
     );
 
+    describe('file context placement across turns', () => {
+      const FILE_TEXT = 'services:\n  web: {}';
+      const makeHistory = () => [
+        {
+          messageId: 'm1',
+          parentMessageId: null,
+          sender: 'User',
+          text: 'How many services?',
+          isCreatedByUser: true,
+          files: [{ file_id: 'doc' }],
+        },
+        {
+          messageId: 'm2',
+          parentMessageId: 'm1',
+          sender: 'Assistant',
+          text: 'One.',
+          isCreatedByUser: false,
+        },
+        {
+          messageId: 'm3',
+          parentMessageId: 'm2',
+          sender: 'User',
+          text: 'Thanks.',
+          isCreatedByUser: true,
+        },
+      ];
+      /** `primed` is the code environment loading the earlier file again as a tool attachment;
+       *  `requested` is what this request itself submits. */
+      const buildPrompt = async ({ primed, requested = [] }) => {
+        const file = makeTextFile('doc', 'compose.yaml', FILE_TEXT);
+        require('~/models').getFiles.mockResolvedValue([file]);
+        client.options.resendFiles = true;
+        client.message_file_map = {};
+        client.options.currentRequestAttachments = requested;
+        client.options.attachments = primed ? [file] : [];
+        const messages = await client.addPreviousAttachments(makeHistory());
+        const { prompt } = await client.buildMessages(messages, 'm3', {});
+        return prompt.map((message) => message.content);
+      };
+      const carriers = (prompt) =>
+        prompt.flatMap((content, index) => (content.includes('web: {}') ? [index] : []));
+
+      it('keeps an earlier file in its message when the code environment loads it again', async () => {
+        /** Counting the file in the history and again as a tool attachment would exceed this. */
+        mockReq.config.fileConfig = { fileContextCharLimit: FILE_TEXT.length + 1 };
+        const unprimed = await buildPrompt({ primed: false });
+        const primed = await buildPrompt({ primed: true });
+
+        expect(carriers(primed)).toEqual([0]);
+        expect(primed).toEqual(unprimed);
+        expect(client.options.attachments.map(({ file_id }) => file_id)).toEqual(['doc']);
+      });
+
+      it('puts a file submitted again with the request on the newest message once', async () => {
+        const prompt = await buildPrompt({ primed: true, requested: [{ file_id: 'doc' }] });
+
+        expect(carriers(prompt)).toEqual([2]);
+        expect(prompt[2].split('web: {}')).toHaveLength(2);
+      });
+    });
+
     it('counts resubmitted historical files during steering without mutating rejected state', () => {
       const historical = Array.from({ length: 11 }, (_, index) =>
         makeTextFile(`history-${index}`, `history-${index}.txt`, 'context'),
@@ -7993,8 +8129,8 @@ describe('AgentClient - titleConvo', () => {
         expect(client.turnHistoricalAttachmentIds).toEqual(
           new Set(earlier.map(({ file_id }) => file_id)),
         );
-        /** Handed over with the request's files, they are sent with it and not replayed twice. */
-        expect(client.processAttachments).not.toHaveBeenCalled();
+        /** The request did not submit them, so each is replayed with the message that carries it. */
+        expect(client.processAttachments).toHaveBeenCalledTimes(earlier.length);
       });
 
       /** The earlier-files set is worked out again once the prompt is built, from the same
@@ -9313,6 +9449,55 @@ describe('AgentClient - titleConvo', () => {
         expect.objectContaining({
           agentIds: ['pure-child-agent'],
           attachmentsByAgentId: new Map([['pure-child-agent', [childContext]]]),
+        }),
+      );
+    });
+
+    it('resolves a lazy subagent after the turn has disposed the client', async () => {
+      const childContext = makeTextFile('late-context', 'late.txt', 'Late child private context');
+      const resolvedChild = {
+        id: 'late-child-agent',
+        endpoint: EModelEndpoint.openAI,
+        provider: EModelEndpoint.openAI,
+        instructions: 'Late child instructions',
+        model_parameters: { model: 'gpt-4' },
+        tools: [],
+        agentContextAttachments: [childContext],
+      };
+      const descriptor = {
+        id: resolvedChild.id,
+        resolve: jest.fn().mockResolvedValue(resolvedChild),
+      };
+      mockAgent.lazySubagentConfigs = [descriptor];
+      client.agentConfigs = new Map();
+
+      await client.buildMessages(
+        [
+          {
+            messageId: 'msg-1',
+            parentMessageId: null,
+            sender: 'User',
+            text: 'Dispatch a reviewer in the background.',
+            isCreatedByUser: true,
+          },
+        ],
+        'msg-1',
+        {},
+      );
+      /** A background subagent outlives the turn: its reviewer dispatch resolves after
+       *  the request's cleanup has nulled the client's options. */
+      disposeClient(client);
+      expect(client.options).toBeNull();
+
+      const resolved = await descriptor.resolve({ signal: new AbortController().signal });
+
+      expect(resolved).toBe(resolvedChild);
+      expect(resolvedChild.additional_instructions).toContain('Late child private context');
+      expect(mockBuildAgentScopedContext).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          agentIds: ['late-child-agent'],
+          req: mockReq,
+          endpoint: EModelEndpoint.openAI,
         }),
       );
     });
@@ -10842,69 +11027,94 @@ describe('AgentClient - titleConvo', () => {
       },
     );
 
-    it.each([false, true])(
-      'applies policy through useMemory, the real processor, and Run.create (temporary=%s)',
-      async (isTemporary) => {
-        const { Run } = require('@librechat/agents');
-        const { HumanMessage } = require('@librechat/agents/langchain/messages');
-        const originalEnv = process.env;
-        process.env = {
-          ...originalEnv,
-          LANGFUSE_PUBLIC_KEY: 'pk-synthetic',
-          LANGFUSE_SECRET_KEY: 'sk-synthetic',
-          LANGFUSE_BASE_URL: 'https://central.example.com',
-          LANGFUSE_TRACING_ENABLED: 'true',
-          LANGFUSE_SAMPLE_RATE: '1',
-          LANGFUSE_FANOUT_ENABLED: 'false',
-          TENANT_ISOLATION_STRICT: 'false',
+    it('creates no memory processor for a temporary turn through useMemory', async () => {
+      const { Run } = require('@librechat/agents');
+      const create = jest.spyOn(Run, 'create');
+      try {
+        mockReq.body = { isTemporary: true };
+        mockCheckAccess.mockResolvedValue(true);
+        mockInitializeAgent.mockResolvedValue({ ...mockAgent });
+        mockCreateMemoryProcessor.mockImplementation(
+          jest.requireActual('@librechat/api').createMemoryProcessor,
+        );
+        client = new AgentClient({ ...mockOptions, endpoint: EModelEndpoint.agents });
+        client.conversationId = 'convo-123';
+        client.responseMessageId = 'response-123';
+
+        await client.useMemory();
+
+        expect(mockCreateMemoryProcessor).toHaveBeenCalledWith(
+          expect.objectContaining({ isTemporary: true }),
+        );
+        expect(client.processMemory).toBeUndefined();
+        await expect(client.runMemory([])).resolves.toBeUndefined();
+        expect(create).not.toHaveBeenCalled();
+      } finally {
+        create.mockRestore();
+        mockCreateMemoryProcessor.mockReset();
+      }
+    });
+
+    it('applies policy through useMemory, the real processor, and Run.create for a normal turn', async () => {
+      const { Run } = require('@librechat/agents');
+      const { HumanMessage } = require('@librechat/agents/langchain/messages');
+      const originalEnv = process.env;
+      process.env = {
+        ...originalEnv,
+        LANGFUSE_PUBLIC_KEY: 'pk-synthetic',
+        LANGFUSE_SECRET_KEY: 'sk-synthetic',
+        LANGFUSE_BASE_URL: 'https://central.example.com',
+        LANGFUSE_TRACING_ENABLED: 'true',
+        LANGFUSE_SAMPLE_RATE: '1',
+        LANGFUSE_FANOUT_ENABLED: 'false',
+        TENANT_ISOLATION_STRICT: 'false',
+      };
+      const create = jest.spyOn(Run, 'create').mockResolvedValue({
+        processStream: jest.fn().mockResolvedValue('done'),
+      });
+      try {
+        mockReq.body = { isTemporary: false };
+        mockReq.user.email = 'memory@example.com';
+        mockReq.config.langfuse = {
+          trace: {
+            userIdField: 'email',
+            conversationMetadataFields: ['conversationId', 'endpoint', 'model', 'provider'],
+          },
         };
-        const create = jest.spyOn(Run, 'create').mockResolvedValue({
-          processStream: jest.fn().mockResolvedValue('done'),
+        mockCheckAccess.mockResolvedValue(true);
+        mockInitializeAgent.mockResolvedValue({ ...mockAgent });
+        mockCreateMemoryProcessor.mockImplementation(
+          jest.requireActual('@librechat/api').createMemoryProcessor,
+        );
+        client = new AgentClient({ ...mockOptions, endpoint: EModelEndpoint.agents });
+        client.conversationId = 'convo-123';
+        client.responseMessageId = 'response-123';
+
+        await client.useMemory();
+        await client.processMemory([new HumanMessage('Synthetic memory input')]);
+
+        expect(create).toHaveBeenCalledTimes(1);
+        const run = create.mock.calls[0][0];
+        expect(run.langfuse).toMatchObject({
+          userId: 'memory@example.com',
+          deterministicTraceId: false,
+          metadata: {
+            'librechat.conversation.id': 'convo-123',
+            'librechat.endpoint': EModelEndpoint.agents,
+            'librechat.model': 'gpt-4',
+            'librechat.provider': EModelEndpoint.openAI,
+          },
         });
-        try {
-          mockReq.body = { isTemporary };
-          mockReq.user.email = 'memory@example.com';
-          mockReq.config.langfuse = {
-            trace: {
-              userIdField: 'email',
-              conversationMetadataFields: ['conversationId', 'endpoint', 'model', 'provider'],
-            },
-          };
-          mockCheckAccess.mockResolvedValue(true);
-          mockInitializeAgent.mockResolvedValue({ ...mockAgent });
-          mockCreateMemoryProcessor.mockImplementation(
-            jest.requireActual('@librechat/api').createMemoryProcessor,
-          );
-          client = new AgentClient({ ...mockOptions, endpoint: EModelEndpoint.agents });
-          client.conversationId = 'convo-123';
-          client.responseMessageId = 'response-123';
-
-          await client.useMemory();
-          await client.processMemory([new HumanMessage('Synthetic memory input')]);
-
-          expect(create).toHaveBeenCalledTimes(1);
-          const run = create.mock.calls[0][0];
-          expect(run.langfuse).toMatchObject({
-            userId: 'memory@example.com',
-            deterministicTraceId: false,
-            metadata: {
-              'librechat.conversation.id': 'convo-123',
-              'librechat.endpoint': EModelEndpoint.agents,
-              'librechat.model': 'gpt-4',
-              'librechat.provider': EModelEndpoint.openAI,
-            },
-          });
-          expect(run.langfuse.enabled === false).toBe(isTemporary);
-        } finally {
-          process.env = originalEnv;
-          create.mockRestore();
-          mockCreateMemoryProcessor.mockReset();
-        }
-      },
-    );
+        expect(run.langfuse.enabled).not.toBe(false);
+      } finally {
+        process.env = originalEnv;
+        create.mockRestore();
+        mockCreateMemoryProcessor.mockReset();
+      }
+    });
 
     it('should bind memory processing to the current generation epoch', async () => {
-      mockReq._resumableStreamId = 'convo-123';
+      setTurn(mockReq, { streamId: 'convo-123' });
       mockCheckAccess.mockResolvedValue(true);
       mockInitializeAgent.mockResolvedValue({
         ...mockAgent,
@@ -12518,6 +12728,65 @@ describe('AgentClient - resumeCompletion content protection', () => {
       limit: 1024 * 1024,
     });
     expect(resolveLazy).toHaveBeenCalledTimes(1);
+  });
+
+  it('validates a lazy resume agent that resolves after the client is disposed', async () => {
+    mockGetAgentCheckpointer.mockResolvedValue({
+      getTuple: jest.fn().mockResolvedValue({
+        checkpoint: { channel_values: { messages: [] } },
+      }),
+    });
+    const resolvedChild = {
+      id: 'late-resume-child',
+      endpoint: 'Moonshot',
+      model_parameters: { model: 'moonshot-v1' },
+      tools: [],
+    };
+    const descriptor = {
+      id: 'late-resume-child',
+      resolve: jest.fn().mockResolvedValue(resolvedChild),
+    };
+    mockCreateRun.mockResolvedValue({
+      resume: jest.fn().mockResolvedValue(undefined),
+      getCalibrationRatio: jest.fn(() => 0),
+    });
+    const context = makeContext(undefined);
+    const req = context.options.req;
+    context.options.agent.endpoint = 'openAI';
+    context.options.agent.lazySubagentConfigs = [descriptor];
+    context.options.agentContextAttachmentsByAgentId = new Map([
+      [
+        'late-resume-child',
+        [
+          {
+            file_id: 'late-resume-context',
+            filename: 'late.txt',
+            source: 'text',
+            type: 'text/plain',
+            text: 'Late resume private context',
+            bytes: 27,
+          },
+        ],
+      ],
+    ]);
+    resolvedChild.agentContextAttachments =
+      context.options.agentContextAttachmentsByAgentId.get('late-resume-child');
+
+    await AgentClient.prototype.resumeCompletion.call(context, { resumeValue: {} });
+    disposeClient(context);
+    expect(context.options).toBeNull();
+
+    await expect(descriptor.resolve({ signal: new AbortController().signal })).resolves.toBe(
+      resolvedChild,
+    );
+    expect(resolvedChild.additional_instructions).toContain('Late resume private context');
+    expect(mockBuildAgentScopedContext).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        agentIds: ['late-resume-child'],
+        req,
+        endpoint: 'openAI',
+      }),
+    );
   });
 
   it('includes admitted steer files when a lazy resume agent resolves', async () => {

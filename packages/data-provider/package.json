@@ -8,14 +8,14 @@
   "sideEffects": false,
   "exports": {
     ".": {
+      "types": "./dist/types/index.d.ts",
       "import": "./dist/index.mjs",
-      "require": "./dist/index.js",
-      "types": "./dist/types/index.d.ts"
+      "require": "./dist/index.js"
     },
     "./react-query": {
+      "types": "./dist/types/react-query/index.d.ts",
       "import": "./dist/react-query/index.mjs",
-      "require": "./dist/react-query/index.js",
-      "types": "./dist/types/react-query/index.d.ts"
+      "require": "./dist/react-query/index.js"
     }
   },
   "files": [
@@ -43,7 +43,7 @@
   },
   "homepage": "https://librechat.ai",
   "dependencies": {
-    "axios": "^1.21.0",
+    "axios": "^1.22.0",
     "croner": "^10.0.1",
     "dayjs": "^1.11.13",
     "js-yaml": "^4.3.2",

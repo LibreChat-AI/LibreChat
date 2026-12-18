@@ -2,13 +2,18 @@ import { logger } from '@librechat/data-schemas';
 import { excludedKeys, isAgentsEndpoint, isEphemeralAgentId } from 'librechat-data-provider';
 import type { AppConfig, ConversationMethods, IConversation } from '@librechat/data-schemas';
 import type { TConversation } from 'librechat-data-provider';
+import type { ResolvedChatProjectContext } from '~/projects/context';
 import type { PersistedReply } from './announce';
+import { readSessionStartTitle } from '~/agents/sessions/origin';
+import { readEventBinding } from '~/agents/chat/origin';
+import { readChatTurnState } from '~/agents/chat/state';
 import { isAnnounceableReply } from './announce';
 
 type SaveConvo = ConversationMethods['saveConvo'];
 type SaveConvoOptions = NonNullable<Parameters<SaveConvo>[2]>;
 type SavedMessageId = NonNullable<SaveConvoOptions['appendMessageIds']>[number];
-type ConversationStore = Pick<ConversationMethods, 'getConvo' | 'saveConvo'>;
+type ConversationStore = Pick<ConversationMethods, 'getConvo' | 'saveConvo'> &
+  Partial<Pick<ConversationMethods, 'recordTurnCodeApprovalMode'>>;
 
 /** Retention context a message or conversation write runs under. */
 export type ConversationWriteContext = Parameters<SaveConvo>[0] & {
@@ -18,19 +23,15 @@ export type ConversationWriteContext = Parameters<SaveConvo>[0] & {
 /** The request state a turn's conversation writes read and update. */
 export interface TurnConversationRequest {
   user?: { id?: string };
-  body?: { isTemporary?: boolean };
+  body?: { isTemporary?: boolean; newConversationId?: string };
   config?: { interfaceConfig?: AppConfig['interfaceConfig'] };
   /** Server-captured creation time, stamped only when a write inserts the row. */
   conversationCreatedAt?: string;
   observedHistory?: { revision?: string };
   /** `null` once looked up and absent; unset until something has read it. */
   resolvedConversation?: Partial<IConversation> | null;
-  _agentEventBindingRetention?: { isTemporary?: boolean; expiredAt?: Date };
-  _eventChatProject?: NonNullable<ConversationWriteContext['initialProject']> & {
-    revision: number;
-  };
-  /** Set for subagent threads, whose rows only their parent run may create. */
-  _agentEventBindingParentConversationId?: string;
+  /** Resolved for this request's user, who may therefore file its chat in that project. */
+  chatProjectContext?: Pick<ResolvedChatProjectContext, 'projectId'> | null;
 }
 
 /** The conversation fields a turn writes, shared by its seed and its message saves. */
@@ -45,6 +46,12 @@ export interface TurnConversationFields {
   /** Stored fields this write leaves as they are when `endpointOptions` omits them, instead of
    *  unsetting them: the turn made no decision about them. */
   preservedFields?: ReadonlyArray<keyof TConversation>;
+  /**
+   * Epoch ms the turn's generation started. Set, an existing conversation takes the turn's
+   * `codeApprovalMode` only where its owner has not chosen another since, so a choice made while
+   * the turn ran outlives the turn's later writes.
+   */
+  codeApprovalModeSince?: number;
   /** Logged by `saveConvo` to name the write. */
   context: string;
 }
@@ -91,16 +98,21 @@ export function getConversationWriteContext(
   const revision = req?.observedHistory
     ? req.observedHistory.revision
     : resolved?.messageHistoryRevision;
+  const { retention, project } = readChatTurnState(req);
+  const title = readSessionStartTitle(req);
+  const newConversationId = req?.body?.newConversationId;
   return {
     userId: req?.user?.id ?? '',
+    ...(title &&
+      newConversationId && { initialSession: { conversationId: newConversationId, title } }),
     ...(revision && { messageHistoryRevision: revision }),
-    isTemporary:
-      req?._agentEventBindingRetention?.isTemporary ??
-      resolved?.isTemporary ??
-      req?.body?.isTemporary,
-    expiredAt: req?._agentEventBindingRetention?.expiredAt ?? resolved?.expiredAt ?? undefined,
+    isTemporary: retention?.isTemporary ?? resolved?.isTemporary ?? req?.body?.isTemporary,
+    expiredAt: retention?.expiredAt ?? resolved?.expiredAt ?? undefined,
     interfaceConfig: req?.config?.interfaceConfig,
-    ...(req?._eventChatProject != null && { initialProject: req._eventChatProject }),
+    ...(project != null && { initialProject: project }),
+    ...(req?.chatProjectContext != null && {
+      openedProjectId: req.chatProjectContext.projectId,
+    }),
   };
 }
 
@@ -110,7 +122,8 @@ export function isExistingEventProjectTurn(
   conversationId: string,
 ): boolean {
   return (
-    req?._eventChatProject?.conversationId === conversationId && req.resolvedConversation != null
+    readChatTurnState(req).project?.conversationId === conversationId &&
+    req?.resolvedConversation != null
   );
 }
 
@@ -187,6 +200,29 @@ function getReplyStamp(
   return { stampReply: true, replyMessageId: reply.messageId as string };
 }
 
+/**
+ * Records the turn's approval mode on an existing conversation apart from the rest of the write,
+ * and only where the owner has not chosen another since the turn started. True when the caller
+ * must leave the mode out of its own write. A stored mode that already matches needs no write.
+ */
+async function recordTurnCodeApprovalMode(
+  deps: ConversationStore,
+  write: TurnConversationWrite,
+  conversationId: string,
+  inserting: boolean,
+): Promise<boolean> {
+  const mode = write.endpointOptions?.codeApprovalMode;
+  const since = write.codeApprovalModeSince;
+  if (inserting || mode == null || since == null || deps.recordTurnCodeApprovalMode == null) {
+    return false;
+  }
+  const resolved = write.req?.resolvedConversation;
+  if (resolved?.conversationId !== conversationId || resolved.codeApprovalMode !== mode) {
+    await deps.recordTurnCodeApprovalMode(write.ctx.userId, conversationId, mode, since);
+  }
+  return true;
+}
+
 async function writeConversation(
   deps: ConversationStore,
   write: TurnConversationWrite,
@@ -196,7 +232,13 @@ async function writeConversation(
   const { req, ctx, conversationId, endpoint, endpointType, endpointOptions = {} } = write;
   const agentOwned = isAgentOwned(write);
   const inserting = write.initialized !== true && existing == null;
-  const { chatProjectId, ...storedOptions } = endpointOptions;
+  const targetId = endpointOptions.conversationId ?? conversationId;
+  const modeRecorded = await recordTurnCodeApprovalMode(deps, write, targetId, inserting);
+  const { chatProjectId, codeApprovalMode, ...turnOptions } = endpointOptions;
+  const storedOptions =
+    modeRecorded || codeApprovalMode === undefined
+      ? turnOptions
+      : { ...turnOptions, codeApprovalMode };
   const conversation = await deps.saveConvo(
     ctx,
     {
@@ -204,7 +246,7 @@ async function writeConversation(
       endpointType,
       ...storedOptions,
       ...(inserting && chatProjectId !== undefined ? { chatProjectId } : {}),
-      conversationId: endpointOptions.conversationId ?? conversationId,
+      conversationId: targetId,
     },
     {
       context: write.context,
@@ -213,7 +255,7 @@ async function writeConversation(
           ? getUnsetFields(existing, endpointOptions, agentOwned, write.preservedFields)
           : {},
       noUpsert:
-        req?._agentEventBindingParentConversationId != null ||
+        readEventBinding(req)?.parentConversationId != null ||
         isExistingEventProjectTurn(req, conversationId) ||
         (!inserting && ctx.initialProject?.conversationId === conversationId),
       initialAgentId: agentOwned ? (write.agentId ?? null) : null,
@@ -235,7 +277,8 @@ export function ensureEventTurnConversation(
 ): Promise<void> | undefined {
   const { req, conversationId } = fields;
   if (
-    req?._eventChatProject?.conversationId !== conversationId ||
+    req == null ||
+    readChatTurnState(req).project?.conversationId !== conversationId ||
     req.resolvedConversation != null
   ) {
     return;

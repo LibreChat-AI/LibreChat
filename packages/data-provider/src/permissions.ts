@@ -65,6 +65,11 @@ export enum PermissionTypes {
    */
   SKILLS = 'SKILLS',
   /**
+   * Type for Artifact Library Permissions: stored artifacts with their own versions and sharing.
+   * Artifacts written inside a chat message are not affected.
+   */
+  ARTIFACTS = 'ARTIFACTS',
+  /**
    * Type for Shared Link Permissions
    */
   SHARED_LINKS = 'SHARED_LINKS',
@@ -103,6 +108,7 @@ export const PERMISSION_TYPE_INTERFACE_FIELDS: Record<PermissionTypes, string> =
   [PermissionTypes.MCP_SERVERS]: 'mcpServers',
   [PermissionTypes.REMOTE_AGENTS]: 'remoteAgents',
   [PermissionTypes.SKILLS]: 'skills',
+  [PermissionTypes.ARTIFACTS]: 'artifacts',
   [PermissionTypes.SHARED_LINKS]: 'sharedLinks',
   [PermissionTypes.SCHEDULES]: 'schedules',
   [PermissionTypes.PROJECTS]: 'projects',
@@ -131,20 +137,24 @@ export const RUNTIME_CONFIG_INTERFACE_FIELDS = new Set<string>(['schedules']);
  *   'create'        → Permissions.CREATE    (agents, prompts, mcpServers, remoteAgents)
  *   'share'         → Permissions.SHARE     (agents, prompts, mcpServers, remoteAgents)
  *   'public'        → Permissions.SHARE_PUBLIC (agents, prompts, mcpServers, remoteAgents)
+ *   'shareGroups'   → Permissions.SHARE_GROUPS (agents, prompts, mcpServers, remoteAgents, skills, artifacts)
  *   'users'         → Permissions.VIEW_USERS   (peoplePicker only)
  *   'groups'        → Permissions.VIEW_GROUPS  (peoplePicker only)
  *   'roles'         → Permissions.VIEW_ROLES   (peoplePicker only)
  *   'configureObo'  → Permissions.CONFIGURE_OBO (mcpServers only)
+ *   'publish'       → Permissions.PUBLISH  (marketplace only)
  */
 export const PERMISSION_SUB_KEYS = new Set([
   'use',
   'create',
   'share',
   'public',
+  'shareGroups',
   'users',
   'groups',
   'roles',
   'configureObo',
+  'publish',
 ]);
 
 /**
@@ -157,6 +167,11 @@ export enum Permissions {
   READ = 'READ',
   READ_AUTHOR = 'READ_AUTHOR',
   SHARE = 'SHARE',
+  /**
+   * Can share with groups and roles. `SHARE` alone covers specific people on the
+   * resource types in `SHARE_SCOPE_TYPES`; a role without this field inherits `SHARE`.
+   */
+  SHARE_GROUPS = 'SHARE_GROUPS',
   /** Can disable if desired */
   OPT_OUT = 'OPT_OUT',
   VIEW_USERS = 'VIEW_USERS',
@@ -170,12 +185,15 @@ export enum Permissions {
    * per-user delegated tokens to whatever URL the server points at.
    */
   CONFIGURE_OBO = 'CONFIGURE_OBO',
+  /** Can publish resources to the marketplace (Marketplace v2). */
+  PUBLISH = 'PUBLISH',
 }
 
 export const promptPermissionsSchema = z.object({
   [Permissions.USE]: z.boolean().default(true),
   [Permissions.CREATE]: z.boolean().default(true),
   [Permissions.SHARE]: z.boolean().default(false),
+  [Permissions.SHARE_GROUPS]: z.boolean().optional(),
   [Permissions.SHARE_PUBLIC]: z.boolean().default(false),
 });
 export type TPromptPermissions = z.infer<typeof promptPermissionsSchema>;
@@ -198,6 +216,7 @@ export const agentPermissionsSchema = z.object({
   [Permissions.USE]: z.boolean().default(true),
   [Permissions.CREATE]: z.boolean().default(true),
   [Permissions.SHARE]: z.boolean().default(false),
+  [Permissions.SHARE_GROUPS]: z.boolean().optional(),
   [Permissions.SHARE_PUBLIC]: z.boolean().default(false),
 });
 export type TAgentPermissions = z.infer<typeof agentPermissionsSchema>;
@@ -231,6 +250,7 @@ export type TPeoplePickerPermissions = z.infer<typeof peoplePickerPermissionsSch
 
 export const marketplacePermissionsSchema = z.object({
   [Permissions.USE]: z.boolean().default(false),
+  [Permissions.PUBLISH]: z.boolean().default(false),
 });
 export type TMarketplacePermissions = z.infer<typeof marketplacePermissionsSchema>;
 
@@ -248,6 +268,7 @@ export const mcpServersPermissionsSchema = z.object({
   [Permissions.USE]: z.boolean().default(true),
   [Permissions.CREATE]: z.boolean().default(true),
   [Permissions.SHARE]: z.boolean().default(false),
+  [Permissions.SHARE_GROUPS]: z.boolean().optional(),
   [Permissions.SHARE_PUBLIC]: z.boolean().default(false),
   [Permissions.CONFIGURE_OBO]: z.boolean().default(false),
 });
@@ -257,6 +278,7 @@ export const remoteAgentsPermissionsSchema = z.object({
   [Permissions.USE]: z.boolean().default(false),
   [Permissions.CREATE]: z.boolean().default(false),
   [Permissions.SHARE]: z.boolean().default(false),
+  [Permissions.SHARE_GROUPS]: z.boolean().optional(),
   [Permissions.SHARE_PUBLIC]: z.boolean().default(false),
 });
 export type TRemoteAgentsPermissions = z.infer<typeof remoteAgentsPermissionsSchema>;
@@ -265,9 +287,19 @@ export const skillPermissionsSchema = z.object({
   [Permissions.USE]: z.boolean().default(true),
   [Permissions.CREATE]: z.boolean().default(true),
   [Permissions.SHARE]: z.boolean().default(false),
+  [Permissions.SHARE_GROUPS]: z.boolean().optional(),
   [Permissions.SHARE_PUBLIC]: z.boolean().default(false),
 });
 export type TSkillPermissions = z.infer<typeof skillPermissionsSchema>;
+
+export const artifactPermissionsSchema = z.object({
+  [Permissions.USE]: z.boolean().default(true),
+  [Permissions.CREATE]: z.boolean().default(true),
+  [Permissions.SHARE]: z.boolean().default(false),
+  [Permissions.SHARE_GROUPS]: z.boolean().optional(),
+  [Permissions.SHARE_PUBLIC]: z.boolean().default(false),
+});
+export type TArtifactPermissions = z.infer<typeof artifactPermissionsSchema>;
 
 export const schedulesPermissionsSchema = z.object({
   [Permissions.USE]: z.boolean().default(true),
@@ -278,6 +310,9 @@ export type TSchedulesPermissions = z.infer<typeof schedulesPermissionsSchema>;
 export const projectsPermissionsSchema = z.object({
   [Permissions.USE]: z.boolean().default(true),
   [Permissions.CREATE]: z.boolean().default(true),
+  [Permissions.SHARE]: z.boolean().default(false),
+  [Permissions.SHARE_GROUPS]: z.boolean().optional(),
+  [Permissions.SHARE_PUBLIC]: z.boolean().default(false),
 });
 export type TProjectsPermissions = z.infer<typeof projectsPermissionsSchema>;
 
@@ -327,6 +362,7 @@ export const permissionsSchema = z.object({
   [PermissionTypes.MCP_SERVERS]: mcpServersPermissionsSchema,
   [PermissionTypes.REMOTE_AGENTS]: remoteAgentsPermissionsSchema,
   [PermissionTypes.SKILLS]: skillPermissionsSchema,
+  [PermissionTypes.ARTIFACTS]: artifactPermissionsSchema,
   [PermissionTypes.SHARED_LINKS]: sharedLinksPermissionsSchema,
   [PermissionTypes.SCHEDULES]: schedulesPermissionsSchema,
   [PermissionTypes.PROJECTS]: projectsPermissionsSchema,

@@ -1,4 +1,4 @@
-import type { Route } from '@playwright/test';
+import type { Page, Route } from '@playwright/test';
 import { expect, test } from '../fixtures';
 import { openChatHistory } from './sidebar';
 
@@ -73,6 +73,22 @@ function makeSyntheticProjects(count: number): SyntheticProject[] {
   });
 }
 
+/** The projects list scrolls inside the page column, not the whole page. */
+async function scrollProjectsToEnd(page: Page) {
+  await page
+    .getByRole('main')
+    .getByRole('list', { name: 'Your projects' })
+    .evaluate((list) => {
+      let node = list.parentElement;
+      while (node && !/(auto|scroll)/.test(getComputedStyle(node).overflowY)) {
+        node = node.parentElement;
+      }
+      if (node) {
+        node.scrollTop = node.scrollHeight;
+      }
+    });
+}
+
 async function fulfillJson(route: Route, status: number, body: unknown) {
   await route.fulfill({
     status,
@@ -95,24 +111,24 @@ test.describe('projects large lists, error recovery, zoom, and formatting', () =
     const list = page.getByRole('main').getByRole('list', { name: 'Your projects' });
     await expect(list).toBeVisible();
 
-    const firstItem = list.getByRole('listitem').first();
+    const firstItem = list.locator('[role="listitem"][aria-posinset]').first();
     await expect(firstItem).toHaveAttribute('aria-setsize', '1010');
-    const mountedArticles = await page.locator('main article').count();
-    expect(mountedArticles).toBeGreaterThan(0);
-    expect(mountedArticles).toBeLessThan(60);
+    const mountedRows = await page.locator('main [role="listitem"][aria-posinset] > a').count();
+    expect(mountedRows).toBeGreaterThan(0);
+    expect(mountedRows).toBeLessThan(60);
     await expect(page.getByRole('dialog')).toHaveCount(0);
 
     // Scroll to the bottom and verify the final project mounts cleanly.
-    await page.locator('main').evaluate((el) => {
-      el.scrollTop = el.scrollHeight;
-    });
+    await scrollProjectsToEnd(page);
     await expect(
-      page.locator('main article').filter({ hasText: 'Synthetic Project 1010' }),
+      page
+        .locator('main [role="listitem"][aria-posinset] > a')
+        .filter({ hasText: 'Synthetic Project 1010' }),
     ).toBeVisible();
 
     // Sidebar caps inline project rows to 5 and provides an All projects path.
     await openChatHistory(page);
-    const history = page.getByRole('region', { name: 'Chat History' });
+    const history = page.getByRole('region', { name: 'Chats', exact: true });
     const projectsToggle = history.getByRole('button', { name: 'Projects', exact: true });
     if ((await projectsToggle.getAttribute('aria-expanded')) === 'false') {
       await projectsToggle.click();
@@ -154,10 +170,12 @@ test.describe('projects large lists, error recovery, zoom, and formatting', () =
 
     failInitial = false;
     await mainAlert.getByRole('button', { name: 'Retry', exact: true }).click();
-    await expect(page.locator('main article').first()).toBeVisible({ timeout: 15000 });
+    await expect(page.locator('main [role="listitem"][aria-posinset] > a').first()).toBeVisible({
+      timeout: 15000,
+    });
     await expect(mainAlert).toHaveCount(0);
 
-    // Mid-list cursor failure keeps page-1 cards and retries page 2 on demand.
+    // Mid-list cursor failure keeps page-1 rows and retries page 2 on demand.
     await page.unroute((url) => url.pathname === '/api/projects');
     let failPage2 = true;
     await page.route(
@@ -175,25 +193,25 @@ test.describe('projects large lists, error recovery, zoom, and formatting', () =
     );
 
     await page.goto('/projects', { timeout: 15000 });
-    await expect(page.locator('main article').first()).toBeVisible();
-    await page.locator('main').evaluate((el) => {
-      el.scrollTop = el.scrollHeight;
-    });
+    await expect(page.locator('main [role="listitem"][aria-posinset] > a').first()).toBeVisible();
+    await scrollProjectsToEnd(page);
     const page2Alert = page
       .getByRole('main')
       .getByRole('alert')
       .filter({ hasText: 'Could not load projects' });
     await expect(page2Alert).toBeVisible({ timeout: 25000 });
-    expect(await page.locator('main article').count()).toBeGreaterThan(0);
+    expect(await page.locator('main [role="listitem"][aria-posinset] > a').count()).toBeGreaterThan(
+      0,
+    );
 
     failPage2 = false;
     await page2Alert.getByRole('button', { name: 'Retry', exact: true }).click();
     await expect(page2Alert).toHaveCount(0, { timeout: 15000 });
-    await page.locator('main').evaluate((el) => {
-      el.scrollTop = el.scrollHeight;
-    });
+    await scrollProjectsToEnd(page);
     await expect(
-      page.locator('main article').filter({ hasText: 'Synthetic Project 36' }),
+      page
+        .locator('main [role="listitem"][aria-posinset] > a')
+        .filter({ hasText: 'Synthetic Project 36' }),
     ).toBeVisible();
 
     // Workspace distinguishes HTTP 500 (retryable) from HTTP 404 (not found).
@@ -226,7 +244,7 @@ test.describe('projects large lists, error recovery, zoom, and formatting', () =
 
     await page.setViewportSize({ width: 320, height: 568 });
     await page.goto('/projects', { timeout: 15000 });
-    await expect(page.locator('main article').first()).toBeVisible();
+    await expect(page.locator('main [role="listitem"][aria-posinset] > a').first()).toBeVisible();
 
     for (const variant of [
       { fontSize: '24px', dir: 'ltr' },
@@ -241,29 +259,29 @@ test.describe('projects large lists, error recovery, zoom, and formatting', () =
 
       const geometry = await page.evaluate(() => {
         const main = document.querySelector('main');
-        const card = document.querySelector('main article');
-        const moreBtn = card?.querySelector('button[aria-label="More options"]');
-        const cardRect = card?.getBoundingClientRect();
-        const moreRect = moreBtn?.getBoundingClientRect();
+        const row = document.querySelector('main [role="listitem"][aria-posinset] > a');
+        const dateEl = row?.querySelector('time');
+        const rowRect = row?.getBoundingClientRect();
+        const dateRect = dateEl?.getBoundingClientRect();
         return {
           mainScrollWidth: main?.scrollWidth ?? 0,
           mainClientWidth: main?.clientWidth ?? 0,
-          cardLeft: cardRect?.left ?? -999,
-          cardRight: cardRect?.right ?? 999,
-          moreLeft: moreRect?.left ?? -999,
-          moreRight: moreRect?.right ?? 999,
+          rowLeft: rowRect?.left ?? -999,
+          rowRight: rowRect?.right ?? 999,
+          dateLeft: dateRect?.left ?? 0,
+          dateRight: dateRect?.right ?? 0,
         };
       });
 
       expect(geometry.mainScrollWidth).toBeLessThanOrEqual(geometry.mainClientWidth + 1);
-      expect(geometry.cardLeft).toBeGreaterThanOrEqual(0);
-      expect(geometry.cardRight).toBeLessThanOrEqual(321);
-      expect(geometry.moreLeft).toBeGreaterThanOrEqual(0);
-      expect(geometry.moreRight).toBeLessThanOrEqual(321);
+      expect(geometry.rowLeft).toBeGreaterThanOrEqual(0);
+      expect(geometry.rowRight).toBeLessThanOrEqual(321);
+      expect(geometry.dateLeft).toBeGreaterThanOrEqual(0);
+      expect(geometry.dateRight).toBeLessThanOrEqual(321);
     }
   });
 
-  test('formats localized chat counts and suppresses epoch and invalid timestamps @scenario:projects-formatting-and-sentinel-dates', async ({
+  test('formats dates and localized chat counts and suppresses epoch and invalid timestamps @scenario:projects-formatting-and-sentinel-dates', async ({
     page,
   }) => {
     const projects = makeSyntheticProjects(4);
@@ -294,11 +312,9 @@ test.describe('projects large lists, error recovery, zoom, and formatting', () =
     );
 
     await page.goto('/projects', { timeout: 15000 });
-    const firstCard = page.locator('main article').first();
-    await expect(firstCard).toContainText('1,284 chats');
-    await expect(firstCard).toContainText('Nov 28, 2026');
-    const secondCard = page.locator('main article').nth(1);
-    await expect(secondCard).toContainText('1 chat');
+    /* A page row is its name and date; the project's own page carries its chat count. */
+    const firstRow = page.locator('main [role="listitem"][aria-posinset] > a').first();
+    await expect(firstRow).toContainText(/Nov 28/);
     await expect(page.getByRole('main')).not.toContainText('1970');
     await expect(page.getByRole('main')).not.toContainText('Invalid Date');
 
@@ -309,73 +325,52 @@ test.describe('projects large lists, error recovery, zoom, and formatting', () =
     await expect(page.getByRole('main')).not.toContainText('Invalid Date');
   });
 
-  test('preserves menu and hoisted dialog keyboard focus across rename and delete @scenario:projects-hoisted-dialogs-keyboard-focus', async ({
+  test('renders one-line flat rows with no date headings or per-row menus and opens the selected project @scenario:projects-flat-rows-open-project', async ({
     page,
   }) => {
-    const projects = makeSyntheticProjects(4);
+    await page.goto('/c/new', { timeout: 15000 });
+    const { todayIso, weekIso, olderIso } = await page.evaluate(() => {
+      const now = new Date();
+      const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+      const twoDaysAgo = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 2, 12, 0, 0);
+      const older = new Date(now.getFullYear(), now.getMonth(), now.getDate() - 30, 12, 0, 0);
+      return {
+        todayIso: today.toISOString(),
+        weekIso: twoDaysAgo.toISOString(),
+        olderIso: older.toISOString(),
+      };
+    });
+    const projects = makeSyntheticProjects(3);
+    projects[0].lastConversationAt = todayIso;
+    projects[1].lastConversationAt = weekIso;
+    projects[2].lastConversationAt = olderIso;
     await page.route(
       (url) => url.pathname === '/api/projects',
       (route) => fulfillJson(route, 200, { projects, nextCursor: null }),
     );
     await page.route(
-      (url) => url.pathname.startsWith('/api/projects/syn-proj-'),
-      async (route) => {
-        const id = decodeURIComponent(
-          new URL(route.request().url()).pathname.slice('/api/projects/'.length),
-        );
-        if (route.request().method() === 'PATCH') {
-          const body = route.request().postDataJSON() as { name?: string; description?: string };
-          const match = projects.find((item) => item._id === id);
-          if (match) {
-            if (body.name != null) match.name = body.name;
-            if (body.description != null) match.description = body.description;
-          }
-          return fulfillJson(route, 200, match ?? { _id: id, ...body });
-        }
-        if (route.request().method() === 'DELETE') {
-          const idx = projects.findIndex((item) => item._id === id);
-          if (idx >= 0) projects.splice(idx, 1);
-          return fulfillJson(route, 200, { deleted: true, projectId: id });
-        }
-        return route.fallback();
-      },
+      (url) => url.pathname === `/api/projects/${projects[0]._id}`,
+      (route) => fulfillJson(route, 200, projects[0]),
+    );
+    await page.route(
+      (url) =>
+        url.pathname === '/api/convos' && url.searchParams.get('projectId') === projects[0]._id,
+      (route) => fulfillJson(route, 200, { conversations: [], nextCursor: null }),
     );
 
     await page.goto('/projects', { timeout: 15000 });
-    const card = page.locator('main article').filter({ hasText: 'Synthetic Project 4' });
-    const trigger = card.getByRole('button', { name: 'More options', exact: true });
-    await trigger.focus();
-    await page.keyboard.press('Enter');
-    await page.getByRole('menuitem', { name: 'Edit project', exact: true }).click();
+    const main = page.getByRole('main');
+    await expect(main.getByRole('heading', { level: 1, name: 'Projects' })).toBeVisible();
+    await expect(main.getByText(projects[2].name)).toBeVisible();
+    await expect(main.getByRole('heading', { name: 'Today' })).toHaveCount(0);
+    await expect(main.getByRole('heading', { name: 'Older' })).toHaveCount(0);
+    await expect(main.getByRole('button', { name: 'More options' })).toHaveCount(0);
 
-    const dialog = page.getByRole('dialog', { name: 'Edit project' });
-    await expect(dialog).toBeVisible();
-    const nameInput = dialog.getByRole('textbox', { name: 'Project name', exact: true });
-    await expect(nameInput).toBeFocused();
-    await page.keyboard.press('Escape');
-    await expect(dialog).toBeHidden();
-    await expect(page.getByRole('menu')).toHaveCount(0);
-    await expect(trigger).toBeFocused();
-
-    // Rename and verify list updates cleanly.
-    await page.keyboard.press('Enter');
-    await page.getByRole('menuitem', { name: 'Edit project', exact: true }).click();
-    await nameInput.fill('Synthetic Project 4 Renamed');
-    await dialog.getByRole('button', { name: 'Save', exact: true }).click();
-    await expect(dialog).toBeHidden();
-    const renamedCard = page
-      .locator('main article')
-      .filter({ hasText: 'Synthetic Project 4 Renamed' });
-    await expect(renamedCard).toBeVisible();
-
-    // Delete via hoisted delete dialog and verify card is removed.
-    await renamedCard.getByRole('button', { name: 'More options', exact: true }).click();
-    await page.getByRole('menuitem', { name: 'Delete', exact: true }).click();
-    const deleteDialog = page.getByRole('dialog', { name: 'Delete project?' });
-    await expect(deleteDialog).toBeVisible();
-    await deleteDialog.getByRole('button', { name: 'Delete', exact: true }).click();
-    await expect(deleteDialog).toBeHidden();
-    await expect(renamedCard).toHaveCount(0);
+    await main
+      .locator('[role="listitem"][aria-posinset] > a')
+      .filter({ hasText: projects[0].name })
+      .click();
+    await expect(page).toHaveURL(new RegExp(`/workspace/projects/${projects[0]._id}$`));
   });
 
   test('keeps sidebar loading height stable, preserves active project past cap, and avoids empty inline snap @scenario:projects-sidebar-large-list-stability', async ({
@@ -396,7 +391,7 @@ test.describe('projects large lists, error recovery, zoom, and formatting', () =
 
     await page.goto('/c/new', { timeout: 15000 });
     await openChatHistory(page);
-    const history = page.getByRole('region', { name: 'Chat History' });
+    const history = page.getByRole('region', { name: 'Chats', exact: true });
     const projectsToggle = history.getByRole('button', { name: 'Projects', exact: true });
     const sidebarSection = projectsToggle.locator(
       'xpath=ancestor::div[contains(@class,"group/section")]',

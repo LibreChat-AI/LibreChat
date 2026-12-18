@@ -52,7 +52,11 @@ export interface ChannelLaneRecord {
     before: number;
     runId?: string;
     epoch?: number;
+    /** The lane of the run, when a document of its own holds the observation. */
+    laneId?: string;
   };
+  /** Stored, and not yet compared with the deletion of its account. */
+  unchecked?: boolean;
 }
 
 export function createChannelRunModel(
@@ -176,6 +180,8 @@ export function createChannelRunModel(
   schema.index({ workspaceId: 1, 'receipts.externalMessageKey': 1 });
   schema.index({ workspaceId: 1, 'progress.externalMessageKey': 1 });
   schema.index({ tenantId: 1, channelId: 1, 'receipts.externalMessageKey': 1 });
+  /** The newest message of a connection, for its admin page. */
+  schema.index({ tenantId: 1, channelId: 1, receivedAt: -1 });
   applyTenantIsolation(schema);
   return mongoose.models.ChannelRun ?? mongoose.model<ChannelRunRecord>('ChannelRun', schema);
 }
@@ -201,13 +207,16 @@ export function createChannelLaneModel(
             before: Number,
             runId: String,
             epoch: Number,
+            laneId: String,
           },
           { _id: false },
         ),
       },
+      unchecked: Boolean,
     },
     { timestamps: true },
   );
+  schema.index({ unchecked: 1 }, { sparse: true });
   schema.index({ tenantId: 1, laneId: 1 }, { unique: true });
   schema.index(
     { tenantId: 1, channelId: 1, 'stopObservation.scopeId': 1 },

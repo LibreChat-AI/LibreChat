@@ -1,4 +1,5 @@
 import {
+  AGENT_TRIGGER_WORKER_CAPABILITY_FIXED_SCHEDULE_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V2,
   AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_RECEIPT_V2,
@@ -9,6 +10,9 @@ import {
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V2,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V3,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V4,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_RUN_BUDGET_V1,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_MESSAGE_V1,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_START_V1,
   getTenantId,
   SYSTEM_TENANT_ID,
 } from '@librechat/data-schemas';
@@ -172,6 +176,31 @@ describe('durable agent trigger service', () => {
     await service.stop();
   });
 
+  it('binds a dispatch-only host without claiming unrelated deliveries', async () => {
+    const methods = deliveryMethods();
+    const fetch = jest.fn(async () =>
+      Response.json({
+        status: 'started',
+        generationCreatedAt: 25,
+        conversationId: 'conversation-1',
+        streamId: 'conversation-1',
+        responseMessageId: 'message-1',
+      }),
+    );
+    const service = createAgentTriggerService({ methods, fetch, mintToken: () => 'test' });
+    service.bindDispatch({ address: '127.0.0.1', port: 4123 });
+    await expect(service.dispatch(envelope())).resolves.toMatchObject({ status: 'started' });
+    expect(fetch).toHaveBeenCalledWith(
+      'http://127.0.0.1:4123/api/agents/chat/agents',
+      expect.anything(),
+    );
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(service.isReady()).toBe(false);
+    expect(methods.ensureAgentTriggerDeliveryIndexes).not.toHaveBeenCalled();
+    expect(methods.claimNextAgentTriggerDelivery).not.toHaveBeenCalled();
+    await service.stop();
+  });
+
   it('initializes indexes, enqueues normalized source-neutral work, and starts claims', async () => {
     const methods = deliveryMethods();
     const service = createAgentTriggerService({
@@ -193,6 +222,7 @@ describe('durable agent trigger service', () => {
     expect(methods.claimNextAgentTriggerDelivery).toHaveBeenCalledWith(
       expect.objectContaining({
         workerCapabilities: [
+          AGENT_TRIGGER_WORKER_CAPABILITY_FIXED_SCHEDULE_V1,
           AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V1,
           AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_RECEIPT_V2,
           AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_BATCH_V3,
@@ -201,6 +231,9 @@ describe('durable agent trigger service', () => {
           AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V2,
           AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V3,
           AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V4,
+          AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_RUN_BUDGET_V1,
+          AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_MESSAGE_V1,
+          AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_START_V1,
           AGENT_TRIGGER_WORKER_CAPABILITY_DETACHED_ACTION_V1,
         ],
       }),
@@ -432,6 +465,7 @@ describe('durable agent trigger service', () => {
     expect(methods.claimNextAgentTriggerDelivery).toHaveBeenCalledWith(
       expect.objectContaining({
         workerCapabilities: [
+          AGENT_TRIGGER_WORKER_CAPABILITY_FIXED_SCHEDULE_V1,
           AGENT_TRIGGER_WORKER_CAPABILITY_SUBSCRIPTION_MANUAL_V1,
           AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_RECEIPT_V2,
           AGENT_TRIGGER_WORKER_CAPABILITY_BACKGROUND_COMPLETION_BATCH_V3,
@@ -440,6 +474,9 @@ describe('durable agent trigger service', () => {
           AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V2,
           AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V3,
           AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V4,
+          AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_RUN_BUDGET_V1,
+          AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_MESSAGE_V1,
+          AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_START_V1,
         ],
       }),
     );

@@ -293,7 +293,7 @@ describe('Structured Token Spending Tests', () => {
     expect(result?.completion?.completion).toBe(expectedCompletionTokenValue);
   });
 
-  test('should handle zero completion tokens in structured spending', async () => {
+  test('should record a zero completion row in structured spending', async () => {
     // Arrange
     const userId = new mongoose.Types.ObjectId();
     const initialBalance = 17613154.55;
@@ -322,7 +322,7 @@ describe('Structured Token Spending Tests', () => {
 
     // Assert
     expect(result.prompt).toBeDefined();
-    expect(result.completion).toBeUndefined();
+    expect(result.completion?.completion).toBe(0);
     expect(result?.prompt?.prompt).toBeLessThan(0);
   });
 
@@ -864,8 +864,12 @@ describe('Premium Token Pricing Integration Tests', () => {
       tokenType: 'prompt',
       inputTokenCount: totalInput,
     });
-    const writeMultiplier = getCacheMultiplier({ model, cacheType: 'write' }) ?? promptMultiplier;
-    const readMultiplier = getCacheMultiplier({ model, cacheType: 'read' }) ?? promptMultiplier;
+    const writeMultiplier =
+      getCacheMultiplier({ model, cacheType: 'write', inputTokenCount: totalInput }) ??
+      promptMultiplier;
+    const readMultiplier =
+      getCacheMultiplier({ model, cacheType: 'read', inputTokenCount: totalInput }) ??
+      promptMultiplier;
 
     const expectedPromptCost =
       tokenUsage.promptTokens.input * premiumPromptRate +
@@ -1053,8 +1057,12 @@ describe('Premium Token Pricing Integration Tests', () => {
       tokenType: 'prompt',
       inputTokenCount: totalInput,
     });
-    const writeMultiplier = getCacheMultiplier({ model, cacheType: 'write' }) ?? promptMultiplier;
-    const readMultiplier = getCacheMultiplier({ model, cacheType: 'read' }) ?? promptMultiplier;
+    const writeMultiplier =
+      getCacheMultiplier({ model, cacheType: 'write', inputTokenCount: totalInput }) ??
+      promptMultiplier;
+    const readMultiplier =
+      getCacheMultiplier({ model, cacheType: 'read', inputTokenCount: totalInput }) ??
+      promptMultiplier;
 
     const expectedPromptCost =
       tokenUsage.promptTokens.input * premiumPromptRate +

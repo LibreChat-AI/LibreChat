@@ -580,6 +580,26 @@ describe('createAdminRolesHandlers', () => {
       expect(deps.prepareRoleMembers).not.toHaveBeenCalled();
     });
 
+    it('reports pending cache eviction while returning the committed rename', async () => {
+      const editor = mockRole();
+      const writer = mockRole({ name: 'writer' });
+      const deps = createDeps({
+        getRoleByName: jest.fn().mockResolvedValueOnce(editor).mockResolvedValueOnce(null),
+        updateRoleByName: jest.fn().mockResolvedValue(writer),
+        settleRoleRename: jest.fn().mockResolvedValue('cache-eviction-pending'),
+      });
+      const handlers = createAdminRolesHandlers(deps);
+      const { req, res, status, json } = createReqRes({
+        params: { name: 'editor' },
+        body: { name: 'writer' },
+      });
+
+      await handlers.updateRole(req, res);
+
+      expect(status).toHaveBeenCalledWith(202);
+      expect(json).toHaveBeenCalledWith({ role: writer, cacheEvictionPending: true });
+    });
+
     it('renames and updates description in a single request', async () => {
       const role = mockRole({ name: 'senior-editor', description: 'Updated desc' });
       const deps = createDeps({
@@ -909,6 +929,34 @@ describe('createAdminRolesHandlers', () => {
       expect(deps.updateAccessPermissions).toHaveBeenCalledWith('editor', perms, role);
       expect(status).toHaveBeenCalledWith(200);
       expect(json).toHaveBeenCalledWith({ role: updatedRole });
+    });
+
+    it('puts a lookup back and answers 409 when a concurrent write left a scope without it', async () => {
+      const role = mockRole({
+        name: 'editor',
+        permissions: { AGENTS: { SHARE: false }, PEOPLE_PICKER: { VIEW_USERS: false } },
+      } as Partial<IRole>);
+      const raced = mockRole({
+        name: 'editor',
+        permissions: { AGENTS: { SHARE: true }, PEOPLE_PICKER: { VIEW_USERS: false } },
+      } as Partial<IRole>);
+      const deps = createDeps({
+        getRoleByName: jest.fn().mockResolvedValueOnce(role).mockResolvedValue(raced),
+      });
+      const handlers = createAdminRolesHandlers(deps);
+      const { req, res, status } = createReqRes({
+        params: { name: 'editor' },
+        body: { permissions: { MEMORIES: { USE: true } } },
+      });
+
+      await handlers.updateRolePermissions(req, res);
+
+      expect(deps.updateAccessPermissions).toHaveBeenLastCalledWith(
+        'editor',
+        { PEOPLE_PICKER: { VIEW_USERS: true, VIEW_GROUPS: true, VIEW_ROLES: true } },
+        raced,
+      );
+      expect(status).toHaveBeenCalledWith(409);
     });
 
     it('returns 400 when permissions is missing', async () => {
@@ -3036,6 +3084,67 @@ describe('createRolePermissionsUpdateHandler', () => {
         target: { type: 'role', id: 'USER', name: 'USER' },
         metadata: { changes: 'PROMPTS.CREATE=false', changeCount: 1 },
       }),
+    );
+  });
+
+  it('turns on the lookups a scope needs before the scope, and SHARE alone still covers groups', async () => {
+    const { deps, handler } = setup(
+      mockRole({
+        name: 'USER',
+        permissions: {
+          PROMPTS: { SHARE: false, SHARE_GROUPS: false },
+          PEOPLE_PICKER: { VIEW_USERS: false },
+        },
+      } as Partial<IRole>),
+    );
+    const { req, res, status } = createSendReqRes({ SHARE: true });
+
+    await handler(req, res);
+
+    expect(status).toHaveBeenCalledWith(200);
+    expect(deps.setRolePermissions.mock.calls.map(([, type, flags]) => [type, flags])).toEqual([
+      ['PEOPLE_PICKER', { VIEW_USERS: true, VIEW_GROUPS: true, VIEW_ROLES: true }],
+      ['PROMPTS', { SHARE: true, SHARE_GROUPS: true }],
+    ]);
+  });
+
+  it('carries a legacy top-level picker into the lookup write', async () => {
+    const { deps, handler } = setup(
+      mockRole({
+        name: 'USER',
+        permissions: { PROMPTS: { SHARE: false, SHARE_GROUPS: false } },
+        PEOPLE_PICKER: { VIEW_USERS: true, VIEW_GROUPS: false, VIEW_ROLES: false },
+      } as unknown as Partial<IRole>),
+    );
+    const { req, res, status } = createSendReqRes({ SHARE: true, SHARE_GROUPS: true });
+
+    await handler(req, res);
+
+    expect(status).toHaveBeenCalledWith(200);
+    expect(deps.setRolePermissions.mock.calls[0][3]).toEqual(
+      expect.objectContaining({
+        seed: { VIEW_USERS: true, VIEW_GROUPS: false, VIEW_ROLES: false },
+      }),
+    );
+  });
+
+  it('answers 409 when another sharing change landed between the read and the write', async () => {
+    const role = mockRole({
+      name: 'USER',
+      permissions: {
+        PROMPTS: { SHARE: false },
+        PEOPLE_PICKER: { VIEW_USERS: true, VIEW_GROUPS: true, VIEW_ROLES: true },
+      },
+    } as Partial<IRole>);
+    const { deps, handler } = setup(role);
+    deps.setRolePermissions.mockResolvedValue(null);
+    const { req, res, status, send } = createSendReqRes({ SHARE: true });
+
+    await handler(req, res);
+
+    expect(status).toHaveBeenCalledWith(409);
+    expect(send).toHaveBeenCalledWith(
+      expect.objectContaining({ code: 'ROLE_PERMISSIONS_CHANGED' }),
     );
   });
 

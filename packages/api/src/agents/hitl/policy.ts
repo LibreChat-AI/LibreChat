@@ -401,6 +401,13 @@ export function mapToolApprovalPolicy(
   return Object.keys(config).length > 0 ? config : undefined;
 }
 
+/** The policy for a call that has nothing to approve: what is denied stays denied. */
+export function keepOnlyDenials(
+  policy: TToolApprovalPolicy | undefined,
+): TToolApprovalPolicy | undefined {
+  return policy && { ...policy, mode: 'bypass', allow: undefined, ask: undefined };
+}
+
 /** Require one uniquely identified review policy for every paused tool call. */
 export function isToolApprovalPayloadValid(payload: Agents.ToolApprovalInterruptPayload): boolean {
   if (payload.action_requests.length !== payload.review_configs.length) {
@@ -1024,14 +1031,17 @@ export function toClientPendingAction(
     projectContextKey: _projectContextKey,
     requestFingerprint: _requestFingerprint,
     requestFingerprintV2: _requestFingerprintV2,
-    resumeContext: _resumeContext,
+    resumeContext,
     resumeAgentIds: _resumeAgentIds,
     codeExecutionBinding: _codeExecutionBinding,
     toolApprovalBindings: _toolApprovalBindings,
     toolApprovalAliases: _toolApprovalAliases,
     ...clientSafe
   } = pendingAction;
-  return clientSafe;
+  const agent = resumeContext?.agent_id;
+  return typeof agent === 'string' && agent !== ''
+    ? { ...clientSafe, resumeAgentId: agent }
+    : clientSafe;
 }
 
 /**

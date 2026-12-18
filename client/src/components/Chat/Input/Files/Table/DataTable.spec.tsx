@@ -221,7 +221,7 @@ describe('File library DataTable', () => {
     const user = userEvent.setup();
     renderTable({ data: makeFiles(4), total: 4, hasNextPage: false });
     const actions0 = screen.getByRole('button', {
-      name: 'com_files_action_for:{"action":"com_assistants_actions","name":"Document 000.txt"}',
+      name: 'com_files_action_for:{"action":"com_files_actions","name":"Document 000.txt"}',
     });
     const checkbox1 = screen.getByRole('checkbox', {
       name: 'com_files_select_named:{"0":"Document 001.txt"}',
@@ -308,7 +308,7 @@ describe('File library DataTable', () => {
     expect(screen.queryAllByRole('menuitem', { hidden: true })).toHaveLength(0);
 
     const actionsTrigger = screen.getByRole('button', {
-      name: 'com_files_action_for:{"action":"com_assistants_actions","name":"تقرير_المشروع_النهائي.pdf"}',
+      name: 'com_files_action_for:{"action":"com_files_actions","name":"تقرير_المشروع_النهائي.pdf"}',
     });
     await user.click(actionsTrigger);
     expect(await screen.findByRole('menuitem', { name: 'com_ui_details' })).toBeVisible();
@@ -355,7 +355,7 @@ describe('File library DataTable', () => {
       expect(getDownload).not.toHaveBeenCalled();
 
       const actionsTrigger = screen.getByRole('button', {
-        name: 'com_files_action_for:{"action":"com_assistants_actions","name":"Document 000.txt"}',
+        name: 'com_files_action_for:{"action":"com_files_actions","name":"Document 000.txt"}',
       });
       await user.click(actionsTrigger);
       const downloadItem = await screen.findByRole('menuitem', { name: 'com_ui_download' });
@@ -374,7 +374,7 @@ describe('File library DataTable', () => {
     const user = userEvent.setup();
     renderTable({ data: makeFiles(2), total: 2, hasNextPage: false });
     const actionsTrigger = screen.getByRole('button', {
-      name: 'com_files_action_for:{"action":"com_assistants_actions","name":"Document 000.txt"}',
+      name: 'com_files_action_for:{"action":"com_files_actions","name":"Document 000.txt"}',
     });
     expect(actionsTrigger).toHaveAttribute('aria-expanded', 'false');
     expect(actionsTrigger).toHaveClass('aria-expanded:bg-surface-hover-alt');

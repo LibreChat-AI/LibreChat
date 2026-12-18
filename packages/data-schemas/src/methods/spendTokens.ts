@@ -140,7 +140,8 @@ export function createSpendTokensMethods(
         });
       }
 
-      if (completionTokens) {
+      /** Zero-output calls keep their completion row like `spendTokens`: Insights counts calls from them. */
+      if (completionTokens !== undefined) {
         const totalInputTokens = promptTokens
           ? Math.max(promptTokens.input ?? 0, 0) +
             Math.max(promptTokens.write ?? 0, 0) +
@@ -149,7 +150,7 @@ export function createSpendTokensMethods(
         completion = await transactionMethods.createTransaction({
           ...txData,
           tokenType: 'completion',
-          rawAmount: -Math.max(completionTokens, 0),
+          rawAmount: completionTokens === 0 ? 0 : -Math.max(completionTokens, 0),
           inputTokenCount: totalInputTokens,
         });
       }

@@ -1,10 +1,13 @@
 import React from 'react';
+import axios from 'axios';
+import { createStore, Provider } from 'jotai';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import { dataService, request, QueryKeys, MutationKeys } from 'librechat-data-provider';
 import { SLACK_CHANNEL_BOT_SCOPES, SLACK_CHANNEL_BOT_EVENTS } from 'librechat-data-provider';
 import type { AgentChannel, SlackChannelManifest, SlackWorkspace } from 'librechat-data-provider';
+import { settingsOpenAtom } from '~/components/Nav/Settings';
 import Channels from '../Channels';
 
 jest.mock('~/hooks', () => ({
@@ -29,6 +32,9 @@ jest.mock('librechat-data-provider', () => ({
     disableAgentChannel: jest.fn(),
     deleteAgentChannel: jest.fn(),
     changeAgentChannelMode: jest.fn(),
+    getDiscordApplications: jest.fn(),
+    getDiscordGuilds: jest.fn(),
+    getDiscordAgentBindings: jest.fn(),
   },
 }));
 const pending: AgentChannel = {
@@ -62,6 +68,7 @@ function renderChannels({
   userId = 'admin-1',
   tenantId = 'tenant-a',
   isAdmin = false,
+  discord = false,
 } = {}) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -74,6 +81,7 @@ function renderChannels({
       userId={userId}
       tenantId={tenantId}
       isAdmin={isAdmin}
+      discord={discord}
     />
   );
   const view = render(
@@ -268,9 +276,6 @@ test.each(['per_user', 'shared'] as const)(
       JSON.stringify(manifest, null, 2),
     );
     expect(screen.getByLabelText('com_ui_channels_manifest')).toHaveAttribute('readonly');
-    expect(
-      screen.queryByRole('link', { name: 'com_ui_channels_download_manifest' }),
-    ).not.toBeInTheDocument();
     await next(user);
     await user.type(screen.getByLabelText('com_ui_channels_app_id'), 'A123{Enter}');
     expect(screen.getByLabelText('com_ui_channels_bot_token')).toHaveAttribute('type', 'password');
@@ -511,9 +516,6 @@ test('manifest is a read-only definition without editing or download controls', 
   expect(field).toHaveAttribute('readonly');
   await user.type(field, 'changed');
   expect(field).toHaveValue(JSON.stringify(manifest, null, 2));
-  expect(
-    screen.queryByRole('link', { name: 'com_ui_channels_download_manifest' }),
-  ).not.toBeInTheDocument();
   expect(
     screen.queryByRole('button', { name: 'com_ui_channels_manifest_reset' }),
   ).not.toBeInTheDocument();
@@ -1125,22 +1127,20 @@ test('a completed closed operation cannot close a new dialog for the same channe
   expect(dataService.activateAgentChannel).toHaveBeenCalledTimes(1);
 });
 
-test('channel creation explains the transaction prerequisite', async () => {
+test('channel creation can be repeated after a storage failure', async () => {
   const user = userEvent.setup();
   jest.mocked(dataService.createAgentChannel).mockRejectedValueOnce({
     isAxiosError: true,
-    response: { status: 503, data: { error: 'transactions_unavailable' } },
+    response: { status: 503, data: { error: 'channel_operation_failed' } },
   });
   renderChannels();
   await openAdd(user);
   await user.click(screen.getByRole('button', { name: 'com_ui_continue' }));
-  expect(await screen.findByRole('alert')).toHaveTextContent(
-    'com_ui_channels_transaction_required',
-  );
+  expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_channels_action_error');
   expect(screen.getByRole('button', { name: 'com_ui_continue' })).toBeEnabled();
 });
 
-test('the activation adapter preserves only the approved setup code and clears credentials', async () => {
+test('the activation adapter keeps nothing of a failure and clears credentials', async () => {
   const user = userEvent.setup();
   jest.mocked(dataService.listAgentChannels).mockResolvedValue([pending]);
   jest
@@ -1150,7 +1150,7 @@ test('the activation adapter preserves only the approved setup code and clears c
     );
   const patch = jest.spyOn(request, 'patch').mockRejectedValueOnce({
     isAxiosError: true,
-    response: { status: 503, data: { error: 'transactions_unavailable', secret: 'test-secret' } },
+    response: { status: 503, data: { error: 'channel_operation_failed', secret: 'test-secret' } },
     config: { data: 'test-token' },
     request: { authorization: 'test-token' },
   });
@@ -1162,12 +1162,10 @@ test('the activation adapter preserves only the approved setup code and clears c
     await user.type(screen.getByLabelText('com_ui_channels_bot_token'), 'test-token');
     await next(user);
     await user.click(screen.getByRole('button', { name: 'com_ui_channels_activate' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      'com_ui_channels_transaction_required',
-    );
+    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_channels_action_error');
     expect(screen.getByLabelText('com_ui_channels_bot_token')).toHaveValue('');
     const mutations = client.getMutationCache().getAll();
-    expect(mutations[0].state.error).toMatchObject({ code: 'transactions_unavailable' });
+    expect(mutations[0].state.error).toEqual(new Error('Channel credential update failed'));
     expect(JSON.stringify(mutations.map((mutation) => mutation.state))).not.toMatch(
       /test-token|test-secret/,
     );
@@ -1870,9 +1868,6 @@ describe('organization workspace connections', () => {
     const dialog = screen.getByRole('dialog');
     expect(dialog).toHaveFocus();
     expect(
-      screen.queryByRole('button', { name: 'com_ui_channels_org_workspace' }),
-    ).not.toBeInTheDocument();
-    expect(
       screen.queryByRole('button', { name: 'com_ui_channels_manual_app' }),
     ).not.toBeInTheDocument();
     expect(
@@ -2009,5 +2004,70 @@ describe('organization workspace connections', () => {
     await waitFor(() => expect(picker).toBeEnabled());
     expect(picker).toHaveTextContent('com_ui_channels_slack_app_fallback');
     expect(screen.getByRole('button', { name: 'com_ui_continue' })).toBeEnabled();
+  });
+  test('hides Discord from the channel library when management access is denied', async () => {
+    const forbidden = Object.assign(new axios.AxiosError('Forbidden'), {
+      response: { status: 403 },
+    });
+    jest.mocked(dataService.getDiscordApplications).mockRejectedValueOnce(forbidden);
+    const user = userEvent.setup();
+    renderChannels({ discord: true });
+    const add = await screen.findByRole('button', { name: 'com_ui_channels_add' });
+    await waitFor(() => expect(add).toBeEnabled());
+    await waitFor(() => expect(dataService.getDiscordApplications).toHaveBeenCalledTimes(1));
+    await user.click(add);
+    const library = await screen.findByRole('dialog', { name: 'com_ui_channels_title' });
+    expect(within(library).getByRole('button', { name: /com_ui_channels_slack/ })).toBeVisible();
+    expect(
+      within(library).queryByRole('button', { name: /com_ui_discord_name/ }),
+    ).not.toBeInTheDocument();
+  });
+  test('shows Discord in the channel library when management access succeeds', async () => {
+    jest.mocked(dataService.getDiscordApplications).mockResolvedValueOnce({
+      applications: [],
+      setup: { oauthCallbackUrl: '/callback' },
+    });
+    const user = userEvent.setup();
+    renderChannels({ discord: true });
+    const add = await screen.findByRole('button', { name: 'com_ui_channels_add' });
+    await waitFor(() => expect(add).toBeEnabled());
+    await user.click(add);
+    const library = await screen.findByRole('dialog', { name: 'com_ui_channels_title' });
+    expect(
+      await within(library).findByRole('button', { name: /com_ui_discord_name/ }),
+    ).toBeVisible();
+  });
+  test('unmounts Radix channel dialogs before handing off from Discord setup recovery to Settings', async () => {
+    jest.mocked(dataService.getDiscordApplications).mockResolvedValueOnce({
+      applications: [],
+      setup: { oauthCallbackUrl: '/callback' },
+    });
+    jest.mocked(dataService.getDiscordGuilds).mockResolvedValue({ guilds: [] });
+    jest.mocked(dataService.getDiscordAgentBindings).mockResolvedValue({ bindings: [] });
+    const store = createStore();
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+      logger: { log: () => {}, warn: () => {}, error: () => {} },
+    });
+    const user = userEvent.setup();
+    render(
+      <Provider store={store}>
+        <QueryClientProvider client={client}>
+          <Channels agentId="agent-1" userId="admin-1" tenantId="tenant-a" discord />
+        </QueryClientProvider>
+      </Provider>,
+    );
+    const add = await screen.findByRole('button', { name: 'com_ui_channels_add' });
+    await waitFor(() => expect(add).toBeEnabled());
+    await user.click(add);
+    const library = await screen.findByRole('dialog', { name: 'com_ui_channels_title' });
+    await user.click(await within(library).findByRole('button', { name: /com_ui_discord_name/ }));
+    const recovery = await screen.findByRole('button', { name: 'com_ui_discord_take_me_there' });
+    await user.click(recovery);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    const escape = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true });
+    document.dispatchEvent(escape);
+    expect(escape.defaultPrevented).toBe(false);
+    await waitFor(() => expect(store.get(settingsOpenAtom)).toBe(true));
   });
 });

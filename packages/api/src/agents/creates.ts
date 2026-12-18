@@ -21,7 +21,7 @@ import type {
   AgentToolResources,
   AgentSubagentsConfig,
 } from 'librechat-data-provider';
-import type { AppConfig, IRole, IUser } from '@librechat/data-schemas';
+import type { AppConfig, IRole, IUser, AgentMCPGrant } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
 import type {
   InstructionsPromptAccess,
@@ -155,6 +155,7 @@ export type CreatedAgent = Omit<
     _id: string;
     tenantId?: string;
     mcpServerNames?: string[];
+    mcpServerGrants?: AgentMCPGrant[];
     versions?: object[];
     createdAt?: Date;
     updatedAt?: Date;
@@ -195,7 +196,9 @@ export interface CreateAgentGrant {
 /** Request-bound collaborators supplied by the caller; this module reads no app state. */
 export interface CreateAgentDeps extends AgentToolFilterDeps {
   /** Saves the agent; the caller adapts the stored record with `toCreatedAgent`. */
-  createAgent: (agentData: Record<string, unknown>) => Promise<CreatedAgent>;
+  createAgent: (
+    agentData: Record<string, unknown> & { mcpServerGrants?: AgentMCPGrant[] },
+  ) => Promise<CreatedAgent>;
   getFiles: GetAgentContentFiles;
   /** Removes tool-resource file IDs the owner cannot attach and that are not already on
    *  `existingToolResources`. Mutates `tool_resources`. */
@@ -227,6 +230,12 @@ export interface CreateAgentContext {
   config?: AppConfig;
   /** Forwarded to the linked-prompt check so its role lookup reuses the request cache. */
   request?: InstructionsPromptAccessRequest;
+  /**
+   * Server-owned fields merged over the validated record, never read from `input`: a caller that
+   * pre-allocates the agent's `_id` or marks it a Marketplace copy passes them here, and a retry
+   * lands on the same document.
+   */
+  fixed?: Record<string, unknown>;
   deps: CreateAgentDeps;
 }
 
@@ -399,23 +408,34 @@ async function runCreateAgent(input: unknown, ctx: CreateAgentContext): Promise<
   /** Resolved during authorization, so persistence indexes the real server rather
    *  than a suffix guess. */
   const resolvedServerNames = new Set<string>();
-  const authorizedTools = await filterAttachableTools(tools, deps, resolvedServerNames);
-  const persisted: Record<string, unknown> = {
+  const resolvedServerGrants = new Map<string, AgentMCPGrant>();
+  const authorizedTools = await filterAttachableTools(
+    tools,
+    deps,
+    resolvedServerNames,
+    resolvedServerGrants,
+  );
+  const persisted: Record<string, unknown> & { mcpServerGrants?: AgentMCPGrant[] } = {
     ...agentRecord,
     author: user.id,
     tools: authorizedTools,
+    ...ctx.fixed,
   };
   if (hasMCPTools) {
     persisted.mcpServerNames = Array.from(resolvedServerNames);
+    persisted.mcpServerGrants = Array.from(resolvedServerGrants.values());
   }
 
   const agent = await deps.createAgent(persisted);
-  await grantOwnerPermissions(agent, user.id, deps.grantPermission);
+  // The marketplace installer owns both grants under its lease, including the first attempt.
+  if (ctx.fixed?.marketplace == null) {
+    await grantOwnerPermissions(agent, user.id, deps.grantPermission);
+  }
   return { ok: true, value: agent };
 }
 
 /**
- * Validates, authorizes and saves a new agent for `ctx.user`, then grants the owner roles.
+ * Validates, authorizes and saves a new agent for `ctx.user`, then grants owner roles for ordinary creates.
  * The caller checks the AGENTS CREATE role permission first. Expected refusals return
  * `ok: false` with a stable code; persistence and provider failures throw.
  * Normalizes `input.tool_resources` in place before validation; it does not copy the input.

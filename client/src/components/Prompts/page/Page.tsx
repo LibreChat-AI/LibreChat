@@ -1,9 +1,17 @@
 import { useState } from 'react';
+import { LockKeyhole } from 'lucide-react';
 import { useAtom, useAtomValue } from 'jotai';
 import { FormProvider } from 'react-hook-form';
+import { PanelRightClose, PanelRightOpen } from 'lucide';
 import { Permissions, PermissionTypes } from 'librechat-data-provider';
-import { LockKeyhole, PanelRightClose, PanelRightOpen } from 'lucide-react';
-import { Alert, Button, Skeleton, TooltipAnchor, useMediaQuery } from '@librechat/client';
+import {
+  Alert,
+  Button,
+  Skeleton,
+  MorphIcon,
+  TooltipAnchor,
+  useMediaQuery,
+} from '@librechat/client';
 import type { TPromptGroup } from 'librechat-data-provider';
 import {
   WorkspaceActions,
@@ -214,11 +222,7 @@ function PromptForm({
             aria-controls={historyId}
             onClick={() => setHistoryOpen(!historyOpen)}
           >
-            {historyOpen ? (
-              <PanelRightClose className="size-4" aria-hidden="true" />
-            ) : (
-              <PanelRightOpen className="size-4" aria-hidden="true" />
-            )}
+            <MorphIcon icon={historyOpen ? PanelRightClose : PanelRightOpen} className="size-4" />
           </Button>
         }
       />

@@ -1,6 +1,9 @@
 import { z } from 'zod';
 import { ChannelRunConflict } from '@librechat/data-schemas';
 import {
+  slackRunActorSchema,
+  sameChannelRunActor,
+  channelActorMatchesChannel,
   responseReviewDecisionSchema,
   CHANNEL_DELIVERY_PARTS_HARD_MAX,
   CHANNEL_DELIVERY_TEXT_MAX_CHARS,
@@ -26,6 +29,7 @@ import type {
 import type { Request, Response, RequestHandler } from 'express';
 import type { ResponseDecisionSubmission } from '~/agents/responses/decision';
 import type { createChannelArtifactService } from './artifacts';
+import type { ChannelResponseProjection } from './responses';
 import type { ChannelServiceGuard } from './types';
 import { ChannelExecutionError } from './execution';
 import { ChannelArtifactError } from './artifacts';
@@ -48,9 +52,8 @@ export interface ChannelRunDependencies {
     channel: AgentChannelRecord,
     actor: ChannelRunAdmission['actor'],
   ) => Promise<ChannelRunPrincipal | null>;
-  advance: (
-    run: ChannelRunRecord,
-  ) => Promise<{ snapshot: ChannelRunSnapshot; generationCreatedAt?: number }>;
+  /** The response's state, and the answer so far, which the view carries but storage never sees. */
+  advance: (run: ChannelRunRecord) => Promise<ChannelResponseProjection>;
   retireForAuthorityLoss: (run: ChannelRunRecord) => Promise<'stopped' | 'pending'>;
   now?: () => number;
   leaseMs?: number;
@@ -66,7 +69,7 @@ const id = z
   .min(1)
   .max(256)
   .regex(/^[\w:.-]+$/);
-const actorSchema = z.object({ teamId: id, appId: id, externalUserId: id }).strict();
+const actorSchema = slackRunActorSchema;
 const fenceSchema = z.object({ runId: id, owner: id, epoch: z.number().int().positive() }).strict();
 const admissionSchema = z
   .object({
@@ -406,9 +409,7 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
       return;
     }
     if (
-      actor.teamId !== run.admission.actor.teamId ||
-      actor.appId !== run.admission.actor.appId ||
-      actor.externalUserId !== run.admission.actor.externalUserId ||
+      !sameChannelRunActor(actor, run.admission.actor) ||
       (parsed.data.externalChannelId != null &&
         parsed.data.externalChannelId !== run.admission.externalChannelId) ||
       revision !== run.principal.channelRevision
@@ -450,7 +451,7 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         return;
       }
       const { actor, externalThreadKey, externalChannelId, eventAt } = parsed.data;
-      if (actor.teamId !== channel.slack?.teamId || actor.appId !== channel.slack?.appId) {
+      if (!channelActorMatchesChannel(channel, actor)) {
         res.status(403).json({ error: 'channel_action_forbidden' });
         return;
       }
@@ -567,10 +568,7 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         return;
       }
       const admission = parsed.data;
-      if (
-        admission.actor.teamId !== channel.slack?.teamId ||
-        admission.actor.appId !== channel.slack?.appId
-      ) {
+      if (!channelActorMatchesChannel(channel, admission.actor)) {
         res.status(403).json({ error: 'channel_actor_mismatch' });
         return;
       }
@@ -776,7 +774,9 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         now(),
         result.generationCreatedAt,
       );
-      res.json(await presentRun(channel, run));
+      const view = await presentRun(channel, run);
+      if (result.live && run.state === 'executing' && !run.plan) view.live = result.live;
+      res.json(view);
     }),
     plan: guarded(async (req, res, channel) => {
       const parsed = planBody.safeParse(req.body);

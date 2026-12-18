@@ -67,6 +67,67 @@ describe('MCP App operation limits', () => {
     ).resolves.toBe('ready');
   });
 
+  describe("one user's share", () => {
+    const signal = () => new AbortController().signal;
+    const busy = { status: 503, code: 'mcp_app_capacity' };
+
+    it('leaves room for other users, and other tenants, by default', async () => {
+      const limited = { ...limits, maxActive: 3 };
+      const budget = new MCPAppOperationBudget();
+      const pending = deferred<string>();
+      const run = (owner: { id: string; tenantId?: string }) =>
+        budget.run(signal(), () => pending.promise, limited, owner);
+
+      const held = [run({ id: 'a', tenantId: 't1' }), run({ id: 'a', tenantId: 't1' })];
+      await expect(run({ id: 'a', tenantId: 't1' })).rejects.toMatchObject(busy);
+      held.push(run({ id: 'a', tenantId: 't2' }));
+      await expect(run({ id: 'b' })).rejects.toMatchObject(busy);
+
+      pending.resolve('done');
+      await expect(Promise.all(held)).resolves.toEqual(['done', 'done', 'done']);
+    });
+
+    it('uses the configured share, and never admits more than the total', async () => {
+      const budget = new MCPAppOperationBudget();
+      const pending = deferred<string>();
+      const run = (maxActive: number, maxActivePerUser: number) =>
+        budget.run(
+          signal(),
+          () => pending.promise,
+          { ...limits, maxActive, maxActivePerUser },
+          { id: 'a' },
+        );
+
+      const held = [run(16, 1)];
+      await expect(run(16, 1)).rejects.toMatchObject(busy);
+      held.push(run(2, 5));
+      await expect(run(2, 5)).rejects.toMatchObject(busy);
+
+      pending.resolve('done');
+      await Promise.all(held);
+    });
+
+    it('is returned when the work settles, not when the caller leaves', async () => {
+      const limited = { ...limits, maxActivePerUser: 1 };
+      const budget = new MCPAppOperationBudget();
+      const owner = { id: 'a' };
+      const abort = new AbortController();
+      const pending = deferred<string>();
+      const first = budget.run(abort.signal, () => pending.promise, limited, owner);
+      abort.abort(new Error('client left'));
+      await expect(first).rejects.toThrow('client left');
+      await expect(
+        budget.run(signal(), async () => 'not yet', limited, owner),
+      ).rejects.toMatchObject(busy);
+
+      pending.reject(new Error('late failure'));
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      await expect(budget.run(signal(), async () => 'ready', limited, owner)).resolves.toBe(
+        'ready',
+      );
+    });
+  });
+
   it('aborts by absolute deadline even if the upstream promise ignores cancellation', async () => {
     const limited = { ...limits, timeoutMs: 20 };
     const budget = new MCPAppOperationBudget();

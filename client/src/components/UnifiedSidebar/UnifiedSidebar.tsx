@@ -33,6 +33,7 @@ import { useLocalize } from '~/hooks';
 import Sidebar from './Sidebar';
 import { cn } from '~/utils';
 import './navigation.css';
+import { INSIGHTS_PATH, MARKETPLACE_PATH, isPagePath } from '~/components/Workspace/paths';
 
 function getInitialWidth(): number {
   const saved = localStorage.getItem('side:width');
@@ -109,13 +110,20 @@ function UnifiedSidebar({
   }, [configSettled, allowLayoutTransition]);
 
   const links = useUnifiedSidebarLinks();
-  const isInsightsRoute = location.pathname.startsWith('/insights');
+  const isInsightsRoute = isPagePath(location.pathname, INSIGHTS_PATH);
   const isWorkspacePath = isWorkspaceRoute(location.pathname);
   const workspaceActiveId =
     presentation === 'workspace' ? workspacePanel(location.pathname) : undefined;
   const routeActiveId = isInsightsRoute ? 'insights' : workspaceActiveId;
+  /** Like Insights, the marketplace is a full page with its own rail entry: the panel folds away
+   *  while it is open, and a panel entry leads back to the chat. */
+  const isMarketplaceRoute = isPagePath(location.pathname, MARKETPLACE_PATH);
   const panelExpanded =
-    expanded && !isInsightsRoute && !isWorkspacePath && presentation !== 'workspace';
+    expanded &&
+    !isInsightsRoute &&
+    !isMarketplaceRoute &&
+    !isWorkspacePath &&
+    presentation !== 'workspace';
   const railWidth = showLabels ? LABELED_WIDTH : COLLAPSED_WIDTH;
   /** Stored widths describe the compact layout, so switching labels preserves panel space. */
   const labelWidth = railWidth - COLLAPSED_WIDTH;
@@ -193,11 +201,11 @@ function UnifiedSidebar({
   }, [navigate]);
 
   const handlePanelExpand = useCallback(() => {
-    if (isInsightsRoute) {
+    if (isInsightsRoute || isMarketplaceRoute) {
       handleLeaveInsights();
     }
     handleExpand();
-  }, [handleExpand, handleLeaveInsights, isInsightsRoute]);
+  }, [handleExpand, handleLeaveInsights, isInsightsRoute, isMarketplaceRoute]);
 
   const handleResizeStart = useCallback(
     (event: ReactPointerEvent<HTMLElement>) => {

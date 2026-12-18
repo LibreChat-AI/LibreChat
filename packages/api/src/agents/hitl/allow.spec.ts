@@ -14,6 +14,7 @@ import {
 } from './allow';
 import { registerToolApprovalHook, clearToolApprovalHooks } from './hooks';
 import { buildToolApprovalPayload } from './__fixtures__/approval';
+import { SEND_MESSAGE, START_SESSION } from '../sessions/contract';
 import { resolveToolApprovalResume } from './resume';
 import { mapToolApprovalPolicy } from './policy';
 import { canAgentGraphPause } from './admission';
@@ -214,6 +215,25 @@ describe('resume validation of remembered approvals', () => {
 });
 
 describe('collectToolApprovalAllows', () => {
+  it.each([SEND_MESSAGE, START_SESSION])('never offers or remembers approval for %s', (name) => {
+    const policy = enabled();
+    const payload = payloadFor(name);
+    expect(
+      markToolApprovalAllowAlways(payload, { policy }).review_configs[0].allow_always,
+    ).not.toBe(true);
+    const decision: Agents.ToolApprovalResolution = {
+      tool_call_id: 'call-0',
+      decision: 'approve',
+      scope: 'session',
+    };
+    expect(resolveToolApprovalResume(payload, [decision])).toMatchObject({ status: 403 });
+    const legacy = {
+      ...payload,
+      review_configs: payload.review_configs.map((config) => ({ ...config, allow_always: true })),
+    };
+    expect(collectToolApprovalAllows(legacy, [decision], policy)).toEqual([]);
+  });
+
   it('re-checks eligibility against the live policy', () => {
     const offered = markToolApprovalAllowAlways(payloadFor(GITHUB_SEARCH), { policy: enabled() });
     const resolutions: Agents.ToolApprovalResolution[] = [

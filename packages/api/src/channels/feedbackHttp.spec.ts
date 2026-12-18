@@ -172,8 +172,9 @@ beforeEach(async () => {
     },
     sendScore: jest.fn().mockResolvedValue(undefined),
     maxConflictRetries: 8,
-    exportTimeoutMs: 500,
-    exportLeaseMs: 1000,
+    // The export timer is a real timer even under a test clock; leave a loaded runner room.
+    exportTimeoutMs: 10_000,
+    exportLeaseMs: 15_000,
     exportRetryMs: 100,
   };
   feedback = createChannelFeedbackHost(deps);
@@ -357,10 +358,10 @@ test('honors feedback disable and rechecks central export policy without broaden
 });
 
 it.each([
-  { name: 'unresolved', sampled: true, ids: undefined, expected: undefined },
+  { name: 'unresolved', sampled: true, ids: undefined, expected: [] },
   { name: 'explicit empty', sampled: true, ids: [], expected: [] },
   { name: 'captured', sampled: true, ids: ['recorded-project'], expected: ['recorded-project'] },
-  { name: 'not sampled', sampled: false, ids: undefined, expected: undefined },
+  { name: 'not sampled', sampled: false, ids: undefined, expected: [] },
   { name: 'missing sampling', sampled: undefined, ids: undefined, expected: [] },
 ])(
   'preserves $name trace routing through admission, persistence and restart',
@@ -410,7 +411,7 @@ it.each([false, undefined])(
   },
 );
 
-it('dispatches actual tenant feedback with unresolved optional project identity', async () => {
+it('withholds tenant scores when the original project identity is unresolved', async () => {
   const previous = { ...process.env };
   const encrypted = `v3:${'a'.repeat(32)}:${'b'.repeat(32)}`;
   const originalDecrypt = configSecrets.decryptConfigSecret;
@@ -441,12 +442,7 @@ it('dispatches actual tenant feedback with unresolved optional project identity'
     await scope(async () =>
       createChannelFeedbackHost({ ...deps, sendScore: sendFeedbackScore }).flush(tenantId, 10),
     );
-    expect(fetch).toHaveBeenCalledTimes(1);
-    expect(fetch.mock.calls[0][0]).toMatch(/\/api\/public\/scores$/);
-    expect(JSON.parse(fetch.mock.calls[0][1]!.body as string)).toMatchObject({
-      name: 'user-feedback',
-      value: 1,
-    });
+    expect(fetch).not.toHaveBeenCalled();
   } finally {
     fetch.mockRestore();
     decrypt.mockRestore();
@@ -611,7 +607,7 @@ it('carries the original deadline through delayed source configuration and rejec
     (error) => error,
   );
   await entered;
-  clock += 2001;
+  clock += deps.exportLeaseMs + 1;
   await post({
     ...event,
     eventId: 'new-negative',

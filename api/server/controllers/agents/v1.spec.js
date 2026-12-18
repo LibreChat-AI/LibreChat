@@ -1555,6 +1555,26 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       expect(response.model_parameters.apiKey).toBeUndefined();
     });
 
+    test('loads an agent stored without an author and leaves the author out', async () => {
+      const id = `agent_${uuidv4()}`;
+      /** The schema requires `author`, so a record without one only comes from outside it. */
+      await Agent.collection.insertOne({
+        id,
+        name: 'No Author',
+        provider: 'openai',
+        model: 'gpt-4',
+      });
+
+      mockReq.params = { id };
+
+      await getAgentHandler(mockReq, mockRes);
+
+      expect(mockRes.status).toHaveBeenCalledWith(200);
+      const response = mockRes.json.mock.calls[0][0];
+      expect(response.id).toBe(id);
+      expect(response.author).toBeUndefined();
+    });
+
     test('should return owner_contact from the first ACL owner when support_contact is missing', async () => {
       const owner = await createOwner({
         name: 'Primary Owner',
@@ -5312,6 +5332,108 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
         });
       },
     );
+
+    describe('shared parent subagent updates', () => {
+      const config = (id, kind) =>
+        kind === 'direct'
+          ? { enabled: true, agent_ids: [id] }
+          : {
+              enabled: false,
+              graphsEnabled: true,
+              graphs: [
+                {
+                  type: 'team',
+                  name: 'Team',
+                  description: 'Team',
+                  agent_ids: [id],
+                  edges: [],
+                  entry_agent_id: id,
+                  result_agent_id: id,
+                },
+              ],
+            };
+
+      const sharedParent = async (subagents) => {
+        const parent = await Agent.create({
+          id: `agent_${nanoid()}`,
+          author: targetAgent.author,
+          name: 'Shared parent',
+          provider: 'openai',
+          model: 'gpt-4',
+          subagents,
+        });
+        mockReq.config = {
+          endpoints: { agents: { capabilities: ['subagents', 'subagent_graphs'] } },
+        };
+        mockReq.params = { id: parent.id };
+        return parent;
+      };
+
+      test.each(['direct', 'graph'])('omits unchanged %s settings from the write', async (kind) => {
+        const subagents = config(targetAgent.id, kind);
+        const parent = await sharedParent(subagents);
+        mockReq.body = { name: 'Renamed parent', subagents };
+        const write = jest.spyOn(db, 'updateAgent');
+
+        try {
+          await updateAgentHandler(mockReq, mockRes);
+
+          expect(mockRes.json).toHaveBeenCalledWith(
+            expect.objectContaining({ name: 'Renamed parent' }),
+          );
+          expect(write).toHaveBeenCalledTimes(1);
+          expect(write.mock.calls[0][1]).not.toHaveProperty('subagents');
+          expect(getResourcePermissionsMap).not.toHaveBeenCalled();
+          const saved = await Agent.findOne({ id: parent.id }).lean();
+          expect(saved.subagents).toEqual(subagents);
+        } finally {
+          write.mockRestore();
+        }
+      });
+
+      test.each([
+        ['add a direct reference', () => ({ enabled: true }), (id) => config(id, 'direct')],
+        [
+          'replace a direct reference',
+          () => config('agent_existing', 'direct'),
+          (id) => config(id, 'direct'),
+        ],
+        [
+          're-enable a direct reference',
+          (id) => ({ ...config(id, 'direct'), enabled: false }),
+          (id) => config(id, 'direct'),
+        ],
+        [
+          're-enable a graph reference',
+          (id) => ({ ...config(id, 'graph'), graphsEnabled: false }),
+          (id) => config(id, 'graph'),
+        ],
+        [
+          'change a graph containing the same member',
+          (id) => config(id, 'graph'),
+          (id) => {
+            const next = config(id, 'graph');
+            next.graphs[0].description = 'Different routing instructions';
+            return next;
+          },
+        ],
+      ])('requires VIEW to %s', async (_label, previous, next) => {
+        const subagents = previous(targetAgent.id);
+        const parent = await sharedParent(subagents);
+        mockReq.body = { name: 'Renamed parent', subagents: next(targetAgent.id) };
+
+        await updateAgentHandler(mockReq, mockRes);
+
+        expect(mockRes.status).toHaveBeenCalledWith(403);
+        expect(mockRes.json).toHaveBeenCalledWith({
+          error: 'You do not have access to one or more agents referenced in subagents',
+          agent_ids: [targetAgent.id],
+        });
+        const saved = await Agent.findOne({ id: parent.id }).lean();
+        expect(saved.name).toBe(parent.name);
+        expect(saved.subagents).toEqual(subagents);
+      });
+    });
 
     test('createAgentHandler should reject a missing graph-subagent member', async () => {
       const missingMemberId = 'agent_missing_graph_member';

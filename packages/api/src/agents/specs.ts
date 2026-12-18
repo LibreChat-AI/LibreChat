@@ -3,6 +3,7 @@ import {
   Constants,
   EModelEndpoint,
   tModelSpecSchema,
+  isRetiredEndpoint,
   resolveLocalizedString,
 } from 'librechat-data-provider';
 import type {
@@ -48,8 +49,7 @@ export function getHandoffModelSpec(
     !model ||
     agent_id ||
     endpoint === EModelEndpoint.agents ||
-    endpoint === EModelEndpoint.assistants ||
-    endpoint === EModelEndpoint.azureAssistants
+    isRetiredEndpoint(endpoint)
   )
     return undefined;
   return spec;

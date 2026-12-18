@@ -338,8 +338,9 @@ describe('agent code route invariant', () => {
     );
 
     expect(outsideRule.map(({ file }) => file).sort()).toEqual([
-      'api/server/services/Endpoints/agents/initialize.js',
       'api/server/services/ToolService.js',
+      'packages/api/src/agents/chat/subagents.ts',
+      'packages/api/src/agents/discovery.ts',
     ]);
     for (const { file, text } of outsideRule) {
       expect({

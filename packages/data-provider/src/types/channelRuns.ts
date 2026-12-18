@@ -2,6 +2,8 @@ import type { AccountingBasis, ResponseAccounting } from './responseAccounting';
 
 export const CHANNEL_DELIVERY_TEXT_MAX_CHARS = 40_000;
 export const CHANNEL_DELIVERY_PRESENTATION_MAX_BYTES = 64_000;
+/** The most text of an unfinished answer a run's view carries; Slack streams at most 12,000. */
+export const CHANNEL_PREVIEW_MAX_CHARS = 12_000;
 /**
  * A run is stored in one document (at most 16 MiB). JSON escaping can expand
  * strings sixfold; eightfold leaves room for the service's lease envelope.
@@ -11,12 +13,25 @@ export const CHANNEL_RUN_MAX_JSON_BYTES = 128 * 1024 * 1024;
 
 /** Verified transport identities are supplied by the gateway, never by Agent output. */
 export interface SlackChannelRunActor {
+  provider?: never;
+  applicationId?: never;
+  guildId?: never;
   teamId: string;
   appId: string;
   externalUserId: string;
 }
 
-/** Admission remains Slack-only until provider-specific actor validation is installed. */
+export interface DiscordChannelRunActor {
+  provider: 'discord';
+  applicationId: string;
+  guildId: string;
+  externalUserId: string;
+  teamId?: never;
+  appId?: never;
+}
+
+export type ProviderChannelRunActor = SlackChannelRunActor | DiscordChannelRunActor;
+
 export type ChannelRunActor = SlackChannelRunActor;
 
 export interface ChannelRunPrincipal {
@@ -173,6 +188,14 @@ export interface ChannelRunView {
   plan?: ChannelDeliveryPlan;
   receipts: ChannelDeliveryReceipt[];
   cancellationRequested: boolean;
+  /** The answer so far while the run works; never stored with the run. */
+  live?: ChannelRunLive;
+}
+
+/** The start of an unfinished answer, at most `CHANNEL_PREVIEW_MAX_CHARS`, and its full length. */
+export interface ChannelRunLive {
+  text: string;
+  length: number;
 }
 
 /** Renewal extends a fence's lifetime without returning another run snapshot. */

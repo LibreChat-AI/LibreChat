@@ -22,6 +22,7 @@ on:
       - 'packages/data-schemas/jest.postgres*'
       - 'packages/api/src/app/persistence*'
       - 'packages/api/src/app/postgres*'
+      - 'packages/api/src/search/live.spec.ts'
       - 'packages/data-provider/src/config*'
       - 'api/models/index*'
       - 'api/server/index*'
@@ -91,7 +92,7 @@ jobs:
           sparse-checkout: scripts/quality
       - uses: actions/setup-node@v5
         with:
-          node-version: '24.22.3'
+          node-version: '24.24.0'
       - id: request
         env:
           GH_TOKEN: ${{ github.token }}
@@ -110,7 +111,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v5
         with:
-          node-version: '24.22.3'
+          node-version: '24.24.0'
           cache: npm
       - run: npm ci
       - name: Check reporter types
@@ -144,7 +145,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v5
         with:
-          node-version: '24.22.3'
+          node-version: '24.24.0'
       - name: Fetch requested commits
         if: github.event_name == 'issue_comment'
         run: |
@@ -162,7 +163,7 @@ jobs:
         id: postgres
         if: github.event_name != 'issue_comment'
         run: |
-          if git diff --name-only "$QUALITY_BASE...$QUALITY_HEAD" | grep -Eq '^(packages/data-schemas/src/(postgres/|types/favorite|methods/(favorite|index))|packages/api/src/app/(persistence|postgres)|packages/data-provider/src/config|api/(models/index|server/(index|experimental))|config/(postgres|delete-user)|packages/data-schemas/jest.postgres|package-lock.json|.github/workflows/change-quality.yml)'; then
+          if git diff --name-only "$QUALITY_BASE...$QUALITY_HEAD" | grep -Eq '^(packages/data-schemas/src/(postgres/|types/favorite|methods/(favorite|index))|packages/api/src/(app/(persistence|postgres)|search/live[.]spec[.]ts$)|packages/data-provider/src/config|api/(models/index|server/(index|experimental))|config/(postgres|delete-user)|packages/data-schemas/jest.postgres|package-lock.json|.github/workflows/change-quality.yml)'; then
             echo 'changed=true' >> "$GITHUB_OUTPUT"
           fi
 
@@ -193,12 +194,13 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v5
         with:
-          node-version: '24.22.3'
+          node-version: '24.24.0'
           cache: npm
       - run: npm ci
       - run: npm run build:data-provider && npm run build:data-schemas && npm run build:api
+      - uses: ./.github/actions/mongodb-binary
       - run: npm run test:postgres --workspace packages/data-schemas
-      - run: npx --no-install jest src/app/persistence.spec.ts src/app/postgres.spec.ts src/favorites/handlers.spec.ts src/user/erasure.spec.ts --coverage=false --runInBand
+      - run: npx --no-install jest src/app/persistence.spec.ts src/app/postgres.spec.ts src/favorites/handlers.spec.ts src/user/erasure.spec.ts src/search/live.spec.ts --coverage=false --runInBand
         working-directory: packages/api
       - run: npx --no-install jest --config config/jest.config.js --runTestsByPath config/__tests__/delete-user.recovery.spec.js --coverage=false --runInBand
 
@@ -276,7 +278,7 @@ jobs:
           exit 1
       - uses: actions/setup-node@v5
         with:
-          node-version: '24.22.3'
+          node-version: '24.24.0'
           cache: npm
           cache-dependency-path: |
             source/package-lock.json
@@ -353,7 +355,7 @@ jobs:
           sparse-checkout: scripts/quality
       - uses: actions/setup-node@v5
         with:
-          node-version: '24.22.3'
+          node-version: '24.24.0'
       # One exact-name `pattern` per artifact: a pattern that matches nothing succeeds with no
       # download (an unselected or failed workspace, which the bundle marks unavailable), and a
       # single match is extracted straight into `path`, so each lands in its own directory.
@@ -428,7 +430,7 @@ jobs:
           sparse-checkout: scripts/quality
       - uses: actions/setup-node@v5
         with:
-          node-version: '24.22.3'
+          node-version: '24.24.0'
       - env:
           GH_TOKEN: ${{ github.token }}
         run: node scripts/quality/comment.mts progress

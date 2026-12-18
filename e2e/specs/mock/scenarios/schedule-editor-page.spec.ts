@@ -101,7 +101,7 @@ test.describe('schedule editor (panel and full page)', () => {
       // Expand hands the schedule off to the full-page editor and closes the panel editor.
       await panelEditor.getByRole('button', { name: 'Open in full page' }).click();
       await expect(page).toHaveURL(
-        new RegExp(`/automations\\?schedule=${fixture.schedule.id}(&|$)`),
+        new RegExp(`/workspace/automations/activity\\?schedule=${fixture.schedule.id}(&|$)`),
       );
       await expect(panelEditor).toBeHidden();
       await expect(page.getByTestId('app-pane')).not.toHaveAttribute('inert');
@@ -143,7 +143,7 @@ test.describe('schedule editor (panel and full page)', () => {
       const panelEditor = page.getByTestId('automations-schedule-panel-editor');
       await panelEditor.getByRole('button', { name: 'Open in full page' }).click();
       await expect(page).toHaveURL(
-        new RegExp(`/automations\\?schedule=${fixture.schedule.id}(&|$)`),
+        new RegExp(`/workspace/automations/activity\\?schedule=${fixture.schedule.id}(&|$)`),
       );
       await expect(page.getByTestId('app-pane')).not.toHaveAttribute('inert');
       const form = page.getByRole('form', { name: 'Edit schedule' });

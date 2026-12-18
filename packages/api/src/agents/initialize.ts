@@ -78,6 +78,7 @@ import type { CodeContextEntry } from '~/files/code/priming';
 import type { MCPToolAlias } from '~/tools/classification';
 import type { CodeExecutionContext } from './execution';
 import type { AgentExecutionContext } from './runtime';
+import type { MCPSignIn } from '~/mcp/signin';
 import {
   injectSkillCatalog,
   resolveSkillCatalog,
@@ -118,6 +119,11 @@ import {
   getThreadData,
 } from '~/utils';
 import {
+  appendAgentInstructionTail,
+  recordConfiguredInstructions,
+  captureConfiguredAdditionalInstructions,
+} from './instructionTail';
+import {
   normalizeServerName,
   requiresEphemeralUserConnection,
   splitMCPToolKey,
@@ -137,7 +143,9 @@ import { extractAgentContent, extractSkillContent } from '../protection/adapters
 import { selectCodeFileGenerations, planCodeSnapshotMounts } from '~/files/code/destinations';
 import { createConfiguredContentInspector, inspectContent } from '../protection/runtime';
 import { assertAgentAttachmentLimits, isModelBoundAttachmentFile } from './attachments';
+import { narrowGrantedTools, omittedSignInServers } from '~/agents/authority/execution';
 import { registerAgentBuilderTools, resolveAgentBuilderWrites } from './builder';
+import { registerMCPSignInTools, unattendedMCPSignIns } from '~/mcp/signin';
 import { assertModelBoundContent } from '../middleware/modelBoundContent';
 import { createRepositoryInstructionPrefetch } from '~/code/instructions';
 import { resolveAttachedWorkspaceReadFileLines } from '~/code/workspace';
@@ -152,17 +160,19 @@ import { hasImageEditResourceTool } from '~/tools/toolkits/mapping';
 import { AGENT_TEMPORAL_INSTRUCTIONS_KEY } from './contextUpdates';
 import { applyIntentLabels, sanitizeIntentLabels } from './intent';
 import { prepareQueuedCodeFileContext } from '~/files/code/queued';
-import { narrowGrantedTools } from '~/agents/authority/execution';
 import { getGoogleInputTokenLimit } from '~/endpoints/google/llm';
+import { registerArtifactTools } from '~/exhibit/tools/register';
 import { ContentFilterError } from '../middleware/contentFilter';
 import { resolveToolRoleGrants } from '~/tools/rolePermissions';
 import { createRequestAgentExecutionContext } from './runtime';
 import { resolveTurnDeliveryRouting } from './files/delivery';
 import { filterFilesByEndpointRuntimeConfig } from '~/files';
+import { isTemporaryTurn } from '~/conversations/retention';
 import { getCodeFileLocation } from '~/files/code/priming';
 import { isFatalAgentInitializationError } from './errors';
 import { assertToolOptionsWithinLimits } from './options';
 import { hasActiveFilePolicy } from '../protection/files';
+import { limitToolSurfaceForModel } from '~/tools/clamp';
 import { resolveAgentCodeExecution } from '~/code/agent';
 import { hasActiveFileFieldPolicy } from '~/protection';
 import { applyBackgroundToolCalls } from './background';
@@ -170,6 +180,7 @@ import { admitCurrentFileBudget } from './files/budget';
 import { allowsFileResource } from '~/files/consumers';
 import { applyDeferredToolLoading } from './deferral';
 import { applyTurnDelivery } from './files/delivery';
+import { markProjectFile } from '~/files/rag/owner';
 import { generateArtifactsPrompt } from '~/prompts';
 import { resolveVision } from '~/endpoints/vision';
 import { getAgentInferencePolicy } from './input';
@@ -312,13 +323,16 @@ function hasTemporalSpecialVars(text: string): boolean {
   return temporalSpecialVarRegex.test(text);
 }
 
-function appendAdditionalInstructions(agent: Agent, text?: string | null): void {
-  if (text == null || text === '') {
-    return;
-  }
-  agent.additional_instructions = [agent.additional_instructions ?? '', text]
-    .filter(Boolean)
-    .join('\n\n');
+function appendAdditionalInstructions(
+  agent: Agent,
+  text?: string | null,
+  options: { stable?: boolean } = {},
+): void {
+  appendAgentInstructionTail(
+    agent as Agent & { configuredAdditionalInstructions?: string },
+    text,
+    options,
+  );
 }
 
 function appendProjectContextInstructions(
@@ -406,18 +420,17 @@ async function resolveRuntimeProjectFiles({
   filters?: AppConfig['filters'];
 }): Promise<TFile[]> {
   const files = await resolveChatProjectFiles({
-    project: context,
+    files: context.files,
     resources: context.resources,
-    userId: scope.userId,
     tenantId: scope.tenantId ?? undefined,
     getProjectFiles,
   });
   if (!hasActiveFilePolicy(filters) || files.length === 0) {
-    return files;
+    return files.map(markProjectFile);
   }
+  const ready = new Set(files.map((file) => file.file_id));
   const policyFiles = await resolveChatProjectPolicyFiles({
-    project: { file_ids: files.map((file) => file.file_id) },
-    userId: scope.userId,
+    files: context.files.filter((file) => ready.has(file.file_id)),
     tenantId: scope.tenantId ?? undefined,
     getProjectFiles,
   });
@@ -438,7 +451,7 @@ async function resolveRuntimeProjectFiles({
     }
   }
   assertModelBoundContent({ filters, files: policyFiles });
-  return policyFiles.map(toRuntimeFile);
+  return policyFiles.map((file) => markProjectFile(toRuntimeFile(file)));
 }
 
 /**
@@ -984,6 +997,11 @@ export type InitializedAgent = Agent & {
 };
 
 export const DEFAULT_MAX_CONTEXT_TOKENS = 32000;
+/** `endpoint` is the agent's provider, which can be the name of a custom endpoint. */
+export type AgentEndpointOption = Partial<Omit<TEndpointOption, 'endpoint'>> & {
+  endpoint?: string | null;
+};
+
 /**
  * Parameters for initializing an agent
  * Matches the CJS signature from api/server/services/Endpoints/agents/agent.js
@@ -1045,7 +1063,11 @@ export interface InitializeAgentParams {
     deferredToolsEnabled?: boolean;
     /** Whether the loader kept the `agent_builder` marker (capability on, role allowed). */
     agentBuilderEnabled?: boolean;
+    /** The same for the `artifact_tools` marker, which also needs an artifact origin. */
+    artifactToolsEnabled?: boolean;
     mcpToolAliases?: MCPToolAlias[];
+    /** MCP servers the load went without because the user has to sign in. */
+    mcpSignIns?: MCPSignIn[];
     actionsEnabled?: boolean;
     /** Action tool names backed by OAuth — excluded from background dispatch. */
     oauthActionToolNames?: string[];
@@ -1064,7 +1086,7 @@ export interface InitializeAgentParams {
     repositoryInstructionSource?: RepositoryInstructionSource;
   } | null>;
   /** Endpoint option (contains model_parameters and endpoint info) */
-  endpointOption?: Partial<TEndpointOption>;
+  endpointOption?: AgentEndpointOption;
   /** The model spec this agent runs under: the conversation's for the primary agent, the added
    *  pane's for its agent, a handoff target's own. Its `vision` outranks the endpoint config. */
   modelSpec?: TModelSpec | null;
@@ -1305,6 +1327,12 @@ export async function initializeAgent(
     shouldUseChatProjectContext || grantedTools !== inputAgent.tools
       ? { ...inputAgent, tools: grantedTools }
       : inputAgent;
+  /**
+   * Before anything appends to the instruction tail: the author's text is the
+   * identity's starting point, and every configuration-derived addition below
+   * accumulates onto it while request-scoped ones opt out.
+   */
+  captureConfiguredAdditionalInstructions(agent);
   /**
    * Skills are one item of a schedule's grant. Left out, the agent runs without them: none
    * is resolved, no catalog is injected and the skill tool is not registered, so the model
@@ -2189,7 +2217,6 @@ export async function initializeAgent(
     runtime.chatProjectContextResourcesPromise ??=
       params.req?.chatProjectContextResourcesPromise ??
       hydrateChatProjectContextResources(runtime.chatProjectContext, {
-        userId: requestFileOwnerScope.userId,
         tenantId: requestFileOwnerScope.tenantId,
         getProjectFiles: db.getProjectFiles,
       });
@@ -2456,7 +2483,9 @@ export async function initializeAgent(
     hasDeferredTools: loadedHasDeferredTools,
     deferredToolsEnabled,
     agentBuilderEnabled,
+    artifactToolsEnabled,
     mcpToolAliases,
+    mcpSignIns: loadedSignIns,
     actionsEnabled,
     oauthActionToolNames,
     tools: structuredTools,
@@ -2475,6 +2504,7 @@ export async function initializeAgent(
     toolDefinitions: [],
     hasDeferredTools: false,
     mcpToolAliases: [],
+    mcpSignIns: undefined,
     actionsEnabled: undefined,
     oauthActionToolNames: undefined,
     primedCodeFiles: undefined,
@@ -2641,9 +2671,19 @@ export async function initializeAgent(
    * `params.memoryAvailable` is the full run-level gate (capability enabled,
    * memory configured, user permitted); the marker on `agent.tools` is the
    * per-agent opt-in. The runtime instances are created in the tool service.
+   * A temporary turn never changes stored memories, so it registers neither tool.
    */
   const agentRequestsMemory = (agent.tools ?? []).includes(Tools.memory);
-  const inlineMemoryRegistered = params.memoryAvailable === true && agentRequestsMemory;
+  /** Runtime-only callers (Chat Completions, Responses) carry the same body and retention config. */
+  const temporaryTurn = isTemporaryTurn(
+    params.req ?? {
+      body: runtime.requestBody,
+      config: runtime.appConfig,
+      resolvedConversation: runtime.resolvedConversation,
+    },
+  );
+  const inlineMemoryRegistered =
+    params.memoryAvailable === true && agentRequestsMemory && !temporaryTurn;
   if (inlineMemoryRegistered) {
     const memoryResult = registerMemoryTools({
       toolRegistry,
@@ -2655,10 +2695,11 @@ export async function initializeAgent(
     appendAdditionalInstructions(agent, memoryToolUsageGuard);
   } else if (agentRequestsMemory) {
     logger.debug(
-      `[initializeAgent] Agent "${agent.id}" requests memory but memoryAvailable=${String(params.memoryAvailable)}; skipping set_memory + delete_memory registration.`,
+      `[initializeAgent] Agent "${agent.id}" requests memory but memoryAvailable=${String(params.memoryAvailable)}, temporary=${String(temporaryTurn)}; skipping set_memory + delete_memory registration.`,
     );
   }
 
+  const markerRequest = params.req as Request | undefined;
   if (agentBuilderEnabled === true) {
     const agentsConfig = appConfig?.endpoints?.[EModelEndpoint.agents];
     const builderConfig = agentsConfig?.builder;
@@ -2669,13 +2710,28 @@ export async function initializeAgent(
       writes: await resolveAgentBuilderWrites({
         config: builderConfig,
         toolApproval: agentsConfig?.toolApproval,
-        req: params.req as Request | undefined,
+        req: markerRequest,
         user,
         getRoleByName: db.getRoleByName,
       }),
     });
     toolDefinitions = builderResult.toolDefinitions;
     recordCapabilityToolNames(AgentCapabilities.agent_builder, builderResult.toolNames);
+  }
+
+  let hasArtifactTools = false;
+  if (artifactToolsEnabled === true && db.getRoleByName) {
+    const artifactResult = await registerArtifactTools({
+      logger,
+      toolRegistry,
+      toolDefinitions,
+      user,
+      req: markerRequest,
+      getRoleByName: db.getRoleByName,
+    });
+    toolDefinitions = artifactResult.toolDefinitions;
+    hasArtifactTools = artifactResult.toolNames.length > 0;
+    recordCapabilityToolNames(AgentCapabilities.artifact_tools, artifactResult.toolNames);
   }
 
   if (skillAuthoringAvailable) {
@@ -2700,6 +2756,7 @@ export async function initializeAgent(
       toolRegistry,
       toolDefinitions,
       includeSkillFileInstructions: skillAuthoringAvailable,
+      includeCodeEnvInstructions: effectiveCodeEnvAvailable,
       workspaceTools: attachedWorkspaceTools,
       workspaceOperations: attachedWorkspaceOperations,
     });
@@ -2853,7 +2910,18 @@ export async function initializeAgent(
       timezone: runtime.requestBody.timezone,
     });
     if (hasTemporalSpecialVars(agent.instructions)) {
+      /**
+       * The template, before resolution. The instructions are still configuration: recording the
+       * unresolved form means editing them retires the identity while the clock does not move it.
+       */
+      const instructionTemplate = replaceSpecialVars({
+        text: agent.instructions,
+        user: user ? (user as unknown as TUser) : null,
+        now: new Date(0),
+        timezone: 'UTC',
+      });
       agent.instructions = undefined;
+      recordConfiguredInstructions(agent, instructionTemplate);
       if (isStableContextEnabled(appConfig)) {
         if (
           hasActivePiiFields(appConfig?.filters?.agentInstructions?.pii, [
@@ -2867,7 +2935,7 @@ export async function initializeAgent(
         }
         temporalInstructions = resolvedInstructions;
       } else {
-        appendAdditionalInstructions(agent, resolvedInstructions);
+        appendAdditionalInstructions(agent, resolvedInstructions, { stable: false });
       }
     } else {
       agent.instructions = resolvedInstructions;
@@ -2891,10 +2959,11 @@ export async function initializeAgent(
       .join('\n\n');
   }
 
-  if (typeof agent.artifacts === 'string' && agent.artifacts !== '') {
+  /** An agent with both gets one way to make artifacts: the tools, whenever it has them. */
+  if (agent.artifacts && !hasArtifactTools) {
     const artifactsPromptResult = generateArtifactsPrompt({
       endpoint: agent.provider,
-      artifacts: agent.artifacts as never,
+      artifacts: agent.artifacts,
     });
     appendAdditionalInstructions(agent, artifactsPromptResult);
   }
@@ -3045,6 +3114,54 @@ export async function initializeAgent(
     toolRegistry = deferral.toolRegistry;
     hasDeferredTools = deferral.hasDeferredTools;
   }
+
+  /**
+   * One tool for each MCP server this agent goes without until its user signs in. Last, so
+   * that no pass above labels, defers or backgrounds it, and an agent without any keeps the
+   * exact definitions it had.
+   */
+  ({ toolDefinitions, toolRegistry } = registerMCPSignInTools({
+    signIns: [
+      ...(loadedSignIns ?? []),
+      /** Read from the agent's own selection: `agent.tools` no longer names a skipped server. */
+      ...unattendedMCPSignIns(
+        omittedSignInServers(params.req, agent.id, [
+          ...(inputAgent.tools ?? []),
+          ...extraAllowedToolNames,
+        ]),
+      ),
+    ],
+    toolDefinitions,
+    toolRegistry,
+    selected: requestedToolNames,
+    toolOptions: agent.tool_options,
+    canAddTools: agent.sdk_runtime == null,
+    limit: (definitions) =>
+      limitToolSurfaceForModel(
+        {
+          provider: agent.provider,
+          model: agent.model_parameters?.model ?? agent.model ?? undefined,
+        },
+        { toolDefinitions: definitions, toolRegistry: undefined },
+      ).toolDefinitions,
+    defer: (added) => {
+      if (!deferralEnabled) {
+        return added;
+      }
+      const deferral = applyDeferredToolLoading({
+        toolDefinitions: added.toolDefinitions,
+        toolRegistry: added.toolRegistry,
+        toolOptions: agent.tool_options,
+        capabilityToolNames,
+        provider: agent.provider,
+      });
+      return {
+        ...added,
+        toolDefinitions: deferral.toolDefinitions,
+        toolRegistry: deferral.toolRegistry ?? added.toolRegistry,
+      };
+    },
+  }));
 
   const hasFinalAgentTools =
     (structuredTools?.length ?? 0) > 0 || (toolDefinitions?.length ?? 0) > 0;

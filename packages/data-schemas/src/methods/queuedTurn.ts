@@ -7,7 +7,7 @@ import {
 } from 'librechat-data-provider';
 import type { TReasoningOverride } from 'librechat-data-provider';
 import type { CodeApprovalMode } from 'librechat-data-provider';
-import type { FilterQuery, Model, Types } from 'mongoose';
+import type { QueryFilter, Model, Types } from 'mongoose';
 import type {
   AgentQueuedTurnActiveRecord,
   AgentQueuedTurnClaim,
@@ -115,6 +115,7 @@ export interface EnqueueAgentQueuedTurnInput extends AgentQueuedTurnConversation
   agentId: string;
   parentMessageId: string;
   clientRequestId: string;
+  sessionTarget?: IAgentQueuedTurn['sessionTarget'];
   text: string;
   files?: readonly AgentQueuedTurnFileRef[];
   quotes?: readonly string[];
@@ -670,6 +671,7 @@ function normalizeEnqueue(input: EnqueueAgentQueuedTurnInput) {
     reasoningOverride: normalizeReasoningOverride(input.reasoningOverride),
     expectedPredecessorCreatedAt: normalizePredecessor(input.expectedPredecessorCreatedAt),
     priority: input.priority === true,
+    ...(input.sessionTarget != null && { sessionTarget: input.sessionTarget }),
     ...(input.steerSource != null && { steerSource: normalizeSteerSource(input.steerSource) }),
     ...(input.ephemeralRun != null && { ephemeralRun: normalizeEphemeralRun(input.ephemeralRun) }),
   };
@@ -746,6 +748,7 @@ function toRecord(turn: IAgentQueuedTurn): AgentQueuedTurnRecord {
     parentMessageId: turn.parentMessageId,
     clientRequestId: turn.clientRequestId,
     fingerprint: turn.fingerprint,
+    ...(turn.sessionTarget != null && { sessionTarget: turn.sessionTarget }),
     ...(turn.laneId != null && { laneId: turn.laneId }),
     sequence: turn.sequence,
     ...(turn.activeSlot != null && { activeSlot: turn.activeSlot }),
@@ -1032,7 +1035,7 @@ export function createAgentQueuedTurnMethods(
             },
             $setOnInsert: { ...conversationFields(input), laneId: insertedLaneId, value: 0 },
           },
-          { new: true, upsert: createIfMissing },
+          { returnDocument: 'after', upsert: createIfMissing },
         )
         .lean<IAgentQueuedTurnSequence>()
         .catch((error: unknown) => {
@@ -1167,7 +1170,7 @@ export function createAgentQueuedTurnMethods(
       .findOneAndUpdate(
         { ...liveWriter, reservationId: { $exists: false } },
         { $inc: { value: 1 }, $set: { reservationId } },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .lean<IAgentQueuedTurnSequence>();
     if (claimed == null) {
@@ -1242,6 +1245,9 @@ export function createAgentQueuedTurnMethods(
     }
     if (input.ephemeralRun != null && input.deliveryReservation == null) {
       throw new TypeError('Ephemeral runs require a versioned delivery reservation');
+    }
+    if (input.sessionTarget != null && input.deliveryReservation == null) {
+      throw new TypeError('Session turns require a versioned delivery reservation');
     }
     const requestFingerprint = fingerprint(normalized);
     const existing = await Turn()
@@ -1523,7 +1529,7 @@ export function createAgentQueuedTurnMethods(
             claimUntil: 1,
           },
         },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .lean<IAgentQueuedTurn>();
     if (turn != null) {
@@ -1537,7 +1543,7 @@ export function createAgentQueuedTurnMethods(
             ...(turn.deliveryKey == null && { deliveryKey: { $exists: false } }),
           },
           { $set: { deliveryState } },
-          { new: true },
+          { returnDocument: 'after' },
         )
         .lean<IAgentQueuedTurn>();
       return { outcome: 'cancelled', turn: toRecord(state ?? turn) };
@@ -1652,7 +1658,7 @@ export function createAgentQueuedTurnMethods(
     ) {
       throw new TypeError('Agent queued turn reconciliation lease is invalid');
     }
-    const eligible: FilterQuery<IAgentQueuedTurnDocument> = {
+    const eligible: QueryFilter<IAgentQueuedTurnDocument> = {
       admissionId: { $exists: true },
       admissionStartedAt: { $exists: true },
       deliveryKey: { $exists: true },
@@ -1831,7 +1837,7 @@ export function createAgentQueuedTurnMethods(
           deliveryKey: { $exists: false },
         },
         { $set: { deliveryKey, deliveryState: 'publishing' } },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .lean<IAgentQueuedTurn>();
     if (turn != null) {
@@ -1874,7 +1880,7 @@ export function createAgentQueuedTurnMethods(
             deliveryState: 'published',
           },
         },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .lean<IAgentQueuedTurn>();
     if (turn != null) {
@@ -1991,7 +1997,7 @@ export function createAgentQueuedTurnMethods(
               admissionSlot: { $exists: false },
             },
             { $set: { admissionSlot: true } },
-            { new: true },
+            { returnDocument: 'after' },
           )
           .lean<IAgentQueuedTurn>()
           .catch((error: unknown) => {
@@ -2059,7 +2065,7 @@ export function createAgentQueuedTurnMethods(
           $inc: { attempts: 1 },
           $unset: { terminalReceipt: 1 },
         },
-        { new: true, sort: { priority: -1, sequence: 1 } },
+        { returnDocument: 'after', sort: { priority: -1, sequence: 1 } },
       )
       .lean<IAgentQueuedTurn>()
       .catch((error: unknown) => {
@@ -2184,7 +2190,7 @@ export function createAgentQueuedTurnMethods(
     const fence = {
       ...conversationScope(input),
       _id: input.queuedTurnId,
-      status: 'claimed',
+      status: 'claimed' as const,
       claimId: requireBoundedString(input.claimId, 128),
       claimBy: requireBoundedString(input.claimBy, 256),
     };
@@ -2231,7 +2237,7 @@ export function createAgentQueuedTurnMethods(
             },
           };
     const turn = await Turn()
-      .findOneAndUpdate(fence, update, { new: true })
+      .findOneAndUpdate(fence, update, { returnDocument: 'after' })
       .lean<IAgentQueuedTurn>();
     if (turn != null) {
       return {
@@ -2290,7 +2296,7 @@ export function createAgentQueuedTurnMethods(
               claimUntil: 1,
             },
           },
-          { new: true },
+          { returnDocument: 'after' },
         )
         .lean<IAgentQueuedTurn>();
       return retired == null ? null : toRecord(retired);
@@ -2365,17 +2371,23 @@ export function createAgentQueuedTurnMethods(
         }
 
         const rootPredecessorCreatedAt = normalizePredecessor(current.expectedPredecessorCreatedAt);
-        const resolvedPredecessor = await getEffectiveAgentQueuedTurnPredecessor({
-          user: current.user,
-          ...(current.tenantId != null && { tenantId: current.tenantId }),
-          conversationId: current.conversationId,
-          sequence: current.sequence,
-          rootParentMessageId: current.parentMessageId,
-          ...(rootPredecessorCreatedAt != null && {
-            expectedPredecessorCreatedAt: rootPredecessorCreatedAt,
-          }),
-          allowLegacyPredecessorInference: true,
-        });
+        const resolvedPredecessor =
+          current.sessionTarget != null
+            ? {
+                effectivePredecessorCreatedAt: rootPredecessorCreatedAt,
+                lineagePredecessorId: getRootLineagePredecessorId(current.parentMessageId),
+              }
+            : await getEffectiveAgentQueuedTurnPredecessor({
+                user: current.user,
+                ...(current.tenantId != null && { tenantId: current.tenantId }),
+                conversationId: current.conversationId,
+                sequence: current.sequence,
+                rootParentMessageId: current.parentMessageId,
+                ...(rootPredecessorCreatedAt != null && {
+                  expectedPredecessorCreatedAt: rootPredecessorCreatedAt,
+                }),
+                allowLegacyPredecessorInference: true,
+              });
         if (resolvedPredecessor === null) {
           const dead = await Turn()
             .findOneAndUpdate(
@@ -2412,7 +2424,7 @@ export function createAgentQueuedTurnMethods(
                   claimUntil: 1,
                 },
               },
-              { new: true },
+              { returnDocument: 'after' },
             )
             .lean<IAgentQueuedTurn>();
           if (dead != null) {
@@ -2454,7 +2466,7 @@ export function createAgentQueuedTurnMethods(
                 }),
               },
             },
-            { new: true },
+            { returnDocument: 'after' },
           )
           .lean<IAgentQueuedTurn>();
         if (turn != null) {
@@ -2577,7 +2589,7 @@ export function createAgentQueuedTurnMethods(
             reconciliationClaimUntil: 1,
           },
         },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .lean<IAgentQueuedTurn>();
     if (turn != null) {
@@ -2770,7 +2782,7 @@ export function createAgentQueuedTurnMethods(
                     reconciliationClaimUntil: 1,
                   },
                 },
-                { new: true },
+                { returnDocument: 'after' },
               )
               .lean<IAgentQueuedTurn>();
       if (reconciled != null) {
@@ -2806,7 +2818,7 @@ export function createAgentQueuedTurnMethods(
             claimUntil: 1,
           },
         },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .lean<IAgentQueuedTurn>();
     if (turn != null) {
@@ -2857,7 +2869,7 @@ export function createAgentQueuedTurnMethods(
               reconciliationClaimUntil: 1,
             },
           },
-          { new: true },
+          { returnDocument: 'after' },
         )
         .lean<IAgentQueuedTurn>();
       if (quarantined != null) {

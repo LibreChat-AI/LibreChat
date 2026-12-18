@@ -1,5 +1,6 @@
 import { Chip, TooltipAnchor } from '@librechat/client';
 import type { TUserMemory } from 'librechat-data-provider';
+import OverflowTooltip from '~/components/ui/OverflowTooltip';
 import MemoryCardActions from './MemoryCardActions';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
@@ -34,14 +35,15 @@ export default function MemoryCard({ memory, hasUpdateAccess }: MemoryCardProps)
       {/* Row 1: Key + Agent badge + Actions */}
       <div className="flex min-w-0 items-center gap-2">
         <div className="flex min-w-0 flex-1 items-center gap-2">
-          <TooltipAnchor
+          <OverflowTooltip
             description={displayKey}
             side="top"
-            focusable={false}
+            focusOutline="hidden"
+            focusableWhenOverflowing={true}
             render={
               <span
                 dir="auto"
-                className="text-text-primary min-w-0 cursor-default truncate text-sm font-medium ltr:text-left rtl:text-right"
+                className="text-text-primary focus-visible:ring-text-primary min-w-0 cursor-default truncate rounded-xs text-sm font-medium focus-visible:ring-2 ltr:text-left rtl:text-right"
               >
                 {displayKey}
               </span>
@@ -73,14 +75,15 @@ export default function MemoryCard({ memory, hasUpdateAccess }: MemoryCardProps)
 
       {/* Row 2: Value + Date */}
       <div className="mt-1 flex min-w-0 items-baseline gap-2">
-        <TooltipAnchor
+        <OverflowTooltip
           description={memory.value}
           side="top"
-          focusable={false}
+          focusOutline="hidden"
+          focusableWhenOverflowing={true}
           render={
             <p
               dir="auto"
-              className="text-text-primary min-w-0 flex-1 cursor-default truncate text-sm ltr:text-left rtl:text-right"
+              className="text-text-primary focus-visible:ring-text-primary min-w-0 flex-1 cursor-default truncate rounded-xs text-sm focus-visible:ring-2 ltr:text-left rtl:text-right"
             >
               {memory.value}
             </p>

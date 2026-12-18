@@ -88,7 +88,7 @@ export function isSameTailRelation(prev: TailRelationProps, next: TailRelationPr
 
 /**
  * Comparator for the memoized message-row wrappers (Message / MessageContent /
- * MessageParts): identity-compare the scalar props, field-compare the message.
+ * MessageContent): identity-compare the scalar props, field-compare the message.
  * The child recursion lives in MultiMessage, so a bailed row never severs the
  * spine walk that delivers streaming updates to descendants.
  */

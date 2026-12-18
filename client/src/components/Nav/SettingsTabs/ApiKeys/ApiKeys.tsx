@@ -30,7 +30,7 @@ export default function ApiKeys() {
 
   return (
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <Label id="agent-api-keys-label" className="w-auto min-w-0">
+      <Label variant="row" id="agent-api-keys-label" className="w-auto min-w-0">
         {localize('com_ui_agent_api_keys')}
       </Label>
       <OGDialog open={open} onOpenChange={setOpen}>

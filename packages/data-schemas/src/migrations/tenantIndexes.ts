@@ -1,5 +1,5 @@
+import type { Connection, Schema } from 'mongoose';
 import type { IndexSpecification } from 'mongodb';
-import type { Connection } from 'mongoose';
 import conversationTagSchema from '~/schema/conversationTag';
 import skillSyncStatusSchema from '~/schema/skillSyncStatus';
 import agentCategorySchema from '~/schema/agentCategory';
@@ -17,7 +17,7 @@ import roleSchema from '~/schema/role';
 import fileSchema from '~/schema/file';
 import logger from '~/config/winston';
 
-const TENANT_SCHEMAS = {
+const TENANT_SCHEMAS: Record<string, Pick<Schema, 'indexes'>> = {
   users: userSchema,
   roles: roleSchema,
   agents: agentSchema,

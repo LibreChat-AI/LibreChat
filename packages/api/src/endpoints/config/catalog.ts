@@ -2,7 +2,7 @@ import { logger } from '@librechat/data-schemas';
 import { EModelEndpoint, getEnabledEndpoints } from 'librechat-data-provider';
 import type { TConfig, TEndpointsConfig } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
-import type { ServerRequest } from '~/types';
+import type { TurnCaller } from '~/agents/scope';
 import { getSafeErrorMetadata } from '~/utils/errors';
 
 type Entry = Partial<TConfig> & Record<string, unknown>;
@@ -29,8 +29,6 @@ export function createDefaultEndpointsLoader({
     const catalog: CatalogDeps['config'] = {
       [EModelEndpoint.openAI]: config[EModelEndpoint.openAI],
       [EModelEndpoint.agents]: config[EModelEndpoint.agents],
-      [EModelEndpoint.assistants]: config[EModelEndpoint.assistants],
-      [EModelEndpoint.azureAssistants]: config[EModelEndpoint.azureAssistants],
       [EModelEndpoint.azureOpenAI]: config[EModelEndpoint.azureOpenAI],
       [EModelEndpoint.google]: google,
       [EModelEndpoint.anthropic]: config[EModelEndpoint.anthropic],
@@ -49,9 +47,9 @@ export function createDefaultEndpointsLoader({
 }
 
 export async function loadChatEndpointConfig(
-  req: ServerRequest,
+  req: TurnCaller,
   endpoint: unknown,
-  load: (req: ServerRequest, name: string) => Promise<TEndpointsConfig>,
+  load: (req: TurnCaller, name: string) => Promise<TEndpointsConfig>,
 ): Promise<TEndpointsConfig | undefined> {
   if (typeof endpoint !== 'string' || !endpoint) {
     return;

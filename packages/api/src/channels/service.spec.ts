@@ -2,13 +2,7 @@ import express from 'express';
 import mongoose from 'mongoose';
 import request from 'supertest';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
-import {
-  createModels,
-  createMethods,
-  tenantStorage,
-  runAsSystem,
-  TransactionUnavailableError,
-} from '@librechat/data-schemas';
+import { createModels, createMethods, tenantStorage, runAsSystem } from '@librechat/data-schemas';
 import type { ChannelDependencies } from './service';
 import { acceptsChannelServiceToken, createChannelHandlers, publicChannel } from './service';
 
@@ -86,6 +80,13 @@ function activation(channelId: string) {
     });
 }
 
+it('rejects a Discord service credential on the Slack bundle route', async () => {
+  const response = await request(app)
+    .get('/service/slack/acme/channel')
+    .set('Authorization', 'Bearer ' + 'd'.repeat(40));
+  expect(response.status).toBe(401);
+});
+
 it('requires an adequately sized service secret and compares the complete bearer', () => {
   expect(acceptsChannelServiceToken(`Bearer ${serviceToken}`, serviceToken)).toBe(true);
   expect(acceptsChannelServiceToken(`Bearer ${serviceToken}extra`, serviceToken)).toBe(false);
@@ -140,6 +141,20 @@ it('keeps unsupported providers out of Slack service and setup endpoints', async
   await request(app).delete(`/ui/agent-test/channels/${id}`).expect(204);
   expect(await tenantStorage.run({ tenantId }, () => db.getAgentChannel(id))).toBeNull();
 });
+
+it.each([false, true])(
+  'generates the manifest under the deployment native-sessions setting (%s)',
+  async (nativeSessions) => {
+    deps.config = async () => ({ enabled: true, nativeSessions });
+    const id = await createChannel();
+    const { body } = await request(app).get(`/ui/agent-test/channels/${id}/manifest`).expect(200);
+    expect(Boolean(body.features.agent_view)).toBe(nativeSessions);
+    expect(body.oauth_config.scopes.bot.includes('assistant:write')).toBe(nativeSessions);
+    expect(body.settings.event_subscriptions.bot_events.includes('agent_session_stopped')).toBe(
+      nativeSessions,
+    );
+  },
+);
 
 it('rejects creator changes and unsupported credential modes before activation', async () => {
   await request(app)
@@ -356,7 +371,10 @@ it('uses one policy snapshot and supplies the verified webhook credentials only 
     signatureToleranceSeconds: 60,
     socketReconnectDelayMs: 100,
   });
-  expect(result.body.delivery).toEqual({ maxDeliveryParts: 1 });
+  expect(result.body.delivery).toEqual({
+    maxDeliveryParts: 1,
+    preview: { mode: 'auto', intervalMs: 1000 },
+  });
   expect(result.body.gateway).not.toHaveProperty('enabled');
 });
 
@@ -372,16 +390,9 @@ it('fails closed if an existing socket-mode channel is switched to webhook trans
   expect(JSON.stringify(result.body)).not.toContain('xoxb-');
 });
 
-it('returns an actionable transaction code without disclosing operational diagnostics', async () => {
+it('answers a storage failure without disclosing operational diagnostics', async () => {
   const write = jest.spyOn(deps.db, 'createAgentChannel');
   try {
-    write.mockRejectedValueOnce(new TransactionUnavailableError());
-    const unsupported = await request(app)
-      .post('/ui/agent-test/channels')
-      .send({ type: 'slack', credentialMode: 'shared' })
-      .expect(503);
-    expect(unsupported.body).toEqual({ error: 'transactions_unavailable' });
-    expect(deps.logError).not.toHaveBeenCalled();
     write.mockRejectedValueOnce(new Error('mongodb://private-host/secret'));
     const outage = await request(app)
       .post('/ui/agent-test/channels')
@@ -398,11 +409,11 @@ it('uses the same setup error contract for an authenticated service operation', 
   const id = await createChannel();
   await activation(id).expect(200);
   deps.config = async () => {
-    throw new TransactionUnavailableError();
+    throw new Error('mongodb://private-host/secret');
   };
   const result = await request(app)
     .get(`/service/slack/${tenantId}/${id}`)
     .set('Authorization', `Bearer ${serviceToken}`)
     .expect(503);
-  expect(result.body).toEqual({ error: 'transactions_unavailable' });
+  expect(result.body).toEqual({ error: 'channel_operation_failed' });
 });

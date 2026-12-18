@@ -447,7 +447,8 @@ test('the lockfile retains patched database, sanitizer, HTTP, XML, and matcher d
   const lock = JSON.parse(readFileSync(new URL('../package-lock.json', import.meta.url), 'utf8'));
   const { satisfies } = require('semver');
   const ranges = {
-    mongoose: '^8.24.10',
+    mongoose: '^9.13.3',
+    mongodb: '>=7.8.0',
     dompurify: '^3.5.0',
     '@opentelemetry/instrumentation-http': '>=0.222.0',
     hono: '^4.13.16',

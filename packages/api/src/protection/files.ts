@@ -4,7 +4,6 @@ import {
   documentParserMimeTypes,
   hasActivePiiFields,
   hasActivePiiPatterns,
-  isAssistantsEndpoint,
   isPermissiveMimeConfig,
 } from 'librechat-data-provider';
 import type { FileConfig, FileFilterField, FiltersConfig } from 'librechat-data-provider';
@@ -245,13 +244,6 @@ export function getBlockedUninspectableFileField(
   return null;
 }
 
-function isAgentContextUpload(input: {
-  readonly endpoint?: string;
-  readonly toolResource?: string;
-}): boolean {
-  return !isAssistantsEndpoint(input.endpoint) && input.toolResource === EToolResources.context;
-}
-
 /** Resolves upload-time transcript fail-close after accounting for downstream STT. */
 export function getBlockedUploadTranscriptField(input: {
   readonly filters?: FiltersConfig;
@@ -267,7 +259,11 @@ export function getBlockedUploadTranscriptField(input: {
   if (transcriptApplicable === false) {
     return null;
   }
-  if (transcriptApplicable === true && input.sttSupported && isAgentContextUpload(input)) {
+  if (
+    transcriptApplicable === true &&
+    input.sttSupported &&
+    input.toolResource === EToolResources.context
+  ) {
     return null;
   }
   return getBlockedUninspectableFileField(input.filters, ['transcript']);
@@ -298,7 +294,7 @@ interface UploadExtractedTextPlanInput {
 export function getUploadExtractedTextPlan(
   input: UploadExtractedTextPlanInput,
 ): UploadExtractedTextPlan | null {
-  if (!isAgentContextUpload(input)) {
+  if (input.toolResource !== EToolResources.context) {
     return null;
   }
   const checkType = input.fileConfig.checkType;
@@ -543,7 +539,10 @@ function getOpaqueFields(
     }
     return DERIVED_FILE_FIELDS;
   }
-  if (normalizedKey === 'document_url' && hasSubmittedPayload(value)) {
+  if (
+    (normalizedKey === 'document_url' || normalizedKey === 'file_url') &&
+    hasSubmittedPayload(value)
+  ) {
     return DERIVED_FILE_FIELDS;
   }
   if (normalizedKey === 'input_audio' && hasSubmittedPayload(value)) {

@@ -3,19 +3,36 @@ import {
   EModelEndpoint,
   EToolResources,
   mergeFileConfig,
+  isRetiredEndpoint,
   isExplicitMimeConfig,
   isOpenAILikeProvider,
   isKnownProviderIdentifier,
-  isAssistantsEndpoint,
   isResponsesApiUpload,
   getEndpointFileConfig,
   resolveUploadLLMDeliveryPath,
   isSpeechProviderConfigured,
   getCustomEndpointProvider,
 } from 'librechat-data-provider';
+import type { Response } from 'express';
 import type { ServerRequest } from '~/types';
 import { UnsupportedProviderAudioError } from './errors';
 import { getAudioFormat } from '~/files/encode/utils';
+
+/** Returns true after replying to a retired upload request. */
+export function rejectRetiredUpload(
+  res: Response,
+  metadata: { endpoint?: unknown; assistant_id?: unknown } | null | undefined,
+): boolean {
+  const endpoint = metadata?.endpoint;
+  if (
+    (typeof endpoint === 'string' && isRetiredEndpoint(endpoint)) ||
+    metadata?.assistant_id != null
+  ) {
+    res.status(410).json({ message: 'This upload endpoint has been retired' });
+    return true;
+  }
+  return false;
+}
 
 /** The subset of an agent record this module reads. */
 export interface UploadAgent {
@@ -74,11 +91,6 @@ export function resolveUploadAgent(
 /**
  * Agent uploads carry endpoint `agents`; the agent's own provider governs both the file
  * configuration used for validation and the delivery-path routing.
- *
- * An assistants upload has its own pipeline and never files anything against an agent, so
- * an `agent_id` on one names a record the request has no business reading: the agent
- * authorization gate does not run for assistants, and the provider it resolved would
- * still shape the validation errors the caller sees.
  */
 export async function resolveUploadEndpoint({
   req,
@@ -89,7 +101,7 @@ export async function resolveUploadEndpoint({
   metadata: UploadMetadata;
   getAgent: GetUploadAgent;
 }): Promise<string | undefined> {
-  if (!metadata.agent_id || isAssistantsEndpoint(metadata.endpoint)) {
+  if (!metadata.agent_id) {
     return metadata.endpoint;
   }
   const agent = await resolveUploadAgent(req, metadata.agent_id, getAgent);
@@ -144,7 +156,6 @@ export async function resolveEffectiveToolResource({
     path === 'provider' &&
     endpoint != null &&
     endpoint !== EModelEndpoint.agents &&
-    !isAssistantsEndpoint(endpoint) &&
     file.mimetype.startsWith('audio/') &&
     usesInputAudio &&
     !getAudioFormat(file.mimetype, file.originalname ?? '')

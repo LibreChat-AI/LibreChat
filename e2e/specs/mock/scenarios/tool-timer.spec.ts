@@ -20,15 +20,12 @@ test('a running tool includes hidden time before and after expansion @scenario:r
     .getByRole('button', { name: /^E2E Memory\b/ })
     .click();
   await page.keyboard.press('Escape');
-  /** `setFixedTime` hands every timer the page starts from then on to Playwright's clock, which
-   *  runs one per task and falls seconds behind once the stream's cache notifications queue up.
-   *  The palette is still closing here; a leave timer started after the install waits behind
-   *  them, and the invisible popover covers the transcript and takes the click meant for the
-   *  tool row. It unmounts when the leave ends, so wait for that on the page's own clock. */
+  /** The palette is still closing here, and until its leave ends the invisible popover covers
+   *  the transcript and takes the click meant for the tool row. */
   await expect(page.getByRole('dialog', { name: 'Attach and tools' })).toHaveCount(0);
-  const start = await page.evaluate(() => Date.now());
-  await page.clock.setFixedTime(start);
-  await sendMessage(page, `E2E_INTERRUPT_TOOL_REPLY:${label}`);
+  /** Every step below needs the slow call still running, and the run is stopped at the end, so
+   *  it is given far longer than the steps take rather than the fixture's default five seconds. */
+  await sendMessage(page, `E2E_INTERRUPT_TOOL_REPLY:${label} E2E_INTERRUPT_SLOW_MS:15000`);
 
   const view = messagesView(page);
   const card = view.getByTestId('activity-phase-card').last();
@@ -38,7 +35,14 @@ test('a running tool includes hidden time before and after expansion @scenario:r
   const row = card.locator(`[data-tool-call-id="call_interrupt_slow_${label}"]`);
   await expect(row).toHaveCount(0);
 
-  await page.clock.setFixedTime(start + 8_000);
+  /** `setFixedTime` hands every timer the page starts from then on to Playwright's clock, which
+   *  runs one per task and falls seconds behind once the stream's cache notifications queue up.
+   *  Installed before the send, it held back the live card's first paint by two to three
+   *  seconds, past a five-second call on a loaded runner. It goes in once the card is up:
+   *  the phase receipt was stamped on the page's own clock before the card rendered, so
+   *  `seen + 8s` is still at least eight seconds of time the row spent hidden. */
+  const seen = await page.evaluate(() => Date.now());
+  await page.clock.setFixedTime(seen + 8_000);
   await disclosure.click();
   const timer = row.getByTestId('stream-elapsed');
   await expect(timer).toHaveText(/^\d+s$/);
@@ -47,7 +51,7 @@ test('a running tool includes hidden time before and after expansion @scenario:r
 
   await disclosure.click();
   await expect(row).toHaveCount(0);
-  await page.clock.setFixedTime(start + 11_000);
+  await page.clock.setFixedTime(seen + 11_000);
   await disclosure.click();
   await expect(timer).toBeVisible();
   expect(Number.parseInt((await timer.innerText()).trim(), 10)).toBeGreaterThanOrEqual(before + 3);

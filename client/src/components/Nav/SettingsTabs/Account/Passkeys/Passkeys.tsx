@@ -192,7 +192,7 @@ function Passkeys() {
     <OGDialog open={isDialogOpen} onOpenChange={handleOpenChange}>
       <div className="flex items-center justify-between">
         <div className="flex items-center space-x-3">
-          <Label className="font-light">{localize('com_ui_passkeys')}</Label>
+          <Label variant="row">{localize('com_ui_passkeys')}</Label>
         </div>
         <OGDialogTrigger asChild>
           <Button variant="outline" aria-label={localize('com_ui_passkeys')}>

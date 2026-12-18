@@ -232,7 +232,7 @@ describe('SearchResults', () => {
     expect(item).toBeInTheDocument();
 
     fireEvent.click(item);
-    expect(mockNavigate).toHaveBeenCalledWith('/agents');
+    expect(mockNavigate).toHaveBeenCalledWith('/workspace/marketplace');
     expect(mockHandleSelectModel).not.toHaveBeenCalled();
   });
 

@@ -56,7 +56,7 @@ describe('resolveMCPImageInputMimeTypes', () => {
       expect(resolveMCPImageInputMimeTypes(req, 'My Gateway')).toEqual(['image/png']);
     });
 
-    it.each(['default', 'custom', 'agents', 'assistants', 'azureAssistants'])(
+    it.each(['default', 'custom', 'agents'])(
       'ignores direct queries for excluded endpoint key %s',
       (excluded) => {
         const req = reqWith({ endpoints: { [excluded]: { supportedMimeTypes: imageList } } });

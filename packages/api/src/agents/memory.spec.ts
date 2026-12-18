@@ -1,7 +1,13 @@
 import { Types } from 'mongoose';
 import { Run, Providers, GraphEvents } from '@librechat/agents';
 import { AIMessage, ToolMessage, HumanMessage } from '@librechat/agents/langchain/messages';
-import { Tools, MemoryScope, EModelEndpoint, AgentCapabilities } from 'librechat-data-provider';
+import {
+  Tools,
+  MemoryScope,
+  RetentionMode,
+  EModelEndpoint,
+  AgentCapabilities,
+} from 'librechat-data-provider';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { FiltersConfig } from 'librechat-data-provider';
 import type { RuntimeProviderName } from '@librechat/agents';
@@ -1069,6 +1075,58 @@ describe('buildInlineMemoryTool content filtering', () => {
   });
 });
 
+describe('buildInlineMemoryTool stored keys', () => {
+  const build = async (getFormattedMemories: jest.Mock) => {
+    const setMemory = jest.fn().mockResolvedValue({ ok: true });
+    const req = {
+      config: {
+        endpoints: { [EModelEndpoint.agents]: { capabilities: [AgentCapabilities.memory] } },
+        memory: { disabled: false },
+      },
+      user: { id: 'user-1', personalization: { memories: true } },
+    } as ServerRequest;
+    const memoryTool = await buildInlineMemoryTool({
+      toolName: 'set_memory',
+      req,
+      agent: { tools: [AgentCapabilities.memory] },
+      userId: 'user-1',
+      memoryMethods: { setMemory, deleteMemory: jest.fn(), getFormattedMemories },
+      getRoleByName: jest.fn(),
+    });
+    return { setMemory, memoryTool };
+  };
+
+  it('updates a stored key that predates the format rule without a token limit', async () => {
+    const getFormattedMemories = jest.fn().mockResolvedValue({
+      withKeys: '',
+      withoutKeys: '',
+      totalTokens: 4,
+      tokenCountsByKey: new Map([['work-info', 4]]),
+    });
+    const { setMemory, memoryTool } = await build(getFormattedMemories);
+
+    await memoryTool?.func({ key: 'preferences', value: 'Tea' });
+    expect(getFormattedMemories).not.toHaveBeenCalled();
+
+    await memoryTool?.func({ key: 'work-info', value: 'Works on backend' });
+    const refused = await memoryTool?.func({ key: 'home-info', value: 'Lives by the sea' });
+
+    expect(refused[0]).toContain('Invalid key "home-info"');
+    expect(setMemory.mock.calls.map(([{ key }]) => key)).toEqual(['preferences', 'work-info']);
+  });
+
+  it('reports a failed write, not an invalid key, when the stored keys could not be read', async () => {
+    const { setMemory, memoryTool } = await build(
+      jest
+        .fn()
+        .mockResolvedValue({ totalTokens: 0, tokenCountsByKey: new Map(), readFailed: true }),
+    );
+    const result = await memoryTool?.func({ key: 'work-info', value: 'Works on backend' });
+    expect(result[0]).toBe('Error setting memory for key "work-info"');
+    expect(setMemory).not.toHaveBeenCalled();
+  });
+});
+
 describe('buildInlineMemoryTool read failure', () => {
   it('refuses a limited write when current usage could not be read', async () => {
     const setMemory = jest.fn();
@@ -1781,5 +1839,124 @@ describe('selectMemoryWindow', () => {
     );
 
     expect(contents(window)).toEqual(['Status?', 'It finished.']);
+  });
+});
+
+describe('temporary turns never write memories', () => {
+  const piiFilters: FiltersConfig = {
+    memories: {
+      pii: {
+        fields: ['key'],
+        starterPatterns: [],
+        customPatterns: [{ id: 'private', label: 'private value', regex: 'SYNTHETIC-[0-9]+' }],
+      },
+    },
+  };
+
+  const createProcessor = (isTemporary: boolean) => {
+    const memoryMethods = {
+      setMemory: jest.fn(),
+      deleteMemory: jest.fn(),
+      getUserMemories: jest.fn().mockResolvedValue([]),
+      getFormattedMemories: jest.fn().mockResolvedValue({
+        withKeys: 'preferred_name: Synthetic',
+        withoutKeys: 'Synthetic',
+        totalTokens: 2,
+      }),
+    };
+    const result = createMemoryProcessor({
+      req: {},
+      res: { headersSent: false, write: jest.fn() } as unknown as Response,
+      userId: 'user-1',
+      messageId: 'message-1',
+      conversationId: 'conversation-1',
+      filters: piiFilters,
+      isTemporary,
+      memoryMethods,
+    });
+    return { result, memoryMethods };
+  };
+
+  const memoryRequest = ({
+    isTemporary,
+    retentionMode,
+  }: { isTemporary?: boolean; retentionMode?: RetentionMode } = {}) =>
+    ({
+      config: {
+        endpoints: { [EModelEndpoint.agents]: { capabilities: [AgentCapabilities.memory] } },
+        memory: { disabled: false },
+        ...(retentionMode != null && { interfaceConfig: { retentionMode } }),
+      },
+      user: { id: 'user-1', personalization: { memories: true } },
+      body: { isTemporary },
+    }) as ServerRequest;
+
+  const buildTool = (toolName: string, req: ServerRequest) => {
+    const memoryMethods = {
+      setMemory: jest.fn().mockResolvedValue({ ok: true }),
+      deleteMemory: jest.fn().mockResolvedValue({ ok: true }),
+      getFormattedMemories: jest.fn(),
+    };
+    const tool = buildInlineMemoryTool({
+      toolName,
+      req,
+      agent: { tools: [AgentCapabilities.memory] },
+      userId: 'user-1',
+      memoryMethods,
+      getRoleByName: jest.fn(),
+    });
+    return { tool, memoryMethods };
+  };
+
+  it('gives a temporary turn the memory context without a memory processor', async () => {
+    const { result, memoryMethods } = createProcessor(true);
+
+    await expect(result).resolves.toEqual(['Synthetic', undefined]);
+    expect(memoryMethods.getUserMemories).not.toHaveBeenCalled();
+    expect(Run.create).not.toHaveBeenCalled();
+  });
+
+  it('still creates the memory processor for a normal turn', async () => {
+    const { result, memoryMethods } = createProcessor(false);
+
+    const [context, processor] = await result;
+    expect(context).toBe('Synthetic');
+    expect(typeof processor).toBe('function');
+    expect(memoryMethods.getUserMemories).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['set_memory', 'a temporary chat', { isTemporary: true }],
+    ['delete_memory', 'a temporary chat', { isTemporary: true }],
+    ['set_memory', 'forced ephemeral retention', { retentionMode: RetentionMode.EPHEMERAL }],
+    ['delete_memory', 'forced ephemeral retention', { retentionMode: RetentionMode.EPHEMERAL }],
+  ])('refuses the inline %s tool in %s', async (toolName, _name, options) => {
+    const { tool, memoryMethods } = buildTool(toolName, memoryRequest(options));
+
+    await expect(tool).resolves.toBeNull();
+    expect(memoryMethods.setMemory).not.toHaveBeenCalled();
+    expect(memoryMethods.deleteMemory).not.toHaveBeenCalled();
+  });
+
+  it('writes through the inline set_memory tool on a normal turn', async () => {
+    const { tool, memoryMethods } = buildTool('set_memory', memoryRequest({ isTemporary: false }));
+    const memoryTool = await tool;
+
+    expect(memoryTool).not.toBeNull();
+    await memoryTool?.func({ key: 'preferences', value: 'Synthetic preference' });
+    expect(memoryMethods.setMemory).toHaveBeenCalledWith(
+      expect.objectContaining({ key: 'preferences', value: 'Synthetic preference' }),
+    );
+  });
+
+  it('deletes through the inline delete_memory tool on a normal turn', async () => {
+    const { tool, memoryMethods } = buildTool('delete_memory', memoryRequest());
+    const memoryTool = await tool;
+
+    expect(memoryTool).not.toBeNull();
+    await memoryTool?.func({ key: 'preferences' });
+    expect(memoryMethods.deleteMemory).toHaveBeenCalledWith(
+      expect.objectContaining({ key: 'preferences' }),
+    );
   });
 });

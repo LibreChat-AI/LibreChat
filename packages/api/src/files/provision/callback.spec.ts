@@ -10,6 +10,7 @@ import type { ServerRequest } from '~/types';
 import { createProvisionFilesCallback, createGeneratedFileQueue } from './callback';
 import { createFileProvisionRecovery, withFileProvisioning } from '../operations';
 import { mergeCodeFilesIntoContext } from '~/agents/codeFilesSession';
+import { getProjectFileOwner, markProjectFile } from '../rag/owner';
 import { prepareQueuedCodeFileContext } from '../code/queued';
 import { createSubagentCodeRouting } from '~/code/targets';
 
@@ -1475,6 +1476,33 @@ describe('createProvisionFilesCallback', () => {
     expect(addEmbeddedEntity).toHaveBeenCalledWith({ file_id: file.file_id, entityId: 'user-1' });
     expect(file.embedded).toBe(true);
     expect(agentToolContexts.get('agent-a')?.provisionState?.vectorDBFiles).toEqual([]);
+  });
+
+  it.each([
+    ['the person who added it', 'user-2', 'user-2'],
+    ['nobody else when the caller added it', 'user-1', undefined],
+  ])('embeds a project file for %s', async (_label, adder, entity_id) => {
+    const file = markProjectFile(makeFile({ user: adder }));
+    const { provisionFiles, provisionToVectorDB, agentToolContexts, addEmbeddedEntity } =
+      buildHarness({ contexts: [['agent-a', { provisionState: state([], [file]) }]] });
+
+    await provisionFiles(['file_search'], 'agent-a');
+
+    expect(provisionToVectorDB).toHaveBeenCalledWith(expect.objectContaining({ entity_id }));
+    expect(addEmbeddedEntity).toHaveBeenCalledWith({ file_id: file.file_id, entityId: adder });
+    const search = agentToolContexts.get('agent-a')?.tool_resources?.[EToolResources.file_search];
+    expect(search).not.toHaveProperty('file_ids');
+    expect(search?.files?.map(getProjectFileOwner)).toEqual([adder]);
+  });
+
+  it('embeds a file of somebody else for the caller when no project brought it in', async () => {
+    const { provisionFiles, provisionToVectorDB } = buildHarness({
+      contexts: [['agent-a', { provisionState: state([], [makeFile({ user: 'user-2' })]) }]],
+    });
+    await provisionFiles(['file_search'], 'agent-a');
+    expect(provisionToVectorDB).toHaveBeenCalledWith(
+      expect.objectContaining({ entity_id: undefined }),
+    );
   });
 
   it('treats a declined embedding as a failure rather than a result', async () => {

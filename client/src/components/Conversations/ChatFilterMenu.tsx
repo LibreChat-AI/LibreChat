@@ -871,8 +871,18 @@ const BookmarkFacet = () => {
  * Chats heading: which chats (active or archived), what orders them, and what they
  * must match. Each facet is a row carrying its current value, so the menu is read at
  * a glance and only the facet being changed expands.
+ *
+ * `field` draws the trigger as a bordered square for a search bar, like the Prompts
+ * filter, where the default is the quiet action that appears beside a section heading.
  */
-const ChatFilterMenu = () => {
+const ChatFilterMenu = ({
+  field = false,
+  status: showStatus = true,
+}: {
+  field?: boolean;
+  /** `false` where the page's own tabs choose between active and archived chats. */
+  status?: boolean;
+}) => {
   const localize = useLocalize();
   const menuId = useId();
   const zIndex = usePopoverZIndex();
@@ -881,7 +891,7 @@ const ChatFilterMenu = () => {
   const menuStore = Ariakit.useMenuStore({
     open: isOpen,
     setOpen: setIsOpen,
-    placement: 'bottom-end',
+    placement: field ? 'bottom-start' : 'bottom-end',
     focusLoop: true,
   });
   const handleMenuFocus = useCallback(
@@ -947,14 +957,20 @@ const ChatFilterMenu = () => {
       ? localize('com_ui_none')
       : localize('com_ui_active_count', { count: narrowingCount });
 
-  const totalCount = activeCount + facetCount;
+  /** Without its row the view is the tabs' to show and to keep, so it neither counts here nor
+   *  resets with the rest. */
+  const hiddenStatus = !showStatus && status !== 'active';
+  const totalCount = activeCount + facetCount - (hiddenStatus ? 1 : 0);
 
   /** The header's Reset undoes the whole menu, sort and view included; the one inside
    *  Filter clears only what that submenu owns. */
   const resetAll = useCallback(() => {
     resetFilters();
     resetAllFacets();
-  }, [resetAllFacets, resetFilters]);
+    if (hiddenStatus) {
+      setStatus(status);
+    }
+  }, [hiddenStatus, resetAllFacets, resetFilters, setStatus, status]);
 
   const triggerLabel =
     totalCount > 0
@@ -973,8 +989,14 @@ const ChatFilterMenu = () => {
             data-testid="chat-filter-menu"
             /** Matches the Projects heading's actions — it sits beside a section heading too. */
             className={cn(
-              buttonVariants({ variant: 'section-action', size: 'icon-xs' }),
-              'no-touch:opacity-0 no-touch:group-hover/section:opacity-100 no-touch:group-focus-within/section:opacity-100 no-touch:aria-expanded:opacity-100 relative shrink-0',
+              field
+                ? buttonVariants({ variant: 'outline-toggle', size: 'icon' })
+                : buttonVariants({ variant: 'section-action', size: 'icon-xs' }),
+              /** Active filters stay marked at rest, or the shortened list has no explanation. */
+              !field &&
+                totalCount === 0 &&
+                'no-touch:opacity-0 no-touch:group-hover/section:opacity-100 no-touch:group-focus-within/section:opacity-100 no-touch:aria-expanded:opacity-100',
+              'relative shrink-0',
               (isOpen || totalCount > 0) && 'bg-surface-active-alt text-text-primary',
             )}
           >
@@ -1024,27 +1046,29 @@ const ChatFilterMenu = () => {
           </Ariakit.MenuItem>
         </div>
 
-        <PropertyRow
-          icon={<MessagesSquare className="size-4" />}
-          label={localize('com_ui_show')}
-          value={statusOption ? localize(statusOption.label) : ''}
-          testId="chat-filter-show"
-        >
-          <Ariakit.MenuGroup>
-            <Ariakit.MenuGroupLabel className={groupLabelClassName}>
-              {localize('com_ui_show')}
-            </Ariakit.MenuGroupLabel>
-            {STATUS_OPTIONS.map((option) => (
-              <Choice
-                key={option.value}
-                label={localize(option.label)}
-                icon={option.icon}
-                checked={status === option.value}
-                onSelect={() => setStatus(option.value)}
-              />
-            ))}
-          </Ariakit.MenuGroup>
-        </PropertyRow>
+        {showStatus && (
+          <PropertyRow
+            icon={<MessagesSquare className="size-4" />}
+            label={localize('com_ui_show')}
+            value={statusOption ? localize(statusOption.label) : ''}
+            testId="chat-filter-show"
+          >
+            <Ariakit.MenuGroup>
+              <Ariakit.MenuGroupLabel className={groupLabelClassName}>
+                {localize('com_ui_show')}
+              </Ariakit.MenuGroupLabel>
+              {STATUS_OPTIONS.map((option) => (
+                <Choice
+                  key={option.value}
+                  label={localize(option.label)}
+                  icon={option.icon}
+                  checked={status === option.value}
+                  onSelect={() => setStatus(option.value)}
+                />
+              ))}
+            </Ariakit.MenuGroup>
+          </PropertyRow>
+        )}
 
         <PropertyRow
           icon={<ArrowUpDown className="size-4" />}

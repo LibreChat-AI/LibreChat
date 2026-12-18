@@ -1,4 +1,4 @@
-import { EModelEndpoint } from 'librechat-data-provider';
+import { EModelEndpoint, LocalStorageKeys } from 'librechat-data-provider';
 import type { TConversation } from 'librechat-data-provider';
 import buildDefaultConvo from '../buildDefaultConvo';
 import { getConvoSwitchLogic } from '../endpoints';
@@ -44,14 +44,14 @@ it.each([
 it.each([
   { endpoint: EModelEndpoint.openAI, modularChat: true, expected: true },
   { endpoint: EModelEndpoint.openAI, modularChat: false, expected: false },
-  { endpoint: EModelEndpoint.assistants, modularChat: true, expected: false },
+  { endpoint: 'assistants', modularChat: true, expected: false },
 ])(
   'respects existing endpoint-switch rules: $endpoint, modular=$modularChat',
   ({ endpoint, modularChat, expected }) => {
     const result = getConvoSwitchLogic({
       conversation: { conversationId: 'saved-chat', endpoint } as TConversation,
       newEndpoint: EModelEndpoint.agents,
-      endpointsConfig: { agents: { order: 0 }, openAI: { order: 1 }, assistants: { order: 2 } },
+      endpointsConfig: { agents: { order: 0 }, openAI: { order: 1 } },
       modularChat,
     });
     expect(result.isCurrentModular && result.isNewModular && result.shouldSwitch).toBe(expected);
@@ -74,6 +74,23 @@ describe('model identity during endpoint switches', () => {
     model: 'gpt-4o',
   } as TConversation;
   beforeEach(() => localStorage.clear());
+  it('ignores a remembered model missing from the custom endpoint catalog', () => {
+    const endpoint = 'Custom' as EModelEndpoint;
+    localStorage.setItem(LocalStorageKeys.LAST_MODEL, JSON.stringify({ [endpoint]: 'removed' }));
+    const next = buildDefaultConvo({
+      conversation: {
+        ...conversation,
+        conversationId: 'new',
+        endpoint,
+        endpointType: EModelEndpoint.custom,
+        model: undefined,
+      },
+      endpoint,
+      lastConversationSetup: null,
+      models: ['available'],
+    });
+    expect(next.model).toBe('available');
+  });
   it('clears an inherited model before destination discovery', () => {
     const { template } = getConvoSwitchLogic({
       conversation,

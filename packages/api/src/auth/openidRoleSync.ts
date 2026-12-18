@@ -5,10 +5,34 @@ import { logger, tenantStorage } from '@librechat/data-schemas';
 import type { RecordAuditEntry } from '~/admin/audit';
 import { recordSystemAuditEntry } from '~/admin/audit';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { hasOpenIDRoleAudience } from '~/utils/oidc';
 import { isEnabled } from '~/utils';
 
 /** Roles that always exist: a write to one never needs reading back. */
 const systemRoles = new Set<string>(Object.values(SystemRoles));
+
+export function getOpenIdAdminRoleOutcome({
+  kind,
+  source,
+  roles,
+  adminRole,
+}: {
+  kind: string;
+  source: object | null;
+  roles: unknown;
+  adminRole: string;
+}): boolean | undefined {
+  if (kind === 'access' && !source) {
+    return undefined;
+  }
+  let values: unknown[] = [];
+  if (Array.isArray(roles)) {
+    values = roles;
+  } else if (typeof roles === 'string') {
+    values = roles.split(/[\s,]+/).filter(Boolean);
+  }
+  return Boolean(roles && (roles === true || values.includes(adminRole)));
+}
 
 export type OpenIdRoleSyncClaimSource = 'access' | 'id' | 'userinfo';
 
@@ -37,6 +61,7 @@ type OpenIdRolesForOpenIdSyncInput = {
   options: OpenIdRoleSyncOptions;
   accessToken?: string;
   accessClaims?: unknown;
+  audience?: string;
   idToken?: string;
   claims?: unknown;
   userinfo?: unknown;
@@ -124,6 +149,7 @@ export async function getOpenIdRolesForOpenIdSync({
   options,
   accessToken,
   accessClaims,
+  audience,
   idToken,
   claims,
   userinfo,
@@ -142,6 +168,20 @@ export async function getOpenIdRolesForOpenIdSync({
     case 'userinfo':
       source = userinfo;
       break;
+  }
+
+  if (
+    options.claimSource === 'access' &&
+    source &&
+    !hasOpenIDRoleAudience(
+      source,
+      audience ? { OPENID_ROLE_TOKEN_AUDIENCE: audience } : process.env,
+    )
+  ) {
+    logger.warn(
+      '[openidRoleSync] Access token audience does not match the configured role audience; skipping role sync',
+    );
+    return;
   }
 
   if (!source || !options.claim) {

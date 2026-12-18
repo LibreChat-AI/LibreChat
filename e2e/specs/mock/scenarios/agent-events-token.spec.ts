@@ -53,6 +53,8 @@ async function hooks(request: APIRequestContext): Promise<FakeHook[]> {
 async function forgetHooks(request: APIRequestContext): Promise<void> {
   const response = await request.delete(`https://${GIT_HOST}/__hooks`, {
     ignoreHTTPSErrors: true,
+    // This fixture route only clears the array, so replaying it after a reset is safe.
+    maxRetries: 1,
   });
   await response.dispose();
 }

@@ -3,11 +3,14 @@ import {
   Constants,
   EModelEndpoint,
   isAgentsEndpoint,
+  isRetiredEndpoint,
   parseCompactConvo,
+  eModelEndpointSchema,
   isEphemeralAgentId,
   getEphemeralSender,
   appendAgentIdSuffix,
   resolveSpecArtifacts,
+  normalizeArtifactMode,
   encodeEphemeralAgentId,
   resolveMCPAppsPolicy,
   resolveSpecUserToggles,
@@ -32,6 +35,7 @@ import { getAgentInferencePolicy } from '~/agents/input';
 import { getCustomEndpointConfig } from '~/app/config';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { mapWithConcurrency } from '~/utils/promise';
+import { withoutDisabledCopy } from './load';
 
 const { mcp_all, mcp_delimiter } = Constants;
 
@@ -182,7 +186,12 @@ function parseAddedConversation({
 }): ModelSpecParsedBody | null {
   /** Only a custom endpoint has no schema of its own, and the pane is sent as
    *  stored, without the `endpointType` the client derives for the primary. */
-  const endpointType = conversation.endpointType ?? EModelEndpoint.custom;
+  if (isRetiredEndpoint(endpoint) || isRetiredEndpoint(conversation.endpointType)) return null;
+  const parsedType = eModelEndpointSchema.safeParse(
+    conversation.endpointType ?? EModelEndpoint.custom,
+  );
+  if (!parsedType.success) return null;
+  const endpointType = parsedType.data;
   const { customParams } = getAgentInferencePolicy(endpoint, appConfig);
   const defaultParamsEndpoint = customParams?.defaultParamsEndpoint;
   try {
@@ -245,6 +254,7 @@ export async function loadAddedAgent(
     if (!agent) {
       agent = await deps.getAgent({ id: conversation.agent_id });
     }
+    agent = withoutDisabledCopy(agent);
     if (!agent) {
       logger.warn(`[loadAddedAgent] Agent ${conversation.agent_id} not found`);
       return null;
@@ -344,7 +354,9 @@ export async function loadAddedAgent(
     };
     applyModelSpecSkills(result, modelSpec, ephemeralAgent?.skills);
     applyModelSpecSubagents(result, modelSpec);
-    const mirroredArtifacts = resolveSpecArtifacts(ephemeralAgent?.artifacts, modelSpec?.artifacts);
+    const mirroredArtifacts = normalizeArtifactMode(
+      resolveSpecArtifacts(ephemeralAgent?.artifacts, modelSpec?.artifacts),
+    );
     if (mirroredArtifacts != null) {
       result.artifacts = mirroredArtifacts;
     }
@@ -421,7 +433,9 @@ export async function loadAddedAgent(
     tools,
   };
 
-  const artifacts = resolveSpecArtifacts(ephemeralAgent?.artifacts, modelSpec?.artifacts);
+  const artifacts = normalizeArtifactMode(
+    resolveSpecArtifacts(ephemeralAgent?.artifacts, modelSpec?.artifacts),
+  );
   if (artifacts != null) {
     result.artifacts = artifacts;
   }

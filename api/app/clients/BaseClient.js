@@ -25,6 +25,7 @@ const {
   withoutUnsentFiles,
   isModelBoundAttachmentFile,
   isToolOwnedAttachment,
+  partitionRequestAttachments,
   withBalanceReservations,
   findCheckpointSummaryPart,
   getSummaryPartText,
@@ -37,6 +38,7 @@ const {
   saveTurnMessageAfterConversation,
   savePrivateTextMessage,
   getTurnSaveMetadata,
+  withInputModel,
   stampPrivateTextMessage,
   deferPrivateTextStart,
   requirePrivateTextPersistence,
@@ -49,6 +51,7 @@ const {
   orderHistory,
   selectReusedUserMessage,
   stampMessageTrigger,
+  readChatTurnState,
 } = require('@librechat/api');
 const {
   Constants,
@@ -505,6 +508,7 @@ class BaseClient {
   }
 
   createUserMessage({ messageId, parentMessageId, conversationId, text, createdAt }) {
+    const { projection } = readChatTurnState(this.options?.req);
     return stampMessageTrigger(this.options?.req, {
       messageId,
       parentMessageId,
@@ -513,9 +517,7 @@ class BaseClient {
       text,
       ...(createdAt != null && { createdAt }),
       isCreatedByUser: true,
-      ...(this.options?.req?._agentEventTriggerProjection != null && {
-        subagentTriggerProjection: this.options.req._agentEventTriggerProjection,
-      }),
+      ...(projection != null && { subagentTriggerProjection: projection }),
     });
   }
 
@@ -1354,6 +1356,7 @@ class BaseClient {
       throw new Error('User mismatch.');
     }
 
+    const row = withInputModel(message, this.getResponseModel());
     const hasAddedConvo = options?.req?.body?.addedConvo != null;
     const req = options?.req;
     if (needsRetentionConversation(req)) {
@@ -1374,7 +1377,7 @@ class BaseClient {
           req,
           context,
           {
-            ...message,
+            ...row,
             endpoint: options.endpoint,
             unfinished: false,
             user,
@@ -1895,7 +1898,13 @@ class BaseClient {
     const attachmentsProcessed =
       this.options.attachments && !(this.options.attachments instanceof Promise);
     if (attachmentsProcessed) {
-      for (const attachment of this.options.attachments) {
+      /* A file the code environment primes again keeps its context in the message that carries
+       * it; only files this request names move to the current message. */
+      const { named } = partitionRequestAttachments(
+        this.options.attachments,
+        this.options.currentRequestAttachments,
+      );
+      for (const attachment of named) {
         if (attachment?.file_id) {
           contextSeen.add(attachment.file_id);
         }

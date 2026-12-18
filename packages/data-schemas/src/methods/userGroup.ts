@@ -1,7 +1,13 @@
 import { Types } from 'mongoose';
 import { CacheKeys, PrincipalType, SystemRoles } from 'librechat-data-provider';
+import type {
+  Model,
+  ClientSession,
+  QueryFilter,
+  QueryOptions,
+  UpdateWithAggregationPipeline,
+} from 'mongoose';
 import type { TPrincipalSearchResult } from 'librechat-data-provider';
-import type { Model, ClientSession, FilterQuery } from 'mongoose';
 import type { CacheStore, IGroup, IRole, IUser } from '~/types';
 import {
   scoreSearchMatch,
@@ -40,12 +46,14 @@ const DEFAULT_STALE_EVICTION_DELAY_MS = 3000;
 const isCachedGroupId = (value: unknown): value is string =>
   typeof value === 'string' && isValidObjectIdString(value);
 
-const TENANTLESS_GROUP_FILTER: FilterQuery<IGroup> = {
+const TENANTLESS_GROUP_FILTER: QueryFilter<IGroup> = {
   $or: [{ tenantId: { $exists: false } }, { tenantId: { $in: [null, ''] } }],
 };
 
+type GroupUpdate = Record<string, unknown> | UpdateWithAggregationPipeline;
+
 /** Extracts member ids referenced by a group update; indeterminate when they cannot be enumerated. */
-function collectMemberIdsFromGroupUpdate(update: Record<string, unknown>): {
+function collectMemberIdsFromGroupUpdate(update: GroupUpdate): {
   memberIds: string[];
   indeterminate: boolean;
 } {
@@ -164,7 +172,7 @@ export function createUserGroupMethods(
   ) => Promise<IGroup | null>;
   bulkUpdateGroups: (
     filter: Record<string, unknown>,
-    update: Record<string, unknown>,
+    update: GroupUpdate,
     options?: { session?: ClientSession },
   ) => Promise<import('mongoose').UpdateWriteOpResult>;
   getUserPrincipals: (
@@ -621,19 +629,19 @@ export function createUserGroupMethods(
   ): Promise<IGroup | null> {
     const Group = mongoose.models.Group as Model<IGroup>;
     const options = {
-      new: true,
+      returnDocument: 'after',
       upsert: true,
       ...(session ? { session } : {}),
-    };
+    } satisfies QueryOptions;
 
     if (updateData.memberIds === undefined) {
       return await Group.findOneAndUpdate({ idOnTheSource, source }, { $set: updateData }, options);
     }
-    /** Atomic pre-image (`new: false`) so members added concurrently before the $set are invalidated too. */
+    /** Atomic pre-image (`returnDocument: 'before'`) so members added concurrently before the $set are invalidated too. */
     const previous = await Group.findOneAndUpdate(
       { idOnTheSource, source },
       { $set: updateData },
-      { ...options, new: false },
+      { ...options, returnDocument: 'before' },
     ).lean<IGroup>();
     await runAfterTransaction(session, () =>
       invalidateMemberGroupsCache([
@@ -662,7 +670,10 @@ export function createUserGroupMethods(
     const User = mongoose.models.User as Model<IUser>;
     const Group = mongoose.models.Group as Model<IGroup>;
 
-    const options = { new: true, ...(session ? { session } : {}) };
+    const options = {
+      returnDocument: 'after',
+      ...(session ? { session } : {}),
+    } satisfies QueryOptions;
 
     const user = await User.findById(userId, 'idOnTheSource', options).lean<{
       idOnTheSource?: string;
@@ -748,7 +759,10 @@ export function createUserGroupMethods(
     const User = mongoose.models.User as Model<IUser>;
     const Group = mongoose.models.Group as Model<IGroup>;
 
-    const options = { new: true, ...(session ? { session } : {}) };
+    const options = {
+      returnDocument: 'after',
+      ...(session ? { session } : {}),
+    } satisfies QueryOptions;
 
     const user = await User.findById(userId, 'idOnTheSource email', options).lean<{
       idOnTheSource?: string;
@@ -1163,7 +1177,7 @@ export function createUserGroupMethods(
     const previous = await Group.findOneAndUpdate(
       { _id: groupId, $or: entries.map(([key, value]) => ({ [key]: { $ne: value } })) },
       { $set: data },
-      { new: false },
+      { returnDocument: 'before' },
     ).lean<IGroup>();
     if (!previous) {
       return unchanged();
@@ -1181,17 +1195,20 @@ export function createUserGroupMethods(
     session?: ClientSession,
   ): Promise<IGroup | null> {
     const Group = mongoose.models.Group as Model<IGroup>;
-    const options = { new: true, ...(session ? { session } : {}) };
+    const options = {
+      returnDocument: 'after',
+      ...(session ? { session } : {}),
+    } satisfies QueryOptions;
     if (data.memberIds === undefined) {
       return Group.findByIdAndUpdate(groupId, { $set: data }, options).lean<IGroup>();
     }
-    /** Atomic pre-image (`new: false`) so members added concurrently before the $set are invalidated too. */
+    /** Atomic pre-image (`returnDocument: 'before'`) so members added concurrently before the $set are invalidated too. */
     const previous = await Group.findByIdAndUpdate(
       groupId,
       { $set: data },
       {
         ...options,
-        new: false,
+        returnDocument: 'before',
       },
     ).lean<IGroup>();
     const nextMemberIds = Array.isArray(data.memberIds)
@@ -1214,11 +1231,15 @@ export function createUserGroupMethods(
    */
   async function bulkUpdateGroups(
     filter: Record<string, unknown>,
-    update: Record<string, unknown>,
+    update: GroupUpdate,
     options?: { session?: ClientSession },
   ): Promise<import('mongoose').UpdateWriteOpResult> {
     const Group = mongoose.models.Group as Model<IGroup>;
-    const result = await Group.updateMany(filter, update, options || {});
+    const result = await Group.updateMany(
+      filter,
+      update,
+      Array.isArray(update) ? { ...options, updatePipeline: true } : options,
+    );
     if (result.modifiedCount === 0 && result.upsertedCount === 0) {
       return result;
     }
@@ -1234,8 +1255,8 @@ export function createUserGroupMethods(
   function buildGroupQuery(filter: {
     source?: 'local' | 'entra';
     search?: string;
-  }): FilterQuery<IGroup> {
-    const query: FilterQuery<IGroup> = {};
+  }): QueryFilter<IGroup> {
+    const query: QueryFilter<IGroup> = {};
     if (filter.source) {
       query.source = filter.source;
     }
@@ -1316,7 +1337,10 @@ export function createUserGroupMethods(
     session?: ClientSession,
   ): Promise<{ group: IGroup | null; changed: boolean }> {
     const Group = mongoose.models.Group as Model<IGroup>;
-    const options = { new: true, ...(session ? { session } : {}) };
+    const options = {
+      returnDocument: 'after',
+      ...(session ? { session } : {}),
+    } satisfies QueryOptions;
     const changedGroup = await Group.findOneAndUpdate(
       { _id: groupId, memberIds: memberId },
       { $pull: { memberIds: memberId } },

@@ -26,10 +26,12 @@ export enum FileContext {
   avatar = 'avatar',
   unknown = 'unknown',
   agents = 'agents',
+  /** Stored file context; no new uploads use it. */
   assistants = 'assistants',
   execute_code = 'execute_code',
   execute_code_snapshot = 'execute_code_snapshot',
   image_generation = 'image_generation',
+  /** Stored file context; no new output uses it. */
   assistants_output = 'assistants_output',
   message_attachment = 'message_attachment',
   run_artifact = 'run_artifact',
@@ -110,6 +112,7 @@ export type FileConfig = {
   };
   text?: {
     supportedMimeTypes?: RegexLike[];
+    allowWindows1252Fallback?: boolean;
   };
   stt?: {
     supportedMimeTypes?: RegexLike[];
@@ -154,6 +157,7 @@ export type FileConfigInput = {
   };
   text?: {
     supportedMimeTypes?: string[];
+    allowWindows1252Fallback?: boolean;
   };
   stt?: {
     supportedMimeTypes?: string[];
@@ -443,7 +447,6 @@ export type BatchFile = {
 export type DeleteFilesBody = {
   files: BatchFile[];
   agent_id?: string;
-  assistant_id?: string;
   tool_resource?: EToolResources;
 };
 

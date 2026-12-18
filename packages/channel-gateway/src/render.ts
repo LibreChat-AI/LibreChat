@@ -650,7 +650,7 @@ export function accountingPriceDescription(accounting?: ResponseAccounting): str
     validAmount(accounting.amount) &&
     validBasis(accounting.basis)
   ) {
-    return `$${accounting.amount} USD (${accounting.basis?.replaceAll('_', ' ')})`;
+    return `$${accounting.amount}`;
   }
   return 'Cost unavailable';
 }
@@ -759,9 +759,9 @@ function threadDetails(run: ChannelRunView): string[] {
   let price = 'cost unavailable';
   if (validCoverage(cost.coverage, cost.coveredRuns, summary) && validBasis(cost.basis)) {
     if (cost.coverage === 'complete' && validAmount(cost.value)) {
-      price = `$${cost.value} USD (${cost.basis?.replaceAll('_', ' ')})`;
+      price = `$${cost.value}`;
     } else if (cost.coverage === 'partial' && validAmount(cost.knownValue)) {
-      price = `known $${cost.knownValue} USD (${cost.basis?.replaceAll('_', ' ')}; partial ${cost.coveredRuns}/${summary.expectedRuns} runs)`;
+      price = `at least $${cost.knownValue} (${cost.coveredRuns} of ${summary.expectedRuns} runs priced)`;
     }
   }
   parts.push(price);
@@ -780,7 +780,7 @@ function threadDetails(run: ChannelRunView): string[] {
     (elapsed.knownValue ?? -1) >= 0
   ) {
     parts.push(
-      `known ${((elapsed.knownValue ?? 0) / 1000).toFixed(1)}s processing (partial ${elapsed.coveredRuns}/${summary.expectedRuns})`,
+      `at least ${((elapsed.knownValue ?? 0) / 1000).toFixed(1)}s processing (${elapsed.coveredRuns} of ${summary.expectedRuns} runs timed)`,
     );
   } else {
     parts.push('time unavailable');
@@ -798,7 +798,7 @@ function threadDetails(run: ChannelRunView): string[] {
     validUsage(tokens.knownValue)
   ) {
     parts.push(
-      `known ${tokens.knownValue?.totalTokens} tokens (partial ${tokens.coveredRuns}/${summary.expectedRuns})`,
+      `at least ${tokens.knownValue?.totalTokens} tokens (${tokens.coveredRuns} of ${summary.expectedRuns} runs counted)`,
     );
   } else {
     parts.push('tokens unavailable');

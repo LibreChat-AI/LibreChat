@@ -80,7 +80,7 @@ describe('FileSearch', () => {
         <FileSearch agent_id="agent-1" />
       </Wrapper>,
     );
-    expect(screen.getByText('com_assistants_file_search')).toBeInTheDocument();
+    expect(screen.getByText('com_ui_tool_name_file_search')).toBeInTheDocument();
   });
 
   it('returns null when file config is disabled for provider', () => {
@@ -145,6 +145,6 @@ describe('FileSearch', () => {
         <FileSearch agent_id="agent-1" />
       </Wrapper>,
     );
-    expect(screen.getByText('com_assistants_file_search')).toBeInTheDocument();
+    expect(screen.getByText('com_ui_tool_name_file_search')).toBeInTheDocument();
   });
 });

@@ -35,11 +35,20 @@ export const SystemCapabilities = {
   MANAGE_PROMPTS: 'manage:prompts',
   READ_SKILLS: 'read:skills',
   MANAGE_SKILLS: 'manage:skills',
+  /**
+   * Lists, archives and deletes any artifact of the library and manages who it is shared
+   * with. It does not open content: that always needs a grant on the artifact itself.
+   */
+  MANAGE_ARTIFACTS: 'manage:artifacts',
+  /**
+   * Reaches a chat project's record and life cycle: who owns it, who it is shared with, handing
+   * it over and deleting it. It never opens instructions, files or chats, and never changes who
+   * has access, so a holder cannot let themselves in.
+   */
+  MANAGE_PROJECTS: 'manage:projects',
   READ_SHARED_LINKS: 'read:sharedlinks',
   MANAGE_SHARED_LINKS: 'manage:sharedlinks',
   /** Reserved — not yet enforced by any middleware. */
-  READ_ASSISTANTS: 'read:assistants',
-  MANAGE_ASSISTANTS: 'manage:assistants',
   /**
    * Required to list, view, and CSV-export the SystemGrant audit log. Append-only
    * by design, so there is no MANAGE counterpart — modifying historical entries
@@ -54,6 +63,11 @@ export const SystemCapabilities = {
    */
   READ_EVENTS: 'read:events',
   MANAGE_EVENTS: 'manage:events',
+  /**
+   * Moderating Marketplace v2: approving, rejecting, promoting and taking down listings, and
+   * managing any listing's sharing. Granted per tenant in the capability editor.
+   */
+  MANAGE_MARKETPLACE: 'manage:marketplace',
 } as const;
 
 /** Base capabilities derived from the SystemCapabilities constant. */
@@ -103,7 +117,6 @@ export const CapabilityImplications: Partial<Record<BaseSystemCapability, BaseSy
     [SystemCapabilities.MANAGE_PROMPTS]: [SystemCapabilities.READ_PROMPTS],
     [SystemCapabilities.MANAGE_SKILLS]: [SystemCapabilities.READ_SKILLS],
     [SystemCapabilities.MANAGE_SHARED_LINKS]: [SystemCapabilities.READ_SHARED_LINKS],
-    [SystemCapabilities.MANAGE_ASSISTANTS]: [SystemCapabilities.READ_ASSISTANTS],
     [SystemCapabilities.MANAGE_EVENTS]: [SystemCapabilities.READ_EVENTS],
   };
 
@@ -119,7 +132,7 @@ const assignCapPattern = /^assign:configs:(?:user|group|role)$/;
  * Runtime validator for the full `SystemCapability` union:
  * base capabilities, section-level config capabilities, and config assignment capabilities.
  */
-export function isValidCapability(value: string): boolean {
+export function isValidCapability(value: string): value is SystemCapability {
   return (
     baseCapabilitySet.has(value) || sectionCapPattern.test(value) || assignCapPattern.test(value)
   );
@@ -193,9 +206,12 @@ export const ResourceCapabilityMap: Record<ResourceType, SystemCapability> = {
   [ResourceType.MCPSERVER]: SystemCapabilities.MANAGE_MCP_SERVERS,
   [ResourceType.REMOTE_AGENT]: SystemCapabilities.MANAGE_AGENTS,
   [ResourceType.SKILL]: SystemCapabilities.MANAGE_SKILLS,
+  [ResourceType.ARTIFACT]: SystemCapabilities.MANAGE_ARTIFACTS,
+  [ResourceType.PROJECT]: SystemCapabilities.MANAGE_PROJECTS,
   [ResourceType.SHARED_LINK]: SystemCapabilities.MANAGE_SHARED_LINKS,
   [ResourceType.SLACK_BOT]: SystemCapabilities.MANAGE_AGENTS,
   [ResourceType.EVENT_CONNECTION]: SystemCapabilities.MANAGE_EVENTS,
+  [ResourceType.LISTING]: SystemCapabilities.MANAGE_MARKETPLACE,
 };
 
 /**
@@ -263,12 +279,13 @@ export const CAPABILITY_CATEGORIES: CapabilityCategory[] = [
       SystemCapabilities.READ_PROMPTS,
       SystemCapabilities.MANAGE_SKILLS,
       SystemCapabilities.READ_SKILLS,
-      SystemCapabilities.MANAGE_ASSISTANTS,
-      SystemCapabilities.READ_ASSISTANTS,
+      SystemCapabilities.MANAGE_ARTIFACTS,
+      SystemCapabilities.MANAGE_PROJECTS,
       SystemCapabilities.MANAGE_MCP_SERVERS,
       SystemCapabilities.MANAGE_CODE_ENVIRONMENTS,
       SystemCapabilities.MANAGE_SHARED_LINKS,
       SystemCapabilities.READ_SHARED_LINKS,
+      SystemCapabilities.MANAGE_MARKETPLACE,
     ],
   },
   {

@@ -1,7 +1,8 @@
 import mongoose from 'mongoose';
 import { randomUUID } from 'node:crypto';
 import { logger } from '@librechat/data-schemas';
-import type { TCheckpointerConfig, MCPOptions } from 'librechat-data-provider';
+import { FileSources, getCodeEnvRefs } from 'librechat-data-provider';
+import type { TCheckpointerConfig, TFileConfig, MCPOptions, TFile } from 'librechat-data-provider';
 import type { AllMethods, IMongoFile } from '@librechat/data-schemas';
 import type {
   OAuthAclSubject,
@@ -14,6 +15,7 @@ import {
   cleanupDeletedMCPServerOAuthUsers,
   prepareMCPServerOAuthDeletion,
 } from '../mcp/oauth/cleanup';
+import { assertRetainedFileCleanup, assertVectorOwnership } from '../files/eligibility';
 
 type ErasureMethods = Pick<
   AllMethods,
@@ -30,12 +32,14 @@ type ErasureMethods = Pick<
   | 'deleteFiles'
   | 'deleteToolCalls'
   | 'deleteUserAgents'
+  | 'deleteLegacyAssistants'
+  | 'deleteHandoffs'
   | 'deleteAllAgentApiKeys'
-  | 'deleteAssistants'
   | 'deleteConversationTags'
   | 'deleteAllUserMemories'
   | 'deleteUserPrompts'
   | 'deleteUserSkills'
+  | 'deleteUserArtifacts'
   | 'findUserErasableMCPServers'
   | 'deleteMCPServersWithAcl'
   | 'findMCPServerOAuthTokenUserIds'
@@ -66,6 +70,11 @@ export interface UserErasureDeps extends ErasureMethods {
   deleteSharedLinks: (userId: string) => Promise<unknown>;
   /** Removes the user's event subscriptions, and with them the grants they hold. */
   deleteSubscriptions: (userId: string) => Promise<unknown>;
+  /**
+   * Withdraws the event connections made with the user's own token, shared or not. Connections
+   * that belong to the tenant, such as app installations, stay.
+   */
+  withdrawTokenConnections: (userId: string) => Promise<unknown>;
   /** Removes stored file objects (local disk, S3, Firebase, vector store) before their metadata. */
   deleteStoredFiles: (files: IMongoFile[]) => Promise<Required<FileDeletionOutcome>>;
   /** Runtime cleanup for a removed MCP server; each hook is best effort. */
@@ -78,6 +87,9 @@ export interface UserErasureDeps extends ErasureMethods {
   mcpOAuth?: MCPOAuthErasureHooks;
   /** Runs once the user's sessions are revoked, before the rest of the cascade can fail. */
   onSessionsDeleted?: () => void;
+  eraseOwnerListings?: (userId: string, attempts?: number) => Promise<unknown>;
+  /** Marketplace install rows of the user, with their listings' install counts. */
+  deleteUserInstalls?: (userId: string) => Promise<unknown>;
 }
 
 /** The stored-file fields deletion reads, without the document members of the persisted model. */
@@ -89,6 +101,9 @@ export interface ErasureFile {
   type: string;
   bytes: number;
   embedded?: boolean;
+  embeddingOwnersComplete?: boolean;
+  embeddingOwnersTrackedAt?: Date | string;
+  metadata?: TFile['metadata'];
   temp_file_id?: string;
 }
 
@@ -143,15 +158,22 @@ interface ErasureCascade<File extends { file_id: string }> {
   deleteAllUserMemories: DeleteUserRecords;
   deleteSharedLinks: DeleteUserRecords;
   deleteUserAgents: DeleteUserRecords;
-  deleteAssistants(filter: UserFilter): Promise<unknown>;
+  deleteLegacyAssistants: DeleteUserRecords;
+  deleteHandoffs: DeleteUserRecords;
+  /** Marketplace listings the user owns are removed and their reports deleted; installs keep working. */
+  eraseOwnerListings?: (userId: string, attempts?: number) => Promise<unknown>;
+  /** Marketplace install rows of the user, with their listings' install counts. */
+  deleteUserInstalls?: DeleteUserRecords;
   deleteUserPrompts: DeleteUserRecords;
   deleteUserSkills: DeleteUserRecords;
+  deleteUserArtifacts: DeleteUserRecords;
   deleteActions(filter: UserFilter): Promise<unknown>;
   deleteTokens(filter: { userId: string }): Promise<unknown>;
   /** `tenantId` evicts the member's tenant-scoped group cache key outside its tenant context. */
   removeUserFromAllGroups(userId: string, tenantId?: string): Promise<unknown>;
   deleteSchedulesByUser: DeleteUserRecords;
   deleteSubscriptions: DeleteUserRecords;
+  withdrawTokenConnections: DeleteUserRecords;
   onSessionsDeleted?: () => void;
   openCheckpointDeletion: OpenCheckpointDeletion;
   findUserErasableMCPServers(userId: string): Promise<{ id: string; serverName: string }[]>;
@@ -194,6 +216,10 @@ export interface UserErasureParams {
   userId: string;
   tenantId?: string;
   checkpointer?: TCheckpointerConfig;
+  reportRecountAttempts?: number;
+  /** Whether the caller’s stored-file adapter has vector cleanup configured. */
+  ragEnabled?: boolean;
+  fileConfig?: Pick<TFileConfig, 'retainedFileCleanup' | 'vectorOwnershipTrackingStart'>;
   /** UUID owned by this deletion attempt, distinct from the Mongo ownership timestamp. */
   deletionAttemptId?: string;
   /** Operator option to keep the transaction ledger; account self-deletion always erases it. */
@@ -436,12 +462,70 @@ export async function eraseUserData(
   });
 }
 
-async function runErasure<File extends { file_id: string }>(
+type ErasureSnapshot = Pick<
+  ErasureFile,
+  | 'file_id'
+  | 'source'
+  | 'embedded'
+  | 'embeddingOwnersComplete'
+  | 'embeddingOwnersTrackedAt'
+  | 'metadata'
+> & { _id?: { toString(): string }; tenantId?: string | null };
+
+function preflightFiles(
+  userId: string,
+  files: ErasureSnapshot[],
+  { fileConfig: config, ragEnabled }: UserErasureParams,
+): void {
+  const blocked: Array<{
+    recordId?: string;
+    fileId: string;
+    tenantId: string | null;
+    reason: string;
+  }> = [];
+  for (const file of files) {
+    if (file.source === FileSources.text) continue;
+    try {
+      assertRetainedFileCleanup(
+        file.embedded,
+        getCodeEnvRefs(file.metadata).length > 0,
+        config?.retainedFileCleanup,
+      );
+      if (file.embedded === true) {
+        if (!ragEnabled) throw new Error('RAG API is not configured');
+        assertVectorOwnership(file, config?.vectorOwnershipTrackingStart);
+      }
+    } catch (error) {
+      if (!(error instanceof Error)) throw error;
+      blocked.push({
+        recordId: file._id?.toString(),
+        fileId: file.file_id,
+        tenantId: file.tenantId ?? null,
+        reason: error.message,
+      });
+    }
+  }
+  if (blocked.length > 0) {
+    logger.warn('[eraseAccountData] Stored file cleanup blocked before erasure', {
+      userId,
+      blocked,
+    });
+    throw new Error('Stored file deletion preflight failed');
+  }
+}
+
+async function runErasure<File extends ErasureSnapshot>(
   params: UserErasureParams,
   deps: ErasureCascade<File>,
   ownership: ErasureOwnership,
 ): Promise<void> {
   const { userId, tenantId, checkpointer, keepTransactions = false } = params;
+
+  const files =
+    (await deps.getFiles({ user: userId }, undefined, undefined, undefined, {
+      includeTrashed: true,
+    })) ?? [];
+  preflightFiles(userId, files, params);
 
   const checkpointDeletion = await deps.openCheckpointDeletion(
     userId,
@@ -463,16 +547,13 @@ async function runErasure<File extends { file_id: string }>(
   await deps.deleteUserChatProjects(userId);
   await deps.deleteMessages({ user: userId });
   await ownership.deleteQueuedTurnsForUser(userId);
-  /** Before user keys: provider-stored files need the user's own assistants credentials. */
-  const files = await deps.getFiles({ user: userId }, undefined, undefined, undefined, {
-    includeTrashed: true,
-  });
-  const outcome = await deps.deleteStoredFiles(files ?? []);
+  /** Before user keys: provider-stored files need the user's archive storage credentials. */
+  const outcome = await deps.deleteStoredFiles(files);
   const deleted = new Set(outcome.deletedFileIds);
-  if (outcome.failedFileIds.length > 0 || files?.some((file) => !deleted.has(file.file_id))) {
+  if (outcome.failedFileIds.length > 0 || files.some((file) => !deleted.has(file.file_id))) {
     throw new Error('Stored file deletion incomplete');
   }
-  await deps.deleteFiles([...deleted], undefined, { files: files ?? [], userId });
+  await deps.deleteFiles([...deleted], undefined, { files, userId });
   if (
     (await deps.getFiles({ user: userId }, undefined, { _id: 1 }, 1, { includeTrashed: true }))
       ?.length
@@ -500,17 +581,23 @@ async function runErasure<File extends { file_id: string }>(
       ? deps.deleteUserToolFavorites(userId)
       : deps.deleteUserToolFavorites(userId, params.deletionAttemptId),
     deps.deleteAllUserMemories(userId),
+    deps.deleteLegacyAssistants(userId),
+    deps.deleteHandoffs(userId),
   ]);
   await deps.deleteSharedLinks(userId);
+  await deps.eraseOwnerListings?.(userId, params.reportRecountAttempts);
+  await deps.deleteUserInstalls?.(userId);
   await deps.deleteUserAgents(userId);
   await ownership.deleteAllAgentApiKeys(userId);
-  await deps.deleteAssistants({ user: userId });
   await deps.deleteUserPrompts(userId);
   await deps.deleteUserSkills(userId);
+  await deps.deleteUserArtifacts(userId);
   await deleteUserMCPServers(userId, deps, tenantId);
   await deps.deleteActions({ user: userId });
   await deps.deleteTokens({ userId });
   await deps.removeUserFromAllGroups(userId, tenantId);
+  /** Before the access entries, so a failure in between leaves no usable connection unowned. */
+  await deps.withdrawTokenConnections(userId);
   await ownership.deleteAclEntriesForUser(userId);
   await deps.deleteSchedulesByUser(userId);
   await deps.deleteSubscriptions(userId);

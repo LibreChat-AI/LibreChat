@@ -36,11 +36,6 @@ jest.mock('~/hooks/Agents/specs', () => ({
   default: () => mockLocalizedSpecs,
 }));
 
-jest.mock('~/hooks/Assistants/useAssistantListMap', () => ({
-  __esModule: true,
-  default: () => ({}),
-}));
-
 jest.mock('~/hooks/useCatalogWarmup', () => ({
   useCatalogReady: () => false,
 }));
@@ -63,10 +58,7 @@ describe('useMentions localized modelSpecs', () => {
       </ChatSettingsContext.Provider>
     );
 
-    const { result, rerender } = renderHook(
-      () => useMentions({ assistantMap: {}, includeAssistants: false }),
-      { wrapper: Wrapper },
-    );
+    const { result, rerender } = renderHook(() => useMentions(), { wrapper: Wrapper });
 
     const specOption = result.current.options.find(
       (opt) => opt.type === 'modelSpec' && opt.value === 'smart-assistant',

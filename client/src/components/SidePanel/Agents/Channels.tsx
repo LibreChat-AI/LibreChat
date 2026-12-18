@@ -19,9 +19,12 @@ import type { AgentChannel } from 'librechat-data-provider';
 import type { SetupStep } from './ChannelSetup';
 import type { TranslationKeys } from '~/hooks';
 import { useWorkspace as usePagePresentation } from '~/components/Workspace/presentation';
+import { useDiscordApplicationsQuery } from '~/components/Channels/discord/queries';
 import { useSlackWorkspaces } from '~/components/Channels/useSlackWorkspaces';
 import ChannelSetup, { ManifestView, SetupActions } from './ChannelSetup';
+import { useOpenEventConnections } from '~/components/Events/state';
 import ChannelStatus, { statusColors } from './ChannelStatus';
+import Binding from '~/components/Channels/discord/Binding';
 import { channelErrorLabel } from '~/utils/channelErrors';
 import DeleteChannelDialog from './DeleteChannelDialog';
 import useDrainPages from '~/hooks/Nav/useDrainPages';
@@ -453,6 +456,7 @@ function Channel({
 
 /** The host controls feature availability and SHARE permission. */
 interface ChannelsProps {
+  discord?: boolean;
   agentId?: string;
   userId: string;
   tenantId?: string;
@@ -464,19 +468,42 @@ export default function Channels(props: ChannelsProps) {
     <OwnedChannels key={JSON.stringify([props.userId, props.tenantId, props.agentId])} {...props} />
   );
 }
-function OwnedChannels({ agentId, userId, tenantId, isAdmin = false }: ChannelsProps) {
+function OwnedChannels({
+  agentId,
+  userId,
+  tenantId,
+  isAdmin = false,
+  discord = false,
+}: ChannelsProps) {
   const localize = useLocalize();
   /** Full-page presentation; named apart from the Slack workspace state below. */
   const page = usePagePresentation();
   const queryClient = useQueryClient();
   const id = useId();
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const restoreFocusRef = useRef(true);
   const contentRef = useRef<HTMLDivElement | null>(null);
   const [contentElement, setContentElement] = useState<HTMLDivElement | null>(null);
   const setContentRef = useCallback((element: HTMLDivElement | null) => {
     contentRef.current = element;
     setContentElement(element);
   }, []);
+  const openIntegrations = useOpenEventConnections();
+  const [handoff, setHandoff] = useState<{
+    epoch: number;
+    trigger: HTMLButtonElement | null;
+  }>({ epoch: 0, trigger: null });
+  useEffect(() => {
+    if (handoff.epoch === 0) return;
+    // Remounting both Radix dialogs via `handoff.epoch` immediately tears down their
+    // capture-phase Escape listeners and scroll locks; yielding one macrotask lets
+    // Radix FocusScope's own setTimeout(0) unmount cleanup drain before Settings opens.
+    const timer = window.setTimeout(() => {
+      restoreFocusRef.current = true;
+      openIntegrations({ trigger: handoff.trigger });
+    }, 0);
+    return () => window.clearTimeout(timer);
+  }, [handoff, openIntegrations]);
   const [dialog, setDialog] = useState<string | null>(null);
   const [newWorkspaceConnection, setNewWorkspaceConnection] = useState<string | null>(null);
   const [credentialMode, setCredentialMode] = useState<AgentChannel['credentialMode']>('per_user');
@@ -485,6 +512,14 @@ function OwnedChannels({ agentId, userId, tenantId, isAdmin = false }: ChannelsP
   const workspaces = useSlackWorkspaces(
     JSON.stringify([tenantId ?? '_', userId]),
     Boolean(agentId && userId),
+  );
+  const discordPrincipal = JSON.stringify([tenantId ?? null, userId]);
+  const discordAccess = useDiscordApplicationsQuery(
+    discordPrincipal,
+    Boolean(discord && agentId && userId),
+  );
+  const canBindDiscord = Boolean(
+    discord && agentId && userId && discordAccess.available && !discordAccess.query.isLoading,
   );
   const [botPickerOpen, setBotPickerOpen] = useState(false);
   useDrainPages({
@@ -602,6 +637,19 @@ function OwnedChannels({ agentId, userId, tenantId, isAdmin = false }: ChannelsP
           {localize('com_ui_add')}
         </Button>
       </div>
+      {canBindDiscord && (
+        <Button
+          size="sm"
+          type="button"
+          variant="outline"
+          onClick={(event) => {
+            triggerRef.current = event.currentTarget;
+            setDialog('discord');
+          }}
+        >
+          {localize('com_ui_discord_manage_channels')}
+        </Button>
+      )}
       {!agentId && (
         <p className="text-text-secondary text-2xs leading-snug">
           {localize('com_ui_channels_save_first')}
@@ -705,10 +753,16 @@ function OwnedChannels({ agentId, userId, tenantId, isAdmin = false }: ChannelsP
         triggerRef={rowDeleteRef}
       />
       <ChannelsDialog
+        key={`library-${handoff.epoch}`}
+        discord={canBindDiscord}
         open={libraryOpen}
         onOpenChange={setLibraryOpen}
-        onSelect={() => {
+        onSelect={(kind) => {
           setLibraryOpen(false);
+          if (kind === 'discord') {
+            setDialog('discord');
+            return;
+          }
           create.reset();
           setCredentialMode('per_user');
           setWorkspaceId('');
@@ -716,6 +770,7 @@ function OwnedChannels({ agentId, userId, tenantId, isAdmin = false }: ChannelsP
         }}
       />
       <OGDialog
+        key={`channel-${handoff.epoch}`}
         open={dialog !== null}
         onOpenChange={(open) => {
           if (!open && !create.isLoading) setDialog(null);
@@ -736,7 +791,8 @@ function OwnedChannels({ agentId, userId, tenantId, isAdmin = false }: ChannelsP
           }}
           onCloseAutoFocus={(event) => {
             event.preventDefault();
-            triggerRef.current?.focus();
+            if (restoreFocusRef.current) triggerRef.current?.focus();
+            restoreFocusRef.current = true;
           }}
         >
           <div className="flex max-h-[85dvh] flex-col">
@@ -746,10 +802,14 @@ function OwnedChannels({ agentId, userId, tenantId, isAdmin = false }: ChannelsP
                 dialog === 'add' ? 'pt-6' : 'pt-4',
               )}
             >
-              {dialog !== 'add' && selected && <ChannelHeaderIcon channel={selected} />}
+              {dialog !== 'add' && selected && (
+                <ChannelHeaderIcon channel={selected} onOpen={() => void channels.refetch()} />
+              )}
               <div className="min-w-0 space-y-1">
                 <OGDialogTitle>
-                  {localize(dialog === 'add' ? 'com_ui_channels_add_slack' : connectionTitle)}
+                  {dialog === 'discord'
+                    ? localize('com_ui_discord_channels')
+                    : localize(dialog === 'add' ? 'com_ui_channels_add_slack' : connectionTitle)}
                 </OGDialogTitle>
                 {dialog === 'add' && workspaces.isSuccess && !useWorkspace && (
                   <p id={`${id}-mode`} className="text-text-secondary text-sm">
@@ -766,6 +826,22 @@ function OwnedChannels({ agentId, userId, tenantId, isAdmin = false }: ChannelsP
                   event.preventDefault();
               }}
             >
+              {dialog === 'discord' && agentId && canBindDiscord && (
+                <Binding
+                  agentId={agentId}
+                  principal={discordPrincipal}
+                  portal={contentElement}
+                  openSettings={() => {
+                    restoreFocusRef.current = false;
+                    setLibraryOpen(false);
+                    setDialog(null);
+                    setHandoff((current) => ({
+                      epoch: current.epoch + 1,
+                      trigger: triggerRef.current,
+                    }));
+                  }}
+                />
+              )}
               {dialog === 'add' && (
                 <div className="space-y-4 overflow-y-auto px-6 pb-6">
                   {workspaces.isLoading && <Loading label="com_ui_channels_loading" />}
@@ -903,7 +979,7 @@ function OwnedChannels({ agentId, userId, tenantId, isAdmin = false }: ChannelsP
                     }
                   />
                 ))}
-              {dialog !== 'add' && !selected && (
+              {dialog !== 'add' && dialog !== 'discord' && !selected && (
                 <p role="status">{localize('com_ui_channels_loading')}</p>
               )}
             </div>

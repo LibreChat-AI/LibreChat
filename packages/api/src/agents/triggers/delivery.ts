@@ -1,7 +1,9 @@
 import { createHash } from 'node:crypto';
+import { AGENT_TRIGGER_WORKER_CAPABILITY_FIXED_SCHEDULE_V1 } from '@librechat/data-schemas';
 import type { AgentTriggerEnvelope } from './envelope';
 import { getAgentTriggerIdempotencyKey, parseAgentTriggerEnvelope } from './envelope';
 import { SUBSCRIPTION_SOURCE } from '~/agents/authority/context';
+import { fixedDispatchAnchor } from '../../schedules/dispatch';
 
 export const MAX_AGENT_TRIGGER_ENVELOPE_BYTES: number = 1024 * 1024;
 export const AGENT_TRIGGER_COALESCE_WINDOW_MS = 750;
@@ -219,6 +221,13 @@ export function prepareAgentTriggerDelivery(
   options: AgentTriggerEnqueueOptions = {},
 ): PreparedAgentTriggerDelivery {
   const envelope = parseAgentTriggerEnvelope(value);
+  const fixed = fixedDispatchAnchor(envelope) != null;
+  if (fixed && (options.coalesce != null || options.window != null)) {
+    throw new AgentTriggerDeliveryError('Fixed schedule deliveries cannot be batched');
+  }
+  const requiredWorkerCapability = fixed
+    ? AGENT_TRIGGER_WORKER_CAPABILITY_FIXED_SCHEDULE_V1
+    : options.requiredWorkerCapability;
   const serialized = canonicalJson(envelope);
   const bytes = Buffer.byteLength(serialized, 'utf8');
   if (bytes > MAX_AGENT_TRIGGER_ENVELOPE_BYTES) {
@@ -274,9 +283,7 @@ export function prepareAgentTriggerDelivery(
     ...(envelope.principal.tenantId != null && { tenantId: envelope.principal.tenantId }),
     availableAt: coalesceUntil ?? requestedAvailableAt,
     envelopeBytes: bytes,
-    ...(options.requiredWorkerCapability == null
-      ? {}
-      : { requiredWorkerCapability: options.requiredWorkerCapability }),
+    ...(requiredWorkerCapability == null ? {} : { requiredWorkerCapability }),
     ...(producerLeaseUntil == null ? {} : { producerLeaseUntil }),
     ...(coalesceKey != null &&
       coalesceUntil != null && {

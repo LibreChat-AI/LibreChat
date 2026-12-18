@@ -9,6 +9,7 @@ import { automationsTargetAtom } from '~/components/Automations/state';
 import { activePanelAtom } from '~/Providers/ActivePanelContext';
 import { useEventSubscriptions } from '~/data-provider/Events';
 import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
+import { activityHref } from '~/components/Workspace/paths';
 import { useGetStartupConfig } from '~/data-provider';
 import { useHasAccess, useLocalize } from '~/hooks';
 
@@ -51,7 +52,7 @@ export default function EventSubscription({ subscription, agentId }: EventSubscr
       onClick={() =>
         askBeforeLeaving(() => {
           if (workspace) {
-            navigate(`/automations?subscription=${encodeURIComponent(subscription)}`);
+            navigate(activityHref(`subscription=${encodeURIComponent(subscription)}`));
             return;
           }
           setTarget({ kind: 'event', id: subscription, agentId });

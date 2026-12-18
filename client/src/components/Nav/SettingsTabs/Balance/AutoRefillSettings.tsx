@@ -170,7 +170,7 @@ const AutoRefillSettings: React.FC<AutoRefillSettingsProps> = ({
       </div>
       <div className="flex items-center justify-between gap-4">
         <div className="flex items-center gap-2">
-          <Label className="font-light">
+          <Label variant="row">
             {localize(reset ? 'com_nav_balance_next_reset' : 'com_nav_balance_next_refill')}
           </Label>
           <InfoHoverCard

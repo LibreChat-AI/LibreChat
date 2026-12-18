@@ -13,6 +13,7 @@ import {
   hasActivePiiFields,
   hasActivePiiPatterns,
   hasToolCallErrorPrefix,
+  isUserEditableSkillSource,
 } from 'librechat-data-provider';
 import type {
   LCTool,
@@ -45,6 +46,7 @@ import type {
   WorkspaceReadResult,
   WorkspaceSearchResult,
   WorkspaceWriteResult,
+  ToolErrorKind,
 } from '~/code/workspace';
 import type {
   BackgroundToolDeadClaimRecovery,
@@ -66,6 +68,7 @@ import type { CodeExecutionContext } from './execution';
 import type { TextContentFragment } from '~/protection';
 import type { AuthoredSkillBinding } from './authored';
 import type { RunFileSession } from './files/session';
+import type { CodeApiUploadRegistry } from '~/utils';
 import type { ServerRequest } from '~/types';
 import type { TextEdit } from './edits';
 import {
@@ -115,6 +118,7 @@ import {
 import {
   resolveAttachedWorkspaceReadFileLines,
   WorkspaceToolHttpError,
+  workspaceErrorKind,
   resolveAttachedWorkspaceAdmissionOptions,
   WORKSPACE_EDIT_MAX_COUNT,
   WORKSPACE_WRITE_MAX_BYTES,
@@ -155,6 +159,7 @@ import {
   INTENT_ARG,
 } from './intent';
 import { editConflictExcerptText, formatEditConflict, parseEditConflict } from '~/code/edits';
+import { runWithDetachedTelemetry, withDetachedTelemetry } from '~/protection/detached';
 import { buildSkillPrimeMessage, isSkillFilePath, SKILL_FILE_PREFIX } from './skills';
 import { CODE_FILE_CONTEXT_ROOTS, getCodeFileLocation } from '~/files/code/priming';
 import { resolveCallerCapabilityProjectionSnapshot } from './callerCapabilities';
@@ -171,8 +176,10 @@ import { isMissingSandboxPathError } from '~/files/code';
 import { observeToolExecution } from '~/telemetry/tools';
 import { applyHostTextEdits } from './files/processing';
 import { deleteSkillWithRetry } from '~/skills/cleanup';
+import { checkBackgroundTask } from './backgroundWait';
 import { resolveDownloadPath } from '~/storage/path';
 import { parseFrontmatter } from '../skills/import';
+import { getShutdownSignal } from '~/app/shutdown';
 import { HostEditError } from './files/matching';
 import { AuthoredSkillState } from './authored';
 import { cleanCodeToolOutput } from './cleanup';
@@ -440,7 +447,7 @@ export interface ToolExecuteOptions {
      *  prior cache entry. */
     version: number;
     fileCount: number;
-    source?: 'inline' | 'github' | 'notion' | 'deployment';
+    source?: 'inline' | 'github' | 'notion' | 'deployment' | 'marketplace';
     /** True for deployment-directory skills that are loaded in memory. */
     deployment?: boolean;
     /**
@@ -475,7 +482,7 @@ export interface ToolExecuteOptions {
     _id: Types.ObjectId;
     version: number;
     fileCount: number;
-    source?: 'inline' | 'github' | 'notion' | 'deployment';
+    source?: 'inline' | 'github' | 'notion' | 'deployment' | 'marketplace';
     disableModelInvocation?: boolean;
   } | null>;
   /** Creates a skill from a tool-authored SKILL.md body. */
@@ -550,6 +557,8 @@ export interface ToolExecuteOptions {
     getDownloadStream?: (req: ServerRequest, filepath: string) => Promise<NodeJS.ReadableStream>;
     [key: string]: unknown;
   };
+  /** Limits concurrent uploads. Skill files are not uploaded without it. */
+  uploadRegistry?: CodeApiUploadRegistry;
   /** Batch uploads files to the code execution environment. `kind`/`id`/
    *  `version?` carry the resource identity codeapi uses to derive the
    *  sessionKey for the batch's storage bucket. */
@@ -921,6 +930,26 @@ function getThrownValueMessage(error: unknown): string {
   }
 
   return stringifyThrownValue(error);
+}
+
+/**
+ * The result of a failed tool call. An environment failure is marked so the SDK does not tell the
+ * model to fix a call that was fine; older SDKs ignore the mark.
+ */
+function toolFailureResult(
+  tc: ToolCallRequest,
+  errorMessage: string,
+  error: unknown,
+): ToolExecuteResult {
+  const result: ToolExecuteResult & { errorKind?: ToolErrorKind } = {
+    toolCallId: tc.id,
+    status: 'error',
+    content: '',
+    errorMessage,
+  };
+  const kind = workspaceErrorKind(error);
+  if (kind != null) result.errorKind = kind;
+  return result;
 }
 
 function getSafeToolError(
@@ -3719,6 +3748,9 @@ async function writeSkillMd({
   if (editDenied) {
     return editDenied;
   }
+  if (!isUserEditableSkillSource(skill.source)) {
+    return errorResult(tc, 'Externally managed skills are read-only.');
+  }
   if (!options.updateSkill) {
     return errorResult(tc, 'Skill updating is not configured.');
   }
@@ -3809,7 +3841,7 @@ async function writeBundledSkillFile({
   if (!req || !options.saveSkillFileContent) {
     return errorResult(tc, 'Skill file writing is not configured.');
   }
-  if (skill.source != null && skill.source !== 'inline') {
+  if (!isUserEditableSkillSource(skill.source)) {
     return errorResult(tc, 'Externally managed skill files are read-only.');
   }
   if (!created && !fileId) {
@@ -5242,6 +5274,7 @@ async function handleSkillToolCall(
   const {
     getSkillByName,
     listSkillFiles,
+    uploadRegistry,
     getStrategyFunctions,
     batchUploadCodeEnvFiles,
     getSessionInfo,
@@ -5369,6 +5402,7 @@ async function handleSkillToolCall(
     skill.fileCount > 0 &&
     req &&
     listSkillFiles &&
+    uploadRegistry &&
     getStrategyFunctions &&
     batchUploadCodeEnvFiles
   ) {
@@ -5381,6 +5415,7 @@ async function handleSkillToolCall(
         skill,
         skillFiles,
         req,
+        uploadRegistry,
         getStrategyFunctions,
         batchUploadCodeEnvFiles,
         getSessionInfo,
@@ -5832,7 +5867,11 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
               ? await provisionFiles(toolNames, agentId, runSignal, executionContext)
               : undefined;
 
-            const { loadedTools, configurable: toolConfigurable } = await loadTools(
+            const {
+              loadedTools,
+              mcpSignIns,
+              configurable: toolConfigurable,
+            } = await loadTools(
               toolNames,
               agentId,
               sourceConfigurable,
@@ -7013,7 +7052,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                     backgroundAbortSource = 'shutdown';
                     backgroundAbortController.abort(new DOMException(reason, 'AbortError'));
                   },
-                  flush: async (reason) => {
+                  flush: withDetachedTelemetry(async (reason: string) => {
                     await stopProducerHeartbeat();
                     if (durableReceiptWrite != null) {
                       await durableReceiptWrite;
@@ -7061,7 +7100,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                     if (completionPreregistered) {
                       throw new Error(`Background task ${task.id} has no durable shutdown result`);
                     }
-                  },
+                  }, 'tool'),
                 });
                 if (
                   detachedReservation?.status === 'reserved' &&
@@ -7115,11 +7154,13 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                   if (runSignal?.reason instanceof SteerToolInterrupt) {
                     return reportResult(interruptedToolResult(tc.id));
                   }
-                  onResultAdmissionStart?.(tc.id);
-                  const pollContent = await observeToolExecution(
+                  /** A `wait_s` hold is admitted only once it ends, so a steer can
+                   *  interrupt it; an aborted wait claims nothing. */
+                  const check = await observeToolExecution(
                     toolTelemetryIdentity(tc, 'foreground'),
                     () =>
-                      runCheckBackgroundTask({
+                      checkBackgroundTask({
+                        registry: backgroundTaskRegistry,
                         userId: backgroundUserId,
                         conversationId: backgroundConversationId,
                         args: tc.args,
@@ -7132,9 +7173,21 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                         recoverDeadBackgroundToolClaim: backgroundToolCompletion?.recoverDeadClaim,
                         pendingCompletions: backgroundToolCompletion?.pending,
                         ordinaryToolCancellation,
+                        maxWaitMs: req?.config?.endpoints?.agents?.backgroundTasks?.maxWaitMs,
+                        signal: runSignal,
+                        shutdownSignal: getShutdownSignal(),
+                        admit: () => onResultAdmissionStart?.(tc.id),
                       }),
                     { signal: runSignal },
                   );
+                  if (check.aborted) {
+                    return reportResult(
+                      runSignal?.reason instanceof SteerToolInterrupt
+                        ? interruptedToolResult(tc.id)
+                        : errorResult(tc, 'This operation was aborted'),
+                    );
+                  }
+                  const pollContent = check.content;
                   const taskSnapshot = getBackgroundTaskSnapshot({
                     userId: backgroundUserId,
                     conversationId: backgroundConversationId,
@@ -7366,6 +7419,13 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                 }
 
                 if (
+                  /** Only the root run detaches. A subagent's batch (the SDK sets
+                   *  `executionContext` on child batches only) inherits the agent's
+                   *  background set, but no message row holds its tool calls as parts,
+                   *  and inside a background task its run id is the synthetic
+                   *  `<parent>:subagent-task:<id>`: the result could never anchor and
+                   *  the child never polls. The call runs in the foreground instead. */
+                  executionContext == null &&
                   // A run under a grant goes to the background only where its completion
                   // turn can resolve that grant again: a schedule's can.
                   !(
@@ -7388,7 +7448,9 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                     return reportResult(interruptedToolResult(tc.id));
                   }
                   onResultAdmissionStart?.(tc.id);
-                  return reportResult(await dispatchBackgroundToolCall(tc));
+                  return reportResult(
+                    await runWithDetachedTelemetry(() => dispatchBackgroundToolCall(tc), 'tool'),
+                  );
                 }
 
                 const execute = async (
@@ -7404,6 +7466,27 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                     !(tc.args as { path: string }).path.startsWith(SKILL_FILE_PREFIX);
                   if (runSignal?.reason instanceof SteerToolInterrupt) {
                     return interruptedToolResult(tc.id);
+                  }
+                  const signIn = mcpSignIns?.get(tc.name);
+                  if (signIn) {
+                    try {
+                      const { content, toolAdditions } = await observeToolExecution(
+                        toolTelemetryIdentity(tc, 'foreground'),
+                        () =>
+                          signIn.run({
+                            toolCallId: tc.id,
+                            stepId: tc.stepId,
+                            runId: eventRunId,
+                            signal: runSignal,
+                          }),
+                      );
+                      return { toolCallId: tc.id, status: 'success', content, toolAdditions };
+                    } catch {
+                      /** It only rejects when the run was stopped while the user was asked. */
+                      return runSignal?.reason instanceof SteerToolInterrupt
+                        ? interruptedToolResult(tc.id)
+                        : errorResult(tc, 'The sign-in was stopped.');
+                    }
                   }
                   let sandboxReadSucceeded = false;
                   if (
@@ -7553,12 +7636,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                       } else {
                         logger.error(`[ON_TOOL_EXECUTE] Tool ${tc.name} error`, context);
                       }
-                      return {
-                        toolCallId: tc.id,
-                        status: 'error' as const,
-                        content: '',
-                        errorMessage: message,
-                      };
+                      return toolFailureResult(tc, message, toolError);
                     }
 
                     if (runSignal?.reason instanceof SteerToolInterrupt) {
@@ -7992,12 +8070,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                       toolCallArgsShape: getValueShape(tc.args),
                       toolInputSchemaKind: getToolInputSchemaKind(tool),
                     });
-                    return {
-                      toolCallId: tc.id,
-                      status: 'error' as const,
-                      content: '',
-                      errorMessage: message,
-                    };
+                    return toolFailureResult(tc, message, toolError);
                   }
                 };
 

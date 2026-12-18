@@ -252,21 +252,21 @@ describe('HoverButtons', () => {
     );
   });
 
-  it.each([EModelEndpoint.assistants, EModelEndpoint.azureAssistants])(
-    'explains why deletion is unavailable on %s',
-    (endpoint) => {
-      const renderDeleteDialog = jest.fn(() => null);
-      renderButtons({ renderDeleteDialog }, false, false, answer, { ...conversation, endpoint });
-      const action = deleteItem();
-      expect(action).toHaveAttribute('aria-disabled', 'true');
-      expect(action).toHaveAttribute(
-        'aria-description',
-        'Individual messages cannot be deleted in Assistants conversations.',
-      );
-      fireEvent.click(action);
-      expect(renderDeleteDialog).not.toHaveBeenCalled();
-    },
-  );
+  it.each<Pick<Partial<TConversation>, 'endpoint' | 'endpointType'>>([
+    { endpoint: 'assistants', endpointType: EModelEndpoint.openAI },
+    { endpointType: 'azureAssistants' },
+    {},
+  ])('withholds deletion for retired history: %j', (fields) => {
+    const renderDeleteDialog = jest.fn(() => null);
+    const message =
+      fields.endpoint || fields.endpointType ? answer : { ...answer, endpoint: 'assistants' };
+    renderButtons({ renderDeleteDialog }, false, false, message, { ...conversation, ...fields });
+    const options = screen.queryByRole('button', { name: 'More options' });
+    if (options) fireEvent.click(options);
+    expect(screen.queryByRole('menuitem', { name: 'Delete message' })).toBeNull();
+    expect(renderDeleteDialog).not.toHaveBeenCalled();
+    expect(screen.getByRole('button', { name: 'Copy to clipboard' })).toBeInTheDocument();
+  });
 
   it('exposes the server-provided durable-history lock without exposing private state', () => {
     const renderDeleteDialog = jest.fn(() => null);

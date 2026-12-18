@@ -46,6 +46,31 @@ const scheduleRunSchema: Schema<IScheduleRunDocument> = new Schema(
     conversationId: {
       type: String,
     },
+    fixedScheduleTarget: { type: String, select: false },
+    fixedJob: {
+      type: new Schema(
+        {
+          streamId: String,
+          anchorMessageId: String,
+          createdAt: Number,
+          checkpointNamespace: String,
+          pausedActionId: String,
+          initialProviderExecutionId: String,
+        },
+        { _id: false },
+      ),
+      select: false,
+    },
+    fixedScheduleAdmission: {
+      type: String,
+      enum: ['pending', 'acquiring', 'admitted', 'never_started'],
+      select: false,
+    },
+    fixedScheduleCreator: { type: String, select: false },
+    fixedScheduleCancelledTarget: { type: String, select: false },
+    fixedResumeAttempt: { type: String, select: false },
+    fixedDrainExecution: { type: String, select: false },
+    fixedPausedDrainExecution: { type: String, select: false },
     checkpointNamespace: {
       type: String,
       select: false,
@@ -159,6 +184,9 @@ const scheduleRunSchema: Schema<IScheduleRunDocument> = new Schema(
     abortPersistedAt: {
       type: Date,
     },
+    fixedStopAttempt: String,
+    fixedStopExecution: String,
+    fixedStopAcknowledged: String,
     /** When reconciliation last examined this row. Rotates each bounded non-terminal
      *  window so a full batch of live runs cannot starve an abandoned row behind it. */
     reconciledAt: {
@@ -278,6 +306,15 @@ scheduleRunSchema.index({ status: 1, firedAt: 1 });
 // Non-terminal reconciliation windows sort on {reconciledAt, firedAt} within a status;
 // without this the round-robin rotation re-sorts the whole live set every tick.
 scheduleRunSchema.index({ status: 1, reconciledAt: 1, firedAt: 1 });
+
+// A terminal run stays discoverable after bookkeeping until its conversation hold is released.
+scheduleRunSchema.index(
+  { bookkept: 1, reconciledAt: 1, firedAt: 1 },
+  {
+    name: 'fixed_schedule_release',
+    partialFilterExpression: { fixedScheduleTarget: { $exists: true } },
+  },
+);
 
 // Owner-scoped automatic-completion admission, including settled occurrences.
 scheduleRunSchema.index({ user: 1, tenantId: 1, conversationId: 1 });

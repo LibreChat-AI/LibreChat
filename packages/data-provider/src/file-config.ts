@@ -1,7 +1,13 @@
 import { z } from 'zod';
 import type { EndpointFileConfig, FileConfig, RegexLike } from './types/files';
 import type { ResponsesApiRouting } from './types';
-import { EModelEndpoint, isAgentsEndpoint, isDocumentSupportedProvider } from './schemas';
+import {
+  EModelEndpoint,
+  isAgentsEndpoint,
+  isRetiredEndpoint,
+  omitRetiredEndpointKeys,
+  isDocumentSupportedProvider,
+} from './schemas';
 import { gpt6Tier, gpt6Release, gptPointReleaseFamily } from './families';
 import { normalizeEndpointName } from './utils';
 
@@ -13,8 +19,6 @@ export const DEFAULT_SKILL_DELETION_CLEANUP_CONCURRENCY = 8;
 export const supportsFiles = {
   [EModelEndpoint.openAI]: true,
   [EModelEndpoint.google]: true,
-  [EModelEndpoint.assistants]: true,
-  [EModelEndpoint.azureAssistants]: true,
   [EModelEndpoint.agents]: true,
   [EModelEndpoint.azureOpenAI]: true,
   [EModelEndpoint.anthropic]: true,
@@ -403,6 +407,7 @@ export const codeTypeMapping: { [key: string]: string } = {
   py: 'text/x-python', // .py - Python source
   rb: 'text/x-ruby', // .rb - Ruby source
   tex: 'text/x-tex', // .tex - LaTeX source
+  typ: 'text/plain', // .typ - Typst source
   java: 'text/x-java', // .java - Java source
   js: 'text/javascript', // .js - JavaScript source
   sh: 'application/x-sh', // .sh - Shell script
@@ -419,9 +424,11 @@ export const codeTypeMapping: { [key: string]: string } = {
   jsonl: 'text/plain', // .jsonl - JSON Lines
   ndjson: 'text/plain', // .ndjson - Newline-delimited JSON
   xml: 'application/xml', // .xml - XML file
+  wprp: 'application/xml', // .wprp - Windows Performance Recorder profile (XML)
   html: 'text/html', // .html - HTML file
   htm: 'text/html', // .htm - HTML file
   css: 'text/css', // .css - CSS file
+  vtt: 'text/vtt', // .vtt - WebVTT captions
   yml: 'application/yaml', // .yml - YAML
   yaml: 'application/yaml', // .yaml - YAML
   sql: 'application/sql', // .sql - SQL (IANA registered)
@@ -524,6 +531,7 @@ export const codeTypeMapping: { [key: string]: string } = {
   ods: 'application/vnd.oasis.opendocument.spreadsheet', // .ods - OpenDocument Spreadsheet
   odp: 'application/vnd.oasis.opendocument.presentation', // .odp - OpenDocument Presentation
   odg: 'application/vnd.oasis.opendocument.graphics', // .odg - OpenDocument Graphics
+  pdf: 'application/pdf', // .pdf - Portable Document Format
   doc: 'application/msword', // .doc - Word (legacy)
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', // .docx - Word
   xls: 'application/vnd.ms-excel', // .xls - Excel (legacy)
@@ -565,6 +573,9 @@ export const mimeTypeAliases: Readonly<Record<string, string>> = {
   /** freedesktop shared-mime-info and IANA MIME types for .rst */
   'text/x-rst': 'text/plain',
   'text/prs.fallenstein.rst': 'text/plain',
+  /** IANA and freedesktop shared-mime-info MIME type for .typ, and its deprecated alias */
+  'text/vnd.typst': 'text/plain',
+  'text/x-typst': 'text/plain',
   /** freedesktop shared-mime-info MIME type for .reg */
   'text/x-ms-regedit': 'text/plain',
   /** JSON Lines / NDJSON types reported by some OS registries and HTTP clients */
@@ -583,7 +594,7 @@ export const mimeTypeAliases: Readonly<Record<string, string>> = {
   'application/x-msg': 'application/vnd.ms-outlook',
 };
 
-const extensionlessCodeNames = new Set(['dockerfile', 'makefile']);
+export const extensionlessCodeNames = new Set(['dockerfile', 'makefile']);
 
 function lookupOwn(map: Readonly<Record<string, string>>, key: string): string | undefined {
   return Object.prototype.hasOwnProperty.call(map, key) ? map[key] : undefined;
@@ -637,7 +648,7 @@ const defaultSkillImportSizeLimit = mbToBytes(50);
 const defaultTokenLimit = 100000;
 const defaultContextSizeLimit = mbToBytes(128);
 const defaultContextCharLimit = 1_000_000;
-const assistantsFileConfig = {
+const agentsFileConfig = {
   fileLimit: 10,
   fileSizeLimit: defaultSizeLimit,
   totalSizeLimit: defaultSizeLimit,
@@ -665,9 +676,7 @@ export const fileConfig = {
   deletionRetryLimit: 5,
   vectorDeletionConcurrency: 4,
   endpoints: {
-    [EModelEndpoint.assistants]: assistantsFileConfig,
-    [EModelEndpoint.azureAssistants]: assistantsFileConfig,
-    [EModelEndpoint.agents]: assistantsFileConfig,
+    [EModelEndpoint.agents]: agentsFileConfig,
     [EModelEndpoint.anthropic]: {
       fileLimit: 10,
       fileSizeLimit: defaultSizeLimit,
@@ -708,6 +717,7 @@ export const fileConfig = {
   },
   text: {
     supportedMimeTypes: defaultTextMimeTypes,
+    allowWindows1252Fallback: true,
   },
   stt: {
     supportedMimeTypes: defaultSTTMimeTypes,
@@ -784,6 +794,22 @@ export type PdfPageCountConfig = z.input<typeof pdfPageCountSchema>;
 export type PdfPageCountLimits = z.output<typeof pdfPageCountSchema>;
 
 export const fileConfigSchema = z.object({
+  /** Deployment-owned HTTPS origins from which the Responses API may read document bodies. */
+  remoteDocumentOrigins: z
+    .array(
+      z
+        .string()
+        .url()
+        .refine((value) => {
+          try {
+            const url = new URL(value);
+            return url.protocol === 'https:' && url.origin === value;
+          } catch {
+            return false;
+          }
+        }, 'Provide a canonical HTTPS origin without a path, credentials or query.'),
+    )
+    .optional(),
   /** Enable only after every replica and rollback target reads retained file destinations. */
   retainedFileCleanup: z.boolean().optional(),
   /** Maximum automatic retries per discarded upload, persisted across tab reloads. */
@@ -791,7 +817,10 @@ export const fileConfigSchema = z.object({
   /** UTC cutoff chosen after all legacy writers and rollback targets are retired. */
   vectorOwnershipTrackingStart: z.string().datetime().optional(),
   vectorDeletionConcurrency: z.number().int().min(1).max(16).optional(),
-  endpoints: z.record(z.string(), endpointFileConfigSchema).optional(),
+  endpoints: z.preprocess(
+    omitRetiredEndpointKeys,
+    z.record(z.string(), endpointFileConfigSchema).optional(),
+  ),
   skills: skillFileConfigSchema.optional(),
   pptxMetafile: pptxMetafileConfigSchema.optional(),
   pdfPageCount: pdfPageCountSchema.optional(),
@@ -824,6 +853,7 @@ export const fileConfigSchema = z.object({
   text: z
     .object({
       supportedMimeTypes: supportedMimeTypesSchema.optional(),
+      allowWindows1252Fallback: z.boolean().optional(),
     })
     .optional(),
   stt: z
@@ -982,7 +1012,7 @@ const mimeAcceptCategories: ReadonlyArray<{
 ];
 
 /** Document/text MIME types paired with the extension(s) browsers filter on in the file picker. */
-const documentMimeExtensions: ReadonlyArray<readonly [string, readonly string[]]> = [
+export const documentMimeExtensions: ReadonlyArray<readonly [string, readonly string[]]> = [
   ['application/pdf', ['.pdf']],
   ['application/msword', ['.doc']],
   ['application/vnd.openxmlformats-officedocument.wordprocessingml.document', ['.docx']],
@@ -1034,7 +1064,7 @@ export function getDocumentFileExtension(mimeType?: string): string | undefined 
 const documentMimeSet = new Set(documentMimeExtensions.map(([mimeType]) => mimeType));
 
 /** Every MIME type LibreChat may accept, used to detect patterns that reach beyond the representable set. */
-const knownMimeUniverse: readonly string[] = Array.from(
+export const knownMimeUniverse: readonly string[] = Array.from(
   new Set<string>([
     ...fullMimeTypesList,
     ...documentMimeExtensions.map(([mimeType]) => mimeType),
@@ -1269,6 +1299,9 @@ export function getEndpointFileConfig(params: {
   endpointType?: string | null;
 }): EndpointFileConfig {
   const { fileConfig: mergedFileConfig, endpoint, endpointType } = params;
+  if (isRetiredEndpoint(endpoint) || isRetiredEndpoint(endpointType)) {
+    return { disabled: true };
+  }
 
   if (!mergedFileConfig?.endpoints) {
     return fileConfig.endpoints.default;
@@ -1295,8 +1328,6 @@ export function getEndpointFileConfig(params: {
   const standardEndpoints = new Set([
     'default',
     EModelEndpoint.agents,
-    EModelEndpoint.assistants,
-    EModelEndpoint.azureAssistants,
     EModelEndpoint.openAI,
     EModelEndpoint.azureOpenAI,
     EModelEndpoint.anthropic,
@@ -1330,7 +1361,7 @@ export function getEndpointFileConfig(params: {
         endpoint,
       );
     }
-    /** 4. Fallback to 'agents' (all custom endpoints are non-assistants) */
+    /** 4. Fallback to 'agents' */
     if (mergedFileConfig.endpoints[EModelEndpoint.agents]) {
       return mergeWithDefault(
         mergedFileConfig.endpoints[EModelEndpoint.agents],

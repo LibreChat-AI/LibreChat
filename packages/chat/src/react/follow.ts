@@ -40,6 +40,7 @@ import {
   supportsGenerationProtocolV2,
   getPredecessorMismatchStartResponse,
 } from '../core';
+import { stopUnanswered } from '../core/transport/stop';
 import { ReactQueryChatState } from './state';
 import { useSnapshot } from './snapshot';
 
@@ -1318,9 +1319,8 @@ export function useFollowChat({
     };
 
     /**
-     * A stop the chat could not address is a turn the server has not answered: it may be running
-     * with nothing naming it yet. The server finds it by its conversation, and if it only
-     * appears afterwards, by the generation the status route then names.
+     * A stop the chat could not address is a turn the server has not answered, which is stopped by
+     * its conversation.
      *
      * A run that is over is not stopped: its end is being settled, and a stop then would mark
      * the generation it named as one the reader stopped. A stop already asked for is the one
@@ -1340,16 +1340,7 @@ export function useFollowChat({
         if (result.status !== 'unaddressable' || endpoint == null || endpoint === '') {
           return;
         }
-        await host.current.transport.abort({ chatId: id, endpoint });
-        const status = await host.current.transport.getStatus?.(id);
-        if (status?.active === true) {
-          await host.current.transport.abort({
-            chatId: id,
-            endpoint,
-            streamId: status.streamId,
-            generationCreatedAt: status.createdAt,
-          });
-        }
+        await stopUnanswered(host.current.transport, { chatId: id, endpoint });
       })();
       stopping = asked;
       const done = (): void => {

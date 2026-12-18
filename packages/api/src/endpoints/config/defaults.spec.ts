@@ -25,9 +25,7 @@ describe('scoped default model discovery', () => {
     ['anthropic', 'getAnthropicModels', 'claude'],
     ['google', 'getGoogleModels', 'gemini'],
     ['bedrock', 'getBedrockModels', 'nova'],
-    ['assistants', 'getOpenAIModels', 'gpt'],
     ['azureOpenAI', 'getOpenAIModels', 'gpt'],
-    ['azureAssistants', 'getOpenAIModels', 'gpt'],
   ])('invokes only the %s source', async (endpoint, source, model) => {
     const deps = loaders();
     await expect(
@@ -131,12 +129,6 @@ describe('scoped default model discovery', () => {
       fetchModels: customFetch,
       strictDiscovery: true,
     });
-  });
-
-  it('never falls through to OpenAI discovery for Azure Assistants', async () => {
-    const deps = loaders();
-    await loadDefaultEndpointModels(req, config, 'azureAssistants', undefined, deps);
-    expect(deps.getOpenAIModels).toHaveBeenCalledWith({ azure: true });
   });
 
   it('keeps the existing empty-list fallback when a provider fails', async () => {

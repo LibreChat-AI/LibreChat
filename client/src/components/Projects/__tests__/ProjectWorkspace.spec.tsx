@@ -39,10 +39,9 @@ jest.mock('~/hooks/Nav/useDrawerViewport', () => ({
 }));
 
 jest.mock('~/components/Chat/Menus/OpenSidebar', () => () => null);
-jest.mock('../ProjectDeleteDialog', () => () => null);
+jest.mock('../ProjectSettingsDialog', () => () => null);
 jest.mock('../ProjectInstructionsDialog', () => () => null);
 jest.mock('../ProjectResources', () => () => null);
-jest.mock('../ProjectEditor', () => () => null);
 jest.mock('../ProjectChatOptions', () => () => null);
 jest.mock('~/components/Conversations/ConversationEndpointIcon', () => () => null);
 
@@ -86,10 +85,10 @@ const renderWorkspace = () =>
   render(
     <QueryClientProvider client={createQueryClient()}>
       <RecoilRoot initializeState={({ set }) => set(store.queriesEnabled, true)}>
-        <MemoryRouter initialEntries={['/projects/proj-1']}>
+        <MemoryRouter initialEntries={['/workspace/projects/proj-1']}>
           <Routes>
-            <Route path="/projects/:projectId" element={<ProjectWorkspace />} />
-            <Route path="/projects" element={<div data-testid="all-projects-route" />} />
+            <Route path="/workspace/projects/:projectId" element={<ProjectWorkspace />} />
+            <Route path="/workspace/projects" element={<div data-testid="all-projects-route" />} />
           </Routes>
         </MemoryRouter>
       </RecoilRoot>

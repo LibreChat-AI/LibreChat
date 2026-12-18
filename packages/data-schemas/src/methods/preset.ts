@@ -11,27 +11,25 @@ interface IPreset {
   [key: string]: unknown;
 }
 
+const PROTECTED_UNSET_FIELDS = new Set([
+  '_id',
+  '__v',
+  'user',
+  'tenantId',
+  'presetId',
+  'endpoint',
+  'defaultPreset',
+  'order',
+  'createdAt',
+  'updatedAt',
+]);
+
 export function createPresetMethods(mongoose: typeof import('mongoose')): {
   getPresets: (
     user: string,
     filter?: Record<string, unknown>,
   ) => Promise<
-    | (import('mongoose').FlattenMaps<{
-        [x: string]: unknown;
-        user?: string | undefined;
-        presetId?: string | undefined;
-        order?: number | undefined;
-        defaultPreset?: boolean | undefined;
-        tools?:
-          | (
-              | string
-              | {
-                  pluginKey?: string | undefined;
-                }
-            )[]
-          | undefined;
-        updatedAt?: Date | undefined;
-      }> & {
+    | (IPreset & {
         _id: import('mongoose').Types.ObjectId;
       } & {
         __v: number;
@@ -71,22 +69,7 @@ export function createPresetMethods(mongoose: typeof import('mongoose')): {
     user: string,
     filter: Record<string, unknown> = {},
   ): Promise<
-    | (import('mongoose').FlattenMaps<{
-        [x: string]: unknown;
-        user?: string | undefined;
-        presetId?: string | undefined;
-        order?: number | undefined;
-        defaultPreset?: boolean | undefined;
-        tools?:
-          | (
-              | string
-              | {
-                  pluginKey?: string | undefined;
-                }
-            )[]
-          | undefined;
-        updatedAt?: Date | undefined;
-      }> & {
+    | (IPreset & {
         _id: import('mongoose').Types.ObjectId;
       } & {
         __v: number;
@@ -144,7 +127,26 @@ export function createPresetMethods(mongoose: typeof import('mongoose')): {
       const Preset = mongoose.models.Preset as Model<IPreset>;
       const setter: Record<string, unknown> = { $set: {} };
       const { user: _unusedUser, ...cleanPreset } = preset;
-      const update: Record<string, unknown> = { presetId, ...cleanPreset };
+      const update: Record<string, unknown> = {};
+      const unset: Record<string, string> = {};
+
+      if (presetId !== undefined) {
+        update.presetId = presetId;
+      }
+
+      for (const [key, value] of Object.entries(cleanPreset)) {
+        if (value === undefined) {
+          continue;
+        }
+        if (value === null) {
+          if (!PROTECTED_UNSET_FIELDS.has(key) && !key.startsWith('$') && !key.includes('.')) {
+            unset[key] = '';
+          }
+          continue;
+        }
+        update[key] = value;
+      }
+
       if (preset.tools && Array.isArray(preset.tools)) {
         update.tools =
           (preset.tools as Array<string | { pluginKey?: string }>)
@@ -158,6 +160,8 @@ export function createPresetMethods(mongoose: typeof import('mongoose')): {
       if (defaultPreset) {
         update.defaultPreset = defaultPreset;
         update.order = 0;
+        delete unset.defaultPreset;
+        delete unset.order;
 
         /** One write demotes every other default, instead of a read then a by-id update. */
         await Preset.updateMany(
@@ -165,14 +169,18 @@ export function createPresetMethods(mongoose: typeof import('mongoose')): {
           { $unset: { defaultPreset: '', order: '' } },
         );
       } else if (defaultPreset === false) {
-        update.defaultPreset = undefined;
-        update.order = undefined;
-        setter['$unset'] = { defaultPreset: '', order: '' };
+        delete update.defaultPreset;
+        delete update.order;
+        unset.defaultPreset = '';
+        unset.order = '';
       }
 
       setter.$set = update;
+      if (Object.keys(unset).length > 0) {
+        setter.$unset = unset;
+      }
       return await Preset.findOneAndUpdate({ presetId, user }, setter, {
-        new: true,
+        returnDocument: 'after',
         upsert: true,
       });
     } catch (error) {

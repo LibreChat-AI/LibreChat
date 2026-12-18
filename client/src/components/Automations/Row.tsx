@@ -1,6 +1,6 @@
 import { useCallback, useId, useMemo, useRef, useState } from 'react';
 import * as Ariakit from '@ariakit/react';
-import { Clock, Ellipsis, Pause, Pencil, Play, ShieldCheck, Trash2 } from 'lucide-react';
+import { Clock, Ellipsis, Pencil, Power, ShieldCheck, Trash2, Zap } from 'lucide-react';
 import { Button, DropdownPopup, TooltipAnchor, useToastContext } from '@librechat/client';
 import type { MenuItemProps } from '@librechat/client';
 import type { ButtonHTMLAttributes } from 'react';
@@ -167,7 +167,7 @@ export default function Row({
         label: localize(
           item.enabled ? 'com_ui_automations_turn_off' : 'com_ui_automations_turn_on',
         ),
-        icon: item.enabled ? <Pause aria-hidden="true" /> : <Play aria-hidden="true" />,
+        icon: <Power aria-hidden="true" />,
         disabled: toggling,
         onClick: toggle,
       });
@@ -188,7 +188,7 @@ export default function Row({
       entries.push({
         id: `automation-run-${item.id}`,
         label: localize('com_ui_schedule_run_now'),
-        icon: <Play aria-hidden="true" />,
+        icon: <Zap aria-hidden="true" />,
         disabled: running,
         onClick: runNow,
       });

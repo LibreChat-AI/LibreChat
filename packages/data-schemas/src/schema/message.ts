@@ -4,6 +4,7 @@ import { agentFadingContextDefinition } from './fading';
 
 const messageSchema: Schema<IMessage> = new Schema(
   {
+    generationWriteEpoch: { type: Number, select: false },
     messageId: {
       type: String,
       required: true,
@@ -59,7 +60,9 @@ const messageSchema: Schema<IMessage> = new Schema(
     summary: {
       type: String,
     },
+    chatCompletionReceipt: { type: mongoose.Schema.Types.Mixed, select: false },
     privateText: { type: String, select: false },
+    responseFileReplay: { type: String, select: false },
     privacyRevision: { type: String },
     privateTextTokens: { type: [String], select: false, default: undefined },
     isCreatedByUser: {
@@ -157,9 +160,6 @@ const messageSchema: Schema<IMessage> = new Schema(
       type: [{ type: mongoose.Schema.Types.Mixed }],
       default: undefined,
       meiliIndex: true,
-    },
-    thread_id: {
-      type: String,
     },
     /* frontend components */
     iconURL: {

@@ -1,0 +1,44 @@
+{
+  "caller": {
+    "answer": {
+      "events": [
+        {
+          "data": {
+            "error": {
+              "code": "insufficient_quota",
+              "message": "Insufficient token balance for this request.",
+              "param": null,
+              "type": "insufficient_quota"
+            }
+          }
+        }
+      ],
+      "status": 429,
+      "type": "application/json"
+    }
+  },
+  "mcp": [],
+  "provider": [],
+  "stored": {
+    "conversations": [],
+    "keyRuns": [
+      {
+        "agentId": "<agent main>",
+        "background": false,
+        "endedAt": "<time>",
+        "entry": "responses",
+        "expiresAt": "<time>",
+        "inputTokens": 0,
+        "keyId": "<object:1>",
+        "outputTokens": 0,
+        "reason": "insufficient_quota",
+        "runId": "<resp:1>",
+        "startedAt": "<time>",
+        "state": "failed",
+        "user": "<user>"
+      }
+    ],
+    "messages": [],
+    "usage": []
+  }
+}

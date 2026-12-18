@@ -1,7 +1,6 @@
 import type { AnthropicClientOptions } from '@librechat/agents';
 import type { Agent } from 'librechat-data-provider';
-import type { IUser } from '@librechat/data-schemas';
-import type { RequestBody, RunLLMConfig } from '~/types';
+import type { RequestBody, RequestUser, RunLLMConfig } from '~/types';
 import { resolveHeaders, processAgentPlaceholders } from './env';
 
 const TENANT_ID_HEADER_PLACEHOLDERS = [
@@ -116,7 +115,7 @@ export function resolveModelHeaders({
   customUserVars,
 }: {
   headers: Record<string, string> | undefined;
-  user?: Partial<IUser> | { id: string };
+  user?: Partial<RequestUser> | { id: string };
   tenantId?: string;
   body?: RequestBody;
   agent?: Partial<Agent>;
@@ -145,6 +144,20 @@ export function resolveModelHeaders({
  * nothing carries across requests.
  */
 const resolvedHeaderMaps = new WeakSet<object>();
+const literalHeaderNames = new WeakMap<object, ReadonlySet<string>>();
+
+/** Keep credential values out of the template resolver, even when they contain `${...}`. */
+export function setLiteralHeader(
+  headers: Record<string, string>,
+  name: string,
+  value: string,
+): void {
+  headers[name] = value;
+  const names = new Set(literalHeaderNames.get(headers));
+  names.add(name);
+  literalHeaderNames.set(headers, names);
+}
+
 const googleManagedHeaders = new WeakMap<object, ReadonlySet<string>>();
 
 /** Retain header provenance while layering provider credentials over operator templates. */
@@ -193,7 +206,7 @@ export function resolveConfigHeaders({
    *  titles/activity labels) can resolve headers without assembling a
    *  full run config. */
   llmConfig?: Partial<RunLLMConfig> | null;
-  user?: Partial<IUser> | { id: string };
+  user?: Partial<RequestUser> | { id: string };
   /** Authoritative request tenant used only for model-header templates. */
   tenantId?: string;
   body?: RequestBody;
@@ -208,7 +221,23 @@ export function resolveConfigHeaders({
     if (resolvedHeaderMaps.has(headers)) {
       return headers;
     }
-    const resolved = resolveModelHeaders({ headers, user, tenantId, body, agent, customUserVars });
+    const literal = literalHeaderNames.get(headers);
+    const templates = literal
+      ? Object.fromEntries(Object.entries(headers).filter(([name]) => !literal.has(name)))
+      : headers;
+    const resolved = resolveModelHeaders({
+      headers: templates,
+      user,
+      tenantId,
+      body,
+      agent,
+      customUserVars,
+    });
+    if (literal) {
+      for (const name of literal) {
+        resolved[name] = headers[name];
+      }
+    }
     resolvedHeaderMaps.add(resolved);
     return resolved;
   };

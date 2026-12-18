@@ -75,10 +75,28 @@ jobs:
             --entrypoint /verification/langfuse-fanout.test \
             langfuse-fanout:test -test.v
 
+      - name: Check trace routing and upload recovery from the packaged gateway
+        working-directory: otel/langfuse-fanout
+        run: |
+          gateway=$(docker create langfuse-fanout:test)
+          redis=""
+          cleanup() {
+            docker rm "$gateway" >/dev/null
+            if [ -n "$redis" ]; then docker rm -fv "$redis" >/dev/null; fi
+          }
+          trap cleanup EXIT
+          docker cp "$gateway:/usr/local/bin/langfuse-fanout" "$RUNNER_TEMP/langfuse-fanout"
+          redis=$(docker run -d -p 127.0.0.1::6379 redis:7-alpine --save '' --appendonly no)
+          timeout 10s bash -c 'until [ "$(docker exec "$1" redis-cli ping 2>/dev/null)" = PONG ]; do sleep 0.2; done' _ "$redis"
+          mapping=$(docker port "$redis" 6379/tcp)
+          LANGFUSE_TEST_GATEWAY_BINARY="$RUNNER_TEMP/langfuse-fanout" \
+            LANGFUSE_TEST_REDIS_PORT="${mapping##*:}" \
+            go test ./cmd/langfuse-fanout -run '^TestRuntime(TraceLogs|UploadRecovery|UploadClaimFencing)$' -count=1 -v
+
       - name: Set up Node for the SDK wire fixture
         uses: actions/setup-node@v5
         with:
-          node-version: '24.22.3'
+          node-version: '24.24.0'
           cache: npm
 
       - name: Prepare the installed SDK wire fixture

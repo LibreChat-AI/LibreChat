@@ -16,11 +16,15 @@ import {
   createResponseContext,
 } from './service';
 import { createBackgroundResponseService, buildPendingBackgroundResponse } from './background';
+import { createPrivateTextCipher } from '~/protection/private/crypto';
+import { readBackgroundFileRequest } from './fileRequest';
 import { createResponseCompletion } from './completion';
 import { createAgentRunEnvelope } from '../envelope';
 
 let mongo: MongoMemoryReplSet;
 let storage: ResponseStorage;
+const getFileCipher = () => createPrivateTextCipher('ab'.repeat(32));
+
 const owner = { userId: 'owner', tenantId: 'tenant-a' };
 const scope = <T>(work: () => Promise<T>) => tenantStorage.run({ tenantId: owner.tenantId }, work);
 const envelope = (payload: Partial<ResponsesRunEnvelope['payload']> = {}) =>
@@ -75,6 +79,7 @@ function fixture() {
     confirmExecution: async () => null,
   });
   const deps: BackgroundResponseDependencies = {
+    getFileCipher,
     storage,
     authorize: async (principal, agentId) =>
       principal.userId === owner.userId && agentId === 'agent',
@@ -128,6 +133,64 @@ function terminalReceipt(
   };
   return { response, receipt };
 }
+
+it('rejects a signed document URL before a background request is stored', () =>
+  scope(async () => {
+    const { service, deliveries } = fixture();
+    const reserve = jest.spyOn(storage, 'reserve');
+    const request = envelope({
+      input: [
+        {
+          role: 'user',
+          content: [
+            { type: 'input_file', file_url: 'https://files.example/report?signature=private' },
+          ],
+        },
+      ],
+    });
+    await expect(service.create(request)).resolves.toMatchObject({ ok: false, status: 400 });
+    expect(deliveries.size).toBe(0);
+    expect(reserve).not.toHaveBeenCalled();
+  }));
+
+it('seals file inputs before the first Mongo and outbox writes and preserves idempotency', () =>
+  scope(async () => {
+    const { service, deliveries } = fixture();
+    const request = envelope({
+      input: [
+        {
+          role: 'user',
+          content: [
+            {
+              type: 'input_file',
+              filename: 'a.txt',
+              file_data: 'data:text/plain;base64,aGVsbG8=',
+            },
+          ],
+        },
+      ],
+    });
+    const accepted = await service.create(request, 'file-key');
+    expect(accepted.ok).toBe(true);
+    expect(await service.create(request, 'file-key')).toEqual(accepted);
+    const delivered = [...deliveries.values()][0];
+    const stored = await storage.read(owner, delivered.responseId);
+    expect(stored?.requestJSON).toBe(delivered.requestJSON);
+    expect(delivered.requestJSON).not.toMatch(/aGVsbG8|a\.txt|file_data/);
+    expect(readBackgroundFileRequest(delivered, getFileCipher)).toEqual(request.payload);
+    expect(() =>
+      readBackgroundFileRequest(delivered, () => createPrivateTextCipher('cd'.repeat(32))),
+    ).toThrow();
+    for (const other of [
+      { userId: 'other' },
+      { tenantId: 'other' },
+      { agentId: 'other' },
+      { responseId: 'other' },
+      { conversationId: 'other' },
+    ]) {
+      expect(() => readBackgroundFileRequest({ ...delivered, ...other }, getFileCipher)).toThrow();
+    }
+  }));
 
 it('reserves a generic response and preserves all validated execution settings', () =>
   scope(async () => {

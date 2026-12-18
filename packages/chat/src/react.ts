@@ -19,6 +19,13 @@ export {
   MessagePartsHostProvider,
   setDefaultMessagePartsHost,
 } from './react/host';
+export { parseDraft } from './core/parts/exhibit';
+export type {
+  ArtifactDraft,
+  SavedArtifacts,
+  ArtifactWriting,
+  LibraryArtifact,
+} from './core/parts/exhibit';
 export type {
   MessagePartsHost,
   MessagePartsUser,
@@ -35,6 +42,7 @@ export type {
   MarkdownMermaidProps,
   MarkdownExtensions,
   MessagePartsUserTextPreferences,
+  ExhibitPanel,
   ToolCallChrome,
   ToolCallLocalize,
   SetKeyDialogProps,
@@ -228,6 +236,8 @@ export type {
   MessageBodySlotProps,
 } from './react/messages/host';
 export { default as useStreamedAttachments } from './react/messages/useStreamedAttachments';
+export { default as useClipboardCopy } from './react/messages/clipboard';
+export type { ClipboardFormat } from './react/messages/clipboard';
 export { default as useMessageProcess } from './react/messages/useMessageProcess';
 export type { MessageProcess } from './react/messages/useMessageProcess';
 export { default as useContentMetadata } from './react/messages/useContentMetadata';

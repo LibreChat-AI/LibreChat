@@ -88,7 +88,7 @@ test.describe('MCP server description tooltips and wrapping', () => {
 
     await stubMcpServers(page);
     await page.goto(NEW_CHAT_PATH, { timeout: 15000 });
-    await openPanel(page, 'mcp-builder', 'MCP Settings');
+    await openPanel(page, 'mcp-builder', 'MCP Servers');
 
     const longDesc = page.getByText(LONG_DESC, { exact: true }).first();
     const shortDesc = page.getByText(SHORT_DESC, { exact: true }).first();
@@ -124,7 +124,7 @@ test.describe('MCP server description tooltips and wrapping', () => {
     await page.setViewportSize({ width: 390, height: 844 });
     await stubMcpServers(page);
     await page.goto(NEW_CHAT_PATH, { timeout: 15000 });
-    await openPanel(page, 'mcp-builder', 'MCP Settings');
+    await openPanel(page, 'mcp-builder', 'MCP Servers');
 
     const longDesc = page.getByText(LONG_DESC, { exact: true }).first();
     const shortDesc = page.getByText(SHORT_DESC, { exact: true }).first();

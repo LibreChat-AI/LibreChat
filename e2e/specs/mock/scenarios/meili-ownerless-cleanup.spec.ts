@@ -323,7 +323,7 @@ test('an orphaned search document without an owner is deleted without a full reb
 });
 
 for (const mode of ['incremental', 'bulk'] as const) {
-  test(`${mode} Meili writes emit approved message text without private sidecars @scenario:meili-${mode}-emits-approved-text`, async () => {
+  test(`${mode} Meili withholds protected revisions while ordinary text stays searchable @scenario:meili-${mode}-emits-approved-text`, async () => {
     test.setTimeout(120_000);
     const mongoUri = scenarioMongoUri();
     const common = { conversationId: randomUUID(), user: 'synthetic-owner', sender: 'User' };
@@ -341,7 +341,7 @@ for (const mode of ['incremental', 'bulk'] as const) {
       { ...control, isCreatedByUser: true },
     ];
     const search = await startFakeSearch({
-      messages: searchIndex('messageId', []),
+      messages: searchIndex('messageId', [approved]),
       convos: searchIndex('conversationId', []),
     });
 
@@ -362,7 +362,10 @@ for (const mode of ['incremental', 'bulk'] as const) {
         search.writes
           .get('messages')
           ?.sort((a, b) => String(a.messageId).localeCompare(String(b.messageId))),
-      ).toStrictEqual([control, approved]);
+      ).toStrictEqual([control]);
+      expect(search.indexes.get('messages')?.documents).toStrictEqual(
+        searchIndex('messageId', [control]).documents,
+      );
     } finally {
       await search.close();
       await withScenarioDb(mongoUri, (db) => db.dropDatabase());

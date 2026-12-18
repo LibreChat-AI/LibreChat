@@ -709,6 +709,25 @@ describe('useSteering', () => {
       );
       expect(stopGenerating).toHaveBeenCalledTimes(1);
     });
+
+    it('is inactive but exposes the paused state for ask-user answer mode', () => {
+      expect(
+        setup({
+          conversation: {
+            endpoint: 'assistants',
+          } as TConversation,
+        }).result.current.duringRunActive,
+      ).toBe(false);
+      expect(setup({ index: 1 }).result.current.duringRunActive).toBe(false);
+      /** Another pane's composer joins in only when its chat says it runs these actions. */
+      expect(setup({ index: 3, duringRun: false }).result.current.duringRunActive).toBe(false);
+      expect(setup({ index: 3, duringRun: true }).result.current.duringRunActive).toBe(true);
+      expect(setup({ duringRun: false }).result.current.duringRunActive).toBe(false);
+      const answerMode = setup({ answerModeActive: true }).result.current;
+      expect(answerMode.duringRunActive).toBe(false);
+      expect(answerMode.pausedOnApproval).toBe(true);
+      expect(answerMode.canSteer).toBe(false);
+    });
   });
 
   describe('server-owned Agent queued turns', () => {

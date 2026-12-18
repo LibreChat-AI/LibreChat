@@ -1,8 +1,16 @@
+import multer from 'multer';
 import express from 'express';
 import request from 'supertest';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import mongoSanitize from 'express-mongo-sanitize';
+import { mkdtemp, readdir, rm } from 'node:fs/promises';
 import type { Request, Response, NextFunction } from 'express';
-import { createRequestSanitizer, rejectUnsafeConfigKeys } from './sanitize';
+import {
+  createRequestSanitizer,
+  rejectUnsafeConfigKeys,
+  rejectNonStringUploadFields,
+} from './sanitize';
 
 type Echo = { body: unknown; query: unknown; headers: Record<string, unknown> };
 
@@ -111,5 +119,72 @@ describe('rejectUnsafeConfigKeys', () => {
 
     const empty = await request(app).delete('/api/admin/config/role/x/fields?fieldPath=a');
     expect(empty.status).toBe(200);
+  });
+});
+
+describe('multipart upload fields', () => {
+  let dir: string;
+  beforeAll(async () => {
+    dir = await mkdtemp(join(tmpdir(), 'upload-fields-'));
+  });
+  afterAll(async () => {
+    await rm(dir, { recursive: true, force: true });
+  });
+
+  const mounts = [
+    ['/files', 'file'],
+    ['/files/images', 'file'],
+    ['/files/images/avatar', 'file'],
+    ['/files/images/agents/agent-1/avatar', 'file'],
+    ['/files/speech/stt', 'audio'],
+    ['/files/speech/tts/manual', null],
+  ] as const;
+
+  it.each(mounts)('checks fields on %s', async (path, name) => {
+    const app = express();
+    const upload = multer({ dest: dir });
+    const next = jest.fn();
+    app.use((req, _res, done) => {
+      Object.defineProperty(req, 'query', { value: req.query, writable: true, configurable: true });
+      done();
+    });
+    app.use(createRequestSanitizer(mongoSanitize));
+    app.post(
+      path,
+      name ? upload.single(name) : upload.none(),
+      rejectNonStringUploadFields,
+      (_req, _res, done) => {
+        next();
+        done();
+      },
+    );
+    app.use((_req, res) => {
+      res.status(204).end();
+    });
+
+    for (const field of ['agent_id[key]', 'agent_id']) {
+      let call = request(app).post(path).field(field, 'value');
+      if (field === 'agent_id') {
+        call = call.field(field, 'another');
+      }
+      if (name) {
+        call = call.attach(name, Buffer.from('upload'), 'file.txt');
+      }
+      const response = await call;
+      expect(response.status).toBe(400);
+      expect(response.body).toEqual({
+        code: 'INVALID_UPLOAD_FIELDS',
+        message: 'Invalid upload fields',
+      });
+      expect(await readdir(dir)).toEqual([]);
+      expect(next).not.toHaveBeenCalled();
+    }
+    const valid = request(app).post(path).field('agent_id', 'agent-1');
+    if (name) {
+      valid.attach(name, Buffer.from('upload'), 'file.txt');
+    }
+    expect((await valid).status).toBe(204);
+    expect(next).toHaveBeenCalledTimes(1);
+    await Promise.all((await readdir(dir)).map((file) => rm(join(dir, file))));
   });
 });

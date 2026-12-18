@@ -2,11 +2,13 @@ const express = require('express');
 const handlers = require('~/server/services/Channels');
 
 const router = express.Router();
+router.use('/discord', require('./discord'));
 router.use(require('./slack-workspaces'));
 router.use(require('./slack-dispatch'));
 router.use(require('./channels-identity'));
 router.use(require('./channels-feedback'));
 router.get('/service/slack/:tenantId/:channelId', handlers.bundle);
+router.post('/service/slack/:tenantId/:channelId/started', handlers.started);
 router.get('/service/:channelId/threads/:externalThreadKey', handlers.getThread);
 router.put('/service/:channelId/threads/:externalThreadKey', handlers.putThread);
 router.post('/service/:channelId/runs', handlers.runs.admit);

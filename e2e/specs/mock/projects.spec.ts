@@ -21,8 +21,8 @@ async function createProject(page: Page, name: string): Promise<string> {
   await page.getByRole('button', { name: 'New project' }).first().click();
 
   const dialog = page.getByRole('dialog');
-  await dialog.getByRole('textbox', { name: 'Project name' }).fill(name);
-  await dialog.getByRole('button', { name: 'Create project' }).click();
+  await dialog.getByRole('textbox', { name: 'Name', exact: true }).fill(name);
+  await dialog.getByRole('button', { name: 'Create', exact: true }).click();
 
   await expect(page.getByRole('heading', { name: new RegExp(escapeRegExp(name)) })).toBeVisible();
   const projectId = new URL(page.url()).pathname.split('/projects/')[1];
@@ -72,11 +72,11 @@ test.describe('chat projects', () => {
 
     const header = page.getByRole('main').locator('header');
     const newChat = await header.getByRole('button', { name: /^New chat in / }).boundingBox();
-    const options = await header
-      .getByRole('button', { name: 'Project options', exact: true })
+    const settings = await header
+      .getByRole('button', { name: 'Project settings', exact: true })
       .boundingBox();
-    expect(newChat!.x + newChat!.width).toBeLessThan(options!.x);
-    expect(newChat!.y + newChat!.height / 2).toBeCloseTo(options!.y + options!.height / 2, 0);
+    expect(newChat!.x + newChat!.width).toBeLessThan(settings!.x);
+    expect(newChat!.y + newChat!.height / 2).toBeCloseTo(settings!.y + settings!.height / 2, 0);
 
     await page.goto('/projects', { timeout: 10000 });
     await expect(page.getByRole('button', { name }).first()).toBeVisible();
@@ -112,36 +112,29 @@ test.describe('chat projects', () => {
     await expect(addFiles).toBeFocused();
   });
 
-  test('edits long project metadata inline without overflowing mobile layouts', async ({
+  test('edits long project metadata in settings without overflowing mobile layouts', async ({
     page,
   }) => {
-    const initialName = uniqueName('Inline project');
+    const initialName = uniqueName('Settings project');
     await createProject(page, initialName);
     await page.setViewportSize({ width: 320, height: 844 });
-    /** The workspace edits metadata in place: its title is the control that opens the
-     *  editor, and the options menu carries only destructive actions. */
-    await page
-      .getByRole('main')
-      .getByRole('heading', { name: new RegExp(escapeRegExp(initialName)) })
-      .getByRole('button', { name: new RegExp(escapeRegExp(initialName)) })
-      .click();
-
-    const nameInput = page.getByRole('textbox', { name: 'Project name', exact: true });
+    /** Rename and description edits live in the Project settings dialog rather than inline on the heading. */
+    await page.getByRole('button', { name: 'Project settings', exact: true }).click();
+    const settingsDialog = page.getByRole('dialog', { name: 'Project settings' });
+    const nameInput = settingsDialog.getByRole('textbox', { name: 'Name', exact: true });
     await expect(nameInput).toBeFocused();
-    await expect(page.getByRole('dialog')).toHaveCount(0);
-    const longName = uniqueName('Inline').padEnd(100, 'x');
+    const longName = uniqueName('Settings').padEnd(100, 'x');
     const longDescription = 'd'.repeat(1000);
     await nameInput.fill(longName);
-    await page.getByRole('textbox', { name: /^Description/ }).fill(longDescription);
-    await page.getByRole('button', { name: 'Save', exact: true }).click();
+    await settingsDialog.getByRole('textbox', { name: /^Description/ }).fill(longDescription);
+    await settingsDialog.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(settingsDialog).toBeHidden();
     await expect(
       page.getByRole('heading', { name: new RegExp(escapeRegExp(longName)) }),
     ).toBeVisible();
     await page.reload();
 
-    const title = page
-      .getByRole('heading', { name: new RegExp(escapeRegExp(longName)) })
-      .getByText(longName);
+    const title = page.getByRole('heading', { name: new RegExp(escapeRegExp(longName)) });
     await expect(title).toBeVisible();
     const mobileTitle = await title.evaluate((element) => ({
       height: element.getBoundingClientRect().height,
@@ -152,10 +145,13 @@ test.describe('chat projects', () => {
       320,
     );
 
-    await page.getByRole('button', { name: new RegExp(escapeRegExp(longDescription)) }).click();
-    await expect(page.getByRole('textbox', { name: /^Description/ })).toHaveValue(longDescription);
-    await page.getByRole('textbox', { name: 'Project name', exact: true }).fill('Unsaved change');
+    await page.getByRole('button', { name: 'Project settings', exact: true }).click();
+    await expect(settingsDialog.getByRole('textbox', { name: /^Description/ })).toHaveValue(
+      longDescription,
+    );
+    await settingsDialog.getByRole('textbox', { name: 'Name', exact: true }).fill('Unsaved change');
     await page.keyboard.press('Escape');
+    await expect(settingsDialog).toBeHidden();
     await expect(
       page.getByRole('heading', { name: new RegExp(escapeRegExp(longName)) }),
     ).toBeVisible();
@@ -178,7 +174,9 @@ test.describe('chat projects', () => {
      *  crossing back from desktop without a reload leaves it on the desktop toggle path. */
     await page.reload();
     await page.getByRole('main').getByRole('button', { name: 'All projects', exact: true }).click();
-    await expect(page.locator('article').filter({ hasText: longName })).toBeVisible();
+    await expect(
+      page.locator('main [role="listitem"][aria-posinset]').filter({ hasText: longName }),
+    ).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(
       390,
     );
@@ -194,6 +192,7 @@ test.describe('chat projects', () => {
       .getByRole('button', { name: 'More options', exact: true })
       .click();
     await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
+    await expect(settingsDialog).toBeVisible();
     await expect(nameInput).toBeFocused();
     await expect(nameInput).toHaveValue(longName);
   });
@@ -209,7 +208,7 @@ test.describe('chat projects', () => {
     await page.getByRole('button', { name: 'Edit instructions' }).click();
     const instructionsDialog = page.getByRole('dialog');
     await instructionsDialog
-      .getByRole('textbox', { name: 'Workspace instructions' })
+      .getByRole('textbox', { name: 'Instructions' })
       .fill(`Always follow ${guidance} when answering.`);
     await instructionsDialog.getByRole('button', { name: 'Save' }).click();
     await expect(instructionsDialog).toBeHidden();
@@ -231,7 +230,7 @@ test.describe('chat projects', () => {
     const updatedDialog = page.getByRole('dialog');
     const updatedGuidance = 'project-updated-guidance-token';
     await updatedDialog
-      .getByRole('textbox', { name: 'Workspace instructions' })
+      .getByRole('textbox', { name: 'Instructions' })
       .fill(`Use ${updatedGuidance} for future turns.`);
     await updatedDialog.getByRole('button', { name: 'Save' }).click();
     await expect(updatedDialog).toBeHidden();
@@ -243,7 +242,7 @@ test.describe('chat projects', () => {
     await page.goto(`/projects/${projectId}`, { timeout: 10000 });
     await page.getByRole('button', { name: 'Edit instructions' }).click();
     const clearDialog = page.getByRole('dialog');
-    await clearDialog.getByRole('textbox', { name: 'Workspace instructions' }).fill('');
+    await clearDialog.getByRole('textbox', { name: 'Instructions' }).fill('');
     await clearDialog.getByRole('button', { name: 'Save' }).click();
     await expect(clearDialog).toBeHidden();
     await page.goto(conversationUrl, { timeout: 10000 });
@@ -335,7 +334,7 @@ test.describe('chat projects', () => {
     await item.hover();
     await item.getByRole('button', { name: 'More options' }).click();
     await page.getByRole('menuitem', { name: 'Delete' }).click();
-    await page.getByRole('dialog').getByRole('button', { name: 'Delete' }).click();
+    await page.getByRole('alertdialog').getByRole('button', { name: 'Delete' }).click();
 
     // The stale chip is gone, the URL drops the now-dead project scope, and the
     // composer reverts to an unscoped chat (placeholder no longer names the project).

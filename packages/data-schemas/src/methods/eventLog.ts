@@ -1,6 +1,6 @@
 import { MANUAL_SUBSCRIPTION_EVENT } from 'librechat-data-provider';
 import type { EventActivityOutcome } from 'librechat-data-provider';
-import type { FilterQuery } from 'mongoose';
+import type { QueryFilter } from 'mongoose';
 import type { EventLogRecord } from '~/models/eventLog';
 import { EVENT_LOG_LABEL_MAX_LENGTH, EVENT_LOG_URL_MAX_LENGTH } from '~/models/eventLog';
 import { tenantPartitionFilter } from '~/models/plugins/tenantIsolation';
@@ -269,7 +269,7 @@ export function createEventLogs(mongoose: typeof import('mongoose')): EventLogs 
   ): Promise<EventLogEntry[]> {
     const { before, connections } = page;
     if (connections?.length === 0) return [];
-    const scoped: FilterQuery<EventLogRecord> =
+    const scoped: QueryFilter<EventLogRecord> =
       'tenant' in scope
         ? tenantPartitionFilter('eventLog.list')
         : {
@@ -279,7 +279,7 @@ export function createEventLogs(mongoose: typeof import('mongoose')): EventLogs 
           };
     // Joined, never spread together: the tenantless partition is itself an `$or`, which the
     // cursor's `$or` would otherwise replace, dropping the tenant out of the read.
-    const filter: FilterQuery<EventLogRecord> =
+    const filter: QueryFilter<EventLogRecord> =
       before == null
         ? scoped
         : {

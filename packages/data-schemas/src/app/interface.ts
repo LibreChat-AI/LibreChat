@@ -111,6 +111,7 @@ export async function loadDefaultInterface({
     analyticsConsent: interfaceConfig?.analyticsConsent,
     contextCost: interfaceConfig?.contextCost ?? defaults.contextCost,
     feedback: interfaceConfig?.feedback ?? defaults.feedback,
+    insights: interfaceConfig?.insights ?? defaults.insights,
     currency: interfaceConfig?.currency ?? defaults.currency,
     theme: interfaceConfig?.theme,
     logo: interfaceConfig?.logo,
@@ -149,6 +150,7 @@ export async function loadDefaultInterface({
     remoteAgents: interfaceConfig?.remoteAgents,
     agentEvents: interfaceConfig?.agentEvents,
     skills: interfaceConfig?.skills,
+    artifacts: interfaceConfig?.artifacts,
     sharedLinks: interfaceConfig?.sharedLinks,
     schedules: interfaceConfig?.schedules,
 

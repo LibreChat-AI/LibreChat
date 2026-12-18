@@ -1,3 +1,4 @@
+import type { TArtifactKind } from './exhibits';
 import type { TFile } from './files';
 import { inputTokensIncludesCache } from '../schemas';
 
@@ -51,6 +52,7 @@ export enum StepEvents {
   ON_SUBAGENT_UPDATE = 'on_subagent_update',
   ON_SANDBOX_STARTING = 'on_sandbox_starting',
   ON_PTC_TOOL_CALL = 'on_ptc_tool_call',
+  ON_ARTIFACT_VERSION = 'on_artifact_version',
 }
 
 /** Payload for {@link StepEvents.ON_SANDBOX_STARTING} — the stateful code
@@ -84,6 +86,24 @@ export type PtcToolCallEvent = {
   /** Wall-clock time the inner call took. Settle events only. */
   durationMs?: number;
   runId?: string;
+};
+
+/**
+ * Payload for {@link StepEvents.ON_ARTIFACT_VERSION}: a call of the run has saved this version and
+ * waits a moment to learn how it displays. A client that does not display it says so at once.
+ */
+export type ArtifactVersionEvent = {
+  artifactId: string;
+  version: number;
+  kind: TArtifactKind;
+  title: string;
+  /** Names this one question, for the client that declines. */
+  ask: string;
+  tool_call_id?: string;
+  /** The reply that the call is part of, as some providers repeat the ids of calls. */
+  message_id?: string;
+  /** The version is not new: the client answers for what it displays, and opens nothing. */
+  inspect?: boolean;
 };
 
 /** Token-tracking event names streamed to the client (separate from StepEvents dispatch). */

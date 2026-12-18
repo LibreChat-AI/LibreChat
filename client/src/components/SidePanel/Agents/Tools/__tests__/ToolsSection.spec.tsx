@@ -162,7 +162,7 @@ jest.mock('../ToolsMarketplaceDialog', () => ({
 const fileSearchItem: AgentItem = {
   kind: 'builtin',
   id: 'file_search',
-  name: 'com_assistants_file_search',
+  name: 'com_ui_tool_name_file_search',
   description: '',
   iconKey: 'file_search',
 };

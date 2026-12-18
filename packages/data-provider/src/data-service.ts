@@ -48,6 +48,39 @@ import type {
   Subscription,
 } from './types/subscriptions';
 import type {
+  DiscordApplicationsPage,
+  ConfigureDiscordApplication,
+  DiscordApplicationSummary,
+  DiscordRegistrationStatus,
+  DiscordGuildsPage,
+  DiscordAgentBindingsPage,
+  DiscordBindingTarget,
+  DiscordBindingChange,
+  DiscordBindingStatus,
+  DiscordGuildSummary,
+} from './types/discord';
+import type {
+  TInsightsParams,
+  TInsightsResponse,
+  TInsightsAccessResponse,
+  TInsightsConversationsParams,
+  TInsightsConversationsResponse,
+} from './types/insights';
+import type {
+  ChannelIdentityClient,
+  ChannelIdentityResult,
+  PersonalChannelLink,
+  ChannelLinkRevocation,
+  ChannelConsentView,
+} from './types/channelIdentity';
+import type {
+  ChannelProviderLinksPage,
+  ChannelLinkProvider,
+  ChannelLinksRevoked,
+  ChannelLinksSummary,
+  ChannelLinkRevoked,
+} from './types/providerLinks';
+import type {
   ResponseReviewView,
   ResponseCancelReceipt,
   ResponseReviewDecision,
@@ -61,24 +94,27 @@ import type {
   TTraceRecordDetail,
 } from './types/traces';
 import type {
+  TPublishListingRequest,
+  TPublishVersionRequest,
+  TPublishPreview,
+  TPublishListingResponse,
+} from './marketplace';
+import type {
   DeadLetterDismissed,
   DeadLetterRequeued,
   DeadLetterParams,
   DeadLetterPage,
 } from './types/dead';
-import type {
-  ChannelIdentityClient,
-  ChannelIdentityResult,
-  ChannelLinkView,
-} from './types/channelIdentity';
-import type { TInsightsAccessResponse, TInsightsParams, TInsightsResponse } from './types/insights';
 import type { CodeSetupAttempt, CodeSetupApprovalRequest } from './codeSetup';
 import type { PlaygroundChange, PlaygroundState } from './playground';
 import type { RunGrantView, ConfirmRunGrant } from './types/runGrant';
 import type { HandoffDraft, HandoffProposal } from './handoff';
 import type { CodeWorkspaceSelection } from './code/workspace';
 import type { WatchesResponse } from './types/watches';
+import type * as mod from './marketplaceModeration';
+import type * as inst from './marketplaceInstall';
 import type { TFileConfig } from './file-config';
+import type * as l from './marketplaceRead';
 import type * as tl from './types/tools';
 import type * as t from './types';
 import {
@@ -96,8 +132,8 @@ import { uploadEventStream } from './upload';
 import * as mcp from './types/mcpServers';
 import * as qt from './types/queuedTurns';
 import * as sch from './types/schedules';
-import * as a from './types/assistants';
 import * as m from './types/mutations';
+import * as ex from './types/exhibits';
 import * as ag from './types/agents';
 import * as q from './types/queries';
 import * as sk from './types/skills';
@@ -167,17 +203,9 @@ export function getAgentChannelManifest(
   return request.get(`${endpoints.agentChannels(agentId, channelId)}/manifest`);
 }
 
-function channelCredentialFailure(error: unknown): never {
-  const failure = isAxiosError<{ error?: unknown }>(error)
-    ? error.response?.data?.error
-    : undefined;
-  const code =
-    typeof failure === 'object' && failure !== null && 'code' in failure ? failure.code : failure;
-  // Axios failures retain serialized secrets. Only this supported setup code may escape.
-  throw Object.assign(
-    new Error('Channel credential update failed'),
-    code === 'transactions_unavailable' ? { code } : {},
-  );
+/** Axios failures retain serialized secrets, so nothing of them may escape. */
+function channelCredentialFailure(): never {
+  throw new Error('Channel credential update failed');
 }
 
 export function activateAgentChannel(
@@ -303,6 +331,99 @@ export function removeSlackApp(appId: string, revision: string): Promise<void> {
   });
 }
 
+export function getDiscordApplications(cursor?: string): Promise<DiscordApplicationsPage> {
+  return request.get(
+    endpoints.discordApplications() + (cursor ? '?' + new URLSearchParams({ cursor }) : ''),
+  );
+}
+export function configureDiscordApplication(
+  input: ConfigureDiscordApplication,
+): Promise<DiscordApplicationSummary> {
+  return request.put(endpoints.discordApplications(), input);
+}
+export function removeDiscordApplication(
+  applicationId: string,
+  revision: string,
+): Promise<{ applicationId: string }> {
+  return request.deleteWithOptions(
+    endpoints.discordApplications() + '/' + encodeURIComponent(applicationId),
+    {
+      data: { revision },
+    },
+  );
+}
+export function getDiscordCommands(
+  applicationId: string,
+  revision: string,
+): Promise<DiscordRegistrationStatus> {
+  return request.get(
+    endpoints.discordCommands(applicationId) + '?' + new URLSearchParams({ revision }),
+  );
+}
+export function registerDiscordCommands(
+  applicationId: string,
+  revision: string,
+): Promise<DiscordRegistrationStatus> {
+  return request.post(endpoints.discordCommands(applicationId), { revision });
+}
+
+export function getDiscordAgentBindings(
+  agentId: string,
+  cursor?: string,
+): Promise<DiscordAgentBindingsPage> {
+  return request.get(
+    endpoints.discordAgentBindings(agentId) + (cursor ? '?' + new URLSearchParams({ cursor }) : ''),
+  );
+}
+export function getDiscordBinding(
+  agentId: string,
+  target: DiscordBindingTarget,
+  inspect = false,
+): Promise<DiscordBindingStatus> {
+  return request.get(
+    endpoints.discordBinding(agentId) +
+      '?' +
+      new URLSearchParams({ ...target, ...(inspect && { inspect: 'true' }) }),
+  );
+}
+export function assignDiscordBinding(
+  agentId: string,
+  change: DiscordBindingChange,
+): Promise<{ revision: string }> {
+  return request.put(endpoints.discordBinding(agentId), change);
+}
+export function removeDiscordBinding(
+  agentId: string,
+  change: DiscordBindingChange & { expectedRevision: string },
+): Promise<{ revision: string }> {
+  return request.deleteWithOptions(endpoints.discordBinding(agentId), { data: change });
+}
+
+export function getDiscordGuilds(cursor?: string): Promise<DiscordGuildsPage> {
+  return request.get(
+    endpoints.discordGuilds() + (cursor ? '?' + new URLSearchParams({ cursor }) : ''),
+  );
+}
+export function disconnectDiscordGuild(
+  installationId: string,
+  revision: string,
+): Promise<DiscordGuildSummary> {
+  return request.deleteWithOptions(endpoints.discordGuilds(installationId), { data: { revision } });
+}
+
+export function connectDiscordGuild(input: {
+  applicationId: string;
+  returning?: { id: string; tenantId?: string };
+  installationId?: string;
+}): Promise<{ url: string; flowId: string; expiresInSeconds: number }> {
+  return request.post(endpoints.discordConnect(), input);
+}
+
+/** Ends an authorization the browser never opened, so its flow and cookie go now. */
+export function cancelDiscordConnect(flowId: string): Promise<void> {
+  return request.delete(endpoints.discordAttempt(flowId));
+}
+
 export function connectSlackWorkspace(
   workspaceId?: string,
   appId?: string,
@@ -323,23 +444,58 @@ export function cancelSlackWorkspaceInstall(flowId: string): Promise<void> {
 }
 
 export const channelIdentityClient: ChannelIdentityClient = {
-  preview: (ticket): Promise<ChannelIdentityResult<ChannelLinkView>> =>
+  preview: (ticket): Promise<ChannelIdentityResult<ChannelConsentView>> =>
     request.post(`${endpoints.apiBaseUrl()}/api/channels/links/preview`, { ticket }),
-  accept: ({ ticket, expectedRevision }): Promise<ChannelIdentityResult<ChannelLinkView>> =>
+  accept: ({ ticket, expectedRevision }): Promise<ChannelIdentityResult<ChannelConsentView>> =>
     request.post(`${endpoints.apiBaseUrl()}/api/channels/links/accept`, {
       ticket,
       revision: expectedRevision,
     }),
-  list: (): Promise<ChannelLinkView[]> =>
+  list: (): Promise<PersonalChannelLink[]> =>
     request.get(`${endpoints.apiBaseUrl()}/api/channels/links`),
-  revoke: (linkId, revision): Promise<ChannelIdentityResult<ChannelLinkView>> =>
+  revoke: (linkId, revision): Promise<ChannelIdentityResult<ChannelLinkRevocation>> =>
     request.deleteWithOptions(
       `${endpoints.apiBaseUrl()}/api/channels/links/${encodeURIComponent(linkId)}`,
       { data: { revision } },
     ),
 };
 
-export function getInsights(params: TInsightsParams = {}): Promise<TInsightsResponse> {
+export function getChannelLinksSummary(): Promise<ChannelLinksSummary> {
+  return request.get(endpoints.channelLinksSummary());
+}
+
+export function getChannelProviderLinks(
+  provider: ChannelLinkProvider,
+  cursor?: string,
+  limit?: number,
+): Promise<ChannelProviderLinksPage> {
+  const query = new URLSearchParams();
+  if (cursor) query.set('cursor', cursor);
+  if (limit != null) query.set('limit', String(limit));
+  const search = query.toString();
+  return request.get(endpoints.channelProviderLinks(provider) + (search ? '?' + search : ''));
+}
+
+export function revokeChannelProviderLink(
+  provider: ChannelLinkProvider,
+  linkId: string,
+  revision: string,
+): Promise<ChannelLinkRevoked> {
+  return request.deleteWithOptions(endpoints.channelProviderLinks(provider, linkId), {
+    data: { revision },
+  });
+}
+
+export function revokeChannelProviderLinks(
+  provider: ChannelLinkProvider,
+  expectedActiveCount: number,
+): Promise<ChannelLinksRevoked> {
+  return request.deleteWithOptions(endpoints.channelProviderLinks(provider), {
+    data: { expectedActiveCount },
+  });
+}
+
+function insightsQuery(params: TInsightsConversationsParams): string {
   const query = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
     if (Array.isArray(value)) {
@@ -348,8 +504,18 @@ export function getInsights(params: TInsightsParams = {}): Promise<TInsightsResp
       query.set(key, String(value));
     }
   }
-  const suffix = query.toString() ? `?${query.toString()}` : '';
-  return request.get(`${endpoints.insights()}${suffix}`);
+  const suffix = query.toString();
+  return suffix ? `?${suffix}` : '';
+}
+
+export function getInsights(params: TInsightsParams = {}): Promise<TInsightsResponse> {
+  return request.get(`${endpoints.insights()}${insightsQuery(params)}`);
+}
+
+export function getInsightsConversations(
+  params: TInsightsConversationsParams = {},
+): Promise<TInsightsConversationsResponse> {
+  return request.get(`${endpoints.insightsConversations()}${insightsQuery(params)}`);
 }
 
 export function getInsightsAccess(): Promise<TInsightsAccessResponse> {
@@ -639,7 +805,7 @@ export function createPreset(payload: s.TPreset): Promise<s.TPreset> {
   return request.post(endpoints.presets(), payload);
 }
 
-export function updatePreset(payload: s.TPreset): Promise<s.TPreset> {
+export function updatePreset(payload: s.TPresetUpdate): Promise<s.TPreset> {
   return request.post(endpoints.presets(), payload);
 }
 
@@ -788,124 +954,6 @@ export const getModels = async (endpoint?: string): Promise<t.TModelsConfig> => 
   const models = await request.get<t.TModelsConfig>(endpoints.models(endpoint));
   // Older servers ignore the selector and return the aggregate catalog.
   return endpoint == null ? models : { [endpoint]: models[endpoint] ?? [] };
-};
-
-/* Assistants */
-
-export const createAssistant = ({
-  version,
-  ...data
-}: a.AssistantCreateParams): Promise<a.Assistant> => {
-  return request.post(endpoints.assistants({ version }), data);
-};
-
-export const getAssistantById = ({
-  endpoint,
-  assistant_id,
-  version,
-  model,
-}: {
-  endpoint: s.AssistantsEndpoint;
-  assistant_id: string;
-  version: number | string;
-  model?: string | null;
-}): Promise<a.Assistant> => {
-  return request.get(
-    endpoints.assistants({
-      path: encodeURIComponent(assistant_id),
-      options: model ? { model } : undefined,
-      endpoint,
-      version,
-    }),
-  );
-};
-
-export const updateAssistant = ({
-  assistant_id,
-  data,
-  version,
-}: {
-  assistant_id: string;
-  data: a.AssistantUpdateParams;
-  version: number | string;
-}): Promise<a.Assistant> => {
-  return request.patch(
-    endpoints.assistants({
-      path: assistant_id,
-      version,
-    }),
-    data,
-  );
-};
-
-export const deleteAssistant = ({
-  assistant_id,
-  model,
-  endpoint,
-  version,
-}: m.DeleteAssistantBody & { version: number | string }): Promise<void> => {
-  return request.delete(
-    endpoints.assistants({
-      path: assistant_id,
-      options: { model, endpoint },
-      version,
-    }),
-  );
-};
-
-export const listAssistants = (
-  params: a.AssistantListParams,
-  version: number | string,
-): Promise<a.AssistantListResponse> => {
-  return request.get(
-    endpoints.assistants({
-      version,
-      options: params,
-    }),
-  );
-};
-
-export function getAssistantDocs({
-  endpoint,
-  version,
-}: {
-  endpoint: s.AssistantsEndpoint | string;
-  version: number | string;
-}): Promise<a.AssistantDocument[]> {
-  if (!s.isAssistantsEndpoint(endpoint)) {
-    return Promise.resolve([]);
-  }
-  return request.get(
-    endpoints.assistants({
-      path: 'documents',
-      version,
-      options: { endpoint },
-      endpoint: endpoint as s.AssistantsEndpoint,
-    }),
-  );
-}
-
-/* Tools */
-
-export const getAvailableTools = (
-  _endpoint: s.AssistantsEndpoint | s.EModelEndpoint.agents,
-  version?: number | string,
-): Promise<s.TPlugin[]> => {
-  let path = '';
-  if (s.isAssistantsEndpoint(_endpoint)) {
-    const endpoint = _endpoint as s.AssistantsEndpoint;
-    path = endpoints.assistants({
-      path: 'tools',
-      endpoint: endpoint,
-      version: version ?? config.defaultAssistantsVersion[endpoint],
-    });
-  } else {
-    path = endpoints.agents({
-      path: 'tools',
-    });
-  }
-
-  return request.get(path);
 };
 
 /* MCP Tools - Decoupled from regular tools */
@@ -1127,17 +1175,6 @@ export const markFilesUsage = (body: f.TFilesUsageBody): Promise<f.TFilesUsageRe
 
 /* actions */
 
-export const updateAction = (data: m.UpdateActionVariables): Promise<m.UpdateActionResponse> => {
-  const { assistant_id, version, ...body } = data;
-  return request.post(
-    endpoints.assistants({
-      path: `actions/${assistant_id}`,
-      version,
-    }),
-    body,
-  );
-};
-
 export function getActions(): Promise<ag.Action[]> {
   return request.get(
     endpoints.agents({
@@ -1145,21 +1182,6 @@ export function getActions(): Promise<ag.Action[]> {
     }),
   );
 }
-
-export const deleteAction = async ({
-  assistant_id,
-  action_id,
-  model,
-  version,
-  endpoint,
-}: m.DeleteActionVariables & { version: number | string }): Promise<void> =>
-  request.delete(
-    endpoints.assistants({
-      path: `actions/${assistant_id}/${action_id}/${model}`,
-      version,
-      endpoint,
-    }),
-  );
 
 /**
  * Agents
@@ -1265,15 +1287,112 @@ export const getMarketplaceAgents = (params: ag.AgentListParams): Promise<ag.Age
   );
 };
 
+/* Marketplace v2 listings */
+
+export const listListings = (params?: l.TListingListParams): Promise<l.TListingPage> =>
+  request.get(endpoints.listings(params ?? {}));
+
+export const getListing = (slug: string): Promise<l.TListingDetail> =>
+  request.get(endpoints.listingBySlug(slug));
+
+export const getPromotedListings = (): Promise<l.TPromotedListings> =>
+  request.get(endpoints.promotedListings());
+
+/* Marketplace v2 moderation */
+
+export const getReviewQueue = (cursor?: string): Promise<mod.TReviewQueuePage> =>
+  request.get(endpoints.reviewQueue(cursor));
+
+export const getReviewVersion = (versionId: string): Promise<mod.TReviewVersion> =>
+  request.get(endpoints.reviewVersionDetail(versionId));
+
+export const getReviewVersionFile = (versionId: string, path: string): Promise<mod.TReviewFile> =>
+  request.get(endpoints.reviewVersionFile(versionId, path));
+
+export const getReportedListings = (cursor?: string): Promise<mod.TReportedPage> =>
+  request.get(endpoints.reportedListings(cursor));
+
+export const getListingReports = (id: string, cursor?: string): Promise<mod.TListingReportPage> =>
+  request.get(endpoints.listingReports(id, cursor));
+
+export const dismissListingReports = (id: string): Promise<{ ok: true }> =>
+  request.post(endpoints.dismissListingReports(id));
+
+export const restoreListing = (id: string): Promise<{ ok: true }> =>
+  request.post(endpoints.restoreListing(id));
+
+export const getListingReviews = (id: string): Promise<mod.TListingReview[]> =>
+  request.get(endpoints.listingReviews(id));
+
+export const approveListingVersion = (
+  versionId: string,
+  body: mod.TApproveVersionRequest = {},
+): Promise<mod.TApproveVersionResponse> =>
+  request.post(endpoints.reviewVersion(versionId, 'approve'), body);
+
+export const rejectListingVersion = (
+  versionId: string,
+  body: mod.TRejectVersionRequest,
+): Promise<{ ok: true }> => request.post(endpoints.reviewVersion(versionId, 'reject'), body);
+
+export const unlistListing = (id: string): Promise<{ ok: true }> =>
+  request.post(endpoints.unlistListing(id));
+
+export const relistListing = (id: string): Promise<{ ok: true }> =>
+  request.post(endpoints.relistListing(id));
+
+export const promoteListing = (
+  id: string,
+  body: mod.TPromoteListingRequest = {},
+): Promise<{ ok: true }> => request.post(endpoints.promoteListing(id), body);
+
+export const demoteListing = (id: string): Promise<{ ok: true }> =>
+  request.post(endpoints.demoteListing(id));
+
+export const reportListing = (id: string, body: mod.TReportListingRequest): Promise<{ ok: true }> =>
+  request.post(endpoints.reportListing(id), body);
+
+export const takedownListing = (
+  id: string,
+  body: mod.TTakedownListingRequest,
+): Promise<{ ok: true }> => request.post(endpoints.takedownListing(id), body);
+
+export const getListingJobs = (id: string): Promise<mod.TListingJob[]> =>
+  request.get(endpoints.listingJobs(id));
+
+export const getIncompleteListingJobs = (cursor?: string): Promise<mod.TListingJobPage> =>
+  request.get(endpoints.incompleteListingJobs(cursor));
+
+export const retryListingJob = (id: string): Promise<{ ok: true }> =>
+  request.post(endpoints.retryListingJob(id));
+
+/* Marketplace v2 installs */
+
+export const getListingInstall = (id: string): Promise<inst.TListingInstall> =>
+  request.get(endpoints.listingInstall(id));
+
+export const installListing = (
+  id: string,
+  body: inst.TInstallListingRequest,
+): Promise<inst.TListingInstall> => request.post(endpoints.listingInstall(id), body);
+
+export const uninstallListing = (
+  id: string,
+  body: inst.TUninstallListingRequest = {},
+): Promise<inst.TUninstallListingResponse> =>
+  request.deleteWithOptions(endpoints.listingInstall(id), { data: body });
+
+export const updateListingInstall = (
+  id: string,
+  body: inst.TUpdateListingRequest = {},
+): Promise<inst.TListingInstall> => request.post(endpoints.updateListingInstall(id), body);
+
 /* Tools */
 
-export const getAvailableAgentTools = (): Promise<s.TPlugin[]> => {
-  return request.get(
-    endpoints.agents({
-      path: 'tools',
-    }),
-  );
-};
+export const getAvailableAgentTools = (): Promise<s.TPlugin[]> =>
+  request.get(endpoints.agents({ path: 'tools' }));
+
+export const getAvailableTools = getAvailableAgentTools;
 
 /* Actions */
 
@@ -1358,18 +1477,6 @@ export const uploadAvatar = (data: FormData): Promise<f.AvatarUploadResponse> =>
   return request.postMultiPart(endpoints.avatar(), data);
 };
 
-export const uploadAssistantAvatar = (data: m.AssistantAvatarVariables): Promise<a.Assistant> => {
-  return request.postMultiPart(
-    endpoints.assistants({
-      isAvatar: true,
-      path: `${data.assistant_id}/avatar`,
-      options: { model: data.model, endpoint: data.endpoint },
-      version: data.version,
-    }),
-    data.formData,
-  );
-};
-
 export const uploadAgentAvatar = (data: m.AgentAvatarVariables): Promise<ag.Agent> => {
   return request.postMultiPart(
     `${endpoints.images()}/agents/${data.agent_id}/avatar`,
@@ -1418,7 +1525,6 @@ export const getCodeOutputDownload = async (url: string): Promise<AxiosResponse>
 export const deleteFiles = async (payload: {
   files: f.BatchFile[];
   agent_id?: string;
-  assistant_id?: string;
   tool_resource?: tl.EToolResources;
 }): Promise<f.DeleteFilesResponse> =>
   request.deleteWithOptions(endpoints.files(), {
@@ -1547,9 +1653,15 @@ export function getProjectById(projectId: string): Promise<t.TChatProject> {
   return request.get(endpoints.projectById(projectId));
 }
 
-export function updateProject(payload: t.TUpdateChatProjectRequest): Promise<t.TChatProject> {
+export async function updateProject(
+  payload: t.TUpdateChatProjectRequest,
+): Promise<t.TChatProject | undefined> {
   const { projectId, ...data } = payload;
-  return request.patch(endpoints.projectById(projectId), data);
+  const project: t.TChatProject | '' | undefined = await request.patch(
+    endpoints.projectById(projectId),
+    data,
+  );
+  return project || undefined;
 }
 
 export function deleteProject(projectId: string): Promise<t.TDeleteChatProjectResponse> {
@@ -1820,6 +1932,13 @@ export function setFileExclusion(
   return request.post(endpoints.fileExclusion(conversationId), body);
 }
 
+export function setCodeApprovalMode(
+  conversationId: string,
+  body: t.TCodeApprovalModeRequest,
+): Promise<t.TCodeApprovalModeResponse> {
+  return request.post(endpoints.codeApprovalMode(conversationId), body);
+}
+
 export function getConversationPullRequest(
   conversationId: string,
   options?: { signal?: AbortSignal },
@@ -1945,6 +2064,37 @@ export function getScheduleRunHistory(
   return request.get(endpoints.scheduleRuns(params));
 }
 
+export function getFixedSchedulePause(
+  runId: string,
+  signal?: AbortSignal,
+): Promise<sch.TFixedSchedulePause> {
+  return request.get(endpoints.fixedSchedulePause(runId), { signal });
+}
+
+export function getFixedScheduleStop(
+  runId: string,
+  signal?: AbortSignal,
+): Promise<sch.TFixedScheduleStop> {
+  return request.get(endpoints.fixedScheduleStop(runId), { signal });
+}
+
+export async function stopFixedSchedule(
+  runId: string,
+  conversationId: string,
+  stopRef: string,
+): Promise<void> {
+  const response = await request.authenticatedFetch(endpoints.fixedScheduleStop(runId), {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'x-librechat-fixed-stop-token': stopRef },
+    body: JSON.stringify({ conversationId }),
+  });
+  if (!response.ok) {
+    throw Object.assign(new Error('Fixed schedule Stop failed'), {
+      response: { status: response.status },
+    });
+  }
+}
+
 export function queueLiveCompaction(payload: {
   conversationId: string;
   generationCreatedAt: number;
@@ -2037,6 +2187,99 @@ export function updateSkill(variables: sk.TUpdateSkillVariables): Promise<sk.TUp
 
 export function deleteSkill(id: string): Promise<sk.TDeleteSkillResponse> {
   return request.delete(endpoints.getSkill(id));
+}
+
+/* Artifact library */
+export function listArtifacts(params?: ex.TArtifactListParams): Promise<ex.TArtifactList> {
+  return request.get(endpoints.artifacts(params));
+}
+
+export function createArtifact(payload: ex.TCreateArtifact): Promise<ex.TArtifactDetail> {
+  return request.post(endpoints.artifacts(), payload);
+}
+
+export function getArtifact(id: string): Promise<ex.TArtifactView> {
+  return request.get(endpoints.artifact(id));
+}
+
+export function updateArtifact(id: string, payload: ex.TUpdateArtifact): Promise<ex.TArtifact> {
+  return request.patch(endpoints.artifact(id), payload);
+}
+
+export function archiveArtifact(id: string, archived: boolean): Promise<ex.TArtifact> {
+  const url = endpoints.artifactArchive(id);
+  return archived ? request.post(url) : request.delete(url);
+}
+
+export function deleteArtifact(id: string): Promise<void> {
+  return request.delete(endpoints.artifact(id));
+}
+
+/** Null when the artifact has no public link. */
+export function getArtifactLink(id: string): Promise<ex.TArtifactLinkState> {
+  return request.get(endpoints.artifactLink(id));
+}
+
+export function saveArtifactLink(
+  id: string,
+  payload: ex.TSaveArtifactLink,
+): Promise<ex.TArtifactLink> {
+  return request.put(endpoints.artifactLink(id), payload);
+}
+
+export function withdrawArtifactLink(id: string): Promise<{ withdrawn: boolean }> {
+  return request.delete(endpoints.artifactLink(id));
+}
+
+/** Without sign-in. */
+export function getPublicArtifact(linkId: string): Promise<ex.TPublicArtifact> {
+  return request.get(endpoints.publicArtifact(linkId));
+}
+
+export function listArtifactVersions(
+  id: string,
+  params?: ex.TArtifactVersionListParams,
+): Promise<ex.TArtifactVersionList> {
+  return request.get(endpoints.artifactVersions(id, params));
+}
+
+export function publishArtifact(
+  id: string,
+  payload: ex.TPublishArtifact,
+): Promise<ex.TArtifactDetail> {
+  return request.post(endpoints.artifactVersions(id), payload);
+}
+
+export function getArtifactVersion(id: string, number: number): Promise<ex.TArtifactDetail> {
+  return request.get(endpoints.artifactVersion(id, number));
+}
+
+export function getArtifactAddress(
+  id: string,
+  version: ex.TArtifactVersionRef,
+): Promise<ex.TArtifactAddress> {
+  return request.get(endpoints.artifactView(id, version));
+}
+
+/** `null` clears the label. */
+export function labelArtifactVersion(
+  id: string,
+  number: number,
+  label: string | null,
+): Promise<ex.TArtifactVersion> {
+  return request.patch(endpoints.artifactVersion(id, number), { label });
+}
+
+export function reportArtifact(
+  id: string,
+  number: number,
+  report: ex.TArtifactReport | ex.TArtifactDecline,
+): Promise<void> {
+  return request.post(endpoints.artifactReport(id, number), report);
+}
+
+export function getArtifactFile(id: string, number: number, path: string): Promise<Blob> {
+  return request.get(endpoints.artifactFile(id, number, path), { responseType: 'blob' });
 }
 
 export function listSkillFiles(skillId: string): Promise<sk.TListSkillFilesResponse> {
@@ -2735,4 +2978,27 @@ export function revokeAgentEventSubscriptionGrant(
   return request.deleteWithOptions(endpoints.agentEventSubscriptionGrant(id), {
     data: { expectedRevision },
   });
+}
+
+export function publishListing(payload: TPublishListingRequest): Promise<TPublishListingResponse> {
+  return request.post(endpoints.listingsRoot, payload);
+}
+
+export function publishListingVersion(
+  listingId: string,
+  payload: TPublishVersionRequest,
+): Promise<TPublishListingResponse> {
+  return request.post(endpoints.listingVersions(listingId), payload);
+}
+
+/** Projects and scans a source without storing anything; see `dryRun` on the publish request. */
+export function previewListing(payload: TPublishListingRequest): Promise<TPublishPreview> {
+  return request.post(endpoints.listingsRoot, { ...payload, dryRun: true });
+}
+
+export function previewListingVersion(
+  listingId: string,
+  payload: TPublishVersionRequest,
+): Promise<TPublishPreview> {
+  return request.post(endpoints.listingVersions(listingId), { ...payload, dryRun: true });
 }

@@ -39,8 +39,6 @@ jest.mock('~/server/services/Config', () => ({
 jest.mock('~/server/services/Endpoints/agents', () => ({
   buildOptions: jest.fn((_req, endpoint, options) => ({ ...options, endpoint })),
 }));
-jest.mock('~/server/services/Endpoints/assistants', () => ({ buildOptions: jest.fn() }));
-jest.mock('~/server/services/Endpoints/azureAssistants', () => ({ buildOptions: jest.fn() }));
 
 let mockIdCounter = 0;
 jest.mock('uuid', () => {
@@ -358,6 +356,23 @@ describe('forkConversation', () => {
         (message) => message.subagentTask == null && message.subagentTranscript == null,
       ),
     ).toBe(true);
+  });
+
+  test('does not copy pinned state when forking a pinned conversation', async () => {
+    getConvo.mockResolvedValue({
+      ...mockConversation,
+      pinned: true,
+    });
+
+    const result = await forkConversation({
+      originalConvoId: 'abc123',
+      targetMessageId: '3',
+      requestUserId: 'user1',
+      option: ForkOptions.DIRECT_PATH,
+    });
+
+    expect(result.conversation).not.toHaveProperty('pinned');
+    expect(bulkSaveConvos.mock.calls[0][0][0]).not.toHaveProperty('pinned');
   });
 
   test('does not carry the source messages trace sampling onto their copies', async () => {
@@ -900,6 +915,20 @@ describe('duplicateConversation', () => {
     });
 
     expect(bulkSaveConvos.mock.calls[0][0][0]).not.toHaveProperty('subagentThread');
+  });
+
+  test('does not copy pinned state when duplicating a pinned conversation', async () => {
+    getConvo.mockResolvedValue({
+      ...mockConversation,
+      pinned: true,
+    });
+
+    await duplicateConversation({
+      userId: 'user1',
+      conversationId: 'abc123',
+    });
+
+    expect(bulkSaveConvos.mock.calls[0][0][0]).not.toHaveProperty('pinned');
   });
 
   test('does not log a submitted duplicate title', async () => {

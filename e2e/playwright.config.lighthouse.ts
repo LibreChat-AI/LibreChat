@@ -26,7 +26,6 @@ export default defineConfig({
       CONFIG_PATH: path.resolve(__dirname, 'lighthouse/librechat.yaml'),
       ENDPOINTS: 'openAI',
       OPENAI_MODELS: 'gpt-4o-mini',
-      ASSISTANTS_API_KEY: '',
       E2E_USE_MEMORY_MONGO: 'true',
       E2E_LATENCY_MONGO_DELAY_MS: '250',
       NODE_OPTIONS: [

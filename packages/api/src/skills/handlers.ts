@@ -4,6 +4,7 @@ import {
   AccessRoleIds,
   PrincipalType,
   PermissionBits,
+  isUserEditableSkillSource,
 } from 'librechat-data-provider';
 import type {
   TSkill,
@@ -553,6 +554,16 @@ export function createSkillsHandlers(deps: SkillsHandlersDeps): {
         return res
           .status(400)
           .json({ error: 'expectedVersion is required and must be a positive integer' });
+      }
+
+      const resolved = (
+        req as ServerRequest & {
+          resourceAccess?: { resourceInfo?: ISkill & { _id: Types.ObjectId } };
+        }
+      ).resourceAccess?.resourceInfo;
+      const current = resolved ?? (await getSkillById(id));
+      if (current && !isUserEditableSkillSource(current.source)) {
+        return res.status(403).json({ error: 'Externally managed skills are read-only' });
       }
 
       const update: UpdateSkillInput = {};

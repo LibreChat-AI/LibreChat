@@ -29,6 +29,7 @@ export * from './mcp/MCPManager';
 export * from './mcp/connection';
 export * from './mcp/toolsChanged';
 export * from './mcp/defer';
+export * from './mcp/signin';
 export * from './mcp/oauth';
 export * from './mcp/oauth/routes';
 export * from './mcp/auth';
@@ -49,11 +50,13 @@ export * from './mcp/catalog/store';
 export * from './mcp/catalog/recovery';
 export * from './mcp/authorization';
 export * from './mcp/authorizationRetry';
-export * from './mcp/assistants';
 export * from './mcp/request';
 export * from './mcp/admission';
 export * from './mcp/agent';
 export * from './mcp/arguments';
+export * from './mcp/contact';
+export * from './mcp/configs';
+export * from './mcp/obo';
 export * from './mcp/reinitialize';
 export * from './mcp/readiness';
 export * from './mcp/connect';
@@ -85,6 +88,14 @@ export * from './middleware';
 export * from './security';
 /* Content protection */
 export * from './protection';
+export { protectSearchTelemetry } from './protection/telemetry';
+/* Protected search */
+export * from './search/live';
+export { mountProtectedSearch } from './search/mount';
+export { sendMessageSearch, createSearchAvailability } from './search/route';
+export type { SearchCandidate, SearchOwner } from './search/projection';
+export type { SearchKey } from './search/replacement';
+export type { SearchPolicy } from './search/evidence';
 /* Imports */
 export * from './imports';
 /* Memory */
@@ -93,14 +104,13 @@ export * from './memory';
 export * from './modelSpecs';
 /* Agents */
 export * from './agents';
-/* Assistants */
-export * from './assistants';
 /* Actions */
 export * from './actions';
 /* Prompts */
 export * from './prompts';
 /* Projects */
 export * from './projects';
+export * from './marketplace';
 /* Conversations */
 export * from './conversations';
 export * from './titles';
@@ -110,6 +120,8 @@ export * from './messages';
 export * from './schedules';
 export * from './schedules/service';
 export * from './skills';
+/* Standalone artifacts */
+export * from './exhibit';
 export * from './favorites';
 /* User */
 export * from './user';
@@ -172,6 +184,24 @@ export * from './mcp/approval';
 
 export { createChannelStorageConfigReader } from './channels/config';
 export * from './channels/service';
+export * from './channels/discord/client';
+export * from './channels/discord/runtime';
+export * from './channels/discord/limits';
+export { createDiscordPacer, createDiscordCredentialHealth } from './channels/discord/pacer';
+export { createDiscordRateStore } from './channels/discord/buckets';
+export * from './channels/discord/ingress';
+export * from './channels/discord/execution';
+export { applyDiscordAskMemoryPolicy } from './channels/discord/ask';
+export { createDiscordAskSender } from './channels/discord/commandAuthority';
+export {
+  normalizeDiscordInteraction,
+  createDiscordRegistration,
+} from './channels/discord/normalize';
+export type { DiscordChannels, DiscordRegistration } from './channels/discord/normalize';
+export * from './channels/discord/browser';
+export * from './channels/discord/linkHttp';
+export * from './channels/discord/personal';
+export * from './channels/discord/keys';
 export * from './channels/workspaces';
 export * from './channels/workspaceHttp';
 export * from './channels/workspaceRuntime';
@@ -187,6 +217,9 @@ export * from './channels/responses';
 export * from './channels/credentials';
 export * from './channels/identity';
 export * from './channels/identityHttp';
+export * from './channels/links/handlers';
+export type * from './channels/registry';
+export * from './channels/links/slack';
 export * from './channels/feedback';
 export * from './channels/feedbackHost';
 export * from './channels/feedbackHttp';
@@ -197,3 +230,10 @@ export * from './channels/artifactStorage';
 export * from './channels/cleanup';
 export * from './channels/summary';
 export * from './tracking/request';
+
+export { createDiscordQueue } from './channels/discord/queue';
+export {
+  checkDiscordWorkerStreams,
+  startDiscordApiWorker,
+  runDiscordWorker,
+} from './channels/discord/process';

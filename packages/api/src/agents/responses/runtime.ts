@@ -1,4 +1,8 @@
-import { checkpointerSchema, responseReviewDecisionSchema } from 'librechat-data-provider';
+import {
+  checkpointerSchema,
+  channelPreviewConfigSchema,
+  responseReviewDecisionSchema,
+} from 'librechat-data-provider';
 import type { ResponseTerminalReceipt, StoredResponseRecord } from '@librechat/data-schemas';
 import type { Request, Response as HttpResponse } from 'express';
 import type { Agents, TMessage } from 'librechat-data-provider';
@@ -9,10 +13,11 @@ import type { MarkToolApprovalAllowAlwaysOptions } from '../hitl/allow';
 import type { AgentExecutionEnrollment } from '../remote/lifecycle';
 import type { ResponseTerminalCompletion } from './foreground';
 import type { ResponsesRunEnvelope } from '../envelope';
+import type { AnswerPreview } from '../remote/preview';
+import type { Response, ResponseError } from './types';
 import type { ResponseAggregator } from './service';
 import type { ReachableAgent } from '../traversal';
 import type { ServerRequest } from '~/types/http';
-import type { Response } from './types';
 import type { createRun } from '../run';
 import {
   createResponseCompletion,
@@ -34,19 +39,24 @@ import {
   resolveCheckpointerConfig,
   LIBRECHAT_CHECKPOINT_NAMESPACE_KEY,
 } from '../checkpointer';
-import { combineResponseSegments, seedResponseAggregator } from './segments';
+import { combineResponseSegments, responseOutputText, seedResponseAggregator } from './segments';
+import { cleanupMCPRequestContextForReq, getMCPRequestContext } from '~/mcp/request';
+import { AgentFileSharingError, AgentRunBalanceError } from '../errors';
 import { checkpointOwnerNamespacePrefix } from '~/stream/checkpoints';
 import { getRunDiscoveredTools, getRunMCPToolAliases } from '../run';
+import { PreflightError, refusedMCP } from '../authority/readiness';
 import { markNativeCodeToolApprovalRequests } from '../hitl/byom';
 import { resolveAgentBuilderAllowAlwaysPolicy } from '../builder';
 import { assertCodeExecutionApprovalBinding } from '../execution';
 import { storedToolContinuationReference } from './continuation';
+import { readResponseProjectionState } from './projectionState';
 import { getBackgroundResponseWorkerAdmission } from './worker';
 import { getChatProjectContextKey } from '~/projects/context';
 import { buildPendingBackgroundResponse } from './background';
 import { resolveResponseContinuation } from './persistence';
 import { captureRunPendingAction } from '../hitl/capture';
 import { cleanupResponseCheckpoint } from './checkpoint';
+import { createAnswerPreview } from '../remote/preview';
 import { createResponseRetirement } from './retirement';
 import { collectReachableAgents } from '../traversal';
 import { pauseResponseForReview } from './pause';
@@ -131,6 +141,9 @@ export interface ResponseExecutionRuntime {
   ) => Promise<T | undefined>;
   /** A rebuilt graph restores messages from its checkpoint, not from a fresh input turn. */
   graphMessages: <T>(messages: T[]) => T[];
+  /** Publishes the answer so far on the run's job, for a channel that shows it while it is
+   *  written; nothing for other runs or when the channel preview is off. */
+  answerPreview?: (execution: { createdAt: number }) => AnswerPreview | undefined;
   toolContext: (execution: { createdAt: number }) => {
     streamId: string | null;
     jobCreatedAt?: number;
@@ -141,6 +154,7 @@ export interface ResponseExecutionRuntime {
     | 'onEnrolled'
     | 'afterPause'
     | 'afterSettle'
+    | 'release'
     | 'clientRequestId'
     | 'resume'
     | 'retainTerminalPersistence'
@@ -155,12 +169,48 @@ export interface ResponseExecutionRuntime {
   }>;
 }
 
+/** The error a failed background response reports; a refusal for balance keeps its OpenAI code. */
+function backgroundFailure(error: unknown, message: string): ResponseError {
+  if (error instanceof AgentRunBalanceError) return { type: error.type, code: error.code, message };
+  if (error instanceof AgentFileSharingError)
+    return { type: 'invalid_request', code: error.code, message };
+  // A strict run refused because an MCP server it needs did not load, as a foreground one is.
+  if (error instanceof PreflightError)
+    return {
+      type: error.status === 503 ? 'server_error' : 'invalid_request',
+      code: error.code,
+      message,
+    };
+  return { type: 'server_error', code: 'execution_failed', message };
+}
+
+/** Ends the stored response of a worker request refused before its run was enrolled. Nothing else
+ *  would: the queue stops delivering it, and its owner would wait for it until it expires. */
+export async function retireWorkerResponse(
+  req: Request,
+  jobs: Parameters<typeof createResponseRetirement>[0]['jobs'],
+): Promise<void> {
+  const admission = getBackgroundResponseWorkerAdmission(req);
+  if (!admission) return;
+  const { record, storage, getFileCipher } = admission;
+  const retire = createResponseRetirement({
+    jobs,
+    storage,
+    getFileCipher,
+    cleanupCheckpoint: cleanupResponseCheckpoint,
+  });
+  if ((await retire(record, record.responseId)) !== 'stopped')
+    throw new Error('Background response retirement is pending');
+}
+
 /** Adapt only trusted background-worker requests; normal Responses keeps its synchronous lifecycle. */
 export function createResponseExecutionRuntime(
   req: Request,
   res: HttpResponse,
   continuation: Parameters<typeof resolveResponseContinuation>[2] & {
     generateResponseId?: () => string;
+    /** What a background response's owner is told about a run that failed. */
+    describeFailure: (error: unknown) => string;
     jobs?: Pick<
       GenerationJobManagerClass,
       'getJob' | 'abortJob' | 'finishProviderTerminalPersistence'
@@ -208,6 +258,8 @@ export function createResponseExecutionRuntime(
       !restored.store
     )
       throw new Error('Response resume output identity changed');
+    const projection = admission.record.review?.projectionJSON;
+    if (projection !== undefined) readResponseProjectionState(restored, JSON.parse(projection));
     prefix = restored;
     return prefix;
   }
@@ -235,6 +287,7 @@ export function createResponseExecutionRuntime(
   const completion = admission
     ? createResponseCompletion({
         storage: admission.storage,
+        getFileCipher: admission.getFileCipher,
         cleanupCheckpoint: cleanupResponseCheckpoint,
         confirmExecution: createResponseExecutionConfirmation(continuation.jobs!),
         releaseExecution: createResponseExecutionRelease(continuation.jobs!),
@@ -245,6 +298,7 @@ export function createResponseExecutionRuntime(
     | 'onEnrolled'
     | 'afterPause'
     | 'afterSettle'
+    | 'release'
     | 'clientRequestId'
     | 'resume'
     | 'retainTerminalPersistence'
@@ -262,6 +316,9 @@ export function createResponseExecutionRuntime(
           : {}),
         onEnrolled: async (execution) => {
           enrolledExecution = execution;
+          /* Opened before the 202 below: once the response has ended, the tool loader, the strict
+           * check and the key's grant would find no context for this request. */
+          getMCPRequestContext(req, undefined, { cleanupOnResponse: false });
           const current = await admission.storage.read(
             admission.record,
             admission.record.responseId,
@@ -324,6 +381,7 @@ export function createResponseExecutionRuntime(
             store: true,
           });
         },
+        release: () => cleanupMCPRequestContextForReq(req),
         afterPause: async (execution) => {
           if (!execution.isPaused || !execution.ownsSettlement)
             throw new Error('Background response pause ownership changed');
@@ -363,6 +421,7 @@ export function createResponseExecutionRuntime(
           }
           const stopped = await createResponseRetirement({
             storage: admission.storage,
+            recoverTerminal: completion!.finish,
             jobs: continuation.jobs!,
             cleanupCheckpoint: cleanupResponseCheckpoint,
           })(admission.record, admission.record.responseId);
@@ -410,13 +469,8 @@ export function createResponseExecutionRuntime(
             status: cancelled ? 'cancelled' : 'failed',
             completed_at: Math.floor(Date.now() / 1000),
             required_action: undefined,
-            error: cancelled
-              ? null
-              : {
-                  type: 'server_error',
-                  code: 'execution_failed',
-                  message: 'The Agent could not complete this request.',
-                },
+            error: cancelled ? null : backgroundFailure(error, continuation.describeFailure(error)),
+            ...(!cancelled && { mcp: refusedMCP(error) }),
           };
           let final = result;
           if (cancelled)
@@ -816,6 +870,28 @@ export function createResponseExecutionRuntime(
         },
         options,
       );
+    },
+    answerPreview(execution) {
+      const jobs = continuation.jobs;
+      if (
+        !admission ||
+        !jobs?.updateMetadata ||
+        !admission.record.requestKey.startsWith('channel:')
+      )
+        return;
+      const settings = channelPreviewConfigSchema.safeParse(
+        (req as ServerRequest).config?.endpoints?.agents?.channels?.preview ?? {},
+      );
+      if (!settings.success || settings.data.mode === 'off') return;
+      const prior = previous();
+      const { responseId } = admission.record;
+      return createAnswerPreview({
+        intervalMs: settings.data.intervalMs,
+        prefix: prior ? responseOutputText(prior) : '',
+        write: async (preview, previewLength) => {
+          await jobs.updateMetadata?.(responseId, { preview, previewLength }, execution.createdAt);
+        },
+      });
     },
     toolContext: (execution) =>
       admission

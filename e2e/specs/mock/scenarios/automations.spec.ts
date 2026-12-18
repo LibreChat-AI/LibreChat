@@ -134,7 +134,7 @@ test.describe('automations', () => {
     await page.getByRole('button', { name: 'Back to automations' }).click();
     await expect(create).toBeHidden();
 
-    /** `/automations` renders Activity in VirtualizedDataTable with every scheduled run and event. */
+    /** The Activity page renders Activity in VirtualizedDataTable with every scheduled run and event. */
     await page.goto('/automations');
     await expect(page.getByRole('heading', { level: 1, name: 'Activity' })).toBeVisible();
     const entries = page.getByTestId('event-activity-entry').filter({ hasText: staged.agent.name });
@@ -156,10 +156,10 @@ test.describe('automations', () => {
 
     /** Legacy `/events` and `?tab=` URLs redirect cleanly. */
     await page.goto('/events?tab=activity');
-    await expect(page).toHaveURL(/\/automations$/);
+    await expect(page).toHaveURL(/\/workspace\/automations\/activity$/);
 
     await page.goto('/events?tab=all');
-    await expect(page).toHaveURL(/\/automations\?scope=everyone$/);
+    await expect(page).toHaveURL(/\/workspace\/automations\/activity\?scope=everyone$/);
 
     await page.goto('/c/new');
     const section = await openEvents(page, staged.agent.name);

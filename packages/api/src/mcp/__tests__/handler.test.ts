@@ -5,6 +5,12 @@ import type { AuthorizationServerMetadata } from '@modelcontextprotocol/sdk/shar
 import type { MCPOptions } from 'librechat-data-provider';
 import { MCPOAuthFlowMetadata, MCPOAuthHandler, MCPOAuthTokens } from '~/mcp/oauth';
 
+/** Every OAuth endpoint host goes through `resolveHostnameSSRF`; a live lookup of these fixture
+ *  hosts can outlast the 5 s pre-configured discovery window on a slow resolver. */
+jest.mock('node:dns/promises', () => ({
+  lookup: jest.fn().mockResolvedValue([{ address: '93.184.216.34', family: 4 }]),
+}));
+
 jest.mock('@librechat/data-schemas', () => ({
   logger: {
     debug: jest.fn(),
@@ -1671,11 +1677,122 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
       global.fetch = originalFetch;
     });
 
+    describe('configured clients', () => {
+      const tokenEndpoint = 'https://auth.example.com/oauth/token';
+      const metadata = {
+        serverUrl: 'https://mcp.example.com',
+        clientId: 'test-client-id',
+        clientSecret: 'test-client-secret',
+        clientSource: 'configured' as const,
+        tokenEndpoint,
+        configuredTokenEndpoint: tokenEndpoint,
+        revocationEndpoint: 'https://untrusted.example.com/oauth/revoke',
+      };
+
+      it.each([
+        {},
+        {
+          revocationEndpoint: 'https://auth.example.com/oauth/revoke',
+          configuredTokenEndpoint: 'https://auth.example.com/new-token',
+        },
+        {
+          revocationEndpoint: 'https://auth.example.com/oauth/revoke',
+          configuredRevocationEndpoint: 'https://auth.example.com/new-revoke',
+        },
+        { revocationEndpoint: undefined },
+        { clientSource: undefined },
+      ])(
+        'rejects a revocation destination outside the configured trust policy (%o)',
+        async (overrides) => {
+          await expect(
+            MCPOAuthHandler.revokeOAuthToken(mockServerName, mockToken, 'refresh', {
+              ...metadata,
+              ...overrides,
+            }),
+          ).rejects.toThrow('revocation endpoint is not trusted');
+
+          expect(mockFetch).not.toHaveBeenCalled();
+        },
+      );
+
+      it.each([
+        {
+          revocationEndpoint: 'https://auth.example.com/oauth/revoke',
+        },
+        {
+          revocationEndpoint: 'https://revoke.example.com/oauth/revoke',
+          configuredRevocationEndpoint: 'https://revoke.example.com/oauth/revoke',
+        },
+      ])('revokes at a same-origin or explicitly configured endpoint (%o)', async (overrides) => {
+        mockFetch.mockResolvedValueOnce({ ok: true, status: 200 } as Response);
+
+        await MCPOAuthHandler.revokeOAuthToken(mockServerName, mockToken, 'access', {
+          ...metadata,
+          ...overrides,
+        });
+
+        expect(mockFetch).toHaveBeenCalledWith(
+          new URL(overrides.revocationEndpoint),
+          expect.objectContaining({ method: 'POST', redirect: 'error' }),
+        );
+      });
+    });
+
+    describe('auto-discovered configured clients', () => {
+      const metadata = {
+        serverUrl: 'https://mcp.example.com',
+        clientId: 'test-client-id',
+        clientSecret: '',
+        clientSource: 'configured' as const,
+        tokenEndpoint: 'https://auth.example.com/oauth/token',
+        revocationEndpoint: 'https://auth.example.com/oauth/revoke',
+      };
+
+      it('revokes for a public client at the recorded token endpoint origin', async () => {
+        mockFetch.mockResolvedValueOnce({ ok: true, status: 200 } as Response);
+
+        await MCPOAuthHandler.revokeOAuthToken(mockServerName, mockToken, 'refresh', metadata);
+
+        expect(mockFetch).toHaveBeenCalledWith(
+          new URL(metadata.revocationEndpoint),
+          expect.objectContaining({
+            method: 'POST',
+            redirect: 'error',
+            headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+            body: new URLSearchParams({
+              token: mockToken,
+              token_type_hint: 'refresh_token',
+              client_id: metadata.clientId,
+            }).toString(),
+          }),
+        );
+      });
+
+      it.each([
+        { clientSecret: 'test-client-secret' },
+        { tokenEndpoint: undefined },
+        { revocationEndpoint: 'https://untrusted.example.com/oauth/revoke' },
+      ])(
+        'rejects unpinned revocation without a public client and a shared origin (%o)',
+        async (overrides) => {
+          await expect(
+            MCPOAuthHandler.revokeOAuthToken(mockServerName, mockToken, 'refresh', {
+              ...metadata,
+              ...overrides,
+            }),
+          ).rejects.toThrow('revocation endpoint is not trusted');
+
+          expect(mockFetch).not.toHaveBeenCalled();
+        },
+      );
+    });
+
     it('should successfully revoke an access token with client_secret_basic auth', async () => {
       const metadata = {
         serverUrl: 'https://auth.example.com',
         clientId: 'test-client-id',
         clientSecret: 'test-client-secret',
+        clientSource: 'dynamic' as const,
         revocationEndpoint: 'https://auth.example.com/oauth/revoke',
         revocationEndpointAuthMethodsSupported: ['client_secret_basic'],
       };
@@ -1705,6 +1822,7 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
         serverUrl: 'https://auth.example.com',
         clientId: 'test-client-id',
         clientSecret: 'test-client-secret',
+        clientSource: 'dynamic' as const,
         revocationEndpoint: 'https://auth.example.com/oauth/revoke',
         revocationEndpointAuthMethodsSupported: ['client_secret_basic'],
       };
@@ -1734,6 +1852,7 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
         serverUrl: 'https://auth.example.com',
         clientId: 'test-client-id',
         clientSecret: 'test-client-secret',
+        clientSource: 'dynamic' as const,
         revocationEndpoint: 'https://auth.example.com/oauth/revoke',
         revocationEndpointAuthMethodsSupported: ['client_secret_post'],
       };
@@ -1762,6 +1881,7 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
         serverUrl: 'https://auth.example.com',
         clientId: 'test-client-id',
         clientSecret: 'test-client-secret',
+        clientSource: 'dynamic' as const,
       };
 
       mockFetch.mockResolvedValueOnce({
@@ -1782,6 +1902,7 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
         serverUrl: 'https://auth.example.com',
         clientId: 'test-client-id',
         clientSecret: 'test-client-secret',
+        clientSource: 'dynamic' as const,
         revocationEndpoint: 'https://auth.example.com/oauth/revoke',
       };
 
@@ -1807,6 +1928,7 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
         serverUrl: 'https://auth.example.com',
         clientId: 'test-client-id',
         clientSecret: 'test-client-secret',
+        clientSource: 'dynamic' as const,
         revocationEndpoint: 'https://auth.example.com/oauth/revoke',
       };
 
@@ -1825,6 +1947,7 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
         serverUrl: 'https://auth.example.com',
         clientId: 'test-client-id',
         clientSecret: 'test-client-secret',
+        clientSource: 'dynamic' as const,
         revocationEndpoint: 'https://auth.example.com/oauth/revoke',
         revocationEndpointAuthMethodsSupported: [
           'client_secret_post',
@@ -2499,6 +2622,7 @@ describe('MCPOAuthHandler - Configurable OAuth Metadata', () => {
         serverUrl: 'https://auth.example.com',
         clientId: 'test-client-id',
         clientSecret: 'test-client-secret',
+        clientSource: 'dynamic' as const,
         revocationEndpoint: 'https://auth.example.com/oauth/revoke',
         revocationEndpointAuthMethodsSupported: [] as string[],
       };

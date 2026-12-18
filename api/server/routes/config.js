@@ -9,10 +9,12 @@ const {
   isLangfuseFanoutEnabled,
   getBalanceConfig,
   getCloudFrontConfig,
+  getArchiveFileKeys,
   getAppConfigOptionsFromUser,
   resolveBuildInfo,
   resolveTitleTiming,
   getConversationTitleCapabilities,
+  getUrlPromptCapabilities,
   sanitizeModelSpecs,
   excludeHiddenModelSpecs,
   isFileSnapshotEnabled,
@@ -28,6 +30,9 @@ const {
   getClientLimits,
   resolvePullRequestCapabilities,
   eventsCapabilities,
+  exhibitCapabilities,
+  publicLinkCapabilities,
+  resolveMarketplaceStartup,
   resolveAutomationsAvailability,
   resolvePreLoginAppConfig,
   withSafePolicyLinks,
@@ -171,6 +176,7 @@ function buildPostLoginPayload(appConfig) {
     sharedLinksEnabled,
     publicSharedLinksEnabled,
     openidReuseTokens,
+    archiveFileKeys: getArchiveFileKeys(process.env),
     ragEnabled: isRagEnabled(process.env.RAG_API_URL),
     /** Read inline (not module-level) for per-request evaluation and test isolation */
     allowAccountDeletion:
@@ -277,6 +283,12 @@ router.get('/', async function (req, res) {
       }),
       loadConversationListLimits(getAppConfig),
     ]);
+    /** Started now so it overlaps the Langfuse capability reads below. */
+    const marketplaceStartup = resolveMarketplaceStartup({
+      config: appConfig?.config?.marketplace,
+      user: req.user,
+      hasCapability,
+    });
     const codeEnvironmentDecisionVersion = resolveCodeEnvironmentDecisionVersion(
       process.env.CODE_ENVIRONMENT_DECISION_VERSION,
     );
@@ -333,6 +345,7 @@ router.get('/', async function (req, res) {
       socialLogins: appConfig?.registration?.socialLogins ?? defaultSocialLogins,
       projects: appConfig?.projects,
       interface: withSafePolicyLinks(appConfig?.interfaceConfig),
+      ...getUrlPromptCapabilities(appConfig?.interfaceConfig),
       titleGenerationTiming: resolveTitleTiming({
         appConfig,
         endpoint: EModelEndpoint.agents,
@@ -356,6 +369,9 @@ router.get('/', async function (req, res) {
       ...resolvePullRequestCapabilities(appConfig, process.env),
       /** Lets the client skip asking who may set agent events up when they are off. */
       ...eventsCapabilities(appConfig?.endpoints?.[EModelEndpoint.agents]?.events),
+      ...exhibitCapabilities(appConfig),
+      ...publicLinkCapabilities(appConfig, process.env),
+      ...(await marketplaceStartup),
       ...automations,
       ...resolveCompactionCapabilities(appConfig),
       ...(codeEnvironmentDecisionVersion != null ? { codeEnvironmentDecisionVersion } : {}),

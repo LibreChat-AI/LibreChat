@@ -2,7 +2,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import Redis from 'ioredis';
 import { randomUUID } from 'node:crypto';
-import { expect, test } from '@playwright/test';
+import { expect, request as playwrightRequest, test } from '@playwright/test';
 import { Constants, ContentTypes, ErrorTypes } from 'librechat-data-provider';
 import type { Agents, TMessage } from 'librechat-data-provider';
 import type { AgentDetail } from './agents.helpers';
@@ -78,7 +78,11 @@ test('distinguishes the rejected calculator result from numeric event timing', (
 });
 
 for (const policy of ['assistantText', 'toolText'] as const) {
-  test(`${policy} fails closed when its generation owner is killed`, async ({ page, request }) => {
+  test(`${policy} fails closed when its generation owner is killed`, async ({
+    page,
+    request,
+    baseURL,
+  }) => {
     test.setTimeout(120_000);
     const admin = await loginAdmin(request);
     const uri = process.env.REDIS_URI;
@@ -286,6 +290,52 @@ for (const policy of ['assistantText', 'toolText'] as const) {
         }
       };
       const route = `/api/agents/chat/stream/${run.streamId}?resume=true&generationCreatedAt=${run.generationCreatedAt}`;
+      if (assistant) {
+        if (!baseURL) throw new Error('Protected restart requires a base URL');
+        const tenantId = `protected-replay-${randomUUID()}`;
+        const email = `${tenantId}@example.test`;
+        const password = `Synthetic!${randomUUID()}`;
+        const foreign = await playwrightRequest.newContext({
+          baseURL,
+          extraHTTPHeaders: { 'X-Tenant-Id': tenantId },
+        });
+        try {
+          const registration = await foreign.post('/api/auth/register', {
+            data: { email, name: 'Foreign replay fixture', password, confirm_password: password },
+          });
+          expect(registration.ok()).toBe(true);
+          await registration.dispose();
+          const login = await foreign.post('/api/auth/login', { data: { email, password } });
+          expect(login.ok()).toBe(true);
+          const { token } = await login.json();
+          await login.dispose();
+          expect(typeof token).toBe('string');
+          const accounts = await withMongo((db) =>
+            db.collection('users').countDocuments({ email, tenantId }),
+          );
+          expect(accounts).toBe(1);
+          for (const path of [statusPath, route]) {
+            const denied = await foreign.get(path, {
+              headers: { Authorization: `Bearer ${token}` },
+              timeout: 5_000,
+            });
+            try {
+              expect(denied.headers()['x-e2e-serving-replica']).toBe('2');
+              expect(denied.status()).toBe(403);
+              const wire = await denied.text();
+              expect(wire).not.toContain(approved);
+              expect(wire).not.toContain(rejected);
+              expect(wire).not.toContain('aggregatedContent');
+              expect(wire).not.toContain('resumeState');
+            } finally {
+              await denied.dispose();
+            }
+          }
+        } finally {
+          await foreign.dispose();
+          await withMongo((db) => db.collection('users').deleteOne({ email, tenantId }));
+        }
+      }
       const abort = new AbortController();
       const timeout = setTimeout(() => abort.abort(), 10_000);
       try {

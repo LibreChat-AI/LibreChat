@@ -1,6 +1,5 @@
 import { logger } from '@librechat/data-schemas';
 import {
-  ResourceType,
   PermissionBits,
   hasPermissions,
   TWO_FACTOR_ENROLLMENT_REQUIRED_CODE,
@@ -8,6 +7,7 @@ import {
 import type { Request, Response, NextFunction, RequestHandler } from 'express';
 import type { IUser, AgentApiKeyBinding } from '@librechat/data-schemas';
 import type { Types } from 'mongoose';
+import type { GetRemoteAgentPermissionsDeps } from './service';
 import { isTwoFactorEnrollmentRequired } from '~/auth/twoFactor';
 import { getRemoteAgentPermissions } from './service';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -17,6 +17,7 @@ export interface ApiKeyAuthDependencies {
     userId: Types.ObjectId;
     keyId: Types.ObjectId;
     binding?: AgentApiKeyBinding;
+    mcpStrict?: boolean;
   } | null>;
   validateBoundAgentApiKey?: (apiKey: string) => Promise<{
     userId: string;
@@ -39,12 +40,7 @@ export interface RemoteAgentAccessDependencies {
   getAgent: (query: {
     id: string;
   }) => Promise<{ _id: Types.ObjectId; [key: string]: unknown } | null>;
-  getEffectivePermissions: (params: {
-    userId: string;
-    role?: string;
-    resourceType: ResourceType;
-    resourceId: string | Types.ObjectId;
-  }) => Promise<number>;
+  getEffectivePermissions: GetRemoteAgentPermissionsDeps['getEffectivePermissions'];
 }
 
 export interface ApiKeyAuthRequest extends Request {
@@ -52,6 +48,8 @@ export interface ApiKeyAuthRequest extends Request {
   apiKeyId?: string;
   /** Set for a key issued to an integration. Such a key is not the owner's personal key. */
   apiKeyBound?: boolean;
+  /** The key's own choice whether its runs need every MCP server; unset when it made none. */
+  apiKeyMCPStrict?: boolean;
 }
 
 export interface RemoteAgentAccessRequest extends ApiKeyAuthRequest {
@@ -123,6 +121,8 @@ export function createRequireApiKeyAuth(deps: ApiKeyAuthDependencies) {
       }
 
       user.id = (user._id as Types.ObjectId).toString();
+      /** Absent on the full document means a local user; `null` saves every group lookup a read. */
+      user.idOnTheSource ??= null;
       if (
         keyValidation.binding &&
         !(await deps.authorizeBinding?.({
@@ -162,6 +162,8 @@ export function createRequireApiKeyAuth(deps: ApiKeyAuthDependencies) {
       req.user = user as IUser & { id: string };
       req.apiKeyId = String(keyValidation.keyId);
       if (keyValidation.binding) req.apiKeyBound = true;
+      if ('mcpStrict' in keyValidation && keyValidation.mcpStrict != null)
+        req.apiKeyMCPStrict = keyValidation.mcpStrict;
 
       next();
     } catch (error) {
@@ -212,7 +214,13 @@ function createAgentAccessMiddleware(
 
       const userId = req.user?.id || '';
 
-      const permissions = await getRemoteAgentPermissions(deps, userId, req.user?.role, agent._id);
+      const permissions = await getRemoteAgentPermissions(
+        deps,
+        userId,
+        req.user?.role,
+        agent._id,
+        req.user?.idOnTheSource,
+      );
 
       if (!hasPermissions(permissions, PermissionBits.VIEW)) {
         res.status(403).json({

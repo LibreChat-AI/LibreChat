@@ -20,6 +20,8 @@ import { CLAIM_INDEX, CLAIM_INDEX_OPTIONS } from '~/schema/share';
 import { MEILI_SEARCH_LIMIT } from '~/common/search';
 import logger from '~/config/winston';
 
+const NO_PARENT: string = Constants.NO_PARENT;
+
 describe('Share Methods', () => {
   let mongoServer: MongoMemoryServer;
   let shareMethods: ShareMethods;
@@ -835,7 +837,7 @@ describe('Share Methods', () => {
           user: userId,
           text: 'Root prompt',
           isCreatedByUser: true,
-          parentMessageId: Constants.NO_PARENT,
+          parentMessageId: NO_PARENT,
         },
         {
           messageId: targetMessageId,
@@ -931,7 +933,7 @@ describe('Share Methods', () => {
         endpoint,
         model: 'gpt-4o',
         sender,
-        parentMessageId: Constants.NO_PARENT,
+        parentMessageId: NO_PARENT,
       });
       const { shareId } = await shareMethods.createSharedLink(userId, conversationId);
       return { userId, conversationId, shareId };
@@ -1000,7 +1002,7 @@ describe('Share Methods', () => {
         isCreatedByUser: false,
         model: 'gpt-4o',
         sender: 'GPT-4o',
-        parentMessageId: Constants.NO_PARENT,
+        parentMessageId: NO_PARENT,
       });
       const { shareId } = await shareMethods.createSharedLink(userId, conversationId);
 
@@ -1023,7 +1025,7 @@ describe('Share Methods', () => {
         endpoint: EModelEndpoint.openAI,
         model: 'gpt-4o',
         sender: modelSender,
-        parentMessageId: Constants.NO_PARENT,
+        parentMessageId: NO_PARENT,
       });
       await Message.create({
         messageId: `msg_${nanoid()}`,
@@ -1059,7 +1061,7 @@ describe('Share Methods', () => {
           user: userId,
           text: 'Hello',
           isCreatedByUser: true,
-          parentMessageId: Constants.NO_PARENT,
+          parentMessageId: NO_PARENT,
           trigger: {
             event: { type: 'schedule.occurrence', occurredAt: new Date(0) },
             subject: { kind: 'schedule', id: 'schedule-1' },
@@ -1077,7 +1079,7 @@ describe('Share Methods', () => {
             { path: '/content/0/tool_call/output', field: 'decision_reason' },
           ],
           model: 'gpt-4',
-          parentMessageId: Constants.NO_PARENT,
+          parentMessageId: NO_PARENT,
         },
       ]);
 
@@ -1165,7 +1167,7 @@ describe('Share Methods', () => {
           user: userId,
           text: 'Must not be widened into the share',
           isCreatedByUser: true,
-          parentMessageId: Constants.NO_PARENT,
+          parentMessageId: NO_PARENT,
         },
       ]);
 
@@ -1305,7 +1307,7 @@ describe('Share Methods', () => {
           conversationId,
           user: userId,
           text: 'Example: \\ui{literal}',
-          isCreatedByUser: authorFlag,
+          isCreatedByUser: authorFlag as boolean,
           content: [
             { type: ContentTypes.TEXT, text: 'Part: \\ui{literal}' },
             {
@@ -1624,6 +1626,116 @@ describe('Share Methods', () => {
       expect(JSON.stringify(stored?.content)).toContain(skillId);
     });
 
+    describe('artifacts', () => {
+      const SECRET = 'SECRET';
+      const call = (name: string, output: unknown, args: unknown = { title: SECRET }) => ({
+        type: 'tool_call',
+        added_later: SECRET,
+        tool_call: {
+          id: `call_${name}`,
+          type: 'tool_call',
+          name,
+          args: typeof args === 'string' ? args : JSON.stringify(args),
+          output: typeof output === 'string' ? output : JSON.stringify(output),
+          progress: 1,
+          runStepStatus: 'completed',
+          approval: { actionId: SECRET, description: SECRET },
+          added_later: SECRET,
+        },
+      });
+      const result = {
+        artifact_id: `artifact_${SECRET}`,
+        version: 2,
+        kind: 'html',
+        title: 'Sales',
+        shared_with: 'only_you',
+        files: [{ path: 'index.html', content: SECRET }],
+      };
+      const write = { title: SECRET, files: [{ path: 'index.html', content: SECRET }] };
+      const calls = [
+        call('create_artifact', result, write),
+        call('update_artifact', result, write),
+        call('read_artifact', { ...result, live_version: 2 }),
+        call('list_artifacts', { artifacts: [result] }),
+        call('inspect_artifact', result),
+        call('update_artifact', { saved: false, error: { code: 'edits_failed', near: SECRET } }),
+        /** As it is stored when the reply was stopped while the file was being written. */
+        call('create_artifact', '', `{"title":"${SECRET}","files":[{"content":"${SECRET}`),
+      ];
+      const params = {
+        newConvoId: 'convo_anon',
+        newMessageId: 'msg_anon',
+        shareId: 'share_ref',
+        snapshotIds: new Set<string>(),
+        includeFiles: true,
+      };
+
+      test('are locked in the shared view and in a copy that is continued from it', async () => {
+        const userId = new mongoose.Types.ObjectId().toString();
+        const conversationId = `conv_${nanoid()}`;
+        const shareId = `share_${nanoid()}`;
+        const subagent = {
+          type: 'tool_call',
+          tool_call: {
+            id: 'call_subagent',
+            name: 'subagent',
+            args: '{}',
+            output: 'done',
+            progress: 1,
+            subagent_content: [...calls, { type: 'text', text: 'ok' }],
+          },
+        };
+        const message = await Message.create({
+          messageId: `msg_${nanoid()}`,
+          conversationId,
+          user: userId,
+          text: '',
+          isCreatedByUser: false,
+          content: [...calls, subagent],
+        });
+        /** Written directly, as a link from before this rule would be. */
+        await SharedLink.create({ shareId, conversationId, user: userId, messages: [message._id] });
+
+        const shared = await shareMethods.getSharedMessages(shareId);
+        const fork = await shareMethods.getSharedForkSnapshot(shareId);
+        for (const view of [shared, fork?.share]) {
+          expect(view?.messages[0]?.content).toHaveLength(calls.length + 1);
+          expect(JSON.stringify(view)).not.toContain(SECRET);
+          expect(JSON.stringify(view).match(/Sales/g)).toHaveLength(8);
+        }
+        const stored = await Message.findById(message._id).lean();
+        expect(JSON.stringify(stored?.content)).toContain(SECRET);
+      });
+
+      test('keep only the fields that are listed', () => {
+        const [locked] = anonymizeSharedContent([calls[0]], params) ?? [];
+        expect(locked).toEqual({
+          type: 'tool_call',
+          tool_call: {
+            id: 'call_create_artifact',
+            type: 'tool_call',
+            name: 'create_artifact',
+            args: '{}',
+            output: expect.stringMatching(
+              /^\{"shared":false,"version":2,"kind":"html","title":"Sales","note":"[^"]+"\}$/,
+            ),
+            progress: 1,
+            runStepStatus: 'completed',
+          },
+        });
+      });
+
+      test('leave other calls as they are', () => {
+        const content = [
+          call('create_file', { path: 'index.html' }),
+          call('artifact_guide', 'How to write a page'),
+          call('create_artifact_mcp_server', result),
+          { type: 'text', text: ':::artifact{title="Sales"}\n<h1>Hi</h1>\n:::' },
+        ];
+        expect(anonymizeSharedContent(content, params)).toBe(content);
+      });
+    });
+
     test('leaves safe non-steer content untouched (same array reference)', () => {
       const plainContent = [
         { type: 'text', text: 'no steers here' },
@@ -1762,7 +1874,7 @@ describe('Share Methods', () => {
         user: userId,
         text: 'Private root turn',
         isCreatedByUser: true,
-        parentMessageId: Constants.NO_PARENT,
+        parentMessageId: NO_PARENT,
       });
       // An import or a partial delete can leave a branch whose parent is gone.
       const orphan = await Message.create({
@@ -2219,7 +2331,7 @@ describe('Share Methods', () => {
           user: userId,
           text: 'Analyze February 2023 to October 2025',
           isCreatedByUser: true,
-          parentMessageId: Constants.NO_PARENT,
+          parentMessageId: NO_PARENT,
         },
         {
           messageId: oldAnswerId,
@@ -2295,7 +2407,7 @@ describe('Share Methods', () => {
         user: userId,
         text: 'Existing target',
         isCreatedByUser: true,
-        parentMessageId: Constants.NO_PARENT,
+        parentMessageId: NO_PARENT,
       });
 
       const result = await shareMethods.updateSharedLink(userId, shareId);
@@ -2322,7 +2434,7 @@ describe('Share Methods', () => {
           user: userId,
           text: 'First question',
           isCreatedByUser: true,
-          parentMessageId: Constants.NO_PARENT,
+          parentMessageId: NO_PARENT,
         },
         {
           messageId: sharedAnswerId,
@@ -2390,7 +2502,7 @@ describe('Share Methods', () => {
         user: userId,
         text: 'Question',
         isCreatedByUser: true,
-        parentMessageId: Constants.NO_PARENT,
+        parentMessageId: NO_PARENT,
       });
 
       await SharedLink.create({
@@ -2457,7 +2569,7 @@ describe('Share Methods', () => {
         user: userId,
         text: 'Question',
         isCreatedByUser: true,
-        parentMessageId: Constants.NO_PARENT,
+        parentMessageId: NO_PARENT,
       });
       const sharedAnswer = await Message.create({
         messageId: sharedAnswerId,
@@ -2522,7 +2634,7 @@ describe('Share Methods', () => {
         user: userId,
         text: 'Question',
         isCreatedByUser: true,
-        parentMessageId: Constants.NO_PARENT,
+        parentMessageId: NO_PARENT,
       });
       const answer = await Message.create({
         messageId: answerId,
@@ -2595,7 +2707,7 @@ describe('Share Methods', () => {
         user: userId,
         text: 'Question',
         isCreatedByUser: true,
-        parentMessageId: Constants.NO_PARENT,
+        parentMessageId: NO_PARENT,
       });
       await Message.create({
         messageId: abandonedId,
@@ -2778,7 +2890,7 @@ describe('Share Methods', () => {
           user: userId,
           text: 'Root prompt',
           isCreatedByUser: true,
-          parentMessageId: Constants.NO_PARENT,
+          parentMessageId: NO_PARENT,
           createdAt: new Date(targetCreatedAt - 3000),
         },
         {
@@ -3151,7 +3263,7 @@ describe('Share Methods', () => {
       expect(result.conversationId).toBe(conversationId);
     });
 
-    test('should handle messages with assistant_id', async () => {
+    test('anonymizes historical Assistant model IDs', async () => {
       const userId = new mongoose.Types.ObjectId().toString();
       const conversationId = `conv_${nanoid()}`;
       const shareId = `share_${nanoid()}`;
@@ -3263,7 +3375,7 @@ describe('Share Methods', () => {
           user: userId,
           text: 'First message',
           isCreatedByUser: true,
-          parentMessageId: Constants.NO_PARENT,
+          parentMessageId: NO_PARENT,
         },
         {
           messageId: messageId2,
@@ -3306,7 +3418,7 @@ describe('Share Methods', () => {
         user: userId,
         text: 'Same private conversation',
         isCreatedByUser: true,
-        parentMessageId: Constants.NO_PARENT,
+        parentMessageId: NO_PARENT,
       });
       await SharedLink.create([
         {
@@ -3330,7 +3442,6 @@ describe('Share Methods', () => {
     });
 
     test('should handle NO_PARENT constant correctly', async () => {
-      const { Constants } = await import('librechat-data-provider');
       const userId = new mongoose.Types.ObjectId().toString();
       const conversationId = `conv_${nanoid()}`;
       const shareId = `share_${nanoid()}`;
@@ -3341,7 +3452,7 @@ describe('Share Methods', () => {
         user: userId,
         text: 'Root message',
         isCreatedByUser: true,
-        parentMessageId: Constants.NO_PARENT,
+        parentMessageId: NO_PARENT,
       });
 
       await SharedLink.create({
@@ -3353,7 +3464,7 @@ describe('Share Methods', () => {
 
       const result = await shareMethods.getSharedMessages(shareId);
 
-      expect(result?.messages[0].parentMessageId).toBe(Constants.NO_PARENT);
+      expect(result?.messages[0].parentMessageId).toBe(NO_PARENT);
     });
   });
 

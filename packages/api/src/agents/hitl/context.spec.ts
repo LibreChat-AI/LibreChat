@@ -5,6 +5,7 @@ import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTr
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import { createChatResumeContext } from './context';
+import { readResumeJob } from '~/schedules/resume';
 
 let jobs: GenerationJobManagerClass;
 beforeEach(() => {
@@ -107,4 +108,23 @@ it('stops before reconstruction on an operational read failure without leaking d
     .expect(503, { error: 'resume_context_unavailable' });
   expect(JSON.stringify(result.body)).not.toContain('private');
   expect(errors).toHaveLength(1);
+});
+
+it('reads the paused job once for the whole resume request', async () => {
+  await jobs.createJob('chat-convo', 'user-1', 'chat-convo');
+  const read = jest.spyOn(jobs, 'getJob');
+  let later: unknown;
+  const app = express();
+  app.use(express.json());
+  app.use(createChatResumeContext({ jobs, onError: () => undefined }));
+  app.post('/resume', async (req, res) => {
+    // A later step of the same request, such as the key a resumed run acts for.
+    later = await readResumeJob(req, 'chat-convo', jobs);
+    res.json({ ok: true });
+  });
+
+  await request(app).post('/resume').send({ conversationId: 'chat-convo' }).expect(200);
+
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(later).toMatchObject({ streamId: 'chat-convo' });
 });

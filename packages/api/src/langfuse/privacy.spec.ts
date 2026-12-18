@@ -204,8 +204,8 @@ describe('Langfuse privacy over SDK HTTP', () => {
   });
 
   if (gateway != null) {
-    it('exports metricsOnly through the real Collector', async () => {
-      if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(gateway)) {
+    async function collectorConfig(runId: string, mode: 'full' | 'metricsOnly', central = true) {
+      if (!/^http:\/\/127\.0\.0\.1:\d+$/.test(gateway ?? '')) {
         throw new Error('Expected a synthetic loopback gateway');
       }
       Object.assign(process.env, {
@@ -213,26 +213,40 @@ describe('Langfuse privacy over SDK HTTP', () => {
         LANGFUSE_FANOUT_COLLECTOR_URL: gateway,
         LANGFUSE_FANOUT_TENANT_DESTINATIONS: `eu=${gateway}`,
       });
-      const prompt = process.env.SDK_PRIVACY_TEST_PROMPT;
-      if (!prompt) throw new Error('Expected the synthetic prompt from the Collector test');
-      const runId = 'privacy-collector';
       const { encryptV3 } = await import('@librechat/data-schemas');
-      const config = buildConfig({
+      return buildConfig({
         runId,
         tenantId: 'privacy-tenant',
+        centralTraceExportEnabled: central,
         appConfig: {
           langfuse: {
             enabled: true,
             destination: 'eu',
             publicKey: 'pk-test-eu',
             secretKey: encryptV3('sk-test-eu'),
-            privacy: { mode: 'metricsOnly', redactionText: 'privacy-collector-redacted' },
+            privacy: { mode, redactionText: 'privacy-collector-redacted' },
           },
         } as AppConfig,
         user: { id: 'user-privacy' },
       });
+    }
+
+    it('exports metricsOnly through the real Collector', async () => {
+      const prompt = process.env.SDK_PRIVACY_TEST_PROMPT;
+      if (!prompt) throw new Error('Expected the synthetic prompt from the Collector test');
+      const runId = 'privacy-collector';
+      const config = await collectorConfig(runId, 'metricsOnly');
       expect(config.baseUrl).toBe(`${gateway}/tenant/eu`);
       await exportRun(runId, config, prompt);
+    });
+
+    it.each([true, false])('exports full mode with central export = %s', async (central) => {
+      const runId = central ? 'privacy-central-allowed' : 'privacy-central-denied';
+      const bytes = Buffer.from(`synthetic attachment for ${runId}`).toString('base64');
+      const config = await collectorConfig(runId, 'full', central);
+      await exportRun(runId, config, `${runId} data:text/plain;base64,${bytes}`);
+      expect(ingress.requests).toEqual([]);
+      expect(storage.requests).toEqual([]);
     });
   }
 });
