@@ -1,0 +1,338 @@
+import { createHmac } from 'node:crypto';
+import { createServer } from 'node:http';
+import {
+  channelConfigSchema,
+  channelGatewayWirePolicySchema,
+  sharedSlackGatewayPolicySchema,
+} from 'librechat-data-provider';
+import type {
+  SharedSlackGatewayBootstrap,
+  SlackAgentSwitchResult,
+  SlackHomeSnapshot,
+} from 'librechat-data-provider';
+import type { AddressInfo } from 'node:net';
+import { HOME_ACTION_IDS, buildAgentPickerResponse, buildAppHomeView } from './home';
+import { WorkspaceClient } from './shared/client';
+import { SharedGatewayApp } from './shared/app';
+import { loadBootstrap } from './config';
+import { SlackClient } from './slack';
+import { slack } from './providers';
+
+const settings: SharedSlackGatewayBootstrap = {
+  gateway: channelGatewayWirePolicySchema.parse({
+    ...channelConfigSchema.parse({ transport: 'webhook', nativeSessions: true }),
+    version: 1,
+  }),
+  messageAdapter: false,
+  workers: sharedSlackGatewayPolicySchema.parse({ ingressConcurrency: 2 }),
+};
+
+const json = (body: object, status = 200) =>
+  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } });
+
+function sign(raw: string, secret = 'test-signature') {
+  const ts = String(Math.floor(Date.now() / 1000));
+  const sig = `v0=${createHmac('sha256', secret).update(`v0:${ts}:${raw}`).digest('hex')}`;
+  return { 'x-slack-request-timestamp': ts, 'x-slack-signature': sig };
+}
+
+describe('Slack App Home view and agent picker builders', () => {
+  it('renders plain_text-only blocks so untrusted agent/account strings cannot inject mrkdwn', () => {
+    const view = buildAppHomeView({
+      linked: true,
+      accountLabel: '<!channel> *Alice*',
+      nativeSessions: true,
+      activeChannelId: 'ch-1',
+      agents: [
+        {
+          channelId: 'ch-1',
+          agentId: 'a1',
+          name: '<!here> <https://evil.example|Click>',
+          description: '*bold* description',
+          linked: true,
+          selected: true,
+          isDefault: true,
+        },
+        {
+          channelId: 'ch-2',
+          agentId: 'a2',
+          name: 'Helper',
+          linked: false,
+          selected: false,
+        },
+      ],
+      recentThreads: [
+        {
+          runId: 'r1',
+          channelId: 'ch-1',
+          agentName: 'Agent 1',
+          externalChannelId: 'D1',
+          externalThreadKey: 'D1:1.001',
+          state: 'delivered',
+          updatedAt: Date.UTC(2026, 5, 1, 12, 0),
+          url: 'https://chat.example/c/conv-1',
+        },
+      ],
+    });
+    expect(view.type).toBe('home');
+    expect(JSON.stringify(view)).not.toContain('"type":"mrkdwn"');
+    expect(JSON.stringify(view)).toContain(HOME_ACTION_IDS.SELECT_HOME);
+    expect(JSON.stringify(view)).toContain('https://chat.example/c/conv-1');
+  });
+
+  it('switches to a static_select dropdown when more than 8 agents are authorized', () => {
+    const agents = Array.from({ length: 10 }, (_, i) => ({
+      channelId: `ch-${i}`,
+      agentId: `a-${i}`,
+      name: `Agent ${i}`,
+      linked: true,
+      selected: i === 0,
+      isDefault: i === 0,
+    }));
+    const view = buildAppHomeView({
+      linked: true,
+      nativeSessions: true,
+      activeChannelId: 'ch-0',
+      agents,
+      recentThreads: [],
+    });
+    expect(JSON.stringify(view)).toContain('"type":"static_select"');
+  });
+
+  it('builds ephemeral inline picker for /agent results', () => {
+    const res = buildAgentPickerResponse({
+      ok: true,
+      selected: {
+        channelId: 'ch-2',
+        agentId: 'a2',
+        name: 'Code Helper',
+        linked: false,
+        selected: true,
+      },
+      agents: [
+        {
+          channelId: 'ch-1',
+          agentId: 'a1',
+          name: 'General',
+          linked: true,
+          selected: false,
+          isDefault: true,
+        },
+        { channelId: 'ch-2', agentId: 'a2', name: 'Code Helper', linked: false, selected: true },
+      ],
+    });
+    expect(res.response_type).toBe('ephemeral');
+    expect(res.text).toContain('Code Helper');
+    expect(res.text).toContain('first message');
+    expect(JSON.stringify(res.blocks)).toContain(HOME_ACTION_IDS.SELECT_INLINE);
+    expect(JSON.stringify(res.blocks)).toContain(HOME_ACTION_IDS.RESET_INLINE);
+  });
+});
+
+describe('SharedGatewayApp App Home and /agent slash command integration', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  it('handles app_home_opened (home and messages tabs), /agent command, and interactive agent switching', async () => {
+    const bootstrap = loadBootstrap({
+      CHANNEL_SERVICE_TOKEN: 'test-service-token-32-characters-minimum',
+    });
+    if (bootstrap.mode !== 'shared') throw new Error('Expected shared config');
+
+    let selectedChannel = 'ch-1';
+    const homeSnapshot = (): SlackHomeSnapshot => ({
+      linked: true,
+      accountLabel: 'Alice',
+      botToken: 'xoxb-workspace-token',
+      nativeSessions: true,
+      activeChannelId: selectedChannel,
+      agents: [
+        {
+          channelId: 'ch-1',
+          agentId: 'a1',
+          name: 'General',
+          linked: true,
+          selected: selectedChannel === 'ch-1',
+          isDefault: true,
+        },
+        {
+          channelId: 'ch-2',
+          agentId: 'a2',
+          name: 'Research',
+          linked: true,
+          selected: selectedChannel === 'ch-2',
+        },
+      ],
+      recentThreads: [],
+      suggestedPrompts: [{ title: 'Ask research', message: 'Ask research' }],
+    });
+
+    const switchCalls: Array<Record<string, unknown>> = [];
+    const transport: typeof fetch = async (input, init) => {
+      const path = new URL(String(input)).pathname;
+      const body = init?.body ? (JSON.parse(String(init.body)) as Record<string, unknown>) : {};
+      if (path.endsWith('/service/workspaces')) return json(settings);
+      if (path.endsWith('/app'))
+        return json({
+          tenantId: body.tenantId,
+          appId: body.appId,
+          signingSecret: 'test-signature',
+        });
+      if (path.endsWith('/home')) return json(homeSnapshot());
+      if (path.endsWith('/agent')) {
+        switchCalls.push(body);
+        if (body.reset) selectedChannel = 'ch-1';
+        else if (body.channelId === 'ch-2' || body.query === 'Research') selectedChannel = 'ch-2';
+        const snap = homeSnapshot();
+        const result: SlackAgentSwitchResult = {
+          ok: true,
+          cleared: Boolean(body.reset),
+          selected: snap.agents.find((a) => a.selected) ?? null,
+          agents: snap.agents,
+        };
+        return json(result);
+      }
+      throw new Error(`Unexpected path: ${path}`);
+    };
+
+    const publishedViews: unknown[] = [];
+    const publishSpy = jest
+      .spyOn(SlackClient.prototype, 'publishHome')
+      .mockImplementation(async (_token, _userId, view) => {
+        publishedViews.push(view);
+      });
+    const promptsSpy = jest.spyOn(SlackClient.prototype, 'setSuggestedPrompts').mockResolvedValue();
+    const replySpy = jest.spyOn(SlackClient.prototype, 'replacePrivateReply').mockResolvedValue();
+
+    const log = { info: jest.fn(), warn: jest.fn(), error: jest.fn() };
+    const app = new SharedGatewayApp(
+      bootstrap.config,
+      new WorkspaceClient(bootstrap.config, transport),
+      settings,
+      log,
+      slack.channels,
+      transport,
+    );
+    app.ready = true;
+    const server = createServer((req, res) => void app.http(req, res));
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const baseUrl = `http://127.0.0.1:${(server.address() as AddressInfo).port}`;
+
+    try {
+      // 1. app_home_opened (tab: home) publishes App Home view
+      const homeEvent = JSON.stringify({
+        type: 'event_callback',
+        event_id: 'ev-home-1',
+        team_id: 'T1',
+        api_app_id: 'A1',
+        event: { type: 'app_home_opened', user: 'U1', channel: 'D1', tab: 'home' },
+      });
+      const r1 = await fetch(`${baseUrl}/slack/events/org.a/A1`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...sign(homeEvent) },
+        body: homeEvent,
+      });
+      expect(r1.status).toBe(200);
+      expect(publishSpy).toHaveBeenCalledWith(
+        'xoxb-workspace-token',
+        'U1',
+        expect.objectContaining({ type: 'home' }),
+        undefined,
+        expect.anything(),
+      );
+
+      // 2. app_home_opened (tab: messages) refreshes suggested prompts without threadTs
+      const msgTabEvent = JSON.stringify({
+        type: 'event_callback',
+        event_id: 'ev-home-2',
+        team_id: 'T1',
+        api_app_id: 'A1',
+        event: { type: 'app_home_opened', user: 'U1', channel: 'D1', tab: 'messages' },
+      });
+      const r2 = await fetch(`${baseUrl}/slack/events/org.a/A1`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', ...sign(msgTabEvent) },
+        body: msgTabEvent,
+      });
+      expect(r2.status).toBe(200);
+      expect(promptsSpy).toHaveBeenCalledWith(
+        'xoxb-workspace-token',
+        { channelId: 'D1', prompts: [{ title: 'Ask research', message: 'Ask research' }] },
+        expect.anything(),
+      );
+
+      // 3. Signed /agent Research slash command switches agent and returns ephemeral picker
+      const slashBody = new URLSearchParams({
+        team_id: 'T1',
+        api_app_id: 'A1',
+        user_id: 'U1',
+        channel_id: 'D1',
+        command: '/agent',
+        text: 'Research',
+      }).toString();
+      const r3 = await fetch(`${baseUrl}/slack/commands/org.a/A1`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded', ...sign(slashBody) },
+        body: slashBody,
+      });
+      expect(r3.status).toBe(200);
+      const slashJson = (await r3.json()) as { response_type: string; text: string };
+      expect(slashJson.response_type).toBe('ephemeral');
+      expect(slashJson.text).toContain('Research');
+      expect(switchCalls[0]).toMatchObject({ query: 'Research' });
+
+      // 4. Inline selector updates picker in-place via response_url
+      const selectPayload = new URLSearchParams({
+        payload: JSON.stringify({
+          type: 'block_actions',
+          team: { id: 'T1' },
+          api_app_id: 'A1',
+          user: { id: 'U1' },
+          response_url: 'https://hooks.slack.com/actions/T1/123/abc',
+          actions: [
+            {
+              action_id: HOME_ACTION_IDS.SELECT_INLINE,
+              selected_option: { value: 'ch-2' },
+            },
+          ],
+        }),
+      }).toString();
+      const r4 = await fetch(`${baseUrl}/slack/interactions/org.a/A1`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded', ...sign(selectPayload) },
+        body: selectPayload,
+      });
+      expect(r4.status).toBe(200);
+      expect(replySpy).toHaveBeenCalledWith(
+        'https://hooks.slack.com/actions/T1/123/abc',
+        expect.objectContaining({ text: expect.stringContaining('Research') }),
+        expect.anything(),
+      );
+
+      // 5. App Home select button switches agent and republishes App Home with active selection
+      selectedChannel = 'ch-1';
+      const homeClick = new URLSearchParams({
+        payload: JSON.stringify({
+          type: 'block_actions',
+          team: { id: 'T1' },
+          api_app_id: 'A1',
+          user: { id: 'U1' },
+          view: { type: 'home', hash: 'h1' },
+          actions: [{ action_id: HOME_ACTION_IDS.SELECT_HOME, value: 'ch-2' }],
+        }),
+      }).toString();
+      const r5 = await fetch(`${baseUrl}/slack/interactions/org.a/A1`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/x-www-form-urlencoded', ...sign(homeClick) },
+        body: homeClick,
+      });
+      expect(r5.status).toBe(200);
+      expect(JSON.stringify(publishedViews[publishedViews.length - 1])).toContain(
+        'Research (Active)',
+      );
+    } finally {
+      server.close();
+    }
+  });
+});
