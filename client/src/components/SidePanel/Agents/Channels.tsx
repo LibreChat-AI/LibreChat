@@ -203,10 +203,10 @@ function Channel({
     // Cached callbacks retain only a revocable holder, never render snapshots of secrets.
     mutationFn: async (action: 'activate' | 'disable' | 'mode' | 'delete') => {
       try {
-        if (!active.current || !readiness.current.enabled || channel.createdBy !== userId)
-          throw new Error('Channel unavailable');
+        if (!active.current || channel.createdBy !== userId) throw new Error('Channel unavailable');
         if (action === 'delete')
           return await dataService.deleteAgentChannel(agentId, channel.channelId);
+        if (!readiness.current.enabled) throw new Error('Channel unavailable');
         if (action === 'mode') {
           if (!channel.revision || channel.status !== 'disabled')
             throw new Error('Channel mode changed');
@@ -424,7 +424,7 @@ function Channel({
             type="button"
             variant="destructive"
             className="me-auto"
-            disabled={busy}
+            disabled={mutation.isLoading || channel.status === 'deleting'}
             onClick={(event) => {
               confirmTriggerRef.current = event.currentTarget;
               mutation.reset();
@@ -756,11 +756,7 @@ function OwnedChannels({
                   <div className="no-touch:opacity-0 grouped-focus-visible:opacity-100 flex items-center group-hover:opacity-100">
                     <RowAction
                       label={channelActionLabel(channel, userId)}
-                      disabled={
-                        channels.isError ||
-                        channel.status === 'deleting' ||
-                        channel.createdBy !== userId
-                      }
+                      disabled={channel.status === 'deleting' || channel.createdBy !== userId}
                       onOpen={(button) => {
                         triggerRef.current = button;
                         setNewWorkspaceConnection(null);

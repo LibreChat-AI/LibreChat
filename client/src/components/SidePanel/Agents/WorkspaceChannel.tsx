@@ -140,12 +140,13 @@ export default function WorkspaceChannel({
       channel.channelId,
     ],
     mutationFn: async (action: Action) => {
-      if (!mounted.current || !enabled || channel.createdBy !== userId)
+      if (!mounted.current || channel.createdBy !== userId)
         throw new Error('Connection unavailable');
-      if (action.kind === 'disable')
-        return dataService.disableAgentChannel(agentId, channel.channelId);
       if (action.kind === 'delete')
         return dataService.deleteAgentChannel(agentId, channel.channelId);
+      if (!enabled) throw new Error('Connection unavailable');
+      if (action.kind === 'disable')
+        return dataService.disableAgentChannel(agentId, channel.channelId);
       if (action.kind === 'remove')
         return dataService.removeAgentChannelWorkspaceRoute(agentId, channel.channelId, {
           externalChannelId: action.target.externalChannelId,
@@ -194,6 +195,7 @@ export default function WorkspaceChannel({
     },
   });
   const busy = !enabled || mutation.isLoading || channel.status === 'deleting';
+  const deleteDisabled = mutation.isLoading || channel.status === 'deleting' || !ownsChannel;
   const entries = routes.data?.pages.flatMap((page) => page.routes) ?? [];
   const replacesOther = settledInput && target.data?.occupied && !target.data.assignedToThisChannel;
   const blocked = replacesOther && target.data?.canReplace !== true;
@@ -509,7 +511,7 @@ export default function WorkspaceChannel({
               type="button"
               variant="destructive"
               className="me-auto"
-              disabled={busy || !ownsChannel}
+              disabled={deleteDisabled}
               onClick={(event) => {
                 actionRef.current = event.currentTarget;
                 setConfirm({ kind: 'delete' });
@@ -583,8 +585,8 @@ export default function WorkspaceChannel({
               type="button"
               variant={confirm?.kind === 'assign' ? 'submit' : 'destructive'}
               disabled={
-                busy ||
                 !confirm ||
+                (confirm.kind === 'delete' ? deleteDisabled : busy) ||
                 (confirm.kind === 'assign' &&
                   (assignmentDisabled || target.data?.revision !== confirm.replacementRevision))
               }

@@ -69,8 +69,6 @@ function OwnedWorkspaces({ principalKey }: { principalKey: string }) {
   const popupBlocked = useRef(false);
   const connectionTrigger = useRef<HTMLElement | null>(null);
   const deadline = useRef<ReturnType<typeof setTimeout>>();
-  const popupWatch = useRef<ReturnType<typeof setInterval>>();
-  const popupGrace = useRef<ReturnType<typeof setTimeout>>();
   const mounted = useRef(true);
   const refresh = useCallback(
     () =>
@@ -113,16 +111,8 @@ function OwnedWorkspaces({ principalKey }: { principalKey: string }) {
     mutationFn: (flowId: string) => dataService.cancelSlackWorkspaceInstall(flowId),
   });
 
-  const clearPopupWatch = () => {
-    clearInterval(popupWatch.current);
-    clearTimeout(popupGrace.current);
-    popupWatch.current = undefined;
-    popupGrace.current = undefined;
-  };
-
   const finish = () => {
     clearTimeout(deadline.current);
-    clearPopupWatch();
     attempt.current?.popup?.close();
     attempt.current?.retryPopup?.close();
     attempt.current = null;
@@ -131,7 +121,6 @@ function OwnedWorkspaces({ principalKey }: { principalKey: string }) {
 
   const retireAttempt = async (current: ConnectionAttempt) => {
     current.cancelling = true;
-    clearPopupWatch();
     current.popup?.close();
     clearTimeout(deadline.current);
     setConnection('cancelling');
@@ -164,7 +153,6 @@ function OwnedWorkspaces({ principalKey }: { principalKey: string }) {
       const current = attempt.current;
       if (!current?.flowId || data.flowId !== current.flowId) return;
       clearTimeout(deadline.current);
-      clearPopupWatch();
       current.flowId = undefined;
       current.popup?.close();
       if (data.outcome === 'failed') setConnection('failed');
@@ -177,7 +165,6 @@ function OwnedWorkspaces({ principalKey }: { principalKey: string }) {
     return () => {
       mounted.current = false;
       clearTimeout(deadline.current);
-      clearPopupWatch();
       stopSettlements();
       const current = attempt.current;
       attempt.current = null;
@@ -240,32 +227,7 @@ function OwnedWorkspaces({ principalKey }: { principalKey: string }) {
           void failAttempt(current);
           void refresh();
         }, result.expiresInSeconds * 1000);
-        clearPopupWatch();
-        popupWatch.current = setInterval(() => {
-          if (!mounted.current || attempt.current !== current || current.cancelling) {
-            clearPopupWatch();
-            return;
-          }
-          if (!current.popup?.closed) return;
-          clearInterval(popupWatch.current);
-          popupWatch.current = undefined;
-          // Brief grace lets an in-flight BroadcastChannel/storage settlement arrive before cancelling.
-          popupGrace.current = setTimeout(() => {
-            if (
-              !mounted.current ||
-              attempt.current !== current ||
-              current.cancelling ||
-              !current.flowId
-            )
-              return;
-            void retireAttempt(current).then((retired) => {
-              if (retired && mounted.current && attempt.current === current) {
-                finish();
-                void refresh();
-              }
-            });
-          }, 250);
-        }, 500);
+        // Do not poll popup.closed after navigating cross-origin: COOP same-origin severs the handle while OAuth is still open.
         if (current.popup) current.popup.location.href = result.url;
       },
       () => {

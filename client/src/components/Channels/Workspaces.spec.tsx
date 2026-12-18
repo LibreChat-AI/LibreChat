@@ -781,17 +781,25 @@ test('owns the retry popup before awaiting retirement and closes it on unmount',
   expect(connect).toHaveBeenCalledTimes(1);
 });
 
-test('closing the Slack OAuth popup stops the spinner and retires the pending attempt', async () => {
+test('COOP-severed popup reporting closed after navigation does not cancel the pending install', async () => {
   const user = userEvent.setup();
   response.workspaces = [];
   await page();
   await user.click(
     await screen.findByRole('button', { name: /com_ui_slack_workspaces_connect(?:_another)?/ }),
   );
-  await screen.findByText('com_ui_slack_workspaces_waiting');
+  await waitFor(() => expect(popup.location.href).not.toBe(''));
   popup.closed = true;
-  await waitFor(() => expect(cancel).toHaveBeenCalledWith('this-flow'), { timeout: 2500 });
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(cancel).not.toHaveBeenCalled();
+  expect(screen.getByText('com_ui_slack_workspaces_waiting')).toBeInTheDocument();
+  act(() => {
+    channels[0]?.onmessage?.({
+      data: { outcome: 'succeeded', flowId: 'this-flow' },
+    } as MessageEvent);
+  });
   await waitFor(() =>
     expect(screen.queryByText('com_ui_slack_workspaces_waiting')).not.toBeInTheDocument(),
   );
+  expect(cancel).not.toHaveBeenCalled();
 });

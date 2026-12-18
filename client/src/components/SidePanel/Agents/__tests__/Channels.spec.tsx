@@ -2091,6 +2091,49 @@ describe('organization workspace connections', () => {
     expect(within(items[1]).getByText('Design')).toBeInTheDocument();
     expect(within(items[0]).queryByText('com_ui_channels_slack')).not.toBeInTheDocument();
   });
+  test('allows deleting a cached owned connection after a channels refetch fails', async () => {
+    const user = userEvent.setup();
+    jest
+      .mocked(dataService.listAgentChannels)
+      .mockResolvedValueOnce([{ ...pending, status: 'active' }])
+      .mockRejectedValueOnce(new Error('private-error'));
+    const { client } = renderChannels();
+    await screen.findByRole('button', { name: 'com_ui_channels_manage' });
+    await act(async () => {
+      await client.refetchQueries([QueryKeys.agentChannels, 'admin-1', 'tenant-a', 'agent-1']);
+    });
+    await screen.findByText('com_ui_channels_list_error');
+    await openConnection(user, 'active');
+    await user.click(screen.getByRole('button', { name: 'com_ui_channels_delete_connection' }));
+    const confirm = await screen.findByRole('alertdialog');
+    await user.click(within(confirm).getByRole('button', { name: 'com_ui_delete' }));
+    await waitFor(() =>
+      expect(dataService.deleteAgentChannel).toHaveBeenCalledWith('agent-1', 'channel-1'),
+    );
+  });
+  test('allows deleting a manual connection while the channels query is refetching', async () => {
+    const user = userEvent.setup();
+    jest
+      .mocked(dataService.listAgentChannels)
+      .mockResolvedValueOnce([{ ...pending, status: 'active' }]);
+    let resolveRefetch!: (value: AgentChannel[]) => void;
+    jest.mocked(dataService.listAgentChannels).mockImplementationOnce(
+      () =>
+        new Promise<AgentChannel[]>((resolve) => {
+          resolveRefetch = resolve;
+        }),
+    );
+    const { client } = renderChannels();
+    await openConnection(user, 'active');
+    void client.refetchQueries([QueryKeys.agentChannels, 'admin-1', 'tenant-a', 'agent-1']);
+    await user.click(screen.getByRole('button', { name: 'com_ui_channels_delete_connection' }));
+    const confirm = await screen.findByRole('alertdialog');
+    await user.click(within(confirm).getByRole('button', { name: 'com_ui_delete' }));
+    await waitFor(() =>
+      expect(dataService.deleteAgentChannel).toHaveBeenCalledWith('agent-1', 'channel-1'),
+    );
+    resolveRefetch([]);
+  });
   test('empty Slack workspace state hands off to Settings via Open Slack settings', async () => {
     jest.mocked(dataService.getSlackWorkspaces).mockResolvedValue({
       configured: true,
