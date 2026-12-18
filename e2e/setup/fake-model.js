@@ -32,6 +32,10 @@ const CHUNK_DELAY_MS = Number(process.env.MOCK_LLM_CHUNK_DELAY_MS) || 10;
 
 const CREATE_SKILL_MARKER = 'E2E_CREATE_SKILL:';
 const EDIT_SKILL_MARKER = 'E2E_EDIT_SKILL:';
+const EDIT_SKILL_BODY_MARKER = 'E2E_EDIT_SKILL_BODY:';
+/** `E2E_EDIT_SKILL_TITLE:<text>` on a line of its own gives the body edit a `title`, the short
+ *  name an agent gives a change to a skill. */
+const EDIT_SKILL_TITLE_MARKER = 'E2E_EDIT_SKILL_TITLE:';
 /** Followed by JSON, `{"name","args","repair"?}`, up to the end of the message: the call to make, and
  *  what to change if the result says that the artifact displays with errors. */
 const ARTIFACT_CALL_MARKER = 'E2E_ARTIFACT_CALL:';
@@ -347,6 +351,12 @@ function getLatestUserMessage(messages) {
     }
   }
   return null;
+}
+
+function getEditSkillTitle(text) {
+  const line = text.split('\n').find((entry) => entry.startsWith(EDIT_SKILL_TITLE_MARKER));
+  const title = line?.slice(EDIT_SKILL_TITLE_MARKER.length).trim();
+  return { title: title || 'Update the opening sentence' };
 }
 
 function getRequestedSkillName(text, marker) {
@@ -1686,6 +1696,15 @@ function buildEditSkillArgs(skillName) {
     path: `skills/${skillName}/SKILL.md`,
     old_text: `description: ${SKILL_DESCRIPTION}`,
     new_text: `description: ${EDITED_SKILL_DESCRIPTION}`,
+  };
+}
+
+/** Edits the instructions, not the frontmatter, which is the one edit skill learning applies. */
+function buildEditSkillBodyArgs(skillName) {
+  return {
+    path: `skills/${skillName}/SKILL.md`,
+    old_text: 'Created by the Playwright mock e2e suite',
+    new_text: 'Improved by the Playwright mock e2e suite',
   };
 }
 
@@ -4788,6 +4807,23 @@ function resolveResponses({ graph, messages, text, toolNames, conversationId }) 
 
   if (text.includes(BACKGROUND_COLLECT_MARKER)) {
     return backgroundCollectResponses(messages, toolNames);
+  }
+
+  const editBodyName = getRequestedSkillName(text, EDIT_SKILL_BODY_MARKER);
+  if (editBodyName) {
+    return fileAuthoringResponses(
+      {
+        skillName: editBodyName,
+        toolName: EDIT_FILE_TOOL_NAME,
+        toolCallId: EDIT_SKILL_TOOL_CALL_ID,
+        finalText: EDIT_FILE_AUTHORING_FINAL_TEXT,
+        args: {
+          ...buildEditSkillBodyArgs(editBodyName),
+          ...getEditSkillTitle(text),
+        },
+      },
+      toolNames,
+    );
   }
 
   const editSkillName = getRequestedSkillName(text, EDIT_SKILL_MARKER);

@@ -23,6 +23,7 @@ const {
   mergeDeploymentSkillIds,
   createDeploymentSkillMethods,
   createSkillFileSaver,
+  createSkillLearningDeps,
   createSkillManagementFileSaver,
   createSkillStorageResolver,
   isDeploymentSkillFileSource,
@@ -297,6 +298,15 @@ const skillToolDeps = {
   canCreateSkill,
   canEditSkill,
   grantSkillOwner,
+  skillRevisions: {
+    createPendingSkillRevision: db.createPendingSkillRevision,
+    commitSkillRevision: db.commitSkillRevision,
+    recoverSkillRevision: db.recoverSkillRevision,
+    discardSkillRevision: db.discardSkillRevision,
+    trimSkillRevisions: db.trimSkillRevisions,
+    countAutomaticSkillRevisions: db.countAutomaticSkillRevisions,
+    createSkillSuggestion: db.createSkillSuggestion,
+  },
   saveSkillFileContent,
   listSkillFiles: deploymentSkillMethods.listSkillFiles,
   getStrategyFunctions: getSkillStrategyFunctions,
@@ -335,8 +345,13 @@ function getSkillToolDeps() {
   return skillToolDeps;
 }
 
+function getSkillLearningDeps() {
+  return createSkillLearningDeps(db, canEditSkill);
+}
+
 module.exports = {
   getSkillToolDeps,
+  getSkillLearningDeps,
   getSkillManagementFileSaver,
   canAuthorSkillFiles,
   getSkillDbMethods,

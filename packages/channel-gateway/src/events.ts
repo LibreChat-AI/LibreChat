@@ -24,13 +24,30 @@ const eventSchema = z.object({
   item: z.unknown().optional(),
   files: z.array(z.unknown()).optional().catch(undefined),
 });
-const envelopeSchema = z.object({
-  type: z.literal('event_callback'),
-  event_id: z.string().min(1).max(256),
-  team_id: address,
-  api_app_id: address,
-  event: eventSchema,
+const authorizationSchema = z.object({
+  team_id: address.nullish(),
+  enterprise_id: address.nullish(),
 });
+/**
+ * For a native Stop in a workspace that belongs to an organization, Slack puts the organization in
+ * `team_id` and the workspace in `authorizations`. Resolved here, before any binding check, so every
+ * transport compares the workspace itself.
+ */
+const envelopeSchema = z
+  .object({
+    type: z.literal('event_callback'),
+    event_id: z.string().min(1).max(256),
+    team_id: address,
+    api_app_id: address,
+    authorizations: z.array(authorizationSchema).optional().catch(undefined),
+    event: eventSchema,
+  })
+  .transform(({ authorizations, ...envelope }) => {
+    if (envelope.event.type !== 'agent_session_stopped' || !envelope.team_id.startsWith('E'))
+      return envelope;
+    const workspace = authorizations?.find((item) => item.enterprise_id === envelope.team_id);
+    return workspace?.team_id ? { ...envelope, team_id: workspace.team_id } : envelope;
+  });
 
 export type SlackEnvelope = z.infer<typeof envelopeSchema>;
 export const SLACK_REQUEST_MAX_BYTES = 1024 * 1024;

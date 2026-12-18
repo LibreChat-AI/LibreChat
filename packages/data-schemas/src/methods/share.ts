@@ -705,14 +705,19 @@ function toPublicCalls(content: unknown[]): unknown[] {
     if (part == null || call == null || typeof call !== 'object') {
       continue;
     }
-    const { skillId, subagent_content: transcript, ...rest } = call as Record<string, unknown>;
+    const {
+      skillId,
+      skillLearning,
+      subagent_content: transcript,
+      ...rest
+    } = call as Record<string, unknown>;
     if (holdsArtifactContent(rest.name)) {
       result ??= [...content];
       result[i] = lockArtifactCall(part, rest);
       continue;
     }
     const nested = Array.isArray(transcript) ? toPublicCalls(transcript) : transcript;
-    if (skillId === undefined && nested === transcript) {
+    if (skillId === undefined && skillLearning === undefined && nested === transcript) {
       continue;
     }
     result ??= [...content];

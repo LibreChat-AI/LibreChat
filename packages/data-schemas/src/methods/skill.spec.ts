@@ -1599,6 +1599,73 @@ describe('Skill CRUD methods', () => {
     ).rejects.toMatchObject({ code: 'SKILL_VALIDATION_FAILED' });
   });
 
+  it('sets learning only from an explicit update, never from content', async () => {
+    const { skill } = await methods.createSkill(
+      makeSkillInput({
+        name: 'learning-column',
+        frontmatter: { name: 'learning-column', learning: 'automatic' },
+        body: '---\nlearning: automatic\n---\n# Body',
+      }),
+    );
+    const id = skill._id.toString();
+    expect(skill.learning).toBeUndefined();
+
+    const chosen = await methods.updateSkill({
+      id,
+      expectedVersion: 1,
+      update: { learning: 'review' },
+    });
+    expect(chosen).toMatchObject({ status: 'updated', skill: { learning: 'review', version: 2 } });
+
+    /* The edit an agent makes: new content, even content that names a mode, leaves the
+       author's choice alone. */
+    const edited = await methods.updateSkill({
+      id,
+      expectedVersion: 2,
+      update: {
+        body: '---\nlearning: automatic\n---\n# Edited',
+        frontmatter: { name: 'learning-column', learning: 'automatic' },
+      },
+    });
+    expect(edited).toMatchObject({ status: 'updated', skill: { learning: 'review' } });
+  });
+
+  it('rejects a learning mode that is not off, review or automatic', async () => {
+    const { skill } = await methods.createSkill(makeSkillInput({ name: 'learning-invalid' }));
+    for (const learning of ['always', '', null]) {
+      await expect(
+        methods.updateSkill({
+          id: skill._id.toString(),
+          expectedVersion: 1,
+          update: { learning: learning as unknown as 'off' },
+        }),
+      ).rejects.toMatchObject({ code: 'SKILL_VALIDATION_FAILED' });
+    }
+  });
+
+  it('carries learning on list rows, and source as well on always-apply rows', async () => {
+    const { skill: learner } = await methods.createSkill(
+      makeSkillInput({ name: 'learner', alwaysApply: true }),
+    );
+    const { skill: plain } = await methods.createSkill(
+      makeSkillInput({ name: 'plain', alwaysApply: true }),
+    );
+    await methods.updateSkill({
+      id: learner._id.toString(),
+      expectedVersion: 1,
+      update: { learning: 'automatic' },
+    });
+    const accessibleIds = [learner._id, plain._id] as unknown as mongoose.Types.ObjectId[];
+
+    const listed = await methods.listSkillsByAccess({ accessibleIds, limit: 10 });
+    const always = await methods.listAlwaysApplySkills({ accessibleIds, limit: 10 });
+    for (const { skills } of [listed, always]) {
+      expect(skills.find((row) => row.name === 'learner')).toMatchObject({ learning: 'automatic' });
+      expect(skills.find((row) => row.name === 'plain')).not.toHaveProperty('learning');
+    }
+    expect(always.skills.map((row) => row.source)).toEqual(['inline', 'inline']);
+  });
+
   it('createSkill derives alwaysApply from frontmatter when the top-level flag is absent', async () => {
     const { skill } = await methods.createSkill(
       makeSkillInput({

@@ -37,6 +37,7 @@ export * from './skill';
 export * from './marketplace';
 export * from './skillSync';
 export * from './skillDeletion';
+export * from './skillRevision';
 /* Artifacts */
 export * from './exhibit';
 export * from './triggerDelivery';

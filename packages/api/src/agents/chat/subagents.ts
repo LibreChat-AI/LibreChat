@@ -486,6 +486,8 @@ export async function prepareSubagents<TToolContext extends WorkspaceAttachmentT
     return copyToolApprovalAdmissionMetadata(
       {
         id: agent.id,
+        author: agent.author,
+        learningAclId: agent._id,
         name: agent.name,
         description: agent.description,
         provider: agent.provider,
@@ -788,6 +790,8 @@ export async function prepareSubagents<TToolContext extends WorkspaceAttachmentT
         return copyToolApprovalAdmissionMetadata(
           {
             id: metadata.id,
+            learningAclId: metadata.learningAclId,
+            author: metadata.author,
             name: metadata.name,
             description: metadata.description,
             provider: metadata.provider,
