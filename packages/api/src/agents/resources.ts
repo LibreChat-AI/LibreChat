@@ -21,10 +21,12 @@ import type { CodeExecutionContext } from './execution';
 import type { CodeEnvScope } from '~/files/code/scope';
 import type { TurnCaller } from '~/agents/scope';
 import {
+  createCodeDestinationSet,
   getCodeFileDestination,
   getPersistedMcpDestination,
-  selectCodeFileGenerations,
   planCodeSnapshotMounts,
+  reserveCodeDestination,
+  selectCodeFileGenerations,
 } from '~/files/code/destinations';
 import { allowsFileResource, canConsumeCodeFile } from '~/files/consumers';
 import { getCodeEnvScope, isCodeRefInScope } from '~/files/code/scope';
@@ -781,10 +783,17 @@ const computeProvisionState = async ({
     return undefined;
   }
   const codeEnvDestinations = new Map(codeSnapshotMounts);
+  const reservedDestinations = createCodeDestinationSet();
+  for (const name of codeSnapshotMounts.values()) {
+    reserveCodeDestination(reservedDestinations, name);
+  }
   for (const file of codeEnvFiles) {
     if (codeEnvDestinations.has(file.file_id)) continue;
     const persistedDestination = getPersistedMcpDestination(file);
-    if (persistedDestination != null) {
+    if (
+      persistedDestination != null &&
+      reserveCodeDestination(reservedDestinations, persistedDestination)
+    ) {
       codeEnvDestinations.set(file.file_id, persistedDestination);
     }
   }

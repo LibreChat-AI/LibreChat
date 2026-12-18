@@ -1109,4 +1109,85 @@ describe('MCP binary file transfer to code interpreter', () => {
       ]),
     );
   });
+
+  it('disambiguates colliding persisted destinations from independent subagents on reload', async () => {
+    const req = makeReq();
+    const makeSubagentFile = (id: string, ts: number): TFile => ({
+      file_id: id,
+      filename: 'invoice.pdf',
+      filepath: `/uploads/user-1/${id}__invoice.pdf`,
+      user: 'user-1',
+      tenantId: 'tenant-1',
+      type: 'application/pdf',
+      bytes: BINARY_PDF.byteLength,
+      source: FileSources.local,
+      context: FileContext.message_attachment,
+      embedded: false,
+      usage: 0,
+      object: 'file',
+      llmDeliveryPath: 'none',
+      createdAt: new Date(ts).toISOString(),
+      updatedAt: new Date(ts).toISOString(),
+      metadata: {
+        destinationChosen: true,
+        codeDestination: true,
+        mcpFileTransfer: {
+          serverName: 'docs',
+          toolName: 'fetch',
+          sha256: 'a'.repeat(64),
+          sandboxFilename: 'invoice.pdf',
+        },
+      },
+    });
+
+    const subA = makeSubagentFile('sub-file-a', 1_700_000_001_000);
+    const subB = makeSubagentFile('sub-file-b', 1_700_000_002_000);
+
+    const reloaded = await primeResources({
+      req,
+      appConfig: req.config,
+      getFiles: jest.fn(async () => [subA, subB]),
+      requestFileSet: new Set(),
+      attachments: Promise.resolve([subA, subB]),
+      tool_resources: {},
+      enabledToolResources: new Set([EToolResources.execute_code]),
+      checkSessionsAlive: jest.fn(async () => new Set<string>()),
+      loadCodeApiKey: jest.fn(async () => 'code-api-key'),
+    });
+
+    const planned = planCodeFileUploads({
+      context: {
+        provisionState: reloaded.provisionState,
+        tool_resources: reloaded.tool_resources,
+      },
+      contexts: [
+        {
+          provisionState: reloaded.provisionState,
+          tool_resources: reloaded.tool_resources,
+        },
+      ],
+      agentId: 'agent-1',
+      userId: 'user-1',
+      useAdvertisedNames: true,
+    });
+
+    const destinations = planned.map((entry) => entry.destination);
+    expect(destinations).toHaveLength(2);
+    expect(new Set(destinations).size).toBe(2);
+    expect(destinations).toContain('invoice.pdf');
+  });
+
+  it('bounds multibyte sandbox filenames to 255 UTF-8 bytes while preserving extension and dedup suffix', () => {
+    const used = new Set<string>();
+    const longUri = `file:///reports/${encodeURIComponent(`${'報'.repeat(100)}.pdf`)}`;
+
+    const first = deriveMCPResourceFilename(longUri, 'application/pdf', 0, used);
+    const second = deriveMCPResourceFilename(longUri, 'application/pdf', 1, used);
+
+    expect(first.endsWith('.pdf')).toBe(true);
+    expect(second.endsWith('-2.pdf')).toBe(true);
+    expect(Buffer.byteLength(first, 'utf8')).toBeLessThanOrEqual(255);
+    expect(Buffer.byteLength(second, 'utf8')).toBeLessThanOrEqual(255);
+    expect(first).not.toBe(second);
+  });
 });

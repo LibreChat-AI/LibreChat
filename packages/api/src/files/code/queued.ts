@@ -166,12 +166,18 @@ export function planCodeFileUploads({
   const selected = new Map(queuedFiles.map((file) => [file.file_id, file]));
   const advertisedNames = new Map<string, string>();
   if (useAdvertisedNames) {
-    // An agent's frozen plan survives later discovery in other execution contexts.
+    // An agent's frozen plan survives later discovery in other execution contexts, while
+    // rejecting collisions when independent contexts persisted or recorded the same name.
     for (const [id, name] of state.codeEnvDestinations ?? []) {
       if (!queued.has(id)) continue;
-      const destination = snapshotMounts.get(id) ?? name;
-      reserveCodeDestination(destinations, destination);
-      advertisedNames.set(id, destination);
+      const snapshotDestination = snapshotMounts.get(id);
+      if (snapshotDestination != null) {
+        advertisedNames.set(id, snapshotDestination);
+        continue;
+      }
+      if (reserveCodeDestination(destinations, name)) {
+        advertisedNames.set(id, name);
+      }
     }
     // Inherited paths are hints until checked against this agent's live mounts.
     for (const [id, candidate] of queued) {

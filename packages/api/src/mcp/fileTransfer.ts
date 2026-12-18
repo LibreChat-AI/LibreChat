@@ -28,13 +28,13 @@ import type { ServerRequest } from '~/types';
 import type * as t from './types';
 import { releaseCodeFileDestination, reserveCodeFileDestination } from '~/files/code/queued';
 import { CODE_FILE_CONTEXT_ROOTS, getCodeFileLocation } from '~/files/code/priming';
+import { FILENAME_SEGMENT_MAX_BYTES, flattenArtifactPath } from '~/utils/files';
 import { createRecordExists, withStoredUploadCleanup } from '~/files/orphan';
 import { checkToolRolePermission } from '~/tools/rolePermissions';
 import { getCodeEnvUploadFilename } from '~/files/code/form';
 import { getStorageMetadata } from '~/storage/metadata';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { isCodeFileToolName } from '~/agents/tools';
-import { flattenArtifactPath } from '~/utils/files';
 
 const LINE_BREAKS = /[\r\n\u2028\u2029]+/g;
 const BASE64_WHITESPACE = /[\t\n\f\r ]/g;
@@ -403,32 +403,68 @@ function sanitizeLeafFilename(raw: string): string {
   return strippedLeadingDots || '';
 }
 
-function trimFilename(name: string, maxLen: number): string {
-  if (name.length <= maxLen) {
+function truncateCodePoints(value: string, maxChars: number, maxBytes: number): string {
+  if (maxChars <= 0 || maxBytes <= 0) {
+    return '';
+  }
+  let chars = 0;
+  let bytes = 0;
+  let result = '';
+  for (const char of value) {
+    const charBytes = Buffer.byteLength(char, 'utf8');
+    if (chars + char.length > maxChars || bytes + charBytes > maxBytes) {
+      break;
+    }
+    result += char;
+    chars += char.length;
+    bytes += charBytes;
+  }
+  return result;
+}
+
+function trimFilename(name: string, maxLen: number, maxBytes = FILENAME_SEGMENT_MAX_BYTES): string {
+  if (name.length <= maxLen && Buffer.byteLength(name, 'utf8') <= maxBytes) {
     return name;
   }
   const ext = path.posix.extname(name);
-  if (ext.length > 0 && ext.length < maxLen - 1) {
-    const stem = name.slice(0, maxLen - ext.length);
-    return `${stem}${ext}`;
+  const extBytes = Buffer.byteLength(ext, 'utf8');
+  if (ext.length > 0 && ext.length < maxLen - 1 && extBytes < maxBytes - 1) {
+    const stem = truncateCodePoints(
+      name.slice(0, name.length - ext.length),
+      maxLen - ext.length,
+      maxBytes - extBytes,
+    );
+    if (stem.length > 0) {
+      return `${stem}${ext}`;
+    }
   }
-  return name.slice(0, maxLen);
+  return truncateCodePoints(name, maxLen, maxBytes);
 }
 
 function appendDedupSuffix(name: string, counter: number): string {
   const ext = path.posix.extname(name);
   const suffix = `-${counter}`;
+  const extBytes = Buffer.byteLength(ext, 'utf8');
+  const suffixBytes = Buffer.byteLength(suffix, 'utf8');
   if (
     ext.length > 0 &&
     ext.length < name.length &&
-    ext.length + suffix.length < MAX_FILENAME_LENGTH
+    ext.length + suffix.length < MAX_FILENAME_LENGTH &&
+    extBytes + suffixBytes < FILENAME_SEGMENT_MAX_BYTES
   ) {
-    const maxStemLength = MAX_FILENAME_LENGTH - ext.length - suffix.length;
-    const stem = name.slice(0, name.length - ext.length).slice(0, maxStemLength);
+    const stem = truncateCodePoints(
+      name.slice(0, name.length - ext.length),
+      MAX_FILENAME_LENGTH - ext.length - suffix.length,
+      FILENAME_SEGMENT_MAX_BYTES - extBytes - suffixBytes,
+    );
     return `${stem}${suffix}${ext}`;
   }
-  const maxBaseLength = Math.max(0, MAX_FILENAME_LENGTH - suffix.length);
-  return `${name.slice(0, maxBaseLength)}${suffix}`;
+  const base = truncateCodePoints(
+    name,
+    Math.max(0, MAX_FILENAME_LENGTH - suffix.length),
+    Math.max(0, FILENAME_SEGMENT_MAX_BYTES - suffixBytes),
+  );
+  return `${base}${suffix}`;
 }
 
 /**
