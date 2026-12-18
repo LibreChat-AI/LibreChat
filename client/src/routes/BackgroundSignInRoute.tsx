@@ -2,6 +2,7 @@ import { useSearchParams } from 'react-router-dom';
 import { Alert, Button, Spinner } from '@librechat/client';
 import { useBackgroundSignInQuery } from '~/data-provider/BackgroundSignIn';
 import BackgroundSignIn from '~/components/Nav/Settings/BackgroundSignIn';
+import { useGetStartupConfig } from '~/data-provider/Endpoints';
 import useAuthRedirect from './useAuthRedirect';
 import { withBasePath } from '~/utils/redirect';
 import { useLocalize } from '~/hooks';
@@ -11,14 +12,16 @@ export default function BackgroundSignInRoute() {
   const localize = useLocalize();
   const { isAuthenticated } = useAuthRedirect();
   const [params] = useSearchParams();
+  const startup = useGetStartupConfig();
   const status = useBackgroundSignInQuery();
+  const isOff = startup.data != null && startup.data.backgroundSignIn !== true;
   const result = params.get('background_sign_in');
   if (!isAuthenticated) return null;
 
   let content = <Spinner className="size-6" />;
-  if (status.isError) {
+  if (status.isError || startup.isError) {
     content = <Alert variant="error">{localize('com_ui_background_sign_in_error')}</Alert>;
-  } else if (status.data?.enabled === false) {
+  } else if (isOff || status.data?.enabled === false) {
     content = <Alert variant="error">{localize('com_ui_background_sign_in_unavailable')}</Alert>;
   } else if (status.data) {
     content = <BackgroundSignIn />;

@@ -507,9 +507,11 @@ export function createPreflight<Identity extends RunGrantIdentity = ScheduledMCP
             throwIfAborted();
             let reauth = false;
             try {
-              /** The owner's stored token goes nowhere for a run that needs consent and has none. */
+              /** The owner's stored token goes nowhere without the consent this run needs. */
+              const [ownerId] = serverAgentIds.get(server) ?? [];
+              const lapsed = upstreamTokenProvider && execution?.lapsed?.(server);
+              if (lapsed) throw new RunGrantPolicyError(lapsed, server, ownerId);
               if (upstreamTokenProvider && execution?.enrolled === false) {
-                const [ownerId] = serverAgentIds.get(server) ?? [];
                 const everyTool = String(Constants.mcp_all);
                 await execution.bind(ownerId, everyTool).authorize({
                   user,

@@ -1,10 +1,11 @@
+import { RecoilRoot } from 'recoil';
 import { MemoryRouter } from 'react-router-dom';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { TBackgroundSignInStatus } from 'librechat-data-provider';
 import BackgroundSignInRoute from '../BackgroundSignInRoute';
 
-const mockHttp = { status: jest.fn(), start: jest.fn(), remove: jest.fn() };
+const mockHttp = { startup: jest.fn(), status: jest.fn(), start: jest.fn(), remove: jest.fn() };
 const mockAuth = { user: { id: 'u1' }, isAuthenticated: true };
 
 jest.mock('~/hooks', () => ({
@@ -16,22 +17,26 @@ jest.mock('librechat-data-provider', () => ({
   ...jest.requireActual('librechat-data-provider'),
   dataService: {
     ...jest.requireActual('librechat-data-provider').dataService,
+    getStartupConfig: () => mockHttp.startup(),
     getBackgroundSignIn: () => mockHttp.status(),
     startBackgroundSignIn: (returnTo: string) => mockHttp.start(returnTo),
     removeBackgroundSignIn: () => mockHttp.remove(),
   },
 }));
 
-const open = (status: TBackgroundSignInStatus, query = '') => {
+const open = (status: TBackgroundSignInStatus, query = '', offered = true) => {
+  mockHttp.startup.mockResolvedValue(offered ? { backgroundSignIn: true } : {});
   mockHttp.status.mockResolvedValue(status);
   render(
-    <QueryClientProvider
-      client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
-    >
-      <MemoryRouter initialEntries={[`/background-sign-in${query}`]}>
-        <BackgroundSignInRoute />
-      </MemoryRouter>
-    </QueryClientProvider>,
+    <RecoilRoot>
+      <QueryClientProvider
+        client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}
+      >
+        <MemoryRouter initialEntries={[`/background-sign-in${query}`]}>
+          <BackgroundSignInRoute />
+        </MemoryRouter>
+      </QueryClientProvider>
+    </RecoilRoot>,
   );
 };
 
@@ -80,5 +85,11 @@ describe('BackgroundSignInRoute', () => {
 
     open({ enabled: false, connected: false });
     expect(await screen.findByText('com_ui_background_sign_in_unavailable')).toBeInTheDocument();
+  });
+
+  it('asks nothing while the deployment has it turned off', async () => {
+    open({ enabled: true, connected: true }, '', false);
+    expect(await screen.findByText('com_ui_background_sign_in_unavailable')).toBeInTheDocument();
+    expect(mockHttp.status).not.toHaveBeenCalled();
   });
 });

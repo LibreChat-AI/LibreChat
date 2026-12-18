@@ -353,11 +353,7 @@ export async function fireSchedule(
       if (options?.manual) {
         // The owner is looking at the answer, so there is nothing to turn off.
         await releaseManualLease();
-        return {
-          fired: false,
-          skipped: 'sign_in_required' as const,
-          error: 'Sign in for background runs in Settings, then run this schedule again.',
-        };
+        return { fired: false, skipped: 'sign_in_required' as const };
       }
       await methods.disableSchedule(schedule.id, 'sign_in_required', claimToken);
       await advance();

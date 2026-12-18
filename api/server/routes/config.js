@@ -185,6 +185,7 @@ function buildPostLoginPayload(appConfig) {
     allowNameChange: nameChangeEnabled(appConfig?.nameChange),
     allowEmailChange: resolveEmailChangeSettings(appConfig?.emailChange).enabled,
     maxPasskeysPerUser: resolveMaxPasskeysPerUser(appConfig?.passkeys),
+    ...(appConfig?.backgroundSignIn?.enabled === true && { backgroundSignIn: true }),
   };
 
   return payload;

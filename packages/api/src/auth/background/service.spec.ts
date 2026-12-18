@@ -92,6 +92,7 @@ function setup() {
     }),
     exchange: jest.fn(async () => grant()),
     refresh: jest.fn(async (_refreshToken: string) => grant()),
+    revoke: jest.fn(async (_refreshToken: string) => undefined),
   };
   const settings: BackgroundSignInSettings = {
     enabled: true,
@@ -227,6 +228,19 @@ describe('capturing a sign-in', () => {
     expect(await service.recognize(flipped, state)).toBeNull();
     expect(await service.recognize(flow.slice(0, flow.lastIndexOf('.')), state)).toBeNull();
     await expect(service.complete(flipped, url)).rejects.toMatchObject({ code: 'flow_invalid' });
+  });
+
+  it('seals and opens no flow without the secret of the deployment', async () => {
+    const { start, service, user } = setup();
+    const { flow, url } = await start();
+    const secret = process.env.CREDS_KEY;
+    delete process.env.CREDS_KEY;
+    try {
+      await expect(service.begin(user, '/')).rejects.toMatchObject({ code: 'unavailable' });
+      expect(await service.recognize(flow, url.searchParams.get('state') ?? '')).toBeNull();
+    } finally {
+      process.env.CREDS_KEY = secret;
+    }
   });
 
   it('refuses a flow that lapsed while the provider answered', async () => {
@@ -395,13 +409,17 @@ describe('using a sign-in', () => {
     await expect(service.resolve(user)).rejects.toMatchObject(required('missing'));
   });
 
-  it('removes it when the user looks after losing the permission', async () => {
-    const { connect, service, user, isPermitted } = setup();
+  it('only reads when the user looks, and removes it on a recheck of the permission', async () => {
+    const { connect, service, user, isPermitted, rows } = setup();
     await connect();
+    const stored = await rows();
+    await service.recheck(user);
     isPermitted.mockResolvedValue(false);
     expect(await service.status(user)).toEqual({ enabled: false, connected: false });
-    isPermitted.mockResolvedValue(true);
+    expect(await rows()).toEqual(stored);
 
+    await service.recheck(user);
+    isPermitted.mockResolvedValue(true);
     expect(await service.status(user)).toEqual({ enabled: true, connected: false });
   });
 
@@ -489,14 +507,58 @@ describe('refreshing', () => {
     ]);
   });
 
-  it('removes the record when the provider refuses it', async () => {
+  it('ends the record when the provider refuses it, and does not ask again', async () => {
     const { connect, service, user, provider, advance, rows } = setup();
     await connect();
     advance(HOUR);
     provider.refresh.mockRejectedValueOnce(new BackgroundSignInRefusedError());
 
     await expect(service.resolve(user)).rejects.toMatchObject(required('refused'));
-    expect(await rows()).toHaveLength(0);
+    await expect(service.resolve(user)).rejects.toMatchObject(required('refused'));
+    expect(provider.refresh).toHaveBeenCalledTimes(1);
+    expect(await service.status(user)).toEqual({ enabled: true, connected: false });
+    const [{ expiresAt }] = await rows();
+    expect(expiresAt.getTime() - Date.now()).toBeLessThanOrEqual(5 * 60 * 1000);
+
+    await connect();
+    expect(await service.resolve(user)).toMatchObject({ access_token: 'access-secret-2' });
+  });
+
+  it('keeps what a stalled replica saves after the one that took over was refused', async () => {
+    const { connect, service, create, user, provider, grant, advance } = setup();
+    await connect();
+    advance(HOUR);
+    provider.refresh
+      .mockImplementationOnce(async () => {
+        /** The provider rotated the token for this replica, which stalls before it can save. */
+        await mongoose.models.OpenIDRefreshFlight.collection.updateMany(
+          {},
+          { $set: { lockExpiresAt: new Date(0) } },
+        );
+        await expect(create().resolve(user)).rejects.toMatchObject(required('refused'));
+        return grant();
+      })
+      .mockRejectedValueOnce(new BackgroundSignInRefusedError());
+
+    expect(await service.resolve(user)).toMatchObject({ access_token: 'access-secret-2' });
+    expect(await create().resolve(user)).toMatchObject({ access_token: 'access-secret-2' });
+    expect(provider.refresh).toHaveBeenCalledTimes(2);
+  });
+
+  it('renews an ID token that ends before its access token', async () => {
+    const { connect, service, user, provider, grant, advance } = setup();
+    const idToken = { idToken: 'id-1', idTokenExpiresAt: Date.now() + 10 * 60 * 1000 };
+    provider.exchange.mockResolvedValueOnce(grant(idToken));
+    await connect();
+    advance(5 * 60 * 1000);
+    expect(await service.resolve(user)).toMatchObject({ access_token: 'access-secret-1' });
+    advance(4 * 60 * 1000);
+    expect(await service.resolve(user)).toMatchObject({ access_token: 'access-secret-2' });
+
+    /** This provider sent no new ID token, so asking again for one would not help. */
+    advance(10 * 60 * 1000);
+    expect(await service.resolve(user)).toMatchObject({ access_token: 'access-secret-2' });
+    expect(provider.refresh).toHaveBeenCalledTimes(1);
   });
 
   it('keeps the record when the provider cannot be reached', async () => {
@@ -843,6 +905,59 @@ describe('a record that moves on while it is judged', () => {
   });
 });
 
+describe('ending a sign-in at the provider', () => {
+  it.each(['user_request', 'signed_out', 'unlinked'] as const)(
+    'revokes the refresh token on %s',
+    async (reason) => {
+      const { connect, service, user, provider } = setup();
+      await connect();
+      await service.revoke(user, reason);
+      expect(provider.revoke.mock.calls).toEqual([['refresh-secret-1']]);
+    },
+  );
+
+  it('revokes it once the permission is gone', async () => {
+    const { connect, service, user, provider, isPermitted } = setup();
+    await connect();
+    isPermitted.mockResolvedValue(false);
+    await expect(service.resolve(user)).rejects.toMatchObject(required('permission_lost'));
+    expect(provider.revoke.mock.calls).toEqual([['refresh-secret-1']]);
+  });
+
+  it('removes the record whatever the provider answers', async () => {
+    const { connect, service, user, provider } = setup();
+    await connect();
+    provider.revoke.mockRejectedValueOnce(new Error('refresh-secret-1 unreachable'));
+    await service.revoke(user, 'signed_out');
+
+    await expect(service.resolve(user)).rejects.toMatchObject(required('missing'));
+    expect(logged.join()).toContain('Not revoked at the provider');
+    expect(logged.join()).not.toContain('secret');
+  });
+
+  it('also revokes a token that was issued while the sign-in was being removed', async () => {
+    const { connect, service, user, provider, grant, advance } = setup();
+    await connect();
+    advance(HOUR);
+    provider.refresh.mockImplementationOnce(async () => {
+      await service.revoke(user, 'signed_out');
+      return grant();
+    });
+
+    await expect(service.resolve(user)).rejects.toMatchObject(required('missing'));
+    expect(provider.revoke.mock.calls).toEqual([['refresh-secret-1'], ['refresh-secret-2']]);
+  });
+
+  it('never sends a token to a provider that did not issue it', async () => {
+    const { connect, service, user, provider } = setup();
+    await connect();
+    provider.issuer = () => 'https://other.example.test';
+    await service.revoke(user, 'signed_out');
+
+    expect(provider.revoke).not.toHaveBeenCalled();
+  });
+});
+
 describe('what the user and the log see', () => {
   it('offers nothing to a user who cannot sign in this way', async () => {
     const { service, user } = setup();
@@ -878,6 +993,20 @@ describe('what the user and the log see', () => {
     await service.revoke(user, 'user_request');
 
     expect(await service.status(user)).toEqual({ enabled: true, connected: false });
+  });
+
+  it('logs a use for the run, not for each check made before it', async () => {
+    const { connect, service, user } = setup();
+    await connect();
+    logged.length = 0;
+    await service.provide('channels', user, null);
+    await (
+      await service.source('channels', user, 'checked')
+    )?.();
+    await service.provide('channels', user);
+
+    const events = logged.map((line) => line.match(/\[backgroundSignIn\] (\w+)/)?.[1]);
+    expect(events).toEqual(['checked', 'used']);
   });
 
   it('logs each step with ids and no token material', async () => {

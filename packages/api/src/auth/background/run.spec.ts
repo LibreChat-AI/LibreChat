@@ -49,6 +49,7 @@ async function run(
       resolve: jest.fn(),
       provide: jest.fn(),
       status: jest.fn(),
+      recheck: jest.fn(),
       revoke: jest.fn(),
     },
     isBoundKey: async () => false,

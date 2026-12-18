@@ -50,13 +50,7 @@ const logoutController = async (req, res) => {
     ? [...new Set([parsedCookies.refreshToken, sessionRefreshToken].filter(Boolean))]
     : [refreshToken];
 
-  let keepsBackgroundSignIn = isOpenIdUser;
-  const removeBackgroundSignIn = async () => {
-    keepsBackgroundSignIn = false;
-    await backgroundSignIn.revoke(req.user, 'signed_out');
-  };
-
-  try {
+  const endSession = async () => {
     if (isOpenIdUser) {
       const userId = req.user?.id ?? req.user?._id?.toString?.();
       const refreshIdentity = {
@@ -93,11 +87,11 @@ const logoutController = async (req, res) => {
         logout = result;
       }
     }
-    if (isOpenIdUser) {
-      // Last, so a failure here cannot keep the session's own tokens alive.
-      await removeBackgroundSignIn();
-    }
-    const { status, message } = logout;
+    return logout;
+  };
+
+  try {
+    const { status, message } = await backgroundSignIn.signOut(req.user, endSession);
 
     res.clearCookie('refreshToken');
     res.clearCookie('openid_access_token');
@@ -196,12 +190,6 @@ const logoutController = async (req, res) => {
     return res.status(status).send(response);
   } catch (err) {
     logger.error('[logoutController]', err);
-    if (keepsBackgroundSignIn) {
-      // The client's retry carries no bearer token, so it could not remove this later.
-      await removeBackgroundSignIn().catch((error) =>
-        logger.error('[logoutController] Stored background sign-in not removed', error),
-      );
-    }
     return res.status(500).json({ message: 'Logout failed' });
   }
 };

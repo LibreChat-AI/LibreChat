@@ -945,8 +945,7 @@ describe('fireSchedule', () => {
         { manual: true },
       );
 
-      expect(result).toMatchObject({ fired: false, skipped: 'sign_in_required' });
-      expect(result.error).toContain('Sign in');
+      expect(result).toEqual({ fired: false, skipped: 'sign_in_required' });
       expect(calls.disable).toEqual([]);
     });
 

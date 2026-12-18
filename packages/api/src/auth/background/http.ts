@@ -168,10 +168,13 @@ export function createBackgroundSignInHttp({
     async attach(req, res, next) {
       try {
         const { user } = req;
+        const worker = getBackgroundResponseWorkerRecord(req);
         const run = user ? await runOf(req) : null;
         if (!user || !run) return next();
         const principal = toBackgroundSignInPrincipal(user);
-        const source = await signIn.source(run, principal);
+        /** A queued run is logged when a worker takes it up, not when it is accepted. */
+        const queued = worker == null && req.body?.background === true;
+        const source = await signIn.source(run, principal, queued ? null : 'used');
         if (!source) return next();
         /** Also kept on the user, where the headers of a model endpoint read it. */
         const provide = async (options?: Parameters<typeof source>[0]) =>
@@ -185,6 +188,8 @@ export function createBackgroundSignInHttp({
           /** To the server's own dispatchers a 401 is about their credential, not the user's. */
           const dispatched = isTriggered(req) || getBackgroundResponseWorkerRecord(req) != null;
           res.status(dispatched ? 403 : error.statusCode).json({
+            /** Where the trigger host reads the reason a delivery was refused. */
+            ...(dispatched ? { code: error.code } : {}),
             error: {
               type: 'authentication_error',
               code: error.code,

@@ -119,8 +119,12 @@ export function scheduleMCPErrorMessage(
       .join('; ');
   }
   const response = (
-    error as Error & { response?: { status?: number; data?: { code?: string; mcp?: object } } }
+    error as Error & {
+      response?: { status?: number; data?: { code?: string; skipped?: string; mcp?: object } };
+    }
   ).response;
+  if (response?.data?.skipped === 'sign_in_required')
+    return localize('com_ui_schedule_sign_in_required');
   if (response?.data?.code === 'fixed_schedule_target_unavailable')
     return localize('com_ui_schedule_target_unavailable');
   if (response?.data?.code === 'workspace_enable_required')

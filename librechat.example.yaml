@@ -668,6 +668,9 @@ interface:
 # Runs that act for a user who is away use a sign-in that user stored on purpose, encrypted,
 # from Settings > Integrations. Without a valid one the run is refused and the user is asked
 # to sign in again. Deploy the channel gateway before turning this on.
+# Signing out or removing a channel link removes it for every kind of run and revokes it at the
+# provider, where it has a revocation endpoint. Some providers then end the user's other sessions
+# with this client too.
 # backgroundSignIn:
 #   enabled: true
 #   maxAgeDays: 30   # Sign in again after this long, however often it is used

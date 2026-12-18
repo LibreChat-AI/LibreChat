@@ -5297,6 +5297,8 @@ export type TStartupConfig = {
   emailEnabled: boolean;
   allowNameChange?: boolean;
   allowEmailChange: boolean;
+  /** Users may store a sign-in for background runs; post-login only. */
+  backgroundSignIn?: true;
   showBirthdayIcon: boolean;
   helpAndFaqURL: string;
   /** Admin panel link, only present for users with admin access */

@@ -7,7 +7,7 @@ const mockGetOpenIdConfig = jest.fn();
 const mockClearCloudFrontCookies = jest.fn();
 const mockDeleteAllRefreshTokenBridges = jest.fn();
 const mockRevokeOpenIDRefreshTokenChain = jest.fn();
-const mockRevokeBackgroundSignIn = jest.fn();
+const mockSignOut = jest.fn();
 
 jest.mock('cookie');
 jest.mock('@librechat/api', () => ({
@@ -30,7 +30,7 @@ jest.mock('~/server/services/OpenIDRefreshRecovery', () => ({
   revokeOpenIDRefreshTokenChain: (...args) => mockRevokeOpenIDRefreshTokenChain(...args),
 }));
 jest.mock('~/server/services/BackgroundSignIn', () => ({
-  revoke: (...args) => mockRevokeBackgroundSignIn(...args),
+  signOut: (...args) => mockSignOut(...args),
 }));
 jest.mock('~/strategies', () => ({ getOpenIdConfig: () => mockGetOpenIdConfig() }));
 
@@ -75,6 +75,7 @@ beforeEach(() => {
   };
   cookies.parse.mockReturnValue({ refreshToken: 'cookie-rt' });
   mockLogoutUser.mockResolvedValue({ status: 200, message: 'Logout successful' });
+  mockSignOut.mockImplementation((_user, endSession) => endSession());
   mockDeleteAllRefreshTokenBridges.mockResolvedValue({ acknowledged: true, deletedCount: 1 });
   mockRevokeOpenIDRefreshTokenChain.mockResolvedValue(['cookie-rt', 'srt']);
   mockIsEnabled.mockReturnValue(true);
@@ -90,31 +91,20 @@ afterAll(() => {
 });
 
 describe('LogoutController', () => {
-  it('removes the stored background sign-in with the session, or does not sign out', async () => {
+  it('ends the session inside the sign-out that also removes the stored sign-in', async () => {
     const res = buildRes();
     await logoutController(buildReq(), res);
-    expect(mockRevokeBackgroundSignIn).toHaveBeenCalledWith(
+    expect(mockSignOut).toHaveBeenCalledWith(
       expect.objectContaining({ _id: 'user1' }),
-      'signed_out',
+      expect.any(Function),
     );
+    expect(mockLogoutUser).toHaveBeenCalled();
     expect(res.status).toHaveBeenCalledWith(200);
 
-    mockRevokeBackgroundSignIn.mockRejectedValueOnce(new Error('store unavailable'));
-    mockLogoutUser.mockClear();
+    mockSignOut.mockRejectedValueOnce(new Error('store unavailable'));
     const failed = buildRes();
     await logoutController(buildReq(), failed);
     expect(failed.status).toHaveBeenCalledWith(500);
-    // The session itself was ended first.
-    expect(mockLogoutUser).toHaveBeenCalled();
-  });
-
-  it('removes the stored background sign-in when another part of the sign-out fails', async () => {
-    mockRevokeBackgroundSignIn.mockClear();
-    mockRevokeOpenIDRefreshTokenChain.mockRejectedValueOnce(new Error('store unavailable'));
-    const res = buildRes();
-    await logoutController(buildReq(), res);
-    expect(res.status).toHaveBeenCalledWith(500);
-    expect(mockRevokeBackgroundSignIn).toHaveBeenCalledTimes(1);
   });
 
   describe('id_token_hint from session', () => {

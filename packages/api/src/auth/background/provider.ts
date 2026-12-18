@@ -11,6 +11,7 @@ const REFUSED = 'invalid_grant';
 interface OpenIDServerMetadata {
   issuer: string;
   scopes_supported?: string[];
+  revocation_endpoint?: string;
 }
 
 interface OpenIDConfiguration {
@@ -22,7 +23,7 @@ interface OpenIDTokens {
   refresh_token?: string;
   id_token?: string;
   expiresIn(): number | undefined;
-  claims(): { sub: string; iss: string } | undefined;
+  claims(): { sub: string; iss: string; exp: number } | undefined;
 }
 
 /** The parts of `openid-client` this needs, bound to its configuration type by the host. */
@@ -43,6 +44,11 @@ export interface OpenIDClient<Configuration> {
     refreshToken: string,
     parameters: Record<string, string>,
   ): Promise<OpenIDTokens>;
+  tokenRevocation(
+    config: Configuration,
+    token: string,
+    parameters: Record<string, string>,
+  ): Promise<void>;
 }
 
 export interface OpenIDBackgroundProviderDependencies<Configuration extends OpenIDConfiguration> {
@@ -87,7 +93,9 @@ export function createOpenIDBackgroundProvider<Configuration extends OpenIDConfi
       refreshToken: tokens.refresh_token,
       idToken: tokens.id_token,
       ...(seconds != null ? { expiresAt: now() + seconds * 1000 } : {}),
-      ...(claims ? { subject: claims.sub, issuer: claims.iss } : {}),
+      ...(claims
+        ? { subject: claims.sub, issuer: claims.iss, idTokenExpiresAt: claims.exp * 1000 }
+        : {}),
     };
   }
 
@@ -127,6 +135,11 @@ export function createOpenIDBackgroundProvider<Configuration extends OpenIDConfi
         if (isRefusal(error)) throw new BackgroundSignInRefusedError();
         throw error;
       }
+    },
+    async revoke(refreshToken) {
+      const current = config();
+      if (!current.serverMetadata().revocation_endpoint) return;
+      await client.tokenRevocation(current, refreshToken, { token_type_hint: 'refresh_token' });
     },
   };
 }

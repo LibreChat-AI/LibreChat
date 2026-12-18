@@ -52,6 +52,11 @@ export interface BackgroundSignInHost extends BackgroundSignInHttp {
   recheck(userId: string): Promise<void>;
   revoke(user: IUser, reason: BackgroundSignInRevocation): Promise<void>;
   revokeById(userId: string, reason: BackgroundSignInRevocation): Promise<void>;
+  /**
+   * Signs the user out: ends the browser session, then removes the stored sign-in, also when the
+   * session did not end cleanly. The retry a browser sends then may no longer name the user.
+   */
+  signOut<T>(user: IUser | undefined, endSession: () => Promise<T>): Promise<T>;
 }
 
 /** Background sign-in for one deployment: its settings, its users and its routes. */
@@ -97,8 +102,22 @@ export function createBackgroundSignInHost({
     if (!enabled || !runs.includes(run)) return;
     const user = await getPrincipal(userId);
     if (!user) throw new BackgroundSignInRequiredError('missing');
-    await signIn.provide(run, user);
+    await signIn.provide(run, user, null);
   }
+
+  /**
+   * While this is off, nothing waits for a removal or fails with it. It still runs, so a sign-in
+   * stored before does not come back to a user who signed out meanwhile.
+   */
+  async function remove(work: () => Promise<void>): Promise<void> {
+    if ((await getSettings()).enabled) return work();
+    void work().catch(() => undefined);
+  }
+
+  const revoke: BackgroundSignInHost['revoke'] = async (user, reason) => {
+    if (user.provider !== 'openid') return;
+    await remove(() => signIn.revoke(toBackgroundSignInPrincipal(user), reason));
+  };
 
   return {
     ...createBackgroundSignInHttp({
@@ -109,7 +128,8 @@ export function createBackgroundSignInHost({
         (await methods.getAgentApiKeyById(keyId, userId))?.binding != null,
     }),
     require,
-    getUpstreamTokens: (user) => signIn.source('automations', toBackgroundSignInPrincipal(user)),
+    getUpstreamTokens: (user) =>
+      signIn.source('automations', toBackgroundSignInPrincipal(user), 'checked'),
     async isBlocked(run, userId) {
       try {
         await require(run, userId);
@@ -120,18 +140,33 @@ export function createBackgroundSignInHost({
       }
     },
     async recheck(userId) {
+      if (!(await getSettings()).enabled) return;
       const user = await getPrincipal(userId);
-      if (user?.provider === 'openid') await signIn.status(user);
+      if (user) await signIn.recheck(user);
     },
-    revoke: async (user, reason) => {
-      if (user.provider !== 'openid') return;
-      await signIn.revoke(toBackgroundSignInPrincipal(user), reason);
-    },
-    async revokeById(userId, reason) {
-      const user = await methods.getUserById(userId, PRINCIPAL_FIELDS);
-      if (user?.provider !== 'openid') return;
-      const work = () => signIn.revoke(toBackgroundSignInPrincipal(user), reason);
-      await (user.tenantId ? tenantStorage.run({ tenantId: user.tenantId, userId }, work) : work());
+    revoke,
+    revokeById: (userId, reason) =>
+      remove(async () => {
+        const user = await methods.getUserById(userId, PRINCIPAL_FIELDS);
+        if (user?.provider !== 'openid') return;
+        const work = () => signIn.revoke(toBackgroundSignInPrincipal(user), reason);
+        await (user.tenantId
+          ? tenantStorage.run({ tenantId: user.tenantId, userId }, work)
+          : work());
+      }),
+    async signOut(user, endSession) {
+      const end = async () => {
+        if (user) await revoke(user, 'signed_out');
+      };
+      let result: Awaited<ReturnType<typeof endSession>>;
+      try {
+        result = await endSession();
+      } catch (error) {
+        await end().catch(() => undefined);
+        throw error;
+      }
+      await end();
+      return result;
     },
   };
 }

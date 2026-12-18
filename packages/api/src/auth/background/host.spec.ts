@@ -5,6 +5,12 @@ import { createOpenIDRefreshFlightService } from '~/auth/openid/flight';
 import { BackgroundSignInRequiredError } from './errors';
 import { createBackgroundSignInHost } from './host';
 
+/** Stored records are not read here, and the real cipher needs a key when its module loads. */
+jest.mock('@librechat/data-schemas', () => ({
+  ...jest.requireActual('@librechat/data-schemas'),
+  encryptV2: async (value: string) => value,
+}));
+
 const issuer = 'https://issuer.example.test';
 const user = {
   _id: 'user-1',
@@ -58,6 +64,7 @@ function setup(section?: AppConfig['backgroundSignIn']) {
       authorizationUrl: jest.fn(),
       exchange: jest.fn(),
       refresh: jest.fn(),
+      revoke: jest.fn(),
     },
     redirectUri: 'https://chat.example.test/oauth/openid/callback',
     clientUrl: 'https://chat.example.test',
@@ -119,6 +126,7 @@ describe('createBackgroundSignInHost', () => {
           authorizationUrl: jest.fn(),
           exchange: jest.fn(),
           refresh: jest.fn(),
+          revoke: jest.fn(),
         },
         redirectUri: 'chat.example.test/oauth/openid/callback',
         clientUrl: '',
@@ -141,6 +149,61 @@ describe('createBackgroundSignInHost', () => {
     methods.getRoleByName.mockResolvedValue(role as unknown as IRole);
 
     await expect(host.require('channels', 'user-1')).rejects.toMatchObject({ reason: 'missing' });
+  });
+
+  describe('signing out', () => {
+    const ended = { status: 200 };
+
+    it('removes the sign-in after the session, and fails when it cannot', async () => {
+      const { host, methods } = setup(on);
+      methods.replaceTokenIfCurrent.mockResolvedValue(true);
+      const endSession = jest.fn(async () => {
+        expect(methods.deleteTokens).not.toHaveBeenCalled();
+        return ended;
+      });
+      expect(await host.signOut(user, endSession)).toBe(ended);
+      expect(methods.deleteTokens).toHaveBeenCalledTimes(1);
+
+      methods.deleteTokens.mockRejectedValue(new Error('store unavailable'));
+      await expect(host.signOut(user, async () => ended)).rejects.toMatchObject({
+        statusCode: 503,
+      });
+    });
+
+    it('removes it too when the session did not end, and reports that failure', async () => {
+      const { host, methods } = setup(on);
+      methods.replaceTokenIfCurrent.mockResolvedValue(true);
+      const failure = new Error('session store unavailable');
+      const endSession = () => Promise.reject(failure);
+
+      await expect(host.signOut(user, endSession)).rejects.toBe(failure);
+      expect(methods.deleteTokens).toHaveBeenCalledTimes(1);
+      methods.deleteTokens.mockRejectedValue(new Error('store unavailable'));
+      await expect(host.signOut(user, endSession)).rejects.toBe(failure);
+    });
+
+    it('neither waits for the store nor fails with it while this is off', async () => {
+      const { host, methods } = setup();
+      const down = new Error('store unavailable');
+      methods.deleteTokens
+        .mockReturnValueOnce(new Promise(() => undefined))
+        .mockRejectedValue(down);
+      methods.getUserById.mockRejectedValue(down);
+
+      expect(await host.signOut(user, async () => ended)).toBe(ended);
+      expect(await host.signOut(user, async () => ended)).toBe(ended);
+      await expect(host.revokeById('user-1', 'unlinked')).resolves.toBeUndefined();
+      await expect(host.recheck('user-1')).resolves.toBeUndefined();
+    });
+
+    it('only ends the session of a user with no OpenID sign-in', async () => {
+      const { host, methods } = setup(on);
+      const local = { ...user, provider: 'local' } as IUser;
+
+      expect(await host.signOut(local, async () => ended)).toBe(ended);
+      expect(await host.signOut(undefined, async () => ended)).toBe(ended);
+      expect(methods.deleteTokens).not.toHaveBeenCalled();
+    });
   });
 
   it('passes an outage on instead of answering', async () => {

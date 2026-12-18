@@ -50,8 +50,13 @@ function setup(identity: Identity = { user: owner() }, body?: object) {
     provide: jest.fn(),
     /** What the source answers, and the source itself. */
     tokens: jest.fn(async () => ({ access_token: 'secret-token' })),
-    source: jest.fn(async () => () => signIn.tokens()),
+    source: jest.fn(
+      async (..._use: unknown[]) =>
+        () =>
+          signIn.tokens(),
+    ),
     status: jest.fn(async () => ({ enabled: true, connected: false })),
+    recheck: jest.fn(),
     revoke: jest.fn(async () => undefined),
   };
   const isBoundKey = jest.fn(async () => false);
@@ -202,7 +207,24 @@ describe('attaching the sign-in to a run', () => {
     const response = await request(app).post('/run');
 
     expect(response.body).toEqual({ ran: true, token: 'secret-token' });
-    expect(signIn.source).toHaveBeenCalledWith(run, expect.objectContaining({ id: 'user-1' }));
+    expect(signIn.source).toHaveBeenCalledWith(
+      run,
+      expect.objectContaining({ id: 'user-1' }),
+      'used',
+    );
+  });
+
+  it('logs a queued run when a worker takes it up, not when it is accepted', async () => {
+    const body = { background: true };
+    const accepted = setup({ user: owner(), apiKeyId: 'k', apiKeyBound: true });
+    await request(accepted.app).post('/run').send(body);
+    expect(accepted.signIn.source).toHaveBeenCalledWith('channels', expect.anything(), null);
+
+    mockWorker.mockReturnValue({ sourceKeyId: 'key', userId: 'user-1' });
+    const taken = setup();
+    taken.isBoundKey.mockResolvedValue(true);
+    await request(taken.app).post('/run').send(body);
+    expect(taken.signIn.source).toHaveBeenCalledWith('channels', expect.anything(), 'used');
   });
 
   it.each([
@@ -214,14 +236,14 @@ describe('attaching the sign-in to a run', () => {
     isBoundKey.mockResolvedValue(bound);
     await request(app).post('/run');
 
-    expect(signIn.source).toHaveBeenCalledWith(run, expect.anything());
+    expect(signIn.source).toHaveBeenCalledWith(run, expect.anything(), 'used');
   });
 
   it('covers schedules and events', async () => {
     const { app, signIn } = setup({ user: owner() }, EVENT);
     await request(app).post('/run');
 
-    expect(signIn.source).toHaveBeenCalledWith('automations', expect.anything());
+    expect(signIn.source).toHaveBeenCalledWith('automations', expect.anything(), 'used');
   });
 
   it('covers a Discord message as a channel, with the sign-in of its sender', async () => {
@@ -237,6 +259,7 @@ describe('attaching the sign-in to a run', () => {
     expect(signIn.source).toHaveBeenCalledWith(
       'channels',
       expect.objectContaining({ openidId: 'sender' }),
+      'used',
     );
   });
 
@@ -293,7 +316,10 @@ describe('attaching the sign-in to a run', () => {
     const { app, signIn } = setup({ user: owner() }, EVENT);
     signIn.tokens.mockRejectedValueOnce(new BackgroundSignInRequiredError('expired'));
 
-    expect((await request(app).post('/run')).status).toBe(403);
+    const response = await request(app).post('/run');
+    expect(response.status).toBe(403);
+    /** The trigger host reads only this one. */
+    expect(response.body.code).toBe('background_sign_in_required');
   });
 
   it('answers an outage as temporary, without detail', async () => {

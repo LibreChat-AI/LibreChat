@@ -226,6 +226,30 @@ it("sends the owner's stored sign-in nowhere until the run has the consent it ne
   );
 });
 
+it.each(['revoked', 'expired'])(
+  "sends the owner's stored sign-in nowhere once the consent is %s",
+  async (end) => {
+    const { preflight, probed, deps, host } = await setup();
+    deps.getUpstreamTokens = async () => async () => ({ access_token: 'stored' });
+    if (end === 'revoked') {
+      const { revision } = await host.service.view(identity);
+      await host.service.revoke(identity, revision!);
+    } else {
+      jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 2 * 60 * 60 * 1000);
+    }
+    try {
+      await expect(
+        preflight('agent_a', principal, { identity, concurrency: 2 }),
+      ).rejects.toMatchObject({
+        outcomes: [expect.objectContaining({ reason: `consent_${end}` })],
+      });
+      expect(probed()).toEqual([]);
+    } finally {
+      jest.restoreAllMocks();
+    }
+  },
+);
+
 it('does not authorize a catalog that is missing the selected tools', async () => {
   const { preflight, listed, storage } = await setup(undefined, undefined, ['query', 'list']);
   listed.warehouse = [];

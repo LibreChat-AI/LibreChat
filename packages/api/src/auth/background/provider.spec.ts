@@ -4,14 +4,16 @@ import { createOpenIDBackgroundProvider } from './provider';
 const issuer = 'https://issuer.example.test';
 const redirectUri = 'https://chat.example.test/oauth/openid/callback';
 
-function setup(metadata: { issuer?: string; scopes_supported?: string[] } = {}) {
+function setup(
+  metadata: { issuer?: string; scopes_supported?: string[]; revocation_endpoint?: string } = {},
+) {
   const config = { serverMetadata: () => ({ issuer, ...metadata }) };
   const tokens = {
     access_token: 'access',
     refresh_token: 'refresh',
     id_token: 'id',
     expiresIn: () => 600,
-    claims: () => ({ sub: 'subject', iss: issuer }),
+    claims: () => ({ sub: 'subject', iss: issuer, exp: 300 }),
   };
   const client = {
     buildAuthorizationUrl: jest.fn(
@@ -19,6 +21,7 @@ function setup(metadata: { issuer?: string; scopes_supported?: string[] } = {}) 
     ),
     authorizationCodeGrant: jest.fn(async () => tokens),
     refreshTokenGrant: jest.fn(async () => tokens),
+    tokenRevocation: jest.fn(async () => undefined),
   };
   const getConfig = jest.fn(() => config);
   const provider = createOpenIDBackgroundProvider({
@@ -92,6 +95,7 @@ describe('createOpenIDBackgroundProvider', () => {
       refreshToken: 'refresh',
       idToken: 'id',
       expiresAt: 601_000,
+      idTokenExpiresAt: 300_000,
       subject: 'subject',
       issuer,
     });
@@ -108,6 +112,18 @@ describe('createOpenIDBackgroundProvider', () => {
       client.refreshTokenGrant.mockRejectedValueOnce(Object.assign(new Error('failed'), { error }));
       await expect(provider.refresh('r')).rejects.not.toBeInstanceOf(BackgroundSignInRefusedError);
     }
+  });
+
+  it('revokes a refresh token where the provider offers that', async () => {
+    const without = setup();
+    await without.provider.revoke('r');
+    expect(without.client.tokenRevocation).not.toHaveBeenCalled();
+
+    const { client, config, provider } = setup({ revocation_endpoint: `${issuer}/revoke` });
+    await provider.revoke('r');
+    expect(client.tokenRevocation).toHaveBeenCalledWith(config, 'r', {
+      token_type_hint: 'refresh_token',
+    });
   });
 
   it('is unavailable until OpenID sign-in is set up', async () => {
