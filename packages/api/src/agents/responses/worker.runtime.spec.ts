@@ -1776,6 +1776,7 @@ describe('background Responses execution handoff', () => {
       });
       // Exercise the compiled host and its actual foreground fallback over committed history.
       const readHost = compiled.createBackgroundResponsesHost({
+        balance: { isExhausted: async () => false },
         isQueueReady: () => false,
         storage,
         jobs: GenerationJobManager,

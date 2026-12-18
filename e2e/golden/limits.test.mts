@@ -87,23 +87,28 @@ golden('resume-empty-balance', async (run) => {
 golden('responses-background-resume-empty-balance', async (run) => {
   const agent = await run.agent('main', { tools: ['guarded_mcp_plain'] });
   const tools = [{ name: 'guarded_mcp_plain', args: { value: 'one' } }];
-  /* Only the first turn has a script: the refused run does not reach the model again. */
-  run.script('main', { tools });
+  run.script('main', { tools }, { text: ['Done'] });
   const body = ask('responses', agent, 'Use the tool', { background: true });
   const accepted = await remote.post('responses', body);
   const id = text(accepted.body, 'id');
-  const paused = await remote.poll(id, (seen) => at(seen, 'required_action') != null);
+  const isPaused = (seen: unknown) => at(seen, 'required_action') != null;
+  const paused = await remote.poll(id, isPaused);
+  const approve = () =>
+    harness.client.send(`/api/agents/responses/${id}/review`, {
+      token: harness.owner.token,
+      body: {
+        actionId: text(paused.body, 'required_action', 'action_id'),
+        decisions: [{ tool_call_id: 'call_golden_101_1', decision: 'approve' }],
+      },
+    });
   await balance(0);
-  const decided = await harness.client.send(`/api/agents/responses/${id}/review`, {
-    token: harness.owner.token,
-    body: {
-      actionId: text(paused.body, 'required_action', 'action_id'),
-      decisions: [{ tool_call_id: 'call_golden_101_1', decision: 'approve' }],
-    },
-  });
-  const read = await remote.poll(id);
+  const refused = await approve();
   await balance(10_000_000);
-  return { accepted, decided, read };
+  /* The refused decision was not saved: the response still waits, and the same one resumes it. */
+  const kept = await remote.poll(id, isPaused);
+  const decided = await approve();
+  const read = await remote.poll(id);
+  return { accepted, refused, kept, decided, read };
 });
 
 for (const route of ROUTES) {

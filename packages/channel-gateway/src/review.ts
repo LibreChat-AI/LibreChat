@@ -62,6 +62,10 @@ const unavailable = () =>
     'Review unavailable',
     'This action changed, expired, or is no longer authorized. A previous decision may already have been accepted and cannot be replaced. Close this window and check the latest thread status before trying again.',
   );
+const EXHAUSTED =
+  "You do not have enough balance left for this request. Your decision was not saved, and the request is still waiting. Once you have balance again, reopen the thread's review and decide again.";
+const isExhausted = (error: unknown) =>
+  error instanceof ServiceError && error.code === 'token_balance';
 function notice(title: string, text: string): ReviewAck {
   return {
     response_action: 'update',
@@ -489,11 +493,12 @@ export class ReviewFlow {
     interaction: ReviewInteraction,
     bundle: ChannelBundle,
     signal?: AbortSignal,
+    text = 'This action is unavailable, expired, or not authorized for you. Check the latest reply in this thread.',
   ): Promise<void> {
     await this.identity.notify(
       interaction.channelId,
       interaction.actorId,
-      'This action is unavailable, expired, or not authorized for you. Check the latest reply in this thread.',
+      text,
       bundle,
       undefined,
       signal,
@@ -583,6 +588,7 @@ export class ReviewFlow {
         interaction.threadTs,
       );
     } catch (error) {
+      if (isExhausted(error)) return this.reject(interaction, bundle, signal, EXHAUSTED);
       if (!expectedFailure(error)) throw error;
       await this.reject(interaction, bundle, signal);
     }
@@ -655,6 +661,7 @@ export class ReviewFlow {
         .catch(() => {});
       return { response_action: 'clear' };
     } catch (error) {
+      if (isExhausted(error)) return notice('Not enough balance', EXHAUSTED);
       return expectedFailure(error)
         ? unavailable()
         : notice(

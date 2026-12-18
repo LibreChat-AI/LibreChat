@@ -15,6 +15,7 @@ const {
 const { createResponseStorage, logger } = require('@librechat/data-schemas');
 const { getEffectivePermissions } = require('./PermissionService');
 const { decryptMetadata } = require('./ActionService');
+const balance = require('./Agents/balance');
 const { getAppConfig } = require('./Config');
 const db = require('~/models');
 
@@ -25,6 +26,7 @@ const dependencies = {
     getMCPAppMessageBudget: db.getMCPAppMessageBudget,
   }),
   jobs: GenerationJobManager,
+  balance,
   getDeploymentConfig: getAppConfig,
   publicBaseURL: process.env.DOMAIN_CLIENT,
   findUser: async (userId) => withSourceIdentity(await db.findUser({ _id: userId })),
