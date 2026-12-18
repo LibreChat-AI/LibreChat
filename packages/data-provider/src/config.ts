@@ -1601,6 +1601,8 @@ export const channelConfigSchema = channelStorageConfigSchema.extend({
   lifecycleReactions: channelGatewayPolicySchema.shape.lifecycleReactions.default(
     DEFAULT_CHANNEL_GATEWAY_POLICY.lifecycleReactions,
   ),
+  /** Show per-run and thread cost, duration and run ID in a Slack reply context footer. */
+  telemetryFooter: z.boolean().default(false),
   signatureToleranceSeconds: channelGatewayPolicySchema.shape.signatureToleranceSeconds.default(
     DEFAULT_CHANNEL_GATEWAY_POLICY.signatureToleranceSeconds,
   ),

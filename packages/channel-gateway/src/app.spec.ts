@@ -492,6 +492,36 @@ describe('durable Slack ingress', () => {
     expect(body.has('thread_ts')).toBe(false);
   });
 
+  test('retries a failed run through the service endpoint and reports duplicate clicks privately in thread', async () => {
+    const { app, backend, slack } = setup();
+    backend
+      .mockResolvedValueOnce(json(bundle))
+      .mockResolvedValueOnce(json({ runId: 'run-2', duplicate: false }, 201))
+      .mockResolvedValueOnce(json(bundle))
+      .mockResolvedValueOnce(json({ runId: 'run-2', duplicate: true }, 200));
+    const retryAction = {
+      ...callback('channel_run_retry', JSON.stringify({ runId: 'run-1', revision: 'r1' })),
+      message: { thread_ts: '1793000000.000001' },
+    };
+    await app.dispatch(retryAction, true);
+    await app.dispatch(retryAction, true);
+    const retryCalls = backend.mock.calls.filter(([url]) =>
+      String(url).endsWith('/runs/run-1/retry'),
+    );
+    expect(retryCalls).toHaveLength(2);
+    expect(JSON.parse(String(retryCalls[0][1]?.body))).toEqual({
+      actor: { teamId: 'T1', appId: 'A1', externalUserId: 'U1' },
+      revision: 'r1',
+      externalChannelId: 'C1',
+    });
+    expect(
+      slack.mock.calls.map(([, init]) => new URLSearchParams(String(init?.body)).get('text')),
+    ).toEqual(['Retrying your request.', 'This request is already being retried.']);
+    expect(
+      slack.mock.calls.map(([, init]) => new URLSearchParams(String(init?.body)).get('thread_ts')),
+    ).toEqual(['1793000000.000001', '1793000000.000001']);
+  });
+
   test('keeps overload unacknowledged rather than queueing memory', async () => {
     const { app, backend } = setup();
     let release: (response: Response) => void = () => {};

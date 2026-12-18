@@ -90,10 +90,15 @@ export class ChannelClient extends ServiceClient {
     if (!delivery.success) throw new Error('Invalid channel delivery policy');
     // Unknown or unreadable preview settings mean no preview, never an unusable channel.
     const preview = z.object(channelPreviewConfigSchema.shape).safeParse(value.delivery?.preview);
+    const telemetryFooter = value.delivery?.telemetryFooter === true;
     return {
       ...value,
       gateway: policy.data,
-      delivery: { ...delivery.data, ...(preview.success ? { preview: preview.data } : {}) },
+      delivery: {
+        ...delivery.data,
+        ...(preview.success ? { preview: preview.data } : {}),
+        ...(telemetryFooter ? { telemetryFooter: true } : {}),
+      },
     };
   }
   /** Tells LibreChat once that this gateway finished starting, for the connection's admin page. */
@@ -263,6 +268,19 @@ export class ChannelClient extends ServiceClient {
   ): Promise<{ cancellationRequested: boolean }> {
     return this.runs(
       `/${encodeURIComponent(runId)}/cancel`,
+      { actor, revision, externalChannelId },
+      signal,
+    );
+  }
+  retry(
+    runId: string,
+    actor: ChannelRunActor,
+    revision: string,
+    externalChannelId: string,
+    signal?: AbortSignal,
+  ): Promise<{ runId: string; duplicate: boolean }> {
+    return this.runs(
+      `/${encodeURIComponent(runId)}/retry`,
       { actor, revision, externalChannelId },
       signal,
     );

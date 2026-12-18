@@ -7,7 +7,8 @@ import type {
 import type { Model } from 'mongoose';
 import { applyTenantIsolation } from './plugins/tenantIsolation';
 
-export interface ChannelRunRecord extends Omit<ChannelRunView, 'revision' | 'live'> {
+export interface ChannelRunRecord
+  extends Omit<ChannelRunView, 'revision' | 'live' | 'conversationUrl'> {
   tenantId: string;
   agentId: string;
   workspaceId?: string;
