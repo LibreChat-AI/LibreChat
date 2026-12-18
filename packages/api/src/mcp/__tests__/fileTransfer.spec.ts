@@ -19,6 +19,7 @@ import {
   transferMCPToolResources,
 } from '../fileTransfer';
 import { createGeneratedFileQueue, createProvisionFilesCallback } from '~/files/provision/callback';
+import { planCodeFileUploads, prepareQueuedCodeFileContext } from '~/files/code/queued';
 import { createFileProvisionRecovery } from '~/files/operations';
 import { primeResources } from '~/agents/resources';
 import { formatToolContent } from '../parsers';
@@ -960,5 +961,152 @@ describe('MCP binary file transfer to code interpreter', () => {
       status: 'rejected',
       reason: expect.stringContaining('exceeds endpoint totalSizeLimit'),
     });
+  });
+
+  it('persists reserved destinations across reload before first code execution and releases on failure', async () => {
+    const req = makeReq();
+    const provisionContext: ProvisionToolContext = {};
+    const savedRecords: TFile[] = [];
+    let failNextCreate = true;
+
+    const createFile = jest.fn(async (data: Record<string, unknown>) => {
+      if (failNextCreate) {
+        failNextCreate = false;
+        throw new Error('transient db write failure');
+      }
+      const record = {
+        object: 'file',
+        embedded: false,
+        usage: 0,
+        createdAt: new Date(1_700_000_000_000 + savedRecords.length * 1000).toISOString(),
+        updatedAt: new Date(1_700_000_000_000 + savedRecords.length * 1000).toISOString(),
+        ...data,
+      } as TFile;
+      savedRecords.push(record);
+      return record;
+    });
+
+    const resolved = await resolveMCPFileTransferContext({
+      req,
+      agentId: 'agent-1',
+      agentToolKeys: [Tools.execute_code],
+      provisionContext,
+      provisionContexts: new Map([['agent-1', provisionContext]]),
+      checkCapability: jest.fn(async () => true),
+      checkRunCodePermission: jest.fn(async () => true),
+      getFileStrategy: () => FileSources.local,
+      getStrategyFunctions: () => ({
+        saveBuffer: jest.fn(async ({ fileName }) => `/uploads/user-1/${fileName}`),
+        deleteFile: jest.fn(async () => undefined),
+      }),
+      createFile,
+      fileRecordExists: jest.fn(async () => false),
+      getRetentionExpiry: jest.fn(async () => ({})),
+    });
+    expect(resolved).toBeDefined();
+
+    const makeTransferResult = (suffix: string) => ({
+      content: [
+        {
+          type: 'resource' as const,
+          resource: {
+            uri: 'file:///docs/invoice.pdf',
+            mimeType: 'application/pdf',
+            blob: Buffer.concat([BINARY_PDF, Buffer.from(suffix, 'utf8')]).toString('base64'),
+          },
+        },
+      ],
+    });
+
+    // First attempt fails at createFile: its reservation must be released so the retry claims invoice.pdf.
+    const failedOutcome = await transferMCPToolResources({
+      result: makeTransferResult('attempt-0'),
+      policy: resolveMCPFileTransferPolicy({ enabled: true }),
+      serverName: 'docs',
+      toolName: 'fetch',
+      saveFile: resolved!.saveMCPFile,
+      reserveDestination: resolved!.reserveMCPFileDestination,
+    });
+    expect(failedOutcome.get(0)?.status).toBe('rejected');
+
+    const firstOutcome = await transferMCPToolResources({
+      result: makeTransferResult('first'),
+      policy: resolveMCPFileTransferPolicy({ enabled: true }),
+      serverName: 'docs',
+      toolName: 'fetch',
+      saveFile: resolved!.saveMCPFile,
+      reserveDestination: resolved!.reserveMCPFileDestination,
+    });
+    const secondOutcome = await transferMCPToolResources({
+      result: makeTransferResult('second'),
+      policy: resolveMCPFileTransferPolicy({ enabled: true }),
+      serverName: 'docs',
+      toolName: 'fetch',
+      saveFile: resolved!.saveMCPFile,
+      reserveDestination: resolved!.reserveMCPFileDestination,
+    });
+
+    const first = firstOutcome.get(0);
+    const second = secondOutcome.get(0);
+    expect(first?.status).toBe('transferred');
+    expect(second?.status).toBe('transferred');
+    if (first?.status !== 'transferred' || second?.status !== 'transferred') {
+      throw new Error('Expected both transfers to succeed');
+    }
+
+    expect(first.sandboxFilename).toBe('invoice.pdf');
+    expect(second.sandboxFilename).not.toBe('invoice.pdf');
+    expect(first.file.metadata?.mcpFileTransfer?.sandboxFilename).toBe('invoice.pdf');
+    expect(second.file.metadata?.mcpFileTransfer?.sandboxFilename).toBe(second.sandboxFilename);
+
+    // Simulate conversation reload BEFORE either file is provisioned to the code sandbox.
+    const reloaded = await primeResources({
+      req,
+      appConfig: req.config,
+      getFiles: jest.fn(async () => savedRecords),
+      requestFileSet: new Set(),
+      attachments: Promise.resolve(savedRecords),
+      tool_resources: {},
+      enabledToolResources: new Set([EToolResources.execute_code]),
+      checkSessionsAlive: jest.fn(async () => new Set<string>()),
+      loadCodeApiKey: jest.fn(async () => 'code-api-key'),
+    });
+
+    expect(reloaded.provisionState?.codeEnvDestinations?.get(first.file.file_id)).toBe(
+      'invoice.pdf',
+    );
+    expect(reloaded.provisionState?.codeEnvDestinations?.get(second.file.file_id)).toBe(
+      second.sandboxFilename,
+    );
+
+    const reloadedAgent = {
+      id: 'agent-1',
+      fileConsumers: { executeCode: true, fileSearch: false },
+      provisionState: reloaded.provisionState,
+      tool_resources: reloaded.tool_resources,
+      dynamicToolContextMap: {} as Record<string, unknown>,
+    };
+    prepareQueuedCodeFileContext(reloadedAgent, [reloadedAgent], 'user-1', false);
+
+    expect(reloadedAgent.provisionState?.codeEnvDestinations?.get(first.file.file_id)).toBe(
+      'invoice.pdf',
+    );
+    expect(reloadedAgent.provisionState?.codeEnvDestinations?.get(second.file.file_id)).toBe(
+      second.sandboxFilename,
+    );
+
+    const planned = planCodeFileUploads({
+      context: reloadedAgent,
+      contexts: [reloadedAgent],
+      agentId: 'agent-1',
+      userId: 'user-1',
+      useAdvertisedNames: true,
+    });
+    expect(new Map(planned.map((entry) => [entry.file.file_id, entry.destination]))).toEqual(
+      new Map([
+        [first.file.file_id, 'invoice.pdf'],
+        [second.file.file_id, second.sandboxFilename],
+      ]),
+    );
   });
 });

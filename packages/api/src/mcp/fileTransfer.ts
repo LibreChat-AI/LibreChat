@@ -26,10 +26,10 @@ import type { RetentionExpiry } from '~/files/retention';
 import type { StoredUploadRef } from '~/files/orphan';
 import type { ServerRequest } from '~/types';
 import type * as t from './types';
+import { releaseCodeFileDestination, reserveCodeFileDestination } from '~/files/code/queued';
 import { CODE_FILE_CONTEXT_ROOTS, getCodeFileLocation } from '~/files/code/priming';
 import { createRecordExists, withStoredUploadCleanup } from '~/files/orphan';
 import { checkToolRolePermission } from '~/tools/rolePermissions';
-import { reserveCodeFileDestination } from '~/files/code/queued';
 import { getCodeEnvUploadFilename } from '~/files/code/form';
 import { getStorageMetadata } from '~/storage/metadata';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -659,9 +659,15 @@ export async function transferMCPToolResources({
           conversationId && conversationId !== Constants.NEW_CONVO ? conversationId : undefined,
         signal,
       });
-      const sandboxFilename = reserveDestination
-        ? reserveDestination(saved)
-        : saved.filename || filename;
+      const persistedDestination = saved.metadata?.mcpFileTransfer?.sandboxFilename;
+      let sandboxFilename: string;
+      if (typeof persistedDestination === 'string' && persistedDestination.length > 0) {
+        sandboxFilename = persistedDestination;
+      } else if (reserveDestination) {
+        sandboxFilename = reserveDestination(saved);
+      } else {
+        sandboxFilename = saved.filename || filename;
+      }
       transferredCount += 1;
       totalTransferredBytes += buffer.byteLength;
       outcomes.set(i, {
@@ -762,6 +768,8 @@ export interface MCPFileTransferStorageDeps {
   endpoint?: string;
   endpointType?: EModelEndpoint;
   provisionContext?: MCPProvisionContext;
+  reserveDestination?: MCPFileDestinationResolver;
+  releaseDestination?: (fileId: string) => void;
   getFileStrategy: (
     appConfig: ServerRequest['config'],
     options: { isImage?: boolean; context?: FileContext },
@@ -793,6 +801,8 @@ export function createMCPFileTransferSaver({
   endpoint,
   endpointType,
   provisionContext,
+  reserveDestination,
+  releaseDestination,
   getFileStrategy,
   getStrategyFunctions,
   createFile,
@@ -882,8 +892,22 @@ export function createMCPFileTransferSaver({
       reservationBucket.set(file_id, buffer.byteLength);
     }
 
+    let reservedSandboxFilename: string | undefined;
     try {
       signal?.throwIfAborted();
+      if (reserveDestination) {
+        reservedSandboxFilename = reserveDestination({
+          file_id,
+          filename,
+          type: mimeType,
+          context: FileContext.message_attachment,
+          bytes: buffer.byteLength,
+          metadata: {
+            destinationChosen: true,
+            codeDestination: true,
+          },
+        } as TFile);
+      }
       const retentionExpiry = await getRetentionExpiry(req);
       signal?.throwIfAborted();
       const flatName = flattenArtifactPath(filename, NAME_MAX - file_id.length - 2);
@@ -936,6 +960,7 @@ export function createMCPFileTransferSaver({
                   toolName,
                   ...(uri ? { uri } : {}),
                   sha256,
+                  ...(reservedSandboxFilename ? { sandboxFilename: reservedSandboxFilename } : {}),
                 },
               },
             },
@@ -947,13 +972,23 @@ export function createMCPFileTransferSaver({
           return normalizePersistedFile(saved as Record<string, unknown>);
         },
       );
-      if (reservationBucket && persisted.file_id && persisted.file_id !== file_id) {
-        reservationBucket.delete(file_id);
-        reservationBucket.set(persisted.file_id, buffer.byteLength);
+      if (persisted.file_id && persisted.file_id !== file_id) {
+        if (reservationBucket) {
+          reservationBucket.delete(file_id);
+          reservationBucket.set(persisted.file_id, buffer.byteLength);
+        }
+        const destinations = provisionContext?.provisionState?.codeEnvDestinations;
+        if (reservedSandboxFilename && destinations?.has(file_id)) {
+          destinations.delete(file_id);
+          destinations.set(persisted.file_id, reservedSandboxFilename);
+        }
       }
       return persisted;
     } catch (error) {
       reservationBucket?.delete(file_id);
+      if (reservedSandboxFilename) {
+        releaseDestination?.(file_id);
+      }
       throw error;
     }
   };
@@ -1058,6 +1093,17 @@ export async function resolveMCPFileTransferContext({
   const resolvedSandboxDirectory =
     sandboxDirectory ?? CODE_FILE_CONTEXT_ROOTS[getCodeFileLocation(effectiveCodeExecutionContext)];
 
+  const reserveMCPFileDestination = provisionContext
+    ? (file: TFile) =>
+        reserveCodeFileDestination({
+          file,
+          context: provisionContext,
+          contexts: provisionContexts,
+          agentId,
+          userId: req.user?.id,
+        })
+    : undefined;
+
   return {
     fileTransferPolicy: fileTransferConfig!,
     saveMCPFile: createMCPFileTransferSaver({
@@ -1065,6 +1111,8 @@ export async function resolveMCPFileTransferContext({
       endpoint,
       endpointType,
       provisionContext,
+      reserveDestination: reserveMCPFileDestination,
+      releaseDestination: (id) => releaseCodeFileDestination(provisionContext, id),
       getFileStrategy,
       getStrategyFunctions,
       createFile,
@@ -1072,18 +1120,7 @@ export async function resolveMCPFileTransferContext({
       getRetentionExpiry,
     }),
     detectMCPFileType: detectFileType,
-    ...(provisionContext
-      ? {
-          reserveMCPFileDestination: (file: TFile) =>
-            reserveCodeFileDestination({
-              file,
-              context: provisionContext,
-              contexts: provisionContexts,
-              agentId,
-              userId: req.user?.id,
-            }),
-        }
-      : {}),
+    ...(reserveMCPFileDestination ? { reserveMCPFileDestination } : {}),
     sandboxDirectory: resolvedSandboxDirectory,
   };
 }

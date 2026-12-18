@@ -189,6 +189,7 @@ export type MCPFileTransferMetadata = {
   toolName: string;
   uri?: string;
   sha256: string;
+  sandboxFilename?: string;
 };
 
 /** Shared wire bound, not a deployment setting. */

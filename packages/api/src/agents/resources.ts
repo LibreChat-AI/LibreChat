@@ -22,6 +22,7 @@ import type { CodeEnvScope } from '~/files/code/scope';
 import type { TurnCaller } from '~/agents/scope';
 import {
   getCodeFileDestination,
+  getPersistedMcpDestination,
   selectCodeFileGenerations,
   planCodeSnapshotMounts,
 } from '~/files/code/destinations';
@@ -779,10 +780,18 @@ const computeProvisionState = async ({
   if (codeEnvFiles.length === 0 && vectorDBFiles.length === 0) {
     return undefined;
   }
+  const codeEnvDestinations = new Map(codeSnapshotMounts);
+  for (const file of codeEnvFiles) {
+    if (codeEnvDestinations.has(file.file_id)) continue;
+    const persistedDestination = getPersistedMcpDestination(file);
+    if (persistedDestination != null) {
+      codeEnvDestinations.set(file.file_id, persistedDestination);
+    }
+  }
   return {
     codeEnvFiles,
     codeEnvRecoveryNames,
-    codeEnvDestinations: new Map(codeSnapshotMounts),
+    codeEnvDestinations,
     vectorDBFiles,
     aliveFileIds: aliveFileIds ?? new Set(),
     agentScopedFileIds: new Set(scopedIds),

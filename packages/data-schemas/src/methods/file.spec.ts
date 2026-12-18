@@ -5036,6 +5036,7 @@ describe('File Methods', () => {
             toolName: 'get_attachment',
             uri: 'file:///inbox/message.eml',
             sha256,
+            sandboxFilename: 'message.eml',
           },
         },
       },
@@ -5047,6 +5048,7 @@ describe('File Methods', () => {
       toolName: 'get_attachment',
       uri: 'file:///inbox/message.eml',
       sha256,
+      sandboxFilename: 'message.eml',
     });
     expect(created?.metadata?.codeDestination).toBe(true);
     expect(created?.metadata?.destinationChosen).toBe(true);
@@ -5058,6 +5060,7 @@ describe('File Methods', () => {
       toolName: 'get_attachment',
       uri: 'file:///inbox/message.eml',
       sha256,
+      sandboxFilename: 'message.eml',
     });
   });
 });

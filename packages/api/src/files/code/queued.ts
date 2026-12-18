@@ -15,6 +15,7 @@ import {
   sortCodeFilesByDestinationPriority,
   selectCodeFileGenerations,
   getCodeFileDestination,
+  getPersistedMcpDestination,
   planCodeSnapshotMounts,
 } from './destinations';
 import { appendCodeFileContextLine, getCodeFileContextLine, getCodeFileLocation } from './priming';
@@ -51,6 +52,14 @@ function routeKey(context: ProvisionToolContext): string {
     context.codeExecutionContext?.executionProfile ??
     'default'
   );
+}
+
+/** Releases a previously reserved code destination when persistence fails or is aborted. */
+export function releaseCodeFileDestination(
+  context: ProvisionToolContext | undefined,
+  fileId: string,
+): void {
+  context?.provisionState?.codeEnvDestinations?.delete(fileId);
 }
 
 /** Uses the same destination plan before inference and when files are uploaded lazily. */
@@ -173,6 +182,15 @@ export function planCodeFileUploads({
       }
     }
   }
+  // Persisted MCP transfer destinations were already advertised to the model and must survive
+  // reload before the first code execution without being displaced by recency sorting.
+  for (const [id, candidate] of queued) {
+    if (advertisedNames.has(id) || liveNames.has(id)) continue;
+    const persistedName = getPersistedMcpDestination(candidate.file);
+    if (persistedName != null && reserveCodeDestination(destinations, persistedName)) {
+      advertisedNames.set(id, persistedName);
+    }
+  }
   const uploads: CodeFileUpload[] = [];
   // Assign across the route's queued inputs, but expose only this agent's selected files.
   for (const file of sortCodeFilesByDestinationPriority(
@@ -193,6 +211,7 @@ export function planCodeFileUploads({
               ? getCodeFileDestination(file, route)
               : (getCodeEnvRefForProfile(file.metadata, route)?.sandboxFilename ??
                   candidate?.recoveryName ??
+                  getPersistedMcpDestination(file) ??
                   file.filename),
             file.type,
           ),

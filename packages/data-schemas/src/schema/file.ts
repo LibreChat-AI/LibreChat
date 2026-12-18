@@ -37,6 +37,7 @@ const mcpFileTransferProvenanceSchema = new Schema<MCPFileTransferMetadata>(
     toolName: { type: String, required: true },
     uri: { type: String },
     sha256: { type: String, required: true, match: /^[a-f0-9]{64}$/ },
+    sandboxFilename: { type: String },
   },
   { _id: false },
 );
