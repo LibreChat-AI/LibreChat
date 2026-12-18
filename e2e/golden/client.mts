@@ -1,6 +1,6 @@
 import type { Json } from './json.mts';
 import type { Timeline } from './timeline.mts';
-import { parse } from './json.mts';
+import { at, parse } from './json.mts';
 
 /** The app refuses requests that do not look like a browser's on its own routes. */
 const BROWSER =
@@ -68,6 +68,7 @@ export class Client {
     const response = await this.request(path, options, controller.signal);
     if (options.step) this.timeline.add('client', `${options.step} opened`);
     const frames: Frame[] = [];
+    let texted = false;
     const read = async () => {
       if (!response.body) return;
       const decoder = new TextDecoder();
@@ -81,6 +82,10 @@ export class Client {
           if (!frame) continue;
           if (options.step && frames.length === 0)
             this.timeline.add('client', `${options.step} first event`);
+          if (options.step && !texted && at(frame.data, 'event') === 'on_message_delta') {
+            texted = true;
+            this.timeline.add('client', `${options.step} first text`);
+          }
           frames.push(frame);
         }
       }

@@ -1,0 +1,109 @@
+name: Golden first token
+
+# Compares how long a chat run takes to start on two builds, with e2e/golden/first.mts. Started by
+# hand: pick the branch with the change as the workflow's ref, and name the build to compare with.
+# Pushing a branch named `first-token/...` also starts it, against dev with the default inputs;
+# that works before this file has reached the default branch, which manual runs need.
+# The result is in the run's summary and in the `first-token` artifact.
+on:
+  push:
+    branches:
+      - 'first-token/**'
+  workflow_dispatch:
+    inputs:
+      before:
+        description: Branch, tag or commit of the build before the change
+        required: true
+        default: dev
+      runs:
+        description: Runs per side and scene
+        required: true
+        default: '1000'
+      scenes:
+        description: Scenes, separated by commas (plain, setup, long)
+        required: true
+        default: plain,setup,long
+      delays:
+        description: Milliseconds added to each database query, separated by commas
+        required: true
+        default: '0,5'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: golden-first-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  SCARF_ANALYTICS: 'false'
+  NODE_ENV: CI
+  NODE_OPTIONS: '--max-old-space-size=${{ secrets.NODE_MAX_OLD_SPACE_SIZE || 6144 }}'
+
+jobs:
+  compare:
+    name: Time to first token, before and after
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Check out the build before the change
+        uses: actions/checkout@v5
+        with:
+          ref: ${{ inputs.before || 'dev' }}
+          path: before
+
+      - name: Use Node.js 24.24.0
+        uses: actions/setup-node@v5
+        with:
+          node-version: '24.24.0'
+
+      - name: Restore node_modules cache
+        id: cache-node-modules
+        uses: actions/cache/restore@v5
+        with:
+          path: |
+            node_modules
+            api/node_modules
+            packages/api/node_modules
+            packages/data-provider/node_modules
+            packages/data-schemas/node_modules
+          key: node-modules-backend-${{ runner.os }}-24.24.0-${{ hashFiles('package-lock.json') }}
+
+      - name: Install dependencies
+        if: steps.cache-node-modules.outputs.cache-hit != 'true'
+        run: npm ci
+
+      - name: Restore or build workspace packages
+        uses: ./.github/actions/package-builds
+        with:
+          packages: data-provider data-schemas api
+
+      - name: Install and build the build before the change
+        working-directory: before
+        run: |
+          npm ci
+          npm run build:data-provider
+          npm run build:data-schemas
+          npm run build:api
+
+      - name: Provision MongoDB memory-server binary
+        uses: ./.github/actions/mongodb-binary
+
+      - name: Compare the two builds
+        env:
+          RUNS: ${{ inputs.runs || '1000' }}
+          SCENES: ${{ inputs.scenes || 'plain,setup,long' }}
+          DELAYS: ${{ inputs.delays || '0,5' }}
+        run: >-
+          node e2e/golden/first.mts --calibrate --before before --runs "$RUNS" --scenes "$SCENES"
+          --delays "$DELAYS" --out first-token.json
+
+      - name: Keep the result
+        if: always()
+        uses: actions/upload-artifact@v6
+        with:
+          name: first-token
+          path: first-token.json
+          if-no-files-found: ignore
