@@ -380,6 +380,7 @@ it('uses one policy snapshot and supplies the verified webhook credentials only 
       startsPerMinute: 10,
       statusIntervalMs: 10_000,
     },
+    telemetryFooter: false,
   });
   expect(result.body.gateway).not.toHaveProperty('enabled');
 });
