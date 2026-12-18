@@ -36,7 +36,11 @@ beforeAll(async () => {
   await mongoose.connect(server.getUri());
   createModels(mongoose);
   db = createMethods(mongoose, { removeAllPermissions: async () => undefined });
-  await Promise.all([mongoose.models.Skill.init(), mongoose.models.SkillRevision.init()]);
+  await Promise.all([
+    mongoose.models.Skill.init(),
+    mongoose.models.SkillRevision.init(),
+    mongoose.models.ResourceLock.init(),
+  ]);
 });
 
 afterAll(async () => {

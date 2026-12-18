@@ -27,7 +27,7 @@ describe.each(topologies)('skill revisions on %s', (_label, start) => {
     server = await start();
     await db.connect(server.getUri());
     createModels(db);
-    await db.models.SkillRevision.init();
+    await Promise.all([db.models.SkillRevision.init(), db.models.ResourceLock.init()]);
     methods = createMethods(db, { removeAllPermissions: async () => undefined });
   }, 60_000);
 

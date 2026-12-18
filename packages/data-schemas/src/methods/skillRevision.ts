@@ -19,7 +19,10 @@ import {
   SKILL_REVISION_TITLE_MAX_LENGTH,
   SKILL_REVISION_REASON_MAX_LENGTH,
 } from '~/schema/skillRevision';
+import { createResourceLockMethods } from './resourceLock';
 import { isValidObjectIdString } from '~/utils/objectId';
+import { withStoredLease } from '~/utils/lease';
+import logger from '~/config/winston';
 
 /** The most rows a listing returns, and the default. */
 const MAX_LIST_LIMIT = 100;
@@ -245,6 +248,7 @@ export function createSkillRevisionMethods(
   mongoose: typeof import('mongoose'),
 ): SkillRevisionMethods {
   const { ObjectId } = mongoose.Types;
+  const locks = createResourceLockMethods(mongoose);
   const model = () => mongoose.models.SkillRevision as Model<ISkillRevisionDocument>;
 
   async function createPendingSkillRevision(input: CreatePendingSkillRevisionInput) {
@@ -276,59 +280,58 @@ export function createSkillRevisionMethods(
     input: CreateSkillSuggestionInput,
   ): Promise<SkillSuggestionOutcome> {
     const skillId = new ObjectId(input.skillId);
-    /** Abandoned claims are open again, so they count; a live approval's row does not. */
-    const open = await model().countDocuments({ skillId, ...openSuggestion() });
-    if (open >= Math.max(1, input.maxPerSkill)) {
-      return { full: true };
-    }
-    const row = await model().create({
-      skillId,
-      attemptId: randomUUID(),
-      fromVersion: input.fromVersion,
-      status: 'suggested',
-      tenantId: input.tenantId,
-      author: new ObjectId(input.author),
-      preImage: input.preImage,
-      proposed: input.proposed,
-      actor: 'agent',
-      userId: new ObjectId(input.userId),
-      conversationId: input.conversationId,
-      messageId: input.messageId,
-      agentId: input.agentId,
-      mode: input.mode,
-      reason: input.reason?.slice(0, SKILL_REVISION_REASON_MAX_LENGTH),
-      title: input.title?.slice(0, SKILL_REVISION_TITLE_MAX_LENGTH),
-      held: input.held,
-      expiresAt: input.expiresAt,
+    /** Creation timestamps can precede the insert, so sorting after insertion cannot decide
+     * which concurrent writer took the last slot. Serialize admission across replicas. */
+    const admit = async (fence: () => Promise<void>): Promise<SkillSuggestionOutcome> => {
+      /** Abandoned claims are open again, so they count; a live approval's row does not. */
+      const open = await model()
+        .countDocuments({ skillId, ...openSuggestion() })
+        .read('primary');
+      if (open >= Math.max(1, input.maxPerSkill)) {
+        return { full: true };
+      }
+      await fence();
+      const row = await model().create({
+        skillId,
+        attemptId: randomUUID(),
+        fromVersion: input.fromVersion,
+        status: 'suggested',
+        tenantId: input.tenantId,
+        author: new ObjectId(input.author),
+        preImage: input.preImage,
+        proposed: input.proposed,
+        actor: 'agent',
+        userId: new ObjectId(input.userId),
+        conversationId: input.conversationId,
+        messageId: input.messageId,
+        agentId: input.agentId,
+        mode: input.mode,
+        reason: input.reason?.slice(0, SKILL_REVISION_REASON_MAX_LENGTH),
+        title: input.title?.slice(0, SKILL_REVISION_TITLE_MAX_LENGTH),
+        held: input.held,
+        expiresAt: input.expiresAt,
+      });
+      /**
+       * A deletion that started meanwhile may already have removed the skill's rows, and nothing
+       * would clean this one up; checked after the insert so either side sees the other.
+       */
+      const live = await mongoose.models.Skill.exists({
+        _id: skillId,
+        deletingAt: { $exists: false },
+      });
+      if (!live) {
+        await model().deleteOne({ _id: row._id, skillId, status: 'suggested' });
+        return { gone: true };
+      }
+      return { id: String(row._id) };
+    };
+    return withStoredLease(locks, `skill-suggestions:${skillId}`, admit, {
+      busy: () => new Error('Skill suggestion in progress'),
+      unavailable: () => {
+        throw new Error('Skill suggestion lock unavailable');
+      },
+      releaseFailure: () => logger.warn('Could not release the skill suggestion lock'),
     });
-    /**
-     * Concurrent suggestions can all pass the count above. The open rows are ordered oldest
-     * first, and a row past the cap in that order is the newer one of a race: it removes itself,
-     * so the cap holds and no queued suggestion is ever dropped for a newer one.
-     */
-    const kept = await model()
-      .find({ skillId, ...openSuggestion() })
-      .sort({ createdAt: 1, _id: 1 })
-      .limit(Math.max(1, input.maxPerSkill))
-      .select('_id')
-      .lean();
-    if (!kept.some((open) => open._id.equals(row._id))) {
-      await model().deleteOne({ _id: row._id, skillId, status: 'suggested' });
-      return { full: true };
-    }
-    /**
-     * A deletion that started meanwhile may already have removed the skill's rows, and nothing
-     * would clean this one up; checked after the insert so either side sees the other.
-     */
-    const live = await mongoose.models.Skill.exists({
-      _id: skillId,
-      deletingAt: { $exists: false },
-    });
-    if (!live) {
-      await model().deleteOne({ _id: row._id, skillId, status: 'suggested' });
-      return { gone: true };
-    }
-    return { id: String(row._id) };
   }
 
   async function listSkillSuggestions(params: {
