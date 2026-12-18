@@ -11,6 +11,7 @@ import type {
 import type { OAuthTokens, OAuthClientInformation } from '@modelcontextprotocol/sdk/shared/auth.js';
 import type { MCPOAuthTokens, ExtendedOAuthTokens, OAuthStoredClientMetadata } from './types';
 import type { FlowLease, FlowStateManager } from '~/flow/manager';
+import { getRefreshTokenExpiresIn } from '~/oauth/expiry';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { isInvalidClientMessage } from '~/mcp/utils';
 import { getSafeOAuthError } from './errors';
@@ -878,9 +879,9 @@ export class MCPTokenStorage {
           `${logPrefix} New refresh token received from OAuth server, will store/update`,
         );
         const encryptedRefreshToken = await encryptV2(tokens.refresh_token);
-        const extendedTokens = tokens as ExtendedOAuthTokens;
-        const refreshTokenExpiry = extendedTokens.refresh_token_expires_in
-          ? new Date(Date.now() + extendedTokens.refresh_token_expires_in * 1000)
+        const refreshLifetime = getRefreshTokenExpiresIn(tokens as ExtendedOAuthTokens);
+        const refreshTokenExpiry = refreshLifetime
+          ? new Date(Date.now() + refreshLifetime * 1000)
           : new Date(Date.now() + 365 * 24 * 60 * 60 * 1000); // Default to 1 year
 
         /** Calculated expiresIn for refresh token */
