@@ -136,3 +136,21 @@ it('waits for inherited self-spawns and assigns a detached handoff error to the 
     { id: 'agent_next', failed: true },
   ]);
 });
+
+it('defers the result until a dispatched sibling has prepared and completed', async () => {
+  const { usage, uses } = turn();
+  const child = usage.callback('agent_waiting', true)!;
+  const release = usage.hold('agent_waiting');
+  await runWithDetachedSubagentUsage([], async () => {
+    child.handleChatModelStart({}, [], 'first');
+    child.handleLLMEnd({}, 'first');
+  });
+  usage.finish(false);
+  expect(uses).toEqual([]);
+  await runWithDetachedSubagentUsage([], async () => {
+    child.handleChatModelStart({}, [], 'late');
+    child.handleLLMError(new Error(), 'late');
+  });
+  release();
+  expect(uses).toEqual([{ id: 'agent_waiting', failed: true }]);
+});

@@ -12,16 +12,54 @@ export function createAgentUsage(record: (id: string, failed: boolean) => void) 
   const recorded = new Set<string>();
   const detached = new Map<string, { pending: number; failed: boolean }>();
   let finished = false;
+  const dispatched = new Map<string | undefined, number>();
   let last: string | undefined;
 
   function commit(id: string) {
     const tasks = detached.get(id);
-    if (!finished || tasks?.pending || recorded.has(id)) return;
+    if (
+      !finished ||
+      dispatched.has(undefined) ||
+      dispatched.has(id) ||
+      tasks?.pending ||
+      recorded.has(id)
+    )
+      return;
     recorded.add(id);
     record(id, failures.has(id) || tasks?.failed === true);
   }
 
+  function flush() {
+    if (!finished || dispatched.has(undefined)) return;
+    for (const id of started.keys()) commit(id);
+    for (const id of detached.keys()) commit(id);
+  }
+
   return {
+    // Registration and thread preparation can outlive the parent. Until
+    // preparation ends we do not know which saved graph members will run.
+    hold(runtimeId?: string): () => void {
+      const id = runtimeId ? stripAgentIdSuffix(runtimeId) : undefined;
+      dispatched.set(id, (dispatched.get(id) ?? 0) + 1);
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        const remaining = (dispatched.get(id) ?? 1) - 1;
+        if (remaining > 0) {
+          dispatched.set(id, remaining);
+          return;
+        }
+        dispatched.delete(id);
+        if (!id) flush();
+        else if (started.has(id) || detached.has(id)) commit(id);
+      };
+    },
+    sdk(runtimeId: string): void {
+      if (isEphemeralAgentId(runtimeId)) return;
+      last = stripAgentIdSuffix(runtimeId);
+      started.set(last, new Map());
+    },
     children(next?: EventHandler): EventHandler {
       const members = new Map<string, string>();
       return {
@@ -104,9 +142,8 @@ export function createAgentUsage(record: (id: string, failed: boolean) => void) 
         for (const execution of invocations.values()) {
           if (execution.failed) failures.add(id);
         }
-        commit(id);
       }
-      for (const id of detached.keys()) commit(id);
+      flush();
     },
   };
 }
