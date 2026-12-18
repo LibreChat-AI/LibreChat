@@ -4,6 +4,7 @@ import type { AgentTriggerExecutionResult } from '~/agents/triggers/host';
 import type { AdmittedInteraction } from './commands';
 import { createAgentTriggerEnvelope } from '~/agents/triggers/envelope';
 import { discordAskAnswer, discordAskTurn } from './ask';
+import { ownsGeneration } from '~/stream/metadata';
 import copy from './locales/en.json';
 
 interface Receipt {
@@ -140,11 +141,8 @@ export function createDiscordAskGeneration(deps: {
   async function current(receipt: Receipt, owner: string): Promise<Job | undefined> {
     if (!receipt.streamId || receipt.generationCreatedAt === undefined) return;
     const job = await deps.job(receipt.streamId);
-    if (
-      job?.metadata.userId === owner &&
-      job.metadata.tenantId === getTenantId() &&
-      job.createdAt === receipt.generationCreatedAt
-    )
+    const createdAt = receipt.generationCreatedAt;
+    if (job && ownsGeneration(job, { userId: owner, tenantId: getTenantId(), createdAt }))
       return job;
   }
   return {

@@ -371,7 +371,10 @@ it('uses one policy snapshot and supplies the verified webhook credentials only 
     signatureToleranceSeconds: 60,
     socketReconnectDelayMs: 100,
   });
-  expect(result.body.delivery).toEqual({ maxDeliveryParts: 1 });
+  expect(result.body.delivery).toEqual({
+    maxDeliveryParts: 1,
+    preview: { mode: 'auto', intervalMs: 1000 },
+  });
   expect(result.body.gateway).not.toHaveProperty('enabled');
 });
 

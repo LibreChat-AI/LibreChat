@@ -1,6 +1,7 @@
 import { z } from 'zod';
 import type {
   ChannelStorageConfig,
+  ChannelPreviewConfig,
   ChannelGatewayWirePolicy,
   SharedSlackGatewayPolicy,
 } from '../config';
@@ -302,7 +303,8 @@ export interface SlackChannelServiceBundle {
   credentials: { botToken: string; signingSecret?: string };
   agent: { id: string; name?: string };
   gateway: ChannelGatewayWirePolicy;
-  delivery: Pick<ChannelStorageConfig, 'maxDeliveryParts'>;
+  /** `preview` is absent from servers that cannot show an answer while it is written. */
+  delivery: Pick<ChannelStorageConfig, 'maxDeliveryParts'> & { preview?: ChannelPreviewConfig };
 }
 
 export type ChannelServiceBundle = SlackChannelServiceBundle;

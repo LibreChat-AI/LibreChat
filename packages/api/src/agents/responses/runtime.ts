@@ -1,4 +1,8 @@
-import { checkpointerSchema, responseReviewDecisionSchema } from 'librechat-data-provider';
+import {
+  checkpointerSchema,
+  channelPreviewConfigSchema,
+  responseReviewDecisionSchema,
+} from 'librechat-data-provider';
 import type { ResponseTerminalReceipt, StoredResponseRecord } from '@librechat/data-schemas';
 import type { Request, Response as HttpResponse } from 'express';
 import type { Agents, TMessage } from 'librechat-data-provider';
@@ -9,6 +13,7 @@ import type { MarkToolApprovalAllowAlwaysOptions } from '../hitl/allow';
 import type { AgentExecutionEnrollment } from '../remote/lifecycle';
 import type { ResponseTerminalCompletion } from './foreground';
 import type { ResponsesRunEnvelope } from '../envelope';
+import type { AnswerPreview } from '../remote/preview';
 import type { Response, ResponseError } from './types';
 import type { ResponseAggregator } from './service';
 import type { ReachableAgent } from '../traversal';
@@ -34,8 +39,8 @@ import {
   resolveCheckpointerConfig,
   LIBRECHAT_CHECKPOINT_NAMESPACE_KEY,
 } from '../checkpointer';
+import { combineResponseSegments, responseOutputText, seedResponseAggregator } from './segments';
 import { cleanupMCPRequestContextForReq, getMCPRequestContext } from '~/mcp/request';
-import { combineResponseSegments, seedResponseAggregator } from './segments';
 import { AgentFileSharingError, AgentRunBalanceError } from '../errors';
 import { checkpointOwnerNamespacePrefix } from '~/stream/checkpoints';
 import { getRunDiscoveredTools, getRunMCPToolAliases } from '../run';
@@ -51,6 +56,7 @@ import { buildPendingBackgroundResponse } from './background';
 import { resolveResponseContinuation } from './persistence';
 import { captureRunPendingAction } from '../hitl/capture';
 import { cleanupResponseCheckpoint } from './checkpoint';
+import { createAnswerPreview } from '../remote/preview';
 import { createResponseRetirement } from './retirement';
 import { collectReachableAgents } from '../traversal';
 import { pauseResponseForReview } from './pause';
@@ -135,6 +141,9 @@ export interface ResponseExecutionRuntime {
   ) => Promise<T | undefined>;
   /** A rebuilt graph restores messages from its checkpoint, not from a fresh input turn. */
   graphMessages: <T>(messages: T[]) => T[];
+  /** Publishes the answer so far on the run's job, for a channel that shows it while it is
+   *  written; nothing for other runs or when the channel preview is off. */
+  answerPreview?: (execution: { createdAt: number }) => AnswerPreview | undefined;
   toolContext: (execution: { createdAt: number }) => {
     streamId: string | null;
     jobCreatedAt?: number;
@@ -861,6 +870,28 @@ export function createResponseExecutionRuntime(
         },
         options,
       );
+    },
+    answerPreview(execution) {
+      const jobs = continuation.jobs;
+      if (
+        !admission ||
+        !jobs?.updateMetadata ||
+        !admission.record.requestKey.startsWith('channel:')
+      )
+        return;
+      const settings = channelPreviewConfigSchema.safeParse(
+        (req as ServerRequest).config?.endpoints?.agents?.channels?.preview ?? {},
+      );
+      if (!settings.success || settings.data.mode === 'off') return;
+      const prior = previous();
+      const { responseId } = admission.record;
+      return createAnswerPreview({
+        intervalMs: settings.data.intervalMs,
+        prefix: prior ? responseOutputText(prior) : '',
+        write: async (preview, previewLength) => {
+          await jobs.updateMetadata?.(responseId, { preview, previewLength }, execution.createdAt);
+        },
+      });
     },
     toolContext: (execution) =>
       admission

@@ -6284,6 +6284,8 @@ export class RedisJobStore implements IJobStoreV2 {
       messageHistoryRevision: data.messageHistoryRevision ?? undefined,
       conversationCreatedAt: data.conversationCreatedAt || undefined,
       responseCheckpointConfigJSON: data.responseCheckpointConfigJSON || undefined,
+      preview: data.preview ?? undefined,
+      previewLength: parseJobEpoch(data.previewLength) ?? undefined,
       agentEventDeliveryKey: data.agentEventDeliveryKey || undefined,
       agentEventInvocationKey: data.agentEventInvocationKey || undefined,
       agentEventInvocationGenerationCreatedAt: data.agentEventInvocationGenerationCreatedAt

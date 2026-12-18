@@ -1,0 +1,167 @@
+import { CHANNEL_PREVIEW_MAX_CHARS, channelConfigSchema } from 'librechat-data-provider';
+import type { MessageContentComplex } from '@librechat/agents';
+import { answerText, createAnswerPreview } from './preview';
+
+const text = (value: string): MessageContentComplex => ({ type: 'text', text: value });
+
+describe('answerText', () => {
+  it('joins only the text parts, with nothing between them', () => {
+    const parts: Array<MessageContentComplex | undefined> = [
+      { type: 'think', think: 'private reasoning' },
+      text('Hello'),
+      undefined,
+      { type: 'tool_call', tool_call: { id: 'call', name: 'search', args: '{}' } },
+      text(' world'),
+    ];
+    expect(answerText(parts)).toBe('Hello world');
+  });
+});
+
+describe('createAnswerPreview', () => {
+  let clock = 0;
+  const now = () => clock;
+  beforeEach(() => {
+    jest.useFakeTimers();
+    clock = 0;
+  });
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+  /** Lets the write promise and its `finally` run. */
+  const settle = async () => {
+    await Promise.resolve();
+    await Promise.resolve();
+    await Promise.resolve();
+  };
+  const advance = async (ms: number) => {
+    clock += ms;
+    jest.advanceTimersByTime(ms);
+    await settle();
+  };
+
+  it('writes the first text at once, then at most once per interval, ending with the latest', async () => {
+    const write = jest.fn(async () => {});
+    const preview = createAnswerPreview({ intervalMs: 1000, write, now });
+    const parts = [text('One')];
+    preview.update(parts);
+    await settle();
+    expect(write).toHaveBeenLastCalledWith('One', 3);
+
+    parts[0] = text('One two');
+    preview.update(parts);
+    await advance(300);
+    parts[0] = text('One two three');
+    preview.update(parts);
+    await advance(300);
+    expect(write).toHaveBeenCalledTimes(1);
+
+    await advance(400);
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(write).toHaveBeenLastCalledWith('One two three', 13);
+  });
+
+  it('writes nothing before there is text, and nothing when the text did not change', async () => {
+    const write = jest.fn(async () => {});
+    const preview = createAnswerPreview({ intervalMs: 1000, write, now });
+    preview.update([]);
+    preview.update([{ type: 'think', think: 'thinking' }]);
+    await settle();
+    expect(write).not.toHaveBeenCalled();
+
+    preview.update([text('Same')]);
+    await settle();
+    await advance(2000);
+    preview.update([text('Same')]);
+    await advance(2000);
+    expect(write).toHaveBeenCalledTimes(1);
+  });
+
+  it('never runs two writes at once', async () => {
+    let release: () => void = () => {};
+    const write = jest.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          release = resolve;
+        }),
+    );
+    const preview = createAnswerPreview({ intervalMs: 100, write, now });
+    preview.update([text('A')]);
+    await advance(500);
+    preview.update([text('AB')]);
+    await advance(500);
+    expect(write).toHaveBeenCalledTimes(1);
+
+    release();
+    await settle();
+    await advance(100);
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(write).toHaveBeenLastCalledWith('AB', 2);
+  });
+
+  it('carries at most the preview limit and the full length', async () => {
+    const write = jest.fn(async () => {});
+    const preview = createAnswerPreview({ intervalMs: 1000, write, now });
+    const long = 'x'.repeat(CHANNEL_PREVIEW_MAX_CHARS + 50);
+    preview.update([text(long)]);
+    await settle();
+    expect(write).toHaveBeenCalledWith(long.slice(0, CHANNEL_PREVIEW_MAX_CHARS), long.length);
+  });
+
+  it('starts with the text written before a pause', async () => {
+    const write = jest.fn(async () => {});
+    const preview = createAnswerPreview({ intervalMs: 1000, prefix: 'Before. ', write, now });
+    preview.update([text('After.')]);
+    await settle();
+    expect(write).toHaveBeenCalledWith('Before. After.', 14);
+  });
+
+  it('keeps going after a failed write and tries the same text again', async () => {
+    const write = jest
+      .fn<Promise<void>, [string, number]>()
+      .mockRejectedValueOnce(new Error('store down'))
+      .mockResolvedValue(undefined);
+    const preview = createAnswerPreview({ intervalMs: 1000, write, now });
+    preview.update([text('Kept')]);
+    await settle();
+    await advance(1000);
+    preview.update([text('Kept')]);
+    await settle();
+    expect(write).toHaveBeenCalledTimes(2);
+    expect(write).toHaveBeenLastCalledWith('Kept', 4);
+  });
+});
+
+describe('closing a segment', () => {
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+  it('drops a pending write once the segment ends, so a resumed segment is never overwritten', async () => {
+    jest.useFakeTimers();
+    let clock = 0;
+    const write = jest.fn(async () => {});
+    const paused = createAnswerPreview({ intervalMs: 1000, write, now: () => clock });
+    paused.update([text('Before')]);
+    await Promise.resolve();
+    clock = 500;
+    paused.update([text('Before the pause')]);
+    paused.close();
+    paused.update([text('Before the pause, late')]);
+    clock = 2000;
+    jest.advanceTimersByTime(2000);
+    await Promise.resolve();
+    expect(write).toHaveBeenCalledTimes(1);
+    expect(write).toHaveBeenLastCalledWith('Before', 6);
+  });
+});
+
+describe('channel preview settings', () => {
+  it('shows the answer so far by default, written once a second', () => {
+    expect(channelConfigSchema.parse({}).preview).toEqual({ mode: 'auto', intervalMs: 1000 });
+  });
+  it('accepts the off switch and refuses an interval Slack could not keep up with', () => {
+    expect(channelConfigSchema.parse({ preview: { mode: 'off' } }).preview.mode).toBe('off');
+    expect(channelConfigSchema.safeParse({ preview: { intervalMs: 100 } }).success).toBe(false);
+    expect(channelConfigSchema.safeParse({ preview: { stream: true } }).success).toBe(false);
+    expect(channelConfigSchema.safeParse({ preview: { mode: 'update' } }).success).toBe(false);
+  });
+});

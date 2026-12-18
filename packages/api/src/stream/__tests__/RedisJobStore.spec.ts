@@ -587,6 +587,26 @@ describe('RedisJobStore', () => {
     });
   });
 
+  test('reads the answer so far from Redis for another process', async () => {
+    const redis = {
+      isCluster: true,
+      hgetall: jest.fn().mockResolvedValue({
+        streamId: 'stream-preview',
+        userId: 'user-1',
+        status: 'running',
+        createdAt: '100',
+        preview: 'Partial answer',
+        previewLength: '40',
+      }),
+    } as unknown as Cluster;
+    const store = new RedisJobStore(redis);
+
+    await expect(store.getJob('stream-preview')).resolves.toMatchObject({
+      preview: 'Partial answer',
+      previewLength: 40,
+    });
+  });
+
   test.each([
     'null',
     '42',
