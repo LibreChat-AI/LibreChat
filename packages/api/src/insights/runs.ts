@@ -7,17 +7,18 @@ type Execution = { failed: boolean };
 /** Provider retries, handoffs back to an earlier node, and parallel copies of
  * the same saved agent share one use. Never retain model inputs or outputs. */
 export function createAgentUsage(record: (id: string, failed: boolean) => void) {
-  const started = new Map<string, Execution>();
+  const started = new Map<string, Map<string, Execution>>();
+  const failures = new Set<string>();
   const recorded = new Set<string>();
   const detached = new Map<string, { pending: number; failed: boolean }>();
   let finished = false;
   let last: string | undefined;
 
-  function commit(id: string, failed: boolean) {
+  function commit(id: string) {
     const tasks = detached.get(id);
     if (!finished || tasks?.pending || recorded.has(id)) return;
     recorded.add(id);
-    record(id, failed || tasks?.failed === true);
+    record(id, failures.has(id) || tasks?.failed === true);
   }
 
   return {
@@ -31,8 +32,7 @@ export function createAgentUsage(record: (id: string, failed: boolean) => void) 
             if (phase === 'error' || phase === 'stop') {
               const id = stripAgentIdSuffix(members.get(subagentRunId) ?? subagentAgentId);
               members.delete(subagentRunId);
-              const execution = started.get(id);
-              if (execution && phase === 'error') execution.failed = true;
+              if (started.has(id) && phase === 'error') failures.add(id);
             }
           }
           return next?.handle(event, data, metadata, graph);
@@ -56,7 +56,7 @@ export function createAgentUsage(record: (id: string, failed: boolean) => void) 
           _model: unknown,
           _messages: unknown,
           call: string,
-          _parent?: string,
+          parent?: string,
           _params?: unknown,
           _tags?: string[],
           metadata?: Record<string, unknown>,
@@ -69,7 +69,7 @@ export function createAgentUsage(record: (id: string, failed: boolean) => void) 
             const task = onDetachedAgentEnd(id, (failed) => {
               tasks.pending--;
               tasks.failed ||= failed || execution.failed;
-              commit(id, started.get(id)?.failed === true);
+              commit(id);
             });
             if (task) {
               if (task === 'new') tasks.pending++;
@@ -77,7 +77,11 @@ export function createAgentUsage(record: (id: string, failed: boolean) => void) 
               return;
             }
           }
-          started.set(id, execution);
+          // A retry replaces the previous model attempt for this invocation.
+          // Concurrent foreground children have distinct parent runs.
+          const invocations = started.get(id) ?? new Map<string, Execution>();
+          invocations.set(child ? JSON.stringify([runtimeId, parent]) : runtimeId, execution);
+          started.set(id, invocations);
           if (!child) last = id;
         },
         handleLLMError(_error: unknown, call: string): void {
@@ -91,11 +95,14 @@ export function createAgentUsage(record: (id: string, failed: boolean) => void) 
     finish(failed: boolean): void {
       if (finished) return;
       finished = true;
-      for (const [id, execution] of started) {
-        execution.failed ||= failed && last === id;
-        commit(id, execution.failed);
+      if (failed && last) failures.add(last);
+      for (const [id, invocations] of started) {
+        for (const execution of invocations.values()) {
+          if (execution.failed) failures.add(id);
+        }
+        commit(id);
       }
-      for (const id of detached.keys()) commit(id, false);
+      for (const id of detached.keys()) commit(id);
     },
   };
 }

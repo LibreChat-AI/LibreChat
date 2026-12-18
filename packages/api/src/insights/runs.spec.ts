@@ -85,3 +85,14 @@ it('waits for all detached copies of an agent before reporting the outcome', asy
   await expect(second).rejects.toThrow('later failure');
   expect(uses).toEqual([{ id: 'agent_background', failed: true }]);
 });
+
+it('retains the failure of a foreground child when a sibling succeeds', () => {
+  const { usage, uses } = turn();
+  const child = usage.callback('agent_child', true)!;
+  child.handleChatModelStart({}, [], 'first', 'left');
+  child.handleChatModelStart({}, [], 'second', 'right');
+  child.handleLLMError(new Error(), 'first');
+  child.handleLLMEnd({}, 'second');
+  usage.finish(false);
+  expect(uses).toEqual([{ id: 'agent_child', failed: true }]);
+});
