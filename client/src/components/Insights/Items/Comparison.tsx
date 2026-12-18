@@ -190,14 +190,7 @@ export default function Comparison({ period, locale }: Props) {
             title={selected.name}
             showCloseButton
             showCancelButton={false}
-            main={
-              <Item
-                kind={selected.kind}
-                itemId={selected.itemId}
-                initialDays={'days' in period ? period.days : 30}
-                dialog
-              />
-            }
+            main={<Item kind={selected.kind} itemId={selected.itemId} initialPeriod={period} />}
           />
         </OGDialog>
       )}

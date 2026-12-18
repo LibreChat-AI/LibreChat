@@ -79,13 +79,24 @@ test('comparison sorts, filters, and rechecks the item on open @scenario:usage-c
     if (params.has('kind')) items = items.filter((item) => item.kind === params.get('kind'));
     return route.fulfill({ json: { page: 1, items, hasMore: false } });
   });
-  await page.route('**/api/insights/usage/item?*', (route) => route.fulfill({ status: 404 }));
+  await page.route('**/api/insights/usage/item?*', (route) => {
+    const params = new URL(route.request().url()).searchParams;
+    if (params.get('days') !== '7' || params.get('itemId') !== 'recap') {
+      return route.fulfill({ status: 404 });
+    }
+    return route.fulfill({ json: { ...prompt, limited: false, daily: [], partial: false } });
+  });
   await page.goto('/workspace/insights');
   const table = page.getByRole('region', { name: 'Compare usage' });
   const first = table.getByRole('row').nth(1);
   await expect(first).toContainText('Research brief');
   await table.getByRole('button', { name: 'Uses', exact: true }).click();
   await expect(first).toContainText('Weekly recap');
+  await first.click();
+  const report = page.getByRole('dialog');
+  await expect(report.getByText('46', { exact: true }).first()).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(report).toHaveCount(0);
   await table.getByText('All', { exact: true }).click();
   await page.getByRole('option', { name: 'Skill', exact: true }).click();
   await expect(table.getByText('Weekly recap')).toHaveCount(0);

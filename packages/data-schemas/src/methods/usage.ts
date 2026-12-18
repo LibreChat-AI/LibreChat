@@ -28,6 +28,7 @@ type Use = Item & {
 };
 
 type Report = Catalog & { start: Date; end: Date; now: Date; limit: number };
+type Detail = Item & ({ days: UsageDays; now?: Date } | Pick<Report, 'start' | 'end' | 'now'>);
 type Ranked = Omit<UsageRow, 'name' | 'lastUsed'> & { lastUsed: Date };
 function empty(): ItemUsage {
   return { users: 0, uses: 0, failed: 0, lastUsed: null, daily: [] };
@@ -46,7 +47,7 @@ export interface UsageMethods {
   ): Promise<UsagePage>;
   getUsageSections(input: Report): Promise<UsageSection[]>;
   recordItemUsage(input: Use): Promise<void>;
-  getItemUsage(input: Item & { days: UsageDays; now?: Date }): Promise<ItemUsage>;
+  getItemUsage(input: Detail): Promise<ItemUsage>;
   purgeItemUsage(input: Item): Promise<void>;
 }
 
@@ -174,10 +175,13 @@ export function createUsageMethods(mongoose: typeof import('mongoose')): UsageMe
     );
   }
 
-  async function getItemUsage(input: Item & { days: UsageDays; now?: Date }): Promise<ItemUsage> {
+  async function getItemUsage(input: Detail): Promise<ItemUsage> {
     const now = input.now ?? new Date();
     const end = midnight(now).getTime() + dayMs;
-    const day = { $gte: new Date(end - input.days * dayMs), $lt: new Date(end) };
+    const day =
+      'days' in input
+        ? { $gte: new Date(end - input.days * dayMs), $lt: new Date(end) }
+        : { $gte: input.start, $lt: input.end };
     return series({ ...identity(input), day, expiresAt: { $gt: now } }, false);
   }
 

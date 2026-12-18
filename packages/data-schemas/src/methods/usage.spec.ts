@@ -61,6 +61,8 @@ it('counts accounts once across UTC days and excludes expired buckets before TTL
       { date: '2100-01-01', uses: 2 },
     ],
   });
+  const yesterday = { ...item, start: new Date('2099-12-31'), end: now, now };
+  expect(await getItemUsage(yesterday)).toMatchObject({ users: 1, uses: 1 });
   const expiry = new Date('2100-03-31T00:00:00Z');
   expect(await model.findOne({ lastUsed: previous }).lean()).toMatchObject({ expiresAt: expiry });
   expect(await getItemUsage({ ...query, days: 90, now: expiry })).toMatchObject({ uses: 2 });
