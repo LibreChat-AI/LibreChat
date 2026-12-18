@@ -35,7 +35,7 @@ export class SharedGatewayApp {
     channels: SlackChannels,
     transport: typeof fetch = fetch,
   ) {
-    const slack = new SlackClient(config, log);
+    const slack = new SlackClient(config, log, transport);
     this.ingress = new SlackHTTPServer({
       ready: () => this.ready,
       capacity: initial.workers.ingressConcurrency,
