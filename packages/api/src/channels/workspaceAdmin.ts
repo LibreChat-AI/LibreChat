@@ -430,8 +430,8 @@ export function createSlackWorkspaceAdminHandlers(deps: {
         agentOptions(context),
         // Names are a convenience: rows keep their IDs when the bot cannot list channels.
         listChannels(context).then(
-          (listed) => new Map(listed.channels.map((channel) => [channel.id, channel.name])),
-          () => new Map<string, string>(),
+          (listed) => new Map(listed.channels.map((channel) => [channel.id, channel])),
+          () => new Map<string, SlackChannelOption>(),
         ),
       ]);
       const connections = await Promise.all(
@@ -441,14 +441,12 @@ export function createSlackWorkspaceAdminHandlers(deps: {
       const routes = page.routes.flatMap((route, index): SlackWorkspaceRouteRow[] => {
         const connection = connections[index];
         if (!connection) return [];
-        const channelName = route.externalChannelId
-          ? names.get(route.externalChannelId)
-          : undefined;
+        const channel = route.externalChannelId ? names.get(route.externalChannelId) : undefined;
         const agentName = known.get(connection.agentId);
         return [
           {
             ...(route.externalChannelId ? { externalChannelId: route.externalChannelId } : {}),
-            ...(channelName ? { channelName } : {}),
+            ...(channel ? { channelName: channel.name, private: channel.private } : {}),
             channelId: route.channelId,
             agentId: connection.agentId,
             ...(agentName ? { agentName } : {}),
