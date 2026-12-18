@@ -15,6 +15,13 @@ const makeUser = (overrides: Partial<TUser> = {}): TUser =>
   }) as TUser;
 
 describe('Avatar', () => {
+  it('shows neutral initials until a photo is supplied', () => {
+    const { rerender } = render(<Avatar variant="neutral" user={makeUser({ avatar: '' })} />);
+    expect(screen.getByRole('img', { name: "Ada Lovelace's avatar" })).toHaveTextContent('AL');
+    rerender(<Avatar variant="neutral" user={makeUser()} />);
+    expect(screen.getByRole('img')).toHaveAttribute('src', '/images/ada.png');
+  });
+
   it('renders proportional square cover geometry inside a non-shrinking circular frame', () => {
     const { container } = render(<Avatar user={makeUser()} size={32} />);
     const img = screen.getByRole('img', { name: "Ada Lovelace's avatar" });
