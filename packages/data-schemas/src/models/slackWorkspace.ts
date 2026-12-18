@@ -144,6 +144,7 @@ export function createSlackInstallGenerationModel(
     claimExpiresAt: Date,
   });
   schema.index({ partition: 1, appId: 1 }, { unique: true });
+  schema.index({ appId: 1 });
   schema.index({ unchecked: 1 }, { sparse: true });
   applyTenantIsolation(schema);
   return (

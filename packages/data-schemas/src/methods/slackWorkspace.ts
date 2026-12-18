@@ -21,6 +21,7 @@ import { getTenantId, runAsSystem, SYSTEM_TENANT_ID } from '~/config/tenantConte
 import { createChannelIndexGate } from './channelIndexes';
 import { CONTENTION_ATTEMPTS } from '~/utils/contention';
 import { createAclEntryModel } from '~/models/aclEntry';
+import logger from '~/config/winston';
 
 export type SlackWorkspaceMetadata = SlackWorkspace;
 export type SlackWorkspaceInstallResult =
@@ -105,12 +106,9 @@ function metadata(record: SlackWorkspaceRecord): SlackWorkspaceMetadata {
   };
 }
 
-const RETIRED_ACTIVE_APP_INDEX = 'slack_active_app';
 const OWNER_CLAIM_LEASE_MS = 30_000;
-const INDEX_NOT_FOUND = 27;
-const NAMESPACE_NOT_FOUND = 26;
 
-/** Another installation already holds the app's place in this Slack team. */
+/** Another installation already holds the app's place in this Slack team, or legacy `slack_active_app` has not been retired yet. */
 function isOccupied(mongoose: typeof import('mongoose'), error: unknown): boolean {
   return (
     error instanceof mongoose.mongo.MongoServerError &&
@@ -118,27 +116,6 @@ function isOccupied(mongoose: typeof import('mongoose'), error: unknown): boolea
     error.keyPattern?.appId === 1 &&
     Object.keys(error.keyPattern).every((key) => key === 'appId' || key === 'teamId')
   );
-}
-
-/** Retires the legacy single-active-workspace-per-app unique index on existing databases. */
-async function dropRetiredActiveAppIndex(
-  model: ReturnType<typeof createSlackWorkspaceModel>,
-): Promise<void> {
-  try {
-    // eslint-disable-next-line no-restricted-syntax -- Index DDL; tenant isolation scopes reads and writes, not index drops.
-    await model.collection.dropIndex(RETIRED_ACTIVE_APP_INDEX);
-  } catch (error) {
-    const code = typeof error === 'object' && error !== null && 'code' in error ? error.code : null;
-    const codeName =
-      typeof error === 'object' && error !== null && 'codeName' in error ? error.codeName : null;
-    if (
-      code !== INDEX_NOT_FOUND &&
-      code !== NAMESPACE_NOT_FOUND &&
-      codeName !== 'IndexNotFound' &&
-      codeName !== 'NamespaceNotFound'
-    )
-      throw error;
-  }
 }
 
 /** Tenant-owned installations and one-use attempts share the app's generation, which a disconnect
@@ -150,10 +127,12 @@ export function createSlackWorkspaceStorage(
   const botAccess = createSlackBotAccess(mongoose);
   const flows = createSlackInstallModel(mongoose);
   const generations = createSlackInstallGenerationModel(mongoose);
-  const ensureIndexes = createChannelIndexGate(
-    () => [workspaces, flows, generations, createAclEntryModel(mongoose)],
-    () => dropRetiredActiveAppIndex(workspaces),
-  );
+  const ensureIndexes = createChannelIndexGate(() => [
+    workspaces,
+    flows,
+    generations,
+    createAclEntryModel(mongoose),
+  ]);
 
   function tenant(): string | undefined {
     const id = getTenantId();
@@ -328,25 +307,32 @@ export function createSlackWorkspaceStorage(
     );
   }
 
+  const isForeignOwned = async (
+    appId: string,
+    tenantId: string | undefined,
+    now: Date,
+    workspaceId?: string,
+  ): Promise<boolean> => {
+    const myTenant = tenantId || '_';
+    if (await hasForeignActive(appId, tenantId, workspaceId)) return true;
+    const owner = await generations
+      .findOne(ownerKey(appId))
+      .select({ ownerTenant: 1, unchecked: 1, claimExpiresAt: 1 })
+      .read('primary')
+      .lean();
+    return Boolean(
+      owner &&
+        owner.ownerTenant !== myTenant &&
+        owner.unchecked &&
+        (!owner.claimExpiresAt || owner.claimExpiresAt > now),
+    );
+  };
+
   return {
     async appInUse(appId, workspaceId) {
       const tenantId = tenant();
-      const myTenant = tenantId || '_';
       const now = new Date();
-      return runAsSystem(async () => {
-        if (await hasForeignActive(appId, tenantId, workspaceId)) return true;
-        const owner = await generations
-          .findOne(ownerKey(appId))
-          .select({ ownerTenant: 1, unchecked: 1, claimExpiresAt: 1 })
-          .read('primary')
-          .lean();
-        return Boolean(
-          owner &&
-            owner.ownerTenant !== myTenant &&
-            owner.unchecked &&
-            (!owner.claimExpiresAt || owner.claimExpiresAt > now),
-        );
-      });
+      return runAsSystem(() => isForeignOwned(appId, tenantId, now, workspaceId));
     },
     botManagers: botAccess.read,
     searchBotManagers: botAccess.search,
@@ -536,7 +522,11 @@ export function createSlackWorkspaceStorage(
           return { ok: false, code };
         };
         for (let attempt = 0; attempt < CONTENTION_ATTEMPTS; attempt++) {
-          if (!(await isCurrent())) return fail('stale_install');
+          if (!(await isCurrent())) {
+            return fail(
+              (await isForeignOwned(appId, tenantId, now)) ? 'workspace_in_use' : 'stale_install',
+            );
+          }
           const current = await workspaces.findOne({ appId, teamId }).read('primary').lean();
           if (flow.workspaceId) {
             const target =
@@ -627,7 +617,11 @@ export function createSlackWorkspaceStorage(
             await releaseAppOwner(appId, myTenant, ownerRevision);
             return { ok: false, code };
           };
-          if (!(await isCurrent())) return refuse('stale_install');
+          if (!(await isCurrent())) {
+            return refuse(
+              (await isForeignOwned(appId, tenantId, now)) ? 'workspace_in_use' : 'stale_install',
+            );
+          }
           if (await hasForeignActive(appId, tenantId)) return refuse('workspace_in_use');
           try {
             const installed = await workspaces
@@ -638,7 +632,19 @@ export function createSlackWorkspaceStorage(
               )
               .lean();
             if (!installed) continue;
-            // Mixed-version fence: roll back immediately if an older server activated another tenant.
+            // Fence older-release writers from other tenants that passed their active-workspace
+            // check before this activation: bump their app generations so their pre-activation
+            // generation check fails, then rotate their disconnected claim revisions so any write
+            // past that check retries and observes this active workspace.
+            await generations.updateMany(
+              { appId, partition: { $nin: [SLACK_APP_OWNER_PARTITION, myTenant] } },
+              { $set: { revision: nanoid() } },
+            );
+            await workspaces.updateMany(
+              { appId, tenantId: { $ne: tenantId ?? null }, status: 'disconnected' },
+              { $set: { revision: nanoid() } },
+            );
+            // Roll back immediately if another tenant activated before our fence landed.
             const [foreignAfter, currentOwner] = await Promise.all([
               hasForeignActive(appId, tenantId),
               generations
@@ -673,7 +679,18 @@ export function createSlackWorkspaceStorage(
             await settleBotManagers(mongoose, installed._id);
             return { ok: true, workspace: metadata(installed) };
           } catch (error) {
-            if (isOccupied(mongoose, error)) return refuse('workspace_in_use');
+            if (isOccupied(mongoose, error)) {
+              if (
+                error instanceof mongoose.mongo.MongoServerError &&
+                error.keyPattern?.appId === 1 &&
+                !error.keyPattern?.teamId
+              ) {
+                logger.warn(
+                  `[slackWorkspace] Legacy slack_active_app index rejected activation for ${appId}; run migrateSlackWorkspaceAppIndex after draining older replicas`,
+                );
+              }
+              return refuse('workspace_in_use');
+            }
             throw error;
           }
         }
