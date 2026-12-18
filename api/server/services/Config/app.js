@@ -59,6 +59,7 @@ const loadBaseConfig = async (mode) => {
 };
 
 const appConfigService = createAppConfigService({
+  noteUsageEnabled: db.noteUsageEnabled,
   loadBaseConfig,
   onBaseConfigPublished: applyLoadedConfig,
   setCachedTools,

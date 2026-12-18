@@ -10,7 +10,7 @@ import { insightsConfig } from './handlers';
 
 type Deps = Pick<
   UsageMethods,
-  'getItemUsage' | 'resolveUsageItem' | 'getUsageComparison' | 'getUsageSections'
+  'getUsageSince' | 'getItemUsage' | 'resolveUsageItem' | 'getUsageComparison' | 'getUsageSections'
 > & {
   isInsightsEnabled: () => boolean;
 };
@@ -94,16 +94,19 @@ export function createUsageHandler(deps: Deps) {
           res.sendStatus(404);
           return;
         }
-        const totals = await deps.getItemUsage({
-          tenantId: scope.tenantId,
-          kind,
-          itemId: entry.itemId,
-          days,
-          now,
-        });
+        const [totals, since] = await Promise.all([
+          deps.getItemUsage({
+            tenantId: scope.tenantId,
+            kind,
+            itemId: entry.itemId,
+            days,
+            now,
+          }),
+          deps.getUsageSince(scope.tenantId),
+        ]);
         const { uses, users } = totals;
         // An empty window has its own state. Small cohorts disclose only the two totals.
-        const first = bounds({ days }, now)!.start.toISOString().slice(0, 10);
+        const first = bounds({ days }, now)!.start;
         const detail: UsageDetail =
           !admin && users > 0 && users < 5
             ? { ...entry, uses, users, limited: true }
@@ -112,7 +115,7 @@ export function createUsageHandler(deps: Deps) {
                 ...totals,
                 limited: false,
                 partial:
-                  days > (config.usageStatsRetentionDays ?? 90) || totals.daily[0]?.date !== first,
+                  days > (config.usageStatsRetentionDays ?? 90) || since == null || since > first,
               };
         res.json(detail);
         return;

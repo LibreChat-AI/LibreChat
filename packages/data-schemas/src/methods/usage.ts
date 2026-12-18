@@ -10,7 +10,7 @@ import type {
   UsageKind,
 } from 'librechat-data-provider';
 import type { Catalog } from './usageCatalog';
-import { createUsageModel } from '~/models/usage';
+import { createUsageModel, createUsageCoverageModel } from '~/models/usage';
 import { usageCatalog } from './usageCatalog';
 import { usagePartition } from './usageScope';
 
@@ -32,6 +32,8 @@ function empty(): ItemUsage {
 }
 
 export interface UsageMethods {
+  noteUsageEnabled(tenantId: string | undefined, at: Date): Promise<void>;
+  getUsageSince(tenantId: string | undefined): Promise<Date | null>;
   resolveUsageItem(input: Catalog & Item & { ownerId?: string }): Promise<UsageItem | null>;
   getUsageComparison(
     input: Report & { page: number; kind?: UsageKind; order?: 'asc' | 'desc' },
@@ -53,6 +55,23 @@ function midnight(at: Date) {
 
 export function createUsageMethods(mongoose: typeof import('mongoose')): UsageMethods {
   const model = createUsageModel(mongoose);
+  const coverage = createUsageCoverageModel(mongoose);
+
+  async function noteUsageEnabled(tenantId: string | undefined, at: Date) {
+    await coverage.updateOne(
+      { tenantId: usagePartition(tenantId) },
+      { $min: { since: at } },
+      { upsert: true },
+    );
+  }
+
+  async function getUsageSince(tenantId: string | undefined) {
+    const row = await coverage
+      .findOne({ tenantId: usagePartition(tenantId) })
+      .read('primary')
+      .lean();
+    return row?.since ?? null;
+  }
   const { resolveUsageItem, names } = usageCatalog(mongoose);
 
   async function recordItemUsage(input: Use) {
@@ -274,6 +293,8 @@ export function createUsageMethods(mongoose: typeof import('mongoose')): UsageMe
   }
 
   return {
+    noteUsageEnabled,
+    getUsageSince,
     resolveUsageItem,
     getUsageComparison,
     getUsageSections,

@@ -19,6 +19,7 @@ function fixture() {
     isInsightsEnabled: () => false,
     resolveUsageItem: async ({ ownerId }) => (!ownerId || ownerId === 'owner' ? item : null),
     getItemUsage: async () => totals,
+    getUsageSince: async () => new Date(0),
     getUsageSections: async () => [],
     getUsageComparison: async () => ({ page: 1, items: [], hasMore: false }),
   });
@@ -47,12 +48,12 @@ it('limits small audiences for owners only and rechecks access every time', asyn
     limited: true,
   });
   totals.users = 5;
-  expect((await client.get(url)).body).toMatchObject({ ...totals, limited: false });
+  expect((await client.get(url)).body).toMatchObject({ ...totals, limited: false, partial: false });
   viewer.id = 'reader';
   await client.get(url).expect(404);
   totals.users = 1;
   viewer.role = SystemRoles.ADMIN;
-  expect((await client.get(url)).body).toMatchObject({ ...totals, limited: false });
+  expect((await client.get(url)).body).toMatchObject({ ...totals, limited: false, partial: false });
 });
 
 it('requires usage and all-activity administrator access and bounds the comparison period', async () => {

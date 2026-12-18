@@ -182,3 +182,11 @@ it('paginates live items, drops removed servers and counts accounts once across 
     items: [{ name: 'Analyst' }],
   });
 });
+
+it('keeps the earliest observed enablement across restarts without relying on item activity', async () => {
+  const { noteUsageEnabled, getUsageSince } = createUsageMethods(mongoose);
+  await noteUsageEnabled('one', now);
+  await noteUsageEnabled('one', new Date(now.getTime() + 1000));
+  expect(await getUsageSince('one')).toEqual(now);
+  expect(await getUsageSince('two')).toBeNull();
+});

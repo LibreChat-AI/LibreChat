@@ -514,6 +514,7 @@ interface CacheStore {
 }
 
 export interface AppConfigServiceDeps {
+  noteUsageEnabled?: (tenantId: string | undefined, at: Date) => Promise<void>;
   /** Load the base AppConfig from YAML + AppService processing. */
   loadBaseConfig: (mode?: CustomConfigLoadMode) => Promise<AppConfig | undefined>;
   /** Synchronous process-wide effects, after tools and the current base config publish. */
@@ -834,6 +835,23 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
    */
   let globalOverrideGeneration = 0;
   const tenantOverrideGenerations = new Map<string, number>();
+  const observed = new Set<string | undefined>();
+  // The first enabled configuration, not the first use of any particular
+  // item, determines how much of a reporting window was observable.
+  function observeUsage(tenantId: string | undefined) {
+    const note = deps.noteUsageEnabled;
+    if (!note || observed.has(tenantId)) return;
+    observed.add(tenantId);
+    const at = new Date();
+    setImmediate(() => {
+      void Promise.resolve()
+        .then(() => note(tenantId, at))
+        .catch(() => {
+          observed.delete(tenantId);
+          logger.warn('[usage] Could not record collection start');
+        });
+    });
+  }
 
   function getOverrideGeneration(tenantId: string | undefined): string {
     const tenant = tenantId ? (tenantOverrideGenerations.get(tenantId) ?? 0) : 0;
@@ -1106,6 +1124,7 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
         scopeCustomEndpoints(appConfig, effectiveTenantId, hiddenEndpoints),
         scopedBaseConfig,
       );
+      if (scopedConfig.interfaceConfig?.usageStats === true) observeUsage(effectiveTenantId);
       if (augmentConfig == null || skipRuntimeAugmentation === true) return scopedConfig;
       try {
         const augmented = scopeCustomEndpoints(
