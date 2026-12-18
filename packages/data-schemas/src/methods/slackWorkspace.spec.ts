@@ -7,6 +7,7 @@ import {
   createSlackInstallModel,
   createSlackInstallGenerationModel,
 } from '~/models/slackWorkspace';
+import { migrateSlackWorkspaceAppIndex } from '~/migrations/slackWorkspaceIndexes';
 import { tenantStorage, runAsSystem } from '~/config/tenantContext';
 import { eraseChannelPersistenceForUser } from './channelErasure';
 import { createSlackWorkspaceStorage } from './slackWorkspace';
@@ -559,10 +560,9 @@ describe('organization-owned Slack workspaces', () => {
     expect(await scoped(loser, () => store.appInUse('A123'))).toBe(true);
   });
 
-  it('retires the legacy slack_active_app index and rejects team swaps on explicit reconnect', async () => {
+  it('keeps legacy slack_active_app intact until migrated, rejects team swaps on reconnect, and unlocks multi-workspace after migration', async () => {
     const model = createSlackWorkspaceModel(db);
     // Simulate a database upgraded from the legacy 1-workspace-per-app unique index.
-
     await model.collection.createIndex(
       { appId: 1 },
       { unique: true, partialFilterExpression: { status: 'active' }, name: 'slack_active_app' },
@@ -595,6 +595,7 @@ describe('organization-owned Slack workspaces', () => {
         new Date(),
       );
       if (!first.ok) throw new Error('Test install failed');
+      expect(await model.collection.indexExists('slack_active_app')).toBe(true);
       await freshStore.startInstall({
         stateHash: 'reconnect-wrong-team',
         userId: '000000000000000000000001',
@@ -630,12 +631,69 @@ describe('organization-owned Slack workspaces', () => {
       expect((await store.read(first.workspace.workspaceId))?.encryptedBotToken).toBe(
         'refreshed-ciphertext',
       );
-      await start('second-team');
-      const second = await finish('second-team', 'TSECOND', 'second-ciphertext');
+      // Before migration, a second workspace for the same tenant fails closed without disturbing the first.
+      await start('second-before-migration');
+      expect(await finish('second-before-migration', 'TSECOND', 'second-ciphertext')).toEqual({
+        ok: false,
+        code: 'workspace_in_use',
+      });
+      expect((await store.list()).workspaces).toHaveLength(1);
+    });
+    await migrateSlackWorkspaceAppIndex(db.connection);
+    expect(await model.collection.indexExists('slack_active_app')).toBe(false);
+    await scoped('org-a', async () => {
+      await start('second-after-migration');
+      const second = await finish('second-after-migration', 'TSECOND', 'second-ciphertext');
       expect(second.ok).toBe(true);
       const workspaces = (await store.list()).workspaces;
       expect(workspaces).toHaveLength(2);
       expect(workspaces.every((workspace) => workspace.status === 'active')).toBe(true);
+    });
+  });
+
+  it('fences older-release writers from another tenant during mixed-version activation', async () => {
+    const workspaces = createSlackWorkspaceModel(db);
+    const generations = createSlackInstallGenerationModel(db);
+    const foreignFlow = await scoped('org-b', () => start('older-writer-flow'));
+    // Simulate an older-release replica that already passed its active-workspace check and wrote
+    // a disconnected claim row before pausing ahead of its final activation update.
+    await runAsSystem(async () => {
+      await workspaces.create({
+        tenantId: 'org-b',
+        workspaceId: 'ws-older-claim',
+        appId: 'A123',
+        teamId: 'TFOREIGN',
+        teamName: 'Foreign',
+        botUserId: 'UFOREIGN',
+        scopes,
+        status: 'disconnected',
+        revision: 'older-claim-rev',
+        installOrder: foreignFlow.installOrder,
+        managers: { revision: 'older-claim-rev', userIds: [] },
+        unchecked: true,
+      });
+    });
+    await scoped('org-a', async () => {
+      await start('new-writer-flow');
+      expect((await finish('new-writer-flow', 'TOWN')).ok).toBe(true);
+    });
+    await runAsSystem(async () => {
+      const foreignGen = await generations.findOne({ partition: 'org-b', appId: 'A123' }).lean();
+      expect(foreignGen?.revision).not.toBe(foreignFlow.generation);
+      const olderAttempt = await workspaces.findOneAndUpdate(
+        {
+          appId: 'A123',
+          teamId: 'TFOREIGN',
+          workspaceId: 'ws-older-claim',
+          revision: 'older-claim-rev',
+          status: 'disconnected',
+        },
+        { $set: { status: 'active', encryptedBotToken: 'stale-token' } },
+      );
+      expect(olderAttempt).toBeNull();
+      const active = await workspaces.find({ appId: 'A123', status: 'active' }).lean();
+      expect(active).toHaveLength(1);
+      expect(active[0].tenantId).toBe('org-a');
     });
   });
 

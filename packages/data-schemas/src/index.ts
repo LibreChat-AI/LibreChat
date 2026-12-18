@@ -348,6 +348,11 @@ export * from './postgres/import';
 export * from './postgres/mongo';
 
 export { migrateMCPReservationIndex } from './migrations/mcpReservations';
+export {
+  LEGACY_SLACK_ACTIVE_APP_INDEX,
+  migrateSlackWorkspaceAppIndex,
+} from './migrations/slackWorkspaceIndexes';
+export type { SlackWorkspaceAppIndexMigrationResult } from './migrations/slackWorkspaceIndexes';
 
 export { repairAuthorizationDuplicates } from './migrations/authorization';
 
