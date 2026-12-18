@@ -74,10 +74,60 @@ export interface DiscordGatewayConfig extends Partial<ReaderConfig> {
   DISCORD_SERVICE_TOKEN: string;
   DISCORD_EDGE_VERIFY_KEY?: string;
 }
-export class DiscordTokenConfigError extends Error {
-  constructor() {
-    super('DISCORD_SERVICE_TOKEN must be a dedicated credential of at least 32 characters');
+export type StartupReason =
+  | 'invalid_configuration'
+  | 'invalid_service_url'
+  | 'removed_setting'
+  | 'invalid_provider'
+  | 'tenant_requires_channel'
+  | 'invalid_channel_policy'
+  | 'transport_mismatch'
+  | 'socket_token_missing'
+  | 'discord_token_invalid'
+  | 'channel_service_unreachable'
+  | 'listen_failed'
+  | 'slack_socket_failed';
+
+/**
+ * A startup failure an operator can fix. Its message and settings name settings, never values.
+ * Plain fields, not constructor parameter properties: the Helm render test loads this file with
+ * Node's type stripping, which refuses them.
+ */
+export class GatewayStartupError extends Error {
+  readonly reason: StartupReason;
+  readonly settings: readonly string[];
+  readonly code?: string;
+  constructor(
+    reason: StartupReason,
+    message: string,
+    settings: readonly string[] = [],
+    code?: string,
+  ) {
+    super(message);
+    this.reason = reason;
+    this.settings = settings;
+    if (code) this.code = code;
   }
+}
+
+export class DiscordTokenConfigError extends GatewayStartupError {
+  constructor() {
+    super(
+      'discord_token_invalid',
+      'DISCORD_SERVICE_TOKEN must be a dedicated credential of at least 32 characters',
+      ['DISCORD_SERVICE_TOKEN'],
+    );
+  }
+}
+
+/** The names of the settings a parse rejected, never their values. */
+function invalidSettings(issues: readonly z.ZodIssue[]): GatewayStartupError {
+  const settings = [...new Set(issues.map((issue) => String(issue.path[0])))];
+  return new GatewayStartupError(
+    'invalid_configuration',
+    `Invalid gateway configuration: ${settings.join(', ')}`,
+    settings,
+  );
 }
 export type GatewayBootstrap =
   | { mode: 'single'; config: GatewayConfig }
@@ -87,8 +137,8 @@ export type GatewayBootstrap =
 function validateServiceURLs(
   config: Pick<GatewayConfig, 'LIBRECHAT_INTERNAL_URL' | 'SLACK_API_BASE_URL'>,
 ): void {
-  for (const value of [config.LIBRECHAT_INTERNAL_URL, config.SLACK_API_BASE_URL]) {
-    const url = new URL(value);
+  for (const name of ['LIBRECHAT_INTERNAL_URL', 'SLACK_API_BASE_URL'] as const) {
+    const url = new URL(config[name]);
     if (
       !['http:', 'https:'].includes(url.protocol) ||
       url.username ||
@@ -96,18 +146,21 @@ function validateServiceURLs(
       url.search ||
       url.hash
     )
-      throw new Error('Invalid gateway service URL');
+      throw new GatewayStartupError('invalid_service_url', 'Invalid gateway service URL', [name]);
   }
 }
 
 function validatePolicyEnvironment(env: NodeJS.ProcessEnv): void {
-  if (
-    ['SLACK_NATIVE_SESSIONS', 'SLACK_LIFECYCLE_REACTIONS', 'SLACK_SIGNATURE_TOLERANCE_SECS'].some(
-      (key) => env[key] !== undefined,
-    )
-  )
-    throw new Error(
+  const removed = [
+    'SLACK_NATIVE_SESSIONS',
+    'SLACK_LIFECYCLE_REACTIONS',
+    'SLACK_SIGNATURE_TOLERANCE_SECS',
+  ].filter((key) => env[key] !== undefined);
+  if (removed.length)
+    throw new GatewayStartupError(
+      'removed_setting',
       'Configure gateway features and signature policy in librechat.yaml channel settings',
+      removed,
     );
 }
 
@@ -115,10 +168,7 @@ export function loadConfig(env: NodeJS.ProcessEnv): GatewayConfig {
   validatePolicyEnvironment(env);
   const input = env;
   const parsed = environment.safeParse(input);
-  if (!parsed.success)
-    throw new Error(
-      `Invalid gateway configuration: ${[...new Set(parsed.error.issues.map((issue) => String(issue.path[0])))].join(', ')}`,
-    );
+  if (!parsed.success) throw invalidSettings(parsed.error.issues);
   const config = parsed.data;
   validateServiceURLs(config);
   return config;
@@ -147,8 +197,7 @@ export function loadBootstrap(env: NodeJS.ProcessEnv): GatewayBootstrap {
         INGRESS_READ_TIMEOUT_MS: true,
       })
       .safeParse(env);
-    if (!settings.success)
-      throw new Error('Invalid Discord gateway listen address or internal URL');
+    if (!settings.success) throw invalidSettings(settings.error.issues);
     const url = new URL(settings.data.LIBRECHAT_INTERNAL_URL);
     if (
       !['https:', 'http:'].includes(url.protocol) ||
@@ -157,7 +206,9 @@ export function loadBootstrap(env: NodeJS.ProcessEnv): GatewayBootstrap {
       url.search ||
       url.hash
     )
-      throw new Error('Invalid Discord gateway internal URL');
+      throw new GatewayStartupError('invalid_service_url', 'Invalid Discord gateway internal URL', [
+        'LIBRECHAT_INTERNAL_URL',
+      ]);
     return {
       mode: 'discord',
       config: {
@@ -168,20 +219,21 @@ export function loadBootstrap(env: NodeJS.ProcessEnv): GatewayBootstrap {
     };
   }
   if (env.CHANNEL_PROVIDER && env.CHANNEL_PROVIDER !== 'slack')
-    throw new Error('Invalid channel provider');
+    throw new GatewayStartupError('invalid_provider', 'Invalid channel provider', [
+      'CHANNEL_PROVIDER',
+    ]);
   if (env.CHANNEL_ID?.trim()) return { mode: 'single', config: loadConfig(env) };
   if (env.CHANNEL_TENANT_ID?.trim() && env.CHANNEL_TENANT_ID !== '_')
-    throw new Error('CHANNEL_ID is required for a tenant-bound gateway');
+    throw new GatewayStartupError(
+      'tenant_requires_channel',
+      'CHANNEL_ID is required for a tenant-bound gateway',
+      ['CHANNEL_ID'],
+    );
   validatePolicyEnvironment(env);
   const parsed = environment
     .omit({ CHANNEL_TENANT_ID: true, CHANNEL_ID: true, SLACK_APP_TOKEN: true })
     .safeParse(env);
-  if (!parsed.success)
-    throw new Error(
-      `Invalid gateway configuration: ${[
-        ...new Set(parsed.error.issues.map((issue) => String(issue.path[0]))),
-      ].join(', ')}`,
-    );
+  if (!parsed.success) throw invalidSettings(parsed.error.issues);
   validateServiceURLs(parsed.data);
   return { mode: 'shared', config: parsed.data };
 }
@@ -192,12 +244,21 @@ export function resolveGatewayConfig(
   value: z.input<typeof channelGatewayPolicySchema>,
 ): GatewayRuntimeConfig {
   const parsed = channelGatewayPolicySchema.safeParse(value);
-  if (!parsed.success) throw new Error('Invalid channel gateway policy');
+  if (!parsed.success)
+    throw new GatewayStartupError('invalid_channel_policy', 'Invalid channel gateway policy');
   const policy = parsed.data;
   if (config.SLACK_TRANSPORT && config.SLACK_TRANSPORT !== policy.transport)
-    throw new Error('Gateway transport does not match channel policy');
+    throw new GatewayStartupError(
+      'transport_mismatch',
+      'Gateway transport does not match channel policy',
+      ['SLACK_TRANSPORT'],
+    );
   if (policy.transport === 'socket_mode' && !config.SLACK_APP_TOKEN)
-    throw new Error('SLACK_APP_TOKEN is required for Socket Mode');
+    throw new GatewayStartupError(
+      'socket_token_missing',
+      'SLACK_APP_TOKEN is required for Socket Mode',
+      ['SLACK_APP_TOKEN'],
+    );
   return {
     ...config,
     SLACK_TRANSPORT: policy.transport,

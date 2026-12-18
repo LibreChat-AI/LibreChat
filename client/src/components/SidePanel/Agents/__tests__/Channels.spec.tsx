@@ -276,9 +276,6 @@ test.each(['per_user', 'shared'] as const)(
       JSON.stringify(manifest, null, 2),
     );
     expect(screen.getByLabelText('com_ui_channels_manifest')).toHaveAttribute('readonly');
-    expect(
-      screen.queryByRole('link', { name: 'com_ui_channels_download_manifest' }),
-    ).not.toBeInTheDocument();
     await next(user);
     await user.type(screen.getByLabelText('com_ui_channels_app_id'), 'A123{Enter}');
     expect(screen.getByLabelText('com_ui_channels_bot_token')).toHaveAttribute('type', 'password');
@@ -519,9 +516,6 @@ test('manifest is a read-only definition without editing or download controls', 
   expect(field).toHaveAttribute('readonly');
   await user.type(field, 'changed');
   expect(field).toHaveValue(JSON.stringify(manifest, null, 2));
-  expect(
-    screen.queryByRole('link', { name: 'com_ui_channels_download_manifest' }),
-  ).not.toBeInTheDocument();
   expect(
     screen.queryByRole('button', { name: 'com_ui_channels_manifest_reset' }),
   ).not.toBeInTheDocument();

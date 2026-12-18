@@ -190,7 +190,10 @@ export function createArtifactHandlers({
     list: handleInput(
       'List',
       (req) => parseList(req.query),
-      async (caller, _id, input) => ({ ok: true, value: await service.list(caller, input) }),
+      async (caller, _id, input) => ({
+        ok: true,
+        value: await service.list(caller, { ...input, withOwners: input.scope !== 'mine' }),
+      }),
     ),
     create: handleInput(
       'Create',

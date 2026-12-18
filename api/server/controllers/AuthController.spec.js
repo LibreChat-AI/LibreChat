@@ -34,6 +34,7 @@ jest.mock('@librechat/data-schemas', () => {
     DEFAULT_SESSION_EXPIRY: actual.DEFAULT_SESSION_EXPIRY,
   };
 });
+jest.mock('~/cache/accountBan', () => jest.fn());
 jest.mock('~/server/services/OboTokenService', () => ({
   exchangeOboToken: jest.fn(),
 }));
@@ -160,6 +161,7 @@ const {
   resetPasswordController,
   resetPasswordRequestController,
 } = require('./AuthController');
+const accountIsBanned = require('~/cache/accountBan');
 const { exchangeOboToken } = require('~/server/services/OboTokenService');
 const {
   clearOpenIDAuthTokens,
@@ -845,6 +847,7 @@ describe('refreshController – OpenID path', () => {
       openidIssuer: baseClaims.iss,
     });
     updateUser.mockResolvedValue({});
+    accountIsBanned.mockResolvedValue(false);
 
     req = {
       headers: {
@@ -1894,6 +1897,67 @@ describe('refreshController – OpenID path', () => {
     );
     expect(res.status).toHaveBeenCalledWith(401);
     expect(res.redirect).toHaveBeenCalledWith('/login');
+  });
+
+  describe('banned account', () => {
+    const expectRefused = () => {
+      expect(openIdClient.refreshTokenGrant).not.toHaveBeenCalled();
+      expect(setOpenIDAuthTokens).not.toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(403);
+      expect(res.send).toHaveBeenCalledWith('Invalid OpenID refresh token');
+    };
+
+    it('cannot reuse a session token', async () => {
+      accountIsBanned.mockResolvedValue(true);
+      setOpenIDReuseCookies();
+      req.session = {
+        openidTokens: {
+          accessToken: 'session-access-token',
+          idToken: makeSessionToken(),
+          refreshToken: 'stored-refresh',
+          lastRefreshedAt: Date.now(),
+          appUserId: 'user-db-id',
+          openidSubject: baseClaims.sub,
+          tenantId: 'tenant-1',
+          openidIssuer: baseClaims.iss,
+        },
+      };
+
+      await refreshController(req, res);
+
+      expect(accountIsBanned).toHaveBeenCalledWith('user-db-id');
+      expectRefused();
+    });
+
+    it('cannot refresh with the identity provider', async () => {
+      accountIsBanned.mockResolvedValue(true);
+
+      await refreshController(req, res);
+
+      expect(accountIsBanned).toHaveBeenCalledWith('user-db-id');
+      expectRefused();
+    });
+
+    it('cannot recover through the refresh-token bridge', async () => {
+      accountIsBanned.mockResolvedValueOnce(false).mockResolvedValue(true);
+      openIdClient.refreshTokenGrant.mockRejectedValue(new Error('invalid_grant'));
+      getRefreshTokenBridge.mockResolvedValue('bridged-refresh');
+
+      await refreshController(req, res);
+
+      expect(accountIsBanned).toHaveBeenCalledTimes(2);
+      expect(getRefreshTokenBridge).not.toHaveBeenCalled();
+      expect(res.status).toHaveBeenCalledWith(403);
+      expect(res.send).toHaveBeenCalledWith('Invalid OpenID refresh token');
+    });
+
+    it('refreshes again once the account is not banned', async () => {
+      await refreshController(req, res);
+
+      expect(accountIsBanned).toHaveBeenCalledWith('user-db-id');
+      expectOpenIDRefreshGrant();
+      expect(res.status).toHaveBeenCalledWith(200);
+    });
   });
 
   it('should preserve invalid OpenID refresh token behavior', async () => {
