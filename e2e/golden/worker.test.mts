@@ -54,6 +54,21 @@ for (const route of ROUTES) {
   });
 }
 
+/* Only a run that has read the memory can be refused for its word: the balance comes before it. */
+for (const route of ROUTES) {
+  golden(harness, `worker/filtered-memory-${route}-empty-balance`, async (run) => {
+    const agent = await run.agent('main', { tools: ['memory'] });
+    return remembering(`They like ${UNWANTED} paint`, async () => {
+      await harness.store.balance(0);
+      try {
+        return { answer: await remote.post(route, ask(route, agent, 'Hi')) };
+      } finally {
+        await harness.store.balance(10_000_000);
+      }
+    });
+  });
+}
+
 golden(
   harness,
   'worker/filtered-memory-chat',
