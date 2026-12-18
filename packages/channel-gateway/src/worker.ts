@@ -453,7 +453,10 @@ export class ChannelWorker {
           native = true;
         else if (terminalSnapshot(current) || Date.now() >= sessionRetry) {
           const target = address(current);
-          const title = deriveThreadTitle(current.admission.input, bundle.agent.name);
+          const title =
+            current.sequence === 1
+              ? deriveThreadTitle(current.admission.input, bundle.agent.name)
+              : undefined;
           try {
             await this.slack.setSessionStatus(
               token,
@@ -461,7 +464,7 @@ export class ChannelWorker {
                 channel: target.channel,
                 threadTs: target.thread_ts,
                 status,
-                title,
+                ...(title ? { title } : {}),
               },
               signal,
             );

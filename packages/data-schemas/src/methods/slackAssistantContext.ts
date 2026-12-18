@@ -4,6 +4,11 @@ import { assertChannelTenant, isChannelScopeClosed } from './channelScope';
 import { createChannelIndexGate } from './channelIndexes';
 import { isChannelOwnerClosed } from './channelOwner';
 
+/**
+ * Fixed seven-day TTL for transient split-view channel pointers. Kept internal rather than
+ * exposed in `librechat.yaml` to avoid an extra retention knob for ephemeral Slack view metadata
+ * that is also deleted immediately on channel retirement or user erasure.
+ */
 export const SLACK_ASSISTANT_CONTEXT_TTL_MS: number = 7 * 24 * 60 * 60 * 1000;
 
 export interface SlackAssistantContextKey {
@@ -86,20 +91,23 @@ export function createSlackAssistantContextStorage(
           },
           { upsert: true },
         );
-      try {
-        await write();
-      } catch (error) {
-        if (!(error instanceof mongoose.mongo.MongoServerError) || error.code !== 11000)
-          throw error;
-        if (input.eventAtUs != null) {
-          const existing = await model
-            .findOne(baseFilter)
-            .select({ eventAtUs: 1 })
-            .read('primary')
-            .lean();
-          if (existing?.eventAtUs != null && existing.eventAtUs > input.eventAtUs) return 'stale';
+      for (let attempt = 0; ; attempt++) {
+        try {
+          await write();
+          break;
+        } catch (error) {
+          if (!(error instanceof mongoose.mongo.MongoServerError) || error.code !== 11000)
+            throw error;
+          if (input.eventAtUs != null) {
+            const existing = await model
+              .findOne(baseFilter)
+              .select({ eventAtUs: 1 })
+              .read('primary')
+              .lean();
+            if (existing?.eventAtUs != null && existing.eventAtUs > input.eventAtUs) return 'stale';
+          }
+          if (attempt >= 2) throw error;
         }
-        await write();
       }
       if (await isClosed()) {
         await model.deleteOne(baseFilter);

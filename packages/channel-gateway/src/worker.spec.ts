@@ -2021,5 +2021,10 @@ describe('dynamic native session and Assistant thread titles', () => {
     expect(followUp.slackRequests.filter((r) => r.method === 'assistant.threads.setTitle')).toEqual(
       [],
     );
+    expect(
+      followUp.slackRequests
+        .filter((r) => r.method === 'agents.sessions.setStatus')
+        .every((r) => r.body.get('title') === null),
+    ).toBe(true);
   });
 });

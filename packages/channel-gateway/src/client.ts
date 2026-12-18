@@ -31,14 +31,21 @@ import type {
 import type { GatewayConfig } from './config';
 import { ServiceClient, ServiceError, boundedBody } from './transport';
 
+const codePointBounded = (maxPoints: number) =>
+  z
+    .string()
+    .min(1)
+    .max(maxPoints * 2)
+    .refine((value) => [...value].length <= maxPoints);
+
 const assistantThreadResultSchema = z.object({
   authorized: z.boolean(),
   agentName: z.string().max(256).optional(),
   suggestedPrompts: z
     .array(
       z.object({
-        title: z.string().min(1).max(200),
-        message: z.string().min(1).max(2000),
+        title: codePointBounded(200),
+        message: codePointBounded(2000),
       }),
     )
     .max(4)

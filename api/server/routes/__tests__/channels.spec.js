@@ -68,6 +68,7 @@ jest.mock('~/server/services/Channels', () => {
       ].map((name) => [name, handler(name)]),
     ),
     runs: Object.fromEntries(names.map((name) => [name, handler(name)])),
+    assistant: { thread: handler('assistant.thread') },
     identityHandlers: Object.fromEntries(
       ['inspectActor', 'issue', 'confirm', 'reply', 'preview', 'accept', 'list', 'revoke'].map(
         (name) => [name, handler(`identity.${name}`)],
