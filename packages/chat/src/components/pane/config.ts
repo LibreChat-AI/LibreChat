@@ -66,7 +66,7 @@ export function useSpecLabel(
 }
 
 /** What a model spec sets besides where its turns go. */
-export type SpecPreset = Omit<TModelSpec['preset'], 'endpoint'>;
+export type SpecPreset = Omit<TModelSpec['preset'], 'endpoint' | 'codeApprovalMode'>;
 
 /**
  * Reads what a model spec presets, such as an output limit, which the server leaves to the client to
@@ -83,6 +83,7 @@ export async function readSpecPreset(
     (await backend.getStartupConfig().catch(() => null));
   const preset = config?.modelSpecs?.list?.find(({ name }) => name === spec)?.preset;
   if (!preset) return undefined;
-  const { endpoint: _endpoint, ...settings } = preset;
+  // Code approval comes from the conversation or host, independently of model selection.
+  const { endpoint: _endpoint, codeApprovalMode: _codeApprovalMode, ...settings } = preset;
   return settings;
 }

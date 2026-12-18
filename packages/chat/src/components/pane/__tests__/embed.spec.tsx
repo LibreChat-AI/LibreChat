@@ -67,7 +67,12 @@ beforeEach(() => {
             {
               name: 'general',
               label: 'General help',
-              preset: { endpoint: 'Team models', model: 'small', maxOutputTokens: 900 },
+              preset: {
+                endpoint: 'Team models',
+                model: 'small',
+                maxOutputTokens: 900,
+                codeApprovalMode: 'fullAccess',
+              },
             },
           ],
         },
@@ -154,14 +159,19 @@ const kinds = () =>
 describe('a new chat', () => {
   it('sends to the default target without a pick, on its own endpoint', async () => {
     const chat = createChatController({ defaultTarget: spec });
-    render(panel({ chat }));
+    render(panel({ chat, extendPayload: () => ({ codeApprovalMode: 'ask' }) }));
     expect(await screen.findByRole('button', { name: /com_ui_select_agent, General help/ })).toBe(
       picker(),
     );
     const { route, body } = await send('Hello');
     expect(route).toBe('POST /api/agents/chat/Team%20models');
     /* The spec's own settings go along; the target's fields win over them. */
-    expect(body).toMatchObject({ ...spec, maxOutputTokens: 900, text: 'Hello' });
+    expect(body).toMatchObject({
+      ...spec,
+      maxOutputTokens: 900,
+      text: 'Hello',
+      codeApprovalMode: 'ask',
+    });
     expect(body).not.toHaveProperty('agent_id');
   });
 

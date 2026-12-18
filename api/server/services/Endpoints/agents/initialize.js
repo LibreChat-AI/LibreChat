@@ -1,5 +1,5 @@
 const { logger } = require('@librechat/data-schemas');
-const { createContentAggregator, GraphNodeKeys } = require('@librechat/agents');
+const { createContentAggregator } = require('@librechat/agents');
 const {
   resolveSender,
   createMarketplaceAwareAgentLoader,
@@ -17,11 +17,10 @@ const {
   requestProjectReader,
   initializeAgent,
   primeInvokedSkillsForProfiles,
-  createWorkspaceAttachmentPrimer,
-  createGeneratedFileQueue,
   validateAgentModel,
   requestRun,
   prepareSubagents,
+  createChatTools,
   extractManualSkills,
   GenerationJobManager,
   getCustomEndpointConfig,
@@ -44,7 +43,6 @@ const {
   initializeWithScheduledMCPBearer,
   initializeWithAuthority,
   retainScheduleMCPCompletion,
-  scheduleExecution,
   scheduleWorkspaceAdmission,
   grantExecution,
   scheduleSubject,
@@ -53,12 +51,10 @@ const {
   getMCPRequestContext,
   createSubagentCodeRouting,
   hasEntityEmbeddings,
-  isStableContextEnabled,
   AgentNotFoundError,
   admitResolvedAgent,
   resolveEventMCPStrict,
   checkMCPLoad,
-  readEventBinding,
   readChatTurnState,
   updateChatTurnState,
 } = require('@librechat/api');
@@ -69,7 +65,6 @@ const {
   PermissionBits,
   isAgentsEndpoint,
   AgentCapabilities,
-  normalizeServerName,
   isEphemeralAgentId,
   resolveSpecUserToggle,
   resolveSpecSkillsEnabled,
@@ -390,242 +385,125 @@ const initializeClientWithProvider = async ({
     },
   );
 
-  /**
-   * Agent context store - populated after initialization, accessed by callback via closure.
-   * Maps agentId -> { userMCPAuthMap, agent, tool_resources, toolRegistry, openAIApiKey }
-   * @type {Map<string, {
-   *   userMCPAuthMap?: Record<string, Record<string, string>>,
-   *   agent?: object,
-   *   tool_resources?: object,
-   *   toolRegistry?: import('@librechat/agents').LCToolRegistry,
-   *   requestScopedConnections?: import('@librechat/api').RequestScopedMCPConnectionStore,
-   *   openAIApiKey?: string
-   * }>}
-   */
-  const agentToolContexts = new Map();
   /** Per-call subagent machine routing; assigned once the request's code inputs are known. */
   let subagentCodeRouting;
-  const getRoutedToolContext = (agentId, executionContext) =>
-    subagentCodeRouting?.getToolContext(agentId, executionContext);
-  let runFileBindings;
-  const artifactToolEndCallback = createToolEndCallback({
-    req,
-    res,
-    artifactPromises,
-    streamId,
-    jobCreatedAt,
-    queueGeneratedFile: createGeneratedFileQueue({
-      agentToolContexts,
-      resolvePrimaryAgentId: () => primaryConfig?.id,
-      resolveExecutionContext: getRoutedToolContext,
-      resolveSharedContext: (agentId, executionContext) =>
-        runFileBindings.getContext(agentId, executionContext),
-    }),
-  });
-  const resolveMcpServerName = (toolName, agentId) => {
-    if (typeof toolName !== 'string' || typeof agentId !== 'string') {
-      return undefined;
-    }
-    const context = agentToolContexts.get(agentId);
-    const registered = context?.toolRegistry?.get?.(toolName);
-    if (typeof registered?.mcpRawServerName === 'string') {
-      return normalizeServerName(registered.mcpRawServerName);
-    }
-    for (const [serverName, tools] of Object.entries(context?.mcpAvailableTools ?? {})) {
-      if (tools?.[toolName]?.function) {
-        return normalizeServerName(serverName);
-      }
-    }
-    return undefined;
-  };
-  /** Attach only the host-resolved route for the actually executing agent.
-   * Runnable metadata is transport data and may contain caller-controlled
-   * keys, so discard any incoming route context before resolving from the
-   * server-owned per-agent map. This covers both traditional TOOL_END events
-   * and event-driven ON_TOOL_EXECUTE callbacks. */
-  const toolEndCallback = async (data, metadata = {}) => {
-    /** Event-actor action receipt: recorded in graph context at execution time
-     * so fork classification never races the asynchronously populated run-step
-     * collection. Observational only — a recorder failure must not disturb the
-     * tool result path. */
-    if (typeof req._agentEventActionObserver === 'function') {
-      try {
-        req._agentEventActionObserver(data);
-      } catch (observerError) {
-        logger.warn('[toolEndCallback] Event actor action observer failed', observerError);
-      }
-    }
-    /** Policy-withheld outputs exist solely as execution evidence for the
-     * observer above; nothing may flow to artifact processing. */
-    if (data?.outputFiltered === true) {
-      return;
-    }
-    const node = typeof metadata.langgraph_node === 'string' ? metadata.langgraph_node : '';
-    const nodeAgentId = node.startsWith(GraphNodeKeys.TOOLS)
-      ? node.slice(GraphNodeKeys.TOOLS.length)
-      : undefined;
-    const executingAgentId =
-      metadata.executingAgentId ?? metadata.agentId ?? metadata.agent_id ?? nodeAgentId;
-    const soleContext =
-      agentToolContexts.size === 1 ? agentToolContexts.values().next().value : null;
-    const trustedContext =
-      getRoutedToolContext(executingAgentId, metadata.executionContext) ??
-      (typeof executingAgentId === 'string' ? agentToolContexts.get(executingAgentId) : null) ??
-      soleContext;
-    const callbackMetadata = { ...metadata };
-    delete callbackMetadata.codeExecutionContext;
-    if (trustedContext?.codeExecutionContext) {
-      callbackMetadata.codeExecutionContext = trustedContext.codeExecutionContext;
-    }
-    return runFileBindings.deliverToolEnd(artifactToolEndCallback, data, callbackMetadata);
-  };
-  /** @type {Map<string, import('@librechat/api').EndpointTokenConfig | undefined>} */
-  const endpointTokenConfigByAgentId = new Map();
-
-  const invokedSkillIdentities = new Map();
-  const toolExecuteOptions = {
-    scheduledMCPExecution: scheduleExecution(getMCPRequestContext(req)),
-    runContext,
-    // Keep foreground cancellation owned by this request even when the agents
-    // SDK rebuilds a graph for approval resume. The SDK event's breaker signal
-    // is composed with this authoritative job signal by the handler.
-    runSignal: signal,
-    foregroundRunId,
-    attachedCommandStepIds: new Set(),
-    skillCalls: new Map(),
-    ordinaryToolCancellation: ordinaryToolCancellationEnabled,
-    backgroundCompletionResultMaxChars,
-    loadTools: async (
-      toolNames,
-      agentId,
-      _configurable,
-      callerCapabilityProjection,
-      runSignal,
-      executionContext,
-    ) => {
-      const ctx =
-        getRoutedToolContext(agentId, executionContext) ??
-        runFileBindings.getContext(agentId, executionContext) ??
-        {};
-      logger.debug(`[ON_TOOL_EXECUTE] ctx found: ${!!ctx.userMCPAuthMap}, agent: ${ctx.agent?.id}`);
-      logger.debug(`[ON_TOOL_EXECUTE] toolRegistry size: ${ctx.toolRegistry?.size ?? 'undefined'}`);
-
-      const result = await loadToolsForExecution({
-        req,
-        signal: runSignal ?? signal,
-        streamId,
-        conversationId,
-        requestBody: runtimeRequestBody,
-        toolNames,
-        agent: ctx.agent,
-        runFileCodeExecutionContext: runFileBindings.getCodeExecutionContext(
-          agentId,
-          executionContext,
-        ),
-        toolRegistry: ctx.toolRegistry,
-        callerCapabilityProjection,
-        backgroundToolNames: ctx.backgroundToolNames,
-        intentToolNames: ctx.intentToolNames,
-        mcpAvailableTools: ctx.mcpAvailableTools,
-        requestScopedConnections: ctx.requestScopedConnections,
-        userMCPAuthMap: ctx.userMCPAuthMap,
-        upstreamTokenProvider,
-        upstreamTokenProviderResolver,
-        tool_resources: ctx.tool_resources,
-        actionsEnabled: ctx.actionsEnabled,
-        accessibleMcpServerNames: ctx.accessibleMcpServerNames,
-        jobCreatedAt,
-        artifactChannel: createArtifactChannel({
+  const {
+    agentToolContexts,
+    toolEndCallback,
+    resolveMcpServerName,
+    endpointTokenConfigByAgentId,
+    invokedSkillIdentities,
+    toolExecuteOptions,
+    primeAttachments,
+    bindRunFiles,
+  } = createChatTools(
+    {
+      req,
+      signal,
+      streamId,
+      conversationId,
+      appConfig,
+      runContext,
+      foregroundRunId,
+      ordinaryToolCancellation: ordinaryToolCancellationEnabled,
+      backgroundCompletionResultMaxChars,
+      completionWakeupsEnabled,
+      requestBody: () => runtimeRequestBody,
+      primaryConfig: () => primaryConfig,
+      codeRouting: () => subagentCodeRouting,
+    },
+    {
+      createArtifactToolEnd: (queueGeneratedFile) =>
+        createToolEndCallback({
+          req,
+          res,
+          artifactPromises,
           streamId,
           jobCreatedAt,
-          streams: GenerationJobManager,
+          queueGeneratedFile,
         }),
-        ...(runContext?.unattended === true && { unattended: true }),
-      });
-
-      logger.debug(`[ON_TOOL_EXECUTE] loaded ${result.loadedTools?.length ?? 0} tools`);
-      /** Per-agent narrowed flag (admin capability AND agent.tools
-       *  includes execute_code), captured in `agentToolContexts` when
-       *  the agent initialized. Falls back to `false` on any stray
-       *  ctx miss so a skills-only agent never gains sandbox access
-       *  even if capability lookup somehow skips. */
-      return enrichLoadedToolsWithAgentContext({
-        result,
+      loadForExecution: ({ ctx, signal: toolSignal, ...load }) =>
+        loadToolsForExecution({
+          req,
+          signal: toolSignal,
+          streamId,
+          conversationId,
+          requestBody: load.requestBody,
+          toolNames: load.toolNames,
+          agent: ctx.agent,
+          runFileCodeExecutionContext: load.runFileCodeExecutionContext,
+          toolRegistry: ctx.toolRegistry,
+          callerCapabilityProjection: load.callerCapabilityProjection,
+          backgroundToolNames: ctx.backgroundToolNames,
+          intentToolNames: ctx.intentToolNames,
+          mcpAvailableTools: ctx.mcpAvailableTools,
+          requestScopedConnections: ctx.requestScopedConnections,
+          userMCPAuthMap: ctx.userMCPAuthMap,
+          upstreamTokenProvider,
+          upstreamTokenProviderResolver,
+          tool_resources: ctx.tool_resources,
+          actionsEnabled: ctx.actionsEnabled,
+          accessibleMcpServerNames: ctx.accessibleMcpServerNames,
+          jobCreatedAt,
+          artifactChannel: createArtifactChannel({
+            streamId,
+            jobCreatedAt,
+            streams: GenerationJobManager,
+          }),
+          ...(runContext?.unattended === true && { unattended: true }),
+        }),
+      enrichLoaded: ({ result, ctx }) => enrichLoadedToolsWithAgentContext({ result, req, ctx }),
+      getActionObserver: () => req._agentEventActionObserver,
+      getDetachedActions: () => req._agentEventDetachedActionLifecycle,
+      createProvisionFiles: (input) => createProvisionFilesCallback({ req, ...input }),
+      persistBackgroundCodeResult: createBackgroundCodeResultHandler({
         req,
-        ctx,
-      });
-    },
-    toolEndCallback,
-    /** Bound later by request.js once the authenticated Event Actor owner and
-     * generation fence are known. Ordinary background calls remain unchanged. */
-    eventActorDetachedAction: {
-      reserve: (input) =>
-        req._agentEventDetachedActionLifecycle?.reserve(input) ??
-        Promise.resolve({ status: 'ignored' }),
-      markRunning: (input) =>
-        req._agentEventDetachedActionLifecycle?.markRunning(input) ?? Promise.resolve(false),
-      settle: (input) =>
-        req._agentEventDetachedActionLifecycle?.settle(input) ?? Promise.resolve(false),
-      wake: (input) => req._agentEventDetachedActionLifecycle?.wake(input) ?? Promise.resolve(),
-    },
-    persistBackgroundCodeResult: createBackgroundCodeResultHandler({
-      req,
-      streamId,
-      jobCreatedAt,
-      updateToolCallResult: db.updateToolCallResult,
-    }),
-    backgroundToolCompletion: {
-      ...(completionWakeupsEnabled ? { preregister: preregisterBackgroundToolCompletion } : {}),
-      /** Deliveries admitted before wake-ups were disabled still drain and still count. */
-      pending: pendingBackgroundToolCompletions,
-      persist: createBackgroundToolResultPersistence({
-        req,
+        streamId,
+        jobCreatedAt,
         updateToolCallResult: db.updateToolCallResult,
       }),
-      claim: (input) => claimBackgroundToolResult(db, input),
-      recoverDeadClaim: createDeadBackgroundToolClaimRecovery(
-        db.releaseBackgroundToolResultClaims,
-        (conversationId) => GenerationJobManager.getJob(conversationId),
-        ({ userId, conversationId, claimId }) =>
-          GenerationJobManager.fenceGenerationClaimForRecovery(
-            userId,
-            claimId,
-            conversationId,
-            conversationId,
-          ),
-      ),
+      backgroundCompletion: {
+        preregister: preregisterBackgroundToolCompletion,
+        pending: pendingBackgroundToolCompletions,
+        persist: createBackgroundToolResultPersistence({
+          req,
+          updateToolCallResult: db.updateToolCallResult,
+        }),
+        claim: (input) => claimBackgroundToolResult(db, input),
+        recoverDeadClaim: createDeadBackgroundToolClaimRecovery(
+          db.releaseBackgroundToolResultClaims,
+          (conversationId) => GenerationJobManager.getJob(conversationId),
+          ({ userId, conversationId, claimId }) =>
+            GenerationJobManager.fenceGenerationClaimForRecovery(
+              userId,
+              claimId,
+              conversationId,
+              conversationId,
+            ),
+        ),
+      },
+      emitAttachment: createAttachmentEmitter({ streamId, jobCreatedAt }),
+      emitPtcProgress: createPtcProgressEmitter({ streamId, jobCreatedAt }),
+      skillTools: getSkillToolDeps(),
+      primer: {
+        getAuthHeaders: (workerId) => getCodeApiAuthHeaders(req, workerId),
+        digestFile: (file, digestSignal) => digestFile({ req, file, signal: digestSignal }),
+        recordImport: db.recordFileWorkspaceImport,
+      },
+      createRunFiles: ({ contexts, getInputs }) =>
+        createRunFileBindings({
+          req,
+          contexts,
+          createdAt: jobCreatedAt,
+          requestFiles,
+          getInputs,
+          artifactPromises,
+          emitAttachment: createAttachmentEmitter({ streamId, jobCreatedAt }),
+        }),
+      publishTaskActivity: (threadId, taskId, event) =>
+        subagentThreadTaskStore.publishTaskActivity(threadId, taskId, event),
     },
-    emitAttachment: createAttachmentEmitter({ streamId, jobCreatedAt }),
-    emitPtcProgress: createPtcProgressEmitter({ streamId, jobCreatedAt }),
-    onSkillResolved: (skill, { agentId }) => {
-      if (agentId === primaryConfig.id) {
-        invokedSkillIdentities.set(skill.id, skill);
-      }
-    },
-    ...getSkillToolDeps(),
-    provisionFiles: createProvisionFilesCallback({
-      req,
-      agentToolContexts,
-      resolvePrimaryAgentId: () => primaryConfig?.id,
-      resolveExecutionContext: getRoutedToolContext,
-    }),
-  };
-
-  const primeAttachments = createWorkspaceAttachmentPrimer({
-    toolContexts: agentToolContexts,
-    getProvisionFiles: () => toolExecuteOptions.provisionFiles,
-    deps: {
-      userId: req.user.id,
-      conversationId,
-      getAuthHeaders: (workerId) => getCodeApiAuthHeaders(req, workerId),
-      digestFile: (file, digestSignal) => digestFile({ req, file, signal: digestSignal }),
-      recordImport: db.recordFileWorkspaceImport,
-      codeApiMaxRetryWaitMs: appConfig?.endpoints?.agents?.codeApiMaxRetryWaitMs,
-      timeoutMs: appConfig?.endpoints?.agents?.workspaceAttachments?.timeoutMs,
-      concurrency: appConfig?.endpoints?.agents?.workspaceAttachments?.concurrency,
-      uploadOrder: isStableContextEnabled(appConfig),
-    },
-  });
+  );
 
   const summarizationOptions =
     appConfig?.summarization?.enabled === false ? { enabled: false } : { enabled: true };
@@ -1245,40 +1123,9 @@ const initializeClientWithProvider = async ({
   });
   usageCost.resolveEndpointTokenConfig = resolveEndpointTokenConfig;
 
-  const eventTaskId = readChatTurnState(req).task;
-  const eventBinding = readEventBinding(req);
-  const eventChildActivity =
-    eventBinding?.parentConversationId != null &&
-    typeof conversationId === 'string' &&
-    conversationId !== '' &&
-    typeof eventTaskId === 'string' &&
-    eventTaskId !== ''
-      ? {
-          runId: streamId ?? eventTaskId,
-          parentRunId: eventBinding.parentConversationId,
-          subagentRunId: eventTaskId,
-          subagentType: primaryConfig.id,
-          subagentAgentId: primaryConfig.id,
-          parentAgentId: eventBinding.parentAgentId,
-          publish: (event) =>
-            subagentThreadTaskStore.publishTaskActivity(conversationId, eventTaskId, event),
-        }
-      : null;
-
-  runFileBindings = createRunFileBindings({
-    req,
-    contexts: agentToolContexts,
-    createdAt: jobCreatedAt,
-    requestFiles,
-    getInputs: () => primaryConfig.currentRequestAttachments,
-    artifactPromises,
-    emitAttachment: createAttachmentEmitter({ streamId, jobCreatedAt }),
+  const { runFiles: runFileBindings, eventChildActivity } = await bindRunFiles({
+    agents: [primaryConfig, ...agentConfigs.values()],
   });
-  toolExecuteOptions.runFiles = runFileBindings.session;
-  toolExecuteOptions.provisionFiles = runFileBindings.wrapProvision(
-    toolExecuteOptions.provisionFiles,
-  );
-  await primeAttachments([primaryConfig, ...agentConfigs.values()], { signal });
 
   const eventHandlers = getDefaultHandlers({
     res,
