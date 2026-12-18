@@ -684,7 +684,9 @@ describe('background Responses execution handoff', () => {
         jobs: GenerationJobManager,
       }).answerPreview?.({ createdAt: 5 });
       seen.push(preview != null);
+      preview?.report('writing');
       preview?.update([{ type: 'text', text: 'Partial' }]);
+      await new Promise((resolve) => setTimeout(resolve, 1100));
       res.json({ ok: true });
     });
     try {
@@ -704,12 +706,12 @@ describe('background Responses execution handoff', () => {
         .send({})
         .expect(200);
       expect(seen).toEqual([false, true, false]);
-      expect(update).toHaveBeenCalledTimes(1);
-      expect(update).toHaveBeenCalledWith(
+      expect(update).toHaveBeenLastCalledWith(
         'resp_channel',
-        { preview: 'Partial', previewLength: 7 },
+        { preview: 'Partial', previewLength: 7, previewActivity: 'writing' },
         5,
       );
+      expect(new Set(update.mock.calls.map(([id]) => id))).toEqual(new Set(['resp_channel']));
     } finally {
       update.mockRestore();
     }

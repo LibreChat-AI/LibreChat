@@ -4,10 +4,11 @@ import { DEFAULT_CHANNEL_GATEWAY_POLICY } from 'librechat-data-provider';
 import type {
   ChannelDeliveryPlan,
   ChannelDeliveryReceipt,
+  ChannelRunActivity,
   ChannelRunView,
 } from 'librechat-data-provider';
 import type { ChannelBundle, Lease, Logger, ResponseGrant, ResponsePreparation } from './types';
-import { ChannelWorker, progressText } from './worker';
+import { ChannelWorker, liveStatusText, progressText } from './worker';
 import { ChannelClient } from './client';
 import { makeSlackPlan } from './render';
 import { loadConfig } from './config';
@@ -1070,12 +1071,141 @@ describe('optional delivery and uncertain execution boundaries', () => {
   });
 });
 
+describe('what the status message says while the agent works', () => {
+  type Poll = { activity?: ChannelRunActivity; text?: string; elapsedMs: number };
+  /** Each poll reports what the agent does; after the last one the answer is final. */
+  function works(f: ReturnType<typeof fixture>, polls: Poll[], mode: 'auto' | 'off' = 'auto') {
+    f.bundle.delivery = {
+      maxDeliveryParts: 100,
+      preview: {
+        mode,
+        intervalMs: 250,
+        appendsPerMinute: 60,
+        startsPerMinute: 10,
+        statusIntervalMs: 10_000,
+      },
+    };
+    let poll = 0;
+    let shift = 0;
+    const clock = Date.now.bind(Date);
+    jest.spyOn(Date, 'now').mockImplementation(() => clock() + shift);
+    f.lease.leaseExpiresAt = clock() + 3_600_000;
+    f.hooks.advance = () => {
+      const next = polls[poll++];
+      delete f.state.live;
+      if (!next) {
+        f.state.state = 'delivering';
+        f.state.snapshot = {
+          status: 'completed',
+          text: 'Final answer',
+          responseId: 'resp_test',
+          elapsedMs: 9,
+        };
+        return;
+      }
+      const { activity, text = '', elapsedMs } = next;
+      shift = elapsedMs;
+      f.state.state = 'executing';
+      f.state.snapshot = { status: 'running', text: '', responseId: 'resp_test', elapsedMs };
+      if (activity || text) f.state.live = { text, length: text.length, activity };
+    };
+  }
+  const shown = (f: ReturnType<typeof fixture>) =>
+    f.slackRequests
+      .filter(({ method, body }) => method === 'chat.update' && body.get('text')?.includes('…'))
+      .map(({ body }) => body.get('text'));
+  const recorded = (f: ReturnType<typeof fixture>) =>
+    f.requests.filter(({ path }) => path.endsWith('/progress/plan')).map(({ body }) => body.text);
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test('names a long silent start and how long it takes, without recording it', async () => {
+    const f = fixture();
+    works(f, [
+      { activity: 'thinking', elapsedMs: 2000 },
+      { activity: 'thinking', elapsedMs: 14_000 },
+      { activity: 'writing', text: 'Hello', elapsedMs: 16_000 },
+    ]);
+    await f.execute();
+    expect(shown(f)).toEqual([
+      ':hourglass_flowing_sand: Thinking…',
+      ':hourglass_flowing_sand: Thinking… 10 s',
+      ':hourglass_flowing_sand: Writing…',
+    ]);
+    expect(recorded(f).filter((text) => text?.includes('…'))).toEqual([
+      ':hourglass_flowing_sand: Working…',
+    ]);
+    const [first] = f.slackRequests.filter(({ method }) => method === 'chat.update');
+    expect(first.body.get('blocks')).toContain('channel_run_cancel');
+  });
+
+  test('changes at most once per interval until the agent writes', async () => {
+    const f = fixture();
+    works(f, [
+      { activity: 'thinking', elapsedMs: 1000 },
+      { activity: 'tools', elapsedMs: 3000 },
+      { activity: 'thinking', elapsedMs: 5000 },
+    ]);
+    await f.execute();
+    expect(shown(f)).toEqual([':hourglass_flowing_sand: Thinking…']);
+  });
+
+  test('a failed update is dropped and the answer arrives as always', async () => {
+    const f = fixture();
+    works(f, [{ activity: 'thinking', elapsedMs: 1000 }]);
+    f.hooks.slack = async (method, body) =>
+      method === 'chat.update' && body.get('text')?.includes('Thinking')
+        ? json({ ok: false, error: 'internal_error' }, 500)
+        : slackOK({ channel: 'C1', ts: '123.800' });
+    await f.execute();
+    expect(f.log.warn).toHaveBeenCalledWith('live_status_unavailable');
+    expect(shown(f)).toHaveLength(1);
+    expect(f.state.progress?.outcome).toBe('confirmed');
+    expect(f.state.state).toBe('delivered');
+  });
+
+  test('a channel that shows nothing early keeps its plain status', async () => {
+    const f = fixture();
+    works(f, [{ activity: 'thinking', elapsedMs: 30_000 }], 'off');
+    await f.execute();
+    expect(shown(f)).toEqual([]);
+  });
+
+  test('says a requested cancellation, not what the agent does', async () => {
+    const f = fixture();
+    works(f, [{ activity: 'thinking', elapsedMs: 30_000 }]);
+    f.state.cancellationRequested = true;
+    await f.execute();
+    expect(shown(f)).toEqual([]);
+  });
+
+  test.each<[Poll, string]>([
+    [{ elapsedMs: 9000 }, 'Working…'],
+    [{ elapsedMs: 10_500 }, 'Working… 10 s'],
+    [{ activity: 'tools', elapsedMs: 60_000 }, 'Using tools… 1 min'],
+    [{ activity: 'thinking', elapsedMs: 101_000 }, 'Thinking… 1 min 40 s'],
+    [{ activity: 'writing', elapsedMs: 101_000 }, 'Writing…'],
+  ])('shows %p as "%s"', ({ activity, elapsedMs }, expected) => {
+    const f = fixture();
+    f.state.snapshot = { status: 'running', text: '', responseId: 'resp_test', elapsedMs };
+    f.state.live = { text: '', length: 0, activity };
+    expect(liveStatusText(f.state, 10_000)).toBe(`:hourglass_flowing_sand: ${expected}`);
+  });
+});
+
 describe('streamed preview of the answer so far', () => {
   /** Each poll shows the next text while the run works; after the last one the answer is final. */
   function writes(f: ReturnType<typeof fixture>, texts: string[], final = 'Final answer') {
     f.bundle.delivery = {
       maxDeliveryParts: 100,
-      preview: { mode: 'auto', intervalMs: 250, appendsPerMinute: 60, startsPerMinute: 10 },
+      preview: {
+        mode: 'auto',
+        intervalMs: 250,
+        appendsPerMinute: 60,
+        startsPerMinute: 10,
+        statusIntervalMs: 10_000,
+      },
     };
     let poll = 0;
     f.hooks.advance = () => {

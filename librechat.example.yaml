@@ -1061,6 +1061,8 @@ endpoints:
   #       intervalMs: 1000
   #       appendsPerMinute: 60
   #       startsPerMinute: 10
+  #       # How often the status message updates what the agent is doing and for how long.
+  #       statusIntervalMs: 10000
   #     discord:
   #       enabled: false
   #   # Optional primary-model execution for remote SDK agents. Budgets are per process.

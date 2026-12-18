@@ -3587,6 +3587,7 @@ class GenerationJobManagerClass {
         responseCheckpointConfigJSON: jobData.responseCheckpointConfigJSON,
         preview: jobData.preview,
         previewLength: jobData.previewLength,
+        previewActivity: jobData.previewActivity,
         generationProtocolVersion: jobData.generationProtocolVersion,
         earlyBufferOverflow: jobData.earlyBufferOverflow,
         userMessage: jobData.userMessage,

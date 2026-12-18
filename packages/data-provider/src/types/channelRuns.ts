@@ -205,10 +205,16 @@ export interface ChannelRunView {
   live?: ChannelRunLive;
 }
 
+/** What an agent is doing while it works; never which tool, nor what it thinks. */
+export const CHANNEL_RUN_ACTIVITIES = ['thinking', 'tools', 'writing'] as const;
+export type ChannelRunActivity = (typeof CHANNEL_RUN_ACTIVITIES)[number];
+
 /** The start of an unfinished answer, at most `CHANNEL_PREVIEW_MAX_CHARS`, and its full length. */
 export interface ChannelRunLive {
+  /** Empty until the agent writes its first words. */
   text: string;
   length: number;
+  activity?: ChannelRunActivity;
 }
 
 /** Renewal extends a fence's lifetime without returning another run snapshot. */

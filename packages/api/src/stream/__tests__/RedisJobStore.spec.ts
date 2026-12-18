@@ -597,6 +597,7 @@ describe('RedisJobStore', () => {
         createdAt: '100',
         preview: 'Partial answer',
         previewLength: '40',
+        previewActivity: 'writing',
       }),
     } as unknown as Cluster;
     const store = new RedisJobStore(redis);
@@ -604,6 +605,7 @@ describe('RedisJobStore', () => {
     await expect(store.getJob('stream-preview')).resolves.toMatchObject({
       preview: 'Partial answer',
       previewLength: 40,
+      previewActivity: 'writing',
     });
   });
 

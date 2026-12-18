@@ -2,6 +2,7 @@ import { logger } from '@librechat/data-schemas';
 import { EModelEndpoint, ResourceType } from 'librechat-data-provider';
 import {
   Callback,
+  StepTypes,
   GraphEvents,
   encodingForModel,
   createContentAggregator,
@@ -13,6 +14,7 @@ import type {
   RunStepDeltaEvent,
 } from '@librechat/agents';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
+import type { ChannelRunActivity } from 'librechat-data-provider';
 import type { RemoteAgentDeps, RemoteAgentServices, RemoteRunFiles } from './ports';
 import type { ToolExecuteOptions, ToolEndCallback } from '../handlers';
 import type { ResponseExecutionRuntime } from '../responses/runtime';
@@ -256,6 +258,15 @@ interface RunHelpers {
 
 type AnswerEvent = RunStep | RunStepDeltaEvent | MessageDeltaEvent | { result: ToolEndEvent };
 
+/** What an answer event says the run is doing; undefined where it does not tell. */
+function activityOf(event: string, data: AnswerEvent): ChannelRunActivity | undefined {
+  if (event === GraphEvents.ON_RUN_STEP_DELTA) return 'tools';
+  if ('stepDetails' in data)
+    return data.stepDetails.type === StepTypes.TOOL_CALLS ? 'tools' : undefined;
+  if ('delta' in data && 'content' in data.delta)
+    return data.delta.content?.some((part) => 'text' in part && part.text) ? 'writing' : undefined;
+}
+
 /** The events that write an answer's text and tool calls. */
 const ANSWER_EVENTS = [
   GraphEvents.ON_RUN_STEP,
@@ -274,9 +285,21 @@ function collectAnswer(handlers: RunParams['customHandlers'], preview?: AnswerPr
       handle: (name, data: AnswerEvent | undefined, ...rest) => {
         if (data) {
           aggregateContent({ event, data });
+          const activity = preview && activityOf(event, data);
+          if (activity) preview?.report(activity);
           preview?.update(contentParts);
         }
         return handlers?.[event]?.handle(name, data, ...rest);
+      },
+    };
+  }
+  /** Reasoning is no part of the answer: it is not kept here, only that the run is thinking. */
+  if (preview) {
+    const reasoning = handlers?.[GraphEvents.ON_REASONING_DELTA];
+    collecting[GraphEvents.ON_REASONING_DELTA] = {
+      handle: (...args) => {
+        preview.report('thinking');
+        return reasoning?.handle(...args);
       },
     };
   }
