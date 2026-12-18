@@ -5,7 +5,7 @@ import type {
   SkillLearningHoldReason,
   ResolvedSkillLearningConfig,
 } from 'librechat-data-provider';
-import type { ServerRequest } from '~/types';
+import type { TurnCaller } from '~/agents/scope';
 import { CREATE_FILE_TOOL_NAME, EDIT_FILE_TOOL_NAME } from '~/agents/tools';
 import { SKILL_FILE_PREFIX } from '~/agents/skills';
 
@@ -73,7 +73,7 @@ export function isSkillMdPath(path: unknown, name: string): boolean {
   return path === `${SKILL_FILE_PREFIX}${name}/${SKILL_MD}`;
 }
 
-export function readConfig(req?: ServerRequest): ResolvedSkillLearningConfig {
+export function readConfig(req?: TurnCaller): ResolvedSkillLearningConfig {
   const skills = req?.config?.endpoints?.agents?.skills as
     | { learning?: TSkillLearningConfig }
     | undefined;

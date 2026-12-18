@@ -12,6 +12,7 @@ import type {
   SkillWriteOrigin,
 } from './state';
 import type { ResolvedToolApprovalHook } from '~/agents/hitl/hooks';
+import type { TurnSource } from '~/agents/scope';
 import type { ServerRequest } from '~/types';
 import {
   WRITE_TOOLS,
@@ -69,7 +70,7 @@ export function shouldGuideSkill({
   authoring,
   subagent = false,
 }: {
-  req?: ServerRequest & { _isAgentTrigger?: boolean };
+  req?: TurnSource & { _isAgentTrigger?: boolean };
   skill: GuidedSkill;
   /** Skill file authoring is registered for the agent the prime is for. */
   authoring: boolean;
