@@ -1,7 +1,7 @@
 const { nanoid } = require('nanoid');
 const { Tools } = require('librechat-data-provider');
 const { logger } = require('@librechat/data-schemas');
-const { GenerationJobManager, writeStreaming } = require('@librechat/api');
+const { GenerationJobManager, writeStreaming, canSendAttachment } = require('@librechat/api');
 
 /**
  * Helper to write attachment events either to res or to job emitter.
@@ -93,7 +93,7 @@ function createOnSearchResults(res, streamId = null, jobCreatedAt) {
 
     const attachment = buildAttachment(context);
 
-    if (!streamId && !res?.headersSent) {
+    if (!canSendAttachment({ streamId, res })) {
       return attachment;
     }
     writeAttachment(res, streamId, attachment, jobCreatedAt);

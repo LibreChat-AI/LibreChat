@@ -124,3 +124,4 @@ export {
   projectAssistantPendingAction,
 } from './replay';
 export { createApiGenerationStorage } from './storage';
+export { canSendAttachment } from './delivery';
