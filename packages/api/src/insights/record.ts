@@ -7,6 +7,7 @@ export type UsageWriter = ReturnType<typeof createMethods>['recordItemUsage'];
 export type TurnUsage = {
   skill(id: string): void;
   prompt(id: string): void;
+  mcp(id: string, failed: boolean): void;
 };
 
 type Options = {
@@ -38,11 +39,11 @@ export function createTurnUsage({
 
   const tenantId = user?.tenantId;
   const skills = new Set<string>();
-  const record = (kind: 'skill' | 'prompt', itemId: string) => {
+  const record = (kind: 'skill' | 'prompt' | 'mcp', itemId: string, failed = false) => {
     const at = new Date();
     setImmediate(() => {
       void Promise.resolve()
-        .then(() => write({ kind, itemId, userId, tenantId, secret, at, retentionDays }))
+        .then(() => write({ kind, itemId, userId, tenantId, secret, at, retentionDays, failed }))
         .catch(() => logger.warn('[usage] Dropped item usage write', { kind }));
     });
   };
@@ -53,6 +54,9 @@ export function createTurnUsage({
         skills.add(id);
         record('skill', id);
       }
+    },
+    mcp(id, failed) {
+      record('mcp', id, failed);
     },
     prompt(id) {
       record('prompt', id);

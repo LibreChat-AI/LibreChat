@@ -93,6 +93,7 @@ const {
   deleteMemory,
   getRoleByName,
   getFormattedMemories,
+  recordItemUsage,
   getListAgentsByAccess,
 } = require('~/models');
 const { getFileStrategy } = require('~/server/utils/getFileStrategy');
@@ -692,6 +693,12 @@ const loadTools = async ({
 
   loadedTools.push(
     ...(await loadMCPTools({
+      usage: {
+        settings: options.req?.config?.interfaceConfig,
+        user: options.req?.user,
+        write: recordItemUsage,
+        secret: process.env.CREDS_KEY,
+      },
       userId: user,
       requestedTools: requestedMCPTools,
       availableTools: options.mcpAvailableTools,

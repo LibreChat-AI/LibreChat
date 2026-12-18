@@ -4,6 +4,7 @@ import type {
   MCPFileTransferMimeDetector,
   MCPFileTransferSaver,
 } from './fileTransfer';
+import type { TurnUsage } from '~/insights/record';
 import type { MCPAgentTools } from './apps/scope';
 import type { MCPManager } from './MCPManager';
 import type { RequestBody } from '~/types';
@@ -35,6 +36,7 @@ export function getMCPAgentTools({
 /** Own the tool identity and request-scoped invocation options across construction and retries. */
 export function createAgentMCPTool<
   T extends {
+    turnUsage?: TurnUsage;
     agentId?: string;
     /** Every tool key saved on the agent, not just the one being built. */
     agentTools?: MCPAgentTools;
@@ -64,6 +66,7 @@ export function createAgentMCPTool<
     invokeTool: (manager, invocation) =>
       manager.callTool({
         ...invocation,
+        turnUsage: input.turnUsage,
         requestBody: withMCPAgentContext(invocation.requestBody, agentId),
         ...(agentId && agentTools && { agent: { id: agentId, tools: agentTools } }),
         ...(imageInputMimeTypes !== undefined && invocation.imageInputMimeTypes === undefined

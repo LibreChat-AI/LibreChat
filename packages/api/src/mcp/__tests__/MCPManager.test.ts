@@ -48,6 +48,7 @@ import { getMCPToolApprovalAuthKind } from '~/mcp/approval';
 import { OAuthLifecycleRelay } from '~/mcp/oauth/pending';
 import { OpenIDReauthRequiredError } from '~/utils/oidc';
 import { getMCPAgentConnectionKey } from '~/mcp/utils';
+import { createTurnUsage } from '~/insights/record';
 import { isMCPDomainAllowed } from '~/auth/domain';
 import * as toolsChanged from '~/mcp/toolsChanged';
 import { FlowStateManager } from '~/flow/manager';
@@ -1300,6 +1301,46 @@ describe('MCPManager', () => {
       (graphUtils.preProcessGraphTokens as jest.Mock).mockImplementation(
         async (options) => options,
       );
+    });
+
+    it('counts dispatched errors and timeouts against the stored server but excludes a stop', async () => {
+      const manager = new MCPManager();
+      const connection = createConnection();
+      jest.spyOn(manager, 'getConnection').mockResolvedValue(connection);
+      const failures: string[] = [];
+      const turnUsage = createTurnUsage({
+        enabled: true,
+        user: mockUser,
+        secret: 'test',
+        write: async ({ itemId, failed }) => {
+          if (failed) failures.push(itemId);
+        },
+      });
+      const stop = new AbortController();
+      const invoke = () =>
+        manager.callTool({
+          user: mockUser,
+          serverName,
+          serverConfig: { ...serverConfig, source: 'user', dbId: 'copy' },
+          toolName: 'test_tool',
+          provider: 'openai',
+          flowManager: mockFlowManager,
+          turnUsage,
+          options: { signal: stop.signal },
+        });
+      jest
+        .mocked(connection.client.request)
+        .mockRejectedValueOnce(new Error('tool exception'))
+        .mockRejectedValueOnce(new McpError(ErrorCode.RequestTimeout, 'timed out'))
+        .mockImplementationOnce(async () => {
+          stop.abort();
+          throw stop.signal.reason;
+        });
+      await expect(invoke()).rejects.toThrow('tool exception');
+      await expect(invoke()).rejects.toThrow('timed out');
+      await expect(invoke()).rejects.toBeDefined();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(failures).toEqual(['copy', 'copy']);
     });
 
     it('updates activity when a cached connection is replaced during an in-flight call', async () => {
@@ -2730,7 +2771,28 @@ describe('MCPManager', () => {
       attachOAuthHandler();
       const manager = await createManager(connection);
 
-      await expect(callTool(manager)).resolves.toBeDefined();
+      const outcomes: boolean[] = [];
+      const turnUsage = createTurnUsage({
+        user: mockUser,
+        enabled: true,
+        secret: 'test',
+        write: async ({ failed }) => {
+          outcomes.push(failed === true);
+        },
+      });
+      await expect(
+        manager.callTool({
+          user: mockUser,
+          serverName,
+          toolName: 'oauth_tool',
+          provider: 'openai',
+          oauthStart: jest.fn(),
+          flowManager: mockFlowManager,
+          turnUsage,
+        }),
+      ).resolves.toBeDefined();
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(outcomes).toEqual([false]);
 
       expect(connection.connect).toHaveBeenCalledTimes(1);
       expect(request).toHaveBeenCalledTimes(2);
@@ -6265,6 +6327,15 @@ describe('MCPManager', () => {
         type: 'sse',
         url: 'https://example.com/mcp',
       } as t.ParsedServerConfig;
+      const uses: string[] = [];
+      const turnUsage = createTurnUsage({
+        enabled: true,
+        user: { id: 'user' },
+        secret: 'test',
+        write: async ({ itemId }) => {
+          uses.push(itemId);
+        },
+      });
       const visibleRequest = jest.fn().mockResolvedValue({
         content: [{ type: 'text', text: 'done' }],
       });
@@ -6276,6 +6347,7 @@ describe('MCPManager', () => {
       await expect(
         manager.appToolCall({
           ...context('srv', config, { signal }),
+          turnUsage,
           toolName: 'do_thing',
           toolArguments: { value: 1 },
         }),
@@ -6296,10 +6368,13 @@ describe('MCPManager', () => {
       await expect(
         hiddenManager.appToolCall({
           ...context('srv', config),
+          turnUsage,
           toolName: 'do_thing',
           toolArguments: {},
         }),
       ).rejects.toMatchObject({ code: ErrorCode.InvalidRequest });
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(uses).toEqual(['config:srv']);
       expect(hiddenRequest).not.toHaveBeenCalled();
     });
 
