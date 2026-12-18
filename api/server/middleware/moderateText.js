@@ -1,3 +1,4 @@
+const { logger } = require('@librechat/data-schemas');
 const {
   isTextFlagged,
   isModerationEnabled,
@@ -5,7 +6,7 @@ const {
   mergeQuotedText,
   getBoundedAskUserAnswerValues,
   serializeAskUserAnswerVariants,
-  logAxiosError,
+  getOutboundTimeout,
 } = require('@librechat/api');
 const { ErrorTypes } = require('librechat-data-provider');
 const denyRequest = require('./denyRequest');
@@ -90,7 +91,9 @@ async function moderateText(req, res, next) {
       return await denyRequest(req, res, errorMessage);
     }
   } catch (error) {
-    logAxiosError({ message: 'Error in moderateText:', error });
+    // Only these two: the service's answer can repeat the text it was sent.
+    const { message } = getOutboundTimeout(error) ?? error;
+    logger.error(`Error in moderateText: ${message}`, { status: error.response?.status });
     const errorMessage = 'error in moderation check';
     return await denyRequest(req, res, errorMessage);
   }
