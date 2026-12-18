@@ -16,7 +16,11 @@ export interface PagedContentPart extends PayloadContentPart {
   media?: PagedContentPart[];
   /** The note that stands in for a PDF left out. */
   text?: string;
+  /** Where a native Anthropic document carries its file name: `File: "name"`. */
+  context?: string;
 }
+
+const CONTEXT_NAME = /^File: "([\s\S]*)"$/;
 
 /**
  * The newest message's own PDFs hold more pages than one request may carry, so no earlier
@@ -51,7 +55,13 @@ export function documentPageLimit(recipients: Iterable<DocumentRecipient>): numb
 }
 
 function documentName(part: PagedContentPart): string {
-  return part.metadata?.filename ?? part.metadata?.name ?? part.document?.name ?? 'document';
+  return (
+    part.metadata?.filename ??
+    part.metadata?.name ??
+    part.document?.name ??
+    (part.context != null ? CONTEXT_NAME.exec(part.context)?.[1] : undefined) ??
+    'document'
+  );
 }
 
 interface Budget {

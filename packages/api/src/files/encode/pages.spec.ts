@@ -10,6 +10,7 @@ import {
 } from './pages';
 import { getUserFacingGenerationError } from '~/agents/failures/terminal';
 import { countFormattedMessageTokens } from '~/agents/client';
+import { encodeAndFormatDocuments } from './document';
 import { pdfPages } from '~/files/validation';
 
 const SMALL = 'claude-3-haiku-20240307';
@@ -115,6 +116,59 @@ describe('limitDocumentPages', () => {
     const content = [pdf('a.pdf', 1000)];
     limitDocumentPages([{ content }], undefined);
     expect(content).toEqual([pdf('a.pdf', 1000)]);
+  });
+});
+
+/** A valid PDF with `pages` empty pages, as the page counter reads it. */
+function createPdf(pages: number): Buffer {
+  const objects = ['', '<< /Type /Catalog /Pages 2 0 R >>', ''];
+  const kids: string[] = [];
+  for (let page = 1; page <= pages; page++) {
+    kids.push(`${objects.length} 0 R`);
+    objects.push('<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >>');
+  }
+  objects[2] = `<< /Type /Pages /Kids [${kids.join(' ')}] /Count ${pages} >>`;
+  let pdf = '%PDF-1.7\n';
+  const offsets: number[] = [];
+  for (let i = 1; i < objects.length; i++) {
+    offsets.push(pdf.length);
+    pdf += `${i} 0 obj\n${objects[i]}\nendobj\n`;
+  }
+  const start = pdf.length;
+  pdf += `xref\n0 ${objects.length}\n0000000000 65535 f \n`;
+  pdf += offsets.map((offset) => `${String(offset).padStart(10, '0')} 00000 n \n`).join('');
+  pdf += `trailer\n<< /Size ${objects.length} /Root 1 0 R >>\nstartxref\n${start}\n%%EOF\n`;
+  return Buffer.from(pdf, 'ascii');
+}
+
+describe('a PDF as the Anthropic encoder builds it', () => {
+  it('is counted, and its note keeps the file name', async () => {
+    const pdfBuffer = createPdf(3);
+    const file = {
+      file_id: 'file-report',
+      filename: 'report.pdf',
+      filepath: '/uploads/report.pdf',
+      source: 'local',
+      bytes: pdfBuffer.length,
+      type: 'application/pdf',
+    };
+    const { documents } = await encodeAndFormatDocuments(
+      {},
+      [file],
+      {
+        provider: Providers.ANTHROPIC,
+        model: SMALL,
+        inlineContent: new Map([[file, pdfBuffer.toString('base64')]]),
+      },
+      jest.fn(),
+    );
+    expect(documents).toHaveLength(1);
+    const messages = [
+      { content: [...documents, text('Read this')] },
+      { content: [pdf('new.pdf', 99)] },
+    ];
+    limitRequestPages(messages, [{ provider: Providers.ANTHROPIC, model: SMALL }]);
+    expect(messages[0].content).toEqual([note('report.pdf'), text('Read this')]);
   });
 });
 
