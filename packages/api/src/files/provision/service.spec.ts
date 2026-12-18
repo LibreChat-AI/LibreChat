@@ -20,6 +20,7 @@ jest.mock('~/auth/codeapi', () => ({
 }));
 
 jest.mock('@librechat/agents', () => ({
+  ...jest.requireActual('@librechat/agents'),
   getCodeBaseURL: () => 'http://code.test/v1',
 }));
 
@@ -631,6 +632,89 @@ describe('createProvisionService', () => {
         expect(alive.has('f7')).toBe(true);
         expect(mockAxios.mock.calls[0][0].headers['X-API-Key']).toBe('managed-key');
       });
+    });
+  });
+
+  describe('provisionBatchToCodeEnv', () => {
+    const payloadTooLarge = () => {
+      const error = new AxiosError('Request failed with status code 413', 'ERR_BAD_REQUEST');
+      error.response = {
+        status: 413,
+        statusText: 'Payload Too Large',
+        headers: new AxiosHeaders(),
+        config: { headers: new AxiosHeaders() },
+        data: {},
+      };
+      return error;
+    };
+
+    it('falls back to individual uploads when a multi-file batch receives HTTP 413', async () => {
+      const post = jest.fn().mockRejectedValueOnce(payloadTooLarge());
+      (mockAxios as unknown as { post?: typeof post }).post = post;
+      const small = makeFile({ file_id: 'f-small', filename: 'notes.csv', bytes: 100 });
+      const big = makeFile({ file_id: 'f-big', filename: 'scan.pdf', bytes: 30 * 1024 * 1024 });
+      const getDownloadStream = jest.fn(async (_req: unknown, downloadPath: string) =>
+        Readable.from(downloadPath.includes('scan') ? 'large-body' : 'small-body'),
+      );
+      const uploadCodeEnvFile = jest.fn(async ({ filename }: { filename: string }) => {
+        if (filename === 'scan.pdf') {
+          throw payloadTooLarge();
+        }
+        return { storage_session_id: 's1', file_id: 'remote-small', filename };
+      });
+      const { service } = buildService({
+        getStrategyFunctions: (source: string) =>
+          source === 'execute_code'
+            ? { handleFileUpload: uploadCodeEnvFile }
+            : { getDownloadStream },
+      });
+
+      const results = await service.provisionBatchToCodeEnv({
+        req,
+        files: [
+          { file: small, sandboxFilename: 'notes.csv' },
+          { file: big, sandboxFilename: 'scan.pdf' },
+        ],
+      });
+
+      expect(results[0]).toMatchObject({
+        status: 'fulfilled',
+        value: { sandboxFilename: 'notes.csv' },
+      });
+      expect(results[1]).toMatchObject({
+        status: 'rejected',
+        reason: { response: { status: 413 } },
+      });
+      expect(post).toHaveBeenCalledTimes(1);
+      expect(uploadCodeEnvFile).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not retry a single-file batch on HTTP 413', async () => {
+      const post = jest.fn().mockRejectedValueOnce(payloadTooLarge());
+      (mockAxios as unknown as { post?: typeof post }).post = post;
+      const big = makeFile({ file_id: 'f-big', filename: 'scan.pdf', bytes: 30 * 1024 * 1024 });
+      const getDownloadStream = jest.fn(async () => Readable.from('large-body'));
+      const uploadCodeEnvFile = jest.fn();
+      const { service } = buildService({
+        getStrategyFunctions: (source: string) =>
+          source === 'execute_code'
+            ? { handleFileUpload: uploadCodeEnvFile }
+            : { getDownloadStream },
+      });
+
+      const results = await service.provisionBatchToCodeEnv({
+        req,
+        files: [{ file: big, sandboxFilename: 'scan.pdf' }],
+      });
+
+      expect(post).toHaveBeenCalledTimes(1);
+      expect(uploadCodeEnvFile).not.toHaveBeenCalled();
+      expect(results).toEqual([
+        expect.objectContaining({
+          status: 'rejected',
+          reason: expect.objectContaining({ response: expect.objectContaining({ status: 413 }) }),
+        }),
+      ]);
     });
   });
 });

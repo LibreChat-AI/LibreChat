@@ -109,6 +109,7 @@ export function createRunFileHost<TContext extends RunFileToolContext>({
   provisioning: Pick<
     ProvisionCallbackDeps,
     | 'fileStorage'
+    | 'uploadRegistry'
     | 'provisionToCodeEnv'
     | 'provisionToVectorDB'
     | 'updateFile'
@@ -249,6 +250,7 @@ export function createRunFileHost<TContext extends RunFileToolContext>({
             req,
             appConfig: req.config,
             agentId: actor.agentId,
+            uploadRegistry: provisioning.uploadRegistry,
             attachments: Promise.resolve(added),
             requestFileSet: new Set(added.map((file) => file.file_id)),
             tool_resources: undefined,
@@ -290,14 +292,38 @@ export function createRunFileHost<TContext extends RunFileToolContext>({
                 ),
               ).values(),
             ];
+            const incomingCodeEnv = primed.provisionState?.codeEnvFiles ?? [];
+            const incomingTooLarge = primed.provisionState?.tooLargeCodeFiles ?? [];
+            const incomingTooLargeIds = new Set(incomingTooLarge.map((file) => file.file_id));
+            const refreshedAvailableIds = new Set([
+              ...incomingCodeEnv.map((file) => file.file_id),
+              ...(primed.tool_resources?.execute_code?.files ?? []).map((file) => file.file_id),
+            ]);
+            const retainedTooLarge = (state.tooLargeCodeFiles ?? []).filter(
+              (file) => !removed.has(file.file_id) && !refreshedAvailableIds.has(file.file_id),
+            );
+            const priorTooLargeIds = new Set(retainedTooLarge.map((file) => file.file_id));
+            const newTooLarge = incomingTooLarge.filter(
+              (file) => !priorTooLargeIds.has(file.file_id),
+            );
             state.codeEnvFiles = merge(
-              state.codeEnvFiles,
-              primed.provisionState?.codeEnvFiles ?? [],
+              state.codeEnvFiles.filter((file) => !incomingTooLargeIds.has(file.file_id)),
+              incomingCodeEnv,
             );
             state.vectorDBFiles = merge(
               state.vectorDBFiles,
               primed.provisionState?.vectorDBFiles ?? [],
             );
+            const mergedTooLarge = merge(retainedTooLarge, incomingTooLarge);
+            state.tooLargeCodeFiles = mergedTooLarge.length > 0 ? mergedTooLarge : undefined;
+            if (newTooLarge.length > 0 || context.pendingOversizedCodeFiles) {
+              const retainedPending = (context.pendingOversizedCodeFiles ?? []).filter(
+                (file) => !removed.has(file.file_id) && !refreshedAvailableIds.has(file.file_id),
+              );
+              const mergedPending = merge(retainedPending, newTooLarge);
+              context.pendingOversizedCodeFiles =
+                mergedPending.length > 0 ? mergedPending : undefined;
+            }
             context.provisionState = state;
           }
           const removedCodeIds = new Set(
@@ -350,6 +376,7 @@ export function createRunFileHost<TContext extends RunFileToolContext>({
           req,
           appConfig: req.config,
           agentId: actor.agentId,
+          uploadRegistry: provisioning.uploadRegistry,
           attachments: Promise.resolve(currentFiles),
           requestFileSet: new Set(currentFiles.map((file) => file.file_id)),
           tool_resources: source.agent.tool_resources,
@@ -446,14 +473,32 @@ export function createRunFileHost<TContext extends RunFileToolContext>({
         }
         /* A child sees only the files it was granted, so the producer's late uploads and
          * generated files stay with the context that holds them. */
+        const priorChildTooLargeIds = new Set(
+          (existingContext?.provisionState?.tooLargeCodeFiles ?? []).map((file) => file.file_id),
+        );
         const context: TContext = existingContext ?? {
           ...source,
           pendingProvisionedCodeFiles: undefined,
+          pendingOversizedCodeFiles: undefined,
           generatedFiles: undefined,
         };
         context.tool_resources = primed.tool_resources;
         context.provisionState = provisionState;
         context.codeExecutionContext = codeExecutionContext;
+        const newChildTooLarge = (primed.provisionState?.tooLargeCodeFiles ?? []).filter(
+          (file) => !priorChildTooLargeIds.has(file.file_id),
+        );
+        if (newChildTooLarge.length > 0 || context.pendingOversizedCodeFiles) {
+          const retainedPending = (context.pendingOversizedCodeFiles ?? []).filter((file) =>
+            admittedIds.has(file.file_id),
+          );
+          const mergedPending = [
+            ...new Map(
+              [...retainedPending, ...newChildTooLarge].map((file) => [file.file_id, file]),
+            ).values(),
+          ];
+          context.pendingOversizedCodeFiles = mergedPending.length > 0 ? mergedPending : undefined;
+        }
         if (context.pendingProvisionedCodeFiles) {
           const currentCodeIds = new Set(
             [

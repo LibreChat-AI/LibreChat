@@ -1206,6 +1206,10 @@ endpoints:
   #   codeApiUploadConcurrency: 3
   #   # (optional) Maximum total time spent waiting on Code API rate limits. Defaults to 20000 ms.
   #   codeApiMaxRetryWaitMs: 20000
+  #   # (optional) Milliseconds a file rejected by the Code API with HTTP 413 stays skipped on that route (0 disables caching). Defaults to 900000 ms (15 minutes).
+  #   codeApiTooLargeCacheTtlMs: 900000
+  #   # (optional) Maximum entries kept in the in-memory Code API HTTP 413 rejection cache. Defaults to 1024.
+  #   codeApiTooLargeCacheMaxEntries: 1024
   #   # (optional) How agent avatars stored on S3 are re-signed when agents are listed. Every key
   #   # is optional; the values shown are the defaults.
   #   avatarRefresh:

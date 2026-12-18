@@ -3352,6 +3352,7 @@ class AgentClient extends BaseClient {
         getToolFilesByIds: db.getToolFilesByIds,
         getCodeGeneratedFiles: db.getCodeGeneratedFiles,
         filterFilesByAgentAccess,
+        uploadRegistry: require('~/server/services/Files/Code/uploads').uploadRegistry,
         getRoleByName: db.getRoleByName,
       },
     );

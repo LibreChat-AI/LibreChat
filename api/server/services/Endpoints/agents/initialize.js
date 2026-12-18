@@ -162,6 +162,7 @@ const initializeClientWithProvider = async ({
     adoptLegacySearchEmbeddings: db.adoptLegacySearchEmbeddings,
     hasEntityEmbeddings,
     loadCodeApiKey,
+    uploadRegistry: getSkillToolDeps()?.uploadRegistry,
     updateFile: db.updateFile,
     getRoleByName: db.getRoleByName,
   };

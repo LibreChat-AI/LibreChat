@@ -18,7 +18,14 @@ import {
   getPersistedMcpDestination,
   planCodeSnapshotMounts,
 } from './destinations';
-import { appendCodeFileContextLine, getCodeFileContextLine, getCodeFileLocation } from './priming';
+import {
+  OVERSIZED_CODE_FILES_CONTEXT_KEY,
+  appendCodeFileContextLine,
+  formatOversizedCodeFilesNote,
+  getCodeFileContextLine,
+  getCodeFileLocation,
+  setOversizedCodeFilesContext,
+} from './priming';
 import { getCodeEnvUploadFilename } from './form';
 
 /** Shared file state used by prompt construction and lazy provisioning. */
@@ -29,6 +36,8 @@ export interface ProvisionToolContext {
   codeExecutionContext?: CodeExecutionRoute;
   /** Successful refs retained while another file in the same batch awaits retry. */
   pendingProvisionedCodeFiles?: CodeEnvFile[];
+  /** Files skipped with HTTP 413 whose notice has not yet been delivered to a code tool result. */
+  pendingOversizedCodeFiles?: TFile[];
   /** Files a tool produced earlier in this run, such as a generated image, possibly still
    *  being saved. The next code call queues them for upload with the agent's other inputs. */
   generatedFiles?: Array<Promise<TFile | null | undefined>>;
@@ -360,8 +369,22 @@ export function prepareQueuedCodeFileContext(
   useAdvertisedNames = false,
 ): void {
   const key = 'queued_code_files';
-  if (agent.dynamicToolContextMap) delete agent.dynamicToolContextMap[key];
+  if (agent.dynamicToolContextMap) {
+    delete agent.dynamicToolContextMap[key];
+    delete agent.dynamicToolContextMap[OVERSIZED_CODE_FILES_CONTEXT_KEY];
+  }
   if (agent.fileConsumers?.executeCode !== true || !agent.provisionState) return;
+  const described = agent.provisionState.describedFileIds;
+  const tooLarge = (agent.provisionState.tooLargeCodeFiles ?? []).filter(
+    (file) => !described?.has(file.file_id),
+  );
+  if (tooLarge.length > 0) {
+    agent.dynamicToolContextMap ??= {};
+    setOversizedCodeFilesContext(
+      agent.dynamicToolContextMap,
+      formatOversizedCodeFilesNote(tooLarge),
+    );
+  }
   const uploads = planCodeFileUploads({
     context: agent,
     contexts,
@@ -374,7 +397,6 @@ export function prepareQueuedCodeFileContext(
   );
   const location = getCodeFileLocation(agent.codeExecutionContext);
   let context = '';
-  const described = agent.provisionState.describedFileIds;
   for (const { file, destination } of uploads) {
     if (described?.has(file.file_id)) continue;
     context = appendCodeFileContextLine(
