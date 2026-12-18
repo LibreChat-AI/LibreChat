@@ -26,7 +26,8 @@ export interface Row {
   range: [number, number];
 }
 
-export type Verdict = 'yes' | 'no' | 'reported only';
+/** `faster` passes too: the whole range is below what the same build shows against itself. */
+export type Verdict = 'yes' | 'no' | 'faster' | 'reported only';
 
 const gap = (row: Row) => row.after.p50 - row.before.p50;
 
@@ -44,8 +45,8 @@ export function verdict(row: Row, calibration: Row[] = []): Verdict {
     return gap(row) <= RULE.floorMs ? 'yes' : 'no';
   }
   const [low, high] = row.range;
-  const overlaps = calibration
-    .filter(({ point }) => point === row.point)
-    .every((same) => low <= same.range[1] && high >= same.range[0]);
-  return row.change < RULE.share && overlaps ? 'yes' : 'no';
+  const same = calibration.find(({ point }) => point === row.point)?.range;
+  const slower = same !== undefined && low > same[1];
+  if (row.change >= RULE.share || slower) return 'no';
+  return same !== undefined && high < same[0] ? 'faster' : 'yes';
 }
