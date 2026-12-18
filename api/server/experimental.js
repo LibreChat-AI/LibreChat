@@ -38,6 +38,7 @@ const {
   applyCspNonce,
   createCspPolicy,
   shellCacheHeaders,
+  shellOpenerHeaders,
   escapeHtmlAttribute,
   ErrorController,
   QUERY_DEVTOOLS_HEADER,
@@ -691,9 +692,11 @@ if (cluster.isMaster) {
 
     const cspPolicy = createCspPolicy();
     const shellCache = shellCacheHeaders(cspPolicy != null);
+    const shellOpener = shellOpenerHeaders();
 
     const sendIndexHtml = (req, res) => {
       res.set(shellCache);
+      res.set(shellOpener);
       res.vary(QUERY_DEVTOOLS_HEADER);
 
       const lang = req.cookies.lang || req.headers['accept-language']?.split(',')[0] || 'en-US';

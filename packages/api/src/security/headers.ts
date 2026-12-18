@@ -162,6 +162,21 @@ export function buildSecurityHeaderOptions(
 }
 
 /**
+ * Cross-Origin-Opener-Policy for the SPA shell. Sign-in popups (Slack workspaces) are opened from
+ * the shell, and under `same-origin` its handle to a popup is severed once the popup reaches the
+ * provider, so `popup.closed` reads true while sign-in is still open. `same-origin-allow-popups`
+ * keeps the handle for popups the shell opens, while cross-origin windows that open the shell
+ * still get no handle to it. Empty when the baseline value already applies.
+ */
+export function shellOpenerHeaders(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+  const policy = buildSecurityHeaderOptions(env)?.crossOriginOpenerPolicy;
+  if (!policy || policy.policy !== 'same-origin') {
+    return {};
+  }
+  return { 'Cross-Origin-Opener-Policy': 'same-origin-allow-popups' };
+}
+
+/**
  * Creates the baseline security-header middleware, or `null` when the operator
  * disabled it via `SECURITY_HEADERS=false`.
  *

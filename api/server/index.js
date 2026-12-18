@@ -33,6 +33,7 @@ const {
   applyCspNonce,
   createCspPolicy,
   shellCacheHeaders,
+  shellOpenerHeaders,
   escapeHtmlAttribute,
   ErrorController,
   memoryDiagnostics,
@@ -450,9 +451,11 @@ const startServer = async () => {
 
   const cspPolicy = createCspPolicy();
   const shellCache = shellCacheHeaders(cspPolicy != null);
+  const shellOpener = shellOpenerHeaders();
 
   const sendIndexHtml = (req, res) => {
     res.set(shellCache);
+    res.set(shellOpener);
     res.vary(QUERY_DEVTOOLS_HEADER);
 
     const lang = req.cookies.lang || req.headers['accept-language']?.split(',')[0] || 'en-US';

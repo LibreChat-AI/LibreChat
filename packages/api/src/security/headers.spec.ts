@@ -3,7 +3,7 @@ import request from 'supertest';
 
 import type { Express } from 'express';
 
-import { buildSecurityHeaderOptions, createSecurityHeaders } from './headers';
+import { buildSecurityHeaderOptions, createSecurityHeaders, shellOpenerHeaders } from './headers';
 
 function appWith(env: NodeJS.ProcessEnv): Express {
   const app = express();
@@ -130,5 +130,32 @@ describe('createSecurityHeaders', () => {
     expect(response.headers['x-content-type-options']).toBeUndefined();
     expect(response.headers['x-frame-options']).toBeUndefined();
     expect(response.headers['strict-transport-security']).toBeUndefined();
+  });
+});
+
+describe('shellOpenerHeaders', () => {
+  function shellApp(env: NodeJS.ProcessEnv): Express {
+    const app = appWith(env);
+    const shellOpener = shellOpenerHeaders(env);
+    app.get('/c/new', (_req, res) => {
+      res.set(shellOpener);
+      res.type('html').send('<!doctype html>');
+    });
+    return app;
+  }
+
+  it('lets only the SPA shell keep handles to the popups it opens', async () => {
+    const app = shellApp({});
+    const shell = await request(app).get('/c/new');
+    const api = await request(app).get('/health');
+    expect(shell.headers['cross-origin-opener-policy']).toBe('same-origin-allow-popups');
+    expect(api.headers['cross-origin-opener-policy']).toBe('same-origin');
+
+    const custom = await request(shellApp({ CROSS_ORIGIN_OPENER_POLICY: 'unsafe-none' })).get(
+      '/c/new',
+    );
+    expect(custom.headers['cross-origin-opener-policy']).toBe('unsafe-none');
+    const off = await request(shellApp({ SECURITY_HEADERS: 'false' })).get('/c/new');
+    expect(off.headers['cross-origin-opener-policy']).toBeUndefined();
   });
 });

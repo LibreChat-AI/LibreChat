@@ -42,7 +42,12 @@ type ConnectionAttempt = {
   retryPopup?: Window;
   flowId?: string;
   cancelling: boolean;
+  stopWatch?: () => void;
 };
+
+const POPUP_POLL_MS = 500;
+/** A finished sign-in lands on a page that severs or closes the popup just before it settles. */
+const POPUP_CLOSED_GRACE_MS = 1000;
 
 /** Org installations and personal identity links deliberately have separate ownership. */
 export default function Workspaces() {
@@ -113,6 +118,7 @@ function OwnedWorkspaces({ principalKey }: { principalKey: string }) {
 
   const finish = () => {
     clearTimeout(deadline.current);
+    attempt.current?.stopWatch?.();
     attempt.current?.popup?.close();
     attempt.current?.retryPopup?.close();
     attempt.current = null;
@@ -121,6 +127,7 @@ function OwnedWorkspaces({ principalKey }: { principalKey: string }) {
 
   const retireAttempt = async (current: ConnectionAttempt) => {
     current.cancelling = true;
+    current.stopWatch?.();
     current.popup?.close();
     clearTimeout(deadline.current);
     setConnection('cancelling');
@@ -153,6 +160,7 @@ function OwnedWorkspaces({ principalKey }: { principalKey: string }) {
       const current = attempt.current;
       if (!current?.flowId || data.flowId !== current.flowId) return;
       clearTimeout(deadline.current);
+      current.stopWatch?.();
       current.flowId = undefined;
       current.popup?.close();
       if (data.outcome === 'failed') setConnection('failed');
@@ -168,6 +176,7 @@ function OwnedWorkspaces({ principalKey }: { principalKey: string }) {
       stopSettlements();
       const current = attempt.current;
       attempt.current = null;
+      current?.stopWatch?.();
       current?.popup?.close();
       current?.retryPopup?.close();
       if (current?.flowId)
@@ -175,8 +184,35 @@ function OwnedWorkspaces({ principalKey }: { principalKey: string }) {
     };
   }, [client, principalKey, refresh]);
 
+  /**
+   * A closed popup leaves the pending state without retiring the install: app.slack.com and some
+   * SSO pages send COOP same-origin, which makes a still-open popup read as closed. The settlement
+   * watch keeps the flow, so a sign-in finished there still lands.
+   */
+  const watchPopup = (current: ConnectionAttempt) => {
+    let grace: ReturnType<typeof setTimeout> | undefined;
+    const poll = setInterval(() => {
+      if (!current.popup?.closed) return;
+      clearInterval(poll);
+      grace = setTimeout(() => {
+        if (attempt.current !== current || !current.flowId || current.cancelling) return;
+        clearTimeout(deadline.current);
+        setConnection(null);
+      }, POPUP_CLOSED_GRACE_MS);
+    }, POPUP_POLL_MS);
+    current.stopWatch = () => {
+      clearInterval(poll);
+      clearTimeout(grace);
+    };
+  };
+
   const start = (workspaceId?: string, appId?: string, retry = false, retryPopup?: Window) => {
     if (!retry) connectionTrigger.current = document.activeElement as HTMLElement | null;
+    const previous = attempt.current;
+    previous?.stopWatch?.();
+    /* A closed popup's install stays open for a late settlement until another attempt replaces it. */
+    if (previous?.flowId)
+      void dataService.cancelSlackWorkspaceInstall(previous.flowId).catch(() => {});
     connect.reset();
     cancel.reset();
     setConnection('pending');
@@ -227,8 +263,9 @@ function OwnedWorkspaces({ principalKey }: { principalKey: string }) {
           void failAttempt(current);
           void refresh();
         }, result.expiresInSeconds * 1000);
-        // Do not poll popup.closed after navigating cross-origin: COOP same-origin severs the handle while OAuth is still open.
+        // The SPA shell sends COOP same-origin-allow-popups, so popup.closed stays readable on slack.com.
         if (current.popup) current.popup.location.href = result.url;
+        watchPopup(current);
       },
       () => {
         current.popup?.close();

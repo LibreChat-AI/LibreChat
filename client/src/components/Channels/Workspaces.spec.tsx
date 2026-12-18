@@ -781,7 +781,7 @@ test('owns the retry popup before awaiting retirement and closes it on unmount',
   expect(connect).toHaveBeenCalledTimes(1);
 });
 
-test('COOP-severed popup reporting closed after navigation does not cancel the pending install', async () => {
+test('a closed popup leaves the pending state and a late settlement still lands', async () => {
   const user = userEvent.setup();
   response.workspaces = [];
   await page();
@@ -789,17 +789,18 @@ test('COOP-severed popup reporting closed after navigation does not cancel the p
     await screen.findByRole('button', { name: /com_ui_slack_workspaces_connect(?:_another)?/ }),
   );
   await waitFor(() => expect(popup.location.href).not.toBe(''));
-  popup.closed = true;
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  expect(cancel).not.toHaveBeenCalled();
   expect(screen.getByText('com_ui_slack_workspaces_waiting')).toBeInTheDocument();
-  act(() => {
-    channels[0]?.onmessage?.({
-      data: { outcome: 'succeeded', flowId: 'this-flow' },
-    } as MessageEvent);
-  });
-  await waitFor(() =>
-    expect(screen.queryByText('com_ui_slack_workspaces_waiting')).not.toBeInTheDocument(),
+  popup.closed = true;
+  await waitFor(
+    () => expect(screen.queryByText('com_ui_slack_workspaces_waiting')).not.toBeInTheDocument(),
+    { timeout: 3000 },
   );
   expect(cancel).not.toHaveBeenCalled();
+  response = { ...response, workspaces: [{ ...workspace, teamName: 'Design' }] };
+  act(() =>
+    channels[0].onmessage?.(
+      new MessageEvent('message', { data: { flowId: 'this-flow', outcome: 'succeeded' } }),
+    ),
+  );
+  await screen.findByText('Design');
 });
