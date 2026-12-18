@@ -1639,8 +1639,9 @@ endpoints:
   #   # at the cost of shared accounting, and of letting a user learn from a cache
   #   # hit that someone else already sent a prompt they can guess.
   #   # promptCacheScope: user
-  #   # `prompt_cache_retention`. Omit for the provider's own in-memory lifetime;
-  #   # `24h` opts into extended retention and is billed for it.
+  #   # `prompt_cache_retention`. Omit to use the provider's default.
+  #   # `24h` requests up to 24 hours of retention on supported models
+  #   # without an additional cache-write charge.
   #   # promptCacheRetention: 24h
   # google:
   #   # (optional) List the Gemini chat models your server GOOGLE_KEY can access,
