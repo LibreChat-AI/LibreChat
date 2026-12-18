@@ -22,7 +22,10 @@ export const insightsFiltersAtom = atom<InsightsFilters>({
   scope: null,
 });
 
-export const periodDays: Record<InsightsPeriod, number> = { '24h': 1, '7d': 7, '30d': 30 };
+export const periodDays = { '24h': 1, '7d': 7, '30d': 30 } as const satisfies Record<
+  InsightsPeriod,
+  number
+>;
 
 const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 

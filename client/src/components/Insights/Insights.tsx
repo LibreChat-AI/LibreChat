@@ -5,8 +5,9 @@ import { useSearchParams } from 'react-router-dom';
 import { BarChart3, LockKeyhole } from 'lucide-react';
 import { Alert, Button, EmptyState, RetryableError, Skeleton } from '@librechat/client';
 import type { TInsightsParams, TInsightsResponse } from 'librechat-data-provider';
+import type { ReactNode } from 'react';
+import { useInsightsAccessQuery, useInsightsQuery, useGetStartupConfig } from '~/data-provider';
 import { insightsFiltersAtom, useApplyInsightsLink, useInsightsParams } from './state';
-import { useInsightsAccessQuery, useInsightsQuery } from '~/data-provider';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { PanelContent, PanelHeader } from '~/components/ui';
@@ -15,6 +16,7 @@ import { Agents, Endpoints, Models } from './Usage';
 import { Period, ScopePicker } from './Filters';
 import { cn, setDocumentTitle } from '~/utils';
 import Conversations from './Conversations';
+import Sections from './Items/Sections';
 import Activity from './Activity';
 import Quality from './Quality';
 import People from './People';
@@ -68,7 +70,9 @@ function Dashboard({
   locale,
   narrow,
   panel,
+  usage,
 }: {
+  usage: ReactNode;
   data: TInsightsResponse;
   params: TInsightsParams;
   locale: string;
@@ -96,6 +100,7 @@ function Dashboard({
           </div>
         ))}
       </div>
+      {usage}
       <People data={data} locale={locale} dense={panel} />
       {!panel && <Conversations key={JSON.stringify(params)} params={params} locale={locale} />}
     </div>
@@ -114,6 +119,7 @@ export default function Insights() {
   const { user } = useAuthContext();
   const { i18n } = useTranslation();
   const locale = i18n.resolvedLanguage ?? i18n.language ?? 'en';
+  const startup = useGetStartupConfig();
   const access = useInsightsAccessQuery(user?.id, { enabled: !!user });
   const scopes = access.data?.scopes ?? [];
   const params = useInsightsParams(scopes);
@@ -214,6 +220,15 @@ export default function Insights() {
     if (!data) {
       return null;
     }
+    const usage =
+      startup.data?.interface?.usageStats === true &&
+      data.scope === 'all' &&
+      params.scope === 'all' &&
+      scopes.includes('all') &&
+      !insights.isPreviousData &&
+      !insights.isError ? (
+        <Sections range={data.range} period={params.range} locale={locale} />
+      ) : null;
     /** Empty only when nothing happened in either window and nobody went quiet: a quiet
      *  period still has its comparison and the people who stopped. */
     const idle = (summary: TInsightsResponse['summary']) =>
@@ -222,11 +237,13 @@ export default function Insights() {
       return (
         <>
           {refreshError}
-          <EmptyState
-            icon={BarChart3}
-            title={localize('com_insights_empty_period')}
-            description={localize('com_insights_empty_period_detail')}
-          />
+          {usage ?? (
+            <EmptyState
+              icon={BarChart3}
+              title={localize('com_insights_empty_period')}
+              description={localize('com_insights_empty_period_detail')}
+            />
+          )}
         </>
       );
     }
@@ -240,7 +257,14 @@ export default function Insights() {
         )}
       >
         {refreshError}
-        <Dashboard data={data} params={params} locale={locale} narrow={narrow} panel={panel} />
+        <Dashboard
+          usage={usage}
+          data={data}
+          params={params}
+          locale={locale}
+          narrow={narrow}
+          panel={panel}
+        />
       </div>
     );
   };

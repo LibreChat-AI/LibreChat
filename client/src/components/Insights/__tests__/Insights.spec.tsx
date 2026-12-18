@@ -71,6 +71,7 @@ const granted = {
 const mockAccess = jest.fn((): Record<string, unknown> => granted);
 
 jest.mock('~/data-provider', () => ({
+  useGetStartupConfig: () => ({ data: {} }),
   useInsightsAccessQuery: () => mockAccess(),
   useInsightsQuery: (params: TInsightsParams) => mockInsightsQuery(params),
   useInsightsConversationsQuery: () => mockConversations(),
