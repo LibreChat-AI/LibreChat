@@ -672,8 +672,9 @@ interface:
 #   enabled: true
 #   maxAgeDays: 30   # Sign in again after this long, however often it is used
 #   idleDays: 7      # Sign in again after this long without a run
-#   # Which runs need it. `automations` covers schedules and event triggers. Adding `apiKeys`
-#   # stops every API key of a user who has not signed in this way.
+#   # Which runs need it. `automations` covers schedules and event triggers, including events
+#   # sent to /api/agents/v1/events with a user's API key. Adding `apiKeys` covers the other
+#   # Agents API calls, and stops them for every user who has not signed in this way.
 #   runs: ["channels", "automations"]
 
 # Two-factor credential lifetimes in seconds (positive integers).

@@ -33,7 +33,6 @@ export interface BackgroundSignInHostDependencies {
   getAppConfig(options: GetAppConfigOptions): Promise<AppConfig>;
   redirectUri: string;
   clientUrl: string;
-  serverUrl: string;
 }
 
 export interface BackgroundSignInHost extends BackgroundSignInHttp {
@@ -41,6 +40,8 @@ export interface BackgroundSignInHost extends BackgroundSignInHttp {
   require(run: BackgroundSignInRun, userId: string): Promise<void>;
   /** Whether the user must sign in first. Throws when that cannot be told right now. */
   isBlocked(run: BackgroundSignInRun, userId: string): Promise<boolean>;
+  /** Removes the sign-in of a user who may no longer start any of these runs. */
+  recheck(userId: string): Promise<void>;
   revoke(user: IUser, reason: BackgroundSignInRevocation): Promise<void>;
   revokeById(userId: string, reason: BackgroundSignInRevocation): Promise<void>;
 }
@@ -52,7 +53,6 @@ export function createBackgroundSignInHost({
   getAppConfig,
   redirectUri,
   clientUrl,
-  serverUrl,
 }: BackgroundSignInHostDependencies): BackgroundSignInHost {
   /** The operator's file only: an override must never turn on a credential store. */
   async function getSettings(): Promise<BackgroundSignInSettings> {
@@ -94,7 +94,6 @@ export function createBackgroundSignInHost({
     ...createBackgroundSignInHttp({
       signIn,
       clientUrl,
-      serverUrl,
       redirectUri,
       isBoundKey: async (keyId, userId) =>
         (await methods.getAgentApiKeyById(keyId, userId))?.binding != null,
@@ -108,6 +107,10 @@ export function createBackgroundSignInHost({
         if (error instanceof BackgroundSignInRequiredError) return true;
         throw error;
       }
+    },
+    async recheck(userId) {
+      const user = await getPrincipal(userId);
+      if (user?.provider === 'openid') await signIn.status(user);
     },
     revoke: async (user, reason) => {
       if (user.provider !== 'openid') return;

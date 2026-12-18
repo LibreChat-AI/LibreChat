@@ -325,6 +325,7 @@ export async function fireSchedule(
     // Re-check the owner's live schedule permission: a role that lost
     // SCHEDULES access after the schedule was created must stop firing.
     if (!(await deps.hasScheduleAccess(user))) {
+      await deps.onAccessLost?.(user);
       await methods.disableSchedule(schedule.id, 'permission_revoked', claimToken);
       await advance();
       return { fired: false, skipped: 'permission_revoked' as const };

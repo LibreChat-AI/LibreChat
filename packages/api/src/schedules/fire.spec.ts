@@ -1024,17 +1024,19 @@ describe('fireSchedule', () => {
     });
 
     it('does not mask a revoked schedule permission, which still disables', async () => {
+      const onAccessLost = jest.fn(async () => undefined);
       const { methods, calls } = makeMethods();
       const isTermsBlocked = jest.fn(async () => true);
 
       const result = await fireSchedule(
-        makeDeps(methods, { isTermsBlocked, hasScheduleAccess: async () => false }),
+        makeDeps(methods, { isTermsBlocked, onAccessLost, hasScheduleAccess: async () => false }),
         makeSchedule(),
         LIMITS,
         dueAt(),
       );
 
       expect(result.skipped).toBe('permission_revoked');
+      expect(onAccessLost).toHaveBeenCalledWith(OWNER);
       expect(calls.disable).toEqual(['permission_revoked']);
       expect(isTermsBlocked).not.toHaveBeenCalled();
     });

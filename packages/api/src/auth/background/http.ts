@@ -29,7 +29,6 @@ export interface BackgroundSignInHttpDependencies {
   /** Where the identity provider returns to: the ordinary OpenID callback. */
   redirectUri: string;
   clientUrl: string;
-  serverUrl: string;
   /** Whether a key belongs to an integration, such as a channel, rather than to its owner. */
   isBoundKey(keyId: string, userId: string): Promise<boolean>;
 }
@@ -73,11 +72,11 @@ export function toBackgroundSignInPrincipal(user: IUser): BackgroundSignInPrinci
 export function createBackgroundSignInHttp({
   signIn,
   clientUrl,
-  serverUrl,
   redirectUri,
   isBoundKey,
 }: BackgroundSignInHttpDependencies): BackgroundSignInHttp {
-  const cookie = { path: new URL(redirectUri).pathname };
+  /** Read per request: a deployment without OpenID need not have a usable address here. */
+  const cookieOptions = () => ({ path: new URL(redirectUri).pathname });
   /** Joined, not resolved, so an application served under a path keeps that path. */
   const clientBase = clientUrl.replace(/\/+$/, '');
 
@@ -127,7 +126,7 @@ export function createBackgroundSignInHttp({
       }
       const { url, flow, maxAgeMs } = await signIn.begin(user, body.data.returnTo);
       res.cookie(BACKGROUND_SIGN_IN_COOKIE, flow, {
-        ...cookie,
+        ...cookieOptions(),
         maxAge: maxAgeMs,
         httpOnly: true,
         sameSite: 'lax',
@@ -146,11 +145,14 @@ export function createBackgroundSignInHttp({
       const returnTo = await signIn.recognize(flow, state);
       if (returnTo == null) return next();
 
-      res.clearCookie(BACKGROUND_SIGN_IN_COOKIE, cookie);
+      res.clearCookie(BACKGROUND_SIGN_IN_COOKIE, cookieOptions());
       res.set('Cache-Control', 'no-store');
-      const target = new URL(`${clientBase}${returnTo}`);
+      const target = new URL(`${clientBase}${isReturnPath(returnTo) ? returnTo : '/'}`);
+      /** The registered address with the provider's answer, whatever path a proxy removed. */
+      const answer = new URL(redirectUri);
+      answer.search = new URL(req.originalUrl, NO_ORIGIN).search;
       try {
-        await signIn.complete(flow, new URL(req.originalUrl, serverUrl));
+        await signIn.complete(flow, answer);
         target.searchParams.set(BACKGROUND_SIGN_IN_RESULT_PARAM, 'connected');
       } catch (error) {
         logger.warn('[backgroundSignIn] Sign-in not stored', getSafeErrorMetadata(error));

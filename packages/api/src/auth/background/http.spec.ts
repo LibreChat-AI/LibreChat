@@ -43,7 +43,7 @@ function setup(identity: Identity = { user: owner() }) {
       maxAgeMs: 1000,
     })),
     recognize: jest.fn(async (): Promise<string | null> => '/c/new?x=1'),
-    complete: jest.fn(async () => undefined),
+    complete: jest.fn(async (_flow: string, _callback: URL) => undefined),
     resolve: jest.fn(),
     provide: jest.fn(
       async (): Promise<{ access_token: string } | null> => ({
@@ -59,7 +59,6 @@ function setup(identity: Identity = { user: owner() }) {
     isBoundKey,
     redirectUri,
     clientUrl: 'https://chat.example.test/base/',
-    serverUrl: 'https://chat.example.test',
   });
   const app = express();
   const as =
@@ -173,7 +172,22 @@ describe('the callback', () => {
       `https://chat.example.test/base/c/new?x=1&background_sign_in=${result}`,
     );
     expect(response.get('Set-Cookie')?.[0]).toMatch(/^background_sign_in=;/);
+    const [[, answer]] = signIn.complete.mock.calls;
+    expect(String(answer)).toBe(`${redirectUri}?code=c&state=s`);
   });
+
+  it.each(['@evil.test/x', '//evil.test/x', 'https://evil.test/x'])(
+    'never leaves the application for %s',
+    async (returnTo) => {
+      const { app, signIn } = setup({});
+      signIn.recognize.mockResolvedValue(returnTo);
+      const response = await request(app).get(callback).set('Cookie', 'background_sign_in=f');
+
+      expect(response.get('Location')).toBe(
+        'https://chat.example.test/base/?background_sign_in=connected',
+      );
+    },
+  );
 });
 
 describe('attaching the sign-in to a run', () => {

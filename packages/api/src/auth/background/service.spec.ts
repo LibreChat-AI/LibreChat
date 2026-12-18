@@ -203,6 +203,29 @@ describe('capturing a sign-in', () => {
     expect(provider.exchange).not.toHaveBeenCalled();
   });
 
+  it('does not open a flow the browser changed', async () => {
+    const { start, service } = setup();
+    const { flow, url } = await start();
+    const flipped = flow.replace(/^./, (digit) => (digit === '0' ? '1' : '0'));
+    const state = url.searchParams.get('state') ?? '';
+
+    expect(await service.recognize(flipped, state)).toBeNull();
+    expect(await service.recognize(flow.slice(0, flow.lastIndexOf('.')), state)).toBeNull();
+    await expect(service.complete(flipped, url)).rejects.toMatchObject({ code: 'flow_invalid' });
+  });
+
+  it('refuses a flow that lapsed while the provider answered', async () => {
+    const { start, service, provider, grant, advance, rows } = setup();
+    const { flow, url } = await start();
+    provider.exchange.mockImplementationOnce(async () => {
+      advance(11 * 60 * 1000);
+      return grant();
+    });
+
+    await expect(service.complete(flow, url)).rejects.toMatchObject({ code: 'flow_invalid' });
+    expect(await rows()).toEqual([]);
+  });
+
   it('refuses a flow that took too long', async () => {
     const { start, service, advance } = setup();
     const { flow, url } = await start();
@@ -357,6 +380,42 @@ describe('using a sign-in', () => {
     await expect(service.resolve(user)).rejects.toMatchObject(required('missing'));
   });
 
+  it('removes it when the user looks after losing the permission', async () => {
+    const { connect, service, user, isPermitted } = setup();
+    await connect();
+    isPermitted.mockResolvedValue(false);
+    expect(await service.status(user)).toEqual({ enabled: true, connected: false });
+    isPermitted.mockResolvedValue(true);
+
+    expect(await service.status(user)).toEqual({ enabled: true, connected: false });
+  });
+
+  it('never sends a token to a provider configured after it was issued', async () => {
+    const { connect, service, user, provider, advance, rows } = setup();
+    await connect();
+    advance(HOUR);
+    provider.issuer = () => 'https://other.example.test';
+
+    await expect(service.resolve(user)).rejects.toMatchObject(required('identity_mismatch'));
+    expect(provider.refresh).not.toHaveBeenCalled();
+    expect(await rows()).toEqual([]);
+  });
+
+  it.each([true, false])(
+    'removes one stored under an earlier issuer of the account (on: %s)',
+    async (enabled) => {
+      const { connect, service, user, settings, rows } = setup();
+      await connect();
+      settings.enabled = enabled;
+      await service.revoke({ ...user, openidIssuer: 'https://other.example.test' }, 'signed_out');
+
+      /** Only the marker that voids unfinished sign-ins may remain. */
+      expect(await rows()).toHaveLength(enabled ? 1 : 0);
+      settings.enabled = true;
+      await expect(service.resolve(user)).rejects.toMatchObject(required('missing'));
+    },
+  );
+
   it('refuses a record it cannot read, which a new sign-in replaces', async () => {
     const { connect, service, user, rows } = setup();
     await connect();
@@ -448,6 +507,26 @@ describe('refreshing', () => {
     store.findToken = findToken;
 
     expect(await service.resolve(user)).toMatchObject({ access_token: 'access-secret-1' });
+  });
+
+  it('saves the rotated token through a short store outage', async () => {
+    const { connect, service, user, store, provider, grant, advance } = setup();
+    await connect();
+    advance(HOUR);
+    const { replaceTokenIfCurrent } = store;
+    let failures = 2;
+    provider.refresh.mockImplementationOnce(async () => {
+      store.replaceTokenIfCurrent = async (...args) => {
+        if (failures-- > 0) throw new Error('connection lost');
+        return replaceTokenIfCurrent(...args);
+      };
+      return grant();
+    });
+
+    expect(await service.resolve(user)).toMatchObject({ access_token: 'access-secret-2' });
+    advance(HOUR);
+    await service.resolve(user);
+    expect(provider.refresh).toHaveBeenLastCalledWith('refresh-secret-2');
   });
 
   it('refuses a refreshed token that belongs to another account', async () => {

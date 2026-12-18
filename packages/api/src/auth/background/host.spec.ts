@@ -43,7 +43,6 @@ function setup(section?: AppConfig['backgroundSignIn']) {
     },
     redirectUri: 'https://chat.example.test/oauth/openid/callback',
     clientUrl: 'https://chat.example.test',
-    serverUrl: 'https://chat.example.test',
   });
   return { host, methods, getAppConfig };
 }
@@ -89,6 +88,23 @@ describe('createBackgroundSignInHost', () => {
     methods.isAgentTriggerPrincipalActive.mockResolvedValue(false);
 
     expect(await host.isBlocked('channels', 'user-1')).toBe(true);
+  });
+
+  it('turns on without a usable callback address while nobody signs in', async () => {
+    expect(() =>
+      createBackgroundSignInHost({
+        methods: setup().methods,
+        getAppConfig: async () => ({}) as AppConfig,
+        provider: {
+          issuer: () => undefined,
+          authorizationUrl: jest.fn(),
+          exchange: jest.fn(),
+          refresh: jest.fn(),
+        },
+        redirectUri: 'chat.example.test/oauth/openid/callback',
+        clientUrl: '',
+      }),
+    ).not.toThrow();
   });
 
   it('passes an outage on instead of answering', async () => {

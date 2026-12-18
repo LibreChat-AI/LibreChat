@@ -209,6 +209,8 @@ export interface SchedulesServiceDeps extends RunBalanceStore {
   ) => Promise<ScheduleProviderOwner | null>;
   /** Whether this user's account deletion has begun. Fail-closed (unknown == true). */
   isUserDeleting: (userId: string) => Promise<boolean>;
+  /** Told when a schedule stops because its owner lost the permission. */
+  onAccessLost?: (userId: string) => Promise<void>;
   /** Whether this user's stored sign-in must be renewed before a schedule may run for them. */
   isSignInRequired?: (userId: string) => Promise<boolean>;
   /** Shared durable trigger admission from the merged agent-trigger service. */
@@ -1013,6 +1015,7 @@ export function createSchedulesService(
     // The HTTP gate's own check, over this service's config reader, so a fire resolves the
     // owner's effective `modalAcceptance` exactly as their requests do.
     isTermsBlocked: createTermsBlockCheck({ getAppConfig: deps.getAppConfig }),
+    onAccessLost: async ({ id }) => deps.onAccessLost?.(id),
     isSignInRequired: async ({ id }) => (await deps.isSignInRequired?.(id)) === true,
     isGloballyDisabled: async () => {
       // Env first: an incident lever that must work even if the DB/config plane is the
