@@ -554,6 +554,17 @@ export async function runRemoteResponse(
         legacyPii,
         agents: modelBoundAgents,
       });
+
+      // Every agent's tools have loaded: a strict run refuses here, before its first byte. Neither
+      // refusal has read the skills of earlier turns, files or memories.
+      context.mcp = services.checkMCPLoad();
+      await scope.admitBalance({
+        user: principal.userId,
+        appConfig,
+        agent: primaryConfig,
+        prompt: [request.instructions, request.input],
+      });
+
       // Every skill the caller may see counts: the agent may have changed since an earlier turn.
       const earlierSkills = await services.primeSkills({
         payload: previousMessages,
@@ -604,15 +615,6 @@ export async function runRemoteResponse(
           });
         }),
       );
-
-      // Every agent's tools have loaded: a strict run refuses here, before its first byte.
-      context.mcp = services.checkMCPLoad();
-      await scope.admitBalance({
-        user: principal.userId,
-        appConfig,
-        agent: primaryConfig,
-        prompt: [request.instructions, request.input],
-      });
 
       // Determine if streaming is enabled (check both request and agent config)
       const parameters = primaryConfig.model_parameters;

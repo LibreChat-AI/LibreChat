@@ -1467,6 +1467,9 @@ describe('createResponse controller', () => {
       },
       mcp: [outcome],
     });
+    expect(api.primeInvokedSkillsForProfiles).not.toHaveBeenCalled();
+    expect(mockBuildAgentScopedContext).not.toHaveBeenCalled();
+    expect(mockBuildInlineMemoryContext).not.toHaveBeenCalled();
     expect(api.setupStreamingResponse).not.toHaveBeenCalled();
     expect(api.createRun).not.toHaveBeenCalled();
   });
@@ -1566,6 +1569,7 @@ describe('createResponse controller', () => {
         edges: [],
         memoryToolsRegistered: true,
       });
+      api.primeInvokedSkillsForProfiles.mockImplementationOnce(step('skills', {}));
       mockBuildAgentScopedContext.mockImplementationOnce(step('files', new Map()));
       mockBuildInlineMemoryContext.mockImplementationOnce(
         jest.requireActual('@librechat/api').buildInlineMemoryContext,
@@ -1586,6 +1590,7 @@ describe('createResponse controller', () => {
       const admit = require('~/server/services/Agents/balance').admit;
       const { getFormattedMemories } = require('~/models');
       for (const [mock, value] of [
+        [api.primeInvokedSkillsForProfiles, {}],
         [mockBuildAgentScopedContext, new Map()],
         [mockBuildInlineMemoryContext, ''],
         [mockApplyContextToAgent, undefined],
@@ -1598,15 +1603,23 @@ describe('createResponse controller', () => {
       api.setupStreamingResponse.mockReset();
     });
 
-    it('reads files and memories before it checks the balance and opens the stream', async () => {
+    it('checks the balance first and opens the stream only after files and memories have been read', async () => {
       mockApplyContextToAgent.mockImplementationOnce(step('instructions'));
 
       await createResponse(req, res);
 
-      expect(steps).toEqual(['files', 'memories', 'instructions', 'balance', 'stream', 'model']);
+      expect(steps).toEqual([
+        'balance',
+        'skills',
+        'files',
+        'memories',
+        'instructions',
+        'stream',
+        'model',
+      ]);
     });
 
-    it('has read files and memories when the balance refuses the run', async () => {
+    it('has read nothing when the balance refuses the run', async () => {
       const { AgentRunBalanceError } = jest.requireActual('@librechat/api');
       const refuse = () => {
         throw new AgentRunBalanceError();
@@ -1617,7 +1630,7 @@ describe('createResponse controller', () => {
 
       await createResponse(req, res);
 
-      expect(steps).toEqual(['files', 'memories', 'balance']);
+      expect(steps).toEqual(['balance']);
       expect(require('@librechat/api').sendResponsesErrorResponse.mock.calls[0][1]).toBe(429);
     });
 
@@ -1631,7 +1644,7 @@ describe('createResponse controller', () => {
 
       await createResponse(req, res);
 
-      expect(steps).toEqual(['files', 'memories', 'balance', 'stream', 'model']);
+      expect(steps).toEqual(['balance', 'skills', 'files', 'memories', 'stream', 'model']);
       expect(mockApplyContextToAgent).toHaveBeenCalledWith(
         expect.objectContaining({ sharedRunContext: '' }),
       );
@@ -1646,7 +1659,7 @@ describe('createResponse controller', () => {
 
       await createResponse(req, res);
 
-      expect(steps).toEqual(['files', 'memories', 'instructions']);
+      expect(steps).toEqual(['balance', 'skills', 'files', 'memories', 'instructions']);
       expect(require('@librechat/api').sendResponsesErrorResponse.mock.calls[0][1]).toBe(500);
     });
   });
@@ -1659,6 +1672,22 @@ describe('createResponse controller', () => {
     await createResponse(req, res);
 
     expect(require('@librechat/api').createRun).toHaveBeenCalled();
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it('releases the balance reservation when the context cannot be built', async () => {
+    const api = require('@librechat/api');
+    const release = jest.fn(async () => undefined);
+    require('~/server/services/Agents/balance').admit.mockResolvedValueOnce({
+      reservationId: 'hold',
+      release,
+    });
+    mockApplyContextToAgent.mockRejectedValueOnce(new Error('instructions unavailable'));
+
+    await createResponse(req, res);
+
+    expect(api.createRun).not.toHaveBeenCalled();
+    expect(api.sendResponsesErrorResponse.mock.calls[0][1]).toBe(500);
     expect(release).toHaveBeenCalledTimes(1);
   });
 
