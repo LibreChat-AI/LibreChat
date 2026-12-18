@@ -199,7 +199,6 @@ import { buildEffectiveToolApprovalPolicy } from '~/agents/hitl/allow';
 import { supportsQueuedCompaction } from '~/agents/queuedCompaction';
 import { prepareQueuedCodeFileContext } from '~/files/code/queued';
 import { getProviderConfig } from '~/endpoints/config/providers';
-import { processAssistantStream } from '~/protection/assistant';
 import { createSafeUser, createSafeAgent } from '~/utils/env';
 import { shareDeferredDefinitions } from '~/agents/deferral';
 import { buildToolApprovalHooks } from '~/agents/hitl/hooks';
@@ -2754,19 +2753,6 @@ function resolveRunTraceContext({
     provider: traceContext?.provider ?? primaryAgent?.provider,
     model: traceContext?.model ?? primaryAgent?.model_parameters?.model ?? primaryAgent?.model,
   };
-}
-
-export async function processAgentStream(
-  usage: AgentUsage | undefined,
-  ...args: Parameters<typeof processAssistantStream>
-): Promise<void> {
-  let failed = true;
-  try {
-    await processAssistantStream(...args);
-    failed = false;
-  } finally {
-    usage?.finish(failed);
-  }
 }
 
 export async function createRun({

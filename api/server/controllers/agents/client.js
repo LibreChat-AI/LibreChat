@@ -258,7 +258,8 @@ const {
   excludeAssistantPrefix,
   settleAssistantPrefix,
   assistantFailureNotice,
-  processAgentStream,
+  createRunLoop,
+  processAssistantStream,
   isTriggered,
   readEventBinding,
   readChatTurnState,
@@ -4642,7 +4643,7 @@ class AgentClient extends BaseClient {
         const activityHandlers =
           activityPhase?.handlers(offsetHandlers) ??
           (activityLabel ? createAssistantPhaseStampingHandlers(offsetHandlers) : offsetHandlers);
-        const createRunPromise = createRun({
+        const loopPromise = createRunLoop({
           agentUsage: this.options.agentUsage,
           sessionSpend,
           onSkillPrimed: this.options.onSkillPrimed,
@@ -4757,25 +4758,23 @@ class AgentClient extends BaseClient {
           sessionReads: this.options.sessionReads,
           sessionStart: this.options.sessionStart,
           sessionSend: this.options.sessionSend,
-        }).then((createdRun) => {
-          if (!createdRun) {
-            throw new Error('Failed to create run');
-          }
+        }).then((created) => {
           this.options.startupTelemetry?.mark('run_created');
-          return createdRun;
+          return created;
         });
 
-        const [createRunResult, checkpointPruneResult] = await Promise.allSettled([
-          createRunPromise,
+        const [loopResult, checkpointPruneResult] = await Promise.allSettled([
+          loopPromise,
           checkpointPrunePromise,
         ]);
-        if (createRunResult.status === 'rejected') {
-          throw createRunResult.reason;
+        if (loopResult.status === 'rejected') {
+          throw loopResult.reason;
         }
         if (checkpointPruneResult.status === 'rejected') {
           throw checkpointPruneResult.reason;
         }
-        run = createRunResult.value;
+        const loop = loopResult.value;
+        run = loop.run;
 
         this.run = run;
         if (this._resolveRun) {
@@ -4810,16 +4809,12 @@ class AgentClient extends BaseClient {
             this.eventActorContinuation === 'warm',
             () => run.graphRunnable.getState(config),
           );
-          await processAgentStream(
-            this.options.agentUsage,
-            run,
-            { messages: invocationMessages },
-            config,
-            {
+          await loop.execute((built) =>
+            processAssistantStream(built, { messages: invocationMessages }, config, {
               callbacks: {
                 [Callback.TOOL_ERROR]: logToolError,
               },
-            },
+            }),
           );
         } finally {
           reasoningLabel?.complete();
