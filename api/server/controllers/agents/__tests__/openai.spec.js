@@ -788,12 +788,12 @@ describe('OpenAIChatCompletionController', () => {
       }
     });
 
-    it('checks the balance and opens the stream before it reads files and memories', async () => {
+    it('opens the stream only after files and memories have been read', async () => {
       mockApplyContextToAgent.mockImplementationOnce(step('instructions'));
 
       await OpenAIChatCompletionController(req, res);
 
-      expect(steps).toEqual(['balance', 'stream', 'files', 'memories', 'instructions', 'model']);
+      expect(steps).toEqual(['balance', 'files', 'memories', 'instructions', 'stream', 'model']);
     });
 
     it('has read nothing when the balance refuses the run', async () => {
@@ -821,14 +821,14 @@ describe('OpenAIChatCompletionController', () => {
 
       await OpenAIChatCompletionController(req, res);
 
-      expect(steps).toEqual(['balance', 'stream', 'files', 'memories', 'model']);
+      expect(steps).toEqual(['balance', 'files', 'memories', 'stream', 'model']);
       expect(mockApplyContextToAgent).toHaveBeenCalledWith(
         expect.objectContaining({ sharedRunContext: '' }),
       );
       expect(res.status).not.toHaveBeenCalled();
     });
 
-    it('reports a context that cannot be built inside the open stream', async () => {
+    it('answers with a status when the context cannot be built', async () => {
       const fail = () => {
         throw new Error('instructions unavailable');
       };
@@ -836,9 +836,9 @@ describe('OpenAIChatCompletionController', () => {
 
       await OpenAIChatCompletionController(req, res);
 
-      expect(steps).toEqual(['balance', 'stream', 'files', 'memories', 'instructions']);
-      expect(res.status).not.toHaveBeenCalled();
-      expect(res.end).toHaveBeenCalled();
+      expect(steps).toEqual(['balance', 'files', 'memories', 'instructions']);
+      expect(res.status).toHaveBeenCalledWith(500);
+      expect(res.flushHeaders).not.toHaveBeenCalled();
     });
   });
 
