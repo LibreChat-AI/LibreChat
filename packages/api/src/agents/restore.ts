@@ -1,5 +1,6 @@
 import {
   Constants,
+  actionDelimiter,
   isActionTool,
   ResourceType,
   PermissionBits,
@@ -20,6 +21,7 @@ export type RestoredServerConfig = Pick<ParsedServerConfig, 'consumeOnly' | 'sou
 export interface AgentRestoreTarget {
   _id: { toString(): string };
   tools?: string[] | null;
+  actions?: string[] | null;
   mcpServerNames?: string[] | null;
   mcpServerGrants?: AgentMCPGrant[] | null;
   updatedAt?: Date;
@@ -48,6 +50,8 @@ export interface AuthorizeAgentRestoreParams {
   agent: AgentRestoreTarget;
   /** The snapshot's `tools`, unvalidated. */
   versionTools: unknown;
+  /** The snapshot's action references, used to recognize historical Action tool keys. */
+  versionActions?: unknown;
   authorizeTools: (request: RestoredToolsAuthorization) => Promise<string[]>;
   /** The requesting user's live effective permission bits per resource id. */
   getPermissions: (
@@ -77,6 +81,32 @@ export interface RestoredMCPServerNamesParams {
 
 const isMCPToolKey = (tool: unknown): tool is string =>
   typeof tool === 'string' && tool.includes(Constants.mcp_delimiter) && !isActionTool(tool);
+
+/** A saved Action domain may contain the MCP delimiter. Omit those ambiguous Action keys
+ * during restore so the restorer's server access cannot mint a grant on the shared agent.
+ */
+function excludeAmbiguousActionTools(tools: string[], actions: unknown): string[] {
+  if (!Array.isArray(actions)) return tools;
+  const domains = new Set<string>();
+  for (const action of actions) {
+    if (typeof action !== 'string') continue;
+    const separator = action.lastIndexOf(actionDelimiter);
+    if (separator < 0) continue;
+    const domain = action.slice(0, separator);
+    if (domain.includes(Constants.mcp_delimiter)) domains.add(domain);
+  }
+  if (!domains.size) return tools;
+
+  return tools.filter((tool) => {
+    if (!isMCPToolKey(tool)) return true;
+    let separator = tool.indexOf(actionDelimiter);
+    while (separator >= 0) {
+      if (domains.has(tool.slice(separator + actionDelimiter.length))) return false;
+      separator = tool.indexOf(actionDelimiter, separator + actionDelimiter.length);
+    }
+    return true;
+  });
+}
 
 /** Prior raw server names that some MCP tool in `tools` resolves to, via normalized aliases. */
 function matchPriorServerNames(
@@ -148,17 +178,21 @@ const canView = (permissions: Map<string, number>, id: ResourceId): boolean =>
 export async function authorizeAgentRestore({
   agent,
   versionTools,
+  versionActions,
   authorizeTools,
   getPermissions,
 }: AuthorizeAgentRestoreParams): Promise<AgentRestorePlan> {
   const plan: AgentRestorePlan = { expectedUpdatedAt: agent.updatedAt };
   const existingTools = agent.tools ?? [];
   const snapshotHasTools = Array.isArray(versionTools);
-  const restoredTools = snapshotHasTools
-    ? versionTools.filter((tool): tool is string => typeof tool === 'string')
-    : existingTools;
+  const restoredTools = excludeAmbiguousActionTools(
+    snapshotHasTools
+      ? versionTools.filter((tool): tool is string => typeof tool === 'string')
+      : existingTools,
+    Array.isArray(versionActions) ? versionActions : agent.actions,
+  );
   if (restoredTools.length === 0) {
-    return snapshotHasTools
+    return snapshotHasTools || restoredTools !== existingTools
       ? { ...plan, tools: [], mcpServerNames: [], mcpServerGrants: [] }
       : plan;
   }
