@@ -281,8 +281,12 @@ test.describe('model selector pinned agents', () => {
       });
       await search.fill('');
       await expect(viewerPage.locator('#endpoint-agents-menu')).toBeVisible({ timeout: 15_000 });
-      await viewerPage.keyboard.press('Escape');
-      await expect(viewerPage.locator('#endpoint-agents-menu')).toBeHidden({ timeout: 15_000 });
+      /* Clearing the search makes the pinned row active, and a truncated name opens its tooltip,
+       * which the first Escape dismisses before the next closes the menu. */
+      await expect(async () => {
+        await viewerPage.keyboard.press('Escape');
+        await expect(viewerPage.locator('#endpoint-agents-menu')).toBeHidden({ timeout: 1_000 });
+      }).toPass({ timeout: 15_000 });
 
       // Unpin from the Agents submenu and confirm the row disappears without a broken entry.
       const submenuAfter = await openAgentsSubmenu(viewerPage);

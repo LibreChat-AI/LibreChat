@@ -282,6 +282,8 @@ export type TConfigProps = {
   userKey: string;
   setUserKey: React.Dispatch<React.SetStateAction<string>>;
   endpoint: t.EModelEndpoint | string;
+  /** The dialog's Info hovercard, shown beside the first field's label. */
+  hint?: React.ReactNode;
 };
 
 export type TDialogProps = {

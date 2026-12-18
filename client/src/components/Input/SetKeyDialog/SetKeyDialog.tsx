@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import React, { useId, useRef, useState } from 'react';
+import { InfoIcon } from 'lucide-react';
 import { useForm, Controller, FormProvider } from 'react-hook-form';
 import { EModelEndpoint, alternateName } from 'librechat-data-provider';
 import {
@@ -6,21 +7,25 @@ import {
   useRevokeAllUserKeysMutation,
 } from 'librechat-data-provider/react-query';
 import {
-  Label,
   Button,
+  Popover,
   Spinner,
   OGDialog,
   Dropdown,
   OGDialogTitle,
   OGDialogHeader,
+  PopoverPortal,
   OGDialogFooter,
+  InfoHoverCard,
+  PopoverContent,
+  PopoverTrigger,
   OGDialogContent,
-  OGDialogDescription,
   useToastContext,
   OGDialogTrigger,
 } from '@librechat/client';
 import type { TDialogProps } from '~/common';
 import { useUserKey, useLocalize, useClockFormat } from '~/hooks';
+import HelpText, { hasHelpText } from './HelpText';
 import { NotificationSeverity } from '~/common';
 import { formatKeyExpiryLabel } from './utils';
 import InputWithLabel from './InputWithLabel';
@@ -29,7 +34,6 @@ import BedrockConfig from './BedrockConfig';
 import GoogleConfig from './GoogleConfig';
 import OpenAIConfig from './OpenAIConfig';
 import OtherConfig from './OtherConfig';
-import HelpText from './HelpText';
 
 const endpointComponents = {
   [EModelEndpoint.google]: GoogleConfig,
@@ -59,10 +63,12 @@ const EXPIRY = {
 
 const RevokeKeysButton = ({
   endpoint,
+  name,
   disabled,
   setDialogOpen,
 }: {
   endpoint: string;
+  name: string;
   disabled: boolean;
   setDialogOpen: (open: boolean) => void;
 }) => {
@@ -108,30 +114,20 @@ const RevokeKeysButton = ({
     <div className="flex items-center justify-between">
       <OGDialog open={open} onOpenChange={setOpen}>
         <OGDialogTrigger asChild>
-          <Button
-            variant="destructive-soft"
-            className="flex items-center justify-center duration-200"
-            onClick={() => setOpen(true)}
-            disabled={disabled}
-          >
-            {localize('com_ui_revoke')}
+          <Button variant="outline" onClick={() => setOpen(true)} disabled={disabled}>
+            {localize('com_ui_remove_key')}
           </Button>
         </OGDialogTrigger>
-        <OGDialogContent className="max-w-[28.125rem]">
+        <OGDialogContent className="w-11/12 max-w-md">
           <OGDialogHeader>
-            <OGDialogTitle>{localize('com_ui_revoke_key_endpoint', { 0: endpoint })}</OGDialogTitle>
+            <OGDialogTitle>{localize('com_ui_remove_key_title', { 0: name })}</OGDialogTitle>
           </OGDialogHeader>
-          <div className="py-4">
-            <Label className="text-start text-sm font-medium">
-              {localize('com_ui_revoke_key_confirm')}
-            </Label>
-          </div>
           <OGDialogFooter>
             <Button variant="outline" onClick={() => setOpen(false)}>
               {localize('com_ui_cancel')}
             </Button>
             <Button variant="destructive" onClick={onClick} disabled={isLoading}>
-              {isLoading ? <Spinner /> : localize('com_ui_revoke')}
+              {isLoading ? <Spinner /> : localize('com_ui_remove')}
             </Button>
           </OGDialogFooter>
         </OGDialogContent>
@@ -185,6 +181,8 @@ const SetKeyDialog = ({
   const { getExpiry, saveUserKey, isSaving } = useUserKey(endpoint);
   const { showToast } = useToastContext();
   const localize = useLocalize();
+  const expiresId = useId();
+  const contentRef = useRef<HTMLDivElement>(null);
 
   const expirationOptions = Object.values(EXPIRY);
   const configuredEndpoint = endpointType ?? endpoint;
@@ -380,83 +378,129 @@ const SetKeyDialog = ({
     currentExpiryLabel = formatKeyExpiryLabel(localize, expiryTime, hour12);
   }
 
+  const name = archiveLabel ?? alternateName[endpoint] ?? endpoint;
+  /** What used to sit around the fields, read on demand: the current key's expiry, the archive
+   *  note, how keys are kept, and the provider's own instructions. */
+  const notes = (
+    <>
+      {currentExpiryLabel && <p>{currentExpiryLabel}</p>}
+      {archiveLabel && <p>{localize('com_ui_archive_key_description')}</p>}
+      <p>{localize('com_ui_key_stored_encrypted')}</p>
+    </>
+  );
+  const infoLabel = localize('com_ui_more_info');
+  /* Provider instructions carry links, and a hovercard portals outside the dialog's focus trap
+   * where Tab cannot reach them, so those open in a popover, which takes focus with it. */
+  const hint = hasHelpText(endpoint) ? (
+    <Popover>
+      <PopoverTrigger asChild>
+        <Button variant="quiet" size="icon-inline" aria-label={infoLabel}>
+          <InfoIcon className="size-4" aria-hidden="true" />
+        </Button>
+      </PopoverTrigger>
+      <PopoverPortal>
+        <PopoverContent aria-label={infoLabel} className="w-80 max-w-[calc(100vw-2rem)]">
+          <div className="text-text-secondary space-y-2 p-3 text-sm leading-relaxed">
+            {notes}
+            <HelpText endpoint={endpoint} />
+          </div>
+        </PopoverContent>
+      </PopoverPortal>
+    </Popover>
+  ) : (
+    <InfoHoverCard icon="info" label={infoLabel} content={notes} />
+  );
+
   return (
     <OGDialog open={open} onOpenChange={onOpenChange}>
-      <OGDialogContent className="w-11/12 max-w-2xl">
+      <OGDialogContent
+        ref={contentRef}
+        className="w-11/12 max-w-md"
+        onOpenAutoFocus={(event) => {
+          /* The first focusable is the info trigger, which opens its card on focus: start in the
+           * first editable field instead, past a credentials upload's hidden file input. */
+          event.preventDefault();
+          const field = contentRef.current?.querySelector<HTMLElement>(
+            'input:not([type="file"]):not([type="hidden"]):not(:disabled), textarea:not(:disabled)',
+          );
+          (field ?? contentRef.current)?.focus();
+        }}
+      >
         <OGDialogHeader>
-          <OGDialogTitle>
-            {`${localize('com_endpoint_config_key_for')} ${archiveLabel ?? alternateName[endpoint] ?? endpoint}`}
-          </OGDialogTitle>
-          {archiveLabel && (
-            <OGDialogDescription>{localize('com_ui_archive_key_description')}</OGDialogDescription>
-          )}
+          <OGDialogTitle>{localize('com_ui_endpoint_key', { 0: name })}</OGDialogTitle>
         </OGDialogHeader>
-        <div className="grid w-full items-center gap-2 py-2">
-          {currentExpiryLabel && (
-            <small className="text-text-destructive">{currentExpiryLabel}</small>
-          )}
-          <Dropdown
-            label={`${localize('com_endpoint_config_new_key_expiration')}: `}
-            value={expiresAtLabel}
-            onChange={handleExpirationChange}
-            options={expirationOptions.map((option) => option.label)}
-            sizeClasses="w-[min(11.5625rem,90vw)]"
-            portal={false}
-          />
-          {archiveLabel ? (
-            <>
-              <Controller
-                name="apiKey"
-                control={methods.control}
-                render={({ field }) => (
-                  <InputWithLabel
-                    {...field}
-                    id="apiKey"
-                    label={localize('com_ui_api_key')}
-                    secret
-                  />
-                )}
-              />
-              {userProvideURL && (
+        <div className="flex w-full flex-col gap-4">
+          <div className="[&>*:first-child]:mt-0 [&>form>*:first-child]:mt-0">
+            {archiveLabel ? (
+              <>
                 <Controller
-                  name="baseURL"
+                  name="apiKey"
                   control={methods.control}
                   render={({ field }) => (
                     <InputWithLabel
                       {...field}
-                      id="baseURL"
-                      label={localize('com_ui_archive_base_url')}
+                      id="apiKey"
+                      label={localize('com_ui_api_key')}
+                      hint={hint}
+                      secret
                     />
                   )}
                 />
-              )}
-            </>
-          ) : (
-            <FormProvider {...methods}>
-              <EndpointComponent
-                userKey={userKey}
-                endpoint={endpoint}
-                setUserKey={setUserKey}
-                userProvideURL={userProvideURL}
-                userProvideAccessKeyId={userProvideAccessKeyId}
-                userProvideSecretAccessKey={userProvideSecretAccessKey}
-                userProvideSessionToken={userProvideSessionToken}
-                userProvideBearerToken={userProvideBearerToken}
-              />
-            </FormProvider>
-          )}
-          <HelpText endpoint={endpoint} />
+                {userProvideURL && (
+                  <Controller
+                    name="baseURL"
+                    control={methods.control}
+                    render={({ field }) => (
+                      <InputWithLabel
+                        {...field}
+                        id="baseURL"
+                        label={localize('com_ui_archive_base_url')}
+                      />
+                    )}
+                  />
+                )}
+              </>
+            ) : (
+              <FormProvider {...methods}>
+                <EndpointComponent
+                  userKey={userKey}
+                  endpoint={endpoint}
+                  setUserKey={setUserKey}
+                  hint={hint}
+                  userProvideURL={userProvideURL}
+                  userProvideAccessKeyId={userProvideAccessKeyId}
+                  userProvideSecretAccessKey={userProvideSecretAccessKey}
+                  userProvideSessionToken={userProvideSessionToken}
+                  userProvideBearerToken={userProvideBearerToken}
+                />
+              </FormProvider>
+            )}
+          </div>
+          <div className="flex items-center justify-between gap-3">
+            <span id={expiresId} className="text-text-primary text-sm">
+              {localize('com_ui_expires')}
+            </span>
+            <Dropdown
+              value={expiresAtLabel}
+              onChange={handleExpirationChange}
+              options={expirationOptions.map((option) => option.label)}
+              aria-labelledby={expiresId}
+              sizeClasses="w-[min(10.5rem,60vw)]"
+              portal={false}
+            />
+          </div>
         </div>
-        <OGDialogFooter>
+        <div className="flex items-center justify-between gap-3 pt-2">
           <RevokeKeysButton
             endpoint={endpoint}
+            name={name}
             disabled={!(expiryTime ?? '')}
             setDialogOpen={onOpenChange}
           />
           <Button variant="submit" onClick={submit} disabled={isSaving}>
-            {localize('com_ui_submit')}
+            {localize('com_ui_save')}
           </Button>
-        </OGDialogFooter>
+        </div>
       </OGDialogContent>
     </OGDialog>
   );

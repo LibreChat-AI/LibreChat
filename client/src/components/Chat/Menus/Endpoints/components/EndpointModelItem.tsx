@@ -1,7 +1,6 @@
 import React, { useMemo } from 'react';
 import { Pin, PinOff } from 'lucide';
-import { VisuallyHidden } from '@ariakit/react';
-import { CheckCircle2, EarthIcon } from 'lucide-react';
+import { EarthIcon } from 'lucide-react';
 import { isAgentsEndpoint } from 'librechat-data-provider';
 import { MorphIcon, useImageLoad } from '@librechat/client';
 import type { Endpoint } from '~/common';
@@ -11,8 +10,10 @@ import { useModelSelectorContext } from '../ModelSelectorContext';
 import OverflowTooltip from '~/components/ui/OverflowTooltip';
 import { CustomMenuItem as MenuItem } from '../CustomMenu';
 import useActiveItem from '../useActiveItem';
+import SelectedMark from './SelectedMark';
 import { getModelName } from '../utils';
 import { useLocalize } from '~/hooks';
+import keepPinFocus from './refocus';
 import { cn } from '~/utils';
 
 interface EndpointModelItemProps {
@@ -30,6 +31,10 @@ interface EndpointModelItemProps {
    */
   posInSet?: number;
   setSize?: number;
+  /** A quiet note after the name, such as the provider of a row in the picker's Pinned list. */
+  detail?: string;
+  /** Where every row is pinned, the pin shows on hover like an unpinned one, not on every row. */
+  quietPin?: boolean;
 }
 
 function EndpointModelItemComponent({
@@ -40,6 +45,8 @@ function EndpointModelItemComponent({
   onToggleFavorite,
   posInSet,
   setSize,
+  detail,
+  quietPin = false,
 }: EndpointModelItemProps) {
   const localize = useLocalize();
   const { handleSelectModel, selectedValues, endpointsConfig } = useModelSelectorContext();
@@ -56,12 +63,14 @@ function EndpointModelItemComponent({
   const avatarUrl = endpoint?.modelIcons?.[modelId ?? ''] || null;
   const modelName = getModelName(endpoint, modelId) ?? modelId;
 
-  const handleFavoriteClick = (e: React.MouseEvent) => {
+  const pinKey = `${endpoint.value}:${modelId}`;
+  const handleFavoriteClick = (e: React.MouseEvent<HTMLButtonElement>) => {
     e.stopPropagation();
     if (!modelId) {
       return;
     }
     onToggleFavorite(modelId);
+    keepPinFocus(e.currentTarget, pinKey);
   };
 
   const isAgent = isAgentsEndpoint(endpoint.value);
@@ -125,6 +134,7 @@ function EndpointModelItemComponent({
         <MenuItem
           ref={itemRef}
           onClick={() => handleSelectModel(endpoint, modelId ?? '')}
+          data-pin-key={pinKey}
           aria-selected={isSelected || undefined}
           aria-posinset={posInSet}
           aria-setsize={setSize}
@@ -142,6 +152,11 @@ function EndpointModelItemComponent({
             {isGlobal && (
               <EarthIcon className="text-surface-submit ms-1 size-4 shrink-0" aria-hidden="true" />
             )}
+            {detail && (
+              <span dir="auto" className="text-text-secondary shrink-0 truncate text-xs">
+                {detail}
+              </span>
+            )}
           </div>
           <button
             type="button"
@@ -150,7 +165,7 @@ function EndpointModelItemComponent({
             aria-label={isFavorite ? localize('com_ui_unpin') : localize('com_ui_pin')}
             className={cn(
               'hover:bg-surface-hover focus-visible:ring-ring-primary text-text-secondary rounded-md p-1 focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset',
-              isFavorite
+              isFavorite && !quietPin
                 ? 'visible'
                 : // Visible by default so it's tappable on touch (no hover to
                   // reveal it); only hidden-until-hover where no pointer is coarse,
@@ -164,12 +179,7 @@ function EndpointModelItemComponent({
             {/* Keyed so a recycled virtualized row swaps rather than morphs the pin. */}
             <MorphIcon key={modelId} icon={isFavorite ? PinOff : Pin} className="h-4 w-4" />
           </button>
-          {isSelected && (
-            <>
-              <CheckCircle2 className="text-text-primary size-4 shrink-0" aria-hidden="true" />
-              <VisuallyHidden>{localize('com_a11y_selected')}</VisuallyHidden>
-            </>
-          )}
+          {isSelected && <SelectedMark />}
         </MenuItem>
       }
     />
@@ -194,6 +204,8 @@ export function renderEndpointModels(
     isFavorite: (modelId: string) => boolean;
     onToggleFavorite: (modelId: string) => void;
   },
+  /** Declared positions for rows that share a listbox with a virtualized list. */
+  positions?: { offset: number; setSize: number },
 ) {
   if (!endpoint) {
     return null;
@@ -215,6 +227,8 @@ export function renderEndpointModels(
       isGlobal={globalByName.get(modelId) ?? false}
       isFavorite={isFavorite(modelId)}
       onToggleFavorite={onToggleFavorite}
+      posInSet={positions ? positions.offset + modelIndex + 1 : undefined}
+      setSize={positions?.setSize}
     />
   ));
 }
