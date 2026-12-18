@@ -71,8 +71,8 @@ const TRIES = 3;
  * are compared, but against the range of the build before, not one number.
  */
 const VARYING: Record<string, string> = {
-  'Redis srem': 'job sets are sometimes tidied twice in one turn',
-  'Redis hgetall': 'with that second tidying',
+  'Redis srem': 'differs when the active-jobs poll reads the job before its drain is recorded',
+  'Redis hgetall': 'with that poll',
   'MongoDB find agenttriggerdeliveries': 'the trigger poller, a timer, reads it too',
   'Redis get': 'an MCP cache refill, seen only in Redis',
   'Redis set': 'the same refill',
