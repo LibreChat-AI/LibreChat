@@ -172,7 +172,7 @@ export interface BranchInputs {
 }
 
 /** The learning state of a request, when its run gate was built. */
-export function getSkillLearningState(req?: ServerRequest): SkillLearningState | undefined {
+export function getSkillLearningState(req?: object): SkillLearningState | undefined {
   return req ? states.get(req) : undefined;
 }
 
