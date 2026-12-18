@@ -8,11 +8,10 @@ import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
  * contract. AsyncLocalStorage follows the detached executor's promise chain
  * and naturally isolates concurrent child tasks.
  */
-type Terminal = (failed: boolean) => void;
+export type DetachedLifetime = { finish?: (failed: boolean) => void };
 const detachedUsageStorage = new AsyncLocalStorage<{
   usage: UsageMetadata[];
-  agents?: Map<string, Terminal>;
-  active?: string;
+  lifetime?: DetachedLifetime;
 }>();
 
 export function runWithDetachedSubagentUsage<T>(
@@ -26,25 +25,17 @@ export function runWithDetachedSubagentUsage<T>(
       failed = false;
       return result;
     } finally {
-      const context = detachedUsageStorage.getStore();
-      if (context?.agents) {
-        for (const [invocation, finish] of context.agents) {
-          finish(failed && invocation === context.active);
-        }
-      }
+      detachedUsageStorage.getStore()?.lifetime?.finish?.(failed);
     }
   });
 }
 
-/** A background task can finish after the parent stream has already closed. */
-export function onDetachedAgentEnd(id: string, finish: Terminal): 'new' | 'updated' | undefined {
+/** Self-spawned children can inherit foreground callbacks. Only the async
+ * context identifies the task to which a model invocation belongs. */
+export function detachedLifetime(): DetachedLifetime | undefined {
   const context = detachedUsageStorage.getStore();
   if (!context) return;
-  context.agents ??= new Map();
-  const existing = context.agents.has(id);
-  context.active = id;
-  context.agents.set(id, finish);
-  return existing ? 'updated' : 'new';
+  return (context.lifetime ??= {});
 }
 
 /** Records one detached usage item and reports whether a task context owned it. */

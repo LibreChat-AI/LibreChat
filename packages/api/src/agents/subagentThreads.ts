@@ -1729,9 +1729,7 @@ export class SubagentThreadTaskStore extends InMemorySubagentTaskStore {
     }
 
     let started: SubagentTaskStartResult;
-    const releaseUsage = (request as HostSubagentTaskStartRequest).agentUsage?.hold(
-      childAgentId(request),
-    );
+    const releaseUsage = (request as HostSubagentTaskStartRequest).agentUsage?.hold();
     let executionStarted = false;
     let releaseContext: (() => void) | undefined;
     try {

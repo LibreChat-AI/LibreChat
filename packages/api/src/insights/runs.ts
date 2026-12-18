@@ -1,64 +1,78 @@
 import { isEphemeralAgentId, stripAgentIdSuffix } from 'librechat-data-provider';
 import type { EventHandler } from '@librechat/agents';
-import { onDetachedAgentEnd } from '~/agents/subagentTaskContext';
+import type { DetachedLifetime } from '~/agents/subagentTaskContext';
+import { detachedLifetime } from '~/agents/subagentTaskContext';
 
-type Execution = { failed: boolean };
+type Execution = { id: string; failed: boolean };
+type Graph = { attempts: Map<string, Execution>; active?: string };
 
-/** Provider retries, handoffs back to an earlier node, and parallel copies of
- * the same saved agent share one use. Never retain model inputs or outputs. */
+/** A user turn includes its detached descendants. Each graph settles its own
+ * attempts before the turn publishes a single result per saved agent. */
 export function createAgentUsage(record: (id: string, failed: boolean) => void) {
-  const started = new Map<string, Map<string, Execution>>();
+  const started = new Set<string>();
   const failures = new Set<string>();
-  const recorded = new Set<string>();
-  const detached = new Map<string, { pending: number; failed: boolean }>();
+  const foreground: Graph = { attempts: new Map() };
+  const detached = new WeakMap<DetachedLifetime, Graph>();
   let finished = false;
-  const dispatched = new Map<string | undefined, number>();
-  let last: string | undefined;
+  let published = false;
+  let pendingTasks = 0;
 
-  function commit(id: string) {
-    const tasks = detached.get(id);
-    if (
-      !finished ||
-      dispatched.has(undefined) ||
-      dispatched.has(id) ||
-      tasks?.pending ||
-      recorded.has(id)
-    )
-      return;
-    recorded.add(id);
-    record(id, failures.has(id) || tasks?.failed === true);
+  function settleGraph(graph: Graph, failed: boolean) {
+    let providerFailed = false;
+    for (const attempt of graph.attempts.values()) {
+      if (!attempt.failed) continue;
+      failures.add(attempt.id);
+      providerFailed = true;
+    }
+    // A provider error already names the failed invocation, even when a
+    // parallel sibling started later. Only unassigned graph failures (such
+    // as a failure after inference) belong to the active graph member.
+    if (failed && !providerFailed && graph.active) failures.add(graph.active);
   }
 
   function flush() {
-    if (!finished || dispatched.has(undefined)) return;
-    for (const id of started.keys()) commit(id);
-    for (const id of detached.keys()) commit(id);
+    if (!finished || pendingTasks || published) return;
+    published = true;
+    for (const id of started) record(id, failures.has(id));
+  }
+
+  function reserve(): () => void {
+    pendingTasks++;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      pendingTasks--;
+      flush();
+    };
+  }
+
+  function current(): Graph {
+    const lifetime = detachedLifetime();
+    if (!lifetime) return foreground;
+    const existing = detached.get(lifetime);
+    if (existing) return existing;
+    const graph: Graph = { attempts: new Map() };
+    detached.set(lifetime, graph);
+    const release = reserve();
+    lifetime.finish = (failed) => {
+      settleGraph(graph, failed);
+      release();
+    };
+    return graph;
   }
 
   return {
-    // Registration and thread preparation can outlive the parent. Until
-    // preparation ends we do not know which saved graph members will run.
-    hold(runtimeId?: string): () => void {
-      const id = runtimeId ? stripAgentIdSuffix(runtimeId) : undefined;
-      dispatched.set(id, (dispatched.get(id) ?? 0) + 1);
-      let released = false;
-      return () => {
-        if (released) return;
-        released = true;
-        const remaining = (dispatched.get(id) ?? 1) - 1;
-        if (remaining > 0) {
-          dispatched.set(id, remaining);
-          return;
-        }
-        dispatched.delete(id);
-        if (!id) flush();
-        else if (started.has(id) || detached.has(id)) commit(id);
-      };
+    // Even an ordinary child can introduce new descendants after the parent
+    // closes. Reserve the entire turn before asynchronous thread preparation.
+    hold(): () => void {
+      return reserve();
     },
     sdk(runtimeId: string): void {
       if (isEphemeralAgentId(runtimeId)) return;
-      last = stripAgentIdSuffix(runtimeId);
-      started.set(last, new Map());
+      const id = stripAgentIdSuffix(runtimeId);
+      started.add(id);
+      current().active = id;
     },
     children(next?: EventHandler): EventHandler {
       const members = new Map<string, string>();
@@ -70,7 +84,7 @@ export function createAgentUsage(record: (id: string, failed: boolean) => void) 
             if (phase === 'error' || phase === 'stop') {
               const id = stripAgentIdSuffix(members.get(subagentRunId) ?? subagentAgentId);
               members.delete(subagentRunId);
-              if (phase === 'error' && (started.has(id) || detached.has(id))) failures.add(id);
+              if (phase === 'error' && started.has(id)) failures.add(id);
             }
           }
           return next?.handle(event, data, metadata, graph);
@@ -99,32 +113,17 @@ export function createAgentUsage(record: (id: string, failed: boolean) => void) 
           _tags?: string[],
           metadata?: Record<string, unknown>,
         ): void {
-          if (metadata?.summarization === true || recorded.has(id)) return;
-          const execution = { failed: true };
+          if (metadata?.summarization === true || published) return;
+          const graph = current();
+          const execution = { id, failed: true };
+          started.add(id);
           pending.set(call, execution);
-          // A self-spawn can inherit the parent's callback. Only the task
-          // context identifies whether this call has a detached lifetime.
-          const invocation = JSON.stringify([runtimeId, parent]);
-          const task = onDetachedAgentEnd(invocation, (failed) => {
-            const tasks = detached.get(id)!;
-            tasks.pending--;
-            tasks.failed ||= failed || execution.failed;
-            commit(id);
-          });
-          if (task) {
-            if (task === 'new') {
-              const tasks = detached.get(id) ?? { pending: 0, failed: false };
-              tasks.pending++;
-              detached.set(id, tasks);
-            }
-            return;
-          }
-          // A retry replaces the previous model attempt for this invocation.
-          // Concurrent foreground children have distinct parent runs.
-          const invocations = started.get(id) ?? new Map<string, Execution>();
-          invocations.set(child ? invocation : runtimeId, execution);
-          started.set(id, invocations);
-          if (!child) last = id;
+          // Retries replace a previous attempt in this invocation. Parallel
+          // child copies have independent parents within the same graph.
+          const nested = child || graph !== foreground;
+          const invocation = nested ? JSON.stringify([runtimeId, parent]) : runtimeId;
+          graph.attempts.set(invocation, execution);
+          if (!child || graph !== foreground) graph.active = id;
         },
         handleLLMError(_error: unknown, call: string): void {
           settle(call, true);
@@ -137,12 +136,7 @@ export function createAgentUsage(record: (id: string, failed: boolean) => void) 
     finish(failed: boolean): void {
       if (finished) return;
       finished = true;
-      if (failed && last) failures.add(last);
-      for (const [id, invocations] of started) {
-        for (const execution of invocations.values()) {
-          if (execution.failed) failures.add(id);
-        }
-      }
+      settleGraph(foreground, failed);
       flush();
     },
   };

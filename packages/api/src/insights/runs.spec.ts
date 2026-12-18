@@ -140,7 +140,7 @@ it('waits for inherited self-spawns and assigns a detached handoff error to the 
 it('defers the result until a dispatched sibling has prepared and completed', async () => {
   const { usage, uses } = turn();
   const child = usage.callback('agent_waiting', true)!;
-  const release = usage.hold('agent_waiting');
+  const release = usage.hold();
   await runWithDetachedSubagentUsage([], async () => {
     child.handleChatModelStart({}, [], 'first');
     child.handleLLMEnd({}, 'first');
@@ -153,4 +153,41 @@ it('defers the result until a dispatched sibling has prepared and completed', as
   });
   release();
   expect(uses).toEqual([{ id: 'agent_waiting', failed: true }]);
+});
+
+it('keeps a successful parallel member successful when its sibling fails', () => {
+  const { usage, uses } = turn();
+  const first = usage.callback('agent_left', false)!;
+  const second = usage.callback('agent_right', false)!;
+  first.handleChatModelStart({}, [], 'left');
+  second.handleChatModelStart({}, [], 'right');
+  second.handleLLMEnd({}, 'right');
+  first.handleLLMError(new Error(), 'left');
+  usage.finish(true);
+  expect(uses).toEqual([
+    { id: 'agent_left', failed: true },
+    { id: 'agent_right', failed: false },
+  ]);
+});
+
+it('accounts for descendants that start after a successful foreground invocation', async () => {
+  const { usage, uses } = turn();
+  const child = usage.callback('agent_nested', true)!;
+  const release = usage.hold();
+  child.handleChatModelStart({}, [], 'foreground');
+  child.handleLLMEnd({}, 'foreground');
+  usage.finish(false);
+  expect(uses).toEqual([]);
+  await runWithDetachedSubagentUsage([], async () => {
+    const parent = usage.callback('agent_delegate', true)!;
+    parent.handleChatModelStart({}, [], 'first');
+    parent.handleLLMEnd({}, 'first');
+    child.handleChatModelStart({}, [], 'nested');
+    child.handleLLMError(new Error(), 'nested');
+  });
+  release();
+  expect(uses).toEqual([
+    { id: 'agent_nested', failed: true },
+    { id: 'agent_delegate', failed: false },
+  ]);
 });
