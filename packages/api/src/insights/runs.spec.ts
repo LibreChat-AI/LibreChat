@@ -66,3 +66,22 @@ it('counts a child tool failure after inference without failing the parent', () 
   usage.finish(false);
   expect(uses).toEqual([{ id: 'agent_child', failed: true }]);
 });
+
+it('waits for all detached copies of an agent before reporting the outcome', async () => {
+  const { usage, uses } = turn();
+  const child = usage.callback('agent_background', true)!;
+  const start = (id: string) => {
+    child.handleChatModelStart({}, [], id);
+    child.handleLLMEnd({}, id);
+  };
+  const first = runWithDetachedSubagentUsage([], async () => start('first'));
+  const second = runWithDetachedSubagentUsage([], async () => {
+    start('second');
+    await first;
+    expect(uses).toEqual([]);
+    throw new Error('later failure');
+  });
+  usage.finish(false);
+  await expect(second).rejects.toThrow('later failure');
+  expect(uses).toEqual([{ id: 'agent_background', failed: true }]);
+});

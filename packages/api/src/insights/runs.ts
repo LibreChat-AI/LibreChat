@@ -9,12 +9,15 @@ type Execution = { failed: boolean };
 export function createAgentUsage(record: (id: string, failed: boolean) => void) {
   const started = new Map<string, Execution>();
   const recorded = new Set<string>();
+  const detached = new Map<string, { pending: number; failed: boolean }>();
+  let finished = false;
   let last: string | undefined;
 
   function commit(id: string, failed: boolean) {
-    if (recorded.has(id)) return;
+    const tasks = detached.get(id);
+    if (!finished || tasks?.pending || recorded.has(id)) return;
     recorded.add(id);
-    record(id, failed);
+    record(id, failed || tasks?.failed === true);
   }
 
   return {
@@ -57,28 +60,42 @@ export function createAgentUsage(record: (id: string, failed: boolean) => void) 
           _params?: unknown,
           _tags?: string[],
           metadata?: Record<string, unknown>,
-        ) {
+        ): void {
           if (metadata?.summarization === true || recorded.has(id)) return;
           const execution = { failed: true };
           pending.set(call, execution);
-          if (child && onDetachedAgentEnd(id, (failed) => commit(id, failed || execution.failed))) {
-            return;
+          if (child) {
+            const tasks = detached.get(id) ?? { pending: 0, failed: false };
+            const task = onDetachedAgentEnd(id, (failed) => {
+              tasks.pending--;
+              tasks.failed ||= failed || execution.failed;
+              commit(id, started.get(id)?.failed === true);
+            });
+            if (task) {
+              if (task === 'new') tasks.pending++;
+              detached.set(id, tasks);
+              return;
+            }
           }
           started.set(id, execution);
           if (!child) last = id;
         },
-        handleLLMError(_error: unknown, call: string) {
+        handleLLMError(_error: unknown, call: string): void {
           settle(call, true);
         },
-        handleLLMEnd(_result: unknown, call: string) {
+        handleLLMEnd(_result: unknown, call: string): void {
           settle(call, false);
         },
       };
     },
-    finish(failed: boolean) {
+    finish(failed: boolean): void {
+      if (finished) return;
+      finished = true;
       for (const [id, execution] of started) {
-        commit(id, execution.failed || (failed && last === id));
+        execution.failed ||= failed && last === id;
+        commit(id, execution.failed);
       }
+      for (const id of detached.keys()) commit(id, false);
     },
   };
 }

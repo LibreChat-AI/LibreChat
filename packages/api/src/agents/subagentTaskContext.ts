@@ -34,12 +34,13 @@ export function runWithDetachedSubagentUsage<T>(
 }
 
 /** A background task can finish after the parent stream has already closed. */
-export function onDetachedAgentEnd(id: string, finish: Terminal): boolean {
+export function onDetachedAgentEnd(id: string, finish: Terminal): 'new' | 'updated' | undefined {
   const context = detachedUsageStorage.getStore();
-  if (!context) return false;
+  if (!context) return;
   context.agents ??= new Map();
+  const existing = context.agents.has(id);
   context.agents.set(id, finish);
-  return true;
+  return existing ? 'updated' : 'new';
 }
 
 /** Records one detached usage item and reports whether a task context owned it. */

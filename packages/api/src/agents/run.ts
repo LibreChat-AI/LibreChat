@@ -2759,7 +2759,7 @@ function resolveRunTraceContext({
 export async function processAgentStream(
   usage: AgentUsage | undefined,
   ...args: Parameters<typeof processAssistantStream>
-) {
+): Promise<void> {
   let failed = true;
   try {
     await processAssistantStream(...args);
