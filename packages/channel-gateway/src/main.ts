@@ -149,7 +149,7 @@ async function main(): Promise<void> {
     controller.signal.throwIfAborted();
     if (startSocket)
       connection = await startSocket().catch((error: unknown) => {
-        if (error instanceof GatewayStartupError || controller.signal.aborted) throw error;
+        if (controller.signal.aborted || startupFailure(error).reason !== 'unexpected') throw error;
         throw new GatewayStartupError('slack_socket_failed', 'Slack Socket Mode did not connect', [
           'SLACK_APP_TOKEN',
         ]);
