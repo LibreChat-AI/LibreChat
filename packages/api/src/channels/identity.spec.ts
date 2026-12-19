@@ -672,6 +672,46 @@ it.each(['revoked', 'erased', 'replaced', 'expired', 'permission', 'channel'])(
 );
 
 it(
+  'keeps a replacement ticket’s prompt when the previous confirmation loses its claim',
+  scoped(async () => {
+    const issue = async (eventId: string) => {
+      const issued = value(
+        await service.issue(identity, {
+          pendingPrompt: {
+            channelId: identity.channelId,
+            channelRevision: identity.channelRevision,
+            agentId: identity.agentId,
+            eventId,
+            externalChannelId: 'C01234567',
+            externalThreadKey: 'C01234567:1.0',
+            externalMessageKey: 'C01234567:1.0',
+            actor: {
+              teamId: identity.teamId,
+              appId: 'A1',
+              externalUserId: identity.externalUserId,
+            },
+            input: 'Check the schedule',
+          },
+        }),
+      );
+      return new URL(issued.url).hash.slice(1);
+    };
+    const first = await issue('EvFirst');
+    const preview = value(await service.preview(principal, first));
+    const accepted = value(await service.accept(principal, first, preview.revision));
+    let replacement = '';
+    const claim = dependencies.storage.claimChannelPendingPrompt;
+    dependencies.storage.claimChannelPendingPrompt = async (input) => {
+      value(await service.revoke(principal, input.linkId, input.revision));
+      replacement = await issue('EvReplacement');
+      return claim(input);
+    };
+    value(await service.confirm(identity, accepted.linkId, accepted.revision));
+    expect(value(await service.preview(principal, replacement)).hasPendingPrompt).toBe(true);
+  }),
+);
+
+it(
   'links once per workspace across channels, slides expiration without changing revision, and replays a held first prompt exactly once',
   scoped(async () => {
     await db.createAgentChannel({

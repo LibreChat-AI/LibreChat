@@ -647,7 +647,11 @@ export function createChannelIdentityService(deps: ChannelIdentityDependencies) 
           );
         }
       } else if (record.pendingPromptMeta) {
-        await deps.storage.clearChannelPendingPrompt(active.tenantId, active.linkId);
+        await deps.storage.clearChannelPendingPrompt(
+          active.tenantId,
+          active.linkId,
+          active.ticketHash,
+        );
       }
 
       return {
