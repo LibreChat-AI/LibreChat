@@ -8,7 +8,15 @@ export default {
     '/node_modules/(?!mongodb/|mdast-util-|micromark|decode-named-character-reference|devlop|longest-streak|unist-util-|zwitch|character-(?:entities|reference)|parse-entities|stringify-entities|is-(?:alphanumerical|alphabetical|decimal|hexadecimal)|ccount|markdown-table|escape-string-regexp)',
   ],
   transform: {
-    '\\.[cm]?[jt]sx?$': ['babel-jest', { plugins: ['@babel/plugin-transform-dynamic-import'] }],
+    '\\.[cm]?[jt]sx?$': [
+      'babel-jest',
+      {
+        plugins: [
+          '@babel/plugin-transform-modules-commonjs',
+          '@babel/plugin-transform-dynamic-import',
+        ],
+      },
+    ],
   },
   coverageReporters: ['text', 'cobertura'],
   testResultsProcessor: 'jest-junit',

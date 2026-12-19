@@ -39,7 +39,10 @@ export default {
     '\\.[cm]?[jt]sx?$': [
       'babel-jest',
       {
-        plugins: ['@babel/plugin-transform-dynamic-import'],
+        plugins: [
+          '@babel/plugin-transform-modules-commonjs',
+          '@babel/plugin-transform-dynamic-import',
+        ],
         presets: [
           ['@babel/preset-env', { targets: { node: 'current' } }],
           '@babel/preset-typescript',
