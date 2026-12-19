@@ -144,6 +144,7 @@ export * from './channelLink';
 export * from './types/channelFeedback';
 export * from './types/channelRuns';
 export * from './types/connections';
+export * from './types/integrations';
 export * from './types/subscriptions';
 export * from './types/watches';
 
