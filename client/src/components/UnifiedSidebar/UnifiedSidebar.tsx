@@ -93,7 +93,7 @@ function UnifiedSidebar({
   const separatorRef = useRef<HTMLDivElement>(null);
   const resizeCleanupRef = useRef<(() => void) | null>(null);
 
-  /** Defer enabling CSS width transitions until one animation frame after startup config
+  /** Defer enabling desktop transitions until one animation frame after startup config
    *  has settled so any late per-tenant/override layout update snaps once instead of
    *  animating across multiple layout-shift frames, while user toggles keep animating. */
   useEffect(() => {
@@ -140,10 +140,9 @@ function UnifiedSidebar({
   /** Keep the handle's announced range in the same baseline units as stored widths. */
   const resizeMax = (viewportWidth * 0.4) / remScale + labelWidth;
   const resizeMin = Math.min(EXPANDED_MIN + labelWidth, resizeMax);
-  const resizeNow = panelExpanded
-    ? Math.min(Math.max(sidebarWidth + labelWidth, resizeMin), resizeMax)
-    : railWidth;
-  const renderedWidth = pxToRem(panelExpanded ? sidebarWidth + labelWidth : railWidth);
+  const openWidth = Math.min(Math.max(sidebarWidth + labelWidth, resizeMin), resizeMax);
+  const resizeNow = panelExpanded ? openWidth : railWidth;
+  const renderedWidth = pxToRem(resizeNow);
   const renderedWidthRef = useRef(renderedWidth);
   renderedWidthRef.current = renderedWidth;
   const renderedResizeNowRef = useRef(Math.round(resizeNow));
@@ -228,8 +227,6 @@ function UnifiedSidebar({
       }
 
       document.body.style.userSelect = 'none';
-      /** A drag follows the pointer; the width tween is for toggles and keyboard steps. */
-      aside.style.transition = 'none';
       const initialWidth = sidebarWidth;
       const maxWidth = (window.innerWidth * 0.4) / remScale;
       /** The scaled minimum can exceed the viewport cap, so it yields to the cap. */
@@ -248,6 +245,7 @@ function UnifiedSidebar({
         );
         draftWidth = next;
         aside.style.width = pxToRem(next + labelWidth);
+        aside.style.setProperty('--sidebar-drag-width', pxToRem(next - COLLAPSED_WIDTH));
         handle.setAttribute('aria-valuenow', String(Math.round(next + labelWidth)));
       };
 
@@ -297,7 +295,7 @@ function UnifiedSidebar({
           pendingClientX = null;
         }
         document.body.style.userSelect = '';
-        aside.style.transition = '';
+        aside.style.removeProperty('--sidebar-drag-width');
         resizeCleanupRef.current = null;
         if (commit) {
           localStorage.setItem('side:width', String(Math.round(draftWidth)));
@@ -499,14 +497,11 @@ function UnifiedSidebar({
           data-sidebar-transition={
             prefersReducedMotion || !allowLayoutTransition || instantToggle ? 'none' : undefined
           }
-          className="relative flex h-full shrink-0 overflow-hidden motion-reduce:transition-none!"
+          className="relative flex h-full shrink-0"
           style={
             {
               width: renderedWidth,
-              minWidth: panelExpanded
-                ? `min(${pxToRem(EXPANDED_MIN + labelWidth)}, calc(40% + ${pxToRem(labelWidth)}))`
-                : pxToRem(railWidth),
-              maxWidth: panelExpanded ? `calc(40% + ${pxToRem(labelWidth)})` : pxToRem(railWidth),
+              '--sidebar-panel-width': pxToRem(openWidth - railWidth),
               '--sidebar-navigation-duration': `${TRANSITION_MS}ms`,
               '--sidebar-navigation-easing': EASING,
             } as CSSProperties

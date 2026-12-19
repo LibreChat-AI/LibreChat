@@ -43,7 +43,7 @@ function Sidebar({
 }) {
   return (
     <>
-      <div className="flex h-full w-full overflow-hidden">
+      <div className="flex h-full w-full">
         <ExpandedPanel
           links={links}
           expanded={expanded}
@@ -67,8 +67,8 @@ function Sidebar({
                *  the edge is drawn here. The panel and the content beside it now sit
                *  on the same surface, so the fill no longer separates them on its
                *  own and the boundary has to be a line in every theme. */
-              'border-border-light bg-surface-sidebar min-h-0 flex-1 overflow-hidden border-e',
-              expanded ? 'opacity-100' : 'pointer-events-none opacity-0',
+              'border-border-light bg-surface-sidebar min-h-0 shrink-0 overflow-hidden border-e',
+              !expanded && 'pointer-events-none z-10',
             )}
             aria-hidden={!expanded}
             inert={!expanded ? '' : undefined}
