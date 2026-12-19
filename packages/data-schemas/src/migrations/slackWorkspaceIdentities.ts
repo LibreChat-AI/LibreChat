@@ -313,8 +313,16 @@ export async function migrateSlackWorkspaceIdentities(
       continue;
     }
 
-    const activeRows = group.filter((row) => isActiveUnexpired(row, now));
-    const distinctActiveUserIds = new Set(activeRows.map((row) => row.userId!));
+    const activeLegacy = legacyRows.filter((row) => isActiveUnexpired(row, now));
+    const resolvedAppIds = await Promise.all(
+      activeLegacy.map((row) => resolveValidLegacyRowAppId(connection, tenantId, row)),
+    );
+    const validActiveLegacy = activeLegacy.filter((_, index) => resolvedAppIds[index] === appId);
+    const activeWorkspaceRows = workspaceRows.filter((row) => isActiveUnexpired(row, now));
+    const distinctActiveUserIds = new Set<string>([
+      ...activeWorkspaceRows.map((row) => row.userId!),
+      ...validActiveLegacy.map((row) => row.userId!),
+    ]);
 
     if (distinctActiveUserIds.size > 1) {
       result.revokedConflicts += 1;
@@ -339,12 +347,6 @@ export async function migrateSlackWorkspaceIdentities(
       result.skippedInvalid += legacyRows.length;
       continue;
     }
-
-    const activeLegacy = legacyRows.filter((row) => isActiveUnexpired(row, now));
-    const resolvedAppIds = await Promise.all(
-      activeLegacy.map((row) => resolveValidLegacyRowAppId(connection, tenantId, row)),
-    );
-    const validActiveLegacy = activeLegacy.filter((_, index) => resolvedAppIds[index] === appId);
 
     if (workspaceRows.length > 0) {
       const workspaceRow = workspaceRows[0];
