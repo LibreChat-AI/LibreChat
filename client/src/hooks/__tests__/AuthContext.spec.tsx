@@ -591,6 +591,31 @@ describe('AuthContextProvider — logout onSuccess/onError handling', () => {
     expect(mockEndPullRequestSession).not.toHaveBeenCalled();
   });
 
+  it('clears the bearer as soon as an in-app logout succeeds, before the debounced sign-out', () => {
+    jest.useFakeTimers();
+    const replaceSpy = jest.spyOn(window.location, 'replace').mockImplementation(() => {});
+    const { getByTestId } = renderProvider();
+    act(() => {
+      capturedAuthContext?.completeAuthentication('auth-token', { id: 'user-1' } as never);
+    });
+    mockSetTokenHeader.mockClear();
+
+    act(() => {
+      mockCapturedLogoutOptions.onSuccess({ message: 'Logout successful' });
+    });
+
+    expect(mockSetTokenHeader).toHaveBeenCalledTimes(1);
+    expect(mockSetTokenHeader).toHaveBeenCalledWith(undefined);
+    expect(getByTestId('consumer')).toHaveAttribute('data-authenticated', 'true');
+
+    act(() => {
+      jest.advanceTimersByTime(100);
+    });
+    expect(getByTestId('consumer')).toHaveAttribute('data-authenticated', 'false');
+    expect(replaceSpy).not.toHaveBeenCalled();
+    jest.useRealTimers();
+  });
+
   it('does not call window.location.replace when redirect is absent', async () => {
     const replaceSpy = jest.spyOn(window.location, 'replace').mockImplementation(() => {});
 
