@@ -369,7 +369,7 @@ export async function migrateSlackWorkspaceIdentities(
         if (maxExpiresAtMs > workspaceRow.expiresAtMs) {
           await identities.updateOne(
             { _id: workspaceRow._id as never, revision: workspaceRow.revision, state: 'active' },
-            { $set: { expiresAtMs: maxExpiresAtMs } },
+            { $max: { expiresAtMs: maxExpiresAtMs } },
           );
         }
         if (agreeingLegacy.length > 0) {
@@ -420,10 +420,10 @@ export async function migrateSlackWorkspaceIdentities(
             originChannelId: winner.identity.channelId,
             'identity.appId': appId,
             'identity.channelId': workspaceIdentityChannelId(teamId, appId),
-            expiresAtMs: maxExpiresAtMs,
             ...(bestHandle ? { actorHandle: bestHandle } : {}),
             ...(bestLabel != null ? { accountLabel: bestLabel } : {}),
           },
+          $max: { expiresAtMs: maxExpiresAtMs },
         },
       );
       if (updated.modifiedCount === 1 && redundantLegacy.length > 0) {
