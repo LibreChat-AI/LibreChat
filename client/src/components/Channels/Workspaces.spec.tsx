@@ -273,12 +273,15 @@ test('a saved app no workspace uses opens Edit app from Add workspace and can be
   await user.click(await screen.findByRole('button', { name: /com_ui_manage|com_ui_slack_setup/ }));
   await user.click(await screen.findByRole('button', { name: 'com_ui_slack_add_workspace' }));
   await user.click(await screen.findByRole('button', { name: 'com_ui_slack_edit_app_named' }));
-  await user.click(await screen.findByRole('button', { name: 'com_ui_slack_apps_remove' }));
-  const confirm = await screen.findByRole('alertdialog');
-  const action = within(confirm).getByRole('button', { name: 'com_ui_slack_apps_remove' });
-  await user.click(action);
-  expect(await within(confirm).findByText('com_ui_slack_apps_remove_in_use')).toBeInTheDocument();
-  await user.click(action);
+  const removeApp = async () => {
+    await user.click(await screen.findByRole('button', { name: 'com_ui_slack_apps_remove' }));
+    const confirm = await screen.findByRole('alertdialog');
+    await user.click(within(confirm).getByRole('button', { name: 'com_ui_slack_apps_remove' }));
+  };
+  await removeApp();
+  expect(await screen.findByText('com_ui_slack_apps_remove_in_use')).toBeInTheDocument();
+  await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
+  await removeApp();
   await waitFor(() => expect(remove).toHaveBeenLastCalledWith('A777', 'r7'));
   expect(
     await screen.findByRole('heading', { name: 'com_ui_slack_workspaces_title' }),

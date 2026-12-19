@@ -159,6 +159,11 @@ export default function App({
       ]);
       onRemoved();
     },
+    /* A refused removal closes the confirmation; the error shows in the view, and reopening
+       confirms the app as it is now. */
+    onError: (error) => {
+      if (isAxiosError(error) && error.response?.status === 409) setConfirm(null);
+    },
   });
 
   if (!app && !failed && (apps.isInitialLoading || hasNextPage)) return <Loading />;
@@ -274,6 +279,11 @@ export default function App({
         {save.isError && (
           <Alert variant="error">
             {localize(channelErrorLabel(save.error, 'com_ui_slack_apps_error'))}
+          </Alert>
+        )}
+        {remove.isError && confirm === null && (
+          <Alert variant="error">
+            {localize(channelErrorLabel(remove.error, 'com_ui_slack_apps_remove_error'))}
           </Alert>
         )}
         <div className="flex flex-wrap items-center justify-between gap-2">
