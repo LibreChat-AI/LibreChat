@@ -467,17 +467,6 @@ function statusError(status: number, hasCursor: boolean): TraceReadError {
   return new TraceReadError('upstream_error', `Langfuse responded with ${status}`);
 }
 
-/** Configuration problems already reported, so a per-request check cannot flood the log. */
-const reportedWarnings = new Set<string>();
-
-function warnOnce(key: string, message: string): void {
-  if (reportedWarnings.has(key)) {
-    return;
-  }
-  reportedWarnings.add(key);
-  logger.warn(message);
-}
-
 function isTimeout(error: unknown): boolean {
   return error instanceof Error && (error.name === 'TimeoutError' || error.name === 'AbortError');
 }
@@ -489,6 +478,17 @@ export function createLangfuseTraceReader({
   fetch: fetchImpl,
   now = Date.now,
 }: LangfuseTraceReaderDeps): TraceReader {
+  /** Configuration problems already reported by this reader, so per-request checks cannot flood the log. */
+  const reportedWarnings = new Set<string>();
+
+  function warnOnce(key: string, message: string): void {
+    if (reportedWarnings.has(key)) {
+      return;
+    }
+    reportedWarnings.add(key);
+    logger.warn(message);
+  }
+
   async function readableDestinations(appConfig?: AppConfig): Promise<LangfuseScoreDestination[]> {
     const destinations = await resolveDestinations(appConfig);
     if (destinations.length === 0) {
