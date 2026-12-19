@@ -213,6 +213,16 @@ describe('Slack workspace administration', () => {
       .send({ externalChannelId: 'C3', expectedRevision: assigned.body.revision })
       .expect(204);
     expect((await request.get(`/${workspaceId}/routes`).expect(200)).body.routes).toEqual([]);
+
+    // A DM route set from the agent's own settings can be reassigned and removed here too.
+    const dm = await request
+      .put(`/${workspaceId}/routes`)
+      .send({ externalChannelId: 'D9ABCDEF', channelId: 'binding-sales' })
+      .expect(200);
+    await request
+      .delete(`/${workspaceId}/routes`)
+      .send({ externalChannelId: 'D9ABCDEF', expectedRevision: dm.body.revision })
+      .expect(204);
   });
 
   it('asks for a reconnect when Slack refuses the channel scope', async () => {

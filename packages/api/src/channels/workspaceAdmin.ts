@@ -45,9 +45,10 @@ const identifier = z
   .min(1)
   .max(128)
   .regex(/^[\w-]+$/);
+/** Channel and group IDs from the picker, and `D` routes set from an agent's channel settings. */
 const externalChannelId = z
   .string()
-  .regex(/^[CG][A-Z0-9]+$/)
+  .regex(/^[CDG][A-Z0-9]+$/)
   .max(128);
 const channelQuery = z.object({ q: z.string().trim().max(200).optional() }).strict();
 const routeQuery = z
