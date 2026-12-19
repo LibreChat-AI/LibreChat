@@ -123,6 +123,7 @@ function fixture(messageAdapter?: boolean) {
         });
       if (path.endsWith('/stop-thread')) return json({ cancellationRequested: false });
       if (path.endsWith('/assistant/thread')) return json({ authorized: true });
+      if (path.endsWith('/review')) return new Response('{}', { status: 409 });
       throw new Error(`Unexpected fixture path ${path}`);
     },
   );
@@ -364,6 +365,51 @@ function parity(enabled: boolean | undefined) {
       expect(current.calls.at(-1)?.path).toBe('/api/channels/service/binding-a/assistant/thread');
     }
     expect(current.normalize).not.toHaveBeenCalled();
+  });
+  it('routes inline one-click tool approval buttons by runId', async () => {
+    const expiresAt = Date.now() + 60_000;
+    const interaction = {
+      type: 'block_actions',
+      team: { id: 'T1' },
+      api_app_id: 'A1',
+      user: { id: 'UACTOR' },
+      channel: { id: 'C1' },
+      actions: [
+        {
+          action_id: 'channel_native_approve_once',
+          value: JSON.stringify({
+            runId: 'run-1',
+            revision: 'r1',
+            actionId: 'act-1',
+            channelId: 'C1',
+            actorId: 'UACTOR',
+            expiresAt,
+            decision: 'approve',
+            scope: 'once',
+          }),
+        },
+      ],
+    };
+    const bytes = new URLSearchParams({ payload: JSON.stringify(interaction) }).toString();
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    const signature =
+      'v0=' +
+      createHmac('sha256', 'test-signature').update(`v0:${timestamp}:${bytes}`).digest('hex');
+    const reply = jest.spyOn(SlackClient.prototype, 'ephemeral').mockResolvedValue();
+    current.calls.length = 0;
+    const response = await fetch(base + '/slack/interactions/org.a/A1', {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'X-Slack-Signature': signature,
+        'X-Slack-Request-Timestamp': timestamp,
+      },
+      body: bytes,
+    });
+    expect(response.status).toBe(200);
+    expect(current.calls.some(({ path }) => path.endsWith('/resolve'))).toBe(true);
+    expect(current.calls.some(({ path }) => path.endsWith('/runs/run-1/review'))).toBe(true);
+    reply.mockRestore();
   });
   it.each([
     { user: 'UBOT' },
