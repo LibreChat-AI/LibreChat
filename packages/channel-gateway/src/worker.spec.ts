@@ -8,7 +8,7 @@ import type {
   ChannelRunView,
 } from 'librechat-data-provider';
 import type { ChannelBundle, Lease, Logger, ResponseGrant, ResponsePreparation } from './types';
-import { ChannelWorker, liveStatusText, progressText } from './worker';
+import { ChannelWorker, deriveThreadTitle, liveStatusText, progressText } from './worker';
 import { ChannelClient } from './client';
 import { makeSlackPlan } from './render';
 import { loadConfig } from './config';
@@ -48,7 +48,12 @@ function fixture() {
   });
   const bundle: ChannelBundle = {
     delivery: { maxDeliveryParts: 100 },
-    gateway: { version: 1, ...DEFAULT_CHANNEL_GATEWAY_POLICY, transport: 'socket_mode' },
+    gateway: {
+      version: 1,
+      ...DEFAULT_CHANNEL_GATEWAY_POLICY,
+      nativeSessions: false,
+      transport: 'socket_mode',
+    },
     channel: {
       channelId: config.CHANNEL_ID,
       tenantId: config.CHANNEL_TENANT_ID,
@@ -1956,4 +1961,70 @@ describe('streamed preview of the answer so far', () => {
     expect(calls(f, 'chat.delete').map((r) => r.body.get('ts'))).toContain('555.001');
     expect(f.state.state).toBe('delivered');
   }, 20_000);
+});
+
+describe('dynamic native session and Assistant thread titles', () => {
+  test('derives concise titles from first user prompt and falls back to agent name', () => {
+    expect(deriveThreadTitle('<@U12345> Summarize the Q4 launch blockers', 'Assistant')).toBe(
+      'Summarize the Q4 launch blockers',
+    );
+    expect(deriveThreadTitle('<@U12345>   ', 'Support')).toBe('Support conversation');
+    const longTitle = deriveThreadTitle(
+      'Please compare the database migration timings across staging and production clusters in detail',
+    )!;
+    expect([...longTitle].length).toBeLessThanOrEqual(60);
+    expect(longTitle.endsWith('…')).toBe(true);
+  });
+
+  test('sets dynamic assistant thread title on turn 1 in DM threads and skips setTitle on channel threads', async () => {
+    expect(DEFAULT_CHANNEL_GATEWAY_POLICY.nativeSessions).toBe(true);
+
+    const dm = fixture();
+    dm.bundle.gateway.nativeSessions = true;
+    dm.state.admission.externalChannelId = 'D1';
+    dm.state.admission.externalThreadKey = 'D1:123.456';
+    dm.state.admission.externalMessageKey = 'D1:123.457';
+    dm.state.admission.input = '<@BOT1> Check deployment health';
+    dm.grant.request.input = dm.state.admission.input;
+    dm.hooks.slack = async () => slackOK({ channel: 'D1', ts: '123.800' });
+    await dm.execute();
+    const setTitle = dm.slackRequests.filter((r) => r.method === 'assistant.threads.setTitle');
+    expect(setTitle).toHaveLength(1);
+    expect(setTitle[0].body.get('channel_id')).toBe('D1');
+    expect(setTitle[0].body.get('thread_ts')).toBe('123.456');
+    expect(setTitle[0].body.get('title')).toBe('Check deployment health');
+    const setStatus = dm.slackRequests.find((r) => r.method === 'agents.sessions.setStatus');
+    expect(setStatus?.body.get('title')).toBe('Check deployment health');
+
+    const channel = fixture();
+    channel.bundle.gateway.nativeSessions = true;
+    channel.state.admission.input = 'Check deployment health';
+    channel.grant.request.input = channel.state.admission.input;
+    await channel.execute();
+    expect(channel.slackRequests.filter((r) => r.method === 'assistant.threads.setTitle')).toEqual(
+      [],
+    );
+    expect(
+      channel.slackRequests
+        .find((r) => r.method === 'agents.sessions.setStatus')
+        ?.body.get('title'),
+    ).toBe('Check deployment health');
+
+    const followUp = fixture();
+    followUp.bundle.gateway.nativeSessions = true;
+    followUp.state.sequence = 2;
+    followUp.state.admission.externalChannelId = 'D1';
+    followUp.state.admission.externalThreadKey = 'D1:123.456';
+    followUp.state.admission.externalMessageKey = 'D1:123.458';
+    followUp.hooks.slack = async () => slackOK({ channel: 'D1', ts: '123.801' });
+    await followUp.execute();
+    expect(followUp.slackRequests.filter((r) => r.method === 'assistant.threads.setTitle')).toEqual(
+      [],
+    );
+    expect(
+      followUp.slackRequests
+        .filter((r) => r.method === 'agents.sessions.setStatus')
+        .every((r) => r.body.get('title') === null),
+    ).toBe(true);
+  });
 });

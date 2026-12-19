@@ -637,3 +637,34 @@ test('exposes only the approved trace-unavailable code for a409; other diagnosti
   });
   await expect(client.claim('worker')).rejects.toMatchObject({ status: 409, code: '' });
 });
+
+test('assistantThread accepts supplementary Unicode prompts up to 2000 code points and rejects longer ones', async () => {
+  const emojiMessage = '🚀'.repeat(1500);
+  const oversized = '🚀'.repeat(2001);
+  const transport = jest
+    .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
+    .mockResolvedValueOnce(
+      json({
+        authorized: true,
+        suggestedPrompts: [{ title: '🚀'.repeat(50), message: emojiMessage }],
+      }),
+    )
+    .mockResolvedValueOnce(
+      json({
+        authorized: true,
+        suggestedPrompts: [{ title: 'Too long', message: oversized }],
+      }),
+    );
+  const client = new ChannelClient(config, transport);
+  const event = {
+    kind: 'started' as const,
+    actor: run.admission.actor,
+    externalChannelId: 'D1',
+    externalThreadKey: 'D1:123.456',
+  };
+  await expect(client.assistantThread(event)).resolves.toMatchObject({
+    authorized: true,
+    suggestedPrompts: [{ title: '🚀'.repeat(50), message: emojiMessage }],
+  });
+  await expect(client.assistantThread(event)).rejects.toThrow();
+});

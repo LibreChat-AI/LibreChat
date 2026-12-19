@@ -16,6 +16,8 @@ import type {
   ChannelArtifact,
   ResponseReviewDecision,
   ResponseReviewDecisionReceipt,
+  SlackAssistantThreadEvent,
+  SlackAssistantThreadResult,
 } from 'librechat-data-provider';
 import type {
   ChannelBundle,
@@ -28,6 +30,27 @@ import type {
 } from './types';
 import type { GatewayConfig } from './config';
 import { ServiceClient, ServiceError, boundedBody } from './transport';
+
+const codePointBounded = (maxPoints: number) =>
+  z
+    .string()
+    .min(1)
+    .max(maxPoints * 2)
+    .refine((value) => [...value].length <= maxPoints);
+
+const assistantThreadResultSchema = z.object({
+  authorized: z.boolean(),
+  agentName: z.string().max(256).optional(),
+  suggestedPrompts: z
+    .array(
+      z.object({
+        title: codePointBounded(200),
+        message: codePointBounded(2000),
+      }),
+    )
+    .max(4)
+    .optional(),
+});
 
 const validId = (value: unknown): value is string =>
   typeof value === 'string' && /^[\w:.-]{1,256}$/.test(value);
@@ -296,6 +319,14 @@ export class ChannelClient extends ServiceClient {
       '/stop-thread',
       { actor, externalThreadKey, externalChannelId, eventAt },
       signal,
+    );
+  }
+  async assistantThread(
+    event: SlackAssistantThreadEvent,
+    signal?: AbortSignal,
+  ): Promise<SlackAssistantThreadResult> {
+    return assistantThreadResultSchema.parse(
+      await this.request<unknown>(`${this.root}/assistant/thread`, event, signal),
     );
   }
   identity<T extends ChannelLinkView | ChannelLinkTicket | null>(

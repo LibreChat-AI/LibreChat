@@ -503,6 +503,44 @@ describe('SlackClient', () => {
     ).rejects.toMatchObject({ outcome: 'unknown' });
     expect(transport).toHaveBeenCalledTimes(2);
   });
+
+  test('sends bounded assistant suggested prompts and thread titles', async () => {
+    const transport = jest
+      .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
+      .mockImplementation(async () => success({}));
+    const client = new SlackClient(config, undefined, transport);
+    await client.setSuggestedPrompts(token, {
+      channelId: 'D123',
+      threadTs: '123.456',
+      prompts: [
+        { title: 'One', message: 'One' },
+        { title: 'Two', message: 'Two' },
+        { title: 'Three', message: 'Three' },
+        { title: 'Four', message: 'Four' },
+        { title: 'Five', message: 'Five' },
+      ],
+    });
+    await client.setSuggestedPrompts(token, {
+      channelId: 'D123',
+      prompts: [{ title: 'Home', message: 'Home prompt' }],
+    });
+    await client.setThreadTitle(token, {
+      channelId: 'D123',
+      threadTs: '123.456',
+      title: 'Deployment status',
+    });
+    expect(transport).toHaveBeenCalledTimes(3);
+    const firstBody = new URLSearchParams(String(transport.mock.calls[0][1]?.body));
+    expect(String(transport.mock.calls[0][0])).toContain('assistant.threads.setSuggestedPrompts');
+    expect(firstBody.get('channel_id')).toBe('D123');
+    expect(firstBody.get('thread_ts')).toBe('123.456');
+    expect(JSON.parse(firstBody.get('prompts') ?? '[]')).toHaveLength(4);
+    const secondBody = new URLSearchParams(String(transport.mock.calls[1][1]?.body));
+    expect(secondBody.get('thread_ts')).toBeNull();
+    const thirdBody = new URLSearchParams(String(transport.mock.calls[2][1]?.body));
+    expect(String(transport.mock.calls[2][0])).toContain('assistant.threads.setTitle');
+    expect(thirdBody.get('title')).toBe('Deployment status');
+  });
 });
 
 describe('validSlackUploadURL', () => {

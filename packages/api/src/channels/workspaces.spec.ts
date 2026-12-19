@@ -992,7 +992,10 @@ describe('Slack workspace installation', () => {
         .expect(200);
       request.mockImplementationOnce(async () => {
         revoked = true;
-        return reply();
+        return reply({
+          ...grant,
+          scope: [...SLACK_CHANNEL_BOT_SCOPES, 'assistant:write'].join(','),
+        });
       });
       const result = await http(runtime)
         .get('/api/channels/workspaces/oauth/callback')

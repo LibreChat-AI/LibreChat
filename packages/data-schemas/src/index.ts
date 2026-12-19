@@ -54,6 +54,17 @@ export {
 export { createSlackWorkspaceStorage } from './methods/slackWorkspace';
 export { createSlackRouteStorage } from './methods/slackRoute';
 export { createSlackDispatchStorage } from './methods/slackDispatch';
+export {
+  createSlackAssistantContextStorage,
+  SLACK_ASSISTANT_CONTEXT_TTL_MS,
+} from './methods/slackAssistantContext';
+export type {
+  SlackAssistantContextStorage,
+  SlackAssistantContextKey,
+  SlackAssistantContextUpsert,
+  SlackAssistantContextUpsertResult,
+} from './methods/slackAssistantContext';
+export type { SlackAssistantContextRecord } from './models/slackAssistantContext';
 export type { SlackDispatchStorage } from './methods/slackDispatch';
 export type { SlackRouteStorage } from './methods/slackRoute';
 export type { SlackRouteRecord } from './models/slackRoute';

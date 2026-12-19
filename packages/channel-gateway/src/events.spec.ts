@@ -283,6 +283,68 @@ describe('Slack message normalization', () => {
       }),
     ).toBeNull();
   });
+  test('normalizes assistant thread started and context changed events including Enterprise Grid org team resolution', () => {
+    const orgEnvelope = parseEnvelope(
+      {
+        type: 'event_callback',
+        event_id: 'E-assist-1',
+        team_id: 'E999',
+        api_app_id: 'A1',
+        authorizations: [{ enterprise_id: 'E999', team_id: 'T1' }],
+        event: {
+          type: 'assistant_thread_started',
+          event_ts: '1793000001.000500',
+          assistant_thread: {
+            user_id: 'U1',
+            channel_id: 'D1',
+            thread_ts: '1793000001.000100',
+            context: { channel_id: 'C100', team_id: 'T1', enterprise_id: 'E999' },
+          },
+        },
+      },
+      bundle,
+    );
+    expect(normalizeEvent(orgEnvelope, bundle)).toEqual({
+      kind: 'assistant_thread',
+      action: 'started',
+      actor: { teamId: 'T1', appId: 'A1', externalUserId: 'U1' },
+      externalChannelId: 'D1',
+      externalThreadKey: 'D1:1793000001.000100',
+      threadTs: '1793000001.000100',
+      eventAtUs: 1793000001000500,
+      context: { channelId: 'C100', teamId: 'T1' },
+    });
+    expect(
+      normalize({
+        type: 'assistant_thread_context_changed',
+        event_ts: '1793000002.000100',
+        assistant_thread: {
+          user_id: 'U1',
+          channel_id: 'D1',
+          thread_ts: '1793000001.000100',
+          context: {},
+        },
+      }),
+    ).toEqual({
+      kind: 'assistant_thread',
+      action: 'context_changed',
+      actor: { teamId: 'T1', appId: 'A1', externalUserId: 'U1' },
+      externalChannelId: 'D1',
+      externalThreadKey: 'D1:1793000001.000100',
+      threadTs: '1793000001.000100',
+      eventAtUs: 1793000002000100,
+    });
+    expect(
+      normalize({
+        type: 'assistant_thread_started',
+        assistant_thread: {
+          user_id: 'B1',
+          channel_id: 'D1',
+          thread_ts: '1793000001.000100',
+        },
+      }),
+    ).toBeNull();
+  });
 });
 
 describe('Slack request authenticity', () => {
