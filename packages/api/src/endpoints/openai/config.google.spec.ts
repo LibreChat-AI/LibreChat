@@ -464,6 +464,42 @@ describe('getOpenAIConfig - Google Compatibility', () => {
       });
     });
 
+    describe('Code Execution Support via addParams', () => {
+      const apiKey = JSON.stringify({ GOOGLE_API_KEY: 'test-google-key' });
+      const endpoint = 'Gemini (Custom)';
+      const reverseProxyUrl = 'https://generativelanguage.googleapis.com/v1beta/openai';
+
+      it('should enable codeExecution tool when code_execution: true in addParams', () => {
+        const result = getOpenAIConfig(
+          apiKey,
+          {
+            modelOptions: { model: 'gemini-2.5-flash' },
+            customParams: { defaultParamsEndpoint: 'google' },
+            addParams: { code_execution: true },
+            reverseProxyUrl,
+          },
+          endpoint,
+        );
+
+        expect(result.tools).toEqual([{ codeExecution: {} }]);
+        expect(result.llmConfig.modelKwargs?.code_execution).toBeUndefined();
+      });
+
+      it('should filter out codeExecution when code_execution is only in modelOptions', () => {
+        const result = getOpenAIConfig(
+          apiKey,
+          {
+            modelOptions: { model: 'gemini-2.5-flash', code_execution: true },
+            customParams: { defaultParamsEndpoint: 'google' },
+            reverseProxyUrl,
+          },
+          endpoint,
+        );
+
+        expect(result.tools).toEqual([]);
+      });
+    });
+
     describe('defaultParams Support via customParams', () => {
       it('should apply defaultParams when fields are undefined', () => {
         const apiKey = JSON.stringify({ GOOGLE_API_KEY: 'test-google-key' });

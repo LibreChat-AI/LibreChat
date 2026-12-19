@@ -361,25 +361,25 @@ export function stripGeminiFlashBlockedParams<T extends Record<string, unknown> 
   return sanitized as T;
 }
 
-const urlContextModelRegex = /gemini-(\d+)(?:\.(\d+))?/i;
-const urlContextExcludedModalityRegex = /(?:^|-)(?:image|live|tts|audio)(?:-|$)/;
+const builtInToolModelRegex = /gemini-(\d+)(?:\.(\d+))?/i;
+const builtInToolExcludedModalityRegex = /(?:^|-)(?:image|live|tts|audio)(?:-|$)/;
 
 /**
- * The native URL Context tool is supported only on text Gemini 2.5+ and 3.x models
- * (https://ai.google.dev/gemini-api/docs/url-context#supported_models). Modality-specific
- * variants (image, live, TTS) do not accept it, mirroring the Google tool-combination exclusion.
- * Enabling it on an unsupported model returns a provider-side error, so we skip the tool there.
+ * The native URL Context and Code Execution tools are supported only on text Gemini 2.5+ and
+ * 3.x models (https://ai.google.dev/gemini-api/docs/url-context#supported_models). Modality-specific
+ * variants (image, live, TTS) do not accept them, mirroring the Google tool-combination exclusion.
+ * Enabling one on an unsupported model returns a provider-side error, so we skip the tool there.
  */
-function supportsUrlContext(model: string): boolean {
+function supportsBuiltInTools(model: string): boolean {
   const normalized = model.trim().toLowerCase();
   const modelId = normalized.split('/').pop() ?? normalized;
-  if (urlContextExcludedModalityRegex.test(modelId)) {
+  if (builtInToolExcludedModalityRegex.test(modelId)) {
     return false;
   }
   if (isGeminiHelium(modelId)) {
     return true;
   }
-  const match = urlContextModelRegex.exec(modelId);
+  const match = builtInToolModelRegex.exec(modelId);
   if (!match) {
     return false;
   }
@@ -629,6 +629,7 @@ export function getGoogleConfig(
   const {
     web_search,
     url_context,
+    code_execution,
     thinkingLevel,
     thinking = googleSettings.thinking.default,
     thinkingBudget = googleSettings.thinkingBudget.default,
@@ -642,6 +643,7 @@ export function getGoogleConfig(
 
   let enableWebSearch = web_search;
   let enableUrlContext = url_context;
+  let enableCodeExecution = code_execution;
 
   const llmConfig = removeNullishValues(
     {
@@ -778,6 +780,13 @@ export function getGoogleConfig(
         continue;
       }
 
+      if (key === 'code_execution') {
+        if (enableCodeExecution === undefined && typeof value === 'boolean') {
+          enableCodeExecution = value;
+        }
+        continue;
+      }
+
       if (knownGoogleParams.has(key)) {
         /** Route known Google params to llmConfig only if undefined */
         applyDefaultParams(llmConfig as Record<string, unknown>, { [key]: value });
@@ -808,6 +817,13 @@ export function getGoogleConfig(
         continue;
       }
 
+      if (key === 'code_execution') {
+        if (typeof value === 'boolean') {
+          enableCodeExecution = value;
+        }
+        continue;
+      }
+
       if (knownGoogleParams.has(key)) {
         /** Route known Google params to llmConfig */
         (llmConfig as Record<string, unknown>)[key] = value;
@@ -829,6 +845,11 @@ export function getGoogleConfig(
 
       if (param === 'url_context') {
         enableUrlContext = false;
+        return;
+      }
+
+      if (param === 'code_execution') {
+        enableCodeExecution = false;
         return;
       }
 
@@ -900,13 +921,23 @@ export function getGoogleConfig(
     tools.push({ googleSearch: {} });
   }
 
+  const toolModel = ((llmConfig as { model?: string }).model || modelName) ?? '';
   if (enableUrlContext) {
-    const urlContextModel = ((llmConfig as { model?: string }).model || modelName) ?? '';
-    if (supportsUrlContext(urlContextModel)) {
+    if (supportsBuiltInTools(toolModel)) {
       tools.push({ urlContext: {} });
     } else {
       logger.debug(
-        `[getGoogleConfig] url_context enabled but model "${urlContextModel}" does not support the URL Context tool (Gemini 2.5+ only); skipping.`,
+        `[getGoogleConfig] url_context enabled but model "${toolModel}" does not support the URL Context tool (Gemini 2.5+ only); skipping.`,
+      );
+    }
+  }
+
+  if (enableCodeExecution) {
+    if (supportsBuiltInTools(toolModel)) {
+      tools.push({ codeExecution: {} });
+    } else {
+      logger.debug(
+        `[getGoogleConfig] code_execution enabled but model "${toolModel}" does not support the Code Execution tool (Gemini 2.5+ only); skipping.`,
       );
     }
   }

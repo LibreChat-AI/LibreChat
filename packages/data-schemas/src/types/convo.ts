@@ -399,6 +399,7 @@ export interface IConversation extends Document {
   useResponsesApi?: boolean;
   web_search?: boolean;
   url_context?: boolean;
+  code_execution?: boolean;
   disableStreaming?: boolean;
   fileTokenLimit?: number;
   // Additional fields
