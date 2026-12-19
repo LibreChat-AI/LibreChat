@@ -48,6 +48,7 @@ jest.mock('~/hooks/Nav/useDrawerViewport', () => ({ __esModule: true, default: (
 jest.mock('~/components/Chat/Menus/OpenSidebar', () => ({ __esModule: true, default: () => null }));
 
 jest.mock('~/data-provider', () => ({
+  useGetStartupConfig: () => ({ data: undefined }),
   useGetSkillQuery: () => ({
     data: mockSkill,
     isLoading: false,
