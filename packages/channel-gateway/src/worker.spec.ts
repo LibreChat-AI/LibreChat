@@ -2702,4 +2702,192 @@ describe('dynamic native session and Assistant thread titles', () => {
     const noScopePrepare = noScope.requests.find((r) => r.path.endsWith('/response/prepare'));
     expect((noScopePrepare?.body as { threadContext?: string })?.threadContext).toBeUndefined();
   });
+
+  test('stages admitted Slack files after claim, skips oversized/missing-scope files with actor-private notice, and derives filename titles', async () => {
+    expect(
+      deriveThreadTitle('', 'Support', [
+        {
+          externalFileId: 'F1',
+          filename: 'q4-metrics.csv',
+          mediaType: 'text/csv',
+          bytes: 120,
+          downloadUrl: 'https://files.slack.com/files-pri/T1-F1/q4-metrics.csv',
+        },
+      ]),
+    ).toBe('q4-metrics.csv');
+
+    const f = fixture();
+    f.state.state = 'queued';
+    f.state.admission.input = 'Compare these files';
+    f.state.admission.files = [
+      {
+        externalFileId: 'F1',
+        filename: 'chart.png',
+        mediaType: 'image/png',
+        bytes: 4,
+        downloadUrl: 'https://files.slack.com/files-pri/T1-F1/chart.png',
+      },
+      {
+        externalFileId: 'F2',
+        filename: 'huge.pdf',
+        mediaType: 'application/pdf',
+        bytes: 15 * 1024 * 1024,
+        downloadUrl: 'https://files.slack.com/files-pri/T1-F2/huge.pdf',
+      },
+    ];
+    f.state.admission.overflowFiles = 1;
+    const staged: Array<{ kind: 'upload' | 'skip'; fileId: string; reason?: string }> = [];
+    const originalClientTransport = (f.worker as unknown as { client: { transport: typeof fetch } })
+      .client.transport;
+    const originalSlackTransport = (f.worker as unknown as { slack: { transport: typeof fetch } })
+      .slack.transport;
+    (f.worker as unknown as { slack: { transport: typeof fetch } }).slack.transport = async (
+      input,
+      init,
+    ) => {
+      if (String(input) === 'https://files.slack.com/files-pri/T1-F1/chart.png') {
+        return new Response(new Uint8Array([1, 2, 3, 4]), {
+          status: 200,
+          headers: { 'content-type': 'image/png' },
+        });
+      }
+      return originalSlackTransport(input, init);
+    };
+    (f.worker as unknown as { client: { transport: typeof fetch } }).client.transport = async (
+      input,
+      init,
+    ) => {
+      const url = String(input);
+      if (url.endsWith('/files')) {
+        const fileId = new Headers(init?.headers).get('x-channel-external-file-id') ?? '';
+        staged.push({ kind: 'upload', fileId });
+        const prev = f.state.inboundFiles ?? { ingested: [], skipped: [] };
+        f.state.inboundFiles = {
+          ingested: [
+            ...prev.ingested,
+            {
+              externalFileId: fileId,
+              filename: 'chart.png',
+              mediaType: 'image/png',
+              bytes: 4,
+              kind: 'image',
+              fileId: 'lc-img-1',
+            },
+          ],
+          skipped: prev.skipped,
+        };
+        return json({ status: 'ingested', file: f.state.inboundFiles.ingested[0], run: f.state });
+      }
+      if (url.endsWith('/files/skip')) {
+        const body = JSON.parse(String(init?.body)) as { externalFileId: string; reason: string };
+        staged.push({ kind: 'skip', fileId: body.externalFileId, reason: body.reason });
+        const prev = f.state.inboundFiles ?? { ingested: [], skipped: [] };
+        f.state.inboundFiles = {
+          ingested: prev.ingested,
+          skipped: [
+            ...prev.skipped,
+            {
+              externalFileId: body.externalFileId,
+              filename: 'huge.pdf',
+              reason: body.reason as 'too_large',
+            },
+          ],
+        };
+        return json({ status: 'skipped', skipped: f.state.inboundFiles.skipped[0], run: f.state });
+      }
+      return originalClientTransport(input, init);
+    };
+    f.grant.request.input = [
+      {
+        type: 'message',
+        role: 'user',
+        content: [
+          { type: 'input_text', text: 'Compare these files' },
+          { type: 'input_image', file_id: 'lc-img-1' },
+        ],
+      },
+    ];
+
+    await f.execute();
+    expect(staged).toEqual([
+      { kind: 'upload', fileId: 'F1' },
+      { kind: 'skip', fileId: 'F2', reason: 'too_large' },
+    ]);
+    const ephemerals = f.slackRequests.filter((r) => r.method === 'chat.postEphemeral');
+    expect(ephemerals).toHaveLength(1);
+    expect(ephemerals[0].body.get('user')).toBe('U1');
+    expect(ephemerals[0].body.get('text')).toContain('huge.pdf');
+    expect(ephemerals[0].body.get('text')).toContain('1 additional file(s)');
+
+    // Stop staging remaining attachments immediately once an updated run reports cancellationRequested.
+    const cancelled = fixture();
+    cancelled.state.state = 'queued';
+    cancelled.state.admission.input = 'Check both';
+    cancelled.state.admission.files = [
+      {
+        externalFileId: 'F1',
+        filename: 'a.png',
+        mediaType: 'image/png',
+        bytes: 4,
+        downloadUrl: 'https://files.slack.com/files-pri/T1-F1/a.png',
+      },
+      {
+        externalFileId: 'F2',
+        filename: 'b.png',
+        mediaType: 'image/png',
+        bytes: 4,
+        downloadUrl: 'https://files.slack.com/files-pri/T1-F2/b.png',
+      },
+    ];
+    const downloadedUrls: string[] = [];
+    const origCancelSlack = (cancelled.worker as unknown as { slack: { transport: typeof fetch } })
+      .slack.transport;
+    const origCancelClient = (
+      cancelled.worker as unknown as { client: { transport: typeof fetch } }
+    ).client.transport;
+    (cancelled.worker as unknown as { slack: { transport: typeof fetch } }).slack.transport =
+      async (input, init) => {
+        const url = String(input);
+        if (url.startsWith('https://files.slack.com/')) {
+          downloadedUrls.push(url);
+          return new Response(new Uint8Array([1, 2, 3, 4]), {
+            status: 200,
+            headers: { 'content-type': 'image/png' },
+          });
+        }
+        return origCancelSlack(input, init);
+      };
+    (cancelled.worker as unknown as { client: { transport: typeof fetch } }).client.transport =
+      async (input, init) => {
+        if (String(input).endsWith('/files')) {
+          cancelled.state.cancellationRequested = true;
+          cancelled.state.inboundFiles = {
+            ingested: [
+              {
+                externalFileId: 'F1',
+                filename: 'a.png',
+                mediaType: 'image/png',
+                bytes: 4,
+                kind: 'image',
+                fileId: 'lc-1',
+              },
+            ],
+            skipped: [],
+          };
+          return json({
+            status: 'ingested',
+            file: cancelled.state.inboundFiles.ingested[0],
+            run: cancelled.state,
+          });
+        }
+        return origCancelClient(input, init);
+      };
+    cancelled.hooks.prepare = () => {
+      cancelled.state.state = 'delivering';
+      cancelled.state.snapshot = { status: 'cancelled', text: '', elapsedMs: 5 };
+      return { settled: structuredClone(cancelled.state) };
+    };
+    await cancelled.execute();
+    expect(downloadedUrls).toEqual(['https://files.slack.com/files-pri/T1-F1/a.png']);
+  });
 });
