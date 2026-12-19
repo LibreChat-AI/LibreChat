@@ -199,6 +199,8 @@ export default function Routes({
                   <SearchPicker
                     label={localize('com_ui_slack_search_channels')}
                     labelClassName="sr-only"
+                    fieldClassName="mb-0"
+                    inputClassName="border-border-control bg-transparent"
                     placeholder={localize('com_ui_slack_search_channels')}
                     options={(channels.data?.channels ?? []).map((channel) => ({
                       ...channel,
@@ -278,6 +280,7 @@ export default function Routes({
         <Button
           type="button"
           variant="ghost"
+          size="compact"
           className="self-start"
           disabled={busy || (!adding && agents.size === 0)}
           onClick={() => {
