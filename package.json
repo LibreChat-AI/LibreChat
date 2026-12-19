@@ -210,6 +210,7 @@
     "@swc/core": "^1.16.31",
     "@swc/jest": "^0.2.39",
     "@types/react-virtualized": "^9.22.0",
+    "@typescript/native": "npm:typescript@^7.1.2",
     "brace-expansion": "^2.1.2",
     "caniuse-lite": "^1.0.30001741",
     "cross-env": "^7.0.3",
@@ -234,6 +235,7 @@
     "prettier": "^3.5.0",
     "prettier-plugin-tailwindcss": "^0.6.11",
     "turbo": "^2.10.5",
+    "typescript": "npm:@typescript/typescript6@^6.0.2",
     "typescript-eslint": "^8.60.1"
   },
   "overrides": {

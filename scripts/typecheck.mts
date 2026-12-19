@@ -8,7 +8,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
-import { dirname, resolve } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 export interface TypecheckCommand {
@@ -17,6 +17,9 @@ export interface TypecheckCommand {
   /** Arguments before `-p <project>`. */
   args: string[];
 }
+
+/** The TypeScript 7 compiler; `typescript` itself is the TypeScript 6 API that tooling imports. */
+const COMPILER = '@typescript/native';
 
 const BUN_VERSION_FILE = resolve(dirname(fileURLToPath(import.meta.url)), '..', '.bun-version');
 
@@ -50,7 +53,11 @@ export function resolveTypecheck(root: string): TypecheckCommand | null {
     return { checker: 'bun', command: 'bun', args: ['check'] };
   }
   try {
-    const tsc = createRequire(import.meta.url).resolve('typescript/bin/tsc', { paths: [root] });
+    // TypeScript 7 is installed as `@typescript/native`, and its exports map omits `bin/tsc`.
+    const pkg = createRequire(import.meta.url).resolve(`${COMPILER}/package.json`, {
+      paths: [root],
+    });
+    const tsc = join(dirname(pkg), 'bin', 'tsc');
     return { checker: 'tsc', command: process.execPath, args: [tsc, '--noEmit'] };
   } catch {
     return null;
