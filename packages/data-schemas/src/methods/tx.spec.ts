@@ -2960,6 +2960,22 @@ describe('Mistral Large Pricing', () => {
     expect(getMultiplier({ model: 'mistral-large-3', tokenType: 'prompt' })).toBe(0.5);
   });
 
+  it('should price Mistral 5 Flash and Nano at their own rates, not an older Mistral pattern', () => {
+    const rates = [
+      ['mistral-5-flash', 0.21, 0.6, 0.025],
+      ['mistral-5-0-flash', 0.21, 0.6, 0.025],
+      ['mistralai/mistral-5-flash', 0.21, 0.6, 0.025],
+      ['mistral-5-nano', 0.105, 0.3, 0.0125],
+      ['mistral-5-0-nano', 0.105, 0.3, 0.0125],
+    ] as const;
+
+    rates.forEach(([model, prompt, completion, read]) => {
+      expect(getMultiplier({ model, tokenType: 'prompt' })).toBe(prompt);
+      expect(getMultiplier({ model, tokenType: 'completion' })).toBe(completion);
+      expect(getCacheMultiplier({ model, cacheType: 'read' })).toBe(read);
+    });
+  });
+
   it('should keep Mistral Large 2.1 (2411) at $2 / $6 per MTok', () => {
     expect(getValueKey('mistral-large-2411')).toBe('mistral-large-2411');
     expect(getMultiplier({ model: 'mistral-large-2411', tokenType: 'prompt' })).toBe(2);
