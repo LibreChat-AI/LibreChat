@@ -65,7 +65,7 @@ export default function Routes({
     { enabled: adding && !picked, retry: false, refetchOnWindowFocus: false },
   );
   const change = useMutation({
-    mutationKey: [MutationKeys.slackWorkspaceRoutes, workspaceId],
+    mutationKey: [MutationKeys.slackWorkspaceRoutes, principalKey, workspaceId],
     mutationFn: async (input: Change) => {
       if (input.kind === 'remove') {
         const { kind: _kind, ...body } = input;
@@ -84,6 +84,9 @@ export default function Routes({
       Promise.all([
         client.invalidateQueries(key),
         client.invalidateQueries([QueryKeys.slackWorkspaceChannels, principalKey, workspaceId]),
+        /* An agent's own channel settings list the same routes. */
+        client.invalidateQueries([QueryKeys.agentChannelWorkspaceRoutes]),
+        client.invalidateQueries([QueryKeys.agentChannelWorkspaceTarget]),
       ]),
   });
 
@@ -125,7 +128,7 @@ export default function Routes({
     };
   };
   const label = (row: SlackWorkspaceRouteRow) =>
-    row.channelName ?? localize('com_ui_slack_channel_unnamed');
+    row.channelName ?? localize('com_ui_slack_channel_unnamed', { 0: row.externalChannelId });
 
   return (
     <section aria-labelledby={`${id}-title`} className="flex flex-col gap-2">
@@ -225,7 +228,7 @@ export default function Routes({
                 variant="field"
                 className="w-44 shrink-0"
                 triggerClassName="w-full"
-                value={NONE}
+                value=""
                 options={options(undefined, false)}
                 placeholder={localize('com_ui_slack_choose_agent')}
                 onChange={(value) => {

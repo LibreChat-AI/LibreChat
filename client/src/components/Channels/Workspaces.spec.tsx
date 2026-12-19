@@ -596,6 +596,7 @@ test('None removes a channel route and Add channel routes a picked channel', asy
   await user.type(screen.getByRole('combobox', { name: 'com_ui_slack_search_channels' }), 'eng');
   await user.click(await screen.findByRole('option', { name: /eng-alerts/ }));
   const choose = screen.getByRole('combobox', { name: 'com_ui_slack_choose_agent' });
+  expect(choose).not.toHaveTextContent('none');
   await user.click(choose);
   const list = document.getElementById(choose.getAttribute('aria-controls') ?? '');
   await user.click(await within(list as HTMLElement).findByRole('option', { name: 'Support Bot' }));

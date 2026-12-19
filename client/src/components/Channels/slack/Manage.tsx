@@ -90,7 +90,8 @@ export default function Manage({
   const saving =
     useIsMutating({ mutationKey: [MutationKeys.slackApps, principalKey] }) +
       useIsMutating({ mutationKey: [MutationKeys.slackWorkspaces, principalKey] }) +
-      useIsMutating({ mutationKey: [MutationKeys.slackWorkspaceTest, principalKey] }) >
+      useIsMutating({ mutationKey: [MutationKeys.slackWorkspaceTest, principalKey] }) +
+      useIsMutating({ mutationKey: [MutationKeys.slackWorkspaceRoutes, principalKey] }) >
     0;
   const locked = busy || saving;
   const first = status.data?.pages[0];
