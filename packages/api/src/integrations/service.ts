@@ -527,40 +527,11 @@ export function createIntegrationService({
         throw new Error('The account to re-consent is no longer connected');
       }
       const prior = existing ? await accounts.credential(userId, existing.id) : null;
+      if (existing != null && prior == null) throw new Error('The account is no longer connected');
       const features = state.features.filter((f) => gh.features[f]);
-      const result = await accounts.upsert(
-        {
-          user: userId,
-          provider: 'github',
-          host: gh.host,
-          account: profile.account,
-          client: gh.client,
-          clientId: gh.clientId,
-          /** A backfilled account moves to its own row; the pull request grant stays theirs. */
-          ...(prior != null && prior.credential.type === PULL_REQUEST_OAUTH_TYPE
-            ? {
-                credential: {
-                  type: 'integration_oauth' as const,
-                  scope: `integration_oauth:${prior.account.id}`,
-                  identifier: `github:${gh.host}:${profile.account.id}`,
-                },
-              }
-            : {}),
-          scopes: gh.client === 'oauth_app' ? (issued.scopes ?? profile.scopes ?? []) : [],
-          features: { ...existing?.features, ...toFlags(features) },
-          status: 'active',
-          reason: null,
-          checkedAt: new Date(now()),
-        },
-        { limit: gh.maxAccounts },
-      );
-      if (!result.ok) throw new Error('Account limit reached');
-      const account = result.value;
-      if (state.accountId != null && result.created) {
-        await accounts.remove(userId, account.id);
-        throw new Error('The account to re-consent is no longer connected');
-      }
       const record = {
+        v: randomUUID(),
+        usedAt: now(),
         accessToken: issued.accessToken,
         ...(issued.refreshToken != null ? { refreshToken: issued.refreshToken } : {}),
         ...(issued.accessExpiresAt != null ? { accessExpiresAt: issued.accessExpiresAt } : {}),
@@ -568,26 +539,40 @@ export function createIntegrationService({
         lineage: randomUUID(),
         flowId: state.flowId,
       };
-      const stored = await write(userId, account.id, record, gh).catch(() => null);
-      if (stored == null) {
-        if (result.created) await accounts.remove(userId, account.id);
-        else if (prior != null) {
-          const { client, clientId, scopes, features, status, reason } = prior.account;
-          const was = { client, clientId: clientId ?? null, scopes, features, status };
-          await accounts.update(userId, account.id, {
-            ...was,
-            reason: reason ?? null,
-            credential: prior.credential,
-          });
-        }
-        throw new Error('The grant could not be stored');
+      const result = await accounts.consent(
+        {
+          user: userId,
+          provider: 'github',
+          host: gh.host,
+          account: profile.account,
+          client: gh.client,
+          clientId: gh.clientId,
+          scopes: gh.client === 'oauth_app' ? (issued.scopes ?? profile.scopes ?? []) : [],
+          features: toFlags(features),
+          status: 'active',
+          reason: null,
+          checkedAt: new Date(now()),
+        },
+        prior,
+        {
+          limit: gh.maxAccounts,
+          token: JSON.stringify(record),
+          expiresInSeconds: ttlSeconds(record, gh),
+        },
+      );
+      if (!result.ok) {
+        throw new Error(
+          result.error.code === 'limit'
+            ? 'Account limit reached'
+            : 'The account changed during sign-in',
+        );
       }
+      const account = result.value;
       reading.delete(`${userId}\0${account.id}`);
       await ensureDefaults(userId, account, features);
       /** A user deletion or disconnect that started during the flow wins: undo what it stored. */
       const lost = state.accountId != null && (await accounts.get(userId, account.id)) == null;
       if (lost || !(await store.isAgentTriggerPrincipalActive(userId))) {
-        await accounts.deleteToken(userId, account.id);
         await accounts.remove(userId, account.id);
         throw new Error(
           lost ? 'The account to re-consent is no longer connected' : 'Inactive user',

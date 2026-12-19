@@ -79,7 +79,12 @@ export interface IntegrationAccountDraft
 export interface IntegrationAccounts {
   upsert(
     d: IntegrationAccountDraft,
-    o?: { limit?: number },
+    o?: { limit?: number; prior?: IntegrationAccountWithCredential | null },
+  ): Promise<IntegrationAccountUpsertResult>;
+  consent(
+    draft: IntegrationAccountDraft,
+    prior: IntegrationAccountWithCredential | null,
+    grant: { token: string; expiresInSeconds: number; limit: number },
   ): Promise<IntegrationAccountUpsertResult>;
   get(user: string, ref: IntegrationAccountRef): Promise<IntegrationAccount | null>;
   list(
@@ -263,7 +268,40 @@ export function createIntegrationAccounts(
     return { userId, type, scope, identifier, base: { scope, userId, type, ...tokenMine() } };
   }
 
-  return {
+  const accounts: IntegrationAccounts = {
+    async consent(draft, prior, { token, expiresInSeconds, limit }) {
+      assertMutable('Storing an integration grant');
+      const user = requireUser(draft.user);
+      const host = normalizeIntegrationHost(draft.provider, draft.host);
+      if (host == null || !token || !Number.isFinite(expiresInSeconds) || expiresInSeconds <= 0) {
+        throw new Error('Invalid integration grant');
+      }
+      await indexed();
+      // Stage the grant under a fresh scope. Only the account update makes it readable.
+      const userId = new mongoose.Types.ObjectId(user);
+      const type = 'integration_oauth';
+      const scope = `integration_oauth:${randomUUID()}`;
+      const identifier = `${draft.provider}:${host}:${draft.account.id}`;
+      const base = { userId, type, ...tokenMine() };
+      const sealed = encryptV3(token);
+      const expiresAt = new Date(Date.now() + expiresInSeconds * 1000);
+      await TokenModel.findOneAndUpdate(
+        { ...base, scope },
+        { $setOnInsert: { userId, type, scope, identifier, token: sealed, expiresAt } },
+        { upsert: true, runValidators: true, setDefaultsOnInsert: true },
+      );
+      const result = await accounts.upsert(
+        { ...draft, credential: { type, scope, identifier } },
+        { limit, prior },
+      );
+      if (!result.ok) {
+        await TokenModel.deleteOne({ ...base, scope, token: sealed });
+      } else if (prior?.credential.type === type) {
+        await TokenModel.deleteOne({ ...base, scope: prior.credential.scope });
+      }
+      return result;
+    },
+
     async upsert(draft, options) {
       assertMutable('Upserting an integration account');
       const user = requireUser(draft.user);
@@ -277,9 +315,21 @@ export function createIntegrationAccounts(
       const scope = { user, provider: draft.provider, host, ...mine() };
       const acctFilter = { ...scope, 'account.id': account.id };
       const updateDoc = buildUpdateDoc(draft, account)!;
+      // Re-consent must replace the exact grant it observed, never recreate a removed account.
+      if (options?.prior != null) {
+        const { account: previous, credential } = options.prior;
+        const row = await updateRow(
+          { ...acctFilter, id: previous.id, 'credential.scope': credential.scope },
+          updateDoc,
+        );
+        return row == null ? CONFLICT_ERR : { ok: true, value: view(row), created: false };
+      }
       // Every retry must respect a sign-in that completed during the legacy profile lookup.
       const legacy = draft.credential?.type === 'pr_oauth';
       const update = async (): Promise<IntegrationAccountUpsertResult | null> => {
+        if (options?.prior === null) {
+          return (await Model.exists(acctFilter)) ? CONFLICT_ERR : null;
+        }
         const filter = legacy ? { ...acctFilter, 'credential.type': 'pr_oauth' } : acctFilter;
         const row = await updateRow(filter, updateDoc);
         if (row != null) return { ok: true, value: view(row), created: false };
@@ -430,7 +480,7 @@ export function createIntegrationAccounts(
       const legacy =
         legacyLineage == null
           ? {}
-          : { 'credential.type': 'pr_oauth', 'credential.lineage': legacyLineage };
+          : { 'credential.type': 'pr_oauth' as const, 'credential.lineage': legacyLineage };
       const removed = await Model.findOneAndDelete({ id, user: owner, ...mine(), ...legacy })
         .select('+credential')
         .lean<Row>();
@@ -482,23 +532,7 @@ export function createIntegrationAccounts(
           insertOnly ? { $setOnInsert: data } : { $set: data },
           opts,
         ).lean<IToken>();
-        if (saved == null) return CONFLICT_ERR;
-        // A disconnect can finish between tokenTarget and the upsert. Only undo this write.
-        if (
-          !compare &&
-          type === 'integration_oauth' &&
-          !(await Model.exists({
-            id,
-            user: requireUser(user),
-            'credential.type': type,
-            'credential.scope': scope,
-            ...mine(),
-          }).read('primary'))
-        ) {
-          await TokenModel.deleteOne({ ...base, token: sealed });
-          return MISSING_ERR;
-        }
-        return { ok: true, raw: sealed, expiresAt };
+        return saved == null ? CONFLICT_ERR : { ok: true, raw: sealed, expiresAt };
       } catch (err) {
         if (isDup(err)) return CONFLICT_ERR;
         throw err;
@@ -531,6 +565,7 @@ export function createIntegrationAccounts(
       return Model.deleteMany({ user: requireUser(user), ...partition });
     },
   };
+  return accounts;
 }
 
 export function createIntegrationAccountMethods(
