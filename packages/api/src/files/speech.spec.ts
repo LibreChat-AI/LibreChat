@@ -387,6 +387,13 @@ describe('getPublicTTSSettings', () => {
     });
   });
 
+  it('does not enable external TTS when only chunkChars is configured without a provider', () => {
+    expect(getPublicTTSSettings({ chunkChars: 1000 })).toEqual({
+      ttsExternal: false,
+      cacheMaxEntries: undefined,
+    });
+  });
+
   it('keeps external TTS enabled when prefetchChunks is configured alongside a provider', () => {
     expect(
       getPublicTTSSettings({
