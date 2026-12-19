@@ -726,6 +726,7 @@ it(
           externalMessageKey: 'C01234567:1.0',
           actor: { teamId: identity.teamId, appId: 'A1', externalUserId: identity.externalUserId },
           input: 'Compare Q3 and Q4 churn',
+          attachments: true,
         },
       }),
     );
@@ -740,6 +741,15 @@ it(
     const accepted = value(await service.accept(principal, secret, preview.revision));
     const confirmed = value(await service.confirm(identity, accepted.linkId, accepted.revision));
     expect(confirmed.replayed).toBe(true);
+    expect(confirmed.replayedAttachments).toBe(true);
+    // Subsequent active inspection (e.g., confirmation retry after lost response) preserves the replay outcome without prompt text.
+    const retriedView = value(await service.inspectActor(identity));
+    expect(retriedView).toMatchObject({
+      state: 'active',
+      replayed: true,
+      replayedAttachments: true,
+    });
+    expect(JSON.stringify(retriedView)).not.toContain('Compare Q3 and Q4 churn');
     expect(replayedPrompts).toEqual([
       {
         eventId: 'EvFirstPrompt',

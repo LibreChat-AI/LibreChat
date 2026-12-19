@@ -112,7 +112,7 @@ function originIdentity(record: ChannelIdentityRecord): ChannelExternalIdentity 
 function view(
   record: ChannelIdentityRecord,
   currentTime: number,
-  extra?: { workspaceName?: string; replayed?: boolean },
+  extra?: { workspaceName?: string; replayed?: boolean; replayedAttachments?: boolean },
 ): ChannelLinkView {
   const expiry = record.state === 'active' ? record.expiresAtMs : record.ticketExpiresAtMs;
   const hasPendingPrompt = Boolean(
@@ -121,6 +121,15 @@ function view(
       record.pendingPromptMeta.expiresAtMs > currentTime &&
       ['pending', 'accepted'].includes(record.state),
   );
+  const storedReplayed = Boolean(
+    record.state === 'active' &&
+      record.ticketHash &&
+      record.replayOutcome?.attempt === record.ticketHash,
+  );
+  const replayed = extra?.replayed === true || storedReplayed;
+  const replayedAttachments =
+    extra?.replayedAttachments === true ||
+    Boolean(storedReplayed && record.replayOutcome?.attachments === true);
   return {
     identity: record.identity,
     linkId: record.linkId,
@@ -136,7 +145,8 @@ function view(
       ? { originExternalChannelId: record.originExternalChannelId }
       : {}),
     ...(hasPendingPrompt ? { hasPendingPrompt: true } : {}),
-    ...(extra?.replayed ? { replayed: true } : {}),
+    ...(replayed ? { replayed: true } : {}),
+    ...(replayedAttachments ? { replayedAttachments: true } : {}),
   };
 }
 
@@ -629,6 +639,7 @@ export function createChannelIdentityService(deps: ChannelIdentityDependencies) 
             active.tenantId,
             active.linkId,
             active.ticketHash,
+            replayed ? { replayed: true, attachments: replayedAttachments } : undefined,
           );
         }
       } else if (record.pendingPromptMeta) {

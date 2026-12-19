@@ -64,6 +64,11 @@ export interface ChannelIdentityRecord {
     attempt: string;
     expiresAtMs: number;
   };
+  /** Minimal replay outcome retained after clearing pendingPrompt so confirmation retries stay accurate. */
+  replayOutcome?: {
+    attempt: string;
+    attachments?: true;
+  };
   /** Stored, and not yet compared with the deletion of its channel or account. */
   unchecked?: boolean;
 }
@@ -152,6 +157,13 @@ export function createChannelIdentityModel(
         {
           attempt: { type: String, required: true },
           expiresAtMs: { type: Number, required: true },
+        },
+        { _id: false },
+      ),
+      replayOutcome: new Schema(
+        {
+          attempt: { type: String, required: true },
+          attachments: Boolean,
         },
         { _id: false },
       ),
