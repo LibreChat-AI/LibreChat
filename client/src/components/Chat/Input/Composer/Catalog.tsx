@@ -240,6 +240,7 @@ interface CatalogProps {
   onClose: () => void;
   entries: PaletteEntry[];
   onAttach: (file: TFile) => void;
+  onAttachSelected: (files: TFile[]) => void;
   /** Where focus returns on close: the palette that opened this is gone. */
   returnFocusRef: React.RefObject<HTMLElement | null>;
 }
@@ -257,6 +258,7 @@ export default function Catalog({
   retrySkills,
   entries,
   onAttach,
+  onAttachSelected,
   returnFocusRef,
 }: CatalogProps) {
   const localize = useLocalize();
@@ -329,7 +331,13 @@ export default function Catalog({
           }
         >
           {current === 'files' ? (
-            <FileGrid query={query} view={fileView} onAttach={onAttach} />
+            <FileGrid
+              query={query}
+              view={fileView}
+              onAttach={onAttach}
+              onAttachSelected={onAttachSelected}
+              selectable
+            />
           ) : (
             <EntryGrid
               retry={current === 'skill' ? retrySkills : undefined}
