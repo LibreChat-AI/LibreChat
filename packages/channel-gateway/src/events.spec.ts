@@ -248,6 +248,7 @@ describe('Slack message normalization', () => {
       kind: 'message',
       admission: {
         input: 'Which month was best?',
+        unreadableFiles: 2,
         files: [
           {
             externalFileId: 'F1',

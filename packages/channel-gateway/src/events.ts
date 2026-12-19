@@ -521,19 +521,27 @@ function inferInboundMediaType(file: z.infer<typeof rawSlackFileSchema>): string
 function extractInboundFiles(
   rawFiles: unknown[] | undefined,
   slackApiBase: string,
-): { files: ChannelInboundFileRef[]; overflowFiles: number; unreadableFiles: boolean } {
+): { files: ChannelInboundFileRef[]; overflowFiles: number; unreadableFiles: number } {
   if (!rawFiles?.length) {
-    return { files: [], overflowFiles: 0, unreadableFiles: false };
+    return { files: [], overflowFiles: 0, unreadableFiles: 0 };
   }
   const files: ChannelInboundFileRef[] = [];
   const seen = new Set<string>();
   let overflowFiles = 0;
+  let unreadableFiles = 0;
   for (const item of rawFiles.slice(0, 100)) {
     const parsed = rawSlackFileSchema.safeParse(item);
-    if (!parsed.success) continue;
+    if (!parsed.success) {
+      unreadableFiles = Math.min(100, unreadableFiles + 1);
+      continue;
+    }
     const file = parsed.data;
     if (seen.has(file.id)) continue;
-    if (file.mode && UNSUPPORTED_SLACK_FILE_MODES.has(file.mode.toLowerCase())) continue;
+    if (file.mode && UNSUPPORTED_SLACK_FILE_MODES.has(file.mode.toLowerCase())) {
+      seen.add(file.id);
+      unreadableFiles = Math.min(100, unreadableFiles + 1);
+      continue;
+    }
     let downloadUrl: string | undefined;
     if (
       file.url_private_download &&
@@ -543,7 +551,11 @@ function extractInboundFiles(
     } else if (file.url_private && validSlackFileDownloadURL(file.url_private, slackApiBase)) {
       downloadUrl = file.url_private;
     }
-    if (!downloadUrl) continue;
+    if (!downloadUrl) {
+      seen.add(file.id);
+      unreadableFiles = Math.min(100, unreadableFiles + 1);
+      continue;
+    }
     seen.add(file.id);
     if (files.length >= CHANNEL_INBOUND_MAX_FILES) {
       overflowFiles = Math.min(100, overflowFiles + 1);
@@ -561,7 +573,7 @@ function extractInboundFiles(
   return {
     files,
     overflowFiles,
-    unreadableFiles: files.length === 0,
+    unreadableFiles,
   };
 }
 
@@ -587,7 +599,7 @@ export function normalizeMessage(
   if (!message && !files.length && !unreadableFiles) return null;
   return {
     kind: 'message',
-    ...(unreadableFiles ? { unreadableFiles: true as const } : {}),
+    ...(unreadableFiles > 0 && !files.length ? { unreadableFiles: true as const } : {}),
     admission: {
       eventId: envelope.event_id,
       externalChannelId: event.channel,
@@ -601,6 +613,7 @@ export function normalizeMessage(
       input: message,
       ...(files.length ? { files } : {}),
       ...(overflowFiles > 0 ? { overflowFiles } : {}),
+      ...(unreadableFiles > 0 ? { unreadableFiles } : {}),
     },
   };
 }
