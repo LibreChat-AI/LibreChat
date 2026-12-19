@@ -1,14 +1,18 @@
 import { createHash } from 'node:crypto';
+import type { ChannelIdentityRecord } from '~/models/channelIdentity';
 import type { AgentChannelRecord } from '~/models/channel';
 import { createSlackAssistantContextModel } from '~/models/slackAssistantContext';
 import { createSlackUserPreferenceModel } from '~/models/slackUserPreference';
 import { getTenantId, SYSTEM_TENANT_ID } from '~/config/tenantContext';
 import { createChannelIdentityModel } from '~/models/channelIdentity';
+import { createSlackWorkspaceModel } from '~/models/slackWorkspace';
+import { createResponseScopeModel } from '~/models/responseScope';
 import { createChannelScopeModel } from '~/models/channelScope';
 import { isSlackWorkspaceActive } from './slackWorkspaceScope';
 import { createSlackRouteModel } from '~/models/slackRoute';
 import { createAgentChannelModel } from '~/models/channel';
 import { slackIdentityFilter } from './channelProvider';
+import { responseScopeKeys } from './responseScope';
 import { isChannelOwnerOpen } from './channelOwner';
 import { restoreRoute } from './slackRouteScope';
 
@@ -117,6 +121,101 @@ function installation(parent: ChannelParent, authority: ChannelAuthority) {
   );
 }
 
+async function resolveParentAppId(
+  mongoose: typeof import('mongoose'),
+  parent: ChannelParent,
+): Promise<string | null> {
+  if (parent.workspaceId) {
+    const workspace = await createSlackWorkspaceModel(mongoose)
+      .findOne({
+        workspaceId: parent.workspaceId,
+        tenantId: !parent.tenantId || parent.tenantId === '_' ? null : parent.tenantId,
+        status: 'active',
+      })
+      .select('appId')
+      .read('primary')
+      .lean();
+    return workspace?.appId ?? null;
+  }
+  return parent.slack?.appId ?? null;
+}
+
+// Internal safety bound on unresolved live candidates. Never authorize from a partial set.
+export const MAX_WORKSPACE_IDENTITY_ROWS = 100;
+
+/** Resolve legacy origins in two batches, preserving the order of the candidate links. */
+export async function validLegacyOrigins(
+  mongoose: typeof import('mongoose'),
+  tenantId: string,
+  records: readonly Pick<ChannelIdentityRecord, 'identity' | 'userId'>[],
+  appId: string,
+): Promise<boolean[]> {
+  assertChannelTenant(tenantId);
+  if (!records.length) return [];
+  const channelIds = records.map(({ identity }) => identity.channelId);
+  const [closed, parents] = await Promise.all([
+    createChannelScopeModel(mongoose)
+      .find({ _id: { $in: channelIds.map((id) => key(tenantId, id)) }, closed: true })
+      .select('_id')
+      .read('primary')
+      .lean(),
+    createAgentChannelModel(mongoose)
+      .find({
+        tenantId: !tenantId || tenantId === '_' ? { $in: [null, ''] } : tenantId,
+        channelId: { $in: channelIds },
+        type: 'slack',
+        status: { $in: ['active', 'disabled'] },
+      })
+      .select('channelId revision agentId createdBy tenantId credentialMode workspaceId slack')
+      .read('primary')
+      .lean(),
+  ]);
+  if (!parents.length) return records.map(() => false);
+  const ownerKey = (parent: ChannelParent) =>
+    responseScopeKeys({ userId: parent.createdBy, tenantId: parent.tenantId || undefined }, '')[0];
+  const workspaceIds = parents.flatMap((parent) =>
+    parent.workspaceId ? [parent.workspaceId] : [],
+  );
+  const [owners, workspaces] = await Promise.all([
+    createResponseScopeModel(mongoose)
+      .find({ _id: { $in: parents.map(ownerKey) }, closed: false })
+      .select('_id')
+      .read('primary')
+      .lean(),
+    workspaceIds.length
+      ? createSlackWorkspaceModel(mongoose)
+          .find({
+            workspaceId: { $in: workspaceIds },
+            tenantId: !tenantId || tenantId === '_' ? null : tenantId,
+            status: 'active',
+            appId,
+          })
+          .select('workspaceId teamId')
+          .read('primary')
+          .lean()
+      : [],
+  ]);
+  const closedKeys = new Set(closed.map((row) => row._id));
+  const openKeys = new Set(owners.map((row) => row._id));
+  const channels = new Map(parents.map((parent) => [parent.channelId, parent]));
+  const teams = new Map(workspaces.map((row) => [row.workspaceId, row.teamId]));
+  return records.map(({ identity, userId }) => {
+    const { channelId, channelRevision, agentId, teamId } = identity;
+    const parent = channels.get(channelId);
+    if (!parent || closedKeys.has(key(tenantId, channelId)) || !openKeys.has(ownerKey(parent)))
+      return false;
+    if (parent.agentId !== agentId || (parent.revision ?? channelId) !== channelRevision)
+      return false;
+    if (parent.workspaceId)
+      return parent.credentialMode === 'per_user' && teams.get(parent.workspaceId) === teamId;
+    return (
+      parent.slack?.teamId === teamId &&
+      parent.slack?.appId === appId &&
+      (parent.credentialMode !== 'shared' || userId === parent.createdBy)
+    );
+  });
+}
+
 async function isPrincipalLinked(
   mongoose: typeof import('mongoose'),
   authority: ChannelAuthority,
@@ -126,27 +225,76 @@ async function isPrincipalLinked(
   if (!principal) return true;
   if (principal.linkId === undefined && principal.linkRevision === undefined)
     return parent.credentialMode === 'shared';
-  if (!principal.linkId || principal.linkRevision === undefined || authority.now === undefined)
+  if (
+    !principal.linkId ||
+    principal.linkRevision === undefined ||
+    authority.now === undefined ||
+    !authority.teamId ||
+    !authority.externalUserId
+  )
     return false;
-  return Boolean(
-    await createChannelIdentityModel(mongoose)
-      .exists({
-        tenantId: authority.tenantId || '_',
+  const expectedAppId = authority.appId ?? (await resolveParentAppId(mongoose, parent));
+  if (!expectedAppId) return false;
+  const tenantId = authority.tenantId || '_';
+  const identities = createChannelIdentityModel(mongoose);
+  const [record, conflictCandidates] = await Promise.all([
+    identities
+      .findOne({
+        tenantId,
         linkId: principal.linkId,
         revision: principal.linkRevision,
         userId: principal.userId,
         state: 'active',
         expiresAtMs: { $gt: authority.now },
-        'identity.tenantId': authority.tenantId || '_',
-        'identity.channelId': authority.channelId,
-        'identity.channelRevision': authority.channelRevision,
-        'identity.agentId': authority.agentId,
+        'identity.tenantId': tenantId,
         ...slackIdentityFilter,
         'identity.teamId': authority.teamId,
         'identity.externalUserId': authority.externalUserId,
       })
-      .read('primary'),
+      .select('scope identity userId')
+      .read('primary')
+      .lean(),
+    identities
+      .find({
+        tenantId,
+        ...slackIdentityFilter,
+        'identity.teamId': authority.teamId,
+        'identity.externalUserId': authority.externalUserId,
+        state: 'active',
+        expiresAtMs: { $gt: authority.now },
+        userId: { $ne: principal.userId },
+        'identity.appId': { $in: [null, expectedAppId] },
+      })
+      .select('scope identity userId')
+      .limit(MAX_WORKSPACE_IDENTITY_ROWS + 1)
+      .read('primary')
+      .lean(),
+  ]);
+  if (!record || conflictCandidates.length > MAX_WORKSPACE_IDENTITY_ROWS) return false;
+  if (record.scope === 'workspace') {
+    if (record.identity.appId !== expectedAppId) return false;
+  } else if (
+    record.identity.channelId !== authority.channelId ||
+    record.identity.channelRevision !== authority.channelRevision ||
+    record.identity.agentId !== authority.agentId
+  ) {
+    if (!(await validLegacyOrigins(mongoose, tenantId, [record], expectedAppId))[0]) {
+      return false;
+    }
+  }
+  if (
+    conflictCandidates.some(
+      (candidate) => candidate.scope === 'workspace' && candidate.identity.appId === expectedAppId,
+    )
+  )
+    return false;
+  const conflicts = await validLegacyOrigins(
+    mongoose,
+    tenantId,
+    conflictCandidates.filter((candidate) => candidate.scope !== 'workspace'),
+    expectedAppId,
   );
+  return !conflicts.some(Boolean);
 }
 
 /**
@@ -236,6 +384,7 @@ export async function retireAgentChannel(
   await createChannelIdentityModel(mongoose).deleteMany({
     tenantId: tenantId || '_',
     'identity.channelId': channelId,
+    scope: { $ne: 'workspace' },
   });
   await createSlackAssistantContextModel(mongoose).deleteMany({
     tenantId: tenantId || '_',

@@ -105,10 +105,11 @@ export async function eraseLateConnections(
       await retireAgentChannel(mongoose, { tenantId, channelId, createdBy }, true);
     await channels.updateOne({ _id }, checked);
   }
-  for (const { _id, tenantId, userId, revision, identity } of linked) {
+  for (const { _id, tenantId, userId, revision, scope, originChannelId, identity } of linked) {
     const owner = userId && { userId, tenantId: tenantId === '_' ? undefined : tenantId };
+    const scopeChannelId = scope === 'workspace' ? originChannelId : identity.channelId;
     const [closed, abandoned] = await Promise.all([
-      isChannelScopeClosed(mongoose, tenantId, identity.channelId),
+      scopeChannelId ? isChannelScopeClosed(mongoose, tenantId, scopeChannelId) : false,
       owner ? isChannelOwnerClosed(mongoose, owner) : false,
     ]);
     if (closed || abandoned) await identities.deleteOne({ _id, revision });
