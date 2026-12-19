@@ -117,7 +117,7 @@ export function viewAccount(
   gh: GitHubIntegration | null,
   override?: { status: IntegrationAccountStatus; reason: IntegrationAccountReason },
 ): IntegrationAccountView {
-  if (gh == null || account.provider !== 'github') return { ...account, missing: {} };
+  if (gh == null || account.provider !== 'github') return { ...account, ...override, missing: {} };
   const mismatch = configMismatch(account, gh);
   if (mismatch != null) return { ...account, status: 'reconnect', reason: mismatch, missing: {} };
   if (override != null) return { ...account, ...override, missing: {} };
