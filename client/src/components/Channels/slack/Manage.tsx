@@ -162,6 +162,13 @@ export default function Manage({
               principalKey={principalKey}
               busy={locked}
               used={new Set(workspaces.map((workspace) => workspace.appId))}
+              active={
+                new Set(
+                  workspaces
+                    .filter((workspace) => workspace.status === 'active')
+                    .map((workspace) => workspace.appId),
+                )
+              }
               onInstall={(appId) => onInstall(undefined, appId)}
               onEditApp={(appId) => go({ kind: 'app', appId })}
             />
@@ -186,6 +193,13 @@ export default function Manage({
                     className="flex flex-col"
                   >
                     {workspaces.map((workspace) => {
+                      /* Two apps can join one Slack team; the app name tells their rows apart. */
+                      const shared = workspaces.some(
+                        (other) =>
+                          other.teamId === workspace.teamId &&
+                          other.workspaceId !== workspace.workspaceId,
+                      );
+                      const app = shared ? workspace.appName || workspace.appId : undefined;
                       const manageable = first.canManage || workspace.canManageBot === true;
                       const attention = first.configured && needsAttention(workspace);
                       return (
@@ -199,6 +213,7 @@ export default function Manage({
                             <p className="text-text-primary truncate text-sm font-medium">
                               {workspace.teamName}
                             </p>
+                            {app && <p className="text-text-secondary truncate text-xs">{app}</p>}
                             {attention && (
                               <p className="text-text-secondary truncate text-xs sm:hidden">
                                 {localize('com_ui_slack_needs_attention')}
@@ -218,7 +233,7 @@ export default function Manage({
                               className="shrink-0"
                               disabled={locked}
                               aria-label={localize('com_ui_slack_manage_named', {
-                                0: workspace.teamName,
+                                0: app ? `${workspace.teamName} · ${app}` : workspace.teamName,
                               })}
                               onClick={() => go({ kind: 'workspace', id: workspace.workspaceId })}
                             >

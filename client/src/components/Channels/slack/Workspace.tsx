@@ -149,7 +149,11 @@ export default function Workspace({
             <AlertDialogTitle>{localize(action)}</AlertDialogTitle>
             <AlertDialogDescription asChild>
               <div className="space-y-1 text-sm">
-                <p className="text-text-primary font-medium">{(confirm ?? workspace).teamName}</p>
+                <p className="text-text-primary font-medium">
+                  {[(confirm ?? workspace).teamName, (confirm ?? workspace).appName]
+                    .filter(Boolean)
+                    .join(' · ')}
+                </p>
                 <p className="text-text-secondary">
                   {localize(
                     removing

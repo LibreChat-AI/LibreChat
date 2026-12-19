@@ -144,7 +144,12 @@ export default function App({
     onError: (error) => {
       if (isAxiosError(error) && error.response?.status === 409) setForm(null);
     },
-    onSettled: () => client.invalidateQueries([QueryKeys.slackApps, principalKey]),
+    /* Workspaces carry the app's name, which the agent builder shows too. */
+    onSettled: () =>
+      Promise.all([
+        client.invalidateQueries([QueryKeys.slackApps, principalKey]),
+        client.invalidateQueries([QueryKeys.slackWorkspaces, principalKey]),
+      ]),
   });
 
   const remove = useMutation({

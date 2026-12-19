@@ -41,7 +41,7 @@ function Row({
   );
 }
 
-/** Copies the Events URL that Slack has not verified yet, so the app's settings can take it. */
+/** Copies the Events URL while no event has arrived, so the app's settings can take it. */
 function CopyUrl({ url }: { url: string }) {
   const localize = useLocalize();
   const [copied, setCopied] = useState(false);
@@ -84,7 +84,7 @@ export default function Status({
   });
   const current = detail.data?.workspace ?? workspace;
   const gatewaySeen = detail.data?.gatewaySeen;
-  const verified = Boolean(current.lastEventAt);
+  const receiving = Boolean(current.lastEventAt);
   const missing = Boolean(current.missingScopes?.length);
   const events =
     setup.data && user
@@ -128,11 +128,11 @@ export default function Status({
         )}
         <Row
           label={localize('com_ui_slack_status_events')}
-          tone={verified ? 'success' : 'warning'}
+          tone={receiving ? 'success' : 'warning'}
           state={localize(
-            verified ? 'com_ui_slack_status_verified' : 'com_ui_slack_status_unverified',
+            receiving ? 'com_ui_slack_status_receiving' : 'com_ui_slack_status_no_events',
           )}
-          action={!verified && events ? <CopyUrl url={events} /> : undefined}
+          action={!receiving && events ? <CopyUrl url={events} /> : undefined}
         />
         <Row
           label={localize('com_ui_slack_status_scopes')}

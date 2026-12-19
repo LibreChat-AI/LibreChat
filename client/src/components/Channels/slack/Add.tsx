@@ -43,6 +43,7 @@ export default function Add({
   principalKey,
   busy,
   used,
+  active,
   onInstall,
   onEditApp,
 }: {
@@ -50,6 +51,8 @@ export default function Add({
   busy: boolean;
   /** Apps a listed workspace uses; those are edited from their workspace. */
   used: Set<string>;
+  /** Apps with an active workspace: Slack allows one per app, so they cannot connect another. */
+  active: Set<string>;
   onInstall: (appId: string) => void;
   /** Opens Edit app for a saved app no workspace uses, so it can be rotated or removed. */
   onEditApp: (appId: string) => void;
@@ -83,7 +86,9 @@ export default function Add({
     },
   });
   const page = apps.data?.pages[0];
-  const registrations = apps.data?.pages.flatMap((one) => one.apps) ?? [];
+  const registrations = (apps.data?.pages.flatMap((one) => one.apps) ?? []).filter(
+    (app) => !active.has(app.appId),
+  );
   const manifest = page?.setup?.manifest ? JSON.stringify(page.setup.manifest, null, 2) : '';
   const copy = useCopyToClipboard({ text: manifest });
   const creating = form ?? (apps.isSuccess && registrations.length === 0 ? empty : null);
