@@ -2459,6 +2459,32 @@ describe('initializeAgent — provider web_search precedence', () => {
     },
   );
 
+  /** Custom Google endpoints resolve to the OpenAI provider and keep codeExecution when enabled explicitly. */
+  it('drops native codeExecution on a custom endpoint when LibreChat code execution is enabled', async () => {
+    const { agent, req, res, loadTools, db } = createMocks({
+      provider: Providers.OPENAI,
+      model: 'gemini-3.5-flash',
+      providerTools: [{ codeExecution: {} }],
+      loadedToolDefinitions: [{ name: 'bash_tool' }, { name: 'read_file' }],
+    });
+    agent.tools = [Tools.execute_code];
+
+    const result = await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+        isInitialAgent: true,
+      },
+      db,
+    );
+
+    expect(result.tools ?? []).toEqual([]);
+  });
+
   it('keeps native codeExecution alongside unrelated agent tools', async () => {
     const result = await initializeGoogleMixedToolAgentWith('gemini-3.5-flash', [
       { codeExecution: {} },
@@ -6951,7 +6977,7 @@ describe('initializeAgent — provider-native code execution role gate', () => {
       permissions: { [PermissionTypes.RUN_CODE]: { [Permissions.USE]: use } },
     });
 
-  const run = async (getRoleByName?: jest.Mock) => {
+  const run = async (getRoleByName?: jest.Mock, params: Partial<InitializeAgentParams> = {}) => {
     const { agent, res, loadTools, db } = createMocks({
       provider: Providers.GOOGLE,
       providerTools: [CODE_EXECUTION, { urlContext: {} }],
@@ -6965,6 +6991,7 @@ describe('initializeAgent — provider-native code execution role gate', () => {
         endpointOption: { endpoint: EModelEndpoint.agents },
         allowedProviders: new Set([Providers.GOOGLE]),
         isInitialAgent: true,
+        ...params,
       },
       { ...db, getRoleByName },
     );
@@ -6983,6 +7010,17 @@ describe('initializeAgent — provider-native code execution role gate', () => {
     const result = await run(roleWithRunCode(true));
 
     expect(result.tools).toEqual([CODE_EXECUTION, { urlContext: {} }]);
+  });
+
+  it("uses the caller's resolveRunCodeGrant instead of reading the role", async () => {
+    const getRoleByName = roleWithRunCode(true);
+    const resolveRunCodeGrant = jest.fn().mockResolvedValue(false);
+
+    const result = await run(getRoleByName, { resolveRunCodeGrant });
+
+    expect(resolveRunCodeGrant).toHaveBeenCalledTimes(1);
+    expect(getRoleByName).not.toHaveBeenCalled();
+    expect(result.tools).toEqual([{ urlContext: {} }]);
   });
 
   it('reads no role when the built config turns no native code execution on', async () => {

@@ -179,6 +179,8 @@ export async function setUpRemoteAgentRun(
        *  and no `req`, so this is what lets it join the grants memoized on this
        *  request instead of issuing its own read. */
       resolveWebSearchGrant: async () => (await services.resolveToolRoleGrants()).webSearch,
+      /** The same for provider-native code execution, against `RUN_CODE`. */
+      resolveRunCodeGrant: async () => (await services.resolveToolRoleGrants()).runCode,
       /** Resolves any agent's `instructionsPrompt` link this run encounters — primary
        *  or handoff. No default resolution path, unlike `resolveWebSearchGrant`. */
       resolveLinkedInstructions: deps.getLinkedInstructionsResolver(),

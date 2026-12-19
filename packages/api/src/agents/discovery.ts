@@ -120,6 +120,8 @@ export interface DiscoverConnectedAgentsParams<TRequest extends TurnSource = Ser
    * request-memoized read as its parent.
    */
   resolveWebSearchGrant?: InitializeAgentParams['resolveWebSearchGrant'];
+  /** The caller's `RUN_CODE` grant resolver, forwarded for provider-native code execution the same way. */
+  resolveRunCodeGrant?: InitializeAgentParams['resolveRunCodeGrant'];
   /**
    * Resolves a handoff/subagent's own `instructionsPrompt` link, forwarded so
    * every discovered agent honors its link the same way the primary does.
@@ -329,6 +331,7 @@ export async function initializeLoadedAgent(
         codeEnvAvailable: params.codeEnvAvailable,
         fileSearchAvailable: params.fileSearchAvailable,
         resolveWebSearchGrant: params.resolveWebSearchGrant,
+        resolveRunCodeGrant: params.resolveRunCodeGrant,
         resolveLinkedInstructions: params.resolveLinkedInstructions,
         recordLinkedPromptUsage: params.recordLinkedPromptUsage,
         backgroundToolsAvailable: params.backgroundToolsAvailable,

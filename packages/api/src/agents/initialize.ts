@@ -773,10 +773,11 @@ function resolveProviderToolConflicts({
   }
 
   const isGoogle = provider === Providers.GOOGLE || provider === Providers.VERTEXAI;
-  /** One code runner per model: LibreChat's sandbox wins so uploaded files stay reachable. */
+  /** One code runner per model: LibreChat's sandbox wins so uploaded files stay reachable.
+   *  Matched by tool shape, not provider, so custom Google endpoints are covered too. */
   const dropCodeExecution =
     codeExecutionDenied ||
-    (isGoogle && toolDefinitions?.some((tool) => CODE_EXECUTION_TOOLS.has(tool.name)) === true);
+    toolDefinitions?.some((tool) => CODE_EXECUTION_TOOLS.has(tool.name)) === true;
   if (dropCodeExecution) {
     tools = tools.filter((tool) => !hasGoogleCodeExecutionTool(tool));
   }
@@ -1126,6 +1127,12 @@ export interface InitializeAgentParams {
    * grant is resolved from `db.getRoleByName`.
    */
   resolveWebSearchGrant?: () => Promise<boolean>;
+  /**
+   * Resolves this caller's `RUN_CODE` role grant for provider-native code execution,
+   * on the same terms as `resolveWebSearchGrant`: called only when the built config
+   * turns native code execution on. Absent, the grant is resolved from `db.getRoleByName`.
+   */
+  resolveRunCodeGrant?: () => Promise<boolean>;
   /** With none supplied, a linked agent falls back to empty instructions. */
   resolveLinkedInstructions?: ResolveLinkedInstructions;
   /**
@@ -1752,6 +1759,7 @@ export async function initializeAgent(
       grant: 'runCode',
       req: params.req,
       user,
+      resolve: params.resolveRunCodeGrant,
       getRoleByName: db.getRoleByName,
     }));
   if (codeExecutionDenied) {
