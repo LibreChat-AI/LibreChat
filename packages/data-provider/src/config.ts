@@ -1389,7 +1389,7 @@ export const channelGatewayPolicySchema = z.object({
 export type ChannelGatewayPolicy = z.infer<typeof channelGatewayPolicySchema>;
 export const DEFAULT_CHANNEL_GATEWAY_POLICY: ChannelGatewayPolicy = {
   transport: 'socket_mode',
-  nativeSessions: false,
+  nativeSessions: true,
   lifecycleReactions: false,
   signatureToleranceSeconds: 300,
   socketReconnectDelayMs: SOCKET_RECONNECT_DELAY_DEFAULT_MS,

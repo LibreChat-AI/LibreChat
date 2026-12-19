@@ -17,6 +17,23 @@ export function slackRouteLookup(
     const { envelope } = request;
     if (envelope.api_app_id !== appId) throw new Error('Slack app mismatch');
     const event = envelope.event;
+    if (
+      event.type === 'assistant_thread_started' ||
+      event.type === 'assistant_thread_context_changed'
+    ) {
+      const thread = event.assistant_thread;
+      if (!thread) return;
+      return {
+        appId,
+        teamId: envelope.team_id,
+        target: {
+          kind: 'thread',
+          actorId: thread.user_id,
+          externalChannelId: thread.channel_id,
+          externalThreadKey: `${thread.channel_id}:${thread.thread_ts}`,
+        },
+      };
+    }
     if (!event.user || event.bot_id || isSlackNotice(event)) return;
     if (['reaction_added', 'reaction_removed'].includes(event.type)) {
       const item = messageItem.safeParse(event.item);
