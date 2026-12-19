@@ -90,7 +90,7 @@ export default function Access({
         />
       )}
       {current.data && (
-        <div className="border-border-control bg-surface-primary flex flex-wrap items-center gap-1.5 rounded-lg border p-1.5">
+        <div className="border-border-control flex flex-wrap items-center gap-1 rounded-lg border bg-transparent p-1">
           {managers.map((manager) => (
             <Chip
               key={manager.id}
@@ -120,6 +120,7 @@ export default function Access({
                 label={localize('com_ui_slack_bot_managers_search')}
                 labelClassName="sr-only"
                 placeholder={localize('com_ui_slack_add_people')}
+                fieldClassName="mb-0 h-8"
                 inputClassName="h-8 border-0 bg-transparent shadow-none focus-visible:ring-0"
                 options={(search.data ?? [])
                   .filter((manager) => !selected.has(manager.id))

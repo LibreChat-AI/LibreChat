@@ -1,5 +1,6 @@
 import { useId, useState } from 'react';
-import { Copy, MessageSquare } from 'lucide-react';
+import { MessageSquare } from 'lucide-react';
+import { CopyButton } from '@librechat/chat/components';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { MutationKeys, QueryKeys, dataService } from 'librechat-data-provider';
 import { Alert, Button, Spinner, TooltipAnchor, labelVariants } from '@librechat/client';
@@ -26,6 +27,7 @@ function Row({
   return (
     <li className="flex min-h-8 items-center gap-3">
       <span className="text-text-primary min-w-0 flex-1 text-sm">{label}</span>
+      {action}
       <span className="text-text-secondary flex items-center gap-2 text-sm">
         <span
           aria-hidden="true"
@@ -36,7 +38,6 @@ function Row({
         />
         {state}
       </span>
-      {action}
     </li>
   );
 }
@@ -47,10 +48,12 @@ function CopyUrl({ url }: { url: string }) {
   const [copied, setCopied] = useState(false);
   const copy = useCopyToClipboard({ text: url });
   return (
-    <Button type="button" size="sm" variant="outline" onClick={() => copy(setCopied)}>
-      <Copy className="size-4" aria-hidden="true" />
-      {localize(copied ? 'com_ui_copied' : 'com_ui_slack_copy_url')}
-    </Button>
+    <CopyButton
+      isCopied={copied}
+      onClick={() => copy(setCopied)}
+      iconOnly
+      label={localize('com_ui_slack_copy_url')}
+    />
   );
 }
 

@@ -202,6 +202,7 @@ export default function Add({
           ref={addRef}
           type="button"
           variant="ghost"
+          size="compact"
           className="self-start"
           disabled={disabled}
           onClick={() => {

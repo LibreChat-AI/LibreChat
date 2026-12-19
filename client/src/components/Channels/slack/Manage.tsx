@@ -272,6 +272,7 @@ export default function Manage({
                     <Button
                       type="button"
                       variant="ghost"
+                      size="compact"
                       className="self-start"
                       disabled={locked}
                       onClick={() => go({ kind: 'add' })}
