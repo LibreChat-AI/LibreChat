@@ -1,5 +1,5 @@
 import { logger } from '@librechat/data-schemas';
-import { BashExecutionToolDefinition, Providers } from '@librechat/agents';
+import { BashExecutionToolDefinition, CODE_EXECUTION_TOOLS, Providers } from '@librechat/agents';
 import {
   Tools,
   resolveSubagents,
@@ -73,6 +73,7 @@ import type { SkillContentInput } from '../protection/adapters/submissions';
 import type { ResolvedChatProjectContext } from '../projects/context';
 import type { TextContentFragment } from '../protection/types';
 import type { CheckAccessParams } from '../middleware/access';
+import type { ToolRoleGrants } from '~/tools/rolePermissions';
 import type { GetProjectFiles } from '../projects/resources';
 import type { CodeContextEntry } from '~/files/code/priming';
 import type { MCPToolAlias } from '~/tools/classification';
@@ -632,8 +633,12 @@ function hasProviderWebSearch(
   return Array.isArray(plugins) && plugins.some(isWebSearchPlugin);
 }
 
+function hasGoogleCodeExecutionTool(tool: unknown): boolean {
+  return tool != null && typeof tool === 'object' && 'codeExecution' in tool;
+}
+
 /**
- * Resolves the `WEB_SEARCH` grant for provider-native search.
+ * Resolves the role grant (`WEB_SEARCH` or `RUN_CODE`) for a provider-native tool.
  *
  * A caller-supplied resolver wins, so a route that memoizes grants on its own
  * request — and reaches here with `runtime` and no `req` — joins that read
@@ -642,12 +647,14 @@ function hasProviderWebSearch(
  *
  * Fails closed: a resolver that throws denies.
  */
-async function resolveWebSearchGrant({
+async function resolveProviderToolGrant({
+  grant,
   req,
   user,
   resolve,
   getRoleByName,
 }: {
+  grant: Extract<keyof ToolRoleGrants, 'webSearch' | 'runCode'>;
   req?: TurnSource;
   user?: CheckAccessParams['user'] | null;
   resolve?: () => Promise<boolean>;
@@ -666,10 +673,10 @@ async function resolveWebSearchGrant({
       getRoleByName,
       context: 'initializeAgent',
     });
-    return grants.webSearch;
+    return grants[grant];
   } catch {
     logger.error(
-      `[initializeAgent][User: ${user?.id}] Failed to resolve the WEB_SEARCH grant; denying provider-native web search`,
+      `[initializeAgent][User: ${user?.id}] Failed to resolve the ${grant} grant; denying the provider-native tool`,
     );
     return false;
   }
@@ -747,6 +754,7 @@ function resolveProviderToolConflicts({
   tools,
   toolDefinitions,
   webSearchDenied = false,
+  codeExecutionDenied = false,
 }: {
   provider?: string;
   tools?: unknown[];
@@ -757,9 +765,20 @@ function resolveProviderToolConflicts({
    * was asked for it.
    */
   webSearchDenied?: boolean;
+  /** Whether the build turned native code execution on for a role that denies `RUN_CODE.USE`. */
+  codeExecutionDenied?: boolean;
 }): unknown[] | undefined {
   if (!tools?.length) {
     return tools;
+  }
+
+  const isGoogle = provider === Providers.GOOGLE || provider === Providers.VERTEXAI;
+  /** One code runner per model: LibreChat's sandbox wins so uploaded files stay reachable. */
+  const dropCodeExecution =
+    codeExecutionDenied ||
+    (isGoogle && toolDefinitions?.some((tool) => CODE_EXECUTION_TOOLS.has(tool.name)) === true);
+  if (dropCodeExecution) {
+    tools = tools.filter((tool) => !hasGoogleCodeExecutionTool(tool));
   }
 
   if (!webSearchDenied && !hasToolDefinition(toolDefinitions, Tools.web_search)) {
@@ -773,7 +792,7 @@ function resolveProviderToolConflicts({
     if (provider === Providers.ANTHROPIC) {
       return getToolName(tool) === Tools.web_search;
     }
-    if (provider === Providers.GOOGLE || provider === Providers.VERTEXAI) {
+    if (isGoogle) {
       return hasGoogleSearchTool(tool);
     }
     return false;
@@ -1714,7 +1733,8 @@ export async function initializeAgent(
   const llmConfig = options.llmConfig as Record<string, unknown>;
   const webSearchDenied =
     hasProviderWebSearch(options.tools, llmConfig) &&
-    !(await resolveWebSearchGrant({
+    !(await resolveProviderToolGrant({
+      grant: 'webSearch',
       req: params.req,
       user,
       resolve: params.resolveWebSearchGrant,
@@ -1724,6 +1744,19 @@ export async function initializeAgent(
     stripWebSearchPlugin(llmConfig);
     logger.warn(
       '[initializeAgent] Provider-native web search was requested but blocked by WEB_SEARCH.USE. Restore the role grant explicitly; removing interface.webSearch does not reset stored permissions.',
+    );
+  }
+  const codeExecutionDenied =
+    options.tools?.some(hasGoogleCodeExecutionTool) === true &&
+    !(await resolveProviderToolGrant({
+      grant: 'runCode',
+      req: params.req,
+      user,
+      getRoleByName: db.getRoleByName,
+    }));
+  if (codeExecutionDenied) {
+    logger.warn(
+      '[initializeAgent] Provider-native code execution was requested but blocked by RUN_CODE.USE.',
     );
   }
   const tokensModel =
@@ -2832,6 +2865,7 @@ export async function initializeAgent(
     tools: options.tools,
     toolDefinitions,
     webSearchDenied,
+    codeExecutionDenied,
   });
   const hasProviderTools = (providerTools?.length ?? 0) > 0;
   /** The provider's own search or URL retrieval returns web text no hook sees; skill learning

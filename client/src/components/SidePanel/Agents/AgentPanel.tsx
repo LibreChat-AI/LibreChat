@@ -264,14 +264,15 @@ export function composeAgentUpdatePayload(
     (typeof _provider === 'string' ? _provider : (_provider as StringOption).value) ?? '';
   /** Pruning reads the complete schema, not the rendered subset, so a role-gated
    *  parameter is preserved rather than deleted when someone without the
-   *  permission saves an unrelated edit. `webSearchAllowed` narrows only
-   *  `visibleParameters`, which this path does not use. */
+   *  permission saves an unrelated edit. `webSearchAllowed` and `runCodeAllowed` narrow
+   *  only `visibleParameters`, which this path does not use. */
   const modelParameterSettings = parameterConfig
     ? resolveAgentParameterSettings({
         ...parameterConfig,
         model,
         provider,
         webSearchAllowed: true,
+        runCodeAllowed: true,
       })
     : undefined;
   const model_parameters = modelParameterSettings

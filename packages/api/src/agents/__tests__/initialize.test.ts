@@ -2430,6 +2430,66 @@ describe('initializeAgent — provider web_search precedence', () => {
     expect(countUrlContextTools(result.tools)).toBe(1);
     expect(countWebSearchDefinitions(result.toolDefinitions)).toBe(1);
   });
+
+  it.each([Providers.GOOGLE, Providers.VERTEXAI])(
+    'drops %s native codeExecution when LibreChat code execution is enabled',
+    async (provider) => {
+      const { agent, req, res, loadTools, db } = createMocks({
+        provider,
+        model: 'gemini-3.5-flash',
+        providerTools: [{ codeExecution: {} }, { urlContext: {} }],
+        loadedToolDefinitions: [{ name: 'bash_tool' }, { name: 'read_file' }],
+      });
+      agent.tools = [Tools.execute_code];
+
+      const result = await initializeAgent(
+        {
+          req,
+          res,
+          agent,
+          loadTools,
+          endpointOption: { endpoint: EModelEndpoint.agents },
+          allowedProviders: new Set([provider]),
+          isInitialAgent: true,
+        },
+        db,
+      );
+
+      expect(result.tools).toEqual([{ urlContext: {} }]);
+    },
+  );
+
+  it('keeps native codeExecution alongside unrelated agent tools', async () => {
+    const result = await initializeGoogleMixedToolAgentWith('gemini-3.5-flash', [
+      { codeExecution: {} },
+    ]);
+
+    expect(result.tools).toEqual([{ codeExecution: {} }]);
+    expect(result.model_parameters).toMatchObject({ includeServerSideToolInvocations: true });
+  });
+
+  async function initializeGoogleMixedToolAgentWith(model: string, providerTools: unknown[]) {
+    const { agent, req, res, loadTools, db } = createMocks({
+      provider: Providers.GOOGLE,
+      model,
+      providerTools,
+      loadedToolDefinitions: [mcpToolDefinition],
+    });
+    agent.tools = ['mcp_lookup'];
+
+    return initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.GOOGLE]),
+        isInitialAgent: true,
+      },
+      db,
+    );
+  }
 });
 
 describe('initializeAgent — stable and dynamic instruction fields', () => {
@@ -6875,6 +6935,77 @@ describe('initializeAgent — provider-native web search role gate', () => {
     const result = await run({});
 
     expect(result.tools).toContainEqual(OPENAI_SEARCH);
+  });
+});
+
+describe('initializeAgent — provider-native code execution role gate', () => {
+  const CODE_EXECUTION = { codeExecution: {} };
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  const roleWithRunCode = (use: boolean) =>
+    jest.fn().mockResolvedValue({
+      name: 'USER',
+      permissions: { [PermissionTypes.RUN_CODE]: { [Permissions.USE]: use } },
+    });
+
+  const run = async (getRoleByName?: jest.Mock) => {
+    const { agent, res, loadTools, db } = createMocks({
+      provider: Providers.GOOGLE,
+      providerTools: [CODE_EXECUTION, { urlContext: {} }],
+    });
+    return initializeAgent(
+      {
+        req: { user: { id: 'user-1', role: 'USER' }, config: {} } as unknown as ServerRequest,
+        res,
+        agent,
+        loadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.GOOGLE]),
+        isInitialAgent: true,
+      },
+      { ...db, getRoleByName },
+    );
+  };
+
+  it('strips native codeExecution when the role denies RUN_CODE', async () => {
+    const result = await run(roleWithRunCode(false));
+
+    expect(result.tools).toEqual([{ urlContext: {} }]);
+    expect(logger.warn).toHaveBeenCalledWith(
+      expect.stringContaining('Provider-native code execution was requested but blocked'),
+    );
+  });
+
+  it('keeps native codeExecution when the role grants RUN_CODE', async () => {
+    const result = await run(roleWithRunCode(true));
+
+    expect(result.tools).toEqual([CODE_EXECUTION, { urlContext: {} }]);
+  });
+
+  it('reads no role when the built config turns no native code execution on', async () => {
+    const getRoleByName = roleWithRunCode(false);
+    const { agent, res, loadTools, db } = createMocks({
+      provider: Providers.GOOGLE,
+      providerTools: [{ urlContext: {} }],
+    });
+
+    await initializeAgent(
+      {
+        req: { user: { id: 'user-1', role: 'USER' }, config: {} } as unknown as ServerRequest,
+        res,
+        agent,
+        loadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.GOOGLE]),
+        isInitialAgent: true,
+      },
+      { ...db, getRoleByName },
+    );
+
+    expect(getRoleByName).not.toHaveBeenCalled();
   });
 });
 
