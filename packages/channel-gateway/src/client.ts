@@ -14,6 +14,9 @@ import type {
   ChannelLinkTicket,
   ChannelIdentityResult,
   ChannelArtifact,
+  ChannelInboundFileSkipReason,
+  ChannelIngestedFileView,
+  ChannelSkippedFile,
   ResponseReviewDecision,
   ResponseReviewDecisionReceipt,
   SlackAssistantThreadEvent,
@@ -121,6 +124,10 @@ function validFence(
   );
 }
 
+export type InboundFileStageResult =
+  | { status: 'ingested'; file: ChannelIngestedFileView; run: ChannelRunView }
+  | { status: 'skipped'; skipped: ChannelSkippedFile; run: ChannelRunView };
+
 export class ChannelClient extends ServiceClient {
   readonly root: string;
   constructor(
@@ -217,7 +224,9 @@ export class ChannelClient extends ServiceClient {
       (run.previousDeliveredMessageKeys !== undefined &&
         (!Array.isArray(run.previousDeliveredMessageKeys) ||
           run.previousDeliveredMessageKeys.length > 20 ||
-          !run.previousDeliveredMessageKeys.every((key) => validId(key))))
+          !run.previousDeliveredMessageKeys.every((key) => validId(key)))) ||
+      (run.inboundFiles !== undefined &&
+        (!Array.isArray(run.inboundFiles?.ingested) || !Array.isArray(run.inboundFiles?.skipped)))
     )
       throw new Error('Channel run identity changed');
   }
@@ -301,6 +310,46 @@ export class ChannelClient extends ServiceClient {
   }
   yield(fence: ChannelRunFence, signal?: AbortSignal): Promise<null> {
     return this.runs(`/${encodeURIComponent(fence.runId)}/yield`, { fence }, signal, null);
+  }
+  async uploadInboundFile(
+    fence: ChannelRunFence,
+    externalFileId: string,
+    bytes: Uint8Array,
+    signal?: AbortSignal,
+  ): Promise<InboundFileStageResult> {
+    const response = await this.rawBinary(
+      `${this.root}/runs/${encodeURIComponent(fence.runId)}/files`,
+      bytes,
+      {
+        'X-Channel-Fence-Owner': fence.owner,
+        'X-Channel-Fence-Epoch': String(fence.epoch),
+        'X-Channel-External-File-Id': externalFileId,
+      },
+      signal,
+    );
+    const result = await this.decode<InboundFileStageResult>(response);
+    if (!result || typeof result !== 'object' || !('run' in result)) {
+      throw new Error('Invalid inbound file upload response');
+    }
+    this.assertRun(result.run, fence.runId);
+    return result;
+  }
+  async skipInboundFile(
+    fence: ChannelRunFence,
+    externalFileId: string,
+    reason: ChannelInboundFileSkipReason,
+    signal?: AbortSignal,
+  ): Promise<InboundFileStageResult> {
+    const result = await this.runs<InboundFileStageResult>(
+      `/${encodeURIComponent(fence.runId)}/files/skip`,
+      { fence, externalFileId, reason },
+      signal,
+    );
+    if (!result || typeof result !== 'object' || !('run' in result)) {
+      throw new Error('Invalid inbound file skip response');
+    }
+    this.assertRun(result.run, fence.runId);
+    return result;
   }
   async prepare(
     fence: ChannelRunFence,

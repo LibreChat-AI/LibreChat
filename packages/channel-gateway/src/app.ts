@@ -387,8 +387,12 @@ export class GatewayApp {
       let event;
       try {
         event = channels
-          ? channels.normalize(envelope, bundle.channel.slack.botUserId)
-          : normalizeEvent(envelope, bundle);
+          ? channels.normalize(
+              envelope,
+              bundle.channel.slack.botUserId,
+              this.config.SLACK_API_BASE_URL,
+            )
+          : normalizeEvent(envelope, bundle, this.config.SLACK_API_BASE_URL);
       } catch (error) {
         if (nativeStop) this.log.warn('native_stop_event_rejected');
         throw error;
@@ -497,13 +501,13 @@ export class GatewayApp {
           if (error.status === 400) throw error;
         }
       } else if (event.kind === 'reaction') await this.reaction(event.reaction, signal);
-      else if (!event.admission.input)
+      else if (!event.admission.input && !event.admission.files?.length)
         await this.attachmentNotice(event, bundle.credentials.botToken, signal);
       else {
         try {
           const admitted = await this.client.admit(event.admission, signal);
           if (!admitted.runId) throw new Error('Admission not confirmed');
-          if (event.attachments && !admitted.duplicate)
+          if (event.unreadableFiles && !admitted.duplicate)
             await this.attachmentNotice(event, bundle.credentials.botToken, signal);
         } catch (error) {
           if (!(error instanceof ServiceError && error.code === 'channel_link_required'))
@@ -749,8 +753,8 @@ export class GatewayApp {
             thread_ts: admission.externalThreadKey.slice(admission.externalChannelId.length + 1),
           }),
           text: admission.input
-            ? 'I can’t read files sent in Slack yet, so I’m using only your message.'
-            : 'I can’t read files sent in Slack yet. Please paste the text you want me to use.',
+            ? 'I couldn’t read external or unavailable Slack attachments, so I’m using only your message.'
+            : 'I couldn’t read external or unavailable Slack attachments. Upload the file directly in Slack or paste the text here.',
         },
         signal,
       );

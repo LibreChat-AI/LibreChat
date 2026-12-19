@@ -348,21 +348,52 @@ describe('durable Slack ingress', () => {
   });
 
   describe('a message with a file', () => {
-    const shared = (text: string) =>
+    const shared = (
+      text: string,
+      files: unknown[] = [
+        {
+          id: 'F1',
+          name: 'growth.csv',
+          mimetype: 'text/csv',
+          size: 42,
+          url_private_download: 'https://files.slack.com/files-pri/T1-F1/growth.csv',
+        },
+      ],
+    ) =>
       envelope({
         type: 'message',
         channel_type: 'im',
         subtype: 'file_share',
         thread_ts: '1792999999.5',
-        files: [{ id: 'F1' }],
+        files,
         text,
       });
     const admissions = (backend: ReturnType<typeof setup>['backend']) =>
       backend.mock.calls.filter(([url]) => String(url).endsWith('/runs'));
 
-    test('runs its text and tells the sender once that the file was not read', async () => {
+    test('admits Slack-hosted files on both text and file-only messages without pre-admit notice', async () => {
       const { app, backend, slack } = setup();
       await app.dispatch(shared('Which month was best?'), false);
+      expect(admissions(backend)).toHaveLength(1);
+      expect(JSON.parse(String(admissions(backend)[0][1]?.body))).toMatchObject({
+        input: 'Which month was best?',
+        files: [expect.objectContaining({ externalFileId: 'F1', filename: 'growth.csv' })],
+      });
+      expect(slack).not.toHaveBeenCalled();
+
+      await app.dispatch(shared(''), false);
+      expect(admissions(backend)).toHaveLength(2);
+      expect(JSON.parse(String(admissions(backend)[1][1]?.body))).toMatchObject({
+        input: '',
+        files: [expect.objectContaining({ externalFileId: 'F1' })],
+      });
+      expect(slack).not.toHaveBeenCalled();
+    });
+
+    test('runs text and notifies sender once when only external/unreadable attachments are present', async () => {
+      const { app, backend, slack } = setup();
+      const external = shared('Which month was best?', [{ id: 'F1', mode: 'external' }]);
+      await app.dispatch(external, false);
       expect(admissions(backend)).toHaveLength(1);
       expect(String(slack.mock.calls[0][0])).toContain('chat.postEphemeral');
       const sent = new URLSearchParams(String(slack.mock.calls[0][1]?.body));
@@ -373,13 +404,13 @@ describe('durable Slack ingress', () => {
           ? json(bundle)
           : json({ runId: 'run', duplicate: true }),
       );
-      await app.dispatch(shared('Which month was best?'), false);
+      await app.dispatch(external, false);
       expect(slack).toHaveBeenCalledTimes(1);
     });
 
-    test('without text starts no run and still gets an answer', async () => {
+    test('without text and only external attachments starts no run and sends notice', async () => {
       const { app, backend, slack } = setup();
-      const message = shared('');
+      const message = shared('', [{ id: 'F1', mode: 'external' }]);
       await app.dispatch({ ...message, event: { ...message.event, thread_ts: undefined } }, false);
       expect(String(slack.mock.calls[0][1]?.body)).not.toContain('thread_ts');
       expect(admissions(backend)).toHaveLength(0);
@@ -389,7 +420,7 @@ describe('durable Slack ingress', () => {
     test('is acknowledged when only the notice failed', async () => {
       const { app, backend, slack, log } = setup();
       slack.mockImplementation(async () => json({ ok: false, error: 'channel_not_found' }));
-      await app.dispatch(shared('Which month was best?'), false);
+      await app.dispatch(shared('Which month was best?', [{ id: 'F1', mode: 'external' }]), false);
       expect(admissions(backend)).toHaveLength(1);
       expect(log.warn.mock.calls).toEqual([['slack_attachment_notice_failed']]);
     });
