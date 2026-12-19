@@ -111,6 +111,11 @@ export interface ChannelRunStorage {
     credential: { apiKeyId: string; encryptedApiKey: string },
     now: number,
   ): Promise<ChannelRunRecord>;
+  /**
+   * Ends a cancelled run that never started. A run that was given a key counts as never started
+   * once that key is deleted and no Response is stored: every Response is authorized by its key
+   * again before it executes, so one stored later cannot run.
+   */
   finishUnstartedResponseCancellation(
     tenantId: string,
     fence: ChannelRunFence,
@@ -514,6 +519,8 @@ export function createChannelRunStorage(
       .lean();
     return kept ?? run;
   }
+  const keyExists = async (keyId: string): Promise<boolean> =>
+    (await mongoose.model('AgentApiKey').exists({ _id: keyId }).read('primary')) != null;
   async function responseBinding(
     run: ChannelRunRecord,
     responseId?: string,
@@ -902,7 +909,6 @@ export function createChannelRunStorage(
         if (
           !run.cancellationRequested ||
           !execution ||
-          execution.apiKeyId ||
           execution.responseId ||
           execution.generationCreatedAt != null ||
           execution.deliveryKey ||
@@ -910,9 +916,13 @@ export function createChannelRunStorage(
           run.plan
         )
           throw new ChannelRunConflict('invalid_transition');
+        const { apiKeyId, encryptedApiKey: _, ...unstarted } = execution;
+        // The key first: a Response stored before it was deleted is then found.
+        if (apiKeyId && ((await keyExists(apiKeyId)) || (await responseBinding(run))))
+          throw new ChannelRunConflict('invalid_transition');
         return {
           state: 'delivering' as const,
-          execution: { ...execution, protocol: 'responses' as const },
+          execution: { ...unstarted, protocol: 'responses' as const },
           snapshot: {
             status: 'cancelled' as const,
             text: '',

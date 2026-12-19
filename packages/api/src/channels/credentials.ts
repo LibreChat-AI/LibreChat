@@ -114,6 +114,11 @@ export function createChannelResponseCredentials(deps: ChannelResponseCredential
   }
   return {
     isCurrent: (run: ChannelRunRecord): Promise<boolean> => isCurrent(run),
+    /** Deletes the run's key, so that no Response can be created or executed with it anymore. */
+    async retire(run: ChannelRunRecord): Promise<void> {
+      if (run.execution?.apiKeyId)
+        await deps.deleteKey(run.execution.apiKeyId, run.principal.userId);
+    },
     async provision(run: ChannelRunRecord): Promise<string> {
       if (run.execution?.apiKeyId) return reveal(run);
       if (

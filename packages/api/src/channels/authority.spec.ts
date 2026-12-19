@@ -61,6 +61,7 @@ let nextSnapshot: ChannelRunSnapshot;
 let nextLive: ChannelRunLive | undefined;
 let summarize: jest.Mock<Promise<ChannelRunSummary>, [ChannelRunRecord, ChannelRunSnapshot]>;
 let responseCredential: jest.Mock<Promise<string>, [ChannelRunRecord]>;
+let retireCredential: jest.Mock<Promise<void>, [ChannelRunRecord]>;
 let app: express.Express;
 let fakeNow: number | undefined;
 let interactive: Pick<BackgroundResponsesHost, 'readInteractiveReview' | 'submitInteractiveReview'>;
@@ -169,6 +170,7 @@ beforeEach(async () => {
     logError: jest.fn(),
   });
   responseCredential = jest.fn<Promise<string>, [ChannelRunRecord]>(async () => 'sk-test');
+  retireCredential = jest.fn<Promise<void>, [ChannelRunRecord]>(async () => {});
   interactive = {
     readInteractiveReview: jest.fn(async (_owner, responseId) => ({
       responseId,
@@ -195,6 +197,7 @@ beforeEach(async () => {
     now: () => fakeNow ?? Date.now(),
     interactive,
     responseCredential,
+    retireCredential,
     storage,
     artifacts: createChannelArtifactService({
       readArtifacts: db.readResponseArtifacts,
@@ -457,32 +460,61 @@ it(
 );
 
 it(
+  'ends a run that is stopped after its start was refused, and lets nothing start later',
+  scoped(async () => {
+    await link('U1', users[0]);
+    const credentials = responseCredentials();
+    responseCredential.mockImplementation(credentials.provision);
+    retireCredential.mockImplementation(credentials.retire);
+    const admitted = await post('runs').send(event()).expect(201);
+    const { runId } = admitted.body;
+    const claimed = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+    const route = `runs/${runId}/response/prepare`;
+    await post(route).send({ fence: claimed.body.fence }).expect(200);
+    const { apiKeyId } = (await storage.read(tenantId, 'channel', runId))!.execution!;
+    const owner = { tenantId, userId: users[0].id };
+    const binding = { kind: 'channel_run' as const, id: `channel/${runId}` };
+    expect(await credentials.authorizeSource(binding, apiKeyId!, owner, 'agent')).toBe(true);
+
+    await post(`runs/${runId}/cancel`)
+      .send({ actor: event().actor, revision: 'revision-1' })
+      .expect(202);
+    const prepared = await post(route).send({ fence: claimed.body.fence }).expect(200);
+
+    expect(prepared.body.settled).toMatchObject({
+      state: 'delivering',
+      cancellationRequested: true,
+      snapshot: { status: 'cancelled' },
+    });
+    expect(await db.listAgentApiKeys(users[0].id)).toHaveLength(0);
+    expect(await credentials.authorizeSource(binding, apiKeyId!, owner, 'agent')).toBe(false);
+  }),
+);
+
+it(
   'holds cancelled unbound credentials and recovers a late canonical response without execution',
   scoped(async () => {
     await link('U1', users[0]);
     const admitted = await post('runs').send(event()).expect(201);
     const claimed = await post('runs/claim').send({ owner: 'worker' }).expect(200);
     const route = `runs/${admitted.body.runId}/response`;
-    await storage.prepareExecution(tenantId, claimed.body.fence, Date.now());
-    await storage.attachResponseCredential(
-      tenantId,
-      claimed.body.fence,
-      { apiKeyId: 'issued-key', encryptedApiKey: 'ciphertext' },
-      Date.now(),
-    );
+    const unbound = await storage.prepareExecution(tenantId, claimed.body.fence, Date.now());
+    await responseCredentials().provision(unbound);
+    const { execution } = (await storage.read(tenantId, 'channel', admitted.body.runId))!;
     await post(`runs/${admitted.body.runId}/cancel`)
       .send({ actor: event().actor, revision: 'revision-1' })
       .expect(202);
     await post(`${route}/prepare`)
       .send({ fence: claimed.body.fence })
-      .expect(409, { error: 'response_cancellation_pending' });
+      .expect(409, { error: 'invalid_transition' });
+    expect(retireCredential).toHaveBeenCalledTimes(1);
     expect(responseCredential).not.toHaveBeenCalled();
     const reserved = await createResponseStorage(mongoose).reserve({
       tenantId,
       userId: users[0].id,
       responseId: `resp_${admitted.body.runId}`,
       requestKey: `channel:${admitted.body.runId}`,
-      sourceKeyId: 'issued-key',
+      sourceKeyId: execution!.apiKeyId,
       fingerprint: 'late-request',
       agentId: 'agent',
       requestJSON: JSON.stringify({

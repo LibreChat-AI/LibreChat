@@ -83,6 +83,28 @@ describe('Previews', () => {
     expect(previews.take('T1', 'append', 10, 65_003)).toBe(true);
   });
 
+  it('shares the updates of a minute between the open streams of one workspace', () => {
+    const previews = new Previews();
+    const keep = (runId: string, team: string, closed = false) =>
+      previews.keep(runId, {
+        key: `C1:${runId}`,
+        team,
+        channel: 'C1',
+        ts: runId,
+        shown: '',
+        startedAt: 0,
+        lastWrite: 0,
+        closed,
+      });
+    keep('1', 'T1');
+    expect(previews.spacing('T1', 60)).toBe(1000);
+    keep('2', 'T1');
+    keep('3', 'T1', true);
+    keep('4', 'T2');
+    expect(previews.spacing('T1', 60)).toBe(2000);
+    expect(previews.spacing('T2', 60)).toBe(1000);
+  });
+
   it('remembers a refusal for an hour', () => {
     const previews = new Previews();
     previews.refuse('T1', 0);
@@ -95,6 +117,7 @@ describe('Previews', () => {
     const previews = new Previews();
     previews.keep('run', {
       key: 'C1:1.1',
+      team: 'T1',
       channel: 'C1',
       ts: '1.1',
       shown: '',

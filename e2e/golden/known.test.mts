@@ -20,8 +20,6 @@ const ENTRIES = ['completions-json', 'completions-stream', 'responses-json', 're
 const ROUTES = ['completions', 'responses'];
 
 const KNOWN: Difference[] = [
-  /* D16, the memories a refused Responses run has read, leaves nothing to record: the controllers'
-   * own tests hold the order of these steps (`openai.spec.js`, `responses.unit.spec.js`). */
   {
     id: 'K1',
     says: 'a tool that needs approval pauses the web chat and background runs, others refuse it',

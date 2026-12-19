@@ -45,6 +45,8 @@ export interface ChannelRunDependencies {
     submitInteractiveReview: ResponseDecisionSubmission;
   };
   responseCredential?: (run: ChannelRunRecord) => Promise<string>;
+  /** Deletes the run's key once the run is cancelled and no Response was stored for it. */
+  retireCredential?: (run: ChannelRunRecord) => Promise<void>;
   storage: ChannelRunStorage;
   guard: ChannelServiceGuard;
   /** Live tenant membership, agent ACL and explicit channel/link authority, never payload userId. */
@@ -729,7 +731,20 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         res.status(409).json({ error: 'execution_protocol_conflict' });
         return;
       }
-      if (run.cancellationRequested && !run.execution.apiKeyId) {
+      let unstarted = run.cancellationRequested && !run.execution.apiKeyId;
+      if (run.cancellationRequested && run.execution.apiKeyId && !run.execution.responseId) {
+        const recovered = await deps.storage.recoverResponse(
+          channel.tenantId ?? '_',
+          binding.fence,
+          now(),
+        );
+        if (recovered) run = recovered;
+        else {
+          await deps.retireCredential?.(run);
+          unstarted = true;
+        }
+      }
+      if (unstarted) {
         const settled = await deps.storage.finishUnstartedResponseCancellation(
           channel.tenantId ?? '_',
           binding.fence,
@@ -739,18 +754,6 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
           settled: await presentRun(channel, settled),
         } satisfies ChannelResponsePreparation);
         return;
-      }
-      if (run.cancellationRequested && !run.execution.responseId) {
-        const recovered = await deps.storage.recoverResponse(
-          channel.tenantId ?? '_',
-          binding.fence,
-          now(),
-        );
-        if (!recovered) {
-          res.status(409).json({ error: 'response_cancellation_pending' });
-          return;
-        }
-        run = recovered;
       }
       if (!deps.responseCredential) {
         res.status(503).json({ error: 'response_credential_unavailable' });

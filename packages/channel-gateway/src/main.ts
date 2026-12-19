@@ -101,7 +101,11 @@ async function main(): Promise<void> {
       if (runtime.SLACK_TRANSPORT === 'socket_mode')
         startSocket = () =>
           connectSocket(runtime, boundApp, bundle.channel.slack.appId, logger, controller.signal);
-      startWorker = () => new ChannelWorker(runtime, client, slack, logger).run(controller.signal);
+      startWorker = () =>
+        new ChannelWorker(runtime, client, slack, logger).run(
+          controller.signal,
+          runtime.workerConcurrency,
+        );
       announce = () => client.started(controller.signal);
     }
     app = application;

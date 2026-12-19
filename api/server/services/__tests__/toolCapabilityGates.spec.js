@@ -40,10 +40,6 @@ const CLASSIFIED = {
   'api/server/services/Files/process.js': 4,
   /** Agent-management upload purposes. */
   'api/server/routes/agents/management.js': 2,
-  /** Two gates, each paired when the embedder wires `getRoleByName`; one in a
-   *  comment. */
-  'packages/api/src/agents/openai/service.ts': 3,
-
   /** Two gates for the project file corpus (`addProjectFilesToFileSearch` and
    *  `canUseProjectFileSearch`), each paired with the `fileSearchAvailable`
    *  grant resolved by the caller, plus two `recordCapabilityToolNames`
