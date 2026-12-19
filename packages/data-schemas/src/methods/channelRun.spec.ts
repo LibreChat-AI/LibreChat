@@ -1819,10 +1819,11 @@ it('preserves both outcomes when concurrent inbound file records race under the 
     expect(saved?.inboundFiles?.skipped.map((item) => item.externalFileId)).toEqual(['F2']);
 
     // Concurrent uploads under a tighter endpoint fileLimit accept one and skip the second.
+    const limitedBase = event('inbound-limit-race', 'actor-2');
     const limited = {
-      ...event('inbound-limit-race'),
+      ...limitedBase,
       admission: {
-        ...event('inbound-limit-race').admission,
+        ...limitedBase.admission,
         files: input.admission.files,
       },
     };
@@ -1902,6 +1903,7 @@ it('preserves both outcomes when concurrent inbound file records race under the 
     await expect(
       storage.bindResponse(tenantId, fence(claimedLimited), 'resp-sealed-bad', 204),
     ).rejects.toMatchObject({ code: 'invalid_transition' });
+    await mongoose.models.StoredResponse.deleteOne({ responseId: 'resp-sealed-bad' });
     await mongoose.models.StoredResponse.create({
       tenantId,
       userId: preparedMedia.principal.userId,
