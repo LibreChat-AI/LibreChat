@@ -184,7 +184,7 @@ describe('VerifyEmail', () => {
       screen.getByRole('heading', { name: 'Verification failed, token missing 😢' }),
     ).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'Verify email' })).not.toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'Resend Email' })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Resend email' })).toBeInTheDocument();
   });
 
   it('wraps long unhyphenated emails inside a width-constrained container', () => {

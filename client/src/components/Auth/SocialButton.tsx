@@ -1,5 +1,5 @@
 import React from 'react';
-import { useImageLoad } from '@librechat/client';
+import { Button, useImageLoad } from '@librechat/client';
 
 function SocialProviderLogo({
   imageUrl,
@@ -36,6 +36,8 @@ interface SocialButtonProps {
   Icon: React.ComponentType;
   imageUrl?: string;
   label?: string;
+  /** Shown in place of `label` in the two-column grid; `label` stays the accessible name. */
+  name?: string;
 }
 
 const SocialButton = ({
@@ -46,25 +48,21 @@ const SocialButton = ({
   Icon,
   imageUrl,
   label,
+  name,
 }: SocialButtonProps) => {
   if (!enabled) {
     return null;
   }
 
   return (
-    <div className="mt-2 flex gap-x-2">
-      <a
-        aria-label={`${label ?? ''}`}
-        className="border-border-light bg-surface-primary text-text-primary hover:bg-surface-tertiary flex w-full items-center gap-3 rounded-2xl border px-5 py-3 transition-colors duration-200"
-        href={`${serverDomain}/oauth/${oauthPath}`}
-        data-testid={id}
-      >
-        <span className="flex h-5 w-5 shrink-0 items-center justify-center">
+    <Button asChild variant="provider" size="auth" shape="soft" className="w-full min-w-0">
+      <a aria-label={label} href={`${serverDomain}/oauth/${oauthPath}`} data-testid={id}>
+        <span className="flex size-5 shrink-0 items-center justify-center">
           {imageUrl ? <SocialProviderLogo imageUrl={imageUrl} FallbackIcon={Icon} /> : <Icon />}
         </span>
-        <p className="min-w-0 text-start">{label}</p>
+        <span className="truncate">{name ?? label}</span>
       </a>
-    </div>
+    </Button>
   );
 };
 

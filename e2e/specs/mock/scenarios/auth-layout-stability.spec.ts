@@ -163,7 +163,7 @@ test.describe('auth layout, validation, and floating-label stability', () => {
     await expect(regHeading).toBeVisible();
   });
 
-  test('login and registration inline validation and async server errors do not displace inputs or submit buttons @scenario:auth-validation-and-401-stability', async ({
+  test('inline validation does not displace inputs or submit buttons, and a login server error keeps the heading still @scenario:auth-validation-and-401-stability', async ({
     page,
   }) => {
     await page.setViewportSize({ width: 390, height: 844 });
@@ -217,9 +217,9 @@ test.describe('auth layout, validation, and floating-label stability', () => {
     const logoBox0 = await page.locator('img[src="assets/logo.svg"]').boundingBox();
     await loginButton.click();
 
-    await expect(page.getByRole('alert').filter({ hasText: /unable to login/i })).toBeVisible({
-      timeout: 15000,
-    });
+    const credentials = page.getByRole('alert').filter({ hasText: /wrong email or password/i });
+    await expect(credentials).toBeVisible({ timeout: 15000 });
+    await expect(passwordInput).toHaveAttribute('aria-invalid', 'true');
     const h1After401 = await page.getByRole('heading', { level: 1 }).boundingBox();
     const logoAfter401 = await page.locator('img[src="assets/logo.svg"]').boundingBox();
     const emailBoxAfter401 = await emailInput.boundingBox();
@@ -227,9 +227,15 @@ test.describe('auth layout, validation, and floating-label stability', () => {
     const loginBtnAfter401 = await loginButton.boundingBox();
     expect(Math.abs((h1After401?.y ?? 0) - (h1Box0?.y ?? 0))).toBeLessThanOrEqual(1);
     expect(Math.abs((logoAfter401?.y ?? 0) - (logoBox0?.y ?? 0))).toBeLessThanOrEqual(1);
-    expect(Math.abs((emailBoxAfter401?.y ?? 0) - (emailBox0?.y ?? 0))).toBeLessThanOrEqual(1);
-    expect(Math.abs((passwordBoxAfter401?.y ?? 0) - (passwordBox0?.y ?? 0))).toBeLessThanOrEqual(1);
-    expect(Math.abs((loginBtnAfter401?.y ?? 0) - (loginBtnBox0?.y ?? 0))).toBeLessThanOrEqual(1);
+    /** The alert opens above the sign-in options, so the form moves down as one block. */
+    const shift = (emailBoxAfter401?.y ?? 0) - (emailBox0?.y ?? 0);
+    expect(shift).toBeGreaterThan(0);
+    expect(
+      Math.abs((passwordBoxAfter401?.y ?? 0) - (passwordBox0?.y ?? 0) - shift),
+    ).toBeLessThanOrEqual(1);
+    expect(
+      Math.abs((loginBtnAfter401?.y ?? 0) - (loginBtnBox0?.y ?? 0) - shift),
+    ).toBeLessThanOrEqual(1);
 
     // Registration: 5-field validation + async server error
     await page.goto('/register');

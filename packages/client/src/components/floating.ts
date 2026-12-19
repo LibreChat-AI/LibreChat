@@ -7,10 +7,11 @@
  * inside, above a value set 6px below the middle; a theme that draws a shorter field gets the label
  * lifted onto its top edge over a centered value, since the two lines would not fit inside it.
  * The step between the two is a `clamp` of the height, so it needs no breakpoint of its own.
+ * A field marked `aria-invalid` draws the destructive edge.
  * `webkit-dark-styles` keeps a browser's autofill from repainting the field.
  */
 export const floatingField: string =
-  'webkit-dark-styles peer h-theme-auth-field w-full rounded-theme-auth-control border px-4 pb-0 pt-[clamp(0rem,calc((max(var(--theme-auth-field-height,3.25rem),var(--lc-field-floor,0px))_-_2.75rem)_*_3),0.75rem)] text-base text-text-primary transition-colors duration-200 motion-reduce:transition-none focus:border-accent-primary focus-visible:border-accent-primary';
+  'webkit-dark-styles peer h-theme-auth-field w-full rounded-theme-auth-control border px-4 pb-0 pt-[clamp(0rem,calc((max(var(--theme-auth-field-height,3.25rem),var(--lc-field-floor,0px))_-_2.75rem)_*_3),0.75rem)] text-base text-text-primary transition-colors duration-200 motion-reduce:transition-none focus:border-accent-primary focus-visible:border-accent-primary aria-invalid:border-border-destructive';
 
 /** Lifted, it rises to the top edge of a short field, and to 1rem below that edge inside a field
  *  tall enough to hold it. */

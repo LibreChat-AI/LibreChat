@@ -135,7 +135,7 @@ test.describe('email verification link', () => {
     await expect(
       page.getByRole('heading', { name: /Verification failed, token missing/ }),
     ).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Resend Email' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Resend email' })).toBeVisible();
     await expect(page.getByRole('button', { name: 'Verify email' })).toHaveCount(0);
     expect(posts).toHaveLength(0);
   });
