@@ -476,13 +476,7 @@ export class ChannelWorker {
             sessionRetry = Date.now() + 60000;
             this.log.warn('native_status_unavailable');
           }
-          if (
-            native &&
-            !threadTitled &&
-            current.sequence === 1 &&
-            title &&
-            target.channel.startsWith('D')
-          ) {
+          if (!threadTitled && current.sequence === 1 && title && target.channel.startsWith('D')) {
             threadTitled = true;
             try {
               await this.slack.setThreadTitle(

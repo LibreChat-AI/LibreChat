@@ -1986,7 +1986,10 @@ describe('dynamic native session and Assistant thread titles', () => {
     dm.state.admission.externalMessageKey = 'D1:123.457';
     dm.state.admission.input = '<@BOT1> Check deployment health';
     dm.grant.request.input = dm.state.admission.input;
-    dm.hooks.slack = async () => slackOK({ channel: 'D1', ts: '123.800' });
+    dm.hooks.slack = async (method) =>
+      method === 'agents.sessions.setStatus'
+        ? json({ ok: false, error: 'unknown_method' })
+        : slackOK({ channel: 'D1', ts: '123.800' });
     await dm.execute();
     const setTitle = dm.slackRequests.filter((r) => r.method === 'assistant.threads.setTitle');
     expect(setTitle).toHaveLength(1);
