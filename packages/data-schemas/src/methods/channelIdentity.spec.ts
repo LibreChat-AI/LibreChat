@@ -980,5 +980,24 @@ describe('workspace-scoped identities, legacy fallback, sliding expiry, and pend
         .lean();
       expect(afterClear).not.toHaveProperty('pendingPrompt');
       expect(afterClear).not.toHaveProperty('pendingPromptMeta');
+
+      // Saving a revoked record that still carries pendingPrompt clears it cleanly without a Mongo conflict.
+      expect(
+        await storage.saveChannelIdentity(
+          workspaceRecord({
+            state: 'revoked',
+            revision: 'four',
+            userId: 'owner-a',
+            pendingPrompt,
+          }),
+          'three',
+        ),
+      ).toBe(true);
+      const afterRevoke = await mongoose.models.ChannelIdentity.findOne({ linkId: 'link' })
+        .select('+pendingPrompt')
+        .lean();
+      expect(afterRevoke?.state).toBe('revoked');
+      expect(afterRevoke).not.toHaveProperty('pendingPrompt');
+      expect(afterRevoke).not.toHaveProperty('pendingPromptMeta');
     }));
 });

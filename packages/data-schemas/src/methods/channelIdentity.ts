@@ -644,7 +644,9 @@ export function createChannelIdentityStorage(
         ...(record.userId ? { userId: record.userId } : {}),
         ...(record.accountLabel != null ? { accountLabel: record.accountLabel } : {}),
         ...(actorHandle != null ? { actorHandle } : {}),
-        ...(record.pendingPrompt ? { pendingPrompt: record.pendingPrompt } : {}),
+        ...(!clearPendingPrompt && record.pendingPrompt
+          ? { pendingPrompt: record.pendingPrompt }
+          : {}),
         ...(!clearPendingPrompt && pendingPromptMeta ? { pendingPromptMeta } : {}),
       };
       const absent = {
