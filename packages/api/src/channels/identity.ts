@@ -425,7 +425,11 @@ export function createChannelIdentityService(deps: ChannelIdentityDependencies) 
       );
       let existing: ChannelIdentityRecord | null = null;
       if (lookup.kind === 'workspace' && !lookup.hasLegacyConflict) existing = lookup.record;
-      else if (lookup.kind === 'legacy') existing = lookup.record;
+      else if (
+        lookup.kind === 'legacy' &&
+        (lookup.record.state === 'active' || matchesActor(lookup.record, identity))
+      )
+        existing = lookup.record;
       if (existing && existing.userId != null) {
         if (
           existing.state === 'active' &&
@@ -649,7 +653,7 @@ export function createChannelIdentityService(deps: ChannelIdentityDependencies) 
       return {
         ok: true,
         value: {
-          identity,
+          identity: active.identity,
           linkId,
           revision: active.revision,
           ...(active.scope ? { scope: active.scope } : {}),
@@ -685,6 +689,13 @@ export function createChannelIdentityService(deps: ChannelIdentityDependencies) 
       )
         return { ok: true, value: null };
       const record = lookup.record;
+      if (
+        lookup.kind === 'legacy' &&
+        record.state !== 'active' &&
+        !matchesActor(record, identity)
+      ) {
+        return { ok: true, value: null };
+      }
       const sanitizedHandle = sanitizeSlackActorHandle(options?.actorHandle);
       if (sanitizedHandle && record.actorHandle !== sanitizedHandle) {
         await deps.storage.updateChannelIdentityHandle({

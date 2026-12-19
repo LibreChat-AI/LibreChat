@@ -903,3 +903,57 @@ it(
     expect(resolvedB.revision).toBe('legacy-rev-b');
   }),
 );
+
+it(
+  'keeps unexpired accepted legacy tickets channel-local so another channel can issue a workspace link',
+  scoped(async () => {
+    await db.createAgentChannel({
+      channelId: 'channel-b',
+      agentId: 'agent-b',
+      createdBy: 'creator',
+      type: 'slack',
+      status: 'active',
+      credentialMode: 'per_user',
+      revision: 'channel-rev-b',
+      slack: { teamId: identity.teamId, appId: 'A1', botUserId: 'UBOT' },
+    });
+    service = createChannelIdentityService({
+      ...dependencies,
+      channelIsCurrent: async () => true,
+      canUse: async (_actor, userId) => allowedUsers.has(userId),
+      isWorkspaceUserEligible: async (_tenantId, userId) => allowedUsers.has(userId),
+    });
+    const channelB: ChannelExternalIdentity = {
+      ...identity,
+      channelId: 'channel-b',
+      channelRevision: 'channel-rev-b',
+      agentId: 'agent-b',
+    };
+
+    await dependencies.storage.saveChannelIdentity(
+      {
+        tenantId: identity.tenantId,
+        identity: { ...identity, appId: undefined },
+        linkId: 'legacy-accepted-a',
+        revision: 'legacy-rev-a',
+        state: 'accepted',
+        ticketHash: 'legacy-hash-a',
+        ticketExpiresAtMs: clock + 60_000,
+        expiresAtMs: clock + 120_000,
+        userId: principal.userId,
+        accountLabel: principal.accountLabel,
+      },
+      null,
+    );
+
+    // Channel A still sees its own accepted legacy ticket.
+    const currentA = value(await service.inspectActor(identity));
+    expect(currentA?.linkId).toBe('legacy-accepted-a');
+    expect(currentA?.state).toBe('accepted');
+
+    // Channel B does not receive channel A's incompatible accepted legacy ticket and can issue a workspace ticket.
+    expect(value(await service.inspectActor(channelB))).toBeNull();
+    const issued = value(await service.issue(channelB));
+    expect(issued.linkId).not.toBe('legacy-accepted-a');
+  }),
+);

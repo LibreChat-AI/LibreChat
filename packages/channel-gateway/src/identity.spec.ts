@@ -503,6 +503,31 @@ describe('workspace-scoped linking, handles, and prompt auto-replay', () => {
     });
   });
 
+  test('validActorView accepts cross-channel active legacy links but keeps accepted legacy links channel-local', () => {
+    const otherChannelIdentity = {
+      ...view().identity,
+      channelId: 'other-channel',
+      agentId: 'other-agent',
+      channelRevision: 'other-rev',
+    };
+    expect(
+      validActorView(
+        { ...view(), state: 'active', identity: otherChannelIdentity },
+        'tenant',
+        'U1',
+        bundle,
+      ),
+    ).toBe(true);
+    expect(
+      validActorView(
+        { ...view(), state: 'accepted', identity: otherChannelIdentity },
+        'tenant',
+        'U1',
+        bundle,
+      ),
+    ).toBe(false);
+  });
+
   test('confirm forwards interaction handle and renders replayed workspace confirmation', async () => {
     const { backend, slack, flow } = setup();
     const workspaceAccepted: ChannelLinkView = {
