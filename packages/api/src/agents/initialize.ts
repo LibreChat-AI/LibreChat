@@ -1123,10 +1123,9 @@ export interface InitializeAgentParams {
    * Resolves this caller's `WEB_SEARCH` role grant for provider-native web search.
    * Called only when the built provider config turns native search on, so an
    * agent without it costs no role read. Callers that reach `initializeAgent`
-   * with `runtime` and no `req` — the OpenAI-compatible and Responses routes,
-   * and the embedder surface in `agents/openai/service.ts` — pass one that joins
-   * the grants their request already memoizes. Absent, the grant is resolved
-   * from `db.getRoleByName`.
+   * with `runtime` and no `req` — the OpenAI-compatible and Responses routes —
+   * pass one that joins the grants their request already memoizes. Absent, the
+   * grant is resolved from `db.getRoleByName`.
    */
   resolveWebSearchGrant?: () => Promise<boolean>;
   /** With none supplied, a linked agent falls back to empty instructions. */

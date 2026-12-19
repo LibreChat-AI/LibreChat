@@ -14,11 +14,11 @@ provider adapter -> agents graph -> accepted model response + tool ownership
                          successful response completion
 ```
 
-The mounted `/api/agents/v1/chat/completions` Express controller and packaged `createAgentChatCompletion` service both register the SDK's `on_model_response` and `on_model_tools_claimed` handlers for tool projection in streaming and non-streaming mode. Text, reasoning, usage, host-tool execution, billing, artifact writes and authorization retain their respective host handlers. Both hosts call the SDK projection's `finish` after successful execution and `abort` on failure.
+The mounted `/api/agents/v1/chat/completions` route registers the SDK's `on_model_response` and `on_model_tools_claimed` handlers for tool projection in streaming and non-streaming mode. Text, reasoning, usage, host-tool execution, billing, artifact writes and authorization retain their respective host handlers. It calls the SDK projection's `finish` after successful execution and `abort` on failure.
 
 ## Legacy run-step projector (compatibility export only)
 
-`createOpenAIToolCallStream`, `OpenAIRunStepHandler` and `OpenAIRunStepDeltaHandler` remain exported for existing consumers and their contract tests. Neither in-repo Chat Completions host registers them. The following identity, fragment and terminal rules describe **only** this legacy projector.
+`createOpenAIToolCallStream`, `OpenAIRunStepHandler` and `OpenAIRunStepDeltaHandler` remain exported for existing consumers and their contract tests. The Chat Completions route does not register them. The following identity, fragment and terminal rules describe **only** this legacy projector.
 
 ### Identity
 
@@ -59,20 +59,20 @@ Missing names, missing arguments, malformed JSON or unattributable argument data
 
 ## Accepted-result terminal behavior
 
-The SDK projector accepts only client-disposition calls from graph-accepted responses. A newer accepted text/internal result or a model-tool claim discards superseded calls for that agent. Calls are validated, given unique outward IDs and emitted at successful response completion; failed or aborted runs never publish buffered calls. Internal tools followed by a text answer finish with `stop` and no outward calls. Both in-repo hosts explicitly mark the SDK map as accepted-only when calling the shared serializers: if any accepted client calls remain, the final reason is `tool_calls`, even when text was already emitted. Compatibility consumers of the legacy run-step projector retain the previous `stop` finish reason for historical calls followed by text.
+The SDK projector accepts only client-disposition calls from graph-accepted responses. A newer accepted text/internal result or a model-tool claim discards superseded calls for that agent. Calls are validated, given unique outward IDs and emitted at successful response completion; failed or aborted runs never publish buffered calls. Internal tools followed by a text answer finish with `stop` and no outward calls. The route explicitly marks the SDK map as accepted-only when calling the shared serializers: if any accepted client calls remain, the final reason is `tool_calls`, even when text was already emitted. Compatibility consumers of the legacy run-step projector retain the previous `stop` finish reason for historical calls followed by text.
 
 ## Verification and limits
 
 - `toolCalls.contract.spec.ts`: shared field types, strings/objects, partial names and IDs, optional IDs, declaration order and transport reentrancy.
 - `toolCalls.spec.ts`: identity, representations, ordering, replay, malformed input, failure and abort.
 - `toolCalls.graph.spec.ts`: real SDK run with an internally executed tool, plus legacy interleaving and segments.
-- `service.spec.ts` and the Express controller spec: both response modes, actual serializers, internal-call suppression, accepted client calls, claim discard and failure behavior.
+- The Express controller spec (`openai.spec.js`): both response modes, actual serializers, internal-call suppression, accepted client calls, claim discard and failure behavior.
 
 These tests do not run a live provider, a distributed multi-agent deployment or a persisted resume. The graph test executes a local tool but does not exercise the mounted HTTP server. There is no new database, cache, authorization policy or migration. Code and built packages must deploy together.
 
 ## Opt-in server execution results
 
-Both Chat hosts accept the LibreChat extension `include: ["server_tool_results"]`.
+Chat Completions accepts the LibreChat extension `include: ["server_tool_results"]`.
 It adds completed execution records to `choices[0].message.tool_results` in JSON,
 or `choices[0].delta.tool_results` in SSE. A record is `{ call_id, name, arguments,
 output }`, all strings; streamed records also carry a stable zero-based completion
@@ -87,7 +87,7 @@ accepted model response + sdk disposition (owner/call identity)
   -> JSON tool_results / indexed SSE delta.tool_results
 ```
 
-For this selector, both Chat hosts disable the SDK's speculative eager tool
+For this selector, Chat Completions disables the SDK's speculative eager tool
 prestart. Tools execute after model acceptance, so the observer receives final
 processed ToolNode results rather than trying to associate a failed provider
 attempt's early output with an accepted fallback. Normal Chat requests and the
@@ -139,8 +139,6 @@ Configured endpoint and provider limits apply before a model run opens. Chat Com
 
 For a Responses turn saved with `store: true`, pass the returned `id` as `previous_response_id` on the next request to reuse the original documents. LibreChat retains an encrypted source on the stored message and rechecks current access, file expiry and content policy on continuation. A changed remote document returns HTTP 409. Messages saved by older versions with only a filename require the caller to submit the file again. Background workers and API replicas use the same stable `CREDS_KEY` to read retained files.
 
-The packaged Chat Completions service accepts trusted `fileInputs.getOwnedFiles` and `fileInputs.getStrategyFunctions` bindings for storage-backed resolution.
-
 ## Stored Chat completions
 
 The mounted Chat Completions API persists a completed JSON or streaming turn when
@@ -158,8 +156,7 @@ Stored text, visible reasoning, accepted function calls, and requested
 `server_tool_results` come from canonical conversation message rows. File
 content and file locations become display labels. The MCP servers the run went
 without (`mcp`) are kept with the stored answer. Private provider fields and
-replay carriers stay outside these projections. The standalone TypeScript
-execution helper has no durable database and rejects `store: true` with 501.
+replay carriers stay outside these projections.
 
 A stored turn publishes its native message references in one conditional
 conversation update. The server keeps a private recovery record containing

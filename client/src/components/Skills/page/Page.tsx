@@ -17,6 +17,7 @@ import { Section } from '~/components/Workspace/Page/Section';
 import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { NEW_SKILL } from '~/components/Skills/utils/links';
+import ItemUsage from '~/components/Insights/Items/Item';
 import Failed from '~/components/Workspace/Page/Failed';
 import Status from '~/components/Workspace/Page/Status';
 import Back from '~/components/Workspace/Page/Back';
@@ -214,6 +215,7 @@ function SkillForm({
               <Section title={localize('com_ui_skill')} data-page-fill="">
                 <div className="mb-4">
                   <Fields readOnly={f.locked} />
+                  {skill && <ItemUsage kind="skill" itemId={skill._id} />}
                 </div>
                 <div data-page-field="">
                   {/* A file opens in the instructions' place: the same wide, tall box, so
