@@ -149,6 +149,7 @@ export default function App({
       Promise.all([
         client.invalidateQueries([QueryKeys.slackApps, principalKey]),
         client.invalidateQueries([QueryKeys.slackWorkspaces, principalKey]),
+        client.invalidateQueries([QueryKeys.agentChannels]),
       ]),
   });
 
