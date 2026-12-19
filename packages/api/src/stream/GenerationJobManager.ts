@@ -7614,9 +7614,9 @@ class GenerationJobManagerClass {
       let freshContent: Awaited<ReturnType<IJobStore['getContentParts']>> | undefined;
       const readFreshContent = async (): Promise<unknown[] | undefined> => {
         if (freshContent === undefined) {
-          freshContent = await this.jobStore.getContentParts(streamId, liveJob.createdAt, {
-            durableOnly: remotePause,
-          });
+          freshContent = await (remotePause
+            ? this.jobStore.getContentParts(streamId, liveJob.createdAt, { durableOnly: true })
+            : this.jobStore.getContentParts(streamId, liveJob.createdAt));
         }
         return freshContent?.content;
       };
