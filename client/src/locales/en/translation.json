@@ -210,7 +210,7 @@
   "com_ui_shared": "Shared",
   "com_ui_slack_workspaces_title": "Slack",
   "com_ui_slack_popup_blocked": "Your browser blocked the Slack window. Allow pop-ups for this site and try again.",
-  "com_ui_slack_popup_closed": "Slack window closed?",
+  "com_ui_slack_popup_closed": "Popup closed?",
   "com_ui_slack_popup_closed_description": "If you are still signing in to Slack, keep waiting.",
   "com_ui_slack_keep_waiting": "Keep waiting",
   "com_ui_slack_row_description": "Connect agents to your Slack workspace.",
