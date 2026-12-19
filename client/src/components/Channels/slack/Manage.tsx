@@ -1,4 +1,4 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ChevronLeft, Plus } from 'lucide-react';
 import { useIsMutating } from '@tanstack/react-query';
 import { MutationKeys } from 'librechat-data-provider';
@@ -92,6 +92,13 @@ export default function Manage({
     view.kind === 'workspace' || (view.kind === 'app' && view.id)
       ? workspaces.find((workspace) => workspace.workspaceId === view.id)
       : undefined;
+  /* Add workspace hides apps whose workspace is active, so it reads every workspace page first. */
+  const { hasNextPage, isFetchingNextPage, isError, fetchNextPage } = status;
+  const discovering = view.kind === 'add' && hasNextPage === true;
+  useEffect(() => {
+    if (discovering && !isFetchingNextPage && !isError)
+      void fetchNextPage({ cancelRefetch: false });
+  }, [discovering, isFetchingNextPage, isError, fetchNextPage]);
   const go = (next: View) => {
     setView(next);
     // The header stays mounted across views; focus moves to the new title for screen readers.
@@ -157,7 +164,17 @@ export default function Manage({
               onRemoved={() => go({ kind: 'list' })}
             />
           )}
-          {view.kind === 'add' && first && (
+          {discovering && !isError && <Loading />}
+          {discovering && isError && (
+            <ErrorCard
+              message={localize('com_ui_slack_workspaces_error')}
+              action={{
+                label: localize('com_ui_retry'),
+                onClick: () => void fetchNextPage({ cancelRefetch: false }),
+              }}
+            />
+          )}
+          {view.kind === 'add' && first && !discovering && (
             <Add
               principalKey={principalKey}
               busy={locked}
