@@ -372,16 +372,27 @@ export function createIntegrationAccounts(
       const field = `defaults.${feature}`;
       const scope = { user: owner, provider: target.provider, host: target.host, ...mine() };
       for (let i = 0; i < DEFAULT_TRIES; i++) {
-        await Model.updateMany(
+        const previous = await Model.findOneAndUpdate(
           { ...scope, id: { $ne: target.id }, [field]: true },
           { $set: { [field]: false } },
-        );
+          { projection: { id: 1 }, returnDocument: 'before' },
+        ).lean<Pick<Row, 'id'>>();
         try {
           const row = await updateRow({ id: target.id, ...scope }, { $set: { [field]: true } });
-          return row == null ? MISSING_ERR : { ok: true, value: view(row) };
+          if (row != null) return { ok: true, value: view(row) };
         } catch (err) {
           if (!isDup(err) || i === DEFAULT_TRIES - 1) throw err;
+          continue;
         }
+        // The target disappeared. The unique index lets a newer choice win over restoration.
+        if (previous != null) {
+          try {
+            await updateRow({ id: previous.id, ...scope }, { $set: { [field]: true } });
+          } catch (err) {
+            if (!isDup(err)) throw err;
+          }
+        }
+        return MISSING_ERR;
       }
       return MISSING_ERR;
     },
