@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { basename } from 'node:path';
-import { ChannelRunConflict } from '@librechat/data-schemas';
+import { ChannelRunConflict, buildChannelResponseInput } from '@librechat/data-schemas';
 import {
   slackRunActorSchema,
   sameChannelRunActor,
@@ -25,8 +25,6 @@ import type {
   ChannelRunSummary,
   ChannelIngestedFile,
   ChannelIngestedFileView,
-  ChannelResponseInput,
-  ChannelResponseInputPart,
   ResponseReviewView,
 } from 'librechat-data-provider';
 import type {
@@ -409,64 +407,6 @@ function unreadableFilesFailureCode(run: ChannelRunRecord): ChannelRunFailureCod
     return 'inbound_files_unsupported_type';
   }
   return 'inbound_files_unreadable';
-}
-
-/** Deterministic prompt assembly from pinned run context, staged files, and the user's message. */
-function buildChannelResponseInput(run: ChannelRunRecord): ChannelResponseInput {
-  const sections: string[] = [];
-  if (run.execution?.viewedChannelId) {
-    sections.push(
-      `[Slack Assistant context: the user currently has Slack channel ${run.execution.viewedChannelId} open beside this thread. Channel messages are not attached automatically.]`,
-    );
-  } else if (run.execution?.viewedChannelId === null) {
-    sections.push(
-      '[Slack Assistant context: the user is no longer viewing a Slack channel beside this thread.]',
-    );
-  }
-  if (run.execution?.threadContext) {
-    sections.push(run.execution.threadContext);
-  }
-  const ingested = run.inboundFiles?.ingested ?? [];
-  for (const file of ingested) {
-    if (file.kind === 'text' && file.inlineText) {
-      sections.push(file.inlineText);
-    }
-  }
-  const skipped = run.inboundFiles?.skipped ?? [];
-  const overflow = run.admission.overflowFiles ?? 0;
-  const unreadable = run.admission.unreadableFiles ?? 0;
-  if (skipped.length > 0 || overflow > 0 || unreadable > 0) {
-    const details = skipped.map(
-      (item) => `${sanitizeInlineLabel(item.filename) || 'file'} (${item.reason})`,
-    );
-    if (unreadable > 0) {
-      details.push(`${unreadable} external or unavailable Slack attachment(s) could not be read`);
-    }
-    if (overflow > 0) {
-      details.push(`${overflow} additional file(s) omitted beyond the per-message limit`);
-    }
-    sections.push(
-      `[Slack attachment notice: some files from the user's message could not be attached: ${details.join(', ')}.]`,
-    );
-  }
-  const userText = run.admission.input.trim()
-    ? run.admission.input
-    : 'Please inspect the attached file(s).';
-  const text = sections.length ? `${sections.join('\n\n')}\n\n${userText}` : userText;
-  const mediaFiles = ingested.filter(
-    (file) => (file.kind === 'image' || file.kind === 'document') && Boolean(file.fileId),
-  );
-  if (!mediaFiles.length) return text;
-  const content: ChannelResponseInputPart[] = [
-    { type: 'input_text', text },
-    ...mediaFiles.map(
-      (file): ChannelResponseInputPart =>
-        file.kind === 'image'
-          ? { type: 'input_image', file_id: file.fileId! }
-          : { type: 'input_file', file_id: file.fileId!, filename: file.filename },
-    ),
-  ];
-  return [{ type: 'message', role: 'user', content }];
 }
 
 async function readBoundedRawBody(

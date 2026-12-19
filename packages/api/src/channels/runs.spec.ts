@@ -470,7 +470,7 @@ describe('channel run prepareResponse context and assistant metadata cue', () =>
       lifetimeMs: async () => 60_000,
       now: () => 5000,
     });
-    const check = (input: string) =>
+    const check = (input: unknown) =>
       credentials.authorizeRequest({
         keyId: 'key-1',
         binding,
@@ -492,6 +492,92 @@ describe('channel run prepareResponse context and assistant metadata cue', () =>
     expect(await check(buildChannelResponseInput(pinnedRun))).toBe(true);
     expect(await check(pinnedRun.admission.input)).toBe(false);
     expect(await check('tampered input')).toBe(false);
+
+    // Structured input arrays with owned image/document file_ids are strictly matched.
+    const mediaRun = failedRun({
+      ...pinnedRun,
+      runId: 'run-auth-media',
+      execution: {
+        ...pinnedRun.execution!,
+        requestId: 'run-auth-media',
+      },
+      inboundFiles: {
+        ingested: [
+          {
+            externalFileId: 'F01',
+            filename: 'chart.png',
+            mediaType: 'image/png',
+            bytes: 67,
+            kind: 'image',
+            fileId: 'lc-img-1',
+          },
+          {
+            externalFileId: 'F02',
+            filename: 'spec.pdf',
+            mediaType: 'application/pdf',
+            bytes: 120,
+            kind: 'document',
+            fileId: 'lc-pdf-2',
+          },
+        ],
+        skipped: [],
+      },
+    });
+    const mediaBinding = {
+      kind: 'channel_run' as const,
+      id: `${channel.channelId}/${mediaRun.runId}`,
+    };
+    const mediaCreds = createChannelResponseCredentials({
+      encrypt: async (v) => v,
+      decrypt: async (v) => v,
+      storage: {
+        read: jest.fn(async () => mediaRun),
+        attachResponseCredential: jest.fn(),
+      },
+      responses: { read: jest.fn() },
+      getChannel: jest.fn(async () => channel),
+      resolvePrincipal: async () => principal,
+      createKey: jest.fn(),
+      getKey: jest.fn(async () => ({
+        id: 'key-1',
+        name: 'Channel response run',
+        binding: mediaBinding,
+        expiresAt: new Date(9_999_999_999_999),
+      })) as never,
+      deleteKey: jest.fn(),
+      lifetimeMs: async () => 60_000,
+      now: () => 5000,
+    });
+    const checkMedia = (input: unknown) =>
+      mediaCreds.authorizeRequest({
+        keyId: 'key-1',
+        binding: mediaBinding,
+        user: { _id: principal.userId, tenantId: 'tenant-1' } as never,
+        request: {
+          method: 'POST',
+          originalUrl: '/api/agents/v1/responses',
+          headers: { 'idempotency-key': `channel:${mediaRun.runId}` },
+          body: {
+            model: mediaRun.agentId,
+            input,
+            background: true,
+            store: true,
+            stream: false,
+          },
+        } as never,
+      });
+
+    expect(await checkMedia(buildChannelResponseInput(mediaRun))).toBe(true);
+    expect(await checkMedia(mediaRun.admission.input)).toBe(false);
+    expect(
+      await checkMedia([
+        {
+          type: 'message',
+          role: 'user',
+          content: [{ type: 'input_image', image_url: 'https://evil.example/a.png' }],
+        },
+      ]),
+    ).toBe(false);
   });
 });
 

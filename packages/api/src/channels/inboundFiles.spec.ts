@@ -1,5 +1,10 @@
 import { Providers } from '@librechat/agents';
-import { FileContext, FileSources } from 'librechat-data-provider';
+import {
+  FileContext,
+  FileSources,
+  EModelEndpoint,
+  validateAzureGroups,
+} from 'librechat-data-provider';
 import type { AppConfig, ChannelRunRecord } from '@librechat/data-schemas';
 import type { ChannelInboundFileRef } from 'librechat-data-provider';
 import {
@@ -355,6 +360,79 @@ describe('createChannelInboundFileService', () => {
     expect(result.status).toBe('ingested');
     if (result.status === 'ingested') {
       expect(result.file.kind).toBe('document');
+    }
+  });
+
+  it('enforces fileConfig.endpoints.agents aggregate limits on built-in provider agents', async () => {
+    const deps = makeDeps({
+      agent: { id: 'agent-1', provider: EModelEndpoint.anthropic, model: 'claude-sonnet-4-5' },
+      appConfig: {
+        fileConfig: {
+          endpoints: {
+            agents: { fileLimit: 1, totalSizeLimit: 1 },
+          },
+        },
+      },
+    });
+    const first = await deps.service.ingest(makeRun(), makeRef(), PNG_BYTES);
+    expect(first.status).toBe('ingested');
+    if (first.status === 'ingested') {
+      expect(first.limits).toEqual({ maxFiles: 1, maxTotalBytes: 1024 * 1024 });
+    }
+    const secondRun = makeRun({
+      inboundFiles: {
+        ingested: [
+          {
+            externalFileId: 'F00',
+            filename: 'first.png',
+            mediaType: 'image/png',
+            bytes: PNG_BYTES.length,
+            kind: 'image',
+            fileId: 'lc-0',
+          },
+        ],
+        skipped: [],
+      },
+    });
+    expect(await deps.service.ingest(secondRun, makeRef(), PNG_BYTES)).toEqual({
+      status: 'skipped',
+      skipped: { externalFileId: 'F01', filename: 'chart.png', reason: 'total_limit' },
+    });
+  });
+
+  it('accepts PDFs for Azure agents whose model automatically routes to Responses', async () => {
+    const validPdf = createValidPdf(1);
+    const azure = validateAzureGroups([
+      {
+        group: 'primary',
+        apiKey: 'azure-test-key',
+        instanceName: 'contoso-ai',
+        deploymentName: 'gpt-6-sol-dep',
+        version: '2025-04-01-preview',
+        models: { 'gpt-6-sol': true },
+      },
+    ]);
+    expect(azure.isValid).toBe(true);
+    const deps = makeDeps({
+      agent: {
+        id: 'agent-azure-auto',
+        provider: EModelEndpoint.azureOpenAI,
+        model: 'gpt-6-sol',
+      },
+      appConfig: {
+        endpoints: {
+          azureOpenAI: azure,
+        },
+      },
+    });
+    const res = await deps.service.ingest(
+      makeRun(),
+      makeRef({ filename: 'spec.pdf', mediaType: 'application/pdf', bytes: validPdf.length }),
+      validPdf,
+    );
+    expect(res.status).toBe('ingested');
+    if (res.status === 'ingested') {
+      expect(res.file.kind).toBe('document');
     }
   });
 });

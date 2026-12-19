@@ -197,7 +197,7 @@ async function encodeStoredInputImage(
   for (const { endpoint, endpointType } of policies) {
     if (
       filterFilesByEndpointRuntimeConfig(req.config, {
-        files: [{ bytes: buffer.length, type: sniffed }],
+        files: [{ bytes: buffer.length, type: sniffed, metadata: file.metadata }],
         endpoint,
         endpointType,
         skipTotalSizeLimit: true,
