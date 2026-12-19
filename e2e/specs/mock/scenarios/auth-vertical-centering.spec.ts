@@ -174,7 +174,8 @@ async function measure(page: Page) {
     return {
       card: rect(card),
       area: rect(area),
-      scrollHeight: document.documentElement.scrollHeight,
+      scrollWidth: document.documentElement.scrollWidth,
+      width: window.innerWidth,
       viewport: window.innerHeight,
     };
   });
@@ -230,24 +231,21 @@ test.describe('auth screens are vertically centered', () => {
     context,
   }) => {
     for (const screen of SCREENS.filter((entry) =>
-      ['sign in with providers', 'create account', 'two-factor setup'].includes(entry.name),
+      ['sign in with providers', 'create account', 'two-factor code', 'two-factor setup'].includes(
+        entry.name,
+      ),
     )) {
       const page = await context.newPage();
-      await page.setViewportSize({ width: 390, height: 480 });
+      await page.setViewportSize({ width: 320, height: 240 });
       await serveConfig(page, undefined, screen.config);
       await open(page, screen);
+      // Submitting the sign-in form can leave the page scrolled down on the code screen.
+      await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
 
       const box = await measure(page);
-      /** Setup opens with its step marker where the other cards draw the logo. */
-      const logo = await page
-        .locator('img[src="assets/logo.svg"], [role="img"][aria-label^="Step"]')
-        .first()
-        .boundingBox();
-      expect(box.scrollHeight, `${screen.name} should overflow a 480px viewport`).toBeGreaterThan(
-        box.viewport,
-      );
-      /** The logo opens the card, so a card that keeps its top on the page keeps the logo whole. */
-      expect(logo?.y ?? -1, `${screen.name} keeps its logo on the page`).toBeGreaterThanOrEqual(0);
+      expect(box.card?.height, screen.name).toBeGreaterThan(box.viewport);
+      expect(box.card?.top, screen.name).toBeGreaterThanOrEqual(0);
+      expect(box.scrollWidth, screen.name).toBeLessThanOrEqual(box.width);
 
       const last = page.locator('main :is(button, a)').last();
       await last.scrollIntoViewIfNeeded();
