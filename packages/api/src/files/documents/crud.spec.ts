@@ -8,6 +8,7 @@ import { parseDocument } from './crud';
 
 const DOCX = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
 const ODT = 'application/vnd.oasis.opendocument.text';
+const PPTX = 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
 
 /** Writes `buffer` out as an upload named `name`, parses it and removes it again. */
 async function parseUpload(name: string, mimetype: string, buffer: Buffer): Promise<string> {
@@ -275,6 +276,34 @@ describe('Document Parser', () => {
       images: [],
       text: 'Sheet One:\nData,on,first,sheet\n',
     });
+  });
+
+  test('parseDocument() parses text from pptx', async () => {
+    const file = {
+      originalname: 'sample.pptx',
+      path: path.join(__dirname, 'sample.pptx'),
+      mimetype: PPTX,
+    } as Express.Multer.File;
+
+    const document = await parseDocument({ file });
+
+    expect(document).toEqual({
+      bytes: 36,
+      filename: 'sample.pptx',
+      filepath: 'document_parser',
+      images: [],
+      text: 'Slide 1\nLibreChat conversion fixture',
+    });
+  });
+
+  test('parseDocument() throws for a pptx whose slides hold no text', async () => {
+    const zip = new JSZip();
+    zip.file('ppt/slides/slide1.xml', '<p:sld><a:p></a:p></p:sld>');
+    const buffer = await zip.generateAsync({ type: 'nodebuffer' });
+
+    await expect(parseUpload('empty.pptx', PPTX, buffer)).rejects.toThrow(
+      'No text found in document',
+    );
   });
 
   test('parseDocument() throws error for unhandled document type', async () => {

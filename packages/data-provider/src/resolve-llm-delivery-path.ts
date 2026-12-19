@@ -107,10 +107,12 @@ const TEXT_RECOVERABLE_MIME_TYPES: RegExp[] = [
   /^audio\//,
   /^application\/(json|javascript|xml|sql|yaml|x-yaml|csv|typescript|x-sh|vnd\.coffeescript)$/,
   /^application\/pdf$/,
-  /* Only the formats the built-in document parser handles. Presentations and graphics
-   * are absent from documentParserMimeTypes, so on a deployment without OCR they would
-   * fall through to the permissive text matcher and be decoded as ZIP bytes. */
+  /* Only the formats the built-in document parser handles. PowerPoint templates and
+   * OpenDocument presentations and graphics are absent from documentParserMimeTypes, so on
+   * a deployment without OCR they would fall through to the permissive text matcher and be
+   * decoded as ZIP bytes. */
   /^application\/vnd\.openxmlformats-officedocument\.wordprocessingml\.document$/,
+  /^application\/vnd\.openxmlformats-officedocument\.presentationml\.presentation$/,
   /^application\/vnd\.oasis\.opendocument\.(text|spreadsheet)$/,
   /* All Excel-like MIME types, including XLSM and XLSB, kept in sync with file-config.ts by
    * importing the shared pattern instead of hand-duplicating the alternation (the
