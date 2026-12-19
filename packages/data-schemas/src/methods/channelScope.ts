@@ -249,14 +249,18 @@ async function isPrincipalLinked(
       return false;
     }
   }
-  for (const candidate of conflictCandidates) {
-    if (candidate.scope === 'workspace') {
-      if (candidate.identity.appId === expectedAppId) return false;
-    } else if (await isLegacyOriginChannelValid(mongoose, tenantId, candidate, expectedAppId)) {
-      return false;
-    }
-  }
-  return true;
+  if (
+    conflictCandidates.some(
+      (candidate) => candidate.scope === 'workspace' && candidate.identity.appId === expectedAppId,
+    )
+  )
+    return false;
+  const conflicts = await Promise.all(
+    conflictCandidates
+      .filter((candidate) => candidate.scope !== 'workspace')
+      .map((candidate) => isLegacyOriginChannelValid(mongoose, tenantId, candidate, expectedAppId)),
+  );
+  return !conflicts.some(Boolean);
 }
 
 /**
