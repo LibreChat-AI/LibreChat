@@ -695,6 +695,50 @@ export class MCPOAuthHandler {
     );
   }
 
+  private static readConfiguredPrompts(authorizationEndpoint?: string): string[] {
+    if (!authorizationEndpoint) {
+      return [];
+    }
+    try {
+      return new URL(authorizationEndpoint).searchParams.getAll('prompt');
+    } catch {
+      return [];
+    }
+  }
+
+  /**
+   * Prevents `@modelcontextprotocol/sdk`'s `startAuthorization` from duplicating `prompt`
+   * when `scope` includes `offline_access` and the authorization endpoint already declares one,
+   * and removes the SDK-injected `prompt=consent` when `skip_offline_access_consent_prompt` is set.
+   */
+  private static reconcilePromptParameter(
+    authorizationUrl: URL,
+    configuredPrompts: string[],
+    config: MCPOptions['oauth'] | undefined,
+    serverName: string,
+  ): void {
+    if (configuredPrompts.length > 0) {
+      authorizationUrl.searchParams.delete('prompt');
+      for (const value of configuredPrompts) {
+        authorizationUrl.searchParams.append('prompt', value);
+      }
+      logger.debug(
+        `[MCPOAuth] Preserved configured prompt parameter on authorization URL for ${serverName}`,
+      );
+      return;
+    }
+
+    if (
+      config?.skip_offline_access_consent_prompt === true &&
+      authorizationUrl.searchParams.has('prompt')
+    ) {
+      authorizationUrl.searchParams.delete('prompt');
+      logger.debug(
+        `[MCPOAuth] Removed offline_access prompt parameter from authorization URL for ${serverName}; disabled by skip_offline_access_consent_prompt`,
+      );
+    }
+  }
+
   /**
    * Whether a pending flow's captured RFC 8707 decision still matches the live config.
    *
@@ -1000,6 +1044,8 @@ export class MCPOAuthHandler {
           token_endpoint_auth_method: tokenEndpointAuthMethod,
         };
 
+        const configuredPrompts = this.readConfiguredPrompts(metadata.authorization_endpoint);
+
         logger.debug(`[MCPOAuth] Starting authorization with pre-configured settings`);
         const { authorizationUrl, codeVerifier } = await startAuthorization(serverUrl, {
           metadata: metadata as unknown as SDKOAuthMetadata,
@@ -1007,6 +1053,8 @@ export class MCPOAuthHandler {
           redirectUrl: redirectUri,
           scope: config.scope,
         });
+
+        this.reconcilePromptParameter(authorizationUrl, configuredPrompts, config, serverName);
 
         /** Add cryptographic state parameter to the authorization URL */
         authorizationUrl.searchParams.set('state', state);
@@ -1187,6 +1235,7 @@ export class MCPOAuthHandler {
       let codeVerifier: string;
 
       try {
+        const configuredPrompts = this.readConfiguredPrompts(metadata.authorization_endpoint);
         logger.debug(`[MCPOAuth] Calling startAuthorization...`);
         const authResult = await startAuthorization(serverUrl, {
           metadata: metadata as unknown as SDKOAuthMetadata,
@@ -1197,6 +1246,8 @@ export class MCPOAuthHandler {
 
         authorizationUrl = authResult.authorizationUrl;
         codeVerifier = authResult.codeVerifier;
+
+        this.reconcilePromptParameter(authorizationUrl, configuredPrompts, config, serverName);
 
         logger.debug(`[MCPOAuth] startAuthorization completed successfully`);
 
