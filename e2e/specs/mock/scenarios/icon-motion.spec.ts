@@ -458,6 +458,8 @@ test.describe('Sidebar icon motion', () => {
     const part = chats.locator('svg > :nth-child(1)');
     const box = await chats.boundingBox();
     const transformOf = () => part.evaluate((el) => getComputedStyle(el).transform);
+    /** At rest, a glyph part has no transform or only the identity matrix the hover rule resolves to. */
+    const rest = /^(none|matrix\(1, 0, 0, 1, 0, 0\))$/;
 
     // 1) Hover moves the front bubble on the compositor and leaves the control where it was.
     await chats.hover();
@@ -470,12 +472,13 @@ test.describe('Sidebar icon motion', () => {
     );
     expect(props.every((prop) => prop === 'transform' || prop === 'opacity')).toBe(true);
     await page.mouse.move(900, 450);
-    await expect.poll(transformOf).toMatch(/^(none|matrix\(1, 0, 0, 1, 0, 0\))$/);
+    await expect.poll(transformOf).toMatch(rest);
 
-    // 2) Reduced motion keeps the glyph at rest.
+    // 2) Reduced motion keeps the glyph at rest: hover starts no transition and moves nothing.
     await page.emulateMedia({ reducedMotion: 'reduce' });
     await chats.hover();
-    expect(await transformOf()).toBe('none');
+    expect(await chats.evaluate((host) => host.getAnimations({ subtree: true }).length)).toBe(0);
+    expect(await transformOf()).toMatch(rest);
     await page.mouse.move(900, 450);
     await page.emulateMedia({ reducedMotion: 'no-preference' });
 
