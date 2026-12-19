@@ -74,6 +74,7 @@ it('previews absent collections without creating them', async () => {
     revokedConflicts: 0,
     skippedInvalid: 0,
     skippedActiveRuns: 0,
+    skippedPending: 0,
     alreadyWorkspace: 0,
   });
   expect(await mongoose.connection.db!.listCollections().toArray()).toEqual([]);
@@ -211,6 +212,7 @@ it('merges same-user per-channel links per workspace, preserves linkId/revision/
     revokedConflicts: 0,
     skippedInvalid: 0,
     skippedActiveRuns: 0,
+    skippedPending: 0,
     alreadyWorkspace: 0,
   });
   expect(await identities().countDocuments({})).toBe(6);
@@ -224,6 +226,7 @@ it('merges same-user per-channel links per workspace, preserves linkId/revision/
     revokedConflicts: 0,
     skippedInvalid: 0,
     skippedActiveRuns: 0,
+    skippedPending: 0,
     alreadyWorkspace: 0,
   });
   expect(await identities().indexExists(SLACK_WORKSPACE_IDENTITY_INDEX)).toBe(true);
@@ -272,6 +275,7 @@ it('merges same-user per-channel links per workspace, preserves linkId/revision/
     revokedConflicts: 0,
     skippedInvalid: 0,
     skippedActiveRuns: 0,
+    skippedPending: 0,
     alreadyWorkspace: 4,
   });
 });
@@ -589,4 +593,113 @@ it('preserves busy legacy links while deduplicating idle ones alongside an exist
   expect(await identities().findOne({ linkId: 'link-busy' })).not.toBeNull();
   expect(await identities().findOne({ linkId: 'link-idle' })).toBeNull();
   expect((await identities().findOne({ linkId: 'link-ws' }))?.expiresAtMs).toBe(NOW + 90_000);
+});
+
+it('defers both promotion and existing-workspace cleanup while an unexpired accepted legacy attempt exists', async () => {
+  await channels().insertMany([
+    {
+      channelId: 'ch-1',
+      tenantId: 'tenant-a',
+      agentId: 'agent-1',
+      createdBy: 'owner-1',
+      type: 'slack',
+      status: 'active',
+      credentialMode: 'per_user',
+      revision: 'crev-1',
+      slack: { teamId: 'T1', appId: 'A1' },
+    },
+    {
+      channelId: 'ch-2',
+      tenantId: 'tenant-a',
+      agentId: 'agent-2',
+      createdBy: 'owner-1',
+      type: 'slack',
+      status: 'active',
+      credentialMode: 'per_user',
+      revision: 'crev-1',
+      slack: { teamId: 'T1', appId: 'A1' },
+    },
+  ]);
+
+  // Promote-winner path: active legacy link + unexpired accepted attempt on another channel.
+  await identities().insertMany([
+    makeLegacyRow({
+      channelId: 'ch-1',
+      linkId: 'link-active',
+      expiresAtMs: NOW + 50_000,
+    }),
+    makeLegacyRow({
+      channelId: 'ch-2',
+      agentId: 'agent-2',
+      linkId: 'link-accepted',
+      state: 'accepted',
+      expiresAtMs: NOW + 60_000,
+    }),
+  ]);
+
+  const deferredPromote = await migrateSlackWorkspaceIdentities(mongoose.connection, { now: NOW });
+  expect(deferredPromote).toMatchObject({
+    groupsScanned: 1,
+    migrated: 0,
+    deduplicated: 0,
+    skippedPending: 1,
+  });
+  expect(await identities().findOne({ linkId: 'link-accepted' })).not.toBeNull();
+  expect(await identities().findOne({ linkId: 'link-active' })).not.toHaveProperty('scope');
+
+  // Existing-workspace path: active workspace link + unexpired accepted legacy attempt.
+  await identities().deleteMany({});
+  await identities().insertMany([
+    {
+      tenantId: 'tenant-a',
+      linkId: 'link-ws',
+      revision: 'rev-ws',
+      scope: 'workspace',
+      originChannelId: 'ch-1',
+      state: 'active',
+      ticketHash: 'hash-ws',
+      ticketExpiresAtMs: NOW + 60_000,
+      expiresAtMs: NOW + 80_000,
+      userId: 'user-alice',
+      identity: {
+        tenantId: 'tenant-a',
+        channelId: workspaceIdentityChannelId('T1', 'A1'),
+        channelRevision: 'crev-1',
+        teamId: 'T1',
+        appId: 'A1',
+        externalUserId: 'U1',
+        agentId: 'agent-1',
+      },
+    },
+    makeLegacyRow({
+      channelId: 'ch-2',
+      agentId: 'agent-2',
+      linkId: 'link-accepted-2',
+      state: 'accepted',
+      expiresAtMs: NOW + 60_000,
+    }),
+  ]);
+
+  const deferredWorkspace = await migrateSlackWorkspaceIdentities(mongoose.connection, {
+    now: NOW,
+  });
+  expect(deferredWorkspace).toMatchObject({
+    groupsScanned: 1,
+    alreadyWorkspace: 0,
+    deduplicated: 0,
+    skippedPending: 1,
+  });
+  expect(await identities().findOne({ linkId: 'link-accepted-2' })).not.toBeNull();
+
+  // Once the accepted attempt's ticket expires, cleanup removes it normally.
+  const cleanedAfterExpiry = await migrateSlackWorkspaceIdentities(mongoose.connection, {
+    now: NOW + 61_000,
+  });
+  expect(cleanedAfterExpiry).toMatchObject({
+    groupsScanned: 1,
+    alreadyWorkspace: 1,
+    deduplicated: 1,
+    skippedPending: 0,
+  });
+  expect(await identities().findOne({ linkId: 'link-accepted-2' })).toBeNull();
 });

@@ -18,6 +18,7 @@ export interface SlackWorkspaceIdentityMigrationResult {
   revokedConflicts: number;
   skippedInvalid: number;
   skippedActiveRuns: number;
+  skippedPending: number;
   alreadyWorkspace: number;
 }
 
@@ -268,6 +269,7 @@ async function deleteUnbusyLegacyRows(
       $or: removable.map((row) => ({
         _id: row._id as never,
         revision: row.revision,
+        state: row.state,
         scope: { $exists: false },
       })),
     });
@@ -334,6 +336,7 @@ export async function migrateSlackWorkspaceIdentities(
     revokedConflicts: 0,
     skippedInvalid: 0,
     skippedActiveRuns: 0,
+    skippedPending: 0,
     alreadyWorkspace: 0,
   };
 
@@ -451,6 +454,16 @@ export async function migrateSlackWorkspaceIdentities(
 
     if (distinctActiveUserIds.size === 0) {
       result.skippedInvalid += legacyRows.length;
+      continue;
+    }
+
+    const hasLiveAcceptedLegacy = legacyRows.some(
+      (row) => row.state === 'accepted' && row.ticketExpiresAtMs > now,
+    );
+    if (hasLiveAcceptedLegacy) {
+      // Never delete or race an unexpired accepted legacy attempt awaiting Slack confirmation
+      // (which may also hold a pending first prompt). Defer the group until it confirms or expires.
+      result.skippedPending += 1;
       continue;
     }
 
