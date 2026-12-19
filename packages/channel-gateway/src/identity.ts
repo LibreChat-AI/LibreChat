@@ -262,7 +262,7 @@ export class IdentityFlow {
       const actorHandle =
         (userInfo.ok
           ? (sanitizeSlackActorHandle(userInfo.user.handle) ??
-              sanitizeSlackActorHandle(userInfo.user.displayName))
+            sanitizeSlackActorHandle(userInfo.user.displayName))
           : undefined) ?? sanitizeSlackActorHandle(options?.fallbackHandle);
       const originExternalChannelId = isSlackConversationId(channelId) ? channelId : undefined;
       const ticketPayload: Record<string, unknown> = {

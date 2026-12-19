@@ -454,6 +454,55 @@ describe('workspace-scoped linking, handles, and prompt auto-replay', () => {
     );
   });
 
+  test('prompt resolves handle via shared SlackClient.getUserInfo with displayName fallback', async () => {
+    const { backend, slack, flow } = setup();
+    slack.mockImplementation(async (url, init) => {
+      if (String(url).includes('users.info')) {
+        const userId = new URLSearchParams(String(init?.body ?? '')).get('user');
+        if (userId === 'U1') {
+          return json({
+            ok: true,
+            user: {
+              id: 'U1',
+              name: 'alice.smith',
+              profile: { display_name_normalized: 'Alice Smith' },
+            },
+          });
+        }
+        return json({
+          ok: true,
+          user: {
+            id: 'U2',
+            name: '',
+            profile: { display_name_normalized: 'Bob Jones' },
+          },
+        });
+      }
+      return json({ ok: true });
+    });
+    const ticket = {
+      linkId: 'link',
+      attempt: 'a'.repeat(64),
+      url: `https://chat.example/channels/link#${'a'.repeat(43)}`,
+      expiresAtMs: Date.now() + 60000,
+    };
+    backend
+      .mockResolvedValueOnce(json({ ok: true, value: null }))
+      .mockResolvedValueOnce(json({ ok: true, value: ticket }))
+      .mockResolvedValueOnce(json({ ok: true, value: null }))
+      .mockResolvedValueOnce(json({ ok: true, value: ticket }));
+
+    await flow.prompt('C12345', 'U1', bundle, undefined, { fallbackHandle: 'ignored' });
+    await flow.prompt('C12345', 'U2', bundle, undefined, { fallbackHandle: 'ignored' });
+
+    expect(JSON.parse(String(backend.mock.calls[1][1]?.body))).toMatchObject({
+      actorHandle: 'alice.smith',
+    });
+    expect(JSON.parse(String(backend.mock.calls[3][1]?.body))).toMatchObject({
+      actorHandle: 'Bob Jones',
+    });
+  });
+
   test('confirm forwards interaction handle and renders replayed workspace confirmation', async () => {
     const { backend, slack, flow } = setup();
     const workspaceAccepted: ChannelLinkView = {
