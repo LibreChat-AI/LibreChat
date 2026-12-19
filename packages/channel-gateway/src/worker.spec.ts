@@ -2598,4 +2598,103 @@ describe('dynamic native session and Assistant thread titles', () => {
     expect(await makeWorker(eligibleFetch).tick(new AbortController().signal)).toBe(true);
     expect(ephemeralAttempts).toBe(2);
   });
+
+  test('hydrates prior channel thread messages with speaker names on queued runs and only intervening replies on follow-ups', async () => {
+    const firstTurn = fixture();
+    firstTurn.state.state = 'queued';
+    firstTurn.state.admission.externalChannelId = 'C1';
+    firstTurn.state.admission.externalThreadKey = 'C1:100.000001';
+    firstTurn.state.admission.externalMessageKey = 'C1:100.000003';
+    firstTurn.state.admission.input = 'Add a rollback step';
+    firstTurn.hooks.slack = async (method, body) => {
+      if (method === 'conversations.replies') {
+        return slackOK({
+          has_more: false,
+          messages: [
+            { ts: '100.000001', user: 'U_ALICE', text: 'Draft a migration checklist' },
+            { ts: '100.000002', user: 'BOT1', text: 'Here is the 3-step checklist.' },
+            { ts: '100.000003', user: 'U1', text: '<@BOT1> Add a rollback step' },
+          ],
+        });
+      }
+      if (method === 'users.info' && body.get('user') === 'U_ALICE') {
+        return slackOK({ user: { id: 'U_ALICE', profile: { display_name: 'Alice Chen' } } });
+      }
+      return slackOK({ channel: 'C1', ts: '100.000004' });
+    };
+    let capturedThreadContext: string | undefined;
+    firstTurn.hooks.prepare = () => {
+      const prepareReq = firstTurn.requests.find((r) => r.path.endsWith('/response/prepare'));
+      capturedThreadContext = (prepareReq?.body as { threadContext?: string })?.threadContext;
+      firstTurn.grant.request.input = capturedThreadContext
+        ? `${capturedThreadContext}\n\n${firstTurn.state.admission.input}`
+        : firstTurn.state.admission.input;
+      return firstTurn.grant;
+    };
+    await firstTurn.execute();
+    expect(capturedThreadContext).toContain('[Alice Chen]: Draft a migration checklist');
+    expect(capturedThreadContext).toContain('[Test (bot)]: Here is the 3-step checklist.');
+    expect(capturedThreadContext).not.toContain('Add a rollback step');
+    expect(capturedThreadContext).not.toContain('U_ALICE');
+
+    // Follow-up turn in the same actor lane hydrates only intervening replies after previousExternalMessageKey.
+    const followUp = fixture();
+    followUp.state.state = 'queued';
+    followUp.state.sequence = 2;
+    followUp.state.previousExternalMessageKey = 'C1:100.000004';
+    followUp.state.admission.externalChannelId = 'C1';
+    followUp.state.admission.externalThreadKey = 'C1:100.000001';
+    followUp.state.admission.externalMessageKey = 'C1:100.000006';
+    followUp.state.admission.input = 'Incorporate Bob feedback';
+    followUp.hooks.slack = async (method, body) => {
+      if (method === 'conversations.replies') {
+        return slackOK({
+          has_more: false,
+          messages: [
+            { ts: '100.000001', user: 'U_ALICE', text: 'Old root' },
+            { ts: '100.000004', user: 'BOT1', text: 'Old reply to Alice' },
+            { ts: '100.000005', user: 'U_BOB', text: 'Wait until Monday' },
+            { ts: '100.000006', user: 'U1', text: '<@BOT1> Incorporate Bob feedback' },
+          ],
+        });
+      }
+      if (method === 'users.info' && body.get('user') === 'U_BOB') {
+        return slackOK({ user: { id: 'U_BOB', profile: { display_name: 'Bob Lee' } } });
+      }
+      return slackOK({ channel: 'C1', ts: '100.000007' });
+    };
+    let followUpContext: string | undefined;
+    followUp.hooks.prepare = () => {
+      const prepareReq = followUp.requests.find((r) => r.path.endsWith('/response/prepare'));
+      followUpContext = (prepareReq?.body as { threadContext?: string })?.threadContext;
+      followUp.grant.request.input = followUpContext
+        ? `${followUpContext}\n\n${followUp.state.admission.input}`
+        : followUp.state.admission.input;
+      return followUp.grant;
+    };
+    await followUp.execute();
+    expect(followUpContext).toContain('since your previous turn');
+    expect(followUpContext).toContain('[Bob Lee]: Wait until Monday');
+    expect(followUpContext).not.toContain('Old root');
+    expect(followUpContext).not.toContain('Old reply to Alice');
+
+    // Graceful degradation on missing_scope does not fail the run.
+    const noScope = fixture();
+    noScope.state.state = 'queued';
+    noScope.state.admission.externalChannelId = 'C1';
+    noScope.state.admission.externalThreadKey = 'C1:100.000001';
+    noScope.state.admission.externalMessageKey = 'C1:100.000003';
+    noScope.hooks.slack = async (method) => {
+      if (method === 'conversations.replies') {
+        return json({ ok: false, error: 'missing_scope' });
+      }
+      return slackOK({ channel: 'C1', ts: '100.000004' });
+    };
+    await noScope.execute();
+    expect(noScope.log.warn).toHaveBeenCalledWith('slack_thread_context_unavailable', {
+      reason: 'missing_scope',
+    });
+    const noScopePrepare = noScope.requests.find((r) => r.path.endsWith('/response/prepare'));
+    expect((noScopePrepare?.body as { threadContext?: string })?.threadContext).toBeUndefined();
+  });
 });

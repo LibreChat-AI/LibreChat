@@ -111,6 +111,7 @@ it('declares only bot capabilities used by channels, without public ingress in S
     'im:history',
     'channels:history',
     'groups:history',
+    'users:read',
     'assistant:write',
   ]);
   expect(manifest.features.shortcuts).toEqual([
@@ -127,7 +128,7 @@ it('declares only bot capabilities used by channels, without public ingress in S
       description: 'Summarize this Slack thread with your LibreChat agent',
     },
   ]);
-  expect(JSON.stringify(manifest)).not.toMatch(/users:read|user_scope/);
+  expect(JSON.stringify(manifest)).not.toMatch(/users:read\.email|user_scope/);
 });
 
 it('binds both signed HTTP routes to the same exact configured channel', () => {
@@ -187,6 +188,7 @@ describe('buildSlackWorkspaceManifest', () => {
             'im:history',
             'channels:history',
             'groups:history',
+            'users:read',
             'assistant:write',
           ],
         },

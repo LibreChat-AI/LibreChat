@@ -624,7 +624,14 @@ export class GatewayApp {
       const fetched = await fetchThreadMessages(
         this.slack,
         bundle.credentials.botToken,
-        { channel: channelId, threadTs, ...(latest ? { latest } : {}) },
+        {
+          channel: channelId,
+          threadTs,
+          botUserId: bundle.channel.slack.botUserId,
+          botName: bundle.agent.name,
+          requesterUserId: callback.user.id,
+          ...(latest ? { latest } : {}),
+        },
         signal,
       );
       prompt = buildSummarizePrompt(

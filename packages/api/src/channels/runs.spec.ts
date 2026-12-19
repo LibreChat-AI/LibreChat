@@ -248,3 +248,151 @@ describe('response projection transient failure classification', () => {
     expect(result.snapshot.retryable).toBe(expected);
   });
 });
+
+describe('channel run prepareResponse context and assistant metadata cue', () => {
+  const fence = { runId: 'run-ctx-1', owner: 'worker-1', epoch: 1 };
+
+  function setupPrepare(options: {
+    run: ChannelRunRecord;
+    viewedChannelId?: string;
+    viewedTeamId?: string;
+    viewedUserId?: string;
+  }) {
+    let current = structuredClone(options.run);
+    const prepareExecution = jest.fn(async (_tenantId, _fence, _now, context) => {
+      if (!current.execution) {
+        current = {
+          ...current,
+          state: 'executing',
+          execution: {
+            requestId: current.runId,
+            conversationId: 'conv-ctx-1',
+            parentMessageId: '00000000-0000-0000-0000-000000000000',
+            ...(context?.threadContext ? { threadContext: context.threadContext } : {}),
+            ...(context?.viewedChannelId ? { viewedChannelId: context.viewedChannelId } : {}),
+          },
+        };
+      }
+      return current;
+    });
+    const assistantRead = jest.fn(async () =>
+      options.viewedChannelId
+        ? {
+            tenantId: 'tenant-1',
+            channelId: 'channel-1',
+            teamId: 'T1',
+            externalUserId: actor.externalUserId,
+            externalThreadKey: current.admission.externalThreadKey,
+            userId: options.viewedUserId ?? principal.userId,
+            viewedChannelId: options.viewedChannelId,
+            viewedTeamId: options.viewedTeamId ?? 'T1',
+            updatedAtMs: 1000,
+            expiresAt: new Date(999_999),
+          }
+        : null,
+    );
+    const storage = {
+      read: jest.fn(async () => current),
+      prepareExecution,
+    } as unknown as ChannelRunStorage;
+    const config = channelConfigSchema.parse({ enabled: true });
+    const handlers = createChannelRunHandlers({
+      storage,
+      guard: (handler) => (req, res, next) => {
+        Promise.resolve(handler(req, res, channel, config)).catch(next);
+      },
+      resolvePrincipal: async (_ch, reqActor) =>
+        reqActor.externalUserId === actor.externalUserId ? principal : null,
+      responseCredential: async () => 'sk-bound-test-key',
+      assistantContext: { upsert: jest.fn(), read: assistantRead },
+      advance: jest.fn(),
+      retireForAuthorityLoss: jest.fn(),
+      now: () => 5000,
+    });
+    const app = express();
+    app.use(express.json());
+    app.post('/runs/:runId/response/prepare', handlers.prepareResponse);
+    return { app, prepareExecution, assistantRead };
+  }
+
+  it('pins hydrated threadContext once for deterministic retries and rejects oversized context', async () => {
+    const queued = failedRun({
+      runId: 'run-ctx-1',
+      state: 'queued',
+      execution: undefined,
+      snapshot: undefined,
+    });
+    const { app, assistantRead } = setupPrepare({ run: queued });
+    const context = '<slack_thread_context>\n[Alice]: Ship Friday?\n</slack_thread_context>';
+
+    const first = await request(app)
+      .post('/runs/run-ctx-1/response/prepare')
+      .send({ fence, threadContext: context })
+      .expect(200);
+    expect(first.body.request.input).toBe(`${context}\n\nSummarize Q4 results`);
+    expect(assistantRead).not.toHaveBeenCalled();
+
+    // Retry with a different context keeps the already-pinned context so Responses idempotency matches.
+    const retry = await request(app)
+      .post('/runs/run-ctx-1/response/prepare')
+      .send({
+        fence,
+        threadContext: '<slack_thread_context>\n[Bob]: Late\n</slack_thread_context>',
+      })
+      .expect(200);
+    expect(retry.body.request.input).toBe(first.body.request.input);
+
+    await request(app)
+      .post('/runs/run-ctx-1/response/prepare')
+      .send({ fence, threadContext: 'x'.repeat(20_000) })
+      .expect(400);
+  });
+
+  it('adds only a same-user non-content SlackAssistantContext metadata cue on DM threads', async () => {
+    const dmRun = failedRun({
+      runId: 'run-ctx-1',
+      state: 'queued',
+      execution: undefined,
+      snapshot: undefined,
+      admission: {
+        eventId: 'event-dm-1',
+        externalChannelId: 'D100',
+        externalThreadKey: 'D100:1.001',
+        externalMessageKey: 'D100:1.001',
+        actor,
+        input: 'Draft an update',
+      },
+    });
+    const sameUser = setupPrepare({ run: dmRun, viewedChannelId: 'C777' });
+    const ok = await request(sameUser.app)
+      .post('/runs/run-ctx-1/response/prepare')
+      .send({ fence })
+      .expect(200);
+    expect(ok.body.request.input).toContain('Slack channel C777');
+    expect(ok.body.request.input).toContain('Channel messages are not attached automatically.');
+    expect(ok.body.request.input.endsWith('\n\nDraft an update')).toBe(true);
+
+    // Foreign user record or foreign team must never be attached.
+    const foreignUser = setupPrepare({
+      run: dmRun,
+      viewedChannelId: 'C999',
+      viewedUserId: 'other-user',
+    });
+    const deniedUser = await request(foreignUser.app)
+      .post('/runs/run-ctx-1/response/prepare')
+      .send({ fence })
+      .expect(200);
+    expect(deniedUser.body.request.input).toBe('Draft an update');
+
+    const foreignTeam = setupPrepare({
+      run: dmRun,
+      viewedChannelId: 'C999',
+      viewedTeamId: 'T_OTHER',
+    });
+    const deniedTeam = await request(foreignTeam.app)
+      .post('/runs/run-ctx-1/response/prepare')
+      .send({ fence })
+      .expect(200);
+    expect(deniedTeam.body.request.input).toBe('Draft an update');
+  });
+});

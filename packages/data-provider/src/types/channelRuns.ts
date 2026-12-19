@@ -4,6 +4,8 @@ export const CHANNEL_DELIVERY_TEXT_MAX_CHARS = 40_000;
 export const CHANNEL_DELIVERY_PRESENTATION_MAX_BYTES = 64_000;
 /** The most text of an unfinished answer a run's view carries; Slack streams at most 12,000. */
 export const CHANNEL_PREVIEW_MAX_CHARS = 12_000;
+/** Hard upper bound on hydrated Slack thread context attached when preparing a run's response. */
+export const CHANNEL_THREAD_CONTEXT_MAX_CHARS = 16_000;
 /**
  * A run is stored in one document (at most 16 MiB). JSON escaping can expand
  * strings sixfold; eightfold leaves room for the service's lease envelope.
@@ -209,6 +211,8 @@ export interface ChannelRunView {
   live?: ChannelRunLive;
   /** Terminal tool-step outcomes from the final response; never stored with the run. */
   tasks?: ChannelRunLiveTask[];
+  /** Latest Slack message key already processed in this actor's lane, for intervening-reply hydration. */
+  previousExternalMessageKey?: string;
 }
 
 /** What an agent is doing while it works; never what it thinks or raw tool arguments. */
