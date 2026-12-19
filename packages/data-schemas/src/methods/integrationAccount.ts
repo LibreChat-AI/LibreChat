@@ -380,21 +380,24 @@ export function createIntegrationAccounts(
           { $set: { [field]: false } },
           { projection: { id: 1 }, returnDocument: 'before' },
         ).lean<Pick<Row, 'id'>>();
-        try {
-          const row = await updateRow({ id: target.id, ...scope }, { $set: { [field]: true } });
-          if (row != null) return { ok: true, value: view(row) };
-        } catch (err) {
-          if (!isDup(err) || i === DEFAULT_TRIES - 1) throw err;
-          continue;
-        }
-        // The target disappeared. The unique index lets a newer choice win over restoration.
-        if (previous != null) {
+        // A failed switch must not clear the default. The unique index protects newer choices.
+        const restore = async () => {
+          if (previous == null) return;
           try {
             await updateRow({ id: previous.id, ...scope }, { $set: { [field]: true } });
           } catch (err) {
             if (!isDup(err)) throw err;
           }
+        };
+        try {
+          const row = await updateRow({ id: target.id, ...scope }, { $set: { [field]: true } });
+          if (row != null) return { ok: true, value: view(row) };
+        } catch (err) {
+          await restore();
+          if (!isDup(err) || i === DEFAULT_TRIES - 1) throw err;
+          continue;
         }
+        await restore();
         return MISSING_ERR;
       }
       return MISSING_ERR;
