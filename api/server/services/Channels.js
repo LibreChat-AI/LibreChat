@@ -95,6 +95,7 @@ const inboundFiles = createChannelInboundFileService({
   getAgent: (id) => db.getAgent({ id }),
   getStrategyFunctions,
   createFile: db.createFile,
+  deleteFile: db.deleteFile,
   findFileById: db.findFileById,
 });
 const runs = createChannelRunHandlers({

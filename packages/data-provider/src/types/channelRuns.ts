@@ -107,6 +107,15 @@ export interface ChannelResponseInputItem {
 
 export type ChannelResponseInput = string | ChannelResponseInputItem[];
 
+export type ChannelRunFailureCode =
+  | 'inbound_files_missing_scope'
+  | 'inbound_files_vision_disabled'
+  | 'inbound_files_disabled'
+  | 'inbound_files_document_unsupported'
+  | 'inbound_files_too_large'
+  | 'inbound_files_unsupported_type'
+  | 'inbound_files_unreadable';
+
 export interface ChannelRunAdmission {
   eventId: string;
   externalChannelId: string;
@@ -118,6 +127,8 @@ export interface ChannelRunAdmission {
   files?: ChannelInboundFileRef[];
   /** Count of additional files dropped at ingress beyond `CHANNEL_INBOUND_MAX_FILES`. */
   overflowFiles?: number;
+  /** Count of external or non-Slack attachments dropped at ingress. */
+  unreadableFiles?: number;
 }
 
 export type ChannelRunState =
@@ -178,6 +189,8 @@ export interface ChannelRunSnapshot {
   responseId?: string;
   text: string;
   status: 'running' | 'requires_action' | 'completed' | 'failed' | 'cancelled';
+  /** Stable machine-readable failure code mapped to user-safe copy by the channel renderer. */
+  failureCode?: ChannelRunFailureCode;
   /** True when a failed run hit a transient error and may be retried by its actor. */
   retryable?: boolean;
   elapsedMs: number;

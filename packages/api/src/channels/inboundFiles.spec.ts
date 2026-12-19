@@ -64,6 +64,7 @@ function makeDeps(overrides?: {
   const saveBuffer =
     overrides?.saveBuffer ?? jest.fn(async ({ fileName }) => `/images/${fileName}`);
   const deleteFile = overrides?.deleteFile ?? jest.fn(async () => undefined);
+  const deleteFileRecord = jest.fn(async () => undefined);
   const createFile =
     overrides?.createFile ??
     jest.fn(async (data: { file_id: string }) => ({ file_id: data.file_id }));
@@ -80,12 +81,14 @@ function makeDeps(overrides?: {
     getAgent: jest.fn(async () => agent),
     getStrategyFunctions: jest.fn(() => ({ saveBuffer, deleteFile })),
     createFile,
+    deleteFile: deleteFileRecord,
   };
   return {
     service: createChannelInboundFileService(deps),
     deps,
     saveBuffer,
     deleteFile,
+    deleteFileRecord,
     createFile,
   };
 }
@@ -294,7 +297,7 @@ describe('createChannelInboundFileService', () => {
     expect(formatted.length).toBeLessThan(33_000);
   });
 
-  it('deletes the stored blob when creating the file metadata record fails', async () => {
+  it('deletes the stored blob when creating the file metadata record fails and exposes cleanup for lost writes', async () => {
     const deleteFile = jest.fn(async () => undefined);
     const { service } = makeDeps({
       deleteFile,
@@ -307,5 +310,42 @@ describe('createChannelInboundFileService', () => {
       'db write failed',
     );
     expect(deleteFile).toHaveBeenCalledTimes(1);
+
+    const ok = makeDeps();
+    const ingested = await ok.service.ingest(makeRun(), makeRef(), PNG_BYTES);
+    expect(ingested.status).toBe('ingested');
+    if (ingested.status === 'ingested') {
+      await ingested.cleanup?.();
+      expect(ok.deleteFileRecord).toHaveBeenCalledWith(ingested.file.fileId);
+      expect(ok.deleteFile).toHaveBeenCalledTimes(1);
+    }
+  });
+
+  it('resolves backing provider for custom endpoints before checking PDF document support', async () => {
+    const validPdf = createValidPdf(1);
+    const customOpenAI = makeDeps({
+      agent: { id: 'agent-1', provider: 'MyProxy', model: 'gpt-4o' },
+      appConfig: {
+        endpoints: {
+          custom: [
+            {
+              name: 'MyProxy',
+              apiKey: 'k',
+              baseURL: 'https://proxy.example/v1',
+              models: { default: ['gpt-4o'] },
+            },
+          ],
+        },
+      },
+    });
+    const result = await customOpenAI.service.ingest(
+      makeRun(),
+      makeRef({ filename: 'brief.pdf', mediaType: 'application/pdf', bytes: validPdf.length }),
+      validPdf,
+    );
+    expect(result.status).toBe('ingested');
+    if (result.status === 'ingested') {
+      expect(result.file.kind).toBe('document');
+    }
   });
 });

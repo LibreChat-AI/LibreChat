@@ -17,6 +17,7 @@ import type {
   ChannelRunLease,
   ChannelRunLeaseRenewal,
   ChannelResponsePreparation,
+  ChannelRunFailureCode,
   ChannelRunPrincipal,
   ChannelRunAdmission,
   ChannelRunView,
@@ -137,6 +138,7 @@ const admissionSchema = z
       .refine((files) => new Set(files.map((item) => item.externalFileId)).size === files.length)
       .optional(),
     overflowFiles: z.number().int().positive().max(100).optional(),
+    unreadableFiles: z.number().int().positive().max(100).optional(),
   })
   .strict()
   .refine((data) => data.input.length > 0 || (data.files?.length ?? 0) > 0);
@@ -383,30 +385,30 @@ function sanitizeSkippedFilename(raw: string): string {
   return sanitizeInlineLabel(basename(raw.replace(/\\/g, '/'))) || 'attachment';
 }
 
-function unreadableFilesMessage(run: ChannelRunRecord): string {
+function unreadableFilesFailureCode(run: ChannelRunRecord): ChannelRunFailureCode {
   const skipped = run.inboundFiles?.skipped ?? [];
   if (skipped.some((item) => item.reason === 'missing_scope')) {
-    return "I couldn't read the attached Slack file because this Slack app is missing the files:read permission. Reconnect the Slack app to enable file reading.";
+    return 'inbound_files_missing_scope';
   }
   if (skipped.length > 0 && skipped.every((item) => item.reason === 'vision_disabled')) {
-    return "I couldn't read the attached image because this agent does not have vision enabled.";
+    return 'inbound_files_vision_disabled';
   }
   if (skipped.length > 0 && skipped.every((item) => item.reason === 'files_disabled')) {
-    return "I couldn't read the attached file because file uploads are disabled for this agent.";
+    return 'inbound_files_disabled';
   }
   if (skipped.length > 0 && skipped.every((item) => item.reason === 'document_unsupported')) {
-    return "I couldn't read the attached document because this agent's model does not support document inputs.";
+    return 'inbound_files_document_unsupported';
   }
   if (
     skipped.length > 0 &&
     skipped.every((item) => item.reason === 'too_large' || item.reason === 'total_limit')
   ) {
-    return "I couldn't read the attached file because it exceeds the configured file size limit.";
+    return 'inbound_files_too_large';
   }
   if (skipped.length > 0 && skipped.every((item) => item.reason === 'unsupported_type')) {
-    return "I couldn't read the attached file because its file type is not supported (supported: PNG, JPEG, GIF, WebP, PDF, CSV, and plain-text snippets).";
+    return 'inbound_files_unsupported_type';
   }
-  return "I couldn't read the attached Slack file. Try sending a PNG, JPEG, GIF, WebP, PDF, CSV, or plain-text file within the size limit.";
+  return 'inbound_files_unreadable';
 }
 
 /** Deterministic prompt assembly from pinned run context, staged files, and the user's message. */
@@ -432,10 +434,14 @@ function buildChannelResponseInput(run: ChannelRunRecord): ChannelResponseInput 
   }
   const skipped = run.inboundFiles?.skipped ?? [];
   const overflow = run.admission.overflowFiles ?? 0;
-  if (skipped.length > 0 || overflow > 0) {
+  const unreadable = run.admission.unreadableFiles ?? 0;
+  if (skipped.length > 0 || overflow > 0 || unreadable > 0) {
     const details = skipped.map(
       (item) => `${sanitizeInlineLabel(item.filename) || 'file'} (${item.reason})`,
     );
+    if (unreadable > 0) {
+      details.push(`${unreadable} external or unavailable Slack attachment(s) could not be read`);
+    }
     if (overflow > 0) {
       details.push(`${overflow} additional file(s) omitted beyond the per-message limit`);
     }
@@ -1090,42 +1096,55 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         return;
       }
       const outcome = await deps.inboundFiles.ingest(binding.run, ref, body.buffer);
-      if (!(await hasAuthority(channel, binding.run))) {
-        await retireAuthorityLost(binding.run, binding.fence);
-        res.status(403).json({ error: 'channel_authority_changed' });
-        return;
-      }
-      const updated = await deps.storage.recordInboundFile(
-        channel.tenantId ?? '_',
-        binding.fence,
-        outcome.status === 'ingested'
-          ? { kind: 'ingested', file: outcome.file }
-          : { kind: 'skipped', skipped: outcome.skipped },
-        now(),
-      );
-      const recordedIngested = updated.inboundFiles?.ingested.find(
-        (item) => item.externalFileId === ref.externalFileId,
-      );
-      if (recordedIngested) {
+      let recordedOwnedFile = false;
+      try {
+        if (!(await hasAuthority(channel, binding.run))) {
+          await retireAuthorityLost(binding.run, binding.fence);
+          res.status(403).json({ error: 'channel_authority_changed' });
+          return;
+        }
+        const updated = await deps.storage.recordInboundFile(
+          channel.tenantId ?? '_',
+          binding.fence,
+          outcome.status === 'ingested'
+            ? { kind: 'ingested', file: outcome.file }
+            : { kind: 'skipped', skipped: outcome.skipped },
+          now(),
+        );
+        const recordedIngested = updated.inboundFiles?.ingested.find(
+          (item) => item.externalFileId === ref.externalFileId,
+        );
+        if (recordedIngested) {
+          if (
+            outcome.status === 'ingested' &&
+            (!outcome.file.fileId || recordedIngested.fileId === outcome.file.fileId)
+          ) {
+            recordedOwnedFile = true;
+          }
+          res.json({
+            status: 'ingested',
+            file: toIngestedFileView(recordedIngested),
+            run: await presentRun(channel, updated),
+          });
+          return;
+        }
+        const recordedSkipped = updated.inboundFiles?.skipped.find(
+          (item) => item.externalFileId === ref.externalFileId,
+        ) ?? {
+          externalFileId: ref.externalFileId,
+          filename: sanitizeSkippedFilename(ref.filename),
+          reason: 'total_limit' as const,
+        };
         res.json({
-          status: 'ingested',
-          file: toIngestedFileView(recordedIngested),
+          status: 'skipped',
+          skipped: recordedSkipped,
           run: await presentRun(channel, updated),
         });
-        return;
+      } finally {
+        if (!recordedOwnedFile && outcome.status === 'ingested' && outcome.cleanup) {
+          await outcome.cleanup().catch(() => {});
+        }
       }
-      const recordedSkipped = updated.inboundFiles?.skipped.find(
-        (item) => item.externalFileId === ref.externalFileId,
-      ) ?? {
-        externalFileId: ref.externalFileId,
-        filename: sanitizeSkippedFilename(ref.filename),
-        reason: 'total_limit' as const,
-      };
-      res.json({
-        status: 'skipped',
-        skipped: recordedSkipped,
-        run: await presentRun(channel, updated),
-      });
     }),
     skipInboundFile: guarded(async (req, res, channel) => {
       const parsed = skipInboundFileBody.safeParse(req.body);
@@ -1242,7 +1261,7 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         const settled = await deps.storage.finishUnreadableInboundFiles(
           channel.tenantId ?? '_',
           binding.fence,
-          unreadableFilesMessage(run),
+          unreadableFilesFailureCode(run),
           now(),
         );
         res.json({
