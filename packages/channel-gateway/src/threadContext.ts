@@ -136,6 +136,59 @@ export function fallbackSpeakerLabel(channel: string, threadTs: string, userId: 
   return `Speaker ${(hash % 9000) + 1000}`;
 }
 
+function applyCharacterBudget(
+  prepared: readonly (ThreadContextMessage & { clipped: boolean })[],
+  options: { maxTotalChars: number; preferRecent: boolean; preserveRootTs?: string },
+): { messages: ThreadContextMessage[]; truncated: boolean } {
+  const { maxTotalChars, preferRecent, preserveRootTs } = options;
+  if (!preferRecent) {
+    const selected: ThreadContextMessage[] = [];
+    let totalChars = 0;
+    let truncated = false;
+    for (const entry of prepared) {
+      if (totalChars + entry.text.length > maxTotalChars) {
+        truncated = true;
+        break;
+      }
+      if (entry.clipped) truncated = true;
+      totalChars += entry.text.length;
+      selected.push({ ts: entry.ts, author: entry.author, text: entry.text });
+    }
+    return { messages: selected, truncated };
+  }
+
+  let allChars = 0;
+  for (const entry of prepared) {
+    allChars += entry.text.length;
+  }
+  if (allChars <= maxTotalChars) {
+    return {
+      messages: prepared.map(({ ts, author, text }) => ({ ts, author, text })),
+      truncated: prepared.some((entry) => entry.clipped),
+    };
+  }
+
+  const hasRoot =
+    Boolean(preserveRootTs) && prepared.length > 1 && prepared[0].ts === preserveRootTs;
+  const root = hasRoot ? prepared[0] : undefined;
+  const latest = prepared[prepared.length - 1];
+  const keepRoot = root != null && root.text.length + latest.text.length <= maxTotalChars;
+  let remaining = keepRoot ? maxTotalChars - root.text.length : maxTotalChars;
+  const floorIndex = keepRoot ? 1 : 0;
+  const recent: ThreadContextMessage[] = [];
+  for (let i = prepared.length - 1; i >= floorIndex; i--) {
+    const entry = prepared[i];
+    if (entry.text.length > remaining) break;
+    remaining -= entry.text.length;
+    recent.push({ ts: entry.ts, author: entry.author, text: entry.text });
+  }
+  recent.reverse();
+  const messages = keepRoot
+    ? [{ ts: root.ts, author: root.author, text: root.text }, ...recent]
+    : recent;
+  return { messages, truncated: true };
+}
+
 /**
  * Reusable Slack thread reader via `conversations.replies`.
  * Shared seam for both the "Summarize thread" shortcut and automatic `@Bot` thread-context
@@ -248,7 +301,7 @@ export async function fetchThreadMessages(
       cursor = page.nextCursor;
     }
 
-    let truncated = totalKept > limit || hasMore;
+    const truncated = totalKept > limit || hasMore;
     let bounded: SlackThreadReply[];
     if (totalKept <= limit) {
       bounded = tail;
@@ -276,8 +329,7 @@ export async function fetchThreadMessages(
         return `@${labelForUser(mentionedId)}`;
       });
 
-    const messages: ThreadContextMessage[] = [];
-    let totalChars = 0;
+    const prepared: Array<ThreadContextMessage & { clipped: boolean }> = [];
     for (const msg of bounded) {
       const body = formatMessageBody(msg);
       if (!body) continue;
@@ -295,15 +347,18 @@ export async function fetchThreadMessages(
       const attributed = replaceMentions(body);
       const { text, clipped } = clampText(attributed, maxMessageChars);
       if (!text) continue;
-      if (totalChars + text.length > maxTotalChars) {
-        truncated = true;
-        break;
-      }
-      if (clipped) truncated = true;
-      totalChars += text.length;
-      messages.push({ ts: msg.ts, author, text });
+      prepared.push({ ts: msg.ts, author, text, clipped });
     }
-    return { ok: true, messages, truncated };
+    const budgeted = applyCharacterBudget(prepared, {
+      maxTotalChars,
+      preferRecent,
+      preserveRootTs: !afterTsUs && rootMsg ? rootMsg.ts : undefined,
+    });
+    return {
+      ok: true,
+      messages: budgeted.messages,
+      truncated: truncated || budgeted.truncated,
+    };
   } catch (error) {
     if (error instanceof SlackWriteError) {
       if (error.platform === 'missing_scope') return { ok: false, reason: 'missing_scope' };

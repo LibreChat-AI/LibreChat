@@ -183,4 +183,72 @@ describe('Slack thread context hydration and speaker attribution', () => {
       expect(framed).toContain('since your previous turn');
     }
   });
+
+  test('applies maxTotalChars from the recent end for automatic hydration while preserving thread root', async () => {
+    const pad = (label: string) => `${label}:${'x'.repeat(2000 - label.length - 1)}`;
+    const replies: SlackThreadReply[] = Array.from({ length: 8 }, (_, i) => ({
+      ts: `200.00000${i + 1}`,
+      user: 'U_A',
+      text: pad(`msg-${i + 1}`),
+    }));
+    const full = await fetchThreadMessages(
+      { listThreadReplies: async () => ({ messages: replies, hasMore: false }) },
+      'xoxb-tok',
+      {
+        channel: 'C1',
+        threadTs: '200.000001',
+        excludeTs: '200.000009',
+        maxTotalChars: 12_000,
+      },
+    );
+    expect(full.ok).toBe(true);
+    if (full.ok) {
+      expect(full.truncated).toBe(true);
+      expect(full.messages.map((m) => m.text.slice(0, 5))).toEqual([
+        'msg-1',
+        'msg-4',
+        'msg-5',
+        'msg-6',
+        'msg-7',
+        'msg-8',
+      ]);
+    }
+
+    const intervening = await fetchThreadMessages(
+      { listThreadReplies: async () => ({ messages: replies, hasMore: false }) },
+      'xoxb-tok',
+      {
+        channel: 'C1',
+        threadTs: '200.000001',
+        afterTs: '200.000001',
+        excludeTs: '200.000009',
+        maxTotalChars: 6_000,
+      },
+    );
+    expect(intervening.ok).toBe(true);
+    if (intervening.ok) {
+      expect(intervening.truncated).toBe(true);
+      expect(intervening.messages.map((m) => m.text.slice(0, 5))).toEqual([
+        'msg-6',
+        'msg-7',
+        'msg-8',
+      ]);
+    }
+
+    const tight = await fetchThreadMessages(
+      { listThreadReplies: async () => ({ messages: replies, hasMore: false }) },
+      'xoxb-tok',
+      {
+        channel: 'C1',
+        threadTs: '200.000001',
+        excludeTs: '200.000009',
+        maxTotalChars: 2_500,
+      },
+    );
+    expect(tight.ok).toBe(true);
+    if (tight.ok) {
+      expect(tight.truncated).toBe(true);
+      expect(tight.messages.map((m) => m.text.slice(0, 5))).toEqual(['msg-8']);
+    }
+  });
 });
