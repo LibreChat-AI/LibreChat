@@ -158,6 +158,10 @@ describe('SharedGatewayApp App Home and /agent slash command integration', () =>
     if (bootstrap.mode !== 'shared') throw new Error('Expected shared config');
 
     let selectedChannel = 'ch-1';
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const saved = Promise.withResolvers<void>();
+    let hold = false;
     const homeSnapshot = (): SlackHomeSnapshot => ({
       linked: true,
       accountLabel: 'Alice',
@@ -230,11 +234,21 @@ describe('SharedGatewayApp App Home and /agent slash command integration', () =>
           appId: body.appId,
           signingSecret: 'test-signature',
         });
-      if (path.endsWith('/home')) return json(homeSnapshot());
+      if (path.endsWith('/home')) {
+        const snapshot = homeSnapshot();
+        if (hold) {
+          hold = false;
+          started.resolve();
+          await release.promise;
+        }
+        return json(snapshot);
+      }
       if (path.endsWith('/agent')) {
         switchCalls.push(body);
-        if (body.reset) selectedChannel = 'ch-1';
-        else if (body.channelId === 'ch-2' || body.query === 'Research') selectedChannel = 'ch-2';
+        if (body.reset || body.channelId === 'ch-1') {
+          selectedChannel = 'ch-1';
+          saved.resolve();
+        } else if (body.channelId === 'ch-2' || body.query === 'Research') selectedChannel = 'ch-2';
         const snap = homeSnapshot();
         const result: SlackAgentSwitchResult = {
           ok: true,
@@ -385,6 +399,24 @@ describe('SharedGatewayApp App Home and /agent slash command integration', () =>
       expect(r5.status).toBe(200);
       expect(publishCalls()).toHaveLength(2);
       expect(JSON.stringify(publishCalls()[1].body.view)).toContain('Research (Active)');
+
+      const select = (body: string) =>
+        fetch(`${baseUrl}/slack/interactions/org.a/A1`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/x-www-form-urlencoded', ...sign(body) },
+          body,
+        });
+      hold = true;
+      const first = select(homeClick);
+      await started.promise;
+      const second = select(homeClick.replace('ch-2', 'ch-1'));
+      await saved.promise;
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      release.resolve();
+      await Promise.all([first, second]);
+      expect(JSON.stringify(publishCalls().at(-1)?.body.view)).toContain(
+        'Active DM and Assistant agent: General',
+      );
     } finally {
       server.close();
     }

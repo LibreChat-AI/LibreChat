@@ -36,6 +36,41 @@ export class SharedGatewayApp {
     transport: typeof fetch = fetch,
   ) {
     const slack = new SlackClient(config, log, transport);
+    // Read the selection inside the publication queue so a slow snapshot cannot overwrite a newer one.
+    const publications = new Map<string, Promise<void>>();
+    const publishHome = async (
+      tenantId: string,
+      actor: Parameters<WorkspaceClient['home']>[1],
+      signal: AbortSignal,
+      hash?: string,
+    ) => {
+      const key = JSON.stringify([tenantId, actor.appId, actor.teamId, actor.externalUserId]);
+      const previous = publications.get(key) ?? Promise.resolve();
+      const next = previous
+        .catch(() => {})
+        .then(async () => {
+          signal.throwIfAborted();
+          const snapshot = await client.home(tenantId, actor, signal);
+          if (!snapshot.botToken) return;
+          try {
+            await slack.publishHome(
+              snapshot.botToken,
+              actor.externalUserId,
+              buildAppHomeView(snapshot, config.APP_TITLE),
+              hash,
+              signal,
+            );
+          } catch {
+            log.warn('slack_home_publish_unavailable');
+          }
+        });
+      publications.set(key, next);
+      try {
+        await next;
+      } finally {
+        if (publications.get(key) === next) publications.delete(key);
+      }
+    };
     this.ingress = new SlackHTTPServer({
       ready: () => this.ready,
       capacity: initial.workers.ingressConcurrency,
@@ -128,53 +163,37 @@ export class SharedGatewayApp {
             return { status: 400, body: { error: 'invalid_payload' } };
           const homeEvent = request.envelope.event;
           if (!homeEvent.user || homeEvent.bot_id) return { status: 200, body: {} };
+          const actor = { appId, teamId: request.envelope.team_id, externalUserId: homeEvent.user };
           let snapshot;
           try {
-            snapshot = await client.home(
-              tenantId,
-              {
-                appId,
-                teamId: request.envelope.team_id,
-                externalUserId: homeEvent.user,
-              },
-              signal,
-            );
+            if ((homeEvent.tab ?? 'home') === 'home') {
+              await publishHome(tenantId, actor, signal, homeEvent.view?.hash);
+              return { status: 200, body: {} };
+            }
+            snapshot = await client.home(tenantId, actor, signal);
           } catch (error) {
             if (error instanceof ServiceError && error.status === 404)
               return { status: 200, body: {} };
             throw error;
           }
-          if (snapshot.botToken) {
-            if ((homeEvent.tab ?? 'home') === 'home') {
-              try {
-                await slack.publishHome(
-                  snapshot.botToken,
-                  homeEvent.user,
-                  buildAppHomeView(snapshot, config.APP_TITLE),
-                  homeEvent.view?.hash,
-                  signal,
-                );
-              } catch {
-                log.warn('slack_home_publish_unavailable');
-              }
-            } else if (
-              snapshot.nativeSessions &&
-              snapshot.linked &&
-              snapshot.suggestedPrompts?.length &&
-              homeEvent.channel
-            ) {
-              try {
-                await slack.setSuggestedPrompts(
-                  snapshot.botToken,
-                  {
-                    channelId: homeEvent.channel,
-                    prompts: snapshot.suggestedPrompts,
-                  },
-                  signal,
-                );
-              } catch {
-                log.warn('slack_assistant_prompts_unavailable');
-              }
+          if (
+            snapshot.botToken &&
+            snapshot.nativeSessions &&
+            snapshot.linked &&
+            snapshot.suggestedPrompts?.length &&
+            homeEvent.channel
+          ) {
+            try {
+              await slack.setSuggestedPrompts(
+                snapshot.botToken,
+                {
+                  channelId: homeEvent.channel,
+                  prompts: snapshot.suggestedPrompts,
+                },
+                signal,
+              );
+            } catch {
+              log.warn('slack_assistant_prompts_unavailable');
             }
           }
           return { status: 200, body: {} };
@@ -215,20 +234,11 @@ export class SharedGatewayApp {
               action.action_id === HOME_ACTION_IDS.SELECT_HOME || cb.view?.type === 'home';
             if (fromHome) {
               try {
-                const snapshot = await client.home(
+                await publishHome(
                   tenantId,
                   { appId, teamId: cb.team.id, externalUserId: cb.user.id },
                   signal,
                 );
-                if (snapshot.botToken) {
-                  await slack.publishHome(
-                    snapshot.botToken,
-                    cb.user.id,
-                    buildAppHomeView(snapshot, config.APP_TITLE),
-                    undefined,
-                    signal,
-                  );
-                }
               } catch {
                 log.warn('slack_home_publish_unavailable');
               }
