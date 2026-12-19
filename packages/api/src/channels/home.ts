@@ -136,7 +136,9 @@ function projectThreads(
 ): SlackHomeThread[] {
   return threads.map((thread) => {
     const doc = agentsById.get(thread.agentId);
-    const url = conversationUrl(publicBaseUrl, thread.conversationId);
+    const url = thread.responseId
+      ? conversationUrl(publicBaseUrl, thread.conversationId)
+      : undefined;
     return {
       runId: thread.runId,
       channelId: thread.channelId,

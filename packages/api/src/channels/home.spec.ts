@@ -235,6 +235,17 @@ describe('Slack App Home, resolveWorkspaceActor, and DM agent switching', () => 
             state: 'delivered',
             receivedAt: 1700000000000,
             conversationId: 'conv-1',
+            responseId: 'resp-1',
+          },
+          {
+            runId: 'run-cancelled',
+            channelId: 'ch-1',
+            agentId: 'agent-1',
+            externalChannelId: 'D1',
+            externalThreadKey: 'D1:2.002',
+            state: 'delivered',
+            receivedAt: 1699999999000,
+            conversationId: 'provisional',
           },
           {
             runId: 'run-secret',
@@ -319,7 +330,8 @@ describe('Slack App Home, resolveWorkspaceActor, and DM agent switching', () => 
     expect(homeRes.body.suggestedPrompts).toEqual([
       { title: 'Summarize recent notes', message: 'Summarize recent notes' },
     ]);
-    expect(homeRes.body.recentThreads).toHaveLength(1);
+    expect(homeRes.body.recentThreads).toHaveLength(2);
+    expect(homeRes.body.recentThreads[1].url).toBeUndefined();
     expect(homeRes.body.recentThreads[0].url).toBe('https://chat.example/c/conv-1');
     expect(getAgent).not.toHaveBeenCalledWith('agent-secret');
     expect(getAgent).not.toHaveBeenCalledWith('agent-revoked-historical');
@@ -384,7 +396,17 @@ describe('Slack App Home, resolveWorkspaceActor, and DM agent switching', () => 
     let existingThreadChannel: string | null = null;
     let prefChannel: string | null = 'ch-2';
 
+    let canView = true;
     const handlers = createSlackDispatchHandlers({
+      authority: {
+        resolveWorkspaceActor: async () => ({
+          userId: 'user-1',
+          role: 'USER',
+          linkedChannelIds: new Set(['ch-1', 'ch-2']),
+          channels: Object.values(channelsById),
+        }),
+        canViewAgent: async () => canView,
+      },
       readSettings: async () => ({
         channels: channelConfigSchema.parse({
           enabled: true,
@@ -461,21 +483,28 @@ describe('Slack App Home, resolveWorkspaceActor, and DM agent switching', () => 
     app.post('/resolve', handlers.resolve);
 
     // New DM uses user preference (ch-2)
-    const newDm = await request(app)
-      .post('/resolve')
-      .set('Authorization', `Bearer ${SERVICE_TOKEN}`)
-      .send({
-        tenantId: 'org-a',
-        appId: 'A1',
-        teamId: 'T1',
-        target: {
-          kind: 'thread',
-          actorId: 'U1',
-          externalChannelId: 'D123',
-          externalThreadKey: 'D123:1.001',
-        },
-      });
+    const resolveDm = () =>
+      request(app)
+        .post('/resolve')
+        .set('Authorization', `Bearer ${SERVICE_TOKEN}`)
+        .send({
+          tenantId: 'org-a',
+          appId: 'A1',
+          teamId: 'T1',
+          target: {
+            kind: 'thread',
+            actorId: 'U1',
+            externalChannelId: 'D123',
+            externalThreadKey: 'D123:1.001',
+          },
+        });
+    const newDm = await resolveDm();
     expect(newDm.body).toMatchObject({ kind: 'bound', channelId: 'ch-2' });
+
+    canView = false;
+    const revoked = await resolveDm();
+    expect(revoked.body).toMatchObject({ kind: 'bound', channelId: 'ch-1' });
+    canView = true;
 
     // Existing DM thread stays pinned to its original channel (ch-1)
     existingThreadChannel = 'ch-1';
@@ -550,6 +579,7 @@ describe('Slack App Home, resolveWorkspaceActor, and DM agent switching', () => 
             state: 'delivered',
             receivedAt: 1700000000000,
             conversationId: 'conv-single',
+            responseId: 'resp-single',
           },
         ],
       },

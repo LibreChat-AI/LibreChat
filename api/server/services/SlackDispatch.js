@@ -33,6 +33,7 @@ const dispatch = createSlackDispatchHandlers({
   workspaces,
   routes,
   preferences,
+  authority,
   dispatch: createSlackDispatchStorage(mongoose, async () => (await readSettings()).channels),
   channels: db,
   serviceToken: () => process.env.CHANNEL_SERVICE_TOKEN,
