@@ -61,6 +61,7 @@ export function channelLinkMessage(view: ChannelLinkView) {
   const active = view.state === 'active';
   const unavailable = view.state === 'unavailable';
   const label = view.accountLabel?.trim();
+  const handle = sanitizeSlackActorHandle(view.actorHandle);
   if (
     !active &&
     !unavailable &&
@@ -70,11 +71,26 @@ export function channelLinkMessage(view: ChannelLinkView) {
       /[@\p{Cc}\p{Cf}]/u.test(label))
   )
     throw new TypeError('Invalid account confirmation');
-  let text = `Connect as ${label}?`;
-  if (active) text = '✓ Account connected. Mention the bot again to send your request.';
+  let text = handle ? `Connect @${handle} as ${label}?` : `Connect as ${label}?`;
+  if (active) {
+    if (view.replayed && view.replayedAttachments) {
+      text = handle
+        ? `✓ Connected @${handle}. Running your message now (attached Slack files are not read).`
+        : '✓ Account connected. Running your message now (attached Slack files are not read).';
+    } else if (view.replayed) {
+      text = handle
+        ? `✓ Connected @${handle}. Running your request now…`
+        : '✓ Account connected. Running your request now…';
+    } else {
+      text = handle
+        ? `✓ Connected @${handle}. Mention the bot again to send your request.`
+        : '✓ Account connected. Mention the bot again to send your request.';
+    }
+  }
   if (unavailable)
     text = 'This account link is no longer available. Mention the bot again to connect.';
   const section = { type: 'section' as const, text: { type: 'plain_text' as const, text } };
+  const buttonLabel = view.hasPendingPrompt ? 'Confirm & run request' : 'Confirm account';
   return {
     text: text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;'),
     blocks:
@@ -87,7 +103,7 @@ export function channelLinkMessage(view: ChannelLinkView) {
               elements: [
                 {
                   type: 'button' as const,
-                  text: { type: 'plain_text' as const, text: 'Confirm account' },
+                  text: { type: 'plain_text' as const, text: buttonLabel },
                   action_id: 'channel_link_confirm',
                   value: JSON.stringify({ linkId: view.linkId, revision: view.revision }),
                 },

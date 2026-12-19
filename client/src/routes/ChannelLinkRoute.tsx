@@ -110,7 +110,9 @@ function OwnedLink({
   const onTicketResult = useCallback(
     (result: ChannelIdentityResult<ChannelConsentView>) => {
       setAgentId(
-        result.ok && 'identity' in result.value ? result.value.identity.agentId : undefined,
+        result.ok && 'identity' in result.value && result.value.scope !== 'workspace'
+          ? result.value.identity.agentId
+          : undefined,
       );
       onResult(result);
     },

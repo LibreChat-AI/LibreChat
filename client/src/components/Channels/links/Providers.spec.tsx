@@ -685,4 +685,36 @@ describe('manage dialog', () => {
       }),
     ).toHaveFocus();
   });
+
+  test('workspace-scoped Slack rows show workspace name and @handle without querying an agent', async () => {
+    api.getChannelProviderLinks.mockResolvedValue({
+      provider: 'slack',
+      nextCursor: null,
+      items: [
+        link('ws1', {
+          scopeType: 'workspace',
+          workspaceName: 'Acme Corp',
+          channelName: undefined,
+          actorHandle: 'alice',
+        }),
+        link('ws2', {
+          scopeType: 'workspace',
+          workspaceName: undefined,
+          channelName: undefined,
+          actorHandle: undefined,
+        }),
+      ],
+    });
+    api.getAgentById.mockClear();
+    const { user } = setup();
+    await user.click(await screen.findByRole('button', { name: 'Manage Slack connections' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Slack connections' });
+    expect(await within(dialog).findByText('Acme Corp')).toBeInTheDocument();
+    expect(within(dialog).getByText('@alice')).toBeInTheDocument();
+    expect(
+      within(dialog).getByRole('button', { name: 'Disconnect Acme Corp, @alice' }),
+    ).toBeEnabled();
+    expect(within(dialog).getByRole('button', { name: 'Disconnect Slack' })).toBeEnabled();
+    expect(api.getAgentById).not.toHaveBeenCalled();
+  });
 });

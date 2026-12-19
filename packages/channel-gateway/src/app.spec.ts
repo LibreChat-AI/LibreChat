@@ -410,8 +410,18 @@ describe('durable Slack ingress', () => {
       });
     });
     await app.dispatch(envelope(), false);
-    expect(slack).toHaveBeenCalledTimes(1);
-    expect(String(slack.mock.calls[0][0])).toContain('chat.postEphemeral');
+    const ephemerals = slack.mock.calls.filter(([url]) =>
+      String(url).includes('chat.postEphemeral'),
+    );
+    expect(ephemerals).toHaveLength(1);
+    const ticketCall = backend.mock.calls.find(([url]) => String(url).endsWith('/ticket'));
+    expect(JSON.parse(String(ticketCall?.[1]?.body))).toMatchObject({
+      originExternalChannelId: 'C1',
+      pendingPrompt: expect.objectContaining({
+        externalChannelId: 'C1',
+        input: 'hello',
+      }),
+    });
   });
 
   test.each([{ error: 'forbidden' }, { error: 'expired' }, { message: 'channel_link_required' }])(

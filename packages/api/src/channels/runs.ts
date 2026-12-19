@@ -53,6 +53,7 @@ export interface ChannelRunDependencies {
   resolvePrincipal: (
     channel: AgentChannelRecord,
     actor: ChannelRunAdmission['actor'],
+    options?: { slide?: boolean },
   ) => Promise<ChannelRunPrincipal | null>;
   /** The response's state, and the answer so far, which the view carries but storage never sees. */
   advance: (run: ChannelRunRecord) => Promise<ChannelResponseProjection>;
@@ -465,7 +466,7 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
       res.status(403).json({ error: 'channel_action_forbidden' });
       return;
     }
-    const principal = await deps.resolvePrincipal(channel, actor);
+    const principal = await deps.resolvePrincipal(channel, actor, { slide: true });
     if (
       !principal ||
       principal.userId !== run.principal.userId ||
@@ -503,7 +504,7 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         res.status(403).json({ error: 'channel_action_forbidden' });
         return;
       }
-      const principal = await deps.resolvePrincipal(channel, actor);
+      const principal = await deps.resolvePrincipal(channel, actor, { slide: true });
       if (!principal) {
         res.status(403).json({ error: 'channel_authority_changed' });
         return;
@@ -652,7 +653,7 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         res.status(403).json({ error: 'channel_actor_mismatch' });
         return;
       }
-      const principal = await deps.resolvePrincipal(channel, admission.actor);
+      const principal = await deps.resolvePrincipal(channel, admission.actor, { slide: true });
       if (!principal) {
         res.status(403).json({ error: 'channel_link_required' });
         return;
