@@ -358,6 +358,28 @@ test('Add workspace leaves out an app whose workspace is active, and two apps in
   expect(screen.queryByRole('listitem', { name: 'Sales bot' })).toBeNull();
 });
 
+test('Add workspace reads past a page of apps that are all in use', async () => {
+  const user = userEvent.setup();
+  jest.mocked(dataService.getSlackApps).mockImplementation(async (cursor?: string) =>
+    cursor
+      ? {
+          configured: true,
+          canManage: true,
+          apps: [{ appId: 'A900', name: 'Spare', clientId: '9.9', revision: 'r9' }],
+        }
+      : {
+          configured: true,
+          canManage: true,
+          apps: [{ appId: 'A123', clientId: '123.456', revision: 'r1' }],
+          next: 'p2',
+        },
+  );
+  await page(false);
+  await user.click(await screen.findByRole('button', { name: /com_ui_manage|com_ui_slack_setup/ }));
+  await user.click(await screen.findByRole('button', { name: 'com_ui_slack_add_workspace' }));
+  expect(await screen.findByRole('listitem', { name: 'Spare' })).toBeInTheDocument();
+});
+
 test('a blocked popup is actionable and does not create an installation attempt', async () => {
   jest.spyOn(window, 'open').mockReturnValue(null);
   response.workspaces = [];

@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { ExternalLink, Plus } from 'lucide-react';
 import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
@@ -91,7 +91,14 @@ export default function Add({
   );
   const manifest = page?.setup?.manifest ? JSON.stringify(page.setup.manifest, null, 2) : '';
   const copy = useCopyToClipboard({ text: manifest });
-  const creating = form ?? (apps.isSuccess && registrations.length === 0 ? empty : null);
+  /* Apps with an active workspace are left out, so keep reading pages until one can connect. */
+  const { hasNextPage, isFetchingNextPage, fetchNextPage } = apps;
+  const searching = apps.isSuccess && !apps.isError && registrations.length === 0 && hasNextPage;
+  useEffect(() => {
+    if (searching && !isFetchingNextPage) void fetchNextPage();
+  }, [searching, isFetchingNextPage, fetchNextPage]);
+  const creating =
+    form ?? (apps.isSuccess && registrations.length === 0 && !hasNextPage ? empty : null);
   const ready = Boolean(
     creating?.appId.trim() &&
       creating.clientId.trim() &&
@@ -102,7 +109,7 @@ export default function Add({
 
   return (
     <div className="flex flex-col gap-6">
-      {apps.isInitialLoading && <Loading />}
+      {(apps.isInitialLoading || searching) && <Loading />}
       {apps.isError && (
         <ErrorCard
           message={localize(channelErrorLabel(apps.error, 'com_ui_slack_apps_error'))}
