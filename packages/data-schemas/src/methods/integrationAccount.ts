@@ -98,7 +98,12 @@ export interface IntegrationAccounts {
     f: IntegrationFeature,
   ): Promise<IntegrationAccount | null>;
   setDefault(u: string, id: string, f: IntegrationFeature): Promise<IntegrationDefaultResult>;
-  update(u: string, id: string, patch: IntegrationAccountPatch): Promise<IntegrationAccount | null>;
+  update(
+    u: string,
+    id: string,
+    patch: IntegrationAccountPatch,
+    expected?: IntegrationCredentialRef,
+  ): Promise<IntegrationAccount | null>;
   remove(
     user: string,
     id: string,
@@ -290,10 +295,20 @@ export function createIntegrationAccounts(
         { $setOnInsert: { userId, type, scope, identifier, token: sealed, expiresAt } },
         { upsert: true, runValidators: true, setDefaultsOnInsert: true },
       );
-      const result = await accounts.upsert(
-        { ...draft, credential: { type, scope, identifier } },
-        { limit, prior },
-      );
+      let result: IntegrationAccountUpsertResult;
+      try {
+        result = await accounts.upsert(
+          { ...draft, credential: { type, scope, identifier } },
+          { limit, prior },
+        );
+      } catch (error) {
+        // A lost acknowledgement can hide a committed write. Never discard a live grant.
+        const linked = await Model.exists({ user, 'credential.scope': scope, ...mine() }).read(
+          'primary',
+        );
+        if (!linked) await TokenModel.deleteOne({ ...base, scope, token: sealed });
+        throw error;
+      }
       if (!result.ok) {
         await TokenModel.deleteOne({ ...base, scope, token: sealed });
       } else if (prior?.credential.type === type) {
@@ -467,9 +482,17 @@ export function createIntegrationAccounts(
       return MISSING_ERR;
     },
 
-    async update(user, id, patch) {
+    async update(user, id, patch, expected) {
       assertMutable('Updating an integration account');
-      const q = { id, user: requireUser(user), ...mine() };
+      const q = {
+        id,
+        user: requireUser(user),
+        ...mine(),
+        ...(expected && {
+          'credential.scope': expected.scope,
+          'credential.lineage': expected.lineage ?? null,
+        }),
+      };
       const doc = buildUpdateDoc(patch);
       return maybeView(doc ? await updateRow(q, doc) : await findOne(q));
     },

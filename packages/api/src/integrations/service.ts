@@ -192,12 +192,17 @@ export function createIntegrationService({
 
   async function mark(
     userId: string,
-    account: IntegrationAccount,
+    { account, credential }: Held,
     status: IntegrationAccountStatus,
     reason: IntegrationAccountReason,
   ): Promise<void> {
     if (account.status === status && account.reason === reason) return;
-    await accounts.update(userId, account.id, { status, reason, checkedAt: new Date(now()) });
+    await accounts.update(
+      userId,
+      account.id,
+      { status, reason, checkedAt: new Date(now()) },
+      credential,
+    );
   }
 
   /** The current `pr_oauth` generation; a record of another one is no connection. */
@@ -217,7 +222,7 @@ export function createIntegrationService({
     if (configMismatch(account, gh) != null) return fail('reconnect');
     const row = await accounts.readToken(userId, id, new Date(now()));
     if (row == null) {
-      await mark(userId, account, 'expired', 'revoked');
+      await mark(userId, held, 'expired', 'revoked');
       return fail('expired');
     }
     const record = pullRequestGrants.parse(row.token);
@@ -230,7 +235,7 @@ export function createIntegrationService({
     const shared = credential.type === PULL_REQUEST_OAUTH_TYPE;
     if (shared && record.generation !== (await legacyGeneration(userId))) return fail('reconnect');
     if (pullRequestGrants.isRefused(record)) {
-      await mark(userId, account, 'expired', 'invalid_grant');
+      await mark(userId, held, 'expired', 'invalid_grant');
       return fail('expired');
     }
     const grant = record;
@@ -239,7 +244,7 @@ export function createIntegrationService({
       return { ok: true, account, token: grant.accessToken };
     }
     if (grant.refreshToken == null) {
-      await mark(userId, account, 'expired', 'refresh_expired');
+      await mark(userId, held, 'expired', 'refresh_expired');
       return fail('expired');
     }
     if (grant.leaseUntil != null && grant.leaseUntil > now()) return fail('pending');
@@ -276,7 +281,7 @@ export function createIntegrationService({
         /** A sign-in that replaced the claimed grant meanwhile stands: answer from it instead. */
         if (ended == null)
           return attempt < 2 ? resolve(userId, id, gh, attempt + 1) : fail('pending');
-        await mark(userId, account, 'expired', 'invalid_grant');
+        await mark(userId, held, 'expired', 'invalid_grant');
         return fail('expired');
       }
       /** An outage: release the claim so the next attempt need not wait it out. */
