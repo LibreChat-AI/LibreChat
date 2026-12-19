@@ -6275,6 +6275,7 @@ export class RedisJobStore implements IJobStoreV2 {
         ? JSON.parse(data.preResumeProvenance)
         : undefined,
       createdEventEmitted: data.createdEventEmitted === '1',
+      createdTurn: data.createdTurn ? JSON.parse(data.createdTurn) : undefined,
       sender: data.sender || undefined,
       syncSent: data.syncSent === '1',
       finalEvent: data.finalEvent || undefined,
