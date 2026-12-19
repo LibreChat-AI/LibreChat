@@ -17,6 +17,7 @@ export const SLACK_CHANNEL_BOT_SCOPES = [
   'im:history',
   'channels:history',
   'groups:history',
+  'users:read',
 ] as const;
 /** Slack's agent view needs this scope; it is requested only with native sessions. */
 export const SLACK_CHANNEL_SESSION_SCOPES = ['assistant:write'] as const;

@@ -563,3 +563,121 @@ describe('validSlackUploadURL', () => {
     expect(validSlackUploadURL(url, config.SLACK_API_BASE_URL)).toBe(false);
   });
 });
+
+describe('SlackClient.getUserInfo and listThreadReplies metadata', () => {
+  test('caches sanitized display names/handles per token, strips PII, and degrades on missing_scope', async () => {
+    const calls: Array<{ url: string; auth: string | null; user: string | null }> = [];
+    const transport: typeof fetch = async (input, init) => {
+      const body = new URLSearchParams(String(init?.body ?? ''));
+      const headers = new Headers(init?.headers);
+      const auth = headers.get('authorization');
+      calls.push({ url: String(input), auth, user: body.get('user') });
+      if (auth === 'Bearer xoxb-no-scope') {
+        return new Response(JSON.stringify({ ok: false, error: 'missing_scope' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (body.get('user') === 'U_MISSING') {
+        return new Response(JSON.stringify({ ok: false, error: 'user_not_found' }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          user: {
+            id: body.get('user'),
+            name: '@alice\n',
+            real_name: 'Alice Real',
+            is_bot: false,
+            profile: {
+              display_name_normalized: 'Alice\u0007  Chen',
+              email: 'alice@secret.example',
+              phone: '+1-555-0100',
+            },
+          },
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    };
+    const slack = new SlackClient(config, undefined, transport);
+
+    const [first, concurrent] = await Promise.all([
+      slack.getUserInfo('xoxb-valid', 'U100'),
+      slack.getUserInfo('xoxb-valid', 'U100'),
+    ]);
+    expect(first).toEqual({
+      ok: true,
+      user: { id: 'U100', displayName: 'Alice Chen', handle: 'alice' },
+    });
+    expect(concurrent).toEqual(first);
+    expect(JSON.stringify(first)).not.toContain('secret.example');
+    expect(calls).toHaveLength(1);
+
+    // Subsequent call uses cache; different token isolates cache cleanly.
+    expect(await slack.getUserInfo('xoxb-valid', 'U100')).toEqual(first);
+    expect(calls).toHaveLength(1);
+
+    expect(await slack.getUserInfo('xoxb-no-scope', 'U100')).toEqual({
+      ok: false,
+      reason: 'missing_scope',
+    });
+    expect(await slack.getUserInfo('xoxb-no-scope', 'U200')).toEqual({
+      ok: false,
+      reason: 'missing_scope',
+    });
+    // Second lookup under the missing-scope token short-circuits without hitting Slack again.
+    expect(calls).toHaveLength(2);
+
+    // A rotated/reconnected token bypasses the old token's missing_scope cache immediately.
+    expect(await slack.getUserInfo('xoxb-reconnected', 'U100')).toEqual(first);
+    expect(calls).toHaveLength(3);
+
+    expect(await slack.getUserInfo('xoxb-valid', 'U_MISSING')).toEqual({
+      ok: false,
+      reason: 'not_found',
+    });
+  });
+
+  test('parses bot display names, attachment filenames, and oldest cursor in listThreadReplies', async () => {
+    const seen = new URLSearchParams();
+    const slack = new SlackClient(config, undefined, async (_input, init) => {
+      for (const [k, v] of new URLSearchParams(String(init?.body ?? ''))) seen.set(k, v);
+      return new Response(
+        JSON.stringify({
+          ok: true,
+          has_more: false,
+          messages: [
+            {
+              ts: '1.001',
+              user: 'U1',
+              text: 'See report',
+              files: [{ name: 'q4.csv' }, { title: 'notes.txt' }],
+            },
+            {
+              ts: '1.002',
+              bot_id: 'B1',
+              bot_profile: { name: 'Deploy Bot' },
+              text: 'Build passed',
+            },
+          ],
+        }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      );
+    });
+    const page = await slack.listThreadReplies('xoxb-valid', {
+      channel: 'C1',
+      ts: '1.001',
+      oldest: '1.000',
+      latest: '1.005',
+    });
+    expect(seen.get('oldest')).toBe('1.000');
+    expect(seen.get('latest')).toBe('1.005');
+    expect(page.messages).toEqual([
+      { ts: '1.001', user: 'U1', text: 'See report', fileNames: ['q4.csv', 'notes.txt'] },
+      { ts: '1.002', bot_id: 'B1', botName: 'Deploy Bot', text: 'Build passed' },
+    ]);
+  });
+});

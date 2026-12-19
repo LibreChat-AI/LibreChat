@@ -22,6 +22,11 @@ import {
   PREVIEW_LIFETIME_MS,
 } from './preview';
 import {
+  buildHydratedThreadContext,
+  fetchThreadMessages,
+  formatThreadTranscript,
+} from './threadContext';
+import {
   durableSlackMessage,
   makeSlackPlan,
   streamFinalization,
@@ -525,7 +530,12 @@ export class ChannelWorker {
     let grant: ResponseGrant | undefined;
     let unstartedCancellation = false;
     if (!run.plan) {
-      const prepared = await this.client.prepare(fence, signal);
+      const threadContext = await this.hydrateThreadContext(initial, bundle, signal);
+      const prepared = await this.client.prepare(
+        fence,
+        signal,
+        threadContext ? { threadContext } : undefined,
+      );
       if (prepared.settled) {
         assertView(prepared.settled, fence, this.config.CHANNEL_ID);
         if (
@@ -542,7 +552,8 @@ export class ChannelWorker {
           !prepared.apiKey.startsWith('sk-bound-') ||
           prepared.requestKey !== `channel:${run.runId}` ||
           prepared.request.model !== bundle.agent.id ||
-          prepared.request.input !== run.admission.input ||
+          (prepared.request.input !== run.admission.input &&
+            !prepared.request.input.endsWith(`\n\n${run.admission.input}`)) ||
           !prepared.request.background ||
           !prepared.request.store
         )
@@ -1533,6 +1544,63 @@ export class ChannelWorker {
     }
     receipt.externalFileId = allocation.fileId;
     return settle('confirmed');
+  }
+
+  /**
+   * Hydrates bounded prior Slack thread replies for `@Bot` channel thread mentions before response
+   * preparation (never on webhook ingress, and never re-fetched on lease yields after queuing).
+   * Subsequent turns in the same actor lane hydrate only intervening replies from other thread
+   * participants so collaborative threads stay coherent without duplicating `previous_response_id`.
+   */
+  private async hydrateThreadContext(
+    initial: ChannelRunView,
+    bundle: ChannelBundle,
+    signal: AbortSignal,
+  ): Promise<string | undefined> {
+    if (initial.state !== 'queued') return undefined;
+    const { externalChannelId, externalThreadKey, externalMessageKey, eventId, input, actor } =
+      initial.admission;
+    if (externalChannelId.startsWith('D')) return undefined;
+    if (eventId.startsWith('slack-shortcut-') || input.includes('<slack_thread_context>'))
+      return undefined;
+    const prefix = `${externalChannelId}:`;
+    if (!externalThreadKey.startsWith(prefix) || !externalMessageKey.startsWith(prefix))
+      return undefined;
+    const threadTs = externalThreadKey.slice(prefix.length);
+    const messageTs = externalMessageKey.slice(prefix.length);
+    if (!threadTs || !messageTs || threadTs === messageTs) return undefined;
+    const afterTs =
+      initial.previousExternalMessageKey && initial.previousExternalMessageKey.startsWith(prefix)
+        ? initial.previousExternalMessageKey.slice(prefix.length)
+        : undefined;
+    const excludeTsList = (initial.previousDeliveredMessageKeys ?? [])
+      .filter((key) => key.startsWith(prefix))
+      .map((key) => key.slice(prefix.length))
+      .filter(Boolean);
+    const fetched = await fetchThreadMessages(
+      this.slack,
+      bundle.credentials.botToken,
+      {
+        channel: externalChannelId,
+        threadTs,
+        ...(afterTs ? { oldest: afterTs, afterTs } : {}),
+        latest: messageTs,
+        excludeTs: messageTs,
+        ...(excludeTsList.length ? { excludeTsList } : {}),
+        botUserId: bundle.channel.slack.botUserId,
+        botName: bundle.agent.name,
+        requesterUserId: actor.externalUserId,
+      },
+      signal,
+    );
+    if (!fetched.ok) {
+      this.log.warn('slack_thread_context_unavailable', { reason: fetched.reason });
+      return undefined;
+    }
+    if (!fetched.messages.length) return undefined;
+    return buildHydratedThreadContext(formatThreadTranscript(fetched.messages, fetched.truncated), {
+      intervening: Boolean(afterTs),
+    });
   }
 
   private async lifecycle(

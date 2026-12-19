@@ -8,7 +8,7 @@ import {
   buildAskShortcutModal,
   parseAskShortcutMetadata,
 } from './shortcuts';
-import { fetchThreadMessages, formatThreadTranscript } from './threadContext';
+import { fallbackSpeakerLabel, fetchThreadMessages, formatThreadTranscript } from './threadContext';
 import { loadConfig, resolveGatewayConfig } from './config';
 import { SlackClient, SlackWriteError } from './slack';
 import { GatewayApp, interactionSchema } from './app';
@@ -71,20 +71,23 @@ describe('Slack thread context reader (Part 2 seam)', () => {
       'xoxb-tok',
       { channel: 'C1', threadTs: '1.001', limit: 3 },
     );
+    const speaker1 = fallbackSpeakerLabel('C1', '1.001', 'U1');
+    const speaker2 = fallbackSpeakerLabel('C1', '1.001', 'U2');
     expect(seenCursors).toEqual([undefined, 'cursor-2']);
     expect(ok).toEqual({
       ok: true,
       truncated: true,
       messages: [
-        { ts: '1.001', author: 'U1', text: 'First message' },
-        { ts: '1.002', author: 'bot:B1', text: 'Second reply' },
-        { ts: '1.003', author: 'U2', text: 'Third reply' },
+        { ts: '1.001', author: speaker1, text: 'First message' },
+        { ts: '1.002', author: 'App (bot)', text: 'Second reply' },
+        { ts: '1.003', author: speaker2, text: 'Third reply' },
       ],
     });
     if (ok.ok) {
       const transcript = formatThreadTranscript(ok.messages, ok.truncated);
       expect(transcript).toContain('<slack_thread_context>');
-      expect(transcript).toContain('[U1]: First message');
+      expect(transcript).toContain(`[${speaker1}]: First message`);
+      expect(transcript).not.toContain('U1');
       expect(transcript).toContain('truncated');
     }
 
@@ -102,7 +105,7 @@ describe('Slack thread context reader (Part 2 seam)', () => {
     expect(partialTruncated).toEqual({
       ok: true,
       truncated: true,
-      messages: [{ ts: '1.001', author: 'U1', text: 'Only page returned' }],
+      messages: [{ ts: '1.001', author: speaker1, text: 'Only page returned' }],
     });
 
     // Later-page failure (e.g. rate limit on page 2) preserves already-collected replies as truncated
@@ -127,7 +130,7 @@ describe('Slack thread context reader (Part 2 seam)', () => {
     expect(partialAfterRateLimit).toEqual({
       ok: true,
       truncated: true,
-      messages: [{ ts: '1.001', author: 'U1', text: 'First page preserved' }],
+      messages: [{ ts: '1.001', author: speaker1, text: 'First page preserved' }],
     });
 
     const missing = await fetchThreadMessages(
@@ -386,6 +389,14 @@ describe('Slack Ask LibreChat and Summarize thread message shortcuts', () => {
     });
     const slack = {
       listThreadReplies,
+      getUserInfo: jest.fn(async (_tok: string, userId: string) => ({
+        ok: true as const,
+        user: {
+          id: userId,
+          displayName: userId === 'U1' ? 'Alice Chen' : 'Bob Lee',
+          handle: userId === 'U1' ? 'alice' : 'bob',
+        },
+      })),
       ephemeral: jest.fn(async () => {}),
     } as unknown as SlackClient;
     const log = { info: jest.fn(), warn: jest.fn(), error: jest.fn() };
@@ -403,8 +414,9 @@ describe('Slack Ask LibreChat and Summarize thread message shortcuts', () => {
 
     await app.dispatch(summarizePayload, true, undefined, bundle);
     expect(admitted[0].actor.appId).toBe('A1');
-    expect(admitted[0].input).toContain('Should we ship Friday?');
-    expect(admitted[0].input).toContain('Yes, after QA signs off.');
+    expect(admitted[0].input).toContain('[Alice Chen]: Should we ship Friday?');
+    expect(admitted[0].input).toContain('[Bob Lee]: Yes, after QA signs off.');
+    expect(admitted[0].input).not.toContain('[U1]');
     expect(listThreadReplies).toHaveBeenCalledWith(
       'xoxb-test-token',
       expect.objectContaining({ channel: 'C1', ts: '1.001', latest: '2.001' }),
