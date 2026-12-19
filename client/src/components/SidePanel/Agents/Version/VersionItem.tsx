@@ -2,7 +2,6 @@ import { useState } from 'react';
 import { formatDistanceToNow } from 'date-fns';
 import { Check, RotateCcw, Circle } from 'lucide-react';
 import {
-  Label,
   Button,
   OGDialog,
   OGDialogTrigger,
@@ -186,9 +185,9 @@ export default function VersionItem({
                 className="max-w-[28.125rem]"
                 main={
                   <div className="flex w-full flex-col gap-3 text-sm">
-                    <Label className="text-start font-medium">
+                    <p className="text-text-primary text-start font-medium">
                       {localize('com_ui_agent_version_restore_description')}
-                    </Label>
+                    </p>
                     <div className="border-border-light bg-surface-secondary rounded-lg border px-3 py-2">
                       <div className="flex items-center justify-between gap-2">
                         <span className="text-text-primary text-sm font-semibold">
