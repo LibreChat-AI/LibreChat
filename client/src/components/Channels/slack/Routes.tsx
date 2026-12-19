@@ -10,8 +10,8 @@ import type {
   SlackWorkspaceAgentOption,
 } from 'librechat-data-provider';
 import { SearchPicker } from '~/components/Sharing/PeoplePicker/SearchPicker';
+import { ScrollSentinel, ErrorCard } from '~/components/ui';
 import { channelErrorLabel } from '~/utils/channelErrors';
-import { ScrollSentinel } from '~/components/ui';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
 
@@ -138,12 +138,7 @@ export default function Routes({
           <Skeleton className="h-10 w-full" />
         </div>
       )}
-      {routes.isError && (
-        <Alert variant="error">
-          {localize(channelErrorLabel(routes.error, 'com_ui_slack_route_error'))}
-        </Alert>
-      )}
-      {routes.isSuccess && (
+      {routes.data && (
         <ul aria-label={localize('com_ui_slack_routing')} className="flex flex-col gap-2">
           <li className="flex items-center gap-3">
             <ChannelIcon />
@@ -249,6 +244,12 @@ export default function Routes({
         disabled={routes.isError}
         onReach={() => void routes.fetchNextPage({ cancelRefetch: false })}
       />
+      {routes.isError && (
+        <ErrorCard
+          message={localize(channelErrorLabel(routes.error, 'com_ui_slack_route_error'))}
+          action={{ label: localize('com_ui_retry'), onClick: () => void routes.refetch() }}
+        />
+      )}
       {adding && channels.data?.truncated && !picked && (
         <p className="text-text-secondary text-xs">{localize('com_ui_slack_channels_truncated')}</p>
       )}
@@ -262,7 +263,7 @@ export default function Routes({
           {localize(channelErrorLabel(change.error, 'com_ui_slack_route_error'))}
         </Alert>
       )}
-      {routes.isSuccess && (
+      {routes.data && (
         <Button
           type="button"
           variant="ghost"
@@ -279,7 +280,7 @@ export default function Routes({
           {localize(adding ? 'com_ui_cancel' : 'com_ui_slack_add_channel')}
         </Button>
       )}
-      {routes.isSuccess && agents.size === 0 && (
+      {routes.data && agents.size === 0 && (
         <p className="text-text-secondary text-xs">{localize('com_ui_slack_no_agents')}</p>
       )}
     </section>

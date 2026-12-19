@@ -606,3 +606,14 @@ test('None removes a channel route and Add channel routes a picked channel', asy
     }),
   );
 });
+
+test('a failed routing load offers a retry that brings the table back', async () => {
+  const user = userEvent.setup();
+  jest
+    .mocked(dataService.getSlackWorkspaceRoutes)
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValue({ agents: [], routes: [] });
+  await page();
+  await user.click(await screen.findByRole('button', { name: 'com_ui_retry' }));
+  expect(await screen.findByRole('list', { name: 'com_ui_slack_routing' })).toBeInTheDocument();
+});
