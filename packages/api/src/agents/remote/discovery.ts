@@ -42,6 +42,7 @@ type DiscoveryParams = Pick<
   | 'codeEnvAvailable'
   | 'fileSearchAvailable'
   | 'resolveWebSearchGrant'
+  | 'resolveRunCodeGrant'
   | 'resolveLinkedInstructions'
   | 'recordLinkedPromptUsage'
   | 'memoryAvailable'

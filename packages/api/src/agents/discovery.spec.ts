@@ -413,6 +413,37 @@ describe('discoverConnectedAgents', () => {
     );
   });
 
+  /** A handoff agent's provider config can turn native code execution on as well, so
+   *  dropping the resolver here would leave it ungated one hop later. */
+  it('forwards resolveRunCodeGrant to every handoff initializeAgent call', async () => {
+    const primaryConfig = makeConfig('A', [{ from: 'A', to: 'B', edgeType: 'handoff' }]);
+    const getAgent = jest.fn(async () => makeAgent('B', []));
+    const resolveRunCodeGrant = jest.fn().mockResolvedValue(false);
+
+    await discoverConnectedAgents(
+      {
+        req: makeReq(),
+        res: makeRes(),
+        primaryConfig,
+        allowedProviders: new Set(),
+        getEndpointModels: async () => ({ openai: ['gpt-4o'] }),
+        loadTools: jest.fn(),
+        resolveRunCodeGrant,
+      },
+      {
+        getAgent,
+        checkPermission: jest.fn().mockResolvedValue(true),
+        reportViolation: jest.fn(),
+        db: {} as never,
+      },
+    );
+
+    expect(mockInitializeAgent).toHaveBeenCalledWith(
+      expect.objectContaining({ resolveRunCodeGrant }),
+      expect.anything(),
+    );
+  });
+
   /** Unlike `resolveWebSearchGrant`, there is no default DB-backed resolution path
    *  for a linked agent — dropping the resolver here silently loses its instructions
    *  one hop into a handoff. */

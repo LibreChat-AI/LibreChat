@@ -50,6 +50,7 @@ const CLEARABLE_PRESET_FIELDS: ReadonlyArray<keyof TPreset> = [
   'useResponsesApi',
   'web_search',
   'url_context',
+  'code_execution',
   'disableStreaming',
   'agent_id',
   'additionalModelRequestFields',

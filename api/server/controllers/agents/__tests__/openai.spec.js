@@ -3580,6 +3580,22 @@ describe('OpenAIChatCompletionController', () => {
       await expect(passedResolver()()).resolves.toBe(false);
       expect(resolveToolRoleGrants).toHaveBeenCalledWith(expect.objectContaining({ req }));
     });
+
+    it('resolves the RUN_CODE grant from the same request-memoized read', async () => {
+      const { initializeAgent, resolveToolRoleGrants } = require('@librechat/api');
+      resolveToolRoleGrants.mockResolvedValueOnce({
+        runCode: false,
+        fileSearch: true,
+        webSearch: true,
+      });
+      setCapabilities([]);
+
+      await OpenAIChatCompletionController(req, res);
+
+      const resolveRunCodeGrant = initializeAgent.mock.calls[0][0].resolveRunCodeGrant;
+      await expect(resolveRunCodeGrant()).resolves.toBe(false);
+      expect(resolveToolRoleGrants).toHaveBeenCalledWith(expect.objectContaining({ req }));
+    });
   });
 
   describe('MCP server identity stamping', () => {
