@@ -4820,6 +4820,8 @@
   "com_ui_item_mcp_help": "Each completed tool call counts once, including failed calls.",
   "com_ui_item_agent_help": "A run counts once per turn after the agent starts, including failed runs.",
   "com_ui_item_period_help": "Users are distinct accounts. Last used is the most recent use in the selected UTC days. Owners see daily activity and times from five users onward.",
+  "com_ui_usage_days_help": "Users are distinct accounts in this category. Usage is grouped by UTC day. For 24 hours and custom dates, totals include each UTC day the period touches.",
+  "com_ui_usage_expired": "Choose a period within the last 90 days to see usage.",
   "com_ui_usage": "Usage",
   "com_ui_usage_credits_used": "credits used",
   "com_ui_usage_explainer": "Each message spends credits based on the model and how long the conversation is. Your allowance resets on a schedule set by your admin.",

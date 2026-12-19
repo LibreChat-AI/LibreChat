@@ -13,7 +13,7 @@ import Card, { Quiet } from '../Card';
 import { exact } from '../format';
 import Daily from './Daily';
 
-const definitions: Record<UsageKind, TranslationKeys> = {
+export const definitions: Record<UsageKind, TranslationKeys> = {
   skill: 'com_ui_item_skill_help',
   prompt: 'com_ui_item_prompt_help',
   mcp: 'com_ui_item_mcp_help',
@@ -121,7 +121,7 @@ function Details({ data, days }: { data: UsageDetail; days: UsageDays }) {
   );
 }
 
-function Metric({ label, value }: { label: string; value: string }) {
+export function Metric({ label, value }: { label: string; value: string }) {
   return (
     <div className="min-w-0">
       <dt className="text-text-secondary text-xs">{label}</dt>
