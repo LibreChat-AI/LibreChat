@@ -1,15 +1,17 @@
 import type {
+  Agents,
+  TFile,
+  TPendingSteer,
+  ChatCreatedTurn,
+  TMessageTrigger,
+  ChannelRunActivity,
+  UserSubmittedMessageFieldPath,
+} from 'librechat-data-provider';
+import type {
   IAgentEventActorContextMeta,
   AgentQueuedTurnEphemeralRun,
   ICompactionSemanticIndexProjection,
 } from '@librechat/data-schemas';
-import type {
-  Agents,
-  TFile,
-  TPendingSteer,
-  TMessageTrigger,
-  UserSubmittedMessageFieldPath,
-} from 'librechat-data-provider';
 import type {
   CodeApprovalMode,
   ScheduleMCPOutcome,
@@ -157,6 +159,7 @@ export interface SerializableJobData {
   /** See `GenerationJobMetadata.preview`. */
   preview?: string;
   previewLength?: number;
+  previewActivity?: ChannelRunActivity;
   completedAt?: number;
   conversationId?: string;
   error?: string;
@@ -318,6 +321,8 @@ export interface SerializableJobData {
 
   /** Whether the user-message created event has been emitted */
   createdEventEmitted?: boolean;
+  /** The turn's shape as that event stated it, for a reader the event is rebuilt for. */
+  createdTurn?: ChatCreatedTurn;
 
   /** Sender name for UI display */
   sender?: string;
@@ -598,6 +603,7 @@ export type JobMetadataPatch = Partial<
     | 'responseCheckpointConfigJSON'
     | 'preview'
     | 'previewLength'
+    | 'previewActivity'
     | 'agentEventDeliveryKey'
     | 'agentEventInvocationKey'
     | 'agentEventInvocationGenerationCreatedAt'

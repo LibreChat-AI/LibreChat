@@ -43,6 +43,7 @@ type DiscoveryParams = Pick<
   | 'fileSearchAvailable'
   | 'resolveWebSearchGrant'
   | 'resolveLinkedInstructions'
+  | 'recordLinkedPromptUsage'
   | 'memoryAvailable'
 >;
 export type RemoteDiscoveryParams = DiscoveryParams &

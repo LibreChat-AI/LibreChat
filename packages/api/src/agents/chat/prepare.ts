@@ -87,7 +87,7 @@ export type ChatEndpointOption = Partial<TEndpointOption> & {
 
 /** A web chat run's values, as `initialize.js` reads them from the request and the job. */
 export interface ChatRun
-  extends Pick<ChatToolsRun<ChatAgentContext>, 'signal' | 'foregroundRunId'> {
+  extends Pick<ChatToolsRun<ChatAgentContext>, 'signal' | 'foregroundRunId' | 'turnUsage'> {
   scope: TurnScope;
   streamId: string;
   runContext?: ExecutionContext;
@@ -148,6 +148,7 @@ export type AddedAgentRun = Pick<
   | 'resolveLinkedInstructions'
   | 'statefulSessionsAvailable'
 > & {
+  turnUsage?: ChatRun['turnUsage'];
   loadTools: LoadTools;
   primaryAgent: Agent;
   primaryAgentId: string;
@@ -199,7 +200,12 @@ export interface ChatRunDeps {
     prime: (
       input: Pick<
         PrimeInvokedSkillsForProfilesDeps,
-        'signal' | 'payload' | 'skillNames' | 'accessibleSkillIds' | 'executionProfiles'
+        | 'signal'
+        | 'payload'
+        | 'skillNames'
+        | 'accessibleSkillIds'
+        | 'skillAuthoringAvailable'
+        | 'executionProfiles'
       >,
     ) => Promise<PrimeInvokedSkillsResult>;
   };
@@ -458,6 +464,7 @@ export async function prepareChatRun(run: ChatRun, deps: ChatRunDeps): Promise<P
   } = createChatTools<ChatAgentContext>(
     {
       req: scope,
+      turnUsage: run.turnUsage,
       signal,
       streamId,
       conversationId,
@@ -576,7 +583,9 @@ export async function prepareChatRun(run: ChatRun, deps: ChatRunDeps): Promise<P
   // when its key or the deployment says so.
   await resolveEventMCPStrict(scope, appConfig, db, runContext);
   const loadTools = createToolLoader(signal, deps.loadAgentTools);
-  const parentMessageId = scope.body.parentMessageId;
+  /** Where the files of the thread are looked up from. A resumed turn starts at its own reply,
+   *  which was saved at the pause with the files the turn had made by then. */
+  const parentMessageId = (isResume && foregroundRunId) || scope.body.parentMessageId;
   /**
    * Skill names the user invoked via the `$` popover for this turn. Only flows
    * to the primary agent — handoff agents are follow-up turns that don't see
@@ -722,6 +731,7 @@ export async function prepareChatRun(run: ChatRun, deps: ChatRunDeps): Promise<P
 
   /** Multi-Convo: Process addedConvo for parallel agent execution */
   const { userMCPAuthMap: updatedMCPAuthMap } = await deps.processAddedConvo({
+    turnUsage: run.turnUsage,
     loadTools,
     requestFiles,
     agentConfigs,
@@ -870,7 +880,14 @@ export async function prepareChatRun(run: ChatRun, deps: ChatRunDeps): Promise<P
   });
   const primeInvokedSkills: PreparedChatRun['primeInvokedSkills'] = skillsCapabilityEnabled
     ? (payload, skillNames) =>
-        skills.prime({ payload, skillNames, signal, accessibleSkillIds, executionProfiles })
+        skills.prime({
+          payload,
+          skillNames,
+          signal,
+          accessibleSkillIds,
+          skillAuthoringAvailable: primaryConfig.skillAuthoringAvailable,
+          executionProfiles,
+        })
     : undefined;
 
   /** Per-agent resolved endpoint token config, keyed by agent id. Built from

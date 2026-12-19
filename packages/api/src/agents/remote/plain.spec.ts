@@ -310,7 +310,7 @@ function responsesOutput(): { output: RemoteResponsesOutput; answers: unknown[] 
       background: false,
       responseId: generateResponseId?.() ?? 'resp_plain',
       hooks: {},
-      inputChain: (chain) => chain,
+      inputChain: (chain) => ({ ...chain, lastStoredId: chain.parentMessageId }),
       graphOptions: async () => ({}),
       graphMessages: (messages) => messages,
       seedAggregator: () => undefined,

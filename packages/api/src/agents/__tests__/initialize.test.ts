@@ -1,4 +1,8 @@
+import { Types } from 'mongoose';
+import { HumanMessage } from '@langchain/core/messages';
 import { modelSpecAgentId, loadModelSpecHandoff } from '../specs';
+import { createTurnUsage } from '~/insights/record';
+import { injectSkillPrimes } from '../skills';
 /**
  * Stub `buildBashExecutionToolDescription` since the installed SDK version
  * may pre-date the export. Kept as a partial mock so `Providers` and the
@@ -73,7 +77,7 @@ import type {
   EndpointTokenConfig,
 } from '~/types';
 import type { ResolveLinkedInstructions } from '../instructions/linked';
-import type { InitializeAgentDbMethods } from '../initialize';
+import type { InitializeAgentDbMethods, InitializeAgentParams } from '../initialize';
 import type { CodeExecutionContext } from '../execution';
 import type { GraphSubagentHostConfig } from '../discovery';
 import { executionFixture, readTool } from '~/agents/authority/execution.helper';
@@ -81,7 +85,10 @@ import { getMCPRequestContext } from '~/mcp/request';
 import type { ProjectFileRecord } from '../../projects/resources';
 import { toCanonicalProjectResource } from '../../projects/resources';
 import { DEFAULT_MAX_CONTEXT_TOKENS } from '../initialize';
+import { createRequestAgentExecutionContext } from '../runtime';
 import { resolveMarkerTools } from '../markers';
+import { user, config } from '../chat/__tests__/helpers/agents';
+import { createTurnScope } from '../scope';
 import { resolveToolApprovalPolicy } from '../hitl/policy';
 import { resolveAgentBuilderRunApproval } from '../builder';
 import { discoverConnectedAgents, resolveSubagentGraphs } from '../discovery';
@@ -1557,6 +1564,74 @@ describe('initializeAgent — current content policy preflight', () => {
     expect(primeResources).not.toHaveBeenCalled();
     expect(loadTools).not.toHaveBeenCalled();
     expect(mockGetProviderConfig).not.toHaveBeenCalled();
+  });
+
+  it('counts only successful manual and automatic loads once across retries and resume', async () => {
+    const { agent, req, res, loadTools, db } = createMocks();
+    const manual = new Types.ObjectId();
+    const automatic = new Types.ObjectId();
+    const disabled = new Types.ObjectId();
+    const author = new Types.ObjectId();
+    if (!req.user) {
+      throw new Error('Expected authenticated request');
+    }
+    req.user.id = author.toString();
+    const uses: string[] = [];
+    const turnUsage = createTurnUsage({
+      enabled: true,
+      user: req.user,
+      secret: 'test',
+      write: async ({ itemId }) => {
+        uses.push(itemId);
+      },
+    });
+    const run = (resume: boolean) =>
+      initializeAgent(
+        {
+          req,
+          res,
+          agent,
+          loadTools,
+          endpointOption: { endpoint: EModelEndpoint.agents },
+          allowedProviders: new Set([Providers.OPENAI]),
+          isInitialAgent: true,
+          accessibleSkillIds: [manual, automatic, disabled],
+          skillStates: { [disabled.toString()]: false },
+          manualSkills: ['first'],
+          recordLinkedPromptUsage: !resume,
+        },
+        {
+          ...db,
+          turnUsage,
+          getSkillByName: async () => ({ _id: manual, name: 'first', author, body: 'Manual' }),
+          listAlwaysApplySkills: async () => ({
+            skills: [
+              { _id: automatic, name: 'second', author, body: 'Automatic' },
+              { _id: disabled, name: 'third', author, body: 'Disabled' },
+            ],
+            has_more: false,
+            after: null,
+          }),
+          listSkillsByAccess: async () => ({ skills: [], has_more: false, after: null }),
+        },
+      );
+    await run(true);
+    const config = await run(false);
+    const prime = () =>
+      injectSkillPrimes({
+        initialMessages: [new HumanMessage('Start')],
+        indexTokenCountMap: undefined,
+        manualSkillPrimes: config.manualSkillPrimes,
+        alwaysApplySkillPrimes: config.alwaysApplySkillPrimes,
+        onSkillPrimed: turnUsage?.skill,
+      });
+    // Discovery alone prepares a config without inserting its skills into the prompt.
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(uses).toEqual([]);
+    prime();
+    prime();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(uses.sort()).toEqual([manual.toString(), automatic.toString()].sort());
   });
 
   it('inspects only the deduped model-bound skill definition when manual invocation wins', async () => {
@@ -3455,7 +3530,7 @@ describe('initializeAgent — manual skill priming (Phase 3)', () => {
       { ...db, listSkillsByAccess: emptyListSkillsByAccess, getSkillByName },
     );
 
-    expect(result.manualSkillPrimes).toEqual([
+    expect(result.manualSkillPrimes).toMatchObject([
       { _id: skillId, name: 'brand-guidelines', body: '# Brand guidelines\nUse blue.' },
     ]);
     /* `preferUserInvocable` keeps name-collision lookups consistent with
@@ -3464,6 +3539,46 @@ describe('initializeAgent — manual skill priming (Phase 3)', () => {
     expect(getSkillByName).toHaveBeenCalledWith('brand-guidelines', [skillId], {
       preferUserInvocable: true,
     });
+  });
+
+  it("marks a review skill's prime for the learning footer only for the primary agent that can author", async () => {
+    const { agent, req, res, loadTools, db } = createMocks();
+    req.config = {
+      endpoints: { [EModelEndpoint.agents]: { skills: { learning: { enabled: true } } } },
+    } as unknown as ServerRequest['config'];
+    const { Types } = await import('mongoose');
+    const skillId = new Types.ObjectId();
+    const getSkillByName: InitializeAgentDbMethods['getSkillByName'] = jest.fn().mockResolvedValue({
+      _id: skillId,
+      name: 'brand-guidelines',
+      body: '# Brand guidelines\nUse blue.',
+      author: { toString: () => req.user?.id },
+      source: 'inline',
+      learning: 'review',
+    });
+    const guidance = async (overrides: Partial<InitializeAgentParams> = {}) => {
+      const result = await initializeAgent(
+        {
+          req,
+          res,
+          agent,
+          loadTools,
+          endpointOption: { endpoint: EModelEndpoint.agents },
+          allowedProviders: new Set([Providers.OPENAI]),
+          isInitialAgent: true,
+          accessibleSkillIds: [skillId],
+          skillAuthoringAvailable: true,
+          manualSkills: ['brand-guidelines'],
+          ...overrides,
+        },
+        { ...db, listSkillsByAccess: emptyListSkillsByAccess, getSkillByName },
+      );
+      return result.manualSkillPrimes?.[0]?.guidance;
+    };
+
+    expect(await guidance()).toBe(true);
+    expect(await guidance({ isInitialAgent: false })).toBeUndefined();
+    expect(await guidance({ skillAuthoringAvailable: false })).toBeUndefined();
   });
 
   it('tags manualSkillPrimes with programmatic codeFileLocation on an attached workspace', async () => {
@@ -3518,7 +3633,7 @@ describe('initializeAgent — manual skill priming (Phase 3)', () => {
       { ...db, listSkillsByAccess: emptyListSkillsByAccess, getSkillByName },
     );
 
-    expect(result.manualSkillPrimes).toEqual([
+    expect(result.manualSkillPrimes).toMatchObject([
       {
         _id: skillId,
         name: 'brand-guidelines',
@@ -6703,10 +6818,12 @@ describe('initializeAgent — linked instructions', () => {
 
   const run = async ({
     agentOverrides,
+    turnUsage,
     reqOverrides,
     params = {},
     loadToolsOverride,
   }: {
+    turnUsage?: InitializeAgentDbMethods['turnUsage'];
     agentOverrides?: Partial<Agent>;
     reqOverrides?: Partial<ServerRequest>;
     params?: Partial<Parameters<typeof initializeAgent>[0]>;
@@ -6727,7 +6844,7 @@ describe('initializeAgent — linked instructions', () => {
         isInitialAgent: true,
         ...params,
       },
-      db,
+      { ...db, turnUsage },
     );
   };
 
@@ -6743,12 +6860,22 @@ describe('initializeAgent — linked instructions', () => {
       facts: { source: 'native', groupId: 'group-1', promptId: 'prompt-1' },
     });
 
+    const groups: string[] = [];
     const result = await run({
+      turnUsage: createTurnUsage({
+        enabled: true,
+        user: { id: 'user-1' },
+        secret: 'test',
+        write: async ({ itemId }) => {
+          groups.push(itemId);
+        },
+      }),
       agentOverrides: { instructionsPrompt: link },
       reqOverrides: { user: { id: 'user-1', name: 'Ada' } as never },
       params: { resolveLinkedInstructions },
     });
     await flush();
+    expect(groups).toEqual(['group-1']);
 
     expect(resolveLinkedInstructions).toHaveBeenCalledWith(expect.objectContaining({ link }));
     expect(result.instructions).toBe('Hello Ada, be concise.');
@@ -8647,6 +8774,40 @@ describe("initializeAgent: under a schedule's grant", () => {
     expect(tools).not.toContain('purge_mcp_archive');
   });
 
+  it.each([false, true])(
+    'holds a run no request started to its grant, with its own runtime=%s',
+    async (withRuntime) => {
+      const { agent, loadTools, db } = createMocks();
+      agent.id = 'root';
+      agent.tools = [...selected];
+      loadTools.mockResolvedValue({ toolDefinitions: [] });
+      const scope = createTurnScope({ user, config, body: {} });
+      const context = getMCPRequestContext(scope, undefined, { cleanupOnResponse: false });
+      const fixture = await executionFixture('invoke', readTool, undefined, {
+        offered: ['export'],
+      });
+      await fixture.factory.attach(context!, fixture.identity, 'invoke');
+
+      await initializeAgent(
+        {
+          req: scope,
+          ...(withRuntime && { runtime: createRequestAgentExecutionContext(scope) }),
+          agent,
+          loadTools,
+          endpointOption: { endpoint: EModelEndpoint.agents },
+          allowedProviders: new Set([agent.provider]),
+          isInitialAgent: true,
+        },
+        db,
+      );
+
+      const { tools } = loadTools.mock.calls[0][0];
+      expect(tools).toContain('query_mcp_warehouse');
+      expect(tools).not.toContain('export_mcp_warehouse');
+      expect(tools).not.toContain('purge_mcp_archive');
+    },
+  );
+
   it('sets up code execution and memory for the model only where the owner allowed them', async () => {
     const defined = async (allowTools: string[]) => {
       const { agent, req, res, loadTools, db } = createMocks();
@@ -9630,6 +9791,64 @@ describe('initializeAgent — artifact_tools marker', () => {
     expect(tools.get('update_artifact')).toMatchObject({
       defer_loading: true,
       allowed_callers: ['direct'],
+    });
+  });
+});
+
+describe('initializeAgent skill authoring on temporary turns', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  type Turn = { isTemporary?: boolean; retentionMode?: RetentionMode };
+
+  async function skillTools({ isTemporary, retentionMode }: Turn) {
+    const { agent, req, res, loadTools, db } = createMocks();
+    agent.tools = [];
+    const { Types } = await import('mongoose');
+    const skillId = new Types.ObjectId();
+    const author = { toString: () => req.user?.id } as unknown as import('mongoose').Types.ObjectId;
+    const appConfig = (retentionMode ? { interfaceConfig: { retentionMode } } : {}) as AppConfig;
+    Object.assign(req, { body: { isTemporary } as RequestBody, config: appConfig });
+    const result = await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+        isInitialAgent: true,
+        codeEnvAvailable: false,
+        accessibleSkillIds: [skillId],
+        skillAuthoringAvailable: true,
+      },
+      {
+        ...db,
+        listSkillsByAccess: jest.fn().mockResolvedValue({
+          skills: [{ _id: skillId, name: 'notes', description: 'Take notes.', author }],
+          has_more: false,
+          after: null,
+        }),
+      },
+    );
+    const names = (result.toolDefinitions ?? []).map((tool) => tool.name);
+    return {
+      readable: names.includes('skill') && names.includes('read_file'),
+      writers: names.filter((name) => name === 'create_file' || name === 'edit_file'),
+      available: result.skillAuthoringAvailable,
+    };
+  }
+
+  it.each([
+    ['a normal turn', { isTemporary: false }, true],
+    ['a temporary chat', { isTemporary: true }, false],
+    ['forced ephemeral retention', { retentionMode: RetentionMode.EPHEMERAL }, false],
+  ])('offers skill authoring only outside temporary turns: %s', async (_name, turn, offered) => {
+    await expect(skillTools(turn)).resolves.toEqual({
+      readable: true,
+      writers: offered ? ['create_file', 'edit_file'] : [],
+      available: offered,
     });
   });
 });

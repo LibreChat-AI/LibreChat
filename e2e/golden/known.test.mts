@@ -21,15 +21,6 @@ const ROUTES = ['completions', 'responses'];
 
 const KNOWN: Difference[] = [
   {
-    id: 'D13',
-    says: 'a run resumed with an empty balance goes on, where a new one is refused',
-    holds: () =>
-      size(recording('limits/chat-empty-balance'), 'provider') === 0 &&
-      size(recording('limits/resume-empty-balance'), 'provider') === 2,
-  },
-  /* D16, the memories a refused Responses run has read, leaves nothing to record: the controllers'
-   * own tests hold the order of these steps (`openai.spec.js`, `responses.unit.spec.js`). */
-  {
     id: 'K1',
     says: 'a tool that needs approval pauses the web chat and background runs, others refuse it',
     holds: () =>

@@ -45,8 +45,14 @@ export const interactionSchema = z.object({
   channel: z.object({ id }).optional(),
   trigger_id: z.string().optional(),
   response_url: z.string().max(2048).optional(),
-  container: z.object({ channel_id: id.optional(), message_ts: z.string().optional() }).optional(),
-  message: z.object({ ts: z.string().optional() }).optional(),
+  container: z
+    .object({
+      channel_id: id.optional(),
+      message_ts: z.string().optional(),
+      thread_ts: z.string().optional(),
+    })
+    .optional(),
+  message: z.object({ ts: z.string().optional(), thread_ts: z.string().optional() }).optional(),
   actions: z
     .array(
       z.object({ action_id: id, value: z.string().optional(), action_ts: z.string().optional() }),
@@ -151,6 +157,7 @@ export class GatewayApp {
           appId: callback.api_app_id,
           actorId: callback.user.id,
           channelId,
+          threadTs: callback.message?.thread_ts ?? callback.container?.thread_ts,
           triggerId: callback.trigger_id,
           view: callback.view
             ? {
@@ -220,9 +227,12 @@ export class GatewayApp {
         else if (action.action_id.startsWith('channel_native_choice_'))
           await this.review.choice(action.value ?? '', interaction, bundle, signal);
         else if (
-          ['channel_run_cancel', 'channel_run_review', 'channel_native_write'].includes(
-            action.action_id,
-          )
+          [
+            'channel_run_cancel',
+            'channel_run_retry',
+            'channel_run_review',
+            'channel_native_write',
+          ].includes(action.action_id)
         )
           await this.review.control(
             action.action_id,

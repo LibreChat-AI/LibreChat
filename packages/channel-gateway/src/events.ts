@@ -24,13 +24,30 @@ const eventSchema = z.object({
   item: z.unknown().optional(),
   files: z.array(z.unknown()).optional().catch(undefined),
 });
-const envelopeSchema = z.object({
-  type: z.literal('event_callback'),
-  event_id: z.string().min(1).max(256),
-  team_id: address,
-  api_app_id: address,
-  event: eventSchema,
+const authorizationSchema = z.object({
+  team_id: address.nullish(),
+  enterprise_id: address.nullish(),
 });
+/**
+ * For a native Stop in a workspace that belongs to an organization, Slack puts the organization in
+ * `team_id` and the workspace in `authorizations`. Resolved here, before any binding check, so every
+ * transport compares the workspace itself.
+ */
+const envelopeSchema = z
+  .object({
+    type: z.literal('event_callback'),
+    event_id: z.string().min(1).max(256),
+    team_id: address,
+    api_app_id: address,
+    authorizations: z.array(authorizationSchema).optional().catch(undefined),
+    event: eventSchema,
+  })
+  .transform(({ authorizations, ...envelope }) => {
+    if (envelope.event.type !== 'agent_session_stopped' || !envelope.team_id.startsWith('E'))
+      return envelope;
+    const workspace = authorizations?.find((item) => item.enterprise_id === envelope.team_id);
+    return workspace?.team_id ? { ...envelope, team_id: workspace.team_id } : envelope;
+  });
 
 export type SlackEnvelope = z.infer<typeof envelopeSchema>;
 export const SLACK_REQUEST_MAX_BYTES = 1024 * 1024;
@@ -265,6 +282,15 @@ export function isSlackNotice(event: SlackEnvelope['event']): boolean {
   return Boolean(event.subtype) && event.subtype !== 'file_share';
 }
 
+/**
+ * Tells the agent about files it cannot see. Without it the agent takes a question about a file for
+ * one that lost its file, and asks the person to upload it again.
+ */
+const UNREAD_FILES =
+  '[Note from the Slack connection: this message came with one or more files that you cannot open. ' +
+  'If you need what is in them, ask for the text to be pasted here. Do not ask for an upload: ' +
+  'files sent in Slack do not reach you.]';
+
 export function normalizeMessage(envelope: SlackEnvelope, bot: string): SlackMessage | null {
   const event = envelope.event;
   if (
@@ -294,7 +320,7 @@ export function normalizeMessage(envelope: SlackEnvelope, bot: string): SlackMes
         appId: envelope.api_app_id,
         externalUserId: event.user,
       },
-      input: message,
+      input: message && attachments ? `${message}\n\n${UNREAD_FILES}` : message,
     },
   };
 }

@@ -10,6 +10,7 @@ import {
   capSpeechInput,
   streamSpeechChunks,
   getPublicTTSSettings,
+  getSpeechMessageCacheKey,
   createSpeechChunkProcessor,
   DEFAULT_TTS_MAX_INPUT_CHARS,
   DEFAULT_TTS_PREFETCH_CHUNKS,
@@ -52,8 +53,22 @@ describe('createSpeechChunkProcessor', () => {
     const { cache, getMessage, processChunks } = setup();
 
     expect(await processChunks()).toEqual([]);
-    expect(cache.get).toHaveBeenCalledWith(messageId);
+    expect(cache.get).toHaveBeenCalledWith(getSpeechMessageCacheKey('user-id', messageId));
     expect(getMessage).toHaveBeenCalledWith({ user: 'user-id', messageId });
+  });
+
+  it('rejects legacy cached text and isolates new cached text by user', async () => {
+    const { cache } = setup();
+    cache.set(messageId, { text: 'Legacy private reply', complete: true });
+    const getMessage = jest.fn(async ({ user }: { user: string }) =>
+      user === 'owner' ? ({ text: 'Owner reply' } as TMessage) : null,
+    );
+    const owner = createSpeechChunkProcessor({ user: 'owner', messageId, cache, getMessage });
+    const viewer = createSpeechChunkProcessor({ user: 'viewer', messageId, cache, getMessage });
+
+    expect(await owner()).toEqual([{ text: 'Owner reply', isFinished: true }]);
+    expect(await viewer()).toEqual([]);
+    expect(getMessage).toHaveBeenCalledWith({ user: 'viewer', messageId });
   });
 
   it('gives up after the message stays missing', async () => {
@@ -215,7 +230,7 @@ function listener() {
 function message(stored?: Parameters<SpeechMessageCache['set']>[1], onRead?: () => void) {
   const { cache, processChunks } = setup();
   if (stored !== undefined) {
-    cache.set(messageId, stored);
+    cache.set(getSpeechMessageCacheKey('user-id', messageId), stored);
   }
   const read = cache.get.getMockImplementation();
   cache.get.mockImplementation(async (key: string) => {

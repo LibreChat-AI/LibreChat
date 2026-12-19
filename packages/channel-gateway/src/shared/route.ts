@@ -78,9 +78,12 @@ export function slackRouteLookup(
     return { ...root, target: { kind: 'link', linkId: data.linkId } };
   }
   if (
-    !['channel_run_cancel', 'channel_run_review', 'channel_native_write'].includes(
-      action.action_id,
-    ) &&
+    ![
+      'channel_run_cancel',
+      'channel_run_retry',
+      'channel_run_review',
+      'channel_native_write',
+    ].includes(action.action_id) &&
     !action.action_id.startsWith('channel_native_choice_')
   )
     throw new Error('Unsupported Slack action');

@@ -17,7 +17,7 @@ const { filterFilesByAgentAccess } = require('~/server/services/Files/permission
 const { getMCPServerTools } = require('~/server/services/Config');
 const { getAccessibleMcpServerNames, getAccessibleMCPServers } = require('~/server/services/MCP');
 const { isFatalAgentInitializationError } = require('~/server/services/ToolService');
-const { getSkillDbMethods, canAuthorSkillFiles } = require('./skillDeps');
+const { getSkillDbMethods, canAuthorSkillFiles, getSkillToolDeps } = require('./skillDeps');
 const db = require('~/models');
 
 const loadAddedAgent = (params) =>
@@ -103,6 +103,7 @@ const processAddedConvo = async ({
   fileSearchAvailable,
   resolveLinkedInstructions,
   recordLinkedPromptUsage,
+  turnUsage,
   backgroundToolsAvailable,
   toolIntentsAvailable,
   statefulSessionsAvailable,
@@ -235,12 +236,14 @@ const processAddedConvo = async ({
         getConvoFiles: db.getConvoFiles,
         getConvoExcludedFiles: db.getConvoExcludedFiles,
         getAccessibleMcpServerNames,
+        turnUsage,
         recordFilesUsage: db.recordFilesUsage,
         getUserCodeFiles: db.getUserCodeFiles,
         getUserKeyValues: db.getUserKeyValues,
         getToolFilesByIds: db.getToolFilesByIds,
         getCodeGeneratedFiles: db.getCodeGeneratedFiles,
         filterFilesByAgentAccess,
+        uploadRegistry: getSkillToolDeps?.()?.uploadRegistry,
         listSkillsByAccess: skillDbMethods.listSkillsByAccess,
         listAlwaysApplySkills: skillDbMethods.listAlwaysApplySkills,
         getSkillByName: skillDbMethods.getSkillByName,

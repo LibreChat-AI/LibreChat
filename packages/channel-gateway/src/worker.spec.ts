@@ -4,10 +4,11 @@ import { DEFAULT_CHANNEL_GATEWAY_POLICY } from 'librechat-data-provider';
 import type {
   ChannelDeliveryPlan,
   ChannelDeliveryReceipt,
+  ChannelRunActivity,
   ChannelRunView,
 } from 'librechat-data-provider';
 import type { ChannelBundle, Lease, Logger, ResponseGrant, ResponsePreparation } from './types';
-import { ChannelWorker, progressText } from './worker';
+import { ChannelWorker, liveStatusText, progressText } from './worker';
 import { ChannelClient } from './client';
 import { makeSlackPlan } from './render';
 import { loadConfig } from './config';
@@ -110,7 +111,11 @@ function fixture() {
     advance?: () => void;
     renew?: () => Promise<Response>;
     response?: () => Promise<Response>;
-    slack?: (method: string, body: URLSearchParams) => Promise<Response>;
+    slack?: (
+      method: string,
+      body: URLSearchParams,
+      signal?: AbortSignal | null,
+    ) => Promise<Response>;
     prepare?: () => ResponsePreparation;
     checkpoint?: () => Promise<Response>;
     begin?: (body: MutationBody) => Response | undefined;
@@ -263,7 +268,7 @@ function fixture() {
       const method = new URL(String(input)).pathname.split('/').at(-1) ?? '';
       const body = new URLSearchParams(String(init?.body));
       slackRequests.push({ method, body });
-      if (hooks.slack) return hooks.slack(method, body);
+      if (hooks.slack) return hooks.slack(method, body, init?.signal);
       if (method === 'files.getUploadURLExternal')
         return slackOK({ file_id: 'F1', upload_url: 'http://127.0.0.1:8080/upload' });
       if (method === 'upload') return new Response('ok');
@@ -453,13 +458,148 @@ describe('durable Channels worker', () => {
     expect(f.state.state).toBe('delivered');
   });
 
-  test.each(['failed', 'cancelled'] as const)('retains %s progress', async (status) => {
+  const deletes = (f: ReturnType<typeof fixture>) =>
+    f.slackRequests.filter((request) => request.method === 'chat.delete');
+
+  const ended = (status: 'failed' | 'cancelled') => {
+    const f = fixture();
+    f.savedProgress();
+    f.hooks.advance = () => {
+      f.state.state = 'delivering';
+      f.state.snapshot = { status, text: '', responseId: 'resp_test', elapsedMs: 10 };
+    };
+    return f;
+  };
+  const endings = [
+    ['stopped before any text', 'cancelled', 'This request was cancelled.'],
+    ['failed', 'failed', 'Something went wrong while generating a reply.'],
+  ] as const;
+
+  test.each(endings)(
+    'a run that %s loses its status only after a reply that says so',
+    async (_name, status, reply) => {
+      const f = ended(status);
+      f.hooks.slack = async (method, body) =>
+        slackOK({ channel: 'C1', ts: method === 'chat.update' ? body.get('ts') : '123.789' });
+      await f.execute();
+      const sent = f.slackRequests.filter(({ method }) => method !== 'chat.update');
+      expect(sent.map(({ method }) => method)).toEqual(['chat.postMessage', 'chat.delete']);
+      expect(sent[0].body.get('text')).toContain(reply);
+      expect(sent[1].body.get('ts')).toBe('123.700');
+      expect(f.state.state).toBe('delivered');
+    },
+  );
+
+  test.each(endings)(
+    'a run that %s keeps its status when Slack refuses the reply',
+    async (_name, status) => {
+      const f = ended(status);
+      f.hooks.slack = async (method, body) =>
+        method === 'chat.postMessage'
+          ? json({ ok: false, error: 'channel_not_found' })
+          : slackOK({ channel: 'C1', ts: body.get('ts') });
+      await f.execute();
+      expect(deletes(f)).toHaveLength(0);
+      expect(f.state.progress?.text).toContain(status === 'failed' ? 'Failed.' : 'Cancelled.');
+      expect(f.state.state).toBe('failed');
+    },
+  );
+
+  test('a failed run and its retry leave two replies in the thread and no status message', async () => {
+    const thread = new Map<string, string>();
+    const actions = (blocks: string) => blocks.match(/channel_run_\w+/g) ?? [];
+    const play = async (f: ReturnType<typeof fixture>) => {
+      f.hooks.slack = async (method, body) => {
+        const ts = body.get('ts') ?? `123.${800 + thread.size + f.slackRequests.length}`;
+        if (method === 'chat.delete') thread.delete(ts);
+        else thread.set(ts, `${body.get('text')} ${actions(body.get('blocks') ?? '')}`);
+        return slackOK({ channel: 'C1', ts });
+      };
+      await f.execute();
+    };
+    const failed = fixture();
+    failed.hooks.advance = () => {
+      failed.state.state = 'delivering';
+      failed.state.snapshot = {
+        status: 'failed',
+        text: '',
+        responseId: 'resp_test',
+        elapsedMs: 10,
+        retryable: true,
+      };
+    };
+    await play(failed);
+    const [reply] = thread.values();
+    expect(thread.size).toBe(1);
+    expect(reply).toBe(
+      'Something went wrong while generating a reply. Please try again. channel_run_retry',
+    );
+    await play(fixture());
+    expect([...thread.values()]).toEqual([reply, expect.stringContaining('Final answer')]);
+  });
+
+  test('only the delete that was cut off is tried again, after the run is closed', async () => {
     const f = fixture();
     f.savedPlan();
-    f.state.snapshot!.status = status;
     f.savedProgress();
+    f.state.preview = {
+      rendererVersion: 'slack-preview-v1',
+      outcome: 'confirmed',
+      attempts: 1,
+      externalMessageKey: 'C1:123.600',
+    };
+    const tries: [string | null, boolean][] = [];
+    f.hooks.slack = async (method, body) => {
+      if (method !== 'chat.delete') return slackOK({ channel: 'C1', ts: '123.789' });
+      const closed = f.state.state === 'delivered';
+      tries.push([body.get('ts'), closed]);
+      return body.get('ts') === '123.700' && !closed
+        ? json({ ok: false, error: 'internal_error' }, 500)
+        : slackOK();
+    };
     await f.execute();
-    expect(f.slackRequests.some((request) => request.method === 'chat.delete')).toBe(false);
+    expect(tries).toEqual([
+      ['123.600', false],
+      ['123.700', false],
+      ['123.700', false],
+      ['123.700', false],
+      ['123.700', true],
+    ]);
+    expect(f.log.warn).not.toHaveBeenCalledWith(expect.stringMatching(/^optional_/));
+  });
+
+  test('one time limit ends the second try, however many deletes hang', async () => {
+    const f = fixture();
+    f.savedPlan();
+    f.savedProgress();
+    f.state.preview = {
+      rendererVersion: 'slack-preview-v1',
+      outcome: 'confirmed',
+      attempts: 1,
+      externalMessageKey: 'C1:123.600',
+    };
+    // After the commit only the first limit fires, so a limit per delete would leave one hanging.
+    let second = false;
+    const limits = jest.spyOn(AbortSignal, 'timeout').mockImplementation(() => {
+      const limit = new AbortController();
+      const closed = f.state.state === 'delivered';
+      const fires = !closed || !second;
+      second ||= closed;
+      if (fires) setTimeout(() => limit.abort(new DOMException('too slow', 'TimeoutError')), 20);
+      return limit.signal;
+    });
+    f.hooks.slack = (method, _body, signal) =>
+      method === 'chat.delete'
+        ? new Promise((_resolve, reject) => {
+            if (signal?.aborted) reject(signal.reason);
+            signal?.addEventListener('abort', () => reject(signal.reason));
+          })
+        : Promise.resolve(slackOK({ channel: 'C1', ts: '123.789' }));
+    await f.execute().finally(() => limits.mockRestore());
+    expect(second).toBe(true);
+    expect(f.state.state).toBe('delivered');
+    expect(f.log.warn).toHaveBeenCalledWith('optional_preview_cleanup_unavailable');
+    expect(f.log.warn).toHaveBeenCalledWith('optional_progress_cleanup_unavailable');
   });
 
   test.each(['network', 'permanent'] as const)(
@@ -482,7 +622,7 @@ describe('durable Channels worker', () => {
         f.slackRequests.filter((request) => request.method === 'chat.postMessage'),
       ).toHaveLength(1);
       expect(f.slackRequests.filter((request) => request.method === 'chat.delete')).toHaveLength(
-        failure === 'network' ? 3 : 1,
+        failure === 'network' ? 6 : 1,
       );
     },
   );
@@ -1091,12 +1231,347 @@ describe('optional delivery and uncertain execution boundaries', () => {
   });
 });
 
+describe('several runs at once', () => {
+  /** One gateway over several runs, each of another person in another thread. */
+  function crowd(size: number) {
+    const runs = Array.from({ length: size }, (_, index) => {
+      const f = fixture();
+      const id = index + 1;
+      const { admission } = f.state;
+      f.state.runId = f.lease.fence.runId = `run-${id}`;
+      admission.externalThreadKey = `C1:${id}.456`;
+      admission.actor.externalUserId = `U${id}`;
+      f.grant.apiKey = `sk-bound-${id}`;
+      f.grant.requestKey = `channel:run-${id}`;
+      delete f.grant.responseId;
+      return f;
+    });
+    const [{ config, log, slackTransport, slackRequests }] = runs;
+    const queue = [...runs];
+    const working = { now: 0, most: 0 };
+    const backend: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/claim')) {
+        const next = queue.shift();
+        if (!next) return new Response(null, { status: 204 });
+        working.most = Math.max(working.most, ++working.now);
+        return json({
+          run: structuredClone(next.state),
+          fence: { ...next.lease.fence, owner: JSON.parse(String(init?.body)).owner },
+          leaseExpiresAt: Date.now() + 60_000,
+        });
+      }
+      const key = new Headers(init?.headers).get('authorization');
+      const f =
+        runs.find(
+          ({ state, grant }) =>
+            url.includes(`/${state.runId}/`) || key === `Bearer ${grant.apiKey}`,
+        ) ?? runs[0];
+      if (url.endsWith('/yield')) {
+        working.now--;
+        queue.push(f);
+        return new Response(null, { status: 204 });
+      }
+      if (url.endsWith('/commit')) working.now--;
+      return f.backend(input, init);
+    };
+    const gateway = () =>
+      new ChannelWorker(
+        config,
+        new ChannelClient(config, backend),
+        new SlackClient(config, log, slackTransport),
+        log,
+      );
+    /** Runs a gateway until `done` holds, then stops it and waits for it to end. */
+    const work = async (concurrency: number, done = () => delivered(runs)) => {
+      const controller = new AbortController();
+      const ended = gateway().run(controller.signal, concurrency);
+      while (!done()) await delay(5);
+      controller.abort();
+      await ended;
+    };
+    const texts = (id: number, method = 'chat.postMessage') =>
+      slackRequests
+        .filter((r) => r.method === method && r.body.get('thread_ts') === `${id}.456`)
+        .map((r) => r.body.get('text'));
+    return { runs, queue, working, work, gateway, texts, log, slackRequests };
+  }
+  const delivered = (runs: ReturnType<typeof fixture>[]) =>
+    runs.every(({ state }) => state.state === 'delivered');
+  const created = (f: ReturnType<typeof fixture>) =>
+    json({
+      id: 'resp_test',
+      object: 'response',
+      model: f.bundle.agent.id,
+      background: true,
+      store: true,
+      status: 'completed',
+    });
+  const answered = [':hourglass_flowing_sand: Working…', expect.stringContaining('Final answer')];
+
+  test('every person is served while the others are still being started', async () => {
+    const c = crowd(3);
+    let started = 0;
+    let open = () => {};
+    const all = new Promise<void>((resolve) => (open = resolve));
+    for (const f of c.runs)
+      f.hooks.response = async () => {
+        if (++started === c.runs.length) open();
+        await all;
+        return created(f);
+      };
+    await c.work(16);
+    for (const id of [1, 2, 3]) expect(c.texts(id)).toEqual(answered);
+    expect(c.log.warn).not.toHaveBeenCalled();
+  });
+
+  test('a run that hangs does not delay the one after it', async () => {
+    const c = crowd(2);
+    const [slow, fast] = c.runs;
+    slow.hooks.response = async () => {
+      while (fast.state.state !== 'delivered') await delay(5);
+      return created(slow);
+    };
+    await c.work(2);
+    expect(c.texts(1)).toEqual(answered);
+    expect(c.texts(2)).toEqual(answered);
+  });
+
+  test('never works on more runs than allowed, and every run gets its turn', async () => {
+    const c = crowd(5);
+    for (const f of c.runs)
+      f.hooks.response = async () => {
+        await delay(20);
+        return created(f);
+      };
+    await c.work(2);
+    expect(c.working.most).toBe(2);
+    for (const id of [1, 2, 3, 4, 5]) expect(c.texts(id)).toEqual(answered);
+  });
+
+  test('a stopped gateway ends all its turns, and the next one finishes each run once', async () => {
+    const c = crowd(3);
+    const finish = c.runs.map(({ hooks }) => hooks.advance);
+    const advanced = new Set<string>();
+    for (const { hooks, state } of c.runs)
+      hooks.advance = () => {
+        advanced.add(state.runId);
+        state.snapshot = { status: 'running', text: '', responseId: 'resp_test', elapsedMs: 1 };
+      };
+    await c.work(16, () => advanced.size === 3);
+    const before = c.runs.map(({ requests }) => requests.length);
+    await delay(50);
+    expect(c.runs.map(({ requests }) => requests.length)).toEqual(before);
+
+    c.runs.forEach(({ hooks }, index) => (hooks.advance = finish[index]));
+    c.queue.push(...c.runs);
+    await c.work(16);
+    for (const id of [1, 2, 3]) expect(c.texts(id)).toEqual(answered);
+  });
+
+  test('a run claimed again waits until its earlier turn has ended', async () => {
+    const c = crowd(1);
+    c.queue.push(c.runs[0]);
+    const worker = c.gateway();
+    const controller = new AbortController();
+    const ends: (() => void)[] = [];
+    jest
+      .spyOn(worker, 'process')
+      .mockImplementation(() => new Promise<void>((resolve) => ends.push(resolve)));
+    const ended = worker.run(controller.signal, 4);
+    while (c.queue.length) await delay(5);
+    await delay(20);
+    expect(ends).toHaveLength(1);
+    ends[0]();
+    while (ends.length < 2) await delay(5);
+    controller.abort();
+    ends[1]();
+    await ended;
+  });
+
+  test.each([
+    ['concurrent_runs_exceeded', 'you already have the most requests running'],
+    ['rate_limit_exceeded', 'you sent many requests in a short time'],
+  ])('says that a run waits for %s, and then answers it once', async (code, reason) => {
+    const c = crowd(1);
+    const [f] = c.runs;
+    const updates = () =>
+      c.slackRequests.filter((r) => r.method === 'chat.update').map((r) => r.body.get('text'));
+    f.hooks.response = async () => {
+      delete f.hooks.response;
+      return json({ error: { message: 'limit', type: 'rate_limit_error', code } }, 429);
+    };
+    const warnings = jest.mocked(c.log.warn).mock.calls;
+    let again = false;
+    await c.work(16, () => {
+      // Its lease ends and the run is claimed again.
+      if (!again && warnings.length) {
+        f.lease.fence.epoch++;
+        again = Boolean(c.queue.push(f));
+      }
+      return delivered(c.runs);
+    });
+    expect(updates()[0]).toContain(reason);
+    expect(updates()[1]).toBe(':hourglass_flowing_sand: Working…');
+    expect(c.texts(1)).toEqual(answered);
+    expect(warnings).toEqual([['channel_service_rate_limited']]);
+  });
+
+  test('a restarted gateway takes back the waiting text of the one before it', async () => {
+    const c = crowd(1);
+    const [f] = c.runs;
+    f.hooks.response = async () =>
+      json({ error: { type: 'rate_limit_error', code: 'concurrent_runs_exceeded' } }, 429);
+    await c.work(16, () => jest.mocked(c.log.warn).mock.calls.length > 0);
+
+    delete f.hooks.response;
+    f.lease.fence.epoch++;
+    c.queue.push(f);
+    await c.work(16);
+    const updates = c.slackRequests.filter((r) => r.method === 'chat.update');
+    expect(updates.map((r) => r.body.get('text')).slice(0, 2)).toEqual([
+      expect.stringContaining('Waiting'),
+      ':hourglass_flowing_sand: Working…',
+    ]);
+    expect(c.texts(1)).toEqual(answered);
+  });
+});
+
+describe('what the status message says while the agent works', () => {
+  type Poll = { activity?: ChannelRunActivity; text?: string; elapsedMs: number };
+  /** Each poll reports what the agent does; after the last one the answer is final. */
+  function works(f: ReturnType<typeof fixture>, polls: Poll[], mode: 'auto' | 'off' = 'auto') {
+    f.bundle.delivery = {
+      maxDeliveryParts: 100,
+      preview: {
+        mode,
+        intervalMs: 250,
+        appendsPerMinute: 60,
+        startsPerMinute: 10,
+        statusIntervalMs: 10_000,
+      },
+    };
+    let poll = 0;
+    let shift = 0;
+    const clock = Date.now.bind(Date);
+    jest.spyOn(Date, 'now').mockImplementation(() => clock() + shift);
+    f.lease.leaseExpiresAt = clock() + 3_600_000;
+    f.hooks.advance = () => {
+      const next = polls[poll++];
+      delete f.state.live;
+      if (!next) {
+        f.state.state = 'delivering';
+        f.state.snapshot = {
+          status: 'completed',
+          text: 'Final answer',
+          responseId: 'resp_test',
+          elapsedMs: 9,
+        };
+        return;
+      }
+      const { activity, text = '', elapsedMs } = next;
+      shift = elapsedMs;
+      f.state.state = 'executing';
+      f.state.snapshot = { status: 'running', text: '', responseId: 'resp_test', elapsedMs };
+      if (activity || text) f.state.live = { text, length: text.length, activity };
+    };
+  }
+  const shown = (f: ReturnType<typeof fixture>) =>
+    f.slackRequests
+      .filter(({ method, body }) => method === 'chat.update' && body.get('text')?.includes('…'))
+      .map(({ body }) => body.get('text'));
+  const recorded = (f: ReturnType<typeof fixture>) =>
+    f.requests.filter(({ path }) => path.endsWith('/progress/plan')).map(({ body }) => body.text);
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test('names a long silent start and how long it takes, without recording it', async () => {
+    const f = fixture();
+    works(f, [
+      { activity: 'thinking', elapsedMs: 2000 },
+      { activity: 'thinking', elapsedMs: 14_000 },
+      { activity: 'writing', text: 'Hello', elapsedMs: 16_000 },
+    ]);
+    await f.execute();
+    expect(shown(f)).toEqual([
+      ':hourglass_flowing_sand: Thinking…',
+      ':hourglass_flowing_sand: Thinking… 10 s',
+      ':hourglass_flowing_sand: Writing…',
+    ]);
+    expect(recorded(f).filter((text) => text?.includes('…'))).toEqual([
+      ':hourglass_flowing_sand: Working…',
+    ]);
+    const [first] = f.slackRequests.filter(({ method }) => method === 'chat.update');
+    expect(first.body.get('blocks')).toContain('channel_run_cancel');
+  });
+
+  test('changes at most once per interval until the agent writes', async () => {
+    const f = fixture();
+    works(f, [
+      { activity: 'thinking', elapsedMs: 1000 },
+      { activity: 'tools', elapsedMs: 3000 },
+      { activity: 'thinking', elapsedMs: 5000 },
+    ]);
+    await f.execute();
+    expect(shown(f)).toEqual([':hourglass_flowing_sand: Thinking…']);
+  });
+
+  test('a failed update is dropped and the answer arrives as always', async () => {
+    const f = fixture();
+    works(f, [{ activity: 'thinking', elapsedMs: 1000 }]);
+    f.hooks.slack = async (method, body) =>
+      method === 'chat.update' && body.get('text')?.includes('Thinking')
+        ? json({ ok: false, error: 'internal_error' }, 500)
+        : slackOK({ channel: 'C1', ts: '123.800' });
+    await f.execute();
+    expect(f.log.warn).toHaveBeenCalledWith('live_status_unavailable');
+    expect(shown(f)).toHaveLength(1);
+    expect(f.state.progress?.outcome).toBe('confirmed');
+    expect(f.state.state).toBe('delivered');
+  });
+
+  test('a channel that shows nothing early keeps its plain status', async () => {
+    const f = fixture();
+    works(f, [{ activity: 'thinking', elapsedMs: 30_000 }], 'off');
+    await f.execute();
+    expect(shown(f)).toEqual([]);
+  });
+
+  test('says a requested cancellation, not what the agent does', async () => {
+    const f = fixture();
+    works(f, [{ activity: 'thinking', elapsedMs: 30_000 }]);
+    f.state.cancellationRequested = true;
+    await f.execute();
+    expect(shown(f)).toEqual([]);
+  });
+
+  test.each<[Poll, string]>([
+    [{ elapsedMs: 9000 }, 'Working…'],
+    [{ elapsedMs: 10_500 }, 'Working… 10 s'],
+    [{ activity: 'tools', elapsedMs: 60_000 }, 'Using tools… 1 min'],
+    [{ activity: 'thinking', elapsedMs: 101_000 }, 'Thinking… 1 min 40 s'],
+    [{ activity: 'writing', elapsedMs: 101_000 }, 'Writing…'],
+  ])('shows %p as "%s"', ({ activity, elapsedMs }, expected) => {
+    const f = fixture();
+    f.state.snapshot = { status: 'running', text: '', responseId: 'resp_test', elapsedMs };
+    f.state.live = { text: '', length: 0, activity };
+    expect(liveStatusText(f.state, 10_000)).toBe(`:hourglass_flowing_sand: ${expected}`);
+  });
+});
+
 describe('streamed preview of the answer so far', () => {
   /** Each poll shows the next text while the run works; after the last one the answer is final. */
   function writes(f: ReturnType<typeof fixture>, texts: string[], final = 'Final answer') {
     f.bundle.delivery = {
       maxDeliveryParts: 100,
-      preview: { mode: 'auto', intervalMs: 250, appendsPerMinute: 60, startsPerMinute: 10 },
+      preview: {
+        mode: 'auto',
+        intervalMs: 250,
+        appendsPerMinute: 60,
+        startsPerMinute: 10,
+        statusIntervalMs: 10_000,
+      },
     };
     let poll = 0;
     f.hooks.advance = () => {
@@ -1295,6 +1770,36 @@ describe('streamed preview of the answer so far', () => {
     expect(f.state.state).toBe('delivered');
   }, 20_000);
 
+  test('updates a stream less often while another answer of the workspace is growing', async () => {
+    const f = fixture();
+    writes(f, ['Hello', 'Hello a', 'Hello a b', 'Hello a b c'], 'Hello a b c d');
+    f.bundle.delivery.preview!.appendsPerMinute = 80;
+    f.hooks.slack = async (method) =>
+      slackOK({ channel: 'C1', ts: method.endsWith('Stream') ? '555.001' : '123.800' });
+    const previews = new Previews();
+    const now = Date.now();
+    previews.keep('run-2', {
+      key: 'C1:777.001',
+      team: 'T1',
+      channel: 'C1',
+      ts: '777.001',
+      shown: 'Other',
+      startedAt: now,
+      lastWrite: now,
+      closed: false,
+    });
+    const worker = new ChannelWorker(
+      f.config,
+      new ChannelClient(f.config, f.backend),
+      new SlackClient(f.config, f.log, f.slackTransport),
+      f.log,
+      previews,
+    );
+    await worker.process({ ...f.lease, run: structuredClone(f.state) }, f.controller.signal);
+    // A look each second, and 80 updates a minute for two streams: one every 1.5 seconds.
+    expect(calls(f, 'chat.appendStream').map((r) => r.body.get('markdown_text'))).toEqual([' a b']);
+  }, 20_000);
+
   test("another process's stream is only stopped, never added to", async () => {
     const f = fixture();
     writes(f, ['Hello world', 'Hello world, again']);
@@ -1369,5 +1874,107 @@ describe('streamed preview of the answer so far', () => {
     expect(calls(f, 'chat.startStream')).toHaveLength(1);
     expect(calls(f, 'chat.appendStream')).toHaveLength(0);
     expect(calls(f, 'chat.stopStream')).toHaveLength(1);
+  }, 20_000);
+
+  test('finalizes a single-part streamed reply in place with remaining tail and trailing blocks', async () => {
+    const f = fixture();
+    f.bundle.gateway.nativeSessions = true;
+    f.state.conversationUrl = 'https://chat.example.com/c/conv-1';
+    writes(f, ['Hello', 'Hello wor', 'Hello world'], 'Hello world!');
+    f.hooks.slack = async (method) =>
+      method === 'chat.startStream' || method === 'chat.stopStream'
+        ? slackOK({ channel: 'C1', ts: '555.001' })
+        : slackOK({ channel: 'C1', ts: '123.800' });
+    await f.execute();
+    expect(calls(f, 'chat.postMessage')).toHaveLength(0);
+    expect(calls(f, 'chat.delete')).toHaveLength(0);
+    const stops = calls(f, 'chat.stopStream');
+    expect(stops).toHaveLength(1);
+    expect(stops[0].body.get('ts')).toBe('555.001');
+    expect(stops[0].body.get('markdown_text')).toBe('!');
+    expect(stops[0].body.get('session_status')).toBe('active');
+    const blocks = JSON.parse(stops[0].body.get('blocks') ?? '[]');
+    expect(blocks.map((block: { type: string }) => block.type)).toEqual([
+      'context',
+      'context_actions',
+    ]);
+    expect(f.state.receipts[0]).toMatchObject({
+      outcome: 'confirmed',
+      externalMessageKey: 'C1:555.001',
+    });
+    expect(f.state.state).toBe('delivered');
+  }, 20_000);
+
+  test('a reply finished in place stays, and only the status message above it goes', async () => {
+    const f = fixture();
+    writes(f, ['Hello', 'Hello world'], 'Hello world!');
+    f.hooks.slack = async (method, body) =>
+      slackOK({
+        channel: 'C1',
+        ts: method === 'chat.startStream' ? '555.001' : (body.get('ts') ?? '123.800'),
+      });
+    await f.execute();
+    expect(f.state.receipts[0].externalMessageKey).toBe('C1:555.001');
+    expect(calls(f, 'chat.delete').map((r) => r.body.get('ts'))).toEqual(['123.800']);
+    expect(f.log.warn).not.toHaveBeenCalled();
+    expect(f.state.state).toBe('delivered');
+  }, 20_000);
+
+  test.each([
+    ['closing inline backtick', 'Use `value`', '`'],
+    ['closing code fence', 'Run:\n```sh\necho hi\n```', '```'],
+    ['trailing less-than sign', 'Check a <', '<'],
+  ])(
+    'flushes a withheld %s when finalizing a stream in place',
+    async (_label, answer, tail) => {
+      const f = fixture();
+      f.bundle.gateway.nativeSessions = true;
+      writes(f, [answer], answer);
+      f.hooks.slack = async (method) =>
+        method === 'chat.startStream' || method === 'chat.stopStream'
+          ? slackOK({ channel: 'C1', ts: '555.001' })
+          : slackOK({ channel: 'C1', ts: '123.800' });
+      await f.execute();
+      expect(calls(f, 'chat.postMessage')).toHaveLength(0);
+      expect(calls(f, 'chat.stopStream')[0].body.get('markdown_text')).toBe(tail);
+      expect(f.state.state).toBe('delivered');
+    },
+    20_000,
+  );
+
+  test('falls back to postMessage and cleans up the preview if in-place stopStream is rejected', async () => {
+    const f = fixture();
+    writes(f, ['Hello', 'Hello world'], 'Hello world!');
+    f.hooks.slack = async (method) => {
+      if (method === 'chat.startStream') return slackOK({ channel: 'C1', ts: '555.001' });
+      if (method === 'chat.stopStream')
+        return json({ ok: false, error: 'message_not_in_streaming_state' });
+      return slackOK({ channel: 'C1', ts: '123.800' });
+    };
+    await f.execute();
+    expect(calls(f, 'chat.stopStream')).toHaveLength(1);
+    const posts = calls(f, 'chat.postMessage');
+    expect(posts.at(-1)?.body.get('text')).toContain('Hello world!');
+    expect(calls(f, 'chat.delete').map((r) => r.body.get('ts'))).toContain('555.001');
+    expect(f.state.receipts[0]).toMatchObject({
+      outcome: 'confirmed',
+      externalMessageKey: 'C1:123.800',
+    });
+    expect(f.state.state).toBe('delivered');
+  }, 20_000);
+
+  test('falls back to postMessage for multi-part replies and deletes the preview', async () => {
+    const f = fixture();
+    const tableReply = 'Intro\n\n| A | B |\n| --- | --- |\n| 1 | 2 |\n\nOutro';
+    writes(f, ['Intro'], tableReply);
+    f.hooks.slack = async (method) =>
+      method === 'chat.startStream'
+        ? slackOK({ channel: 'C1', ts: '555.001' })
+        : slackOK({ channel: 'C1', ts: '123.800' });
+    await f.execute();
+    expect(calls(f, 'chat.stopStream')).toHaveLength(1);
+    expect(calls(f, 'chat.stopStream')[0].body.get('blocks')).toBeNull();
+    expect(calls(f, 'chat.delete').map((r) => r.body.get('ts'))).toContain('555.001');
+    expect(f.state.state).toBe('delivered');
   }, 20_000);
 });

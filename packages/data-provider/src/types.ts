@@ -11,16 +11,17 @@ import type {
   ReasoningParameterFormat,
 } from './schemas';
 import type {
+  CodeEnvironmentUserConfigSchema,
+  CodeEnvironmentUserSettings,
+  ResolvedSkillLearningConfig,
+  TAgentsEndpoint,
+} from './config';
+import type {
   CodeWorkspaceDescriptor,
   CodeEnvironmentMode,
   CodeWorkspaceOperation,
   CodeWorkspaceSelection,
 } from './code/workspace';
-import type {
-  CodeEnvironmentUserConfigSchema,
-  CodeEnvironmentUserSettings,
-  TAgentsEndpoint,
-} from './config';
 import type { BalanceRefillMode, RefillIntervalUnit } from './balance';
 import type { StatefulCodeEnvironment } from './stateful-code';
 import type { CodeApprovalMode } from './code/approval';
@@ -758,10 +759,18 @@ export type TConfig = {
   linkedInstructions?: {
     langfuse?: { enabled?: boolean };
   };
+  /** From `endpoints.agents.skills.learning`: only the switch and the ceiling reach the client. */
+  skills?: {
+    learning?: Pick<ResolvedSkillLearningConfig, 'enabled' | 'maxMode'>;
+  };
   /** Concurrent Code API uploads allowed per route and authenticated principal. */
   codeApiUploadConcurrency?: number;
   /** Milliseconds one operation may spend waiting on Code API rate limits. */
   codeApiMaxRetryWaitMs?: number;
+  /** Milliseconds a file rejected by the Code API with HTTP 413 stays skipped on that route; 0 disables caching. */
+  codeApiTooLargeCacheTtlMs?: number;
+  /** Maximum entries kept in the in-memory Code API HTTP 413 rejection cache. */
+  codeApiTooLargeCacheMaxEntries?: number;
   customParams?: {
     defaultParamsEndpoint?: string;
     reasoningFormat?: ReasoningParameterFormat;

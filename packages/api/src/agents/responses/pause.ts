@@ -10,6 +10,7 @@ import { hasDurableAgentInterruptCheckpoint, resolveCheckpointerConfig } from '.
 import { checkpointOwnerNamespacePrefix } from '~/stream/checkpoints';
 import { captureResponseProjectionState } from './projectionState';
 import { buildPendingBackgroundResponse } from './background';
+import { stoppedOutput, stoppedResponse } from './segments';
 import { responseTenantId } from './scope';
 
 export interface ResponsePauseDependencies {
@@ -19,6 +20,8 @@ export interface ResponsePauseDependencies {
   buildAction: (interrupt: RunInterruptResult, job: GenerationJob) => Promise<Agents.PendingAction>;
   /** Save the ordinary unfinished assistant turn, with existing content/privacy filtering. */
   persistUnfinished: (response: Response, action: Agents.PendingAction) => Promise<void>;
+  /** Describes the saved turn as it ends if it is stopped now: nobody runs it by then. */
+  prepareStopped?: (response: Response) => Promise<string>;
 }
 
 /** Capture the SDK's real, durable interrupt before exposing any resumable action. */
@@ -94,6 +97,9 @@ export async function pauseResponseForReview(
     throw new Error('Response review action identity changed');
   return execution.pauseForReview(action, async () => {
     await deps.persistUnfinished(input.partial, action);
+    const stoppedTurnJSON = await deps.prepareStopped?.(
+      stoppedResponse(input.partial, stoppedOutput(input.partial.output)),
+    );
     const current = await deps.storage.read(record, record.responseId);
     if (!current || current.generationCreatedAt !== execution.createdAt)
       throw new Error('Response pause journal identity changed');
@@ -115,6 +121,7 @@ export async function pauseResponseForReview(
         ...(input.visibleOutputTokens == null
           ? {}
           : { visibleOutputTokens: input.visibleOutputTokens }),
+        ...(stoppedTurnJSON == null ? {} : { stoppedTurnJSON }),
         pendingActionJSON: JSON.stringify(action),
         checkpointId: interrupt.checkpointId,
         checkpointNs: interrupt.checkpointNs ?? '',

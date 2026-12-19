@@ -17,7 +17,10 @@ import { ChannelExecutionError } from './errors';
 /** What a projection reads from a run's generation job: who owns it and the answer so far. */
 export interface ChannelGenerationJob {
   createdAt: number;
-  metadata: Pick<GenerationJobMetadata, 'userId' | 'tenantId' | 'preview' | 'previewLength'>;
+  metadata: Pick<
+    GenerationJobMetadata,
+    'userId' | 'tenantId' | 'preview' | 'previewLength' | 'previewActivity'
+  >;
 }
 
 export interface ChannelResponseProjection {
@@ -86,6 +89,18 @@ export function createChannelResponseRetirement(deps: {
   };
 }
 
+const transientFailures = new Set(['server_error', 'model_error', 'too_many_requests']);
+
+function retryableFailure(response: Response): boolean {
+  if (response.status === 'failed') {
+    return !response.error || transientFailures.has(response.error.type);
+  }
+  if (response.status === 'incomplete') {
+    return !response.incomplete_details || response.incomplete_details.reason === 'other';
+  }
+  return false;
+}
+
 function snapshotStatus(response: Response): ChannelRunSnapshot['status'] {
   switch (response.status) {
     case 'completed':
@@ -102,7 +117,7 @@ function snapshotStatus(response: Response): ChannelRunSnapshot['status'] {
 
 /** Delivery projection only: never starts an Agent, rebuilds a transcript or infers completion. */
 export function createChannelResponseProjection(deps: ChannelResponseProjectionDependencies) {
-  /** The answer so far, only from the exact generation this run recorded and only for its owner. */
+  /** What the run does and has written, only from its own recorded generation and for its owner. */
   async function live(
     responseId: string,
     owner: { userId: string; tenantId?: string },
@@ -117,9 +132,14 @@ export function createChannelResponseProjection(deps: ChannelResponseProjectionD
       logger.warn('[Channels] The answer so far is unavailable', getSafeErrorMetadata(error));
       return;
     }
-    const text = job?.metadata.preview;
-    if (!job || !text || !ownsGeneration(job, { ...owner, createdAt })) return;
-    return { text, length: Math.max(job.metadata.previewLength ?? 0, text.length) };
+    if (!job || !ownsGeneration(job, { ...owner, createdAt })) return;
+    const { preview: text = '', previewLength = 0, previewActivity: activity } = job.metadata;
+    if (!text && !activity) return;
+    return {
+      text,
+      length: Math.max(previewLength, text.length),
+      ...(activity ? { activity } : {}),
+    };
   }
   return async (run: ChannelRunRecord): Promise<ChannelResponseProjection> => {
     const execution = run.execution;
@@ -167,6 +187,7 @@ export function createChannelResponseProjection(deps: ChannelResponseProjectionD
       snapshot: {
         responseId: response.id,
         status,
+        ...(status === 'failed' && retryableFailure(response) ? { retryable: true } : {}),
         ...(response.recovery ? { recovery: response.recovery } : {}),
         text: terminal ? responseOutputText(response) : '',
         elapsedMs: Math.max(

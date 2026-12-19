@@ -6,6 +6,7 @@ import { createServer, request } from 'node:http';
 import { tmpdir } from 'node:os';
 import { createRequire } from 'node:module';
 import { execFileSync } from 'node:child_process';
+import { generateKeyPairSync } from 'node:crypto';
 import { join, dirname } from 'node:path';
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 
@@ -125,6 +126,34 @@ test('aborting an active Glob walk stops further filesystem traversal', async (t
     await new Promise(setImmediate);
     assert.equal(reads, 1, name);
   }
+});
+
+// Keycloak sends auth_time: 0 for an impersonated session; oauth4webapi before 3.6.1 rejects it.
+test('OpenID code exchange accepts an ID token whose auth_time is 0', async () => {
+  const api = createRequire(new URL('../api/package.json', import.meta.url));
+  const jwt = api('jsonwebtoken');
+  const openid = api('openid-client');
+  const issuer = 'https://issuer.invalid';
+  const { privateKey } = generateKeyPairSync('rsa', { modulusLength: 2048 });
+  const id_token = jwt.sign(
+    { iss: issuer, aud: 'test-client', sub: 'test-user', auth_time: 0 },
+    privateKey,
+    { algorithm: 'RS256', expiresIn: 60 },
+  );
+  const config = new openid.Configuration(
+    { issuer, token_endpoint: `${issuer}/token` },
+    'test-client',
+  );
+  config[openid.customFetch] = async () =>
+    Response.json({ access_token: 'test-access-token', token_type: 'Bearer', id_token });
+
+  const tokens = await openid.authorizationCodeGrant(
+    config,
+    new URL('https://client.invalid/callback?code=test-code&state=test-state'),
+    { expectedState: 'test-state', idTokenExpected: true },
+  );
+
+  assert.equal(tokens.claims().auth_time, 0);
 });
 
 test('follow-redirects strips cross-realm sensitive headers on cross-origin redirects', async (t) => {

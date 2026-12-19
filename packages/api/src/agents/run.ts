@@ -72,6 +72,7 @@ import type { ModelBoundChatModelCallback } from '~/middleware/modelBoundContent
 import type { createQueuedCompactionControl } from '~/agents/queuedCompaction';
 import type { ModelErrorTrackerCallback } from '~/agents/failures/tracker';
 import type { OverflowSignalCallback, ContextPressure } from './overflow';
+import type { LearningAgent, SkillLearningRun } from '~/skills/learning';
 import type { ToolInputValidationError } from '~/agents/toolValidation';
 import type { RunGrantExecution } from '~/agents/authority/execution';
 import type { RunGrantPolicyError } from '~/agents/authority/policy';
@@ -94,7 +95,9 @@ import type { RunFileSession } from './files/session';
 import type { SessionTools } from './sessions/tools';
 import type { PromptClock } from './contextUpdates';
 import type { SdkAgentRuntimeLoader } from './sdk';
+import type { AgentUsage } from '~/insights/runs';
 import type { RunFadingTiers } from './fading';
+import type { ServerRequest } from '~/types';
 import type * as t from '~/types';
 import {
   assertAttachedCodeEnvironmentApprovalSupported,
@@ -159,6 +162,11 @@ import {
   protectCalculatorHandler,
 } from '~/protection/calculator';
 import {
+  isHITLEnabled,
+  resolveToolApprovalPolicy,
+  exemptAskUserQuestionFromApproval,
+} from '~/agents/hitl/policy';
+import {
   ASK_USER_QUESTION_TOOL_NAME,
   createAskUserQuestionTool,
 } from '~/agents/hitl/askUserQuestionTool';
@@ -167,7 +175,6 @@ import {
   eventOnlyRunFileTools,
   isRunFileSharingSupported,
 } from './files/runtime';
-import { resolveToolApprovalPolicy, exemptAskUserQuestionFromApproval } from '~/agents/hitl/policy';
 import { applyCustomHandoffPromptKeyCompatibility } from '~/agents/handoffPromptKeyCompatibility';
 import { buildPromptCacheKey, PROMPT_CACHE_MARKER_FIELDS } from '~/endpoints/openai/promptCache';
 import { stripIntentFromToolRegistry, stripIntentFromToolDefinitions } from '~/agents/intent';
@@ -202,6 +209,7 @@ import { createMCPSignInToolTracker } from './hitl/signin';
 import { createStepBudgetHook } from '~/agents/stepBudget';
 import { buildHITLRunWiring } from '~/agents/hitl/runtime';
 import { isEnabled, isUserProvided } from '~/utils/common';
+import { canSkillLearningPause } from '~/skills/learning';
 import { createRunPolicy } from '~/agents/authority/run';
 import { limitToolSurfaceForModel } from '~/tools/clamp';
 import { buildLangfuseConfig } from '~/langfuse/config';
@@ -1964,9 +1972,14 @@ type CallbackClientOptions = {
 };
 
 type RunModelCallback =
+  | {
+      name: 'librechat-skill-usage';
+      handleChatModelStart: ModelBoundChatModelCallback['handleChatModelStart'];
+    }
   | ModelBoundChatModelCallback
   | ModelErrorTrackerCallback
-  | OverflowSignalCallback;
+  | OverflowSignalCallback
+  | NonNullable<ReturnType<AgentUsage['callback']>>;
 
 /**
  * Installs run-stable callbacks on the model client itself. Subagent child
@@ -2241,6 +2254,21 @@ export function agentRequestsAskUserQuestion(agent: {
     ) === true ||
     agent.toolRegistry?.has(ASK_USER_QUESTION_TOOL_NAME) === true ||
     agent.toolDefinitions?.some((def) => def.name === ASK_USER_QUESTION_TOOL_NAME) === true
+  );
+}
+
+/**
+ * Whether an event actor's run may stop for a person: endpoint tool approval, an agent that can
+ * ask the user a question, or a skill learning review.
+ */
+export function canEventActorPause(
+  req: ServerRequest | undefined,
+  agents: ReadonlyArray<Parameters<typeof agentRequestsAskUserQuestion>[0] & LearningAgent>,
+): boolean {
+  return (
+    isHITLEnabled(req?.config?.endpoints?.[EModelEndpoint.agents]?.toolApproval) ||
+    agents.some(agentRequestsAskUserQuestion) ||
+    canSkillLearningPause(req, agents)
   );
 }
 
@@ -2728,6 +2756,7 @@ function resolveRunTraceContext({
 }
 
 export async function createRun({
+  agentUsage,
   runId,
   signal,
   conversationId,
@@ -2758,6 +2787,7 @@ export async function createRun({
   fadingTier,
   fadingTiers,
   appConfig,
+  onSkillPrimed,
   subagentUsageSink,
   subagentTasks,
   runFiles,
@@ -2775,6 +2805,7 @@ export async function createRun({
   approvalCard = false,
   pauseGap,
   resolvedToolApprovalHooks,
+  skillLearning,
   toolApprovalStorage,
   reviewedToolApprovals,
   grantExecution,
@@ -2859,6 +2890,7 @@ export async function createRun({
   initialSummary?: { text: string; tokenCount: number };
   /** Model callbacks inherited by root, summary, fallback, and subagent clients. */
   modelCallbacks?: readonly RunModelCallback[];
+  agentUsage?: AgentUsage;
   /** Caller-executed tools must never run eagerly before handoff is decided. */
   clientToolNames?: ReadonlySet<string>;
   /** Calibration ratio from previous run's contextMeta, seeds the pruner EMA */
@@ -2891,6 +2923,7 @@ export async function createRun({
    * Switch to the `RunConfig` pick once the dependency is bumped.
    */
   subagentUsageSink?: (event: SubagentUsageEvent) => void;
+  onSkillPrimed?: (id: string) => void;
   /** Host-owned detached-subagent task store and trusted parent-thread scope. */
   subagentTasks?: SubagentTaskConfig;
   /** Run-scoped file authorization and child context, supplied by the host. */
@@ -2966,6 +2999,8 @@ export async function createRun({
    * Reuse them here so a context-aware factory is evaluated exactly once for the run.
    */
   resolvedToolApprovalHooks?: readonly ResolvedToolApprovalHook[];
+  /** Skill learning gate for this request (`resolveSkillLearningRun`); absent when disabled. */
+  skillLearning?: SkillLearningRun;
   toolApprovalStorage?: ToolApprovalGrantStorage;
   reviewedToolApprovals?: ReviewedToolApprovals;
   grantExecution?: RunGrantExecution<RunGrantIdentity>;
@@ -3277,7 +3312,7 @@ export async function createRun({
             pressure: pressureFor(agent.id, budget),
           })
         : undefined;
-    const agentCallbacks =
+    let agentCallbacks =
       overflowSignal == null ? modelCallbacks : [...(modelCallbacks ?? []), overflowSignal];
     /** A summarizer on the agent's provider inherits the client callbacks; parameters that carry
      *  their own replace them, so those carry every callback, the overflow signal included. */
@@ -3294,10 +3329,33 @@ export async function createRun({
         }
       : shapedSummarization;
 
+    // Isolated children receive their own skill instructions. Graph construction alone
+    // does not mean a member ran, so count them on its first non-summary model call.
+    const primes =
+      isSubagent && !summarizeOnly && messages?.length ? agent.alwaysApplySkillPrimes : undefined;
+    if (primes?.length && onSkillPrimed) {
+      let loaded = false;
+      const observer: RunModelCallback = {
+        name: 'librechat-skill-usage',
+        handleChatModelStart(_model, _messages, _id, _parent, _extra, _tags, metadata) {
+          if (loaded || metadata?.summarization === true) return;
+          loaded = true;
+          for (const prime of primes) {
+            if (prime._id) onSkillPrimed(prime._id.toString());
+          }
+        },
+      };
+      agentCallbacks = [...(agentCallbacks ?? []), observer];
+    }
+
     const hasExplicitStreamUsage = Object.prototype.hasOwnProperty.call(
       modelParameters ?? {},
       'streamUsage',
     );
+    const observer =
+      !registration && !summarizeOnly && messages?.length
+        ? agentUsage?.callback(agent.id, isSubagent)
+        : undefined;
     const llmConfig = withModelCallbacks(
       Object.assign(
         {
@@ -3307,7 +3365,7 @@ export async function createRun({
         },
         modelParameters,
       ) as t.RunLLMConfig,
-      agentCallbacks,
+      observer ? [...(agentCallbacks ?? []), observer] : agentCallbacks,
     );
     /**
      * The cache partition identity, taken from the authenticated user of this run rather than
@@ -3797,6 +3855,7 @@ export async function createRun({
     endpoint: agentsEndpointConfig?.toolApproval,
     attachedCodeEnvironment: attachedCodeEnvironmentAgentIds.size > 0,
     ownerApproval: grantExecution?.mayAsk === true,
+    skillLearning: skillLearning?.layer,
     asks: sessionSendApprovalAsks(builderApproval.asks, ...sessionTools.map(({ entry }) => entry)),
   });
   // Every caller needs the policy hooks, including API-key ingresses. Only
@@ -3862,6 +3921,8 @@ export async function createRun({
           appConfig,
         })),
       ...(attachedHook ? [{ hook: attachedHook }] : []),
+      /** Last, so its `allowedDecisions` (no `edit`) is the one the fold keeps. */
+      ...(skillLearning ? [{ hook: skillLearning.hook(hitlCapable === true) }] : []),
     ],
     nativeEditFileAgentIds,
     sessionTools.length > 0
@@ -3875,6 +3936,12 @@ export async function createRun({
     (input) => signInTools.covers(input),
   );
   approvalWiring?.hooks.register('PostToolUse', { hooks: [agentApprovalSession.rememberHook] });
+  if (skillLearning) {
+    /** Any untrusted result, success or failure, stops later edits from applying unreviewed. */
+    approvalWiring?.hooks.register('PostToolUse', { hooks: [skillLearning.track] });
+    approvalWiring?.hooks.register('PostToolUseFailure', { hooks: [skillLearning.track] });
+    approvalWiring?.hooks.register('PostToolBatch', { hooks: [skillLearning.batch] });
+  }
   approvalWiring?.hooks.register('PostToolBatch', {
     hooks: [agentApprovalSession.settleBatchHook],
   });
@@ -4089,6 +4156,14 @@ export async function createRun({
     };
   }
 
+  if (agentUsage && !summarizeOnly && messages?.length) {
+    runHandlers = {
+      ...runHandlers,
+      [GraphEvents.ON_SUBAGENT_UPDATE]: agentUsage.children(
+        runHandlers?.[GraphEvents.ON_SUBAGENT_UPDATE],
+      ),
+    };
+  }
   if (protection != null) {
     runHandlers = {
       ...runHandlers,
@@ -4259,6 +4334,7 @@ export async function createRun({
         registration,
         config: runConfig,
         loadModule: loadSdkRuntime,
+        onStart: !summarizeOnly && messages?.length ? agentUsage?.sdk : undefined,
         modelHost: sdkModelHost,
         files: sdkFiles,
         resumeState: sdkResumeState,

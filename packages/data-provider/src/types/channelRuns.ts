@@ -113,6 +113,8 @@ export interface ChannelRunSnapshot {
   responseId?: string;
   text: string;
   status: 'running' | 'requires_action' | 'completed' | 'failed' | 'cancelled';
+  /** True when a failed run hit a transient error and may be retried by its actor. */
+  retryable?: boolean;
   elapsedMs: number;
   usage?: ChannelRunUsage;
   accounting?: ResponseAccounting;
@@ -206,14 +208,22 @@ export interface ChannelRunView {
   plan?: ChannelDeliveryPlan;
   receipts: ChannelDeliveryReceipt[];
   cancellationRequested: boolean;
+  /** Public web link to continue this run's conversation in LibreChat; never stored on the run. */
+  conversationUrl?: string;
   /** The answer so far while the run works; never stored with the run. */
   live?: ChannelRunLive;
 }
 
+/** What an agent is doing while it works; never which tool, nor what it thinks. */
+export const CHANNEL_RUN_ACTIVITIES = ['thinking', 'tools', 'writing'] as const;
+export type ChannelRunActivity = (typeof CHANNEL_RUN_ACTIVITIES)[number];
+
 /** The start of an unfinished answer, at most `CHANNEL_PREVIEW_MAX_CHARS`, and its full length. */
 export interface ChannelRunLive {
+  /** Empty until the agent writes its first words. */
   text: string;
   length: number;
+  activity?: ChannelRunActivity;
 }
 
 /** Renewal extends a fence's lifetime without returning another run snapshot. */

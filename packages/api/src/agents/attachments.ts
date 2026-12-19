@@ -6,7 +6,7 @@ import {
   mergeFileConfig,
   getEndpointFileConfig,
 } from 'librechat-data-provider';
-import type { IMongoFile } from '@librechat/data-schemas';
+import type { FileRecord, IMongoFile } from '@librechat/data-schemas';
 import type { TextCaller } from '~/files/context';
 import type { TokenCountFn } from '~/utils/text';
 import type { TurnCaller } from '~/agents/scope';
@@ -374,8 +374,8 @@ export function assertAgentAttachmentTopology({
   endpointsByAgentId,
   historicalFileIds,
 }: {
-  sharedAttachments?: IMongoFile[];
-  scopedAttachmentsByAgentId?: Map<string, IMongoFile[]>;
+  sharedAttachments?: FileRecord[];
+  scopedAttachmentsByAgentId?: Map<string, FileRecord[]>;
   req?: TurnCaller;
   endpoint?: string | null;
   endpointType?: string | null;

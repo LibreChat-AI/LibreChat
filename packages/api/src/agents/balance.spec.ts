@@ -1,11 +1,13 @@
 import express from 'express';
 import request from 'supertest';
 import mongoose from 'mongoose';
+import { EventEmitter } from 'events';
 import { FileSources } from 'librechat-data-provider';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import { createMethods, createModels } from '@librechat/data-schemas';
 import type { AppConfig, IBalance, IUser } from '@librechat/data-schemas';
 import type { AgentRunBalanceDeps } from './balance';
+import type { GenerationJob } from '~/types/stream';
 import { createAgentRunBalance } from './balance';
 import { AgentRunBalanceError } from './errors';
 
@@ -200,16 +202,29 @@ describe('createAgentRunBalance against a real balance store', () => {
   });
 });
 
+const config = (balance: AppConfig['balance']): AppConfig => ({
+  config: {},
+  fileStrategy: FileSources.local,
+  imageOutputType: 'png',
+  balance,
+});
+
+/** A signed-in user with this much credit. */
+async function account(tokenCredits: number, tenantId?: string): Promise<IUser> {
+  const email = `${new mongoose.Types.ObjectId().toString()}@example.com`;
+  await methods.createUser({ email, tenantId });
+  const user: IUser | null = await methods.findUser({ email });
+  if (!user) throw new Error('Missing test user');
+  // Authentication puts the string id on the request user; a lean read has none.
+  user.id = String(user._id);
+  await Balance.create({ user: user._id, tokenCredits });
+  return user;
+}
+
 describe('admitBackground', () => {
   async function app(tokenCredits: number, appConfig: AppConfig) {
     const { balance } = setup();
-    const email = `${new mongoose.Types.ObjectId().toString()}@example.com`;
-    await methods.createUser({ email });
-    const user: IUser | null = await methods.findUser({ email });
-    if (!user) throw new Error('Missing test user');
-    // Authentication puts the string id on the request user; a lean read has none.
-    user.id = String(user._id);
-    await Balance.create({ user: user._id, tokenCredits });
+    const user = await account(tokenCredits);
     const queued = jest.fn();
     const server = express();
     server.use(express.json());
@@ -224,13 +239,6 @@ describe('admitBackground', () => {
     );
     return { server, queued, user: String(user._id) };
   }
-
-  const config = (balance: AppConfig['balance']): AppConfig => ({
-    config: {},
-    fileStrategy: FileSources.local,
-    imageOutputType: 'png',
-    balance,
-  });
 
   it('answers 429 insufficient_quota for a background response from an empty balance', async () => {
     const { server, queued, user } = await app(0, config({ enabled: true }));
@@ -272,5 +280,133 @@ describe('admitBackground', () => {
       .expect(202);
 
     expect(queued).toHaveBeenCalledTimes(1);
+  });
+});
+
+function tenantOf(job: GenerationJob, tenantId: string): GenerationJob {
+  return { ...job, metadata: { ...job.metadata, tenantId } };
+}
+
+function expired(job: GenerationJob): GenerationJob {
+  const { pendingAction } = job.metadata;
+  if (!pendingAction) return job;
+  return {
+    ...job,
+    metadata: { ...job.metadata, pendingAction: { ...pendingAction, expiresAt: Date.now() - 1 } },
+  };
+}
+
+describe('admitResume', () => {
+  const tenantId = 'tenant';
+  const decision = {
+    conversationId: 'conversation',
+    actionId: 'action',
+    generationCreatedAt: 1000,
+  };
+
+  function paused(owner: string, overrides: Partial<GenerationJob> = {}): GenerationJob {
+    return {
+      streamId: 'conversation',
+      emitter: new EventEmitter(),
+      status: 'requires_action',
+      createdAt: 1000,
+      abortController: new AbortController(),
+      readyPromise: Promise.resolve(),
+      resolveReady: () => undefined,
+      ...overrides,
+      metadata: {
+        userId: owner,
+        tenantId,
+        pendingAction: {
+          actionId: 'action',
+          streamId: 'conversation',
+          createdAt: 1000,
+          expiresAt: Date.now() + 60_000,
+          payload: { type: 'ask_user_question', question: { question: 'Which colour?' } },
+        },
+        ...overrides.metadata,
+      },
+    };
+  }
+
+  async function app(
+    tokenCredits: number,
+    balanceConfig: AppConfig['balance'] = { enabled: true },
+  ) {
+    const { balance, logViolation } = setup();
+    const user = await account(tokenCredits, tenantId);
+    const id = user.id;
+    const getJob = jest.fn(async (): Promise<GenerationJob | undefined> => paused(id));
+    const resumed = jest.fn();
+    const check = balance.admitResume({ jobs: { getJob }, getProtocol: () => 2 });
+    const server = express();
+    server.use(express.json());
+    server.post(
+      '/resume',
+      (req, res, next) =>
+        void check(Object.assign(req, { user, config: config(balanceConfig) }), res, next),
+      (_req, res) => {
+        resumed();
+        res.json({ status: 'resuming' });
+      },
+    );
+    const post = (body: object) => request(server).post('/resume').send(body);
+    return { id, post, getJob, resumed, logViolation };
+  }
+
+  it.each([
+    ['an approval', { decisions: [{ tool_call_id: 'call', decision: 'approve' }] }],
+    ['a rejection', { decisions: [{ tool_call_id: 'call', decision: 'reject' }] }],
+    ['an answer', { answer: 'Blue' }],
+  ])('refuses %s from an empty balance, and takes it once there is credit', async (_case, body) => {
+    const { id, post, resumed } = await app(0);
+
+    const refused = await post({ ...decision, ...body });
+
+    expect(refused.status).toBe(429);
+    expect(refused.body).toEqual({ code: 'token_balance', generationProtocolVersion: 2 });
+    expect(refused.headers['x-librechat-generation-protocol']).toBe('2');
+    expect(resumed).not.toHaveBeenCalled();
+
+    await Balance.updateOne({ user: id }, { tokenCredits: 100 });
+    await post({ ...decision, ...body }).expect(200);
+    expect(resumed).toHaveBeenCalledTimes(1);
+    expect(await reserved(id)).toBe(0);
+  });
+
+  it.each<[string, (id: string) => GenerationJob | undefined, object]>([
+    ['a missing run', () => undefined, {}],
+    ['a run that already goes on', (id) => paused(id, { status: 'running' }), {}],
+    ['a run of another user', () => paused('someone-else'), {}],
+    ['a run of another tenant', (id) => tenantOf(paused(id), 'other'), {}],
+    ['an expired action', (id) => expired(paused(id)), {}],
+    ['an action that was replaced', (id) => paused(id), { actionId: 'earlier' }],
+    ['a generation that was replaced', (id) => paused(id), { generationCreatedAt: 999 }],
+  ])('leaves %s to the resume host', async (_case, job, body) => {
+    const { id, post, getJob, resumed, logViolation } = await app(0);
+    getJob.mockResolvedValue(job(id));
+
+    await post({ ...decision, ...body }).expect(200);
+
+    expect(resumed).toHaveBeenCalledTimes(1);
+    expect(logViolation).not.toHaveBeenCalled();
+  });
+
+  it('reads nothing when balances are off', async () => {
+    const { post, getJob, resumed } = await app(0, { enabled: false });
+
+    await post(decision).expect(200);
+
+    expect(getJob).not.toHaveBeenCalled();
+    expect(resumed).toHaveBeenCalledTimes(1);
+  });
+
+  it('passes a failed read on instead of resuming', async () => {
+    const { post, getJob, resumed } = await app(0);
+    getJob.mockRejectedValue(new Error('store down'));
+
+    await post(decision).expect(500);
+
+    expect(resumed).not.toHaveBeenCalled();
   });
 });

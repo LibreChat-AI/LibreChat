@@ -42,6 +42,7 @@ type BackgroundCompletion = NonNullable<ToolExecuteOptions['backgroundToolComple
 /** One tool batch the SDK asks the host to load, with the context resolved for it. */
 export interface ChatToolLoad {
   ctx: Partial<ChatToolContext>;
+  provisionContexts?: ReadonlyMap<string, ChatToolContext>;
   toolNames: string[];
   agentId?: string;
   signal: AbortSignal;
@@ -60,6 +61,7 @@ export interface ChatToolsRun<TToolContext extends ChatToolContext> {
   streamId?: string | null;
   conversationId?: string;
   appConfig?: AppConfig;
+  turnUsage?: ToolExecuteOptions['turnUsage'];
   runContext?: ToolExecuteOptions['runContext'];
   foregroundRunId?: string;
   ordinaryToolCancellation?: boolean;
@@ -266,6 +268,7 @@ export function createChatTools<TToolContext extends ChatToolContext>(
     resolveExecutionContext: getRoutedToolContext,
   });
   const toolExecuteOptions: ToolExecuteOptions = {
+    turnUsage: run.turnUsage,
     scheduledMCPExecution: scheduleExecution(getMCPRequestContext(req)),
     runContext,
     // Keep foreground cancellation owned by this request even when the agents
@@ -294,6 +297,7 @@ export function createChatTools<TToolContext extends ChatToolContext>(
 
       const result = await deps.loadForExecution({
         ctx,
+        provisionContexts: agentToolContexts,
         toolNames,
         agentId,
         signal: runSignal ?? signal,

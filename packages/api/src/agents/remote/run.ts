@@ -2,6 +2,7 @@ import { logger } from '@librechat/data-schemas';
 import { EModelEndpoint, ResourceType } from 'librechat-data-provider';
 import {
   Callback,
+  StepTypes,
   GraphEvents,
   encodingForModel,
   createContentAggregator,
@@ -13,6 +14,7 @@ import type {
   RunStepDeltaEvent,
 } from '@librechat/agents';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
+import type { ChannelRunActivity } from 'librechat-data-provider';
 import type { RemoteAgentDeps, RemoteAgentServices, RemoteRunFiles } from './ports';
 import type { ToolExecuteOptions, ToolEndCallback } from '../handlers';
 import type { ResponseExecutionRuntime } from '../responses/runtime';
@@ -20,6 +22,7 @@ import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
 import type { RemoteRunSetup, RemoteSetupParams } from './setup';
 import type { AgentExecutionEnrollment } from './lifecycle';
 import type { AgentRunPrincipal } from '../envelope';
+import type { RunLoop, RunOutcome } from '../loop';
 import type { AnswerPreview } from './preview';
 import {
   recordCollectedUsage,
@@ -33,6 +36,7 @@ import { getBalanceConfig, getTransactionsConfig } from '~/app/config';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { resolveRecursionLimit } from '../config';
 import { createSafeUser } from '~/utils/env';
+import { createRunLoop } from '../loop';
 import { createRun } from '../run';
 
 type RunParams = Parameters<typeof createRun>[0];
@@ -87,6 +91,7 @@ export function createRemoteToolOptions(
     return context;
   };
   return {
+    turnUsage: setup.turnUsage,
     runSignal: execution.signal,
     foregroundRunId: runId,
     ordinaryToolCancellation: background?.ordinaryToolCancellation === true,
@@ -119,6 +124,8 @@ export function createRemoteToolOptions(
         requestScopedConnections: ctx.requestScopedConnections,
         userMCPAuthMap: ctx.userMCPAuthMap,
         tool_resources: ctx.tool_resources,
+        provisionContext: ctx,
+        provisionContexts: agentToolContexts,
         actionsEnabled: ctx.actionsEnabled,
         accessibleMcpServerNames: ctx.accessibleMcpServerNames,
         runFileCodeExecutionContext: runFiles?.getCodeExecutionContext(
@@ -133,15 +140,12 @@ export function createRemoteToolOptions(
   };
 }
 
-/** A run that paused for an approval counts as completed. */
-export type RemoteRunOutcome = 'completed' | 'failed' | 'stopped';
-
 /** The size of a stopped run's prompt and answer, for a provider that reported nothing. */
 export type EstimateUsage = () => { promptTokens: number; completionTokens: number };
 
 /** Called once when a run ends, however it ends. */
 export type SettleUsage = (
-  outcome: RemoteRunOutcome,
+  outcome: RunOutcome,
   usage: UsageMetadata[],
   estimate?: EstimateUsage,
 ) => Promise<unknown>;
@@ -240,7 +244,7 @@ export interface RemoteRunParams
 }
 
 export interface RemoteRun {
-  run: Awaited<ReturnType<typeof createRun>>;
+  run: RunLoop['run'];
   /** Runs the model and its tools to the end, then settles what the run used. */
   execute: () => Promise<void>;
 }
@@ -255,6 +259,15 @@ interface RunHelpers {
 }
 
 type AnswerEvent = RunStep | RunStepDeltaEvent | MessageDeltaEvent | { result: ToolEndEvent };
+
+/** What an answer event says the run is doing; undefined where it does not tell. */
+function activityOf(event: string, data: AnswerEvent): ChannelRunActivity | undefined {
+  if (event === GraphEvents.ON_RUN_STEP_DELTA) return 'tools';
+  if ('stepDetails' in data)
+    return data.stepDetails.type === StepTypes.TOOL_CALLS ? 'tools' : undefined;
+  if ('delta' in data && 'content' in data.delta)
+    return data.delta.content?.some((part) => 'text' in part && part.text) ? 'writing' : undefined;
+}
 
 /** The events that write an answer's text and tool calls. */
 const ANSWER_EVENTS = [
@@ -274,16 +287,28 @@ function collectAnswer(handlers: RunParams['customHandlers'], preview?: AnswerPr
       handle: (name, data: AnswerEvent | undefined, ...rest) => {
         if (data) {
           aggregateContent({ event, data });
+          const activity = preview && activityOf(event, data);
+          if (activity) preview?.report(activity);
           preview?.update(contentParts);
         }
         return handlers?.[event]?.handle(name, data, ...rest);
       },
     };
   }
+  /** Reasoning is no part of the answer: it is not kept here, only that the run is thinking. */
+  if (preview) {
+    const reasoning = handlers?.[GraphEvents.ON_REASONING_DELTA];
+    collecting[GraphEvents.ON_REASONING_DELTA] = {
+      handle: (...args) => {
+        preview.report('thinking');
+        return reasoning?.handle(...args);
+      },
+    };
+  }
   return { contentParts, handlers: collecting };
 }
 
-/** The one place where the remote agent API builds the graph of a prepared run. */
+/** Prepares a run of the remote agent API for the run loop. */
 export async function createRemoteRun(
   {
     runId,
@@ -292,7 +317,7 @@ export async function createRemoteRun(
     execution,
     conversationId,
     requestBody,
-    setup: { primaryConfig, runAgents, userMCPAuthMap },
+    setup: { primaryConfig, runAgents, userMCPAuthMap, turnUsage },
     messages,
     indexTokenCountMap,
     initialSummary,
@@ -331,9 +356,10 @@ export async function createRemoteRun(
     appConfig?.endpoints?.[EModelEndpoint.agents]?.tokenCountCache,
   );
   const answer = collectAnswer(handlers, preview);
-  const run = await helpers.createRun({
+  const graph: RunParams = {
     messages,
     ...options,
+    agentUsage: turnUsage?.agents,
     tokenCounter,
     sdkModelHost: services.sdkModelHost,
     sdkFiles,
@@ -347,6 +373,7 @@ export async function createRemoteRun(
     appConfig,
     signal,
     customHandlers: answer.handlers,
+    onSkillPrimed: turnUsage?.skill,
     modelCallbacks,
     requestBody,
     user: { ...helpers.createSafeUser(services.user), id: userId },
@@ -357,10 +384,8 @@ export async function createRemoteRun(
     /** Bills subagent child-run model calls (reported outside the
      *  streamEvents loop) into the same collectedUsage array. */
     subagentUsageSink: helpers.createSubagentUsageSink(collectedUsage),
-  });
-  if (!run) {
-    throw new Error('Failed to create agent run');
-  }
+  };
+  const loop = await createRunLoop(graph, helpers);
 
   const config = {
     runName: 'AgentRun',
@@ -390,28 +415,23 @@ export async function createRemoteRun(
     /** A run stopped before it starts has sent the provider nothing, and a resumed one, whose
      *  messages come from its checkpoint, was charged for its prompt when it paused. */
     const estimable = !signal.aborted && (options?.messages ?? messages).length > 0;
-    let outcome: RemoteRunOutcome = 'failed';
-    try {
-      await processRun(run, { messages }, config, {
-        callbacks: {
-          [Callback.TOOL_ERROR]: (_graph, error, toolId) => {
-            logger.error(
-              `${logPrefix} Tool Error "${toolId}"`,
-              helpers.getSafeErrorMetadata(error),
-            );
+    await loop.execute(
+      (run) =>
+        processRun(run, { messages }, config, {
+          callbacks: {
+            [Callback.TOOL_ERROR]: (_graph, error, toolId) => {
+              logger.error(
+                `${logPrefix} Tool Error "${toolId}"`,
+                helpers.getSafeErrorMetadata(error),
+              );
+            },
           },
-        },
-      });
-      outcome = 'completed';
-    } catch (error) {
-      if (signal.aborted) {
-        outcome = 'stopped';
-      }
-      throw error;
-    } finally {
-      preview?.close();
-      execution.track(settleUsage(outcome, collectedUsage, estimable ? estimate : undefined));
-    }
+        }),
+      (outcome) => {
+        preview?.close();
+        execution.track(settleUsage(outcome, collectedUsage, estimable ? estimate : undefined));
+      },
+    );
   };
-  return { run, execute };
+  return { run: loop.run, execute };
 }

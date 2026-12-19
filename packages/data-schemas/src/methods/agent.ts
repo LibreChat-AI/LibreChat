@@ -48,6 +48,7 @@ import { holdFiles, holdScope } from './fileHolds';
 import { createAgentModel } from '~/models/agent';
 import { filterExistingSkillIds } from './skill';
 import { createListingMethods } from './listing';
+import { purgeUsage } from './usageScope';
 import logger from '~/config/winston';
 
 const { mcp_delimiter } = Constants;
@@ -2352,6 +2353,7 @@ export function createAgentMethods(
         throw new Error('Failed to remove marketplace references');
       }
       await Agent.deleteOne({ _id: agent._id });
+      await purgeUsage(mongoose, 'agent', [agent.id], agent.tenantId ?? null);
       const deletedAgent = agent as unknown as { id: string; tenantId?: string };
       await Promise.all([
         removeAllPermissions({
@@ -2478,6 +2480,7 @@ export function createAgentMethods(
       await createListingMethods(mongoose).detachListingSources(ResourceType.AGENT, aclResourceIds);
       await untrackInstalls(mongoose, ResourceType.AGENT, aclResourceIds);
       await Agent.deleteMany({ _id: { $in: agentObjectIds } });
+      for (const [tenant, ids] of idsByTenant) await purgeUsage(mongoose, 'agent', ids, tenant);
       /** ACL entries are the retry discovery key for sole-owned agents, so they go last. */
       await AclEntry.deleteMany({
         resourceType: { $in: [ResourceType.AGENT, ResourceType.REMOTE_AGENT] },

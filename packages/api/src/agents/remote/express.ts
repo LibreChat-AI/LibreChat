@@ -120,6 +120,7 @@ export interface RemoteAgentWiring extends AppDeps, AppInitialization {
   keyRuns: Pick<KeyRunRecorder, 'open'>;
   balance: Pick<AgentRunBalance, 'admit'>;
   prepareGrant: AgentKeyMCPGrantHost['prepare'];
+  skillLearningDeps?: ResponseRuntimeOptions['skillLearningDeps'];
   canCreateSkill(params: Pick<Http, 'req'>): Promise<boolean>;
   getSkillToolDeps(): ReturnType<RemoteAgentDeps['getSkillToolDeps']> & SkillPrimeDeps;
   getEndpointModels(
@@ -397,6 +398,7 @@ function bindResponsesOutput(
         getMessage: wiring.db.getMessage,
         toolApprovalStorage: wiring.db,
         addConvoToolApprovalAllows: wiring.db.addConvoToolApprovalAllows,
+        skillLearningDeps: wiring.skillLearningDeps,
       }),
     transport: (stream) =>
       stream ? { type: 'stream', response: res, ...stream } : { type: 'json', response: res },
@@ -427,6 +429,7 @@ function createDeps(wiring: RemoteAgentWiring): RemoteAgentDeps {
       getValueKey: db.getValueKey,
       getMultiplier: db.getMultiplier,
       getCacheMultiplier: db.getCacheMultiplier,
+      recordItemUsage: db.recordItemUsage,
       bulkInsertTransactions: db.bulkInsertTransactions,
       updateBalance: db.updateBalance,
       isSubagentOwnerAdmissible: db.isSubagentOwnerAdmissible,

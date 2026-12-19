@@ -1,5 +1,3 @@
-import assert from 'node:assert/strict';
-import { test } from 'node:test';
 import { chatCases } from './cases.mts';
 import { setup } from './harness.mts';
 import { at, isRecord } from './json.mts';
@@ -17,6 +15,9 @@ chatCases(harness, {
     'stop',
     'nobody-follows',
     'come-back',
+    'regenerate',
+    'edit-reply',
+    'continued',
     'approval-approve',
     'approval-reject',
     'question',
@@ -26,22 +27,9 @@ chatCases(harness, {
   settle,
 });
 
-/** Fields MongoDB gets from the schema's defaults, and with Redis only sometimes. */
-const DEFAULTS: Record<string, string> = {
-  chatProjectId: 'null',
-  isArchived: 'false',
-  title: '"New Chat"',
-  error: 'false',
-  model: 'null',
-  files: '[]',
-  tags: '[]',
-};
-
 /**
- * Leaves out the known difference that the last test of this file holds, and what depends on
- * timing with Redis: the notice that tool calls were dispatched is sent beside the other events and
- * can come later, and a reader who arrives just after the start gets a first event made from the
- * run's stored state, without `turn`.
+ * Leaves out what depends on timing with Redis: the notice that tool calls were dispatched is sent
+ * beside the other events and can come later.
  */
 function settle(value: unknown): unknown {
   if (Array.isArray(value)) {
@@ -52,20 +40,7 @@ function settle(value: unknown): unknown {
   if (!isRecord(value)) return value;
   return Object.fromEntries(
     Object.entries(value)
-      .filter(
-        ([key, item]) =>
-          key !== 'generationWriteEpoch' &&
-          !(key === 'turn' && value.created === true) &&
-          DEFAULTS[key] !== JSON.stringify(item),
-      )
+      .filter(([key]) => key !== 'generationWriteEpoch')
       .map(([key, item]) => [key, settle(item)]),
   );
 }
-
-test('known difference: with Redis a new conversation is stored without its defaults', async () => {
-  const conversations = harness.store.db.collection('conversations');
-  assert.ok(
-    (await conversations.countDocuments({ title: { $exists: false } })) > 0,
-    'This difference is gone. Delete this test and `DEFAULTS`.',
-  );
-});

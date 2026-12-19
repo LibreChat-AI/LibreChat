@@ -16,6 +16,8 @@ import { getSafeErrorMetadata } from '~/utils/errors';
 import { resolveRecursionLimit } from '../config';
 import { createSafeUser } from '~/utils/env';
 
+type RunInput = { customHandlers: RemoteRunParams['handlers'] };
+
 const agent = { id: 'agent-1', provider: 'openAI' } as RemoteRunStep['agent'];
 const usage = [{ input_tokens: 3, output_tokens: 2 }] as RemoteRunParams['collectedUsage'];
 const deps = { db: { spendTokens: jest.fn() } } as unknown as RemoteAgentDeps;
@@ -118,6 +120,49 @@ describe('createRemoteRun', () => {
 
     expect(settleUsage.mock.calls).toEqual([[outcome, usage, undefined]]);
     expect(step.tracked).toEqual([settled]);
+  });
+
+  it('reports whether the run thinks, uses tools or writes, and still passes reasoning on', async () => {
+    const reasoned = jest.fn();
+    const preview = { update: jest.fn(), report: jest.fn(), close: jest.fn() };
+    const createRun = jest.fn(async () => ({}) as unknown as RemoteRun['run']);
+    await createRemoteRun(
+      {
+        ...createStep(),
+        messages: [],
+        handlers: { on_reasoning_delta: { handle: reasoned } },
+        collectedUsage: [],
+        settleUsage: async () => undefined,
+        preview,
+      },
+      createServices(),
+      {
+        createRun,
+        createSafeUser,
+        getSafeErrorMetadata,
+        resolveRecursionLimit,
+        createSubagentUsageSink,
+        createCachedTokenCounter,
+      },
+    );
+    const [[{ customHandlers }]] = createRun.mock.calls as unknown as [[RunInput]];
+    const emit = (event: string, data: object) =>
+      customHandlers?.[event].handle(event, data as never);
+    const step = (id: string, index: number, stepDetails: object) =>
+      emit('on_run_step', { id, index, type: 'x', stepDetails });
+    const reports = () => preview.report.mock.calls.map(([activity]) => activity);
+
+    step('message', 0, { type: 'message_creation', message_creation: { message_id: 'm' } });
+    emit('on_message_delta', { id: 'message', delta: { content: [{ type: 'text', text: '' }] } });
+    expect(reports()).toEqual([]);
+    emit('on_reasoning_delta', {
+      id: 'message',
+      delta: { content: [{ type: 'think', think: 'Hmm' }] },
+    });
+    step('tool', 1, { type: 'tool_calls', tool_calls: [{ id: 'call', name: 'search', args: '' }] });
+    emit('on_message_delta', { id: 'message', delta: { content: [{ type: 'text', text: 'Hi' }] } });
+    expect(reports()).toEqual(['thinking', 'tools', 'writing']);
+    expect(reasoned).toHaveBeenCalledTimes(1);
   });
 
   it('measures the prompt and the answer of a stopped run, and no run stopped before it began', async () => {

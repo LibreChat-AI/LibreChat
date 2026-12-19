@@ -17,6 +17,7 @@ import type { ChannelLaneScope, ChannelRunEnrollment } from './channelProtocol';
 import type { ChannelRunRecord, ChannelLaneRecord } from '~/models/channelRun';
 import type { SlackThreadRouteRecord } from '~/models/slackRoute';
 import type { StoredResponseRecord } from '~/models/response';
+import type { IMessage } from '~/types';
 import {
   digest,
   laneKey,
@@ -109,6 +110,11 @@ export interface ChannelRunStorage {
     credential: { apiKeyId: string; encryptedApiKey: string },
     now: number,
   ): Promise<ChannelRunRecord>;
+  /**
+   * Ends a cancelled run that never started. A run that was given a key counts as never started
+   * once that key is deleted and no Response is stored: every Response is authorized by its key
+   * again before it executes, so one stored later cannot run.
+   */
   finishUnstartedResponseCancellation(
     tenantId: string,
     fence: ChannelRunFence,
@@ -440,6 +446,25 @@ export function createChannelRunStorage(
       pending: true,
     });
   }
+  /** Whether a stopped run left an answer that the next run can continue from: text that the thread
+   * shows, and a reply in the conversation. The reply can be missing, for example after a deletion. */
+  async function leftReply({ execution, snapshot, principal, tenantId }: ChannelRunRecord) {
+    if (!execution?.responseId || !snapshot?.text) return false;
+    const { tenantId: tenant, userId } = responseOwnerFilter(ownerOf(tenantId, principal.userId));
+    const reply = await mongoose
+      .model<IMessage>('Message')
+      .exists({
+        messageId: execution.responseId,
+        user: userId,
+        tenantId: tenant,
+        conversationId: execution.conversationId,
+        finish_reason: 'cancelled',
+      })
+      .read('primary');
+    return reply != null;
+  }
+  const keyExists = async (keyId: string): Promise<boolean> =>
+    (await mongoose.model('AgentApiKey').exists({ _id: keyId }).read('primary')) != null;
   async function responseBinding(
     run: ChannelRunRecord,
     responseId?: string,
@@ -821,7 +846,6 @@ export function createChannelRunStorage(
         if (
           !run.cancellationRequested ||
           !execution ||
-          execution.apiKeyId ||
           execution.responseId ||
           execution.generationCreatedAt != null ||
           execution.deliveryKey ||
@@ -829,9 +853,13 @@ export function createChannelRunStorage(
           run.plan
         )
           throw new ChannelRunConflict('invalid_transition');
+        const { apiKeyId, encryptedApiKey: _, ...unstarted } = execution;
+        // The key first: a Response stored before it was deleted is then found.
+        if (apiKeyId && ((await keyExists(apiKeyId)) || (await responseBinding(run))))
+          throw new ChannelRunConflict('invalid_transition');
         return {
           state: 'delivering' as const,
-          execution: { ...execution, protocol: 'responses' as const },
+          execution: { ...unstarted, protocol: 'responses' as const },
           snapshot: {
             status: 'cancelled' as const,
             text: '',
@@ -1192,6 +1220,7 @@ export function createChannelRunStorage(
         const run = await owned(tenantId, fence, now);
         const { laneId, runId, execution } = run;
         const state = deliveryDisposition(run, CHANNEL_DELIVERY_PARTS_HARD_MAX);
+        const moves = state === 'delivered' || (state === 'cancelled' && (await leftReply(run)));
         const cursor = {
           conversationId: execution?.conversationId,
           responseId: execution?.responseId,
@@ -1200,7 +1229,7 @@ export function createChannelRunStorage(
         // the lease expires it is claimed and committed again. Its receipts are all settled.
         const released = await lanes().updateOne(
           { tenantId, laneId, activeRunId: runId },
-          { $unset: { activeRunId: 1 }, ...(state === 'delivered' ? { $set: cursor } : {}) },
+          { $unset: { activeRunId: 1 }, ...(moves ? { $set: cursor } : {}) },
         );
         if (
           released.matchedCount !== 1 &&

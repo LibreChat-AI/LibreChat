@@ -124,6 +124,8 @@ export class IdentityFlow {
     bundle: ChannelBundle,
     button?: { label: string; action: string; value?: string; url?: string },
     signal?: AbortSignal,
+    /** The thread the note belongs to; without one it appears in the main conversation. */
+    threadTs?: string,
   ): Promise<void> {
     const blocks: SlackBlocks = [{ type: 'section', text: { type: 'plain_text', text } }];
     if (button)
@@ -144,6 +146,7 @@ export class IdentityFlow {
       {
         channel: channelId,
         user: actorId,
+        ...(threadTs ? { thread_ts: threadTs } : {}),
         text: text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;'),
         blocks,
       },

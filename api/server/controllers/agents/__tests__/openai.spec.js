@@ -393,22 +393,6 @@ jest.mock('@librechat/api', () => ({
   hasModelBoundContentProtection: mockHasModelBoundContentProtection,
   isContentFilterError: jest.fn((error) => error?.code === 'content_filter_block'),
   getSafeErrorMetadata: mockGetSafeErrorMetadata,
-  /** Mirrors the real helper's contract: generic copy under content protection, otherwise the
-   *  provider's own message. Stripping of LangChain's docs URL is covered in its own unit test. */
-  getUserFacingProviderError: (error, protectionEnabled) => {
-    const { AgentModelPolicyError, AgentRunBalanceError, PreflightError, MCP_NOT_READY_MESSAGE } =
-      jest.requireActual('@librechat/api');
-    if (error instanceof AgentModelPolicyError || error instanceof AgentRunBalanceError) {
-      return error.message;
-    }
-    if (error instanceof PreflightError) {
-      return MCP_NOT_READY_MESSAGE;
-    }
-    if (protectionEnabled) {
-      return 'An error occurred while processing the request';
-    }
-    return error instanceof Error ? error.message : 'An error occurred';
-  },
   contentFilterBlockResponse: jest.fn().mockReturnValue({
     error: 'content_filter_block',
     message: 'Submitted content was blocked.',

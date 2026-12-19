@@ -14,7 +14,6 @@ import type { Agent, GraphEdge, AgentSubagentGraph } from 'librechat-data-provid
 import type { CodeWorkspaceSelectionErrorReason } from 'librechat-data-provider';
 import type { SubagentResolveContext } from '@librechat/agents';
 import type { Response as ServerResponse } from 'express';
-import type { AppConfig } from '@librechat/data-schemas';
 import type {
   SubagentCodeRouting,
   SubagentCodePlacement,
@@ -31,6 +30,7 @@ import type { LazyAgentHistoryResolver } from './lazyHistory';
 import type { ValidateAgentModelParams } from './validation';
 import type { LazySubagentAgent } from './run';
 import type { ServerRequest } from '~/types';
+import type { TurnSource } from './scope';
 import {
   resolveAgentCodeExecution,
   resolveAgentCodeFlags,
@@ -82,8 +82,9 @@ export type CheckAgentPermission = (params: {
   requiredPermission: number;
 }) => Promise<boolean>;
 
-export interface DiscoverConnectedAgentsParams {
-  req: ServerRequest;
+/** `req` is the run's scope. A host that reads its request back from here keeps its type. */
+export interface DiscoverConnectedAgentsParams<TRequest extends TurnSource = ServerRequest> {
+  req: TRequest;
   /** Unused; chat setup passes none. */
   res?: ServerResponse;
   /** Owning run signal used to distinguish cancellation from dependency aborts. */
@@ -240,7 +241,8 @@ export type GraphSubagentHostConfig = InitializedAgent & {
   }>;
 };
 
-export interface ResolveSubagentGraphsParams extends DiscoverConnectedAgentsParams {
+export interface ResolveSubagentGraphsParams<TRequest extends TurnSource = ServerRequest>
+  extends DiscoverConnectedAgentsParams<TRequest> {
   /** Top-level primary/handoff configs whose saved graph spawn targets should be resolved. */
   rootConfigs: GraphSubagentHostConfig[];
   /** Missing and denied handoff candidates remain excluded for the request. */
@@ -249,7 +251,7 @@ export interface ResolveSubagentGraphsParams extends DiscoverConnectedAgentsPara
 
 async function readViewableAgent(
   agentId: string,
-  params: DiscoverConnectedAgentsParams,
+  params: DiscoverConnectedAgentsParams<TurnSource>,
   deps: DiscoverConnectedAgentsDeps,
 ): Promise<Agent | null> {
   params.signal?.throwIfAborted();
@@ -300,7 +302,7 @@ async function readViewableAgent(
 
 async function initializeReferencedAgent(
   agentId: string,
-  params: DiscoverConnectedAgentsParams,
+  params: DiscoverConnectedAgentsParams<TurnSource>,
   deps: DiscoverConnectedAgentsDeps,
 ): Promise<{ agent: Agent; config: InitializedAgent } | null> {
   const agent = await readViewableAgent(agentId, params, deps);
@@ -312,7 +314,7 @@ async function initializeReferencedAgent(
 
 async function initializeLoadedAgent(
   agent: Agent,
-  params: DiscoverConnectedAgentsParams,
+  params: DiscoverConnectedAgentsParams<TurnSource>,
   deps: DiscoverConnectedAgentsDeps,
 ): Promise<InitializedAgent> {
   const agentId = agent.id;
@@ -395,7 +397,7 @@ export function hasSubagentTargets(config: InitializedAgent['subagents']): boole
 
 /** Use the admitted conversation and this principal's machines for all placements in a run. */
 export function createRemoteSubagentCodeRouting<TContext = unknown>(
-  params: DiscoverConnectedAgentsParams,
+  params: DiscoverConnectedAgentsParams<TurnSource>,
   getAppConfig: CodeCapabilityConfigLoader,
 ): SubagentCodeRouting<TContext> {
   const config = params.req.config?.endpoints?.agents;
@@ -419,7 +421,7 @@ export function createRemoteSubagentCodeRouting<TContext = unknown>(
 
 /** Resolve isolated children and graph teams separately from top-level handoff nodes. */
 export async function resolveSubagentGraphs(
-  params: ResolveSubagentGraphsParams,
+  params: ResolveSubagentGraphsParams<TurnSource>,
   deps: DiscoverConnectedAgentsDeps,
 ): Promise<Record<string, Record<string, string>> | undefined> {
   const configById = new Map(params.rootConfigs.map((config) => [config.id, config]));
@@ -560,7 +562,7 @@ export async function resolveSubagentGraphs(
     try {
       includeReasoningHistory = getProviderConfig({
         provider: agent.provider,
-        appConfig: params.req.config as AppConfig | undefined,
+        appConfig: params.req.config,
       }).customEndpointConfig?.customParams?.includeReasoningHistory;
     } catch {
       includeReasoningHistory = undefined;
@@ -625,7 +627,7 @@ export async function resolveSubagentGraphs(
       codeFlags: SubagentCodeFlags;
       codeWorkspaceUnavailable?: CodeWorkspaceSelectionErrorReason;
     },
-    selected: DiscoverConnectedAgentsParams,
+    selected: DiscoverConnectedAgentsParams<TurnSource>,
     context: SubagentCodeCallContext,
     shared?: GraphSubagentHostConfig,
   ) {
@@ -855,7 +857,7 @@ export async function resolveSubagentGraphs(
  * `Found edge ending at unknown node` validation error from StateGraph.
  */
 export async function discoverConnectedAgents(
-  params: DiscoverConnectedAgentsParams,
+  params: DiscoverConnectedAgentsParams<TurnSource>,
   deps: DiscoverConnectedAgentsDeps,
 ): Promise<DiscoverConnectedAgentsResult> {
   const { primaryConfig, agent_ids } = params;

@@ -13,6 +13,7 @@ import { Timeline } from './timeline.mts';
 import { Client } from './client.mts';
 import { Server } from './server.mts';
 import { text } from './json.mts';
+import { Code } from './code.mts';
 import { Mcp } from './mcp.mts';
 
 const RECORDINGS = path.join(import.meta.dirname, 'recordings');
@@ -32,13 +33,16 @@ export class Harness {
   readonly timeline = new Timeline();
   readonly provider = new Provider(this.timeline);
   readonly mcp = new Mcp(this.timeline);
+  readonly code = new Code();
   readonly server: Server;
   readonly client = new Client(() => this.server.origin, this.timeline);
   private stored: Store | undefined;
   private account: Owner | undefined;
-  private urls = { provider: '', mcp: '' };
+  private urls: { provider: string; mcp: string; code?: string } = { provider: '', mcp: '' };
+  private setup: Setup;
 
   constructor(setup: Setup = {}) {
+    this.setup = setup;
     this.server = new Server(setup);
   }
 
@@ -53,7 +57,11 @@ export class Harness {
   }
 
   async start(): Promise<void> {
-    this.urls = { provider: await this.provider.start(), mcp: await this.mcp.start() };
+    this.urls = {
+      provider: await this.provider.start(),
+      mcp: await this.mcp.start(),
+      ...(this.setup.code && { code: await this.code.start() }),
+    };
     await this.server.start(this.urls);
     this.stored = new Store(this.server.mongo);
     this.account = await this.register('golden');
@@ -69,7 +77,7 @@ export class Harness {
   async stop(): Promise<void> {
     await this.stored?.stop();
     await this.server.stop();
-    await Promise.all([this.provider.stop(), this.mcp.stop()]);
+    await Promise.all([this.provider.stop(), this.mcp.stop(), this.code.stop()]);
   }
 
   /** Creates an account with an API key of its own. */

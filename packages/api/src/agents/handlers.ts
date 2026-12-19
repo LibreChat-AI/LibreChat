@@ -3,6 +3,9 @@ import { Types } from 'mongoose';
 import { Constants, ToolEndHandler } from '@librechat/agents';
 import {
   logger,
+  validateSkillBody,
+  validateSkillFrontmatter,
+  validateSkillDescription,
   normalizeSkillFrontmatterKeys,
   deriveStructuredFrontmatterFields,
 } from '@librechat/data-schemas';
@@ -30,11 +33,18 @@ import type {
   ToolEndCallback as SdkToolEndCallback,
 } from '@librechat/agents';
 import type {
+  CodeEnvRef,
+  PtcToolCallEvent,
+  SkillLearningMode,
+  TSkillLearningStamp,
+  CodeWorkspaceOperation,
+  SkillLearningHoldReason,
+} from 'librechat-data-provider';
+import type {
   BackgroundToolResultClaim,
   DeleteSkillResult,
   ValidationIssue,
 } from '@librechat/data-schemas';
-import type { CodeEnvRef, CodeWorkspaceOperation, PtcToolCallEvent } from 'librechat-data-provider';
 import type { StructuredToolInterface } from '@librechat/agents/langchain/tools';
 import type { CodeEnvFile, CodeSessionContext } from '@librechat/agents';
 import type {
@@ -54,6 +64,7 @@ import type {
   BackgroundToolWakeupRegistration,
   PendingBackgroundCompletionControls,
 } from './backgroundCompletion';
+import type { SkillRevisionDeps, SkillSuggestionDeps } from '~/skills/revisions';
 import type { SkillFileRecord, PrimeSkillFilesResult } from './skillFiles';
 import type { RunGrantExecution } from '~/agents/authority/execution';
 import type { InterruptibleToolBatchRequest } from './steering/tools';
@@ -68,7 +79,9 @@ import type { CodeExecutionContext } from './execution';
 import type { TextContentFragment } from '~/protection';
 import type { AuthoredSkillBinding } from './authored';
 import type { RunFileSession } from './files/session';
+import type { SkillCallRecord } from './aggregation';
 import type { CodeApiUploadRegistry } from '~/utils';
+import type { TurnUsage } from '~/insights/record';
 import type { ServerRequest } from '~/types';
 import type { TextEdit } from './edits';
 import {
@@ -124,6 +137,16 @@ import {
   WORKSPACE_WRITE_MAX_BYTES,
 } from '~/code/workspace';
 import {
+  noteSkillUsed,
+  shouldGuideSkill,
+  automaticCapSince,
+  isSuggestedReason,
+  checkAutomaticWrite,
+  authorizeSkillWrite,
+  logSkillLearningApplied,
+  markAutomaticWriteApplied,
+} from '~/skills/learning';
+import {
   noteToolApprovalDispatch,
   bindToolApprovalInvocation,
   finishToolApprovalDispatch,
@@ -159,16 +182,19 @@ import {
   INTENT_ARG,
 } from './intent';
 import { editConflictExcerptText, formatEditConflict, parseEditConflict } from '~/code/edits';
+import { skillEditTitle, withSkillRevision, storeSkillSuggestion } from '~/skills/revisions';
 import { runWithDetachedTelemetry, withDetachedTelemetry } from '~/protection/detached';
 import { buildSkillPrimeMessage, isSkillFilePath, SKILL_FILE_PREFIX } from './skills';
 import { CODE_FILE_CONTEXT_ROOTS, getCodeFileLocation } from '~/files/code/priming';
 import { resolveCallerCapabilityProjectionSnapshot } from './callerCapabilities';
 import { SteerToolInterrupt, interruptedToolResult } from './steering/tools';
+import { getProvisionedCodeFileNotice } from '~/files/provision/callback';
 import { BACKGROUND_TOOL_INVOCATION_CONFIG_KEY } from './invocation';
 import { bindCalculatorLoader } from '~/protection/calculator';
 import { mergeCodeFilesIntoContext } from './codeFilesSession';
 import { toolValidationFeedback } from './validationFeedback';
 import { explainWorkspacePathRejection } from '~/code/paths';
+import { isTemporaryTurn } from '~/conversations/retention';
 import { captureTrigger } from '~/agents/authority/trigger';
 import { unknownArgumentsMessage } from '~/code/arguments';
 import { createSkillContentDigest } from './compatibility';
@@ -307,6 +333,7 @@ export function createOwnedToolEndHandler(
 }
 
 export interface ToolExecuteOptions {
+  turnUsage?: TurnUsage;
   /** Host observer, called only after authoring has bound an authorized identity. */
   onSkillAuthored?: (binding: Pick<AuthoredSkillBinding, 'name' | 'id' | 'primed'>) => void;
   /** Host-captured authority ceiling, never runnable/model metadata. */
@@ -342,7 +369,7 @@ export interface ToolExecuteOptions {
   attachedCommandStepIds?: Set<string>;
   /** The skill each `skill` call of the run loaded, by tool call id with its run step; the
    *  step-completed handlers read them to stamp `skillId`, which names the skill that ran. */
-  skillCalls?: Map<string, { stepId?: string; skillId: string }>;
+  skillCalls?: Map<string, SkillCallRecord>;
   /** Durable internal-completion adapter, present only for an Event Actor invocation. */
   eventActorDetachedAction?: EventActorDetachedActionLifecycle;
   /** Called once per batch before tool execution to lazily provision files to tool
@@ -450,6 +477,13 @@ export interface ToolExecuteOptions {
     source?: 'inline' | 'github' | 'notion' | 'deployment' | 'marketplace';
     /** True for deployment-directory skills that are loaded in memory. */
     deployment?: boolean;
+    /** Owner-set learning mode; read by the write gate, never derived from content. */
+    learning?: SkillLearningMode | null;
+    /** The revision attempt that wrote this version (`withSkillRevision`). */
+    revisionAttempt?: string;
+    author?: { toString(): string };
+    tenantId?: string;
+    alwaysApply?: boolean;
     /**
      * Set when the skill author opted out of model invocation. The handler
      * rejects the call and returns an instructive error so the model knows
@@ -505,6 +539,8 @@ export interface ToolExecuteOptions {
     warnings: ValidationIssue[];
   }>;
   /** Updates a skill body and derived metadata from a tool-authored SKILL.md body. */
+  /** Revision store for reviewed agent writes (`withSkillRevision`). */
+  skillRevisions?: SkillRevisionDeps & Partial<SkillSuggestionDeps>;
   updateSkill?: (params: {
     id: string;
     expectedVersion: number;
@@ -513,6 +549,8 @@ export interface ToolExecuteOptions {
       description?: string;
       frontmatter?: Record<string, unknown>;
       alwaysApply?: boolean;
+      /** Stored with the write by `withSkillRevision`. */
+      revisionAttempt?: string;
     };
   }) => Promise<
     | {
@@ -930,6 +968,37 @@ function getThrownValueMessage(error: unknown): string {
   }
 
   return stringifyThrownValue(error);
+}
+
+function appendCodeProvisionNotice(result: ToolExecuteResult, notice: string): ToolExecuteResult {
+  if (result.status === 'error') {
+    if (typeof result.errorMessage === 'string') {
+      return {
+        ...result,
+        errorMessage: result.errorMessage ? `${result.errorMessage}\n\n${notice}` : notice,
+      };
+    }
+    if (typeof result.content === 'string') {
+      return {
+        ...result,
+        content: result.content ? `${result.content}\n\n${notice}` : notice,
+      };
+    }
+    return result;
+  }
+  if (typeof result.content === 'string') {
+    return {
+      ...result,
+      content: result.content ? `${result.content}\n\n${notice}` : notice,
+    };
+  }
+  if (Array.isArray(result.content)) {
+    return {
+      ...result,
+      content: [...result.content, { type: 'text', text: notice }],
+    };
+  }
+  return result;
 }
 
 /**
@@ -3156,6 +3225,22 @@ function hiddenSkillAuthoringDenied(
   return errorResult(tc, `Skill "${skillName}" cannot be authored by the model`);
 }
 
+/**
+ * A temporary chat never changes durable state, so the model's skill writes are refused there the
+ * way its memory writes are. Reads are untouched.
+ */
+function temporaryAuthoringDenied(
+  tc: ToolCallRequest,
+  req?: ServerRequest,
+): ToolExecuteResult | null {
+  return isTemporaryTurn(req)
+    ? errorResult(
+        tc,
+        'Skills cannot be created or edited in a temporary chat. Ask the user to continue in a regular chat.',
+      )
+    : null;
+}
+
 function mergeAccessibleSkillIds(
   base: Record<string, unknown> | undefined,
   loaded: Record<string, unknown> | undefined,
@@ -3641,6 +3726,8 @@ async function writeSkillMd({
   content: string;
   signal?: AbortSignal;
 }): AuthoringResult {
+  /** The text as the model wrote it, before a frontmatter block is generated for it. */
+  const raw = content;
   const normalized = normalizeSkillMdContent(content, skillName);
   if (normalized.status === 'error') {
     return errorResult(tc, normalized.error);
@@ -3650,7 +3737,7 @@ async function writeSkillMd({
   if (structured.error) {
     return errorResult(tc, structured.error);
   }
-  const parsedContent = parseSkillMdUpdate(content);
+  let parsedContent = parseSkillMdUpdate(content);
   const filtered = filteredSkillResult(tc, req, {
     name: skillName,
     description: parsedContent.description,
@@ -3662,6 +3749,10 @@ async function writeSkillMd({
   }
 
   if (!skill) {
+    const created = authorizeSkillWrite({ req, toolCallId: tc.id, name: skillName, skill: null });
+    if (!created.ok) {
+      return errorResult(tc, created.error);
+    }
     const createDenied = await ensureCanCreateSkill(tc, options, req);
     if (createDenied) {
       return createDenied;
@@ -3751,8 +3842,165 @@ async function writeSkillMd({
   if (!isUserEditableSkillSource(skill.source)) {
     return errorResult(tc, 'Externally managed skills are read-only.');
   }
-  if (!options.updateSkill) {
+  const { updateSkill } = options;
+  if (!updateSkill) {
     return errorResult(tc, 'Skill updating is not configured.');
+  }
+  const gate = authorizeSkillWrite({ req, toolCallId: tc.id, name: skillName, skill });
+  if (!gate.ok) {
+    return errorResult(tc, gate.error);
+  }
+  const reviewed = gate.reviewed ? gate : undefined;
+  const title = skillEditTitle((tc.args as { title?: unknown }).title);
+  if (reviewed && !title) {
+    return errorResult(tc, 'Provide a short title describing what changed in SKILL.md.');
+  }
+  const revisions = options.skillRevisions;
+  const userId = req?.user?.id;
+  if (reviewed && (!revisions || !userId)) {
+    return errorResult(tc, 'Skill history is not configured.');
+  }
+  /** An edit queued for the author: set by the hook's verdict or by a late refusal below. */
+  let suggested: SkillLearningHoldReason | undefined;
+  if (reviewed?.suggest) {
+    suggested = reviewed.held;
+    if (suggested == null) {
+      return errorResult(tc, `Changes to skill "${skillName}" need review. Retry the edit.`);
+    }
+  }
+  /**
+   * An automatic edit changes the instructions only. The stored description and settings are
+   * written back as they are, since the YAML in the body can be stale (the skill page saves
+   * settings without rewriting it) and the body would otherwise re-derive them. A queued
+   * suggestion keeps what the edited YAML says, for the author to review.
+   */
+  const stored = {
+    description: skill.description ?? parsedContent.description,
+    alwaysApply: skill.alwaysApply === true,
+  };
+  /**
+   * A skill stored without frontmatter keeps that shape, applied or queued: the generated block
+   * would carry a description derived from the new body, which an unreviewed edit must not set
+   * and a suggestion must not slip in beside the change it proposes.
+   */
+  if (
+    (reviewed?.automatic || reviewed?.suggest) &&
+    splitSkillFrontmatter(skill.body) == null &&
+    splitSkillFrontmatter(raw) == null
+  ) {
+    content = raw;
+    parsedContent = stored;
+  }
+  if (reviewed?.automatic && revisions) {
+    const split = (text: string) => {
+      const parts = splitSkillFrontmatter(text);
+      return parts == null || 'error' in parts
+        ? { block: null, body: text }
+        : { block: parts.block, body: parts.body };
+    };
+    const allowed = await checkAutomaticWrite({
+      req,
+      toolCallId: tc.id,
+      name: skillName,
+      check: {
+        before: split(skill.body),
+        after: split(content),
+        countToday: () =>
+          revisions.countAutomaticSkillRevisions({
+            skillId: skill._id.toString(),
+            since: automaticCapSince(),
+          }),
+      },
+    });
+    if (!allowed.ok) {
+      if (!isSuggestedReason(allowed.reason)) {
+        return errorResult(tc, allowed.error);
+      }
+      suggested = allowed.reason;
+    } else {
+      parsedContent = stored;
+    }
+  }
+  if (reviewed && revisions && userId && suggested != null) {
+    /** The same limits `updateSkill` enforces, so a suggestion can always be approved as is. */
+    const invalid = [
+      ...validateSkillDescription(parsedContent.description),
+      ...validateSkillBody(content),
+      ...validateSkillFrontmatter(parsedContent.frontmatter),
+    ].filter((issue) => issue.severity !== 'warning');
+    if (invalid.length > 0) {
+      return errorResult(
+        tc,
+        `Invalid ${SKILL_FILE_PREFIX}${skillName}/${SKILL_MD}: ${invalid.map((issue) => issue.message).join(' ')}`,
+      );
+    }
+    if (!revisions.createSkillSuggestion) {
+      return errorResult(tc, 'Skill history is not configured.');
+    }
+    const stored = await storeSkillSuggestion(
+      { createSkillSuggestion: revisions.createSkillSuggestion },
+      {
+        skill: {
+          _id: skill._id.toString(),
+          author: skill.author?.toString() ?? userId,
+          tenantId: skill.tenantId,
+          version: skill.version,
+          name: skill.name,
+          description: skill.description ?? '',
+          body: skill.body,
+          frontmatter: skill.frontmatter,
+          alwaysApply: skill.alwaysApply,
+        },
+        proposed: {
+          name: skill.name,
+          description: parsedContent.description,
+          body: content,
+          ...(parsedContent.frontmatter !== undefined
+            ? { frontmatter: parsedContent.frontmatter }
+            : {}),
+          ...(parsedContent.alwaysApply !== undefined
+            ? { alwaysApply: parsedContent.alwaysApply }
+            : {}),
+        },
+        context: {
+          actor: 'agent',
+          userId,
+          mode: reviewed.mode,
+          held: suggested,
+          title,
+          ...reviewed.origin,
+        },
+        revisions: reviewed.revisions,
+      },
+    );
+    if ('gone' in stored) {
+      return errorResult(tc, `Skill "${skillName}" not found or not accessible.`);
+    }
+    if ('full' in stored) {
+      return errorResult(
+        tc,
+        `Skill "${skillName}" already has ${reviewed.revisions.maxPerSkill} suggestions waiting for its author, so this one was not saved. Do not retry; tell the user in one sentence.`,
+      );
+    }
+    const stamp: TSkillLearningStamp = {
+      skillId: skill._id.toString(),
+      fromVersion: skill.version,
+      mode: reviewed.mode,
+      verdict: 'suggested',
+      held: suggested,
+    };
+    options.skillCalls?.set(tc.id, { stepId: tc.stepId, skillLearning: stamp });
+    logSkillLearningApplied(stamp, reviewed.origin);
+    return successResult(
+      tc,
+      `Saved as a suggestion for the author of skill "${skillName}" to review; the skill is unchanged. Tell the user in one sentence.`,
+      {
+        path: `${SKILL_FILE_PREFIX}${skillName}/${SKILL_MD}`,
+        bytes_written: 0,
+        created: false,
+        suggestion_id: stored.id,
+      },
+    );
   }
   let diff = createUnifiedDiff(`${SKILL_FILE_PREFIX}${skillName}/${SKILL_MD}`, skill.body, content);
   if (
@@ -3768,20 +4016,53 @@ async function writeSkillMd({
     diff = '';
   }
   signal?.throwIfAborted();
-  const result = await options.updateSkill({
-    id: skill._id.toString(),
-    expectedVersion: skill.version,
-    update: {
-      body: content,
-      description: parsedContent.description,
-      ...(parsedContent.frontmatter !== undefined
-        ? { frontmatter: parsedContent.frontmatter }
-        : {}),
-      ...(parsedContent.alwaysApply !== undefined
-        ? { alwaysApply: parsedContent.alwaysApply }
-        : {}),
-    },
-  });
+  const write = (revisionAttempt?: string) =>
+    updateSkill({
+      id: skill._id.toString(),
+      expectedVersion: skill.version,
+      update: {
+        ...(revisionAttempt != null && { revisionAttempt }),
+        body: content,
+        description: parsedContent.description,
+        ...(parsedContent.frontmatter !== undefined
+          ? { frontmatter: parsedContent.frontmatter }
+          : {}),
+        ...(parsedContent.alwaysApply !== undefined
+          ? { alwaysApply: parsedContent.alwaysApply }
+          : {}),
+      },
+    });
+  const result =
+    reviewed && revisions && userId
+      ? await withSkillRevision(
+          revisions,
+          {
+            skill: {
+              _id: skill._id.toString(),
+              author: skill.author?.toString() ?? userId,
+              tenantId: skill.tenantId,
+              version: skill.version,
+              name: skill.name,
+              description: skill.description ?? '',
+              body: skill.body,
+              frontmatter: skill.frontmatter,
+              alwaysApply: skill.alwaysApply,
+              revisionAttempt: skill.revisionAttempt,
+            },
+            context: {
+              actor: 'agent',
+              userId,
+              mode: reviewed.mode,
+              title,
+              verdict: reviewed.automatic ? 'automatic' : 'review',
+              ...(reviewed.held != null && { held: reviewed.held }),
+              ...reviewed.origin,
+            },
+            revisions: reviewed.revisions,
+          },
+          write,
+        )
+      : await write();
   if (result.status === 'conflict') {
     return errorResult(
       tc,
@@ -3792,6 +4073,19 @@ async function writeSkillMd({
     return errorResult(tc, `Skill "${skillName}" not found or not accessible.`);
   }
 
+  if (reviewed) {
+    const stamp: TSkillLearningStamp = {
+      skillId: skill._id.toString(),
+      fromVersion: skill.version,
+      toVersion: result.skill.version,
+      mode: reviewed.mode,
+      verdict: reviewed.automatic ? 'automatic' : 'review',
+      ...(reviewed.held != null && { held: reviewed.held }),
+    };
+    options.skillCalls?.set(tc.id, { stepId: tc.stepId, skillLearning: stamp });
+    markAutomaticWriteApplied(req, tc.id);
+    logSkillLearningApplied(stamp, reviewed.origin);
+  }
   const summary = `Updated ${SKILL_FILE_PREFIX}${skillName}/${SKILL_MD} (${content.length} chars).`;
   const surfacedWarnings = surfaceSkillAuthoringWarnings(result.warnings);
   const summaryWithWarnings = `${summary}${surfacedWarnings?.contentSuffix ?? ''}`;
@@ -3843,6 +4137,10 @@ async function writeBundledSkillFile({
   }
   if (!isUserEditableSkillSource(skill.source)) {
     return errorResult(tc, 'Externally managed skill files are read-only.');
+  }
+  const gate = authorizeSkillWrite({ req, toolCallId: tc.id, name: skill.name, skill });
+  if (!gate.ok) {
+    return errorResult(tc, gate.error);
   }
   if (!created && !fileId) {
     return errorResult(
@@ -4483,6 +4781,10 @@ async function handleCreateFileCall(
     });
   }
 
+  const temporaryDenied = temporaryAuthoringDenied(tc, req);
+  if (temporaryDenied) {
+    return temporaryDenied;
+  }
   const parsed = parseSkillAuthoringPath(args.path);
   if (typeof parsed === 'string') {
     return errorResult(tc, parsed);
@@ -4597,6 +4899,10 @@ async function handleEditFileCall(
     });
   }
 
+  const temporaryDenied = temporaryAuthoringDenied(tc, req);
+  if (temporaryDenied) {
+    return temporaryDenied;
+  }
   const parsed = parseSkillAuthoringPath(args.path);
   if (typeof parsed === 'string') {
     return errorResult(tc, parsed);
@@ -5373,8 +5679,14 @@ async function handleSkillToolCall(
   const codeEnvAvailable = mergedConfigurable?.codeEnvAvailable === true;
   const codeExecutionContext = getCodeExecutionContext(mergedConfigurable);
   const codeFileLocation = getCodeFileLocation(codeExecutionContext);
+  const guidance = shouldGuideSkill({
+    req,
+    skill,
+    authoring: isSkillAuthoringAvailable(mergedConfigurable),
+    subagent: mergedConfigurable.executionContext != null,
+  });
   const injectedMessages: InjectedMessage[] = [
-    buildSkillPrimeMessage({ name: skill.name, body }, codeFileLocation),
+    buildSkillPrimeMessage({ name: skill.name, body }, codeFileLocation, { guidance }),
   ];
 
   let contentText = `Skill "${args.skillName}" loaded. Follow the instructions below.`;
@@ -5483,6 +5795,8 @@ async function handleSkillToolCall(
     { agentId },
   );
   options.skillCalls?.set(tc.id, { stepId: tc.stepId, skillId });
+  noteSkillUsed(req, skill);
+  options.turnUsage?.skill(skillId);
 
   return {
     toolCallId: tc.id,
@@ -5866,6 +6180,48 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
             const provisionedCodeFiles = provisionFiles
               ? await provisionFiles(toolNames, agentId, runSignal, executionContext)
               : undefined;
+            const codeProvisionNotice = getProvisionedCodeFileNotice(provisionedCodeFiles);
+            const withCodeProvisionNotice = (
+              tc: ToolCallRequest,
+              result: ToolExecuteResult,
+            ): ToolExecuteResult => {
+              if (
+                !codeProvisionNotice ||
+                !isCodeFileToolName(tc.name) ||
+                runSignal?.aborted === true
+              ) {
+                return result;
+              }
+              return appendCodeProvisionNotice(result, codeProvisionNotice);
+            };
+            const withCodeProvisionNoticeText = (tc: ToolCallRequest, text: string): string => {
+              if (
+                !codeProvisionNotice ||
+                !isCodeFileToolName(tc.name) ||
+                runSignal?.aborted === true
+              ) {
+                return text;
+              }
+              return text ? `${text}\n\n${codeProvisionNotice}` : codeProvisionNotice;
+            };
+            const withCodeProvisionNoticeContent = <T>(tc: ToolCallRequest, content: T): T => {
+              if (
+                !codeProvisionNotice ||
+                !isCodeFileToolName(tc.name) ||
+                runSignal?.aborted === true
+              ) {
+                return content;
+              }
+              if (typeof content === 'string') {
+                return (
+                  content ? `${content}\n\n${codeProvisionNotice}` : codeProvisionNotice
+                ) as T;
+              }
+              if (Array.isArray(content)) {
+                return [...content, { type: 'text', text: codeProvisionNotice }] as T;
+              }
+              return content;
+            };
 
             const {
               loadedTools,
@@ -7448,9 +7804,19 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                     return reportResult(interruptedToolResult(tc.id));
                   }
                   onResultAdmissionStart?.(tc.id);
-                  return reportResult(
-                    await runWithDetachedTelemetry(() => dispatchBackgroundToolCall(tc), 'tool'),
+                  const backgroundResult = await runWithDetachedTelemetry(
+                    () => dispatchBackgroundToolCall(tc),
+                    'tool',
                   );
+                  const noticedBackground = withCodeProvisionNotice(tc, backgroundResult);
+                  if (noticedBackground !== backgroundResult) {
+                    const filteredBackground = filteredToolOutputResult(tc, backgroundReq, {
+                      content: noticedBackground.content,
+                      errorMessage: noticedBackground.errorMessage,
+                    });
+                    return reportResult(filteredBackground ?? noticedBackground);
+                  }
+                  return reportResult(backgroundResult);
                 }
 
                 const execute = async (
@@ -7608,8 +7974,9 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                         return errorResult(tc, modelBoundContentFilterErrorMessage(toolError.body));
                       }
                       const { message, logContext } = getSafeToolError(toolError);
+                      const noticedMessage = withCodeProvisionNoticeText(tc, message);
                       const filteredError = filteredToolOutputResult(tc, req, {
-                        errorMessage: message,
+                        errorMessage: noticedMessage,
                         upstreamBody:
                           toolError instanceof WorkspaceToolHttpError
                             ? toolError.upstreamBody
@@ -7636,16 +8003,17 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                       } else {
                         logger.error(`[ON_TOOL_EXECUTE] Tool ${tc.name} error`, context);
                       }
-                      return toolFailureResult(tc, message, toolError);
+                      return toolFailureResult(tc, noticedMessage, toolError);
                     }
 
                     if (runSignal?.reason instanceof SteerToolInterrupt) {
                       return interruptedToolResult(tc.id);
                     }
+                    const noticedHandlerResult = withCodeProvisionNotice(tc, handlerResult);
                     const filteredOutput = filteredToolOutputResult(tc, req, {
-                      content: handlerResult.content,
-                      artifact: handlerResult.artifact,
-                      errorMessage: handlerResult.errorMessage,
+                      content: noticedHandlerResult.content,
+                      artifact: noticedHandlerResult.artifact,
+                      errorMessage: noticedHandlerResult.errorMessage,
                     });
                     if (filteredOutput != null) {
                       /** The side effect already happened; only the returned
@@ -7676,7 +8044,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                       return filteredOutput;
                     }
 
-                    if (toolEndCallback && handlerResult.artifact) {
+                    if (toolEndCallback && noticedHandlerResult.artifact) {
                       try {
                         onResultAdmissionStart?.(tc.id);
                         await toolEndCallback(
@@ -7685,8 +8053,8 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                             output: {
                               name: tc.name,
                               tool_call_id: tc.id,
-                              content: handlerResult.content,
-                              artifact: handlerResult.artifact,
+                              content: noticedHandlerResult.content,
+                              artifact: noticedHandlerResult.artifact,
                             },
                           },
                           {
@@ -7718,10 +8086,10 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
 
                     if (
                       isSandboxFileAuthoringCall &&
-                      handlerResult.status === 'success' &&
+                      noticedHandlerResult.status === 'success' &&
                       sandboxContext
                     ) {
-                      mergeSandboxSessionArtifact(sandboxContext, handlerResult.artifact);
+                      mergeSandboxSessionArtifact(sandboxContext, noticedHandlerResult.artifact);
                     }
 
                     /* Sandbox-routed host file tools return before the
@@ -7731,13 +8099,13 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                      * the sandbox warm. */
                     if (
                       (isSandboxFileAuthoringCall || sandboxReadSucceeded) &&
-                      handlerResult.status === 'success' &&
+                      noticedHandlerResult.status === 'success' &&
                       (runtimeSessionHint || sandboxConversationId)
                     ) {
                       markCodeSandboxWarm();
                     }
 
-                    return handlerResult;
+                    return noticedHandlerResult;
                   }
 
                   const tool = toolMap.get(tc.name);
@@ -7940,11 +8308,12 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                       typeof result.content === 'string'
                         ? cleanCodeToolOutput(result.content)
                         : result.content;
+                    const outputContent = withCodeProvisionNoticeContent(tc, cleanedContent);
                     const filteredOutput = filteredToolOutputResult(
                       tc,
                       mergedConfigurable?.req as ServerRequest | undefined,
                       {
-                        content: cleanedContent,
+                        content: outputContent,
                         artifact: result.artifact,
                       },
                     );
@@ -7985,7 +8354,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                           output: {
                             name: tc.name,
                             tool_call_id: tc.id,
-                            content: cleanedContent,
+                            content: outputContent,
                             artifact: result.artifact,
                           },
                         },
@@ -8006,11 +8375,11 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
 
                     return {
                       toolCallId: tc.id,
-                      content: cleanedContent,
+                      content: outputContent,
                       artifact: result.artifact,
                       status: result.status === 'error' ? ('error' as const) : ('success' as const),
                       ...(result.status === 'error' && {
-                        errorMessage: getToolFailureFeedback(cleanedContent),
+                        errorMessage: getToolFailureFeedback(outputContent),
                       }),
                     };
                   } catch (toolError) {
@@ -8031,6 +8400,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                         backgroundControlEnabled,
                       ),
                     );
+                    const noticedMessage = withCodeProvisionNoticeText(tc, message);
                     /** A user Stop rejects every in-flight call at once. That is
                      *  the abort working, not a fault, so it is logged at debug.
                      *  An aborted run says the turn is over, not that THIS
@@ -8050,7 +8420,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                     };
                     const req = mergedConfigurable?.req as ServerRequest | undefined;
                     const filteredError = filteredToolOutputResult(tc, req, {
-                      errorMessage: message,
+                      errorMessage: noticedMessage,
                       upstreamBody:
                         toolError instanceof WorkspaceToolHttpError
                           ? toolError.upstreamBody
@@ -8070,7 +8440,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                       toolCallArgsShape: getValueShape(tc.args),
                       toolInputSchemaKind: getToolInputSchemaKind(tool),
                     });
-                    return toolFailureResult(tc, message, toolError);
+                    return toolFailureResult(tc, noticedMessage, toolError);
                   }
                 };
 

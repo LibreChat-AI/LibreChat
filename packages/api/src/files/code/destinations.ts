@@ -3,7 +3,7 @@ import {
   getCodeEnvRefForProfile,
   resolveSandboxFilename,
 } from 'librechat-data-provider';
-import type { CodeEnvReferenceSet } from 'librechat-data-provider';
+import type { CodeEnvReferenceSet, TFile } from 'librechat-data-provider';
 import {
   appendLeafSuffix,
   flattenArtifactPath,
@@ -39,6 +39,21 @@ export interface CodeDestinationSet {
 
 export function createCodeDestinationSet(): CodeDestinationSet {
   return { names: new Set<string>(), ancestors: new Set<string>() };
+}
+
+/** Returns the sanitized persisted sandbox destination for an MCP-transferred file, if present. */
+export function getPersistedMcpDestination(
+  file: Pick<TFile, 'type' | 'metadata'>,
+): string | undefined {
+  const raw = file.metadata?.mcpFileTransfer?.sandboxFilename;
+  if (typeof raw !== 'string') {
+    return undefined;
+  }
+  const trimmed = raw.trim();
+  if (!trimmed) {
+    return undefined;
+  }
+  return getCodeEnvUploadFilename(resolveSandboxFilename(trimmed, file.type));
 }
 
 function collectAncestors(destination: string): string[] {

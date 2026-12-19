@@ -63,6 +63,7 @@ import { enrollAgentExecution } from '../remote/lifecycle';
 import { createResponseExecutionRuntime } from './runtime';
 import { captureRunPendingAction } from '../hitl/capture';
 import { cleanupResponseCheckpoint } from './checkpoint';
+import { pausedOutput, stoppedOutput } from './segments';
 import { createResponseRetirement } from './retirement';
 import { buildHITLRunWiring } from '../hitl/runtime';
 import { GenerationJobManagerClass } from '~/stream';
@@ -487,6 +488,8 @@ it.each([
                     responseJSON: JSON.stringify(partial),
                   });
                 },
+                prepareStopped: async (stopped) =>
+                  JSON.stringify({ status: stopped.status, output: stopped.output }),
               },
             },
             complete,
@@ -591,6 +594,9 @@ it.each([
       status: 'in_progress',
     });
     expect(JSON.parse(record.responseJSON!).output).toEqual([]);
+    const stopped = JSON.parse(record.review!.stoppedTurnJSON!);
+    expect(stopped.status).toBe('cancelled');
+    expect(stopped.output).toEqual(pausedOutput(record.review!.partialResponseJSON));
     expect(JSON.parse(record.review!.projectionJSON!).reasoning).toEqual([privateReceipt]);
     expect(record.review!.partialResponseJSON).not.toContain(privateReceipt.encrypted_content);
     expect(record.responseJSON).not.toContain(privateReceipt.encrypted_content);
@@ -1287,6 +1293,7 @@ it.each([
         ).toEqual({
           messages: [],
           parentMessageId: 'original-user-message',
+          lastStoredId: responseId,
         });
         expect(await runtime.graphOptions([])).toMatchObject({
           sessionStartSource: 'resume',
@@ -1432,7 +1439,9 @@ it.each([
         expect(response.accounting).toMatchObject({ status: 'available', amount: '0.3' });
         expect(f.modelCalls()).toBe(2);
       } else {
-        expect(response.output).toEqual(partial.output);
+        expect(response.output).toEqual(
+          mode === 'aborted' ? stoppedOutput(partial.output) : partial.output,
+        );
         expect(response.usage).toEqual(partial.usage);
         expect(response.accounting).toEqual(partial.accounting);
         expect(response.required_action).toBeUndefined();
@@ -1565,7 +1574,8 @@ it('uses production validation for a real retained question and rejects changed 
     const submit = createResponseDecisionSubmission({
       storage,
       jobs: manager,
-      authorize: async () => true,
+      authorize: async () => config,
+      isExhausted: async () => false,
       validate: validation.validateDecision,
       enqueue: async (record) => {
         enqueued.push(record.resume!.intentId);

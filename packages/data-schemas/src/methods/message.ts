@@ -57,6 +57,7 @@ import { CLIENT_MESSAGE_SELECT } from './messageSelect';
 import { tenantStorage } from '~/config/tenantContext';
 import { fixedScheduleClaim } from './fixedSchedule';
 import { referencedFileIds } from './fileReferences';
+import { missingDefaults } from '~/utils/defaults';
 import { createAclEntryMethods } from './aclEntry';
 import { durableWrite } from '~/utils/durability';
 import { historyLeaseKey } from '~/utils/lease';
@@ -1777,6 +1778,7 @@ export function createMessageMethods(
           filter,
           {
             ...(fresh && {
+              ...(target && missingDefaults(Message, { $set: update })),
               createdAt: createdAtOnInsert ?? new Date(),
               // The placeholder's own expiry must not outlive it into the stored message.
               ...(!unsetExpiry && { expiredAt: null }),

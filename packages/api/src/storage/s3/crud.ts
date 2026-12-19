@@ -5,6 +5,7 @@ import { FileSources } from 'librechat-data-provider';
 import { getSignedUrl } from '@aws-sdk/s3-request-presigner';
 import {
   UploadPartCommand,
+  CopyObjectCommand,
   PutObjectCommand,
   GetObjectCommand,
   CreateMultipartUploadCommand,
@@ -18,7 +19,7 @@ import type {
   GetObjectCommandInput,
   PutObjectCommandInput,
 } from '@aws-sdk/client-s3';
-import type { TFile } from 'librechat-data-provider';
+import type { AgentAvatar, TFile } from 'librechat-data-provider';
 import type {
   UploadFileParams,
   SaveBufferParams,
@@ -1092,5 +1093,86 @@ export async function refreshS3Url(fileObj: S3FileRef, bufferSeconds = 3600): Pr
   } catch (error) {
     logger.error(`Error refreshing S3 URL: ${(error as Error).message}`);
     return fileObj.filepath;
+  }
+}
+
+/** The uploader can be an editor, so its user ID need not match the agent's author. */
+function getAgentS3AvatarKey(filepath: string, agentId: string, tenantId?: string | null) {
+  const storageKey = extractKeyFromS3Url(filepath);
+  const key = parseS3Key(storageKey);
+  const prefix = `agent-${agentId}-avatar-`;
+  if (
+    key?.basePath !== AVATAR_BASE_PATH ||
+    (key.tenantId ?? null) !== (tenantId ?? null) ||
+    !key.fileName.startsWith(prefix)
+  ) {
+    return undefined;
+  }
+
+  const suffix = key.fileName.slice(prefix.length);
+  return /^\d+\.[a-z0-9]+$/i.test(suffix) ? { storageKey, key, suffix } : undefined;
+}
+
+/** Renews only an object in the tenant's avatar namespace that was named for this agent. */
+export async function refreshAgentS3AvatarUrl(
+  avatar: S3FileRef,
+  bufferSeconds: number,
+  agentId: string,
+  tenantId?: string | null,
+): Promise<string | undefined> {
+  const source = getAgentS3AvatarKey(avatar.filepath, agentId, tenantId);
+  return source
+    ? refreshS3Url({ ...avatar, storageKey: source.storageKey }, bufferSeconds)
+    : undefined;
+}
+
+/** Persists a duplicate with its own verified avatar and cleans up storage on failure. */
+export async function persistAgentWithCopiedS3Avatar<T>(
+  {
+    avatar,
+    sourceAgentId,
+    agentId,
+    userId,
+    tenantId,
+  }: {
+    avatar?: AgentAvatar | null;
+    sourceAgentId: string;
+    agentId: string;
+    userId: string;
+    tenantId?: string | null;
+  },
+  persist: (avatar: AgentAvatar | null | undefined) => Promise<T>,
+): Promise<T> {
+  if (avatar?.source !== FileSources.s3 || !avatar.filepath) return persist(avatar);
+
+  const source = getAgentS3AvatarKey(avatar.filepath, sourceAgentId, tenantId);
+  if (!source) return persist(avatar);
+  const s3 = initializeS3();
+  if (!s3) throw new Error('S3 is unavailable for agent avatar duplication.');
+  const key = getS3Key({
+    ...source.key,
+    userId,
+    fileName: `agent-${agentId}-avatar-${source.suffix}`,
+  });
+  const discard = async () => {
+    try {
+      await s3.send(new DeleteObjectCommand({ Bucket: bucketName, Key: key }));
+    } catch (error) {
+      logger.warn(
+        '[persistAgentWithCopiedS3Avatar] Could not remove copied avatar',
+        getSafeErrorMetadata(error),
+      );
+    }
+  };
+  const copySource = [bucketName, ...source.storageKey.split('/')]
+    .map(encodeURIComponent)
+    .join('/');
+  try {
+    await s3.send(new CopyObjectCommand({ Bucket: bucketName, Key: key, CopySource: copySource }));
+    const filepath = await getS3URLForKey({ key });
+    return await persist({ ...avatar, filepath });
+  } catch (error) {
+    await discard();
+    throw error;
   }
 }

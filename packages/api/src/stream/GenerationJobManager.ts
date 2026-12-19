@@ -164,6 +164,7 @@ function resumeUserMessage(job: SerializableJobData): SerializableJobData['userM
 function buildFallbackCreatedEvent(
   streamId: string,
   userMessage: NonNullable<SerializableJobData['userMessage']>,
+  turn: SerializableJobData['createdTurn'],
 ): t.CreatedEvent {
   return {
     created: true,
@@ -173,6 +174,7 @@ function buildFallbackCreatedEvent(
       isCreatedByUser: true,
     },
     streamId,
+    ...(turn && { turn }),
   };
 }
 
@@ -3587,6 +3589,7 @@ class GenerationJobManagerClass {
         responseCheckpointConfigJSON: jobData.responseCheckpointConfigJSON,
         preview: jobData.preview,
         previewLength: jobData.previewLength,
+        previewActivity: jobData.previewActivity,
         generationProtocolVersion: jobData.generationProtocolVersion,
         earlyBufferOverflow: jobData.earlyBufferOverflow,
         userMessage: jobData.userMessage,
@@ -6464,7 +6467,11 @@ class GenerationJobManagerClass {
           logger.debug(
             `[GenerationJobManager] Cross-replica subscribe: emitting created event from metadata for ${streamId}`,
           );
-          const fallbackCreatedEvent = buildFallbackCreatedEvent(streamId, jobData.userMessage);
+          const fallbackCreatedEvent = buildFallbackCreatedEvent(
+            streamId,
+            jobData.userMessage,
+            jobData.createdTurn,
+          );
           for (const replayHandler of runtime.earlyReplayHandlers) {
             replayHandler(fallbackCreatedEvent);
           }
@@ -6905,7 +6912,11 @@ class GenerationJobManagerClass {
             jobData?.createdEventEmitted === true &&
             jobData.userMessage
           ) {
-            const fallbackCreatedEvent = buildFallbackCreatedEvent(streamId, jobData.userMessage);
+            const fallbackCreatedEvent = buildFallbackCreatedEvent(
+              streamId,
+              jobData.userMessage,
+              jobData.createdTurn,
+            );
             for (const replayHandler of runtime.earlyReplayHandlers) {
               replayHandler(fallbackCreatedEvent);
             }
@@ -7496,7 +7507,7 @@ class GenerationJobManagerClass {
         internal?.includeCreated === true &&
         liveJob.createdEventEmitted === true &&
         liveJob.userMessage != null
-          ? buildFallbackCreatedEvent(streamId, liveJob.userMessage)
+          ? buildFallbackCreatedEvent(streamId, liveJob.userMessage, liveJob.createdTurn)
           : undefined;
       if (createdEvent != null) {
         suppressLiveCreated = true;
@@ -9263,6 +9274,7 @@ class GenerationJobManagerClass {
         // The server put it on the message it emitted; a resumed stream's row needs it too.
         ...(extra.trigger != null && { trigger: extra.trigger }),
       },
+      createdTurn: event.turn,
     };
 
     if (message.conversationId) {

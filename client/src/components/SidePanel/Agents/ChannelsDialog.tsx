@@ -8,6 +8,7 @@ import {
   OGDialogTitle,
   OGDialogContent,
   OGDialogDescription,
+  SlackIcon,
 } from '@librechat/client';
 import type { ComponentType, ReactElement } from 'react';
 import type { TranslationKeys } from '~/hooks';
@@ -22,9 +23,11 @@ interface ChannelOption {
   description: TranslationKeys;
 }
 
-/** The Slack mark in its brand colors, served as an asset so the colors stay exact in every theme. */
+/** The Slack mark, sized by the icon box like Discord. */
 const SlackLogo = ({ className }: { className?: string }): ReactElement => (
-  <img src="assets/slack.svg" alt="" className={className} />
+  <span className={`${className ?? ''} flex [&_svg]:size-full`}>
+    <SlackIcon />
+  </span>
 );
 
 /** The Discord mark, sized by the icon box like the Slack one. */
@@ -82,12 +85,12 @@ export default function ChannelsDialog({
 
   return (
     <OGDialog open={open} onOpenChange={onOpenChange}>
-      <OGDialogContent className="w-11/12 max-w-[40rem] overflow-hidden p-0 md:max-h-[92vh]">
+      <OGDialogContent className="w-11/12 max-w-[40rem] overflow-hidden md:max-h-[92vh]">
         <OGDialogDescription className="sr-only">
           {localize('com_ui_channels_catalog_description')}
         </OGDialogDescription>
-        <div className="flex min-w-0 flex-col">
-          <div className="flex flex-col gap-5 px-4 pt-4 pb-3 md:px-6 md:pt-5">
+        <div className="flex min-w-0 flex-col gap-4">
+          <div className="flex flex-col gap-4">
             {/* Only the title shares a row with the dialog's close button, so only it keeps clear of it. */}
             <div className="pe-10">
               <OGDialogTitle>{localize('com_ui_channels_title')}</OGDialogTitle>
@@ -101,7 +104,7 @@ export default function ChannelsDialog({
               onChange={(event) => setSearch(event.target.value)}
             />
           </div>
-          <div className="min-h-0 overflow-y-auto px-3 pb-4 md:px-5 md:pb-6">
+          <div className="min-h-0 overflow-y-auto">
             {options.length === 0 ? (
               <div
                 role="status"

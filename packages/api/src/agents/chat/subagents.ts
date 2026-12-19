@@ -35,6 +35,7 @@ import type { SubagentThreadTaskStore } from '~/agents/subagentThreads';
 import type { CodeCapabilityConfigLoader } from '~/code/capabilities';
 import type { GraphSubagentHostConfig } from '~/agents/discovery';
 import type { LazySubagentAgent } from '~/agents/run';
+import type { TurnUsage } from '~/insights/record';
 import type { TurnScope } from '~/agents/scope';
 import {
   createViewableSubagentLoader,
@@ -155,7 +156,7 @@ export interface SubagentRun<TToolContext extends WorkspaceAttachmentToolContext
   agentToolContexts: Map<string, TToolContext>;
   endpointTokenConfigByAgentId: Map<string, InitializedAgent['endpointTokenConfig']>;
   userMCPAuthMap: Record<string, Record<string, string>>;
-  toolExecuteOptions: { subagentTasks?: SubagentTasks };
+  toolExecuteOptions: { subagentTasks?: SubagentTasks; turnUsage?: TurnUsage };
   subagentCodeRouting: SubagentCodeRouting<TToolContext>;
   primeAttachments: ReturnType<typeof createWorkspaceAttachmentPrimer>;
 }
@@ -486,6 +487,8 @@ export async function prepareSubagents<TToolContext extends WorkspaceAttachmentT
     return copyToolApprovalAdmissionMetadata(
       {
         id: agent.id,
+        author: agent.author,
+        learningAclId: agent._id,
         name: agent.name,
         description: agent.description,
         provider: agent.provider,
@@ -788,6 +791,8 @@ export async function prepareSubagents<TToolContext extends WorkspaceAttachmentT
         return copyToolApprovalAdmissionMetadata(
           {
             id: metadata.id,
+            learningAclId: metadata.learningAclId,
+            author: metadata.author,
             name: metadata.name,
             description: metadata.description,
             provider: metadata.provider,
@@ -1074,6 +1079,7 @@ export async function prepareSubagents<TToolContext extends WorkspaceAttachmentT
               : {}),
           },
           {
+            agentUsage: toolExecuteOptions.turnUsage?.agents,
             completionWakeups: completionWakeupsEnabled,
             requestScopedConnections: getMCPRequestContext(req),
             scheduleMCPIdentity: scheduleExecution(getMCPRequestContext(req))?.identity,

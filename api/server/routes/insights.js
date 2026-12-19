@@ -1,6 +1,7 @@
 const express = require('express');
 const {
   createInsightsAccessHandler,
+  createUsageHandler,
   createInsightsAccessResolver,
   createInsightsConversationsHandler,
   createInsightsHandler,
@@ -10,8 +11,9 @@ const { requireJwtAuth, configMiddleware } = require('~/server/middleware');
 const db = require('~/models');
 
 const router = express.Router();
+const isInsightsEnabled = () => isEnabled(process.env.ENABLE_INSIGHTS);
 const resolveAccess = createInsightsAccessResolver({
-  isInsightsEnabled: () => isEnabled(process.env.ENABLE_INSIGHTS),
+  isInsightsEnabled,
   getAgents: db.getAgents,
   getUserPrincipals: db.getUserPrincipals,
   hasCapabilityForPrincipals: db.hasCapabilityForPrincipals,
@@ -19,6 +21,17 @@ const resolveAccess = createInsightsAccessResolver({
 });
 
 router.use(requireJwtAuth, configMiddleware);
+router.get(
+  '/usage/:view',
+  createUsageHandler({
+    isInsightsEnabled,
+    resolveUsageItem: db.resolveUsageItem,
+    getItemUsage: db.getItemUsage,
+    getUsageSince: db.getUsageSince,
+    getUsageComparison: db.getUsageComparison,
+    getUsageSections: db.getUsageSections,
+  }),
+);
 router.get('/access', createInsightsAccessHandler({ resolveAccess }));
 router.get('/', createInsightsHandler({ resolveAccess, getInsights: db.getInsights }));
 router.get(

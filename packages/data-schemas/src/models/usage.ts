@@ -36,3 +36,23 @@ export function createUsageModel(mongoose: typeof import('mongoose')): Model<Row
   applyTenantIsolation(schema);
   return mongoose.models.ItemUsage ?? mongoose.model<Row>('ItemUsage', schema);
 }
+
+interface Coverage {
+  tenantId: string | null;
+  since: Date;
+  retentionDays: number;
+  windows?: Map<string, { first: Date; last: Date }>;
+}
+
+// One deployment marker per tenant. No item or account identity is retained.
+const coverage = new Schema<Coverage>({
+  tenantId: { type: String, unique: true },
+  since: { type: Date, required: true },
+  retentionDays: { type: Number, required: true },
+  windows: { type: Map, of: new Schema({ first: Date, last: Date }, { _id: false }) },
+});
+
+export function createUsageCoverageModel(mongoose: typeof import('mongoose')): Model<Coverage> {
+  applyTenantIsolation(coverage);
+  return mongoose.models.UsageCoverage ?? mongoose.model<Coverage>('UsageCoverage', coverage);
+}

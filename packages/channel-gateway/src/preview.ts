@@ -68,6 +68,7 @@ export function previewRefusal(error: unknown): PreviewStartFailure {
 /** A streamed reply this process started and may still add to. */
 export interface PreviewStream {
   key: string;
+  team: string;
   channel: string;
   ts: string;
   /** The text the stream shows, as `previewText` made it. */
@@ -76,6 +77,14 @@ export interface PreviewStream {
   lastWrite: number;
   /** Nothing more is written to it until the final answer. */
   closed: boolean;
+}
+
+/** What a run's status message shows since its last recorded text, and when it was last updated. */
+export interface LiveStatus {
+  /** The recorded status text this one took the place of. */
+  revision: number;
+  text: string;
+  at: number;
 }
 
 interface Budget {
@@ -93,6 +102,7 @@ export class Previews {
   private readonly streams = new Map<string, PreviewStream>();
   private readonly budgets = new Map<string, Budget>();
   private readonly refused = new Map<string, number>();
+  private readonly statuses = new Map<string, LiveStatus>();
 
   stream(runId: string, now: number): PreviewStream | undefined {
     this.sweep(now);
@@ -105,6 +115,17 @@ export class Previews {
 
   forget(runId: string): void {
     this.streams.delete(runId);
+    this.statuses.delete(runId);
+  }
+
+  status(runId: string, revision: number, now: number): LiveStatus | undefined {
+    this.sweep(now);
+    const status = this.statuses.get(runId);
+    return status?.revision === revision ? status : undefined;
+  }
+
+  setStatus(runId: string, status: LiveStatus): void {
+    this.statuses.set(runId, status);
   }
 
   /** Whether the workspace refused streaming within the last hour. */
@@ -128,6 +149,16 @@ export class Previews {
     return true;
   }
 
+  /**
+   * Least time between two updates of one stream, so that all open streams of the workspace share
+   * its budget evenly. Without it a few of them would use it up and every one would then stand still.
+   */
+  spacing(team: string, limit: number): number {
+    let open = 0;
+    for (const stream of this.streams.values()) if (stream.team === team && !stream.closed) open++;
+    return (open * 60_000) / limit;
+  }
+
   /** After a rate limit, no preview call for the workspace until Slack's wait has passed. */
   pause(team: string, waitMs: number, now: number): void {
     const budget = this.budgets.get(team) ?? { starts: [], appends: [], pausedUntil: 0 };
@@ -138,6 +169,8 @@ export class Previews {
   private sweep(now: number): void {
     for (const [runId, stream] of this.streams)
       if (now - Math.max(stream.lastWrite, stream.startedAt) > IDLE_MS) this.streams.delete(runId);
+    for (const [runId, status] of this.statuses)
+      if (now - status.at > IDLE_MS) this.statuses.delete(runId);
     for (const [team, until] of this.refused) if (until <= now) this.refused.delete(team);
     for (const [team, budget] of this.budgets)
       if (

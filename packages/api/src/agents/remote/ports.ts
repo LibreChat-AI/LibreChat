@@ -58,6 +58,7 @@ import type { SkillAccessDeps } from '~/skills/access';
 import type { AgentExecutionConnection } from './host';
 import type { OpenAIWriter } from '../openai/handlers';
 import type { ParsedServerConfig } from '~/mcp/types';
+import type { UsageWriter } from '~/insights/record';
 import type { AgentRunAdmission } from '../balance';
 import type { KeyRunRecorder } from '../keyRuns';
 import type { FileInputHost } from './documents';
@@ -115,6 +116,8 @@ export interface RemoteToolExecutionParams extends PreparedTools {
   conversationId: string;
   requestBody: AgentExecutionContext['requestBody'];
   callerCapabilityProjection?: Parameters<ToolExecuteOptions['loadTools']>[3];
+  provisionContext?: RemoteToolContext;
+  provisionContexts?: ReadonlyMap<string, RemoteToolContext>;
   /** The code session of an agent that works on shared files, in place of its usual one. */
   runFileCodeExecutionContext?: ReturnType<RemoteRunFiles['getCodeExecutionContext']>;
   signal?: AbortSignal;
@@ -200,6 +203,7 @@ export interface RemoteRunDb
     Pick<ResponsePricing, 'getValueKey'>,
     PricingFns,
     ProjectGrantDeps {
+  recordItemUsage?: UsageWriter;
   bulkInsertTransactions: BulkWriteDeps['insertMany'];
   updateBalance: BulkWriteDeps['updateBalance'];
   readAdmittedConvoCodeEnvironmentDecision(

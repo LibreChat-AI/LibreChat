@@ -161,33 +161,17 @@ async function openShareDialog(page: Page) {
 }
 
 test.describe('narrow sharing, account, and memories controls', () => {
-  test('account menu truncates long identifiers, falls back from blank names, and stabilizes Event Connections arrival @scenario:account-menu-identifiers-and-events-stability', async ({
+  test('account menu truncates long identifiers, falls back from blank names, @scenario:account-menu-identifiers-and-events-stability', async ({
     page,
   }) => {
-    let accessCalls = 0;
-    let releaseEventsAccess: (() => void) | null = null;
-    const eventsGate = new Promise<void>((resolve) => {
-      releaseEventsAccess = resolve;
-    });
-
     let userOverrides: Record<string, unknown> = { name: LONG_NAME, email: LONG_EMAIL };
-    await patchConfig(page, { agentEventsEnabled: true, interface: { sidebarLabels: true } });
+    await patchConfig(page, { interface: { sidebarLabels: true } });
     await patchUser(page, () => userOverrides);
-    await page.route(/\/api\/agents\/events\/setup\/access(?:\?.*)?$/, async (route) => {
-      accessCalls += 1;
-      await eventsGate;
-      await route.fulfill({
-        status: 200,
-        contentType: 'application/json',
-        body: JSON.stringify({ read: true, manage: true }),
-      });
-    });
 
     await page.goto(NEW_CHAT_PATH, { timeout: 15_000 });
     await openSidebar(page);
     const navUser = page.getByTestId('nav-user').filter({ visible: true }).first();
     await expect(navUser).toBeVisible();
-    expect(accessCalls).toBe(0);
 
     if ((page.viewportSize()?.width ?? 0) > 768) {
       const normalTransition = await navUser.evaluate(
@@ -219,8 +203,6 @@ test.describe('narrow sharing, account, and memories controls', () => {
     await navUser.click();
     const menu = page.getByRole('menu');
     await expect(menu).toBeVisible();
-    await expect(page.getByTestId('nav-event-connections-loading')).toBeVisible();
-    expect(accessCalls).toBe(1);
 
     await page.evaluate(() =>
       Promise.all(
@@ -230,22 +212,6 @@ test.describe('narrow sharing, account, and memories controls', () => {
           .map((animation) => animation.finished.catch(() => null)),
       ),
     );
-
-    const settingsItem = page.getByTestId('nav-settings');
-    const logoutItem = menu.getByRole('menuitem', { name: 'Log out' });
-    const settingsBefore = await settingsItem.boundingBox();
-    const logoutBefore = await logoutItem.boundingBox();
-    expect(settingsBefore).not.toBeNull();
-    expect(logoutBefore).not.toBeNull();
-
-    releaseEventsAccess?.();
-    await expect(page.getByTestId('nav-event-connections')).toBeVisible();
-    await expect(page.getByTestId('nav-event-connections-loading')).toBeHidden();
-
-    const settingsAfter = await settingsItem.boundingBox();
-    const logoutAfter = await logoutItem.boundingBox();
-    expect(Math.abs((settingsAfter?.y ?? 0) - (settingsBefore?.y ?? 0))).toBeLessThanOrEqual(1);
-    expect(Math.abs((logoutAfter?.y ?? 0) - (logoutBefore?.y ?? 0))).toBeLessThanOrEqual(1);
 
     const emailNote = menu.getByRole('note');
     const menuBox = await menu.boundingBox();

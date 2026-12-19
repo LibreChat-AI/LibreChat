@@ -95,6 +95,7 @@ const summary = createChannelSummaryService({
 const runs = createChannelRunHandlers({
   interactive: { readInteractiveReview, submitInteractiveReview },
   responseCredential: responseCredentials.provision,
+  retireCredential: responseCredentials.retire,
   artifacts,
   storage,
   guard: handlers.service,

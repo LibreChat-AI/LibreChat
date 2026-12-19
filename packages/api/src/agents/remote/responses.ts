@@ -497,7 +497,7 @@ export async function runRemoteResponse(
       const inputChain = responseRuntime.inputChain(
         buildResponseInputChain(submitted, previousMessageId, previousMessages),
       );
-      const { parentMessageId } = inputChain;
+      const { parentMessageId, lastStoredId } = inputChain;
       const requestBody = createMCPRuntimeRequestBody({
         messageId: responseId,
         conversationId,
@@ -516,12 +516,13 @@ export async function runRemoteResponse(
 
       const setup = await helpers.setUpRemoteAgentRun(
         {
+          isResume: turn.hooks.resume != null,
           agent,
           runtime,
           envelope,
           executionContext,
           conversationId,
-          parentMessageId,
+          parentMessageId: lastStoredId,
           requestBody,
           manualSkills,
           signal: execution.signal,
@@ -553,6 +554,17 @@ export async function runRemoteResponse(
         legacyPii,
         agents: modelBoundAgents,
       });
+
+      // Every agent's tools have loaded: a strict run refuses here, before its first byte. Neither
+      // refusal has read the skills of earlier turns, files or memories.
+      context.mcp = services.checkMCPLoad();
+      await scope.admitBalance({
+        user: principal.userId,
+        appConfig,
+        agent: primaryConfig,
+        prompt: [request.instructions, request.input],
+      });
+
       // Every skill the caller may see counts: the agent may have changed since an earlier turn.
       const earlierSkills = await services.primeSkills({
         payload: previousMessages,
@@ -604,15 +616,6 @@ export async function runRemoteResponse(
         }),
       );
 
-      // Every agent's tools have loaded: a strict run refuses here, before its first byte.
-      context.mcp = services.checkMCPLoad();
-      await scope.admitBalance({
-        user: principal.userId,
-        appConfig,
-        agent: primaryConfig,
-        prompt: [request.instructions, request.input],
-      });
-
       // Determine if streaming is enabled (check both request and agent config)
       const parameters = primaryConfig.model_parameters;
       const streamingDisabled =
@@ -642,6 +645,7 @@ export async function runRemoteResponse(
       runFileTurn = services.openRunFiles(agent);
       const prompt = await prepareRemoteResponsePrompt(
         {
+          onSkillPrimed: setup.turnUsage?.skill,
           primaryConfig,
           handoffAgents: handoffAgentConfigs.values(),
           modelBoundAgents,
@@ -701,6 +705,38 @@ export async function runRemoteResponse(
 
       const aggregator = isStreaming ? null : helpers.createResponseAggregator();
       responseRuntime.seedAggregator(aggregator);
+
+      const turnInput = {
+        agents: runAgents,
+        request: services.turn,
+        conversationId,
+        agentId,
+        agent,
+        codeEnvironmentDecision,
+        messages: inputChainMessages,
+        parentMessageId,
+        fileWrites: artifactPromises,
+      };
+      const turnStorage: Parameters<typeof turn.stage>[1] = {
+        saveConvo: deps.db.saveConvo,
+        saveMessage: deps.db.saveMessage,
+        announceReply: (announcement) => helpers.announceReply(deps.db, announcement),
+        resolveTitle: (_request, candidate) =>
+          helpers.resolveConversationTitle({
+            filters: appConfig?.filters,
+            candidate,
+            fallback: SAFE_CONVERSATION_TITLE,
+          }),
+        traceFields: helpers.getLangfuseTraceMessageFields,
+      };
+      turn.open(
+        {
+          ...turnInput,
+          clientToolNames: clientTools.clientToolNames,
+          mcpServerNames: aggregator?.mcpServerNames,
+        },
+        turnStorage,
+      );
 
       const collectedUsage: UsageMetadata[] = [];
       const snapshotAccounting = createResponseAccountingSnapshot({
@@ -828,34 +864,15 @@ export async function runRemoteResponse(
       ) =>
         turn.stage(
           {
+            ...turnInput,
             run,
             execution,
-            agents: runAgents,
-            request: services.turn,
             response,
-            conversationId,
-            agentId,
-            agent,
-            codeEnvironmentDecision,
-            messages: inputChainMessages,
-            parentMessageId,
             visibleOutputTokens: usage.outputTokens,
             mcpServerNames,
-            fileWrites: artifactPromises,
             transport,
           },
-          {
-            saveConvo: deps.db.saveConvo,
-            saveMessage: deps.db.saveMessage,
-            announceReply: (announcement) => helpers.announceReply(deps.db, announcement),
-            resolveTitle: (_request, candidate) =>
-              helpers.resolveConversationTitle({
-                filters: appConfig?.filters,
-                candidate,
-                fallback: SAFE_CONVERSATION_TITLE,
-              }),
-            traceFields: helpers.getLangfuseTraceMessageFields,
-          },
+          turnStorage,
         );
 
       if (aggregator == null) {

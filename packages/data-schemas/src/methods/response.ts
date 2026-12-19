@@ -118,6 +118,7 @@ function responseReviewFilter(
       expiresAt: review.expiresAt,
       partialResponseJSON: review.partialResponseJSON,
       projectionJSON: review.projectionJSON,
+      stoppedTurnJSON: review.stoppedTurnJSON,
       visibleOutputTokens: review.visibleOutputTokens,
       pendingActionJSON: review.pendingActionJSON,
       checkpointConfigJSON: review.checkpointConfigJSON,
@@ -669,6 +670,9 @@ export function createResponseStorage(
                 expiresAt: review.expiresAt,
                 partialResponseJSON: review.partialResponseJSON,
                 ...(review.projectionJSON == null ? {} : { projectionJSON: review.projectionJSON }),
+                ...(review.stoppedTurnJSON == null
+                  ? {}
+                  : { stoppedTurnJSON: review.stoppedTurnJSON }),
                 ...(review.visibleOutputTokens == null
                   ? {}
                   : { visibleOutputTokens: review.visibleOutputTokens }),
