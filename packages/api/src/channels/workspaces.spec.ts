@@ -487,6 +487,12 @@ describe('Slack workspace installation', () => {
           appId: app?.appId,
           pageSize: 50,
           maxBotManagers: 50,
+          setup: {
+            redirectUri: 'https://gateway.example/oauth/slack/workspaces/callback',
+            eventsBaseUrl: 'https://gateway.example/slack/events',
+            interactionsBaseUrl: 'https://gateway.example/slack/interactions',
+            commandsBaseUrl: 'https://gateway.example/slack/commands',
+          },
         }),
         logError: jest.fn(),
       });
@@ -677,7 +683,20 @@ describe('Slack workspace installation', () => {
       .set('x-test-user', 'yes')
       .set('x-test-tenant', 'org-a')
       .expect(200);
-    expect(listed.body.apps).toEqual([saved.body]);
+    expect(listed.body.apps).toEqual([{ ...saved.body, manifest: expect.any(Object) }]);
+    const { manifest } = listed.body.apps[0];
+    expect(manifest.features.slash_commands).toEqual([
+      expect.objectContaining({
+        command: '/agent',
+        url: 'https://gateway.example/slack/commands/org-a/A123',
+      }),
+    ]);
+    expect(
+      manifest.features.shortcuts.map((item: { callback_id: string }) => item.callback_id),
+    ).toEqual(['librechat_ask', 'librechat_summarize_thread']);
+    expect(manifest.settings.interactivity.request_url).toBe(
+      'https://gateway.example/slack/interactions/org-a/A123',
+    );
     expect(JSON.stringify(listed.body)).not.toContain('private-');
     await http()
       .put('/workspaces/apps')
