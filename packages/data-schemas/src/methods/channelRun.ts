@@ -8,6 +8,7 @@ import {
 } from 'librechat-data-provider';
 import type {
   ChannelStorageConfig,
+  ChannelRunFailureCode,
   ChannelRunFence,
   ChannelRunSnapshot,
   ChannelDeliveryPlan,
@@ -144,7 +145,7 @@ export interface ChannelRunStorage {
   finishUnreadableInboundFiles(
     tenantId: string,
     fence: ChannelRunFence,
-    message: string,
+    failureCode: ChannelRunFailureCode,
     now: number,
   ): Promise<ChannelRunRecord>;
   saveSnapshot(
@@ -995,7 +996,7 @@ export function createChannelRunStorage(
         };
       });
     },
-    async finishUnreadableInboundFiles(tenantId, fence, message, now) {
+    async finishUnreadableInboundFiles(tenantId, fence, failureCode, now) {
       return mutate(tenantId, fence, now, async (run) => {
         const execution = run.execution;
         if (
@@ -1016,7 +1017,8 @@ export function createChannelRunStorage(
           execution: { ...execution, protocol: 'responses' as const },
           snapshot: {
             status: 'failed' as const,
-            text: message,
+            failureCode,
+            text: '',
             elapsedMs: Math.max(0, now - run.receivedAt),
           },
         };

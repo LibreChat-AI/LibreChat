@@ -36,9 +36,11 @@ import { FILENAME_SEGMENT_MAX_BYTES, flattenArtifactPath, sanitizeFilename } fro
 import { createRecordExists, withStoredUploadCleanup } from '~/files/orphan';
 import { filterFilesByEndpointRuntimeConfig } from '~/files/filter';
 import { getConfiguredFileSizeLimit } from '~/files/encode/utils';
+import { getProviderConfig } from '~/endpoints/config/providers';
 import { supportsDocumentInput } from '~/files/encode/document';
 import { getStorageMetadata } from '~/storage/metadata';
 import { getRetentionExpiry } from '~/files/retention';
+import { getSafeErrorMetadata } from '~/utils/errors';
 import { resolveVision } from '~/endpoints/vision';
 import { decodeTextBuffer } from '~/files/decode';
 import { sniffImageMimeType } from '~/files/mime';
@@ -151,6 +153,7 @@ export interface ChannelInboundFileDependencies {
     data: ChannelInboundFileRecordInput,
     disableTTL?: boolean,
   ) => Promise<{ file_id?: string } | null>;
+  deleteFile?: (fileId: string) => Promise<unknown>;
   findFileById?: (fileId: string) => Promise<unknown>;
   createExpirationDate?: (
     interfaceConfig?: AppConfig['interfaceConfig'],
@@ -159,7 +162,7 @@ export interface ChannelInboundFileDependencies {
 }
 
 export type ChannelInboundFileIngestResult =
-  | { status: 'ingested'; file: ChannelIngestedFile }
+  | { status: 'ingested'; file: ChannelIngestedFile; cleanup?: () => Promise<void> }
   | { status: 'skipped'; skipped: ChannelSkippedFile };
 
 export interface ChannelInboundFileService {
@@ -284,7 +287,7 @@ export function createChannelInboundFileService(
     filename: string;
     mediaType: string;
     kind: 'image' | 'document';
-  }): Promise<string | null> {
+  }): Promise<{ fileId: string; cleanup: () => Promise<void> } | null> {
     const { run, appConfig, buffer, filename, mediaType, kind } = params;
     const source = resolveStorageSource(appConfig, kind);
     const strategy = deps.getStrategyFunctions(source);
@@ -321,16 +324,25 @@ export function createChannelInboundFileService(
     const recordExists = deps.findFileById
       ? createRecordExists(deps.findFileById)
       : async () => false;
+    const reqContext = {
+      user: { id: run.principal.userId, tenantId },
+      config: appConfig,
+    } as { user: { id: string; tenantId?: string }; config: AppConfig };
+    const storedRef: StoredUploadRef = {
+      file_id: fileId,
+      filepath,
+      source,
+      user: run.principal.userId,
+      tenantId,
+      ...storageMetadata,
+    };
     const saved = await withStoredUploadCleanup(
       {
-        req: {
-          user: { id: run.principal.userId, tenantId },
-          config: appConfig,
-        } as { user: { id: string; tenantId?: string }; config: AppConfig },
+        req: reqContext,
         logger,
         recordExists,
         resolveDeleteFile: () => strategy.deleteFile,
-        stored: { file_id: fileId, filepath, source, ...storageMetadata },
+        stored: storedRef,
         trackWrite: true,
       },
       async (beginWrite) => {
@@ -357,7 +369,29 @@ export function createChannelInboundFileService(
         return record;
       },
     );
-    return saved.file_id ?? fileId;
+    const persistedFileId = saved.file_id ?? fileId;
+    const cleanup = async (): Promise<void> => {
+      try {
+        await deps.deleteFile?.(persistedFileId);
+      } catch (error) {
+        logger.warn(
+          '[ChannelInboundFiles] Failed to remove superseded file record',
+          getSafeErrorMetadata(error),
+        );
+      }
+      try {
+        await strategy.deleteFile?.(reqContext as never, {
+          ...storedRef,
+          file_id: persistedFileId,
+        });
+      } catch (error) {
+        logger.warn(
+          '[ChannelInboundFiles] Failed to remove superseded file blob',
+          getSafeErrorMetadata(error),
+        );
+      }
+    };
+    return { fileId: persistedFileId, cleanup };
   }
 
   return {
@@ -377,15 +411,28 @@ export function createChannelInboundFileService(
         return skipResult(ref, filename, 'files_disabled');
       }
 
-      const provider = agent.provider;
-      const isCustom = !paramEndpoints.has(provider);
+      const endpoint = agent.provider;
+      let provider = endpoint;
+      let customEndpointConfig: ReturnType<typeof getProviderConfig>['customEndpointConfig'];
+      try {
+        const resolved = getProviderConfig({ provider: endpoint, appConfig });
+        provider = resolved.overrideProvider;
+        customEndpointConfig = resolved.customEndpointConfig;
+      } catch {
+        customEndpointConfig = !paramEndpoints.has(endpoint)
+          ? appConfig.endpoints?.custom?.find(
+              (item) => normalizeEndpointName(item.name ?? '') === normalizeEndpointName(endpoint),
+            )
+          : undefined;
+      }
+      const isCustom = Boolean(customEndpointConfig) || !paramEndpoints.has(endpoint);
       const endpointType = isCustom ? EModelEndpoint.custom : undefined;
       const model = agent.model_parameters?.model ?? agent.model ?? undefined;
       const useResponsesApi = agent.model_parameters?.useResponsesApi === true;
       const mergedFileConfig = mergeFileConfig(appConfig.fileConfig);
       const endpointFileConfig = getEndpointFileConfig({
         fileConfig: mergedFileConfig,
-        endpoint: provider,
+        endpoint,
         endpointType,
       });
 
@@ -442,13 +489,13 @@ export function createChannelInboundFileService(
 
       const explicitFileSizeLimit = getConfiguredFileSizeLimit(
         { config: appConfig },
-        { provider: provider as Providers, endpoint: provider, explicit: true },
+        { provider: provider as Providers, endpoint, explicit: true },
       );
 
       const allowsMime = (mimeType: string, bytes: number): boolean =>
         filterFilesByEndpointRuntimeConfig(appConfig, {
           files: [{ bytes, type: mimeType }],
-          endpoint: provider,
+          endpoint,
           endpointType,
           skipTotalSizeLimit: true,
         }).length === 1;
@@ -466,14 +513,9 @@ export function createChannelInboundFileService(
         if (!allowsMime(sniffedImage, buffer.length)) {
           return skipResult(ref, filename, 'unsupported_type');
         }
-        const customEndpointConfig = isCustom
-          ? appConfig.endpoints?.custom?.find(
-              (item) => normalizeEndpointName(item.name ?? '') === normalizeEndpointName(provider),
-            )
-          : undefined;
         const vision = resolveVision({
           appConfig,
-          endpoint: provider,
+          endpoint,
           model,
           customEndpointConfig,
         });
@@ -493,7 +535,7 @@ export function createChannelInboundFileService(
             isSizeValidationError(validation.error) ? 'too_large' : 'invalid_content',
           );
         }
-        const fileId = await storeOwnedFile({
+        const stored = await storeOwnedFile({
           run,
           appConfig,
           buffer,
@@ -501,7 +543,7 @@ export function createChannelInboundFileService(
           mediaType: sniffedImage,
           kind: 'image',
         });
-        if (!fileId) {
+        if (!stored) {
           return skipResult(ref, filename, 'files_disabled');
         }
         return {
@@ -512,8 +554,9 @@ export function createChannelInboundFileService(
             mediaType: sniffedImage,
             bytes: buffer.length,
             kind: 'image',
-            fileId,
+            fileId: stored.fileId,
           },
+          cleanup: stored.cleanup,
         };
       }
 
@@ -551,7 +594,7 @@ export function createChannelInboundFileService(
         if (!pages) {
           return skipResult(ref, filename, 'invalid_content');
         }
-        const fileId = await storeOwnedFile({
+        const stored = await storeOwnedFile({
           run,
           appConfig,
           buffer,
@@ -559,7 +602,7 @@ export function createChannelInboundFileService(
           mediaType: 'application/pdf',
           kind: 'document',
         });
-        if (!fileId) {
+        if (!stored) {
           return skipResult(ref, filename, 'files_disabled');
         }
         return {
@@ -570,8 +613,9 @@ export function createChannelInboundFileService(
             mediaType: 'application/pdf',
             bytes: buffer.length,
             kind: 'document',
-            fileId,
+            fileId: stored.fileId,
           },
+          cleanup: stored.cleanup,
         };
       }
 
@@ -618,7 +662,7 @@ export function createChannelInboundFileService(
               );
             }
           }
-          const fileId = await storeOwnedFile({
+          const stored = await storeOwnedFile({
             run,
             appConfig,
             buffer: utf8Buffer,
@@ -626,7 +670,7 @@ export function createChannelInboundFileService(
             mediaType: textMime,
             kind: 'document',
           });
-          if (!fileId) {
+          if (!stored) {
             return skipResult(ref, filename, 'files_disabled');
           }
           return {
@@ -637,8 +681,9 @@ export function createChannelInboundFileService(
               mediaType: textMime,
               bytes: utf8Buffer.length,
               kind: 'document',
-              fileId,
+              fileId: stored.fileId,
             },
+            cleanup: stored.cleanup,
           };
         }
         return {

@@ -1,5 +1,6 @@
 import express from 'express';
 import request from 'supertest';
+import { ChannelRunConflict } from '@librechat/data-schemas';
 import { channelConfigSchema } from 'librechat-data-provider';
 import { buildChannelResponseInput } from '@librechat/data-schemas';
 import type {
@@ -517,6 +518,7 @@ describe('inbound Slack file routes and prepareResponse assembly', () => {
             fileId?: string;
             inlineText?: string;
           };
+          cleanup?: () => Promise<void>;
         }
       | {
           status: 'skipped';
@@ -614,11 +616,16 @@ describe('inbound Slack file routes and prepareResponse assembly', () => {
         return current;
       }),
       finishUnreadableInboundFiles: jest.fn(
-        async (_tenantId: string, _fence: unknown, message: string) => {
+        async (_tenantId: string, _fence: unknown, failureCode: string) => {
           current = {
             ...current,
             state: 'delivering',
-            snapshot: { status: 'failed', text: message, elapsedMs: 10 },
+            snapshot: {
+              status: 'failed',
+              failureCode: failureCode as NonNullable<ChannelRunRecord['snapshot']>['failureCode'],
+              text: '',
+              elapsedMs: 10,
+            },
           };
           return current;
         },
@@ -766,8 +773,39 @@ describe('inbound Slack file routes and prepareResponse assembly', () => {
       state: 'delivering',
       snapshot: {
         status: 'failed',
-        text: expect.stringContaining('files:read'),
+        failureCode: 'inbound_files_missing_scope',
       },
     });
+  });
+
+  it('cleans up an ingested file when the fenced record write loses to a stale fence', async () => {
+    const cleanup = jest.fn(async () => undefined);
+    const setupLost = setupInbound();
+    setupLost.ingest.mockResolvedValue({
+      status: 'ingested',
+      file: {
+        externalFileId: 'F01',
+        filename: 'chart.png',
+        mediaType: 'image/png',
+        bytes: 4,
+        kind: 'image',
+        fileId: 'lc-lost-1',
+      },
+      cleanup,
+    });
+    (setupLost.storage.recordInboundFile as jest.Mock).mockRejectedValueOnce(
+      new ChannelRunConflict('stale_fence'),
+    );
+    await request(setupLost.app)
+      .post('/runs/run-file-1/files')
+      .set({
+        'Content-Type': 'application/octet-stream',
+        'X-Channel-Fence-Owner': 'worker-1',
+        'X-Channel-Fence-Epoch': '2',
+        'X-Channel-External-File-Id': 'F01',
+      })
+      .send(Buffer.from('data'))
+      .expect(409);
+    expect(cleanup).toHaveBeenCalledTimes(1);
   });
 });
