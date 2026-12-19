@@ -31,8 +31,10 @@ export interface SlackRouteStorage {
     next?: string;
   }>;
   /**
-   * One page of a workspace's live routes in creation order. The revision is the stored one, which
-   * a replacement or removal must name.
+   * One page of a workspace's live routes: the default route (DMs and mentions) first on the first
+   * page, so it never waits behind older channel routes, then channel routes in creation order.
+   * The first page can hold `limit + 1` routes. The revision is the stored one, which a
+   * replacement or removal must name.
    */
   listForWorkspace(
     workspaceId: string,
@@ -123,19 +125,23 @@ export function createSlackRouteStorage(
         (cursor !== undefined && !mongoose.isValidObjectId(cursor))
       )
         throw new TypeError('Invalid Slack route page');
-      const records = await routes
-        .find({
-          tenantId: tenant() ?? null,
-          workspaceId,
-          ...(cursor ? { _id: { $gt: cursor } } : {}),
-        })
-        .sort({ _id: 1 })
-        .limit(limit + 1)
-        .read('primary')
-        .lean();
+      const [fallback, records] = await Promise.all([
+        cursor ? null : read(workspaceId),
+        routes
+          .find({
+            tenantId: tenant() ?? null,
+            workspaceId,
+            externalChannelId: { $ne: null },
+            ...(cursor ? { _id: { $gt: cursor } } : {}),
+          })
+          .sort({ _id: 1 })
+          .limit(limit + 1)
+          .read('primary')
+          .lean(),
+      ]);
       const page = records.slice(0, limit);
       return {
-        routes: page.flatMap((record) => {
+        routes: [...(fallback ? [fallback] : []), ...page].flatMap((record) => {
           const route = liveRoute(record);
           return route
             ? [
