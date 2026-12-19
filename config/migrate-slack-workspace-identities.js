@@ -1,7 +1,7 @@
 /**
  * Optional cleanup migration for legacy per-channel Slack identity links.
  * Existing per-channel links keep working without running this script.
- * Run during a quiet window when Slack traffic is drained; re-run if skippedActiveRuns > 0.
+ * Run during a quiet window when Slack traffic is drained; re-run if skippedActiveRuns > 0 or skippedPending > 0.
  */
 require('dotenv').config();
 process.env.MONGO_AUTO_INDEX = 'false';
