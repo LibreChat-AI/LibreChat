@@ -485,6 +485,39 @@ describe('getOpenAIConfig - Google Compatibility', () => {
         expect(result.llmConfig.modelKwargs?.code_execution).toBeUndefined();
       });
 
+      it('should enable codeExecution via defaultParams', () => {
+        const result = getOpenAIConfig(
+          apiKey,
+          {
+            modelOptions: { model: 'gemini-2.5-flash' },
+            customParams: {
+              defaultParamsEndpoint: 'google',
+              paramDefinitions: [{ key: 'code_execution', default: true }],
+            },
+            reverseProxyUrl,
+          },
+          endpoint,
+        );
+
+        expect(result.tools).toEqual([{ codeExecution: {} }]);
+      });
+
+      it('should disable codeExecution when in dropParams despite addParams', () => {
+        const result = getOpenAIConfig(
+          apiKey,
+          {
+            modelOptions: { model: 'gemini-2.5-flash' },
+            customParams: { defaultParamsEndpoint: 'google' },
+            addParams: { code_execution: true },
+            dropParams: ['code_execution'],
+            reverseProxyUrl,
+          },
+          endpoint,
+        );
+
+        expect(result.tools).toEqual([]);
+      });
+
       it('should filter out codeExecution when code_execution is only in modelOptions', () => {
         const result = getOpenAIConfig(
           apiKey,

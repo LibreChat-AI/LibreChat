@@ -41,6 +41,11 @@ export default function useModelParameters() {
     permission: Permissions.USE,
   });
 
+  const runCodeAllowed = useHasAccess({
+    permissionType: PermissionTypes.RUN_CODE,
+    permission: Permissions.USE,
+  });
+
   const parameterSettings = useMemo(
     () =>
       resolveAgentParameterSettings({
@@ -49,10 +54,20 @@ export default function useModelParameters() {
         provider,
         startupConfig,
         webSearchAllowed,
+        runCodeAllowed,
         webSearch,
         modelReasoning,
       }),
-    [endpointsConfig, model, modelReasoning, provider, startupConfig, webSearchAllowed, webSearch],
+    [
+      endpointsConfig,
+      model,
+      modelReasoning,
+      provider,
+      startupConfig,
+      webSearchAllowed,
+      runCodeAllowed,
+      webSearch,
+    ],
   );
 
   /**

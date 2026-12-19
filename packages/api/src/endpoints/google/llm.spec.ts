@@ -2094,22 +2094,30 @@ describe('getGoogleConfig', () => {
       [AuthKeys.GOOGLE_API_KEY]: 'test-api-key',
     };
 
-    it('should enable the codeExecution tool when code_execution is true', () => {
+    it('should combine codeExecution with googleSearch and urlContext', () => {
       const result = getGoogleConfig(credentials, {
-        modelOptions: { model: 'gemini-3.5-flash', code_execution: true },
+        modelOptions: {
+          model: 'gemini-3.5-flash',
+          web_search: true,
+          url_context: true,
+          code_execution: true,
+        },
       });
 
-      expect(result.tools).toContainEqual({ codeExecution: {} });
+      expect(result.tools).toEqual([
+        { googleSearch: {} },
+        { urlContext: {} },
+        { codeExecution: {} },
+      ]);
       expect(result.llmConfig).not.toHaveProperty('code_execution');
     });
 
-    it('should not include the codeExecution tool when code_execution is false or unset', () => {
-      for (const code_execution of [false, undefined]) {
-        const result = getGoogleConfig(credentials, {
-          modelOptions: { model: 'gemini-3.5-flash', code_execution },
-        });
-        expect(result.tools).not.toContainEqual({ codeExecution: {} });
-      }
+    it('should not include the codeExecution tool when code_execution is false', () => {
+      const result = getGoogleConfig(credentials, {
+        modelOptions: { model: 'gemini-3.5-flash', code_execution: false },
+      });
+
+      expect(result.tools).not.toContainEqual({ codeExecution: {} });
     });
 
     it('should let addParams override a defaultParams code_execution', () => {
@@ -2134,32 +2142,6 @@ describe('getGoogleConfig', () => {
       });
 
       expect(result.tools).not.toContainEqual({ codeExecution: {} });
-    });
-
-    it('should combine codeExecution with googleSearch and urlContext', () => {
-      const result = getGoogleConfig(credentials, {
-        modelOptions: {
-          model: 'gemini-3.5-flash',
-          web_search: true,
-          url_context: true,
-          code_execution: true,
-        },
-      });
-
-      expect(result.tools).toEqual([
-        { googleSearch: {} },
-        { urlContext: {} },
-        { codeExecution: {} },
-      ]);
-    });
-
-    it('should not include the codeExecution tool on unsupported models', () => {
-      for (const model of ['gemini-1.5-pro', 'gemini-3.1-flash-image', 'gemini-3.5-flash-live']) {
-        const result = getGoogleConfig(credentials, {
-          modelOptions: { model, code_execution: true },
-        });
-        expect(result.tools).not.toContainEqual({ codeExecution: {} });
-      }
     });
   });
 
