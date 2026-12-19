@@ -56,6 +56,7 @@ const {
   bindRunGrantInvocation,
   RunGrantPolicyError,
   withMCPConversationId,
+  createMCPElicitor,
 } = require('@librechat/api');
 const {
   Time,
@@ -1164,6 +1165,21 @@ function createToolInstance({
         flowManager,
         callback: oauthPrompt.start,
       });
+      const elicitor = createMCPElicitor({
+        userId,
+        stepId,
+        toolCall: { id: toolCall.id, name: toolCall.name },
+        flowManager,
+        transport: {
+          logger,
+          res,
+          sendEvent,
+          jobs: GenerationJobManager,
+          streamId,
+          jobCreatedAt,
+          unattended,
+        },
+      });
 
       const customUserVars =
         config?.configurable?.userMCPAuthMap?.[`${Constants.mcp_prefix}${serverName}`];
@@ -1220,6 +1236,7 @@ function createToolInstance({
           oauthStart,
           oauthEnd: oauthPrompt.end,
           unattended,
+          elicitor,
           graphTokenResolver: getGraphApiToken,
           oboTokenResolver: exchangeOboToken,
           oboTrustChecker: createOboTrustChecker(),

@@ -109,6 +109,7 @@ async function initializeMCPs() {
         appConfig?.mcpAppSandbox?.maxActionPreviewChars,
         appConfig?.mcpAppSandbox?.operationLimits,
       ),
+      appConfig?.mcpSettings?.elicitation,
     );
   } catch (error) {
     logger.error('[MCP] Failed to initialize MCPServersRegistry:', error);

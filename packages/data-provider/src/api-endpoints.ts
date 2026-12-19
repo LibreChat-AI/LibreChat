@@ -479,6 +479,9 @@ export const mcpOAuthStatus = (flowId: string) =>
 
 export const mcpOAuthBind = (serverName: string) => `${BASE_URL}/api/mcp/${serverName}/oauth/bind`;
 
+export const mcpElicitation = (id: string) =>
+  `${BASE_URL}/api/mcp/elicitation/${encodeURIComponent(id)}`;
+
 export const actionOAuthBind = (actionId: string) =>
   `${BASE_URL}/api/actions/${actionId}/oauth/bind`;
 

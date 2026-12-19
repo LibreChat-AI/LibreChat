@@ -923,6 +923,13 @@ export const bindMCPOAuth = (serverName: string): Promise<{ success: boolean }> 
   return request.post(endpoints.mcpOAuthBind(serverName));
 };
 
+export const respondMCPElicitation = (
+  id: string,
+  response: ag.Agents.MCPElicitationResponse,
+): Promise<{ success: boolean }> => {
+  return request.post(endpoints.mcpElicitation(id), response);
+};
+
 export const bindActionOAuth = (actionId: string): Promise<{ success: boolean }> => {
   return request.post(endpoints.actionOAuthBind(actionId));
 };

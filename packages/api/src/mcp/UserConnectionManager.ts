@@ -1070,7 +1070,7 @@ export abstract class UserConnectionManager {
         graphTokenResolver,
       });
       const registry = MCPServersRegistry.getInstance();
-      const { allowedDomains, allowedAddresses, useSSRFProtection, mcpApps } =
+      const { allowedDomains, allowedAddresses, useSSRFProtection, mcpApps, elicitation } =
         await registry.resolveAllowlists({ userId: user?.id, role: user?.role });
       await this.assertResolvedRuntimeConfigAllowed({
         config: runtimeConfig,
@@ -1097,6 +1097,7 @@ export abstract class UserConnectionManager {
         ephemeralConnection,
         cycles: this.cycles.for(userId, serverName),
         capabilityProfile,
+        elicitation,
         ...(capabilityProfile === MCP_APPS_CAPABILITY_PROFILE && {
           operationLimits: mcpApps.operationLimits,
         }),

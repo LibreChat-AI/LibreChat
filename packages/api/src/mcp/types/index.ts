@@ -284,6 +284,8 @@ export interface BasicConnectionOptions {
   capabilityProfile?: import('../capabilities').MCPClientCapabilityProfile;
   /** Validated deployment limits captured for App-profile transport parsing. */
   operationLimits?: TMCPAppOperationLimits;
+  /** Declares form elicitation; see `mcpSettings.elicitation`. */
+  elicitation?: boolean;
   /** Counts this user's connection cycles apart from everyone else's. */
   cycles?: CycleCounter;
 }

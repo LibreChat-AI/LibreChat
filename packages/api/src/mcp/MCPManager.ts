@@ -35,6 +35,7 @@ import type { AuthIdentityContext } from '~/utils/identity';
 import type { GraphTokenResolver } from '~/utils/graph';
 import type { FlowStateManager } from '~/flow/manager';
 import type { TurnUsage } from '~/insights/record';
+import type { MCPElicitor } from './elicitation';
 import type { MCPOAuthTokens } from './oauth';
 import type { RequestBody } from '~/types';
 import type * as t from './types';
@@ -1793,8 +1794,11 @@ Please follow these instructions when using tools from the respective MCP server
     scheduledMCPInvocation,
     unattended,
     agent,
+    elicitor,
   }: {
     turnUsage?: TurnUsage;
+    /** Shows the server's form elicitations to the user who owns this call. */
+    elicitor?: MCPElicitor;
     /** The agent running the tool; it limits an App opened by someone who only has the agent. */
     agent?: MCPAppAgent;
     /** See {@link t.UserConnectionContext.unattended}. */
@@ -2320,21 +2324,26 @@ Please follow these instructions when using tools from the respective MCP server
             options?.signal,
             (signal) =>
               observeToolCall(turnUsage, serverName, declaredConfig, options?.signal, () =>
-                connection!.client.request(
-                  {
-                    method: 'tools/call',
-                    params: {
-                      name: toolName,
-                      arguments: effectiveArguments,
-                    },
-                  },
-                  CallToolResultSchema,
+                connection!.runToolCall(
+                  elicitor,
                   {
                     timeout: connection!.timeout,
                     resetTimeoutOnProgress: true,
                     ...options,
                     signal,
                   },
+                  (requestOptions) =>
+                    connection!.client.request(
+                      {
+                        method: 'tools/call',
+                        params: {
+                          name: toolName,
+                          arguments: effectiveArguments,
+                        },
+                      },
+                      CallToolResultSchema,
+                      requestOptions,
+                    ),
                 ),
               ),
             isScheduledMCPBearer(requestScopedConnections) && directBearerRecovery,
@@ -3158,13 +3167,18 @@ Please follow these instructions when using tools from the respective MCP server
         context.connectionTarget.serverConfig,
         context.signal,
         () =>
-          connection.client.request(
-            {
-              method: 'tools/call',
-              params: { name: toolName, arguments: toolArguments },
-            },
-            CallToolResultSchema,
+          connection.runToolCall(
+            undefined,
             { ...options, resetTimeoutOnProgress: true },
+            (requestOptions) =>
+              connection.client.request(
+                {
+                  method: 'tools/call',
+                  params: { name: toolName, arguments: toolArguments },
+                },
+                CallToolResultSchema,
+                requestOptions,
+              ),
           ),
       );
     });

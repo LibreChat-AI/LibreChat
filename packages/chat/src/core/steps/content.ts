@@ -417,6 +417,10 @@ function writeContent(
       expires_at: isOAuthToolCallName(name)
         ? (contentPart.tool_call.expires_at ?? existingToolCall?.expires_at)
         : contentPart.tool_call.expires_at,
+      elicitation:
+        finalUpdate || 'elicitation' in contentPart.tool_call || existingToolCall?.id !== id
+          ? contentPart.tool_call.elicitation
+          : existingToolCall.elicitation,
       toolPreparationStartedAt:
         contentPart.tool_call.toolPreparationStartedAt ??
         existingToolCall?.toolPreparationStartedAt,

@@ -595,6 +595,34 @@ describe('ToolCallGroup image hoisting', () => {
     expect(screen.getByTestId('inner-1')).toBeInTheDocument();
   });
 
+  it('opens on a pending MCP form inside a completed phase', () => {
+    const running = (elicitation?: object) => ({
+      part: {
+        type: ContentTypes.TOOL_CALL,
+        [ContentTypes.TOOL_CALL]: {
+          id: 't1',
+          name: 'archive_thread_mcp_mail-demo',
+          args: '{}',
+          output: '',
+          ...(elicitation && { elicitation }),
+        },
+      } as unknown as TMessageContentParts,
+      idx: 0,
+    });
+    const props = { ...baseProps, isSubmitting: true, withinActivityPhase: true };
+    const { rerender } = renderGroup({ ...props, parts: [running()] });
+    expect(screen.getByRole('button')).toHaveAttribute('aria-expanded', 'false');
+
+    const form = { id: 'form-1', serverName: 'mail-demo', message: 'Archive?' };
+    rerender(
+      <Host>
+        <ToolCallGroup {...props} parts={[running(form)]} />
+      </Host>,
+    );
+    expect(screen.getByRole('button')).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByTestId('inner-0')).toBeInTheDocument();
+  });
+
   it('still expands on user toggle inside a completed phase', () => {
     renderGroup({ ...baseProps, withinActivityPhase: true });
 

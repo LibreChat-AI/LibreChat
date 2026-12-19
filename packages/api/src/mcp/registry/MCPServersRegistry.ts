@@ -302,6 +302,8 @@ export class MCPServersRegistry {
   private readonly allowedDomains?: string[] | null;
   private readonly allowedAddresses?: string[] | null;
   private readonly mcpApps: TMCPAppsPolicy;
+  /** `mcpSettings.elicitation`, read once at startup. */
+  private readonly elicitation: boolean;
   /** Resolves the per-request (tenant-scoped) merged allowlists; falls back to the base above. */
   private readonly allowlistResolver?: MCPAllowlistResolver;
   private readonly readThroughCache: ReadThroughCache<t.ParsedServerConfig | undefined>;
@@ -346,6 +348,7 @@ export class MCPServersRegistry {
     allowedAddresses?: string[] | null,
     allowlistResolver?: MCPAllowlistResolver,
     mcpApps: TMCPAppsPolicy = resolveMCPAppsPolicy(),
+    elicitation = false,
   ) {
     this.dbConfigsRepo = new ServerConfigsDB(mongoose);
     this.cacheConfigsRepo = ServerConfigsCacheFactory.create(APP_CACHE_NAMESPACE, false);
@@ -354,6 +357,7 @@ export class MCPServersRegistry {
     this.allowedAddresses = allowedAddresses;
     this.allowlistResolver = allowlistResolver;
     this.mcpApps = mcpApps;
+    this.elicitation = elicitation;
 
     const ttl = cacheConfig.MCP_REGISTRY_CACHE_TTL;
 
@@ -383,6 +387,7 @@ export class MCPServersRegistry {
     allowedAddresses?: string[] | null,
     allowlistResolver?: MCPAllowlistResolver,
     mcpApps?: TMCPAppsPolicy,
+    elicitation?: boolean,
   ): MCPServersRegistry {
     if (!mongoose) {
       throw new Error(
@@ -401,6 +406,7 @@ export class MCPServersRegistry {
       allowedAddresses,
       allowlistResolver,
       mcpApps,
+      elicitation,
     );
     return MCPServersRegistry.instance;
   }
@@ -531,6 +537,7 @@ export class MCPServersRegistry {
     allowedAddresses?: string[] | null;
     useSSRFProtection: boolean;
     mcpApps: TMCPAppsPolicy;
+    elicitation: boolean;
   }> {
     let allowedDomains = this.allowedDomains;
     let allowedAddresses = this.allowedAddresses;
@@ -556,6 +563,7 @@ export class MCPServersRegistry {
       allowedAddresses,
       useSSRFProtection: true,
       mcpApps,
+      elicitation: this.elicitation,
     };
   }
 

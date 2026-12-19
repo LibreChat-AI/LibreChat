@@ -2,6 +2,7 @@ import { createContext, useCallback, useContext, useMemo, useSyncExternalStore }
 import { useTranslation } from 'react-i18next';
 import { useAtomValue, useSetAtom } from 'jotai';
 import type {
+  Agents,
   AgentDisplay,
   BalanceDisplay,
   EModelEndpoint,
@@ -145,6 +146,8 @@ export type ToolCallChrome = {
   /** Opens a URL in a new tab. Called synchronously inside the sign-in click. */
   openUrl: (url: string) => void;
   logError: (message: string, error?: unknown) => void;
+  /** Sends the answer to a form an MCP server asked for during a call. Without it no form shows. */
+  respondMCPElicitation?: (id: string, response: Agents.MCPElicitationResponse) => Promise<unknown>;
   /** Draws a call's attachments, for a host with a stack of its own. Without it a card draws the
    *  package's `AttachmentGroup`. */
   renderAttachments?: (attachments: TAttachment[]) => ReactNode;

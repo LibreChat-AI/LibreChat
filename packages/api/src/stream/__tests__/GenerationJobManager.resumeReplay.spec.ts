@@ -199,6 +199,36 @@ describe('GenerationJobManager resume replay events', () => {
     });
   });
 
+  test('replays the latest MCP form delta of a tool call', async () => {
+    manager = createInMemoryManager();
+    const streamId = `elicitation-resume-${Date.now()}`;
+    await manager.createJob(streamId, 'user-1', streamId);
+    const formDelta = (elicitation: Agents.MCPElicitation | null) =>
+      ({
+        event: 'on_run_step_delta',
+        data: {
+          id: 'step-tool',
+          delta: {
+            type: 'tool_calls',
+            tool_calls: [{ id: 'call-1', name: 'unlabel_thread', args: '' }],
+            elicitation,
+          },
+        },
+      }) satisfies ServerSentEvent;
+    const shown = formDelta({
+      id: 'form-1',
+      serverName: 'gmail',
+      message: 'Allow?',
+      requestedSchema: { type: 'object', properties: {} },
+    });
+
+    await manager.emitChunk(streamId, shown);
+    expect((await manager.getResumeState(streamId))?.replayEvents).toEqual([shown]);
+
+    await manager.emitChunk(streamId, formDelta(null));
+    expect((await manager.getResumeState(streamId))?.replayEvents).toEqual([formDelta(null)]);
+  });
+
   test('includes OAuth run step and delta replay events in resume state', async () => {
     manager = createInMemoryManager();
     const streamId = `oauth-delta-resume-${Date.now()}`;

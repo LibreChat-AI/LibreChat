@@ -934,6 +934,9 @@ actions:
 #     #   - 'application/pdf'
 #     #   - 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
 #   oauthFailureRetentionMs: 86400000 # how long a failed OAuth reconnection is remembered
+#   # Let servers ask the user to fill in a form during a tool call (MCP form elicitation).
+#   # Disabled by default. Calls with nobody to answer (scheduled runs, MCP Apps) get `cancel`.
+#   elicitation: false
 #   allowedDomains:
 #     - 'host.docker.internal'    # Docker host access (required for Docker setups)
 #     - 'localhost'               # Local development

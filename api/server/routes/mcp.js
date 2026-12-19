@@ -12,6 +12,7 @@ const {
   createMCPOAuthInitiateHandler,
   createMCPOAuthCallbackHandler,
   createMCPOAuthBindHandler,
+  createMCPElicitationHandler,
   getSafeErrorMetadata,
   createSafeUser,
   MCPOAuthHandler,
@@ -620,6 +621,9 @@ router.post(
     reinitMCPServer,
   }),
 );
+
+/** Records a form's answer; after `/:serverName/*` so a server named "elicitation" still routes. */
+router.post('/elicitation/:id', requireJwtAuth, createMCPElicitationHandler({ getFlowManager }));
 
 /**
  * Get connection status for all MCP servers

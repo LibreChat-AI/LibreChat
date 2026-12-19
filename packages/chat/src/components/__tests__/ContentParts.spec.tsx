@@ -2168,6 +2168,40 @@ describe('ContentParts: host slots', () => {
   });
 });
 
+describe('ContentParts: a pending MCP form', () => {
+  const call = (elicitation?: object): TMessageContentParts =>
+    ({
+      type: ContentTypes.TOOL_CALL,
+      [ContentTypes.TOOL_CALL]: {
+        id: 'call-1',
+        name: 'archive_thread_mcp_mail-demo',
+        args: '{}',
+        output: '',
+        progress: 0.1,
+        ...(elicitation && { elicitation }),
+      },
+    }) as unknown as TMessageContentParts;
+  const live = { isLast: true, isSubmitting: true, isLatestMessage: true };
+  const form = {
+    id: 'form-1',
+    serverName: 'mail-demo',
+    message: 'Archive?',
+    requestedSchema: { type: 'object', properties: {} },
+  };
+
+  it('keeps the running call out of the live fold until the form is answered', () => {
+    const { rerender } = render(<ContentParts {...baseProps} {...live} content={[call()]} />);
+    expect(screen.getByTestId('activity-phase-group')).toBeInTheDocument();
+
+    rerender(<ContentParts {...baseProps} {...live} content={[call(form)]} />);
+    expect(screen.queryByTestId('activity-phase-group')).toBeNull();
+    expect(screen.getByTestId(`real-part-${ContentTypes.TOOL_CALL}`)).toBeInTheDocument();
+
+    rerender(<ContentParts {...baseProps} {...live} content={[call()]} />);
+    expect(screen.getByTestId('activity-phase-group')).toBeInTheDocument();
+  });
+});
+
 describe('ContentParts: settled phases while the tail streams', () => {
   const tool = (id: string, output = 'done'): TMessageContentParts =>
     ({

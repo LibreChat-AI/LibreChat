@@ -278,6 +278,23 @@ export function hasPendingApprovalInPart(part: StoredContentPart): boolean {
   );
 }
 
+/** True while a running tool call, or one nested in a subagent, shows an MCP server's form. */
+export function hasPendingElicitationInPart(part: StoredContentPart): boolean {
+  if (part.type !== ContentTypes.TOOL_CALL) {
+    return false;
+  }
+  const toolCall = part[ContentTypes.TOOL_CALL] as
+    | (NestedToolCall & { progress?: number })
+    | undefined;
+  if (toolCall?.elicitation != null && !toolCall.output && toolCall.progress !== 1) {
+    return true;
+  }
+  return (
+    Array.isArray(toolCall?.subagent_content) &&
+    toolCall.subagent_content.some(hasPendingElicitationInPart)
+  );
+}
+
 /**
  * True while a standard tool call waits on a sign-in. A step the run already
  * closed can never be waiting, whatever its progress says: `ToolCall` hides

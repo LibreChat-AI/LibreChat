@@ -198,6 +198,7 @@ function useAppToolCallChrome(): ToolCallChrome {
       mcpIconUrl: (serverName: string) => mcpIconMap.get(serverName),
       bindMCPOAuth,
       bindActionOAuth,
+      respondMCPElicitation: dataService.respondMCPElicitation,
       openUrl: openInNewTab,
       logError: logToolCallError,
       renderAttachments: (attachments) => getToolCallAttachments()(attachments),

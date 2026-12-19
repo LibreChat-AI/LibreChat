@@ -115,6 +115,8 @@ export function applyToolCallDelta(
   let next: TMessage = { ...message };
   for (const toolCallDelta of delta.delta.tool_calls) {
     const id = toolCallDelta.id || toolCallId;
+    // A late delta, such as a retired form, must not reopen a settled call and drop its output.
+    if (isSettledToolCall(next, index, id)) continue;
     const contentPart: Agents.MessageContentComplex = {
       type: ContentTypes.TOOL_CALL,
       tool_call: {
@@ -128,6 +130,10 @@ export function applyToolCallDelta(
     if (delta.delta.auth != null) {
       contentPart.tool_call.auth = delta.delta.auth;
       contentPart.tool_call.expires_at = delta.delta.expires_at;
+    }
+    if ('elicitation' in delta.delta) {
+      // An explicit `null` retires the form; omitting the key leaves it alone.
+      contentPart.tool_call.elicitation = delta.delta.elicitation ?? undefined;
     }
     next = updateContent(next, index, contentPart, false, metadata);
   }

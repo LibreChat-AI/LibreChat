@@ -107,6 +107,7 @@ export class MCPConnectionFactory {
   protected readonly capabilityProfile: t.BasicConnectionOptions['capabilityProfile'];
   protected readonly cycles: t.BasicConnectionOptions['cycles'];
   protected readonly operationLimits: t.BasicConnectionOptions['operationLimits'];
+  protected readonly elicitation: t.BasicConnectionOptions['elicitation'];
 
   // OAuth-related properties (only set when useOAuth is true)
   protected readonly userId?: string;
@@ -710,6 +711,7 @@ export class MCPConnectionFactory {
     this.capabilityProfile = basic.capabilityProfile;
     this.cycles = basic.cycles;
     this.operationLimits = basic.operationLimits;
+    this.elicitation = basic.elicitation;
     this.connectionTimeout = options?.connectionTimeout;
     this.deadlineMs = options?.deadlineMs;
     this.onOAuthCredentialsChanged = options?.onOAuthCredentialsChanged;
@@ -856,6 +858,7 @@ export class MCPConnectionFactory {
       ...(this.cycles && { cycles: this.cycles }),
       ...(this.capabilityProfile && { capabilityProfile: this.capabilityProfile }),
       ...(this.operationLimits && { operationLimits: this.operationLimits }),
+      ...(this.elicitation && { elicitation: true }),
       ...(this.directBearerRecoveryEnabled && {
         directBearerRecoveryEnabled: true,
       }),
