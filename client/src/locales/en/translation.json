@@ -5997,11 +5997,17 @@
   "com_marketplace_version": "Version",
   "com_marketplace_view_listing": "View listing",
   "com_ui_slack_edit_app": "Edit app",
+  "com_ui_slack_edit_app_named": "Edit app: {{0}}",
   "com_ui_slack_apps_urls": "Connection URLs",
   "com_ui_slack_apps_credentials": "Credentials",
   "com_ui_slack_apps_redirect": "OAuth redirect URL",
   "com_ui_slack_apps_events": "Events URL",
   "com_ui_slack_apps_interactions": "Interactivity URL",
   "com_ui_slack_apps_copy_setting": "Copy {{0}}",
-  "com_ui_slack_apps_secret_keep": "Leave a secret blank to keep the current value."
+  "com_ui_slack_apps_secret_keep": "Leave a secret blank to keep the current value.",
+  "com_ui_slack_apps_remove": "Remove app",
+  "com_ui_slack_apps_remove_title": "Remove Slack app?",
+  "com_ui_slack_apps_confirm_remove": "Removes the saved credentials. The app stays in Slack.",
+  "com_ui_slack_apps_remove_error": "Could not remove the Slack app. Try again.",
+  "com_ui_slack_apps_remove_in_use": "A workspace still uses this app. Disconnect it first."
 }

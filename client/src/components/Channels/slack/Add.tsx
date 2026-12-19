@@ -41,11 +41,17 @@ const empty: ConfigureSlackApp = {
 export default function Add({
   principalKey,
   busy,
+  used,
   onInstall,
+  onEditApp,
 }: {
   principalKey: string;
   busy: boolean;
+  /** Apps a listed workspace uses; those are edited from their workspace. */
+  used: Set<string>;
   onInstall: (appId: string) => void;
+  /** Opens Edit app for a saved app no workspace uses, so it can be rotated or removed. */
+  onEditApp: (appId: string) => void;
 }) {
   const localize = useLocalize();
   const id = useId();
@@ -120,9 +126,26 @@ export default function Add({
                 >
                   <SlackIcon />
                 </span>
-                <p className="text-text-primary min-w-0 flex-1 truncate text-sm font-medium">
-                  {app.name || app.appId}
-                </p>
+                {used.has(app.appId) ? (
+                  <p className="text-text-primary min-w-0 flex-1 truncate text-sm font-medium">
+                    {app.name || app.appId}
+                  </p>
+                ) : (
+                  <div className="min-w-0 flex-1">
+                    <Button
+                      type="button"
+                      variant="inline-link"
+                      className="max-w-full justify-start"
+                      disabled={disabled}
+                      aria-label={localize('com_ui_slack_edit_app_named', {
+                        0: app.name || app.appId,
+                      })}
+                      onClick={() => onEditApp(app.appId)}
+                    >
+                      <span className="truncate text-sm font-medium">{app.name || app.appId}</span>
+                    </Button>
+                  </div>
+                )}
                 <Button
                   type="button"
                   size="sm"

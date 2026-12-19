@@ -25,7 +25,14 @@ type View =
   | { kind: 'list' }
   | { kind: 'workspace'; id: string }
   | { kind: 'add' }
-  | { kind: 'app'; id: string; appId: string };
+  /** Edit app, opened from a workspace (`id`) or from Add workspace for an app with none. */
+  | { kind: 'app'; appId: string; id?: string };
+
+/** The view the back button returns to: Edit app goes back to where it was opened. */
+function previous(view: View): View {
+  if (view.kind !== 'app') return { kind: 'list' };
+  return view.id ? { kind: 'workspace', id: view.id } : { kind: 'add' };
+}
 
 /** Whether a workspace needs an administrator: disconnected, or short of a permission. */
 export function needsAttention(workspace: SlackWorkspace): boolean {
@@ -73,7 +80,7 @@ export default function Manage({
   const first = status.data?.pages[0];
   const workspaces = status.data?.pages.flatMap((page) => page.workspaces) ?? [];
   const current =
-    view.kind === 'workspace' || view.kind === 'app'
+    view.kind === 'workspace' || (view.kind === 'app' && view.id)
       ? workspaces.find((workspace) => workspace.workspaceId === view.id)
       : undefined;
   const go = (next: View) => {
@@ -106,9 +113,7 @@ export default function Manage({
               size="icon-sm"
               aria-label={localize('com_ui_back')}
               disabled={busy}
-              onClick={() =>
-                go(view.kind === 'app' ? { kind: 'workspace', id: view.id } : { kind: 'list' })
-              }
+              onClick={() => go(previous(view))}
             >
               <ChevronLeft className="size-4" aria-hidden="true" />
             </Button>
@@ -135,17 +140,24 @@ export default function Manage({
               onEditApp={() => go({ kind: 'app', id: current.workspaceId, appId: current.appId })}
             />
           )}
-          {view.kind === 'app' && current && (
-            <App appId={view.appId} principalKey={principalKey} busy={busy} />
+          {view.kind === 'app' && (view.id == null || current) && (
+            <App
+              appId={view.appId}
+              principalKey={principalKey}
+              busy={busy}
+              onRemoved={() => go({ kind: 'list' })}
+            />
           )}
           {view.kind === 'add' && first && (
             <Add
               principalKey={principalKey}
               busy={busy}
+              used={new Set(workspaces.map((workspace) => workspace.appId))}
               onInstall={(appId) => onInstall(undefined, appId)}
+              onEditApp={(appId) => go({ kind: 'app', appId })}
             />
           )}
-          {(view.kind === 'list' || (view.kind !== 'add' && !current)) && (
+          {(view.kind === 'list' || (view.kind !== 'add' && view.id != null && !current)) && (
             <div className="flex flex-col gap-3">
               {showLink && first?.configured && <LinkAccount provider="slack" />}
               {status.isLoading && <Loading />}

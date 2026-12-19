@@ -11,7 +11,14 @@ import {
   Button,
   Spinner,
   SecretInput,
+  AlertDialog,
   labelVariants,
+  AlertDialogTitle,
+  AlertDialogHeader,
+  AlertDialogFooter,
+  AlertDialogCancel,
+  AlertDialogContent,
+  AlertDialogDescription,
 } from '@librechat/client';
 import type { ConfigureSlackApp, SlackAppRegistration } from 'librechat-data-provider';
 import { useAuthContext, useCopyToClipboard, useLocalize } from '~/hooks';
@@ -51,10 +58,13 @@ export default function App({
   appId,
   principalKey,
   busy,
+  onRemoved,
 }: {
   appId: string;
   principalKey: string;
   busy: boolean;
+  /** The app is gone, so the view it was opened from may be too. */
+  onRemoved: () => void;
 }) {
   const localize = useLocalize();
   const id = useId();
@@ -63,6 +73,9 @@ export default function App({
   const [form, setForm] = useState<Secrets | null>(null);
   /** Credentials travel through a ref so React Query's mutation cache never holds the secrets. */
   const submission = useRef<ConfigureSlackApp | null>(null);
+  /** The app as it was when Remove app opened, so its revision fences the call. */
+  const [confirm, setConfirm] = useState<SlackAppRegistration | null>(null);
+  const removeRef = useRef<HTMLButtonElement | null>(null);
   const apps = useInfiniteQuery(
     [QueryKeys.slackApps, principalKey],
     ({ pageParam }: { pageParam?: string }) => dataService.getSlackApps(pageParam),
@@ -97,6 +110,20 @@ export default function App({
     onSettled: () => client.invalidateQueries([QueryKeys.slackApps, principalKey]),
   });
 
+  const remove = useMutation({
+    mutationKey: [MutationKeys.slackApps, principalKey, 'remove'],
+    mutationFn: (target: SlackAppRegistration) =>
+      dataService.removeSlackApp(target.appId, target.revision),
+    onSuccess: async () => {
+      setConfirm(null);
+      await Promise.all([
+        client.invalidateQueries([QueryKeys.slackApps, principalKey]),
+        client.invalidateQueries([QueryKeys.slackWorkspaces, principalKey]),
+      ]);
+      onRemoved();
+    },
+  });
+
   if (!app && !failed && (apps.isInitialLoading || hasNextPage)) return <Loading />;
   if (!app) {
     return (
@@ -117,7 +144,7 @@ export default function App({
   const dirty =
     form != null &&
     (values.clientId !== app.clientId || values.clientSecret !== '' || values.signingSecret !== '');
-  const disabled = busy || save.isLoading;
+  const disabled = busy || save.isLoading || remove.isLoading;
   const suffix = `/${encodeURIComponent(user?.tenantId || '_')}/${encodeURIComponent(app.appId)}`;
 
   return (
@@ -209,17 +236,83 @@ export default function App({
               <ExternalLink className="size-3.5" aria-hidden="true" />
             </a>
           </Button>
-          <Button
-            type="submit"
-            variant="submit"
-            disabled={disabled || !dirty || needsSecret}
-            aria-busy={save.isLoading}
-          >
-            {save.isLoading && <Spinner className="size-4" aria-hidden="true" />}
-            {localize('com_ui_save')}
-          </Button>
+          <div className="flex items-center gap-2">
+            <Button
+              ref={removeRef}
+              type="button"
+              variant="outline"
+              disabled={disabled}
+              onClick={() => {
+                remove.reset();
+                setConfirm(app);
+              }}
+            >
+              {localize('com_ui_slack_apps_remove')}
+            </Button>
+            <Button
+              type="submit"
+              variant="submit"
+              disabled={disabled || !dirty || needsSecret}
+              aria-busy={save.isLoading}
+            >
+              {save.isLoading && <Spinner className="size-4" aria-hidden="true" />}
+              {localize('com_ui_save')}
+            </Button>
+          </div>
         </div>
       </form>
+      <AlertDialog
+        open={confirm !== null}
+        onOpenChange={(next) => {
+          if (!next && !remove.isLoading) setConfirm(null);
+        }}
+      >
+        <AlertDialogContent
+          className="w-11/12 max-w-md"
+          onCloseAutoFocus={(event) => {
+            if (removeRef.current?.isConnected) {
+              event.preventDefault();
+              removeRef.current.focus();
+            }
+          }}
+        >
+          <AlertDialogHeader>
+            <AlertDialogTitle>{localize('com_ui_slack_apps_remove_title')}</AlertDialogTitle>
+            <AlertDialogDescription asChild>
+              <div className="space-y-1 text-sm">
+                <p className="text-text-primary font-medium">{confirm?.name || confirm?.appId}</p>
+                <p className="text-text-secondary">
+                  {localize('com_ui_slack_apps_confirm_remove')}
+                </p>
+              </div>
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          {remove.isError && (
+            <Alert variant="error">
+              {localize(channelErrorLabel(remove.error, 'com_ui_slack_apps_remove_error'))}
+            </Alert>
+          )}
+          <AlertDialogFooter>
+            <AlertDialogCancel asChild className="mt-0">
+              <Button type="button" variant="outline" disabled={remove.isLoading}>
+                {localize('com_ui_cancel')}
+              </Button>
+            </AlertDialogCancel>
+            <Button
+              type="button"
+              variant="destructive"
+              disabled={busy || remove.isLoading || confirm === null}
+              aria-busy={remove.isLoading}
+              onClick={() => {
+                if (confirm) remove.mutate(confirm);
+              }}
+            >
+              {remove.isLoading && <Spinner className="size-4" aria-hidden="true" />}
+              {localize('com_ui_slack_apps_remove')}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
     </div>
   );
 }
