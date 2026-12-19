@@ -653,7 +653,7 @@ export function createChannelIdentityService(deps: ChannelIdentityDependencies) 
       return {
         ok: true,
         value: {
-          identity: active.identity,
+          identity,
           linkId,
           revision: active.revision,
           ...(active.scope ? { scope: active.scope } : {}),
