@@ -33,6 +33,10 @@ export interface ChannelRunRecord
     generationCreatedAt?: number;
     deliveryKey?: string;
     enqueueAttemptedAt?: number;
+    /** Pinned hydrated Slack thread context for deterministic Responses replay across retries. */
+    threadContext?: string;
+    /** Pinned Slack Assistant viewed channel metadata cue (never channel message content). */
+    viewedChannelId?: string;
   };
   errorCode?: string;
   deliveredAt?: number;
@@ -47,6 +51,10 @@ export interface ChannelLaneRecord {
   activeRunId?: string;
   conversationId?: string;
   responseId?: string;
+  /** Latest Slack message key covered by this actor lane's completed runs. */
+  lastExternalMessageKey?: string;
+  /** Most recent Slack Assistant viewed channel cue surfaced in this actor lane. */
+  lastViewedChannelId?: string;
   stopObservation?: {
     scopeId: string;
     eventAt: number;
@@ -202,6 +210,8 @@ export function createChannelLaneModel(
       activeRunId: String,
       conversationId: String,
       responseId: String,
+      lastExternalMessageKey: String,
+      lastViewedChannelId: String,
       stopObservation: {
         type: new Schema(
           {

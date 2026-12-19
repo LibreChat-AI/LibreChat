@@ -7,6 +7,7 @@ import {
   responseReviewDecisionSchema,
   CHANNEL_DELIVERY_PARTS_HARD_MAX,
   CHANNEL_DELIVERY_TEXT_MAX_CHARS,
+  CHANNEL_THREAD_CONTEXT_MAX_CHARS,
   CHANNEL_DELIVERY_PRESENTATION_MAX_BYTES,
 } from 'librechat-data-provider';
 import type {
@@ -25,6 +26,7 @@ import type {
   ChannelRunRecord,
   ChannelRunStorage,
   ResponseOwner,
+  SlackAssistantContextStorage,
 } from '@librechat/data-schemas';
 import type { Request, Response, RequestHandler } from 'express';
 import type { ResponseDecisionSubmission } from '~/agents/responses/decision';
@@ -62,6 +64,8 @@ export interface ChannelRunDependencies {
   artifacts?: ReturnType<typeof createChannelArtifactService>;
   /** Optional final metadata only; the caller checks live authority on both sides. */
   summarize?: (run: ChannelRunRecord, snapshot: ChannelRunSnapshot) => Promise<ChannelRunSummary>;
+  /** Optional Slack Assistant split-view context store for safe channel-ID metadata cues. */
+  assistantContext?: SlackAssistantContextStorage;
 }
 
 const id = z
@@ -82,6 +86,12 @@ const admissionSchema = z
   })
   .strict();
 const fenceBody = z.object({ fence: fenceSchema }).strict();
+const prepareResponseBody = z
+  .object({
+    fence: fenceSchema,
+    threadContext: z.string().min(1).max(CHANNEL_THREAD_CONTEXT_MAX_CHARS).optional(),
+  })
+  .strict();
 /** Fixed wire safety bound, not a provider's rendering limit. Content remains opaque to Agents. */
 const presentationSchema = z
   .object({
@@ -260,7 +270,25 @@ export function channelRunView(run: ChannelRunRecord): ChannelRunView {
         !run.plan?.parts.find((part) => part.operationId === receipt.operationId)?.traceUrl,
     ),
     cancellationRequested: run.cancellationRequested,
+    ...(run.previousExternalMessageKey
+      ? { previousExternalMessageKey: run.previousExternalMessageKey }
+      : {}),
   };
+}
+
+/** Deterministic prompt assembly from pinned run context and the user's admitted message. */
+function buildChannelResponseInput(run: ChannelRunRecord): string {
+  const prefixes: string[] = [];
+  if (run.execution?.viewedChannelId) {
+    prefixes.push(
+      `[Slack Assistant context: the user currently has Slack channel ${run.execution.viewedChannelId} open beside this thread. Channel messages are not attached automatically.]`,
+    );
+  }
+  if (run.execution?.threadContext) {
+    prefixes.push(run.execution.threadContext);
+  }
+  if (!prefixes.length) return run.admission.input;
+  return `${prefixes.join('\n\n')}\n\n${run.admission.input}`;
 }
 
 export type ChannelRunHandlers = Record<
@@ -721,10 +749,52 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
       res.status(204).end();
     }),
     prepareResponse: guarded(async (req, res, channel) => {
-      const parsed = fenceBody.safeParse(req.body);
+      const parsed = prepareResponseBody.safeParse(req.body);
       const binding = await bound(req, res, channel, parsed.success ? parsed.data.fence : null);
-      if (!binding) return;
-      let run = await deps.storage.prepareExecution(channel.tenantId ?? '_', binding.fence, now());
+      if (!binding || !parsed.success) return;
+      let viewedChannelId: string | undefined;
+      if (
+        !binding.run.execution &&
+        binding.run.admission.externalChannelId.startsWith('D') &&
+        deps.assistantContext
+      ) {
+        try {
+          const contextRecord = await deps.assistantContext.read(
+            {
+              tenantId: channel.tenantId ?? '_',
+              channelId: channel.channelId,
+              teamId: binding.run.admission.actor.teamId,
+              externalUserId: binding.run.admission.actor.externalUserId,
+              externalThreadKey: binding.run.admission.externalThreadKey,
+            },
+            now(),
+          );
+          if (
+            contextRecord &&
+            contextRecord.userId === binding.run.principal.userId &&
+            contextRecord.viewedChannelId &&
+            (!contextRecord.viewedTeamId ||
+              contextRecord.viewedTeamId === binding.run.admission.actor.teamId)
+          ) {
+            viewedChannelId = contextRecord.viewedChannelId;
+          }
+        } catch {
+          // Optional split-view metadata must not block a user run.
+        }
+      }
+      const executionContext =
+        parsed.data.threadContext || viewedChannelId
+          ? {
+              ...(parsed.data.threadContext ? { threadContext: parsed.data.threadContext } : {}),
+              ...(viewedChannelId ? { viewedChannelId } : {}),
+            }
+          : undefined;
+      let run = await deps.storage.prepareExecution(
+        channel.tenantId ?? '_',
+        binding.fence,
+        now(),
+        executionContext,
+      );
       if (!run.execution || run.execution.deliveryKey || run.execution.enqueueAttemptedAt) {
         res.status(409).json({ error: 'execution_protocol_conflict' });
         return;
@@ -767,7 +837,7 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         responseId: run.execution!.responseId,
         request: {
           model: run.agentId,
-          input: run.admission.input,
+          input: buildChannelResponseInput(run),
           background: true,
           store: true,
           ...(run.execution!.parentMessageId === '00000000-0000-0000-0000-000000000000'

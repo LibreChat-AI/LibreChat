@@ -123,6 +123,7 @@ export type {
 export type { AgentKeyRunIdentity, AgentKeyRunEnd, AgentKeyRunMethods } from './agentKeyRun';
 export type {
   ChannelRunStorage,
+  ChannelExecutionContext,
   ChannelRunEnrollment,
   ChannelLaneScope,
   ChannelRunRecord,

@@ -46,6 +46,11 @@ export type { ChannelRunRecord, ChannelLaneRecord } from '~/models/channelRun';
 export type { ChannelLaneScope, ChannelRunEnrollment } from './channelProtocol';
 export { ChannelRunConflict } from './channelProtocol';
 
+export interface ChannelExecutionContext {
+  threadContext?: string;
+  viewedChannelId?: string;
+}
+
 export interface ChannelRunStorage {
   listPendingMetadata(
     cursor: string | undefined,
@@ -91,6 +96,7 @@ export interface ChannelRunStorage {
     tenantId: string,
     fence: ChannelRunFence,
     now: number,
+    context?: ChannelExecutionContext,
   ): Promise<ChannelRunRecord>;
   bindResponse(
     tenantId: string,
@@ -247,6 +253,41 @@ function unchanged(run: ChannelRunRecord, fields: readonly (typeof decided)[numb
       })),
     },
   };
+}
+
+const SLACK_MESSAGE_TS_RE = /^(\d{1,10})\.(\d{1,6})$/;
+
+function slackKeyTimestamp(channelId: string, key?: string): [number, number] | null {
+  if (!key || !key.startsWith(`${channelId}:`)) return null;
+  const match = SLACK_MESSAGE_TS_RE.exec(key.slice(channelId.length + 1));
+  if (!match) return null;
+  return [Number(match[1]), Number(match[2].padEnd(6, '0'))];
+}
+
+function isNewerTimestamp(a: [number, number], b: [number, number] | null): boolean {
+  if (!b) return true;
+  return a[0] !== b[0] ? a[0] > b[0] : a[1] > b[1];
+}
+
+/** Picks the newest Slack message key in the run's channel covered by this completed turn. */
+function latestLaneMessageKey(run: ChannelRunRecord): string | undefined {
+  const channelId = run.admission.externalChannelId;
+  const candidates: Array<string | undefined> = [run.admission.externalMessageKey];
+  if (run.preview?.outcome === 'confirmed') candidates.push(run.preview.externalMessageKey);
+  for (const receipt of run.receipts) {
+    if (receipt.outcome === 'confirmed' && receipt.externalMessageKey)
+      candidates.push(receipt.externalMessageKey);
+  }
+  let best: string | undefined;
+  let bestTs: [number, number] | null = null;
+  for (const candidate of candidates) {
+    const ts = slackKeyTimestamp(channelId, candidate);
+    if (ts && isNewerTimestamp(ts, bestTs)) {
+      bestTs = ts;
+      best = candidate;
+    }
+  }
+  return best ?? run.admission.externalMessageKey;
 }
 
 function authorityLost(run: ChannelRunRecord): Partial<ChannelRunRecord> {
@@ -699,6 +740,7 @@ export function createChannelRunStorage(
         .read('primary')
         .lean();
       const holders = new Map<string, string | null>();
+      const laneLastMessages = new Map<string, string | undefined>();
       /** The run that the lane names, '' for a free lane and null for a lane that is gone. */
       const holder = async (laneId: string): Promise<string | null> => {
         const known = holders.get(laneId);
@@ -711,6 +753,7 @@ export function createChannelRunStorage(
           runId = '';
         }
         holders.set(laneId, runId);
+        laneLastMessages.set(laneId, lane?.lastExternalMessageKey);
         return runId;
       };
       /** A started run finishes first, also when a message with a lower number arrives late.
@@ -776,9 +819,14 @@ export function createChannelRunStorage(
             { returnDocument: 'after' },
           )
           .lean();
-        if (claimed) return claimed;
+        if (claimed) {
+          const previousExternalMessageKey =
+            claimed.state === 'queued' ? laneLastMessages.get(laneId) : undefined;
+          return previousExternalMessageKey ? { ...claimed, previousExternalMessageKey } : claimed;
+        }
         // Another worker has the run, or it ended after the list was read.
         holders.delete(laneId);
+        laneLastMessages.delete(laneId);
         if (!(await isActive(tenantId, runId))) await releaseLane(tenantId, laneId, runId);
       }
       return null;
@@ -814,7 +862,7 @@ export function createChannelRunStorage(
     async read(tenantId, channelId, runId) {
       return runs().findOne({ tenantId, channelId, runId }).lean();
     },
-    async prepareExecution(tenantId, fence, now) {
+    async prepareExecution(tenantId, fence, now, context) {
       return mutate(tenantId, fence, now, async (run) => {
         if (run.execution) return {};
         if (run.state !== 'queued') throw new ChannelRunConflict('invalid_transition');
@@ -823,12 +871,20 @@ export function createChannelRunStorage(
           .read('primary')
           .lean();
         if (!lane) throw new ChannelRunConflict('stale_fence');
+        const viewedChannelId =
+          context?.viewedChannelId &&
+          context.viewedChannelId !== run.admission.externalChannelId &&
+          context.viewedChannelId !== lane.lastViewedChannelId
+            ? context.viewedChannelId
+            : undefined;
         return {
           state: 'executing',
           execution: {
             requestId: run.runId,
             conversationId: lane.conversationId ?? randomUUID(),
             parentMessageId: lane.responseId ?? '00000000-0000-0000-0000-000000000000',
+            ...(context?.threadContext ? { threadContext: context.threadContext } : {}),
+            ...(viewedChannelId ? { viewedChannelId } : {}),
           },
         };
       });
@@ -1211,9 +1267,12 @@ export function createChannelRunStorage(
         const { laneId, runId, execution } = run;
         const state = deliveryDisposition(run, CHANNEL_DELIVERY_PARTS_HARD_MAX);
         const moves = state === 'delivered' || (state === 'cancelled' && (await leftReply(run)));
+        const lastExternalMessageKey = latestLaneMessageKey(run);
         const cursor = {
           conversationId: execution?.conversationId,
           responseId: execution?.responseId,
+          ...(lastExternalMessageKey ? { lastExternalMessageKey } : {}),
+          ...(execution?.viewedChannelId ? { lastViewedChannelId: execution.viewedChannelId } : {}),
         };
         // The lane first: until the run has ended it still holds back its successors, and after
         // the lease expires it is claimed and committed again. Its receipts are all settled.
