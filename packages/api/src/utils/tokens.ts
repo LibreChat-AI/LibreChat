@@ -101,6 +101,10 @@ const mistralModels = {
   'mistral-medium-3': 131000,
   'mistral-medium-3.5': 262144,
   'mistral-medium-3-5': 262144,
+  'mistral-5-flash': 1000000,
+  'mistral-5-0-flash': 1000000,
+  'mistral-5-nano': 1000000,
+  'mistral-5-0-nano': 1000000,
   'ministral-8b-2512': 262144,
   'ministral-14b-2512': 262144,
 };
