@@ -7,8 +7,8 @@ import {
 
 describe('channelLink workspace identity helpers', () => {
   it('formats and detects workspace identity channel anchors', () => {
-    expect(workspaceIdentityChannelId('T04ABC')).toBe('workspace:T04ABC');
-    expect(isWorkspaceIdentityChannelId('workspace:T04ABC')).toBe(true);
+    expect(workspaceIdentityChannelId('T04ABC', 'A01APP')).toBe('workspace:A01APP:T04ABC');
+    expect(isWorkspaceIdentityChannelId('workspace:A01APP:T04ABC')).toBe(true);
     expect(isWorkspaceIdentityChannelId('chan-123')).toBe(false);
   });
 

@@ -36,7 +36,7 @@ export interface ChannelIdentityRecord {
   identity: ChannelExternalIdentity;
   linkId: string;
   revision: string;
-  /** Workspace-scoped Slack identities apply across all authorized channels in `(tenantId, teamId)`. */
+  /** Workspace-scoped Slack identities apply across all authorized channels in `(tenantId, appId, teamId)`. */
   scope?: ChannelIdentityScope;
   /** Originating AgentChannel ID for workspace-scoped link callbacks and routing. */
   originChannelId?: string;
@@ -80,6 +80,7 @@ export function createChannelIdentityModel(
       applicationId: String,
       guildId: String,
       teamId: { type: String, required: true },
+      appId: String,
       externalUserId: { type: String, required: true },
       agentId: { type: String, required: true },
     },
@@ -163,7 +164,7 @@ export function createChannelIdentityModel(
     { unique: true },
   );
   schema.index(
-    { tenantId: 1, 'identity.teamId': 1, 'identity.externalUserId': 1 },
+    { tenantId: 1, 'identity.teamId': 1, 'identity.appId': 1, 'identity.externalUserId': 1 },
     {
       unique: true,
       name: SLACK_WORKSPACE_IDENTITY_INDEX,

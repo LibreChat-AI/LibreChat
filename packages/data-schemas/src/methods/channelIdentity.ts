@@ -25,18 +25,32 @@ const MAX_WORKSPACE_IDENTITY_ROWS = 100;
 export interface ChannelIdentityStorage {
   readChannelIdentity(identity: ChannelExternalIdentity): Promise<ChannelIdentityRecord | null>;
   /**
-   * Resolves the workspace-scoped Slack identity for `(tenantId, teamId, externalUserId)`.
-   * Falls back to live legacy per-channel rows on unmigrated databases and fails closed
-   * (`kind: 'conflict'`) if multiple distinct LibreChat `userId`s hold active links.
+   * Resolves the workspace-scoped Slack identity for `(tenantId, teamId, appId, externalUserId)`.
+   * Falls back to live legacy per-channel rows for the same Slack app on unmigrated databases
+   * (preferring `preferredChannelId` when valid so existing run bindings stay intact) and fails
+   * closed (`kind: 'conflict'`) if multiple distinct LibreChat `userId`s hold active links.
    */
   readWorkspaceIdentity(
     tenantId: string,
     teamId: string,
+    appId: string,
     externalUserId: string,
     now: number,
+    preferredChannelId?: string,
   ): Promise<WorkspaceIdentityLookup>;
-  /** Whether at least one active Slack channel exists in `(tenantId, teamId)` for this user. */
-  hasActiveSlackTeamChannel(tenantId: string, teamId: string, userId?: string): Promise<boolean>;
+  /** Whether at least one active Slack channel exists in `(tenantId, teamId, appId)` for this user. */
+  hasActiveSlackTeamChannel(
+    tenantId: string,
+    teamId: string,
+    appId: string,
+    userId?: string,
+  ): Promise<boolean>;
+  /** Resolves the Slack app ID for an active shared workspace installation. */
+  readSlackWorkspaceAppId(
+    tenantId: string,
+    workspaceId: string,
+    teamId: string,
+  ): Promise<string | null>;
   readChannelTicket(tenantId: string, ticketHash: string): Promise<ChannelIdentityRecord | null>;
   readChannelLink(tenantId: string, linkId: string): Promise<ChannelIdentityRecord | null>;
   listChannelLinks(tenantId: string, userId: string): Promise<ChannelIdentityRecord[]>;
@@ -86,10 +100,11 @@ export interface ChannelIdentityStorage {
   }): Promise<ChannelIdentityPendingPrompt | null>;
   /** Clears any held first prompt and its metadata after replay, expiry, or rejection. */
   clearChannelPendingPrompt(tenantId: string, linkId: string, attempt?: string): Promise<void>;
-  /** Removes superseded legacy per-channel rows after a workspace-scoped link is confirmed. */
+  /** Removes superseded legacy per-channel rows for the same Slack app after a workspace link is confirmed. */
   retireLegacyChannelIdentitiesForWorkspaceActor(
     tenantId: string,
     teamId: string,
+    appId: string,
     externalUserId: string,
     keepLinkId: string,
   ): Promise<number>;
@@ -145,8 +160,9 @@ export function createChannelIdentityStorage(
         .select('+ticketHash +slackReply')
         .lean();
     },
-    async readWorkspaceIdentity(tenantId, teamId, externalUserId, now) {
+    async readWorkspaceIdentity(tenantId, teamId, appId, externalUserId, now, preferredChannelId) {
       assertChannelTenant(tenantId);
+      if (!appId) return { kind: 'none' };
       await ensureIndexes();
       const rows = await model()
         .find({
@@ -162,34 +178,9 @@ export function createChannelIdentityStorage(
       if (rows.length > MAX_WORKSPACE_IDENTITY_ROWS) return { kind: 'conflict' };
       if (!rows.length) return { kind: 'none' };
 
-      const activeUserIds = new Set<string>();
-      for (const row of rows) {
-        if (row.state === 'active' && row.expiresAtMs > now && row.userId) {
-          activeUserIds.add(row.userId);
-        }
-      }
-
-      const workspaceRow = rows.find((row) => row.scope === 'workspace');
-      if (workspaceRow) {
-        const hasLegacyConflict =
-          activeUserIds.size > 1 ||
-          (workspaceRow.state === 'active' &&
-            workspaceRow.userId != null &&
-            rows.some(
-              (row) =>
-                row.scope !== 'workspace' &&
-                row.state === 'active' &&
-                row.expiresAtMs > now &&
-                row.userId != null &&
-                row.userId !== workspaceRow.userId,
-            ));
-        return hasLegacyConflict
-          ? { kind: 'workspace', record: workspaceRow, hasLegacyConflict: true }
-          : { kind: 'workspace', record: workspaceRow };
-      }
-
-      if (activeUserIds.size > 1) return { kind: 'conflict' };
-
+      const workspaceRow = rows.find(
+        (row) => row.scope === 'workspace' && row.identity.appId === appId,
+      );
       const activeLegacy = rows.filter(
         (row) =>
           row.scope !== 'workspace' &&
@@ -197,14 +188,50 @@ export function createChannelIdentityStorage(
           row.expiresAtMs > now &&
           row.userId,
       );
-      if (activeLegacy.length > 0) {
-        const validity = await Promise.all(
-          activeLegacy.map((row) => isLegacyOriginChannelValid(mongoose, tenantId, row)),
+      const activeValidity = activeLegacy.length
+        ? await Promise.all(
+            activeLegacy.map((row) => isLegacyOriginChannelValid(mongoose, tenantId, row, appId)),
+          )
+        : [];
+      const validActiveLegacy = activeLegacy.filter((_, index) => activeValidity[index]);
+
+      const activeUserIds = new Set<string>();
+      if (
+        workspaceRow &&
+        workspaceRow.state === 'active' &&
+        workspaceRow.expiresAtMs > now &&
+        workspaceRow.userId
+      ) {
+        activeUserIds.add(workspaceRow.userId);
+      }
+      for (const row of validActiveLegacy) {
+        if (row.userId) activeUserIds.add(row.userId);
+      }
+
+      if (workspaceRow) {
+        const hasLegacyConflict =
+          activeUserIds.size > 1 ||
+          (workspaceRow.state === 'active' &&
+            workspaceRow.userId != null &&
+            validActiveLegacy.some((row) => row.userId !== workspaceRow.userId));
+        return hasLegacyConflict
+          ? { kind: 'workspace', record: workspaceRow, hasLegacyConflict: true }
+          : { kind: 'workspace', record: workspaceRow };
+      }
+
+      if (activeUserIds.size > 1) return { kind: 'conflict' };
+
+      if (validActiveLegacy.length > 0) {
+        if (preferredChannelId) {
+          const preferred = validActiveLegacy.find(
+            (row) => row.identity.channelId === preferredChannelId,
+          );
+          if (preferred) return { kind: 'legacy', record: preferred };
+        }
+        validActiveLegacy.sort(
+          (a, b) => b.expiresAtMs - a.expiresAtMs || a.linkId.localeCompare(b.linkId),
         );
-        const valid = activeLegacy.filter((_, index) => validity[index]);
-        if (!valid.length) return { kind: 'none' };
-        valid.sort((a, b) => b.expiresAtMs - a.expiresAtMs || a.linkId.localeCompare(b.linkId));
-        return { kind: 'legacy', record: valid[0] };
+        return { kind: 'legacy', record: validActiveLegacy[0] };
       }
 
       const acceptedLegacy = rows.filter(
@@ -215,13 +242,17 @@ export function createChannelIdentityStorage(
           row.userId,
       );
       if (acceptedLegacy.length > 0) {
-        const acceptedUserIds = new Set(acceptedLegacy.map((row) => row.userId));
-        if (acceptedUserIds.size > 1) return { kind: 'conflict' };
         const validity = await Promise.all(
-          acceptedLegacy.map((row) => isLegacyOriginChannelValid(mongoose, tenantId, row)),
+          acceptedLegacy.map((row) => isLegacyOriginChannelValid(mongoose, tenantId, row, appId)),
         );
         const valid = acceptedLegacy.filter((_, index) => validity[index]);
         if (!valid.length) return { kind: 'none' };
+        const acceptedUserIds = new Set(valid.map((row) => row.userId));
+        if (acceptedUserIds.size > 1) return { kind: 'conflict' };
+        if (preferredChannelId) {
+          const preferred = valid.find((row) => row.identity.channelId === preferredChannelId);
+          if (preferred) return { kind: 'legacy', record: preferred };
+        }
         valid.sort(
           (a, b) => b.ticketExpiresAtMs - a.ticketExpiresAtMs || a.linkId.localeCompare(b.linkId),
         );
@@ -230,14 +261,16 @@ export function createChannelIdentityStorage(
 
       return { kind: 'none' };
     },
-    async hasActiveSlackTeamChannel(tenantId, teamId, userId) {
+    async hasActiveSlackTeamChannel(tenantId, teamId, appId, userId) {
       assertChannelTenant(tenantId);
+      if (!appId) return false;
       const partition = !tenantId || tenantId === '_' ? { $in: [null, ''] } : tenantId;
       const channels = createAgentChannelModel(mongoose);
       const workspaces = await createSlackWorkspaceModel(mongoose)
         .find({
           tenantId: tenantId === '_' ? null : tenantId,
           teamId,
+          appId,
           status: 'active',
         })
         .select('workspaceId')
@@ -267,10 +300,26 @@ export function createChannelIdentityStorage(
           status: 'active',
           workspaceId: { $exists: false },
           'slack.teamId': teamId,
+          'slack.appId': appId,
           $or: modeFilter,
         })
         .read('primary');
       return Boolean(hasStandalone);
+    },
+    async readSlackWorkspaceAppId(tenantId, workspaceId, teamId) {
+      assertChannelTenant(tenantId);
+      const row = await createSlackWorkspaceModel(mongoose)
+        .findOne({
+          tenantId: tenantId === '_' ? null : tenantId,
+          workspaceId,
+          teamId,
+          status: 'active',
+          removedAt: { $exists: false },
+        })
+        .select('appId')
+        .read('primary')
+        .lean();
+      return row?.appId ?? null;
     },
     async readChannelTicket(tenantId, ticketHash) {
       assertChannelTenant(tenantId);
@@ -424,17 +473,62 @@ export function createChannelIdentityStorage(
     async retireLegacyChannelIdentitiesForWorkspaceActor(
       tenantId,
       teamId,
+      appId,
       externalUserId,
       keepLinkId,
     ) {
       assertChannelTenant(tenantId);
+      if (!appId) return 0;
+      const legacyRows = await model()
+        .find({
+          ...slackIdentityFilter,
+          tenantId,
+          'identity.teamId': teamId,
+          'identity.externalUserId': externalUserId,
+          scope: { $ne: 'workspace' },
+          linkId: { $ne: keepLinkId },
+        })
+        .select('linkId identity')
+        .read('primary')
+        .lean();
+      if (!legacyRows.length) return 0;
+      const channelIds = [...new Set(legacyRows.map((row) => row.identity.channelId))];
+      const partition = !tenantId || tenantId === '_' ? { $in: [null, ''] } : tenantId;
+      const [channels, workspaces] = await Promise.all([
+        createAgentChannelModel(mongoose)
+          .find({ tenantId: partition, type: 'slack', channelId: { $in: channelIds } })
+          .select('channelId workspaceId slack.teamId slack.appId')
+          .read('primary')
+          .lean(),
+        createSlackWorkspaceModel(mongoose)
+          .find({
+            tenantId: tenantId === '_' ? null : tenantId,
+            teamId,
+            appId,
+          })
+          .select('workspaceId')
+          .read('primary')
+          .lean(),
+      ]);
+      const matchingWorkspaceIds = new Set(workspaces.map((ws) => ws.workspaceId));
+      const matchingChannelIds = new Set(
+        channels
+          .filter((ch) =>
+            ch.workspaceId
+              ? matchingWorkspaceIds.has(ch.workspaceId)
+              : ch.slack?.teamId === teamId && ch.slack?.appId === appId,
+          )
+          .map((ch) => ch.channelId),
+      );
+      const matchingLinkIds = legacyRows
+        .filter((row) => matchingChannelIds.has(row.identity.channelId))
+        .map((row) => row.linkId);
+      if (!matchingLinkIds.length) return 0;
       const result = await model().deleteMany({
         ...slackIdentityFilter,
         tenantId,
-        'identity.teamId': teamId,
-        'identity.externalUserId': externalUserId,
+        linkId: { $in: matchingLinkIds },
         scope: { $ne: 'workspace' },
-        linkId: { $ne: keepLinkId },
       });
       return result.deletedCount;
     },
@@ -498,7 +592,12 @@ export function createChannelIdentityStorage(
       if (isWorkspace) {
         if (typeof record.originChannelId !== 'string' || !record.originChannelId)
           throw new TypeError('Workspace channel identity requires originChannelId');
-        if (record.identity.channelId !== workspaceIdentityChannelId(record.identity.teamId))
+        if (typeof record.identity.appId !== 'string' || !record.identity.appId)
+          throw new TypeError('Workspace channel identity requires appId');
+        if (
+          record.identity.channelId !==
+          workspaceIdentityChannelId(record.identity.teamId, record.identity.appId)
+        )
           throw new TypeError('Workspace channel identity requires workspace channel anchor');
       }
       await ensureIndexes();
@@ -511,6 +610,7 @@ export function createChannelIdentityStorage(
         if (
           record.pendingPrompt.attempt !== record.ticketHash ||
           record.pendingPrompt.actor.teamId !== record.identity.teamId ||
+          (record.identity.appId && record.pendingPrompt.actor.appId !== record.identity.appId) ||
           record.pendingPrompt.actor.externalUserId !== record.identity.externalUserId ||
           record.pendingPrompt.expiresAtMs > record.ticketExpiresAtMs
         ) {
@@ -588,6 +688,7 @@ export function createChannelIdentityStorage(
               'identity.tenantId': record.identity.tenantId,
               'identity.channelId': channelId,
               'identity.teamId': teamId,
+              'identity.appId': record.identity.appId,
               'identity.externalUserId': record.identity.externalUserId,
             }
           : {
@@ -612,7 +713,14 @@ export function createChannelIdentityStorage(
         );
         return result.modifiedCount === 1;
       };
-      const authority = { tenantId, channelId: authChannelId, agentId, channelRevision, teamId };
+      const authority = {
+        tenantId,
+        channelId: authChannelId,
+        agentId,
+        channelRevision,
+        teamId,
+        ...(record.identity.appId ? { appId: record.identity.appId } : {}),
+      };
       const [deleted, authorized] = await Promise.all([
         isDeleted(),
         hasChannelAuthority(mongoose, authority),
