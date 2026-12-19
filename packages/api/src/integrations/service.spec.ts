@@ -128,6 +128,27 @@ async function signIn(
   return { url, account: await svc.complete(claims, code, config) };
 }
 
+function pullRequest(github: ReturnType<typeof fakeGitHub>) {
+  const legacy = createPullRequestOAuth({
+    store: methods,
+    fetchFn: github.fetchFn,
+    secret: 'legacy-secret',
+    redirectUri: 'https://chat.example.com/api/pull-requests/oauth/callback',
+  });
+  const config = {
+    provider: 'github' as const,
+    host: 'github.com',
+    clientId: 'client-1',
+    clientSecret: 's',
+  };
+  const legacySignIn = async (user: string, code: string) => {
+    const { url } = await legacy.authorizationUrl({ id: user, tenantId: 'tenant-a' }, config);
+    const state = legacy.verifyState(new URL(url).searchParams.get('state')!)!;
+    await legacy.complete(state, code, config);
+  };
+  return { legacy, config, legacySignIn };
+}
+
 describe('integration service', () => {
   it('asks only for what turned-on features lack and keeps one account per GitHub user', () =>
     inTenant(async () => {
@@ -198,23 +219,7 @@ describe('integration service', () => {
         carol: { id: 3, login: 'carol' },
         dave: { id: 4, login: 'dave' },
       });
-      const legacy = createPullRequestOAuth({
-        store: methods,
-        fetchFn: github.fetchFn,
-        secret: 'legacy-secret',
-        redirectUri: 'https://chat.example.com/api/pull-requests/oauth/callback',
-      });
-      const config = {
-        provider: 'github' as const,
-        host: 'github.com',
-        clientId: 'client-1',
-        clientSecret: 's',
-      };
-      const legacySignIn = async (user: string, code: string) => {
-        const { url } = await legacy.authorizationUrl({ id: user, tenantId: 'tenant-a' }, config);
-        const state = legacy.verifyState(new URL(url).searchParams.get('state')!)!;
-        await legacy.complete(state, code, config);
-      };
+      const { legacy, config, legacySignIn } = pullRequest(github);
       const svc = service(github);
       const user = userId();
       await legacySignIn(user, 'carol');
@@ -243,6 +248,52 @@ describe('integration service', () => {
       /** Disconnecting the stale account leaves Dave's grant to the pull request flow. */
       expect(await svc.disconnect(user, linked.id, gh)).toEqual({ revoked: false });
       expect(await legacy.token(user, config)).toBe('dave-token');
+    }));
+
+  it('keeps new consent when a legacy profile lookup finishes after sign-in', () =>
+    inTenant(async () => {
+      const profile = { id: 7, login: 'alex' };
+      const github = fakeGitHub({ old: profile, fresh: profile });
+      const user = userId();
+      await pullRequest(github).legacySignIn(user, 'old');
+      const svc = service(github);
+      github.fetchFn.mockImplementationOnce(async () => {
+        await signIn(svc, user, 'fresh', ['events']);
+        return Response.json(profile);
+      });
+
+      await svc.list(user, gh);
+
+      const [account] = await accounts.list(user);
+      expect(account.features.events).toBe(true);
+      expect(await svc.token(user, account.id, gh)).toMatchObject({ token: 'fresh-token' });
+    }));
+
+  it('removes a grant written after disconnect has already removed the account', () =>
+    inTenant(async () => {
+      const svc = service(fakeGitHub({ alex: { id: 7, login: 'alex' } }));
+      const user = userId();
+      const { account } = await signIn(svc, user, 'alex', ['pulls']);
+      const tokens = mongoose.models.Token.collection;
+      const save = tokens.findOneAndUpdate.bind(tokens);
+      const pending = jest
+        .spyOn(tokens, 'findOneAndUpdate')
+        .mockImplementationOnce(async (...args) => {
+          await svc.disconnect(user, account.id, gh);
+          return save(...args);
+        });
+      try {
+        await expect(signIn(svc, user, 'alex', ['events'], gh, account.id)).rejects.toThrow();
+        expect(await accounts.get(user, account.id)).toBeNull();
+        expect(
+          await tokens.countDocuments({
+            userId: new mongoose.Types.ObjectId(user),
+            type: 'integration_oauth',
+          }),
+        ).toBe(0);
+      } finally {
+        pending.mockRestore();
+      }
     }));
 
   it('revokes at GitHub on disconnect, removes the token, and hands the default over', () =>

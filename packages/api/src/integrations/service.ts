@@ -345,7 +345,7 @@ export function createIntegrationService({
     gh: GitHubIntegration,
     held: Held[],
     { scope, record }: NonNullable<Awaited<ReturnType<typeof legacyGrant>>>,
-  ): Promise<'linked' | 'same' | 'limit'> {
+  ): Promise<'linked' | 'same' | 'limit' | 'changed'> {
     const { account, scopes } = await fetchGitHubProfile(fetchFn, gh, record.accessToken);
     const same = held.find(
       (h) => h.account.host === gh.host && h.account.account.id === account.id,
@@ -374,11 +374,11 @@ export function createIntegrationService({
       },
       { limit: gh.maxAccounts },
     );
-    if (!result.ok) return 'limit';
+    if (!result.ok) return result.error.code === 'conflict' ? 'changed' : 'limit';
     /** A disconnect during the profile read deleted the grant: do not bring its account back. */
     const still = await legacyGrant(userId, gh);
     if (still?.record.lineage !== record.lineage) {
-      if (same == null) await accounts.remove(userId, result.value.id);
+      if (result.created) await accounts.remove(userId, result.value.id, record.lineage);
       return 'limit';
     }
     await ensureDefaults(userId, result.value, ['pulls']);
@@ -623,7 +623,7 @@ export function createIntegrationService({
               if (error instanceof TokenRejectedError) return 'same' as const;
               throw error;
             });
-            linked = outcome === 'linked';
+            linked = outcome === 'linked' || outcome === 'changed';
             /** A full account list frees up on disconnect, so only lasting outcomes are cached. */
             if (outcome === 'same') skip(key);
           }
@@ -695,8 +695,9 @@ export function createIntegrationService({
           logger.warn('[Integrations] Grant not revoked at GitHub', getSafeErrorMetadata(error));
         }
       }
-      if (credential.type !== PULL_REQUEST_OAUTH_TYPE) await accounts.deleteToken(userId, id);
-      else if (ours && row != null) await accounts.deleteToken(userId, id, row.raw);
+      if (credential.type === PULL_REQUEST_OAUTH_TYPE && ours && row != null) {
+        await accounts.deleteToken(userId, id, row.raw);
+      }
       reading.delete(`${userId}\0${id}`);
       await accounts.remove(userId, id);
       const rest = await accounts.list(userId, { provider: account.provider, host: account.host });

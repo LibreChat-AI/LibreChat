@@ -40,7 +40,7 @@ export type IntegrationAccountRef =
   | { provider: IntegrationProvider; host?: string; accountId: string };
 export type IntegrationAccountUpsertResult =
   | { ok: true; value: IntegrationAccount; created: boolean }
-  | { ok: false; error: { code: 'limit' } };
+  | { ok: false; error: { code: 'limit' | 'conflict' } };
 export type IntegrationDefaultResult =
   | { ok: true; value: IntegrationAccount }
   | { ok: false; error: { code: 'missing' } };
@@ -94,7 +94,11 @@ export interface IntegrationAccounts {
   ): Promise<IntegrationAccount | null>;
   setDefault(u: string, id: string, f: IntegrationFeature): Promise<IntegrationDefaultResult>;
   update(u: string, id: string, patch: IntegrationAccountPatch): Promise<IntegrationAccount | null>;
-  remove(user: string, id: string): Promise<IntegrationAccountWithCredential | null>;
+  remove(
+    user: string,
+    id: string,
+    legacyLineage?: string,
+  ): Promise<IntegrationAccountWithCredential | null>;
   credential(user: string, id: string): Promise<IntegrationAccountWithCredential | null>;
   writeToken(
     u: string,
@@ -273,8 +277,17 @@ export function createIntegrationAccounts(
       const scope = { user, provider: draft.provider, host, ...mine() };
       const acctFilter = { ...scope, 'account.id': account.id };
       const updateDoc = buildUpdateDoc(draft, account)!;
-      const existing = await updateRow(acctFilter, updateDoc);
-      if (existing != null) return { ok: true, value: view(existing), created: false };
+      // Every retry must respect a sign-in that completed during the legacy profile lookup.
+      const legacy = draft.credential?.type === 'pr_oauth';
+      const update = async (): Promise<IntegrationAccountUpsertResult | null> => {
+        const filter = legacy ? { ...acctFilter, 'credential.type': 'pr_oauth' } : acctFilter;
+        const row = await updateRow(filter, updateDoc);
+        if (row != null) return { ok: true, value: view(row), created: false };
+        if (legacy && (await Model.exists(acctFilter))) return CONFLICT_ERR;
+        return null;
+      };
+      const existing = await update();
+      if (existing != null) return existing;
       if (limit < 1) return LIMIT_ERR;
 
       for (let i = 0; i < SLOT_TRIES; i++) {
@@ -283,8 +296,7 @@ export function createIntegrationAccounts(
         let slot = 0;
         while (taken.has(slot)) slot += 1;
         if (held.length >= limit || slot >= limit) {
-          const raced = await updateRow(acctFilter, updateDoc);
-          return raced == null ? LIMIT_ERR : { ok: true, value: view(raced), created: false };
+          return (await update()) ?? LIMIT_ERR;
         }
 
         const id = `acct_${randomUUID()}`;
@@ -318,8 +330,8 @@ export function createIntegrationAccounts(
           return { ok: true, value: view(doc.toObject()), created: true };
         } catch (err) {
           if (!isDup(err)) throw err;
-          const raced = await updateRow(acctFilter, updateDoc);
-          if (raced != null) return { ok: true, value: view(raced), created: false };
+          const raced = await update();
+          if (raced != null) return raced;
         }
       }
       throw new Error('Creating an integration account kept losing its slot');
@@ -412,13 +424,29 @@ export function createIntegrationAccounts(
       return maybeView(doc ? await updateRow(q, doc) : await findOne(q));
     },
 
-    async remove(user, id) {
+    async remove(user, id, legacyLineage) {
       assertMutable('Removing an integration account');
-      return withCred(
-        await Model.findOneAndDelete({ id, user: requireUser(user), ...mine() })
-          .select('+credential')
-          .lean<Row>(),
-      );
+      const owner = requireUser(user);
+      const legacy =
+        legacyLineage == null
+          ? {}
+          : { 'credential.type': 'pr_oauth', 'credential.lineage': legacyLineage };
+      const removed = await Model.findOneAndDelete({ id, user: owner, ...mine(), ...legacy })
+        .select('+credential')
+        .lean<Row>();
+      // Close the account first so an in-flight writer either precedes this sweep or sees it gone.
+      if (
+        removed?.credential.type === 'integration_oauth' &&
+        mongoose.isObjectIdOrHexString(owner)
+      ) {
+        await TokenModel.deleteOne({
+          userId: new mongoose.Types.ObjectId(owner),
+          type: removed.credential.type,
+          scope: removed.credential.scope,
+          ...tokenMine(),
+        });
+      }
+      return withCred(removed);
     },
 
     credential,
@@ -454,7 +482,23 @@ export function createIntegrationAccounts(
           insertOnly ? { $setOnInsert: data } : { $set: data },
           opts,
         ).lean<IToken>();
-        return saved == null ? CONFLICT_ERR : { ok: true, raw: sealed, expiresAt };
+        if (saved == null) return CONFLICT_ERR;
+        // A disconnect can finish between tokenTarget and the upsert. Only undo this write.
+        if (
+          !compare &&
+          type === 'integration_oauth' &&
+          !(await Model.exists({
+            id,
+            user: requireUser(user),
+            'credential.type': type,
+            'credential.scope': scope,
+            ...mine(),
+          }).read('primary'))
+        ) {
+          await TokenModel.deleteOne({ ...base, token: sealed });
+          return MISSING_ERR;
+        }
+        return { ok: true, raw: sealed, expiresAt };
       } catch (err) {
         if (isDup(err)) return CONFLICT_ERR;
         throw err;
