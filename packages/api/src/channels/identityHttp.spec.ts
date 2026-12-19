@@ -378,3 +378,57 @@ test('routes Discord preview and acceptance to the authenticated account and san
     .expect(503, { ok: false, error: { code: 'unavailable' } });
   expect(discord.preview).toHaveBeenCalledTimes(1);
 });
+
+test('accepts actorHandle and pendingPrompt on ticket issuance, rejects actor mismatch, and hides prompt text from browser preview', async () => {
+  await svc('/service/channel-a/identity/U1/ticket')
+    .send({
+      pendingPrompt: {
+        eventId: 'EvBad',
+        externalChannelId: 'C1',
+        externalThreadKey: 'C1:1.0',
+        externalMessageKey: 'C1:1.0',
+        actor: { teamId: 'T1', appId: 'A1', externalUserId: 'U2' },
+        input: 'spoofed actor prompt',
+      },
+    })
+    .expect(400);
+
+  const issued = await svc('/service/channel-a/identity/U1/ticket')
+    .send({
+      actorHandle: '@alice',
+      originExternalChannelId: 'C01234567',
+      pendingPrompt: {
+        eventId: 'EvGood',
+        externalChannelId: 'C01234567',
+        externalThreadKey: 'C01234567:1.0',
+        externalMessageKey: 'C01234567:1.0',
+        actor: { teamId: 'T1', appId: 'A1', externalUserId: 'U1' },
+        input: 'private first message',
+      },
+    })
+    .expect(200);
+  const ticket = new URL(issued.body.value.url).hash.slice(1);
+  const preview = await browser('/links/preview', 'user-a').send({ ticket }).expect(200);
+  expect(preview.body.value).toMatchObject({
+    scope: 'workspace',
+    actorHandle: 'alice',
+    originExternalChannelId: 'C01234567',
+    hasPendingPrompt: true,
+  });
+  expect(JSON.stringify(preview.body)).not.toContain('private first message');
+
+  const accepted = await browser('/links/accept', 'user-a')
+    .send({ ticket, revision: preview.body.value.revision })
+    .expect(200);
+  const confirmed = await svc('/service/channel-a/identity/U1/confirm')
+    .send({
+      linkId: accepted.body.value.linkId,
+      revision: accepted.body.value.revision,
+      actorHandle: 'alice.updated',
+    })
+    .expect(200);
+  expect(confirmed.body).toMatchObject({
+    ok: true,
+    value: { state: 'active', scope: 'workspace', actorHandle: 'alice.updated' },
+  });
+});

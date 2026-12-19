@@ -11,6 +11,7 @@ import type {
   AgentChannelMethods,
   AgentChannelRecord,
   ChannelIdentityStorage,
+  ChannelRunStorage,
   SlackHomeStorage,
 } from '@librechat/data-schemas';
 import type {
@@ -28,12 +29,14 @@ export interface ChannelAuthorityDependencies {
   getConfig: (user: IUser) => Promise<Pick<ChannelConfig, 'enabled'>>;
   enrollmentRequired?: typeof isTwoFactorEnrollmentRequired;
   identityStorage: ChannelIdentityStorage;
+  /** Optional run storage enabling server-side first-prompt auto-replay on link confirmation. */
+  runStorage?: Pick<ChannelRunStorage, 'admit'>;
   findUser: (userId: string) => Promise<IUser | null>;
   getRole: (role: string) => Promise<IRole | null>;
   isPrincipalActive: (userId: string) => Promise<boolean>;
   getAgentPermissions: (agentId: string, user: { id: string; role: string }) => Promise<number>;
   /** Optional workspace lookup storage enabling workspace-wide App Home and agent switching. */
-  homeStorage?: Pick<SlackHomeStorage, 'listWorkspaceActiveChannels' | 'listActorActiveIdentities'>;
+  homeStorage?: Pick<SlackHomeStorage, 'listWorkspaceActiveChannels'>;
   /** Installed by the composition that supplies the link page. */
   publicBaseUrl?: string;
   getLifetimes?: ChannelIdentityDependencies['getLifetimes'];
@@ -173,6 +176,52 @@ export function createChannelAuthority(deps: ChannelAuthorityDependencies): Chan
         (permissions & PermissionBits.VIEW) === PermissionBits.VIEW
       );
     },
+    isWorkspaceUserEligible: async (tenantId, userId) =>
+      Boolean(await resolveEligibleUser(tenantId, userId)),
+    replayPendingPrompt: deps.runStorage
+      ? async (prompt, linkedPrincipal) => {
+          const channel = await deps.channels.getAgentChannelMetadata(prompt.channelId);
+          if (
+            !channel ||
+            channel.type !== 'slack' ||
+            channel.status !== 'active' ||
+            channel.revision !== prompt.channelRevision ||
+            channel.agentId !== prompt.agentId ||
+            !channelActorMatchesChannel(channel, prompt.actor)
+          ) {
+            return false;
+          }
+          const principal = await resolvePrincipal(channel, prompt.actor);
+          if (
+            !principal ||
+            principal.userId !== linkedPrincipal.userId ||
+            principal.linkId !== linkedPrincipal.linkId ||
+            principal.linkRevision !== linkedPrincipal.linkRevision ||
+            principal.channelRevision !== prompt.channelRevision
+          ) {
+            return false;
+          }
+          await deps.runStorage!.admit(
+            {
+              tenantId: channel.tenantId ?? '_',
+              channelId: channel.channelId,
+              agentId: channel.agentId,
+              workspaceId: channel.workspaceId,
+              principal,
+              admission: {
+                eventId: prompt.eventId,
+                externalChannelId: prompt.externalChannelId,
+                externalThreadKey: prompt.externalThreadKey,
+                externalMessageKey: prompt.externalMessageKey,
+                actor: prompt.actor,
+                input: prompt.input,
+              },
+            },
+            Date.now(),
+          );
+          return true;
+        }
+      : undefined,
     publicBaseUrl: deps.publicBaseUrl,
     ticketLifetimeMs: defaults.ticketLifetimeMs,
     linkLifetimeMs: defaults.linkLifetimeMs,
@@ -200,45 +249,34 @@ export function createChannelAuthority(deps: ChannelAuthorityDependencies): Chan
     now?: number;
   }): Promise<ResolvedWorkspaceActor | null> {
     if (!deps.homeStorage) return null;
-    const now = input.now ?? Date.now();
-    const [channels, identities] = await Promise.all([
+    const currentTime = input.now ?? Date.now();
+    const [channels, lookup] = await Promise.all([
       deps.homeStorage.listWorkspaceActiveChannels(input.tenantId, input.workspaceId),
-      deps.homeStorage.listActorActiveIdentities(
+      deps.identityStorage.readWorkspaceIdentity(
         input.tenantId,
         input.teamId,
         input.externalUserId,
-        now,
+        currentTime,
       ),
     ]);
-    if (!channels.length || !identities.length) return null;
-    const byChannel = new Map(channels.map((channel) => [channel.channelId, channel]));
-    const userIds = new Set<string>();
-    const linkedChannelIds = new Set<string>();
-    let accountLabel: string | undefined;
-    for (const row of identities) {
-      if (!row.userId || row.state !== 'active' || row.expiresAtMs <= now) continue;
-      const channel = byChannel.get(row.identity.channelId);
-      if (
-        !channel ||
-        channel.revision !== row.identity.channelRevision ||
-        channel.agentId !== row.identity.agentId ||
-        channel.slack?.teamId !== input.teamId
-      )
-        continue;
-      userIds.add(row.userId);
-      linkedChannelIds.add(channel.channelId);
-      if (!accountLabel && row.accountLabel) accountLabel = row.accountLabel;
-    }
-    // Fail closed if no active workspace link exists or conflicting users are linked.
-    if (userIds.size !== 1) return null;
-    const [userId] = userIds;
-    const eligible = await resolveEligibleUser(input.tenantId, userId);
+    if (!channels.length) return null;
+    if (
+      lookup.kind === 'none' ||
+      lookup.kind === 'conflict' ||
+      (lookup.kind === 'workspace' && lookup.hasLegacyConflict)
+    )
+      return null;
+    const record = lookup.record;
+    if (!record.userId || record.state !== 'active' || record.expiresAtMs <= currentTime)
+      return null;
+    const eligible = await resolveEligibleUser(input.tenantId, record.userId);
     if (!eligible) return null;
+    await identity.slideExpiry(record, currentTime);
     return {
-      userId,
+      userId: record.userId,
       role: eligible.role,
-      accountLabel: accountLabel ?? eligible.user.name ?? eligible.user.email ?? undefined,
-      linkedChannelIds,
+      accountLabel: record.accountLabel ?? eligible.user.name ?? eligible.user.email ?? undefined,
+      linkedChannelIds: new Set(channels.map((channel) => channel.channelId)),
       channels,
     };
   }
