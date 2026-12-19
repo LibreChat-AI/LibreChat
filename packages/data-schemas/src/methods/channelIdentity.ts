@@ -98,7 +98,12 @@ export interface ChannelIdentityStorage {
     now: number;
   }): Promise<ChannelIdentityPendingPrompt | null>;
   /** Clears any held first prompt and its metadata after replay, expiry, or rejection. */
-  clearChannelPendingPrompt(tenantId: string, linkId: string, attempt?: string): Promise<void>;
+  clearChannelPendingPrompt(
+    tenantId: string,
+    linkId: string,
+    attempt?: string,
+    outcome?: { replayed: boolean; attachments?: boolean },
+  ): Promise<void>;
   /** Removes superseded legacy per-channel rows for the same Slack app after a workspace link is confirmed. */
   retireLegacyChannelIdentitiesForWorkspaceActor(
     tenantId: string,
@@ -463,8 +468,12 @@ export function createChannelIdentityStorage(
         .lean();
       return updated?.pendingPrompt ?? null;
     },
-    async clearChannelPendingPrompt(tenantId, linkId, attempt) {
+    async clearChannelPendingPrompt(tenantId, linkId, attempt, outcome) {
       assertChannelTenant(tenantId);
+      const replayOutcome =
+        outcome?.replayed && attempt
+          ? { attempt, ...(outcome.attachments ? { attachments: true as const } : {}) }
+          : undefined;
       await model().updateOne(
         {
           tenantId,
@@ -472,7 +481,10 @@ export function createChannelIdentityStorage(
           ...slackIdentityFilter,
           ...(attempt ? { 'pendingPrompt.attempt': attempt } : {}),
         },
-        { $unset: { pendingPrompt: '', pendingPromptMeta: '' } },
+        {
+          $unset: { pendingPrompt: '', pendingPromptMeta: '' },
+          ...(replayOutcome ? { $set: { replayOutcome } } : {}),
+        },
       );
     },
     async retireLegacyChannelIdentitiesForWorkspaceActor(
@@ -655,7 +667,9 @@ export function createChannelIdentityStorage(
         ...(!clearPendingPrompt && pendingPromptMeta ? { pendingPromptMeta } : {}),
       };
       const absent = {
-        ...(['pending', 'revoked'].includes(record.state) ? { slackReply: '' } : {}),
+        ...(['pending', 'revoked'].includes(record.state)
+          ? { slackReply: '', replayOutcome: '' }
+          : {}),
         ...(clearPendingPrompt ? { pendingPrompt: '', pendingPromptMeta: '' } : {}),
         ...(!isWorkspace ? { scope: '' } : {}),
         ...(!record.originChannelId ? { originChannelId: '' } : {}),
@@ -768,7 +782,7 @@ export function createChannelIdentityStorage(
         filter,
         {
           $set: { state: 'revoked', revision },
-          $unset: { slackReply: '', pendingPrompt: '', pendingPromptMeta: '' },
+          $unset: { slackReply: '', pendingPrompt: '', pendingPromptMeta: '', replayOutcome: '' },
         },
         { runValidators: true },
       );
@@ -797,7 +811,7 @@ export function createChannelIdentityStorage(
         },
         {
           $set: { state: 'revoked', revision },
-          $unset: { slackReply: '', pendingPrompt: '', pendingPromptMeta: '' },
+          $unset: { slackReply: '', pendingPrompt: '', pendingPromptMeta: '', replayOutcome: '' },
         },
         { runValidators: true },
       );
@@ -815,7 +829,7 @@ export function createChannelIdentityStorage(
         },
         {
           $set: { state: 'revoked', revision },
-          $unset: { slackReply: '', pendingPrompt: '', pendingPromptMeta: '' },
+          $unset: { slackReply: '', pendingPrompt: '', pendingPromptMeta: '', replayOutcome: '' },
         },
         { runValidators: true },
       );

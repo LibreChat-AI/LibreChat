@@ -44,7 +44,14 @@ interface ManageProps {
 
 /** Slack rows name their agent; a name that cannot be read keeps the id, so rows stay distinct. */
 function useAgentNames(links: ChannelProviderLink[], provider: ChannelLinkProvider) {
-  const ids = provider === 'slack' ? [...new Set(links.flatMap((link) => link.agentId ?? []))] : [];
+  const ids =
+    provider === 'slack'
+      ? [
+          ...new Set(
+            links.flatMap((link) => (link.scopeType === 'workspace' ? [] : (link.agentId ?? []))),
+          ),
+        ]
+      : [];
   const results = useQueries({
     queries: ids.map((id) => ({
       queryKey: [QueryKeys.agent, id],
@@ -113,7 +120,12 @@ export default function Manage({
   );
 
   const label = (link: ChannelProviderLink) => {
-    if (slack) return names.get(link.agentId ?? '') ?? link.agentId ?? '';
+    if (slack) {
+      if (link.scopeType === 'workspace') {
+        return link.workspaceName || localize('com_ui_channels_slack');
+      }
+      return names.get(link.agentId ?? '') ?? link.agentId ?? '';
+    }
     return link.channelName
       ? '#' + link.channelName.replace(/^#/, '')
       : localize('com_ui_discord_channel');
@@ -121,6 +133,9 @@ export default function Manage({
   const scope = (link: ChannelProviderLink) => {
     if (slack) {
       const { workspaceName: workspace, actorHandle: actor } = link;
+      if (link.scopeType === 'workspace') {
+        return actor ? '@' + actor.replace(/^@/, '') : undefined;
+      }
       if (workspace && actor)
         return localize('com_ui_channel_links_slack_user_in', { 0: workspace, 1: actor });
       return workspace ?? (actor && localize('com_ui_channel_links_slack_user', { 0: actor }));

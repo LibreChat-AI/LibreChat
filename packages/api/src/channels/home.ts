@@ -461,6 +461,7 @@ export interface SlackChannelHomeDependencies {
   resolvePrincipal: (
     channel: AgentChannelRecord,
     actor: ChannelRunAdmission['actor'],
+    options?: { slide?: boolean },
   ) => Promise<ChannelRunPrincipal | null>;
   getAgent: (agentId: string) => Promise<SlackHomeAgentDoc | null>;
   getNativeSessions: () => Promise<boolean>;
@@ -483,7 +484,7 @@ export function createSlackChannelHomeHandlers(deps: SlackChannelHomeDependencie
       return;
     }
     const [principal, nativeSessions] = await Promise.all([
-      deps.resolvePrincipal(channel, actor),
+      deps.resolvePrincipal(channel, actor, { slide: true }),
       deps.getNativeSessions(),
     ]);
     if (!principal) {
