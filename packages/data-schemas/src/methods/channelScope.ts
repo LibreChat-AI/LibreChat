@@ -6,11 +6,13 @@ import { createSlackUserPreferenceModel } from '~/models/slackUserPreference';
 import { getTenantId, SYSTEM_TENANT_ID } from '~/config/tenantContext';
 import { createChannelIdentityModel } from '~/models/channelIdentity';
 import { createSlackWorkspaceModel } from '~/models/slackWorkspace';
+import { createResponseScopeModel } from '~/models/responseScope';
 import { createChannelScopeModel } from '~/models/channelScope';
 import { isSlackWorkspaceActive } from './slackWorkspaceScope';
 import { createSlackRouteModel } from '~/models/slackRoute';
 import { createAgentChannelModel } from '~/models/channel';
 import { slackIdentityFilter } from './channelProvider';
+import { responseScopeKeys } from './responseScope';
 import { isChannelOwnerOpen } from './channelOwner';
 import { restoreRoute } from './slackRouteScope';
 
@@ -138,50 +140,80 @@ async function resolveParentAppId(
   return parent.slack?.appId ?? null;
 }
 
-/**
- * Verifies that an unmigrated legacy per-channel Slack identity still belongs to a live (active or
- * paused, never deleted or mode-changed) channel in the same tenant, Slack app, and workspace.
- */
-export async function isLegacyOriginChannelValid(
+// Internal safety bound on unresolved live candidates. Never authorize from a partial set.
+export const MAX_WORKSPACE_IDENTITY_ROWS = 100;
+
+/** Resolve legacy origins in two batches, preserving the order of the candidate links. */
+export async function validLegacyOrigins(
   mongoose: typeof import('mongoose'),
   tenantId: string,
-  record: Pick<ChannelIdentityRecord, 'identity' | 'userId'>,
-  expectedAppId?: string,
-): Promise<boolean> {
-  const { channelId, channelRevision, agentId, teamId } = record.identity;
-  const partition = !tenantId || tenantId === '_' ? { $in: [null, ''] } : tenantId;
-  const [closed, parent] = await Promise.all([
-    isChannelScopeClosed(mongoose, tenantId, channelId),
+  records: readonly Pick<ChannelIdentityRecord, 'identity' | 'userId'>[],
+  appId: string,
+): Promise<boolean[]> {
+  assertChannelTenant(tenantId);
+  if (!records.length) return [];
+  const channelIds = records.map(({ identity }) => identity.channelId);
+  const [closed, parents] = await Promise.all([
+    createChannelScopeModel(mongoose)
+      .find({ _id: { $in: channelIds.map((id) => key(tenantId, id)) }, closed: true })
+      .select('_id')
+      .read('primary')
+      .lean(),
     createAgentChannelModel(mongoose)
-      .findOne({
-        tenantId: partition,
-        channelId,
+      .find({
+        tenantId: !tenantId || tenantId === '_' ? { $in: [null, ''] } : tenantId,
+        channelId: { $in: channelIds },
         type: 'slack',
-        agentId,
-        revision:
-          channelRevision === channelId ? { $in: [null, channelRevision] } : channelRevision,
         status: { $in: ['active', 'disabled'] },
       })
-      .select('createdBy tenantId credentialMode workspaceId slack')
+      .select('channelId revision agentId createdBy tenantId credentialMode workspaceId slack')
       .read('primary')
       .lean(),
   ]);
-  if (closed || !parent) return false;
-  const creator = { userId: parent.createdBy, tenantId: parent.tenantId || undefined };
-  if (!(await isChannelOwnerOpen(mongoose, creator))) return false;
-  if (parent.workspaceId) {
-    if (parent.credentialMode !== 'per_user') return false;
-    return isSlackWorkspaceActive(mongoose, {
-      workspaceId: parent.workspaceId,
-      tenantId: parent.tenantId,
-      teamId,
-      ...(expectedAppId ? { appId: expectedAppId } : {}),
-    });
-  }
-  if (parent.slack?.teamId !== teamId) return false;
-  if (expectedAppId && parent.slack?.appId !== expectedAppId) return false;
-  if (parent.credentialMode === 'shared' && record.userId !== parent.createdBy) return false;
-  return true;
+  if (!parents.length) return records.map(() => false);
+  const ownerKey = (parent: ChannelParent) =>
+    responseScopeKeys({ userId: parent.createdBy, tenantId: parent.tenantId || undefined }, '')[0];
+  const workspaceIds = parents.flatMap((parent) =>
+    parent.workspaceId ? [parent.workspaceId] : [],
+  );
+  const [owners, workspaces] = await Promise.all([
+    createResponseScopeModel(mongoose)
+      .find({ _id: { $in: parents.map(ownerKey) }, closed: false })
+      .select('_id')
+      .read('primary')
+      .lean(),
+    workspaceIds.length
+      ? createSlackWorkspaceModel(mongoose)
+          .find({
+            workspaceId: { $in: workspaceIds },
+            tenantId: !tenantId || tenantId === '_' ? null : tenantId,
+            status: 'active',
+            appId,
+          })
+          .select('workspaceId teamId')
+          .read('primary')
+          .lean()
+      : [],
+  ]);
+  const closedKeys = new Set(closed.map((row) => row._id));
+  const openKeys = new Set(owners.map((row) => row._id));
+  const channels = new Map(parents.map((parent) => [parent.channelId, parent]));
+  const teams = new Map(workspaces.map((row) => [row.workspaceId, row.teamId]));
+  return records.map(({ identity, userId }) => {
+    const { channelId, channelRevision, agentId, teamId } = identity;
+    const parent = channels.get(channelId);
+    if (!parent || closedKeys.has(key(tenantId, channelId)) || !openKeys.has(ownerKey(parent)))
+      return false;
+    if (parent.agentId !== agentId || (parent.revision ?? channelId) !== channelRevision)
+      return false;
+    if (parent.workspaceId)
+      return parent.credentialMode === 'per_user' && teams.get(parent.workspaceId) === teamId;
+    return (
+      parent.slack?.teamId === teamId &&
+      parent.slack?.appId === appId &&
+      (parent.credentialMode !== 'shared' || userId === parent.createdBy)
+    );
+  });
 }
 
 async function isPrincipalLinked(
@@ -231,13 +263,14 @@ async function isPrincipalLinked(
         state: 'active',
         expiresAtMs: { $gt: authority.now },
         userId: { $ne: principal.userId },
+        'identity.appId': { $in: [null, expectedAppId] },
       })
       .select('scope identity userId')
-      .limit(101)
+      .limit(MAX_WORKSPACE_IDENTITY_ROWS + 1)
       .read('primary')
       .lean(),
   ]);
-  if (!record || conflictCandidates.length > 100) return false;
+  if (!record || conflictCandidates.length > MAX_WORKSPACE_IDENTITY_ROWS) return false;
   if (record.scope === 'workspace') {
     if (record.identity.appId !== expectedAppId) return false;
   } else if (
@@ -245,7 +278,7 @@ async function isPrincipalLinked(
     record.identity.channelRevision !== authority.channelRevision ||
     record.identity.agentId !== authority.agentId
   ) {
-    if (!(await isLegacyOriginChannelValid(mongoose, tenantId, record, expectedAppId))) {
+    if (!(await validLegacyOrigins(mongoose, tenantId, [record], expectedAppId))[0]) {
       return false;
     }
   }
@@ -255,10 +288,11 @@ async function isPrincipalLinked(
     )
   )
     return false;
-  const conflicts = await Promise.all(
-    conflictCandidates
-      .filter((candidate) => candidate.scope !== 'workspace')
-      .map((candidate) => isLegacyOriginChannelValid(mongoose, tenantId, candidate, expectedAppId)),
+  const conflicts = await validLegacyOrigins(
+    mongoose,
+    tenantId,
+    conflictCandidates.filter((candidate) => candidate.scope !== 'workspace'),
+    expectedAppId,
   );
   return !conflicts.some(Boolean);
 }

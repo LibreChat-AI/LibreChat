@@ -5,7 +5,8 @@ import {
   assertChannelTenant,
   hasChannelAuthority,
   isChannelScopeClosed,
-  isLegacyOriginChannelValid,
+  MAX_WORKSPACE_IDENTITY_ROWS,
+  validLegacyOrigins,
 } from './channelScope';
 import { assertChannelOwner, isChannelOwnerClosed } from './channelOwner';
 import { createSlackWorkspaceModel } from '~/models/slackWorkspace';
@@ -19,8 +20,6 @@ export type WorkspaceIdentityLookup =
   | { kind: 'legacy'; record: ChannelIdentityRecord }
   | { kind: 'conflict' }
   | { kind: 'none' };
-
-const MAX_WORKSPACE_IDENTITY_ROWS = 100;
 
 export interface ChannelIdentityStorage {
   readChannelIdentity(identity: ChannelExternalIdentity): Promise<ChannelIdentityRecord | null>;
@@ -170,6 +169,18 @@ export function createChannelIdentityStorage(
           tenantId,
           'identity.teamId': teamId,
           'identity.externalUserId': externalUserId,
+          $or: [
+            { scope: 'workspace', 'identity.appId': appId },
+            {
+              scope: { $ne: 'workspace' },
+              'identity.appId': { $in: [null, appId] },
+              userId: { $exists: true, $nin: [null, ''] },
+              $or: [
+                { state: 'active', expiresAtMs: { $gt: now } },
+                { state: 'accepted', ticketExpiresAtMs: { $gt: now } },
+              ],
+            },
+          ],
         })
         .select('+ticketHash +slackReply')
         .limit(MAX_WORKSPACE_IDENTITY_ROWS + 1)
@@ -188,11 +199,7 @@ export function createChannelIdentityStorage(
           row.expiresAtMs > now &&
           row.userId,
       );
-      const activeValidity = activeLegacy.length
-        ? await Promise.all(
-            activeLegacy.map((row) => isLegacyOriginChannelValid(mongoose, tenantId, row, appId)),
-          )
-        : [];
+      const activeValidity = await validLegacyOrigins(mongoose, tenantId, activeLegacy, appId);
       const validActiveLegacy = activeLegacy.filter((_, index) => activeValidity[index]);
 
       const activeUserIds = new Set<string>();
@@ -242,9 +249,7 @@ export function createChannelIdentityStorage(
           row.userId,
       );
       if (acceptedLegacy.length > 0) {
-        const validity = await Promise.all(
-          acceptedLegacy.map((row) => isLegacyOriginChannelValid(mongoose, tenantId, row, appId)),
-        );
+        const validity = await validLegacyOrigins(mongoose, tenantId, acceptedLegacy, appId);
         const valid = acceptedLegacy.filter((_, index) => validity[index]);
         if (!valid.length) return { kind: 'none' };
         const acceptedUserIds = new Set(valid.map((row) => row.userId));

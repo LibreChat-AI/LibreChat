@@ -717,6 +717,36 @@ describe('workspace-scoped identities, legacy fallback, sliding expiry, and pend
       });
     }));
 
+  it('filters expired links and other apps before capping live legacy candidates', () =>
+    scope(async () => {
+      const rows = Array.from({ length: 105 }, (_, i) => ({
+        ...identity(),
+        linkId: 'old-' + i,
+        ticketHash: 'old-hash-' + i,
+        userId: 'previous',
+        state: 'active',
+        expiresAtMs: i % 2 ? 5000 : 999,
+        identity: {
+          ...identity().identity,
+          channelId: 'old-channel-' + i,
+          appId: i % 2 ? 'other' : undefined,
+        },
+      }));
+      await mongoose.models.ChannelIdentity.insertMany(rows);
+      await storage.saveChannelIdentity(
+        { ...identity(), state: 'active', userId: 'owner-a' },
+        null,
+      );
+      const lookup = () =>
+        storage.readWorkspaceIdentity(tenantId, 'team', 'app', 'external-user', 1000);
+      expect(await lookup()).toMatchObject({ kind: 'legacy', record: { userId: 'owner-a' } });
+      await mongoose.models.ChannelIdentity.updateMany(
+        { tenantId },
+        { $set: { expiresAtMs: 5000 }, $unset: { 'identity.appId': 1 } },
+      );
+      expect(await lookup()).toEqual({ kind: 'conflict' });
+    }));
+
   it('resolves unambiguous legacy per-channel links (preferring the requested channel), isolates Slack apps, and fails closed on conflicting userIds', () =>
     scope(async () => {
       await createAgentChannelMethods(mongoose).createAgentChannel({
