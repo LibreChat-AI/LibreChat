@@ -1,4 +1,4 @@
-import { useId, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { ExternalLink, Plus } from 'lucide-react';
 import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
@@ -52,6 +52,8 @@ export default function Add({
   const client = useQueryClient();
   const [form, setForm] = useState<ConfigureSlackApp | null>(null);
   const [copied, setCopied] = useState(false);
+  /** Credentials travel through a ref so React Query's mutation cache never holds the secrets. */
+  const submission = useRef<ConfigureSlackApp | null>(null);
   const apps = useInfiniteQuery(
     [QueryKeys.slackApps, principalKey],
     ({ pageParam }: { pageParam?: string }) => dataService.getSlackApps(pageParam),
@@ -59,7 +61,15 @@ export default function Add({
   );
   const save = useMutation({
     mutationKey: [MutationKeys.slackApps, principalKey, 'save'],
-    mutationFn: (input: ConfigureSlackApp) => dataService.configureSlackApp(input),
+    mutationFn: async () => {
+      const input = submission.current;
+      if (!input) throw new Error('Missing app registration');
+      try {
+        return await dataService.configureSlackApp(input);
+      } finally {
+        submission.current = null;
+      }
+    },
     onSuccess: async () => {
       setForm(null);
       await client.invalidateQueries([QueryKeys.slackApps, principalKey]);
@@ -178,13 +188,14 @@ export default function Add({
             onSubmit={(event) => {
               event.preventDefault();
               if (!ready || disabled) return;
-              save.mutate({
+              submission.current = {
                 appId: creating.appId.trim(),
                 clientId: creating.clientId.trim(),
                 name: creating.name?.trim() ?? '',
                 clientSecret: creating.clientSecret?.trim(),
                 signingSecret: creating.signingSecret?.trim(),
-              });
+              };
+              save.mutate();
             }}
           >
             {FIELDS.map(([field, label]) => {

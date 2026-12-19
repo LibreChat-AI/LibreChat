@@ -289,7 +289,7 @@ test('Edit app rotates one secret with the app revision and keeps the other', as
   const configure = jest
     .spyOn(dataService, 'configureSlackApp')
     .mockResolvedValue({ appId: 'A123', clientId: '123.456', revision: 'r2' });
-  await page();
+  const { client } = await page();
   await user.click(await screen.findByRole('button', { name: 'com_ui_slack_edit_app' }));
   expect(await screen.findByRole('heading', { name: 'com_ui_slack_edit_app' })).toBeInTheDocument();
   await user.type(screen.getByLabelText('com_ui_slack_apps_signing_secret'), 'rotated');
@@ -302,6 +302,27 @@ test('Edit app rotates one secret with the app revision and keeps the other', as
       expectedRevision: 'r1',
     }),
   );
+  const cached = client
+    .getMutationCache()
+    .getAll()
+    .map((mutation) => mutation.state.variables);
+  expect(JSON.stringify(cached ?? null)).not.toContain('rotated');
   await user.click(screen.getByRole('button', { name: 'com_ui_back' }));
   expect(await screen.findByRole('heading', { name: 'Engineering' })).toBeInTheDocument();
+});
+
+test('Edit app shows a retry when a later page of apps fails instead of loading forever', async () => {
+  const user = userEvent.setup();
+  jest.spyOn(dataService, 'getSlackApps').mockImplementation(async (cursor?: string) => {
+    if (cursor) throw new Error('page failed');
+    return {
+      configured: true,
+      canManage: true,
+      apps: [{ appId: 'A999', clientId: '9.9', revision: 'r9' }],
+      next: 'p2',
+    };
+  });
+  await page();
+  await user.click(await screen.findByRole('button', { name: 'com_ui_slack_edit_app' }));
+  expect(await screen.findByRole('button', { name: 'com_ui_retry' })).toBeInTheDocument();
 });

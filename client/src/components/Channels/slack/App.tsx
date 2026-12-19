@@ -1,4 +1,4 @@
-import { useEffect, useId, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { ExternalLink } from 'lucide-react';
 import { CopyButton } from '@librechat/chat/components';
 import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
@@ -12,7 +12,7 @@ import {
   SecretInput,
   labelVariants,
 } from '@librechat/client';
-import type { SlackAppRegistration } from 'librechat-data-provider';
+import type { ConfigureSlackApp, SlackAppRegistration } from 'librechat-data-provider';
 import { useAuthContext, useCopyToClipboard, useLocalize } from '~/hooks';
 import { channelErrorLabel } from '~/utils/channelErrors';
 import { ErrorCard } from '~/components/ui';
@@ -59,6 +59,8 @@ export default function App({
   const client = useQueryClient();
   const { user } = useAuthContext();
   const [form, setForm] = useState<Secrets | null>(null);
+  /** Credentials travel through a ref so React Query's mutation cache never holds the secrets. */
+  const submission = useRef<ConfigureSlackApp | null>(null);
   const apps = useInfiniteQuery(
     [QueryKeys.slackApps, principalKey],
     ({ pageParam }: { pageParam?: string }) => dataService.getSlackApps(pageParam),
@@ -69,26 +71,28 @@ export default function App({
     .find((one) => one.appId === appId);
   const setup = apps.data?.pages[0]?.setup;
   const { hasNextPage, isFetchingNextPage, fetchNextPage } = apps;
+  /** A failed page stops the search; Retry refetches the loaded pages and lets it resume. */
+  const failed = apps.isError;
   useEffect(() => {
-    if (!app && hasNextPage && !isFetchingNextPage) void fetchNextPage();
-  }, [app, hasNextPage, isFetchingNextPage, fetchNextPage]);
+    if (!app && !failed && hasNextPage && !isFetchingNextPage) void fetchNextPage();
+  }, [app, failed, hasNextPage, isFetchingNextPage, fetchNextPage]);
   const save = useMutation({
     mutationKey: [MutationKeys.slackApps, principalKey, 'save'],
-    mutationFn: (input: Secrets & { app: SlackAppRegistration }) =>
-      dataService.configureSlackApp({
-        appId: input.app.appId,
-        clientId: input.clientId,
-        ...(input.app.name ? { name: input.app.name } : {}),
-        ...(input.clientSecret ? { clientSecret: input.clientSecret } : {}),
-        ...(input.signingSecret ? { signingSecret: input.signingSecret } : {}),
-        expectedRevision: input.app.revision,
-      }),
+    mutationFn: async () => {
+      const input = submission.current;
+      if (!input) throw new Error('Missing app registration');
+      try {
+        return await dataService.configureSlackApp(input);
+      } finally {
+        submission.current = null;
+      }
+    },
     onSuccess: () => setForm(null),
     onSettled: () => client.invalidateQueries([QueryKeys.slackApps, principalKey]),
   });
 
-  if (apps.isInitialLoading || (!app && hasNextPage)) return <Loading />;
-  if (apps.isError || !app) {
+  if (!app && !failed && (apps.isInitialLoading || hasNextPage)) return <Loading />;
+  if (!app) {
     return (
       <ErrorCard
         message={localize(channelErrorLabel(apps.error, 'com_ui_slack_apps_error'))}
@@ -125,7 +129,15 @@ export default function App({
         onSubmit={(event) => {
           event.preventDefault();
           if (!dirty || needsSecret || disabled) return;
-          save.mutate({ ...values, app });
+          submission.current = {
+            appId: app.appId,
+            clientId: values.clientId,
+            ...(app.name ? { name: app.name } : {}),
+            ...(values.clientSecret ? { clientSecret: values.clientSecret } : {}),
+            ...(values.signingSecret ? { signingSecret: values.signingSecret } : {}),
+            expectedRevision: app.revision,
+          };
+          save.mutate();
         }}
       >
         <h3 className={labelVariants({ variant: 'section' })}>
