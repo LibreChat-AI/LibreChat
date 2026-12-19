@@ -776,6 +776,28 @@ describe('one-click key-value HITL approval cards', () => {
     expect(replaced.text).toBe('Tool call approved for this thread. (read_data)');
   });
 
+  test('an inline approval refused for an empty balance explains the failure privately', async () => {
+    const { backend, slack, flow } = setup();
+    const reference = ref();
+    backend
+      .mockResolvedValueOnce(
+        json({ actionId: 'action', pendingAction: action(reference.expiresAt) }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ error: 'token_balance' }), { status: 429 }),
+      );
+    await flow.decideInline(
+      'channel_native_approve_once',
+      JSON.stringify({ ...reference, decision: 'approve', scope: 'once' }),
+      interaction(),
+      bundle,
+    );
+    expect(String(slack.mock.calls[0][0])).toContain('chat.postEphemeral');
+    const text = new URLSearchParams(String(slack.mock.calls[0][1]?.body)).get('text');
+    expect(text).toContain('do not have enough balance');
+    expect(text).toContain('was not saved');
+  });
+
   test('one-click session approval is rejected when live allow_always is absent', async () => {
     const { backend, slack, flow } = setup();
     const reference = ref();

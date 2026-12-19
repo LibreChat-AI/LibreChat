@@ -903,6 +903,7 @@ export class ReviewFlow {
         )
         .catch(() => {});
     } catch (error) {
+      if (isExhausted(error)) return this.reject(interaction, bundle, signal, EXHAUSTED);
       if (!expectedFailure(error)) throw error;
       await this.reject(interaction, bundle, signal);
     }
