@@ -210,12 +210,13 @@ async function encodeStoredInputImage(
   }
   for (const recipient of recipients) {
     const recipientEndpoint = recipient.endpoint ?? recipient.provider ?? effectiveEndpoint;
+    const recipientProvider = recipient.provider ?? recipientEndpoint;
     const explicitLimit = getConfiguredFileSizeLimit(req, {
-      provider: (recipient.provider ?? recipientEndpoint) as Providers,
+      provider: recipientProvider as Providers,
       endpoint: recipientEndpoint,
       explicit: true,
     });
-    const validation = await validateImage(buffer, buffer.length, recipientEndpoint, explicitLimit);
+    const validation = await validateImage(buffer, buffer.length, recipientProvider, explicitLimit);
     if (!validation.isValid) {
       throw new FileInputError('The image content or size is invalid for the configured provider.');
     }
@@ -354,20 +355,26 @@ async function admitFiles(
     const endpoint = agent.endpoint ?? agent.provider;
     const isCustom = !paramEndpoints.has(endpoint ?? '');
     if (hasImageParts) {
-      const customEndpointConfig = isCustom
-        ? req.config?.endpoints?.custom?.find(
-            (item) =>
-              normalizeEndpointName(item.name ?? '') === normalizeEndpointName(endpoint ?? ''),
-          )
-        : undefined;
-      const vision = resolveVision({
-        appConfig: req.config,
-        endpoint: endpoint ?? '',
-        model: agent.model_parameters?.model ?? agent.model,
-        customEndpointConfig,
-      });
-      if (vision === false) {
+      if (agent.vision === false || agent.text_only === true) {
         throw new FileInputError('The configured provider does not support image input.');
+      }
+      if (agent.vision !== true) {
+        const customEndpointConfig = isCustom
+          ? req.config?.endpoints?.custom?.find(
+              (item) =>
+                normalizeEndpointName(item.name ?? '') === normalizeEndpointName(endpoint ?? ''),
+            )
+          : undefined;
+        const vision = resolveVision({
+          appConfig: req.config,
+          endpoint: endpoint ?? '',
+          model: agent.model_parameters?.model ?? agent.model,
+          customEndpointConfig,
+          textOnly: agent.text_only ?? undefined,
+        });
+        if (vision === false) {
+          throw new FileInputError('The configured provider does not support image input.');
+        }
       }
     }
     return {

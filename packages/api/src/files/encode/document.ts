@@ -180,6 +180,8 @@ export interface DocumentRecipient extends ReachableAgent<DocumentRecipient> {
   readonly provider?: string;
   readonly endpoint?: string | null;
   readonly model?: string | null;
+  readonly vision?: boolean;
+  readonly text_only?: boolean | null;
   readonly model_parameters?: {
     readonly model?: string | null;
     readonly useResponsesApi?: boolean | null;

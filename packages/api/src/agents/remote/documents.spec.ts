@@ -867,5 +867,59 @@ describe('Responses owned input_image.file_id inputs', () => {
       /does not support image input/i,
     );
     expect(noVisionDeps.getOwnedFiles).not.toHaveBeenCalled();
+
+    // Agent-level text_only / initialized vision:false rejects image input even when endpoint allows vision.
+    const textOnlyRecipient = {
+      endpoint: Providers.OPENAI,
+      provider: Providers.OPENAI,
+      vision: false,
+      text_only: true,
+      model_parameters: {},
+    };
+    const textOnlyDeps = {
+      ...host(Providers.OPENAI),
+      primaryConfig: textOnlyRecipient,
+      recipients: [textOnlyRecipient],
+    } satisfies FileInputHost;
+    await expect(resolveRemoteInputFiles('responses', input, textOnlyDeps)).rejects.toThrow(
+      /does not support image input/i,
+    );
+    expect(textOnlyDeps.getOwnedFiles).not.toHaveBeenCalled();
+
+    // Named custom endpoint backed by Anthropic enforces Anthropic's 5 MiB validateImage limit.
+    const oversizedPng = Buffer.alloc(6 * 1024 * 1024);
+    PNG_BYTES.copy(oversizedPng);
+    const customAnthropic = {
+      endpoint: 'MyAnthropic',
+      provider: Providers.ANTHROPIC,
+      model_parameters: {},
+    };
+    const customAnthropicDeps = {
+      ...host(Providers.ANTHROPIC),
+      primaryConfig: customAnthropic,
+      recipients: [customAnthropic],
+    } satisfies FileInputHost;
+    customAnthropicDeps.getOwnedFiles.mockResolvedValue([
+      {
+        file_id: 'img-big',
+        source: 'local',
+        filepath: '/images/img-big.png',
+        filename: 'big.png',
+        type: 'image/png',
+        bytes: oversizedPng.length,
+      },
+    ]);
+    customAnthropicDeps.getStrategyFunctions.mockReturnValue({
+      getDownloadStream: jest.fn(async () => Readable.from([oversizedPng])),
+    });
+    const bigInput: InputItem[] = [
+      {
+        role: 'user',
+        content: [{ type: 'input_image', file_id: 'img-big' }],
+      },
+    ];
+    await expect(
+      resolveRemoteInputFiles('responses', bigInput, customAnthropicDeps),
+    ).rejects.toThrow(/invalid for the configured provider/i);
   });
 });
