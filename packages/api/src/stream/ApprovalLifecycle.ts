@@ -25,7 +25,7 @@ import { generationWriteEpoch } from './internal/providerLease';
 export interface ApprovalLifecycleCallbacks {
   revokePausedWrites?: (job: SerializableJobData, epoch: number) => Promise<boolean>;
   hasProviderDrain?: (streamId: string, createdAt: number, provider: string) => Promise<boolean>;
-  onPaused?: (streamId: string, createdAt: number) => void;
+  onPaused?: (streamId: string, createdAt: number, actionId: string) => void;
   onResumed?: (streamId: string, createdAt: number, fenced?: boolean) => void | Promise<void>;
   onExpired?: (streamId: string, createdAt: number) => void;
   onPausePersistenceFailed?: (
@@ -193,7 +193,7 @@ export class ApprovalLifecycle {
       throw error;
     }
     if (ok) {
-      this.callbacks.onPaused?.(streamId, expectedCreatedAt);
+      this.callbacks.onPaused?.(streamId, expectedCreatedAt, pendingAction.actionId);
       logger.debug(
         `[ApprovalLifecycle] paused for review: ${streamId} action=${pendingAction.actionId}`,
       );

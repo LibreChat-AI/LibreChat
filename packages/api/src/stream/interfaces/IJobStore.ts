@@ -1283,7 +1283,11 @@ export interface IJobStore {
     attachments?: StreamEvent[];
   } | null>;
 
-  getRunSteps(streamId: string, expectedCreatedAt?: number): Promise<Agents.RunStep[]>;
+  getRunSteps(
+    streamId: string,
+    expectedCreatedAt?: number,
+    options?: { durableOnly?: boolean },
+  ): Promise<Agents.RunStep[]>;
 
   /** Legacy stores returned `void`; v2 stores return whether the epoch-fenced
    * append committed. Accept both here so existing implementations remain
@@ -1682,7 +1686,11 @@ export interface IJobStoreV2 extends IJobStore {
    * @param streamId - The stream identifier
    * @returns Run steps or empty array
    */
-  getRunSteps(streamId: string, expectedCreatedAt?: number): Promise<Agents.RunStep[]>;
+  getRunSteps(
+    streamId: string,
+    expectedCreatedAt?: number,
+    options?: { durableOnly?: boolean },
+  ): Promise<Agents.RunStep[]>;
 
   /**
    * Append a streaming chunk for later reconstruction.
