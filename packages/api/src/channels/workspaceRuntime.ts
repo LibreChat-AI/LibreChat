@@ -103,6 +103,7 @@ export function createSlackWorkspaceRuntime(
     publicBaseUrl: string;
     clientBaseUrl: string;
     fetch: SlackWorkspaceFetch;
+    gatewaySeen?: () => Promise<boolean>;
     logError: (metadata: ReturnType<typeof getSafeErrorMetadata>) => void;
   },
 ): SlackWorkspaceHandlers {

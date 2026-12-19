@@ -1,6 +1,26 @@
 import { isAxiosError } from 'axios';
 import type { AxiosResponse } from 'axios';
 import type {
+  AgentChannel,
+  ActivateAgentChannel,
+  SlackChannelManifest,
+  SlackAppPage,
+  SlackAppRegistration,
+  ConfigureSlackApp,
+  SlackWorkspaceStatus,
+  SlackBotManagers,
+  SlackBotManager,
+  SlackWorkspaceConnect,
+  SlackWorkspaceDetail,
+  SlackWorkspaceRoutePage,
+  SlackWorkspaceRouteStatus,
+  SetSlackWorkspaceRoute,
+  SlackChannelOptions,
+  SlackWorkspaceRoutes,
+  AssignSlackWorkspaceRoute,
+  RemoveSlackWorkspaceRoute,
+} from './types/channels';
+import type {
   ConnectionInstallRequest,
   ConnectionBindRequest,
   ConnectionMarkRequest,
@@ -17,22 +37,6 @@ import type {
   EventSources,
   EventSource,
 } from './types/connections';
-import type {
-  AgentChannel,
-  ActivateAgentChannel,
-  SlackChannelManifest,
-  SlackAppPage,
-  SlackAppRegistration,
-  ConfigureSlackApp,
-  SlackWorkspaceStatus,
-  SlackBotManagers,
-  SlackBotManager,
-  SlackWorkspaceConnect,
-  SlackWorkspaceDetail,
-  SlackWorkspaceRoutePage,
-  SlackWorkspaceRouteStatus,
-  SetSlackWorkspaceRoute,
-} from './types/channels';
 import type {
   SubscriptionCreateInput,
   SubscriptionUpdateInput,
@@ -445,6 +449,44 @@ export function disconnectSlackWorkspace(workspaceId: string, revision: string):
 
 export function removeSlackWorkspace(workspaceId: string, revision: string): Promise<void> {
   return request.post(`${endpoints.slackWorkspaces(workspaceId)}/remove`, { revision });
+}
+
+export function getSlackWorkspaceChannels(
+  workspaceId: string,
+  query?: string,
+): Promise<SlackChannelOptions> {
+  return request.get(
+    `${endpoints.slackWorkspaces(workspaceId)}/channels${query ? `?q=${encodeURIComponent(query)}` : ''}`,
+  );
+}
+
+export function sendSlackWorkspaceTest(workspaceId: string): Promise<void> {
+  return request.post(`${endpoints.slackWorkspaces(workspaceId)}/test`, {});
+}
+
+export function getSlackWorkspaceRoutes(
+  workspaceId: string,
+  cursor?: string,
+): Promise<SlackWorkspaceRoutes> {
+  return request.get(
+    `${endpoints.slackWorkspaces(workspaceId)}/routes${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`,
+  );
+}
+
+export function assignSlackWorkspaceRoute(
+  workspaceId: string,
+  input: AssignSlackWorkspaceRoute,
+): Promise<{ revision: string }> {
+  return request.put(`${endpoints.slackWorkspaces(workspaceId)}/routes`, input);
+}
+
+export function removeSlackWorkspaceRoute(
+  workspaceId: string,
+  input: RemoveSlackWorkspaceRoute,
+): Promise<void> {
+  return request.deleteWithOptions(`${endpoints.slackWorkspaces(workspaceId)}/routes`, {
+    data: input,
+  });
 }
 
 export function cancelSlackWorkspaceInstall(flowId: string): Promise<void> {

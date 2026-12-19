@@ -11,6 +11,7 @@ const {
   createSlackDispatchStorage,
 } = require('@librechat/data-schemas');
 const db = require('~/models');
+const { pulse, markEvent } = require('./SlackHealth');
 const { getAppConfig } = require('./Config');
 
 const readSettings = createSlackWorkspaceSettingsReader({
@@ -28,5 +29,7 @@ module.exports = createSlackDispatchHandlers({
   channels: db,
   serviceToken: () => process.env.CHANNEL_SERVICE_TOKEN,
   fetch: createProxyAwareFetch(),
+  pulse,
+  markEvent,
   logError: (metadata) => logger.error('[SlackDispatch] Operation failed', metadata),
 });

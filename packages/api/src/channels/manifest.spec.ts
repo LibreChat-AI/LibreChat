@@ -136,6 +136,8 @@ describe('buildSlackWorkspaceManifest', () => {
             'files:write',
             'im:write',
             'im:history',
+            'channels:read',
+            'groups:read',
           ],
         },
       },

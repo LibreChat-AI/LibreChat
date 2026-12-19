@@ -39,6 +39,15 @@ export interface AgentChannelMethods {
   createAgentChannel(input: AgentChannelRecord): Promise<AgentChannelRecord>;
   /** Lists an agent's connections, each with when its newest message arrived. */
   listAgentChannels(agentId: string): Promise<AgentChannelRecord[]>;
+  /** One page of a shared Slack workspace's active agent connections, oldest first. */
+  listWorkspaceAgentChannels(
+    workspaceId: string,
+    cursor: string | undefined,
+    limit: number,
+  ): Promise<{
+    channels: Array<Pick<AgentChannelRecord, 'channelId' | 'agentId' | 'revision'>>;
+    next?: string;
+  }>;
   /**
    * Records that a gateway bound to this active connection finished starting. A shared-workspace
    * connection has no bound gateway and is left as it is. Returns whether the connection matched.
@@ -241,6 +250,31 @@ export function createAgentChannelMethods(
           ? withInstallation(record, byId.get(record.workspaceId))
           : record;
       });
+    },
+    async listWorkspaceAgentChannels(workspaceId, cursor, limit) {
+      await validateMetadataPage(cursor, limit);
+      const records = await channel()
+        .find({
+          workspaceId,
+          type: 'slack',
+          status: 'active',
+          credentialMode: 'per_user',
+          ...(cursor ? { _id: { $gt: cursor } } : {}),
+        })
+        .select({ _id: 1, channelId: 1, agentId: 1, revision: 1 })
+        .sort({ _id: 1 })
+        .limit(limit + 1)
+        .read('primary')
+        .lean();
+      const page = records.slice(0, limit);
+      return {
+        channels: page.map(({ channelId, agentId, revision }) => ({
+          channelId,
+          agentId,
+          revision,
+        })),
+        ...(records.length > limit ? { next: String(page[page.length - 1]._id) } : {}),
+      };
     },
     async recordAgentChannelStart(channelId: string, at: number): Promise<boolean> {
       const result = await channel().updateOne(

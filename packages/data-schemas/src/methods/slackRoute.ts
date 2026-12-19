@@ -30,6 +30,18 @@ export interface SlackRouteStorage {
     routes: Array<Pick<SlackRouteRecord, 'externalChannelId' | 'revision'>>;
     next?: string;
   }>;
+  /**
+   * One page of a workspace's live routes in creation order. The revision is the stored one, which
+   * a replacement or removal must name.
+   */
+  listForWorkspace(
+    workspaceId: string,
+    cursor?: string,
+    limit?: number,
+  ): Promise<{
+    routes: Array<Pick<SlackRouteRecord, 'externalChannelId' | 'channelId' | 'revision'>>;
+    next?: string;
+  }>;
   read(workspaceId: string, externalChannelId?: string): Promise<SlackRouteRecord | null>;
   resolve(workspaceId: string, externalChannelId: string): Promise<SlackRouteRecord | null>;
   assign(input: {
@@ -99,6 +111,42 @@ export function createSlackRouteStorage(
       const page = records.slice(0, limit);
       return {
         routes: page.map(({ externalChannelId, revision }) => ({ externalChannelId, revision })),
+        ...(records.length > limit ? { next: String(page[page.length - 1]._id) } : {}),
+      };
+    },
+    async listForWorkspace(workspaceId, cursor, limit = 50) {
+      const limits = channelStorageConfigSchema.parse(await getLimits());
+      if (
+        !Number.isSafeInteger(limit) ||
+        limit < 1 ||
+        limit > limits.maxMetadataPageSize ||
+        (cursor !== undefined && !mongoose.isValidObjectId(cursor))
+      )
+        throw new TypeError('Invalid Slack route page');
+      const records = await routes
+        .find({
+          tenantId: tenant() ?? null,
+          workspaceId,
+          ...(cursor ? { _id: { $gt: cursor } } : {}),
+        })
+        .sort({ _id: 1 })
+        .limit(limit + 1)
+        .read('primary')
+        .lean();
+      const page = records.slice(0, limit);
+      return {
+        routes: page.flatMap((record) => {
+          const route = liveRoute(record);
+          return route
+            ? [
+                {
+                  externalChannelId: route.externalChannelId ?? undefined,
+                  channelId: route.channelId,
+                  revision: record.revision,
+                },
+              ]
+            : [];
+        }),
         ...(records.length > limit ? { next: String(page[page.length - 1]._id) } : {}),
       };
     },
