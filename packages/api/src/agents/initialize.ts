@@ -250,6 +250,7 @@ function sumUniqueBytes(files: Array<{ file_id?: string; bytes?: number }>): num
 const temporalSpecialVarRegex = /{{\s*(current_date|current_datetime|iso_datetime)\s*}}/i;
 const geminiModelVersionRegex = /^gemini-(\d+)(?:\.(\d+))?(?:-|$)/;
 const googleToolCombinationTextModels = [
+  'gemini-helium',
   'gemini-3-flash-preview',
   'gemini-3-pro-preview',
   'gemini-3.1-flash-lite',

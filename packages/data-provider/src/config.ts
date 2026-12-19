@@ -7263,6 +7263,7 @@ export const defaultModels = {
     ...sharedOpenAIModels,
   ],
   [EModelEndpoint.google]: [
+    'gemini-helium',
     // Gemini 4 Models
     'gemini-4-carbon',
     'gemini-4-neon',

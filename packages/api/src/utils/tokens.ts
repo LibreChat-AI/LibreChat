@@ -165,6 +165,7 @@ const googleModels = {
   'gemini-4-carbon': 1048576,
   'gemini-4-neon': 1048576,
   'gemini-4-hydrogen': 1048576,
+  'gemini-helium': 1048576,
 };
 
 const anthropicModels = {
