@@ -243,7 +243,12 @@ function OwnedLink({
   if (code) display = { title: 'com_ui_discord_pin_code', description: 'com_ui_discord_pin_ready' };
   let step: TranslationKeys = 'com_ui_channel_link_step_slack';
   if (discord) step = modal ? 'com_ui_discord_pin_step' : 'com_ui_discord_consent_step';
-  const slack = data && 'identity' in data ? data.identity : undefined;
+  const slackView = data && 'identity' in data ? data : undefined;
+  const slack = slackView?.identity;
+  let confirmAlertKey: TranslationKeys = 'com_ui_channel_link_confirm_slack';
+  if (discord) confirmAlertKey = 'com_ui_discord_consent_confirm';
+  else if (slackView?.hasPendingPrompt)
+    confirmAlertKey = 'com_ui_channel_link_confirm_slack_replay';
   const canReturnToSlack = slack && nextStep && !error && !preview.isError;
   const acceptFailed = accept.isError && (data?.state === 'pending' || discord);
   const reauthenticate = mutationError === 'reauthenticate';
@@ -453,9 +458,7 @@ function OwnedLink({
             )}
             {accepted && !acceptFailed && !code && !resume && (
               <Alert variant="info" role="status">
-                {localize(
-                  discord ? 'com_ui_discord_consent_confirm' : 'com_ui_channel_link_confirm_slack',
-                )}
+                {localize(confirmAlertKey)}
               </Alert>
             )}
             {!discord && (data?.state === 'expired' || timedOut) && (

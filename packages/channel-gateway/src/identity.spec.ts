@@ -486,4 +486,62 @@ describe('workspace-scoped linking, handles, and prompt auto-replay', () => {
     expect(replaced.text).toContain('Connected @alice');
     expect(replaced.text).toContain('Running your request now');
   });
+
+  test('preserves the Slack file-attachment warning when queuing and replaying a prompt with files', async () => {
+    const { backend, slack, flow } = setup();
+    const ticket = {
+      linkId: 'link',
+      attempt: 'a'.repeat(64),
+      url: `https://chat.example/channels/link#${'a'.repeat(43)}`,
+      expiresAtMs: Date.now() + 60000,
+    };
+    backend
+      .mockResolvedValueOnce(json({ ok: true, value: null }))
+      .mockResolvedValueOnce(json({ ok: true, value: ticket }));
+
+    await flow.prompt('C12345', 'U1', bundle, undefined, {
+      pendingPrompt: {
+        eventId: 'evt-files',
+        externalChannelId: 'C12345',
+        externalThreadKey: '1700000000.1',
+        externalMessageKey: '1700000000.1',
+        actor: { externalUserId: 'U1', teamId: 'T1', appId: 'A1' },
+        input: 'Summarize this PDF',
+      },
+      attachments: true,
+    });
+    expect(posted(slack).get('text')).toContain('attached Slack files are not read');
+
+    const workspaceAccepted: ChannelLinkView = {
+      ...view(),
+      scope: 'workspace',
+      actorHandle: 'alice',
+      hasPendingPrompt: true,
+      identity: { ...view().identity, appId: 'A1', channelId: 'workspace:A1:T1' },
+    };
+    backend
+      .mockResolvedValueOnce(json({ ok: true, value: workspaceAccepted }))
+      .mockResolvedValueOnce(
+        json({
+          ok: true,
+          value: {
+            ...workspaceAccepted,
+            state: 'active',
+            replayed: true,
+            replayedAttachments: true,
+          },
+        }),
+      );
+    await flow.confirm(
+      'C12345',
+      'U1',
+      JSON.stringify({ linkId: 'link', revision: 'l1' }),
+      bundle,
+      undefined,
+      'https://hooks.slack.com/actions/T1/B1/secret',
+      'alice',
+    );
+    const confirmBody = JSON.parse(String(slack.mock.calls.at(-1)?.[1]?.body));
+    expect(confirmBody.text).toContain('attached Slack files are not read');
+  });
 });

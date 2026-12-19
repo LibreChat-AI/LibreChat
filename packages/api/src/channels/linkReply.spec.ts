@@ -98,4 +98,15 @@ it('renders resolved @handle, queued-prompt button copy, and auto-replay confirm
   });
   expect(replayed.blocks).toHaveLength(1);
   expect(replayed.text).toBe('✓ Connected @alice. Running your request now…');
+
+  const replayedWithFiles = channelLinkMessage({
+    ...view,
+    state: 'active',
+    actorHandle: 'alice',
+    replayed: true,
+    replayedAttachments: true,
+  });
+  expect(replayedWithFiles.text).toBe(
+    '✓ Connected @alice. Running your message now (attached Slack files are not read).',
+  );
 });

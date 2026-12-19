@@ -397,3 +397,21 @@ test('directs an invalid Discord ticket back to Discord', async () => {
   expect(await screen.findByText('com_ui_discord_consent_expired')).toBeVisible();
   expect(screen.queryByText('com_ui_channel_link_invalid')).not.toBeInTheDocument();
 });
+
+test('shows replay confirmation instructions when a Slack ticket holds a first prompt', async () => {
+  const user = userEvent.setup();
+  const queued = { ...pending, hasPendingPrompt: true };
+  api.preview.mockResolvedValue({ ok: true, value: queued });
+  api.accept.mockImplementationOnce(async () => {
+    const result = { ok: true as const, value: { ...queued, state: 'accepted' as const } };
+    api.preview.mockResolvedValue(result);
+    return result;
+  });
+  renderPage(
+    <Link api={api} accountLabel="Account A" principalKey="tenant:user-a" ticket="ticket" />,
+  );
+  await user.click(await screen.findByRole('button', { name: 'com_ui_channel_link_accept' }));
+  expect(await screen.findByRole('status')).toHaveTextContent(
+    'com_ui_channel_link_confirm_slack_replay',
+  );
+});
