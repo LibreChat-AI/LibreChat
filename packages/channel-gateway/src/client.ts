@@ -18,6 +18,7 @@ import type {
   ResponseReviewDecisionReceipt,
   SlackAssistantThreadEvent,
   SlackAssistantThreadResult,
+  SlackHomeSnapshot,
 } from 'librechat-data-provider';
 import type {
   ChannelBundle,
@@ -38,19 +39,68 @@ const codePointBounded = (maxPoints: number) =>
     .max(maxPoints * 2)
     .refine((value) => [...value].length <= maxPoints);
 
+const suggestedPromptsSchema = z
+  .array(
+    z.object({
+      title: codePointBounded(200),
+      message: codePointBounded(2000),
+    }),
+  )
+  .max(4);
+
 const assistantThreadResultSchema = z.object({
   authorized: z.boolean(),
   agentName: z.string().max(256).optional(),
-  suggestedPrompts: z
+  suggestedPrompts: suggestedPromptsSchema.optional(),
+});
+
+export const slackHomeAgentSchema = z.object({
+  channelId: z.string().min(1).max(256),
+  agentId: z.string().min(1).max(256),
+  name: z.string().min(1).max(256),
+  description: z.string().max(512).optional(),
+  linked: z.boolean(),
+  selected: z.boolean(),
+  isDefault: z.boolean().optional(),
+});
+
+export const slackHomeSnapshotSchema = z.object({
+  linked: z.boolean(),
+  accountLabel: z.string().max(256).optional(),
+  botToken: z.string().startsWith('xoxb-').min(6).max(512).optional(),
+  nativeSessions: z.boolean(),
+  activeChannelId: z.string().min(1).max(256).optional(),
+  agents: z.array(slackHomeAgentSchema).max(100),
+  recentThreads: z
     .array(
       z.object({
-        title: codePointBounded(200),
-        message: codePointBounded(2000),
+        runId: z.string().min(1).max(256),
+        channelId: z.string().min(1).max(256),
+        agentName: z.string().min(1).max(256),
+        externalChannelId: z.string().min(1).max(256),
+        externalThreadKey: z.string().min(1).max(512),
+        state: z.string().min(1).max(64),
+        updatedAt: z.number(),
+        url: z.string().max(2048).optional(),
       }),
     )
-    .max(4)
-    .optional(),
+    .max(20),
+  suggestedPrompts: suggestedPromptsSchema.optional(),
 });
+
+export const slackAgentSwitchResultSchema = z.discriminatedUnion('ok', [
+  z.object({
+    ok: z.literal(true),
+    selected: slackHomeAgentSchema.nullable(),
+    cleared: z.boolean().optional(),
+    agents: z.array(slackHomeAgentSchema).max(100),
+  }),
+  z.object({
+    ok: z.literal(false),
+    error: z.enum(['unlinked', 'not_found', 'ambiguous', 'unauthorized', 'single_agent']),
+    agents: z.array(slackHomeAgentSchema).max(100).optional(),
+  }),
+]);
 
 const validId = (value: unknown): value is string =>
   typeof value === 'string' && /^[\w:.-]{1,256}$/.test(value);
@@ -327,6 +377,11 @@ export class ChannelClient extends ServiceClient {
   ): Promise<SlackAssistantThreadResult> {
     return assistantThreadResultSchema.parse(
       await this.request<unknown>(`${this.root}/assistant/thread`, event, signal),
+    );
+  }
+  async home(actor: ChannelRunActor, signal?: AbortSignal): Promise<SlackHomeSnapshot> {
+    return slackHomeSnapshotSchema.parse(
+      await this.request<unknown>(`${this.root}/home`, { actor }, signal),
     );
   }
   identity<T extends ChannelLinkView | ChannelLinkTicket | null>(
