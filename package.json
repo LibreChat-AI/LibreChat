@@ -207,6 +207,8 @@
     "@stryker-mutator/core": "10.1.1",
     "@stryker-mutator/instrumenter": "10.1.1",
     "@stryker-mutator/jest-runner": "10.1.1",
+    "@swc/core": "^1.16.31",
+    "@swc/jest": "^0.2.39",
     "@types/react-virtualized": "^9.22.0",
     "brace-expansion": "^2.1.2",
     "caniuse-lite": "^1.0.30001741",
