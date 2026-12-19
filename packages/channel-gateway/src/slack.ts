@@ -10,6 +10,16 @@ import type { Logger } from './types';
 
 export type SlackBlocks = (Block | KnownBlock)[];
 export type SlackView = View;
+export type SlackStreamChunk =
+  | { type: 'markdown_text'; text: string }
+  | {
+      type: 'task_update';
+      id: string;
+      title: string;
+      status: 'pending' | 'in_progress' | 'complete' | 'error';
+      details?: string;
+    }
+  | { type: 'plan_update'; title: string };
 export type SlackWriteOutcome = 'permanent' | 'retryable' | 'unknown';
 type SlackPresentationRejection = 'invalid_blocks' | 'invalid_attachments' | 'msg_blocks_too_long';
 export interface SlackMessage {
@@ -408,38 +418,47 @@ export class SlackClient {
   /** Starts a streamed reply in a thread. Never repeated: a second call would start a second one. */
   async startStream(
     token: string,
-    stream: { channel: string; threadTs: string; teamId: string; userId: string; text: string },
+    stream: {
+      channel: string;
+      threadTs: string;
+      teamId: string;
+      userId: string;
+      text?: string;
+      chunks?: SlackStreamChunk[];
+      taskDisplayMode?: 'timeline' | 'plan';
+    },
     signal?: AbortSignal,
   ): Promise<SlackMessageReceipt> {
-    const result = await this.call(
-      token,
-      'chat.startStream',
-      {
-        channel: stream.channel,
-        thread_ts: stream.threadTs,
-        recipient_team_id: stream.teamId,
-        recipient_user_id: stream.userId,
-        markdown_text: stream.text,
-      },
-      signal,
-      true,
-    );
+    const payload: Record<string, unknown> = {
+      channel: stream.channel,
+      thread_ts: stream.threadTs,
+      recipient_team_id: stream.teamId,
+      recipient_user_id: stream.userId,
+    };
+    if (stream.chunks?.length) {
+      payload.chunks = stream.chunks;
+      if (stream.taskDisplayMode) payload.task_display_mode = stream.taskDisplayMode;
+    } else {
+      payload.markdown_text = stream.text ?? '';
+      if (stream.taskDisplayMode === 'plan') payload.task_display_mode = stream.taskDisplayMode;
+    }
+    const result = await this.call(token, 'chat.startStream', payload, signal, true);
     return this.messageReceipt(result, stream.channel);
   }
 
-  /** Adds text to a streamed reply. Never repeated: Slack would show the text twice. */
+  /** Adds text or task chunks to a streamed reply. Never repeated: Slack would duplicate entries. */
   async appendStream(
     token: string,
-    stream: SlackMessageReceipt & { text: string },
+    stream: SlackMessageReceipt & { text?: string; chunks?: SlackStreamChunk[] },
     signal?: AbortSignal,
   ): Promise<void> {
-    await this.call(
-      token,
-      'chat.appendStream',
-      { channel: stream.channel, ts: stream.ts, markdown_text: stream.text },
-      signal,
-      true,
-    );
+    const payload: Record<string, unknown> = {
+      channel: stream.channel,
+      ts: stream.ts,
+    };
+    if (stream.chunks?.length) payload.chunks = stream.chunks;
+    else payload.markdown_text = stream.text ?? '';
+    await this.call(token, 'chat.appendStream', payload, signal, true);
   }
 
   /** Ends a streamed reply where it is; one that has already ended counts as ended. */
@@ -479,24 +498,21 @@ export class SlackClient {
     token: string,
     stream: SlackMessageReceipt & {
       text?: string;
+      chunks?: SlackStreamChunk[];
       blocks?: SlackBlocks;
       sessionStatus?: 'processing' | 'suspended' | 'active' | 'closed';
     },
     signal?: AbortSignal,
   ): Promise<SlackMessageReceipt> {
-    const result = await this.call(
-      token,
-      'chat.stopStream',
-      {
-        channel: stream.channel,
-        ts: stream.ts,
-        ...(stream.text ? { markdown_text: stream.text } : {}),
-        ...(stream.blocks?.length ? { blocks: stream.blocks } : {}),
-        ...(stream.sessionStatus ? { session_status: stream.sessionStatus } : {}),
-      },
-      signal,
-      true,
-    );
+    const payload: Record<string, unknown> = {
+      channel: stream.channel,
+      ts: stream.ts,
+      ...(stream.blocks?.length ? { blocks: stream.blocks } : {}),
+      ...(stream.sessionStatus ? { session_status: stream.sessionStatus } : {}),
+    };
+    if (stream.chunks?.length) payload.chunks = stream.chunks;
+    else if (stream.text) payload.markdown_text = stream.text;
+    const result = await this.call(token, 'chat.stopStream', payload, signal, true);
     if (
       (result.channel !== undefined && result.channel !== stream.channel) ||
       (result.ts !== undefined && result.ts !== stream.ts)

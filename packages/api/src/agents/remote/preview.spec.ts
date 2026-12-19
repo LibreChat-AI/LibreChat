@@ -1,6 +1,10 @@
-import { CHANNEL_PREVIEW_MAX_CHARS, channelConfigSchema } from 'librechat-data-provider';
+import {
+  ContentTypes,
+  channelConfigSchema,
+  CHANNEL_PREVIEW_MAX_CHARS,
+} from 'librechat-data-provider';
 import type { MessageContentComplex } from '@librechat/agents';
-import { answerText, createAnswerPreview, joinAnswer } from './preview';
+import { answerTasks, answerText, createAnswerPreview, joinAnswer } from './preview';
 import { responseOutputText } from '~/agents/responses/segments';
 
 const text = (value: string): MessageContentComplex => ({ type: 'text', text: value });
@@ -220,6 +224,7 @@ describe('channel preview settings', () => {
   it('shows the answer so far by default, written once a second', () => {
     expect(channelConfigSchema.parse({}).preview).toEqual({
       mode: 'auto',
+      taskDisplayMode: 'timeline',
       intervalMs: 1000,
       appendsPerMinute: 60,
       startsPerMinute: 10,
@@ -228,8 +233,59 @@ describe('channel preview settings', () => {
   });
   it('accepts the off switch and refuses an interval Slack could not keep up with', () => {
     expect(channelConfigSchema.parse({ preview: { mode: 'off' } }).preview.mode).toBe('off');
+    expect(
+      channelConfigSchema.parse({ preview: { taskDisplayMode: 'plan' } }).preview.taskDisplayMode,
+    ).toBe('plan');
+    expect(
+      channelConfigSchema.parse({ preview: { taskDisplayMode: 'off' } }).preview.taskDisplayMode,
+    ).toBe('off');
+    expect(channelConfigSchema.safeParse({ preview: { taskDisplayMode: 'invalid' } }).success).toBe(
+      false,
+    );
     expect(channelConfigSchema.safeParse({ preview: { intervalMs: 100 } }).success).toBe(false);
     expect(channelConfigSchema.safeParse({ preview: { stream: true } }).success).toBe(false);
     expect(channelConfigSchema.safeParse({ preview: { mode: 'update' } }).success).toBe(false);
+  });
+});
+
+describe('answerTasks', () => {
+  it('projects sanitized tool names and statuses without leaking arguments or output', () => {
+    const tasks = answerTasks([
+      {
+        type: ContentTypes.TOOL_CALL,
+        tool_call: {
+          id: 'tc-1',
+          name: 'search_docs',
+          args: '{"secret":"token-123"}',
+          progress: 0.5,
+        },
+      },
+      {
+        type: ContentTypes.TOOL_CALL,
+        tool_call: {
+          id: 'tc-2',
+          name: 'query_db',
+          args: '{"sql":"SELECT password"}',
+          output: 'sensitive-row',
+          progress: 1,
+        },
+      },
+      {
+        type: ContentTypes.TOOL_CALL,
+        tool_call: {
+          id: 'tc-3',
+          name: 'fetch_status',
+          args: '{}',
+          output: 'Error: tool call failed: upstream timeout',
+          progress: 1,
+        },
+      },
+    ]);
+    expect(tasks).toEqual([
+      { id: 'tc-1', name: 'search_docs', status: 'in_progress' },
+      { id: 'tc-2', name: 'query_db', status: 'complete' },
+      { id: 'tc-3', name: 'fetch_status', status: 'error' },
+    ]);
+    expect(JSON.stringify(tasks)).not.toMatch(/token-123|password|sensitive-row|upstream timeout/);
   });
 });
