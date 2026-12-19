@@ -24,6 +24,7 @@ jest.mock('librechat-data-provider', () => {
       setSlackBotManagers: jest.fn(),
       sendSlackWorkspaceTest: jest.fn(),
       removeSlackApp: jest.fn(),
+      configureSlackApp: jest.fn(),
     },
   };
 });
@@ -404,6 +405,35 @@ test('Add workspace reads every workspace page before offering an app to connect
   await user.click(await screen.findByRole('button', { name: 'com_ui_slack_add_workspace' }));
   expect(await screen.findByRole('listitem', { name: 'Spare' })).toBeInTheDocument();
   expect(screen.queryByRole('listitem', { name: 'Sales bot' })).toBeNull();
+});
+
+test('Add Slack app saves a new app from its own dialog and offers it to connect', async () => {
+  const user = userEvent.setup();
+  let saved = false;
+  jest.mocked(dataService.getSlackApps).mockImplementation(async () => ({
+    configured: true,
+    canManage: true,
+    apps: saved ? [{ appId: 'A555', clientId: '5.5', revision: 'r5' }] : [],
+  }));
+  jest.mocked(dataService.configureSlackApp).mockImplementation(async () => {
+    saved = true;
+    return { appId: 'A555', clientId: '5.5', revision: 'r5' };
+  });
+  response.workspaces = [];
+  await page(false);
+  await user.click(await screen.findByRole('button', { name: /com_ui_manage|com_ui_slack_setup/ }));
+  await user.click(await screen.findByRole('button', { name: 'com_ui_slack_add_workspace' }));
+  await user.click(await screen.findByRole('button', { name: 'com_ui_slack_apps_add' }));
+  const form = await screen.findByRole('dialog', { name: 'com_ui_slack_apps_add' });
+  await user.type(within(form).getByLabelText('com_ui_slack_apps_app_id'), 'A555');
+  await user.type(within(form).getByLabelText('com_ui_slack_apps_client_id'), '5.5');
+  await user.type(within(form).getByLabelText('com_ui_slack_apps_client_secret'), 'secret');
+  await user.type(within(form).getByLabelText('com_ui_slack_apps_signing_secret'), 'signing');
+  await user.click(within(form).getByRole('button', { name: 'com_ui_save' }));
+  await waitFor(() => expect(form).not.toBeInTheDocument());
+  expect(
+    await screen.findByRole('button', { name: 'com_ui_slack_connect_named' }),
+  ).toBeInTheDocument();
 });
 
 test('a blocked popup is actionable and does not create an installation attempt', async () => {
