@@ -3,6 +3,7 @@ import {
   setAtPath,
   unsetAtPath,
   foldConfigMergeKey,
+  isBaseConfigPrincipal,
   resolveConfigLayers,
   mergeConfigOverridesWithSource,
 } from '@librechat/data-schemas';
@@ -28,6 +29,8 @@ import { expandCustomEndpoint } from './params';
 export interface OverrideMergeOptions {
   /** Which `${NAME}` references values from override layers may resolve. */
   envPolicy: EnvReferencePolicy;
+  /** Tenant settings after the Base profile, before any principal-specific layers. */
+  onBaseInterface?: (settings: AppConfig['interfaceConfig']) => void;
   /** Told about each inherited secret a layer drops for sending it somewhere new. */
   onRebinding?: (rebinding: SecretRebinding) => void;
   /**
@@ -51,10 +54,17 @@ export function mergeOverrideLayersWithSource(
     return overrides === layer.overrides ? layer : { ...layer, overrides };
   });
   const { onRebinding, rederiveEndpoints } = options;
+  const guard = createSecretRebindingGuard(onRebinding);
   const { appConfig, raw } = mergeConfigOverridesWithSource(baseConfig, neutralized, {
     expandCustomEndpoint,
     rederiveEndpoints,
-    afterLayer: createSecretRebindingGuard(onRebinding),
+    afterLayer(step) {
+      const result = guard(step);
+      if (options.onBaseInterface && isBaseConfigPrincipal(step.layer)) {
+        options.onBaseInterface(result.interfaceConfig);
+      }
+      return result;
+    },
     onWebSearchKeyUnbound: ({ layer, apiKey }) =>
       onRebinding?.({
         layer,

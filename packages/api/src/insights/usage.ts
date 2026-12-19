@@ -1,0 +1,150 @@
+import { z } from 'zod';
+import { logger } from '@librechat/data-schemas';
+import { usageKinds } from 'librechat-data-provider';
+import type { UsageDays, UsageDetail } from 'librechat-data-provider';
+import type { UsageMethods } from '@librechat/data-schemas';
+import type { Response } from 'express';
+import type { ServerRequest } from '~/types';
+import { hasAdminInsights } from './access';
+import { insightsConfig } from './handlers';
+
+type Deps = Pick<
+  UsageMethods,
+  'getUsageSince' | 'getItemUsage' | 'resolveUsageItem' | 'getUsageComparison' | 'getUsageSections'
+> & {
+  isInsightsEnabled: () => boolean;
+};
+
+const route = z.object({ view: z.enum(['item', 'comparison', 'sections']) });
+const day = 86_400_000;
+const dates = z.enum(['7', '30', '90']).transform((value) => Number(value) as UsageDays);
+const kind = z.enum(usageKinds);
+const item = z.object({ kind, itemId: z.string().min(1).max(512), days: dates }).strict();
+const period = z.object({
+  days: dates.optional(),
+  fromTimestamp: z.string().datetime({ offset: true }).optional(),
+  toTimestamp: z.string().datetime({ offset: true }).optional(),
+});
+const comparison = period
+  .extend({
+    kind: kind.optional(),
+    page: z
+      .string()
+      .regex(/^[1-9]\d{0,6}$/)
+      .transform(Number)
+      .optional(),
+    order: z.enum(['asc', 'desc']).optional(),
+  })
+  .strict();
+
+function bounds(params: z.infer<typeof period>, now: Date) {
+  const midnight = (at: Date) => Math.floor(at.getTime() / day) * day;
+  const tomorrow = midnight(now) + day;
+  const { days, fromTimestamp, toTimestamp } = params;
+  if (days) {
+    if (fromTimestamp || toTimestamp) return;
+    return { start: new Date(tomorrow - days * day), end: new Date(tomorrow) };
+  }
+  if (!fromTimestamp || !toTimestamp) return;
+  const from = new Date(fromTimestamp);
+  const to = new Date(toTimestamp);
+  const start = midnight(from);
+  const end = midnight(to) + day;
+  if (!(from <= to) || end > tomorrow || start < tomorrow - 90 * day) return;
+  return { start: new Date(start), end: new Date(end) };
+}
+
+export function createUsageHandler(deps: Deps) {
+  return async (req: ServerRequest, res: Response): Promise<void> => {
+    res.set('Cache-Control', 'private, no-store');
+    const config = req.config?.interfaceConfig;
+    const user = req.user;
+    const target = route.safeParse(req.params);
+    if (!user?.id) {
+      res.sendStatus(401);
+      return;
+    }
+    if (config?.usageStats !== true || !target.success) {
+      res.sendStatus(404);
+      return;
+    }
+    try {
+      const { view } = target.data;
+      const insights = insightsConfig(req);
+      const admin = hasAdminInsights(user.role, insights.enabled, deps.isInsightsEnabled());
+      const scope = {
+        tenantId: user.tenantId,
+        configured: admin ? Object.keys(req.config?.mcpConfig ?? {}) : [],
+      };
+      const now = new Date();
+      if (view === 'item') {
+        const parsed = item.safeParse(req.query);
+        if (!parsed.success) {
+          res.sendStatus(400);
+          return;
+        }
+        const { days, kind, itemId } = parsed.data;
+        const entry = await deps.resolveUsageItem({
+          ...scope,
+          kind,
+          itemId,
+          ownerId: admin ? undefined : user.id,
+        });
+        if (!entry) {
+          res.sendStatus(404);
+          return;
+        }
+        const [totals, since] = await Promise.all([
+          deps.getItemUsage({
+            tenantId: scope.tenantId,
+            kind,
+            itemId: entry.itemId,
+            days,
+            now,
+          }),
+          deps.getUsageSince(scope.tenantId, now),
+        ]);
+        const { uses, users } = totals;
+        // An empty window has its own state. Small cohorts disclose only the two totals.
+        const first = bounds({ days }, now)!.start;
+        const detail: UsageDetail =
+          !admin && users > 0 && users < 5
+            ? { ...entry, uses, users, limited: true }
+            : {
+                ...entry,
+                ...totals,
+                limited: false,
+                partial:
+                  days > (config.usageStatsRetentionDays ?? 90) || since == null || since > first,
+              };
+        res.json(detail);
+        return;
+      }
+
+      if (!admin) {
+        res.sendStatus(403);
+        return;
+      }
+      const parsed = comparison.safeParse(req.query);
+      const window = parsed.success && bounds(parsed.data, now);
+      if (
+        !parsed.success ||
+        !window ||
+        (view === 'sections' && !period.strict().safeParse(req.query).success)
+      ) {
+        res.sendStatus(400);
+        return;
+      }
+      const options = { ...scope, ...window, now, limit: insights.limit ?? 8 };
+      if (view === 'sections') {
+        res.json(await deps.getUsageSections(options));
+        return;
+      }
+      const { kind, page = 1, order } = parsed.data;
+      res.json(await deps.getUsageComparison({ ...options, kind, page, order }));
+    } catch {
+      logger.error('[Insights] Failed to load item usage');
+      res.sendStatus(500);
+    }
+  };
+}
