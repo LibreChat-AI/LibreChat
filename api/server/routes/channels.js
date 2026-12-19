@@ -19,6 +19,8 @@ router.post('/service/:channelId/runs/stop-thread', handlers.runs.stopThread);
 router.post('/service/:channelId/runs/:runId/renew', handlers.runs.renew);
 router.post('/service/:channelId/runs/:runId/yield', handlers.runs.yieldLease);
 router.post('/service/:channelId/runs/:runId/advance', handlers.runs.advance);
+router.post('/service/:channelId/runs/:runId/files', handlers.runs.uploadInboundFile);
+router.post('/service/:channelId/runs/:runId/files/skip', handlers.runs.skipInboundFile);
 router.post('/service/:channelId/runs/:runId/response/prepare', handlers.runs.prepareResponse);
 router.post('/service/:channelId/runs/:runId/response/bind', handlers.runs.bindResponse);
 router.post('/service/:channelId/runs/:runId/cancel', handlers.runs.cancel);

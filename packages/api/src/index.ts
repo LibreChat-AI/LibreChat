@@ -230,6 +230,7 @@ export * from './channels/feedbackWorker';
 export * from './channels/feedbackRuntime';
 export * from './channels/artifacts';
 export * from './channels/artifactStorage';
+export * from './channels/inboundFiles';
 export * from './channels/cleanup';
 export * from './channels/summary';
 export * from './tracking/request';

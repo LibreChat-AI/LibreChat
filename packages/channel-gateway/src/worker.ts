@@ -267,6 +267,24 @@ function streamSession(
   return bundle.gateway.nativeSessions ? { sessionStatus: sessionStatusFor(run) } : {};
 }
 
+function matchesResponseInput(
+  input: ResponseGrant['request']['input'],
+  admission: ChannelRunView['admission'],
+): boolean {
+  let text: string | undefined;
+  if (typeof input === 'string') {
+    text = input;
+  } else if (Array.isArray(input) && input.length === 1) {
+    const first = input[0]?.content?.find((part) => part.type === 'input_text');
+    if (first && first.type === 'input_text') text = first.text;
+  }
+  if (typeof text !== 'string' || !text.length) return false;
+  if (admission.input.trim()) {
+    return text === admission.input || text.endsWith(`\n\n${admission.input}`);
+  }
+  return (admission.files?.length ?? 0) > 0;
+}
+
 export class ChannelWorker {
   private readonly owner = randomBytes(16).toString('hex');
   constructor(
@@ -454,7 +472,7 @@ export class ChannelWorker {
     await this.lifecycle(initial, bundle, 'started', signal);
     let run = await syncProgress(initial);
     let grant: ResponseGrant | undefined;
-    let unstartedCancellation = false;
+    let settledUnstarted = false;
     if (!run.plan) {
       const threadContext = await this.hydrateThreadContext(initial, bundle, signal);
       const prepared = await this.client.prepare(
@@ -464,22 +482,27 @@ export class ChannelWorker {
       );
       if (prepared.settled) {
         assertView(prepared.settled, fence, this.config.CHANNEL_ID);
+        const validCancel =
+          prepared.settled.cancellationRequested &&
+          prepared.settled.snapshot?.status === 'cancelled';
+        const validUnreadableFiles =
+          !prepared.settled.admission.input.trim() &&
+          (prepared.settled.admission.files?.length ?? 0) > 0 &&
+          prepared.settled.snapshot?.status === 'failed';
         if (
           prepared.settled.state !== 'delivering' ||
-          !prepared.settled.cancellationRequested ||
-          prepared.settled.snapshot?.status !== 'cancelled' ||
-          prepared.settled.snapshot.responseId
+          (!validCancel && !validUnreadableFiles) ||
+          prepared.settled.snapshot?.responseId
         )
-          throw new Error('Invalid unstarted cancellation proof');
+          throw new Error('Invalid unstarted settlement proof');
         run = prepared.settled;
-        unstartedCancellation = true;
+        settledUnstarted = true;
       } else {
         if (
           !prepared.apiKey.startsWith('sk-bound-') ||
           prepared.requestKey !== `channel:${run.runId}` ||
           prepared.request.model !== bundle.agent.id ||
-          (prepared.request.input !== run.admission.input &&
-            !prepared.request.input.endsWith(`\n\n${run.admission.input}`)) ||
+          !matchesResponseInput(prepared.request.input, run.admission) ||
           !prepared.request.background ||
           !prepared.request.store
         )
@@ -504,7 +527,7 @@ export class ChannelWorker {
       check();
       if (grant)
         await this.client.response(grant, run.cancellationRequested ? 'cancel' : 'read', signal);
-      if (!unstartedCancellation) run = await this.client.mutate(fence, 'advance', {}, signal);
+      if (!settledUnstarted) run = await this.client.mutate(fence, 'advance', {}, signal);
       assertView(run, fence, this.config.CHANNEL_ID);
       if (grant && run.snapshot?.responseId && run.snapshot.responseId !== grant.responseId)
         throw new Error('Response projection changed');

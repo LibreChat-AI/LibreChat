@@ -3,12 +3,20 @@ import type {
   ChannelRunView,
   ChannelRunPrincipal,
   ChannelDeliveryReceipt,
+  ChannelIngestedFile,
+  ChannelSkippedFile,
 } from 'librechat-data-provider';
 import type { Model } from 'mongoose';
 import { applyTenantIsolation } from './plugins/tenantIsolation';
 
+export interface ChannelRunInboundFiles {
+  ingested: ChannelIngestedFile[];
+  skipped: ChannelSkippedFile[];
+}
+
 export interface ChannelRunRecord
-  extends Omit<ChannelRunView, 'revision' | 'live' | 'conversationUrl'> {
+  extends Omit<ChannelRunView, 'revision' | 'live' | 'conversationUrl' | 'inboundFiles'> {
+  inboundFiles?: ChannelRunInboundFiles;
   tenantId: string;
   agentId: string;
   workspaceId?: string;
@@ -138,6 +146,7 @@ export function createChannelRunModel(
       progress: Schema.Types.Mixed,
       preview: Schema.Types.Mixed,
       plan: Schema.Types.Mixed,
+      inboundFiles: Schema.Types.Mixed,
       receipts: { type: [receipt], required: true, default: [] },
       cancellationRequested: { type: Boolean, required: true, default: false },
       errorCode: String,

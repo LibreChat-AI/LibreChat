@@ -32,7 +32,14 @@ export function sealBackgroundFileRequest(
     !payload.input.some((item) => {
       const parts =
         item.type === 'function_call_output' ? item.output : Reflect.get(item, 'content');
-      return Array.isArray(parts) && parts.some((part) => part?.type === 'input_file');
+      return (
+        Array.isArray(parts) &&
+        parts.some(
+          (part) =>
+            part?.type === 'input_file' ||
+            (part?.type === 'input_image' && typeof part.file_id === 'string'),
+        )
+      );
     })
   )
     return originalJSON;

@@ -117,6 +117,7 @@ export {
   createChannelRunStorage,
   ChannelRunConflict,
   buildChannelResponseInput,
+  channelResponseInputsEqual,
 } from './channelRun';
 export { createChannelSummaryStorage, CHANNEL_SUMMARY_MAX_PRIOR_ROWS } from './channelSummary';
 export type {
@@ -128,9 +129,12 @@ export type { AgentKeyRunIdentity, AgentKeyRunEnd, AgentKeyRunMethods } from './
 export type {
   ChannelRunStorage,
   ChannelExecutionContext,
+  ChannelInboundFileLimits,
+  ChannelInboundFileOutcome,
   ChannelRunEnrollment,
   ChannelLaneScope,
   ChannelRunRecord,
+  ChannelRunInboundFiles,
   ChannelLaneRecord,
 } from './channelRun';
 /* MCP Servers */

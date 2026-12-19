@@ -222,6 +222,19 @@ export class ChannelClient extends ServiceClient {
       throw new Error('Channel run identity changed');
   }
   private assertGrant(grant: ResponseGrant): void {
+    const input = grant?.request?.input;
+    const validInput =
+      typeof input === 'string' ||
+      (Array.isArray(input) &&
+        input.length > 0 &&
+        input.every(
+          (item) =>
+            item &&
+            typeof item === 'object' &&
+            item.role === 'user' &&
+            Array.isArray(item.content) &&
+            item.content.length > 0,
+        ));
     if (
       !grant ||
       typeof grant !== 'object' ||
@@ -234,7 +247,7 @@ export class ChannelClient extends ServiceClient {
       /[\r\n]/.test(grant.requestKey) ||
       typeof grant.request?.model !== 'string' ||
       !grant.request.model ||
-      typeof grant.request.input !== 'string' ||
+      !validInput ||
       grant.request.background !== true ||
       grant.request.store !== true
     )
