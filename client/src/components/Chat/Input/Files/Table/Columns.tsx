@@ -1,7 +1,7 @@
 import { memo, useMemo, useRef } from 'react';
 import { atom, useAtom } from 'jotai';
 import { useTranslation } from 'react-i18next';
-import { FileIcon, Checkbox, TooltipAnchor } from '@librechat/client';
+import { FileIcon, Checkbox, TooltipAnchor, Chip } from '@librechat/client';
 import { ImagePreview, getFileType } from '@librechat/chat/components';
 import type { ColumnDef } from '@tanstack/react-table';
 import type { TFile } from 'librechat-data-provider';
@@ -160,6 +160,19 @@ export function useColumns(
         header: localize('com_ui_size'),
         size: 100,
         cell: ({ row }) => formatFileSize(row.original.bytes),
+      },
+      {
+        accessorKey: 'embedded',
+        header: localize('com_ui_embedded'),
+        size: 130,
+        cell: ({ row }) => {
+          const embedded = row.original.embedded === true;
+          return (
+            <Chip tone={embedded ? 'success' : 'neutral'}>
+              {localize(embedded ? 'com_ui_embedded' : 'com_ui_not_embedded')}
+            </Chip>
+          );
+        },
       },
       {
         id: 'actions',
