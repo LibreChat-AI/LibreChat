@@ -249,19 +249,25 @@ export function createSlackWorkspaceAdminHandlers(deps: {
       }
     };
 
+  /** The bot token of the still-active workspace, read once per Slack operation. */
+  async function token(context: Context): Promise<string> {
+    const record = await deps.storage.read(context.workspace.workspaceId);
+    if (record?.status !== 'active' || !record.encryptedBotToken)
+      throw new SlackRefusal('workspace_unavailable');
+    return decryptCredential(record.encryptedBotToken);
+  }
+
   async function slack(
     context: Context,
     method: string,
     params: Record<string, string>,
+    bearer?: string,
   ): Promise<unknown> {
-    const record = await deps.storage.read(context.workspace.workspaceId);
-    if (record?.status !== 'active' || !record.encryptedBotToken)
-      throw new SlackRefusal('workspace_unavailable');
     const response = await deps.fetch(`https://slack.com/api/${method}`, {
       method: 'POST',
       redirect: 'error',
       headers: {
-        Authorization: `Bearer ${await decryptCredential(record.encryptedBotToken)}`,
+        Authorization: `Bearer ${bearer ?? (await token(context))}`,
         'Content-Type': 'application/x-www-form-urlencoded',
       },
       body: new URLSearchParams(params).toString(),
@@ -273,15 +279,21 @@ export function createSlackWorkspaceAdminHandlers(deps: {
 
   async function readChannels(context: Context): Promise<SlackChannelOptions> {
     const channels: SlackChannelOption[] = [];
+    const bearer = await token(context);
     let cursor: string | undefined;
     for (let page = 0; page < CHANNEL_PAGES; page++) {
       const result = slackChannels.parse(
-        await slack(context, 'conversations.list', {
-          types: 'public_channel,private_channel',
-          exclude_archived: 'true',
-          limit: String(CHANNEL_PAGE_SIZE),
-          ...(cursor ? { cursor } : {}),
-        }),
+        await slack(
+          context,
+          'conversations.list',
+          {
+            types: 'public_channel,private_channel',
+            exclude_archived: 'true',
+            limit: String(CHANNEL_PAGE_SIZE),
+            ...(cursor ? { cursor } : {}),
+          },
+          bearer,
+        ),
       );
       if (!result.ok) throw new SlackRefusal(result.error ?? 'slack_unavailable');
       for (const channel of result.channels ?? []) {
@@ -401,7 +413,10 @@ export function createSlackWorkspaceAdminHandlers(deps: {
           record.state === 'active' &&
           record.expiresAtMs > now() &&
           record.identity.provider === undefined &&
-          record.identity.teamId === context.workspace.teamId,
+          record.identity.teamId === context.workspace.teamId &&
+          /* Two apps can join one team: only a link made through this workspace's app names the
+           *  account to message. A legacy link without an app cannot tell, so it does not count. */
+          record.identity.appId === context.workspace.appId,
       );
       if (!link) {
         res.status(409).json({ error: 'not_linked' });

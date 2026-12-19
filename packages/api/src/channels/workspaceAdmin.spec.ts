@@ -237,13 +237,16 @@ describe('Slack workspace administration', () => {
   it('sends the test DM only to the linked Slack account of the requesting user', async () => {
     const workspaceId = await scoped(install);
     await request.post(`/${workspaceId}/test`).expect(409, { error: 'not_linked' });
-    links = [
-      {
+    const link = (appId: string, externalUserId: string) =>
+      ({
         state: 'active',
         expiresAtMs: Date.now() + 60000,
-        identity: { teamId: 'T123', externalUserId: 'UADMIN' },
-      } as ChannelIdentityRecord,
-    ];
+        identity: { teamId: 'T123', appId, externalUserId },
+      }) as ChannelIdentityRecord;
+    // A newer link through another app in the same team names a different Slack account.
+    links = [link('A999', 'UOTHER')];
+    await request.post(`/${workspaceId}/test`).expect(409, { error: 'not_linked' });
+    links = [link('A999', 'UOTHER'), link('A123', 'UADMIN')];
     await request.post(`/${workspaceId}/test`).expect(204);
     const [[, init]] = sent('chat.postMessage');
     expect(new URLSearchParams(String(init?.body)).get('channel')).toBe('UADMIN');
