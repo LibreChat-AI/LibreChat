@@ -180,6 +180,7 @@ describe('conversation import cleanup methods', () => {
     const deleteReplies = jest.fn().mockResolvedValue(undefined);
     const deleteFeedbackEvents = jest.fn().mockResolvedValue(undefined);
     const deleteFeedback = jest.fn().mockResolvedValue(undefined);
+    const eraseRunText = jest.fn().mockResolvedValue(undefined);
     const cleanupMongoose = {
       connection: mongoose.connection,
       mongo: mongoose.mongo,
@@ -191,6 +192,7 @@ describe('conversation import cleanup methods', () => {
         ChannelReply: { deleteMany: deleteReplies },
         ChannelFeedbackEvent: { deleteMany: deleteFeedbackEvents },
         ChannelFeedback: { deleteMany: deleteFeedback },
+        ChannelRun: { updateMany: eraseRunText },
         StoredResponse: {
           updateMany: jest.fn().mockResolvedValue(undefined),
           deleteMany: jest.fn().mockResolvedValue(undefined),
@@ -224,6 +226,19 @@ describe('conversation import cleanup methods', () => {
             filter[conversationField].$in.length <= CONVERSATION_IMPORT_CLEANUP_CHUNK_SIZE,
         ),
       ).toBe(true);
+    }
+
+    // Two writes for each chunk: the runs that still work, then the ones that ended.
+    const runFilters = eraseRunText.mock.calls.map(([filter]) => filter);
+    expect(runFilters).toHaveLength(6);
+    for (const filters of [0, 1].map((write) => runFilters.filter((_, i) => i % 2 === write))) {
+      const chunks = filters.map((filter) => filter['execution.conversationId'].$in);
+      expect(chunks.flat()).toEqual(conversationIds);
+      expect(chunks.every((ids) => ids.length <= CONVERSATION_IMPORT_CLEANUP_CHUNK_SIZE)).toBe(
+        true,
+      );
+      expect(filters.every((filter) => filter['principal.userId'] === scope.user)).toBe(true);
+      expect(filters.every((filter) => filter.tenantId === scope.tenantId)).toBe(true);
     }
 
     for (const cleanupMock of [deleteMessages, findProjects, deleteConversations]) {

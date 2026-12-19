@@ -7,6 +7,7 @@ import {
 } from './channelFeedbackErasure';
 import { createResponseScopeModel } from '~/models/responseScope';
 import { createStoredResponseModel } from '~/models/response';
+import { eraseChannelRunText } from './channelRunErasure';
 import { CONTENTION_ATTEMPTS } from '~/utils/contention';
 import { eraseResponseTickets } from './responseTicket';
 import { runAsSystem } from '~/config/tenantContext';
@@ -180,7 +181,8 @@ export async function eraseResponseRecords(
   await eraseChannelFeedbackForOwner(mongoose, owner, conversationIds);
   // Tickets first: they name what a stopped publisher wrote, and the rows below find them again.
   await eraseResponseTickets(mongoose, owner, conversationIds);
-  if (!conversationIds) await eraseLateTurns(mongoose, owner);
+  if (conversationIds) await eraseChannelRunText(mongoose, owner, conversationIds);
+  else await eraseLateTurns(mongoose, owner);
   await createStoredResponseModel(mongoose).deleteMany({
     ...responseOwnerFilter(owner),
     ...(conversationIds ? { conversationId: { $in: conversationIds } } : {}),
