@@ -675,6 +675,28 @@ describe('immutable Slack plans', () => {
     expect(() => makeSlackPlan(view)).toThrow('cursor');
   });
 
+  it('maps stable unreadable-file failure codes to actionable Slack copy without retry wording', () => {
+    const view = run();
+    view.snapshot = {
+      status: 'failed',
+      failureCode: 'inbound_files_missing_scope',
+      text: '',
+      elapsedMs: 10,
+    };
+    const plan = makeSlackPlan(view, true);
+    expect(plan.parts[0].text).toContain('files:read');
+    expect(plan.parts[0].text).not.toContain('Please try again');
+
+    const vision = run();
+    vision.snapshot = {
+      status: 'failed',
+      failureCode: 'inbound_files_vision_disabled',
+      text: '',
+      elapsedMs: 10,
+    };
+    expect(makeSlackPlan(vision, true).parts[0].text).toContain('vision enabled');
+  });
+
   it('handles empty answers and unavailable attachments without claiming success text', () => {
     const view = run();
     view.snapshot!.text = '   ';

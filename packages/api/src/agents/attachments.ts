@@ -299,6 +299,42 @@ export function collectAgentAttachmentStats(
   return stats;
 }
 
+export function resolveAgentAttachmentLimits({
+  fileConfig: dynamicFileConfig,
+  endpoint = EModelEndpoint.agents,
+  endpointType,
+  useGlobalContextSizeLimit = false,
+}: {
+  fileConfig?: DynamicFileConfig;
+  endpoint?: string | null;
+  endpointType?: string | null;
+  useGlobalContextSizeLimit?: boolean;
+}): {
+  fileLimit?: number;
+  totalSizeLimit?: number;
+  contextCharLimit?: number;
+} {
+  const fileConfig = mergeFileConfig(dynamicFileConfig);
+  const endpointConfig = getEndpointFileConfig({ fileConfig, endpoint, endpointType });
+  const fileLimit =
+    getExplicitEndpointFileLimit(
+      dynamicFileConfig,
+      endpoint,
+      endpointType,
+      endpointConfig.fileLimit,
+    ) ??
+    dynamicFileConfig?.endpoints?.[EModelEndpoint.agents]?.fileLimit ??
+    endpointConfig.fileLimit;
+  const totalSizeLimit =
+    (useGlobalContextSizeLimit
+      ? undefined
+      : getExplicitEndpointAggregateLimit(dynamicFileConfig, endpoint, endpointType)) ??
+    fileConfig.fileContextSizeLimit;
+  const contextCharLimit =
+    dynamicFileConfig?.fileContextCharLimit ?? fileConfig.fileContextCharLimit;
+  return { fileLimit, totalSizeLimit, contextCharLimit };
+}
+
 export function assertAgentAttachmentLimits({
   attachments,
   req,
@@ -329,31 +365,20 @@ export function assertAgentAttachmentLimits({
     historicalFileIds,
   });
   const dynamicFileConfig = providedFileConfig ?? req?.config?.fileConfig;
-  const fileConfig = mergeFileConfig(dynamicFileConfig);
-  const endpointConfig = getEndpointFileConfig({ fileConfig, endpoint, endpointType });
-  const configuredFileLimit =
-    getExplicitEndpointFileLimit(
-      dynamicFileConfig,
-      endpoint,
-      endpointType,
-      endpointConfig.fileLimit,
-    ) ??
-    dynamicFileConfig?.endpoints?.[EModelEndpoint.agents]?.fileLimit ??
-    endpointConfig.fileLimit;
-  const configuredContextSizeLimit =
-    (useGlobalContextSizeLimit
-      ? undefined
-      : getExplicitEndpointAggregateLimit(dynamicFileConfig, endpoint, endpointType)) ??
-    fileConfig.fileContextSizeLimit;
-  const configuredContextCharLimit = dynamicFileConfig?.fileContextCharLimit;
+  const {
+    fileLimit: configuredFileLimit,
+    totalSizeLimit: configuredContextSizeLimit,
+    contextCharLimit: configuredContextCharLimit,
+  } = resolveAgentAttachmentLimits({
+    fileConfig: dynamicFileConfig,
+    endpoint,
+    endpointType,
+    useGlobalContextSizeLimit,
+  });
   const limits: Array<[AgentAttachmentLimit, number, number | undefined]> = [
     ['count', stats.attachmentCount, enforceAttachmentCount ? configuredFileLimit : undefined],
     ['bytes', stats.totalKnownBytes, configuredContextSizeLimit],
-    [
-      'extracted_text',
-      stats.extractedTextChars,
-      configuredContextCharLimit ?? fileConfig.fileContextCharLimit,
-    ],
+    ['extracted_text', stats.extractedTextChars, configuredContextCharLimit],
   ];
 
   for (const [limitType, observed, limit] of limits) {

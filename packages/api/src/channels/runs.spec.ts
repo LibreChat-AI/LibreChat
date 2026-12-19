@@ -1,5 +1,6 @@
 import express from 'express';
 import request from 'supertest';
+import { ChannelRunConflict } from '@librechat/data-schemas';
 import { channelConfigSchema } from 'librechat-data-provider';
 import { buildChannelResponseInput } from '@librechat/data-schemas';
 import type {
@@ -469,7 +470,7 @@ describe('channel run prepareResponse context and assistant metadata cue', () =>
       lifetimeMs: async () => 60_000,
       now: () => 5000,
     });
-    const check = (input: string) =>
+    const check = (input: unknown) =>
       credentials.authorizeRequest({
         keyId: 'key-1',
         binding,
@@ -491,5 +492,498 @@ describe('channel run prepareResponse context and assistant metadata cue', () =>
     expect(await check(buildChannelResponseInput(pinnedRun))).toBe(true);
     expect(await check(pinnedRun.admission.input)).toBe(false);
     expect(await check('tampered input')).toBe(false);
+
+    // Structured input arrays with owned image/document file_ids are strictly matched.
+    const mediaRun = failedRun({
+      ...pinnedRun,
+      runId: 'run-auth-media',
+      execution: {
+        ...pinnedRun.execution!,
+        requestId: 'run-auth-media',
+      },
+      inboundFiles: {
+        ingested: [
+          {
+            externalFileId: 'F01',
+            filename: 'chart.png',
+            mediaType: 'image/png',
+            bytes: 67,
+            kind: 'image',
+            fileId: 'lc-img-1',
+          },
+          {
+            externalFileId: 'F02',
+            filename: 'spec.pdf',
+            mediaType: 'application/pdf',
+            bytes: 120,
+            kind: 'document',
+            fileId: 'lc-pdf-2',
+          },
+        ],
+        skipped: [],
+      },
+    });
+    const mediaBinding = {
+      kind: 'channel_run' as const,
+      id: `${channel.channelId}/${mediaRun.runId}`,
+    };
+    const mediaCreds = createChannelResponseCredentials({
+      encrypt: async (v) => v,
+      decrypt: async (v) => v,
+      storage: {
+        read: jest.fn(async () => mediaRun),
+        attachResponseCredential: jest.fn(),
+      },
+      responses: { read: jest.fn() },
+      getChannel: jest.fn(async () => channel),
+      resolvePrincipal: async () => principal,
+      createKey: jest.fn(),
+      getKey: jest.fn(async () => ({
+        id: 'key-1',
+        name: 'Channel response run',
+        binding: mediaBinding,
+        expiresAt: new Date(9_999_999_999_999),
+      })) as never,
+      deleteKey: jest.fn(),
+      lifetimeMs: async () => 60_000,
+      now: () => 5000,
+    });
+    const checkMedia = (input: unknown) =>
+      mediaCreds.authorizeRequest({
+        keyId: 'key-1',
+        binding: mediaBinding,
+        user: { _id: principal.userId, tenantId: 'tenant-1' } as never,
+        request: {
+          method: 'POST',
+          originalUrl: '/api/agents/v1/responses',
+          headers: { 'idempotency-key': `channel:${mediaRun.runId}` },
+          body: {
+            model: mediaRun.agentId,
+            input,
+            background: true,
+            store: true,
+            stream: false,
+          },
+        } as never,
+      });
+
+    expect(await checkMedia(buildChannelResponseInput(mediaRun))).toBe(true);
+    expect(await checkMedia(mediaRun.admission.input)).toBe(false);
+    expect(
+      await checkMedia([
+        {
+          type: 'message',
+          role: 'user',
+          content: [{ type: 'input_image', image_url: 'https://evil.example/a.png' }],
+        },
+      ]),
+    ).toBe(false);
+  });
+});
+
+describe('inbound Slack file routes and prepareResponse assembly', () => {
+  const fileRef = {
+    externalFileId: 'F01',
+    filename: 'chart.png',
+    mediaType: 'image/png',
+    bytes: 67,
+    downloadUrl: 'https://files.slack.com/files-pri/T1-F01/chart.png',
+  };
+
+  function setupInbound(options?: {
+    cancellationRequested?: boolean;
+    run?: ChannelRunRecord;
+    ingestResult?:
+      | {
+          status: 'ingested';
+          file: {
+            externalFileId: string;
+            filename: string;
+            mediaType: string;
+            bytes: number;
+            kind: 'image' | 'document' | 'text';
+            fileId?: string;
+            inlineText?: string;
+          };
+          limits?: { maxFiles?: number; maxTotalBytes?: number };
+          cleanup?: () => Promise<void>;
+        }
+      | {
+          status: 'skipped';
+          skipped: {
+            externalFileId: string;
+            filename: string;
+            reason:
+              | 'missing_scope'
+              | 'too_large'
+              | 'total_limit'
+              | 'unsupported_type'
+              | 'vision_disabled'
+              | 'files_disabled'
+              | 'document_unsupported'
+              | 'invalid_content'
+              | 'download_failed';
+          };
+        };
+  }) {
+    let current: ChannelRunRecord =
+      options?.run ??
+      failedRun({
+        runId: 'run-file-1',
+        cancellationRequested: options?.cancellationRequested ?? false,
+        state: 'queued',
+        execution: undefined,
+        snapshot: undefined,
+        leaseOwner: 'worker-1',
+        leaseEpoch: 2,
+        leaseExpiresAt: 1_700_000_060_000,
+        admission: {
+          eventId: 'ev-file-1',
+          externalChannelId: 'C100',
+          externalThreadKey: 'C100:1.001',
+          externalMessageKey: 'C100:1.001',
+          actor,
+          input: '',
+          files: [fileRef],
+        },
+      });
+    const ingest = jest.fn(
+      async () =>
+        options?.ingestResult ?? {
+          status: 'ingested' as const,
+          file: {
+            externalFileId: 'F01',
+            filename: 'chart.png',
+            mediaType: 'image/png',
+            bytes: 4,
+            kind: 'image' as const,
+            fileId: 'lc-file-1',
+          },
+        },
+    );
+    const storage = {
+      admit: jest.fn(async ({ admission }: { admission: ChannelRunRecord['admission'] }) => {
+        current = { ...current, admission };
+        return { run: current, duplicate: false };
+      }),
+      read: jest.fn(async () => current),
+      recordInboundFile: jest.fn(
+        async (
+          _tenantId: string,
+          _fence: unknown,
+          entry:
+            | {
+                kind: 'ingested';
+                file: NonNullable<ChannelRunRecord['inboundFiles']>['ingested'][number];
+              }
+            | {
+                kind: 'skipped';
+                skipped: NonNullable<ChannelRunRecord['inboundFiles']>['skipped'][number];
+              },
+        ) => {
+          const prev = current.inboundFiles ?? { ingested: [], skipped: [] };
+          current = {
+            ...current,
+            inboundFiles:
+              entry.kind === 'ingested'
+                ? { ingested: [...prev.ingested, entry.file], skipped: prev.skipped }
+                : { ingested: prev.ingested, skipped: [...prev.skipped, entry.skipped] },
+          };
+          return current;
+        },
+      ),
+      prepareExecution: jest.fn(async () => {
+        current = {
+          ...current,
+          state: 'executing',
+          execution: {
+            requestId: current.runId,
+            conversationId: 'convo-file',
+            parentMessageId: '00000000-0000-0000-0000-000000000000',
+          },
+        };
+        return current;
+      }),
+      finishUnstartedResponseCancellation: async () => ({
+        ...current,
+        state: 'delivering',
+        snapshot: { status: 'cancelled', text: '', elapsedMs: 10 },
+      }),
+      finishUnreadableInboundFiles: jest.fn(
+        async (_tenantId: string, _fence: unknown, failureCode: string) => {
+          current = {
+            ...current,
+            state: 'delivering',
+            snapshot: {
+              status: 'failed',
+              failureCode: failureCode as NonNullable<ChannelRunRecord['snapshot']>['failureCode'],
+              text: '',
+              elapsedMs: 10,
+            },
+          };
+          return current;
+        },
+      ),
+    } as unknown as ChannelRunStorage;
+    const config = channelConfigSchema.parse({ enabled: true });
+    const handlers = createChannelRunHandlers({
+      storage,
+      guard: (handler) => (req, res, next) => {
+        Promise.resolve(handler(req, res, channel, config)).catch(next);
+      },
+      resolvePrincipal: async () => principal,
+      advance: async () => {
+        throw new Error('unused');
+      },
+      retireForAuthorityLoss: async () => 'stopped',
+      responseCredential: async () => 'sk-bound-file',
+      inboundFiles: { ingest },
+      now: () => 1_700_000_005_000,
+    });
+    const app = express();
+    app.use(express.json());
+    app.post('/runs', handlers.admit);
+    app.post('/runs/:runId/files', handlers.uploadInboundFile);
+    app.post('/runs/:runId/files/skip', handlers.skipInboundFile);
+    app.post('/runs/:runId/response/prepare', handlers.prepareResponse);
+    return { app, ingest, storage };
+  }
+
+  it('admits file-only messages with Slack file URLs and rejects non-Slack download hosts', async () => {
+    const { app } = setupInbound();
+    const admitted = await request(app)
+      .post('/runs')
+      .send({
+        eventId: 'ev-file-1',
+        externalChannelId: 'C100',
+        externalThreadKey: 'C100:1.001',
+        externalMessageKey: 'C100:1.001',
+        actor,
+        input: '',
+        files: [fileRef],
+      });
+    expect(admitted.status).toBe(201);
+
+    const rejected = await request(app)
+      .post('/runs')
+      .send({
+        eventId: 'ev-bad-url',
+        externalChannelId: 'C100',
+        externalThreadKey: 'C100:1.002',
+        externalMessageKey: 'C100:1.002',
+        actor,
+        input: '',
+        files: [{ ...fileRef, downloadUrl: 'https://evil.example/secret' }],
+      });
+    expect(rejected.status).toBe(400);
+  });
+
+  it('uploads raw binary files under a valid fence, stays idempotent on retry, and builds structured response input', async () => {
+    const { app, ingest } = setupInbound();
+    const fenceHeaders = {
+      'Content-Type': 'application/octet-stream',
+      'X-Channel-Fence-Owner': 'worker-1',
+      'X-Channel-Fence-Epoch': '2',
+      'X-Channel-External-File-Id': 'F01',
+    };
+
+    await request(app).post('/runs/run-file-1/files').send({ bad: true }).expect(415);
+    await request(app)
+      .post('/runs/run-file-1/files')
+      .set({ ...fenceHeaders, 'X-Channel-Fence-Epoch': '99' })
+      .send(Buffer.from('data'))
+      .expect(409);
+
+    const uploaded = await request(app)
+      .post('/runs/run-file-1/files')
+      .set(fenceHeaders)
+      .send(Buffer.from('data'))
+      .expect(200);
+    expect(uploaded.body.status).toBe('ingested');
+    expect(uploaded.body.file).toMatchObject({ externalFileId: 'F01', fileId: 'lc-file-1' });
+    expect(ingest).toHaveBeenCalledTimes(1);
+
+    // Retry for the same externalFileId returns the persisted outcome without re-ingesting.
+    const duplicate = await request(app)
+      .post('/runs/run-file-1/files')
+      .set(fenceHeaders)
+      .send(Buffer.from('data'))
+      .expect(200);
+    expect(duplicate.body.file.fileId).toBe('lc-file-1');
+    expect(ingest).toHaveBeenCalledTimes(1);
+
+    const prepared = await request(app)
+      .post('/runs/run-file-1/response/prepare')
+      .send({ fence: { runId: 'run-file-1', owner: 'worker-1', epoch: 2 } })
+      .expect(200);
+    expect(prepared.body.request.input).toEqual([
+      {
+        type: 'message',
+        role: 'user',
+        content: [
+          { type: 'input_text', text: 'Please inspect the attached file(s).' },
+          { type: 'input_image', file_id: 'lc-file-1' },
+        ],
+      },
+    ]);
+  });
+
+  it('settles a cancelled file-only run as cancelled even when no file was readable', async () => {
+    const { app } = setupInbound({ cancellationRequested: true });
+    const settled = await request(app)
+      .post('/runs/run-file-1/response/prepare')
+      .send({ fence: { runId: 'run-file-1', owner: 'worker-1', epoch: 2 } })
+      .expect(200);
+    expect(settled.body.settled).toMatchObject({
+      state: 'delivering',
+      snapshot: { status: 'cancelled' },
+    });
+  });
+
+  it('omits inlineText from channelRunView and settles unreadable file-only runs cleanly', async () => {
+    const inlineSetup = setupInbound({
+      ingestResult: {
+        status: 'ingested',
+        file: {
+          externalFileId: 'F01',
+          filename: 'notes.csv',
+          mediaType: 'text/csv',
+          bytes: 12,
+          kind: 'text',
+          inlineText: '<slack_file name="notes.csv" type="text/csv">\na,b\n1,2\n</slack_file>',
+        },
+      },
+    });
+    const uploaded = await request(inlineSetup.app)
+      .post('/runs/run-file-1/files')
+      .set({
+        'Content-Type': 'application/octet-stream',
+        'X-Channel-Fence-Owner': 'worker-1',
+        'X-Channel-Fence-Epoch': '2',
+        'X-Channel-External-File-Id': 'F01',
+      })
+      .send(Buffer.from('a,b\n1,2\n'))
+      .expect(200);
+    expect(uploaded.body.file.inlineText).toBeUndefined();
+    expect(JSON.stringify(uploaded.body.run.inboundFiles)).not.toContain('inlineText');
+
+    const skipSetup = setupInbound();
+    const fence = { runId: 'run-file-1', owner: 'worker-1', epoch: 2 };
+    await request(skipSetup.app)
+      .post('/runs/run-file-1/files/skip')
+      .send({ fence, externalFileId: 'F01', reason: 'missing_scope' })
+      .expect(200);
+    const settled = await request(skipSetup.app)
+      .post('/runs/run-file-1/response/prepare')
+      .send({ fence })
+      .expect(200);
+    expect(settled.body.settled).toMatchObject({
+      state: 'delivering',
+      snapshot: {
+        status: 'failed',
+        failureCode: 'inbound_files_missing_scope',
+      },
+    });
+  });
+
+  it('cleans up an ingested file when the fenced record write loses to a stale fence', async () => {
+    const cleanup = jest.fn(async () => undefined);
+    const setupLost = setupInbound();
+    setupLost.ingest.mockResolvedValue({
+      status: 'ingested',
+      file: {
+        externalFileId: 'F01',
+        filename: 'chart.png',
+        mediaType: 'image/png',
+        bytes: 4,
+        kind: 'image',
+        fileId: 'lc-lost-1',
+      },
+      limits: { maxFiles: 1, maxTotalBytes: 1024 },
+      cleanup,
+    });
+    (setupLost.storage.recordInboundFile as jest.Mock).mockRejectedValueOnce(
+      new ChannelRunConflict('stale_fence'),
+    );
+    await request(setupLost.app)
+      .post('/runs/run-file-1/files')
+      .set({
+        'Content-Type': 'application/octet-stream',
+        'X-Channel-Fence-Owner': 'worker-1',
+        'X-Channel-Fence-Epoch': '2',
+        'X-Channel-External-File-Id': 'F01',
+      })
+      .send(Buffer.from('data'))
+      .expect(409);
+    expect(setupLost.storage.recordInboundFile).toHaveBeenCalledWith(
+      'tenant-1',
+      expect.anything(),
+      expect.objectContaining({
+        kind: 'ingested',
+        limits: { maxFiles: 1, maxTotalBytes: 1024 },
+      }),
+      expect.any(Number),
+    );
+    expect(cleanup).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves an uploaded file on ambiguous write errors unless re-read rules out persistence', async () => {
+    const file = {
+      externalFileId: 'F01',
+      filename: 'chart.png',
+      mediaType: 'image/png',
+      bytes: 4,
+      kind: 'image' as const,
+      fileId: 'lc-ambiguous-1',
+    };
+    const headers = {
+      'Content-Type': 'application/octet-stream',
+      'X-Channel-Fence-Owner': 'worker-1',
+      'X-Channel-Fence-Epoch': '2',
+      'X-Channel-External-File-Id': 'F01',
+    };
+
+    // Committed despite lost acknowledgement: re-read finds the file referenced, so keep it.
+    const cleanupCommitted = jest.fn(async () => undefined);
+    const setupCommitted = setupInbound();
+    setupCommitted.ingest.mockResolvedValue({
+      status: 'ingested',
+      file,
+      cleanup: cleanupCommitted,
+    });
+    (setupCommitted.storage.recordInboundFile as jest.Mock).mockRejectedValueOnce(
+      new Error('write concern timeout'),
+    );
+    const initialRun = await setupCommitted.storage.read('tenant-1', 'channel-1', 'run-file-1');
+    (setupCommitted.storage.read as jest.Mock)
+      .mockResolvedValueOnce(initialRun)
+      .mockResolvedValueOnce({
+        ...initialRun!,
+        inboundFiles: { ingested: [file], skipped: [] },
+      });
+    await request(setupCommitted.app)
+      .post('/runs/run-file-1/files')
+      .set(headers)
+      .send(Buffer.from('data'))
+      .expect(500);
+    expect(cleanupCommitted).not.toHaveBeenCalled();
+
+    // Uncommitted ambiguous write error: re-read rules out persistence, so clean up orphan.
+    const cleanupUncommitted = jest.fn(async () => undefined);
+    const setupUncommitted = setupInbound();
+    setupUncommitted.ingest.mockResolvedValue({
+      status: 'ingested',
+      file,
+      cleanup: cleanupUncommitted,
+    });
+    (setupUncommitted.storage.recordInboundFile as jest.Mock).mockRejectedValueOnce(
+      new Error('connection reset'),
+    );
+    await request(setupUncommitted.app)
+      .post('/runs/run-file-1/files')
+      .set(headers)
+      .send(Buffer.from('data'))
+      .expect(500);
+    expect(cleanupUncommitted).toHaveBeenCalledTimes(1);
   });
 });

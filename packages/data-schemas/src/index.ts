@@ -184,6 +184,7 @@ export {
   CHANNEL_SUMMARY_MAX_PRIOR_ROWS,
   ChannelRunConflict,
   buildChannelResponseInput,
+  channelResponseInputsEqual,
   createSkillDeletionPersistenceAdapter,
   AGENT_OWNER_CONTACT_RESOLVED_FIELD,
   AgentSortCursorError,

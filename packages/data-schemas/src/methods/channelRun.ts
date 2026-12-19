@@ -3,15 +3,20 @@ import {
   channelStorageConfigSchema,
   CHANNEL_PREVIEW_RENDERER,
   CHANNEL_DELIVERY_PARTS_HARD_MAX,
+  CHANNEL_INBOUND_MAX_FILES,
+  CHANNEL_INBOUND_MAX_TOTAL_BYTES,
 } from 'librechat-data-provider';
 import type {
   ChannelStorageConfig,
+  ChannelRunFailureCode,
   ChannelRunFence,
   ChannelRunSnapshot,
   ChannelDeliveryPlan,
   ChannelDeliveryReceipt,
   ChannelRunProgress,
   ChannelRunPreview,
+  ChannelIngestedFile,
+  ChannelSkippedFile,
 } from 'librechat-data-provider';
 import type { ChannelLaneScope, ChannelRunEnrollment } from './channelProtocol';
 import type { ChannelRunRecord, ChannelLaneRecord } from '~/models/channelRun';
@@ -32,6 +37,7 @@ import {
   leaseDeadline,
   ChannelRunConflict,
   buildChannelResponseInput,
+  channelResponseInputsEqual,
 } from './channelProtocol';
 import { hasChannelAuthority, initializeChannelScope, isChannelScopeClosed } from './channelScope';
 import { eraseLateConnections, eraseLateFeedback, lateModels } from './channelLate';
@@ -42,16 +48,34 @@ import { CONTENTION_ATTEMPTS } from '~/utils/contention';
 import { responseOwnerFilter } from './responseScope';
 import { getTenantId } from '~/config/tenantContext';
 
-export type { ChannelRunRecord, ChannelLaneRecord } from '~/models/channelRun';
+export type {
+  ChannelRunRecord,
+  ChannelRunInboundFiles,
+  ChannelLaneRecord,
+} from '~/models/channelRun';
 
 export type { ChannelLaneScope, ChannelRunEnrollment } from './channelProtocol';
-export { ChannelRunConflict, buildChannelResponseInput } from './channelProtocol';
+export {
+  ChannelRunConflict,
+  buildChannelResponseInput,
+  channelResponseInputsEqual,
+} from './channelProtocol';
 
 export interface ChannelExecutionContext {
   threadContext?: string;
   /** `string` when viewing a channel, `null` when cleared/absent, `undefined` when not inspected. */
   viewedChannelId?: string | null;
 }
+
+export interface ChannelInboundFileLimits {
+  maxFiles?: number;
+  maxTotalBytes?: number;
+  contextCharLimit?: number;
+}
+
+export type ChannelInboundFileOutcome =
+  | { kind: 'ingested'; file: ChannelIngestedFile; limits?: ChannelInboundFileLimits }
+  | { kind: 'skipped'; skipped: ChannelSkippedFile };
 
 export interface ChannelRunStorage {
   listPendingMetadata(
@@ -126,6 +150,18 @@ export interface ChannelRunStorage {
   finishUnstartedResponseCancellation(
     tenantId: string,
     fence: ChannelRunFence,
+    now: number,
+  ): Promise<ChannelRunRecord>;
+  recordInboundFile(
+    tenantId: string,
+    fence: ChannelRunFence,
+    entry: ChannelInboundFileOutcome,
+    now: number,
+  ): Promise<ChannelRunRecord>;
+  finishUnreadableInboundFiles(
+    tenantId: string,
+    fence: ChannelRunFence,
+    failureCode: ChannelRunFailureCode,
     now: number,
   ): Promise<ChannelRunRecord>;
   saveSnapshot(
@@ -233,6 +269,7 @@ const decided = [
   'preview',
   'plan',
   'receipts',
+  'inboundFiles',
   'cancellationRequested',
   'errorCode',
 ] as const;
@@ -516,20 +553,41 @@ export function createChannelRunStorage(
       .lean();
     if (!response) return null;
     const request: {
-      input?: string;
+      input?: unknown;
       model?: string;
       previous_response_id?: string;
       background?: boolean;
       store?: boolean;
+      stream?: boolean;
     } = JSON.parse(response.requestJSON);
     const previous =
       run.execution.parentMessageId === '00000000-0000-0000-0000-000000000000'
         ? undefined
         : run.execution.parentMessageId;
     const expectedInput = buildChannelResponseInput(run);
+    const expectedPrevious =
+      run.execution.responseId == null ? previous : request.previous_response_id;
+    const isSealedFileInput =
+      Array.isArray(expectedInput) &&
+      request.input != null &&
+      typeof request.input === 'object' &&
+      !Array.isArray(request.input) &&
+      Object.keys(request.input).length === 1 &&
+      typeof (request.input as { sealedFileInput?: unknown }).sealedFileInput === 'string' &&
+      (request.input as { sealedFileInput: string }).sealedFileInput.length > 0;
+    const inputMatches = isSealedFileInput
+      ? digest({
+          model: run.agentId,
+          input: expectedInput,
+          background: true,
+          store: true,
+          ...(expectedPrevious === undefined ? {} : { previous_response_id: expectedPrevious }),
+          ...(request.stream === false ? { stream: false } : {}),
+        }) === response.fingerprint
+      : channelResponseInputsEqual(request.input, expectedInput);
     if (
       request.model !== run.agentId ||
-      request.input !== expectedInput ||
+      !inputMatches ||
       (run.execution.responseId == null && request.previous_response_id !== previous) ||
       request.background !== true ||
       request.store === false
@@ -925,6 +983,106 @@ export function createChannelRunStorage(
           execution: { ...unstarted, protocol: 'responses' as const },
           snapshot: {
             status: 'cancelled' as const,
+            text: '',
+            elapsedMs: Math.max(0, now - run.receivedAt),
+          },
+        };
+      });
+    },
+    async recordInboundFile(tenantId, fence, entry, now) {
+      return mutate(tenantId, fence, now, async (run) => {
+        if (run.state !== 'queued' || run.execution || run.plan)
+          throw new ChannelRunConflict('invalid_transition');
+        const externalFileId =
+          entry.kind === 'ingested' ? entry.file.externalFileId : entry.skipped.externalFileId;
+        if (!run.admission.files?.some((ref) => ref.externalFileId === externalFileId))
+          throw new ChannelRunConflict('invalid_transition');
+        const current = run.inboundFiles ?? { ingested: [], skipped: [] };
+        if (
+          current.ingested.some((item) => item.externalFileId === externalFileId) ||
+          current.skipped.some((item) => item.externalFileId === externalFileId)
+        ) {
+          return {};
+        }
+        if (entry.kind === 'ingested') {
+          const charLimit = entry.limits?.contextCharLimit;
+          let totalChars = entry.file.inlineText?.length ?? 0;
+          let totalBytes = entry.file.bytes;
+          for (const item of current.ingested) {
+            totalChars += item.inlineText?.length ?? 0;
+            totalBytes += item.bytes;
+          }
+          const maxFiles = Math.min(
+            CHANNEL_INBOUND_MAX_FILES,
+            entry.limits?.maxFiles != null && entry.limits.maxFiles > 0
+              ? Math.trunc(entry.limits.maxFiles)
+              : CHANNEL_INBOUND_MAX_FILES,
+          );
+          const maxTotalBytes = Math.min(
+            CHANNEL_INBOUND_MAX_TOTAL_BYTES,
+            entry.limits?.maxTotalBytes != null && entry.limits.maxTotalBytes > 0
+              ? Math.trunc(entry.limits.maxTotalBytes)
+              : CHANNEL_INBOUND_MAX_TOTAL_BYTES,
+          );
+          if (
+            current.ingested.length >= maxFiles ||
+            totalBytes > maxTotalBytes ||
+            (entry.file.inlineText != null &&
+              charLimit != null &&
+              charLimit > 0 &&
+              totalChars > charLimit)
+          ) {
+            return {
+              inboundFiles: {
+                ingested: current.ingested,
+                skipped: [
+                  ...current.skipped,
+                  {
+                    externalFileId: entry.file.externalFileId,
+                    filename: entry.file.filename,
+                    reason: 'total_limit' as const,
+                  },
+                ],
+              },
+            };
+          }
+          return {
+            inboundFiles: {
+              ingested: [...current.ingested, entry.file],
+              skipped: current.skipped,
+            },
+          };
+        }
+        return {
+          inboundFiles: {
+            ingested: current.ingested,
+            skipped: [...current.skipped, entry.skipped],
+          },
+        };
+      });
+    },
+    async finishUnreadableInboundFiles(tenantId, fence, failureCode, now) {
+      return mutate(tenantId, fence, now, async (run) => {
+        const execution = run.execution;
+        if (
+          !execution ||
+          execution.apiKeyId ||
+          execution.responseId ||
+          execution.generationCreatedAt != null ||
+          execution.deliveryKey ||
+          execution.enqueueAttemptedAt ||
+          run.plan ||
+          run.admission.input.trim().length > 0 ||
+          !(run.admission.files?.length ?? 0) ||
+          (run.inboundFiles?.ingested.length ?? 0) > 0
+        )
+          throw new ChannelRunConflict('invalid_transition');
+        return {
+          state: 'delivering' as const,
+          execution: { ...execution, protocol: 'responses' as const },
+          snapshot: {
+            status: 'failed' as const,
+            failureCode,
             text: '',
             elapsedMs: Math.max(0, now - run.receivedAt),
           },

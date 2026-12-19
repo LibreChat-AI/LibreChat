@@ -9,6 +9,7 @@ import type {
   ChannelArtifact,
   ChannelRunView,
   ChannelRunUsage,
+  ChannelRunFailureCode,
   ChannelRunSummary,
   ChannelDeliveryPart,
   ChannelDeliveryPlan,
@@ -1027,6 +1028,23 @@ export interface SlackPlanOptions {
   appTitle?: string;
 }
 
+const FAILURE_CODE_MESSAGES: Record<ChannelRunFailureCode, string> = {
+  inbound_files_missing_scope:
+    'I couldn’t read the attached Slack file because this Slack app is missing the files:read permission. Reconnect the Slack app to enable file reading.',
+  inbound_files_vision_disabled:
+    'I couldn’t read the attached image because this agent does not have vision enabled.',
+  inbound_files_disabled:
+    'I couldn’t read the attached file because file uploads are disabled for this agent.',
+  inbound_files_document_unsupported:
+    'I couldn’t read the attached document because this agent’s model does not support document inputs.',
+  inbound_files_too_large:
+    'I couldn’t read the attached file because it exceeds the configured file size limit.',
+  inbound_files_unsupported_type:
+    'I couldn’t read the attached file because its file type is not supported (supported: PNG, JPEG, GIF, WebP, PDF, CSV, and plain-text snippets).',
+  inbound_files_unreadable:
+    'I couldn’t read the attached Slack file. Try sending a PNG, JPEG, GIF, WebP, PDF, CSV, or plain-text file within the size limit.',
+};
+
 export function makeSlackPlan(
   run: ChannelRunView,
   native = false,
@@ -1052,7 +1070,9 @@ export function makeSlackPlan(
   if (stopped) {
     answer = kept;
   } else if (snapshot.status === 'failed') {
-    answer = 'Something went wrong while generating a reply. Please try again.';
+    answer =
+      (snapshot.failureCode && FAILURE_CODE_MESSAGES[snapshot.failureCode]) ||
+      'Something went wrong while generating a reply. Please try again.';
   } else if (snapshot.status === 'cancelled') {
     answer = 'This request was cancelled.';
   }
