@@ -325,25 +325,33 @@ export async function migrateSlackWorkspaceIdentities(
     ]);
 
     if (distinctActiveUserIds.size > 1) {
-      result.revokedConflicts += 1;
-      if (!dryRun) {
-        const conflictIds = group
-          .filter((row) => ['active', 'accepted', 'pending'].includes(row.state))
-          .map((row) => row._id);
-        if (conflictIds.length > 0) {
-          await identities.updateMany(
-            { _id: { $in: conflictIds as never[] } },
-            {
-              $set: { state: 'revoked', revision: nanoid() },
-              $unset: {
-                slackReply: '',
-                pendingPrompt: '',
-                pendingPromptMeta: '',
-                replayOutcome: '',
-              },
+      const conflictRows = group.filter((row) =>
+        ['active', 'accepted', 'pending'].includes(row.state),
+      );
+      if (dryRun) {
+        result.revokedConflicts += 1;
+        continue;
+      }
+      if (conflictRows.length > 0) {
+        const revoked = await identities.updateMany(
+          {
+            $or: conflictRows.map((row) => ({
+              _id: row._id as never,
+              revision: row.revision,
+              state: row.state,
+            })),
+          },
+          {
+            $set: { state: 'revoked', revision: nanoid() },
+            $unset: {
+              slackReply: '',
+              pendingPrompt: '',
+              pendingPromptMeta: '',
+              replayOutcome: '',
             },
-          );
-        }
+          },
+        );
+        if (revoked.modifiedCount > 0) result.revokedConflicts += 1;
       }
       continue;
     }
@@ -365,20 +373,36 @@ export async function migrateSlackWorkspaceIdentities(
         workspaceRow.expiresAtMs,
         ...validActiveLegacy.map((row) => row.expiresAtMs),
       );
-      if (!dryRun) {
-        if (maxExpiresAtMs > workspaceRow.expiresAtMs) {
-          await identities.updateOne(
-            { _id: workspaceRow._id as never, revision: workspaceRow.revision, state: 'active' },
-            { $max: { expiresAtMs: maxExpiresAtMs } },
-          );
-        }
-        if (agreeingLegacy.length > 0) {
-          await identities.deleteMany({
-            _id: { $in: agreeingLegacy.map((row) => row._id) as never[] },
-          });
-        }
+      if (dryRun) {
+        result.deduplicated += agreeingLegacy.length;
+        result.alreadyWorkspace += 1;
+        continue;
       }
-      result.deduplicated += agreeingLegacy.length;
+      const workspaceFilter = {
+        _id: workspaceRow._id as never,
+        revision: workspaceRow.revision,
+        state: 'active' as const,
+      };
+      let workspaceStillCurrent = false;
+      if (maxExpiresAtMs > workspaceRow.expiresAtMs) {
+        const updated = await identities.updateOne(workspaceFilter, {
+          $max: { expiresAtMs: maxExpiresAtMs },
+        });
+        workspaceStillCurrent = updated.matchedCount === 1;
+      } else {
+        workspaceStillCurrent =
+          (await identities.findOne(workspaceFilter, { projection: { _id: 1 } })) != null;
+      }
+      if (workspaceStillCurrent && agreeingLegacy.length > 0) {
+        const removed = await identities.deleteMany({
+          $or: agreeingLegacy.map((row) => ({
+            _id: row._id as never,
+            revision: row.revision,
+            scope: { $exists: false },
+          })),
+        });
+        result.deduplicated += removed.deletedCount;
+      }
       result.alreadyWorkspace += 1;
       continue;
     }
@@ -406,7 +430,14 @@ export async function migrateSlackWorkspaceIdentities(
       (row) => row._id !== winner._id && row.userId === winner.userId,
     );
 
-    if (!dryRun) {
+    if (dryRun) {
+      result.migrated += 1;
+      result.deduplicated += redundantLegacy.length;
+      continue;
+    }
+
+    let promoted = false;
+    try {
       const updated = await identities.updateOne(
         {
           _id: winner._id as never,
@@ -426,15 +457,24 @@ export async function migrateSlackWorkspaceIdentities(
           $max: { expiresAtMs: maxExpiresAtMs },
         },
       );
-      if (updated.modifiedCount === 1 && redundantLegacy.length > 0) {
-        await identities.deleteMany({
-          _id: { $in: redundantLegacy.map((row) => row._id) as never[] },
-        });
+      promoted = updated.modifiedCount === 1;
+    } catch (error) {
+      if (!(error instanceof Error && 'code' in error && error.code === 11000)) {
+        throw error;
       }
     }
-
+    if (!promoted) continue;
     result.migrated += 1;
-    result.deduplicated += redundantLegacy.length;
+    if (redundantLegacy.length > 0) {
+      const removed = await identities.deleteMany({
+        $or: redundantLegacy.map((row) => ({
+          _id: row._id as never,
+          revision: row.revision,
+          scope: { $exists: false },
+        })),
+      });
+      result.deduplicated += removed.deletedCount;
+    }
   }
 
   return result;
