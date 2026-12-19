@@ -1,7 +1,6 @@
 import { useAtomValue } from 'jotai';
-import { Store } from 'lucide-react';
-import { Button, TooltipAnchor } from '@librechat/client';
 import { Link, useLocation, useNavigate } from 'react-router-dom';
+import { Button, SectionIcons, TooltipAnchor } from '@librechat/client';
 import { MARKETPLACE_PATH, isPagePath } from '~/components/Workspace/paths';
 import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
@@ -58,7 +57,7 @@ export default function AgentMarketplaceButton({
   };
   const content = (
     <>
-      <SidebarIcon icon={Store} className="h-5 w-5 shrink-0" />
+      <SidebarIcon icon={SectionIcons.marketplace} active={current} className="h-5 w-5 shrink-0" />
       {layout === 'row' ? (
         <span className="text-text-primary min-w-0 truncate text-sm font-medium">{label}</span>
       ) : (

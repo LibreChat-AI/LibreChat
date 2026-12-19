@@ -274,6 +274,9 @@ export default [
               pattern: '^(DialogContent|DialogHeader|DialogFooter|PanelContent)(\\$\\d+)?$',
               allow: ['layout', 'icon-*', 'spacing'],
             },
+            // A section glyph is a bare Lucide icon drawn in `currentColor`, so the caller sets its
+            // color and any loading pulse, as with the Lucide icon it replaced.
+            { pattern: '^SectionIcons', allow: ['layout', 'icon-*', 'color', 'motion'] },
           ],
         },
       ],

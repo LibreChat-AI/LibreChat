@@ -59,6 +59,7 @@ jest.mock('~/data-provider', () => ({
 jest.mock('@librechat/client', () => ({
   /* The section headers compose through the shared variant recipe. */
   buttonVariants: () => '',
+  useIconActivate: () => ({ pulsing: false, onAnimationEnd: () => undefined }),
   Skeleton: () => <div data-testid="favorite-skeleton" />,
   useMediaQuery: () => true,
   useToastContext: () => ({ showToast: jest.fn() }),

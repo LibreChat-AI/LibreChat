@@ -1,7 +1,7 @@
 import { useState } from 'react';
-import { EmptyState } from '@librechat/client';
+import { ChevronRight, Pin } from 'lucide-react';
 import { useSearchParams } from 'react-router-dom';
-import { ChevronRight, Sparkles, ScrollText, Pin } from 'lucide-react';
+import { EmptyState, SectionIcons } from '@librechat/client';
 import type { TSkillSummary } from 'librechat-data-provider';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import { Collapse, NoMatches, VirtualGrid } from '~/components/ui';
@@ -38,7 +38,7 @@ export default function SkillList({
   if (skills.length === 0 && isFiltered) {
     return (
       <NoMatches
-        icon={Sparkles}
+        icon={SectionIcons.skills}
         message={localize('com_ui_no_skills_match')}
         onClear={onClearFilter}
       />
@@ -49,7 +49,7 @@ export default function SkillList({
   if (workspace && skills.length === 0) {
     return (
       <EmptyState
-        icon={Sparkles}
+        icon={SectionIcons.skills}
         title={localize('com_ui_skills_empty')}
         description={localize('com_ui_skills_empty_hint')}
       />
@@ -62,7 +62,7 @@ export default function SkillList({
         {skills.map((skill) => (
           <Tile
             key={skill._id}
-            icon={ScrollText}
+            icon={SectionIcons.skills}
             title={skill.name}
             description={skill.description}
             singleLine={true}
@@ -107,7 +107,7 @@ export default function SkillList({
         <div className="flex flex-col gap-px">
           {skills.length === 0 ? (
             <EmptyState
-              icon={Sparkles}
+              icon={SectionIcons.skills}
               title={localize('com_ui_skills_empty')}
               description={localize('com_ui_skills_empty_hint')}
             />

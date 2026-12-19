@@ -1,7 +1,6 @@
 import React, { useMemo, useEffect, useCallback, useLayoutEffect, useRef, useState } from 'react';
-import { Bot } from 'lucide-react';
-import { EmptyState, Spinner } from '@librechat/client';
 import { PermissionBits } from 'librechat-data-provider';
+import { EmptyState, SectionIcons, Spinner } from '@librechat/client';
 import type t from 'librechat-data-provider';
 import type { ApiError } from './ErrorDisplay';
 import { useMarketplaceAgentsInfiniteQuery } from '~/data-provider/Agents';
@@ -403,12 +402,15 @@ const AgentGrid: React.FC<AgentGridProps> = ({
       >
         {searchQuery ? (
           <NoMatches
-            icon={Bot}
+            icon={SectionIcons.agents}
             message={localize('com_agents_search_no_results', { query: searchQuery })}
             onClear={onClearSearch}
           />
         ) : (
-          <EmptyState icon={Bot} title={localize(emptyState.key, emptyState.values)} />
+          <EmptyState
+            icon={SectionIcons.agents}
+            title={localize(emptyState.key, emptyState.values)}
+          />
         )}
       </div>
     );
