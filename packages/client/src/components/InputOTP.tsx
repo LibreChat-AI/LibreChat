@@ -75,7 +75,7 @@ const InputOTP: React.ForwardRefExoticComponent<
     ref={ref}
     containerClassName={cn(
       'flex items-center has-[:disabled]:opacity-50',
-      variant === 'boxed' ? 'gap-4' : 'gap-2',
+      variant === 'boxed' ? 'max-w-full gap-4' : 'gap-2',
       disabledWithinFillClasses,
       props.disabled === true && disabledWithinPartsClasses,
       containerClassName,
@@ -95,7 +95,7 @@ const InputOTPGroup: React.ForwardRefExoticComponent<
 >(({ className, variant = 'joined', ...props }, ref) => (
   <div
     ref={ref}
-    className={cn('flex items-center', variant === 'boxed' && 'gap-2', className)}
+    className={cn('flex items-center', variant === 'boxed' && 'min-w-0 gap-2', className)}
     {...props}
   />
 ));
