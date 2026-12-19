@@ -1,5 +1,7 @@
 import { useRef, useState } from 'react';
 import { ChevronLeft, Plus } from 'lucide-react';
+import { useIsMutating } from '@tanstack/react-query';
+import { MutationKeys } from 'librechat-data-provider';
 import {
   Chip,
   Button,
@@ -77,6 +79,13 @@ export default function Manage({
   const [view, setView] = useState<View>({ kind: 'list' });
   const titleRef = useRef<HTMLHeadingElement>(null);
   const status = useSlackWorkspaces(principalKey, open);
+  /* A view's write keeps it open until it lands, so its outcome is never unmounted unseen. */
+  const saving =
+    useIsMutating({ mutationKey: [MutationKeys.slackApps, principalKey] }) +
+      useIsMutating({ mutationKey: [MutationKeys.slackWorkspaces, principalKey] }) +
+      useIsMutating({ mutationKey: [MutationKeys.slackWorkspaceTest, principalKey] }) >
+    0;
+  const locked = busy || saving;
   const first = status.data?.pages[0];
   const workspaces = status.data?.pages.flatMap((page) => page.workspaces) ?? [];
   const current =
@@ -99,7 +108,7 @@ export default function Manage({
       open={open}
       triggerRef={triggerRef}
       onOpenChange={(next) => {
-        if (!next && busy) return;
+        if (!next && locked) return;
         onOpenChange(next);
         if (!next) setView({ kind: 'list' });
       }}
@@ -112,7 +121,7 @@ export default function Manage({
               variant="ghost"
               size="icon-sm"
               aria-label={localize('com_ui_back')}
-              disabled={busy}
+              disabled={locked}
               onClick={() => go(previous(view))}
             >
               <ChevronLeft className="size-4" aria-hidden="true" />

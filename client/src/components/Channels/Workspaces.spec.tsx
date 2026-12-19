@@ -208,6 +208,25 @@ test('a workspace short of a scope needs attention and asks for a reconnect', as
   expect(await screen.findByText('com_ui_slack_workspaces_reinstall')).toBeInTheDocument();
 });
 
+test('the workspace view stays open while its test DM is still sending', async () => {
+  const user = userEvent.setup();
+  let finish: () => void = () => {};
+  jest.mocked(dataService.sendSlackWorkspaceTest).mockImplementation(
+    () =>
+      new Promise((resolve) => {
+        finish = () => resolve();
+      }),
+  );
+  await page();
+  await user.click(await screen.findByRole('button', { name: 'com_ui_slack_test_dm' }));
+  const back = screen.getByRole('button', { name: 'com_ui_back' });
+  await waitFor(() => expect(back).toBeDisabled());
+  await user.keyboard('{Escape}');
+  expect(screen.getByRole('heading', { name: 'Engineering' })).toBeInTheDocument();
+  await act(async () => finish());
+  await waitFor(() => expect(back).toBeEnabled());
+});
+
 test('a test DM without a linked Slack account explains what to do', async () => {
   jest.mocked(dataService.sendSlackWorkspaceTest).mockRejectedValue(
     Object.assign(new Error('Request failed'), {
