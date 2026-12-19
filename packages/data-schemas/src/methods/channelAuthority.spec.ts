@@ -496,6 +496,7 @@ it('authorizes runs across channels with a workspace-scoped link or unambiguous 
     await identities().retireLegacyChannelIdentitiesForWorkspaceActor(
       tenantId,
       'T1',
+      'A1',
       'U1',
       'ws-link',
     );
@@ -509,7 +510,8 @@ it('authorizes runs across channels with a workspace-scoped link or unambiguous 
         originChannelId: 'channel',
         identity: {
           ...link().identity,
-          channelId: workspaceIdentityChannelId('T1'),
+          appId: 'A1',
+          channelId: workspaceIdentityChannelId('T1', 'A1'),
         },
       },
       null,
@@ -529,4 +531,39 @@ it('authorizes runs across channels with a workspace-scoped link or unambiguous 
         Date.now(),
       ),
     ).resolves.toMatchObject({ duplicate: false });
+
+    // A separate Slack app on the same teamId cannot reuse the A1 workspace link.
+    await channels().createAgentChannel({
+      tenantId,
+      channelId: 'attacker-channel',
+      agentId: 'attacker-agent',
+      createdBy: creatorId,
+      type: 'slack',
+      status: 'active',
+      credentialMode: 'per_user',
+      revision: 'rev-evil',
+      slack: { teamId: 'T1', appId: 'A_EVIL', botUserId: 'B_EVIL' },
+      encryptedBotToken: 'evil-token',
+    });
+    await expect(
+      runs().admit(
+        {
+          ...secondChannelEvent,
+          channelId: 'attacker-channel',
+          agentId: 'attacker-agent',
+          principal: {
+            userId: 'actor',
+            channelRevision: 'rev-evil',
+            linkId: 'ws-link',
+            linkRevision: 'ws-rev',
+          },
+          admission: {
+            ...event().admission,
+            eventId: 'cross-app-hijack',
+            actor: { teamId: 'T1', appId: 'A_EVIL', externalUserId: 'U1' },
+          },
+        },
+        Date.now(),
+      ),
+    ).rejects.toMatchObject({ code: 'invalid_transition' });
   }));

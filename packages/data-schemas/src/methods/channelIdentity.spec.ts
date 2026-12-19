@@ -655,7 +655,8 @@ describe('workspace-scoped identities, legacy fallback, sliding expiry, and pend
     actorHandle: 'alice',
     identity: {
       ...identity().identity,
-      channelId: workspaceIdentityChannelId('team'),
+      appId: 'app',
+      channelId: workspaceIdentityChannelId('team', 'app'),
     },
     ...overrides,
   });
@@ -683,7 +684,13 @@ describe('workspace-scoped identities, legacy fallback, sliding expiry, and pend
         channelId: 'channel',
         createdBy: 'connection-owner',
       });
-      const lookup = await storage.readWorkspaceIdentity(tenantId, 'team', 'external-user', 500);
+      const lookup = await storage.readWorkspaceIdentity(
+        tenantId,
+        'team',
+        'app',
+        'external-user',
+        500,
+      );
       expect(lookup).toMatchObject({
         kind: 'workspace',
         record: { linkId: winnerLinkId, scope: 'workspace', userId: 'owner-a' },
@@ -710,17 +717,121 @@ describe('workspace-scoped identities, legacy fallback, sliding expiry, and pend
       });
     }));
 
-  it('resolves unambiguous legacy per-channel links on unmigrated DBs and fails closed on conflicting userIds', () =>
+  it('resolves unambiguous legacy per-channel links (preferring the requested channel), isolates Slack apps, and fails closed on conflicting userIds', () =>
     scope(async () => {
+      await createAgentChannelMethods(mongoose).createAgentChannel({
+        tenantId,
+        channelId: 'other-app-channel',
+        agentId: 'agent',
+        createdBy: 'connection-owner',
+        type: 'slack',
+        status: 'active',
+        credentialMode: 'per_user',
+        revision: 'channel-one',
+        slack: { teamId: 'team', appId: 'evil-app', botUserId: 'bot-evil' },
+      });
+
       await storage.saveChannelIdentity(
         { ...identity(), state: 'active', userId: 'owner-a', expiresAtMs: 5000 },
         null,
       );
-      expect(await storage.readWorkspaceIdentity(tenantId, 'team', 'external-user', 1000)).toEqual({
+      await storage.saveChannelIdentity(
+        {
+          ...identity(),
+          linkId: 'other-channel-link',
+          ticketHash: 'other-channel-hash',
+          state: 'active',
+          userId: 'owner-a',
+          expiresAtMs: 9000,
+          identity: { ...identity().identity, channelId: 'other-channel' },
+        },
+        null,
+      );
+
+      // Prefer requested channel's own valid legacy link so active run bindings remain intact.
+      expect(
+        await storage.readWorkspaceIdentity(
+          tenantId,
+          'team',
+          'app',
+          'external-user',
+          1000,
+          'channel',
+        ),
+      ).toEqual({
+        kind: 'legacy',
+        record: expect.objectContaining({ linkId: 'link', userId: 'owner-a' }),
+      });
+      // Without a channel match, fall back to the longest-lived valid legacy link in the same app.
+      expect(
+        await storage.readWorkspaceIdentity(tenantId, 'team', 'app', 'external-user', 1000),
+      ).toEqual({
+        kind: 'legacy',
+        record: expect.objectContaining({ linkId: 'other-channel-link', userId: 'owner-a' }),
+      });
+      // A different Slack app on the same teamId cannot reuse or read these links.
+      expect(
+        await storage.readWorkspaceIdentity(
+          tenantId,
+          'team',
+          'evil-app',
+          'external-user',
+          1000,
+          'other-app-channel',
+        ),
+      ).toEqual({ kind: 'none' });
+
+      // Another app's link for a different LibreChat user does not conflict with `app`.
+      await storage.saveChannelIdentity(
+        {
+          ...identity(),
+          linkId: 'evil-app-link',
+          ticketHash: 'evil-app-hash',
+          state: 'active',
+          userId: 'owner-evil',
+          expiresAtMs: 8000,
+          identity: { ...identity().identity, channelId: 'other-app-channel' },
+        },
+        null,
+      );
+      expect(
+        await storage.readWorkspaceIdentity(
+          tenantId,
+          'team',
+          'app',
+          'external-user',
+          1000,
+          'channel',
+        ),
+      ).toEqual({
         kind: 'legacy',
         record: expect.objectContaining({ linkId: 'link', userId: 'owner-a' }),
       });
 
+      // Retiring legacy links for `app` leaves `evil-app`'s legacy row untouched.
+      expect(
+        await storage.retireLegacyChannelIdentitiesForWorkspaceActor(
+          tenantId,
+          'team',
+          'app',
+          'external-user',
+          'keep-none',
+        ),
+      ).toBe(2);
+      expect(await storage.readChannelLink(tenantId, 'evil-app-link')).not.toBeNull();
+
+      // Conflicting userIds within the same Slack app fail closed.
+      await storage.saveChannelIdentity(
+        {
+          ...identity(),
+          linkId: 'link-a',
+          ticketHash: 'hash-a',
+          state: 'active',
+          userId: 'owner-a',
+          expiresAtMs: 5000,
+        },
+        null,
+      );
       await storage.saveChannelIdentity(
         {
           ...identity(),
@@ -733,7 +844,9 @@ describe('workspace-scoped identities, legacy fallback, sliding expiry, and pend
         },
         null,
       );
-      expect(await storage.readWorkspaceIdentity(tenantId, 'team', 'external-user', 1000)).toEqual({
+      expect(
+        await storage.readWorkspaceIdentity(tenantId, 'team', 'app', 'external-user', 1000),
+      ).toEqual({
         kind: 'conflict',
       });
     }));

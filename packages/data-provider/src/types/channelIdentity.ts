@@ -7,6 +7,8 @@ export interface SlackChannelExternalIdentity {
   channelId: string;
   channelRevision: string;
   teamId: string;
+  /** Slack app installation ID binding workspace-scoped links to a single Slack app. */
+  appId?: string;
   externalUserId: string;
   agentId: string;
 }

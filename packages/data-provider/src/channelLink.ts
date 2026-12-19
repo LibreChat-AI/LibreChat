@@ -11,8 +11,8 @@ export const SLACK_WORKSPACE_CHANNEL_PREFIX = 'workspace:';
 
 const MAX_ACTOR_HANDLE_POINTS = 80;
 
-export function workspaceIdentityChannelId(teamId: string): string {
-  return `${SLACK_WORKSPACE_CHANNEL_PREFIX}${teamId}`;
+export function workspaceIdentityChannelId(teamId: string, appId: string): string {
+  return `${SLACK_WORKSPACE_CHANNEL_PREFIX}${appId}:${teamId}`;
 }
 
 export function isWorkspaceIdentityChannelId(channelId: string): boolean {

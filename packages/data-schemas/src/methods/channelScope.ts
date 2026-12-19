@@ -5,6 +5,7 @@ import { createSlackAssistantContextModel } from '~/models/slackAssistantContext
 import { createSlackUserPreferenceModel } from '~/models/slackUserPreference';
 import { getTenantId, SYSTEM_TENANT_ID } from '~/config/tenantContext';
 import { createChannelIdentityModel } from '~/models/channelIdentity';
+import { createSlackWorkspaceModel } from '~/models/slackWorkspace';
 import { createChannelScopeModel } from '~/models/channelScope';
 import { isSlackWorkspaceActive } from './slackWorkspaceScope';
 import { createSlackRouteModel } from '~/models/slackRoute';
@@ -118,14 +119,34 @@ function installation(parent: ChannelParent, authority: ChannelAuthority) {
   );
 }
 
+async function resolveParentAppId(
+  mongoose: typeof import('mongoose'),
+  parent: ChannelParent,
+): Promise<string | null> {
+  if (parent.workspaceId) {
+    const workspace = await createSlackWorkspaceModel(mongoose)
+      .findOne({
+        workspaceId: parent.workspaceId,
+        tenantId: !parent.tenantId || parent.tenantId === '_' ? null : parent.tenantId,
+        status: 'active',
+      })
+      .select('appId')
+      .read('primary')
+      .lean();
+    return workspace?.appId ?? null;
+  }
+  return parent.slack?.appId ?? null;
+}
+
 /**
  * Verifies that an unmigrated legacy per-channel Slack identity still belongs to a live (active or
- * paused, never deleted or mode-changed) channel in the same tenant and workspace.
+ * paused, never deleted or mode-changed) channel in the same tenant, Slack app, and workspace.
  */
 export async function isLegacyOriginChannelValid(
   mongoose: typeof import('mongoose'),
   tenantId: string,
   record: Pick<ChannelIdentityRecord, 'identity' | 'userId'>,
+  expectedAppId?: string,
 ): Promise<boolean> {
   const { channelId, channelRevision, agentId, teamId } = record.identity;
   const partition = !tenantId || tenantId === '_' ? { $in: [null, ''] } : tenantId;
@@ -154,9 +175,11 @@ export async function isLegacyOriginChannelValid(
       workspaceId: parent.workspaceId,
       tenantId: parent.tenantId,
       teamId,
+      ...(expectedAppId ? { appId: expectedAppId } : {}),
     });
   }
   if (parent.slack?.teamId !== teamId) return false;
+  if (expectedAppId && parent.slack?.appId !== expectedAppId) return false;
   if (parent.credentialMode === 'shared' && record.userId !== parent.createdBy) return false;
   return true;
 }
@@ -178,9 +201,11 @@ async function isPrincipalLinked(
     !authority.externalUserId
   )
     return false;
+  const expectedAppId = authority.appId ?? (await resolveParentAppId(mongoose, parent));
+  if (!expectedAppId) return false;
   const tenantId = authority.tenantId || '_';
   const identities = createChannelIdentityModel(mongoose);
-  const [record, conflict] = await Promise.all([
+  const [record, conflictCandidates] = await Promise.all([
     identities
       .findOne({
         tenantId,
@@ -198,7 +223,7 @@ async function isPrincipalLinked(
       .read('primary')
       .lean(),
     identities
-      .exists({
+      .find({
         tenantId,
         ...slackIdentityFilter,
         'identity.teamId': authority.teamId,
@@ -207,18 +232,31 @@ async function isPrincipalLinked(
         expiresAtMs: { $gt: authority.now },
         userId: { $ne: principal.userId },
       })
-      .read('primary'),
+      .select('scope identity userId')
+      .limit(101)
+      .read('primary')
+      .lean(),
   ]);
-  if (!record || conflict) return false;
-  if (record.scope === 'workspace') return true;
-  if (
-    record.identity.channelId === authority.channelId &&
-    record.identity.channelRevision === authority.channelRevision &&
-    record.identity.agentId === authority.agentId
+  if (!record || conflictCandidates.length > 100) return false;
+  if (record.scope === 'workspace') {
+    if (record.identity.appId !== expectedAppId) return false;
+  } else if (
+    record.identity.channelId !== authority.channelId ||
+    record.identity.channelRevision !== authority.channelRevision ||
+    record.identity.agentId !== authority.agentId
   ) {
-    return true;
+    if (!(await isLegacyOriginChannelValid(mongoose, tenantId, record, expectedAppId))) {
+      return false;
+    }
   }
-  return isLegacyOriginChannelValid(mongoose, tenantId, record);
+  for (const candidate of conflictCandidates) {
+    if (candidate.scope === 'workspace') {
+      if (candidate.identity.appId === expectedAppId) return false;
+    } else if (await isLegacyOriginChannelValid(mongoose, tenantId, candidate, expectedAppId)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 /**
