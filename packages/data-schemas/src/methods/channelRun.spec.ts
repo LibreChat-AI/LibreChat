@@ -1640,3 +1640,75 @@ it('returns one canonical conversation across racing preparation retries in the 
       new Set([claimed.runId]),
     );
   }));
+
+it('pins and clears lastViewedChannelId across DM turns without repeating unchanged cues', () =>
+  scope(async () => {
+    const dm = (eventId: string) => ({
+      ...event(eventId),
+      admission: {
+        ...event(eventId).admission,
+        externalChannelId: 'D1',
+        externalThreadKey: 'D1:1',
+        externalMessageKey: `D1:${eventId}`,
+      },
+    });
+    const runTurn = async (eventId: string, now: number, viewedChannelId?: string | null) => {
+      const responseId = `resp-${eventId}`;
+      await storage.admit(dm(eventId), now);
+      const claimed = (await storage.claim(tenantId, 'channel', 'worker', now + 1, 1000))!;
+      const prepared = await storage.prepareExecution(
+        tenantId,
+        fence(claimed),
+        now + 2,
+        viewedChannelId !== undefined ? { viewedChannelId } : undefined,
+      );
+      await bindTestResponse(claimed, responseId);
+      await storage.saveSnapshot(
+        tenantId,
+        fence(claimed),
+        { status: 'completed', text: 'ok', responseId, elapsedMs: 1 },
+        now + 3,
+      );
+      const plan = {
+        revision: 'v1',
+        rendererVersion: 'test',
+        parts: [
+          {
+            operationId: `op-${eventId}`,
+            kind: 'message' as const,
+            required: true,
+            text: 'ok',
+          },
+        ],
+      };
+      await storage.savePlan(tenantId, fence(claimed), plan, now + 4);
+      await storage.beginDelivery(tenantId, fence(claimed), `op-${eventId}`, now + 5);
+      await storage.settleDelivery(
+        tenantId,
+        fence(claimed),
+        {
+          operationId: `op-${eventId}`,
+          outcome: 'confirmed',
+          attempts: 1,
+          externalMessageKey: `D1:bot-${eventId}`,
+        },
+        now + 6,
+      );
+      await storage.commitDelivery(tenantId, fence(claimed), now + 7);
+      return prepared;
+    };
+
+    const first = await runTurn('t1', 100, 'C100');
+    expect(first.execution?.viewedChannelId).toBe('C100');
+
+    const unchangedTurn = await runTurn('t2', 200, 'C100');
+    expect(unchangedTurn.execution?.viewedChannelId).toBeUndefined();
+
+    const cleared = await runTurn('t3', 300, null);
+    expect(cleared.execution?.viewedChannelId).toBeNull();
+    const lane = await mongoose.models.ChannelLane.findOne({ tenantId, laneId: cleared.laneId }).lean();
+    expect(lane?.lastViewedChannelId).toBeUndefined();
+
+    const stillCleared = await runTurn('t4', 400, null);
+    expect(stillCleared.execution?.viewedChannelId).toBeUndefined();
+  }));

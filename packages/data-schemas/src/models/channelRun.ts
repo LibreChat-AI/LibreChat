@@ -35,8 +35,8 @@ export interface ChannelRunRecord
     enqueueAttemptedAt?: number;
     /** Pinned hydrated Slack thread context for deterministic Responses replay across retries. */
     threadContext?: string;
-    /** Pinned Slack Assistant viewed channel metadata cue (never channel message content). */
-    viewedChannelId?: string;
+    /** Pinned Slack Assistant viewed channel metadata cue (`null` when a prior channel cue cleared). */
+    viewedChannelId?: string | null;
   };
   errorCode?: string;
   deliveredAt?: number;
