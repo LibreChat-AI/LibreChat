@@ -17,8 +17,11 @@ export interface SlackWorkspaceIdentityMigrationResult {
   deduplicated: number;
   revokedConflicts: number;
   skippedInvalid: number;
+  skippedActiveRuns: number;
   alreadyWorkspace: number;
 }
+
+const ACTIVE_RUN_STATES = ['queued', 'executing', 'requires_action', 'delivering'] as const;
 
 type StoredIdentityRow = ChannelIdentityRecord & {
   _id: unknown;
@@ -230,6 +233,62 @@ async function resolveValidLegacyRowAppId(
  * - Preserves `linkId`, `revision`, and maximum `expiresAtMs` of the winning active row in place.
  * - Idempotent and supports `dryRun`.
  */
+async function findActiveRunLinkIds(
+  connection: Connection,
+  tenantId: string,
+  linkIds: string[],
+): Promise<Set<string>> {
+  if (!linkIds.length) return new Set();
+  const rows = await connection
+    .db!.collection<{ principal?: { linkId?: string } }>('channelruns')
+    .find(
+      {
+        tenantId,
+        'principal.linkId': { $in: linkIds },
+        state: { $in: [...ACTIVE_RUN_STATES] },
+      },
+      { projection: { 'principal.linkId': 1 } },
+    )
+    .toArray();
+  const busy = new Set<string>();
+  for (const row of rows) {
+    if (typeof row.principal?.linkId === 'string' && row.principal.linkId) {
+      busy.add(row.principal.linkId);
+    }
+  }
+  return busy;
+}
+
+async function isOriginScopeStillOpen(
+  connection: Connection,
+  tenantId: string,
+  originChannelId: string,
+  userId: string | undefined,
+): Promise<boolean> {
+  const db = connection.db!;
+  const [closedScope, closedUser] = await Promise.all([
+    db
+      .collection('channelscopes')
+      .findOne(
+        { _id: channelScopeKey(tenantId, originChannelId) as unknown as never, closed: true },
+        { projection: { _id: 1 } },
+      ),
+    userId
+      ? db.collection('responsescopes').findOne(
+          {
+            _id: responseScopeKeys(
+              { userId, tenantId: tenantId === '_' ? undefined : tenantId },
+              '',
+            )[0] as unknown as never,
+            closed: true,
+          },
+          { projection: { _id: 1 } },
+        )
+      : null,
+  ]);
+  return !closedScope && !closedUser;
+}
+
 export async function migrateSlackWorkspaceIdentities(
   connection: Connection,
   { dryRun = false, now = Date.now() }: { dryRun?: boolean; now?: number } = {},
@@ -241,6 +300,7 @@ export async function migrateSlackWorkspaceIdentities(
     deduplicated: 0,
     revokedConflicts: 0,
     skippedInvalid: 0,
+    skippedActiveRuns: 0,
     alreadyWorkspace: 0,
   };
 
@@ -369,12 +429,19 @@ export async function migrateSlackWorkspaceIdentities(
         continue;
       }
       const agreeingLegacy = legacyRows.filter((row) => row.userId === workspaceRow.userId);
+      const busyLegacyLinks = await findActiveRunLinkIds(
+        connection,
+        tenantId,
+        agreeingLegacy.map((row) => row.linkId),
+      );
+      const removableLegacy = agreeingLegacy.filter((row) => !busyLegacyLinks.has(row.linkId));
       const maxExpiresAtMs = Math.max(
         workspaceRow.expiresAtMs,
         ...validActiveLegacy.map((row) => row.expiresAtMs),
       );
       if (dryRun) {
-        result.deduplicated += agreeingLegacy.length;
+        result.deduplicated += removableLegacy.length;
+        if (busyLegacyLinks.size > 0) result.skippedActiveRuns += 1;
         result.alreadyWorkspace += 1;
         continue;
       }
@@ -393,9 +460,9 @@ export async function migrateSlackWorkspaceIdentities(
         workspaceStillCurrent =
           (await identities.findOne(workspaceFilter, { projection: { _id: 1 } })) != null;
       }
-      if (workspaceStillCurrent && agreeingLegacy.length > 0) {
+      if (workspaceStillCurrent && removableLegacy.length > 0) {
         const removed = await identities.deleteMany({
-          $or: agreeingLegacy.map((row) => ({
+          $or: removableLegacy.map((row) => ({
             _id: row._id as never,
             revision: row.revision,
             scope: { $exists: false },
@@ -403,6 +470,7 @@ export async function migrateSlackWorkspaceIdentities(
         });
         result.deduplicated += removed.deletedCount;
       }
+      if (busyLegacyLinks.size > 0) result.skippedActiveRuns += 1;
       result.alreadyWorkspace += 1;
       continue;
     }
@@ -430,12 +498,25 @@ export async function migrateSlackWorkspaceIdentities(
       (row) => row._id !== winner._id && row.userId === winner.userId,
     );
 
+    // Defer promotion if any non-winning legacy link still backs a live in-flight Slack run so
+    // hasChannelRunAuthority() keeps matching the run's bound linkId until that run settles.
+    const busyRedundantLinks = await findActiveRunLinkIds(
+      connection,
+      tenantId,
+      redundantLegacy.map((row) => row.linkId),
+    );
+    if (busyRedundantLinks.size > 0) {
+      result.skippedActiveRuns += 1;
+      continue;
+    }
+
     if (dryRun) {
       result.migrated += 1;
       result.deduplicated += redundantLegacy.length;
       continue;
     }
 
+    const originChannelId = winner.identity.channelId;
     let promoted = false;
     try {
       const updated = await identities.updateOne(
@@ -448,7 +529,7 @@ export async function migrateSlackWorkspaceIdentities(
         {
           $set: {
             scope: 'workspace',
-            originChannelId: winner.identity.channelId,
+            originChannelId,
             'identity.appId': appId,
             'identity.channelId': workspaceIdentityChannelId(teamId, appId),
             ...(bestHandle ? { actorHandle: bestHandle } : {}),
@@ -464,6 +545,20 @@ export async function migrateSlackWorkspaceIdentities(
       }
     }
     if (!promoted) continue;
+    // Recheck the originating channel and user deletion fences after promotion so a concurrent
+    // retireAgentChannel() or user deletion cannot leave an orphaned workspace-wide link behind.
+    const stillValidAfterPromotion =
+      (await isOriginScopeStillOpen(connection, tenantId, originChannelId, winner.userId)) &&
+      (await resolveValidLegacyRowAppId(connection, tenantId, winner)) === appId;
+    if (!stillValidAfterPromotion) {
+      await identities.deleteOne({
+        _id: winner._id as never,
+        revision: winner.revision,
+        scope: 'workspace',
+      });
+      result.skippedInvalid += 1;
+      continue;
+    }
     result.migrated += 1;
     if (redundantLegacy.length > 0) {
       const removed = await identities.deleteMany({
