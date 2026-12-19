@@ -253,7 +253,10 @@ for (const theme of ['light', 'dark'] as const) {
     await workspacePanel.getByRole('button', { name: 'Retry', exact: true }).click();
     const option = page.getByRole('listbox').getByRole('option', { name: /Alex Morgan/ });
     await expect(option).toBeVisible();
-    await option.click();
+    // The field sits low in the dialog; picking by keyboard keeps the anchored list still.
+    await search.focus();
+    await search.press('ArrowDown');
+    await search.press('Enter');
     // Picking a manager saves at once; the chip offers removal once the save lands.
     await expect(
       workspacePanel.getByRole('button', { name: 'Remove Alex Morgan as a bot manager' }),
