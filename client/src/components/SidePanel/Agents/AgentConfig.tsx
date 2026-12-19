@@ -404,6 +404,7 @@ export default function AgentConfig({
       <Group title={localize('com_agents_section_model')}>
         <Field
           id="agent-model-label"
+          htmlFor="provider"
           label={
             <>
               {localize('com_ui_model')}{' '}

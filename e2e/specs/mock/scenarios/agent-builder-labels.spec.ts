@@ -16,7 +16,7 @@ async function assertAgentFormLabels(page: Page, form: Locator) {
   );
   expect(unassociatedLabels).toEqual([]);
 
-  const modelButton = form.getByRole('button', { name: /^Model\b/ });
+  const modelButton = form.locator('#provider').and(form.getByRole('button', { name: /^Model\b/ }));
   await expect(modelButton).toHaveAttribute('id', 'provider');
 
   const categoryTrigger = form.getByRole('combobox', { name: 'Category', exact: true });

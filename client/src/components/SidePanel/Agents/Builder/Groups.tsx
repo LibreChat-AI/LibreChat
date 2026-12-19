@@ -23,6 +23,7 @@ const CAPABILITIES: ReadonlyArray<BuiltinItem['id']> = [
   AgentCapabilities.execute_code,
   AgentCapabilities.web_search,
   AgentCapabilities.artifacts,
+  AgentCapabilities.artifact_tools,
   AgentCapabilities.memory,
   'ask_user_question',
   AgentCapabilities.agent_builder,
