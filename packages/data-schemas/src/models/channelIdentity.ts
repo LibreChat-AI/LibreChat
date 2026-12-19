@@ -76,6 +76,7 @@ export function createChannelIdentityModel(
     { tenantId: 1, 'identity.channelId': 1, 'identity.teamId': 1, 'identity.externalUserId': 1 },
     { unique: true },
   );
+  schema.index({ tenantId: 1, 'identity.teamId': 1, 'identity.externalUserId': 1, state: 1 });
   schema.index({ tenantId: 1, linkId: 1 }, { unique: true });
   schema.index({ tenantId: 1, ticketHash: 1 }, { unique: true });
   schema.index({ tenantId: 1, userId: 1, _id: 1 });

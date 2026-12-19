@@ -58,13 +58,23 @@ export {
   createSlackAssistantContextStorage,
   SLACK_ASSISTANT_CONTEXT_TTL_MS,
 } from './methods/slackAssistantContext';
+export { createSlackUserPreferenceStorage } from './methods/slackUserPreference';
+export { createSlackHomeStorage } from './methods/slackHome';
 export type {
   SlackAssistantContextStorage,
   SlackAssistantContextKey,
   SlackAssistantContextUpsert,
   SlackAssistantContextUpsertResult,
 } from './methods/slackAssistantContext';
+export type {
+  SlackUserPreferenceStorage,
+  SlackUserPreferenceKey,
+  SlackUserPreferenceWrite,
+  SlackUserPreferenceWriteResult,
+} from './methods/slackUserPreference';
+export type { SlackHomeStorage, SlackRecentThreadRecord } from './methods/slackHome';
 export type { SlackAssistantContextRecord } from './models/slackAssistantContext';
+export type { SlackUserPreferenceRecord } from './models/slackUserPreference';
 export type { SlackDispatchStorage } from './methods/slackDispatch';
 export type { SlackRouteStorage } from './methods/slackRoute';
 export type { SlackRouteRecord } from './models/slackRoute';
