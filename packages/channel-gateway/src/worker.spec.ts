@@ -1210,6 +1210,212 @@ describe('optional delivery and uncertain execution boundaries', () => {
   });
 });
 
+describe('several runs at once', () => {
+  /** One gateway over several runs, each of another person in another thread. */
+  function crowd(size: number) {
+    const runs = Array.from({ length: size }, (_, index) => {
+      const f = fixture();
+      const id = index + 1;
+      const { admission } = f.state;
+      f.state.runId = f.lease.fence.runId = `run-${id}`;
+      admission.externalThreadKey = `C1:${id}.456`;
+      admission.actor.externalUserId = `U${id}`;
+      f.grant.apiKey = `sk-bound-${id}`;
+      f.grant.requestKey = `channel:run-${id}`;
+      delete f.grant.responseId;
+      return f;
+    });
+    const [{ config, log, slackTransport, slackRequests }] = runs;
+    const queue = [...runs];
+    const working = { now: 0, most: 0 };
+    const backend: typeof fetch = async (input, init) => {
+      const url = String(input);
+      if (url.endsWith('/claim')) {
+        const next = queue.shift();
+        if (!next) return new Response(null, { status: 204 });
+        working.most = Math.max(working.most, ++working.now);
+        return json({
+          run: structuredClone(next.state),
+          fence: { ...next.lease.fence, owner: JSON.parse(String(init?.body)).owner },
+          leaseExpiresAt: Date.now() + 60_000,
+        });
+      }
+      const key = new Headers(init?.headers).get('authorization');
+      const f =
+        runs.find(
+          ({ state, grant }) =>
+            url.includes(`/${state.runId}/`) || key === `Bearer ${grant.apiKey}`,
+        ) ?? runs[0];
+      if (url.endsWith('/yield')) {
+        working.now--;
+        queue.push(f);
+        return new Response(null, { status: 204 });
+      }
+      if (url.endsWith('/commit')) working.now--;
+      return f.backend(input, init);
+    };
+    const gateway = () =>
+      new ChannelWorker(
+        config,
+        new ChannelClient(config, backend),
+        new SlackClient(config, log, slackTransport),
+        log,
+      );
+    /** Runs a gateway until `done` holds, then stops it and waits for it to end. */
+    const work = async (concurrency: number, done = () => delivered(runs)) => {
+      const controller = new AbortController();
+      const ended = gateway().run(controller.signal, concurrency);
+      while (!done()) await delay(5);
+      controller.abort();
+      await ended;
+    };
+    const texts = (id: number, method = 'chat.postMessage') =>
+      slackRequests
+        .filter((r) => r.method === method && r.body.get('thread_ts') === `${id}.456`)
+        .map((r) => r.body.get('text'));
+    return { runs, queue, working, work, gateway, texts, log, slackRequests };
+  }
+  const delivered = (runs: ReturnType<typeof fixture>[]) =>
+    runs.every(({ state }) => state.state === 'delivered');
+  const created = (f: ReturnType<typeof fixture>) =>
+    json({
+      id: 'resp_test',
+      object: 'response',
+      model: f.bundle.agent.id,
+      background: true,
+      store: true,
+      status: 'completed',
+    });
+  const answered = [':hourglass_flowing_sand: Working…', expect.stringContaining('Final answer')];
+
+  test('every person is served while the others are still being started', async () => {
+    const c = crowd(3);
+    let started = 0;
+    let open = () => {};
+    const all = new Promise<void>((resolve) => (open = resolve));
+    for (const f of c.runs)
+      f.hooks.response = async () => {
+        if (++started === c.runs.length) open();
+        await all;
+        return created(f);
+      };
+    await c.work(16);
+    for (const id of [1, 2, 3]) expect(c.texts(id)).toEqual(answered);
+    expect(c.log.warn).not.toHaveBeenCalled();
+  });
+
+  test('a run that hangs does not delay the one after it', async () => {
+    const c = crowd(2);
+    const [slow, fast] = c.runs;
+    slow.hooks.response = async () => {
+      while (fast.state.state !== 'delivered') await delay(5);
+      return created(slow);
+    };
+    await c.work(2);
+    expect(c.texts(1)).toEqual(answered);
+    expect(c.texts(2)).toEqual(answered);
+  });
+
+  test('never works on more runs than allowed, and every run gets its turn', async () => {
+    const c = crowd(5);
+    for (const f of c.runs)
+      f.hooks.response = async () => {
+        await delay(20);
+        return created(f);
+      };
+    await c.work(2);
+    expect(c.working.most).toBe(2);
+    for (const id of [1, 2, 3, 4, 5]) expect(c.texts(id)).toEqual(answered);
+  });
+
+  test('a stopped gateway ends all its turns, and the next one finishes each run once', async () => {
+    const c = crowd(3);
+    const finish = c.runs.map(({ hooks }) => hooks.advance);
+    const advanced = new Set<string>();
+    for (const { hooks, state } of c.runs)
+      hooks.advance = () => {
+        advanced.add(state.runId);
+        state.snapshot = { status: 'running', text: '', responseId: 'resp_test', elapsedMs: 1 };
+      };
+    await c.work(16, () => advanced.size === 3);
+    const before = c.runs.map(({ requests }) => requests.length);
+    await delay(50);
+    expect(c.runs.map(({ requests }) => requests.length)).toEqual(before);
+
+    c.runs.forEach(({ hooks }, index) => (hooks.advance = finish[index]));
+    c.queue.push(...c.runs);
+    await c.work(16);
+    for (const id of [1, 2, 3]) expect(c.texts(id)).toEqual(answered);
+  });
+
+  test('a run claimed again waits until its earlier turn has ended', async () => {
+    const c = crowd(1);
+    c.queue.push(c.runs[0]);
+    const worker = c.gateway();
+    const controller = new AbortController();
+    const ends: (() => void)[] = [];
+    jest
+      .spyOn(worker, 'process')
+      .mockImplementation(() => new Promise<void>((resolve) => ends.push(resolve)));
+    const ended = worker.run(controller.signal, 4);
+    while (c.queue.length) await delay(5);
+    await delay(20);
+    expect(ends).toHaveLength(1);
+    ends[0]();
+    while (ends.length < 2) await delay(5);
+    controller.abort();
+    ends[1]();
+    await ended;
+  });
+
+  test.each([
+    ['concurrent_runs_exceeded', 'you already have the most requests running'],
+    ['rate_limit_exceeded', 'you sent many requests in a short time'],
+  ])('says that a run waits for %s, and then answers it once', async (code, reason) => {
+    const c = crowd(1);
+    const [f] = c.runs;
+    const updates = () =>
+      c.slackRequests.filter((r) => r.method === 'chat.update').map((r) => r.body.get('text'));
+    f.hooks.response = async () => {
+      delete f.hooks.response;
+      return json({ error: { message: 'limit', type: 'rate_limit_error', code } }, 429);
+    };
+    const warnings = jest.mocked(c.log.warn).mock.calls;
+    let again = false;
+    await c.work(16, () => {
+      // Its lease ends and the run is claimed again.
+      if (!again && warnings.length) {
+        f.lease.fence.epoch++;
+        again = Boolean(c.queue.push(f));
+      }
+      return delivered(c.runs);
+    });
+    expect(updates()[0]).toContain(reason);
+    expect(updates()[1]).toBe(':hourglass_flowing_sand: Working…');
+    expect(c.texts(1)).toEqual(answered);
+    expect(warnings).toEqual([['channel_service_rate_limited']]);
+  });
+
+  test('a restarted gateway takes back the waiting text of the one before it', async () => {
+    const c = crowd(1);
+    const [f] = c.runs;
+    f.hooks.response = async () =>
+      json({ error: { type: 'rate_limit_error', code: 'concurrent_runs_exceeded' } }, 429);
+    await c.work(16, () => jest.mocked(c.log.warn).mock.calls.length > 0);
+
+    delete f.hooks.response;
+    f.lease.fence.epoch++;
+    c.queue.push(f);
+    await c.work(16);
+    const updates = c.slackRequests.filter((r) => r.method === 'chat.update');
+    expect(updates.map((r) => r.body.get('text')).slice(0, 2)).toEqual([
+      expect.stringContaining('Waiting'),
+      ':hourglass_flowing_sand: Working…',
+    ]);
+    expect(c.texts(1)).toEqual(answered);
+  });
+});
+
 describe('what the status message says while the agent works', () => {
   type Poll = { activity?: ChannelRunActivity; text?: string; elapsedMs: number };
   /** Each poll reports what the agent does; after the last one the answer is final. */
@@ -1541,6 +1747,36 @@ describe('streamed preview of the answer so far', () => {
     expect(calls(f, 'chat.startStream')).toHaveLength(1);
     expect(f.state.preview).toMatchObject({ outcome: 'unknown' });
     expect(f.state.state).toBe('delivered');
+  }, 20_000);
+
+  test('updates a stream less often while another answer of the workspace is growing', async () => {
+    const f = fixture();
+    writes(f, ['Hello', 'Hello a', 'Hello a b', 'Hello a b c'], 'Hello a b c d');
+    f.bundle.delivery.preview!.appendsPerMinute = 80;
+    f.hooks.slack = async (method) =>
+      slackOK({ channel: 'C1', ts: method.endsWith('Stream') ? '555.001' : '123.800' });
+    const previews = new Previews();
+    const now = Date.now();
+    previews.keep('run-2', {
+      key: 'C1:777.001',
+      team: 'T1',
+      channel: 'C1',
+      ts: '777.001',
+      shown: 'Other',
+      startedAt: now,
+      lastWrite: now,
+      closed: false,
+    });
+    const worker = new ChannelWorker(
+      f.config,
+      new ChannelClient(f.config, f.backend),
+      new SlackClient(f.config, f.log, f.slackTransport),
+      f.log,
+      previews,
+    );
+    await worker.process({ ...f.lease, run: structuredClone(f.state) }, f.controller.signal);
+    // A look each second, and 80 updates a minute for two streams: one every 1.5 seconds.
+    expect(calls(f, 'chat.appendStream').map((r) => r.body.get('markdown_text'))).toEqual([' a b']);
   }, 20_000);
 
   test("another process's stream is only stopped, never added to", async () => {

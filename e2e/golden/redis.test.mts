@@ -1,5 +1,3 @@
-import assert from 'node:assert/strict';
-import { test } from 'node:test';
 import { chatCases } from './cases.mts';
 import { pair } from './harness.mts';
 import { settle } from './redis.mts';
@@ -49,11 +47,3 @@ function unnumbered(value: unknown): unknown {
     ),
   );
 }
-
-test('known difference: with Redis a new conversation is stored without its defaults', async () => {
-  const conversations = harness.store.db.collection('conversations');
-  assert.ok(
-    (await conversations.countDocuments({ title: { $exists: false } })) > 0,
-    'This difference is gone. Delete this test and `DEFAULTS`.',
-  );
-});

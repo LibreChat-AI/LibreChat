@@ -80,6 +80,7 @@ import { isValidObjectIdString } from '~/utils/objectId';
 import { FixedScheduleConflict } from './fixedSchedule';
 import { decrementTagCounts } from './conversationTag';
 import { fixedScheduleClaim } from './fixedSchedule';
+import { missingDefaults } from '~/utils/defaults';
 import { chatPlaceholder } from './responseTicket';
 import { durableWrite } from '~/utils/durability';
 import logger from '~/config/winston';
@@ -3184,6 +3185,7 @@ export function createConversationMethods(
             {
               ...rest,
               $set: {
+                ...missingDefaults(Conversation, operation),
                 createdAt: new Date(),
                 // The placeholder's own expiry must not outlive it into the conversation.
                 ...(!(unset && typeof unset === 'object' && 'expiredAt' in unset) && {
