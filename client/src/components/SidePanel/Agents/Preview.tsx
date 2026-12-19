@@ -1,7 +1,7 @@
 import { useId, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { Lock, Maximize2, ExternalLink } from 'lucide-react';
-import { Alert, Button, Label, TooltipAnchor } from '@librechat/client';
+import { Alert, Button, TooltipAnchor, labelVariants } from '@librechat/client';
 import type {
   TPromptGroup,
   PromptSelection,
@@ -17,6 +17,7 @@ import {
 import PromptResolvedBody from '~/components/Prompts/display/PromptResolvedBody';
 import PreviewPrompt from '~/components/Prompts/dialogs/PreviewPrompt';
 import { useLocalize, usePromptContent } from '~/hooks';
+import { cn } from '~/utils';
 
 /** Four lines of prompt text, plus the card's padding and the band the expand button sits in. */
 const slotHeightClass = 'h-44';
@@ -59,9 +60,9 @@ function Section({ children }: { children: ReactNode }) {
   const labelId = useId();
   return (
     <div className="flex min-w-0 flex-col">
-      <Label id={labelId} variant="section" className="mb-1 block">
+      <span id={labelId} className={cn(labelVariants({ variant: 'section' }), 'mb-1 block')}>
         {localize('com_ui_preview')}
-      </Label>
+      </span>
       <div role="group" aria-labelledby={labelId} className={slotHeightClass}>
         {children}
       </div>

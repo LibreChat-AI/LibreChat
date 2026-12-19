@@ -307,8 +307,6 @@
   "com_file_pages": "페이지: {{pages}}",
   "com_file_source": "파일",
   "com_file_unknown": "알 수 없는 파일",
-  "com_files_download_failed": "{{0}}개 파일 실패",
-  "com_files_download_percent_complete": "{{0}}% 완료",
   "com_files_filter": "파일 필터링...",
   "com_files_no_results": "결과가 없습니다.",
   "com_generated_files": "생성된 파일:",
