@@ -33,6 +33,7 @@ export interface AgentManagementReadDeps {
     tenantId: string;
     limit: number;
     after?: string | null;
+    isOfficial?: boolean;
   }) => Promise<{
     data: AgentManagementRecord[];
     has_more: boolean;
@@ -80,7 +81,12 @@ export function createAgentManagementReadHandlers(deps: AgentManagementReadDeps)
   get: (req: Request, res: Response) => Promise<Response>;
 } {
   async function list(req: Request, res: Response): Promise<Response> {
-    const parsedQuery = agentManagementListSchema.safeParse(req.query);
+    const query: Record<string, unknown> = { ...req.query };
+    if (query.is_official === 'true' || query.is_official === 'false') {
+      query.is_official = query.is_official === 'true';
+    }
+
+    const parsedQuery = agentManagementListSchema.safeParse(query);
     if (!parsedQuery.success) {
       return sendError(res, 'invalid_request', parsedQuery.error);
     }
@@ -113,6 +119,7 @@ export function createAgentManagementReadHandlers(deps: AgentManagementReadDeps)
         tenantId: user.tenantId,
         limit: parsedQuery.data.limit,
         after: parsedQuery.data.cursor,
+        isOfficial: parsedQuery.data.is_official,
       });
 
       return res.status(200).json(projectAgentManagementListResponse(result));

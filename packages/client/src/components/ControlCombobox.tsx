@@ -42,6 +42,7 @@ interface ControlComboboxProps {
   selectPlaceholder?: string;
   isCollapsed: boolean;
   SelectIcon?: React.ReactNode;
+  selectedRightAdornment?: React.ReactNode;
   containerClassName?: string;
   iconClassName?: string;
   showCarat?: boolean;
@@ -100,6 +101,7 @@ function ControlCombobox({
   containerClassName,
   isCollapsed,
   SelectIcon,
+  selectedRightAdornment,
   showCarat,
   className,
   disabled,
@@ -133,6 +135,7 @@ function ControlCombobox({
     value: option.value as string | undefined,
     label: option.label,
     icon: option.icon,
+    rightAdornment: option.rightAdornment,
   });
 
   const combobox = Ariakit.useComboboxStore({
@@ -228,11 +231,17 @@ function ControlCombobox({
     'flex h-5 w-5 items-center justify-center overflow-hidden rounded-full',
     iconClassName,
   );
+  let triggerSize = 'h-9 w-full rounded-xl px-3 py-2 text-sm';
+  if (isCollapsed) {
+    triggerSize = 'h-9 w-9';
+  } else if (selectedRightAdornment != null) {
+    triggerSize = 'h-9 min-w-0 flex-1 rounded-xl px-3 py-2 text-sm';
+  }
 
   return (
     <div
       className={cn(
-        'flex w-full items-center justify-center px-1',
+        'flex w-full items-center justify-center gap-1 px-1',
         variant === 'field' && 'px-0',
         containerClassName,
       )}
@@ -252,7 +261,7 @@ function ControlCombobox({
           'bg-surface-secondary min-h-theme-target min-w-theme-target flex items-center justify-center gap-2 rounded-full',
           'text-text-primary hover:bg-surface-tertiary',
           'border-border-control border',
-          isCollapsed ? 'h-9 w-9' : 'h-9 w-full rounded-xl px-3 py-2 text-sm',
+          triggerSize,
           variant === 'field' && cn(fieldControl, 'hover:bg-surface-hover justify-start'),
           className,
         )}
@@ -263,13 +272,19 @@ function ControlCombobox({
         {!isCollapsed && (
           <>
             <span
-              className="grow truncate text-start"
+              className={cn('truncate text-start', selectedRightAdornment == null && 'grow')}
               title={(displayValue != null ? displayValue : selectedValue) || undefined}
             >
               {displayValue != null
                 ? displayValue || selectPlaceholder
                 : selectedValue || selectPlaceholder}
             </span>
+            {selectedRightAdornment != null && (
+              <>
+                <span className="flex shrink-0 items-center">{selectedRightAdornment}</span>
+                <span className="grow" aria-hidden="true" />
+              </>
+            )}
             {SelectIcon != null && iconSide === 'right' && (
               <div className={selectIconClassName}>{SelectIcon}</div>
             )}
@@ -341,7 +356,7 @@ function ControlCombobox({
               itemSize={optionHeight * remScale}
               overscan={5}
             >
-              {({ value, icon, label, ...item }) => (
+              {({ value, icon, label, rightAdornment, ...item }) => (
                 <Ariakit.ComboboxItem
                   key={item.id}
                   {...item}
@@ -355,9 +370,21 @@ function ControlCombobox({
                   {icon != null && iconSide === 'left' && (
                     <div className={optionIconClassName}>{icon}</div>
                   )}
-                  <span className={cn('min-w-0 grow text-start', !renderOption && 'truncate')}>
+                  <span
+                    className={cn(
+                      'min-w-0 text-start',
+                      !renderOption && 'truncate',
+                      rightAdornment == null && 'grow',
+                    )}
+                  >
                     {renderOption ? renderOption({ value: value ?? null, icon, label }) : label}
                   </span>
+                  {rightAdornment != null && (
+                    <>
+                      <span className="ms-1.5 flex shrink-0 items-center">{rightAdornment}</span>
+                      <span className="grow" aria-hidden="true" />
+                    </>
+                  )}
                   {icon != null && iconSide === 'right' && (
                     <div className={optionIconClassName}>{icon}</div>
                   )}

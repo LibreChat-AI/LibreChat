@@ -85,6 +85,7 @@ import Leaving from './Page/Leaving';
 import Back from './Page/Back';
 import '~/components/Workspace/Page/page.css';
 import './Page/page.css';
+import AgentOfficialStatus from './AgentOfficialStatus';
 import AdvancedPanel from './Advanced/AdvancedPanel';
 import { Panel, isEphemeralAgent } from '~/common';
 import AgentConfig from './AgentConfig';
@@ -1423,6 +1424,12 @@ export default function AgentPanel() {
                       title={localize('com_agents_editor_view_only')}
                       description={localize('com_agents_editor_view_only_desc')}
                     />
+                    {basicAgentQuery.data?.id && (
+                      <AgentOfficialStatus
+                        agentId={basicAgentQuery.data.id}
+                        isOfficial={basicAgentQuery.data.is_official === true}
+                      />
+                    )}
                     {agentQuery.data?.id && <ResetApprovals agentId={agentQuery.data.id} />}
                     {channelsSection != null && (
                       <div className="w-full max-w-md">{channelsSection}</div>
@@ -1437,6 +1444,7 @@ export default function AgentPanel() {
                 <AgentConfig
                   instructionsPromptStatus={instructionsPromptStatus}
                   onRetryInstructionsPrompt={retryInstructionsPrompt}
+                  isOfficial={basicAgentQuery.data?.is_official === true}
                   channels={channelsSection}
                   events={eventsSection}
                   providers={providers}
@@ -1569,6 +1577,12 @@ export default function AgentPanel() {
                     <p className="text-text-secondary">{localize('com_agents_no_access')}</p>
                   </>
                 )}
+                {basicAgentQuery.data?.id && (
+                  <AgentOfficialStatus
+                    agentId={basicAgentQuery.data.id}
+                    isOfficial={basicAgentQuery.data.is_official === true}
+                  />
+                )}
                 {agentQuery.data?.id && <ResetApprovals agentId={agentQuery.data.id} />}
               </div>
             </div>
@@ -1586,6 +1600,7 @@ export default function AgentPanel() {
                 <AgentConfig
                   instructionsPromptStatus={instructionsPromptStatus}
                   onRetryInstructionsPrompt={retryInstructionsPrompt}
+                  isOfficial={basicAgentQuery.data?.is_official === true}
                   channels={channelsSection}
                   events={eventsSection}
                   providers={providers}

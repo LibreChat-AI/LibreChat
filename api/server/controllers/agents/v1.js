@@ -28,6 +28,7 @@ const {
   collectToolResourceFileIds,
   normalizeToolResourceFiles,
   resolveDuplicateToolResources,
+  omitOfficialStatusFromDuplicate,
   stripFileIdsFromToolResources,
   inspectContent,
   checkActionContent,
@@ -42,6 +43,7 @@ const {
   validateAgentAdditionalWorkspaceDefaults,
   validateAgentCodeEnvironmentAllowlist,
   marketplaceMineFilter,
+  marketplaceOfficialFilter,
   resolveMarketplaceListQuery,
   mapMarketplaceListError,
   instructionsContentForScan,
@@ -52,6 +54,7 @@ const {
   getSdkAgentWriteErrorStatus,
   sanitizeAzureAgent,
   sanitizeAzureAgents,
+  projectAgentOfficialStatus,
 } = require('@librechat/api');
 const {
   resolveSubagents,
@@ -549,6 +552,7 @@ const getAgentHandler = async (req, res, expandProperties) => {
         model: agent.model,
         model_parameters: getAgentChatParameters(agent.model_parameters),
         tools: getAgentUploadTools(agent.tools),
+        is_official: projectAgentOfficialStatus(agent),
         isPublic: agent.isPublic,
         version: agent.version,
         // Safe metadata
@@ -679,6 +683,7 @@ const duplicateAgentHandler = async (req, res) => {
       });
     }
 
+    const duplicateSource = omitOfficialStatusFromDuplicate(agent);
     // The duplicate carries the source agent's link verbatim: no ACL VIEW, PROMPTS
     // USE, or resolvability check.
     const {
@@ -691,7 +696,7 @@ const duplicateAgentHandler = async (req, res) => {
       versions: _versions,
       __v: _v,
       ...cloneData
-    } = agent;
+    } = duplicateSource;
     cloneData.name = `${agent.name} (${new Date().toLocaleString('en-US', {
       dateStyle: 'short',
       timeStyle: 'short',
@@ -968,6 +973,7 @@ const deleteAgentHandler = async (req, res) => {
  *   serving its most-recently-edited order; the marketplace asks for 'newest' explicitly.
  * @param {string} [req.query.mine] - '1' to restrict results to agents authored by the
  *   caller; any other value is ignored.
+ * @param {string} [req.query.is_official] - 'true' to restrict results to official agents.
  * @returns {Promise<AgentListResponse>} 200 - success response - application/json
  */
 const getListAgentsHandler = async (req, res) => {
@@ -1004,6 +1010,7 @@ const getListAgentsHandler = async (req, res) => {
     // "Only my agents": the contribution comes from `marketplaceMineFilter`, which owns
     // what the filter says; this merges it on top of the ACL-resolved `accessibleIds`.
     Object.assign(filter, marketplaceMineFilter(listQuery, userId));
+    Object.assign(filter, marketplaceOfficialFilter(listQuery));
 
     // Handle search filter (escape regex and cap length)
     if (search && search.trim() !== '') {

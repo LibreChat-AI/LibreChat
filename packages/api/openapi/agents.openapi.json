@@ -177,6 +177,15 @@
               "minLength": 1,
               "maxLength": 512
             }
+          },
+          {
+            "in": "query",
+            "name": "is_official",
+            "schema": {
+              "description": "When true, return only centrally official agents.",
+              "type": "boolean"
+            },
+            "description": "When true, return only centrally official agents."
           }
         ],
         "responses": {
@@ -4278,6 +4287,9 @@
             "type": "string",
             "minLength": 1
           },
+          "is_official": {
+            "type": "boolean"
+          },
           "version": {
             "type": "integer",
             "minimum": 0,
@@ -4298,6 +4310,7 @@
           "provider",
           "model",
           "id",
+          "is_official",
           "version",
           "createdAt",
           "updatedAt"

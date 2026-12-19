@@ -69,6 +69,7 @@ export interface IAgent extends Omit<Document, 'model'> {
   category: string;
   support_contact?: ISupportContact;
   is_promoted?: boolean;
+  is_official?: boolean;
   /** MCP server names extracted from tools for efficient querying */
   mcpServerNames?: string[];
   mcpServerGrants?: AgentMCPGrant[];

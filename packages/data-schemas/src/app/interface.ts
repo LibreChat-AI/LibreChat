@@ -150,6 +150,10 @@ export async function loadDefaultInterface({
     defaultPinnedTools: interfaceConfig?.defaultPinnedTools,
     peoplePicker: interfaceConfig?.peoplePicker,
     marketplace: interfaceConfig?.marketplace,
+    agentOfficialStatus: {
+      ...defaults.agentOfficialStatus,
+      ...interfaceConfig?.agentOfficialStatus,
+    },
     remoteAgents: interfaceConfig?.remoteAgents,
     agentEvents: interfaceConfig?.agentEvents,
     skills: interfaceConfig?.skills,

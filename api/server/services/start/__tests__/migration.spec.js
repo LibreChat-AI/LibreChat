@@ -19,7 +19,7 @@ const mongoose = require('mongoose');
 const { findRoleByIdentifier } = require('~/models');
 const { checkMigrations } = require('../migration');
 
-it('runs the startup checks as the system against the app models', async () => {
+it('runs startup checks as the system against the app models', async () => {
   mockCheckStartupMigrations.mockImplementationOnce(async (checks) => {
     await checks.probeSearchTokens();
     await checks.checkAgentPermissions();
@@ -29,6 +29,7 @@ it('runs the startup checks as the system against the app models', async () => {
   await expect(checkMigrations()).resolves.toBeUndefined();
 
   expect(mockRunAsSystem).toHaveBeenCalledTimes(1);
+  expect(mockCheckStartupMigrations).toHaveBeenCalledTimes(1);
   expect(mockWarnOnMissingSearchTokens).toHaveBeenCalledWith(mongoose.connection);
   expect(mockCheckAgentPermissionsMigration).toHaveBeenCalledWith({
     mongoose,

@@ -168,6 +168,49 @@ export const useUpdateAgentMutation = (
 };
 
 /**
+ * Marks or unmarks an agent as official. Official status is not part of the agent's versioned
+ * configuration, so it patches the flag into every cached view of the agent instead of
+ * replacing them with an update response.
+ */
+export const useSetAgentOfficialStatusMutation = (
+  options?: t.MutationOptions<t.AgentOfficialStatusResponse, t.AgentOfficialStatusParams>,
+): UseMutationResult<t.AgentOfficialStatusResponse, Error, t.AgentOfficialStatusParams> => {
+  const queryClient = useQueryClient();
+  return useMutation(
+    [MutationKeys.setAgentOfficialStatus],
+    (variables: t.AgentOfficialStatusParams) => dataService.setAgentOfficialStatus(variables),
+    {
+      onMutate: (variables) => options?.onMutate?.(variables),
+      onError: (error, variables, context) => options?.onError?.(error, variables, context),
+      onSuccess: (result, variables, context) => {
+        const patch = (agent: t.Agent): t.Agent =>
+          agent.id === result.id ? { ...agent, is_official: result.is_official } : agent;
+
+        queryClient
+          .getQueryCache()
+          .findAll([QueryKeys.agents])
+          .forEach(({ queryKey }) => {
+            const listRes = getAgentListQueryData(queryClient, queryKey);
+            if (!listRes) {
+              return;
+            }
+            setAgentListQueryData(queryClient, queryKey, {
+              ...listRes,
+              data: listRes.data.map(patch),
+            });
+          });
+        queryClient.setQueriesData<t.Agent>([QueryKeys.agent, result.id], (agent) =>
+          agent ? patch(agent) : agent,
+        );
+        invalidateAgentMarketplaceQueries(queryClient);
+
+        return options?.onSuccess?.(result, variables, context);
+      },
+    },
+  );
+};
+
+/**
  * Hook for deleting an agent
  */
 export const useDeleteAgentMutation = (

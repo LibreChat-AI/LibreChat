@@ -213,6 +213,7 @@ export const DynamicQueryKeys = {
 } as const;
 
 export enum MutationKeys {
+  setAgentOfficialStatus = 'setAgentOfficialStatus',
   publishListing = 'publishListing',
   publishListingVersion = 'publishListingVersion',
   moderateListing = 'moderateListing',

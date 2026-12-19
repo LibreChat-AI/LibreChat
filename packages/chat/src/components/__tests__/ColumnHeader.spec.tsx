@@ -35,6 +35,7 @@ const researcher = {
   name: 'Researcher',
   model: 'claude-fable-5-2',
   avatar: { filepath: '/images/researcher.png' },
+  is_official: true,
 } as Agent;
 
 type Props = Parameters<typeof ColumnHeader>[0];
@@ -52,6 +53,7 @@ const renderHeader = (
         host={createMessagesHost({
           useAgentsMap: () => ({ agent_research: researcher }),
           useEndpointsConfig: () => endpointsConfig,
+          renderOfficialAgentAdornment: () => <span role="img" aria-label="Official" />,
         })}
       >
         <ColumnHeader
@@ -82,11 +84,31 @@ describe('ColumnHeader', () => {
     renderHeader({ agentId: 'agent_research____1' });
 
     expect(screen.getByText('Researcher')).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: 'Official' })).toBeInTheDocument();
     const icon = screen.getByTestId('column-icon');
     expect(icon).toHaveAttribute('data-endpoint', EModelEndpoint.agents);
     expect(icon).toHaveAttribute('data-model', 'claude-fable-5-2');
     expect(icon).toHaveAttribute('data-icon-url', '/images/researcher.png');
     expect(icon).toHaveAttribute('data-agent-name', 'Researcher');
+  });
+
+  it('does not draw an official badge for an uncertified agent', () => {
+    render(
+      <MessagesHostProvider
+        host={createMessagesHost({
+          useAgentsMap: () => ({
+            agent_research: { ...researcher, is_official: false },
+          }),
+          renderOfficialAgentAdornment: () => <span role="img" aria-label="Official" />,
+        })}
+      >
+        <MessagePartsHostProvider host={createMessagePartsHost()}>
+          <ColumnHeader agentId="agent_research" messageId="message-1" isSubmitting={false} />
+        </MessagePartsHostProvider>
+      </MessagesHostProvider>,
+    );
+
+    expect(screen.queryByRole('img', { name: 'Official' })).not.toBeInTheDocument();
   });
 
   it('names a model picked for the turn by its sender, on its own endpoint', () => {

@@ -13,8 +13,6 @@ import MessageContent from '../MessageContent';
 
 const mockRowRenders = new Map<string, number>();
 
-jest.mock('../HoverButtons', () => ({ __esModule: true, default: () => null }));
-
 jest.mock('../ContentRow', () => ({
   __esModule: true,
   default: ({ message }: { message: { messageId: string } }) => {

@@ -6,6 +6,7 @@ import { isAgentsEndpoint } from 'librechat-data-provider';
 import { MorphIcon, useImageLoad } from '@librechat/client';
 import type { Endpoint } from '~/common';
 import { resolveProviderIcon, resolveFallbackProvider } from '~/hooks/Endpoint/useProviderIcon';
+import OfficialAgentIcon from '~/components/Agents/OfficialAgentIcon';
 import { createEndpointIcon } from '~/hooks/Endpoint/useEndpoints';
 import { useModelSelectorContext } from '../ModelSelectorContext';
 import OverflowTooltip from '~/components/ui/OverflowTooltip';
@@ -42,7 +43,8 @@ function EndpointModelItemComponent({
   setSize,
 }: EndpointModelItemProps) {
   const localize = useLocalize();
-  const { handleSelectModel, selectedValues, endpointsConfig } = useModelSelectorContext();
+  const { handleSelectModel, selectedValues, endpointsConfig, agentsMap } =
+    useModelSelectorContext();
   const {
     endpoint: selectedEndpoint,
     model: selectedModel,
@@ -54,6 +56,8 @@ function EndpointModelItemComponent({
   const { ref: itemRef, isActive } = useActiveItem<HTMLDivElement>();
 
   const avatarUrl = endpoint?.modelIcons?.[modelId ?? ''] || null;
+  const isOfficialAgent =
+    isAgentsEndpoint(endpoint.value) && agentsMap?.[modelId ?? '']?.is_official === true;
   const modelName = getModelName(endpoint, modelId) ?? modelId;
 
   const handleFavoriteClick = (e: React.MouseEvent) => {
@@ -139,6 +143,8 @@ function EndpointModelItemComponent({
             >
               {modelName}
             </span>
+            {isOfficialAgent && <OfficialAgentIcon />}
+            {isOfficialAgent && <span className="flex-1" aria-hidden="true" />}
             {isGlobal && (
               <EarthIcon className="text-surface-submit ms-1 size-4 shrink-0" aria-hidden="true" />
             )}

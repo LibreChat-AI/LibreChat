@@ -56,6 +56,7 @@ type ButtonVariantOptions =
         | 'hint'
         | 'row-content'
         | 'chip-toggle'
+        | 'marketplace-chip'
         | 'pill-toggle'
         | 'composer-pill'
         | 'composer-trigger'
@@ -342,6 +343,8 @@ const buttonVariantRecipe = cva(
         /** An outlined chip that toggles a mode, its pressed state marked with `aria-pressed`. */
         'chip-toggle':
           'min-h-theme-target shrink-0 rounded-full border border-border-medium text-xs font-normal text-text-secondary hover:bg-surface-hover hover:text-text-primary focus-visible:ring-offset-0 aria-pressed:border-transparent aria-pressed:bg-surface-active-alt aria-pressed:text-text-primary aria-pressed:hover:bg-surface-active-alt',
+        'marketplace-chip':
+          'min-w-0 cursor-pointer select-none rounded-full border border-border-chrome bg-surface-secondary text-xs font-medium text-text-secondary transition-none hover:bg-surface-hover hover:text-text-primary focus-visible:ring-inset focus-visible:ring-offset-0 aria-selected:border-border-chrome-heavy aria-selected:bg-surface-active-alt aria-selected:text-text-primary aria-selected:hover:bg-surface-active-alt aria-pressed:border-border-chrome-heavy aria-pressed:bg-surface-active-alt aria-pressed:text-text-primary aria-pressed:hover:bg-surface-active-alt',
         /** A borderless pill that toggles a mode, lit in the accent while `aria-pressed`. */
         'pill-toggle':
           'rounded-full text-xs font-normal text-text-secondary hover:bg-surface-hover hover:text-text-primary aria-pressed:bg-accent-primary/15 aria-pressed:text-accent-primary aria-pressed:hover:bg-accent-primary/15 aria-pressed:hover:text-accent-primary',
@@ -517,6 +520,7 @@ const buttonVariantRecipe = cva(
       { variant: 'hint', size: 'default', class: 'h-auto p-0' },
       { variant: 'row-content', size: 'default', class: 'h-auto px-2 py-0' },
       { variant: 'chip-toggle', size: 'default', class: 'h-auto px-2 py-0.5' },
+      { variant: 'marketplace-chip', size: 'default', class: 'h-8 px-2.5 py-0' },
       { variant: 'pill-toggle', size: 'default', class: 'h-auto px-2 py-0.5' },
       { variant: 'composer-pill', size: 'default', class: 'h-theme-button-compact px-2.5 py-0' },
       { variant: 'composer-trigger', size: 'default', class: 'h-theme-button-compact px-2 py-0' },

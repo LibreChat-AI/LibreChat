@@ -223,6 +223,33 @@ describe('CategoryTabs', () => {
     expect(tabTexts.length).toBe(5);
   });
 
+  it('inserts non-tab filter content before the configured category', () => {
+    const categories: t.TMarketplaceCategory[] = [
+      { value: 'aftersales', label: 'After Sales', count: 1 },
+      { value: 'all', label: 'All', count: 20 },
+    ];
+    render(
+      <CategoryTabs
+        categories={categories}
+        activeTab="all"
+        isLoading={false}
+        onChange={mockOnChange}
+        contentBeforeCategory={{
+          category: 'all',
+          content: <span data-testid="official-filter" />,
+        }}
+      />,
+    );
+
+    const afterSales = document.getElementById('category-tab-aftersales')!;
+    const officialFilter = screen.getByTestId('official-filter');
+    const allTab = document.getElementById('category-tab-all')!;
+    expect(afterSales.compareDocumentPosition(officialFilter)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
+    expect(officialFilter.compareDocumentPosition(allTab)).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  });
+
   describe('arrow key navigation', () => {
     beforeEach(() => {
       /** jsdom does not inherit `direction`, so resolve it from the nearest `dir` attribute. */

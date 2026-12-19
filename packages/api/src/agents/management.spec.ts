@@ -209,6 +209,10 @@ describe('Agent Management contract', () => {
         cursor,
       });
       expect(agentManagementListSchema.parse({})).toEqual({ limit: 20 });
+      expect(agentManagementListSchema.parse({ is_official: true })).toEqual({
+        limit: 20,
+        is_official: true,
+      });
     });
 
     it.each([
