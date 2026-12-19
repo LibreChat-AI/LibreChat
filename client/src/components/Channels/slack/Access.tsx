@@ -62,6 +62,8 @@ export default function Access({
     },
     onSuccess: (result, managers) => {
       client.setQueryData(key, { ...current.data, revision: result.revision, managers });
+      /* Access shares the workspace's revision, so Disconnect must read it again. */
+      return client.invalidateQueries([QueryKeys.slackWorkspaces, principalKey]);
     },
     /* A conflict means someone else changed the list: read it again before the next change. */
     onError: () => void current.refetch(),
