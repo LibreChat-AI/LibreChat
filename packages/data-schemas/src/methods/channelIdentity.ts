@@ -1,14 +1,42 @@
+import { sanitizeSlackActorHandle, workspaceIdentityChannelId } from 'librechat-data-provider';
 import type { ChannelExternalIdentity } from 'librechat-data-provider';
-import type { ChannelIdentityRecord } from '~/models/channelIdentity';
-import { assertChannelTenant, hasChannelAuthority, isChannelScopeClosed } from './channelScope';
+import type { ChannelIdentityPendingPrompt, ChannelIdentityRecord } from '~/models/channelIdentity';
+import {
+  assertChannelTenant,
+  hasChannelAuthority,
+  isChannelScopeClosed,
+  isLegacyOriginChannelValid,
+} from './channelScope';
 import { assertChannelOwner, isChannelOwnerClosed } from './channelOwner';
 import { createSlackWorkspaceModel } from '~/models/slackWorkspace';
+import { createAgentChannelModel } from '~/models/channel';
 import { createChannelIndexGate } from './channelIndexes';
 import { slackIdentityFilter } from './channelProvider';
-export type { ChannelIdentityRecord } from '~/models/channelIdentity';
+export type { ChannelIdentityPendingPrompt, ChannelIdentityRecord } from '~/models/channelIdentity';
+
+export type WorkspaceIdentityLookup =
+  | { kind: 'workspace'; record: ChannelIdentityRecord; hasLegacyConflict?: boolean }
+  | { kind: 'legacy'; record: ChannelIdentityRecord }
+  | { kind: 'conflict' }
+  | { kind: 'none' };
+
+const MAX_WORKSPACE_IDENTITY_ROWS = 100;
 
 export interface ChannelIdentityStorage {
   readChannelIdentity(identity: ChannelExternalIdentity): Promise<ChannelIdentityRecord | null>;
+  /**
+   * Resolves the workspace-scoped Slack identity for `(tenantId, teamId, externalUserId)`.
+   * Falls back to live legacy per-channel rows on unmigrated databases and fails closed
+   * (`kind: 'conflict'`) if multiple distinct LibreChat `userId`s hold active links.
+   */
+  readWorkspaceIdentity(
+    tenantId: string,
+    teamId: string,
+    externalUserId: string,
+    now: number,
+  ): Promise<WorkspaceIdentityLookup>;
+  /** Whether at least one active Slack channel exists in `(tenantId, teamId)` for this user. */
+  hasActiveSlackTeamChannel(tenantId: string, teamId: string, userId?: string): Promise<boolean>;
   readChannelTicket(tenantId: string, ticketHash: string): Promise<ChannelIdentityRecord | null>;
   readChannelLink(tenantId: string, linkId: string): Promise<ChannelIdentityRecord | null>;
   listChannelLinks(tenantId: string, userId: string): Promise<ChannelIdentityRecord[]>;
@@ -31,6 +59,40 @@ export interface ChannelIdentityStorage {
   ): Promise<{ total: number; active: number; attention: number }>;
   /** Slack team names for the given team ids, read in one query. */
   readSlackTeamNames(tenantId: string, teamIds: string[]): Promise<Map<string, string>>;
+  /** Monotonic, non-resurrecting sliding expiration update without bumping `revision`. */
+  touchChannelIdentityExpiry(input: {
+    tenantId: string;
+    linkId: string;
+    revision: string;
+    userId: string;
+    now: number;
+    nextExpiresAtMs: number;
+  }): Promise<boolean>;
+  /** Opportunistic handle backfill without changing `revision` or authority state. */
+  updateChannelIdentityHandle(input: {
+    tenantId: string;
+    linkId: string;
+    revision: string;
+    actorHandle: string;
+  }): Promise<boolean>;
+  /** Atomically claims an unexpired held first prompt once for an active link revision. */
+  claimChannelPendingPrompt(input: {
+    tenantId: string;
+    linkId: string;
+    revision: string;
+    userId: string;
+    attempt: string;
+    now: number;
+  }): Promise<ChannelIdentityPendingPrompt | null>;
+  /** Clears any held first prompt and its metadata after replay, expiry, or rejection. */
+  clearChannelPendingPrompt(tenantId: string, linkId: string, attempt?: string): Promise<void>;
+  /** Removes superseded legacy per-channel rows after a workspace-scoped link is confirmed. */
+  retireLegacyChannelIdentitiesForWorkspaceActor(
+    tenantId: string,
+    teamId: string,
+    externalUserId: string,
+    keepLinkId: string,
+  ): Promise<number>;
   /** Attach only to the exact live ticket; no upserts or identity-state changes. */
   saveChannelIdentityReply(
     record: ChannelIdentityRecord,
@@ -82,6 +144,133 @@ export function createChannelIdentityStorage(
         })
         .select('+ticketHash +slackReply')
         .lean();
+    },
+    async readWorkspaceIdentity(tenantId, teamId, externalUserId, now) {
+      assertChannelTenant(tenantId);
+      await ensureIndexes();
+      const rows = await model()
+        .find({
+          ...slackIdentityFilter,
+          tenantId,
+          'identity.teamId': teamId,
+          'identity.externalUserId': externalUserId,
+        })
+        .select('+ticketHash +slackReply')
+        .limit(MAX_WORKSPACE_IDENTITY_ROWS + 1)
+        .read('primary')
+        .lean();
+      if (rows.length > MAX_WORKSPACE_IDENTITY_ROWS) return { kind: 'conflict' };
+      if (!rows.length) return { kind: 'none' };
+
+      const activeUserIds = new Set<string>();
+      for (const row of rows) {
+        if (row.state === 'active' && row.expiresAtMs > now && row.userId) {
+          activeUserIds.add(row.userId);
+        }
+      }
+
+      const workspaceRow = rows.find((row) => row.scope === 'workspace');
+      if (workspaceRow) {
+        const hasLegacyConflict =
+          activeUserIds.size > 1 ||
+          (workspaceRow.state === 'active' &&
+            workspaceRow.userId != null &&
+            rows.some(
+              (row) =>
+                row.scope !== 'workspace' &&
+                row.state === 'active' &&
+                row.expiresAtMs > now &&
+                row.userId != null &&
+                row.userId !== workspaceRow.userId,
+            ));
+        return hasLegacyConflict
+          ? { kind: 'workspace', record: workspaceRow, hasLegacyConflict: true }
+          : { kind: 'workspace', record: workspaceRow };
+      }
+
+      if (activeUserIds.size > 1) return { kind: 'conflict' };
+
+      const activeLegacy = rows.filter(
+        (row) =>
+          row.scope !== 'workspace' &&
+          row.state === 'active' &&
+          row.expiresAtMs > now &&
+          row.userId,
+      );
+      if (activeLegacy.length > 0) {
+        const validity = await Promise.all(
+          activeLegacy.map((row) => isLegacyOriginChannelValid(mongoose, tenantId, row)),
+        );
+        const valid = activeLegacy.filter((_, index) => validity[index]);
+        if (!valid.length) return { kind: 'none' };
+        valid.sort((a, b) => b.expiresAtMs - a.expiresAtMs || a.linkId.localeCompare(b.linkId));
+        return { kind: 'legacy', record: valid[0] };
+      }
+
+      const acceptedLegacy = rows.filter(
+        (row) =>
+          row.scope !== 'workspace' &&
+          row.state === 'accepted' &&
+          row.ticketExpiresAtMs > now &&
+          row.userId,
+      );
+      if (acceptedLegacy.length > 0) {
+        const acceptedUserIds = new Set(acceptedLegacy.map((row) => row.userId));
+        if (acceptedUserIds.size > 1) return { kind: 'conflict' };
+        const validity = await Promise.all(
+          acceptedLegacy.map((row) => isLegacyOriginChannelValid(mongoose, tenantId, row)),
+        );
+        const valid = acceptedLegacy.filter((_, index) => validity[index]);
+        if (!valid.length) return { kind: 'none' };
+        valid.sort(
+          (a, b) => b.ticketExpiresAtMs - a.ticketExpiresAtMs || a.linkId.localeCompare(b.linkId),
+        );
+        return { kind: 'legacy', record: valid[0] };
+      }
+
+      return { kind: 'none' };
+    },
+    async hasActiveSlackTeamChannel(tenantId, teamId, userId) {
+      assertChannelTenant(tenantId);
+      const partition = !tenantId || tenantId === '_' ? { $in: [null, ''] } : tenantId;
+      const channels = createAgentChannelModel(mongoose);
+      const workspaces = await createSlackWorkspaceModel(mongoose)
+        .find({
+          tenantId: tenantId === '_' ? null : tenantId,
+          teamId,
+          status: 'active',
+        })
+        .select('workspaceId')
+        .read('primary')
+        .lean();
+      if (workspaces.length > 0) {
+        const hasWorkspaceChannel = await channels
+          .exists({
+            tenantId: partition,
+            type: 'slack',
+            status: 'active',
+            credentialMode: 'per_user',
+            workspaceId: { $in: workspaces.map((ws) => ws.workspaceId) },
+          })
+          .read('primary');
+        if (hasWorkspaceChannel) return true;
+      }
+      const modeFilter: Array<
+        { credentialMode: 'per_user' } | { credentialMode: 'shared'; createdBy: string }
+      > = userId
+        ? [{ credentialMode: 'per_user' }, { credentialMode: 'shared', createdBy: userId }]
+        : [{ credentialMode: 'per_user' }];
+      const hasStandalone = await channels
+        .exists({
+          tenantId: partition,
+          type: 'slack',
+          status: 'active',
+          workspaceId: { $exists: false },
+          'slack.teamId': teamId,
+          $or: modeFilter,
+        })
+        .read('primary');
+      return Boolean(hasStandalone);
     },
     async readChannelTicket(tenantId, ticketHash) {
       assertChannelTenant(tenantId);
@@ -151,6 +340,104 @@ export function createChannelIdentityStorage(
         .lean();
       return new Map(rows.map((row) => [row.teamId, row.teamName]));
     },
+    async touchChannelIdentityExpiry(input) {
+      assertChannelTenant(input.tenantId);
+      if (
+        !Number.isSafeInteger(input.now) ||
+        !Number.isSafeInteger(input.nextExpiresAtMs) ||
+        input.nextExpiresAtMs <= input.now
+      )
+        return false;
+      const result = await model().updateOne(
+        {
+          ...slackIdentityFilter,
+          tenantId: input.tenantId,
+          linkId: input.linkId,
+          revision: input.revision,
+          userId: input.userId,
+          state: 'active',
+          expiresAtMs: { $gt: input.now, $lt: input.nextExpiresAtMs },
+        },
+        {
+          $set: {
+            expiresAtMs: input.nextExpiresAtMs,
+            lastUsedAtMs: input.now,
+          },
+        },
+      );
+      return result.modifiedCount === 1;
+    },
+    async updateChannelIdentityHandle(input) {
+      assertChannelTenant(input.tenantId);
+      const handle = sanitizeSlackActorHandle(input.actorHandle);
+      if (!handle) return false;
+      const result = await model().updateOne(
+        {
+          ...slackIdentityFilter,
+          tenantId: input.tenantId,
+          linkId: input.linkId,
+          revision: input.revision,
+          state: { $in: ['pending', 'accepted', 'active'] },
+        },
+        { $set: { actorHandle: handle } },
+      );
+      return result.modifiedCount === 1;
+    },
+    async claimChannelPendingPrompt(input) {
+      assertChannelTenant(input.tenantId);
+      const updated = await model()
+        .findOneAndUpdate(
+          {
+            ...slackIdentityFilter,
+            tenantId: input.tenantId,
+            linkId: input.linkId,
+            revision: input.revision,
+            userId: input.userId,
+            state: 'active',
+            ticketHash: input.attempt,
+            'pendingPrompt.attempt': input.attempt,
+            'pendingPrompt.expiresAtMs': { $gt: input.now },
+            'pendingPrompt.replayedAtMs': { $exists: false },
+          },
+          {
+            $set: { 'pendingPrompt.replayedAtMs': input.now },
+            $unset: { pendingPromptMeta: '' },
+          },
+          { returnDocument: 'after' },
+        )
+        .select('+pendingPrompt')
+        .lean();
+      return updated?.pendingPrompt ?? null;
+    },
+    async clearChannelPendingPrompt(tenantId, linkId, attempt) {
+      assertChannelTenant(tenantId);
+      await model().updateOne(
+        {
+          tenantId,
+          linkId,
+          ...slackIdentityFilter,
+          ...(attempt ? { 'pendingPrompt.attempt': attempt } : {}),
+        },
+        { $unset: { pendingPrompt: '', pendingPromptMeta: '' } },
+      );
+    },
+    async retireLegacyChannelIdentitiesForWorkspaceActor(
+      tenantId,
+      teamId,
+      externalUserId,
+      keepLinkId,
+    ) {
+      assertChannelTenant(tenantId);
+      const result = await model().deleteMany({
+        ...slackIdentityFilter,
+        tenantId,
+        'identity.teamId': teamId,
+        'identity.externalUserId': externalUserId,
+        scope: { $ne: 'workspace' },
+        linkId: { $ne: keepLinkId },
+      });
+      return result.deletedCount;
+    },
     async saveChannelIdentityReply(record, reply) {
       assertChannelTenant(record.tenantId);
       if (reply.attempt !== record.ticketHash) throw new TypeError('Reply ticket mismatch');
@@ -207,30 +494,73 @@ export function createChannelIdentityStorage(
         throw new TypeError('Channel identity tenant mismatch');
       if (typeof record.identity.channelRevision !== 'string' || !record.identity.channelRevision)
         throw new TypeError('Channel revision required');
+      const isWorkspace = record.scope === 'workspace';
+      if (isWorkspace) {
+        if (typeof record.originChannelId !== 'string' || !record.originChannelId)
+          throw new TypeError('Workspace channel identity requires originChannelId');
+        if (record.identity.channelId !== workspaceIdentityChannelId(record.identity.teamId))
+          throw new TypeError('Workspace channel identity requires workspace channel anchor');
+      }
       await ensureIndexes();
       if (
         (!record.userId && record.accountLabel != null) ||
         (['accepted', 'active'].includes(record.state) && !record.userId)
       )
         throw new TypeError('Channel account identity required');
+      if (record.pendingPrompt) {
+        if (
+          record.pendingPrompt.attempt !== record.ticketHash ||
+          record.pendingPrompt.actor.teamId !== record.identity.teamId ||
+          record.pendingPrompt.actor.externalUserId !== record.identity.externalUserId ||
+          record.pendingPrompt.expiresAtMs > record.ticketExpiresAtMs
+        ) {
+          throw new TypeError('Pending prompt does not match identity ticket');
+        }
+      }
+      const actorHandle =
+        record.actorHandle != null ? sanitizeSlackActorHandle(record.actorHandle) : undefined;
+      const clearPendingPrompt =
+        record.state === 'revoked' || (record.state === 'pending' && !record.pendingPrompt);
+      const pendingPromptMeta = record.pendingPrompt
+        ? {
+            attempt: record.pendingPrompt.attempt,
+            expiresAtMs: record.pendingPrompt.expiresAtMs,
+          }
+        : record.pendingPromptMeta;
       // This API replaces a complete private record; omitted optional fields are cleared.
       const fields: Omit<ChannelIdentityRecord, 'tenantId' | 'linkId'> = {
         identity: record.identity,
         revision: record.revision,
+        ...(isWorkspace ? { scope: 'workspace' as const } : {}),
+        ...(record.originChannelId ? { originChannelId: record.originChannelId } : {}),
+        ...(record.originExternalChannelId
+          ? { originExternalChannelId: record.originExternalChannelId }
+          : {}),
         state: record.state,
         ticketHash: record.ticketHash,
         ticketExpiresAtMs: record.ticketExpiresAtMs,
         expiresAtMs: record.expiresAtMs,
+        ...(record.lastUsedAtMs != null ? { lastUsedAtMs: record.lastUsedAtMs } : {}),
         ...(record.userId ? { userId: record.userId } : {}),
         ...(record.accountLabel != null ? { accountLabel: record.accountLabel } : {}),
+        ...(actorHandle != null ? { actorHandle } : {}),
+        ...(record.pendingPrompt ? { pendingPrompt: record.pendingPrompt } : {}),
+        ...(!clearPendingPrompt && pendingPromptMeta ? { pendingPromptMeta } : {}),
       };
       const absent = {
         ...(['pending', 'revoked'].includes(record.state) ? { slackReply: '' } : {}),
+        ...(clearPendingPrompt ? { pendingPrompt: '', pendingPromptMeta: '' } : {}),
+        ...(!isWorkspace ? { scope: '' } : {}),
+        ...(!record.originChannelId ? { originChannelId: '' } : {}),
+        ...(!record.originExternalChannelId ? { originExternalChannelId: '' } : {}),
+        ...(record.lastUsedAtMs == null ? { lastUsedAtMs: '' } : {}),
         ...(!record.userId ? { userId: '' } : {}),
         ...(record.accountLabel == null ? { accountLabel: '' } : {}),
+        ...(actorHandle == null ? { actorHandle: '' } : {}),
       };
       const { tenantId, linkId, userId, revision } = record;
       const { channelId, agentId, channelRevision, teamId } = record.identity;
+      const authChannelId = isWorkspace ? record.originChannelId! : channelId;
       const account = userId
         ? { userId, tenantId: tenantId === '_' ? undefined : tenantId }
         : undefined;
@@ -238,7 +568,7 @@ export function createChannelIdentityStorage(
       /** Both deletions close their scope before they look for rows. */
       const isDeleted = async (): Promise<boolean> => {
         const closed = await Promise.all([
-          isChannelScopeClosed(mongoose, tenantId, channelId),
+          isChannelScopeClosed(mongoose, tenantId, authChannelId),
           account ? isChannelOwnerClosed(mongoose, account) : false,
         ]);
         return closed.some(Boolean);
@@ -248,18 +578,32 @@ export function createChannelIdentityStorage(
           await model().create({ tenantId, linkId, ...fields, unchecked: true });
           return true;
         }
+        const filter = isWorkspace
+          ? {
+              tenantId,
+              linkId,
+              revision: expectedRevision,
+              scope: 'workspace' as const,
+              ...slackIdentityFilter,
+              'identity.tenantId': record.identity.tenantId,
+              'identity.channelId': channelId,
+              'identity.teamId': teamId,
+              'identity.externalUserId': record.identity.externalUserId,
+            }
+          : {
+              tenantId,
+              linkId,
+              revision: expectedRevision,
+              scope: { $exists: false },
+              ...slackIdentityFilter,
+              'identity.tenantId': record.identity.tenantId,
+              'identity.channelId': channelId,
+              'identity.teamId': teamId,
+              'identity.externalUserId': record.identity.externalUserId,
+              'identity.agentId': agentId,
+            };
         const result = await model().updateOne(
-          {
-            tenantId,
-            linkId,
-            revision: expectedRevision,
-            ...slackIdentityFilter,
-            'identity.tenantId': record.identity.tenantId,
-            'identity.channelId': channelId,
-            'identity.teamId': teamId,
-            'identity.externalUserId': record.identity.externalUserId,
-            'identity.agentId': agentId,
-          },
+          filter,
           {
             $set: { ...fields, unchecked: true },
             ...(Object.keys(absent).length ? { $unset: absent } : {}),
@@ -268,7 +612,7 @@ export function createChannelIdentityStorage(
         );
         return result.modifiedCount === 1;
       };
-      const authority = { tenantId, channelId, agentId, channelRevision, teamId };
+      const authority = { tenantId, channelId: authChannelId, agentId, channelRevision, teamId };
       const [deleted, authorized] = await Promise.all([
         isDeleted(),
         hasChannelAuthority(mongoose, authority),
@@ -307,7 +651,10 @@ export function createChannelIdentityStorage(
       };
       const result = await model().updateOne(
         filter,
-        { $set: { state: 'revoked', revision }, $unset: { slackReply: '' } },
+        {
+          $set: { state: 'revoked', revision },
+          $unset: { slackReply: '', pendingPrompt: '', pendingPromptMeta: '' },
+        },
         { runValidators: true },
       );
       return result.matchedCount === 1;
@@ -333,7 +680,10 @@ export function createChannelIdentityStorage(
             'identity.channelId': row.channelId,
           })),
         },
-        { $set: { state: 'revoked', revision }, $unset: { slackReply: '' } },
+        {
+          $set: { state: 'revoked', revision },
+          $unset: { slackReply: '', pendingPrompt: '', pendingPromptMeta: '' },
+        },
         { runValidators: true },
       );
       return result.modifiedCount;
@@ -342,8 +692,16 @@ export function createChannelIdentityStorage(
     async revokeChannelIdentities(tenantId, channelId, revision) {
       assertChannelTenant(tenantId);
       await model().updateMany(
-        { tenantId, 'identity.channelId': channelId, state: { $ne: 'revoked' } },
-        { $set: { state: 'revoked', revision }, $unset: { slackReply: '' } },
+        {
+          tenantId,
+          'identity.channelId': channelId,
+          scope: { $ne: 'workspace' },
+          state: { $ne: 'revoked' },
+        },
+        {
+          $set: { state: 'revoked', revision },
+          $unset: { slackReply: '', pendingPrompt: '', pendingPromptMeta: '' },
+        },
         { runValidators: true },
       );
     },

@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
+import { workspaceIdentityChannelId } from 'librechat-data-provider';
 import type { ChannelIdentityRecord } from '~/models/channelIdentity';
 import { tenantStorage, runAsSystem } from '~/config/tenantContext';
 import { createChannelIdentityStorage } from './channelIdentity';
@@ -430,3 +431,102 @@ it.each(['opaque-revision'] as const)('preserves an explicit opaque revision %s'
     });
   }),
 );
+
+it('authorizes runs across channels with a workspace-scoped link or unambiguous legacy link and fails closed on conflict', () =>
+  scope(async () => {
+    await channels().updateAgentChannel('channel', creatorId, { credentialMode: 'per_user' });
+    await channels().createAgentChannel({
+      tenantId,
+      channelId: 'channel-2',
+      agentId: 'agent-2',
+      createdBy: creatorId,
+      type: 'slack',
+      status: 'active',
+      credentialMode: 'per_user',
+      revision: 'rev-2',
+      slack: { teamId: 'T1', appId: 'A1', botUserId: 'B1' },
+      encryptedBotToken: 'private-token',
+    });
+
+    // Unmigrated legacy link on channel authorizes channel-2 in the same workspace.
+    await identities().saveChannelIdentity(link(), null);
+    const secondChannelEvent = {
+      ...linkedEvent(),
+      channelId: 'channel-2',
+      agentId: 'agent-2',
+      principal: {
+        userId: 'actor',
+        channelRevision: 'rev-2',
+        linkId: 'link',
+        linkRevision: 'link-one',
+      },
+      admission: { ...event().admission, eventId: 'legacy-cross-channel' },
+    };
+    await expect(runs().admit(secondChannelEvent, Date.now())).resolves.toMatchObject({
+      duplicate: false,
+    });
+
+    // Conflicting active legacy userId in the same workspace fails closed immediately.
+    await identities().saveChannelIdentity(
+      {
+        ...link(),
+        linkId: 'conflict-link',
+        ticketHash: 'conflict-ticket',
+        userId: 'other-user',
+        identity: {
+          ...link().identity,
+          channelId: 'channel-2',
+          channelRevision: 'rev-2',
+          agentId: 'agent-2',
+        },
+      },
+      null,
+    );
+    await expect(
+      runs().admit(
+        {
+          ...secondChannelEvent,
+          admission: { ...event().admission, eventId: 'blocked-by-conflict' },
+        },
+        Date.now(),
+      ),
+    ).rejects.toMatchObject({ code: 'invalid_transition' });
+
+    // Workspace-scoped link authorizes channel-2 once legacy conflicts are retired.
+    await identities().retireLegacyChannelIdentitiesForWorkspaceActor(
+      tenantId,
+      'T1',
+      'U1',
+      'ws-link',
+    );
+    await identities().saveChannelIdentity(
+      {
+        ...link(),
+        linkId: 'ws-link',
+        revision: 'ws-rev',
+        ticketHash: 'ws-ticket',
+        scope: 'workspace',
+        originChannelId: 'channel',
+        identity: {
+          ...link().identity,
+          channelId: workspaceIdentityChannelId('T1'),
+        },
+      },
+      null,
+    );
+    await expect(
+      runs().admit(
+        {
+          ...secondChannelEvent,
+          principal: {
+            userId: 'actor',
+            channelRevision: 'rev-2',
+            linkId: 'ws-link',
+            linkRevision: 'ws-rev',
+          },
+          admission: { ...event().admission, eventId: 'workspace-cross-channel' },
+        },
+        Date.now(),
+      ),
+    ).resolves.toMatchObject({ duplicate: false });
+  }));

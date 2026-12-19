@@ -3,6 +3,41 @@ import type { ChannelLinkView } from './types/channelIdentity';
 /** Slack response capabilities expire 30 minutes after the signed interaction. */
 export const SLACK_REPLY_LIFETIME_MS = 30 * 60_000;
 
+/** Minimum interval between sliding-expiration writes for active Slack links (1 day). */
+export const SLACK_LINK_SLIDE_INTERVAL_MS = 24 * 60 * 60_000;
+
+/** Synthetic channelId prefix for workspace-scoped Slack identity records. */
+export const SLACK_WORKSPACE_CHANNEL_PREFIX = 'workspace:';
+
+const MAX_ACTOR_HANDLE_POINTS = 80;
+
+export function workspaceIdentityChannelId(teamId: string): string {
+  return `${SLACK_WORKSPACE_CHANNEL_PREFIX}${teamId}`;
+}
+
+export function isWorkspaceIdentityChannelId(channelId: string): boolean {
+  return channelId.startsWith(SLACK_WORKSPACE_CHANNEL_PREFIX);
+}
+
+/**
+ * Sanitizes an untrusted Slack username/display name into a plain-text handle (without leading `@`).
+ * Rejects control, bidi/format, mention, and mrkdwn characters.
+ */
+export function sanitizeSlackActorHandle(raw: string | undefined): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim().replace(/^@+/, '').replace(/\s+/g, ' ').trim();
+  if (!trimmed || /[@<>|&\p{Cc}\p{Cf}]/u.test(trimmed)) return undefined;
+  const points = [...trimmed];
+  return points.length > MAX_ACTOR_HANDLE_POINTS
+    ? points.slice(0, MAX_ACTOR_HANDLE_POINTS).join('').trim() || undefined
+    : trimmed;
+}
+
+/** Validates a Slack channel/DM ID safe for use in a `slack://channel?team=...&id=...` deep link. */
+export function isSlackConversationId(raw: string | undefined): raw is string {
+  return typeof raw === 'string' && /^[CDG][A-Z0-9]{1,63}$/.test(raw);
+}
+
 export function isSlackReplyURL(raw: string): boolean {
   if (raw.length > 2048) return false;
   try {

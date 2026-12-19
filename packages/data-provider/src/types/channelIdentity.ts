@@ -29,23 +29,42 @@ export type ProviderChannelExternalIdentity =
 
 export type ChannelExternalIdentity = SlackChannelExternalIdentity;
 
+export type ChannelIdentityScope = 'workspace';
+
 export interface ChannelLink {
   identity: ChannelExternalIdentity;
   linkId: string;
   revision: string;
+  scope?: ChannelIdentityScope;
   userId: string;
   expiresAtMs: number;
+  lastUsedAtMs?: number;
+  actorHandle?: string;
 }
 
 export interface ChannelLinkView {
   identity: ChannelExternalIdentity;
   linkId: string;
   revision: string;
+  /** Workspace-scoped Slack links apply across all authorized agents in the workspace. */
+  scope?: ChannelIdentityScope;
   /** Unavailable is a current-authority projection; the owner can still revoke stored consent. */
   state: 'pending' | 'accepted' | 'active' | 'revoked' | 'expired' | 'unavailable';
   expiresAtMs: number;
+  /** Last active use timestamp for sliding expiration display. */
+  lastUsedAtMs?: number;
   /** Populated only for the signed-in owner or verified external actor. */
   accountLabel?: string;
+  /** Sanitized human-readable Slack @handle (without leading @) when resolved. */
+  actorHandle?: string;
+  /** Active Slack workspace name when resolved. */
+  workspaceName?: string;
+  /** Originating Slack channel/DM ID for deep-linking back to Slack (never raw prompt text). */
+  originExternalChannelId?: string;
+  /** Whether an unexpired held first prompt is queued to auto-replay upon confirmation. */
+  hasPendingPrompt?: boolean;
+  /** Set true on confirmation when a held first prompt was admitted for replay. */
+  replayed?: boolean;
 }
 
 /** Browser-only projection. Discord actor, tenant and agent identifiers stay on the server. */
