@@ -105,10 +105,13 @@ export interface IntegrationAccounts {
   ): Promise<WriteIntegrationTokenResult>;
   readToken(user: string, id: string, now?: Date): Promise<ReadIntegrationToken | null>;
   deleteToken(user: string, id: string): Promise<boolean>;
-  deleteForUser(user: string): Promise<{ deletedCount?: number }>;
+  deleteForUser(user: string, tenantId?: string): Promise<{ deletedCount?: number }>;
 }
 export interface IntegrationAccountMethods {
-  deleteUserIntegrationAccounts(user: string): Promise<{ deletedCount?: number }>;
+  deleteUserIntegrationAccounts(
+    user: string,
+    tenantId?: string,
+  ): Promise<{ deletedCount?: number }>;
 }
 
 const isDup = (e: unknown): boolean => (e as { code?: number } | null)?.code === DUPLICATE_KEY;
@@ -472,8 +475,10 @@ export function createIntegrationAccounts(
       return ((await TokenModel.deleteMany(t.base)).deletedCount ?? 0) > 0;
     },
 
-    async deleteForUser(user) {
-      return Model.deleteMany({ user: requireUser(user), ...mine() });
+    async deleteForUser(user, tenantId) {
+      // Plain erasure can run outside the target tenant context. Keep any ambient filter too.
+      const partition = tenantId ? { $and: [{ tenantId }] } : mine();
+      return Model.deleteMany({ user: requireUser(user), ...partition });
     },
   };
 }
@@ -482,5 +487,7 @@ export function createIntegrationAccountMethods(
   mongoose: typeof import('mongoose'),
 ): IntegrationAccountMethods {
   const accounts = createIntegrationAccounts(mongoose);
-  return { deleteUserIntegrationAccounts: (user) => accounts.deleteForUser(user) };
+  return {
+    deleteUserIntegrationAccounts: (user, tenantId) => accounts.deleteForUser(user, tenantId),
+  };
 }
