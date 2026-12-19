@@ -1755,3 +1755,65 @@ it('pins and clears lastViewedChannelId across DM turns without repeating unchan
       execution: { responseId: 'resp-hydrated-ok' },
     });
   }));
+
+it('preserves both outcomes when concurrent inbound file records race under the same fence', () =>
+  scope(async () => {
+    const input = {
+      ...event('inbound-race'),
+      admission: {
+        ...event('inbound-race').admission,
+        files: [
+          {
+            externalFileId: 'F1',
+            filename: 'a.png',
+            mediaType: 'image/png',
+            bytes: 100,
+            downloadUrl: 'https://files.slack.com/files-pri/T1-F1/a.png',
+          },
+          {
+            externalFileId: 'F2',
+            filename: 'b.csv',
+            mediaType: 'text/csv',
+            bytes: 200,
+            downloadUrl: 'https://files.slack.com/files-pri/T1-F2/b.csv',
+          },
+        ],
+      },
+    };
+    await storage.admit(input, 100);
+    const claimed = (await storage.claim(tenantId, 'channel', 'worker', 101, 1000))!;
+    await Promise.all([
+      storage.recordInboundFile(
+        tenantId,
+        fence(claimed),
+        {
+          kind: 'ingested',
+          file: {
+            externalFileId: 'F1',
+            filename: 'a.png',
+            mediaType: 'image/png',
+            bytes: 100,
+            kind: 'image',
+            fileId: 'file-1',
+          },
+        },
+        102,
+      ),
+      storage.recordInboundFile(
+        tenantId,
+        fence(claimed),
+        {
+          kind: 'skipped',
+          skipped: {
+            externalFileId: 'F2',
+            filename: 'b.csv',
+            reason: 'too_large',
+          },
+        },
+        102,
+      ),
+    ]);
+    const saved = await storage.read(tenantId, 'channel', claimed.runId);
+    expect(saved?.inboundFiles?.ingested.map((item) => item.externalFileId)).toEqual(['F1']);
+    expect(saved?.inboundFiles?.skipped.map((item) => item.externalFileId)).toEqual(['F2']);
+  }));

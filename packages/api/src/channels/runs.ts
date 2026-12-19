@@ -419,7 +419,7 @@ function buildChannelResponseInput(run: ChannelRunRecord): ChannelResponseInput 
       `[Slack Assistant context: the user currently has Slack channel ${run.execution.viewedChannelId} open beside this thread. Channel messages are not attached automatically.]`,
     );
   } else if (run.execution?.viewedChannelId === null) {
-    prefixes.push(
+    sections.push(
       '[Slack Assistant context: the user is no longer viewing a Slack channel beside this thread.]',
     );
   }
@@ -1069,6 +1069,17 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
           { kind: 'skipped', skipped },
           now(),
         );
+        const recordedIngested = updated.inboundFiles?.ingested.find(
+          (item) => item.externalFileId === ref.externalFileId,
+        );
+        if (recordedIngested) {
+          res.json({
+            status: 'ingested',
+            file: toIngestedFileView(recordedIngested),
+            run: await presentRun(channel, updated),
+          });
+          return;
+        }
         res.json({
           status: 'skipped',
           skipped:

@@ -258,6 +258,7 @@ const decided = [
   'preview',
   'plan',
   'receipts',
+  'inboundFiles',
   'cancellationRequested',
   'errorCode',
 ] as const;

@@ -113,6 +113,7 @@ export interface ChannelInboundAgent {
   id: string;
   provider?: string | null;
   model?: string | null;
+  text_only?: boolean | null;
   model_parameters?: {
     model?: string | null;
     useResponsesApi?: boolean | null;
@@ -518,6 +519,7 @@ export function createChannelInboundFileService(
           endpoint,
           model,
           customEndpointConfig,
+          textOnly: agent.text_only ?? undefined,
         });
         if (vision === false) {
           return skipResult(ref, filename, 'vision_disabled');

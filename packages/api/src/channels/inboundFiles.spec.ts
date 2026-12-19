@@ -210,6 +210,15 @@ describe('createChannelInboundFileService', () => {
       status: 'skipped',
       skipped: { externalFileId: 'F01', filename: 'chart.png', reason: 'vision_disabled' },
     });
+
+    const textOnlyAgent = makeDeps({
+      agent: { id: 'agent-1', provider: 'openAI', model: 'gpt-4o', text_only: true },
+    });
+    expect(await textOnlyAgent.service.ingest(makeRun(), makeRef(), PNG_BYTES)).toEqual({
+      status: 'skipped',
+      skipped: { externalFileId: 'F01', filename: 'chart.png', reason: 'vision_disabled' },
+    });
+    expect(textOnlyAgent.saveBuffer).not.toHaveBeenCalled();
   });
 
   it('validates PDFs against magic bytes, page parsing, and provider document support', async () => {
