@@ -101,4 +101,3 @@ export { floatingLabel } from './floating';
 
 export { IconMotion, useIconActivate } from './IconMotion';
 export type { UseIconActivateOptions, UseIconActivateResult } from './IconMotion';
-export { ActionIcon } from './IconMotion/ActionIcon';
