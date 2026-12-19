@@ -11,6 +11,7 @@ on:
       - '.github/actions/mongodb-binary/**'
       - '.gitattributes'
       - 'config/jest.setup.mongo.cjs'
+      - 'config/jest.swc.cjs'
       - 'package-lock.json'
       - 'packages/api/src/acl/rolePermissions.spec.ts'
       - 'packages/api/src/agents/hooks/executor.spec.ts'
