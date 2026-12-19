@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { createHash } from 'node:crypto';
+import { sanitizeSlackActorHandle } from 'librechat-data-provider';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { ChannelBundle, Logger } from './types';
 import type { GatewayRuntimeConfig } from './config';
@@ -62,7 +63,11 @@ export const interactionSchema = z
     action_ts: z.string().max(64).optional(),
     team: z.object({ id }),
     api_app_id: id.optional(),
-    user: z.object({ id }),
+    user: z.object({
+      id,
+      username: z.string().max(256).optional(),
+      name: z.string().max(256).optional(),
+    }),
     channel: z.object({ id }).optional(),
     trigger_id: z.string().optional(),
     response_url: z.string().max(2048).optional(),
@@ -318,6 +323,8 @@ export class GatewayApp {
             action.value ?? '',
             callback.response_url,
             signal,
+            sanitizeSlackActorHandle(callback.user.username) ??
+              sanitizeSlackActorHandle(callback.user.name),
           );
         } else if (action.action_id === 'channel_link_confirm')
           await this.identity.confirm(
@@ -327,6 +334,8 @@ export class GatewayApp {
             bundle,
             signal,
             callback.response_url,
+            sanitizeSlackActorHandle(callback.user.username) ??
+              sanitizeSlackActorHandle(callback.user.name),
           );
         else if (action.action_id.startsWith('channel_native_choice_'))
           await this.review.choice(action.value ?? '', interaction, bundle, signal);
@@ -517,6 +526,10 @@ export class GatewayApp {
             event.admission.actor.externalUserId,
             bundle,
             signal,
+            {
+              pendingPrompt: event.admission,
+              ...(event.attachments ? { attachments: true as const } : {}),
+            },
           );
         }
       }
@@ -552,6 +565,7 @@ export class GatewayApp {
     admission: Parameters<ChannelClient['admit']>[0],
     bundle: ChannelBundle,
     signal: AbortSignal,
+    fallbackHandle?: string,
   ): Promise<void> {
     try {
       const admitted = await this.client.admit(admission, signal);
@@ -572,6 +586,10 @@ export class GatewayApp {
         admission.actor.externalUserId,
         bundle,
         signal,
+        {
+          pendingPrompt: admission,
+          ...(fallbackHandle ? { fallbackHandle } : {}),
+        },
       );
     }
   }
@@ -682,6 +700,8 @@ export class GatewayApp {
       },
       bundle,
       signal,
+      sanitizeSlackActorHandle(callback.user.username) ??
+        sanitizeSlackActorHandle(callback.user.name),
     );
   }
 
@@ -732,6 +752,8 @@ export class GatewayApp {
       },
       bundle,
       signal,
+      sanitizeSlackActorHandle(callback.user.username) ??
+        sanitizeSlackActorHandle(callback.user.name),
     );
     return undefined;
   }

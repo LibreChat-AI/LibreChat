@@ -49,8 +49,13 @@ export interface ChannelIdentityDependencies {
   canUse: (identity: ChannelExternalIdentity, userId: string) => Promise<boolean>;
   /** Workspace-level eligibility check (tenant, active user, role, 2FA, config) without a single channel. */
   isWorkspaceUserEligible?: (tenantId: string, userId: string) => Promise<boolean>;
-  /** Whether the Slack team still has at least one active channel for this user. */
-  isTeamAvailable?: (tenantId: string, teamId: string, userId: string) => Promise<boolean>;
+  /** Whether the Slack team and app still have at least one active channel for this user. */
+  isTeamAvailable?: (
+    tenantId: string,
+    teamId: string,
+    appId: string,
+    userId: string,
+  ) => Promise<boolean>;
   /** Server-side replay callback executed once on link activation after live authority verification. */
   replayPendingPrompt?: (
     prompt: ChannelIdentityPendingPrompt,
@@ -84,9 +89,12 @@ function matchesActor(record: ChannelIdentityRecord, actor: ChannelExternalIdent
   if (record.identity.provider !== undefined || actor.provider !== undefined) return false;
   if (record.scope === 'workspace') {
     return (
+      Boolean(record.identity.appId) &&
+      record.identity.appId === actor.appId &&
       record.tenantId === actor.tenantId &&
       record.identity.tenantId === actor.tenantId &&
       record.identity.teamId === actor.teamId &&
+      record.identity.channelId === workspaceIdentityChannelId(actor.teamId, actor.appId!) &&
       record.identity.externalUserId === actor.externalUserId
     );
   }
@@ -159,13 +167,20 @@ export function createChannelIdentityService(deps: ChannelIdentityDependencies) 
     userId: string,
   ): Promise<boolean> {
     if (record.scope !== 'workspace') return permitted(record, userId);
+    const appId = record.identity.appId;
+    if (!appId) return false;
     const [eligible, teamActive] = await Promise.all([
       deps.isWorkspaceUserEligible
         ? deps.isWorkspaceUserEligible(record.tenantId, userId)
         : permitted(record, userId),
       deps.isTeamAvailable
-        ? deps.isTeamAvailable(record.tenantId, record.identity.teamId, userId)
-        : deps.storage.hasActiveSlackTeamChannel(record.tenantId, record.identity.teamId, userId),
+        ? deps.isTeamAvailable(record.tenantId, record.identity.teamId, appId, userId)
+        : deps.storage.hasActiveSlackTeamChannel(
+            record.tenantId,
+            record.identity.teamId,
+            appId,
+            userId,
+          ),
     ]);
     return eligible && teamActive;
   }
@@ -292,19 +307,26 @@ export function createChannelIdentityService(deps: ChannelIdentityDependencies) 
     }
   }
   return {
-    slideExpiry,
+    async slideExpiry(
+      record: ChannelIdentityRecord,
+      currentTime: number,
+    ): Promise<{ expiresAtMs: number; lastUsedAtMs?: number }> {
+      return slideExpiry(record, currentTime);
+    },
     /** Best-effort handle refresh from trusted Slack ingress without changing revision. */
     async refreshHandle(
       identity: ChannelExternalIdentity,
       rawHandle: string | undefined,
     ): Promise<void> {
       const handle = sanitizeSlackActorHandle(rawHandle);
-      if (!handle) return;
+      if (!handle || !identity.appId) return;
       const lookup = await deps.storage.readWorkspaceIdentity(
         identity.tenantId,
         identity.teamId,
+        identity.appId,
         identity.externalUserId,
         now(),
+        identity.channelId,
       );
       if (lookup.kind !== 'workspace' && lookup.kind !== 'legacy') return;
       if (lookup.record.actorHandle === handle) return;
@@ -379,13 +401,16 @@ export function createChannelIdentityService(deps: ChannelIdentityDependencies) 
       options?: ChannelLinkIssueOptions,
     ): Promise<ChannelIdentityResult<ChannelLinkTicket>> {
       if (!deps.publicBaseUrl) return failure('unavailable');
+      if (!identity.appId) return failure('forbidden');
       if (!(await deps.channelIsCurrent(identity))) return failure('changed');
       const currentTime = now();
       const lookup = await deps.storage.readWorkspaceIdentity(
         identity.tenantId,
         identity.teamId,
+        identity.appId,
         identity.externalUserId,
         currentTime,
+        identity.channelId,
       );
       let existing: ChannelIdentityRecord | null = null;
       if (lookup.kind === 'workspace' && !lookup.hasLegacyConflict) existing = lookup.record;
@@ -436,6 +461,7 @@ export function createChannelIdentityService(deps: ChannelIdentityDependencies) 
           prompt.channelRevision !== identity.channelRevision ||
           prompt.agentId !== identity.agentId ||
           prompt.actor.teamId !== identity.teamId ||
+          prompt.actor.appId !== identity.appId ||
           prompt.actor.externalUserId !== identity.externalUserId
         ) {
           return failure('forbidden');
@@ -448,7 +474,8 @@ export function createChannelIdentityService(deps: ChannelIdentityDependencies) 
       }
       const workspaceIdentity: ChannelExternalIdentity = {
         ...identity,
-        channelId: workspaceIdentityChannelId(identity.teamId),
+        appId: identity.appId,
+        channelId: workspaceIdentityChannelId(identity.teamId, identity.appId),
       };
       const record: ChannelIdentityRecord = {
         tenantId: identity.tenantId,
@@ -556,10 +583,11 @@ export function createChannelIdentityService(deps: ChannelIdentityDependencies) 
         active.linkId,
         active.ticketHash,
       );
-      if (active.scope === 'workspace') {
+      if (active.scope === 'workspace' && active.identity.appId) {
         await deps.storage.retireLegacyChannelIdentitiesForWorkspaceActor(
           active.tenantId,
           active.identity.teamId,
+          active.identity.appId,
           active.identity.externalUserId,
           active.linkId,
         );
@@ -579,6 +607,7 @@ export function createChannelIdentityService(deps: ChannelIdentityDependencies) 
           if (
             deps.replayPendingPrompt &&
             claimed.actor.teamId === active.identity.teamId &&
+            (!active.identity.appId || claimed.actor.appId === active.identity.appId) &&
             claimed.actor.externalUserId === active.identity.externalUserId &&
             claimed.expiresAtMs > currentTime
           ) {
@@ -621,13 +650,16 @@ export function createChannelIdentityService(deps: ChannelIdentityDependencies) 
       identity: ChannelExternalIdentity,
       options?: { actorHandle?: string },
     ): Promise<ChannelIdentityResult<ChannelLinkView | null>> {
+      if (!identity.appId) return failure('forbidden');
       if (!(await deps.channelIsCurrent(identity))) return failure('changed');
       const currentTime = now();
       const lookup = await deps.storage.readWorkspaceIdentity(
         identity.tenantId,
         identity.teamId,
+        identity.appId,
         identity.externalUserId,
         currentTime,
+        identity.channelId,
       );
       if (lookup.kind === 'none' || lookup.kind === 'conflict') return { ok: true, value: null };
       if (
@@ -654,12 +686,15 @@ export function createChannelIdentityService(deps: ChannelIdentityDependencies) 
       identity: ChannelExternalIdentity,
       expectedRevision?: string,
     ): Promise<ChannelIdentityResult<ChannelLink>> {
+      if (!identity.appId) return failure('forbidden');
       const currentTime = now();
       const lookup = await deps.storage.readWorkspaceIdentity(
         identity.tenantId,
         identity.teamId,
+        identity.appId,
         identity.externalUserId,
         currentTime,
+        identity.channelId,
       );
       if (
         lookup.kind === 'none' ||

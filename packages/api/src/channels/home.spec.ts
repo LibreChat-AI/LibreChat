@@ -58,19 +58,23 @@ describe('Slack App Home, resolveWorkspaceActor, and DM agent switching', () => 
               channelId: string;
               channelRevision: string;
               teamId: string;
+              appId: string;
               externalUserId: string;
               agentId: string;
             };
           };
         } = { kind: 'none' };
     let principalActive = true;
+    let workspaceAppId: string | null = 'A1';
+    const readWorkspaceIdentity = jest.fn(async () => lookup);
     const touchChannelIdentityExpiry = jest.fn(async () => true);
 
     const authority = createChannelAuthority({
       channels: { getAgentChannelMetadata: jest.fn(async () => ch1) },
       getConfig: async () => ({ enabled: true }),
       identityStorage: {
-        readWorkspaceIdentity: async () => lookup,
+        readSlackWorkspaceAppId: async () => workspaceAppId,
+        readWorkspaceIdentity,
         touchChannelIdentityExpiry,
       } as never,
       homeStorage: {
@@ -119,9 +123,10 @@ describe('Slack App Home, resolveWorkspaceActor, and DM agent switching', () => 
         expiresAtMs: 5000,
         identity: {
           tenantId: 'org-a',
-          channelId: 'workspace:T1',
+          channelId: 'workspace:A1:T1',
           channelRevision: 'rev-1',
           teamId: 'T1',
+          appId: 'A1',
           externalUserId: 'U1',
           agentId: 'agent-1',
         },
@@ -129,11 +134,17 @@ describe('Slack App Home, resolveWorkspaceActor, and DM agent switching', () => 
     };
     const resolved = await authority.resolveWorkspaceActor(query);
     expect(resolved?.userId).toBe('user-a');
+    expect(readWorkspaceIdentity).toHaveBeenLastCalledWith('org-a', 'T1', 'A1', 'U1', 1000);
     expect(resolved?.linkedChannelIds.has('ch-1')).toBe(true);
     expect(resolved?.linkedChannelIds.has('ch-2')).toBe(true);
     expect(touchChannelIdentityExpiry).toHaveBeenCalled();
     expect(await authority.canViewAgent(resolved!, 'agent-1')).toBe(true);
     expect(await authority.canViewAgent(resolved!, 'agent-2')).toBe(false);
+
+    // Missing or inactive Slack workspace appId fails closed
+    workspaceAppId = null;
+    expect(await authority.resolveWorkspaceActor(query)).toBeNull();
+    workspaceAppId = 'A1';
 
     // Suspended user -> fail closed
     principalActive = false;

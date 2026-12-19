@@ -541,6 +541,49 @@ describe('SlackClient', () => {
     expect(String(transport.mock.calls[2][0])).toContain('assistant.threads.setTitle');
     expect(thirdBody.get('title')).toBe('Deployment status');
   });
+
+  test('getUserHandle resolves and caches display handle, and suppresses repeats on missing_scope per token', async () => {
+    const transport = jest
+      .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
+      .mockResolvedValueOnce(
+        success({
+          user: {
+            id: 'U1',
+            name: 'alice_raw',
+            profile: { display_name_normalized: '@alice.smith', real_name: 'Alice Smith' },
+          },
+        }),
+      )
+      .mockResolvedValueOnce(
+        new Response(JSON.stringify({ ok: false, error: 'missing_scope' }), {
+          headers: { 'Content-Type': 'application/json' },
+        }),
+      )
+      .mockResolvedValueOnce(
+        success({
+          user: {
+            id: 'U2',
+            name: 'bob',
+            profile: { display_name_normalized: '' },
+          },
+        }),
+      );
+    const client = new SlackClient(config, undefined, transport);
+    await expect(client.getUserHandle(token, 'U1')).resolves.toBe('alice.smith');
+    // Cached hit for the same token and user does not hit Slack again.
+    await expect(client.getUserHandle(token, 'U1')).resolves.toBe('alice.smith');
+    expect(transport).toHaveBeenCalledTimes(1);
+
+    // A token lacking users:read degrades to undefined and caches missing_scope for that token only.
+    const legacyToken = 'legacy-token-without-users-read';
+    await expect(client.getUserHandle(legacyToken, 'U2')).resolves.toBeUndefined();
+    await expect(client.getUserHandle(legacyToken, 'U3')).resolves.toBeUndefined();
+    expect(transport).toHaveBeenCalledTimes(2);
+
+    // Another token with users:read still resolves normally.
+    await expect(client.getUserHandle(token, 'U2')).resolves.toBe('bob');
+    expect(transport).toHaveBeenCalledTimes(3);
+  });
 });
 
 describe('validSlackUploadURL', () => {

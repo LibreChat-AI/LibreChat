@@ -278,6 +278,7 @@ test('lets an owner withdraw existing consent after the channel is disabled', as
         channelRevision: 'rev-1',
         agentId: 'agent-a',
         teamId: 'T1',
+        appId: 'A1',
         externalUserId: 'U1',
       }),
     ).toMatchObject({ ok: false, error: { code: 'revoked' } });

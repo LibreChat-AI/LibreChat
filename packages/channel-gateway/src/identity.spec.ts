@@ -59,8 +59,12 @@ function setup() {
     ),
   };
 }
+function ephemeralCalls(transport: ReturnType<typeof setup>['slack']) {
+  return transport.mock.calls.filter(([url]) => String(url).includes('chat.postEphemeral'));
+}
 function posted(transport: ReturnType<typeof setup>['slack']) {
-  return new URLSearchParams(String(transport.mock.calls[0][1]?.body));
+  const call = ephemeralCalls(transport)[0];
+  return new URLSearchParams(String(call?.[1]?.body));
 }
 
 describe('private identity linking', () => {
@@ -135,7 +139,7 @@ describe('private identity linking', () => {
         else await flow.prompt('C1', 'U1', bundle);
         expect(posted(slack).get('text')).toContain('stale or unavailable');
         expect(posted(slack).get('text')).not.toContain('Account connected');
-        expect(slack).toHaveBeenCalledTimes(1);
+        expect(ephemeralCalls(slack)).toHaveLength(1);
       }
     },
   );
@@ -365,4 +369,121 @@ test('repeated confirmation recognizes the active link without mutating it again
   );
   expect(backend).toHaveBeenCalledTimes(1);
   expect(JSON.parse(String(slack.mock.calls[0][1]?.body)).text).toContain('Account connected');
+});
+
+describe('workspace-scoped linking, handles, and prompt auto-replay', () => {
+  test('validActorView accepts workspace-scoped views across workspace channels and rejects mismatches', () => {
+    const workspaceView: ChannelLinkView = {
+      ...view(),
+      scope: 'workspace',
+      identity: {
+        ...view().identity,
+        appId: 'A1',
+        channelId: 'workspace:A1:T1',
+        channelRevision: 'other-rev',
+        agentId: 'other-agent',
+      },
+    };
+    expect(validActorView(workspaceView, 'tenant', 'U1', bundle)).toBe(true);
+    expect(
+      validActorView(
+        {
+          ...workspaceView,
+          identity: { ...workspaceView.identity, appId: 'A2', channelId: 'workspace:A2:T1' },
+        },
+        'tenant',
+        'U1',
+        bundle,
+      ),
+    ).toBe(false);
+    expect(
+      validActorView(
+        { ...workspaceView, identity: { ...workspaceView.identity, channelId: 'workspace:A1:T2' } },
+        'tenant',
+        'U1',
+        bundle,
+      ),
+    ).toBe(false);
+    expect(
+      validActorView(
+        { ...workspaceView, identity: { ...workspaceView.identity, teamId: 'T2' } },
+        'tenant',
+        'U1',
+        bundle,
+      ),
+    ).toBe(false);
+  });
+
+  test('prompt resolves handle via users.info, degrades to fallback on missing_scope, and forwards pendingPrompt to /ticket', async () => {
+    const { backend, slack, flow } = setup();
+    slack.mockImplementation(async (url) => {
+      if (String(url).includes('users.info')) return json({ ok: false, error: 'missing_scope' });
+      return json({ ok: true });
+    });
+    const ticket = {
+      linkId: 'link',
+      attempt: 'a'.repeat(64),
+      url: `https://chat.example/channels/link#${'a'.repeat(43)}`,
+      expiresAtMs: Date.now() + 60000,
+    };
+    backend
+      .mockResolvedValueOnce(json({ ok: true, value: null }))
+      .mockResolvedValueOnce(json({ ok: true, value: ticket }));
+
+    const pendingPrompt = {
+      eventId: 'evt-1',
+      externalChannelId: 'C12345',
+      externalThreadKey: '1700000000.1',
+      externalMessageKey: '1700000000.1',
+      actor: { externalUserId: 'U1', teamId: 'T1', appId: 'A1' },
+      input: 'Summarize this thread',
+    };
+    await flow.prompt('C12345', 'U1', bundle, undefined, {
+      pendingPrompt,
+      fallbackHandle: '@alice.fallback',
+    });
+
+    const ticketBody = JSON.parse(String(backend.mock.calls[1][1]?.body));
+    expect(ticketBody).toEqual({
+      actorHandle: 'alice.fallback',
+      originExternalChannelId: 'C12345',
+      pendingPrompt,
+    });
+    expect(posted(slack).get('text')).toContain(
+      'Your message will run automatically once you confirm.',
+    );
+  });
+
+  test('confirm forwards interaction handle and renders replayed workspace confirmation', async () => {
+    const { backend, slack, flow } = setup();
+    const workspaceAccepted: ChannelLinkView = {
+      ...view(),
+      scope: 'workspace',
+      actorHandle: 'alice',
+      hasPendingPrompt: true,
+      identity: { ...view().identity, appId: 'A1', channelId: 'workspace:A1:T1' },
+    };
+    backend
+      .mockResolvedValueOnce(json({ ok: true, value: workspaceAccepted }))
+      .mockResolvedValueOnce(
+        json({ ok: true, value: { ...workspaceAccepted, state: 'active', replayed: true } }),
+      );
+    await flow.confirm(
+      'C12345',
+      'U1',
+      JSON.stringify({ linkId: 'link', revision: 'l1' }),
+      bundle,
+      undefined,
+      'https://hooks.slack.com/actions/T1/B1/secret',
+      'alice',
+    );
+    expect(JSON.parse(String(backend.mock.calls[1][1]?.body))).toEqual({
+      linkId: 'link',
+      revision: 'l1',
+      actorHandle: 'alice',
+    });
+    const replaced = JSON.parse(String(slack.mock.calls[0][1]?.body));
+    expect(replaced.text).toContain('Connected @alice');
+    expect(replaced.text).toContain('Running your request now');
+  });
 });
