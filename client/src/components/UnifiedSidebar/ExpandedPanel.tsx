@@ -167,7 +167,7 @@ const NavIconButton = memo(function NavIconButton({
       className={showLabels ? 'w-full shrink-0' : 'h-9 w-9 max-w-full shrink-0'}
       onClick={handleClick}
     >
-      <SidebarIcon icon={link.icon} className="h-5 w-5 shrink-0" />
+      <SidebarIcon icon={link.icon} active={isActive} className="h-5 w-5 shrink-0" />
       <span data-sidebar-navigation-label="" aria-hidden={!showLabels}>
         {localize(link.title)}
       </span>
@@ -285,6 +285,7 @@ function ExpandedPanel({
 
   return (
     <div
+      data-sidebar-motion="on"
       data-sidebar-labels={showLabels}
       data-sidebar-transition={animateLayout ? undefined : 'none'}
       className="border-border-light bg-surface-sidebar flex h-full shrink-0 flex-col gap-2 border-e px-2 pb-2"

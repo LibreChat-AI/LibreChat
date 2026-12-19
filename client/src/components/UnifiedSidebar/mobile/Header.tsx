@@ -52,7 +52,10 @@ function Header({
   }, [expanded]);
 
   return (
-    <div className="border-border-light flex h-14 shrink-0 items-center gap-2 border-b px-2">
+    <div
+      data-sidebar-motion="on"
+      className="border-border-light flex h-14 shrink-0 items-center gap-2 border-b px-2"
+    >
       <Button
         ref={closeRef}
         /**

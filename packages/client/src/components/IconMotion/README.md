@@ -1,22 +1,33 @@
 # Action icon motion
 
-`IconMotion` mounts once at the application boundary. Icons are static by default.
-Only the sidebar, account/Help menus, and dedicated Temporary Chat button declare
-`data-icon-motion-scope`. Portals need their own scope; a trigger's scope does not
-carry into its popup. Removing a scope cancels its active animations.
-Canonical Lucide SVGs retain their paths, sizes, colors, accessible names and
-interactive hosts. Custom glyphs select a recipe with `data-icon-motion`, which
-does not enable motion outside a scope. Use `off` to veto motion inside a scope.
-`ActionIcon` adds a writing stroke to the new-chat pencil, hidden at rest.
-Brain flexes its canonical folds without extra particles. MCP slides its inner link
-and connected outer bands apart along their diagonal, then gently seats them again.
-Workflow relays a hand-off: the first node dips, the connector dims while it crosses, the second node dips and both settle.
+Two layers, one per surface:
+
+- **Sidebar** (`sidebar.css`, `useIconActivate`): the desktop rail, the search field and the
+  mobile drawer's header, Marketplace row and page list declare `data-sidebar-motion="on"`.
+  Their icons render through the app's `SidebarIcon`, which marks them `data-sidebar-icon`.
+  Hover (fine pointer) and `:focus-visible` move parts of the glyph over 160 ms in and 140 ms
+  out with `cubic-bezier(0.22, 1, 0.36, 1)`, on `transform` and `opacity` only. When a section
+  becomes the current one after mount, `useIconActivate` sets `data-sidebar-icon-pulse` for a
+  single out-and-back of at most 200 ms; mounting already current never plays it. Reduced motion
+  keeps every glyph still. The same glyphs shown anywhere else (empty states, headers, menus)
+  stay static.
+- **Menus** (`IconMotion`, `recipes.ts`): the WAAPI controller below. It mounts once at the
+  application boundary; icons are static by default and only the account and Help menu popups
+  declare `data-icon-motion-scope`. Portals need their own scope; a trigger's scope does not
+  carry into its popup. Removing a scope cancels its active animations.
+  Canonical Lucide SVGs retain their paths, sizes, colors, accessible names and
+  interactive hosts. Custom glyphs select a recipe with `data-icon-motion`, which
+  does not enable motion outside a scope. Use `off` to veto motion inside a scope.
+  `ActionIcon` adds a writing stroke to the new-chat pencil, hidden at rest.
+  Brain flexes its canonical folds without extra particles. MCP slides its inner link
+  and connected outer bands apart along their diagonal, then gently seats them again.
+  Workflow relays a hand-off: the first node dips, the connector dims while it crosses, the second node dips and both settle.
 
 The recipe registry is an explicit list of moving SVG parts. Its selectors refer
 to the installed Lucide 0.528 artwork. Check those selectors when updating Lucide.
 Do not add a fallback animation for unknown graphics. Model-provider logos, status
 indicators, loading spinners, individual folder icons, overflow dots and disclosure
-chevrons remain static. Sidebar search and overflow menus opt out. State feedback
+chevrons remain static. Overflow menus opt out. State feedback
 such as Copy to Check is not hover motion: `MorphIcon` morphs it on every surface, and
 reduced motion swaps it instantly.
 
@@ -46,11 +57,9 @@ reduced motion swaps it instantly.
   (never `document.documentElement` with `subtree: true`), and disconnects immediately on disposal
   or once a `returnsToRest` gesture completes.
 
-Coverage is limited to sidebar navigation and panel controls, account and Help
-menus, and the Temporary Chat button. Message actions, composer controls, tool
-pickers, header overflow menus, dialogs and other surfaces have no animation scope.
-Marketplace tiles turn around their own centers in a clockwise sequence, then
-settle back into the same grid. Temporary Chat tips its hat and winks one lens.
+WAAPI coverage is limited to the account and Help menus. Message actions, composer
+controls, tool pickers, header overflow menus, dialogs and other surfaces have no
+animation scope.
 Account and Help menus use 950-1100 ms gestures: an opening archive lid, separating
 file sheets, typing keys, a turning gear and buoy spokes, a balancing scale, and a
 reaffirming check. The logout arrow extends from its fixed tail. Icon frames and

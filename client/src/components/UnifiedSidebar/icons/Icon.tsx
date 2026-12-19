@@ -1,15 +1,24 @@
-import { Sidebar, ActionIcon } from '@librechat/client';
-import { PanelLeftClose, PanelLeftOpen, SquarePen } from 'lucide-react';
+import { Sidebar, useIconActivate } from '@librechat/client';
+import { PanelLeftClose, PanelLeftOpen } from 'lucide-react';
+import type { ComponentType, SVGProps } from 'react';
 import type { LucideIcon } from 'lucide-react';
-import type { ComponentType } from 'react';
 
-const articulatedIcons = [SquarePen];
+type MotionIcon = ComponentType<
+  SVGProps<SVGSVGElement> & {
+    'data-icon-motion'?: string;
+    'data-sidebar-icon'?: string;
+    'data-sidebar-icon-pulse'?: string;
+  }
+>;
 
 interface SidebarIconProps {
   icon: LucideIcon | ComponentType<{ className?: string }>;
   className?: string;
   animation?: 'panel-left-close' | 'panel-left-open';
   enabled?: boolean;
+  /** Whether the icon's destination is the current one; turning true after mount plays the
+   *  activation one-shot. */
+  active?: boolean;
 }
 
 export default function SidebarIcon({
@@ -17,25 +26,24 @@ export default function SidebarIcon({
   className,
   animation,
   enabled = true,
+  active,
 }: SidebarIconProps) {
-  let Icon = icon;
+  let resolved = icon;
   if (animation === 'panel-left-open') {
-    Icon = PanelLeftOpen;
+    resolved = PanelLeftOpen;
   } else if (animation === 'panel-left-close' || icon === Sidebar) {
-    Icon = PanelLeftClose;
+    resolved = PanelLeftClose;
   }
-  const articulatedIcon = articulatedIcons.find((candidate) => candidate === Icon);
-  if (articulatedIcon) {
-    return (
-      <ActionIcon
-        icon={articulatedIcon}
-        className={className}
-        aria-hidden="true"
-        motionEnabled={enabled}
-      />
-    );
-  }
+  const { pulsing, onAnimationEnd } = useIconActivate({ active, enabled });
+  const Icon = resolved as MotionIcon;
   return (
-    <Icon className={className} aria-hidden="true" data-icon-motion={enabled ? undefined : 'off'} />
+    <Icon
+      className={className}
+      aria-hidden="true"
+      data-sidebar-icon={enabled ? '' : undefined}
+      data-sidebar-icon-pulse={pulsing ? 'active' : undefined}
+      data-icon-motion={enabled ? undefined : 'off'}
+      onAnimationEnd={pulsing ? onAnimationEnd : undefined}
+    />
   );
 }

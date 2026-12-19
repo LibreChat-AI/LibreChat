@@ -99,5 +99,6 @@ export type {
 } from './DataTable/DataTable.types';
 export { floatingLabel } from './floating';
 
-export { IconMotion } from './IconMotion';
+export { IconMotion, useIconActivate } from './IconMotion';
+export type { UseIconActivateOptions, UseIconActivateResult } from './IconMotion';
 export { ActionIcon } from './IconMotion/ActionIcon';

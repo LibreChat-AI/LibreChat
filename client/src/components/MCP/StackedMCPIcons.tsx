@@ -47,12 +47,7 @@ export default function StackedMCPIcons({
   );
 
   if (icons.length === 0) {
-    return (
-      <SectionIcons.mcp
-        aria-hidden="true"
-        className={cn('text-text-primary shrink-0', sizeConfig.md.icon)}
-      />
-    );
+    return <SectionIcons.mcp aria-hidden="true" className="text-text-primary h-5 w-5 shrink-0" />;
   }
 
   const sizes = sizeConfig[iconSize];
@@ -80,7 +75,9 @@ export default function StackedMCPIcons({
               className={cn('rounded-full object-cover', sizes.icon)}
             />
           ) : (
-            <SectionIcons.mcp className={sizes.icon} />
+            <SectionIcons.mcp
+              className={iconSize === 'sm' ? 'h-[1.125rem] w-[1.125rem]' : 'h-5 w-5'}
+            />
           )}
         </div>
       ))}

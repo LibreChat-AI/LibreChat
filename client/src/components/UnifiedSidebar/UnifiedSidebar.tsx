@@ -26,6 +26,7 @@ import AgentMarketplaceButton from '~/components/Nav/AgentMarketplaceButton';
 import { MyFilesModal } from '~/components/Chat/Input/Files/MyFilesModal';
 import useUnifiedSidebarLinks from '~/hooks/Nav/useUnifiedSidebarLinks';
 import { ChatFormProvider, ActivePanelProvider } from '~/Providers';
+import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
 import useSidebarState from '~/hooks/Nav/useSidebarState';
 import SidePanelNav from '~/components/SidePanel/Nav';
 import { createResizeMeasure } from './resize';
@@ -395,7 +396,6 @@ function UnifiedSidebar({
     <div
       id={MOBILE_DRAWER_ID}
       data-drawer-state={expanded ? 'open' : 'closed'}
-      data-icon-motion-scope="sidebar"
       className={cn(
         /** The close swipe reads horizontal touches here (the drawer holds no
          * horizontal scrollers), while pinch-zoom stays with the browser:
@@ -442,7 +442,7 @@ function UnifiedSidebar({
               destination like the panels themselves, not a row of whichever
               list happens to be showing, so it stays put while they change and
               does not scroll away with the chats. */}
-          <div className="shrink-0 px-3 pt-2 empty:hidden">
+          <div data-sidebar-motion="on" className="shrink-0 px-3 pt-2 empty:hidden">
             <AgentMarketplaceButton layout="row" onNavigate={handleCollapse} />
           </div>
           <nav
@@ -453,23 +453,29 @@ function UnifiedSidebar({
             className="bg-surface-sidebar min-h-0 flex-1 overflow-hidden"
           >
             {presentation === 'workspace' ? (
-              <div className="flex h-full flex-col gap-1 overflow-y-auto p-3">
-                {links.map((link) => (
-                  <Button
-                    key={link.id}
-                    variant="nav"
-                    size="nav-row"
-                    disabled={link.disabled}
-                    aria-pressed={link.id === workspacePanel(location.pathname)}
-                    onClick={(event) => {
-                      link.onClick?.(event);
-                      handleCollapse();
-                    }}
-                  >
-                    <link.icon className="size-5 shrink-0" />
-                    <span>{localize(link.title)}</span>
-                  </Button>
-                ))}
+              <div
+                data-sidebar-motion="on"
+                className="flex h-full flex-col gap-1 overflow-y-auto p-3"
+              >
+                {links.map((link) => {
+                  const isActive = link.id === workspacePanel(location.pathname);
+                  return (
+                    <Button
+                      key={link.id}
+                      variant="nav"
+                      size="nav-row"
+                      disabled={link.disabled}
+                      aria-pressed={isActive}
+                      onClick={(event) => {
+                        link.onClick?.(event);
+                        handleCollapse();
+                      }}
+                    >
+                      <SidebarIcon icon={link.icon} active={isActive} className="size-5 shrink-0" />
+                      <span>{localize(link.title)}</span>
+                    </Button>
+                  );
+                })}
               </div>
             ) : (
               <SidePanelNav links={links} />
@@ -489,7 +495,6 @@ function UnifiedSidebar({
       <ActivePanelProvider>
         <aside
           ref={asideRef}
-          data-icon-motion-scope="sidebar"
           data-sidebar-shell=""
           data-sidebar-transition={
             prefersReducedMotion || !allowLayoutTransition || instantToggle ? 'none' : undefined
