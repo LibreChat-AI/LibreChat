@@ -1,4 +1,4 @@
-/** v0.8.9 */
+/** v0.9.0-rc1 */
 const { maxWorkers } = require('../config/jest.workers.cjs');
 
 module.exports = {

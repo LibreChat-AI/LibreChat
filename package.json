@@ -1,6 +1,6 @@
 {
   "name": "LibreChat",
-  "version": "v0.8.9",
+  "version": "v0.9.0-rc1",
   "description": "",
   "packageManager": "npm@11.13.0",
   "scarfSettings": {
