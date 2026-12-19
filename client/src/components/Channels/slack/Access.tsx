@@ -141,14 +141,14 @@ export default function Access({
           {localize('com_ui_slack_bot_managers_limit', { 0: current.data.maxManagers })}
         </p>
       )}
-      {(save.isError || search.isError) && (
-        <Alert variant="error">
-          {localize(
-            search.isError
-              ? 'com_ui_slack_bot_managers_search_error'
-              : 'com_ui_slack_bot_managers_error',
-          )}
-        </Alert>
+      {search.isError && (
+        <ErrorCard
+          message={localize('com_ui_slack_bot_managers_search_error')}
+          action={{ label: localize('com_ui_retry'), onClick: () => void search.refetch() }}
+        />
+      )}
+      {save.isError && !search.isError && (
+        <Alert variant="error">{localize('com_ui_slack_bot_managers_error')}</Alert>
       )}
     </section>
   );

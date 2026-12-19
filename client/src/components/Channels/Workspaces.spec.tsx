@@ -221,6 +221,7 @@ test('the workspace view stays open while its test DM is still sending', async (
   await user.click(await screen.findByRole('button', { name: 'com_ui_slack_test_dm' }));
   const back = screen.getByRole('button', { name: 'com_ui_back' });
   await waitFor(() => expect(back).toBeDisabled());
+  expect(screen.getByRole('button', { name: 'com_ui_slack_edit_app' })).toBeDisabled();
   await user.keyboard('{Escape}');
   expect(screen.getByRole('heading', { name: 'Engineering' })).toBeInTheDocument();
   await act(async () => finish());
