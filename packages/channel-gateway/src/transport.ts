@@ -74,6 +74,29 @@ export class ServiceClient {
     });
   }
 
+  protected async rawBinary(
+    path: string,
+    body: Uint8Array,
+    extraHeaders: Record<string, string>,
+    signal?: AbortSignal,
+    timeout = Math.max(this.connection.API_CALL_TIMEOUT_MS, 30_000),
+  ): Promise<Response> {
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${this.connection.CHANNEL_SERVICE_TOKEN}`,
+      'Content-Type': 'application/octet-stream',
+      ...extraHeaders,
+    };
+    if (this.connection.CHANNEL_TENANT_ID && this.connection.CHANNEL_TENANT_ID !== '_')
+      headers['X-Tenant-Id'] = this.connection.CHANNEL_TENANT_ID;
+    return this.transport(this.base + path, {
+      method: 'POST',
+      headers,
+      body: Buffer.from(body),
+      redirect: 'error',
+      signal: AbortSignal.any([AbortSignal.timeout(timeout), ...(signal ? [signal] : [])]),
+    });
+  }
+
   protected async decode<T>(response: Response, empty?: T): Promise<T> {
     if (response.status === 204 && empty !== undefined) return empty;
     const bytes = await boundedBody(response, response.ok ? CHANNEL_RUN_MAX_JSON_BYTES : 64 * 1024);

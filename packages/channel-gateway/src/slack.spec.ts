@@ -680,4 +680,106 @@ describe('SlackClient.getUserInfo and listThreadReplies metadata', () => {
       { ts: '1.002', bot_id: 'B1', botName: 'Deploy Bot', text: 'Build passed' },
     ]);
   });
+
+  test('downloadFile enforces host allowlist, follows validated Slack redirects, blocks token leaks, and detects missing_scope HTML/redirects', async () => {
+    const warn = jest.fn();
+    const logger = { info: jest.fn(), warn, error: jest.fn() };
+    const calls: Array<{ url: string; auth: string | null; redirect?: RequestRedirect }> = [];
+    const transport = jest.fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>(
+      async (input, init) => {
+        const url = String(input);
+        calls.push({
+          url,
+          auth: new Headers(init?.headers).get('authorization'),
+          redirect: init?.redirect,
+        });
+        if (url === 'https://files.slack.com/files-pri/T1-F1/chart.png') {
+          return new Response(null, {
+            status: 302,
+            headers: { location: 'https://files-origin.slack.com/files-pri/T1-F1/chart.png' },
+          });
+        }
+        if (url === 'https://files-origin.slack.com/files-pri/T1-F1/chart.png') {
+          return new Response(new Uint8Array([1, 2, 3, 4]), {
+            status: 200,
+            headers: { 'content-type': 'image/png' },
+          });
+        }
+        if (url === 'https://files.slack.com/files-pri/T1-F2/login.png') {
+          return new Response(null, {
+            status: 302,
+            headers: { location: 'https://acme.slack.com/?redir=%2Ffiles' },
+          });
+        }
+        if (url === 'https://files.slack.com/files-pri/T1-F3/evil.png') {
+          return new Response(null, {
+            status: 302,
+            headers: { location: 'https://attacker.example/steal' },
+          });
+        }
+        if (url === 'https://files.slack.com/files-pri/T1-F4/html-login.png') {
+          return new Response('<!DOCTYPE html><html><title>Sign in</title></html>', {
+            status: 200,
+            headers: { 'content-type': 'text/html; charset=utf-8' },
+          });
+        }
+        if (url === 'https://files.slack.com/files-pri/T1-F5/huge.png') {
+          return new Response(new Uint8Array(64), {
+            status: 200,
+            headers: { 'content-type': 'image/png' },
+          });
+        }
+        return new Response(null, { status: 404 });
+      },
+    );
+    const slack = new SlackClient(config, logger, transport);
+
+    // Valid Slack file redirect sends bot token only to validated Slack file hosts.
+    const ok = await slack.downloadFile(
+      token,
+      'https://files.slack.com/files-pri/T1-F1/chart.png',
+      1024,
+      undefined,
+      'image/png',
+    );
+    expect(ok).toEqual({ ok: true, bytes: Buffer.from([1, 2, 3, 4]), contentType: 'image/png' });
+    expect(calls.every((entry) => entry.redirect === 'manual')).toBe(true);
+
+    // Workspace login redirect maps to missing_scope without forwarding bot token.
+    expect(
+      await slack.downloadFile(token, 'https://files.slack.com/files-pri/T1-F2/login.png', 1024),
+    ).toEqual({ ok: false, reason: 'missing_scope' });
+    expect(calls.some((entry) => entry.url.includes('acme.slack.com'))).toBe(false);
+
+    // External redirect is blocked without leaking bot token or URL in logs.
+    expect(
+      await slack.downloadFile(token, 'https://files.slack.com/files-pri/T1-F3/evil.png', 1024),
+    ).toEqual({ ok: false, reason: 'download_failed' });
+    expect(calls.some((entry) => entry.url.includes('attacker.example'))).toBe(false);
+    expect(warn).toHaveBeenCalledWith('slack_file_redirect_blocked');
+    expect(JSON.stringify(warn.mock.calls)).not.toContain(token);
+    expect(JSON.stringify(warn.mock.calls)).not.toContain('attacker.example');
+
+    // Non-Slack initial URL is refused before fetch.
+    expect(await slack.downloadFile(token, 'https://evil.example/a.png', 1024)).toEqual({
+      ok: false,
+      reason: 'download_failed',
+    });
+
+    // HTML login page returned with 200 maps to missing_scope.
+    expect(
+      await slack.downloadFile(
+        token,
+        'https://files.slack.com/files-pri/T1-F4/html-login.png',
+        1024,
+        undefined,
+        'image/png',
+      ),
+    ).toEqual({ ok: false, reason: 'missing_scope' });
+
+    // Streaming size cap aborts oversized files cleanly.
+    expect(
+      await slack.downloadFile(token, 'https://files.slack.com/files-pri/T1-F5/huge.png', 16),
+    ).toEqual({ ok: false, reason: 'too_large' });
+  });
 });

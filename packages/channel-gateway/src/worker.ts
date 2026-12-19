@@ -1,8 +1,10 @@
 import { randomBytes } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
-import { CHANNEL_PREVIEW_RENDERER } from 'librechat-data-provider';
+import { CHANNEL_INBOUND_MAX_FILE_BYTES, CHANNEL_PREVIEW_RENDERER } from 'librechat-data-provider';
 import type {
   ChannelDeliveryReceipt,
+  ChannelInboundFileRef,
+  ChannelInboundFileSkipReason,
   ChannelRunActivity,
   ChannelDeliveryPart,
   ChannelRunPreview,
@@ -46,9 +48,14 @@ const THREAD_TITLE_MAX_POINTS = 60;
 const MAX_PROACTIVE_APPROVAL_CARDS = 2000;
 class YieldRun extends Error {}
 
-/** Derives a concise dynamic Slack thread title from the user's first prompt. */
-export function deriveThreadTitle(input: string, fallback?: string): string | undefined {
-  const cleaned = input
+/** Derives a concise dynamic Slack thread title from the user's first prompt or attachment. */
+export function deriveThreadTitle(
+  input: string,
+  fallback?: string,
+  files?: readonly ChannelInboundFileRef[],
+): string | undefined {
+  const raw = input.trim() ? input : (files?.[0]?.filename ?? '');
+  const cleaned = raw
     .replace(/<[@!#][^>\s]+(?:\|[^>]*)?>/g, ' ')
     .replace(/[\p{Cc}\p{Cf}]+/gu, ' ')
     .replace(/\s+/g, ' ')
@@ -64,6 +71,35 @@ export function deriveThreadTitle(input: string, fallback?: string): string | un
   const prefix =
     boundary >= Math.floor(THREAD_TITLE_MAX_POINTS / 2) ? slice.slice(0, boundary) : slice;
   return `${prefix.trimEnd()}…`;
+}
+
+const SKIP_REASON_LABELS: Record<ChannelInboundFileSkipReason, string> = {
+  missing_scope: 'missing files:read permission (reconnect the Slack app)',
+  too_large: 'exceeds file size limit',
+  total_limit: 'exceeds per-message attachment limit',
+  unsupported_type: 'unsupported file type',
+  vision_disabled: 'vision is disabled for this agent',
+  files_disabled: 'file uploads are disabled for this agent',
+  document_unsupported: 'document input is unsupported by this model',
+  invalid_content: 'invalid or unreadable content',
+  download_failed: 'could not download from Slack',
+};
+
+function formatSkippedFilesNotice(run: ChannelRunView): string {
+  const parts: string[] = [];
+  for (const item of run.inboundFiles?.skipped ?? []) {
+    const cleanName = item.filename.replace(/[\p{Cc}\p{Cf}]+/gu, ' ').trim() || 'file';
+    parts.push(`${cleanName} (${SKIP_REASON_LABELS[item.reason]})`);
+  }
+  const unreadable = run.admission.unreadableFiles ?? 0;
+  if (unreadable > 0) {
+    parts.push(`${unreadable} external or unavailable Slack attachment(s) could not be read`);
+  }
+  const overflow = run.admission.overflowFiles ?? 0;
+  if (overflow > 0) {
+    parts.push(`${overflow} additional file(s) omitted beyond the per-message limit`);
+  }
+  return `Skipped Slack attachment(s): ${parts.join('; ')}.`;
 }
 
 export function terminalSnapshot(run: ChannelRunView): boolean {
@@ -418,7 +454,11 @@ export class ChannelWorker {
           const target = address(current);
           const title =
             current.sequence === 1
-              ? deriveThreadTitle(current.admission.input, bundle.agent.name)
+              ? deriveThreadTitle(
+                  current.admission.input,
+                  bundle.agent.name,
+                  current.admission.files,
+                )
               : undefined;
           try {
             await this.slack.setSessionStatus(
@@ -474,6 +514,13 @@ export class ChannelWorker {
     let grant: ResponseGrant | undefined;
     let settledUnstarted = false;
     if (!run.plan) {
+      if (
+        initial.state === 'queued' &&
+        !run.cancellationRequested &&
+        (run.admission.files?.length ?? 0) > 0
+      ) {
+        run = await this.stageInboundFiles(run, fence, bundle, signal, check);
+      }
       const threadContext = await this.hydrateThreadContext(initial, bundle, signal);
       const prepared = await this.client.prepare(
         fence,
@@ -1324,6 +1371,94 @@ export class ChannelWorker {
    * Subsequent turns in the same actor lane hydrate only intervening replies from other thread
    * participants so collaborative threads stay coherent without duplicating `previous_response_id`.
    */
+  /**
+   * Downloads and uploads inbound Slack attachments admitted on the asking user's triggering
+   * message after claim/authority verification, skipping already-staged files on retry.
+   */
+  private async stageInboundFiles(
+    run: ChannelRunView,
+    fence: ChannelRunFence,
+    bundle: ChannelBundle,
+    signal: AbortSignal,
+    check: () => void,
+  ): Promise<ChannelRunView> {
+    const files = run.admission.files;
+    if (run.state !== 'queued' || !files?.length) return run;
+    let current = run;
+    let stagedAny = false;
+    for (const ref of files) {
+      check();
+      if (current.cancellationRequested) return current;
+      const alreadyRecorded =
+        current.inboundFiles?.ingested.some((item) => item.externalFileId === ref.externalFileId) ||
+        current.inboundFiles?.skipped.some((item) => item.externalFileId === ref.externalFileId);
+      if (alreadyRecorded) continue;
+      stagedAny = true;
+      if (ref.bytes > CHANNEL_INBOUND_MAX_FILE_BYTES) {
+        const result = await this.client.skipInboundFile(
+          fence,
+          ref.externalFileId,
+          'too_large',
+          signal,
+        );
+        current = result.run;
+        continue;
+      }
+      const downloaded = await this.slack.downloadFile(
+        bundle.credentials.botToken,
+        ref.downloadUrl,
+        CHANNEL_INBOUND_MAX_FILE_BYTES,
+        signal,
+        ref.mediaType,
+      );
+      check();
+      if (!downloaded.ok) {
+        const result = await this.client.skipInboundFile(
+          fence,
+          ref.externalFileId,
+          downloaded.reason,
+          signal,
+        );
+        current = result.run;
+        continue;
+      }
+      const uploaded = await this.client.uploadInboundFile(
+        fence,
+        ref.externalFileId,
+        downloaded.bytes,
+        signal,
+      );
+      current = uploaded.run;
+    }
+    if (current.cancellationRequested) return current;
+    const willProceed =
+      current.admission.input.trim().length > 0 || (current.inboundFiles?.ingested.length ?? 0) > 0;
+    const hasNoticeableSkips =
+      (current.inboundFiles?.skipped.length ?? 0) > 0 ||
+      (current.admission.overflowFiles ?? 0) > 0 ||
+      (current.admission.unreadableFiles ?? 0) > 0;
+    if (stagedAny && willProceed && hasNoticeableSkips) {
+      try {
+        const target = address(current);
+        await this.slack.ephemeral(
+          bundle.credentials.botToken,
+          {
+            channel: target.channel,
+            user: current.admission.actor.externalUserId,
+            ...(current.admission.externalThreadKey !== current.admission.externalMessageKey
+              ? { thread_ts: target.thread_ts }
+              : {}),
+            text: formatSkippedFilesNotice(current),
+          },
+          signal,
+        );
+      } catch {
+        this.log.warn('slack_inbound_file_notice_failed');
+      }
+    }
+    return current;
+  }
+
   private async hydrateThreadContext(
     initial: ChannelRunView,
     bundle: ChannelBundle,

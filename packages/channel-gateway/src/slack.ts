@@ -8,6 +8,7 @@ import type { Block, KnownBlock, View } from '@slack/types';
 import type { WebAPICallResult } from '@slack/web-api';
 import type { GatewayConfig } from './config';
 import type { Logger } from './types';
+import { boundedBody } from './transport';
 
 export type SlackBlocks = (Block | KnownBlock)[];
 export type SlackView = View;
@@ -48,6 +49,9 @@ export interface SlackUserInfo {
 export type SlackUserInfoResult =
   | { ok: true; user: SlackUserInfo }
   | { ok: false; reason: 'missing_scope' | 'not_found' | 'unavailable' };
+export type SlackFileDownloadResult =
+  | { ok: true; bytes: Buffer; contentType: string }
+  | { ok: false; reason: 'missing_scope' | 'too_large' | 'download_failed' };
 interface SlackResult extends WebAPICallResult {
   channel?: unknown;
   ts?: unknown;
@@ -167,6 +171,57 @@ const mutedLogger = {
   setName() {},
   getLevel: () => LogLevel.ERROR,
 };
+
+const SLACK_FILE_DOWNLOAD_HOSTS = new Set(['files.slack.com', 'files-origin.slack.com']);
+const SLACK_FILE_DOWNLOAD_TIMEOUT_MS = 15_000;
+const SLACK_FILE_DOWNLOAD_MAX_REDIRECTS = 2;
+const SLACK_LOGIN_HTML_RE =
+  /<title>\s*Sign in\b|slack\.com\/signin|action="\/signin|name="signin"|redir=%2Ffiles/i;
+
+/** Inbound Slack files may only be fetched from Slack's private file hosts or the exact loopback fixture. */
+export function validSlackFileDownloadURL(raw: string, apiBase: string): boolean {
+  try {
+    const url = new URL(raw);
+    if (url.username || url.password || url.hash) return false;
+    const host = url.hostname.toLowerCase();
+    if (url.protocol === 'https:' && url.port === '' && SLACK_FILE_DOWNLOAD_HOSTS.has(host)) {
+      return true;
+    }
+    const base = new URL(apiBase);
+    const bare = host.replace(/^\[|\]$/g, '');
+    const loopback = isIP(bare) && (bare === '::1' || bare.startsWith('127.'));
+    return Boolean(
+      loopback && url.protocol === 'http:' && base.protocol === 'http:' && url.host === base.host,
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isSlackLoginRedirect(raw: string): boolean {
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== 'https:' || url.port !== '' || url.username || url.password) return false;
+    const host = url.hostname.toLowerCase();
+    return (
+      host === 'slack.com' || (host.endsWith('.slack.com') && !SLACK_FILE_DOWNLOAD_HOSTS.has(host))
+    );
+  } catch {
+    return false;
+  }
+}
+
+function looksLikeSlackLoginHtml(
+  contentType: string,
+  bytes: Buffer,
+  expectedMediaType?: string,
+): boolean {
+  const mime = contentType.split(';', 1)[0].trim().toLowerCase();
+  if (mime !== 'text/html' && mime !== 'application/xhtml+xml') return false;
+  if (expectedMediaType?.split(';', 1)[0].trim().toLowerCase() !== 'text/html') return true;
+  const sample = bytes.subarray(0, 4096).toString('utf8');
+  return SLACK_LOGIN_HTML_RE.test(sample);
+}
 
 /** Signed upload capabilities stay in memory; only Slack or exact loopback fixtures may receive bytes. */
 export function validSlackUploadURL(raw: string, apiBase: string): boolean {
@@ -974,6 +1029,92 @@ export class SlackClient {
     } catch {
       throw new SlackWriteError('unknown');
     }
+  }
+
+  /**
+   * Downloads a Slack private file using the bot token without leaking the token off Slack's
+   * file hosts. Follows at most 2 validated Slack file redirects and detects missing files:read
+   * login redirects/HTML pages cleanly.
+   */
+  async downloadFile(
+    token: string,
+    url: string,
+    maxBytes: number,
+    signal?: AbortSignal,
+    expectedMediaType?: string,
+  ): Promise<SlackFileDownloadResult> {
+    if (!validSlackFileDownloadURL(url, this.config.SLACK_API_BASE_URL) || maxBytes <= 0) {
+      return { ok: false, reason: 'download_failed' };
+    }
+    const timeoutMs = Math.max(SLACK_FILE_DOWNLOAD_TIMEOUT_MS, this.config.API_CALL_TIMEOUT_MS);
+    const deadline = AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(signal ? [signal] : [])]);
+    let current = url;
+    for (let hop = 0; hop <= SLACK_FILE_DOWNLOAD_MAX_REDIRECTS; hop++) {
+      let response: Response;
+      try {
+        response = await this.transport(current, {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${token}` },
+          redirect: 'manual',
+          signal: deadline,
+        });
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        return { ok: false, reason: 'download_failed' };
+      }
+      if (response.status >= 300 && response.status < 400) {
+        const location = response.headers.get('location');
+        await response.body?.cancel().catch(() => {});
+        if (!location) return { ok: false, reason: 'download_failed' };
+        let nextUrl: string;
+        try {
+          nextUrl = new URL(location, current).toString();
+        } catch {
+          return { ok: false, reason: 'download_failed' };
+        }
+        if (validSlackFileDownloadURL(nextUrl, this.config.SLACK_API_BASE_URL)) {
+          current = nextUrl;
+          continue;
+        }
+        if (isSlackLoginRedirect(nextUrl)) {
+          return { ok: false, reason: 'missing_scope' };
+        }
+        this.logger?.warn('slack_file_redirect_blocked');
+        return { ok: false, reason: 'download_failed' };
+      }
+      if (response.status === 401 || response.status === 403) {
+        await response.body?.cancel().catch(() => {});
+        return { ok: false, reason: 'missing_scope' };
+      }
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => {});
+        return { ok: false, reason: 'download_failed' };
+      }
+      const contentLengthHeader = response.headers.get('content-length');
+      if (contentLengthHeader != null) {
+        const declared = Number(contentLengthHeader);
+        if (Number.isFinite(declared) && declared > maxBytes) {
+          await response.body?.cancel().catch(() => {});
+          return { ok: false, reason: 'too_large' };
+        }
+      }
+      let bytes: Buffer;
+      try {
+        bytes = await boundedBody(response, maxBytes);
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        if (error instanceof Error && error.message === 'Remote response exceeds size limit') {
+          return { ok: false, reason: 'too_large' };
+        }
+        return { ok: false, reason: 'download_failed' };
+      }
+      const contentType = response.headers.get('content-type') ?? '';
+      if (looksLikeSlackLoginHtml(contentType, bytes, expectedMediaType)) {
+        return { ok: false, reason: 'missing_scope' };
+      }
+      return { ok: true, bytes, contentType };
+    }
+    return { ok: false, reason: 'download_failed' };
   }
 
   async completeArtifact(
