@@ -8,6 +8,11 @@ export { MCPServerNameMigrationError, backfillMCPServerNormalizedNames } from '.
 export { backfillSearchTokens, warnOnMissingSearchTokens } from './searchTokens';
 export type { SearchTokenBackfillResult } from './searchTokens';
 export {
+  LEGACY_SLACK_ACTIVE_APP_INDEX,
+  migrateSlackWorkspaceAppIndex,
+} from './slackWorkspaceIndexes';
+export type { SlackWorkspaceAppIndexMigrationResult } from './slackWorkspaceIndexes';
+export {
   backfillAgentFavoriteCounts,
   warnOnUnbackfilledAgentFavoriteCounts,
 } from './agentFavorites';

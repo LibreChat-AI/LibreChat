@@ -2,13 +2,17 @@ import type { ChannelReplyMapping } from 'librechat-data-provider';
 import type { createIndexesWithRetry } from '~/utils/retry';
 import type { SlackRouteRecord } from '~/models/slackRoute';
 import {
+  SLACK_APP_OWNER_PARTITION,
+  createSlackWorkspaceModel,
+  createSlackInstallGenerationModel,
+} from '~/models/slackWorkspace';
+import {
   createChannelReplyModel,
   createChannelFeedbackEventModel,
   createChannelFeedbackModel,
 } from '~/models/channelFeedback';
 import { isChannelScopeClosed, retireAgentChannel } from './channelScope';
 import { createChannelIdentityModel } from '~/models/channelIdentity';
-import { createSlackWorkspaceModel } from '~/models/slackWorkspace';
 import { createAgentApiKeyModel } from '~/models/agentApiKey';
 import { createSlackRouteModel } from '~/models/slackRoute';
 import { createAgentChannelModel } from '~/models/channel';
@@ -28,6 +32,7 @@ export const lateModels = (
   createSlackRouteModel(mongoose),
   createAgentApiKeyModel(mongoose),
   createSlackWorkspaceModel(mongoose),
+  createSlackInstallGenerationModel(mongoose),
   createChannelReplyModel(mongoose),
   createChannelFeedbackEventModel(mongoose),
   createChannelFeedbackModel(mongoose),
@@ -70,13 +75,25 @@ export async function eraseLateConnections(
   const channels = createAgentChannelModel(mongoose);
   const identities = createChannelIdentityModel(mongoose);
   const keys = createAgentApiKeyModel(mongoose);
+  const workspaces = createSlackWorkspaceModel(mongoose);
+  const generations = createSlackInstallGenerationModel(mongoose);
   const late = { unchecked: true };
-  const [created, linked, routed, issued, managed] = await Promise.all([
+  const now = new Date();
+  const [created, linked, routed, issued, managed, owners] = await Promise.all([
     channels.find(late).limit(limit).read('primary').lean(),
     identities.find(late).limit(limit).read('primary').lean(),
     createSlackRouteModel(mongoose).find(late).limit(limit).read('primary').lean(),
     keys.find(late).limit(limit).read('primary').lean(),
-    createSlackWorkspaceModel(mongoose).find(late).limit(limit).read('primary').lean(),
+    workspaces.find(late).limit(limit).read('primary').lean(),
+    generations
+      .find({
+        partition: SLACK_APP_OWNER_PARTITION,
+        unchecked: true,
+        $or: [{ claimExpiresAt: { $exists: false } }, { claimExpiresAt: { $lte: now } }],
+      })
+      .limit(limit)
+      .read('primary')
+      .lean(),
   ]);
   for (const { _id, tenantId, channelId, createdBy } of created) {
     const [abandoned, closed] = await Promise.all([
@@ -104,7 +121,19 @@ export async function eraseLateConnections(
     else await keys.updateOne({ _id }, checked);
   }
   for (const { _id } of managed) await settleBotManagers(mongoose, _id);
-  return [created, linked, routed, issued, managed].some((rows) => rows.length === limit);
+  for (const { _id, appId, ownerTenant, revision } of owners) {
+    const tenantFilter = !ownerTenant || ownerTenant === '_' ? null : ownerTenant;
+    const active = await workspaces
+      .exists({ appId, tenantId: tenantFilter, status: 'active' })
+      .read('primary');
+    if (active)
+      await generations.updateOne(
+        { _id, revision },
+        { $unset: { unchecked: 1, claimExpiresAt: 1 } },
+      );
+    else await generations.deleteOne({ _id, revision, unchecked: true });
+  }
+  return [created, linked, routed, issued, managed, owners].some((rows) => rows.length === limit);
 }
 
 /** The same for feedback, which also takes over a deadline that it missed. */
