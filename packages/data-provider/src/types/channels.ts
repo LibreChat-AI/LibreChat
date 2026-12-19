@@ -12,6 +12,7 @@ export const SLACK_CHANNEL_BOT_SCOPES = [
   'commands',
   'reactions:read',
   'reactions:write',
+  'files:read',
   'files:write',
   'im:write',
   'im:history',
