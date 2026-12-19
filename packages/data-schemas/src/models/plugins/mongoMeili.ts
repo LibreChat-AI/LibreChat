@@ -166,6 +166,10 @@ const retryDetachedMeiliWrite = async (
       return;
     } catch (error) {
       lastError = error;
+      if (error instanceof MeiliSearchTimeOutError) {
+        // The task is already queued in Meili; resubmitting would enqueue duplicate tasks.
+        throw error;
+      }
       if (attempt + 1 < meiliWriteMaxAttempts) {
         logger.warn(`${context} Retrying detached Meili write`, error);
         await new Promise((resolve) =>
