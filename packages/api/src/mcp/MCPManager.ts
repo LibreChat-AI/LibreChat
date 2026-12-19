@@ -2088,6 +2088,7 @@ Please follow these instructions when using tools from the respective MCP server
                 oboUpstreamTokenProvider,
                 oboIdentityContext,
                 forceRefresh,
+                { mcpServer: serverName, scopes: oboConfig.scopes },
               ),
               options?.signal,
             );

@@ -795,6 +795,7 @@ export class MCPConnectionFactory {
         this.upstreamTokenProvider,
         this.oboIdentityContext,
         forceRefresh,
+        { mcpServer: this.serverName, scopes: oboConfig.scopes },
       ),
       this.signal,
     );

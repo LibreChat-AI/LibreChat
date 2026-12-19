@@ -4506,6 +4506,7 @@ describe('MCPManager', () => {
         mockUpstreamTokenProvider,
         undefined,
         false,
+        { mcpServer: serverName, scopes: serverConfig.obo?.scopes },
       );
       expect(appConnections.get).not.toHaveBeenCalled();
       expect(getUserConnectionSpy).toHaveBeenCalled();
@@ -4588,6 +4589,7 @@ describe('MCPManager', () => {
         expect.any(Function),
         undefined,
         false,
+        { mcpServer: serverName, scopes: serverConfig.obo?.scopes },
       );
     });
 
@@ -4897,6 +4899,7 @@ describe('MCPManager', () => {
         mockUpstreamTokenProvider,
         undefined,
         true,
+        { mcpServer: serverName, scopes: serverConfig.obo?.scopes },
       );
       expect(rejectingConnection.setRequestHeaders as jest.Mock).toHaveBeenLastCalledWith(
         expect.objectContaining({ Authorization: 'Bearer reminted-obo-token' }),
