@@ -1440,8 +1440,11 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
           return;
         }
       }
-      if (result.snapshot.status === 'completed' && run.snapshot?.status !== 'completed')
-        await deps.stampProvenance?.(run);
+      /* A cancelled reply that left text also opens the conversation, and the lane continues from
+       * it, so the next turn is no longer the root and could not stamp the mark. */
+      const { status, text } = result.snapshot;
+      const answered = status === 'completed' || (status === 'cancelled' && Boolean(text));
+      if (answered && run.snapshot?.status !== status) await deps.stampProvenance?.(run);
       run = await deps.storage.saveSnapshot(
         channel.tenantId ?? '_',
         fence,
