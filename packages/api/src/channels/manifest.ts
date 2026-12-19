@@ -71,6 +71,7 @@ export function buildSlackChannelManifest(input: {
           ...(!socket ? { url: `${gateway}/slack/commands/${binding}` } : {}),
         },
       ],
+      shortcuts: SLACK_MESSAGE_SHORTCUTS.map((item) => ({ ...item })),
     },
     oauth_config: {
       scopes: {
@@ -92,6 +93,21 @@ export function buildSlackChannelManifest(input: {
     },
   };
 }
+
+const SLACK_MESSAGE_SHORTCUTS: NonNullable<SlackChannelManifest['features']['shortcuts']> = [
+  {
+    name: 'Ask LibreChat',
+    type: 'message',
+    callback_id: 'librechat_ask',
+    description: 'Ask your LibreChat agent about this message',
+  },
+  {
+    name: 'Summarize thread',
+    type: 'message',
+    callback_id: 'librechat_summarize_thread',
+    description: 'Summarize this Slack thread with your LibreChat agent',
+  },
+];
 
 function httpsBaseUrl(value: string, label: string): string {
   const url = new URL(value);
@@ -169,6 +185,7 @@ export function buildSlackWorkspaceManifest(input: {
         messages_tab_read_only_enabled: false,
       },
       ...(slashCommands ? { slash_commands: slashCommands } : {}),
+      ...(webhooks ? { shortcuts: SLACK_MESSAGE_SHORTCUTS.map((item) => ({ ...item })) } : {}),
     },
     oauth_config: {
       redirect_urls: [redirectUri],
