@@ -168,7 +168,7 @@ export function buildSecurityHeaderOptions(
  * keeps the handle for popups the shell opens, while cross-origin windows that open the shell
  * still get no handle to it. Empty when the baseline value already applies.
  */
-export function shellOpenerHeaders(env: NodeJS.ProcessEnv = process.env): Record<string, string> {
+export function shellOpenerHeaders(env: NodeJS.ProcessEnv): Record<string, string> {
   const policy = buildSecurityHeaderOptions(env)?.crossOriginOpenerPolicy;
   if (!policy || policy.policy !== 'same-origin') {
     return {};

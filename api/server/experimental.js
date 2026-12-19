@@ -692,7 +692,7 @@ if (cluster.isMaster) {
 
     const cspPolicy = createCspPolicy();
     const shellCache = shellCacheHeaders(cspPolicy != null);
-    const shellOpener = shellOpenerHeaders();
+    const shellOpener = shellOpenerHeaders(process.env);
 
     const sendIndexHtml = (req, res) => {
       res.set(shellCache);
