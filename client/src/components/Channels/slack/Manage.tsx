@@ -36,9 +36,16 @@ function previous(view: View): View {
   return view.id ? { kind: 'workspace', id: view.id } : { kind: 'add' };
 }
 
-/** Whether a workspace needs an administrator: disconnected, or short of a permission. */
-export function needsAttention(workspace: SlackWorkspace): boolean {
-  return workspace.status === 'disconnected' || Boolean(workspace.missingScopes?.length);
+/** The row notice: a disconnected workspace or one short of a permission needs an administrator,
+ *  and without the installation config no workspace can run, so it reads as unavailable. */
+export function notice(
+  workspace: SlackWorkspace,
+  configured: boolean,
+): 'com_ui_slack_needs_attention' | 'com_ui_slack_unavailable' | undefined {
+  if (workspace.status === 'disconnected') return 'com_ui_slack_needs_attention';
+  if (!configured) return 'com_ui_slack_unavailable';
+  if (workspace.missingScopes?.length) return 'com_ui_slack_needs_attention';
+  return undefined;
 }
 
 function Mark() {
@@ -219,7 +226,7 @@ export default function Manage({
                       );
                       const app = shared ? workspace.appName || workspace.appId : undefined;
                       const manageable = first.canManage || workspace.canManageBot === true;
-                      const attention = first.configured && needsAttention(workspace);
+                      const attention = notice(workspace, first.configured);
                       return (
                         <li
                           key={workspace.workspaceId}
@@ -234,13 +241,13 @@ export default function Manage({
                             {app && <p className="text-text-secondary truncate text-xs">{app}</p>}
                             {attention && (
                               <p className="text-text-secondary truncate text-xs sm:hidden">
-                                {localize('com_ui_slack_needs_attention')}
+                                {localize(attention)}
                               </p>
                             )}
                           </div>
                           {attention && (
                             <Chip tone="warning" className="hidden sm:inline-flex">
-                              {localize('com_ui_slack_needs_attention')}
+                              {localize(attention)}
                             </Chip>
                           )}
                           {manageable && (

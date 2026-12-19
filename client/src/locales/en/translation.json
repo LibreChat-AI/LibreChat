@@ -5833,6 +5833,7 @@
   "com_ui_disconnect": "Disconnect",
   "com_ui_slack_add_workspace": "Add workspace",
   "com_ui_slack_needs_attention": "Needs attention",
+  "com_ui_slack_unavailable": "Unavailable",
   "com_ui_slack_copy_url": "Copy URL",
   "com_ui_slack_status": "Status",
   "com_ui_slack_status_gateway": "Gateway",

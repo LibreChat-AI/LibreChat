@@ -209,6 +209,26 @@ test('a workspace short of a scope needs attention and asks for a reconnect', as
   expect(await screen.findByText('com_ui_slack_workspaces_reinstall')).toBeInTheDocument();
 });
 
+test('without the installation config a workspace reads as unavailable, and a disconnected one still needs attention', async () => {
+  const gone = {
+    ...workspace,
+    workspaceId: 'workspace-2',
+    teamName: 'Gone',
+    status: 'disconnected' as const,
+  };
+  response = { configured: false, canManage: true, workspaces: [workspace, gone] };
+  await page(false);
+  await userEvent
+    .setup()
+    .click(await screen.findByRole('button', { name: /com_ui_manage|com_ui_slack_setup/ }));
+  const list = await screen.findByRole('list', { name: 'com_ui_slack_workspaces_list' });
+  const [active, disconnected] = within(list).getAllByRole('listitem');
+  expect(within(active).getAllByText('com_ui_slack_unavailable').length).toBeGreaterThan(0);
+  expect(within(disconnected).getAllByText('com_ui_slack_needs_attention').length).toBeGreaterThan(
+    0,
+  );
+});
+
 test('the workspace view stays open while its test DM is still sending', async () => {
   const user = userEvent.setup();
   let finish: () => void = () => {};
