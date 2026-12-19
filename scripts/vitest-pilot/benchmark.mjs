@@ -41,8 +41,8 @@ console.log({
   pilotLock: lock(resolve(pilot, 'package-lock.json')),
 });
 
-function run(runner, output, cache, phase) {
-  const report = resolve(output, `${runner}-${phase}.json`);
+function run(runner, cache, phase) {
+  const report = `${cache}-${phase}.json`;
   const env = {
     ...process.env,
     CI: 'true',
@@ -123,7 +123,7 @@ try {
     for (const runner of order) {
       const cache = resolve(output, `${sample}-${runner}`);
       for (const phase of ['cold', 'warm']) {
-        const { seconds, passed, failed, keys: cases } = run(runner, output, cache, phase);
+        const { seconds, passed, failed, keys: cases } = run(runner, cache, phase);
         keys[runner] ??= cases;
         assert.deepEqual(cases, keys[runner], `Case mismatch in ${runner} ${phase} run`);
         const row = {
