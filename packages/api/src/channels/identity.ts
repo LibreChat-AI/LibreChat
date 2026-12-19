@@ -690,6 +690,7 @@ export function createChannelIdentityService(deps: ChannelIdentityDependencies) 
     async resolve(
       identity: ChannelExternalIdentity,
       expectedRevision?: string,
+      options?: { slide?: boolean },
     ): Promise<ChannelIdentityResult<ChannelLink>> {
       if (!identity.appId) return failure('forbidden');
       const currentTime = now();
@@ -713,7 +714,11 @@ export function createChannelIdentityService(deps: ChannelIdentityDependencies) 
       if (expectedRevision && record.revision !== expectedRevision) return failure('changed');
       if (record.expiresAtMs <= currentTime) return failure('expired');
       if (!(await permittedForIdentity(identity, record.userId))) return failure('forbidden');
-      const slid = await slideExpiry(record, currentTime);
+      // Only direct user-initiated Slack activity slides expiration; background checks stay read-only.
+      const slid =
+        options?.slide === true
+          ? await slideExpiry(record, currentTime)
+          : { expiresAtMs: record.expiresAtMs, lastUsedAtMs: record.lastUsedAtMs };
       return {
         ok: true,
         value: {

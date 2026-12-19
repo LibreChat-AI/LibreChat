@@ -74,6 +74,7 @@ export interface ChannelAuthority {
   resolvePrincipal(
     channel: AgentChannelRecord,
     actor: ChannelRunAdmission['actor'],
+    options?: { slide?: boolean },
   ): Promise<ChannelRunPrincipal | null>;
   /**
    * Resolves a Slack user's live-eligible LibreChat identity across a shared workspace.
@@ -180,6 +181,8 @@ export function createChannelAuthority(deps: ChannelAuthorityDependencies): Chan
     },
     isWorkspaceUserEligible: async (tenantId, userId) =>
       Boolean(await resolveEligibleUser(tenantId, userId)),
+    // First-prompt auto-replay requires explicit in-Slack confirmation ("Confirm & run request")
+    // and intentionally ships with fixed constants rather than a new librechat.yaml switch.
     replayPendingPrompt: deps.runStorage
       ? async (prompt, linkedPrincipal) => {
           const channel = await deps.channels.getAgentChannelMetadata(prompt.channelId);
@@ -232,9 +235,14 @@ export function createChannelAuthority(deps: ChannelAuthorityDependencies): Chan
   async function resolvePrincipal(
     channel: AgentChannelRecord,
     actor: ChannelRunAdmission['actor'],
+    options?: { slide?: boolean },
   ): Promise<ChannelRunPrincipal | null> {
     if (channel.type !== 'slack' || !channelActorMatchesChannel(channel, actor)) return null;
-    const linked = await identity.resolve(channelExternalIdentity(channel, actor.externalUserId));
+    const linked = await identity.resolve(
+      channelExternalIdentity(channel, actor.externalUserId),
+      undefined,
+      options,
+    );
     if (!linked.ok) return null;
     return {
       userId: linked.value.userId,
