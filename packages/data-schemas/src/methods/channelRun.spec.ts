@@ -2,8 +2,8 @@ import mongoose from 'mongoose';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import type { ChannelRunSummary } from 'librechat-data-provider';
 import type { ChannelRunRecord } from '~/models/channelRun';
+import { createChannelRunStorage, buildChannelResponseInput } from './channelRun';
 import { tenantStorage, runAsSystem } from '~/config/tenantContext';
-import { createChannelRunStorage } from './channelRun';
 import { createAgentChannelMethods } from './channel';
 import { waitForPause } from './test-helpers';
 import { createUserMethods } from './user';
@@ -747,17 +747,24 @@ it('refuses a channel event whose account is erased while it inserts', () =>
   }));
 
 async function bindTestResponse(run: ChannelRunRecord, responseId = 'response') {
+  const latest = (await storage.read(run.tenantId, run.channelId, run.runId)) ?? run;
+  const previous =
+    latest.execution?.parentMessageId &&
+    latest.execution.parentMessageId !== '00000000-0000-0000-0000-000000000000'
+      ? latest.execution.parentMessageId
+      : undefined;
   await mongoose.models.StoredResponse.create({
-    tenantId: run.tenantId === '_' ? undefined : run.tenantId,
-    sourceKeyId: (await storage.read(run.tenantId, run.channelId, run.runId))?.execution?.apiKeyId,
-    userId: run.principal.userId,
+    tenantId: latest.tenantId === '_' ? undefined : latest.tenantId,
+    sourceKeyId: latest.execution?.apiKeyId,
+    userId: latest.principal.userId,
     responseId,
-    requestKey: `channel:${run.runId}`,
+    requestKey: `channel:${latest.runId}`,
     fingerprint: 'request',
-    agentId: run.agentId,
+    agentId: latest.agentId,
     requestJSON: JSON.stringify({
-      model: run.agentId,
-      input: run.admission.input,
+      model: latest.agentId,
+      input: buildChannelResponseInput(latest),
+      ...(previous ? { previous_response_id: previous } : {}),
       background: true,
       store: true,
     }),
@@ -766,7 +773,7 @@ async function bindTestResponse(run: ChannelRunRecord, responseId = 'response') 
     status: 'queued',
     revision: 0,
   });
-  return storage.bindResponse(run.tenantId, fence(run), responseId, 102);
+  return storage.bindResponse(latest.tenantId, fence(latest), responseId, 102);
 }
 
 it('renews the same fence idempotently without shortening a lease on reordered heartbeats', () =>
@@ -1639,4 +1646,112 @@ it('returns one canonical conversation across racing preparation retries in the 
     expect(new Set(attempts.map((run) => run.execution!.requestId))).toEqual(
       new Set([claimed.runId]),
     );
+  }));
+
+it('pins and clears lastViewedChannelId across DM turns without repeating unchanged cues', () =>
+  scope(async () => {
+    const dm = (eventId: string) => ({
+      ...event(eventId),
+      admission: {
+        ...event(eventId).admission,
+        externalChannelId: 'D1',
+        externalThreadKey: 'D1:1',
+        externalMessageKey: `D1:${eventId}`,
+      },
+    });
+    const runTurn = async (eventId: string, now: number, viewedChannelId?: string | null) => {
+      const responseId = `resp-${eventId}`;
+      await storage.admit(dm(eventId), now);
+      const claimed = (await storage.claim(tenantId, 'channel', 'worker', now + 1, 1000))!;
+      const prepared = await storage.prepareExecution(
+        tenantId,
+        fence(claimed),
+        now + 2,
+        viewedChannelId !== undefined ? { viewedChannelId } : undefined,
+      );
+      await bindTestResponse(prepared, responseId);
+      await storage.saveSnapshot(
+        tenantId,
+        fence(claimed),
+        { status: 'completed', text: 'ok', responseId, elapsedMs: 1 },
+        now + 3,
+      );
+      const plan = {
+        revision: 'v1',
+        rendererVersion: 'test',
+        parts: [
+          {
+            operationId: `op-${eventId}`,
+            kind: 'message' as const,
+            required: true,
+            text: 'ok',
+          },
+        ],
+      };
+      await storage.savePlan(tenantId, fence(claimed), plan, now + 4);
+      await storage.beginDelivery(tenantId, fence(claimed), `op-${eventId}`, now + 5);
+      await storage.settleDelivery(
+        tenantId,
+        fence(claimed),
+        {
+          operationId: `op-${eventId}`,
+          outcome: 'confirmed',
+          attempts: 1,
+          externalMessageKey: `D1:bot-${eventId}`,
+        },
+        now + 6,
+      );
+      await storage.commitDelivery(tenantId, fence(claimed), now + 7);
+      return prepared;
+    };
+
+    const first = await runTurn('t1', 100, 'C100');
+    expect(first.execution?.viewedChannelId).toBe('C100');
+
+    const unchangedTurn = await runTurn('t2', 200, 'C100');
+    expect(unchangedTurn.execution?.viewedChannelId).toBeUndefined();
+
+    const cleared = await runTurn('t3', 300, null);
+    expect(cleared.execution?.viewedChannelId).toBeNull();
+    const lane = await mongoose.models.ChannelLane.findOne({
+      tenantId,
+      laneId: cleared.laneId,
+    }).lean();
+    expect(lane?.lastViewedChannelId).toBeUndefined();
+
+    const stillCleared = await runTurn('t4', 400, null);
+    expect(stillCleared.execution?.viewedChannelId).toBeUndefined();
+
+    // Binding rejects a stored response whose input drops the pinned thread context.
+    await storage.admit(dm('t5'), 500);
+    const claimed5 = (await storage.claim(tenantId, 'channel', 'worker', 501, 1000))!;
+    const prepared5 = await storage.prepareExecution(tenantId, fence(claimed5), 502, {
+      threadContext: '<slack_thread_context>\n[Alice]: Check logs\n</slack_thread_context>',
+    });
+    await mongoose.models.StoredResponse.create({
+      tenantId,
+      userId: prepared5.principal.userId,
+      responseId: 'resp-raw-mismatch',
+      requestKey: `channel:${prepared5.runId}`,
+      fingerprint: 'request',
+      agentId: prepared5.agentId,
+      requestJSON: JSON.stringify({
+        model: prepared5.agentId,
+        input: prepared5.admission.input,
+        previous_response_id: prepared5.execution?.parentMessageId,
+        background: true,
+        store: true,
+      }),
+      conversationId: 'bound-conversation',
+      parentMessageId: 'bound-parent',
+      status: 'queued',
+      revision: 0,
+    });
+    await expect(
+      storage.bindResponse(tenantId, fence(claimed5), 'resp-raw-mismatch', 503),
+    ).rejects.toMatchObject({ code: 'invalid_transition' });
+    await mongoose.models.StoredResponse.deleteOne({ responseId: 'resp-raw-mismatch' });
+    await expect(bindTestResponse(prepared5, 'resp-hydrated-ok')).resolves.toMatchObject({
+      execution: { responseId: 'resp-hydrated-ok' },
+    });
   }));

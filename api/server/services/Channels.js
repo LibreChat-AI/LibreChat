@@ -88,10 +88,12 @@ const summary = createChannelSummaryService({
     getMessages: db.getMessages,
   }),
 });
+const assistantContext = createSlackAssistantContextStorage(mongoose);
 const runs = createChannelRunHandlers({
   interactive: { readInteractiveReview, submitInteractiveReview },
   responseCredential: responseCredentials.provision,
   artifacts,
+  assistantContext,
   storage,
   guard: handlers.service,
   publicBaseUrl: process.env.DOMAIN_CLIENT || 'http://localhost:3080',
@@ -103,7 +105,7 @@ const runs = createChannelRunHandlers({
 });
 const assistant = createSlackAssistantHandlers({
   guard: handlers.service,
-  context: createSlackAssistantContextStorage(mongoose),
+  context: assistantContext,
   resolvePrincipal: authority.resolvePrincipal,
   getAgent: (id) => db.getAgent({ id }),
 });

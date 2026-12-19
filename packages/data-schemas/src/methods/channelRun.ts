@@ -31,6 +31,7 @@ import {
   hasPermanentDeliveryFailure,
   leaseDeadline,
   ChannelRunConflict,
+  buildChannelResponseInput,
 } from './channelProtocol';
 import { hasChannelAuthority, initializeChannelScope, isChannelScopeClosed } from './channelScope';
 import { eraseLateConnections, eraseLateFeedback, lateModels } from './channelLate';
@@ -44,7 +45,13 @@ import { getTenantId } from '~/config/tenantContext';
 export type { ChannelRunRecord, ChannelLaneRecord } from '~/models/channelRun';
 
 export type { ChannelLaneScope, ChannelRunEnrollment } from './channelProtocol';
-export { ChannelRunConflict } from './channelProtocol';
+export { ChannelRunConflict, buildChannelResponseInput } from './channelProtocol';
+
+export interface ChannelExecutionContext {
+  threadContext?: string;
+  /** `string` when viewing a channel, `null` when cleared/absent, `undefined` when not inspected. */
+  viewedChannelId?: string | null;
+}
 
 export interface ChannelRunStorage {
   listPendingMetadata(
@@ -91,6 +98,7 @@ export interface ChannelRunStorage {
     tenantId: string,
     fence: ChannelRunFence,
     now: number,
+    context?: ChannelExecutionContext,
   ): Promise<ChannelRunRecord>;
   bindResponse(
     tenantId: string,
@@ -247,6 +255,24 @@ function unchanged(run: ChannelRunRecord, fields: readonly (typeof decided)[numb
       })),
     },
   };
+}
+
+const MAX_LANE_DELIVERED_KEYS = 20;
+
+/** Confirmed Slack message keys posted by this run in its channel, excluded from the next turn's intervening context. */
+function deliveredLaneMessageKeys(run: ChannelRunRecord): string[] {
+  const prefix = `${run.admission.externalChannelId}:`;
+  const keys = new Set<string>();
+  if (run.preview?.outcome === 'confirmed' && run.preview.externalMessageKey?.startsWith(prefix)) {
+    keys.add(run.preview.externalMessageKey);
+  }
+  for (const receipt of run.receipts) {
+    if (receipt.outcome === 'confirmed' && receipt.externalMessageKey?.startsWith(prefix)) {
+      keys.add(receipt.externalMessageKey);
+      if (keys.size >= MAX_LANE_DELIVERED_KEYS) break;
+    }
+  }
+  return [...keys];
 }
 
 function authorityLost(run: ChannelRunRecord): Partial<ChannelRunRecord> {
@@ -493,9 +519,10 @@ export function createChannelRunStorage(
       run.execution.parentMessageId === '00000000-0000-0000-0000-000000000000'
         ? undefined
         : run.execution.parentMessageId;
+    const expectedInput = buildChannelResponseInput(run);
     if (
       request.model !== run.agentId ||
-      request.input !== run.admission.input ||
+      request.input !== expectedInput ||
       (run.execution.responseId == null && request.previous_response_id !== previous) ||
       request.background !== true ||
       request.store === false
@@ -699,6 +726,10 @@ export function createChannelRunStorage(
         .read('primary')
         .lean();
       const holders = new Map<string, string | null>();
+      const laneCursors = new Map<
+        string,
+        { lastExternalMessageKey?: string; lastDeliveredMessageKeys?: string[] }
+      >();
       /** The run that the lane names, '' for a free lane and null for a lane that is gone. */
       const holder = async (laneId: string): Promise<string | null> => {
         const known = holders.get(laneId);
@@ -711,6 +742,10 @@ export function createChannelRunStorage(
           runId = '';
         }
         holders.set(laneId, runId);
+        laneCursors.set(laneId, {
+          lastExternalMessageKey: lane?.lastExternalMessageKey,
+          lastDeliveredMessageKeys: lane?.lastDeliveredMessageKeys,
+        });
         return runId;
       };
       /** A started run finishes first, also when a message with a lower number arrives late.
@@ -776,9 +811,23 @@ export function createChannelRunStorage(
             { returnDocument: 'after' },
           )
           .lean();
-        if (claimed) return claimed;
+        if (claimed) {
+          const laneCursor = claimed.state === 'queued' ? laneCursors.get(laneId) : undefined;
+          const previousExternalMessageKey = laneCursor?.lastExternalMessageKey;
+          const previousDeliveredMessageKeys = laneCursor?.lastDeliveredMessageKeys?.length
+            ? laneCursor.lastDeliveredMessageKeys
+            : undefined;
+          return previousExternalMessageKey || previousDeliveredMessageKeys
+            ? {
+                ...claimed,
+                ...(previousExternalMessageKey ? { previousExternalMessageKey } : {}),
+                ...(previousDeliveredMessageKeys ? { previousDeliveredMessageKeys } : {}),
+              }
+            : claimed;
+        }
         // Another worker has the run, or it ended after the list was read.
         holders.delete(laneId);
+        laneCursors.delete(laneId);
         if (!(await isActive(tenantId, runId))) await releaseLane(tenantId, laneId, runId);
       }
       return null;
@@ -814,7 +863,7 @@ export function createChannelRunStorage(
     async read(tenantId, channelId, runId) {
       return runs().findOne({ tenantId, channelId, runId }).lean();
     },
-    async prepareExecution(tenantId, fence, now) {
+    async prepareExecution(tenantId, fence, now, context) {
       return mutate(tenantId, fence, now, async (run) => {
         if (run.execution) return {};
         if (run.state !== 'queued') throw new ChannelRunConflict('invalid_transition');
@@ -823,12 +872,26 @@ export function createChannelRunStorage(
           .read('primary')
           .lean();
         if (!lane) throw new ChannelRunConflict('stale_fence');
+        let viewedChannelId: string | null | undefined;
+        if (context?.viewedChannelId === null) {
+          if (lane.lastViewedChannelId) {
+            viewedChannelId = null;
+          }
+        } else if (
+          context?.viewedChannelId &&
+          context.viewedChannelId !== run.admission.externalChannelId &&
+          context.viewedChannelId !== lane.lastViewedChannelId
+        ) {
+          viewedChannelId = context.viewedChannelId;
+        }
         return {
           state: 'executing',
           execution: {
             requestId: run.runId,
             conversationId: lane.conversationId ?? randomUUID(),
             parentMessageId: lane.responseId ?? '00000000-0000-0000-0000-000000000000',
+            ...(context?.threadContext ? { threadContext: context.threadContext } : {}),
+            ...(viewedChannelId !== undefined ? { viewedChannelId } : {}),
           },
         };
       });
@@ -1211,15 +1274,24 @@ export function createChannelRunStorage(
         const { laneId, runId, execution } = run;
         const state = deliveryDisposition(run, CHANNEL_DELIVERY_PARTS_HARD_MAX);
         const moves = state === 'delivered' || (state === 'cancelled' && (await leftReply(run)));
+        const lastExternalMessageKey = run.admission.externalMessageKey;
+        const lastDeliveredMessageKeys = deliveredLaneMessageKeys(run);
         const cursor = {
           conversationId: execution?.conversationId,
           responseId: execution?.responseId,
+          lastExternalMessageKey,
+          lastDeliveredMessageKeys,
+          ...(execution?.viewedChannelId ? { lastViewedChannelId: execution.viewedChannelId } : {}),
         };
+        const unset: Record<string, 1> = { activeRunId: 1 };
+        if (moves && execution?.viewedChannelId === null) {
+          unset.lastViewedChannelId = 1;
+        }
         // The lane first: until the run has ended it still holds back its successors, and after
         // the lease expires it is claimed and committed again. Its receipts are all settled.
         const released = await lanes().updateOne(
           { tenantId, laneId, activeRunId: runId },
-          { $unset: { activeRunId: 1 }, ...(moves ? { $set: cursor } : {}) },
+          { $unset: unset, ...(moves ? { $set: cursor } : {}) },
         );
         if (
           released.matchedCount !== 1 &&

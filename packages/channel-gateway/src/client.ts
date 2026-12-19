@@ -212,7 +212,12 @@ export class ChannelClient extends ServiceClient {
       !run.admission.externalThreadKey.startsWith(run.admission.externalChannelId + ':') ||
       !validId(run.admission.actor?.teamId) ||
       !validId(run.admission.actor?.appId) ||
-      !validId(run.admission.actor?.externalUserId)
+      !validId(run.admission.actor?.externalUserId) ||
+      (run.previousExternalMessageKey !== undefined && !validId(run.previousExternalMessageKey)) ||
+      (run.previousDeliveredMessageKeys !== undefined &&
+        (!Array.isArray(run.previousDeliveredMessageKeys) ||
+          run.previousDeliveredMessageKeys.length > 20 ||
+          !run.previousDeliveredMessageKeys.every((key) => validId(key))))
     )
       throw new Error('Channel run identity changed');
   }
@@ -284,10 +289,17 @@ export class ChannelClient extends ServiceClient {
   yield(fence: ChannelRunFence, signal?: AbortSignal): Promise<null> {
     return this.runs(`/${encodeURIComponent(fence.runId)}/yield`, { fence }, signal, null);
   }
-  async prepare(fence: ChannelRunFence, signal?: AbortSignal): Promise<ResponsePreparation> {
+  async prepare(
+    fence: ChannelRunFence,
+    signal?: AbortSignal,
+    options?: { threadContext?: string },
+  ): Promise<ResponsePreparation> {
     const result = await this.runs<ResponsePreparation>(
       `/${encodeURIComponent(fence.runId)}/response/prepare`,
-      { fence },
+      {
+        fence,
+        ...(options?.threadContext ? { threadContext: options.threadContext } : {}),
+      },
       signal,
     );
     if (!result || typeof result !== 'object') throw new Error('Invalid Response preparation');
