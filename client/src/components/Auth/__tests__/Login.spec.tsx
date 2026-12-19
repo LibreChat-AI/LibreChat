@@ -273,6 +273,20 @@ describe('OAuth rejection redirects', () => {
     expect(window.location.search).not.toContain('redirect=');
   });
 
+  test.each(['auth_failed', 'auth_rate_limited', 'auth_banned'])(
+    'shows the %s toast once when auto-redirect is disabled and ends without either param',
+    async (code) => {
+      enterAt(`?redirect=false&error=${code}&redirect_to=%2Fc%2Fabc`);
+
+      setup();
+
+      await waitFor(() => expect(window.location.search).toBe('?redirect_to=%2Fc%2Fabc'));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(mockShowToast).toHaveBeenCalledTimes(1);
+      expect(window.location.search).toBe('?redirect_to=%2Fc%2Fabc');
+    },
+  );
+
   test.each(['toString', 'constructor', 'unmapped_code'])(
     'ignores the unmapped error code %s',
     async (code) => {
