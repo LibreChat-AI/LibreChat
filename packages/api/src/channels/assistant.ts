@@ -85,6 +85,7 @@ export interface SlackAssistantDependencies {
   resolvePrincipal: (
     channel: AgentChannelRecord,
     actor: ChannelRunAdmission['actor'],
+    options?: { slide?: boolean },
   ) => Promise<ChannelRunPrincipal | null>;
   getAgent: (agentId: string) => Promise<{
     id: string;
@@ -112,7 +113,7 @@ export function createSlackAssistantHandlers(deps: SlackAssistantDependencies): 
       return;
     }
     // Enforce live per-user ACLs before storing thread context or disclosing agent starters.
-    const principal = await deps.resolvePrincipal(channel, actor);
+    const principal = await deps.resolvePrincipal(channel, actor, { slide: true });
     if (!principal) {
       res.json({ authorized: false } satisfies SlackAssistantThreadResult);
       return;

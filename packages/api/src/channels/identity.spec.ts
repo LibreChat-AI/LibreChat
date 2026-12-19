@@ -768,9 +768,13 @@ it(
     expect(resolvedB.linkId).toBe(confirmed.linkId);
     expect(resolvedB.revision).toBe(confirmed.revision);
 
-    // Sliding expiration extends expiresAtMs without changing revision after threshold elapses.
+    // Background/read-only resolution never extends expiry; explicit activity-driven resolution slides it.
     clock += 200_000;
-    const slid = value(await service.resolve(channelB, confirmed.revision));
+    const readOnly = value(await service.resolve(channelB, confirmed.revision));
+    expect(readOnly.revision).toBe(confirmed.revision);
+    expect(readOnly.expiresAtMs).toBe(confirmed.expiresAtMs);
+
+    const slid = value(await service.resolve(channelB, confirmed.revision, { slide: true }));
     expect(slid.revision).toBe(confirmed.revision);
     expect(slid.expiresAtMs).toBe(clock + dependencies.linkLifetimeMs);
 
