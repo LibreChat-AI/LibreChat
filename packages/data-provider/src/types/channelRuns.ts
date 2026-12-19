@@ -211,8 +211,10 @@ export interface ChannelRunView {
   live?: ChannelRunLive;
   /** Terminal tool-step outcomes from the final response; never stored with the run. */
   tasks?: ChannelRunLiveTask[];
-  /** Latest Slack message key already processed in this actor's lane, for intervening-reply hydration. */
+  /** Latest Slack input message key already consumed in this actor's lane, for intervening-reply hydration. */
   previousExternalMessageKey?: string;
+  /** Slack message keys delivered by the previous turn in this actor's lane, excluded from intervening context. */
+  previousDeliveredMessageKeys?: string[];
 }
 
 /** What an agent is doing while it works; never what it thinks or raw tool arguments. */

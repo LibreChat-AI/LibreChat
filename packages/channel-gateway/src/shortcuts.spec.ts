@@ -8,7 +8,7 @@ import {
   buildAskShortcutModal,
   parseAskShortcutMetadata,
 } from './shortcuts';
-import { fetchThreadMessages, formatThreadTranscript } from './threadContext';
+import { fallbackSpeakerLabel, fetchThreadMessages, formatThreadTranscript } from './threadContext';
 import { loadConfig, resolveGatewayConfig } from './config';
 import { SlackClient, SlackWriteError } from './slack';
 import { GatewayApp, interactionSchema } from './app';
@@ -71,20 +71,22 @@ describe('Slack thread context reader (Part 2 seam)', () => {
       'xoxb-tok',
       { channel: 'C1', threadTs: '1.001', limit: 3 },
     );
+    const speaker1 = fallbackSpeakerLabel('C1', '1.001', 'U1');
+    const speaker2 = fallbackSpeakerLabel('C1', '1.001', 'U2');
     expect(seenCursors).toEqual([undefined, 'cursor-2']);
     expect(ok).toEqual({
       ok: true,
       truncated: true,
       messages: [
-        { ts: '1.001', author: 'Speaker 1', text: 'First message' },
+        { ts: '1.001', author: speaker1, text: 'First message' },
         { ts: '1.002', author: 'App (bot)', text: 'Second reply' },
-        { ts: '1.003', author: 'Speaker 2', text: 'Third reply' },
+        { ts: '1.003', author: speaker2, text: 'Third reply' },
       ],
     });
     if (ok.ok) {
       const transcript = formatThreadTranscript(ok.messages, ok.truncated);
       expect(transcript).toContain('<slack_thread_context>');
-      expect(transcript).toContain('[Speaker 1]: First message');
+      expect(transcript).toContain(`[${speaker1}]: First message`);
       expect(transcript).not.toContain('U1');
       expect(transcript).toContain('truncated');
     }
@@ -103,7 +105,7 @@ describe('Slack thread context reader (Part 2 seam)', () => {
     expect(partialTruncated).toEqual({
       ok: true,
       truncated: true,
-      messages: [{ ts: '1.001', author: 'Speaker 1', text: 'Only page returned' }],
+      messages: [{ ts: '1.001', author: speaker1, text: 'Only page returned' }],
     });
 
     // Later-page failure (e.g. rate limit on page 2) preserves already-collected replies as truncated
@@ -128,7 +130,7 @@ describe('Slack thread context reader (Part 2 seam)', () => {
     expect(partialAfterRateLimit).toEqual({
       ok: true,
       truncated: true,
-      messages: [{ ts: '1.001', author: 'Speaker 1', text: 'First page preserved' }],
+      messages: [{ ts: '1.001', author: speaker1, text: 'First page preserved' }],
     });
 
     const missing = await fetchThreadMessages(

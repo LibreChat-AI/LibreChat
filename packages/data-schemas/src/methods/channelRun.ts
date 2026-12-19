@@ -260,39 +260,22 @@ function unchanged(run: ChannelRunRecord, fields: readonly (typeof decided)[numb
   };
 }
 
-const SLACK_MESSAGE_TS_RE = /^(\d{1,10})\.(\d{1,6})$/;
+const MAX_LANE_DELIVERED_KEYS = 20;
 
-function slackKeyTimestamp(channelId: string, key?: string): [number, number] | null {
-  if (!key || !key.startsWith(`${channelId}:`)) return null;
-  const match = SLACK_MESSAGE_TS_RE.exec(key.slice(channelId.length + 1));
-  if (!match) return null;
-  return [Number(match[1]), Number(match[2].padEnd(6, '0'))];
-}
-
-function isNewerTimestamp(a: [number, number], b: [number, number] | null): boolean {
-  if (!b) return true;
-  return a[0] !== b[0] ? a[0] > b[0] : a[1] > b[1];
-}
-
-/** Picks the newest Slack message key in the run's channel covered by this completed turn. */
-function latestLaneMessageKey(run: ChannelRunRecord): string | undefined {
-  const channelId = run.admission.externalChannelId;
-  const candidates: Array<string | undefined> = [run.admission.externalMessageKey];
-  if (run.preview?.outcome === 'confirmed') candidates.push(run.preview.externalMessageKey);
-  for (const receipt of run.receipts) {
-    if (receipt.outcome === 'confirmed' && receipt.externalMessageKey)
-      candidates.push(receipt.externalMessageKey);
+/** Confirmed Slack message keys posted by this run in its channel, excluded from the next turn's intervening context. */
+function deliveredLaneMessageKeys(run: ChannelRunRecord): string[] {
+  const prefix = `${run.admission.externalChannelId}:`;
+  const keys = new Set<string>();
+  if (run.preview?.outcome === 'confirmed' && run.preview.externalMessageKey?.startsWith(prefix)) {
+    keys.add(run.preview.externalMessageKey);
   }
-  let best: string | undefined;
-  let bestTs: [number, number] | null = null;
-  for (const candidate of candidates) {
-    const ts = slackKeyTimestamp(channelId, candidate);
-    if (ts && isNewerTimestamp(ts, bestTs)) {
-      bestTs = ts;
-      best = candidate;
+  for (const receipt of run.receipts) {
+    if (receipt.outcome === 'confirmed' && receipt.externalMessageKey?.startsWith(prefix)) {
+      keys.add(receipt.externalMessageKey);
+      if (keys.size >= MAX_LANE_DELIVERED_KEYS) break;
     }
   }
-  return best ?? run.admission.externalMessageKey;
+  return [...keys];
 }
 
 function authorityLost(run: ChannelRunRecord): Partial<ChannelRunRecord> {
@@ -747,7 +730,10 @@ export function createChannelRunStorage(
         .read('primary')
         .lean();
       const holders = new Map<string, string | null>();
-      const laneLastMessages = new Map<string, string | undefined>();
+      const laneCursors = new Map<
+        string,
+        { lastExternalMessageKey?: string; lastDeliveredMessageKeys?: string[] }
+      >();
       /** The run that the lane names, '' for a free lane and null for a lane that is gone. */
       const holder = async (laneId: string): Promise<string | null> => {
         const known = holders.get(laneId);
@@ -760,7 +746,10 @@ export function createChannelRunStorage(
           runId = '';
         }
         holders.set(laneId, runId);
-        laneLastMessages.set(laneId, lane?.lastExternalMessageKey);
+        laneCursors.set(laneId, {
+          lastExternalMessageKey: lane?.lastExternalMessageKey,
+          lastDeliveredMessageKeys: lane?.lastDeliveredMessageKeys,
+        });
         return runId;
       };
       /** A started run finishes first, also when a message with a lower number arrives late.
@@ -827,13 +816,22 @@ export function createChannelRunStorage(
           )
           .lean();
         if (claimed) {
-          const previousExternalMessageKey =
-            claimed.state === 'queued' ? laneLastMessages.get(laneId) : undefined;
-          return previousExternalMessageKey ? { ...claimed, previousExternalMessageKey } : claimed;
+          const laneCursor = claimed.state === 'queued' ? laneCursors.get(laneId) : undefined;
+          const previousExternalMessageKey = laneCursor?.lastExternalMessageKey;
+          const previousDeliveredMessageKeys = laneCursor?.lastDeliveredMessageKeys?.length
+            ? laneCursor.lastDeliveredMessageKeys
+            : undefined;
+          return previousExternalMessageKey || previousDeliveredMessageKeys
+            ? {
+                ...claimed,
+                ...(previousExternalMessageKey ? { previousExternalMessageKey } : {}),
+                ...(previousDeliveredMessageKeys ? { previousDeliveredMessageKeys } : {}),
+              }
+            : claimed;
         }
         // Another worker has the run, or it ended after the list was read.
         holders.delete(laneId);
-        laneLastMessages.delete(laneId);
+        laneCursors.delete(laneId);
         if (!(await isActive(tenantId, runId))) await releaseLane(tenantId, laneId, runId);
       }
       return null;
@@ -1277,11 +1275,13 @@ export function createChannelRunStorage(
         const { laneId, runId, execution } = run;
         const state = deliveryDisposition(run, CHANNEL_DELIVERY_PARTS_HARD_MAX);
         const moves = state === 'delivered' || (state === 'cancelled' && (await leftReply(run)));
-        const lastExternalMessageKey = latestLaneMessageKey(run);
+        const lastExternalMessageKey = run.admission.externalMessageKey;
+        const lastDeliveredMessageKeys = deliveredLaneMessageKeys(run);
         const cursor = {
           conversationId: execution?.conversationId,
           responseId: execution?.responseId,
-          ...(lastExternalMessageKey ? { lastExternalMessageKey } : {}),
+          lastExternalMessageKey,
+          lastDeliveredMessageKeys,
           ...(execution?.viewedChannelId ? { lastViewedChannelId: execution.viewedChannelId } : {}),
         };
         // The lane first: until the run has ended it still holds back its successors, and after

@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { CHANNEL_THREAD_CONTEXT_MAX_CHARS } from 'librechat-data-provider';
 import type { SlackClient, SlackThreadRepliesPage, SlackThreadReply } from './slack';
 import { SlackWriteError } from './slack';
@@ -6,7 +7,7 @@ const DEFAULT_MAX_MESSAGES = 30;
 const DEFAULT_MAX_MESSAGE_CHARS = 2000;
 const DEFAULT_MAX_TOTAL_CHARS = 12_000;
 const MAX_THREAD_PAGES = 5;
-const MAX_COLLECTED_RAW_MESSAGES = 150;
+const RECENT_PAGE_LIMIT = 200;
 const MAX_SPEAKER_LOOKUPS = 15;
 const SPEAKER_LOOKUP_CONCURRENCY = 4;
 const MAX_SPEAKER_NAME_POINTS = 64;
@@ -123,10 +124,24 @@ function formatMessageBody(msg: SlackThreadReply): string {
 }
 
 /**
+ * Deterministic thread-scoped fallback label when `users:read` is unavailable or fails.
+ * Keyed by `(channel, threadTs, userId)` so follow-up turns in the same thread keep identical
+ * speaker identities without exposing raw Slack user IDs.
+ */
+export function fallbackSpeakerLabel(channel: string, threadTs: string, userId: string): string {
+  const hash = createHash('sha256')
+    .update(`${channel}:${threadTs}:${userId}`)
+    .digest()
+    .readUInt32BE(0);
+  return `Speaker ${(hash % 9000) + 1000}`;
+}
+
+/**
  * Reusable Slack thread reader via `conversations.replies`.
  * Shared seam for both the "Summarize thread" shortcut and automatic `@Bot` thread-context
  * hydration: paginates bounded replies, resolves human display names (with deterministic
- * `Speaker N` fallback when `users:read` is unavailable), and degrades gracefully on scope errors.
+ * thread-stable `Speaker N` fallback when `users:read` is unavailable), and degrades gracefully
+ * on scope errors.
  */
 export async function fetchThreadMessages(
   slack: ThreadContextSlackClient,
@@ -140,6 +155,8 @@ export async function fetchThreadMessages(
     afterTs?: string;
     /** Exclude this exact Slack timestamp (e.g. the triggering message itself). */
     excludeTs?: string;
+    /** Exclude additional Slack timestamps (e.g. this lane's own previously delivered bot replies). */
+    excludeTsList?: readonly string[];
     botUserId?: string;
     botName?: string;
     requesterUserId?: string;
@@ -156,25 +173,38 @@ export async function fetchThreadMessages(
   );
   const maxTotalChars = Math.max(500, Math.trunc(input.maxTotalChars ?? DEFAULT_MAX_TOTAL_CHARS));
   const afterTsUs = parseSlackTsUs(input.afterTs);
-  const stopAt =
-    afterTsUs != null
-      ? Math.min(Math.max(limit * 3, limit + 5), MAX_COLLECTED_RAW_MESSAGES)
-      : limit + (input.excludeTs ? 1 : 0);
+  const preferRecent = Boolean(input.excludeTs || input.afterTs);
+  const excluded = new Set<string>();
+  if (input.excludeTs) excluded.add(input.excludeTs);
+  for (const ts of input.excludeTsList ?? []) {
+    if (ts) excluded.add(ts);
+  }
+  const keepMessage = (msg: SlackThreadReply): boolean => {
+    if (excluded.has(msg.ts)) return false;
+    if (afterTsUs != null) {
+      const msgTsUs = parseSlackTsUs(msg.ts);
+      if (msgTsUs != null && msgTsUs <= afterTsUs) return false;
+    }
+    return true;
+  };
   try {
-    const collected: SlackThreadReply[] = [];
+    let rootMsg: SlackThreadReply | undefined;
+    const tail: SlackThreadReply[] = [];
     const seenTs = new Set<string>();
+    let totalKept = 0;
     let cursor: string | undefined;
     let hasMore = false;
     for (let pageIndex = 0; pageIndex < MAX_THREAD_PAGES; pageIndex++) {
-      const remaining = stopAt - collected.length;
-      if (remaining <= 0) {
+      if (!preferRecent && totalKept >= limit) {
         hasMore = true;
         break;
       }
-      // Request one extra message so truncation is detected even if has_more is omitted.
-      // For automatic `@Bot` thread hydration (`excludeTs`), request up to 100 in one page so
-      // long threads keep the root + latest replies in a single Slack API call.
-      const pageLimit = input.excludeTs && afterTsUs == null ? 100 : Math.min(remaining + 1, 100);
+      // Request one extra message on prefix reads so truncation is detected even if has_more is omitted.
+      // For recent-window hydration, fetch larger bounded pages up to MAX_THREAD_PAGES so threads
+      // over 100 messages reach the replies immediately preceding the mention.
+      const pageLimit = preferRecent
+        ? RECENT_PAGE_LIMIT
+        : Math.min(Math.max(1, limit - totalKept) + 1, 100);
       let page: SlackThreadRepliesPage;
       try {
         page = await slack.listThreadReplies(
@@ -190,7 +220,7 @@ export async function fetchThreadMessages(
           signal,
         );
       } catch (error) {
-        if (collected.length > 0 && !signal?.aborted) {
+        if (totalKept > 0 && !signal?.aborted) {
           hasMore = true;
           break;
         }
@@ -199,48 +229,46 @@ export async function fetchThreadMessages(
       for (const msg of page.messages) {
         if (seenTs.has(msg.ts)) continue;
         seenTs.add(msg.ts);
-        collected.push(msg);
+        if (!keepMessage(msg)) continue;
+        totalKept++;
+        if (!afterTsUs && !rootMsg && msg.ts === input.threadTs) {
+          rootMsg = msg;
+        }
+        if (preferRecent) {
+          tail.push(msg);
+          if (tail.length > limit) tail.shift();
+        } else if (tail.length < limit) {
+          tail.push(msg);
+        }
       }
       hasMore = page.hasMore;
-      if (collected.length >= stopAt) break;
+      if (!preferRecent && totalKept >= limit) break;
       if (!page.hasMore || !page.nextCursor) break;
       if (page.nextCursor === cursor) break;
       cursor = page.nextCursor;
     }
 
-    const filtered = collected.filter((msg) => {
-      if (input.excludeTs && msg.ts === input.excludeTs) return false;
-      if (afterTsUs != null) {
-        const msgTsUs = parseSlackTsUs(msg.ts);
-        if (msgTsUs != null && msgTsUs <= afterTsUs) return false;
-      }
-      return true;
-    });
-
-    let truncated = filtered.length > limit || hasMore;
+    let truncated = totalKept > limit || hasMore;
     let bounded: SlackThreadReply[];
-    if (filtered.length <= limit) {
-      bounded = filtered;
-    } else if (!afterTsUs && filtered[0]?.ts === input.threadTs && limit > 1) {
+    if (totalKept <= limit) {
+      bounded = tail;
+    } else if (
+      preferRecent &&
+      !afterTsUs &&
+      rootMsg &&
+      limit > 1 &&
+      !tail.some((msg) => msg.ts === rootMsg!.ts)
+    ) {
       // Preserve the thread root alongside the most recent replies when a long thread is clipped.
-      bounded = [filtered[0], ...filtered.slice(-(limit - 1))];
+      bounded = [rootMsg, ...tail.slice(-(limit - 1))];
     } else {
-      bounded = filtered.slice(-limit);
+      bounded = tail.slice(-limit);
     }
 
     const uniqueUserIds = collectOrderedUserIds(bounded, input.botUserId);
     const resolvedNames = await resolveSpeakerDisplayNames(slack, token, uniqueUserIds, signal);
-    const pseudonyms = new Map<string, string>();
-    const labelForUser = (userId: string): string => {
-      const resolved = resolvedNames.get(userId);
-      if (resolved) return resolved;
-      let label = pseudonyms.get(userId);
-      if (!label) {
-        label = `Speaker ${pseudonyms.size + 1}`;
-        pseudonyms.set(userId, label);
-      }
-      return label;
-    };
+    const labelForUser = (userId: string): string =>
+      resolvedNames.get(userId) ?? fallbackSpeakerLabel(input.channel, input.threadTs, userId);
     const botLabel = sanitizeSpeakerLabel(input.botName ?? '') || 'Assistant';
     const replaceMentions = (raw: string): string =>
       raw.replace(USER_MENTION_RE, (_match, mentionedId: string) => {
