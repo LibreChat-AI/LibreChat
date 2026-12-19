@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { ChannelRunConflict } from '@librechat/data-schemas';
+import { ChannelRunConflict, buildChannelResponseInput } from '@librechat/data-schemas';
 import {
   slackRunActorSchema,
   sameChannelRunActor,
@@ -279,25 +279,6 @@ export function channelRunView(run: ChannelRunRecord): ChannelRunView {
       ? { previousDeliveredMessageKeys: run.previousDeliveredMessageKeys }
       : {}),
   };
-}
-
-/** Deterministic prompt assembly from pinned run context and the user's admitted message. */
-function buildChannelResponseInput(run: ChannelRunRecord): string {
-  const prefixes: string[] = [];
-  if (run.execution?.viewedChannelId) {
-    prefixes.push(
-      `[Slack Assistant context: the user currently has Slack channel ${run.execution.viewedChannelId} open beside this thread. Channel messages are not attached automatically.]`,
-    );
-  } else if (run.execution?.viewedChannelId === null) {
-    prefixes.push(
-      '[Slack Assistant context: the user is no longer viewing a Slack channel beside this thread.]',
-    );
-  }
-  if (run.execution?.threadContext) {
-    prefixes.push(run.execution.threadContext);
-  }
-  if (!prefixes.length) return run.admission.input;
-  return `${prefixes.join('\n\n')}\n\n${run.admission.input}`;
 }
 
 export type ChannelRunHandlers = Record<

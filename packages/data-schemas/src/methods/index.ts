@@ -113,7 +113,11 @@ export {
 } from './channelFeedback';
 export type { ChannelFeedbackStorage, ChannelFeedbackReplySource } from './channelFeedback';
 export type { ChannelFeedbackEventRecord, ChannelFeedbackLedger } from '~/models/channelFeedback';
-export { createChannelRunStorage, ChannelRunConflict } from './channelRun';
+export {
+  createChannelRunStorage,
+  ChannelRunConflict,
+  buildChannelResponseInput,
+} from './channelRun';
 export { createChannelSummaryStorage, CHANNEL_SUMMARY_MAX_PRIOR_ROWS } from './channelSummary';
 export type {
   ChannelSummaryStorage,

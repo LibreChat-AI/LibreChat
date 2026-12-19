@@ -31,6 +31,7 @@ import {
   hasPermanentDeliveryFailure,
   leaseDeadline,
   ChannelRunConflict,
+  buildChannelResponseInput,
 } from './channelProtocol';
 import { hasChannelAuthority, initializeChannelScope, isChannelScopeClosed } from './channelScope';
 import { eraseLateConnections, eraseLateFeedback, lateModels } from './channelLate';
@@ -44,7 +45,7 @@ import { getTenantId } from '~/config/tenantContext';
 export type { ChannelRunRecord, ChannelLaneRecord } from '~/models/channelRun';
 
 export type { ChannelLaneScope, ChannelRunEnrollment } from './channelProtocol';
-export { ChannelRunConflict } from './channelProtocol';
+export { ChannelRunConflict, buildChannelResponseInput } from './channelProtocol';
 
 export interface ChannelExecutionContext {
   threadContext?: string;
@@ -525,9 +526,10 @@ export function createChannelRunStorage(
       run.execution.parentMessageId === '00000000-0000-0000-0000-000000000000'
         ? undefined
         : run.execution.parentMessageId;
+    const expectedInput = buildChannelResponseInput(run);
     if (
       request.model !== run.agentId ||
-      request.input !== run.admission.input ||
+      request.input !== expectedInput ||
       (run.execution.responseId == null && request.previous_response_id !== previous) ||
       request.background !== true ||
       request.store === false
