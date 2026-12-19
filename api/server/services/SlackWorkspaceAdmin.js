@@ -2,6 +2,7 @@ const mongoose = require('mongoose');
 const {
   createSlackWorkspaceAdminHandlers,
   createSlackChannelNamer,
+  createSlackPermalinker,
   createSlackWorkspaceSettingsReader,
   createSlackWorkspaceAdminGuard,
   createProxyAwareFetch,
@@ -46,4 +47,5 @@ const handlers = createSlackWorkspaceAdminHandlers({
 module.exports = {
   ...handlers,
   channelName: createSlackChannelNamer({ storage, readSettings, fetch }),
+  permalink: createSlackPermalinker({ storage, readSettings, fetch }),
 };

@@ -89,6 +89,7 @@ const slackChannel = z.object({
   channel: slackChannelSchema.optional(),
 });
 const slackResult = z.object({ ok: z.boolean(), error: z.string().optional() });
+const slackPermalink = z.object({ ok: z.boolean(), permalink: z.string().optional() });
 
 /** Whether a channel gateway is checking in, shared by every server through the cache. */
 export interface SlackGatewayPulse {
@@ -210,6 +211,30 @@ export function createSlackChannelNamer(deps: {
     );
     const channel = result.success && result.data.ok ? result.data.channel : undefined;
     return channel && !channel.is_im && !channel.is_mpim ? channel.name : undefined;
+  };
+}
+
+/**
+ * A thread's permalink through `chat.getPermalink`, the documented way to link a message: Slack's
+ * `app_redirect` and `slack://` links open a channel but take no message timestamp.
+ */
+export function createSlackPermalinker(deps: {
+  storage: Pick<SlackWorkspaceStorage, 'read'>;
+  readSettings: ReturnType<typeof createSlackWorkspaceSettingsReader>;
+  fetch: SlackWorkspaceFetch;
+}): (workspaceId: string, channelId: string, ts: string) => Promise<string | undefined> {
+  return async (workspaceId, channelId, ts) => {
+    const record = await deps.storage.read(workspaceId);
+    if (record?.status !== 'active') return undefined;
+    const { app } = await deps.readSettings(record.appId);
+    if (!app) return undefined;
+    const result = slackPermalink.safeParse(
+      await callSlack(deps.fetch, record, app, 'chat.getPermalink', {
+        channel: channelId,
+        message_ts: ts,
+      }),
+    );
+    return result.success && result.data.ok ? result.data.permalink : undefined;
   };
 }
 

@@ -37,7 +37,7 @@ const backgroundSignIn = require('./BackgroundSignIn');
 const readSlackProfile = require('./SlackProfile');
 const db = require('~/models');
 const { storage, authority, responseCredentials, policy } = require('./ChannelAuthority');
-const { channelName } = require('./SlackWorkspaceAdmin');
+const { channelName, permalink } = require('./SlackWorkspaceAdmin');
 const {
   readBackgroundResponse,
   cancelBackgroundResponse,
@@ -123,6 +123,7 @@ const runs = createChannelRunHandlers({
   stampProvenance: createChannelProvenance({
     stamp: db.stampConvoChannel,
     channelName,
+    permalink,
     logError: (metadata) => logger.warn('[Channels] Slack mark failed', metadata),
   }),
 });

@@ -170,6 +170,7 @@ const convoSchema: Schema<IConversation> = new Schema(
         channelId: { type: String, required: true },
         threadTs: String,
         name: String,
+        url: String,
       },
       _id: false,
       default: undefined,

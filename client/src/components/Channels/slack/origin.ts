@@ -1,3 +1,4 @@
+import { isSlackPermalink } from 'librechat-data-provider';
 import type { TConversationChannel } from 'librechat-data-provider';
 import type { useLocalize } from '~/hooks';
 
@@ -11,8 +12,9 @@ export function slackOriginLabel(
     : localize('com_ui_slack');
 }
 
-/** Opens the channel in the Slack app when installed, else in the browser. */
+/** Opens the thread through its permalink, else the channel, in the Slack app when installed. */
 export function slackOriginUrl(channel: TConversationChannel): string {
+  if (isSlackPermalink(channel.url)) return channel.url;
   const url = new URL('https://slack.com/app_redirect');
   url.searchParams.set('team', channel.teamId);
   url.searchParams.set('channel', channel.channelId);

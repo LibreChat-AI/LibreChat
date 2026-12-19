@@ -1,3 +1,4 @@
+import { isSlackPermalink } from 'librechat-data-provider';
 import type { TConversationChannel } from 'librechat-data-provider';
 import type { ChannelRunRecord } from '@librechat/data-schemas';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -10,6 +11,8 @@ export interface ChannelProvenanceDependencies {
   stamp: (user: string, conversationId: string, channel: TConversationChannel) => Promise<boolean>;
   /** The channel's name for the mark; none for a DM or when Slack refuses. */
   channelName?: (workspaceId: string, channelId: string) => Promise<string | undefined>;
+  /** The thread's Slack permalink, so Open in Slack lands on the thread; none when Slack refuses. */
+  permalink?: (workspaceId: string, channelId: string, ts: string) => Promise<string | undefined>;
   logError: (metadata: ReturnType<typeof getSafeErrorMetadata>) => void;
 }
 
@@ -25,17 +28,24 @@ export function createChannelProvenance(
     if (!execution?.conversationId || execution.parentMessageId !== ROOT_PARENT) return;
     const { externalChannelId: channelId, externalThreadKey, actor } = run.admission;
     const thread = THREAD_KEY.exec(externalThreadKey);
+    const threadTs = thread?.[1] === channelId ? thread[2] : undefined;
+    const { workspaceId } = run;
     try {
-      let name: string | undefined;
-      if (run.workspaceId && deps.channelName) {
-        name = await deps.channelName(run.workspaceId, channelId).catch(() => undefined);
-      }
+      const [name, url] = await Promise.all([
+        workspaceId && deps.channelName
+          ? deps.channelName(workspaceId, channelId).catch(() => undefined)
+          : undefined,
+        workspaceId && threadTs && deps.permalink
+          ? deps.permalink(workspaceId, channelId, threadTs).catch(() => undefined)
+          : undefined,
+      ]);
       await deps.stamp(run.principal.userId, execution.conversationId, {
         provider: 'slack',
         teamId: actor.teamId,
         channelId,
-        ...(thread?.[1] === channelId && { threadTs: thread[2] }),
+        ...(threadTs && { threadTs }),
         ...(name && { name }),
+        ...(isSlackPermalink(url) && { url }),
       });
     } catch (error) {
       deps.logError(getSafeErrorMetadata(error));

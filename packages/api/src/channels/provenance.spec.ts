@@ -50,4 +50,24 @@ describe('createChannelProvenance', () => {
       { provider: 'slack', teamId: 'T1', channelId: 'C123', threadTs: '1700000000.000100' },
     ]);
   });
+
+  it('links the mark to the thread permalink and drops a link that is not Slack', async () => {
+    const stamped: TConversationChannel[] = [];
+    const mark = (url: string) =>
+      createChannelProvenance({
+        stamp: async (_user, _id, channel) => {
+          stamped.push(channel);
+          return true;
+        },
+        permalink: async (_workspace, _channel, ts) => `${url}?thread_ts=${ts}`,
+        logError: () => undefined,
+      })(run(ROOT));
+    await mark('https://acme.slack.com/archives/C123/p1700000000000100');
+    await mark('https://evil.example/archives/C123/p1700000000000100');
+
+    expect(stamped.map((channel) => channel.url)).toEqual([
+      'https://acme.slack.com/archives/C123/p1700000000000100?thread_ts=1700000000.000100',
+      undefined,
+    ]);
+  });
 });

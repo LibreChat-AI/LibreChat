@@ -1405,6 +1405,8 @@ export const conversationChannelSchema = z.object({
   channelId: z.string(),
   threadTs: z.string().optional(),
   name: z.string().optional(),
+  /** The thread's Slack permalink, from `chat.getPermalink`; opens the thread, not just the channel. */
+  url: z.string().optional(),
 });
 
 export type TConversationChannel = z.infer<typeof conversationChannelSchema>;
