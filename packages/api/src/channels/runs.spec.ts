@@ -728,7 +728,9 @@ describe('inbound Slack file routes and prepareResponse assembly', () => {
     const config = channelConfigSchema.parse({ enabled: true });
     const handlers = createChannelRunHandlers({
       storage,
-      guard: (handler) => (req, res) => void handler(req, res, channel, config),
+      guard: (handler) => (req, res, next) => {
+        Promise.resolve(handler(req, res, channel, config)).catch(next);
+      },
       resolvePrincipal: async () => principal,
       advance: async () => {
         throw new Error('unused');
@@ -923,5 +925,65 @@ describe('inbound Slack file routes and prepareResponse assembly', () => {
       expect.any(Number),
     );
     expect(cleanup).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves an uploaded file on ambiguous write errors unless re-read rules out persistence', async () => {
+    const file = {
+      externalFileId: 'F01',
+      filename: 'chart.png',
+      mediaType: 'image/png',
+      bytes: 4,
+      kind: 'image' as const,
+      fileId: 'lc-ambiguous-1',
+    };
+    const headers = {
+      'Content-Type': 'application/octet-stream',
+      'X-Channel-Fence-Owner': 'worker-1',
+      'X-Channel-Fence-Epoch': '2',
+      'X-Channel-External-File-Id': 'F01',
+    };
+
+    // Committed despite lost acknowledgement: re-read finds the file referenced, so keep it.
+    const cleanupCommitted = jest.fn(async () => undefined);
+    const setupCommitted = setupInbound();
+    setupCommitted.ingest.mockResolvedValue({
+      status: 'ingested',
+      file,
+      cleanup: cleanupCommitted,
+    });
+    (setupCommitted.storage.recordInboundFile as jest.Mock).mockRejectedValueOnce(
+      new Error('write concern timeout'),
+    );
+    const initialRun = await setupCommitted.storage.read('tenant-1', 'channel-1', 'run-file-1');
+    (setupCommitted.storage.read as jest.Mock)
+      .mockResolvedValueOnce(initialRun)
+      .mockResolvedValueOnce({
+        ...initialRun!,
+        inboundFiles: { ingested: [file], skipped: [] },
+      });
+    await request(setupCommitted.app)
+      .post('/runs/run-file-1/files')
+      .set(headers)
+      .send(Buffer.from('data'))
+      .expect(500);
+    expect(cleanupCommitted).not.toHaveBeenCalled();
+
+    // Uncommitted ambiguous write error: re-read rules out persistence, so clean up orphan.
+    const cleanupUncommitted = jest.fn(async () => undefined);
+    const setupUncommitted = setupInbound();
+    setupUncommitted.ingest.mockResolvedValue({
+      status: 'ingested',
+      file,
+      cleanup: cleanupUncommitted,
+    });
+    (setupUncommitted.storage.recordInboundFile as jest.Mock).mockRejectedValueOnce(
+      new Error('connection reset'),
+    );
+    await request(setupUncommitted.app)
+      .post('/runs/run-file-1/files')
+      .set(headers)
+      .send(Buffer.from('data'))
+      .expect(500);
+    expect(cleanupUncommitted).toHaveBeenCalledTimes(1);
   });
 });

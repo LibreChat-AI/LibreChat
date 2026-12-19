@@ -1047,35 +1047,43 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         return;
       }
       const outcome = await deps.inboundFiles.ingest(binding.run, ref, body.buffer);
-      let recordedOwnedFile = false;
+      let cleanupDecision: 'keep' | 'delete' | 'verify' = 'delete';
       try {
         if (!(await hasAuthority(channel, binding.run))) {
           await retireAuthorityLost(binding.run, binding.fence);
           res.status(403).json({ error: 'channel_authority_changed' });
           return;
         }
-        const updated = await deps.storage.recordInboundFile(
-          channel.tenantId ?? '_',
-          binding.fence,
-          outcome.status === 'ingested'
-            ? {
-                kind: 'ingested',
-                file: outcome.file,
-                ...(outcome.limits ? { limits: outcome.limits } : {}),
-              }
-            : { kind: 'skipped', skipped: outcome.skipped },
-          now(),
-        );
+        cleanupDecision = 'verify';
+        let updated: ChannelRunRecord;
+        try {
+          updated = await deps.storage.recordInboundFile(
+            channel.tenantId ?? '_',
+            binding.fence,
+            outcome.status === 'ingested'
+              ? {
+                  kind: 'ingested',
+                  file: outcome.file,
+                  ...(outcome.limits ? { limits: outcome.limits } : {}),
+                }
+              : { kind: 'skipped', skipped: outcome.skipped },
+            now(),
+          );
+        } catch (error) {
+          if (error instanceof ChannelRunConflict) {
+            cleanupDecision = 'delete';
+          }
+          throw error;
+        }
         const recordedIngested = updated.inboundFiles?.ingested.find(
           (item) => item.externalFileId === ref.externalFileId,
         );
         if (recordedIngested) {
-          if (
+          cleanupDecision =
             outcome.status === 'ingested' &&
             (!outcome.file.fileId || recordedIngested.fileId === outcome.file.fileId)
-          ) {
-            recordedOwnedFile = true;
-          }
+              ? 'keep'
+              : 'delete';
           res.json({
             status: 'ingested',
             file: toIngestedFileView(recordedIngested),
@@ -1083,6 +1091,7 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
           });
           return;
         }
+        cleanupDecision = 'delete';
         const recordedSkipped = updated.inboundFiles?.skipped.find(
           (item) => item.externalFileId === ref.externalFileId,
         ) ?? {
@@ -1096,8 +1105,27 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
           run: await presentRun(channel, updated),
         });
       } finally {
-        if (!recordedOwnedFile && outcome.status === 'ingested' && outcome.cleanup) {
-          await outcome.cleanup().catch(() => {});
+        if (outcome.status === 'ingested' && outcome.cleanup && cleanupDecision !== 'keep') {
+          let shouldDelete = cleanupDecision === 'delete';
+          if (cleanupDecision === 'verify') {
+            try {
+              const latest = await deps.storage.read(
+                channel.tenantId ?? '_',
+                channel.channelId,
+                binding.run.runId,
+              );
+              shouldDelete = !latest?.inboundFiles?.ingested.some(
+                (item) =>
+                  item.externalFileId === ref.externalFileId && item.fileId === outcome.file.fileId,
+              );
+            } catch {
+              // Preserve the uploaded file when the post-failure read is also ambiguous.
+              shouldDelete = false;
+            }
+          }
+          if (shouldDelete) {
+            await outcome.cleanup().catch(() => {});
+          }
         }
       }
     }),
