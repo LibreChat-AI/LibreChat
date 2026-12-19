@@ -58,7 +58,19 @@ export function buildSlackChannelManifest(input: {
     features: {
       bot_user: { display_name: botDisplayName(title) },
       ...(sessions ? { agent_view: { agent_description: description } } : {}),
-      app_home: { messages_tab_enabled: true, messages_tab_read_only_enabled: false },
+      app_home: {
+        home_tab_enabled: true,
+        messages_tab_enabled: true,
+        messages_tab_read_only_enabled: false,
+      },
+      slash_commands: [
+        {
+          command: '/agent',
+          description: 'Switch or view your active LibreChat agent',
+          usage_hint: '[agent name | reset]',
+          ...(!socket ? { url: `${gateway}/slack/commands/${binding}` } : {}),
+        },
+      ],
     },
     oauth_config: {
       scopes: {
@@ -102,6 +114,7 @@ export function buildSlackWorkspaceManifest(input: {
   appId?: string;
   eventsBaseUrl?: string;
   interactionsBaseUrl?: string;
+  commandsBaseUrl?: string;
 }): SlackWorkspaceManifest {
   const sessions = input.nativeSessions ?? DEFAULT_CHANNEL_GATEWAY_POLICY.nativeSessions;
   const redirectUri = slackPublicURL(input.redirectUri).toString();
@@ -113,6 +126,7 @@ export function buildSlackWorkspaceManifest(input: {
         interactivity: { is_enabled: true; request_url: string };
       }
     | undefined;
+  let slashCommands: SlackWorkspaceManifest['features']['slash_commands'];
   if (input.appId !== undefined) {
     if (!input.tenantId || !input.eventsBaseUrl || !input.interactionsBaseUrl) {
       throw new Error(
@@ -132,13 +146,29 @@ export function buildSlackWorkspaceManifest(input: {
         request_url: `${interactionsBase}/${binding}`,
       },
     };
+    if (input.commandsBaseUrl) {
+      const commandsBase = httpsBaseUrl(input.commandsBaseUrl, 'Slack commands URL');
+      slashCommands = [
+        {
+          command: '/agent',
+          description: 'Switch or view your active LibreChat agent',
+          usage_hint: '[agent name | reset]',
+          url: `${commandsBase}/${binding}`,
+        },
+      ];
+    }
   }
   return {
     display_information: { name },
     features: {
       bot_user: { display_name: botDisplayName(title) },
       ...(sessions ? { agent_view: { agent_description: description } } : {}),
-      app_home: { messages_tab_enabled: true, messages_tab_read_only_enabled: false },
+      app_home: {
+        home_tab_enabled: true,
+        messages_tab_enabled: true,
+        messages_tab_read_only_enabled: false,
+      },
+      ...(slashCommands ? { slash_commands: slashCommands } : {}),
     },
     oauth_config: {
       redirect_urls: [redirectUri],
