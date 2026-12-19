@@ -159,6 +159,21 @@ describe('IntegrationAccounts', () => {
     });
   });
 
+  it('erases tenantless accounts without removing the same user in a named tenant', async () => {
+    await add(A);
+    await accounts.upsert({
+      user: U1,
+      provider: 'github',
+      account: { id: '101' },
+      client: 'oauth_app',
+    });
+
+    await accounts.deleteForUser(U1);
+
+    expect(await accounts.list(U1)).toEqual([]);
+    expect(await inA(() => accounts.list(U1))).toHaveLength(1);
+  });
+
   it('enforces account limits atomically and isolates accounts across tenants and users', async () => {
     const distinct = await Promise.all([
       add(A, { account: { id: 'c-1' } }, 1),

@@ -751,9 +751,12 @@ export function createUserMethods(
           { userId, tenantId: owner.tenantId },
           channelConfig,
         );
+        await mongoose.models.IntegrationAccount?.deleteMany({
+          user: userId,
+          tenantId: owner.tenantId || { $in: [null, ''] },
+        });
       }
       await mongoose.models.ToolApprovalGrant?.deleteMany({ user: userId });
-      await mongoose.models.IntegrationAccount?.deleteMany({ user: userId });
       /** The deleted document says which favourites each agent loses, however they changed during cleanup. */
       const deleted = await User.findOneAndDelete(
         {

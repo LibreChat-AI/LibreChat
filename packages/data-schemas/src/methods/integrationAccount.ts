@@ -462,7 +462,7 @@ export function createIntegrationAccounts(
     },
 
     async deleteForUser(user) {
-      return Model.deleteMany({ user: requireUser(user) });
+      return Model.deleteMany({ user: requireUser(user), ...mine() });
     },
   };
 }
