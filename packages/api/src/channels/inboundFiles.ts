@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { Providers } from '@librechat/agents';
 import { logger, createChatExpirationDate } from '@librechat/data-schemas';
 import {
+  Tools,
   FileContext,
   FileSources,
   EModelEndpoint,
@@ -13,6 +14,7 @@ import {
   getEndpointFileConfig,
   normalizeEndpointName,
   isAnthropicTextDocumentType,
+  resolveEffectiveUseResponsesApi,
   CHANNEL_INBOUND_MAX_FILES,
   CHANNEL_INBOUND_MAX_FILE_BYTES,
   CHANNEL_INBOUND_MAX_TOTAL_BYTES,
@@ -38,7 +40,9 @@ import {
 } from '~/files/validation';
 import { FILENAME_SEGMENT_MAX_BYTES, flattenArtifactPath, sanitizeFilename } from '~/utils/files';
 import { createRecordExists, withStoredUploadCleanup } from '~/files/orphan';
+import { getResponsesApiRouting } from '~/endpoints/config/responses';
 import { filterFilesByEndpointRuntimeConfig } from '~/files/filter';
+import { resolveAgentAttachmentLimits } from '~/agents/attachments';
 import { getConfiguredFileSizeLimit } from '~/files/encode/utils';
 import { getProviderConfig } from '~/endpoints/config/providers';
 import { supportsDocumentInput } from '~/files/encode/document';
@@ -118,9 +122,11 @@ export interface ChannelInboundAgent {
   provider?: string | null;
   model?: string | null;
   text_only?: boolean | null;
+  tools?: string[] | null;
   model_parameters?: {
     model?: string | null;
     useResponsesApi?: boolean | null;
+    web_search?: boolean | null;
   } | null;
 }
 
@@ -438,7 +444,19 @@ export function createChannelInboundFileService(
       const isCustom = Boolean(customEndpointConfig) || !paramEndpoints.has(endpoint);
       const endpointType = isCustom ? EModelEndpoint.custom : undefined;
       const model = agent.model_parameters?.model ?? agent.model ?? undefined;
-      const useResponsesApi = agent.model_parameters?.useResponsesApi === true;
+      const webSearch =
+        agent.model_parameters?.web_search === true ||
+        agent.tools?.includes(Tools.web_search) === true;
+      const useResponsesApi =
+        provider === EModelEndpoint.azureOpenAI
+          ? resolveEffectiveUseResponsesApi({
+              endpoint: EModelEndpoint.azureOpenAI,
+              model,
+              value: agent.model_parameters?.useResponsesApi,
+              routing: getResponsesApiRouting(appConfig, EModelEndpoint.azureOpenAI),
+              webSearch,
+            }) === true
+          : agent.model_parameters?.useResponsesApi === true;
       const mergedFileConfig = mergeFileConfig(appConfig.fileConfig);
       const endpointFileConfig = getEndpointFileConfig({
         fileConfig: mergedFileConfig,
@@ -452,11 +470,15 @@ export function createChannelInboundFileService(
 
       const existing = run.inboundFiles?.ingested ?? [];
       const consumedBytes = existing.reduce((sum, item) => sum + item.bytes, 0);
-      const endpointFileLimit = endpointFileConfig.fileLimit;
+      const aggregateLimits = resolveAgentAttachmentLimits({
+        fileConfig: appConfig.fileConfig,
+        endpoint,
+        endpointType,
+      });
       const maxFiles = Math.min(
         CHANNEL_INBOUND_MAX_FILES,
-        endpointFileLimit != null && endpointFileLimit > 0
-          ? endpointFileLimit
+        aggregateLimits.fileLimit != null && aggregateLimits.fileLimit > 0
+          ? aggregateLimits.fileLimit
           : CHANNEL_INBOUND_MAX_FILES,
       );
       if (existing.length >= maxFiles) {
@@ -481,6 +503,9 @@ export function createChannelInboundFileService(
         CHANNEL_INBOUND_MAX_TOTAL_BYTES,
         endpointTotalLimit != null && endpointTotalLimit > 0
           ? endpointTotalLimit
+          : CHANNEL_INBOUND_MAX_TOTAL_BYTES,
+        aggregateLimits.totalSizeLimit != null && aggregateLimits.totalSizeLimit > 0
+          ? aggregateLimits.totalSizeLimit
           : CHANNEL_INBOUND_MAX_TOTAL_BYTES,
       );
       if (consumedBytes + buffer.length > maxTotalBytes) {

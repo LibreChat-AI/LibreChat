@@ -921,5 +921,53 @@ describe('Responses owned input_image.file_id inputs', () => {
     await expect(
       resolveRemoteInputFiles('responses', bigInput, customAnthropicDeps),
     ).rejects.toThrow(/invalid for the configured provider/i);
+
+    // Converted stored images retain metadata.routingMimeType for endpoint allowlist checks.
+    const WEBP_BYTES = Buffer.from('524946461000000057454250565038200400000000000000', 'hex');
+    const pngOnlyConfig = {
+      fileConfig: {
+        endpoints: {
+          openAI: {
+            supportedMimeTypes: ['^image/png$'],
+          },
+        },
+      },
+    } as unknown as ServerRequest['config'];
+    const convertedDeps = host(Providers.OPENAI, pngOnlyConfig);
+    convertedDeps.getOwnedFiles.mockResolvedValue([
+      {
+        file_id: 'img-webp',
+        source: 'local',
+        filepath: '/images/img-webp.webp',
+        filename: 'shot.webp',
+        type: 'image/webp',
+        bytes: WEBP_BYTES.length,
+        metadata: { routingMimeType: 'image/png' },
+      },
+    ]);
+    convertedDeps.getStrategyFunctions.mockReturnValue({
+      getDownloadStream: jest.fn(async () => Readable.from([WEBP_BYTES])),
+    });
+    const convertedInput: InputItem[] = [
+      {
+        role: 'user',
+        content: [{ type: 'input_image', file_id: 'img-webp' }],
+      },
+    ];
+    const resolvedConverted = await resolveRemoteInputFiles(
+      'responses',
+      convertedInput,
+      convertedDeps,
+    );
+    const convertedMessages = convertInputToMessages(convertedInput, 2, resolvedConverted);
+    expect(convertedMessages[0].content).toEqual([
+      {
+        type: 'image_url',
+        image_url: {
+          url: `data:image/webp;base64,${WEBP_BYTES.toString('base64')}`,
+          detail: 'auto',
+        },
+      },
+    ]);
   });
 });

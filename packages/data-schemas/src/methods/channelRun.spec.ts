@@ -6,6 +6,7 @@ import { createChannelRunStorage, buildChannelResponseInput } from './channelRun
 import { tenantStorage, runAsSystem } from '~/config/tenantContext';
 import { createAgentChannelMethods } from './channel';
 import { waitForPause } from './test-helpers';
+import { digest } from './channelProtocol';
 import { createUserMethods } from './user';
 import { createModels } from '~/models';
 
@@ -1868,4 +1869,61 @@ it('preserves both outcomes when concurrent inbound file records race under the 
     expect(savedLimited?.inboundFiles?.skipped).toEqual([
       expect.objectContaining({ reason: 'total_limit' }),
     ]);
+
+    // Sealed background file requests bind when fingerprint matches canonical assembled input.
+    const preparedMedia = await storage.prepareExecution(tenantId, fence(claimedLimited), 203);
+    const expectedMediaInput = buildChannelResponseInput(preparedMedia);
+    const expectedFingerprint = digest({
+      model: preparedMedia.agentId,
+      input: expectedMediaInput,
+      background: true,
+      store: true,
+      stream: false,
+    });
+    await mongoose.models.StoredResponse.create({
+      tenantId,
+      userId: preparedMedia.principal.userId,
+      responseId: 'resp-sealed-bad',
+      requestKey: `channel:${preparedMedia.runId}`,
+      fingerprint: 'bad-fingerprint',
+      agentId: preparedMedia.agentId,
+      requestJSON: JSON.stringify({
+        model: preparedMedia.agentId,
+        input: { sealedFileInput: 'ciphertext' },
+        background: true,
+        store: true,
+        stream: false,
+      }),
+      conversationId: 'bound-conversation',
+      parentMessageId: 'bound-parent',
+      status: 'queued',
+      revision: 0,
+    });
+    await expect(
+      storage.bindResponse(tenantId, fence(claimedLimited), 'resp-sealed-bad', 204),
+    ).rejects.toMatchObject({ code: 'invalid_transition' });
+    await mongoose.models.StoredResponse.create({
+      tenantId,
+      userId: preparedMedia.principal.userId,
+      responseId: 'resp-sealed-ok',
+      requestKey: `channel:${preparedMedia.runId}`,
+      fingerprint: expectedFingerprint,
+      agentId: preparedMedia.agentId,
+      requestJSON: JSON.stringify({
+        model: preparedMedia.agentId,
+        input: { sealedFileInput: 'ciphertext' },
+        background: true,
+        store: true,
+        stream: false,
+      }),
+      conversationId: 'bound-conversation',
+      parentMessageId: 'bound-parent',
+      status: 'queued',
+      revision: 0,
+    });
+    await expect(
+      storage.bindResponse(tenantId, fence(claimedLimited), 'resp-sealed-ok', 205),
+    ).resolves.toMatchObject({
+      execution: { responseId: 'resp-sealed-ok' },
+    });
   }));

@@ -37,6 +37,7 @@ import {
   leaseDeadline,
   ChannelRunConflict,
   buildChannelResponseInput,
+  channelResponseInputsEqual,
 } from './channelProtocol';
 import { hasChannelAuthority, initializeChannelScope, isChannelScopeClosed } from './channelScope';
 import { eraseLateConnections, eraseLateFeedback, lateModels } from './channelLate';
@@ -54,7 +55,11 @@ export type {
 } from '~/models/channelRun';
 
 export type { ChannelLaneScope, ChannelRunEnrollment } from './channelProtocol';
-export { ChannelRunConflict, buildChannelResponseInput } from './channelProtocol';
+export {
+  ChannelRunConflict,
+  buildChannelResponseInput,
+  channelResponseInputsEqual,
+} from './channelProtocol';
 
 export interface ChannelExecutionContext {
   threadContext?: string;
@@ -540,20 +545,41 @@ export function createChannelRunStorage(
       .lean();
     if (!response) return null;
     const request: {
-      input?: string;
+      input?: unknown;
       model?: string;
       previous_response_id?: string;
       background?: boolean;
       store?: boolean;
+      stream?: boolean;
     } = JSON.parse(response.requestJSON);
     const previous =
       run.execution.parentMessageId === '00000000-0000-0000-0000-000000000000'
         ? undefined
         : run.execution.parentMessageId;
     const expectedInput = buildChannelResponseInput(run);
+    const expectedPrevious =
+      run.execution.responseId == null ? previous : request.previous_response_id;
+    const isSealedFileInput =
+      Array.isArray(expectedInput) &&
+      request.input != null &&
+      typeof request.input === 'object' &&
+      !Array.isArray(request.input) &&
+      Object.keys(request.input).length === 1 &&
+      typeof (request.input as { sealedFileInput?: unknown }).sealedFileInput === 'string' &&
+      (request.input as { sealedFileInput: string }).sealedFileInput.length > 0;
+    const inputMatches = isSealedFileInput
+      ? digest({
+          model: run.agentId,
+          input: expectedInput,
+          background: true,
+          store: true,
+          ...(expectedPrevious === undefined ? {} : { previous_response_id: expectedPrevious }),
+          ...(request.stream === false ? { stream: false } : {}),
+        }) === response.fingerprint
+      : channelResponseInputsEqual(request.input, expectedInput);
     if (
       request.model !== run.agentId ||
-      request.input !== expectedInput ||
+      !inputMatches ||
       (run.execution.responseId == null && request.previous_response_id !== previous) ||
       request.background !== true ||
       request.store === false

@@ -117,6 +117,7 @@ export {
   createChannelRunStorage,
   ChannelRunConflict,
   buildChannelResponseInput,
+  channelResponseInputsEqual,
 } from './channelRun';
 export { createChannelSummaryStorage, CHANNEL_SUMMARY_MAX_PRIOR_ROWS } from './channelSummary';
 export type {
