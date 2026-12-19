@@ -45,6 +45,7 @@ const getOpenIdJwtAudience = () => {
   const audiences = getOpenIDBearerAudiences(
     process.env.OPENID_CLIENT_ID,
     process.env.OPENID_AUDIENCE,
+    process.env.OPENID_RESOURCE,
   );
   return audiences.length > 1 ? audiences : audiences[0];
 };
@@ -55,9 +56,11 @@ const getOpenIdAudienceConfig = () => {
   return {
     clientId,
     resources: new Set(
-      getOpenIDBearerAudiences(undefined, process.env.OPENID_AUDIENCE).filter(
-        (audience) => audience !== clientId,
-      ),
+      getOpenIDBearerAudiences(
+        undefined,
+        process.env.OPENID_AUDIENCE,
+        process.env.OPENID_RESOURCE,
+      ).filter((audience) => audience !== clientId),
     ),
   };
 };
