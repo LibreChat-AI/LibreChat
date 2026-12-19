@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { logger } from '@librechat/data-schemas';
 import { Providers, isOpenAILike } from '@librechat/agents';
 import {
   ProviderId,
@@ -1282,8 +1283,19 @@ export function getOpenAILLMConfig({
      * left out, like a reasoning summary, so a Chat Completions-only gateway still
      * answers.
      */
+    const previouslyUsingResponsesApi = llmConfig.useResponsesApi === true;
+    const isFirstPartyEndpoint =
+      (endpoint === EModelEndpoint.openAI && isCanonicalOpenAIBaseURL(baseURL)) ||
+      (endpoint === EModelEndpoint.azureOpenAI && isCanonicalAzureBaseURL(baseURL, azure));
     llmConfig.useResponsesApi = true;
     tools.push({ type: 'web_search' });
+    if (!previouslyUsingResponsesApi && !isFirstPartyEndpoint) {
+      logger.warn(
+        `[getOpenAILLMConfig] Enabling web_search switched endpoint "${endpoint ?? 'unknown'}"` +
+          `${llmConfig.model ? ` (model: ${llmConfig.model})` : ''} to the Responses API. ` +
+          'To stay on Chat Completions, set useResponsesApi: false or add "useResponsesApi" to dropParams.',
+      );
+    }
   }
   if (useOpenRouter && enablePromptCache === true) {
     llmConfig.promptCache = true;
