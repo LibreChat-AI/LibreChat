@@ -725,6 +725,16 @@ export function createChannelInboundFileService(
             cleanup: stored.cleanup,
           };
         }
+        const inlineText = formatInlineSlackFile(filename, textMime, decoded);
+        const { contextCharLimit } = aggregateLimits;
+        if (
+          contextCharLimit != null &&
+          contextCharLimit > 0 &&
+          existing.reduce((sum, item) => sum + (item.inlineText?.length ?? 0), inlineText.length) >
+            contextCharLimit
+        ) {
+          return skipResult(ref, filename, 'total_limit');
+        }
         return {
           status: 'ingested',
           file: {
@@ -733,9 +743,9 @@ export function createChannelInboundFileService(
             mediaType: textMime,
             bytes: buffer.length,
             kind: 'text',
-            inlineText: formatInlineSlackFile(filename, textMime, decoded),
+            inlineText,
           },
-          limits: { maxFiles, maxTotalBytes },
+          limits: { maxFiles, maxTotalBytes, contextCharLimit },
         };
       }
 

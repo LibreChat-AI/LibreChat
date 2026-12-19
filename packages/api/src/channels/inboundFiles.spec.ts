@@ -305,6 +305,25 @@ describe('createChannelInboundFileService', () => {
     });
   });
 
+  it('counts earlier inline attachments against the configured character limit', async () => {
+    const file = Buffer.from('name,score');
+    const ref = makeRef({ filename: 'scores.csv', mediaType: 'text/csv', bytes: file.length });
+    const limit = formatInlineSlackFile(ref.filename, ref.mediaType, file.toString()).length;
+    const { service } = makeDeps({
+      agent: { id: 'agent-1', provider: Providers.OPENAI, model: 'gpt-4o' },
+      appConfig: { fileConfig: { fileContextCharLimit: limit } },
+    });
+    const first = await service.ingest(makeRun(), ref, file);
+    if (first.status !== 'ingested') throw new Error('Expected the first file to fit');
+    const run = makeRun({ inboundFiles: { ingested: [first.file], skipped: [] } });
+    await expect(
+      service.ingest(run, { ...ref, externalFileId: 'F02' }, file),
+    ).resolves.toMatchObject({
+      status: 'skipped',
+      skipped: { reason: 'total_limit' },
+    });
+  });
+
   it('clamps oversized inline text files cleanly', () => {
     const formatted = formatInlineSlackFile('big.txt', 'text/plain', 'a'.repeat(40_000));
     expect(formatted).toContain('[Truncated after 32000 characters]');
