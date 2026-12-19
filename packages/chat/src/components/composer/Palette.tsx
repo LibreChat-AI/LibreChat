@@ -9,7 +9,7 @@ import React, {
 } from 'react';
 import { useSetAtom } from 'jotai';
 import * as Ariakit from '@ariakit/react';
-import { isSvgMimeType } from 'librechat-data-provider';
+import { apiBaseUrl, isSvgMimeType } from 'librechat-data-provider';
 import { X, Pin, Star, Plus, Check, Search, ChevronDown } from 'lucide-react';
 import {
   Button,
@@ -32,6 +32,7 @@ import type {
 import type { ExtendedFile } from '../../core/files';
 import { emptyPaletteSources } from '../../react/palette';
 import { composerLiftFamily } from '../../react/lift';
+import { toAbsoluteFilePath } from '../../core/media';
 import { isMacPlatform } from '../../core/shortcuts';
 import { useComposerHost } from '../../react/input';
 import useReducedMotion from '../../react/motion';
@@ -1176,7 +1177,7 @@ function Palette({
                         the previous file's failed load. */}
                     <img
                       key={file.filepath}
-                      src={file.filepath}
+                      src={toAbsoluteFilePath(file.filepath, apiBaseUrl())}
                       alt=""
                       className="h-full w-full object-cover"
                       onError={(event) => {
