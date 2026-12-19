@@ -135,6 +135,7 @@ describe('Slack App Home, resolveWorkspaceActor, and DM agent switching', () => 
     const chSecret = makeChannel({ channelId: 'ch-secret', agentId: 'agent-secret' });
     let pref: SlackUserPreferenceRecord | null = null;
     let linked = false;
+    let linkedUser = 'user-1';
     let hasDefaultRoute = true;
 
     const getAgent = jest.fn(
@@ -272,7 +273,7 @@ describe('Slack App Home, resolveWorkspaceActor, and DM agent switching', () => 
       resolveWorkspaceActor: async () =>
         linked
           ? {
-              userId: 'user-1',
+              userId: linkedUser,
               role: 'USER',
               accountLabel: 'Alice',
               linkedChannelIds: new Set(['ch-1']),
@@ -360,6 +361,15 @@ describe('Slack App Home, resolveWorkspaceActor, and DM agent switching', () => 
     expect(refreshedHome.body.suggestedPrompts).toEqual([
       { title: 'Review my PR', message: 'Review my PR' },
     ]);
+
+    linkedUser = 'user-2';
+    const relinked = await request(app)
+      .post('/home')
+      .set('Authorization', `Bearer ${SERVICE_TOKEN}`)
+      .send(base);
+    expect(relinked.body.activeChannelId).toBe('ch-1');
+    expect(relinked.body.suggestedPrompts).toEqual(homeRes.body.suggestedPrompts);
+    linkedUser = 'user-1';
 
     // Reset restores workspace default
     const resetRes = await request(app)
