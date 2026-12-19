@@ -90,6 +90,7 @@ export default function ModelPanel({
       </header>
       <Field
         id="model-label"
+        htmlFor="model-provider"
         label={
           <>
             {localize('com_ui_model')}{' '}
