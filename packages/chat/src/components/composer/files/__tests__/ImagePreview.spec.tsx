@@ -28,6 +28,16 @@ describe('ImagePreview sources', () => {
     { name: 'a stored image at the deployment root', base: '', url: saved },
     { name: 'a stored image under a deployment prefix', url: saved, src: `/apps/chat${saved}` },
     { name: 'an already-prefixed image', url: `/apps/chat${saved}` },
+    {
+      name: 'an already-prefixed image under /api/chat',
+      base: '/api/chat',
+      url: `/api/chat${saved}`,
+    },
+    {
+      name: 'an already-prefixed image under /images/chat',
+      base: '/images/chat',
+      url: `/images/chat${saved}`,
+    },
     { name: 'a fresh upload', url: 'blob:https://chat.example.test/preview' },
     { name: 'a signed image', url: 'https://storage.example.test/photo.png?sig=1' },
     { name: 'a protocol-relative image', url: '//storage.example.test/photo.png' },
