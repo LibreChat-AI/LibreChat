@@ -12,7 +12,7 @@ import { useGetStartupConfig } from '~/data-provider';
 import AuthLayout from '~/components/Auth/AuthLayout';
 
 const headerMap: Record<string, TranslationKeys> = {
-  '/login': 'com_auth_welcome_back',
+  '/login': 'com_auth_sign_in_to',
   '/register': 'com_auth_create_account',
   '/forgot-password': 'com_auth_reset_password',
   '/reset-password': 'com_auth_reset_password',
@@ -26,6 +26,7 @@ export default function StartupLayout({ isAuthenticated }: { isAuthenticated?: b
   const [cached, setCached] = useState<TStartupConfig | null>(null);
   const {
     data,
+    refetch,
     isFetching,
     error: startupConfigError,
   } = useGetStartupConfig({
@@ -86,9 +87,21 @@ export default function StartupLayout({ isAuthenticated }: { isAuthenticated?: b
     isFetching,
   };
 
+  /** The sign-in title names the deployment, so it waits for the config rather than flashing the
+   *  default name first. */
+  const header = (key: TranslationKeys | undefined) => {
+    if (key !== 'com_auth_sign_in_to') {
+      return key && localize(key);
+    }
+    return startupConfig
+      ? localize(key, { 0: startupConfig.appTitle?.trim() || DEFAULT_APP_TITLE })
+      : null;
+  };
+
   return (
     <AuthLayout
-      header={headerText ? localize(headerText) : localize(headerMap[location.pathname])}
+      header={header(headerText ?? headerMap[location.pathname])}
+      onRetry={() => void refetch()}
       isFetching={isFetching}
       startupConfig={startupConfig}
       startupConfigError={startupConfigError}
