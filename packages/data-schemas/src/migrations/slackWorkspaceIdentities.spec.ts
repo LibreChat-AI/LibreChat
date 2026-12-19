@@ -73,6 +73,7 @@ it('previews absent collections without creating them', async () => {
     deduplicated: 0,
     revokedConflicts: 0,
     skippedInvalid: 0,
+    skippedActiveRuns: 0,
     alreadyWorkspace: 0,
   });
   expect(await mongoose.connection.db!.listCollections().toArray()).toEqual([]);
@@ -209,6 +210,7 @@ it('merges same-user per-channel links per workspace, preserves linkId/revision/
     deduplicated: 1,
     revokedConflicts: 0,
     skippedInvalid: 0,
+    skippedActiveRuns: 0,
     alreadyWorkspace: 0,
   });
   expect(await identities().countDocuments({})).toBe(6);
@@ -221,6 +223,7 @@ it('merges same-user per-channel links per workspace, preserves linkId/revision/
     deduplicated: 1,
     revokedConflicts: 0,
     skippedInvalid: 0,
+    skippedActiveRuns: 0,
     alreadyWorkspace: 0,
   });
   expect(await identities().indexExists(SLACK_WORKSPACE_IDENTITY_INDEX)).toBe(true);
@@ -268,6 +271,7 @@ it('merges same-user per-channel links per workspace, preserves linkId/revision/
     deduplicated: 0,
     revokedConflicts: 0,
     skippedInvalid: 0,
+    skippedActiveRuns: 0,
     alreadyWorkspace: 4,
   });
 });
@@ -440,5 +444,71 @@ it('ignores obsolete-revision legacy rows for another user instead of revoking a
     scope: 'workspace',
     userId: 'user-alice',
     identity: { appId: 'A1', channelId: workspaceIdentityChannelId('T1', 'A1') },
+  });
+});
+
+it('defers migrating a multi-channel group while a non-winning legacy link backs an active run', async () => {
+  await channels().insertMany([
+    {
+      channelId: 'ch-1',
+      tenantId: 'tenant-a',
+      agentId: 'agent-1',
+      createdBy: 'admin-a',
+      type: 'slack',
+      status: 'active',
+      credentialMode: 'per_user',
+      revision: 'crev-1',
+      slack: { teamId: 'T1', appId: 'A1' },
+    },
+    {
+      channelId: 'ch-2',
+      tenantId: 'tenant-a',
+      agentId: 'agent-2',
+      createdBy: 'admin-a',
+      type: 'slack',
+      status: 'active',
+      credentialMode: 'per_user',
+      revision: 'crev-1',
+      slack: { teamId: 'T1', appId: 'A1' },
+    },
+  ]);
+  await identities().insertMany([
+    makeLegacyRow({
+      channelId: 'ch-1',
+      linkId: 'link-busy',
+      expiresAtMs: NOW + 10_000,
+    }),
+    makeLegacyRow({
+      channelId: 'ch-2',
+      agentId: 'agent-2',
+      linkId: 'link-winner',
+      expiresAtMs: NOW + 50_000,
+    }),
+  ]);
+  await mongoose.connection.db!.collection('channelruns').insertOne({
+    tenantId: 'tenant-a',
+    runId: 'run-1',
+    state: 'executing',
+    principal: { userId: 'user-alice', linkId: 'link-busy', linkRevision: 'rev-link-busy' },
+  });
+
+  const deferred = await migrateSlackWorkspaceIdentities(mongoose.connection, { now: NOW });
+  expect(deferred).toMatchObject({
+    groupsScanned: 1,
+    migrated: 0,
+    skippedActiveRuns: 1,
+  });
+  expect(await identities().findOne({ linkId: 'link-busy' })).not.toBeNull();
+  expect(await identities().findOne({ linkId: 'link-winner' })).not.toHaveProperty('scope');
+
+  await mongoose.connection
+    .db!.collection('channelruns')
+    .updateOne({ runId: 'run-1' }, { $set: { state: 'delivered' } });
+  const promoted = await migrateSlackWorkspaceIdentities(mongoose.connection, { now: NOW });
+  expect(promoted).toMatchObject({
+    groupsScanned: 1,
+    migrated: 1,
+    deduplicated: 1,
+    skippedActiveRuns: 0,
   });
 });
