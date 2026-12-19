@@ -91,6 +91,10 @@ function formatSkippedFilesNotice(run: ChannelRunView): string {
     const cleanName = item.filename.replace(/[\p{Cc}\p{Cf}]+/gu, ' ').trim() || 'file';
     parts.push(`${cleanName} (${SKIP_REASON_LABELS[item.reason]})`);
   }
+  const unreadable = run.admission.unreadableFiles ?? 0;
+  if (unreadable > 0) {
+    parts.push(`${unreadable} external or unavailable Slack attachment(s) could not be read`);
+  }
   const overflow = run.admission.overflowFiles ?? 0;
   if (overflow > 0) {
     parts.push(`${overflow} additional file(s) omitted beyond the per-message limit`);
@@ -1384,6 +1388,7 @@ export class ChannelWorker {
     let stagedAny = false;
     for (const ref of files) {
       check();
+      if (current.cancellationRequested) return current;
       const alreadyRecorded =
         current.inboundFiles?.ingested.some((item) => item.externalFileId === ref.externalFileId) ||
         current.inboundFiles?.skipped.some((item) => item.externalFileId === ref.externalFileId);
@@ -1425,10 +1430,13 @@ export class ChannelWorker {
       );
       current = uploaded.run;
     }
+    if (current.cancellationRequested) return current;
     const willProceed =
       current.admission.input.trim().length > 0 || (current.inboundFiles?.ingested.length ?? 0) > 0;
     const hasNoticeableSkips =
-      (current.inboundFiles?.skipped.length ?? 0) > 0 || (current.admission.overflowFiles ?? 0) > 0;
+      (current.inboundFiles?.skipped.length ?? 0) > 0 ||
+      (current.admission.overflowFiles ?? 0) > 0 ||
+      (current.admission.unreadableFiles ?? 0) > 0;
     if (stagedAny && willProceed && hasNoticeableSkips) {
       try {
         const target = address(current);

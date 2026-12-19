@@ -1046,10 +1046,8 @@ export class SlackClient {
     if (!validSlackFileDownloadURL(url, this.config.SLACK_API_BASE_URL) || maxBytes <= 0) {
       return { ok: false, reason: 'download_failed' };
     }
-    const deadline = AbortSignal.any([
-      AbortSignal.timeout(SLACK_FILE_DOWNLOAD_TIMEOUT_MS),
-      ...(signal ? [signal] : []),
-    ]);
+    const timeoutMs = Math.max(SLACK_FILE_DOWNLOAD_TIMEOUT_MS, this.config.API_CALL_TIMEOUT_MS);
+    const deadline = AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(signal ? [signal] : [])]);
     let current = url;
     for (let hop = 0; hop <= SLACK_FILE_DOWNLOAD_MAX_REDIRECTS; hop++) {
       let response: Response;

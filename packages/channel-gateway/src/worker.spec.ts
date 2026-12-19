@@ -2078,5 +2078,76 @@ describe('dynamic native session and Assistant thread titles', () => {
     expect(ephemerals[0].body.get('user')).toBe('U1');
     expect(ephemerals[0].body.get('text')).toContain('huge.pdf');
     expect(ephemerals[0].body.get('text')).toContain('1 additional file(s)');
+
+    // Stop staging remaining attachments immediately once an updated run reports cancellationRequested.
+    const cancelled = fixture();
+    cancelled.state.state = 'queued';
+    cancelled.state.admission.input = 'Check both';
+    cancelled.state.admission.files = [
+      {
+        externalFileId: 'F1',
+        filename: 'a.png',
+        mediaType: 'image/png',
+        bytes: 4,
+        downloadUrl: 'https://files.slack.com/files-pri/T1-F1/a.png',
+      },
+      {
+        externalFileId: 'F2',
+        filename: 'b.png',
+        mediaType: 'image/png',
+        bytes: 4,
+        downloadUrl: 'https://files.slack.com/files-pri/T1-F2/b.png',
+      },
+    ];
+    const downloadedUrls: string[] = [];
+    const origCancelSlack = (cancelled.worker as unknown as { slack: { transport: typeof fetch } })
+      .slack.transport;
+    const origCancelClient = (
+      cancelled.worker as unknown as { client: { transport: typeof fetch } }
+    ).client.transport;
+    (cancelled.worker as unknown as { slack: { transport: typeof fetch } }).slack.transport =
+      async (input, init) => {
+        const url = String(input);
+        if (url.startsWith('https://files.slack.com/')) {
+          downloadedUrls.push(url);
+          return new Response(new Uint8Array([1, 2, 3, 4]), {
+            status: 200,
+            headers: { 'content-type': 'image/png' },
+          });
+        }
+        return origCancelSlack(input, init);
+      };
+    (cancelled.worker as unknown as { client: { transport: typeof fetch } }).client.transport =
+      async (input, init) => {
+        if (String(input).endsWith('/files')) {
+          cancelled.state.cancellationRequested = true;
+          cancelled.state.inboundFiles = {
+            ingested: [
+              {
+                externalFileId: 'F1',
+                filename: 'a.png',
+                mediaType: 'image/png',
+                bytes: 4,
+                kind: 'image',
+                fileId: 'lc-1',
+              },
+            ],
+            skipped: [],
+          };
+          return json({
+            status: 'ingested',
+            file: cancelled.state.inboundFiles.ingested[0],
+            run: cancelled.state,
+          });
+        }
+        return origCancelClient(input, init);
+      };
+    cancelled.hooks.prepare = () => {
+      cancelled.state.state = 'delivering';
+      cancelled.state.snapshot = { status: 'cancelled', text: '', elapsedMs: 5 };
+      return { settled: structuredClone(cancelled.state) };
+    };
+    await cancelled.execute();
+    expect(downloadedUrls).toEqual(['https://files.slack.com/files-pri/T1-F1/a.png']);
   });
 });
