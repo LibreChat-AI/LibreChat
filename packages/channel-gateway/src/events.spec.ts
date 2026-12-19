@@ -211,26 +211,93 @@ describe('Slack message normalization', () => {
       expect(() => parseEnvelope(stop(overrides, event), bundle)).toThrow('mismatch'),
     );
   });
-  test('a message sent with a file carries its text and tells the agent about the file', () => {
-    const files = [{ id: 'F1', name: 'growth.csv' }];
-    const direct = { type: 'message', channel_type: 'im', subtype: 'file_share', files };
+  test('extracts bounded Slack-hosted file refs on text and file-only messages and flags external-only files', () => {
+    const hosted = [
+      {
+        id: 'F1',
+        name: '../reports/growth.csv',
+        mimetype: 'text/csv',
+        size: 512,
+        mode: 'hosted',
+        url_private_download: 'https://files.slack.com/files-pri/T1-F1/download/growth.csv',
+      },
+      {
+        id: 'F2',
+        title: 'snippet.py',
+        filetype: 'python',
+        size: 120,
+        mode: 'snippet',
+        url_private: 'https://files.slack.com/files-pri/T1-F2/snippet.py',
+      },
+      {
+        id: 'F3',
+        name: 'drive.gdoc',
+        mode: 'external',
+        url_private: 'https://files.slack.com/files-pri/T1-F3/drive.gdoc',
+      },
+      {
+        id: 'F4',
+        name: 'evil.png',
+        mimetype: 'image/png',
+        url_private_download: 'https://evil.example/evil.png',
+      },
+    ];
+    const direct = { type: 'message', channel_type: 'im', subtype: 'file_share', files: hosted };
     const asked = { ...direct, text: 'Which month was best?' };
     expect(normalize(asked)).toMatchObject({
       kind: 'message',
-      attachments: true,
       admission: {
-        input: expect.stringMatching(/^Which month was best\?\n\n\[.*cannot open.*pasted.*\]$/),
+        input: 'Which month was best?',
+        files: [
+          {
+            externalFileId: 'F1',
+            filename: 'growth.csv',
+            mediaType: 'text/csv',
+            bytes: 512,
+            downloadUrl: 'https://files.slack.com/files-pri/T1-F1/download/growth.csv',
+            mode: 'hosted',
+          },
+          {
+            externalFileId: 'F2',
+            filename: 'snippet.py',
+            mediaType: 'text/x-python',
+            bytes: 120,
+            downloadUrl: 'https://files.slack.com/files-pri/T1-F2/snippet.py',
+            mode: 'snippet',
+          },
+        ],
       },
     });
-    expect(normalize({ ...asked, files: [] })).toMatchObject({
-      admission: { input: 'Which month was best?' },
-    });
     expect(normalize({ ...direct, text: '' })).toMatchObject({
-      attachments: true,
+      kind: 'message',
+      admission: {
+        input: '',
+        files: expect.arrayContaining([expect.objectContaining({ externalFileId: 'F1' })]),
+      },
+    });
+    // Capped at 4 files with overflowFiles recorded.
+    const sixFiles = Array.from({ length: 6 }, (_, i) => ({
+      id: `F${i + 1}`,
+      name: `img-${i + 1}.png`,
+      mimetype: 'image/png',
+      size: 100,
+      url_private_download: `https://files.slack.com/files-pri/T1-F${i + 1}/img.png`,
+    }));
+    expect(normalize({ ...direct, text: '', files: sixFiles })).toMatchObject({
+      admission: { files: expect.any(Array), overflowFiles: 2 },
+    });
+    expect(
+      (normalize({ ...direct, text: '', files: sixFiles }) as { admission: { files?: unknown[] } })
+        .admission.files,
+    ).toHaveLength(4);
+    // External-only files produce unreadableFiles without admitting bad URLs.
+    expect(
+      normalize({ ...direct, text: '', files: [{ id: 'F_EXT', mode: 'external' }] }),
+    ).toMatchObject({
+      unreadableFiles: true,
       admission: { input: '' },
     });
-    expect(normalize({ files })).toMatchObject({ attachments: true });
-    expect(normalize({ files: [] })).not.toHaveProperty('attachments');
+    expect(normalize({ ...asked, files: [] })).not.toHaveProperty('unreadableFiles');
     expect(normalize({ ...direct, channel_type: 'channel' })).toBeNull();
   });
   test.each(['team_id', 'api_app_id'])('rejects another %s before normalization', (field) =>

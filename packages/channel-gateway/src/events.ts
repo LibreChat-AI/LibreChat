@@ -1,7 +1,14 @@
 import { z } from 'zod';
+import { basename } from 'node:path';
 import { createHmac, timingSafeEqual } from 'node:crypto';
-import type { ChannelRunAdmission, ChannelReactionEvent } from 'librechat-data-provider';
+import { CHANNEL_INBOUND_MAX_FILES } from 'librechat-data-provider';
+import type {
+  ChannelInboundFileRef,
+  ChannelReactionEvent,
+  ChannelRunAdmission,
+} from 'librechat-data-provider';
 import type { ChannelBundle } from './types';
+import { validSlackFileDownloadURL } from './slack';
 
 const address = z
   .string()
@@ -89,10 +96,10 @@ export type SlackWebhookResult =
     };
 export type SlackMessage = {
   kind: 'message';
-  /** `input` is empty only for a message that is nothing but files, which starts no run. */
+  /** `input` is empty for file-only messages (admitted when `files` is non-empty). */
   admission: ChannelRunAdmission;
-  /** The message came with files, which a run cannot read yet. */
-  attachments?: true;
+  /** True when the message had Slack attachments but none with a downloadable Slack-hosted URL. */
+  unreadableFiles?: true;
 };
 export type NormalizedEvent =
   | SlackMessage
@@ -349,6 +356,7 @@ export function parseWebhookRequest(
 export function normalizeEvent(
   envelope: SlackEnvelope,
   bundle: { channel: Pick<ChannelBundle['channel'], 'slack'> },
+  slackApiBase = 'https://slack.com/api',
 ): NormalizedEvent | null {
   const event = envelope.event;
   const bot = bundle.channel.slack.botUserId;
@@ -393,7 +401,9 @@ export function normalizeEvent(
     };
   }
   const reaction = event.type === 'reaction_added' || event.type === 'reaction_removed';
-  if (!reaction && event.type !== 'agent_session_stopped') return normalizeMessage(envelope, bot);
+  if (!reaction && event.type !== 'agent_session_stopped') {
+    return normalizeMessage(envelope, bot, slackApiBase);
+  }
   if (!event.user || event.bot_id || event.user === bot) return null;
   if (reaction) {
     const item = z
@@ -436,16 +446,130 @@ export function isSlackNotice(event: SlackEnvelope['event']): boolean {
   return Boolean(event.subtype) && event.subtype !== 'file_share';
 }
 
-/**
- * Tells the agent about files it cannot see. Without it the agent takes a question about a file for
- * one that lost its file, and asks the person to upload it again.
- */
-const UNREAD_FILES =
-  '[Note from the Slack connection: this message came with one or more files that you cannot open. ' +
-  'If you need what is in them, ask for the text to be pasted here. Do not ask for an upload: ' +
-  'files sent in Slack do not reach you.]';
+const UNSUPPORTED_SLACK_FILE_MODES = new Set([
+  'tombstone',
+  'external',
+  'space',
+  'quip',
+  'docs',
+  'canvas',
+]);
+const SLACK_FILETYPE_TO_MIME: Readonly<Record<string, string>> = {
+  png: 'image/png',
+  jpg: 'image/jpeg',
+  jpeg: 'image/jpeg',
+  gif: 'image/gif',
+  webp: 'image/webp',
+  pdf: 'application/pdf',
+  csv: 'text/csv',
+  tsv: 'text/tab-separated-values',
+  txt: 'text/plain',
+  text: 'text/plain',
+  markdown: 'text/markdown',
+  md: 'text/markdown',
+  json: 'application/json',
+  yaml: 'application/yaml',
+  yml: 'application/yaml',
+  xml: 'text/xml',
+  html: 'text/html',
+  css: 'text/css',
+  javascript: 'text/javascript',
+  js: 'text/javascript',
+  typescript: 'application/typescript',
+  ts: 'application/typescript',
+  python: 'text/x-python',
+  py: 'text/x-python',
+  sql: 'application/sql',
+  shell: 'application/x-sh',
+  sh: 'application/x-sh',
+};
+const MIME_RE = /^[a-z0-9.+-]+\/[a-z0-9.+-]+$/i;
+const rawSlackFileSchema = z.object({
+  id: z
+    .string()
+    .min(1)
+    .max(256)
+    .regex(/^[\w:.-]+$/),
+  name: z.string().max(255).optional().catch(undefined),
+  title: z.string().max(255).optional().catch(undefined),
+  mimetype: z.string().max(128).optional().catch(undefined),
+  filetype: z.string().max(64).optional().catch(undefined),
+  size: z.number().int().nonnegative().max(1_000_000_000).optional().catch(undefined),
+  mode: z.string().min(1).max(64).optional().catch(undefined),
+  url_private_download: z.string().max(2048).optional().catch(undefined),
+  url_private: z.string().max(2048).optional().catch(undefined),
+});
 
-export function normalizeMessage(envelope: SlackEnvelope, bot: string): SlackMessage | null {
+function sanitizeInboundFilename(raw?: string): string {
+  if (!raw) return 'attachment';
+  const leaf = basename(raw.replace(/\\/g, '/'))
+    .replace(/[\p{Cc}\p{Cf}]+/gu, '')
+    .trim()
+    .slice(0, 180);
+  return leaf || 'attachment';
+}
+
+function inferInboundMediaType(file: z.infer<typeof rawSlackFileSchema>): string {
+  const rawMime = file.mimetype?.split(';', 1)[0].trim().toLowerCase() ?? '';
+  if (rawMime && MIME_RE.test(rawMime)) return rawMime;
+  const filetype = file.filetype?.trim().toLowerCase() ?? '';
+  if (filetype && SLACK_FILETYPE_TO_MIME[filetype]) return SLACK_FILETYPE_TO_MIME[filetype];
+  if (file.mode === 'snippet') return 'text/plain';
+  return 'application/octet-stream';
+}
+
+function extractInboundFiles(
+  rawFiles: unknown[] | undefined,
+  slackApiBase: string,
+): { files: ChannelInboundFileRef[]; overflowFiles: number; unreadableFiles: boolean } {
+  if (!rawFiles?.length) {
+    return { files: [], overflowFiles: 0, unreadableFiles: false };
+  }
+  const files: ChannelInboundFileRef[] = [];
+  const seen = new Set<string>();
+  let overflowFiles = 0;
+  for (const item of rawFiles.slice(0, 100)) {
+    const parsed = rawSlackFileSchema.safeParse(item);
+    if (!parsed.success) continue;
+    const file = parsed.data;
+    if (seen.has(file.id)) continue;
+    if (file.mode && UNSUPPORTED_SLACK_FILE_MODES.has(file.mode.toLowerCase())) continue;
+    let downloadUrl: string | undefined;
+    if (
+      file.url_private_download &&
+      validSlackFileDownloadURL(file.url_private_download, slackApiBase)
+    ) {
+      downloadUrl = file.url_private_download;
+    } else if (file.url_private && validSlackFileDownloadURL(file.url_private, slackApiBase)) {
+      downloadUrl = file.url_private;
+    }
+    if (!downloadUrl) continue;
+    seen.add(file.id);
+    if (files.length >= CHANNEL_INBOUND_MAX_FILES) {
+      overflowFiles = Math.min(100, overflowFiles + 1);
+      continue;
+    }
+    files.push({
+      externalFileId: file.id,
+      filename: sanitizeInboundFilename(file.name ?? file.title),
+      mediaType: inferInboundMediaType(file),
+      bytes: file.size ?? 0,
+      downloadUrl,
+      ...(file.mode ? { mode: file.mode } : {}),
+    });
+  }
+  return {
+    files,
+    overflowFiles,
+    unreadableFiles: files.length === 0,
+  };
+}
+
+export function normalizeMessage(
+  envelope: SlackEnvelope,
+  bot: string,
+  slackApiBase = 'https://slack.com/api',
+): SlackMessage | null {
   const event = envelope.event;
   if (
     !event.user ||
@@ -459,11 +583,11 @@ export function normalizeMessage(envelope: SlackEnvelope, bot: string): SlackMes
     return null;
   const text = event.text ?? '';
   const message = (event.type === 'app_mention' ? text.split(`<@${bot}>`).join('') : text).trim();
-  const attachments = Boolean(event.files?.length);
-  if (!message && !attachments) return null;
+  const { files, overflowFiles, unreadableFiles } = extractInboundFiles(event.files, slackApiBase);
+  if (!message && !files.length && !unreadableFiles) return null;
   return {
     kind: 'message',
-    ...(attachments ? { attachments } : {}),
+    ...(unreadableFiles ? { unreadableFiles: true as const } : {}),
     admission: {
       eventId: envelope.event_id,
       externalChannelId: event.channel,
@@ -474,7 +598,9 @@ export function normalizeMessage(envelope: SlackEnvelope, bot: string): SlackMes
         appId: envelope.api_app_id,
         externalUserId: event.user,
       },
-      input: message && attachments ? `${message}\n\n${UNREAD_FILES}` : message,
+      input: message,
+      ...(files.length ? { files } : {}),
+      ...(overflowFiles > 0 ? { overflowFiles } : {}),
     },
   };
 }

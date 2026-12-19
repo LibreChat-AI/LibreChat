@@ -668,3 +668,44 @@ test('assistantThread accepts supplementary Unicode prompts up to 2000 code poin
   });
   await expect(client.assistantThread(event)).rejects.toThrow();
 });
+
+test('uploads binary inbound files with fence headers and skips files via JSON', async () => {
+  const transport = jest
+    .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
+    .mockResolvedValueOnce(
+      json({
+        status: 'ingested',
+        file: {
+          externalFileId: 'F1',
+          filename: 'chart.png',
+          mediaType: 'image/png',
+          bytes: 4,
+          kind: 'image',
+          fileId: 'lc-1',
+        },
+        run,
+      }),
+    )
+    .mockResolvedValueOnce(
+      json({
+        status: 'skipped',
+        skipped: { externalFileId: 'F2', filename: 'big.pdf', reason: 'too_large' },
+        run,
+      }),
+    );
+  const client = new ChannelClient(config, transport);
+  const uploaded = await client.uploadInboundFile(fence, 'F1', Buffer.from([1, 2, 3, 4]));
+  expect(uploaded.status).toBe('ingested');
+  const [uploadUrl, uploadInit] = transport.mock.calls[0];
+  expect(uploadUrl).toBe('http://127.0.0.1:3080/api/channels/service/channel-1/runs/run-1/files');
+  expect(new Headers(uploadInit?.headers).get('content-type')).toBe('application/octet-stream');
+  expect(new Headers(uploadInit?.headers).get('x-channel-fence-owner')).toBe(fence.owner);
+  expect(new Headers(uploadInit?.headers).get('x-channel-fence-epoch')).toBe(String(fence.epoch));
+  expect(new Headers(uploadInit?.headers).get('x-channel-external-file-id')).toBe('F1');
+
+  const skipped = await client.skipInboundFile(fence, 'F2', 'too_large');
+  expect(skipped.status).toBe('skipped');
+  expect(transport.mock.calls[1][0]).toBe(
+    'http://127.0.0.1:3080/api/channels/service/channel-1/runs/run-1/files/skip',
+  );
+});

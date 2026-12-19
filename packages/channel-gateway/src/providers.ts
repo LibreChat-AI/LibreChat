@@ -3,7 +3,7 @@ import type { SlackEnvelope, SlackMessage } from './events';
 import { normalizeMessage } from './events';
 
 export interface SlackChannels {
-  normalize(envelope: SlackEnvelope, bot: string): SlackMessage | null;
+  normalize(envelope: SlackEnvelope, bot: string, slackApiBase?: string): SlackMessage | null;
 }
 
 /** The gateway registers Channels only; the adapter receives no credentials or execution host. */
