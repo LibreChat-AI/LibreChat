@@ -219,20 +219,6 @@ async function resolveValidLegacyRowAppId(
   return typeof parent.slack?.appId === 'string' && parent.slack.appId ? parent.slack.appId : null;
 }
 
-/**
- * Safely migrates legacy per-channel Slack `ChannelIdentity` rows into workspace-scoped rows
- * keyed by `(tenantId, teamId, appId, externalUserId)`.
- *
- * Guarantees:
- * - Never touches Discord rows (strictly filters via `slackIdentityFilter`).
- * - Never merges across tenants, Slack teams, or separate Slack apps installed in the same team.
- * - Never resurrects links invalidated by channel deletion, mode change, workspace disconnect,
- *   or a revoked workspace link.
- * - Fails closed on conflicting active `userId`s for the same `(tenantId, teamId, appId, externalUserId)`:
- *   revokes all active/pending/accepted rows in the conflicting group and creates no active link.
- * - Preserves `linkId`, `revision`, and maximum `expiresAtMs` of the winning active row in place.
- * - Idempotent and supports `dryRun`.
- */
 async function findActiveRunLinkIds(
   connection: Connection,
   tenantId: string,
@@ -247,7 +233,7 @@ async function findActiveRunLinkIds(
         'principal.linkId': { $in: linkIds },
         state: { $in: [...ACTIVE_RUN_STATES] },
       },
-      { projection: { 'principal.linkId': 1 } },
+      { projection: { 'principal.linkId': 1 }, readPreference: 'primary' },
     )
     .toArray();
   const busy = new Set<string>();
@@ -257,6 +243,35 @@ async function findActiveRunLinkIds(
     }
   }
   return busy;
+}
+
+async function deleteUnbusyLegacyRows(
+  connection: Connection,
+  tenantId: string,
+  rows: StoredIdentityRow[],
+  result: SlackWorkspaceIdentityMigrationResult,
+): Promise<void> {
+  if (rows.length === 0) return;
+  const busyLinks = await findActiveRunLinkIds(
+    connection,
+    tenantId,
+    rows.map((row) => row.linkId),
+  );
+  if (busyLinks.size > 0) {
+    result.skippedActiveRuns += 1;
+  }
+  const removable = rows.filter((row) => !busyLinks.has(row.linkId));
+  if (removable.length === 0) return;
+  const removed = await connection
+    .db!.collection<StoredIdentityRow>('channelidentities')
+    .deleteMany({
+      $or: removable.map((row) => ({
+        _id: row._id as never,
+        revision: row.revision,
+        scope: { $exists: false },
+      })),
+    });
+  result.deduplicated += removed.deletedCount;
 }
 
 async function isOriginScopeStillOpen(
@@ -289,6 +304,24 @@ async function isOriginScopeStillOpen(
   return !closedScope && !closedUser;
 }
 
+/**
+ * Safely migrates legacy per-channel Slack `ChannelIdentity` rows into workspace-scoped rows
+ * keyed by `(tenantId, teamId, appId, externalUserId)`.
+ *
+ * Guarantees:
+ * - Never touches Discord rows (strictly filters via `slackIdentityFilter`).
+ * - Never merges across tenants, Slack teams, or separate Slack apps installed in the same team.
+ * - Never resurrects links invalidated by channel deletion, mode change, workspace disconnect,
+ *   or a revoked workspace link.
+ * - Fails closed on conflicting active `userId`s for the same `(tenantId, teamId, appId, externalUserId)`:
+ *   revokes all active/pending/accepted rows in the conflicting group and creates no active link.
+ * - Preserves `linkId`, `revision`, and maximum `expiresAtMs` of the winning active row in place.
+ * - Defers promotion or redundant-row deletion while a non-winning legacy `linkId` backs an active
+ *   `ChannelRun`, re-checking on primary after workspace cutover before removing redundant rows.
+ *   For zero disruption to runs mid-admission, run during a quiet window and re-run if
+ *   `skippedActiveRuns > 0`; existing per-channel links keep working without running this cleanup.
+ * - Idempotent and supports `dryRun`.
+ */
 export async function migrateSlackWorkspaceIdentities(
   connection: Connection,
   { dryRun = false, now = Date.now() }: { dryRun?: boolean; now?: number } = {},
@@ -429,18 +462,19 @@ export async function migrateSlackWorkspaceIdentities(
         continue;
       }
       const agreeingLegacy = legacyRows.filter((row) => row.userId === workspaceRow.userId);
-      const busyLegacyLinks = await findActiveRunLinkIds(
-        connection,
-        tenantId,
-        agreeingLegacy.map((row) => row.linkId),
-      );
-      const removableLegacy = agreeingLegacy.filter((row) => !busyLegacyLinks.has(row.linkId));
       const maxExpiresAtMs = Math.max(
         workspaceRow.expiresAtMs,
         ...validActiveLegacy.map((row) => row.expiresAtMs),
       );
       if (dryRun) {
-        result.deduplicated += removableLegacy.length;
+        const busyLegacyLinks = await findActiveRunLinkIds(
+          connection,
+          tenantId,
+          agreeingLegacy.map((row) => row.linkId),
+        );
+        result.deduplicated += agreeingLegacy.filter(
+          (row) => !busyLegacyLinks.has(row.linkId),
+        ).length;
         if (busyLegacyLinks.size > 0) result.skippedActiveRuns += 1;
         result.alreadyWorkspace += 1;
         continue;
@@ -460,17 +494,9 @@ export async function migrateSlackWorkspaceIdentities(
         workspaceStillCurrent =
           (await identities.findOne(workspaceFilter, { projection: { _id: 1 } })) != null;
       }
-      if (workspaceStillCurrent && removableLegacy.length > 0) {
-        const removed = await identities.deleteMany({
-          $or: removableLegacy.map((row) => ({
-            _id: row._id as never,
-            revision: row.revision,
-            scope: { $exists: false },
-          })),
-        });
-        result.deduplicated += removed.deletedCount;
+      if (workspaceStillCurrent) {
+        await deleteUnbusyLegacyRows(connection, tenantId, agreeingLegacy, result);
       }
-      if (busyLegacyLinks.size > 0) result.skippedActiveRuns += 1;
       result.alreadyWorkspace += 1;
       continue;
     }
@@ -560,16 +586,9 @@ export async function migrateSlackWorkspaceIdentities(
       continue;
     }
     result.migrated += 1;
-    if (redundantLegacy.length > 0) {
-      const removed = await identities.deleteMany({
-        $or: redundantLegacy.map((row) => ({
-          _id: row._id as never,
-          revision: row.revision,
-          scope: { $exists: false },
-        })),
-      });
-      result.deduplicated += removed.deletedCount;
-    }
+    // Re-check active runs on primary after the workspace row is live so any run admitted on a
+    // redundant legacy link during promotion keeps its link row intact until it settles.
+    await deleteUnbusyLegacyRows(connection, tenantId, redundantLegacy, result);
   }
 
   return result;

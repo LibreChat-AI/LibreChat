@@ -512,3 +512,81 @@ it('defers migrating a multi-channel group while a non-winning legacy link backs
     skippedActiveRuns: 0,
   });
 });
+
+it('preserves busy legacy links while deduplicating idle ones alongside an existing workspace row', async () => {
+  await channels().insertMany([
+    {
+      channelId: 'ch-1',
+      tenantId: 'tenant-a',
+      agentId: 'agent-1',
+      createdBy: 'owner-1',
+      type: 'slack',
+      status: 'active',
+      credentialMode: 'per_user',
+      revision: 'crev-1',
+      slack: { teamId: 'T1', appId: 'A1' },
+    },
+    {
+      channelId: 'ch-2',
+      tenantId: 'tenant-a',
+      agentId: 'agent-2',
+      createdBy: 'owner-1',
+      type: 'slack',
+      status: 'active',
+      credentialMode: 'per_user',
+      revision: 'crev-1',
+      slack: { teamId: 'T1', appId: 'A1' },
+    },
+  ]);
+  await identities().insertMany([
+    {
+      tenantId: 'tenant-a',
+      linkId: 'link-ws',
+      revision: 'rev-ws',
+      scope: 'workspace',
+      originChannelId: 'ch-1',
+      state: 'active',
+      ticketHash: 'hash-ws',
+      ticketExpiresAtMs: NOW + 60_000,
+      expiresAtMs: NOW + 30_000,
+      userId: 'user-alice',
+      identity: {
+        tenantId: 'tenant-a',
+        channelId: workspaceIdentityChannelId('T1', 'A1'),
+        channelRevision: 'crev-1',
+        teamId: 'T1',
+        appId: 'A1',
+        externalUserId: 'U1',
+        agentId: 'agent-1',
+      },
+    },
+    makeLegacyRow({
+      channelId: 'ch-1',
+      linkId: 'link-busy',
+      expiresAtMs: NOW + 20_000,
+    }),
+    makeLegacyRow({
+      channelId: 'ch-2',
+      agentId: 'agent-2',
+      linkId: 'link-idle',
+      expiresAtMs: NOW + 90_000,
+    }),
+  ]);
+  await mongoose.connection.db!.collection('channelruns').insertOne({
+    tenantId: 'tenant-a',
+    runId: 'run-busy',
+    state: 'delivering',
+    principal: { userId: 'user-alice', linkId: 'link-busy', linkRevision: 'rev-link-busy' },
+  });
+
+  const result = await migrateSlackWorkspaceIdentities(mongoose.connection, { now: NOW });
+  expect(result).toMatchObject({
+    groupsScanned: 1,
+    alreadyWorkspace: 1,
+    deduplicated: 1,
+    skippedActiveRuns: 1,
+  });
+  expect(await identities().findOne({ linkId: 'link-busy' })).not.toBeNull();
+  expect(await identities().findOne({ linkId: 'link-idle' })).toBeNull();
+  expect((await identities().findOne({ linkId: 'link-ws' }))?.expiresAtMs).toBe(NOW + 90_000);
+});
