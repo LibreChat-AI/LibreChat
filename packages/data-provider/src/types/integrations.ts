@@ -81,6 +81,8 @@ export interface IntegrationCredentialRef {
   type: IntegrationTokenType;
   scope: string;
   identifier: string;
+  /** The grant this account was linked to, for a token row another flow may replace (`pr_oauth`). */
+  lineage?: string;
 }
 
 export interface IntegrationAccount {
@@ -100,4 +102,33 @@ export interface IntegrationAccount {
   checkedAt?: string;
   createdAt?: string;
   updatedAt?: string;
+}
+
+/** A provider users can sign in with on this deployment, and the features it may serve. */
+export interface IntegrationProviderInfo {
+  provider: IntegrationProvider;
+  host: string;
+  client: Exclude<IntegrationClient, 'token'>;
+  features: IntegrationFeature[];
+}
+
+/** An account as its owner sees it: the stored record plus what each feature that is on lacks. */
+export interface IntegrationAccountView extends IntegrationAccount {
+  missing: Partial<Record<IntegrationFeature, string[]>>;
+}
+
+export interface TIntegrationList {
+  providers: IntegrationProviderInfo[];
+  accounts: IntegrationAccountView[];
+}
+
+export interface TIntegrationConnectStart {
+  url: string;
+  flowId: string;
+  expiresInSeconds: number;
+}
+
+export interface TIntegrationDisconnect {
+  /** Whether the provider confirmed the grant was revoked; false when it was only removed here. */
+  revoked: boolean;
 }
