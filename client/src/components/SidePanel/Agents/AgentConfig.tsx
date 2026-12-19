@@ -1,6 +1,6 @@
 import { SlidersHorizontal } from 'lucide-react';
-import { Controller, useWatch, useFormContext } from 'react-hook-form';
 import { Button, Input, TooltipAnchor } from '@librechat/client';
+import { Controller, useWatch, useFormContext } from 'react-hook-form';
 import type { ReactNode } from 'react';
 import type { InstructionsPromptStatus } from './Instructions';
 import type { AgentForm, StringOption } from '~/common';
