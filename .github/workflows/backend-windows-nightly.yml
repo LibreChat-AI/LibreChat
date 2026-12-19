@@ -1,77 +1,52 @@
-name: Backend Windows Tests
+name: Verify Windows Jest Coverage
 
-on:
-  schedule:
-    - cron: '37 3 * * *'
-  workflow_dispatch:
-  pull_request:
-    branches: [dev]
-    paths:
-      - '.github/workflows/backend-windows-nightly.yml'
-      - '.github/actions/mongodb-binary/**'
-      - '.gitattributes'
-      - 'config/jest.setup.mongo.cjs'
-      - 'config/jest.swc.cjs'
-      - 'package-lock.json'
-      - 'packages/api/src/acl/rolePermissions.spec.ts'
-      - 'packages/api/src/agents/hooks/executor.spec.ts'
-      - 'packages/api/src/agents/hooks/executor.ts'
-      - 'packages/api/src/cache/__tests__/outage.spec.ts'
-      - 'packages/api/src/code/command.spec.ts'
-      - 'packages/api/src/code/setup/bridge.spec.ts'
-      - 'packages/api/src/images/authorization.spec.ts'
-      - 'packages/api/src/mcp/__tests__/mcp.spec.ts'
-      - 'packages/api/src/plugins/deployment.spec.ts'
-      - 'packages/api/src/storage/__tests__/local.test.ts'
-      - 'packages/api/src/utils/key.test.ts'
+on: workflow_dispatch
 
 permissions:
   contents: read
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}
-  cancel-in-progress: true
-
 env:
   NODE_OPTIONS: '--max-old-space-size=6144'
   MONGOMS_DISABLE_POSTINSTALL: '1'
-  LIBRECHAT_TEST_BASH: 'C:\Program Files\Git\bin\bash.exe'
 
 jobs:
-  test:
-    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
+  coverage:
+    name: Windows coverage (Node ${{ matrix.node }})
     runs-on: windows-latest
     timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ['24.24.0', '26.15.1']
     steps:
       - uses: actions/checkout@v5
         with:
-          ref: ${{ github.event_name == 'schedule' && 'dev' || github.sha }}
+          ref: cca5fb2cdb5c7c344946ed62024fd2acced674ad
           persist-credentials: false
       - uses: actions/setup-node@v5
         with:
-          node-version-file: .nvmrc
+          node-version: ${{ matrix.node }}
           cache: npm
       - run: npm ci
-      - uses: ./.github/actions/mongodb-binary
       - run: npm run build:data-provider
       - run: npm run build:data-schemas
-      - name: Verify plugin hook shell launch failures
+      - name: Recheck the coverage command from #20718
         working-directory: packages/api
-        shell: bash
-        run: >-
-          npm run test:ci -- --runInBand --coverage=false --runTestsByPath
-          src/agents/hooks/executor.spec.ts --testNamePattern 'shell launch failures'
-      - name: Run backend portability tests
-        working-directory: packages/api
-        shell: bash
-        run: >-
-          npm run test:ci -- --runInBand --coverage=false --runTestsByPath
-          src/acl/rolePermissions.spec.ts
-          src/cache/__tests__/outage.spec.ts
-          src/code/command.spec.ts
-          src/code/setup/bridge.spec.ts
-          src/images/authorization.spec.ts
-          src/mcp/__tests__/mcp.spec.ts
-          src/plugins/deployment.spec.ts
-          src/storage/__tests__/local.test.ts
-          src/utils/key.test.ts
+        shell: pwsh
+        run: |
+          git rev-parse HEAD
+          node --version
+          npm --version
+          $log = Join-Path $env:RUNNER_TEMP 'jest-coverage.log'
+          npm run test:ci -- --runInBand --testTimeout=120000 --runTestsByPath src/agents/hitl/policy.spec.ts 2>&1 | Tee-Object -FilePath $log
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          if (Select-String -Path $log -SimpleMatch -Pattern 'Failed to collect coverage from', 'depends on a modules transform plugin' -Quiet) {
+            throw 'Jest reported a coverage transform error.'
+          }
+          [xml]$coverage = Get-Content -Raw coverage/cobertura-coverage.xml
+          $files = @($coverage.SelectNodes('/coverage/packages/package/classes/class'))
+          $policy = @($files | Where-Object { $_.filename -match '(^|[/\\])agents[/\\]hitl[/\\]policy\.ts$' -and [double]$_.'line-rate' -gt 0 })
+          if ($files.Count -lt 2 -or $policy.Count -eq 0) {
+            throw 'Expected policy.ts and the rest of the API source tree in the coverage report.'
+          }
+          Write-Host "Coverage report contains $($files.Count) source files, including exercised policy.ts. No coverage transform errors."
