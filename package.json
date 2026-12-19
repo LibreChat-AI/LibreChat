@@ -77,7 +77,7 @@
     "e2e:exhibit": "playwright test --config=e2e/playwright.config.exhibit.ts",
     "e2e:exhibit:serve": "node e2e/exhibit/serve.mts",
     "e2e:exhibit:capture": "node e2e/exhibit/capture.mts",
-    "e2e:golden": "tsc -p e2e/golden && node --test --test-concurrency=1 \"e2e/golden/*.test.mts\"",
+    "e2e:golden": "tsc -p e2e/golden && node e2e/golden/run.mts",
     "e2e:golden:update": "cross-env GOLDEN_UPDATE=true npm run e2e:golden",
     "e2e:mock": "npm run e2e:prepare && playwright test --config=e2e/playwright.config.mock.ts",
     "e2e:email-change": "npm run e2e:prepare && playwright test --config=e2e/playwright.config.email.ts",
