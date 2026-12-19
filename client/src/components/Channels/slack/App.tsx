@@ -163,6 +163,7 @@ export default function App({
        confirms the app as it is now. */
     onError: (error) => {
       if (isAxiosError(error) && error.response?.status === 409) setConfirm(null);
+      return client.invalidateQueries([QueryKeys.slackApps, principalKey]);
     },
   });
 

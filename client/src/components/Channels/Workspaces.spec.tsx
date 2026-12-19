@@ -252,37 +252,40 @@ test('Add workspace connects a registered app and refreshes only for its own flo
 
 test('a saved app no workspace uses opens Edit app from Add workspace and can be removed', async () => {
   const user = userEvent.setup();
-  jest.mocked(dataService.getSlackApps).mockResolvedValue({
+  let revision = 'r7';
+  jest.mocked(dataService.getSlackApps).mockImplementation(async () => ({
     configured: true,
     canManage: true,
     apps: [
       { appId: 'A123', clientId: '123.456', revision: 'r1' },
-      { appId: 'A777', name: 'Spare', clientId: '7.7', revision: 'r7' },
+      { appId: 'A777', name: 'Spare', clientId: '7.7', revision },
     ],
-  });
+  }));
   const remove = jest
     .mocked(dataService.removeSlackApp)
-    .mockRejectedValueOnce(
-      Object.assign(new Error('Request failed'), {
+    .mockImplementationOnce(async () => {
+      /* Another admin edits the app meanwhile, and a workspace still uses it. */
+      revision = 'r8';
+      throw Object.assign(new Error('Request failed'), {
         isAxiosError: true,
         response: { status: 409, data: { ok: false, error: { code: 'workspace_in_use' } } },
-      }),
-    )
+      });
+    })
     .mockResolvedValue(undefined);
-  await page(false);
-  await user.click(await screen.findByRole('button', { name: /com_ui_manage|com_ui_slack_setup/ }));
-  await user.click(await screen.findByRole('button', { name: 'com_ui_slack_add_workspace' }));
-  await user.click(await screen.findByRole('button', { name: 'com_ui_slack_edit_app_named' }));
   const removeApp = async () => {
     await user.click(await screen.findByRole('button', { name: 'com_ui_slack_apps_remove' }));
     const confirm = await screen.findByRole('alertdialog');
     await user.click(within(confirm).getByRole('button', { name: 'com_ui_slack_apps_remove' }));
   };
+  await page(false);
+  await user.click(await screen.findByRole('button', { name: /com_ui_manage|com_ui_slack_setup/ }));
+  await user.click(await screen.findByRole('button', { name: 'com_ui_slack_add_workspace' }));
+  await user.click(await screen.findByRole('button', { name: 'com_ui_slack_edit_app_named' }));
   await removeApp();
   expect(await screen.findByText('com_ui_slack_apps_remove_in_use')).toBeInTheDocument();
   await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
   await removeApp();
-  await waitFor(() => expect(remove).toHaveBeenLastCalledWith('A777', 'r7'));
+  await waitFor(() => expect(remove).toHaveBeenLastCalledWith('A777', 'r8'));
   expect(
     await screen.findByRole('heading', { name: 'com_ui_slack_workspaces_title' }),
   ).toBeInTheDocument();
