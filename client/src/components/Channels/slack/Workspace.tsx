@@ -43,29 +43,29 @@ export default function Workspace({
 }) {
   const localize = useLocalize();
   const client = useQueryClient();
-  const [confirm, setConfirm] = useState(false);
+  /** The workspace as it was when Disconnect or Remove opened, so its revision fences the call. */
+  const [confirm, setConfirm] = useState<SlackWorkspace | null>(null);
   const actionRef = useRef<HTMLButtonElement | null>(null);
   const disconnected = workspace.status === 'disconnected';
   const retire = useMutation({
     mutationKey: [MutationKeys.slackWorkspaces, principalKey, 'retire', workspace.workspaceId],
-    mutationFn: () =>
-      disconnected
-        ? dataService.removeSlackWorkspace(workspace.workspaceId, workspace.revision)
-        : dataService.disconnectSlackWorkspace(workspace.workspaceId, workspace.revision),
+    mutationFn: (target: SlackWorkspace) =>
+      target.status === 'disconnected'
+        ? dataService.removeSlackWorkspace(target.workspaceId, target.revision)
+        : dataService.disconnectSlackWorkspace(target.workspaceId, target.revision),
     onSuccess: () => {
-      setConfirm(false);
+      setConfirm(null);
       onRetired();
     },
-    /* Either way the list is read again, so a retry carries the current revision. */
+    /* The list is read again; reopening the confirmation then carries the current revision. */
     onSettled: () =>
       Promise.all([
         client.invalidateQueries([QueryKeys.slackWorkspaces, principalKey]),
         client.invalidateQueries([QueryKeys.agentChannels]),
       ]),
   });
-  const action = disconnected
-    ? 'com_ui_slack_workspaces_remove'
-    : 'com_ui_slack_workspaces_disconnect';
+  const removing = (confirm ?? workspace).status === 'disconnected';
+  const action = removing ? 'com_ui_slack_workspaces_remove' : 'com_ui_slack_workspaces_disconnect';
   const named = `${workspace.teamName} (${workspace.workspaceId})`;
 
   return (
@@ -113,7 +113,7 @@ export default function Workspace({
             )}
             onClick={() => {
               retire.reset();
-              setConfirm(true);
+              setConfirm(workspace);
             }}
           >
             {localize(disconnected ? 'com_ui_remove' : 'com_ui_disconnect')}
@@ -121,9 +121,9 @@ export default function Workspace({
         </div>
       )}
       <AlertDialog
-        open={confirm}
+        open={confirm !== null}
         onOpenChange={(next) => {
-          if (!next && !retire.isLoading) setConfirm(false);
+          if (!next && !retire.isLoading) setConfirm(null);
         }}
       >
         <AlertDialogContent
@@ -139,10 +139,10 @@ export default function Workspace({
             <AlertDialogTitle>{localize(action)}</AlertDialogTitle>
             <AlertDialogDescription asChild>
               <div className="space-y-1 text-sm">
-                <p className="text-text-primary font-medium">{workspace.teamName}</p>
+                <p className="text-text-primary font-medium">{(confirm ?? workspace).teamName}</p>
                 <p className="text-text-secondary">
                   {localize(
-                    disconnected
+                    removing
                       ? 'com_ui_slack_workspaces_remove_confirm'
                       : 'com_ui_slack_workspaces_confirm',
                   )}
@@ -164,9 +164,11 @@ export default function Workspace({
             <Button
               type="button"
               variant="destructive"
-              disabled={busy || retire.isLoading}
+              disabled={busy || retire.isLoading || confirm === null}
               aria-busy={retire.isLoading}
-              onClick={() => retire.mutate()}
+              onClick={() => {
+                if (confirm) retire.mutate(confirm);
+              }}
             >
               {retire.isLoading && <Spinner className="size-4" aria-hidden="true" />}
               {localize(action)}

@@ -1,4 +1,5 @@
 import { useEffect, useId, useRef, useState } from 'react';
+import { isAxiosError } from 'axios';
 import { ExternalLink } from 'lucide-react';
 import { CopyButton } from '@librechat/chat/components';
 import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
@@ -18,7 +19,8 @@ import { channelErrorLabel } from '~/utils/channelErrors';
 import { ErrorCard } from '~/components/ui';
 import Loading from '../Loading';
 
-type Secrets = { clientId: string; clientSecret: string; signingSecret: string };
+/** The edits, with the app revision they started from so a concurrent change is refused. */
+type Secrets = { clientId: string; clientSecret: string; signingSecret: string; revision: string };
 
 function Url({ label, value }: { label: string; value: string }) {
   const localize = useLocalize();
@@ -88,6 +90,10 @@ export default function App({
       }
     },
     onSuccess: () => setForm(null),
+    /* A refused save drops the edits, so the form reloads the app as it now stands. */
+    onError: (error) => {
+      if (isAxiosError(error) && error.response?.status === 409) setForm(null);
+    },
     onSettled: () => client.invalidateQueries([QueryKeys.slackApps, principalKey]),
   });
 
@@ -100,7 +106,12 @@ export default function App({
       />
     );
   }
-  const values = form ?? { clientId: app.clientId, clientSecret: '', signingSecret: '' };
+  const values = form ?? {
+    clientId: app.clientId,
+    clientSecret: '',
+    signingSecret: '',
+    revision: app.revision,
+  };
   /** A new client ID belongs to another OAuth client, so its secret cannot be kept. */
   const needsSecret = values.clientId !== app.clientId && !values.clientSecret;
   const dirty =
@@ -135,7 +146,7 @@ export default function App({
             ...(app.name ? { name: app.name } : {}),
             ...(values.clientSecret ? { clientSecret: values.clientSecret } : {}),
             ...(values.signingSecret ? { signingSecret: values.signingSecret } : {}),
-            expectedRevision: app.revision,
+            expectedRevision: values.revision,
           };
           save.mutate();
         }}

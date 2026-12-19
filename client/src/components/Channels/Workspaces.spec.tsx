@@ -179,6 +179,19 @@ test('disconnect swaps into the workspace view, confirms, and returns to the lis
   ).toBeInTheDocument();
 });
 
+test('disconnect carries the revision the admin confirmed, past a refresh behind the dialog', async () => {
+  const user = userEvent.setup();
+  const { client } = await page();
+  await user.click(await workspaceAction('com_ui_slack_workspaces_disconnect'));
+  const confirm = await screen.findByRole('alertdialog');
+  response = { ...response, workspaces: [{ ...workspace, revision: 'revision-2' }] };
+  await client.refetchQueries();
+  await user.click(
+    within(confirm).getByRole('button', { name: 'com_ui_slack_workspaces_disconnect' }),
+  );
+  await waitFor(() => expect(disconnect).toHaveBeenCalledWith('workspace-1', 'revision-1'));
+});
+
 test('a workspace short of a scope needs attention and asks for a reconnect', async () => {
   const short = { ...workspace, missingScopes: ['channels:read'] };
   response = { ...response, workspaces: [short] };
