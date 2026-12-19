@@ -37,29 +37,44 @@ describe('Slack App Home, resolveWorkspaceActor, and DM agent switching', () => 
   it('resolveWorkspaceActor fails closed when unlinked, ambiguous across users, or ineligible', async () => {
     const ch1 = makeChannel({ channelId: 'ch-1', agentId: 'agent-1', revision: 'rev-1' });
     const ch2 = makeChannel({ channelId: 'ch-2', agentId: 'agent-2', revision: 'rev-2' });
-    let identities: Array<{
-      userId: string;
-      state: 'active';
-      expiresAtMs: number;
-      accountLabel?: string;
-      identity: {
-        tenantId: string;
-        channelId: string;
-        channelRevision: string;
-        teamId: string;
-        externalUserId: string;
-        agentId: string;
-      };
-    }> = [];
+    let lookup:
+      | { kind: 'none' }
+      | { kind: 'conflict' }
+      | {
+          kind: 'workspace';
+          record: {
+            tenantId: string;
+            linkId: string;
+            revision: string;
+            scope: 'workspace';
+            userId: string;
+            state: 'active';
+            ticketHash: string;
+            ticketExpiresAtMs: number;
+            expiresAtMs: number;
+            accountLabel?: string;
+            identity: {
+              tenantId: string;
+              channelId: string;
+              channelRevision: string;
+              teamId: string;
+              externalUserId: string;
+              agentId: string;
+            };
+          };
+        } = { kind: 'none' };
     let principalActive = true;
+    const touchChannelIdentityExpiry = jest.fn(async () => true);
 
     const authority = createChannelAuthority({
       channels: { getAgentChannelMetadata: jest.fn(async () => ch1) },
       getConfig: async () => ({ enabled: true }),
-      identityStorage: {} as never,
+      identityStorage: {
+        readWorkspaceIdentity: async () => lookup,
+        touchChannelIdentityExpiry,
+      } as never,
       homeStorage: {
         listWorkspaceActiveChannels: async () => [ch1, ch2],
-        listActorActiveIdentities: async () => identities as never,
       },
       findUser: async (id) =>
         ({ _id: id, role: 'USER', tenantId: 'org-a', name: 'Alice' }) as never,
@@ -85,42 +100,38 @@ describe('Slack App Home, resolveWorkspaceActor, and DM agent switching', () => 
     // Unlinked -> null
     expect(await authority.resolveWorkspaceActor(query)).toBeNull();
 
-    // Conflicting linked users across two channels on the same workspace -> fail closed
-    identities = [
-      {
+    // Conflicting linked users across channels on the same workspace -> fail closed
+    lookup = { kind: 'conflict' };
+    expect(await authority.resolveWorkspaceActor(query)).toBeNull();
+
+    // Single workspace-linked user -> resolves across all active workspace channels with live VIEW ACLs
+    lookup = {
+      kind: 'workspace',
+      record: {
+        tenantId: 'org-a',
+        linkId: 'link-1',
+        revision: 'lrev-1',
+        scope: 'workspace',
         userId: 'user-a',
         state: 'active',
+        ticketHash: 'hash',
+        ticketExpiresAtMs: 5000,
         expiresAtMs: 5000,
         identity: {
           tenantId: 'org-a',
-          channelId: 'ch-1',
+          channelId: 'workspace:T1',
           channelRevision: 'rev-1',
           teamId: 'T1',
           externalUserId: 'U1',
           agentId: 'agent-1',
         },
       },
-      {
-        userId: 'user-b',
-        state: 'active',
-        expiresAtMs: 5000,
-        identity: {
-          tenantId: 'org-a',
-          channelId: 'ch-2',
-          channelRevision: 'rev-2',
-          teamId: 'T1',
-          externalUserId: 'U1',
-          agentId: 'agent-2',
-        },
-      },
-    ];
-    expect(await authority.resolveWorkspaceActor(query)).toBeNull();
-
-    // Single linked user -> resolves cleanly and reports live VIEW permissions
-    identities = [identities[0]];
+    };
     const resolved = await authority.resolveWorkspaceActor(query);
     expect(resolved?.userId).toBe('user-a');
     expect(resolved?.linkedChannelIds.has('ch-1')).toBe(true);
+    expect(resolved?.linkedChannelIds.has('ch-2')).toBe(true);
+    expect(touchChannelIdentityExpiry).toHaveBeenCalled();
     expect(await authority.canViewAgent(resolved!, 'agent-1')).toBe(true);
     expect(await authority.canViewAgent(resolved!, 'agent-2')).toBe(false);
 

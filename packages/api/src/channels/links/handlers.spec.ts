@@ -379,13 +379,45 @@ test('Slack pages map identity views with the agent, actor and active team name'
     revision: slackRows[0].revision,
     scopeType: 'agent',
     agentId: 'agent-a',
-    actorHandle: 'U1',
     workspaceName: 'Acme',
     state: 'active',
     expiresAtMs: slackRows[0].expiresAtMs,
   });
   expect(all[1]).toMatchObject({ state: 'pending', reason: 'awaiting_confirmation' });
   expect(all[2]).toMatchObject({ state: 'revoked' });
+
+  await mongoose.models.ChannelIdentity.create({
+    tenantId,
+    userId: 'user-a',
+    linkId: 'slack-ws-link'.padEnd(43, 'w'),
+    revision: 'slack-ws-rev',
+    scope: 'workspace',
+    originChannelId: 'channel-a',
+    state: 'active',
+    ticketHash: 'hash-ws',
+    ticketExpiresAtMs: Date.now() + hour,
+    expiresAtMs: Date.now() + hour,
+    lastUsedAtMs: Date.now() - 1000,
+    actorHandle: 'alice',
+    identity: {
+      tenantId,
+      channelId: 'workspace:T1',
+      channelRevision: 'rev-1',
+      teamId: 'T1',
+      externalUserId: 'U99',
+      agentId: 'agent-a',
+    },
+  });
+  const updated = await pages('slack');
+  const workspaceItem = updated.all.find((entry) => entry.scopeType === 'workspace');
+  expect(workspaceItem).toMatchObject({
+    scopeType: 'workspace',
+    workspaceName: 'Acme',
+    actorHandle: 'alice',
+    state: 'active',
+  });
+  expect(workspaceItem).not.toHaveProperty('agentId');
+  expect(workspaceItem?.lastUsedAtMs).toBeDefined();
 });
 
 test('rejects unknown providers and malformed page input', async () => {
