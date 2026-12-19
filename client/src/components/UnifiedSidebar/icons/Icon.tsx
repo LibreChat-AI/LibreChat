@@ -1,4 +1,4 @@
-import { Sidebar, NewChatIcon, ActionIcon } from '@librechat/client';
+import { Sidebar, ActionIcon } from '@librechat/client';
 import { PanelLeftClose, PanelLeftOpen, SquarePen } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import type { ComponentType } from 'react';
@@ -23,8 +23,6 @@ export default function SidebarIcon({
     Icon = PanelLeftOpen;
   } else if (animation === 'panel-left-close' || icon === Sidebar) {
     Icon = PanelLeftClose;
-  } else if (icon === NewChatIcon) {
-    Icon = SquarePen;
   }
   const articulatedIcon = articulatedIcons.find((candidate) => candidate === Icon);
   if (articulatedIcon) {

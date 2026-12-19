@@ -15,6 +15,7 @@ jest.mock('@librechat/client', () => ({
   ),
   Spinner: () => <div data-testid="spinner" />,
   Shimmer: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
+  SectionIcons: { chats: () => null },
 }));
 
 jest.mock('~/components/ui', () => ({

@@ -10,6 +10,7 @@ import {
   Button,
   Skeleton,
   EmptyState,
+  SectionIcons,
   InfoHoverCard,
   TooltipAnchor,
 } from '@librechat/client';
@@ -129,7 +130,8 @@ function Body({ detail }: { detail: TListingDetail }) {
   const recordState = status.data?.state ? INSTALL_STATES[status.data.state] : null;
   const offered = listing.state === 'published';
   const stateKey = STATES[listing.state];
-  const { icon: Icon, one } = KINDS[listing.kind];
+  const { section, one } = KINDS[listing.kind];
+  const Icon = SectionIcons[section];
   const connecting = installed && status.data?.state === 'needs_auth';
   const author = listing.author?.name;
   const isOwner = listing.mine === true;

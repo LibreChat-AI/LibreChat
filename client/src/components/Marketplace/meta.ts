@@ -1,12 +1,11 @@
 import { ListingErrorCodes } from 'librechat-data-provider';
-import { Bot, Server, Sparkles, MessageSquareText } from 'lucide-react';
 import type {
   ListingKind,
   ListingState,
   ListingCapability,
   ListingReportReason,
 } from 'librechat-data-provider';
-import type { LucideIcon } from 'lucide-react';
+import type { Section } from '@librechat/client';
 import type { TranslationKeys } from '~/hooks';
 
 /** The label of each report reason, spelled out so the unused-key check can see every key. */
@@ -33,17 +32,25 @@ export type Origin = { from?: string };
 
 export const KINDS: Record<
   ListingKind,
-  { icon: LucideIcon; one: TranslationKeys; many: TranslationKeys }
+  { section: Section; one: TranslationKeys; many: TranslationKeys }
 > = {
-  agent: { icon: Bot, one: 'com_marketplace_kind_agent', many: 'com_marketplace_kind_agents' },
+  agent: {
+    section: 'agents',
+    one: 'com_marketplace_kind_agent',
+    many: 'com_marketplace_kind_agents',
+  },
   mcpServer: {
-    icon: Server,
+    section: 'mcp',
     one: 'com_marketplace_kind_mcp',
     many: 'com_marketplace_kind_mcps',
   },
-  skill: { icon: Sparkles, one: 'com_marketplace_kind_skill', many: 'com_marketplace_kind_skills' },
+  skill: {
+    section: 'skills',
+    one: 'com_marketplace_kind_skill',
+    many: 'com_marketplace_kind_skills',
+  },
   prompt: {
-    icon: MessageSquareText,
+    section: 'prompts',
     one: 'com_marketplace_kind_prompt',
     many: 'com_marketplace_kind_prompts',
   },

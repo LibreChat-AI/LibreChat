@@ -1,9 +1,8 @@
 import { memo, useCallback, useMemo, Suspense } from 'react';
 import { useAtomValue } from 'jotai';
-import { SquarePen } from 'lucide-react';
 import { useLocation } from 'react-router-dom';
 import { EModelEndpoint } from 'librechat-data-provider';
-import { Skeleton, Sidebar, Button, TooltipAnchor, pxToRem } from '@librechat/client';
+import { Button, Sidebar, pxToRem, Skeleton, SectionIcons, TooltipAnchor } from '@librechat/client';
 import type { CSSProperties, MouseEvent } from 'react';
 import type { NavLink } from '~/common';
 import { useAskBeforePanelSwitch, leaveGuardAtom } from '~/components/Workspace/Page/guard';
@@ -83,7 +82,7 @@ const NewChatButton = memo(function NewChatButton({
             aria-keyshortcuts={ariaKey}
             onClick={onNewChat}
           >
-            <SidebarIcon icon={SquarePen} className="h-5 w-5 shrink-0" />
+            <SidebarIcon icon={SectionIcons.newChat} className="h-5 w-5 shrink-0" />
             <span data-sidebar-navigation-label="" aria-hidden={!showLabels}>
               {localize('com_ui_new_chat')}
             </span>

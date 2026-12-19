@@ -1,13 +1,13 @@
 import React, { forwardRef, useState, useCallback, useMemo, useEffect, useRef } from 'react';
 import { useStore } from 'jotai';
+import { X } from 'lucide-react';
 import debounce from 'lodash/debounce';
 import { useRecoilState } from 'recoil';
-import { Search, X } from 'lucide-react';
-import { buttonVariants } from '@librechat/client';
 import { useQueryClient } from '@tanstack/react-query';
 import { isSubmittingFamily } from '@librechat/chat/react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { Constants, QueryKeys } from 'librechat-data-provider';
+import { SectionIcons, buttonVariants } from '@librechat/client';
 import { useShortcutAriaKey, useShortcutDisplay } from '~/hooks/useKeyboardShortcuts';
 import { useLocalize, useNewConvo, useGetConversation } from '~/hooks';
 import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
@@ -193,7 +193,7 @@ const SearchBar = forwardRef((props: SearchBarProps, ref: React.Ref<HTMLDivEleme
       className="group bg-surface-search text-text-primary theme-field-fill:border theme-field-fill:border-border-control flex h-9 min-w-0 flex-1 cursor-text items-center gap-2 rounded-lg ps-2.5 pe-1"
     >
       <span className="text-text-secondary flex shrink-0" aria-hidden="true">
-        <SidebarIcon icon={Search} className="size-4" />
+        <SidebarIcon icon={SectionIcons.search} className="size-4" />
       </span>
       <input
         type="text"

@@ -22,7 +22,7 @@ import {
   Spinner,
   TooltipAnchor,
   DropdownPopup,
-  NewChatIcon,
+  SectionIcons,
   buttonVariants,
 } from '@librechat/client';
 import type { TChatProject, TConversation } from 'librechat-data-provider';
@@ -540,7 +540,7 @@ const ProjectItem = memo(
                   onClick={startChat}
                 >
                   <span className="text-text-primary flex" aria-hidden="true">
-                    <SidebarIcon icon={NewChatIcon} className="h-4 w-4" enabled={false} />
+                    <SidebarIcon icon={SectionIcons.newChat} className="h-4 w-4" enabled={false} />
                   </span>
                 </a>
               }

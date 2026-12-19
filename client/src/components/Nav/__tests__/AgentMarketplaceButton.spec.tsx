@@ -19,6 +19,7 @@ jest.mock('@librechat/client', () => ({
     <button {...props}>{children}</button>
   ),
   TooltipAnchor: ({ render: trigger }: { render: React.ReactNode }) => trigger,
+  SectionIcons: { marketplace: () => null },
 }));
 
 import { leaveGuardAtom } from '~/components/Workspace/Page/guard';

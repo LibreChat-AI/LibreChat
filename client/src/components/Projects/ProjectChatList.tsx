@@ -1,9 +1,15 @@
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import throttle from 'lodash/throttle';
-import { MessagesSquare } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { AutoSizer, CellMeasurer, CellMeasurerCache, List } from 'react-virtualized';
-import { Button, EmptyState, Skeleton, Spinner, useRemScale } from '@librechat/client';
+import {
+  Button,
+  Spinner,
+  Skeleton,
+  EmptyState,
+  useRemScale,
+  SectionIcons,
+} from '@librechat/client';
 import type { TConversation } from 'librechat-data-provider';
 import type { CSSProperties, FC, ReactNode } from 'react';
 import type { MeasuredCellParent } from '~/components/Conversations/Conversations';
@@ -128,7 +134,10 @@ const ConversationRow = memo(
           onClick={() => navigateToConvo(conversation)}
         >
           <span className="flex w-full min-w-0 items-center gap-2.5 py-2">
-            <MessagesSquare className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
+            <SectionIcons.chats
+              className="text-text-secondary size-4 shrink-0"
+              aria-hidden="true"
+            />
             <OverflowTooltip
               description={title}
               side="top"
@@ -354,7 +363,7 @@ const ProjectChatList = ({
   if (!conversations.length) {
     return (
       <div className="min-h-[280px] flex-1">
-        <EmptyState icon={MessagesSquare} title={emptyLabel} className="h-full" />
+        <EmptyState icon={SectionIcons.chats} title={emptyLabel} className="h-full" />
       </div>
     );
   }

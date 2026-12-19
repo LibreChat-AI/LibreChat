@@ -1,8 +1,7 @@
 import { useAtom } from 'jotai';
-import { FileText } from 'lucide-react';
 import { EarthIcon } from 'lucide-react';
-import { EmptyState } from '@librechat/client';
 import { ResourceType } from 'librechat-data-provider';
+import { EmptyState, SectionIcons } from '@librechat/client';
 import { useGetAllEffectivePermissionsQuery } from 'librechat-data-provider/react-query';
 import type { TPromptGroup } from 'librechat-data-provider';
 import { useWorkspace } from '~/components/Workspace/presentation';
@@ -34,7 +33,7 @@ export default function List({
     if (groups.length === 0 && filtered) {
       return (
         <NoMatches
-          icon={FileText}
+          icon={SectionIcons.prompts}
           message={localize('com_ui_no_prompts_match')}
           onClear={() => {
             setName?.('');
@@ -47,7 +46,7 @@ export default function List({
     if (groups.length === 0) {
       return (
         <EmptyState
-          icon={FileText}
+          icon={SectionIcons.prompts}
           title={localize('com_ui_no_prompts_title')}
           description={localize('com_ui_add_first_prompt')}
           className="my-2"
@@ -63,7 +62,7 @@ export default function List({
           {groups.map((group) => (
             <Tile
               key={group._id}
-              icon={FileText}
+              icon={SectionIcons.prompts}
               title={group.name}
               description={group.oneliner || group.productionPrompt?.prompt || ''}
               to={promptHref(true, group._id ?? '')}
