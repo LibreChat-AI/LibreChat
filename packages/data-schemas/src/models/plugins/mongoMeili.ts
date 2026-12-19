@@ -20,7 +20,7 @@ import { tenantStorage } from '~/config/tenantContext';
 import logger from '~/config/meiliLogger';
 
 /** Internal per-query bypass for writes to non-searchable bookkeeping fields. A WeakSet keeps
- * this marker out of driver options and stored data. Other model middleware still runs. */
+- this marker out of driver options and stored data. Other model middleware still runs. */
 const queriesWithoutMeiliIndexing = new WeakSet<object>();
 export function withoutMeiliIndexing<T extends object>(query: T): T {
   queriesWithoutMeiliIndexing.add(query);
@@ -118,18 +118,18 @@ export interface SchemaWithMeiliMethods extends Model<DocumentWithMeiliIndex> {
 
 // Environment flags
 /**
- * Flag to indicate if search is enabled based on environment variables.
+- Flag to indicate if search is enabled based on environment variables.
  */
 const searchEnabled = process.env.SEARCH != null && process.env.SEARCH.toLowerCase() === 'true';
 
 /**
- * Flag to indicate if MeiliSearch is enabled based on required environment variables.
+- Flag to indicate if MeiliSearch is enabled based on required environment variables.
  */
 const meiliEnabled =
   process.env.MEILI_HOST != null && process.env.MEILI_MASTER_KEY != null && searchEnabled;
 
 /**
- * Get sync configuration from environment variables
+- Get sync configuration from environment variables
  */
 const getSyncConfig = () => ({
   batchSize: parseInt(process.env.MEILI_SYNC_BATCH_SIZE || '100', 10),
@@ -146,6 +146,7 @@ const explicitTemporaryFlagKey = 'meiliExplicitTemporaryFlag';
 const previouslyIndexedFlagKey = 'meiliPreviouslyIndexed';
 const meiliCleanupVersion = 1;
 const meiliRequestTimeoutMs = 10_000;
+const meiliDefaultTaskWaitTimeoutMs = 60_000;
 const meiliWriteMaxAttempts = 3;
 const meiliRetryBaseDelayMs = 250;
 const meiliVersionReconcileMaxAttempts = 3;
@@ -154,6 +155,41 @@ const expiryField = '_retentionExpiresAt';
 /** Matches documents indexed before `user` joined the projection. */
 const ownerlessFilter = 'user NOT EXISTS OR user IS NULL OR user IS EMPTY';
 const completeDetachedOperation: CallbackWithoutResultAndOptionalError = () => undefined;
+
+const getMeiliTaskWaitTimeoutMs = (): number => {
+  const parsed = parseInt(process.env.MEILI_TASK_WAIT_TIMEOUT_MS || '', 10);
+  return Number.isFinite(parsed) && parsed > 0 ? parsed : meiliDefaultTaskWaitTimeoutMs;
+};
+
+const waitForMeiliTask = async (
+  client: MeiliSearch,
+  taskUid: number,
+  timeoutMs = getMeiliTaskWaitTimeoutMs(),
+): Promise<Awaited<ReturnType<MeiliSearch['waitForTask']>>> => {
+  const deadline = Date.now() + timeoutMs;
+  let pollIntervalMs = 100;
+
+  while (true) {
+    const remainingMs = deadline - Date.now();
+    if (remainingMs <= 0) {
+      throw new MeiliSearchTimeOutError(
+        `timeout of ${timeoutMs}ms has exceeded on process ${taskUid} when waiting a task to be resolved.`,
+      );
+    }
+
+    try {
+      return await client.waitForTask(taskUid, {
+        timeOutMs: Math.min(remainingMs, meiliRequestTimeoutMs),
+        intervalMs: pollIntervalMs,
+      });
+    } catch (error) {
+      if (!(error instanceof MeiliSearchTimeOutError) || Date.now() >= deadline) {
+        throw error;
+      }
+      pollIntervalMs = Math.min(pollIntervalMs * 2, 1000);
+    }
+  }
+};
 
 const retryDetachedMeiliWrite = async (
   operation: () => Promise<unknown>,
@@ -166,6 +202,9 @@ const retryDetachedMeiliWrite = async (
       return;
     } catch (error) {
       lastError = error;
+      if (error instanceof MeiliSearchTimeOutError) {
+        throw error;
+      }
       if (attempt + 1 < meiliWriteMaxAttempts) {
         logger.warn(`${context} Retrying detached Meili write`, error);
         await new Promise((resolve) =>
@@ -242,11 +281,11 @@ const buildIndexableQuery = (
 };
 
 /**
- * Excluded documents that may still hold a Meili entry. The legacy branch matches a
- * `_meiliCleanupVersion` that is absent or null, written as a null equality rather than
- * `$exists: false` so `meili_excluded_legacy_cleanup_v4` can serve it: a partial index
- * accepts null equality and rejects `$exists: false`, and the planner only reaches a
- * partial index through a predicate that implies its filter.
+- Excluded documents that may still hold a Meili entry. The legacy branch matches a
+- `_meiliCleanupVersion` that is absent or null, written as a null equality rather than
+- `$exists: false` so `meili_excluded_legacy_cleanup_v4` can serve it: a partial index
+- accepts null equality and rejects `$exists: false`, and the planner only reaches a
+- partial index through a predicate that implies its filter.
  */
 export const buildExcludedIndexedQuery = (
   excludeFromIndexPath?: string,
@@ -272,11 +311,11 @@ const hasActiveExpiration = (expiredAt?: Date | null): boolean =>
   _.isNil(expiredAt) || new Date(expiredAt).getTime() > Date.now();
 
 /**
- * `isTemporary` defaults to `false` on the schema, so hydrated legacy documents
- * can appear non-temporary even when the field is absent from MongoDB. `$isDefault`
- * lets us distinguish that schema default from an explicit stored flag, and
- * `$locals` carries the pre-save answer into post hooks after Mongoose mutates
- * document state.
+- `isTemporary` defaults to `false` on the schema, so hydrated legacy documents
+- can appear non-temporary even when the field is absent from MongoDB. `$isDefault`
+- lets us distinguish that schema default from an explicit stored flag, and
+- `$locals` carries the pre-save answer into post hooks after Mongoose mutates
+- document state.
  */
 const hasExplicitTemporaryFlag = (doc: DocumentWithMeiliIndex): boolean =>
   typeof doc.$locals?.[explicitTemporaryFlagKey] === 'boolean'
@@ -288,9 +327,9 @@ const captureExplicitTemporaryFlag = (doc: DocumentWithMeiliIndex): void => {
 };
 
 /**
- * Index only retained non-temporary records whose flag was explicitly stored,
- * plus legacy permanent records that have no retention deadline. Legacy records
- * with an expiration are treated as temporary and stay out of search.
+- Index only retained non-temporary records whose flag was explicitly stored,
+- plus legacy permanent records that have no retention deadline. Legacy records
+- with an expiration are treated as temporary and stay out of search.
  */
 const isIndexableDocument = (doc: DocumentWithMeiliIndex, excludeFromIndexPath?: string): boolean =>
   !isExcludedFromIndex(doc, excludeFromIndexPath) &&
@@ -300,7 +339,7 @@ const isIndexableDocument = (doc: DocumentWithMeiliIndex, excludeFromIndexPath?:
     (!hasExplicitTemporaryFlag(doc) && _.isNil(doc.expiredAt)));
 
 /**
- * Validates the required options for configuring the mongoMeili plugin.
+- Validates the required options for configuring the mongoMeili plugin.
  */
 const validateOptions = (options: Partial<MongoMeiliOptions>): void => {
   const requiredKeys: (keyof MongoMeiliOptions)[] = ['host', 'apiKey', 'indexName', 'primaryKey'];
@@ -312,7 +351,7 @@ const validateOptions = (options: Partial<MongoMeiliOptions>): void => {
 };
 
 /**
- * Helper function to process documents in batches with rate limiting
+- Helper function to process documents in batches with rate limiting
  */
 const processBatch = async <T>(
   items: T[],
@@ -332,16 +371,16 @@ const processBatch = async <T>(
 };
 
 /**
- * Factory function to create a MeiliMongooseModel class which extends a Mongoose model.
- * This class contains static and instance methods to synchronize and manage the MeiliSearch index
- * corresponding to the MongoDB collection.
+- Factory function to create a MeiliMongooseModel class which extends a Mongoose model.
+- This class contains static and instance methods to synchronize and manage the MeiliSearch index
+- corresponding to the MongoDB collection.
  *
- * @param config - Configuration object.
- * @param config.index - The MeiliSearch index object.
- * @param config.attributesToIndex - List of attributes to index.
- * @param config.primaryKey - The primary key field for MeiliSearch document operations.
- * @param config.syncOptions - Sync configuration options.
- * @returns A class definition that will be loaded into the Mongoose schema.
+- @param config - Configuration object.
+- @param config.index - The MeiliSearch index object.
+- @param config.attributesToIndex - List of attributes to index.
+- @param config.primaryKey - The primary key field for MeiliSearch document operations.
+- @param config.syncOptions - Sync configuration options.
+- @returns A class definition that will be loaded into the Mongoose schema.
  */
 const createMeiliMongooseModel = ({
   mongoose,
@@ -387,10 +426,7 @@ const createMeiliMongooseModel = ({
   let expiryReady = false;
 
   const waitForTask = async (taskUid: number): Promise<void> => {
-    const task = await client.waitForTask(taskUid, {
-      timeOutMs: meiliRequestTimeoutMs,
-      intervalMs: 100,
-    });
+    const task = await waitForMeiliTask(client, taskUid);
     if (task.status !== 'succeeded') {
       throw new Error(`Meili cleanup task ${taskUid} ended with ${task.status}`);
     }
@@ -455,9 +491,9 @@ const createMeiliMongooseModel = ({
   };
 
   /**
-   * Submit a versioned snapshot and acknowledge only the MongoDB write that
-   * produced it. If another replica wins the race, enqueue the latest snapshot
-   * after the stale Meili task so task ordering converges on current Mongo data.
+- Submit a versioned snapshot and acknowledge only the MongoDB write that
+- produced it. If another replica wins the race, enqueue the latest snapshot
+- after the stale Meili task so task ordering converges on current Mongo data.
    */
   const syncVersionedDocument = async (
     initialDoc: DocumentWithMeiliIndex,
@@ -500,10 +536,7 @@ const createMeiliMongooseModel = ({
               ? index.updateDocuments([object], { primaryKey })
               : index.addDocuments([object], { primaryKey });
           const task = await enqueued;
-          const completedTask = await client.waitForTask(task.taskUid, {
-            timeOutMs: meiliRequestTimeoutMs,
-            intervalMs: 100,
-          });
+          const completedTask = await waitForMeiliTask(client, task.taskUid);
           if (completedTask.status !== 'succeeded') {
             throw new Error(`Meili write task ${task.taskUid} ended with ${completedTask.status}`);
           }
@@ -635,10 +668,7 @@ const createMeiliMongooseModel = ({
               await retryDetachedMeiliWrite(async () => {
                 try {
                   const deletion = await index.deleteDocuments(deleteIds);
-                  const task = await client.waitForTask(deletion.taskUid, {
-                    timeOutMs: meiliRequestTimeoutMs,
-                    intervalMs: 100,
-                  });
+                  const task = await waitForMeiliTask(client, deletion.taskUid);
                   const taskError = task.error as MeiliSearchErrorInfo | null;
                   if (task.status !== 'succeeded' && taskError?.code !== 'index_not_found') {
                     throw new Error(
@@ -669,10 +699,7 @@ const createMeiliMongooseModel = ({
               const objects = indexableDocs.map((doc) => doc.preprocessObjectForIndex!());
               await retryDetachedMeiliWrite(async () => {
                 const task = await index.addDocuments(objects, { primaryKey });
-                const completedTask = await client.waitForTask(task.taskUid, {
-                  timeOutMs: meiliRequestTimeoutMs,
-                  intervalMs: 100,
-                });
+                const completedTask = await waitForMeiliTask(client, task.taskUid);
                 if (completedTask.status !== 'succeeded') {
                   throw new Error(
                     `Meili write task ${task.taskUid} ended with ${completedTask.status}`,
@@ -707,7 +734,7 @@ const createMeiliMongooseModel = ({
     }
 
     /**
-     * Get the current sync progress
+- Get the current sync progress
      */
     static async getSyncProgress(this: SchemaWithMeiliMethods): Promise<SyncProgress> {
       const indexableQuery = getIndexableQuery();
@@ -753,9 +780,9 @@ const createMeiliMongooseModel = ({
     }
 
     /**
-     * Synchronizes data between the MongoDB collection and the MeiliSearch index by
-     * incrementally indexing only non-temporary documents that are unindexed or stale.
-     * */
+- Synchronizes data between the MongoDB collection and the MeiliSearch index by
+- incrementally indexing only non-temporary documents that are unindexed or stale.
+- */
     static async syncWithMeili(this: SchemaWithMeiliMethods): Promise<void> {
       const startTime = Date.now();
       const { batchSize, delayMs } = syncConfig;
@@ -840,7 +867,7 @@ const createMeiliMongooseModel = ({
     }
 
     /**
-     * Process a batch of documents for syncing
+- Process a batch of documents for syncing
      */
     static async processSyncBatch(
       this: SchemaWithMeiliMethods,
@@ -907,9 +934,9 @@ const createMeiliMongooseModel = ({
     }
 
     /**
-     * Remove documents that are intentionally excluded from search without
-     * scanning the complete Meili index. The Mongo marker is cleared only
-     * after Meili confirms deletion, so interrupted cleanup is retried.
+- Remove documents that are intentionally excluded from search without
+- scanning the complete Meili index. The Mongo marker is cleared only
+- after Meili confirms deletion, so interrupted cleanup is retried.
      */
     static async cleanupExcludedMeiliIndex(
       this: SchemaWithMeiliMethods,
@@ -981,7 +1008,7 @@ const createMeiliMongooseModel = ({
     }
 
     /**
-     * Clean up documents in MeiliSearch that no longer exist in MongoDB
+- Clean up documents in MeiliSearch that no longer exist in MongoDB
      */
     static async cleanupMeiliIndex(
       this: SchemaWithMeiliMethods,
@@ -1098,11 +1125,11 @@ const createMeiliMongooseModel = ({
     }
 
     /**
-     * Reconciles documents indexed before `user` joined the projection, which no
-     * user-scoped search can return. One whose MongoDB record is still indexable and
-     * owned is queued for reindexing rather than deleted, so the next sync replaces it
-     * with its owner; the rest are deleted. Skipped until `user` is filterable, which
-     * the filter needs, or while the index does not exist.
+- Reconciles documents indexed before `user` joined the projection, which no
+- user-scoped search can return. One whose MongoDB record is still indexable and
+- owned is queued for reindexing rather than deleted, so the next sync replaces it
+- with its owner; the rest are deleted. Skipped until `user` is filterable, which
+- the filter needs, or while the index does not exist.
      */
     static async cleanupOwnerlessMeiliIndex(this: SchemaWithMeiliMethods): Promise<void> {
       const { batchSize, delayMs } = syncConfig;
@@ -1126,9 +1153,9 @@ const createMeiliMongooseModel = ({
       }
 
       /**
-       * Marks the owned, indexable records among `ids` for the next sync. A fresh
-       * version makes an in-flight write's acknowledgement miss, so that writer
-       * reloads and submits the document again instead of marking it indexed.
+- Marks the owned, indexable records among `ids` for the next sync. A fresh
+- version makes an in-flight write's acknowledgement miss, so that writer
+- reloads and submits the document again instead of marking it indexed.
        */
       const requeue = async (ids: string[]): Promise<Set<string>> => {
         const owned = await this.find({
@@ -1215,14 +1242,14 @@ const createMeiliMongooseModel = ({
     }
 
     /**
-     * Updates settings for the MeiliSearch index
+- Updates settings for the MeiliSearch index
      */
     static async setMeiliIndexSettings(settings: Record<string, unknown>): Promise<unknown> {
       return await index.updateSettings(settings);
     }
 
     /**
-     * Searches the MeiliSearch index and optionally populates results
+- Searches the MeiliSearch index and optionally populates results
      */
     static async meiliSearch(
       this: SchemaWithMeiliMethods,
@@ -1268,7 +1295,7 @@ const createMeiliMongooseModel = ({
     }
 
     /**
-     * Preprocesses the current document for indexing
+- Preprocesses the current document for indexing
      */
     preprocessObjectForIndex(this: DocumentWithMeiliIndex): Record<string, unknown> {
       return formatObjectForIndex(this.toJSON() as Record<string, unknown>);
@@ -1292,7 +1319,7 @@ const createMeiliMongooseModel = ({
     }
 
     /**
-     * Updates the current document in the MeiliSearch index
+- Updates the current document in the MeiliSearch index
      */
     async updateObjectToMeili(
       this: DocumentWithMeiliIndex,
@@ -1311,9 +1338,9 @@ const createMeiliMongooseModel = ({
     }
 
     /**
-     * Deletes the current document from the MeiliSearch index.
+- Deletes the current document from the MeiliSearch index.
      *
-     * @returns {Promise<void>}
+- @returns {Promise<void>}
      */
     async deleteObjectFromMeili(
       this: DocumentWithMeiliIndex,
@@ -1329,10 +1356,10 @@ const createMeiliMongooseModel = ({
     }
 
     /**
-     * Post-save hook to synchronize the document with MeiliSearch.
+- Post-save hook to synchronize the document with MeiliSearch.
      *
-     * If the document is already indexed (i.e. `_meiliIndex` is true), it updates it;
-     * otherwise, it adds the document to the index.
+- If the document is already indexed (i.e. `_meiliIndex` is true), it updates it;
+- otherwise, it adds the document to the index.
      */
     postSaveHook(
       this: DocumentWithMeiliIndex,
@@ -1345,10 +1372,10 @@ const createMeiliMongooseModel = ({
     }
 
     /**
-     * Post-update hook to update the document in MeiliSearch.
+- Post-update hook to update the document in MeiliSearch.
      *
-     * This hook is triggered after a document update, ensuring that changes are
-     * propagated to the MeiliSearch index if the document is indexed.
+- This hook is triggered after a document update, ensuring that changes are
+- propagated to the MeiliSearch index if the document is indexed.
      */
     postUpdateHook(
       this: DocumentWithMeiliIndex,
@@ -1362,10 +1389,10 @@ const createMeiliMongooseModel = ({
     }
 
     /**
-     * Post-remove hook to delete the document from MeiliSearch.
+- Post-remove hook to delete the document from MeiliSearch.
      *
-     * This hook is triggered after a document is removed, ensuring that the document
-     * is also removed from the MeiliSearch index if it was previously indexed.
+- This hook is triggered after a document is removed, ensuring that the document
+- is also removed from the MeiliSearch index if it was previously indexed.
      */
     postRemoveHook(
       this: DocumentWithMeiliIndex,
@@ -1383,24 +1410,24 @@ const createMeiliMongooseModel = ({
 };
 
 /**
- * Mongoose plugin to synchronize MongoDB collections with a MeiliSearch index.
+- Mongoose plugin to synchronize MongoDB collections with a MeiliSearch index.
  *
- * This plugin:
- *   - Validates the provided options.
- *   - Adds a `_meiliIndex` field to the schema to track indexing status.
- *   - Sets up a MeiliSearch client and creates an index if it doesn't already exist.
- *   - Loads class methods for syncing, searching, and managing documents in MeiliSearch.
- *   - Registers Mongoose hooks (post-save, post-update, post-remove, etc.) to maintain index consistency.
+- This plugin:
+-   - Validates the provided options.
+-   - Adds a `_meiliIndex` field to the schema to track indexing status.
+-   - Sets up a MeiliSearch client and creates an index if it doesn't already exist.
+-   - Loads class methods for syncing, searching, and managing documents in MeiliSearch.
+-   - Registers Mongoose hooks (post-save, post-update, post-remove, etc.) to maintain index consistency.
  *
- * @param schema - The Mongoose schema to which the plugin is applied.
- * @param options - Configuration options.
- * @param options.host - The MeiliSearch host.
- * @param options.apiKey - The MeiliSearch API key.
- * @param options.indexName - The name of the MeiliSearch index.
- * @param options.primaryKey - The primary key field for indexing.
- * @param options.syncBatchSize - Batch size for sync operations.
- * @param options.syncDelayMs - Delay between batches in milliseconds.
- * @param options.excludeFromIndexPath - Presence of this path makes a document non-searchable.
+- @param schema - The Mongoose schema to which the plugin is applied.
+- @param options - Configuration options.
+- @param options.host - The MeiliSearch host.
+- @param options.apiKey - The MeiliSearch API key.
+- @param options.indexName - The name of the MeiliSearch index.
+- @param options.primaryKey - The primary key field for indexing.
+- @param options.syncBatchSize - Batch size for sync operations.
+- @param options.syncDelayMs - Delay between batches in milliseconds.
+- @param options.excludeFromIndexPath - Presence of this path makes a document non-searchable.
  */
 export default function mongoMeili(schema: Schema, options: MongoMeiliOptions): void {
   const mongoose = options.mongoose;
@@ -1459,12 +1486,12 @@ export default function mongoMeili(schema: Schema, options: MongoMeiliOptions): 
       },
     );
     /* Serves the legacy branch of `buildExcludedIndexedQuery`. MongoDB rewrites
-     * `$exists: false` into `$not`, which no `partialFilterExpression` accepts, so the
-     * unstamped state is expressed as a null equality: it admits an absent or null
-     * `_meiliCleanupVersion` and keeps every already-stamped document out, which is what
-     * bounds this index to the shrinking legacy population rather than to every
-     * excluded document ever written. Cleanup stamps the version, and the document
-     * leaves the index. */
+- `$exists: false` into `$not`, which no `partialFilterExpression` accepts, so the
+- unstamped state is expressed as a null equality: it admits an absent or null
+- `_meiliCleanupVersion` and keeps every already-stamped document out, which is what
+- bounds this index to the shrinking legacy population rather than to every
+- excluded document ever written. Cleanup stamps the version, and the document
+- leaves the index. */
     schema.index(
       { _meiliIndex: 1, _meiliCleanupVersion: 1, [options.primaryKey]: 1 },
       {
@@ -1664,10 +1691,10 @@ export default function mongoMeili(schema: Schema, options: MongoMeiliOptions): 
       );
       if (!callerRequestedPrivatePath) {
         /** Appending `+path` to an `_id`-only projection makes Mongoose emit
-         * `{ _id: 1 }` plus `: 0` for every other `select: false` sibling —
-         * rejected by Amazon DocumentDB and returning full documents on
-         * MongoDB. A bare inclusion keeps the projection pure inclusion while
-         * `post('findOneAndUpdate')` still strips the injected path. */
+- `{ _id: 1 }` plus `: 0` for every other `select: false` sibling —
+- rejected by Amazon DocumentDB and returning full documents on
+- MongoDB. A bare inclusion keeps the projection pure inclusion while
+- `post('findOneAndUpdate')` still strips the injected path. */
         const idOnly =
           entries.length > 0 &&
           entries.some(([path, value]) => path === '_id' && isInclusion(value)) &&
