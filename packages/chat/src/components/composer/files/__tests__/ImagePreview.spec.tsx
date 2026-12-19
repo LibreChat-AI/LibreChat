@@ -4,12 +4,44 @@
 import React from 'react';
 import '@testing-library/jest-dom';
 import userEvent from '@testing-library/user-event';
+import { apiBaseUrl } from 'librechat-data-provider';
 import { render, screen, fireEvent } from '@testing-library/react';
 import { OGDialog, OGDialogContent, OGDialogTitle } from '@librechat/client';
 import { initEnglish } from '../../../../__fixtures__/i18n';
 import ImagePreview from '../ImagePreview';
 
+jest.mock('librechat-data-provider', () => ({
+  ...jest.requireActual('librechat-data-provider'),
+  apiBaseUrl: jest.fn(() => ''),
+}));
+
 beforeAll(initEnglish);
+
+const saved = '/images/user/photo%20one.png?v=2';
+
+describe('ImagePreview sources', () => {
+  afterEach(() => {
+    jest.mocked(apiBaseUrl).mockReturnValue('');
+  });
+
+  test.each([
+    { name: 'a stored image at the deployment root', base: '', url: saved },
+    { name: 'a stored image under a deployment prefix', url: saved, src: `/apps/chat${saved}` },
+    { name: 'an already-prefixed image', url: `/apps/chat${saved}` },
+    { name: 'a fresh upload', url: 'blob:https://chat.example.test/preview' },
+    { name: 'a signed image', url: 'https://storage.example.test/photo.png?sig=1' },
+    { name: 'a protocol-relative image', url: '//storage.example.test/photo.png' },
+    { name: 'a data URL', url: 'data:image/png;base64,AAAA' },
+    { name: 'an unrelated root path', url: '/static/photo.png' },
+  ])('uses the right source for $name in both views', ({ base = '/apps/chat', url, src = url }) => {
+    jest.mocked(apiBaseUrl).mockReturnValue(base);
+    const { container } = render(<ImagePreview url={url} alt="Photo" />);
+
+    expect(container.querySelector('img')).toHaveAttribute('src', src);
+    fireEvent.click(screen.getByRole('button', { name: 'View Photo in full size' }));
+    expect(screen.getByRole('img', { name: 'Photo' })).toHaveAttribute('src', src);
+  });
+});
 
 /**
  * The expand affordance is decorative (aria-hidden), so it is asserted through the
