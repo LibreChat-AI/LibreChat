@@ -747,17 +747,24 @@ it('refuses a channel event whose account is erased while it inserts', () =>
   }));
 
 async function bindTestResponse(run: ChannelRunRecord, responseId = 'response') {
+  const latest = (await storage.read(run.tenantId, run.channelId, run.runId)) ?? run;
+  const previous =
+    latest.execution?.parentMessageId &&
+    latest.execution.parentMessageId !== '00000000-0000-0000-0000-000000000000'
+      ? latest.execution.parentMessageId
+      : undefined;
   await mongoose.models.StoredResponse.create({
-    tenantId: run.tenantId === '_' ? undefined : run.tenantId,
-    sourceKeyId: (await storage.read(run.tenantId, run.channelId, run.runId))?.execution?.apiKeyId,
-    userId: run.principal.userId,
+    tenantId: latest.tenantId === '_' ? undefined : latest.tenantId,
+    sourceKeyId: latest.execution?.apiKeyId,
+    userId: latest.principal.userId,
     responseId,
-    requestKey: `channel:${run.runId}`,
+    requestKey: `channel:${latest.runId}`,
     fingerprint: 'request',
-    agentId: run.agentId,
+    agentId: latest.agentId,
     requestJSON: JSON.stringify({
-      model: run.agentId,
-      input: buildChannelResponseInput(run),
+      model: latest.agentId,
+      input: buildChannelResponseInput(latest),
+      ...(previous ? { previous_response_id: previous } : {}),
       background: true,
       store: true,
     }),
@@ -766,7 +773,7 @@ async function bindTestResponse(run: ChannelRunRecord, responseId = 'response') 
     status: 'queued',
     revision: 0,
   });
-  return storage.bindResponse(run.tenantId, fence(run), responseId, 102);
+  return storage.bindResponse(latest.tenantId, fence(latest), responseId, 102);
 }
 
 it('renews the same fence idempotently without shortening a lease on reordered heartbeats', () =>
@@ -1731,6 +1738,7 @@ it('pins and clears lastViewedChannelId across DM turns without repeating unchan
       requestJSON: JSON.stringify({
         model: prepared5.agentId,
         input: prepared5.admission.input,
+        previous_response_id: prepared5.execution?.parentMessageId,
         background: true,
         store: true,
       }),
