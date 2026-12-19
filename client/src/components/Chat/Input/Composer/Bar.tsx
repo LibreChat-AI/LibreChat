@@ -228,6 +228,8 @@ interface BarProps {
   actionSlot: React.ReactNode;
   /** Owned by `ChatForm`, which also paints the trace over the textarea. */
   dictation: Dictation;
+  /** The integrations button, drawn right after the `+` palette. */
+  integrationsSlot?: React.ReactNode;
 }
 
 /**
@@ -258,6 +260,7 @@ function Bar({
   approvalSlot,
   actionSlot,
   dictation,
+  integrationsSlot,
 }: BarProps) {
   const localize = useLocalize();
   const context = useBadgeRowContext();
@@ -447,6 +450,7 @@ function Bar({
             anchorRef={anchorRef}
           />
         </span>
+        {integrationsSlot}
         {/* A box rather than `contents` so it has something to move: the split
             only puts chips here when they all fit on this line, so wrapping as
             one unit and wrapping as siblings come to the same layout. */}

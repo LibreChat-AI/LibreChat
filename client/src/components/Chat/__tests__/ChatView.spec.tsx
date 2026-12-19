@@ -65,6 +65,10 @@ jest.mock('~/hooks', () => ({
 }));
 
 jest.mock('../Watching', () => ({ __esModule: true, default: () => null }));
+jest.mock('../IntegrationAskProvider', () => ({
+  __esModule: true,
+  default: ({ children }: { children: React.ReactNode }) => <>{children}</>,
+}));
 jest.mock('../Presentation', () => ({
   __esModule: true,
   default: ({ children }: { children: React.ReactNode }) => <div>{children}</div>,

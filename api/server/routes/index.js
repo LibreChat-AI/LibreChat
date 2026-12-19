@@ -48,6 +48,7 @@ const auth = require('./auth');
 const keys = require('./keys');
 const user = require('./user');
 const mcp = require('./mcp');
+const integrations = require('./integrations');
 const rum = require('./rum');
 const insights = require('./insights');
 
@@ -56,6 +57,7 @@ module.exports = {
   insights,
   rum,
   mcp,
+  integrations,
   auth,
   adminAuth,
   adminConfig,

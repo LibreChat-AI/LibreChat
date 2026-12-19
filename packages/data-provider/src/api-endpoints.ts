@@ -949,3 +949,51 @@ export const sharePointDownload = (driveId: string, itemId: string) =>
   `${BASE_URL}/api/auth/sharepoint-download?${new URLSearchParams({ driveId, itemId })}`;
 
 export const resetToolApprovalGrants = (): string => `${BASE_URL}/api/agents/tools/approvals/reset`;
+
+/* Integration Endpoints */
+const integrationsRoot = `${BASE_URL}/api/integrations`;
+
+// Gmail Integration
+export const gmailIntegration = () => `${integrationsRoot}/gmail`;
+export const gmailIntegrationAuth = () => `${gmailIntegration()}/auth/initiate`;
+export const gmailIntegrationCallback = () => `${gmailIntegration()}/oauth/callback`;
+export const gmailIntegrations = () => `${gmailIntegration()}/list`;
+export const gmailIntegrationById = (id: string) => `${gmailIntegration()}/${id}`;
+export const gmailIntegrationStatus = (id: string) => `${gmailIntegrationById(id)}/status`;
+export const gmailIntegrationDisconnect = (id: string) => `${gmailIntegrationById(id)}/disconnect`;
+export const gmailIntegrationQuery = (id: string) => `${gmailIntegration()}/query/${id}`;
+export const gmailIntegrationQuerySSE = (id: string) => `${gmailIntegration()}/query-sse/${id}`;
+export const gmailIntegrationEmails = (id: string) => `${gmailIntegration()}/emails/${id}`;
+export const gmailIntegrationEmail = (id: string, messageId: string) =>
+  `${gmailIntegration()}/email/${id}/${messageId}`;
+
+// Google Sheets Integration
+export const sheetsIntegration = () => `${integrationsRoot}/sheets`;
+export const sheetsIntegrationAuth = () => `${sheetsIntegration()}/auth/initiate`;
+export const sheetsIntegrationCallback = () => `${sheetsIntegration()}/oauth/callback`;
+export const sheetsIntegrations = () => `${sheetsIntegration()}/list`;
+export const sheetsIntegrationById = (id: string) => `${sheetsIntegration()}/${id}`;
+export const sheetsIntegrationStatus = (id: string) => `${sheetsIntegrationById(id)}/status`;
+export const sheetsIntegrationDisconnect = (id: string) =>
+  `${sheetsIntegrationById(id)}/disconnect`;
+export const sheetsIntegrationQuery = (id: string) => `${sheetsIntegration()}/query/${id}`;
+export const sheetsIntegrationQuerySSE = (id: string) => `${sheetsIntegration()}/query-sse/${id}`;
+export const sheetsIntegrationSpreadsheets = (id: string) =>
+  `${sheetsIntegration()}/spreadsheets/${id}`;
+export const sheetsIntegrationData = (id: string, spreadsheetId: string) =>
+  `${sheetsIntegration()}/data/${id}/${spreadsheetId}`;
+export const sheetsIntegrationMetadata = (id: string, spreadsheetId: string) =>
+  `${sheetsIntegration()}/metadata/${id}/${spreadsheetId}`;
+export const sheetsIntegrationSelection = (id: string) => `${sheetsIntegration()}/${id}/selection`;
+
+// YouTube Integration
+export const youtubeIntegration = () => `${integrationsRoot}/youtube`;
+export const youtubeIntegrationAuth = () => `${youtubeIntegration()}/auth/initiate`;
+export const youtubeIntegrationCallback = () => `${youtubeIntegration()}/oauth/callback`;
+export const youtubeIntegrations = () => `${youtubeIntegration()}/list`;
+export const youtubeIntegrationById = (id: string) => `${youtubeIntegration()}/${id}`;
+export const youtubeIntegrationStatus = (id: string) => `${youtubeIntegrationById(id)}/status`;
+export const youtubeIntegrationDisconnect = (id: string) =>
+  `${youtubeIntegrationById(id)}/disconnect`;
+export const youtubeIntegrationQuery = (id: string) => `${youtubeIntegration()}/query/${id}`;
+export const youtubeIntegrationQuerySSE = (id: string) => `${youtubeIntegration()}/query-sse/${id}`;

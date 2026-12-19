@@ -529,6 +529,22 @@ const useNewConvo = (index = 0, { routed = true }: { routed?: boolean } = {}) =>
         removeTabAttachmentPresence(discardedFileIds, index);
         setFiles(new Map());
         localStorage.setItem(LocalStorageKeys.FILES_TO_DELETE, JSON.stringify({}));
+
+        // Clear integration-type localStorage entries as fallback cleanup
+        // (the type is now primarily stored on the conversation as `integrationType`)
+        try {
+          const keysToRemove: string[] = [];
+          for (let i = 0; i < localStorage.length; i++) {
+            const key = localStorage.key(i);
+            if (key && key.startsWith('integration_type_')) {
+              keysToRemove.push(key);
+            }
+          }
+          keysToRemove.forEach((key) => localStorage.removeItem(key));
+        } catch {
+          // Silently fail if localStorage is unavailable
+        }
+
         if (!saveDrafts && filesToDelete.length > 0) {
           /** Another tab's draft or live presence wins over this reset's cleanup: its chip or sent
            * message may still reference the same server upload. The discarded draft keys are

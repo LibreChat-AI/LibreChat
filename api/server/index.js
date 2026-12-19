@@ -148,6 +148,7 @@ const { startExpiredFileSweep } = require('./services/Files/process');
 const { checkMigrations } = require('./services/start/migration');
 const optionalJwtAuth = require('./middleware/optionalJwtAuth');
 const initializeMCPs = require('./services/initializeMCPs');
+const initializeIntegrationTokenCleanup = require('./services/initializeIntegrationTokenCleanup');
 const { getAccessibleMCPServers } = require('./services/MCP');
 const { configureSubagentTaskRouting } = require('./services/Endpoints/agents/subagentThreadStore');
 const { configureTitleStream } = require('./services/Endpoints/agents/titles');
@@ -628,6 +629,7 @@ const startServer = async () => {
 
   app.use('/api/tags', routes.tags);
   app.use('/api/mcp', routes.mcp);
+  app.use('/api/integrations', routes.integrations);
   app.use('/api/rum', routes.rum);
 
   app.use('/metrics', metricsRouter);
@@ -693,6 +695,7 @@ const startServer = async () => {
         logger.error('[config] Failed to report endpoint overrides:', err);
       });
       await checkMigrations();
+      await initializeIntegrationTokenCleanup();
 
       const inspectFlags = process.execArgv.some((arg) => arg.startsWith('--inspect'));
       if (inspectFlags || isEnabled(process.env.MEM_DIAG)) {

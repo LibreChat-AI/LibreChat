@@ -138,6 +138,7 @@ const {
 } = require('~/models');
 const { checkMigrations } = require('./services/start/migration');
 const initializeMCPs = require('./services/initializeMCPs');
+const initializeIntegrationTokenCleanup = require('./services/initializeIntegrationTokenCleanup');
 const configureSocialLogins = require('./socialLogins');
 const createSpaFallback = require('./utils/fallback');
 const { attachAuditPolicy, getAppConfig, loadCustomConfig } = require('./services/Config');
@@ -827,6 +828,7 @@ if (cluster.isMaster) {
     app.use('/api/permissions', routes.accessPermissions);
     app.use('/api/tags', routes.tags);
     app.use('/api/mcp', routes.mcp);
+    app.use('/api/integrations', routes.integrations);
 
     app.use('/api', routes.openapi);
 
@@ -868,6 +870,7 @@ if (cluster.isMaster) {
         await initializeMCPs();
         await initializeOAuthReconnectManager();
         await checkMigrations();
+        await initializeIntegrationTokenCleanup();
         initializeBackgroundResponses(server.address());
         await initializeAgentTriggerService({
           address: server.address(),

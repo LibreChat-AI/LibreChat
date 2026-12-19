@@ -409,6 +409,7 @@ export type TApiKeyAgentsResponse = {
 export type TUpdateConversationRequest = {
   conversationId: string;
   title: string;
+  integrationType?: 'gmail' | 'sheets' | 'youtube';
 };
 
 export type TUpdateConversationResponse = TConversation;
@@ -1425,6 +1426,200 @@ export type TBalanceResponse = {
   allotment?: number;
   /** When `allotment` was granted; a later `lastRefill` means a writer replaced the period without it. */
   allottedAt?: Date | string;
+};
+
+// Gmail integration
+export type TGmailIntegration = {
+  id: string;
+  name: string;
+  userEmail: string;
+  status: string;
+  createdAt: string;
+  lastSyncedAt?: string;
+};
+
+export type TGmailIntegrationsResponse = {
+  integrations: TGmailIntegration[];
+};
+
+export type TGmailStatusResponse = {
+  integration: {
+    id: string;
+    name: string;
+    userEmail: string;
+    status: string;
+    createdAt: string;
+  };
+  isExpired: boolean;
+  canRefresh: boolean;
+};
+
+export type TGmailQueryRequest = {
+  query: string;
+  maxResults?: number;
+  modelName?: string;
+  endpoint?: string;
+};
+
+export type TGmailQueryResults = {
+  answer?: string;
+  response?: unknown;
+  steps?: unknown;
+  rawData?: unknown;
+  [key: string]: unknown;
+};
+
+export type TGmailQueryResponse = {
+  message: string;
+  results: TGmailQueryResults;
+};
+
+export type TGmailEmail = {
+  id: string;
+  threadId?: string;
+  snippet?: string;
+  subject?: string;
+  from?: string;
+  to?: string;
+  date?: string;
+  labels?: string[];
+  payload?: unknown;
+  [key: string]: unknown;
+};
+
+export type TGmailListEmailsParams = {
+  query?: string;
+  maxResults?: number;
+  pageToken?: string;
+};
+
+export type TGmailListEmailsResponse = {
+  messages?: TGmailEmail[];
+  emails?: TGmailEmail[];
+  nextPageToken?: string;
+  resultSizeEstimate?: number;
+};
+
+export type TGmailEmailResponse = {
+  email: TGmailEmail;
+};
+
+// Sheets integration
+export type TSheetsIntegration = {
+  id: string;
+  name: string;
+  userEmail: string;
+  status: string;
+  createdAt: string;
+  lastSyncedAt?: string;
+  spreadsheetName?: string;
+  worksheetName?: string;
+};
+
+export type TSheetsIntegrationsResponse = {
+  integrations: TSheetsIntegration[];
+};
+
+export type TSheetsStatusResponse = {
+  integration: {
+    id: string;
+    name: string;
+    userEmail: string;
+    status: string;
+    createdAt: string;
+    selectedSpreadsheet: {
+      id?: string;
+      name?: string;
+      worksheet?: string;
+      worksheetId?: string | number;
+      spreadsheetId?: string;
+    } | null;
+  };
+  isExpired: boolean;
+  canRefresh: boolean;
+};
+
+export type TSheetsSpreadsheet = {
+  id: string;
+  name: string;
+  worksheets?: Array<{
+    title: string;
+    sheetId?: number;
+    rowCount?: number;
+    columnCount?: number;
+  }>;
+};
+
+export type TSheetsSpreadsheetsResponse = {
+  spreadsheets: TSheetsSpreadsheet[];
+};
+
+export type TSheetsQueryRequest = {
+  query: string;
+  modelName?: string;
+  endpoint?: string;
+};
+
+export type TSheetsQueryResult = {
+  answer?: string;
+  response?: unknown;
+  rawData?: unknown;
+  steps?: unknown;
+  [key: string]: unknown;
+};
+
+export type TSheetsQueryResponse = {
+  message: string;
+  results: TSheetsQueryResult;
+};
+
+// YouTube integration
+export type TYouTubeIntegration = {
+  id: string;
+  name: string;
+  userEmail: string;
+  channelTitle?: string;
+  channelId?: string;
+  status: string;
+  createdAt: string;
+  lastSyncedAt?: string;
+};
+
+export type TYouTubeIntegrationsResponse = {
+  integrations: TYouTubeIntegration[];
+};
+
+export type TYouTubeStatusResponse = {
+  integration: {
+    id: string;
+    name: string;
+    userEmail: string;
+    channelTitle?: string;
+    channelId?: string;
+    status: string;
+    createdAt: string;
+  };
+  isExpired: boolean;
+  canRefresh: boolean;
+};
+
+export type TYouTubeQueryRequest = {
+  query: string;
+  modelName?: string;
+  endpoint?: string;
+};
+
+export type TYouTubeQueryResult = {
+  answer?: string;
+  response?: unknown;
+  rawData?: unknown;
+  steps?: unknown;
+  [key: string]: unknown;
+};
+
+export type TYouTubeQueryResponse = {
+  message: string;
+  results: TYouTubeQueryResult;
 };
 
 /* -------------------------------------------------------------------------- */

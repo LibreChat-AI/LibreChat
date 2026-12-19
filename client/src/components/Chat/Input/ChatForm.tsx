@@ -57,6 +57,7 @@ import { onGreetingSettled, canClaimWelcomeFocus, isTouchFirst } from '../welcom
 import { useComposerPreferences } from '~/Providers/ComposerPreferencesContext';
 import { useFileExclusionPending, useGetStartupConfig } from '~/data-provider';
 import useDiscardPastedFiles from '~/hooks/Files/useDiscardPastedFiles';
+import IntegrationsButton from './Integrations/IntegrationsButton';
 import { registerQueuedPrompt } from '~/hooks/Input/queuedPrompt';
 import useComposerRestore from '~/hooks/Input/useComposerRestore';
 import { useChatSettings } from '~/Providers/ChatSettingsContext';
@@ -242,6 +243,14 @@ const ChatForm = memo(function ChatForm({
   const showTools = useMemo(
     () => !!endpoint && modelSpec?.hideBadgeRow !== true && !isAgentsEndpoint(endpoint),
     [endpoint, modelSpec?.hideBadgeRow],
+  );
+  /** The integrations button (Gmail, Sheets, YouTube) beside the `+` palette, on the same gate as
+   *  the tool controls. Only the routed composer offers integrations: its pane is the one whose
+   *  `ask` runs the `/gmail`, `/sheets` and `/youtube` commands. Memoized so the memo'd Bar does
+   *  not re-render per keystroke. */
+  const integrationsSlot = useMemo(
+    () => (routed && showTools ? <IntegrationsButton isPinned /> : null),
+    [routed, showTools],
   );
   const conversationId = useMemo(
     () => conversation?.conversationId ?? Constants.NEW_CONVO,
@@ -798,7 +807,12 @@ const ChatForm = memo(function ChatForm({
             </Suspense>
           )}
           <Suspense fallback={null}>
-            <PromptsCommand index={index} textAreaRef={textAreaRef} submitPrompt={submitPrompt} />
+            <PromptsCommand
+              index={index}
+              textAreaRef={textAreaRef}
+              submitPrompt={submitPrompt}
+              showIntegrations={routed}
+            />
           </Suspense>
           {index === 0 && (
             <Suspense fallback={null}>
@@ -940,6 +954,7 @@ const ChatForm = memo(function ChatForm({
         specName={conversation?.spec}
         isSubmitting={isSubmitting}
         observeToolAuthorization={showTools}
+        enableIntegrations={routed}
       >
         <Bar
           index={index}
@@ -969,6 +984,7 @@ const ChatForm = memo(function ChatForm({
           approvalSlot={approvalSlot}
           actionSlot={actionSlot}
           hasAddedConversation={addedConvo != null}
+          integrationsSlot={integrationsSlot}
         />
         <Suspense fallback={null}>
           <ToolDialogs />
