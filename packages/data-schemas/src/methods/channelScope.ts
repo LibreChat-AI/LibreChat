@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import type { ChannelIdentityRecord } from '~/models/channelIdentity';
 import type { AgentChannelRecord } from '~/models/channel';
 import { createSlackAssistantContextModel } from '~/models/slackAssistantContext';
 import { createSlackUserPreferenceModel } from '~/models/slackUserPreference';
@@ -117,6 +118,49 @@ function installation(parent: ChannelParent, authority: ChannelAuthority) {
   );
 }
 
+/**
+ * Verifies that an unmigrated legacy per-channel Slack identity still belongs to a live (active or
+ * paused, never deleted or mode-changed) channel in the same tenant and workspace.
+ */
+export async function isLegacyOriginChannelValid(
+  mongoose: typeof import('mongoose'),
+  tenantId: string,
+  record: Pick<ChannelIdentityRecord, 'identity' | 'userId'>,
+): Promise<boolean> {
+  const { channelId, channelRevision, agentId, teamId } = record.identity;
+  const partition = !tenantId || tenantId === '_' ? { $in: [null, ''] } : tenantId;
+  const [closed, parent] = await Promise.all([
+    isChannelScopeClosed(mongoose, tenantId, channelId),
+    createAgentChannelModel(mongoose)
+      .findOne({
+        tenantId: partition,
+        channelId,
+        type: 'slack',
+        agentId,
+        revision:
+          channelRevision === channelId ? { $in: [null, channelRevision] } : channelRevision,
+        status: { $in: ['active', 'disabled'] },
+      })
+      .select('createdBy tenantId credentialMode workspaceId slack')
+      .read('primary')
+      .lean(),
+  ]);
+  if (closed || !parent) return false;
+  const creator = { userId: parent.createdBy, tenantId: parent.tenantId || undefined };
+  if (!(await isChannelOwnerOpen(mongoose, creator))) return false;
+  if (parent.workspaceId) {
+    if (parent.credentialMode !== 'per_user') return false;
+    return isSlackWorkspaceActive(mongoose, {
+      workspaceId: parent.workspaceId,
+      tenantId: parent.tenantId,
+      teamId,
+    });
+  }
+  if (parent.slack?.teamId !== teamId) return false;
+  if (parent.credentialMode === 'shared' && record.userId !== parent.createdBy) return false;
+  return true;
+}
+
 async function isPrincipalLinked(
   mongoose: typeof import('mongoose'),
   authority: ChannelAuthority,
@@ -126,27 +170,55 @@ async function isPrincipalLinked(
   if (!principal) return true;
   if (principal.linkId === undefined && principal.linkRevision === undefined)
     return parent.credentialMode === 'shared';
-  if (!principal.linkId || principal.linkRevision === undefined || authority.now === undefined)
+  if (
+    !principal.linkId ||
+    principal.linkRevision === undefined ||
+    authority.now === undefined ||
+    !authority.teamId ||
+    !authority.externalUserId
+  )
     return false;
-  return Boolean(
-    await createChannelIdentityModel(mongoose)
-      .exists({
-        tenantId: authority.tenantId || '_',
+  const tenantId = authority.tenantId || '_';
+  const identities = createChannelIdentityModel(mongoose);
+  const [record, conflict] = await Promise.all([
+    identities
+      .findOne({
+        tenantId,
         linkId: principal.linkId,
         revision: principal.linkRevision,
         userId: principal.userId,
         state: 'active',
         expiresAtMs: { $gt: authority.now },
-        'identity.tenantId': authority.tenantId || '_',
-        'identity.channelId': authority.channelId,
-        'identity.channelRevision': authority.channelRevision,
-        'identity.agentId': authority.agentId,
+        'identity.tenantId': tenantId,
         ...slackIdentityFilter,
         'identity.teamId': authority.teamId,
         'identity.externalUserId': authority.externalUserId,
       })
+      .select('scope identity userId')
+      .read('primary')
+      .lean(),
+    identities
+      .exists({
+        tenantId,
+        ...slackIdentityFilter,
+        'identity.teamId': authority.teamId,
+        'identity.externalUserId': authority.externalUserId,
+        state: 'active',
+        expiresAtMs: { $gt: authority.now },
+        userId: { $ne: principal.userId },
+      })
       .read('primary'),
-  );
+  ]);
+  if (!record || conflict) return false;
+  if (record.scope === 'workspace') return true;
+  if (
+    record.identity.channelId === authority.channelId &&
+    record.identity.channelRevision === authority.channelRevision &&
+    record.identity.agentId === authority.agentId
+  ) {
+    return true;
+  }
+  return isLegacyOriginChannelValid(mongoose, tenantId, record);
 }
 
 /**
@@ -236,6 +308,7 @@ export async function retireAgentChannel(
   await createChannelIdentityModel(mongoose).deleteMany({
     tenantId: tenantId || '_',
     'identity.channelId': channelId,
+    scope: { $ne: 'workspace' },
   });
   await createSlackAssistantContextModel(mongoose).deleteMany({
     tenantId: tenantId || '_',
