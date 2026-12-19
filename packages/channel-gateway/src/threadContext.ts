@@ -103,7 +103,9 @@ function collectOrderedUserIds(
     ids.push(id);
   };
   // Prioritize message authors over inline mentions so speaker labels get resolved first.
-  for (const msg of messages) add(msg.user);
+  for (const msg of messages) {
+    if (!msg.bot_id) add(msg.user);
+  }
   for (const msg of messages) {
     USER_MENTION_RE.lastIndex = 0;
     let match: RegExpExecArray | null;
@@ -249,6 +251,7 @@ export async function fetchThreadMessages(
     let oldest = input.oldest;
     const latest = preferRecent ? parseSlackTsUs(input.latest) : null;
     let jumped = false;
+    let resume: string | undefined;
     let hasMore = false;
     for (let pageIndex = 0; pageIndex < MAX_THREAD_PAGES; pageIndex++) {
       if (!preferRecent && totalKept >= limit) {
@@ -282,6 +285,20 @@ export async function fetchThreadMessages(
         }
         throw error;
       }
+      // An inactive thread may have no recent activity near the trigger. In
+      // that case spend the remaining budget following the original cursor.
+      if (
+        resume &&
+        !page.hasMore &&
+        pageIndex < MAX_THREAD_PAGES - 1 &&
+        page.messages.filter((msg) => !seenTs.has(msg.ts) && keepMessage(msg)).length < limit
+      ) {
+        cursor = resume;
+        oldest = input.oldest;
+        resume = undefined;
+        continue;
+      }
+      resume = undefined;
       for (const msg of page.messages) {
         if (seenTs.has(msg.ts)) continue;
         seenTs.add(msg.ts);
@@ -302,21 +319,21 @@ export async function fetchThreadMessages(
       if (!page.hasMore) break;
       // Slack pages forward. If the remaining time span exceeds our page budget at
       // the observed reply rate, restart near the mention instead of clipping the prefix.
-      if (latest != null && pageIndex > 0 && pageIndex < MAX_THREAD_PAGES - 1) {
+      if (!jumped && latest != null && pageIndex > 0 && pageIndex < MAX_THREAD_PAGES - 2) {
         const first = parseSlackTsUs(page.messages.find((msg) => msg.ts !== input.threadTs)?.ts);
         const last = parseSlackTsUs(page.messages.at(-1)?.ts);
         if (first != null && last != null && last > first) {
           const span = last - first;
           const remaining = BigInt(MAX_THREAD_PAGES - pageIndex - 1);
           if (latest - last > span * remaining) {
-            const start = latest - span * (remaining > 1n ? remaining - 1n : 1n);
+            const start = latest - span * (remaining - 1n);
             oldest =
               (start / 1_000_000n).toString() +
               '.' +
               (start % 1_000_000n).toString().padStart(6, '0');
+            resume = page.nextCursor;
             cursor = undefined;
             jumped = true;
-            tail.length = 0;
             continue;
           }
         }
@@ -364,11 +381,11 @@ export async function fetchThreadMessages(
       let author: string;
       if (input.botUserId && msg.user === input.botUserId) {
         author = `${botLabel} (bot)`;
-      } else if (msg.user) {
-        author = labelForUser(msg.user);
       } else if (msg.bot_id) {
         const name = sanitizeSpeakerLabel(msg.botName ?? '');
         author = `${name || 'App'} (bot)`;
+      } else if (msg.user) {
+        author = labelForUser(msg.user);
       } else {
         author = 'Unknown';
       }

@@ -112,12 +112,38 @@ describe('Slack thread context hydration and speaker attribution', () => {
     expect(turn2.messages[0].author).not.toBe(expectedA);
   });
 
-  test('hydrates the root and recent replies beyond five forward pages', async () => {
-    const replies = Array.from({ length: 801 }, (_, i) => ({
+  test('labels other apps with both a user and bot ID as bots', async () => {
+    const result = await fetchThreadMessages(
+      {
+        listThreadReplies: async () => ({
+          messages: [
+            {
+              ts: '100.000001',
+              user: 'U_BUILD',
+              bot_id: 'B_BUILD',
+              botName: 'Build',
+              text: 'Ready',
+            },
+          ],
+          hasMore: false,
+        }),
+      },
+      'xoxb-tok',
+      { channel: 'C1', threadTs: '100.000001', botUserId: 'U_BOT' },
+    );
+    expect(result).toMatchObject({ ok: true, messages: [{ author: 'Build (bot)' }] });
+  });
+
+  test.each([
+    { count: 800, trigger: '900.000001' },
+    { count: 250, trigger: '1000000.000001' },
+  ])('hydrates the root and recent replies before $trigger', async ({ count, trigger }) => {
+    const replies = Array.from({ length: count }, (_, i) => ({
       ts: String(100 + i) + '.000001',
       user: 'U_A',
       text: 'reply-' + i,
     }));
+    replies.push({ ts: trigger, user: 'U_A', text: 'mention' });
     const result = await fetchThreadMessages(
       {
         listThreadReplies: async (_, { oldest, cursor }) => {
@@ -136,8 +162,8 @@ describe('Slack thread context hydration and speaker attribution', () => {
       {
         channel: 'C1',
         threadTs: replies[0].ts,
-        latest: replies[800].ts,
-        excludeTs: replies[800].ts,
+        latest: trigger,
+        excludeTs: trigger,
         limit: 4,
       },
     );
@@ -146,9 +172,9 @@ describe('Slack thread context hydration and speaker attribution', () => {
     expect(result.truncated).toBe(true);
     expect(result.messages.map((msg) => msg.text)).toEqual([
       'reply-0',
-      'reply-797',
-      'reply-798',
-      'reply-799',
+      'reply-' + (count - 3),
+      'reply-' + (count - 2),
+      'reply-' + (count - 1),
     ]);
   });
 
