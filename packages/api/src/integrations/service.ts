@@ -66,7 +66,10 @@ export interface ConnectOptions {
 
 type Stored = PullRequestStoredGrant;
 type Held = { account: IntegrationAccount; credential: IntegrationCredentialRef };
-type LegacyStore = Pick<PullRequestOAuthStore, 'findToken' | 'isAgentTriggerPrincipalActive'>;
+type LegacyStore = Pick<
+  PullRequestOAuthStore,
+  'findToken' | 'deleteTokens' | 'isAgentTriggerPrincipalActive'
+>;
 
 const fail = (code: IntegrationFailureCode): IntegrationTokenResult => ({
   ok: false,
@@ -343,6 +346,21 @@ export function createIntegrationService({
     return { scope, record };
   }
 
+  /** Refresh can rotate the ciphertext without replacing the sign-in. Never follow a new lineage. */
+  async function unlink(scope: string, lineage: string, raw: string): Promise<void> {
+    let token = raw;
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const result = await store.deleteTokens({ scope, token });
+      if (isRecord(result) && result.deletedCount === 1) return;
+      const current = await store.findToken({ scope });
+      if (current == null) return;
+      const grant = pullRequestGrants.parse(await decryptV2(current.token));
+      if (grant.lineage !== lineage) return;
+      token = current.token;
+    }
+    throw new Error('The pull request grant changed during disconnect');
+  }
+
   /** Links the pull request grant without copying it (same row, pinned lineage), unless the same
    *  GitHub account was connected through this flow. True when an account was written. */
   async function link(
@@ -596,30 +614,24 @@ export function createIntegrationService({
       const held = (await Promise.all(all.map((a) => accounts.credential(userId, a.id)))).filter(
         (h): h is Held => h != null,
       );
-      /** Undefined while unknown (no config, or the read failed): nothing is marked stale then. */
-      let legacy: Awaited<ReturnType<typeof legacyGrant>> | undefined;
+      const legacy = gh != null ? await legacyGrant(userId, gh) : undefined;
       let linked = false;
-      try {
-        legacy = gh != null ? await legacyGrant(userId, gh) : undefined;
-        if (gh != null && legacy != null) {
-          const lineage = legacy.record.lineage;
-          /** Keyed by token too: a rejected token that is later refreshed gets another try. */
-          const tag = createHash('sha256').update(legacy.record.accessToken).digest('base64url');
-          const key = `${userId}\0${lineage}\0${tag}`;
-          /** An expired token is linked once the pull request flow has refreshed it. */
-          const ready = isLive(legacy.record, 0) && !unlinked.has(key);
-          if (ready && !held.some((h) => h.credential.lineage === lineage)) {
-            const outcome = await link(userId, gh, held, legacy).catch((error: unknown) => {
-              if (error instanceof TokenRejectedError) return 'same' as const;
-              throw error;
-            });
-            linked = outcome === 'linked' || outcome === 'changed';
-            /** A full account list frees up on disconnect, so only lasting outcomes are cached. */
-            if (outcome === 'same') skip(key);
-          }
+      if (gh != null && legacy != null) {
+        const lineage = legacy.record.lineage;
+        /** Keyed by token too: a rejected token that is later refreshed gets another try. */
+        const tag = createHash('sha256').update(legacy.record.accessToken).digest('base64url');
+        const key = `${userId}\0${lineage}\0${tag}`;
+        /** An expired token is linked once the pull request flow has refreshed it. */
+        const ready = isLive(legacy.record, 0) && !unlinked.has(key);
+        if (ready && !held.some((h) => h.credential.lineage === lineage)) {
+          const outcome = await link(userId, gh, held, legacy).catch((error: unknown) => {
+            if (error instanceof TokenRejectedError) return 'same' as const;
+            throw error;
+          });
+          linked = outcome === 'linked' || outcome === 'changed';
+          /** A full account list frees up on disconnect, so only lasting outcomes are cached. */
+          if (outcome === 'same') skip(key);
         }
-      } catch (error) {
-        logger.warn('[Integrations] Pull request grant not linked', getSafeErrorMetadata(error));
       }
       const credentials = new Map(held.map((h) => [h.account.id, h.credential]));
       const rows = linked ? await accounts.list(userId) : all;
@@ -662,12 +674,7 @@ export function createIntegrationService({
       const { account, credential } = held;
       /** A failed read propagates: removing the account without its grant would orphan it. */
       const row = await accounts.readToken(userId, id, new Date(now()));
-      let record: Stored | null = null;
-      try {
-        record = row != null ? pullRequestGrants.parse(row.token) : null;
-      } catch {
-        record = null;
-      }
+      const record = row != null ? pullRequestGrants.parse(row.token) : null;
       /** A shared `pr_oauth` row that now holds another sign-in is not this account's to end. */
       const ours = credential.lineage == null || record?.lineage === credential.lineage;
       let revoked = false;
@@ -685,8 +692,8 @@ export function createIntegrationService({
           logger.warn('[Integrations] Grant not revoked at GitHub', getSafeErrorMetadata(error));
         }
       }
-      if (credential.type === PULL_REQUEST_OAUTH_TYPE && ours && row != null) {
-        await accounts.deleteToken(userId, id, row.raw);
+      if (credential.type === PULL_REQUEST_OAUTH_TYPE && ours && row != null && record != null) {
+        await unlink(credential.scope, record.lineage, row.raw);
       }
       reading.delete(`${userId}\0${id}`);
       await accounts.remove(userId, id);

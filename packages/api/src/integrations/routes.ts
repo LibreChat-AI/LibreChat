@@ -222,7 +222,10 @@ export function createIntegrationHandlers(deps: {
  *  `JWT_SECRET` no route is registered. */
 export function createIntegrationRouter(deps: {
   accounts: IntegrationAccounts;
-  store: Pick<PullRequestOAuthStore, 'findToken' | 'isAgentTriggerPrincipalActive'>;
+  store: Pick<
+    PullRequestOAuthStore,
+    'findToken' | 'deleteTokens' | 'isAgentTriggerPrincipalActive'
+  >;
   fetchFn: PullRequestFetch;
   env: Env;
   getAppConfig: (options: GetAppConfigOptions) => Promise<AppConfig>;
