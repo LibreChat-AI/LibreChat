@@ -309,6 +309,12 @@ function getDefaultVertexLocation(model: string): string {
 }
 
 function resolveVertexModelLocation(model: string, location: string): string {
+  if (isGeminiHelium(model)) {
+    if (location === 'global' || location === 'us' || location.startsWith('us-')) {
+      return location === 'global' ? location : 'us';
+    }
+    throw new RangeError('Gemini Helium on Vertex AI requires a global or US location.');
+  }
   if (!isVertexMultiRegionOnlyModel(model) || vertexMultiRegionEndpoints.has(location)) {
     return location;
   }

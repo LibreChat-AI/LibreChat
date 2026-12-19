@@ -153,6 +153,13 @@ describe('getGoogleConfig', () => {
       });
     });
 
+    it('rejects unsupported Helium locations without routing outside the configured geography', () => {
+      process.env.GOOGLE_LOC = 'europe-west1';
+      expect(() =>
+        getGoogleConfig(vertexCredentials, { modelOptions: { model: 'gemini-helium' } }),
+      ).toThrow('Gemini Helium on Vertex AI requires a global or US location.');
+    });
+
     it('defaults current Gemini models to 65535 when unset', () => {
       const result = getGoogleConfig(credentials, {
         modelOptions: { model: 'gemini-2.5-pro' },
