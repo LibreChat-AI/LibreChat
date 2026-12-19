@@ -1,5 +1,6 @@
 import mongoose from 'mongoose';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
+import { workspaceIdentityChannelId } from 'librechat-data-provider';
 import type { ChannelIdentityRecord } from './channelIdentity';
 import { closeChannelScope, retireAgentChannel } from './channelScope';
 import { tenantStorage, runAsSystem } from '~/config/tenantContext';
@@ -642,3 +643,361 @@ it('never recreates consent after erasure wins right before the revocation write
       await revocation;
     }
   }));
+
+describe('workspace-scoped identities, legacy fallback, sliding expiry, and pending prompts', () => {
+  const workspaceRecord = (
+    overrides: Partial<ChannelIdentityRecord> = {},
+  ): ChannelIdentityRecord => ({
+    ...identity(),
+    scope: 'workspace',
+    originChannelId: 'channel',
+    originExternalChannelId: 'C01234567',
+    actorHandle: 'alice',
+    identity: {
+      ...identity().identity,
+      appId: 'app',
+      channelId: workspaceIdentityChannelId('team', 'app'),
+    },
+    ...overrides,
+  });
+
+  it('enforces one workspace link per (tenantId, teamId, externalUserId), survives single-channel retirement, and allows re-linking from another channel', () =>
+    scope(async () => {
+      const attempts = await Promise.all(
+        ['link-a', 'link-b'].map((linkId, index) =>
+          storage.saveChannelIdentity(
+            workspaceRecord({
+              linkId,
+              ticketHash: `ws-hash-${index}`,
+              state: 'active',
+              userId: 'owner-a',
+            }),
+            null,
+          ),
+        ),
+      );
+      expect(attempts.filter(Boolean)).toHaveLength(1);
+      const winnerLinkId = attempts[0] ? 'link-a' : 'link-b';
+
+      await retireAgentChannel(mongoose, {
+        tenantId,
+        channelId: 'channel',
+        createdBy: 'connection-owner',
+      });
+      const lookup = await storage.readWorkspaceIdentity(
+        tenantId,
+        'team',
+        'app',
+        'external-user',
+        500,
+      );
+      expect(lookup).toMatchObject({
+        kind: 'workspace',
+        record: { linkId: winnerLinkId, scope: 'workspace', userId: 'owner-a' },
+      });
+
+      // Re-linking from a different active channel in the same workspace updates the existing row.
+      expect(
+        await storage.saveChannelIdentity(
+          workspaceRecord({
+            linkId: winnerLinkId,
+            revision: 'relinked',
+            ticketHash: 'ws-hash-relinked',
+            originChannelId: 'other-channel',
+            state: 'pending',
+            userId: undefined,
+            accountLabel: undefined,
+          }),
+          'one',
+        ),
+      ).toBe(true);
+      expect(await storage.readChannelLink(tenantId, winnerLinkId)).toMatchObject({
+        originChannelId: 'other-channel',
+        revision: 'relinked',
+      });
+    }));
+
+  it('resolves unambiguous legacy per-channel links (preferring the requested channel), isolates Slack apps, and fails closed on conflicting userIds', () =>
+    scope(async () => {
+      await createAgentChannelMethods(mongoose).createAgentChannel({
+        tenantId,
+        channelId: 'other-app-channel',
+        agentId: 'agent',
+        createdBy: 'connection-owner',
+        type: 'slack',
+        status: 'active',
+        credentialMode: 'per_user',
+        revision: 'channel-one',
+        slack: { teamId: 'team', appId: 'evil-app', botUserId: 'bot-evil' },
+      });
+
+      await storage.saveChannelIdentity(
+        { ...identity(), state: 'active', userId: 'owner-a', expiresAtMs: 5000 },
+        null,
+      );
+      await storage.saveChannelIdentity(
+        {
+          ...identity(),
+          linkId: 'other-channel-link',
+          ticketHash: 'other-channel-hash',
+          state: 'active',
+          userId: 'owner-a',
+          expiresAtMs: 9000,
+          identity: { ...identity().identity, channelId: 'other-channel' },
+        },
+        null,
+      );
+
+      // Prefer requested channel's own valid legacy link so active run bindings remain intact.
+      expect(
+        await storage.readWorkspaceIdentity(
+          tenantId,
+          'team',
+          'app',
+          'external-user',
+          1000,
+          'channel',
+        ),
+      ).toEqual({
+        kind: 'legacy',
+        record: expect.objectContaining({ linkId: 'link', userId: 'owner-a' }),
+      });
+      // Without a channel match, fall back to the longest-lived valid legacy link in the same app.
+      expect(
+        await storage.readWorkspaceIdentity(tenantId, 'team', 'app', 'external-user', 1000),
+      ).toEqual({
+        kind: 'legacy',
+        record: expect.objectContaining({ linkId: 'other-channel-link', userId: 'owner-a' }),
+      });
+      // A different Slack app on the same teamId cannot reuse or read these links.
+      expect(
+        await storage.readWorkspaceIdentity(
+          tenantId,
+          'team',
+          'evil-app',
+          'external-user',
+          1000,
+          'other-app-channel',
+        ),
+      ).toEqual({ kind: 'none' });
+
+      // Another app's link for a different LibreChat user does not conflict with `app`.
+      await storage.saveChannelIdentity(
+        {
+          ...identity(),
+          linkId: 'evil-app-link',
+          ticketHash: 'evil-app-hash',
+          state: 'active',
+          userId: 'owner-evil',
+          expiresAtMs: 8000,
+          identity: { ...identity().identity, channelId: 'other-app-channel' },
+        },
+        null,
+      );
+      expect(
+        await storage.readWorkspaceIdentity(
+          tenantId,
+          'team',
+          'app',
+          'external-user',
+          1000,
+          'channel',
+        ),
+      ).toEqual({
+        kind: 'legacy',
+        record: expect.objectContaining({ linkId: 'link', userId: 'owner-a' }),
+      });
+
+      // Retiring legacy links for `app` leaves `evil-app`'s legacy row untouched.
+      expect(
+        await storage.retireLegacyChannelIdentitiesForWorkspaceActor(
+          tenantId,
+          'team',
+          'app',
+          'external-user',
+          'keep-none',
+        ),
+      ).toBe(2);
+      expect(await storage.readChannelLink(tenantId, 'evil-app-link')).not.toBeNull();
+
+      // Conflicting userIds within the same Slack app fail closed.
+      await storage.saveChannelIdentity(
+        {
+          ...identity(),
+          linkId: 'link-a',
+          ticketHash: 'hash-a',
+          state: 'active',
+          userId: 'owner-a',
+          expiresAtMs: 5000,
+        },
+        null,
+      );
+      await storage.saveChannelIdentity(
+        {
+          ...identity(),
+          linkId: 'conflict-link',
+          ticketHash: 'conflict-hash',
+          state: 'active',
+          userId: 'owner-b',
+          expiresAtMs: 6000,
+          identity: { ...identity().identity, channelId: 'other-channel' },
+        },
+        null,
+      );
+      expect(
+        await storage.readWorkspaceIdentity(tenantId, 'team', 'app', 'external-user', 1000),
+      ).toEqual({
+        kind: 'conflict',
+      });
+    }));
+
+  it('slides expiration monotonically without changing revision and never resurrects revoked or expired links', () =>
+    scope(async () => {
+      await storage.saveChannelIdentity(
+        workspaceRecord({ state: 'active', userId: 'owner-a', expiresAtMs: 5000 }),
+        null,
+      );
+      expect(
+        await storage.touchChannelIdentityExpiry({
+          tenantId,
+          linkId: 'link',
+          revision: 'one',
+          userId: 'owner-a',
+          now: 2000,
+          nextExpiresAtMs: 10_000,
+        }),
+      ).toBe(true);
+      expect(await storage.readChannelLink(tenantId, 'link')).toMatchObject({
+        revision: 'one',
+        expiresAtMs: 10_000,
+        lastUsedAtMs: 2000,
+      });
+      // Non-monotonic or expired writes are rejected.
+      expect(
+        await storage.touchChannelIdentityExpiry({
+          tenantId,
+          linkId: 'link',
+          revision: 'one',
+          userId: 'owner-a',
+          now: 2500,
+          nextExpiresAtMs: 9000,
+        }),
+      ).toBe(false);
+      expect(
+        await storage.touchChannelIdentityExpiry({
+          tenantId,
+          linkId: 'link',
+          revision: 'one',
+          userId: 'owner-a',
+          now: 10_001,
+          nextExpiresAtMs: 20_000,
+        }),
+      ).toBe(false);
+      await storage.revokeChannelIdentity(
+        { tenantId, userId: 'owner-a', linkId: 'link', revision: 'one' },
+        'revoked',
+      );
+      expect(
+        await storage.touchChannelIdentityExpiry({
+          tenantId,
+          linkId: 'link',
+          revision: 'revoked',
+          userId: 'owner-a',
+          now: 3000,
+          nextExpiresAtMs: 30_000,
+        }),
+      ).toBe(false);
+    }));
+
+  it('keeps pendingPrompt unselectable by default and claims it atomically at most once', () =>
+    scope(async () => {
+      const pendingPrompt = {
+        attempt: 'private-hash',
+        channelId: 'channel',
+        channelRevision: 'channel-one',
+        agentId: 'agent',
+        eventId: 'Ev1',
+        externalChannelId: 'C01234567',
+        externalThreadKey: 'C01234567:1.0',
+        externalMessageKey: 'C01234567:1.0',
+        actor: { teamId: 'team', appId: 'app', externalUserId: 'external-user' },
+        input: 'secret first prompt',
+        expiresAtMs: 1000,
+      };
+      await storage.saveChannelIdentity(workspaceRecord({ pendingPrompt }), null);
+
+      const ticket = await storage.readChannelTicket(tenantId, 'private-hash');
+      expect(ticket).not.toHaveProperty('pendingPrompt');
+      expect(ticket?.pendingPromptMeta).toEqual({ attempt: 'private-hash', expiresAtMs: 1000 });
+
+      await storage.saveChannelIdentity(
+        workspaceRecord({
+          state: 'accepted',
+          revision: 'two',
+          userId: 'owner-a',
+          pendingPromptMeta: ticket?.pendingPromptMeta,
+        }),
+        'one',
+      );
+      await storage.saveChannelIdentity(
+        workspaceRecord({
+          state: 'active',
+          revision: 'three',
+          userId: 'owner-a',
+          expiresAtMs: 5000,
+          pendingPromptMeta: ticket?.pendingPromptMeta,
+        }),
+        'two',
+      );
+
+      const claims = await Promise.all([
+        storage.claimChannelPendingPrompt({
+          tenantId,
+          linkId: 'link',
+          revision: 'three',
+          userId: 'owner-a',
+          attempt: 'private-hash',
+          now: 500,
+        }),
+        storage.claimChannelPendingPrompt({
+          tenantId,
+          linkId: 'link',
+          revision: 'three',
+          userId: 'owner-a',
+          attempt: 'private-hash',
+          now: 500,
+        }),
+      ]);
+      expect(claims.filter(Boolean)).toHaveLength(1);
+      expect(claims.find(Boolean)).toMatchObject({
+        eventId: 'Ev1',
+        input: 'secret first prompt',
+      });
+
+      await storage.clearChannelPendingPrompt(tenantId, 'link', 'private-hash');
+      const afterClear = await mongoose.models.ChannelIdentity.findOne({ linkId: 'link' })
+        .select('+pendingPrompt')
+        .lean();
+      expect(afterClear).not.toHaveProperty('pendingPrompt');
+      expect(afterClear).not.toHaveProperty('pendingPromptMeta');
+
+      // Saving a revoked record that still carries pendingPrompt clears it cleanly without a Mongo conflict.
+      expect(
+        await storage.saveChannelIdentity(
+          workspaceRecord({
+            state: 'revoked',
+            revision: 'four',
+            userId: 'owner-a',
+            pendingPrompt,
+          }),
+          'three',
+        ),
+      ).toBe(true);
+      const afterRevoke = await mongoose.models.ChannelIdentity.findOne({ linkId: 'link' })
+        .select('+pendingPrompt')
+        .lean();
+      expect(afterRevoke?.state).toBe('revoked');
+      expect(afterRevoke).not.toHaveProperty('pendingPrompt');
+      expect(afterRevoke).not.toHaveProperty('pendingPromptMeta');
+    }));
+});

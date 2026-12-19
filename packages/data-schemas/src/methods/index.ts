@@ -100,9 +100,9 @@ import { createAgentCategoryMethods, type AgentCategoryMethods } from './agentCa
 import { createAgentApiKeyMethods, type AgentApiKeyMethods } from './agentApiKey';
 import { createAgentChannelMethods, type AgentChannelMethods } from './channel';
 export { createChannelIdentityStorage } from './channelIdentity';
-export type { ChannelIdentityStorage } from './channelIdentity';
+export type { ChannelIdentityStorage, WorkspaceIdentityLookup } from './channelIdentity';
 export type { AgentChannelDeletionResult } from './channel';
-export type { ChannelIdentityRecord } from '~/models/channelIdentity';
+export type { ChannelIdentityPendingPrompt, ChannelIdentityRecord } from '~/models/channelIdentity';
 export {
   createChannelFeedbackStorage,
   ChannelFeedbackAuthorityError,

@@ -87,10 +87,10 @@ export function createSlackDispatchStorage(
     async link(linkId) {
       const link = await createChannelIdentityModel(mongoose)
         .findOne({ tenantId: tenant() || '_', linkId })
-        .select({ 'identity.channelId': 1 })
+        .select({ originChannelId: 1, 'identity.channelId': 1 })
         .read('primary')
         .lean();
-      return link?.identity.channelId ?? null;
+      return link?.originChannelId ?? link?.identity.channelId ?? null;
     },
     async message(workspaceId, externalMessageKey) {
       const records = await runs
