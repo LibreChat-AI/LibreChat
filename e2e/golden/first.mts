@@ -1,6 +1,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
+import { execFileSync } from 'node:child_process';
 import { performance } from 'node:perf_hooks';
 import type { Document } from 'mongodb';
 import type { Client, Stream } from './client.mts';
@@ -17,16 +18,19 @@ import { Chat } from './chat.mts';
 /**
  * Compares how long a chat run takes to start on two builds of the server.
  *
- *   npm run build:api   (in both checkouts)
- *   node e2e/golden/first.mts --before <checkout> [--runs 1000] [--block 10] [--warm 20] [--rounds 20]
- *     [--delays 0,5] [--scenes plain,setup,long] [--calibrate] [--out result.json]
+ *   node e2e/golden/first.mts --builds <folder> [--calibrate] [--runs 1000] [--block 10] [--warm 20]
+ *     [--rounds 20] [--delays 0,5] [--scenes plain,setup,long] [--out result.json]
+ *
+ * The folder holds two installed and built checkouts, `before` and `after`, and for `--calibrate`
+ * also `same`, a copy of `after`. They are moved during the run, so npm's links between the
+ * workspaces must be relative: not on Windows.
  *
  * Not a test: it is read by hand, or by the manual "Golden first token" workflow. Two servers run
- * side by side on one database, one from `--before` and one from this checkout, and the runs
- * alternate between them in blocks, so that a slower machine slows both alike. Both are started
- * the same way, beside the server that sets each scene up, and both are replaced each round: one
- * server process can be a few percent faster or slower than another of the same build, and
- * fresh pairs average that out.
+ * side by side on one database, one of each build, and the runs alternate between them in blocks,
+ * so that a slower machine slows both alike. Both are replaced each round: one server process can
+ * be a few percent faster or slower than another of the same build, and fresh pairs average that
+ * out. Where a build sits matters as much, so the two trade places and take turns at starting
+ * first, and neither is this checkout, whose server sets each scene up.
  *
  * Each run records two times from sending the message: until the model receives its request,
  * which is the part the server controls, and until the browser receives the first text.
@@ -36,7 +40,7 @@ import { Chat } from './chat.mts';
  * database to wait for, one server process can be several percent faster than another of the same
  * build, so the rows with no delay catch only a gross regression, such as added work on every turn.
  *
- * `--calibrate` first compares this checkout with itself at 5 ms per query. If that misses the
+ * `--calibrate` first compares `after` with its copy at 5 ms per query. If that misses the
  * rule, the machine or the method cannot tell builds apart, and the comparison does not count.
  */
 const PROTOCOL = { 'X-LibreChat-Generation-Protocol': '2' };
@@ -50,12 +54,12 @@ function option(name: string, fallback: string): string {
   return index === -1 ? fallback : (process.argv[index + 1] ?? fallback);
 }
 
-const BEFORE = option('before', '');
+const BUILDS = path.resolve(option('builds', ''));
 const RUNS = Number(option('runs', '1000'));
 const BLOCK = Number(option('block', '10'));
 /** Runs per side before measuring, so neither server measures while it still compiles. */
 const WARM = Number(option('warm', '20'));
-/** Pairs of servers per scene, each started fresh, sharing the runs. */
+/** Pairs of servers per scene, each started fresh, sharing the runs. Four make a full turn. */
 const ROUNDS = Number(option('rounds', '20'));
 const DELAYS = option('delays', '0,5').split(',').map(Number);
 const SCENES = option('scenes', 'plain,setup,long').split(',');
@@ -64,8 +68,11 @@ const CALIBRATE = process.argv.includes('--calibrate');
 /** Earlier turns of the long conversation. */
 const HISTORY = 20;
 
-if (!BEFORE && !CALIBRATE) {
-  console.error('Name the checkout to compare with: --before <path>, or use --calibrate');
+const missing = ['before', 'after', ...(CALIBRATE ? ['same'] : [])].filter(
+  (name) => !fs.existsSync(path.join(BUILDS, name, 'e2e', 'golden', 'boot.cjs')),
+);
+if (missing.length) {
+  console.error(`No checkout in --builds ${BUILDS}: ${missing.join(', ')}`);
   process.exit(2);
 }
 
@@ -316,12 +323,40 @@ function compare(scene: string, delayMs: number, samples: Samples): Row[] {
   });
 }
 
+/** The folder in `--builds` that each side runs from. */
+type Pair = Record<Side['name'], string>;
+
+/** Where each side sits in a round, and which starts first: four rounds hold every combination. */
+function seats(round: number): { first: Side['name']; places: Pair } {
+  return {
+    first: round % 2 ? 'after' : 'before',
+    places: round % 4 < 2 ? { before: 'a', after: 'b' } : { before: 'b', after: 'a' },
+  };
+}
+
+/** Runs the body with both builds in their places, and puts them back however it ends. */
+async function seated(pair: Pair, places: Pair, body: () => Promise<void>): Promise<void> {
+  const moved: [string, string][] = [];
+  try {
+    for (const name of ['before', 'after'] as const) {
+      const move: [string, string] = [
+        path.join(BUILDS, pair[name]),
+        path.join(BUILDS, places[name]),
+      ];
+      fs.renameSync(...move);
+      moved.push(move);
+    }
+    await body();
+  } finally {
+    for (const [from, to] of moved) fs.renameSync(to, from);
+  }
+}
+
 /** Starts one server per side, `first` first, and stops both however the round ends. */
 async function round(
   harness: Harness,
   delayMs: number,
-  roots: Record<Side['name'], string | undefined>,
-  first: Side['name'],
+  { first, places }: ReturnType<typeof seats>,
   body: (sides: Side[]) => Promise<void>,
 ): Promise<void> {
   const started: Partial<Record<Side['name'], Awaited<ReturnType<Harness['beside']>>>> = {};
@@ -329,7 +364,10 @@ async function round(
     for (const name of first === 'before'
       ? (['before', 'after'] as const)
       : (['after', 'before'] as const))
-      started[name] = await harness.beside({ queryMs: delayMs, root: roots[name] });
+      started[name] = await harness.beside({
+        queryMs: delayMs,
+        root: path.join(BUILDS, places[name]),
+      });
     const { before, after } = started;
     if (!before || !after) throw new Error('A server did not start');
     await body([
@@ -341,7 +379,7 @@ async function round(
   }
 }
 
-async function measureScenes(delayMs: number, root: string, names: string[]): Promise<Row[]> {
+async function measureScenes(delayMs: number, pair: Pair, names: string[]): Promise<Row[]> {
   const harness = new Harness({ queryMs: delayMs });
   await harness.start();
   try {
@@ -354,12 +392,9 @@ async function measureScenes(delayMs: number, root: string, names: string[]): Pr
         const these: Record<Side['name'], Sample[]> = { before: [], after: [] };
         samples.before.push(these.before);
         samples.after.push(these.after);
-        await round(
-          harness,
-          delayMs,
-          { before: root, after: undefined },
-          r % 2 ? 'after' : 'before',
-          async (sides) => {
+        const seat = seats(r);
+        await seated(pair, seat.places, () =>
+          round(harness, delayMs, seat, async (sides) => {
             /** A few runs on each side first, which load what the first run of a server loads. */
             for (const side of sides)
               for (let warm = 0; warm < WARM; warm++) {
@@ -376,8 +411,18 @@ async function measureScenes(delayMs: number, root: string, names: string[]): Pr
                 }
               }
             }
-          },
+          }),
         );
+        report.rounds.push({
+          scene: name,
+          delayMs,
+          pair,
+          ...seat,
+          model: {
+            before: median(these.before.map((sample) => sample.model)),
+            after: median(these.after.map((sample) => sample.model)),
+          },
+        });
       }
       rows.push(...compare(name, delayMs, samples));
       console.log(`${name}, ${delayMs} ms per query: done`);
@@ -403,21 +448,40 @@ function table(rows: Row[], judge: (row: Row) => string): string {
   return [head, '|---|---|---|---|---|---|---|---|', ...lines].join('\n');
 }
 
+/** The commit of a checkout: a branch given as the build before moves between runs. */
+function commit(name: Side['name']): string {
+  const args = ['-C', path.join(BUILDS, name), 'rev-parse', 'HEAD'];
+  return execFileSync('git', args, { encoding: 'utf8' }).trim();
+}
+
 const report: {
   runs: number;
   block: number;
   calibration?: Row[];
   rows?: (Row & { within: Verdict })[];
   busy?: boolean;
+  commits: Pair;
+  /** Each round's medians until the model, with the folder and the start order of its servers. */
+  rounds: (ReturnType<typeof seats> & {
+    scene: string;
+    delayMs: number;
+    pair: Pair;
+    model: Record<Side['name'], number>;
+  })[];
 } = {
   runs: RUNS,
   block: BLOCK,
+  commits: { before: commit('before'), after: commit('after') },
+  rounds: [],
 };
-const here = path.join(import.meta.dirname, '..', '..');
-const summary: string[] = [`Runs per side: ${RUNS}, in blocks of ${BLOCK}.`];
+const summary: string[] = [
+  `Before: ${report.commits.before}. After: ${report.commits.after}.`,
+  `Runs per side: ${RUNS}, in blocks of ${BLOCK}.`,
+];
 
 if (CALIBRATE) {
-  report.calibration = await measureScenes(RULE.delayMs, here, ['plain']);
+  const copies = { before: 'same', after: 'after' };
+  report.calibration = await measureScenes(RULE.delayMs, copies, ['plain']);
   report.busy = !calibrated(report.calibration);
   summary.push(
     '\n**The same build on both sides**\n',
@@ -428,16 +492,14 @@ if (CALIBRATE) {
       `\nThe same build is told apart from itself, or its range passes ±${RULE.noise * 100}%: the comparison below does not count.`,
     );
 }
-if (BEFORE) {
-  report.rows = [];
-  for (const delay of DELAYS)
-    for (const row of await measureScenes(delay, BEFORE, SCENES))
-      report.rows.push({ ...row, within: verdict(row, report.calibration) });
-  summary.push(
-    '\n**Before against after**\n',
-    table(report.rows, (row) => verdict(row, report.calibration)),
-  );
-}
+report.rows = [];
+for (const delay of DELAYS)
+  for (const row of await measureScenes(delay, { before: 'before', after: 'after' }, SCENES))
+    report.rows.push({ ...row, within: verdict(row, report.calibration) });
+summary.push(
+  '\n**Before against after**\n',
+  table(report.rows, (row) => verdict(row, report.calibration)),
+);
 
 const markdown = summary.join('\n');
 console.log(`\n${markdown}\n`);
