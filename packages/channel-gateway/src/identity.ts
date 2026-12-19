@@ -81,6 +81,9 @@ export function validActorView(
         workspaceIdentityChannelId(bundle.channel.slack.teamId, bundle.channel.slack.appId)
     );
   }
+  if (view.state === 'active') {
+    return !identity.appId || identity.appId === bundle.channel.slack.appId;
+  }
   return (
     identity.channelId === bundle.channel.channelId &&
     identity.agentId === bundle.agent.id &&
