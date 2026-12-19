@@ -1,4 +1,4 @@
-import { settleAll, detachOnAbort, settleStarted } from './promises';
+import { settleAll, detachOnAbort, settleStarted, runInBatches } from './promises';
 
 describe('detachOnAbort', () => {
   it('passes the promise through when no signal is given', async () => {
@@ -183,5 +183,33 @@ describe('settleStarted', () => {
       () => started,
     );
     await expect(run).rejects.toBe(failure);
+  });
+});
+
+describe('runInBatches', () => {
+  it('never runs more than the batch size at once and visits every item', async () => {
+    const items = Array.from({ length: 23 }, (_, i) => i);
+    const seen: number[] = [];
+    let active = 0;
+    let peak = 0;
+    await runInBatches(items, 5, async (item) => {
+      active += 1;
+      peak = Math.max(peak, active);
+      await new Promise((resolve) => setImmediate(resolve));
+      seen.push(item);
+      active -= 1;
+    });
+    expect(peak).toBe(5);
+    expect(seen.sort((a, b) => a - b)).toEqual(items);
+  });
+
+  it('stops after a failing batch', async () => {
+    const task = jest.fn(async (item: number) => {
+      if (item === 1) {
+        throw new Error('boom');
+      }
+    });
+    await expect(runInBatches([0, 1, 2, 3], 2, task)).rejects.toThrow('boom');
+    expect(task).toHaveBeenCalledTimes(2);
   });
 });

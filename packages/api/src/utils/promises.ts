@@ -80,3 +80,18 @@ export async function settleStarted<T>(
   await settleAll(started());
   return result;
 }
+
+/**
+ * Runs `task` over `items` in sequential batches of `size`, so at most `size` calls are in
+ * flight at once. A rejection stops later batches and propagates after its own batch settles.
+ */
+export async function runInBatches<T>(
+  items: readonly T[],
+  size: number,
+  task: (item: T) => Promise<unknown>,
+): Promise<void> {
+  const step = Math.max(1, Math.floor(size));
+  for (let i = 0; i < items.length; i += step) {
+    await Promise.all(items.slice(i, i + step).map(task));
+  }
+}
