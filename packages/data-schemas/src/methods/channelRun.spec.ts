@@ -1750,6 +1750,7 @@ it('pins and clears lastViewedChannelId across DM turns without repeating unchan
     await expect(
       storage.bindResponse(tenantId, fence(claimed5), 'resp-raw-mismatch', 503),
     ).rejects.toMatchObject({ code: 'invalid_transition' });
+    await mongoose.models.StoredResponse.deleteOne({ responseId: 'resp-raw-mismatch' });
     await expect(bindTestResponse(prepared5, 'resp-hydrated-ok')).resolves.toMatchObject({
       execution: { responseId: 'resp-hydrated-ok' },
     });
