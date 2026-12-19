@@ -27,9 +27,9 @@ import { MyFilesModal } from '~/components/Chat/Input/Files/MyFilesModal';
 import useUnifiedSidebarLinks from '~/hooks/Nav/useUnifiedSidebarLinks';
 import { ChatFormProvider, ActivePanelProvider } from '~/Providers';
 import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
+import { createResizeMeasure, resizeTarget } from './resize';
 import useSidebarState from '~/hooks/Nav/useSidebarState';
 import SidePanelNav from '~/components/SidePanel/Nav';
-import { createResizeMeasure } from './resize';
 import { useLocalize } from '~/hooks';
 import Sidebar from './Sidebar';
 import { cn } from '~/utils';
@@ -119,12 +119,9 @@ function UnifiedSidebar({
   /** Like Insights, the marketplace is a full page with its own rail entry: the panel folds away
    *  while it is open, and a panel entry leads back to the chat. */
   const isMarketplaceRoute = isPagePath(location.pathname, MARKETPLACE_PATH);
-  const panelExpanded =
-    expanded &&
-    !isInsightsRoute &&
-    !isMarketplaceRoute &&
-    !isWorkspacePath &&
-    presentation !== 'workspace';
+  const canResize =
+    !isInsightsRoute && !isMarketplaceRoute && !isWorkspacePath && presentation !== 'workspace';
+  const panelExpanded = expanded && canResize;
   const railWidth = showLabels ? LABELED_WIDTH : COLLAPSED_WIDTH;
   /** Stored widths describe the compact layout, so switching labels preserves panel space. */
   const labelWidth = railWidth - COLLAPSED_WIDTH;
@@ -180,10 +177,9 @@ function UnifiedSidebar({
   }, [isSmallScreen, desktopToggleInstant, setDesktopToggleInstant]);
 
   useEffect(() => {
-    if (isSmallScreen || !panelExpanded) {
-      resizeCleanupRef.current?.();
-    }
-  }, [isSmallScreen, panelExpanded]);
+    // A route, preference or viewport change invalidates the drag's starting geometry.
+    resizeCleanupRef.current?.();
+  }, [isSmallScreen, panelExpanded, canResize, labelWidth, resizeMax, resizeNow]);
 
   const handleCollapse = useCallback(
     (afterSlide?: () => void) => {
@@ -209,7 +205,11 @@ function UnifiedSidebar({
 
   const handleResizeStart = useCallback(
     (event: ReactPointerEvent<HTMLElement>) => {
-      if (event.pointerType === 'mouse' && event.button !== 0) {
+      if (
+        !canResize ||
+        event.isPrimary === false ||
+        (event.pointerType === 'mouse' && event.button !== 0)
+      ) {
         return;
       }
       resizeCleanupRef.current?.();
@@ -226,8 +226,10 @@ function UnifiedSidebar({
         // Synthetic or JSDOM pointer events may not have an active pointer id to capture.
       }
 
+      const previousSelection = document.body.style.userSelect;
       document.body.style.userSelect = 'none';
-      const initialWidth = sidebarWidth;
+      const panel = navRef.current;
+      const startX = event.clientX;
       const maxWidth = (window.innerWidth * 0.4) / remScale;
       /** The scaled minimum can exceed the viewport cap, so it yields to the cap. */
       const minWidth = Math.min(EXPANDED_MIN, maxWidth);
@@ -235,17 +237,25 @@ function UnifiedSidebar({
       let rafId: number | null = null;
       let rafScheduled = false;
       let pendingClientX: number | null = null;
+      const initialWidth = resizeNow - labelWidth;
       let draftWidth = initialWidth;
       let settled = false;
 
       const applyWidth = (clientX: number) => {
-        const next = Math.max(
-          minWidth,
-          Math.min(measure(clientX) / remScale - labelWidth, maxWidth),
-        );
+        const next = resizeTarget(measure(clientX) / remScale - labelWidth, minWidth, maxWidth);
+        if (draftWidth === next) {
+          return;
+        }
+        // Preview crossings in the same frame as the width. Commit the preference only on release.
+        const open = next !== COLLAPSED_WIDTH;
+        if (panel && (next === COLLAPSED_WIDTH || draftWidth === COLLAPSED_WIDTH)) {
+          panel.dataset.sidebarPanelFade = open ? 'open' : 'closed';
+        }
         draftWidth = next;
         aside.style.width = pxToRem(next + labelWidth);
-        aside.style.setProperty('--sidebar-drag-width', pxToRem(next - COLLAPSED_WIDTH));
+        if (open) {
+          aside.style.setProperty('--sidebar-drag-width', pxToRem(next - COLLAPSED_WIDTH));
+        }
         handle.setAttribute('aria-valuenow', String(Math.round(next + labelWidth)));
       };
 
@@ -277,6 +287,7 @@ function UnifiedSidebar({
         window.removeEventListener('pointerup', onPointerUp);
         window.removeEventListener('pointercancel', onCancel);
         window.removeEventListener('blur', onCancel);
+        window.removeEventListener('keydown', onKeyDown);
         handle.removeEventListener('lostpointercapture', onCancel);
         try {
           if (handle.hasPointerCapture?.(pointerId)) {
@@ -294,15 +305,25 @@ function UnifiedSidebar({
           applyWidth(pendingClientX);
           pendingClientX = null;
         }
-        document.body.style.userSelect = '';
+        document.body.style.userSelect = previousSelection;
         aside.style.removeProperty('--sidebar-drag-width');
         resizeCleanupRef.current = null;
-        if (commit) {
-          localStorage.setItem('side:width', String(Math.round(draftWidth)));
-          setSidebarWidth(draftWidth);
-        } else {
+        if (!commit) {
           aside.style.width = renderedWidthRef.current;
           handle.setAttribute('aria-valuenow', String(renderedResizeNowRef.current));
+          if (panel) {
+            panel.dataset.sidebarPanelFade =
+              panel.getAttribute('aria-hidden') === 'true' ? 'closed' : 'open';
+          }
+          return;
+        }
+        const open = draftWidth !== COLLAPSED_WIDTH;
+        if (open !== panelExpanded) {
+          setSidebarOpen(open);
+        }
+        if (open && draftWidth !== initialWidth) {
+          localStorage.setItem('side:width', String(Math.round(draftWidth)));
+          setSidebarWidth(draftWidth);
         }
       };
 
@@ -310,10 +331,22 @@ function UnifiedSidebar({
         if (pointerId != null && e.pointerId != null && e.pointerId !== pointerId) {
           return;
         }
+        if (e.clientX != null && (e.clientX !== startX || draftWidth !== initialWidth)) {
+          pendingClientX = e.clientX;
+        }
         finish(true);
       };
 
-      const onCancel = () => {
+      const onKeyDown = (e: KeyboardEvent) => {
+        if (e.key === 'Escape') {
+          finish(false);
+        }
+      };
+
+      const onCancel = (e?: Event) => {
+        if (e && 'pointerId' in e && e.pointerId !== pointerId) {
+          return;
+        }
         finish(false);
       };
 
@@ -322,22 +355,25 @@ function UnifiedSidebar({
       window.addEventListener('pointerup', onPointerUp);
       window.addEventListener('pointercancel', onCancel);
       window.addEventListener('blur', onCancel);
+      window.addEventListener('keydown', onKeyDown);
       handle.addEventListener('lostpointercapture', onCancel);
     },
-    [sidebarWidth, remScale, labelWidth],
+    [canResize, labelWidth, panelExpanded, remScale, resizeNow, setSidebarOpen],
   );
 
   const handleResizeKeyboard = useCallback(
-    (direction: 'shrink' | 'grow') => {
+    (direction: 'shrink' | 'grow' | 'reset') => {
       setSidebarWidth((w) => {
         const maxWidth = (window.innerWidth * 0.4) / remScale;
         /** A width stored at a lower scale can exceed the current maximum, so it
          *  is brought into range before stepping rather than crawling down by 20. */
         const current = Math.min(w, maxWidth);
+        const minWidth = Math.min(EXPANDED_MIN, maxWidth);
+        const delta = direction === 'grow' ? 20 : -20;
         const next =
-          direction === 'shrink'
-            ? Math.max(current - 20, Math.min(EXPANDED_MIN, maxWidth))
-            : Math.min(current + 20, maxWidth);
+          direction === 'reset'
+            ? minWidth
+            : Math.max(minWidth, Math.min(current + delta, maxWidth));
         localStorage.setItem('side:width', String(Math.round(next)));
         return next;
       });
@@ -523,6 +559,7 @@ function UnifiedSidebar({
             animateLayout={allowLayoutTransition && !prefersReducedMotion && !instantToggle}
             navRef={navRef}
             separatorRef={separatorRef}
+            canResize={canResize}
             onResizeStart={handleResizeStart}
             onResizeKeyboard={handleResizeKeyboard}
           />
