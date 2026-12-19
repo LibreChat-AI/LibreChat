@@ -1,9 +1,11 @@
 import { getProxyForUrl } from 'proxy-from-env';
 import { ScraperProviders } from 'librechat-data-provider';
 import type { TWebSearchConfig } from 'librechat-data-provider';
+import type { IUser } from '@librechat/data-schemas';
 import type https from 'node:https';
 import type http from 'node:http';
 import { createSSRFSafeAgents } from '../auth';
+import { resolveHeaders } from '../utils/env';
 
 export interface WebSearchSSRFAgents {
   httpAgent: http.Agent;
@@ -113,4 +115,35 @@ export function resolveWebSearchSSRFAgents(
   }
   agentsByExemptions.set(cacheKey, agents);
   return agents;
+}
+
+type HeaderMap = Record<string, string>;
+
+/**
+ * Per-user request headers for the web-search tool: `webSearch.rerankerHeaders` and the
+ * SearXNG `headers`, with user placeholders resolved. Returns only the fields that are set, so
+ * spreading the result over the resolved config leaves everything else as configured.
+ */
+export function resolveWebSearchHeaders<S extends { headers?: HeaderMap; [key: string]: unknown }>(
+  authResult: { searxngSearchOptions?: S },
+  webSearchConfig?: { rerankerHeaders?: HeaderMap } | null,
+  user?: Partial<IUser>,
+): { rerankerHeaders?: HeaderMap; searxngSearchOptions?: S } {
+  const resolved: { rerankerHeaders?: HeaderMap; searxngSearchOptions?: S } = {};
+  const rerankerHeaders = webSearchConfig?.rerankerHeaders;
+  if (rerankerHeaders != null) {
+    resolved.rerankerHeaders = resolveHeaders({
+      headers: rerankerHeaders,
+      user,
+      stripUnresolved: true,
+    });
+  }
+  const searxng = authResult.searxngSearchOptions;
+  if (searxng?.headers != null) {
+    resolved.searxngSearchOptions = {
+      ...searxng,
+      headers: resolveHeaders({ headers: searxng.headers, user, stripUnresolved: true }),
+    };
+  }
+  return resolved;
 }
