@@ -1013,7 +1013,7 @@ describe('Slack workspace installation', () => {
         revoked = true;
         return reply({
           ...grant,
-          scope: [...SLACK_CHANNEL_BOT_SCOPES, 'assistant:write'].join(','),
+          scope: [...slackWorkspaceBotScopes(false), 'assistant:write'].join(','),
         });
       });
       const result = await http(runtime)
