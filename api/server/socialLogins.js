@@ -6,6 +6,7 @@ const {
   isEnabled,
   shouldUseSecureCookie,
   registerOpenIdWithRetry,
+  getSecureCookieProxyWarning,
 } = require('@librechat/api');
 const { logger, DEFAULT_SESSION_EXPIRY } = require('@librechat/data-schemas');
 const {
@@ -42,6 +43,18 @@ const getOpenIdSessionExpiry = () => {
 };
 
 /**
+ * Only express-session (OpenID, SAML) relies on `req.secure`; the cookie-based OAuth state
+ * store used by Google/GitHub/etc. writes Secure cookies directly and is unaffected.
+ * @param {boolean} secureCookie
+ */
+const warnIfSessionCookieNeedsTrustProxy = (secureCookie) => {
+  const proxyWarning = getSecureCookieProxyWarning(secureCookie, process.env.TRUST_PROXY);
+  if (proxyWarning) {
+    logger.warn(`[socialLogins] ${proxyWarning}`);
+  }
+};
+
+/**
  * Configures OpenID Connect for the application.
  * @param {Express.Application} app - The Express application instance.
  * @param {AppConfig} [appConfig] - Base app config, read for OpenID discovery retry settings.
@@ -61,6 +74,7 @@ async function configureOpenId(app, appConfig, openIdReadiness) {
       secure: shouldUseSecureCookie(),
     },
   };
+  warnIfSessionCookieNeedsTrustProxy(sessionOptions.cookie.secure);
   app.use(session(sessionOptions));
   app.use(passport.session());
 
@@ -138,6 +152,7 @@ const configureSocialLogins = async (app, appConfig, openIdReadiness) => {
         secure: shouldUseSecureCookie(),
       },
     };
+    warnIfSessionCookieNeedsTrustProxy(sessionOptions.cookie.secure);
     app.use(session(sessionOptions));
     app.use(passport.session());
     setupSaml(appConfig?.registration?.samlPendingRequests);
