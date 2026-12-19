@@ -32,14 +32,26 @@ export class Chat {
 
   private forged: Forged | undefined;
 
+  private deciders: Client[];
+
+  /** Decisions sent for the run that was started last. */
+  private decided = 0;
+
   /**
    * `reader` is the server a browser follows its runs on, when that is another one. `forged` is
-   * added to every request that starts or resumes a run.
+   * added to every request that starts or resumes a run. `deciders` are the servers that get the
+   * decisions of a paused run, in turns.
    */
-  constructor(harness: Harness, reader: Client = harness.client, forged?: Forged) {
+  constructor(
+    harness: Harness,
+    reader: Client = harness.client,
+    forged?: Forged,
+    deciders: Client[] = [harness.client],
+  ) {
     this.harness = harness;
     this.reader = reader;
     this.forged = forged;
+    this.deciders = deciders;
   }
 
   /** The body of a new message; `extra` turns it into a later one, an edit or a regeneration. */
@@ -64,7 +76,8 @@ export class Chat {
 
   async start(body: Json, path = '/api/agents/chat/agents'): Promise<Started> {
     this.harness.provider.followed = new Gate();
-    const reply = await this.send(path, body, 'start');
+    this.decided = 0;
+    const reply = await this.send(this.harness.client, path, body, 'start');
     return {
       reply,
       conversation: String(at(reply.body, 'conversationId')),
@@ -98,15 +111,16 @@ export class Chat {
   }
 
   resume(body: Json): Promise<Reply> {
-    return this.send('/api/agents/chat/resume', body);
+    const server = this.deciders[this.decided++ % this.deciders.length];
+    return this.send(server, '/api/agents/chat/resume', body);
   }
 
   /** Starts or resumes a run. */
-  private send(path: string, body: Json, step?: string): Promise<Reply> {
+  private send(server: Client, path: string, body: Json, step?: string): Promise<Reply> {
     const { token } = this.harness.owner;
     const headers = { ...PROTOCOL, ...this.forged?.headers };
     const sent = { ...body, ...this.forged?.body };
-    return this.harness.client.send(path, { token, headers, body: sent, step });
+    return server.send(path, { token, headers, body: sent, step });
   }
 
   post(path: string, body: Json, step?: string): Promise<Reply> {
@@ -130,12 +144,13 @@ export class Chat {
     });
   }
 
-  /** Waits until the run asks for a decision. */
-  async paused({ conversation }: Started): Promise<Reply> {
+  /** Waits until the run asks for a decision, and for another one than `last`. */
+  async paused({ conversation }: Started, last?: unknown): Promise<Reply> {
     const deadline = Date.now() + 20_000;
     for (;;) {
       const reply = await this.status(conversation);
-      if (at(reply.body, 'pendingAction') != null) return reply;
+      const pending = at(reply.body, 'pendingAction');
+      if (pending != null && at(pending, 'actionId') !== at(last, 'actionId')) return reply;
       if (Date.now() > deadline) throw new Error(`Never paused: ${JSON.stringify(reply.body)}`);
       await new Promise((resolve) => setTimeout(resolve, 50));
     }
