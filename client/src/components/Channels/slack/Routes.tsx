@@ -1,5 +1,5 @@
 import { useId, useState } from 'react';
-import { Hash, Lock, MessageSquare, Plus } from 'lucide-react';
+import { Hash, Lock, MessageSquare, Plus, User } from 'lucide-react';
 import { MutationKeys, QueryKeys, dataService } from 'librechat-data-provider';
 import { Alert, Button, Dropdown, Skeleton, labelVariants } from '@librechat/client';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -22,9 +22,13 @@ type Change =
   | { kind: 'assign'; externalChannelId?: string; channelId: string; expectedRevision?: string }
   | { kind: 'remove'; externalChannelId?: string; expectedRevision: string };
 
-function ChannelIcon({ route }: { route?: { private?: boolean } }) {
+/** Slack DM conversation IDs start with D; the bot never reads a name for one. */
+const isDM = (id?: string) => id?.startsWith('D') === true;
+
+function ChannelIcon({ route }: { route?: { private?: boolean; dm?: boolean } }) {
   let Icon = MessageSquare;
-  if (route) Icon = route.private ? Lock : Hash;
+  if (route?.dm) Icon = User;
+  else if (route) Icon = route.private ? Lock : Hash;
   return <Icon className="text-text-secondary size-4 shrink-0" aria-hidden="true" />;
 }
 
@@ -127,8 +131,12 @@ export default function Routes({
       });
     };
   };
-  const label = (row: SlackWorkspaceRouteRow) =>
-    row.channelName ?? localize('com_ui_slack_channel_unnamed', { 0: row.externalChannelId });
+  const label = (row: SlackWorkspaceRouteRow) => {
+    const key = isDM(row.externalChannelId)
+      ? 'com_ui_slack_dm_route'
+      : 'com_ui_slack_channel_unnamed';
+    return row.channelName ?? localize(key, { 0: row.externalChannelId });
+  };
 
   return (
     <section aria-labelledby={`${id}-title`} className="flex flex-col gap-2">
@@ -163,7 +171,7 @@ export default function Routes({
           </li>
           {routed.map((row) => (
             <li key={row.externalChannelId} className="flex items-center gap-3">
-              <ChannelIcon route={row} />
+              <ChannelIcon route={{ ...row, dm: isDM(row.externalChannelId) }} />
               <span className="text-text-primary min-w-0 flex-1 truncate text-sm">
                 {label(row)}
               </span>

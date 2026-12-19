@@ -618,3 +618,22 @@ test('a failed routing load offers a retry that brings the table back', async ()
   await user.click(await screen.findByRole('button', { name: 'com_ui_retry' }));
   expect(await screen.findByRole('list', { name: 'com_ui_slack_routing' })).toBeInTheDocument();
 });
+
+test('a DM route is labelled as a direct message, not an unreadable channel', async () => {
+  jest.mocked(dataService.getSlackWorkspaceRoutes).mockResolvedValue({
+    agents: [{ channelId: 'binding-support', agentId: 'agent-support', name: 'Support Bot' }],
+    routes: [
+      {
+        externalChannelId: 'D9ABCDEF',
+        channelId: 'binding-support',
+        agentId: 'agent-support',
+        agentName: 'Support Bot',
+        revision: 'route-1',
+      },
+    ],
+  });
+  await page();
+  const table = await screen.findByRole('list', { name: 'com_ui_slack_routing' });
+  expect(await within(table).findByText('com_ui_slack_dm_route')).toBeInTheDocument();
+  expect(within(table).queryByText('com_ui_slack_channel_unnamed')).not.toBeInTheDocument();
+});
