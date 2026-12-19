@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import { Constants } from 'librechat-data-provider';
+import { buildChannelResponseInput } from '@librechat/data-schemas';
 import type {
   AgentApiKeyBinding,
   AgentApiKeyListItem,
@@ -187,7 +188,7 @@ export function createChannelResponseCredentials(deps: ChannelResponseCredential
         return (
           parsed.success &&
           parsed.data.model === run.agentId &&
-          parsed.data.input === run.admission.input &&
+          parsed.data.input === buildChannelResponseInput(run) &&
           parsed.data.previous_response_id === previousResponse(run) &&
           input.request.headers['idempotency-key'] === `channel:${run.runId}`
         );

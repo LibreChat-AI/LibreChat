@@ -2,8 +2,8 @@ import mongoose from 'mongoose';
 import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import type { ChannelRunSummary } from 'librechat-data-provider';
 import type { ChannelRunRecord } from '~/models/channelRun';
+import { createChannelRunStorage, buildChannelResponseInput } from './channelRun';
 import { tenantStorage, runAsSystem } from '~/config/tenantContext';
-import { createChannelRunStorage } from './channelRun';
 import { createAgentChannelMethods } from './channel';
 import { waitForPause } from './test-helpers';
 import { createUserMethods } from './user';
@@ -757,7 +757,7 @@ async function bindTestResponse(run: ChannelRunRecord, responseId = 'response') 
     agentId: run.agentId,
     requestJSON: JSON.stringify({
       model: run.agentId,
-      input: run.admission.input,
+      input: buildChannelResponseInput(run),
       background: true,
       store: true,
     }),
@@ -1662,7 +1662,7 @@ it('pins and clears lastViewedChannelId across DM turns without repeating unchan
         now + 2,
         viewedChannelId !== undefined ? { viewedChannelId } : undefined,
       );
-      await bindTestResponse(claimed, responseId);
+      await bindTestResponse(prepared, responseId);
       await storage.saveSnapshot(
         tenantId,
         fence(claimed),
@@ -1714,4 +1714,35 @@ it('pins and clears lastViewedChannelId across DM turns without repeating unchan
 
     const stillCleared = await runTurn('t4', 400, null);
     expect(stillCleared.execution?.viewedChannelId).toBeUndefined();
+
+    // Binding rejects a stored response whose input drops the pinned thread context.
+    await storage.admit(dm('t5'), 500);
+    const claimed5 = (await storage.claim(tenantId, 'channel', 'worker', 501, 1000))!;
+    const prepared5 = await storage.prepareExecution(tenantId, fence(claimed5), 502, {
+      threadContext: '<slack_thread_context>\n[Alice]: Check logs\n</slack_thread_context>',
+    });
+    await mongoose.models.StoredResponse.create({
+      tenantId,
+      userId: prepared5.principal.userId,
+      responseId: 'resp-raw-mismatch',
+      requestKey: `channel:${prepared5.runId}`,
+      fingerprint: 'request',
+      agentId: prepared5.agentId,
+      requestJSON: JSON.stringify({
+        model: prepared5.agentId,
+        input: prepared5.admission.input,
+        background: true,
+        store: true,
+      }),
+      conversationId: 'bound-conversation',
+      parentMessageId: 'bound-parent',
+      status: 'queued',
+      revision: 0,
+    });
+    await expect(
+      storage.bindResponse(tenantId, fence(claimed5), 'resp-raw-mismatch', 503),
+    ).rejects.toMatchObject({ code: 'invalid_transition' });
+    await expect(bindTestResponse(prepared5, 'resp-hydrated-ok')).resolves.toMatchObject({
+      execution: { responseId: 'resp-hydrated-ok' },
+    });
   }));

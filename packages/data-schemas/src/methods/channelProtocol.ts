@@ -255,3 +255,24 @@ export function deliveryDisposition(
   if (run.snapshot.status === 'cancelled') return 'cancelled';
   return 'failed';
 }
+
+/** Deterministic prompt assembly shared by preparation, request authorization, and response binding. */
+export function buildChannelResponseInput(
+  run: Pick<ChannelRunRecord, 'admission' | 'execution'>,
+): string {
+  const prefixes: string[] = [];
+  if (run.execution?.viewedChannelId) {
+    prefixes.push(
+      `[Slack Assistant context: the user currently has Slack channel ${run.execution.viewedChannelId} open beside this thread. Channel messages are not attached automatically.]`,
+    );
+  } else if (run.execution?.viewedChannelId === null) {
+    prefixes.push(
+      '[Slack Assistant context: the user is no longer viewing a Slack channel beside this thread.]',
+    );
+  }
+  if (run.execution?.threadContext) {
+    prefixes.push(run.execution.threadContext);
+  }
+  if (!prefixes.length) return run.admission.input;
+  return `${prefixes.join('\n\n')}\n\n${run.admission.input}`;
+}

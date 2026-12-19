@@ -1,12 +1,14 @@
 import express from 'express';
 import request from 'supertest';
 import { channelConfigSchema } from 'librechat-data-provider';
+import { buildChannelResponseInput } from '@librechat/data-schemas';
 import type {
   AgentChannelRecord,
   ChannelRunRecord,
   ChannelRunStorage,
 } from '@librechat/data-schemas';
 import type { Response } from '~/agents/responses/types';
+import { createChannelResponseCredentials } from './credentials';
 import { createChannelResponseProjection } from './responses';
 import { createChannelRunHandlers } from './runs';
 
@@ -427,5 +429,67 @@ describe('channel run prepareResponse context and assistant metadata cue', () =>
       5000,
       expect.objectContaining({ viewedChannelId: null }),
     );
+  });
+
+  it('authorizes Responses creation requests against the deterministically assembled pinned input', async () => {
+    const pinnedRun = failedRun({
+      runId: 'run-auth-1',
+      state: 'executing',
+      execution: {
+        requestId: 'run-auth-1',
+        conversationId: 'conv-auth-1',
+        parentMessageId: '00000000-0000-0000-0000-000000000000',
+        protocol: 'responses',
+        apiKeyId: 'key-1',
+        encryptedApiKey: 'enc-key',
+        threadContext: '<slack_thread_context>\n[Alice]: Deploy?\n</slack_thread_context>',
+        viewedChannelId: 'C777',
+      },
+      snapshot: undefined,
+    });
+    const binding = { kind: 'channel_run' as const, id: `${channel.channelId}/${pinnedRun.runId}` };
+    const credentials = createChannelResponseCredentials({
+      encrypt: async (v) => v,
+      decrypt: async (v) => v,
+      storage: {
+        read: jest.fn(async () => pinnedRun),
+        attachResponseCredential: jest.fn(),
+      },
+      responses: { read: jest.fn() },
+      getChannel: jest.fn(async () => channel),
+      resolvePrincipal: async () => principal,
+      createKey: jest.fn(),
+      getKey: jest.fn(async () => ({
+        id: 'key-1',
+        name: 'Channel response run',
+        binding,
+        expiresAt: new Date(9_999_999_999_999),
+      })) as never,
+      deleteKey: jest.fn(),
+      lifetimeMs: async () => 60_000,
+      now: () => 5000,
+    });
+    const check = (input: string) =>
+      credentials.authorizeRequest({
+        keyId: 'key-1',
+        binding,
+        user: { _id: principal.userId, tenantId: 'tenant-1' } as never,
+        request: {
+          method: 'POST',
+          originalUrl: '/api/agents/v1/responses',
+          headers: { 'idempotency-key': `channel:${pinnedRun.runId}` },
+          body: {
+            model: pinnedRun.agentId,
+            input,
+            background: true,
+            store: true,
+            stream: false,
+          },
+        } as never,
+      });
+
+    expect(await check(buildChannelResponseInput(pinnedRun))).toBe(true);
+    expect(await check(pinnedRun.admission.input)).toBe(false);
+    expect(await check('tampered input')).toBe(false);
   });
 });
