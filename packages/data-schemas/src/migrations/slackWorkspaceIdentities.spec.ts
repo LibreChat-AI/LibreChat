@@ -388,3 +388,57 @@ it('never resurrects links invalidated by mode/revision changes, deleted channel
     scope: 'workspace',
   });
 });
+
+it('ignores obsolete-revision legacy rows for another user instead of revoking a valid link as a conflict', async () => {
+  await channels().insertMany([
+    {
+      channelId: 'ch-rotated',
+      tenantId: 'tenant-a',
+      agentId: 'agent-1',
+      createdBy: 'admin-a',
+      type: 'slack',
+      status: 'active',
+      credentialMode: 'per_user',
+      revision: 'crev-NEW',
+      slack: { teamId: 'T1', appId: 'A1' },
+    },
+    {
+      channelId: 'ch-live',
+      tenantId: 'tenant-a',
+      agentId: 'agent-2',
+      createdBy: 'admin-a',
+      type: 'slack',
+      status: 'active',
+      credentialMode: 'per_user',
+      revision: 'crev-1',
+      slack: { teamId: 'T1', appId: 'A1' },
+    },
+  ]);
+  await identities().insertMany([
+    makeLegacyRow({
+      channelId: 'ch-rotated',
+      channelRevision: 'crev-OLD',
+      linkId: 'link-obsolete-other-user',
+      userId: 'user-bob',
+    }),
+    makeLegacyRow({
+      channelId: 'ch-live',
+      agentId: 'agent-2',
+      linkId: 'link-valid-alice',
+      userId: 'user-alice',
+    }),
+  ]);
+
+  const ran = await migrateSlackWorkspaceIdentities(mongoose.connection, { now: NOW });
+  expect(ran).toMatchObject({
+    groupsScanned: 1,
+    migrated: 1,
+    revokedConflicts: 0,
+  });
+  expect(await identities().findOne({ linkId: 'link-valid-alice' })).toMatchObject({
+    state: 'active',
+    scope: 'workspace',
+    userId: 'user-alice',
+    identity: { appId: 'A1', channelId: workspaceIdentityChannelId('T1', 'A1') },
+  });
+});
