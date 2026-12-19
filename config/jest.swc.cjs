@@ -176,6 +176,11 @@ function createTransformer(transformerConfig = {}) {
   };
   const configKey = JSON.stringify(normalizedConfig);
   const delegates = new Map();
+  // Change Quality merges statement maps and needs Babel's original-source instrumentation.
+  const precise = process.env.LIBRECHAT_JEST_PRECISE_COVERAGE === '1';
+  let babel;
+  const coverage = () =>
+    (babel ??= require('babel-jest').createTransformer(require('../scripts/quality/babel.cjs')));
 
   const delegateFor = (sourcePath) => {
     const lower = sourcePath.toLowerCase();
@@ -193,9 +198,10 @@ function createTransformer(transformerConfig = {}) {
   };
 
   return {
-    canInstrument: false,
+    canInstrument: precise,
     getCacheKey(sourceText, sourcePath, options) {
-      const baseKey = delegateFor(sourcePath).getCacheKey(sourceText, sourcePath, options);
+      const delegate = precise && options.instrument ? coverage() : delegateFor(sourcePath);
+      const baseKey = delegate.getCacheKey(sourceText, sourcePath, options);
       return crypto
         .createHash('sha256')
         .update(baseKey)
@@ -212,6 +218,9 @@ function createTransformer(transformerConfig = {}) {
         .digest('hex');
     },
     process(sourceText, sourcePath, options) {
+      if (precise && options.instrument) {
+        return coverage().process(sourceText, sourcePath, options);
+      }
       const result = delegateFor(sourcePath).process(sourceText, sourcePath, options);
       if (typeof result === 'string') {
         return makeExportsJestCompatible(result);

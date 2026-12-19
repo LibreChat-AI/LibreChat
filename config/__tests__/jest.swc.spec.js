@@ -1,5 +1,8 @@
 'use strict';
 
+const vm = require('node:vm');
+const path = require('node:path');
+
 const { createTransformer, parserForPath, makeExportsJestCompatible } = require('../jest.swc.cjs');
 
 describe('config/jest.swc.cjs', () => {
@@ -81,6 +84,49 @@ describe('config/jest.swc.cjs', () => {
     const kTsx = tNode.getCacheKey('export const x = 1;', 'a.tsx', baseOpts);
 
     expect(new Set([kBase, kCov, kReact, kClient, kTsx]).size).toBe(5);
+  });
+
+  test('Change Quality instruments source with the same statement map as the API alias pass', () => {
+    const normal = createTransformer();
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      LIBRECHAT_JEST_PRECISE_COVERAGE: '1',
+    });
+    try {
+      const precise = createTransformer();
+      const babel = require('babel-jest').createTransformer(
+        require('../../scripts/quality/babel.cjs'),
+      );
+      const source = 'export function count(value: number) { return value ? 1 : 0; }';
+      const filename = path.join(process.cwd(), 'sample.ts');
+      const options = {
+        ...baseOpts,
+        config: { ...baseOpts.config, rootDir: process.cwd() },
+        instrument: true,
+      };
+      const collect = (code) => {
+        const context = { exports: {} };
+        vm.runInNewContext(code, context);
+        return context.__coverage__[filename];
+      };
+      const native = collect(precise.process(source, filename, options).code);
+      const alias = collect(babel.process(source, filename, options).code);
+
+      expect(precise.canInstrument).toBe(true);
+      expect(native).toEqual(alias);
+      expect(native.hash).toEqual(expect.any(String));
+      expect(native.statementMap).toEqual({
+        0: { start: { line: 1, column: 39 }, end: { line: 1, column: 60 } },
+      });
+      expect(precise.process(source, filename, baseOpts).code).toEqual(
+        normal.process(source, filename, baseOpts).code,
+      );
+      expect(precise.getCacheKey(source, filename, options)).not.toBe(
+        normal.getCacheKey(source, filename, options),
+      );
+    } finally {
+      env.restore();
+    }
   });
 
   test('transforms dynamic import() to CommonJS require and hoists jest.mock calls', () => {
