@@ -171,6 +171,7 @@ export function createChannelIdentityHandlers(
           channelRevision: channel.revision,
           agentId: channel.agentId,
           teamId: channel.slack.teamId,
+          appId: channel.slack.appId,
           externalUserId: externalUserId.data,
         },
         channel,

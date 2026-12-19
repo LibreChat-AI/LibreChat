@@ -53,6 +53,7 @@ export function channelExternalIdentity(
     channelId: channel.channelId,
     channelRevision: channel.revision,
     teamId: channel.slack?.teamId ?? '',
+    appId: channel.slack?.appId ?? '',
     externalUserId,
     agentId: channel.agentId,
   };
@@ -100,6 +101,7 @@ export function createChannelAuthority(deps: ChannelAuthorityDependencies): Chan
       (channel.tenantId || '_') === identity.tenantId &&
       channel.agentId === identity.agentId &&
       channel.slack?.teamId === identity.teamId &&
+      (!identity.appId || channel.slack?.appId === identity.appId) &&
       channel.revision === identity.channelRevision
       ? channel
       : null;
@@ -250,16 +252,18 @@ export function createChannelAuthority(deps: ChannelAuthorityDependencies): Chan
   }): Promise<ResolvedWorkspaceActor | null> {
     if (!deps.homeStorage) return null;
     const currentTime = input.now ?? Date.now();
-    const [channels, lookup] = await Promise.all([
+    const [channels, appId] = await Promise.all([
       deps.homeStorage.listWorkspaceActiveChannels(input.tenantId, input.workspaceId),
-      deps.identityStorage.readWorkspaceIdentity(
-        input.tenantId,
-        input.teamId,
-        input.externalUserId,
-        currentTime,
-      ),
+      deps.identityStorage.readSlackWorkspaceAppId(input.tenantId, input.workspaceId, input.teamId),
     ]);
-    if (!channels.length) return null;
+    if (!channels.length || !appId) return null;
+    const lookup = await deps.identityStorage.readWorkspaceIdentity(
+      input.tenantId,
+      input.teamId,
+      appId,
+      input.externalUserId,
+      currentTime,
+    );
     if (
       lookup.kind === 'none' ||
       lookup.kind === 'conflict' ||

@@ -24,6 +24,7 @@ const identity: ChannelExternalIdentity = {
   channelId: 'channel-a',
   channelRevision: 'channel-rev-1',
   teamId: 'T1',
+  appId: 'A1',
   externalUserId: 'U1',
   agentId: 'agent-a',
 };
@@ -195,6 +196,7 @@ it(
     const stored = await createChannelIdentityStorage(mongoose).readWorkspaceIdentity(
       identity.tenantId,
       identity.teamId,
+      identity.appId!,
       identity.externalUserId,
       clock,
     );
@@ -359,6 +361,7 @@ it(
     const stored = await dependencies.storage.readWorkspaceIdentity(
       identity.tenantId,
       identity.teamId,
+      identity.appId!,
       identity.externalUserId,
       clock,
     );
@@ -778,5 +781,111 @@ it(
       state: 'active',
       actorHandle: 'alice.smith',
     });
+
+    // A separate Slack app installed in the same team cannot reuse or inspect this workspace link.
+    await db.createAgentChannel({
+      channelId: 'attacker-channel',
+      agentId: 'attacker-agent',
+      createdBy: 'creator',
+      type: 'slack',
+      status: 'active',
+      credentialMode: 'per_user',
+      revision: 'attacker-rev',
+      slack: { teamId: identity.teamId, appId: 'A_EVIL', botUserId: 'UBOT_EVIL' },
+    });
+    const attackerIdentity: ChannelExternalIdentity = {
+      tenantId: identity.tenantId,
+      channelId: 'attacker-channel',
+      channelRevision: 'attacker-rev',
+      teamId: identity.teamId,
+      appId: 'A_EVIL',
+      externalUserId: identity.externalUserId,
+      agentId: 'attacker-agent',
+    };
+    expect(await service.resolve(attackerIdentity)).toEqual({
+      ok: false,
+      error: { code: 'changed' },
+    });
+    expect(await service.confirm(attackerIdentity, accepted.linkId, accepted.revision)).toEqual({
+      ok: false,
+      error: { code: 'forbidden' },
+    });
+  }),
+);
+
+it(
+  'preserves channel-local legacy link bindings during unmigrated multi-channel fallback',
+  scoped(async () => {
+    await db.createAgentChannel({
+      channelId: 'channel-b',
+      agentId: 'agent-b',
+      createdBy: 'creator',
+      type: 'slack',
+      status: 'active',
+      credentialMode: 'per_user',
+      revision: 'channel-rev-b',
+      slack: { teamId: identity.teamId, appId: 'A1', botUserId: 'UBOT' },
+    });
+    service = createChannelIdentityService({
+      ...dependencies,
+      channelIsCurrent: async () => true,
+      canUse: async (_actor, userId) => allowedUsers.has(userId),
+      isWorkspaceUserEligible: async (_tenantId, userId) => allowedUsers.has(userId),
+    });
+
+    // Seed two unmigrated legacy per-channel links where channel-b has a later expiry.
+    await dependencies.storage.saveChannelIdentity(
+      {
+        tenantId: identity.tenantId,
+        identity: { ...identity, appId: undefined },
+        linkId: 'legacy-a',
+        revision: 'legacy-rev-a',
+        state: 'active',
+        ticketHash: 'legacy-hash-a',
+        ticketExpiresAtMs: clock + 60_000,
+        expiresAtMs: clock + 120_000,
+        userId: principal.userId,
+        accountLabel: principal.accountLabel,
+      },
+      null,
+    );
+    await dependencies.storage.saveChannelIdentity(
+      {
+        tenantId: identity.tenantId,
+        identity: {
+          ...identity,
+          appId: undefined,
+          channelId: 'channel-b',
+          channelRevision: 'channel-rev-b',
+          agentId: 'agent-b',
+        },
+        linkId: 'legacy-b',
+        revision: 'legacy-rev-b',
+        state: 'active',
+        ticketHash: 'legacy-hash-b',
+        ticketExpiresAtMs: clock + 60_000,
+        expiresAtMs: clock + 300_000,
+        userId: principal.userId,
+        accountLabel: principal.accountLabel,
+      },
+      null,
+    );
+
+    // Resolving channel-a must return legacy-a (preserving in-flight run linkId/linkRevision).
+    const resolvedA = value(await service.resolve(identity));
+    expect(resolvedA.linkId).toBe('legacy-a');
+    expect(resolvedA.revision).toBe('legacy-rev-a');
+
+    // Resolving channel-b returns legacy-b.
+    const resolvedB = value(
+      await service.resolve({
+        ...identity,
+        channelId: 'channel-b',
+        channelRevision: 'channel-rev-b',
+        agentId: 'agent-b',
+      }),
+    );
+    expect(resolvedB.linkId).toBe('legacy-b');
+    expect(resolvedB.revision).toBe('legacy-rev-b');
   }),
 );
