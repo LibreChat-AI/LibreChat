@@ -73,7 +73,11 @@ export function channelLinkMessage(view: ChannelLinkView) {
     throw new TypeError('Invalid account confirmation');
   let text = handle ? `Connect @${handle} as ${label}?` : `Connect as ${label}?`;
   if (active) {
-    if (view.replayed) {
+    if (view.replayed && view.replayedAttachments) {
+      text = handle
+        ? `✓ Connected @${handle}. Running your message now (attached Slack files are not read).`
+        : '✓ Account connected. Running your message now (attached Slack files are not read).';
+    } else if (view.replayed) {
       text = handle
         ? `✓ Connected @${handle}. Running your request now…`
         : '✓ Account connected. Running your request now…';

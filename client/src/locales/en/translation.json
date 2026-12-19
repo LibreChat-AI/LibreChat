@@ -424,6 +424,7 @@
   "com_ui_channel_link_forbidden": "You cannot link this account to this channel. Check your LibreChat account and your agent access.",
   "com_ui_channel_link_exists": "This Slack identity is already linked or awaiting confirmation.",
   "com_ui_channel_link_confirm_slack": "Back in Slack, confirm this account when the agent prompts you. If you do not see a prompt, mention the agent again. Your earlier request will not run automatically.",
+  "com_ui_channel_link_confirm_slack_replay": "Back in Slack, confirm this account to finish connecting. Your message will run automatically once confirmed.",
   "com_ui_channel_link_revoked": "Revoked",
   "com_ui_channel_link_error": "Couldn't update the account link. Try again.",
   "com_ui_channel_link_workspace": "Slack workspace",

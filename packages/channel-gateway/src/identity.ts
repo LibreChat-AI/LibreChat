@@ -291,12 +291,18 @@ export class IdentityFlow {
       if (!issued.ok) return this.unavailable(channelId, actorId, bundle, signal);
       const ticket = issued.value;
       if (!safeIdentityTicket(ticket)) throw new Error('Invalid private account-link ticket');
+      let promptText = 'Connect your LibreChat account to use this bot.';
+      if (options?.pendingPrompt && options.attachments) {
+        promptText =
+          'Connect your LibreChat account to use this bot. Your message text will run automatically once you confirm (attached Slack files are not read).';
+      } else if (options?.pendingPrompt) {
+        promptText =
+          'Connect your LibreChat account to use this bot. Your message will run automatically once you confirm.';
+      }
       await this.notify(
         channelId,
         actorId,
-        options?.pendingPrompt
-          ? 'Connect your LibreChat account to use this bot. Your message will run automatically once you confirm.'
-          : 'Connect your LibreChat account to use this bot.',
+        promptText,
         bundle,
         {
           label: 'Link account',

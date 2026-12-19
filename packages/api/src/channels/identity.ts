@@ -38,6 +38,7 @@ export interface ChannelLinkIssueOptions {
 
 export interface ChannelLinkConfirmResult extends ChannelLink {
   replayed?: boolean;
+  replayedAttachments?: boolean;
 }
 
 export interface ChannelIdentityDependencies {
@@ -594,6 +595,7 @@ export function createChannelIdentityService(deps: ChannelIdentityDependencies) 
       }
 
       let replayed = false;
+      let replayedAttachments = false;
       const claimed = await deps.storage.claimChannelPendingPrompt({
         tenantId: active.tenantId,
         linkId: active.linkId,
@@ -616,10 +618,12 @@ export function createChannelIdentityService(deps: ChannelIdentityDependencies) 
               linkId: active.linkId,
               linkRevision: active.revision,
             });
+            replayedAttachments = Boolean(replayed && claimed.attachments);
           }
         } catch {
           // Link activation already committed; a failed replay must never roll back consent.
           replayed = false;
+          replayedAttachments = false;
         } finally {
           await deps.storage.clearChannelPendingPrompt(
             active.tenantId,
@@ -643,6 +647,7 @@ export function createChannelIdentityService(deps: ChannelIdentityDependencies) 
           lastUsedAtMs: currentTime,
           ...(active.actorHandle ? { actorHandle: active.actorHandle } : {}),
           ...(replayed ? { replayed: true } : {}),
+          ...(replayedAttachments ? { replayedAttachments: true } : {}),
         },
       };
     },

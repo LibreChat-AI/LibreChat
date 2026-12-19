@@ -330,7 +330,14 @@ export function createChannelIdentityHandlers(
       const inspected = await deps.identity.inspectActor(identity);
       res.json(
         inspected.ok && inspected.value && result.value.replayed
-          ? { ok: true, value: { ...inspected.value, replayed: true } }
+          ? {
+              ok: true,
+              value: {
+                ...inspected.value,
+                replayed: true,
+                ...(result.value.replayedAttachments ? { replayedAttachments: true } : {}),
+              },
+            }
           : inspected,
       );
     }),
