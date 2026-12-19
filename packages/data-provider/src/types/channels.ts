@@ -62,6 +62,8 @@ export interface SlackAppRegistration {
   clientId: string;
   name?: string;
   revision: string;
+  /** Install manifest with this app's webhook URLs, including `/agent` and the message shortcuts. */
+  manifest?: SlackWorkspaceManifest;
 }
 
 export const slackAppNameSchema = z.string().trim().max(100);
