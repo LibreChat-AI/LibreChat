@@ -24,7 +24,11 @@ import type {
   ChannelIngestedFile,
   ChannelSkippedFile,
 } from 'librechat-data-provider';
-import type { AppConfig, ChannelRunRecord } from '@librechat/data-schemas';
+import type {
+  AppConfig,
+  ChannelInboundFileLimits,
+  ChannelRunRecord,
+} from '@librechat/data-schemas';
 import type { StoredUploadRef } from '~/files/orphan';
 import {
   countPdfPages,
@@ -163,7 +167,12 @@ export interface ChannelInboundFileDependencies {
 }
 
 export type ChannelInboundFileIngestResult =
-  | { status: 'ingested'; file: ChannelIngestedFile; cleanup?: () => Promise<void> }
+  | {
+      status: 'ingested';
+      file: ChannelIngestedFile;
+      limits?: ChannelInboundFileLimits;
+      cleanup?: () => Promise<void>;
+    }
   | { status: 'skipped'; skipped: ChannelSkippedFile };
 
 export interface ChannelInboundFileService {
@@ -558,6 +567,7 @@ export function createChannelInboundFileService(
             kind: 'image',
             fileId: stored.fileId,
           },
+          limits: { maxFiles, maxTotalBytes },
           cleanup: stored.cleanup,
         };
       }
@@ -617,6 +627,7 @@ export function createChannelInboundFileService(
             kind: 'document',
             fileId: stored.fileId,
           },
+          limits: { maxFiles, maxTotalBytes },
           cleanup: stored.cleanup,
         };
       }
@@ -685,6 +696,7 @@ export function createChannelInboundFileService(
               kind: 'document',
               fileId: stored.fileId,
             },
+            limits: { maxFiles, maxTotalBytes },
             cleanup: stored.cleanup,
           };
         }
@@ -698,6 +710,7 @@ export function createChannelInboundFileService(
             kind: 'text',
             inlineText: formatInlineSlackFile(filename, textMime, decoded),
           },
+          limits: { maxFiles, maxTotalBytes },
         };
       }
 

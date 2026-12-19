@@ -128,6 +128,7 @@ export type { AgentKeyRunIdentity, AgentKeyRunEnd, AgentKeyRunMethods } from './
 export type {
   ChannelRunStorage,
   ChannelExecutionContext,
+  ChannelInboundFileLimits,
   ChannelInboundFileOutcome,
   ChannelRunEnrollment,
   ChannelLaneScope,

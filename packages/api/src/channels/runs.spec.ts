@@ -518,6 +518,7 @@ describe('inbound Slack file routes and prepareResponse assembly', () => {
             fileId?: string;
             inlineText?: string;
           };
+          limits?: { maxFiles?: number; maxTotalBytes?: number };
           cleanup?: () => Promise<void>;
         }
       | {
@@ -791,6 +792,7 @@ describe('inbound Slack file routes and prepareResponse assembly', () => {
         kind: 'image',
         fileId: 'lc-lost-1',
       },
+      limits: { maxFiles: 1, maxTotalBytes: 1024 },
       cleanup,
     });
     (setupLost.storage.recordInboundFile as jest.Mock).mockRejectedValueOnce(
@@ -806,6 +808,15 @@ describe('inbound Slack file routes and prepareResponse assembly', () => {
       })
       .send(Buffer.from('data'))
       .expect(409);
+    expect(setupLost.storage.recordInboundFile).toHaveBeenCalledWith(
+      'tenant-1',
+      expect.anything(),
+      expect.objectContaining({
+        kind: 'ingested',
+        limits: { maxFiles: 1, maxTotalBytes: 1024 },
+      }),
+      expect.any(Number),
+    );
     expect(cleanup).toHaveBeenCalledTimes(1);
   });
 });

@@ -1116,7 +1116,11 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
           channel.tenantId ?? '_',
           binding.fence,
           outcome.status === 'ingested'
-            ? { kind: 'ingested', file: outcome.file }
+            ? {
+                kind: 'ingested',
+                file: outcome.file,
+                ...(outcome.limits ? { limits: outcome.limits } : {}),
+              }
             : { kind: 'skipped', skipped: outcome.skipped },
           now(),
         );

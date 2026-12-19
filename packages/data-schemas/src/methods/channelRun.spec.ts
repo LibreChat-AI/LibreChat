@@ -1816,4 +1816,56 @@ it('preserves both outcomes when concurrent inbound file records race under the 
     const saved = await storage.read(tenantId, 'channel', claimed.runId);
     expect(saved?.inboundFiles?.ingested.map((item) => item.externalFileId)).toEqual(['F1']);
     expect(saved?.inboundFiles?.skipped.map((item) => item.externalFileId)).toEqual(['F2']);
+
+    // Concurrent uploads under a tighter endpoint fileLimit accept one and skip the second.
+    const limited = {
+      ...event('inbound-limit-race'),
+      admission: {
+        ...event('inbound-limit-race').admission,
+        files: input.admission.files,
+      },
+    };
+    await storage.admit(limited, 200);
+    const claimedLimited = (await storage.claim(tenantId, 'channel', 'worker-2', 201, 1000))!;
+    await Promise.all([
+      storage.recordInboundFile(
+        tenantId,
+        fence(claimedLimited),
+        {
+          kind: 'ingested',
+          file: {
+            externalFileId: 'F1',
+            filename: 'a.png',
+            mediaType: 'image/png',
+            bytes: 100,
+            kind: 'image',
+            fileId: 'file-lim-1',
+          },
+          limits: { maxFiles: 1, maxTotalBytes: 1000 },
+        },
+        202,
+      ),
+      storage.recordInboundFile(
+        tenantId,
+        fence(claimedLimited),
+        {
+          kind: 'ingested',
+          file: {
+            externalFileId: 'F2',
+            filename: 'b.csv',
+            mediaType: 'text/csv',
+            bytes: 200,
+            kind: 'document',
+            fileId: 'file-lim-2',
+          },
+          limits: { maxFiles: 1, maxTotalBytes: 1000 },
+        },
+        202,
+      ),
+    ]);
+    const savedLimited = await storage.read(tenantId, 'channel', claimedLimited.runId);
+    expect(savedLimited?.inboundFiles?.ingested).toHaveLength(1);
+    expect(savedLimited?.inboundFiles?.skipped).toEqual([
+      expect.objectContaining({ reason: 'total_limit' }),
+    ]);
   }));

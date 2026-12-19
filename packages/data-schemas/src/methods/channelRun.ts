@@ -62,8 +62,13 @@ export interface ChannelExecutionContext {
   viewedChannelId?: string | null;
 }
 
+export interface ChannelInboundFileLimits {
+  maxFiles?: number;
+  maxTotalBytes?: number;
+}
+
 export type ChannelInboundFileOutcome =
-  | { kind: 'ingested'; file: ChannelIngestedFile }
+  | { kind: 'ingested'; file: ChannelIngestedFile; limits?: ChannelInboundFileLimits }
   | { kind: 'skipped'; skipped: ChannelSkippedFile };
 
 export interface ChannelRunStorage {
@@ -964,9 +969,21 @@ export function createChannelRunStorage(
         }
         if (entry.kind === 'ingested') {
           const totalBytes = current.ingested.reduce((sum, item) => sum + item.bytes, 0);
+          const maxFiles = Math.min(
+            CHANNEL_INBOUND_MAX_FILES,
+            entry.limits?.maxFiles != null && entry.limits.maxFiles > 0
+              ? Math.trunc(entry.limits.maxFiles)
+              : CHANNEL_INBOUND_MAX_FILES,
+          );
+          const maxTotalBytes = Math.min(
+            CHANNEL_INBOUND_MAX_TOTAL_BYTES,
+            entry.limits?.maxTotalBytes != null && entry.limits.maxTotalBytes > 0
+              ? Math.trunc(entry.limits.maxTotalBytes)
+              : CHANNEL_INBOUND_MAX_TOTAL_BYTES,
+          );
           if (
-            current.ingested.length >= CHANNEL_INBOUND_MAX_FILES ||
-            totalBytes + entry.file.bytes > CHANNEL_INBOUND_MAX_TOTAL_BYTES
+            current.ingested.length >= maxFiles ||
+            totalBytes + entry.file.bytes > maxTotalBytes
           ) {
             return {
               inboundFiles: {
