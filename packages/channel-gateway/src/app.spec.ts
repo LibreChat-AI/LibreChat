@@ -347,19 +347,16 @@ describe('durable Slack ingress', () => {
     controller.abort();
   });
 
+  const hostedFile = {
+    id: 'F1',
+    name: 'growth.csv',
+    mimetype: 'text/csv',
+    size: 42,
+    url_private_download: 'https://files.slack.com/files-pri/T1-F1/growth.csv',
+  };
+
   describe('a message with a file', () => {
-    const shared = (
-      text: string,
-      files: unknown[] = [
-        {
-          id: 'F1',
-          name: 'growth.csv',
-          mimetype: 'text/csv',
-          size: 42,
-          url_private_download: 'https://files.slack.com/files-pri/T1-F1/growth.csv',
-        },
-      ],
-    ) =>
+    const shared = (text: string, files: unknown[] = [hostedFile]) =>
       envelope({
         type: 'message',
         channel_type: 'im',
@@ -426,34 +423,44 @@ describe('durable Slack ingress', () => {
     });
   });
 
-  test('only explicit link_required invokes private linking', async () => {
-    const { app, backend, slack } = setup();
-    backend.mockImplementation(async (url) => {
-      if (String(url).includes('/service/slack/')) return json(bundle);
-      if (String(url).endsWith('/runs')) return json({ error: 'channel_link_required' }, 403);
-      if (String(url).endsWith('/identity/U1')) return json({ ok: true, value: null });
-      return json({
-        ok: true,
-        value: {
-          url: `https://chat.example/channels/link#${'a'.repeat(43)}`,
-          expiresAtMs: Date.now() + 60000,
-        },
+  test.each([
+    { text: 'hello', files: [], attachments: false },
+    { text: 'hello', files: [{ id: 'F1', mode: 'external' }], attachments: true },
+    { text: 'hello', files: [hostedFile], attachments: true },
+    { text: '', files: [hostedFile], attachments: true },
+  ])(
+    'link_required offers only nonempty text for replay %#',
+    async ({ text, files, attachments }) => {
+      const { app, backend, slack } = setup();
+      backend.mockImplementation(async (url) => {
+        if (String(url).includes('/service/slack/')) return json(bundle);
+        if (String(url).endsWith('/runs')) return json({ error: 'channel_link_required' }, 403);
+        if (String(url).endsWith('/identity/U1')) return json({ ok: true, value: null });
+        return json({
+          ok: true,
+          value: {
+            url: `https://chat.example/channels/link#${'a'.repeat(43)}`,
+            expiresAtMs: Date.now() + 60000,
+          },
+        });
       });
-    });
-    await app.dispatch(envelope(), false);
-    const ephemerals = slack.mock.calls.filter(([url]) =>
-      String(url).includes('chat.postEphemeral'),
-    );
-    expect(ephemerals).toHaveLength(1);
-    const ticketCall = backend.mock.calls.find(([url]) => String(url).endsWith('/ticket'));
-    expect(JSON.parse(String(ticketCall?.[1]?.body))).toMatchObject({
-      originExternalChannelId: 'C1',
-      pendingPrompt: expect.objectContaining({
-        externalChannelId: 'C1',
-        input: 'hello',
-      }),
-    });
-  });
+      await app.dispatch(envelope({ text: '<@B1> ' + text, files }), false);
+      const ephemerals = slack.mock.calls.filter(([url]) =>
+        String(url).includes('chat.postEphemeral'),
+      );
+      expect(ephemerals).toHaveLength(1);
+      const ticketCall = backend.mock.calls.find(([url]) => String(url).endsWith('/ticket'));
+      const ticket = JSON.parse(String(ticketCall?.[1]?.body));
+      expect(ticket.originExternalChannelId).toBe('C1');
+      if (!text) {
+        expect(ticket.pendingPrompt).toBeUndefined();
+        return;
+      }
+      expect(ticket.pendingPrompt).toMatchObject({ externalChannelId: 'C1', input: text });
+      expect(ticket.pendingPrompt.attachments).toBe(attachments || undefined);
+      expect(ticket.pendingPrompt.files).toBeUndefined();
+    },
+  );
 
   test.each([{ error: 'forbidden' }, { error: 'expired' }, { message: 'channel_link_required' }])(
     'does not reinterpret arbitrary 403 as linking %p',

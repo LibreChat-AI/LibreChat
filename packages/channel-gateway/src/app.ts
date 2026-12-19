@@ -527,8 +527,9 @@ export class GatewayApp {
             bundle,
             signal,
             {
-              pendingPrompt: event.admission,
-              ...(event.attachments ? { attachments: true as const } : {}),
+              pendingPrompt: event.admission.input ? event.admission : undefined,
+              attachments:
+                event.unreadableFiles || event.admission.files?.length ? true : undefined,
             },
           );
         }
