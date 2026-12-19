@@ -61,11 +61,16 @@ export function ManifestView({
   const localize = useLocalize();
   const [open, setOpen] = useState(defaultOpen);
   const field = (
-    <div className="space-y-2 pt-3">
-      <Label className="sr-only" htmlFor={`${id}-manifest`}>
-        {localize('com_ui_channels_manifest')}
-      </Label>
-      <Textarea id={`${id}-manifest`} rows={fallback ? 8 : 14} value={text} readOnly />
+    /* Named by aria-label: a hidden Label keeps the shared w-full and, positioned absolutely,
+     *  widens a scrolling dialog sideways. */
+    <div className="pt-3">
+      <Textarea
+        id={`${id}-manifest`}
+        aria-label={localize('com_ui_channels_manifest')}
+        rows={fallback ? 8 : 14}
+        value={text}
+        readOnly
+      />
     </div>
   );
   return (
