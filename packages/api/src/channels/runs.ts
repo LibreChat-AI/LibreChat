@@ -286,6 +286,10 @@ function buildChannelResponseInput(run: ChannelRunRecord): string {
     prefixes.push(
       `[Slack Assistant context: the user currently has Slack channel ${run.execution.viewedChannelId} open beside this thread. Channel messages are not attached automatically.]`,
     );
+  } else if (run.execution?.viewedChannelId === null) {
+    prefixes.push(
+      '[Slack Assistant context: the user is no longer viewing a Slack channel beside this thread.]',
+    );
   }
   if (run.execution?.threadContext) {
     prefixes.push(run.execution.threadContext);
@@ -755,7 +759,7 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
       const parsed = prepareResponseBody.safeParse(req.body);
       const binding = await bound(req, res, channel, parsed.success ? parsed.data.fence : null);
       if (!binding || !parsed.success) return;
-      let viewedChannelId: string | undefined;
+      let viewedChannelId: string | null | undefined;
       if (
         !binding.run.execution &&
         binding.run.admission.externalChannelId.startsWith('D') &&
@@ -776,20 +780,23 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
             contextRecord &&
             contextRecord.userId === binding.run.principal.userId &&
             contextRecord.viewedChannelId &&
+            contextRecord.viewedChannelId !== binding.run.admission.externalChannelId &&
             (!contextRecord.viewedTeamId ||
               contextRecord.viewedTeamId === binding.run.admission.actor.teamId)
           ) {
             viewedChannelId = contextRecord.viewedChannelId;
+          } else {
+            viewedChannelId = null;
           }
         } catch {
           // Optional split-view metadata must not block a user run.
         }
       }
       const executionContext =
-        parsed.data.threadContext || viewedChannelId
+        parsed.data.threadContext || viewedChannelId !== undefined
           ? {
               ...(parsed.data.threadContext ? { threadContext: parsed.data.threadContext } : {}),
-              ...(viewedChannelId ? { viewedChannelId } : {}),
+              ...(viewedChannelId !== undefined ? { viewedChannelId } : {}),
             }
           : undefined;
       let run = await deps.storage.prepareExecution(

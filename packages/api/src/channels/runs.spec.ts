@@ -257,10 +257,22 @@ describe('channel run prepareResponse context and assistant metadata cue', () =>
     viewedChannelId?: string;
     viewedTeamId?: string;
     viewedUserId?: string;
+    hasAssistantRecord?: boolean;
+    lastViewedChannelId?: string;
   }) {
     let current = structuredClone(options.run);
     const prepareExecution = jest.fn(async (_tenantId, _fence, _now, context) => {
       if (!current.execution) {
+        let pinnedViewed: string | null | undefined;
+        if (context?.viewedChannelId === null) {
+          if (options.lastViewedChannelId) pinnedViewed = null;
+        } else if (
+          context?.viewedChannelId &&
+          context.viewedChannelId !== current.admission.externalChannelId &&
+          context.viewedChannelId !== options.lastViewedChannelId
+        ) {
+          pinnedViewed = context.viewedChannelId;
+        }
         current = {
           ...current,
           state: 'executing',
@@ -269,14 +281,14 @@ describe('channel run prepareResponse context and assistant metadata cue', () =>
             conversationId: 'conv-ctx-1',
             parentMessageId: '00000000-0000-0000-0000-000000000000',
             ...(context?.threadContext ? { threadContext: context.threadContext } : {}),
-            ...(context?.viewedChannelId ? { viewedChannelId: context.viewedChannelId } : {}),
+            ...(pinnedViewed !== undefined ? { viewedChannelId: pinnedViewed } : {}),
           },
         };
       }
       return current;
     });
     const assistantRead = jest.fn(async () =>
-      options.viewedChannelId
+      options.viewedChannelId || options.hasAssistantRecord
         ? {
             tenantId: 'tenant-1',
             channelId: 'channel-1',
@@ -284,7 +296,7 @@ describe('channel run prepareResponse context and assistant metadata cue', () =>
             externalUserId: actor.externalUserId,
             externalThreadKey: current.admission.externalThreadKey,
             userId: options.viewedUserId ?? principal.userId,
-            viewedChannelId: options.viewedChannelId,
+            ...(options.viewedChannelId ? { viewedChannelId: options.viewedChannelId } : {}),
             viewedTeamId: options.viewedTeamId ?? 'T1',
             updatedAtMs: 1000,
             expiresAt: new Date(999_999),
@@ -394,5 +406,26 @@ describe('channel run prepareResponse context and assistant metadata cue', () =>
       .send({ fence })
       .expect(200);
     expect(deniedTeam.body.request.input).toBe('Draft an update');
+
+    // Leaving a previously surfaced channel propagates an explicit cleared cue.
+    const cleared = setupPrepare({
+      run: dmRun,
+      hasAssistantRecord: true,
+      lastViewedChannelId: 'C777',
+    });
+    const clearedRes = await request(cleared.app)
+      .post('/runs/run-ctx-1/response/prepare')
+      .send({ fence })
+      .expect(200);
+    expect(clearedRes.body.request.input).toContain(
+      'the user is no longer viewing a Slack channel beside this thread.',
+    );
+    expect(clearedRes.body.request.input.endsWith('\n\nDraft an update')).toBe(true);
+    expect(cleared.prepareExecution).toHaveBeenCalledWith(
+      'tenant-1',
+      fence,
+      5000,
+      expect.objectContaining({ viewedChannelId: null }),
+    );
   });
 });

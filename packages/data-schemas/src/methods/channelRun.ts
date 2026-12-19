@@ -48,7 +48,8 @@ export { ChannelRunConflict } from './channelProtocol';
 
 export interface ChannelExecutionContext {
   threadContext?: string;
-  viewedChannelId?: string;
+  /** `string` when viewing a channel, `null` when cleared/absent, `undefined` when not inspected. */
+  viewedChannelId?: string | null;
 }
 
 export interface ChannelRunStorage {
@@ -869,12 +870,18 @@ export function createChannelRunStorage(
           .read('primary')
           .lean();
         if (!lane) throw new ChannelRunConflict('stale_fence');
-        const viewedChannelId =
+        let viewedChannelId: string | null | undefined;
+        if (context?.viewedChannelId === null) {
+          if (lane.lastViewedChannelId) {
+            viewedChannelId = null;
+          }
+        } else if (
           context?.viewedChannelId &&
           context.viewedChannelId !== run.admission.externalChannelId &&
           context.viewedChannelId !== lane.lastViewedChannelId
-            ? context.viewedChannelId
-            : undefined;
+        ) {
+          viewedChannelId = context.viewedChannelId;
+        }
         return {
           state: 'executing',
           execution: {
@@ -882,7 +889,7 @@ export function createChannelRunStorage(
             conversationId: lane.conversationId ?? randomUUID(),
             parentMessageId: lane.responseId ?? '00000000-0000-0000-0000-000000000000',
             ...(context?.threadContext ? { threadContext: context.threadContext } : {}),
-            ...(viewedChannelId ? { viewedChannelId } : {}),
+            ...(viewedChannelId !== undefined ? { viewedChannelId } : {}),
           },
         };
       });
@@ -1274,11 +1281,15 @@ export function createChannelRunStorage(
           lastDeliveredMessageKeys,
           ...(execution?.viewedChannelId ? { lastViewedChannelId: execution.viewedChannelId } : {}),
         };
+        const unset: Record<string, 1> = { activeRunId: 1 };
+        if (moves && execution?.viewedChannelId === null) {
+          unset.lastViewedChannelId = 1;
+        }
         // The lane first: until the run has ended it still holds back its successors, and after
         // the lease expires it is claimed and committed again. Its receipts are all settled.
         const released = await lanes().updateOne(
           { tenantId, laneId, activeRunId: runId },
-          { $unset: { activeRunId: 1 }, ...(moves ? { $set: cursor } : {}) },
+          { $unset: unset, ...(moves ? { $set: cursor } : {}) },
         );
         if (
           released.matchedCount !== 1 &&
