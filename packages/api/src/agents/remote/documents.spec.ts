@@ -785,3 +785,87 @@ it('cancels a pending uploaded document read with the execution signal', async (
   await expect(reading).rejects.toMatchObject({ message: 'Document request cancelled.' });
   expect(getDownloadStream).toHaveBeenCalledTimes(1);
 });
+
+describe('Responses owned input_image.file_id inputs', () => {
+  const PNG_BYTES = Buffer.from(
+    '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',
+    'hex',
+  );
+
+  it('resolves owned input_image.file_id to an image_url data URL and enforces vision and magic bytes', async () => {
+    const deps = host(Providers.AZURE);
+    deps.getOwnedFiles.mockResolvedValue([
+      {
+        file_id: 'img-1',
+        source: 'local',
+        filepath: '/images/img-1.png',
+        filename: 'screen.png',
+        type: 'image/png',
+        bytes: PNG_BYTES.length,
+      },
+    ]);
+    deps.getStrategyFunctions.mockReturnValue({
+      getDownloadStream: jest.fn(async () => Readable.from([PNG_BYTES])),
+    });
+    const input: InputItem[] = [
+      {
+        role: 'user',
+        content: [
+          { type: 'input_text', text: 'Describe this' },
+          { type: 'input_image', file_id: 'img-1', detail: 'high' },
+        ],
+      },
+    ];
+    const resolved = await resolveRemoteInputFiles('responses', input, deps);
+    const messages = convertInputToMessages(input, 2, resolved);
+    expect(messages[0].content).toEqual([
+      { type: 'text', text: 'Describe this' },
+      {
+        type: 'image_url',
+        image_url: {
+          url: `data:image/png;base64,${PNG_BYTES.toString('base64')}`,
+          detail: 'high',
+        },
+      },
+    ]);
+    // Persisted form uses placeholder without inline base64.
+    expect(convertInputToMessages(input)[0].content).toEqual([
+      { type: 'text', text: 'Describe this' },
+      { type: 'text', text: '[Image]' },
+    ]);
+
+    // Missing/unowned file_id fails with 404.
+    deps.getOwnedFiles.mockResolvedValueOnce([]);
+    await expect(resolveRemoteInputFiles('responses', input, deps)).rejects.toMatchObject({
+      status: 404,
+    });
+
+    // Spoofed bytes under a stored image file_id are rejected.
+    deps.getStrategyFunctions.mockReturnValueOnce({
+      getDownloadStream: jest.fn(async () => Readable.from([Buffer.from('<svg></svg>')])),
+    });
+    await expect(resolveRemoteInputFiles('responses', input, deps)).rejects.toThrow(
+      /unsupported or invalid image format/i,
+    );
+
+    // Vision disabled rejects input_image.file_id before storage access.
+    const noVisionConfig = {
+      endpoints: {
+        custom: [
+          {
+            name: 'custom-no-vision',
+            apiKey: 'k',
+            baseURL: 'https://x.test',
+            models: { default: ['m'] },
+            vision: false,
+          },
+        ],
+      },
+    } as ServerRequest['config'];
+    const noVisionDeps = host('custom-no-vision' as Providers, noVisionConfig);
+    await expect(resolveRemoteInputFiles('responses', input, noVisionDeps)).rejects.toThrow(
+      /does not support image input/i,
+    );
+    expect(noVisionDeps.getOwnedFiles).not.toHaveBeenCalled();
+  });
+});

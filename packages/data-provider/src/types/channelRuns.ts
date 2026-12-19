@@ -6,6 +6,11 @@ export const CHANNEL_DELIVERY_PRESENTATION_MAX_BYTES = 64_000;
 export const CHANNEL_PREVIEW_MAX_CHARS = 12_000;
 /** Hard upper bound on hydrated Slack thread context attached when preparing a run's response. */
 export const CHANNEL_THREAD_CONTEXT_MAX_CHARS = 16_000;
+/** Hard ceilings for inbound Slack attachments per turn (further tightened by fileConfig). */
+export const CHANNEL_INBOUND_MAX_FILES = 4;
+export const CHANNEL_INBOUND_MAX_FILE_BYTES = 10 * 1024 * 1024;
+export const CHANNEL_INBOUND_MAX_TOTAL_BYTES = 20 * 1024 * 1024;
+export const CHANNEL_INBOUND_MAX_TEXT_FALLBACK_CHARS = 32_000;
 /**
  * A run is stored in one document (at most 16 MiB). JSON escaping can expand
  * strings sixfold; eightfold leaves room for the service's lease envelope.
@@ -43,13 +48,76 @@ export interface ChannelRunPrincipal {
   linkRevision?: string;
 }
 
+/** Bounded inbound Slack attachment descriptor admitted with a user message. */
+export interface ChannelInboundFileRef {
+  externalFileId: string;
+  filename: string;
+  mediaType: string;
+  bytes: number;
+  downloadUrl: string;
+  mode?: string;
+}
+
+export type ChannelInboundFileSkipReason =
+  | 'missing_scope'
+  | 'too_large'
+  | 'total_limit'
+  | 'unsupported_type'
+  | 'vision_disabled'
+  | 'files_disabled'
+  | 'document_unsupported'
+  | 'invalid_content'
+  | 'download_failed';
+
+export interface ChannelIngestedFileView {
+  externalFileId: string;
+  filename: string;
+  mediaType: string;
+  bytes: number;
+  kind: 'image' | 'document' | 'text';
+  fileId?: string;
+}
+
+export interface ChannelIngestedFile extends ChannelIngestedFileView {
+  /** Bounded UTF-8 fallback content when provider lacks native document input for CSV/snippets. */
+  inlineText?: string;
+}
+
+export interface ChannelSkippedFile {
+  externalFileId: string;
+  filename: string;
+  reason: ChannelInboundFileSkipReason;
+}
+
+export interface ChannelRunInboundFilesView {
+  ingested: ChannelIngestedFileView[];
+  skipped: ChannelSkippedFile[];
+}
+
+export type ChannelResponseInputPart =
+  | { type: 'input_text'; text: string }
+  | { type: 'input_image'; file_id: string; detail?: 'auto' | 'low' | 'high' }
+  | { type: 'input_file'; file_id: string; filename?: string };
+
+export interface ChannelResponseInputItem {
+  type?: 'message';
+  role: 'user';
+  content: ChannelResponseInputPart[];
+}
+
+export type ChannelResponseInput = string | ChannelResponseInputItem[];
+
 export interface ChannelRunAdmission {
   eventId: string;
   externalChannelId: string;
   externalThreadKey: string;
   externalMessageKey: string;
   actor: ChannelRunActor;
+  /** May be empty only when `files` is non-empty. */
   input: string;
+  files?: ChannelInboundFileRef[];
+  /** Count of additional files dropped at ingress beyond `CHANNEL_INBOUND_MAX_FILES`. */
+  overflowFiles?: number;
 }
 
 export type ChannelRunState =
@@ -213,6 +281,8 @@ export interface ChannelRunView {
   previousExternalMessageKey?: string;
   /** Slack message keys delivered by the previous turn in this actor's lane, excluded from intervening context. */
   previousDeliveredMessageKeys?: string[];
+  /** Staged inbound file outcomes for idempotent worker retries; never carries raw file bytes. */
+  inboundFiles?: ChannelRunInboundFilesView;
 }
 
 /** What an agent is doing while it works; never which tool, nor what it thinks. */
@@ -243,7 +313,7 @@ export interface ChannelResponseGrant {
   responseId?: string;
   request: {
     model: string;
-    input: string;
+    input: ChannelResponseInput;
     background: true;
     store: true;
     previous_response_id?: string;

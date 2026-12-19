@@ -128,9 +128,11 @@ export type { AgentKeyRunIdentity, AgentKeyRunEnd, AgentKeyRunMethods } from './
 export type {
   ChannelRunStorage,
   ChannelExecutionContext,
+  ChannelInboundFileOutcome,
   ChannelRunEnrollment,
   ChannelLaneScope,
   ChannelRunRecord,
+  ChannelRunInboundFiles,
   ChannelLaneRecord,
 } from './channelRun';
 /* MCP Servers */

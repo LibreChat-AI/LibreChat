@@ -13,6 +13,7 @@ const {
   getSafeErrorMetadata,
   createChannelArtifactReader,
   createChannelArtifactService,
+  createChannelInboundFileService,
   createChannelCleanupRuntime,
   createChannelSummaryService,
   createChannelSummaryTraceResolver,
@@ -89,10 +90,18 @@ const summary = createChannelSummaryService({
   }),
 });
 const assistantContext = createSlackAssistantContextStorage(mongoose);
+const inboundFiles = createChannelInboundFileService({
+  getConfig: policy.runConfig,
+  getAgent: (id) => db.getAgent({ id }),
+  getStrategyFunctions,
+  createFile: db.createFile,
+  findFileById: db.findFileById,
+});
 const runs = createChannelRunHandlers({
   interactive: { readInteractiveReview, submitInteractiveReview },
   responseCredential: responseCredentials.provision,
   artifacts,
+  inboundFiles,
   assistantContext,
   storage,
   guard: handlers.service,

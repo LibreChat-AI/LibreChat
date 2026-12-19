@@ -5,13 +5,14 @@ import {
   paramEndpoints,
   getEndpointFileConfig,
   mergeFileConfig,
+  normalizeEndpointName,
 } from 'librechat-data-provider';
 import type { FileOwnerScope, OwnedFileRecord } from '@librechat/data-schemas';
 import type { Providers } from '@librechat/agents';
 import type { DocumentInputFile, DocumentRecipient } from '~/files/encode/document';
+import type { InternalContentPart, InternalMessage } from '../responses/service';
 import type { DocumentBlock, ServerRequest, StrategyFunctions } from '~/types';
 import type { ResponseFileCipherFactory } from './fileCipher';
-import type { InternalMessage } from '../responses/service';
 import type { InputItem } from '../responses/types';
 import {
   encodeAndFormatDocuments,
@@ -22,6 +23,12 @@ import {
   supportsToolResultDocument,
 } from '~/files/encode/document';
 import {
+  AttachmentSizeError,
+  getConfiguredFileSizeLimit,
+  getFileStream,
+  isAttachmentObjectNotFoundError,
+} from '~/files/encode/utils';
+import {
   FileInputError,
   MAX_REMOTE_DOCUMENT_BYTES,
   parseRemoteDocumentUrl,
@@ -31,12 +38,15 @@ import {
   assertInspectableFileInput,
   assertModelBoundContent,
 } from '~/middleware/modelBoundContent';
-import { AttachmentSizeError, isAttachmentObjectNotFoundError } from '~/files/encode/utils';
 import { assertAgentAttachmentLimits, isAgentAttachmentLimitError } from '../attachments';
 import { filterFilesByEndpointRuntimeConfig } from '~/files/filter';
+import { runGuardedEncode } from '~/files/encode/memoryGuard';
 import { convertInputToMessages } from '../responses/service';
 import { configuredRequestBudget } from '~/utils/timeouts';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { resolveVision } from '~/endpoints/vision';
+import { validateImage } from '~/files/validation';
+import { sniffImageMimeType } from '~/files/mime';
 
 export interface FileInputHost {
   req: ServerRequest;
@@ -113,13 +123,111 @@ async function readOwnedFiles(host: FileInputHost, ids: string[]): Promise<Owned
   }
 }
 
+export type ResolvedInputMediaBlock = DocumentBlock | InternalContentPart;
+
+const SUPPORTED_STORED_IMAGE_MIMES = new Set([
+  'image/png',
+  'image/jpeg',
+  'image/gif',
+  'image/webp',
+]);
+
 type Admitted = {
-  block: DocumentBlock;
+  block: ResolvedInputMediaBlock;
   file: Pick<DocumentInputFile, 'file_id' | 'filename' | 'bytes' | 'type'>;
   stored: boolean;
   replayed: boolean;
   detail?: 'auto' | 'low' | 'high';
 };
+
+async function encodeStoredInputImage(
+  file: OwnedFileRecord,
+  detail: 'auto' | 'low' | 'high',
+  host: FileInputHost,
+  recipients: DocumentRecipient[],
+  policies: Array<{ endpoint?: string | null; endpointType?: EModelEndpoint }>,
+  encodingMethods: Record<string, StrategyFunctions>,
+): Promise<InternalContentPart> {
+  const { req, primaryConfig } = host;
+  const effectiveEndpoint = primaryConfig.endpoint ?? primaryConfig.provider ?? '';
+  const mergedConfig = mergeFileConfig(req.config?.fileConfig);
+  const endpointConfig = getEndpointFileConfig({
+    fileConfig: mergedConfig,
+    endpoint: effectiveEndpoint,
+    endpointType: paramEndpoints.has(effectiveEndpoint) ? undefined : EModelEndpoint.custom,
+  });
+  const maxBytes = Math.min(
+    file.bytes,
+    MAX_REMOTE_DOCUMENT_BYTES,
+    mergedConfig.serverFileSizeLimit || Infinity,
+    endpointConfig.fileSizeLimit || Infinity,
+  );
+  let processed;
+  try {
+    processed = await runGuardedEncode(file.bytes, () =>
+      getFileStream(
+        req,
+        file,
+        encodingMethods,
+        host.getStrategyFunctions,
+        configuredRequestBudget(req.config, 'imageFetchMs', host.signal),
+        Number.isFinite(maxBytes) ? maxBytes : undefined,
+      ),
+    );
+  } catch (error) {
+    if (host.signal?.aborted) throw new FileInputError('Document request cancelled.');
+    if (isAttachmentObjectNotFoundError(error)) throw new FileInputError('File not found.', 404);
+    if (error instanceof AttachmentSizeError) {
+      throw new FileInputError('Image input exceeds the configured size limit.', 413);
+    }
+    throw new FileInputError(
+      'Document storage could not be read.',
+      502,
+      'file_storage_unavailable',
+    );
+  }
+  if (!processed?.content) {
+    throw new FileInputError('File not found.', 404);
+  }
+  const buffer = Buffer.from(processed.content, 'base64');
+  const sniffed = sniffImageMimeType(buffer);
+  if (!sniffed || !SUPPORTED_STORED_IMAGE_MIMES.has(sniffed)) {
+    throw new FileInputError('Stored image has an unsupported or invalid image format.');
+  }
+  for (const { endpoint, endpointType } of policies) {
+    if (
+      filterFilesByEndpointRuntimeConfig(req.config, {
+        files: [{ bytes: buffer.length, type: sniffed }],
+        endpoint,
+        endpointType,
+        skipTotalSizeLimit: true,
+      }).length !== 1
+    ) {
+      throw new FileInputError(
+        'File input exceeds the size limit or its type is disallowed for the configured endpoint.',
+      );
+    }
+  }
+  for (const recipient of recipients) {
+    const recipientEndpoint = recipient.endpoint ?? recipient.provider ?? effectiveEndpoint;
+    const explicitLimit = getConfiguredFileSizeLimit(req, {
+      provider: (recipient.provider ?? recipientEndpoint) as Providers,
+      endpoint: recipientEndpoint,
+      explicit: true,
+    });
+    const validation = await validateImage(buffer, buffer.length, recipientEndpoint, explicitLimit);
+    if (!validation.isValid) {
+      throw new FileInputError('The image content or size is invalid for the configured provider.');
+    }
+  }
+  return {
+    type: 'image_url',
+    image_url: {
+      url: `data:${sniffed};base64,${processed.content}`,
+      detail,
+    },
+  };
+}
 
 /** Admits the files of these messages together, or none of them. `earlier` holds the files already
  * admitted for this request, which share its limits, and `transfer` ends its downloads. */
@@ -132,6 +240,7 @@ async function admitFiles(
 ): Promise<Map<object, Admitted>> {
   const inline = new Map<DocumentInputFile, string>();
   const parts = new Map<object, DocumentInputFile | string>();
+  const imageParts = new Set<object>();
   const ids = new Set<string>();
   const urls = new Map<DocumentInputFile, URL>();
   const details = new Map<object, 'auto' | 'low' | 'high'>();
@@ -144,6 +253,32 @@ async function admitFiles(
       const block = record(part);
       if (block?.type === (protocol === 'chat' ? 'input_file' : 'file')) {
         throw new FileInputError('Unsupported file content part for this API.');
+      }
+      if (
+        protocol === 'responses' &&
+        block?.type === 'input_image' &&
+        block.file_id !== undefined
+      ) {
+        if (message.role !== 'user') {
+          throw new FileInputError('Image file inputs require a user message.');
+        }
+        if (
+          typeof block.file_id !== 'string' ||
+          !block.file_id.trim() ||
+          block.image_url !== undefined
+        ) {
+          throw new FileInputError('Provide exactly one of file_id or image_url.');
+        }
+        if (block.detail !== undefined) {
+          if (block.detail !== 'auto' && block.detail !== 'low' && block.detail !== 'high') {
+            throw new FileInputError('Invalid image detail.');
+          }
+          details.set(block, block.detail);
+        }
+        ids.add(block.file_id);
+        parts.set(block, block.file_id);
+        imageParts.add(block);
+        continue;
       }
       if (block?.type !== (protocol === 'chat' ? 'file' : 'input_file')) continue;
       if (message.role !== 'user') {
@@ -207,14 +342,37 @@ async function admitFiles(
   if (!host) throw new FileInputError('This execution host does not support file inputs.');
   const { req, primaryConfig } = host;
   const recipients = activeRecipients(host);
+  const hasDocumentParts = parts.size > imageParts.size;
+  const hasImageParts = imageParts.size > 0;
   const policies = recipients.map((agent) => {
-    if (!supportsDocumentInput(agent.provider, agent.model_parameters?.useResponsesApi)) {
+    if (
+      hasDocumentParts &&
+      !supportsDocumentInput(agent.provider, agent.model_parameters?.useResponsesApi)
+    ) {
       throw new FileInputError('The configured provider does not support document input.');
     }
     const endpoint = agent.endpoint ?? agent.provider;
+    const isCustom = !paramEndpoints.has(endpoint ?? '');
+    if (hasImageParts) {
+      const customEndpointConfig = isCustom
+        ? req.config?.endpoints?.custom?.find(
+            (item) =>
+              normalizeEndpointName(item.name ?? '') === normalizeEndpointName(endpoint ?? ''),
+          )
+        : undefined;
+      const vision = resolveVision({
+        appConfig: req.config,
+        endpoint: endpoint ?? '',
+        model: agent.model_parameters?.model ?? agent.model,
+        customEndpointConfig,
+      });
+      if (vision === false) {
+        throw new FileInputError('The configured provider does not support image input.');
+      }
+    }
     return {
       endpoint,
-      endpointType: paramEndpoints.has(endpoint ?? '') ? undefined : EModelEndpoint.custom,
+      endpointType: isCustom ? EModelEndpoint.custom : undefined,
     };
   });
   // Reject a long list of references before it can turn into a database query.
@@ -340,47 +498,80 @@ async function admitFiles(
   }
 
   const { provider, endpoint, model_parameters } = primaryConfig;
-  const uniqueFiles = [...new Set(files)];
-  let result;
-  try {
-    result = await encodeAndFormatDocuments(
-      req,
-      uniqueFiles,
-      {
-        provider: provider as Providers,
-        endpoint: endpoint ?? undefined,
-        model: model_parameters?.model ?? primaryConfig.model ?? undefined,
-        useResponsesApi: model_parameters?.useResponsesApi === true,
-        recipients,
-        inlineContent: inline,
-        signal: host.signal,
-        requireAll: true,
-      },
-      host.getStrategyFunctions,
-    );
-  } catch (error) {
-    if (host.signal?.aborted) throw new FileInputError('Document request cancelled.');
-    if (isAttachmentObjectNotFoundError(error)) throw new FileInputError('File not found.', 404);
-    if (error instanceof DocumentValidationError) {
+  const partEntries = [...parts.entries()];
+  const uniqueDocFiles = [
+    ...new Set(partEntries.flatMap(([part], i) => (imageParts.has(part) ? [] : [files[i]]))),
+  ];
+  const byFile = new Map<DocumentInputFile, ResolvedInputMediaBlock>();
+  if (uniqueDocFiles.length) {
+    let result;
+    try {
+      result = await encodeAndFormatDocuments(
+        req,
+        uniqueDocFiles,
+        {
+          provider: provider as Providers,
+          endpoint: endpoint ?? undefined,
+          model: model_parameters?.model ?? primaryConfig.model ?? undefined,
+          useResponsesApi: model_parameters?.useResponsesApi === true,
+          recipients,
+          inlineContent: inline,
+          signal: host.signal,
+          requireAll: true,
+        },
+        host.getStrategyFunctions,
+      );
+    } catch (error) {
+      if (host.signal?.aborted) throw new FileInputError('Document request cancelled.');
+      if (isAttachmentObjectNotFoundError(error)) throw new FileInputError('File not found.', 404);
+      if (error instanceof DocumentValidationError) {
+        throw new FileInputError(
+          'The document content or size is invalid for the configured provider.',
+        );
+      }
+      if (error instanceof AttachmentSizeError) {
+        throw new FileInputError('Document input exceeds the configured size limit.', 413);
+      }
+      // Storage SDK errors can contain signed URLs or credentials.
       throw new FileInputError(
-        'The document content or size is invalid for the configured provider.',
+        'Document storage could not be read.',
+        502,
+        'file_storage_unavailable',
       );
     }
-    if (error instanceof AttachmentSizeError) {
-      throw new FileInputError('Document input exceeds the configured size limit.', 413);
+    if (result.documents.length !== uniqueDocFiles.length) {
+      throw new FileInputError('File input cannot be delivered to the configured provider.');
     }
-    // Storage SDK errors can contain signed URLs or credentials.
-    throw new FileInputError(
-      'Document storage could not be read.',
-      502,
-      'file_storage_unavailable',
-    );
+    uniqueDocFiles.forEach((file, i) => byFile.set(file, result.documents[i]));
   }
-  if (result.documents.length !== uniqueFiles.length) {
-    throw new FileInputError('File input cannot be delivered to the configured provider.');
+  const encodedImages = new Map<object, InternalContentPart>();
+  if (imageParts.size) {
+    const encodingMethods: Record<string, StrategyFunctions> = {};
+    const imageCache = new Map<string, InternalContentPart>();
+    for (const [i, [part]] of partEntries.entries()) {
+      if (!imageParts.has(part)) continue;
+      const ownedFile = files[i] as OwnedFileRecord;
+      const detail = details.get(part) ?? 'auto';
+      const cacheKey = `${ownedFile.file_id}:${detail}`;
+      const existing = imageCache.get(cacheKey);
+      if (existing) {
+        encodedImages.set(part, existing);
+        continue;
+      }
+      const block = await encodeStoredInputImage(
+        ownedFile,
+        detail,
+        host,
+        recipients,
+        policies,
+        encodingMethods,
+      );
+      imageCache.set(cacheKey, block);
+      encodedImages.set(part, block);
+    }
   }
-  const byFile = new Map(uniqueFiles.map((file, i) => [file, result.documents[i]]));
-  for (const [i, part] of [...parts.keys()].entries()) {
+  for (const [i, [part]] of partEntries.entries()) {
+    if (imageParts.has(part)) continue;
     const detail = details.get(part);
     const nativePdf =
       byFile.get(files[i])?.type === 'input_file' && files[i].type === 'application/pdf';
@@ -388,10 +579,10 @@ async function admitFiles(
       throw new FileInputError('This provider cannot apply the requested PDF detail.');
   }
   return new Map(
-    [...parts].map(([part, source], i): [object, Admitted] => [
+    partEntries.map(([part, source], i): [object, Admitted] => [
       part,
       {
-        block: byFile.get(files[i])!,
+        block: imageParts.has(part) ? encodedImages.get(part)! : byFile.get(files[i])!,
         file: files[i],
         stored: typeof source === 'string',
         replayed: replayed[i],
@@ -452,7 +643,7 @@ async function admitToolResultFiles(
       const before = [...earlier, ...admitted.values()];
       const entries = await admitFiles('responses', input, reader, before, transfer);
       for (const [source, { block, file, ...entry }] of entries) {
-        const shared = formatToolResultDocument(block, file.filename);
+        const shared = formatToolResultDocument(block as DocumentBlock, file.filename);
         admitted.set(source, { ...entry, file, block: shared });
       }
     } catch (error) {
@@ -471,10 +662,25 @@ async function admitToolResultFiles(
 /** Resolves only file parts supplied on this request. The original payload remains the input to
  * admission and persistence. A provider block can replace only its exact source part. */
 export async function resolveRemoteInputFiles(
+  protocol: 'chat',
+  input: unknown,
+  host?: FileInputHost,
+): Promise<ReadonlyMap<object, DocumentBlock> | undefined>;
+export async function resolveRemoteInputFiles(
+  protocol: 'responses',
+  input: unknown,
+  host?: FileInputHost,
+): Promise<ReadonlyMap<object, ResolvedInputMediaBlock> | undefined>;
+export async function resolveRemoteInputFiles(
   protocol: 'chat' | 'responses',
   input: unknown,
   host?: FileInputHost,
-): Promise<ReadonlyMap<object, DocumentBlock> | undefined> {
+): Promise<ReadonlyMap<object, ResolvedInputMediaBlock> | undefined>;
+export async function resolveRemoteInputFiles(
+  protocol: 'chat' | 'responses',
+  input: unknown,
+  host?: FileInputHost,
+): Promise<ReadonlyMap<object, ResolvedInputMediaBlock> | undefined> {
   if (!Array.isArray(input)) return;
   const messages = await admitFiles(protocol, input, host);
   // A file in a function result stays a filename placeholder unless every agent can read it there.
@@ -482,7 +688,10 @@ export async function resolveRemoteInputFiles(
   const { admitted, notes } =
     host && results.length && readsToolResultDocuments(host)
       ? await admitToolResultFiles(results, host, [...messages.values()])
-      : { admitted: new Map<object, Admitted>(), notes: new Map<object, DocumentBlock>() };
+      : {
+          admitted: new Map<object, Admitted>(),
+          notes: new Map<object, ResolvedInputMediaBlock>(),
+        };
   const entries = [
     ...messages,
     ...results.flatMap((part): [object, Admitted][] => {
@@ -494,7 +703,7 @@ export async function resolveRemoteInputFiles(
 
   const ordered = { content: entries.map(([, { block }]) => block) };
   dedupeDocumentNames([ordered], activeRecipients(host));
-  const resolved = new Map(notes);
+  const resolved = new Map<object, ResolvedInputMediaBlock>(notes);
   for (const [i, [part, { file, detail }]] of entries.entries()) {
     const block = ordered.content[i];
     const takesDetail = block.type === 'input_file' && file.type === 'application/pdf';

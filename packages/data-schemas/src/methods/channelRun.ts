@@ -3,6 +3,8 @@ import {
   channelStorageConfigSchema,
   CHANNEL_PREVIEW_RENDERER,
   CHANNEL_DELIVERY_PARTS_HARD_MAX,
+  CHANNEL_INBOUND_MAX_FILES,
+  CHANNEL_INBOUND_MAX_TOTAL_BYTES,
 } from 'librechat-data-provider';
 import type {
   ChannelStorageConfig,
@@ -12,6 +14,8 @@ import type {
   ChannelDeliveryReceipt,
   ChannelRunProgress,
   ChannelRunPreview,
+  ChannelIngestedFile,
+  ChannelSkippedFile,
 } from 'librechat-data-provider';
 import type { ChannelLaneScope, ChannelRunEnrollment } from './channelProtocol';
 import type { ChannelRunRecord, ChannelLaneRecord } from '~/models/channelRun';
@@ -42,7 +46,11 @@ import { CONTENTION_ATTEMPTS } from '~/utils/contention';
 import { responseOwnerFilter } from './responseScope';
 import { getTenantId } from '~/config/tenantContext';
 
-export type { ChannelRunRecord, ChannelLaneRecord } from '~/models/channelRun';
+export type {
+  ChannelRunRecord,
+  ChannelRunInboundFiles,
+  ChannelLaneRecord,
+} from '~/models/channelRun';
 
 export type { ChannelLaneScope, ChannelRunEnrollment } from './channelProtocol';
 export { ChannelRunConflict, buildChannelResponseInput } from './channelProtocol';
@@ -52,6 +60,10 @@ export interface ChannelExecutionContext {
   /** `string` when viewing a channel, `null` when cleared/absent, `undefined` when not inspected. */
   viewedChannelId?: string | null;
 }
+
+export type ChannelInboundFileOutcome =
+  | { kind: 'ingested'; file: ChannelIngestedFile }
+  | { kind: 'skipped'; skipped: ChannelSkippedFile };
 
 export interface ChannelRunStorage {
   listPendingMetadata(
@@ -121,6 +133,18 @@ export interface ChannelRunStorage {
   finishUnstartedResponseCancellation(
     tenantId: string,
     fence: ChannelRunFence,
+    now: number,
+  ): Promise<ChannelRunRecord>;
+  recordInboundFile(
+    tenantId: string,
+    fence: ChannelRunFence,
+    entry: ChannelInboundFileOutcome,
+    now: number,
+  ): Promise<ChannelRunRecord>;
+  finishUnreadableInboundFiles(
+    tenantId: string,
+    fence: ChannelRunFence,
+    message: string,
     now: number,
   ): Promise<ChannelRunRecord>;
   saveSnapshot(
@@ -916,6 +940,83 @@ export function createChannelRunStorage(
           snapshot: {
             status: 'cancelled' as const,
             text: '',
+            elapsedMs: Math.max(0, now - run.receivedAt),
+          },
+        };
+      });
+    },
+    async recordInboundFile(tenantId, fence, entry, now) {
+      return mutate(tenantId, fence, now, async (run) => {
+        if (run.state !== 'queued' || run.execution || run.plan)
+          throw new ChannelRunConflict('invalid_transition');
+        const externalFileId =
+          entry.kind === 'ingested' ? entry.file.externalFileId : entry.skipped.externalFileId;
+        if (!run.admission.files?.some((ref) => ref.externalFileId === externalFileId))
+          throw new ChannelRunConflict('invalid_transition');
+        const current = run.inboundFiles ?? { ingested: [], skipped: [] };
+        if (
+          current.ingested.some((item) => item.externalFileId === externalFileId) ||
+          current.skipped.some((item) => item.externalFileId === externalFileId)
+        ) {
+          return {};
+        }
+        if (entry.kind === 'ingested') {
+          const totalBytes = current.ingested.reduce((sum, item) => sum + item.bytes, 0);
+          if (
+            current.ingested.length >= CHANNEL_INBOUND_MAX_FILES ||
+            totalBytes + entry.file.bytes > CHANNEL_INBOUND_MAX_TOTAL_BYTES
+          ) {
+            return {
+              inboundFiles: {
+                ingested: current.ingested,
+                skipped: [
+                  ...current.skipped,
+                  {
+                    externalFileId: entry.file.externalFileId,
+                    filename: entry.file.filename,
+                    reason: 'total_limit' as const,
+                  },
+                ],
+              },
+            };
+          }
+          return {
+            inboundFiles: {
+              ingested: [...current.ingested, entry.file],
+              skipped: current.skipped,
+            },
+          };
+        }
+        return {
+          inboundFiles: {
+            ingested: current.ingested,
+            skipped: [...current.skipped, entry.skipped],
+          },
+        };
+      });
+    },
+    async finishUnreadableInboundFiles(tenantId, fence, message, now) {
+      return mutate(tenantId, fence, now, async (run) => {
+        const execution = run.execution;
+        if (
+          !execution ||
+          execution.apiKeyId ||
+          execution.responseId ||
+          execution.generationCreatedAt != null ||
+          execution.deliveryKey ||
+          execution.enqueueAttemptedAt ||
+          run.plan ||
+          run.admission.input.trim().length > 0 ||
+          !(run.admission.files?.length ?? 0) ||
+          (run.inboundFiles?.ingested.length ?? 0) > 0
+        )
+          throw new ChannelRunConflict('invalid_transition');
+        return {
+          state: 'delivering' as const,
+          execution: { ...execution, protocol: 'responses' as const },
+          snapshot: {
+            status: 'failed' as const,
+            text: message,
             elapsedMs: Math.max(0, now - run.receivedAt),
           },
         };
