@@ -1322,6 +1322,10 @@ export class ChannelWorker {
       initial.previousExternalMessageKey && initial.previousExternalMessageKey.startsWith(prefix)
         ? initial.previousExternalMessageKey.slice(prefix.length)
         : undefined;
+    const excludeTsList = (initial.previousDeliveredMessageKeys ?? [])
+      .filter((key) => key.startsWith(prefix))
+      .map((key) => key.slice(prefix.length))
+      .filter(Boolean);
     const fetched = await fetchThreadMessages(
       this.slack,
       bundle.credentials.botToken,
@@ -1331,6 +1335,7 @@ export class ChannelWorker {
         ...(afterTs ? { oldest: afterTs, afterTs } : {}),
         latest: messageTs,
         excludeTs: messageTs,
+        ...(excludeTsList.length ? { excludeTsList } : {}),
         botUserId: bundle.channel.slack.botUserId,
         botName: bundle.agent.name,
         requesterUserId: actor.externalUserId,

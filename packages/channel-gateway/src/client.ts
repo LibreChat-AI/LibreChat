@@ -213,7 +213,11 @@ export class ChannelClient extends ServiceClient {
       !validId(run.admission.actor?.teamId) ||
       !validId(run.admission.actor?.appId) ||
       !validId(run.admission.actor?.externalUserId) ||
-      (run.previousExternalMessageKey !== undefined && !validId(run.previousExternalMessageKey))
+      (run.previousExternalMessageKey !== undefined && !validId(run.previousExternalMessageKey)) ||
+      (run.previousDeliveredMessageKeys !== undefined &&
+        (!Array.isArray(run.previousDeliveredMessageKeys) ||
+          run.previousDeliveredMessageKeys.length > 20 ||
+          !run.previousDeliveredMessageKeys.every((key) => validId(key))))
     )
       throw new Error('Channel run identity changed');
   }

@@ -209,8 +209,10 @@ export interface ChannelRunView {
   conversationUrl?: string;
   /** The answer so far while the run works; never stored with the run. */
   live?: ChannelRunLive;
-  /** Latest Slack message key already processed in this actor's lane, for intervening-reply hydration. */
+  /** Latest Slack input message key already consumed in this actor's lane, for intervening-reply hydration. */
   previousExternalMessageKey?: string;
+  /** Slack message keys delivered by the previous turn in this actor's lane, excluded from intervening context. */
+  previousDeliveredMessageKeys?: string[];
 }
 
 /** What an agent is doing while it works; never which tool, nor what it thinks. */

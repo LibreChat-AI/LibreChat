@@ -1,6 +1,7 @@
 import type { SlackThreadReply, SlackUserInfoResult } from './slack';
 import {
   buildHydratedThreadContext,
+  fallbackSpeakerLabel,
   fetchThreadMessages,
   formatThreadTranscript,
 } from './threadContext';
@@ -61,9 +62,14 @@ describe('Slack thread context hydration and speaker attribution', () => {
     expect(transcript).not.toContain('U_BOB');
   });
 
-  test('falls back to deterministic Speaker N labels on missing_scope without spamming lookups', async () => {
+  test('falls back to thread-stable Speaker N labels across follow-up turns on missing_scope', async () => {
     const lookupIds: string[] = [];
-    const result = await fetchThreadMessages(
+    const expectedA = fallbackSpeakerLabel('C1', '1.001', 'U_A');
+    const expectedB = fallbackSpeakerLabel('C1', '1.001', 'U_B');
+    const expectedC = fallbackSpeakerLabel('C1', '1.001', 'U_C');
+    expect(new Set([expectedA, expectedB, expectedC]).size).toBe(3);
+
+    const turn1 = await fetchThreadMessages(
       {
         listThreadReplies: async () => ({
           messages: [
@@ -81,12 +87,63 @@ describe('Slack thread context hydration and speaker attribution', () => {
       'xoxb-tok',
       { channel: 'C1', threadTs: '1.001' },
     );
+    expect(turn1.ok).toBe(true);
+    if (!turn1.ok) return;
+    expect(turn1.messages.map((m) => m.author)).toEqual([expectedA, expectedB, expectedC]);
+    expect(turn1.messages[0].text).toBe(`First @${expectedB}`);
+    expect(JSON.stringify(turn1.messages)).not.toMatch(/U_[ABC]/);
+    expect(lookupIds.length).toBeLessThanOrEqual(4);
+
+    // Follow-up turn containing only U_B retains U_B's exact fallback speaker identity.
+    const turn2 = await fetchThreadMessages(
+      {
+        listThreadReplies: async () => ({
+          messages: [{ ts: '1.004', user: 'U_B', text: 'Follow-up from Bob' }],
+          hasMore: false,
+        }),
+        getUserInfo: async () => ({ ok: false, reason: 'missing_scope' }),
+      },
+      'xoxb-tok',
+      { channel: 'C1', threadTs: '1.001', afterTs: '1.003', excludeTs: '1.005' },
+    );
+    expect(turn2.ok).toBe(true);
+    if (!turn2.ok) return;
+    expect(turn2.messages[0].author).toBe(expectedB);
+    expect(turn2.messages[0].author).not.toBe(expectedA);
+  });
+
+  test('paginates past page 1 on >100-message threads to capture root plus most recent replies', async () => {
+    const allReplies: SlackThreadReply[] = Array.from({ length: 151 }, (_, i) => ({
+      ts: `${100 + i}.000001`,
+      user: 'U_A',
+      text: `msg-${i + 1}`,
+    }));
+    const pages = [
+      { messages: allReplies.slice(0, 100), hasMore: true, nextCursor: 'page-2' },
+      { messages: [allReplies[0], ...allReplies.slice(100)], hasMore: false },
+    ];
+    let pageCalls = 0;
+    const result = await fetchThreadMessages(
+      {
+        listThreadReplies: async () => pages[pageCalls++],
+      },
+      'xoxb-tok',
+      {
+        channel: 'C1',
+        threadTs: allReplies[0].ts,
+        latest: allReplies[150].ts,
+        excludeTs: allReplies[150].ts,
+        limit: 30,
+      },
+    );
+    expect(pageCalls).toBe(2);
     expect(result.ok).toBe(true);
     if (!result.ok) return;
-    expect(result.messages.map((m) => m.author)).toEqual(['Speaker 1', 'Speaker 2', 'Speaker 3']);
-    expect(result.messages[0].text).toBe('First @Speaker 2');
-    expect(JSON.stringify(result.messages)).not.toMatch(/U_[ABC]/);
-    expect(lookupIds.length).toBeLessThanOrEqual(4);
+    expect(result.truncated).toBe(true);
+    expect(result.messages).toHaveLength(30);
+    expect(result.messages[0].text).toBe('msg-1');
+    expect(result.messages[1].text).toBe('msg-122');
+    expect(result.messages[29].text).toBe('msg-150');
   });
 
   test('keeps thread root plus latest replies when truncated and filters intervening replies via afterTs', async () => {

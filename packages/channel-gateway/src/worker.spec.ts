@@ -1897,11 +1897,13 @@ describe('dynamic native session and Assistant thread titles', () => {
     expect(capturedThreadContext).not.toContain('Add a rollback step');
     expect(capturedThreadContext).not.toContain('U_ALICE');
 
-    // Follow-up turn in the same actor lane hydrates only intervening replies after previousExternalMessageKey.
+    // Follow-up turn keeps the cursor at Turn 1's consumed input while excluding Turn 1's own bot
+    // delivery, so a teammate message posted before the bot finished replying is never skipped.
     const followUp = fixture();
     followUp.state.state = 'queued';
     followUp.state.sequence = 2;
-    followUp.state.previousExternalMessageKey = 'C1:100.000004';
+    followUp.state.previousExternalMessageKey = 'C1:100.000002';
+    followUp.state.previousDeliveredMessageKeys = ['C1:100.000004'];
     followUp.state.admission.externalChannelId = 'C1';
     followUp.state.admission.externalThreadKey = 'C1:100.000001';
     followUp.state.admission.externalMessageKey = 'C1:100.000006';
@@ -1912,7 +1914,9 @@ describe('dynamic native session and Assistant thread titles', () => {
           has_more: false,
           messages: [
             { ts: '100.000001', user: 'U_ALICE', text: 'Old root' },
-            { ts: '100.000004', user: 'BOT1', text: 'Old reply to Alice' },
+            { ts: '100.000002', user: 'U1', text: '<@BOT1> Previous turn' },
+            { ts: '100.000003', user: 'U_BOB', text: 'Posted while bot was replying' },
+            { ts: '100.000004', user: 'BOT1', text: 'Old reply to U1' },
             { ts: '100.000005', user: 'U_BOB', text: 'Wait until Monday' },
             { ts: '100.000006', user: 'U1', text: '<@BOT1> Incorporate Bob feedback' },
           ],
@@ -1934,9 +1938,10 @@ describe('dynamic native session and Assistant thread titles', () => {
     };
     await followUp.execute();
     expect(followUpContext).toContain('since your previous turn');
+    expect(followUpContext).toContain('[Bob Lee]: Posted while bot was replying');
     expect(followUpContext).toContain('[Bob Lee]: Wait until Monday');
     expect(followUpContext).not.toContain('Old root');
-    expect(followUpContext).not.toContain('Old reply to Alice');
+    expect(followUpContext).not.toContain('Old reply to U1');
 
     // Graceful degradation on missing_scope does not fail the run.
     const noScope = fixture();

@@ -273,6 +273,9 @@ export function channelRunView(run: ChannelRunRecord): ChannelRunView {
     ...(run.previousExternalMessageKey
       ? { previousExternalMessageKey: run.previousExternalMessageKey }
       : {}),
+    ...(run.previousDeliveredMessageKeys?.length
+      ? { previousDeliveredMessageKeys: run.previousDeliveredMessageKeys }
+      : {}),
   };
 }
 
