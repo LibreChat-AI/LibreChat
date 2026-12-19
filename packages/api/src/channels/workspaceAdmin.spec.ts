@@ -13,7 +13,11 @@ import {
   runAsSystem,
 } from '@librechat/data-schemas';
 import type { ChannelIdentityRecord } from '@librechat/data-schemas';
-import { createSlackWorkspaceAdminHandlers, createSlackEventMarker } from './workspaceAdmin';
+import {
+  createSlackChannelNamer,
+  createSlackEventMarker,
+  createSlackWorkspaceAdminHandlers,
+} from './workspaceAdmin';
 import { createSlackWorkspaceSettingsReader } from './workspaceRuntime';
 import { encryptCredential } from '~/crypto/credentials';
 
@@ -23,6 +27,7 @@ describe('Slack workspace administration', () => {
   let storage: ReturnType<typeof createSlackWorkspaceStorage>;
   let channels: ReturnType<typeof createMethods>;
   let request: ReturnType<typeof supertest>;
+  let name: ReturnType<typeof createSlackChannelNamer>;
   let manageAllowed = true;
   let links: ChannelIdentityRecord[] = [];
   const slack = jest.fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>();
@@ -102,6 +107,7 @@ describe('Slack workspace administration', () => {
         endpoints: { agents: { channels: config } },
       }),
     });
+    name = createSlackChannelNamer({ storage, readSettings, fetch: slack });
     const handlers = createSlackWorkspaceAdminHandlers({
       storage,
       routes: createSlackRouteStorage(db),
@@ -270,5 +276,17 @@ describe('Slack workspace administration', () => {
     await new Promise((resolve) => setTimeout(resolve, 50));
     const workspace = await scoped(() => storage.metadata(workspaceId, 'admin'));
     expect(workspace?.lastEventAt).toBe('2026-12-01T10:00:00.000Z');
+  });
+
+  it('names a private channel for the Slack mark but not a group DM', async () => {
+    const workspaceId = await scoped(install);
+    slack.mockImplementation(async (_url, init) => {
+      const channel = new URLSearchParams(String(init?.body)).get('channel');
+      return channel === 'G9'
+        ? reply({ ok: true, channel: { id: 'G9', name: 'mpdm-ana--bo-1', is_mpim: true } })
+        : reply({ ok: true, channel: { id: channel, name: 'sales-leads', is_private: true } });
+    });
+    await expect(scoped(() => name(workspaceId, 'G2'))).resolves.toBe('sales-leads');
+    await expect(scoped(() => name(workspaceId, 'G9'))).resolves.toBeUndefined();
   });
 });

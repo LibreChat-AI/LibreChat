@@ -74,6 +74,8 @@ const slackChannelSchema = z.object({
   name: z.string(),
   is_private: z.boolean().optional(),
   is_archived: z.boolean().optional(),
+  is_im: z.boolean().optional(),
+  is_mpim: z.boolean().optional(),
 });
 const slackChannels = z.object({
   ok: z.boolean(),
@@ -188,7 +190,10 @@ async function callSlack(
   return readSlackJSON(response, app.maxResponseBytes);
 }
 
-/** A channel's name for a conversation's Slack mark; none for a DM, a missing scope or an outage. */
+/**
+ * A channel's name for a conversation's Slack mark; none for a DM or group DM (whose `G` ID and
+ * generated `mpdm-*` name look like a private channel's), a missing scope or an outage.
+ */
 export function createSlackChannelNamer(deps: {
   storage: Pick<SlackWorkspaceStorage, 'read'>;
   readSettings: ReturnType<typeof createSlackWorkspaceSettingsReader>;
@@ -203,7 +208,8 @@ export function createSlackChannelNamer(deps: {
     const result = slackChannel.safeParse(
       await callSlack(deps.fetch, record, app, 'conversations.info', { channel: channelId }),
     );
-    return result.success && result.data.ok ? result.data.channel?.name : undefined;
+    const channel = result.success && result.data.ok ? result.data.channel : undefined;
+    return channel && !channel.is_im && !channel.is_mpim ? channel.name : undefined;
   };
 }
 
