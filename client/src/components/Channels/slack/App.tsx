@@ -27,7 +27,44 @@ import { ErrorCard } from '~/components/ui';
 import Loading from '../Loading';
 
 /** The edits, with the app revision they started from so a concurrent change is refused. */
-type Secrets = { clientId: string; clientSecret: string; signingSecret: string; revision: string };
+type Secrets = {
+  name: string;
+  clientId: string;
+  clientSecret: string;
+  signingSecret: string;
+  revision: string;
+};
+
+/** The app's optional label in LibreChat; blank shows its Slack app ID. */
+export function NameField({
+  id,
+  value,
+  disabled,
+  onChange,
+}: {
+  id: string;
+  value: string;
+  disabled: boolean;
+  onChange: (value: string) => void;
+}) {
+  const localize = useLocalize();
+  return (
+    <div className="flex flex-col gap-1">
+      <Label htmlFor={id}>
+        {localize('com_ui_name')}{' '}
+        <span className="text-text-secondary text-xs">{localize('com_ui_optional')}</span>
+      </Label>
+      <Input
+        id={id}
+        autoComplete="off"
+        maxLength={100}
+        value={value}
+        disabled={disabled}
+        onChange={(event) => onChange(event.target.value)}
+      />
+    </div>
+  );
+}
 
 function Url({ label, value }: { label: string; value: string }) {
   const localize = useLocalize();
@@ -134,6 +171,7 @@ export default function App({
     );
   }
   const values = form ?? {
+    name: app.name ?? '',
     clientId: app.clientId,
     clientSecret: '',
     signingSecret: '',
@@ -143,7 +181,10 @@ export default function App({
   const needsSecret = values.clientId !== app.clientId && !values.clientSecret;
   const dirty =
     form != null &&
-    (values.clientId !== app.clientId || values.clientSecret !== '' || values.signingSecret !== '');
+    (values.name.trim() !== (app.name ?? '') ||
+      values.clientId !== app.clientId ||
+      values.clientSecret !== '' ||
+      values.signingSecret !== '');
   const disabled = busy || save.isLoading || remove.isLoading;
   const suffix = `/${encodeURIComponent(user?.tenantId || '_')}/${encodeURIComponent(app.appId)}`;
 
@@ -170,7 +211,7 @@ export default function App({
           submission.current = {
             appId: app.appId,
             clientId: values.clientId,
-            ...(app.name ? { name: app.name } : {}),
+            name: values.name.trim(),
             ...(values.clientSecret ? { clientSecret: values.clientSecret } : {}),
             ...(values.signingSecret ? { signingSecret: values.signingSecret } : {}),
             expectedRevision: values.revision,
@@ -186,6 +227,12 @@ export default function App({
             {localize('com_ui_slack_apps_saved')}
           </Alert>
         )}
+        <NameField
+          id={`${id}-name`}
+          value={values.name}
+          disabled={disabled}
+          onChange={(name) => setForm({ ...values, name })}
+        />
         <div className="flex flex-col gap-1">
           <Label htmlFor={`${id}-clientId`}>{localize('com_ui_slack_apps_client_id')}</Label>
           <Input

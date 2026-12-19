@@ -347,6 +347,7 @@ test('Edit app rotates one secret with the app revision and keeps the other', as
     expect(configure).toHaveBeenCalledWith({
       appId: 'A123',
       clientId: '123.456',
+      name: '',
       signingSecret: 'rotated',
       expectedRevision: 'r1',
     }),

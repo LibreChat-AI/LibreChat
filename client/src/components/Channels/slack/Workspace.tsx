@@ -1,4 +1,5 @@
 import { useRef, useState } from 'react';
+import { isAxiosError } from 'axios';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { MutationKeys, QueryKeys, dataService } from 'librechat-data-provider';
 import {
@@ -57,6 +58,10 @@ export default function Workspace({
       setConfirm(null);
       onRetired();
     },
+    /* A refused revision closes the confirmation; reopening it confirms the workspace as it is. */
+    onError: (error) => {
+      if (isAxiosError(error) && error.response?.status === 409) setConfirm(null);
+    },
     /* The list is read again; reopening the confirmation then carries the current revision. */
     onSettled: () =>
       Promise.all([
@@ -75,6 +80,11 @@ export default function Workspace({
       )}
       {canManage && configured && !disconnected && (
         <Access workspace={workspace} principalKey={principalKey} disabled={busy} />
+      )}
+      {retire.isError && confirm === null && (
+        <Alert variant="error">
+          {localize(channelErrorLabel(retire.error, 'com_ui_slack_workspaces_error'))}
+        </Alert>
       )}
       {canManage && (
         <div className="flex flex-wrap items-center justify-end gap-2">

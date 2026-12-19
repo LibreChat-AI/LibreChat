@@ -17,6 +17,7 @@ import { ManifestView, slackCreateUrl } from '~/components/SidePanel/Agents/Chan
 import { ScrollSentinel, ErrorCard } from '~/components/ui';
 import { useCopyToClipboard, useLocalize } from '~/hooks';
 import { channelErrorLabel } from '~/utils/channelErrors';
+import { NameField } from './App';
 import Loading from '../Loading';
 
 const FIELDS = [
@@ -221,6 +222,12 @@ export default function Add({
               save.mutate();
             }}
           >
+            <NameField
+              id={`${id}-name`}
+              value={creating.name ?? ''}
+              disabled={disabled}
+              onChange={(name) => setForm({ ...creating, name })}
+            />
             {FIELDS.map(([field, label]) => {
               const secret = field === 'clientSecret' || field === 'signingSecret';
               const props = {
