@@ -1706,7 +1706,10 @@ it('pins and clears lastViewedChannelId across DM turns without repeating unchan
 
     const cleared = await runTurn('t3', 300, null);
     expect(cleared.execution?.viewedChannelId).toBeNull();
-    const lane = await mongoose.models.ChannelLane.findOne({ tenantId, laneId: cleared.laneId }).lean();
+    const lane = await mongoose.models.ChannelLane.findOne({
+      tenantId,
+      laneId: cleared.laneId,
+    }).lean();
     expect(lane?.lastViewedChannelId).toBeUndefined();
 
     const stillCleared = await runTurn('t4', 400, null);
