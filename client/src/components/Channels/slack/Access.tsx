@@ -68,7 +68,8 @@ export default function Access({
   });
   const managers = current.data?.managers ?? [];
   const full = current.data ? managers.length >= current.data.maxManagers : true;
-  const locked = disabled || save.isLoading || current.isFetching;
+  /* A failed read keeps the last list on screen but not editable: its revision may be stale. */
+  const locked = disabled || save.isLoading || current.isFetching || current.isError;
   const selected = new Set(managers.map((manager) => manager.id));
 
   return (
@@ -110,7 +111,7 @@ export default function Access({
               {manager.name || manager.email}
             </Chip>
           ))}
-          {!full && !disabled && (
+          {!full && !disabled && !current.isError && (
             <div className="min-w-40 flex-1">
               <SearchPicker
                 inputRef={inputRef}
@@ -147,7 +148,7 @@ export default function Access({
           action={{ label: localize('com_ui_retry'), onClick: () => void search.refetch() }}
         />
       )}
-      {save.isError && !search.isError && (
+      {save.isError && !search.isError && !current.isError && (
         <Alert variant="error">{localize('com_ui_slack_bot_managers_error')}</Alert>
       )}
     </section>
