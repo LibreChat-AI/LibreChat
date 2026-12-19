@@ -18,6 +18,13 @@ const targetFromRow = ({ _id, ...target }: DeletionRow): CheckpointDeletionTarge
 
 const DELETION_COLLECTION = 'agent_checkpoint_deletions';
 
+// Journal reads confirm the writes and deletes of a deletion in progress, so a
+// lagging replica must not answer them (the connection of an Amazon DocumentDB
+// deployment may read with secondaryPreferred): a stale hasPending aborts a
+// deletion that already succeeded, and a stale retained misses rows a retry
+// should finish deleting (#17456 pinned the account-deletion fence reads).
+const authoritativeCollectionOptions = { readPreference: 'primary' } as const;
+
 async function hasPersistence(target: CheckpointDeletionTarget): Promise<boolean> {
   const db = checkpointDatabase();
   const { userId, tenantId, threadId, checkpoint, storage } = target;
@@ -80,7 +87,11 @@ function deletionPrefixes(
 }
 
 export function createCheckpointDeletionJournal(): CheckpointDeletionJournal {
-  const collection = () => checkpointDatabase().collection<DeletionRow>(DELETION_COLLECTION);
+  const collection = () =>
+    checkpointDatabase().collection<DeletionRow>(
+      DELETION_COLLECTION,
+      authoritativeCollectionOptions,
+    );
   return {
     async retained(userId, tenantId, rootConversationId) {
       const prefixes = deletionPrefixes(userId, tenantId, rootConversationId);
