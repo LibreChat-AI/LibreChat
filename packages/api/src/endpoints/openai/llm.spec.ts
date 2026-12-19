@@ -1,3 +1,4 @@
+import { logger } from '@librechat/data-schemas';
 import {
   Verbosity,
   EModelEndpoint,
@@ -446,6 +447,50 @@ describe('getOpenAILLMConfig', () => {
         expect(result.tools).toEqual([]);
       },
     );
+
+    it('should log a warning when web_search switches a custom endpoint to the Responses API', () => {
+      const warnSpy = jest.spyOn(logger, 'warn').mockImplementation();
+      try {
+        const result = getOpenAILLMConfig({
+          apiKey: 'test-api-key',
+          streaming: true,
+          endpoint: EModelEndpoint.custom,
+          baseURL: 'https://custom.example.com/v1',
+          modelOptions: { model: 'custom-model', web_search: true },
+        });
+
+        expect(result.llmConfig.useResponsesApi).toBe(true);
+        expect(result.tools).toContainEqual({ type: 'web_search' });
+        expect(warnSpy).toHaveBeenCalledWith(
+          expect.stringContaining('Enabling web_search switched endpoint "custom"'),
+        );
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
+
+    it('should not log a warning when web_search is enabled on canonical OpenAI or already on Responses API', () => {
+      const warnSpy = jest.spyOn(logger, 'warn').mockImplementation();
+      try {
+        getOpenAILLMConfig({
+          apiKey: 'test-api-key',
+          streaming: true,
+          endpoint: EModelEndpoint.openAI,
+          modelOptions: { model: 'gpt-4.1', web_search: true },
+        });
+        getOpenAILLMConfig({
+          apiKey: 'test-api-key',
+          streaming: true,
+          endpoint: EModelEndpoint.custom,
+          baseURL: 'https://custom.example.com/v1',
+          modelOptions: { model: 'custom-model', web_search: true, useResponsesApi: true },
+        });
+
+        expect(warnSpy).not.toHaveBeenCalled();
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
   });
 
   describe('GPT-5 max_tokens Handling', () => {
