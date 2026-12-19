@@ -335,7 +335,12 @@ export async function migrateSlackWorkspaceIdentities(
             { _id: { $in: conflictIds as never[] } },
             {
               $set: { state: 'revoked', revision: nanoid() },
-              $unset: { slackReply: '', pendingPrompt: '', pendingPromptMeta: '' },
+              $unset: {
+                slackReply: '',
+                pendingPrompt: '',
+                pendingPromptMeta: '',
+                replayOutcome: '',
+              },
             },
           );
         }
