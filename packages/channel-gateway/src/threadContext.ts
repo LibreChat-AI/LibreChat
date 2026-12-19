@@ -7,7 +7,7 @@ const DEFAULT_MAX_MESSAGES = 30;
 const DEFAULT_MAX_MESSAGE_CHARS = 2000;
 const DEFAULT_MAX_TOTAL_CHARS = 12_000;
 const MAX_THREAD_PAGES = 5;
-const RECENT_PAGE_LIMIT = 200;
+const RECENT_PAGE_LIMIT = 100;
 const MAX_SPEAKER_LOOKUPS = 15;
 const SPEAKER_LOOKUP_CONCURRENCY = 4;
 const MAX_SPEAKER_NAME_POINTS = 64;
@@ -246,6 +246,9 @@ export async function fetchThreadMessages(
     const seenTs = new Set<string>();
     let totalKept = 0;
     let cursor: string | undefined;
+    let oldest = input.oldest;
+    const latest = preferRecent ? parseSlackTsUs(input.latest) : null;
+    let jumped = false;
     let hasMore = false;
     for (let pageIndex = 0; pageIndex < MAX_THREAD_PAGES; pageIndex++) {
       if (!preferRecent && totalKept >= limit) {
@@ -267,7 +270,7 @@ export async function fetchThreadMessages(
             ts: input.threadTs,
             limit: pageLimit,
             ...(cursor ? { cursor } : {}),
-            ...(input.oldest ? { oldest: input.oldest } : {}),
+            ...(oldest ? { oldest } : {}),
             ...(input.latest ? { latest: input.latest } : {}),
           },
           signal,
@@ -296,14 +299,39 @@ export async function fetchThreadMessages(
       }
       hasMore = page.hasMore;
       if (!preferRecent && totalKept >= limit) break;
-      if (!page.hasMore || !page.nextCursor) break;
+      if (!page.hasMore) break;
+      // Slack pages forward. If the remaining time span exceeds our page budget at
+      // the observed reply rate, restart near the mention instead of clipping the prefix.
+      if (latest != null && pageIndex > 0 && pageIndex < MAX_THREAD_PAGES - 1) {
+        const first = parseSlackTsUs(page.messages.find((msg) => msg.ts !== input.threadTs)?.ts);
+        const last = parseSlackTsUs(page.messages.at(-1)?.ts);
+        if (first != null && last != null && last > first) {
+          const span = last - first;
+          const remaining = BigInt(MAX_THREAD_PAGES - pageIndex - 1);
+          if (latest - last > span * remaining) {
+            const start = latest - span * (remaining > 1n ? remaining - 1n : 1n);
+            oldest =
+              (start / 1_000_000n).toString() +
+              '.' +
+              (start % 1_000_000n).toString().padStart(6, '0');
+            cursor = undefined;
+            jumped = true;
+            tail.length = 0;
+            continue;
+          }
+        }
+      }
+      if (!page.nextCursor) break;
       if (page.nextCursor === cursor) break;
       cursor = page.nextCursor;
     }
 
-    const truncated = totalKept > limit || hasMore;
+    // A partial prefix is not a recent window. Skip automatic context if we
+    // could not reach the end before Slack stopped pagination or our budget ran out.
+    if (latest != null && hasMore) return { ok: false, reason: 'unavailable' };
+    const truncated = jumped || totalKept > limit || hasMore;
     let bounded: SlackThreadReply[];
-    if (totalKept <= limit) {
+    if (!jumped && totalKept <= limit) {
       bounded = tail;
     } else if (
       preferRecent &&

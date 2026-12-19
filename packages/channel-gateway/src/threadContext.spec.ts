@@ -112,6 +112,46 @@ describe('Slack thread context hydration and speaker attribution', () => {
     expect(turn2.messages[0].author).not.toBe(expectedA);
   });
 
+  test('hydrates the root and recent replies beyond five forward pages', async () => {
+    const replies = Array.from({ length: 801 }, (_, i) => ({
+      ts: String(100 + i) + '.000001',
+      user: 'U_A',
+      text: 'reply-' + i,
+    }));
+    const result = await fetchThreadMessages(
+      {
+        listThreadReplies: async (_, { oldest, cursor }) => {
+          const start = cursor
+            ? Number(cursor)
+            : replies.findIndex((msg) => !oldest || Number(msg.ts) >= Number(oldest));
+          const messages = replies.slice(start, start + 100);
+          return {
+            messages,
+            hasMore: start + 100 < replies.length,
+            nextCursor: String(start + 100),
+          };
+        },
+      },
+      'xoxb-tok',
+      {
+        channel: 'C1',
+        threadTs: replies[0].ts,
+        latest: replies[800].ts,
+        excludeTs: replies[800].ts,
+        limit: 4,
+      },
+    );
+    expect(result.ok).toBe(true);
+    if (!result.ok) return;
+    expect(result.truncated).toBe(true);
+    expect(result.messages.map((msg) => msg.text)).toEqual([
+      'reply-0',
+      'reply-797',
+      'reply-798',
+      'reply-799',
+    ]);
+  });
+
   test('paginates past page 1 on >100-message threads to capture root plus most recent replies', async () => {
     const allReplies: SlackThreadReply[] = Array.from({ length: 151 }, (_, i) => ({
       ts: `${100 + i}.000001`,
