@@ -67,6 +67,8 @@ export interface ChannelLinkView {
   hasPendingPrompt?: boolean;
   /** Set true on confirmation when a held first prompt was admitted for replay. */
   replayed?: boolean;
+  /** Set true when the replayed first prompt had Slack file attachments that were not read. */
+  replayedAttachments?: boolean;
 }
 
 /** Browser-only projection. Discord actor, tenant and agent identifiers stay on the server. */
