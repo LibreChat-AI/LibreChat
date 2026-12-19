@@ -1,5 +1,5 @@
 import { BarChart } from '@librechat/client';
-import type { ItemUsage } from 'librechat-data-provider';
+import type { ItemUsage, UsagePeriod } from 'librechat-data-provider';
 import { compact, exact } from '../format';
 import { useLocalize } from '~/hooks';
 
@@ -9,6 +9,16 @@ type Props = {
   locale: string;
   end?: number;
 };
+
+export function chartPeriod(period: UsagePeriod): { days: number; end?: number } {
+  if ('days' in period) return period;
+  const end = Date.parse(period.toTimestamp);
+  const day = 86400000;
+  return {
+    end,
+    days: Math.floor(end / day) - Math.floor(Date.parse(period.fromTimestamp) / day) + 1,
+  };
+}
 
 export default function Daily({ daily, days, locale, end = Date.now() }: Props) {
   const localize = useLocalize();

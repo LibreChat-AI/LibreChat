@@ -94,20 +94,19 @@ import type {
   TTraceRecordDetail,
 } from './types/traces';
 import type {
-  UsageComparison,
-  UsageSection,
-  UsagePeriod,
-  UsageDetail,
-  UsagePage,
-  UsageDays,
-  UsageKind,
-} from './types/usage';
-import type {
   TPublishListingRequest,
   TPublishVersionRequest,
   TPublishPreview,
   TPublishListingResponse,
 } from './marketplace';
+import type {
+  UsageComparison,
+  UsageSection,
+  UsagePeriod,
+  UsageDetail,
+  UsagePage,
+  UsageKind,
+} from './types/usage';
 import type {
   DeadLetterDismissed,
   DeadLetterRequeued,
@@ -508,7 +507,7 @@ function insightsQuery(
   params:
     | TInsightsConversationsParams
     | UsageComparison
-    | { kind: UsageKind; itemId: string; days: UsageDays },
+    | (UsagePeriod & { kind: UsageKind; itemId: string }),
 ): string {
   const query = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
@@ -525,9 +524,9 @@ function insightsQuery(
 export function getItemUsage(
   kind: UsageKind,
   itemId: string,
-  days: UsageDays,
+  period: UsagePeriod,
 ): Promise<UsageDetail> {
-  return request.get(`${endpoints.usage()}/item${insightsQuery({ kind, itemId, days })}`);
+  return request.get(`${endpoints.usage()}/item${insightsQuery({ kind, itemId, ...period })}`);
 }
 
 export function getUsageComparison(params: UsageComparison): Promise<UsagePage> {

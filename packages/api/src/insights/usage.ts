@@ -19,12 +19,12 @@ const route = z.object({ view: z.enum(['item', 'comparison', 'sections']) });
 const day = 86_400_000;
 const dates = z.enum(['7', '30', '90']).transform((value) => Number(value) as UsageDays);
 const kind = z.enum(usageKinds);
-const item = z.object({ kind, itemId: z.string().min(1).max(512), days: dates }).strict();
 const period = z.object({
   days: dates.optional(),
   fromTimestamp: z.string().datetime({ offset: true }).optional(),
   toTimestamp: z.string().datetime({ offset: true }).optional(),
 });
+const item = period.extend({ kind, itemId: z.string().min(1).max(512) }).strict();
 const comparison = period
   .extend({
     kind: kind.optional(),
@@ -79,11 +79,16 @@ export function createUsageHandler(deps: Deps) {
       const now = new Date();
       if (view === 'item') {
         const parsed = item.safeParse(req.query);
-        if (!parsed.success) {
+        const window = parsed.success && bounds(parsed.data, now);
+        if (!parsed.success || !window) {
           res.sendStatus(400);
           return;
         }
-        const { days, kind, itemId } = parsed.data;
+        if (!admin && !parsed.data.days) {
+          res.sendStatus(403);
+          return;
+        }
+        const { kind, itemId } = parsed.data;
         const entry = await deps.resolveUsageItem({
           ...scope,
           kind,
@@ -99,14 +104,15 @@ export function createUsageHandler(deps: Deps) {
             tenantId: scope.tenantId,
             kind,
             itemId: entry.itemId,
-            days,
+            ...window,
             now,
           }),
           deps.getUsageSince(scope.tenantId, now),
         ]);
         const { uses, users } = totals;
         // An empty window has its own state. Small cohorts disclose only the two totals.
-        const first = bounds({ days }, now)!.start;
+        const retention = config.usageStatsRetentionDays ?? 90;
+        const earliest = (Math.floor(now.getTime() / day) + 1 - retention) * day;
         const detail: UsageDetail =
           !admin && users > 0 && users < 5
             ? { ...entry, uses, users, limited: true }
@@ -114,8 +120,7 @@ export function createUsageHandler(deps: Deps) {
                 ...entry,
                 ...totals,
                 limited: false,
-                partial:
-                  days > (config.usageStatsRetentionDays ?? 90) || since == null || since > first,
+                partial: window.start.getTime() < earliest || since == null || since > window.start,
               };
         res.json(detail);
         return;

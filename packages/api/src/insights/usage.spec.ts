@@ -74,3 +74,21 @@ it('requires usage and all-activity administrator access and bounds the comparis
   await client.get('/comparison?days=30').expect(404);
   await client.get('/item?kind=skill&itemId=copy&days=7').expect(404);
 });
+
+it('allows bounded dashboard dates on item reports only for all-activity admins', async () => {
+  const { client, viewer } = fixture();
+  const to = new Date().toISOString();
+  const query = { kind: 'skill', itemId: 'copy', fromTimestamp: to, toTimestamp: to };
+  await client.get('/item').query(query).expect(403);
+  viewer.role = SystemRoles.ADMIN;
+  const report = await client.get('/item').query(query).expect(200);
+  expect(report.body).toMatchObject({ limited: false, uses: 9, users: 4 });
+  await client
+    .get('/item')
+    .query({ ...query, days: 7 })
+    .expect(400);
+  await client
+    .get('/item')
+    .query({ ...query, fromTimestamp: new Date(0).toISOString() })
+    .expect(400);
+});

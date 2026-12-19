@@ -14,9 +14,10 @@ import type { TranslationKeys } from '~/hooks';
 import { useAuthContext, useLocalize } from '~/hooks';
 import { periodDays, usageEnd } from '../state';
 import { definitions, Metric } from './Item';
+import Daily, { chartPeriod } from './Daily';
 import Card, { Quiet } from '../Card';
+import Comparison from './Comparison';
 import { exact } from '../format';
-import Daily from './Daily';
 
 const labels: Record<UsageKind, TranslationKeys> = {
   skill: 'com_ui_skills',
@@ -43,7 +44,7 @@ export default function Sections({ range, period, locale, fallback }: Props) {
   const selection: UsagePeriod = days
     ? { days }
     : { fromTimestamp: range.from, toTimestamp: new Date(end).toISOString() };
-  const count = days ?? Math.floor(end / day) - Math.floor(Date.parse(range.from) / day) + 1;
+  const chart = chartPeriod(selection);
   const expired =
     !days && Math.floor(Date.parse(range.from) / day) < Math.floor(Date.now() / day) - 89;
   const query = useQuery<UsageSection[], { response?: { status?: number } }>(
@@ -68,7 +69,7 @@ export default function Sections({ range, period, locale, fallback }: Props) {
       />
     );
   }
-  if (query.isFetching || !query.data) return <Skeleton className="h-72 rounded-xl" />;
+  if (!query.data) return <Skeleton className="h-72 rounded-xl" />;
   return (
     <section className="flex flex-col gap-3" aria-label={localize('com_ui_usage')}>
       <h2 className="text-text-primary mt-2 text-base font-semibold">{localize('com_ui_usage')}</h2>
@@ -93,7 +94,7 @@ export default function Sections({ range, period, locale, fallback }: Props) {
                   <Metric label={localize('com_ui_item_uses')} value={exact(uses, locale)} />
                   <Metric label={localize('com_ui_item_users')} value={exact(users, locale)} />
                 </dl>
-                <Daily daily={daily} days={count} end={end} locale={locale} />
+                <Daily daily={daily} {...chart} locale={locale} />
                 <div className="mt-4">
                   <BarList
                     striped
@@ -112,6 +113,11 @@ export default function Sections({ range, period, locale, fallback }: Props) {
           </Card>
         ))}
       </div>
+      <Comparison
+        key={JSON.stringify([user.tenantId, user.id, user.role, selection])}
+        period={selection}
+        locale={locale}
+      />
     </section>
   );
 }
