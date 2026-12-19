@@ -781,7 +781,7 @@ test('owns the retry popup before awaiting retirement and closes it on unmount',
   expect(connect).toHaveBeenCalledTimes(1);
 });
 
-test('a closed popup leaves the pending state and a late settlement still lands', async () => {
+test('a closed popup asks before cancelling, and Cancel retires the install', async () => {
   const user = userEvent.setup();
   response.workspaces = [];
   await page();
@@ -789,18 +789,18 @@ test('a closed popup leaves the pending state and a late settlement still lands'
     await screen.findByRole('button', { name: /com_ui_slack_workspaces_connect(?:_another)?/ }),
   );
   await waitFor(() => expect(popup.location.href).not.toBe(''));
-  expect(screen.getByText('com_ui_slack_workspaces_waiting')).toBeInTheDocument();
   popup.closed = true;
-  await waitFor(
-    () => expect(screen.queryByText('com_ui_slack_workspaces_waiting')).not.toBeInTheDocument(),
+  const dialog = await screen.findByRole(
+    'dialog',
+    { name: 'com_ui_slack_popup_closed' },
     { timeout: 3000 },
   );
   expect(cancel).not.toHaveBeenCalled();
-  response = { ...response, workspaces: [{ ...workspace, teamName: 'Design' }] };
-  act(() =>
-    channels[0].onmessage?.(
-      new MessageEvent('message', { data: { flowId: 'this-flow', outcome: 'succeeded' } }),
-    ),
+  await user.click(within(dialog).getByRole('button', { name: 'com_ui_cancel' }));
+  await waitFor(() => expect(cancel).toHaveBeenCalledWith('this-flow'));
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('dialog', { name: /com_ui_slack_popup_closed|com_ui_slack_connecting/ }),
+    ).not.toBeInTheDocument(),
   );
-  await screen.findByText('Design');
 });
