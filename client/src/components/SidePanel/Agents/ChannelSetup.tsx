@@ -78,7 +78,7 @@ export function ManifestView({
         />
       )}
       {text !== '' && (
-        <div className="text-sm">
+        <div className="w-full text-sm">
           <div className="flex items-center justify-between gap-2">
             <Button
               type="button"
@@ -109,7 +109,7 @@ export function ManifestView({
             </div>
           </div>
           <div id={`${id}-manifest-panel`}>
-            {fallback ? open && field : <Collapse open={open}>{field}</Collapse>}
+            <Collapse open={open}>{field}</Collapse>
           </div>
         </div>
       )}

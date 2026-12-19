@@ -143,7 +143,8 @@ export default function Manage({
             {title}
           </OGDialogTitle>
         </OGDialogHeader>
-        <div className="max-h-[70dvh] overflow-y-auto">
+        {/* A stable gutter: a growing view (an opened manifest) never shifts the content sideways. */}
+        <div className="max-h-[70dvh] scrollbar-gutter-stable overflow-y-auto">
           {view.kind === 'workspace' && current && first && (
             <Workspace
               workspace={current}
