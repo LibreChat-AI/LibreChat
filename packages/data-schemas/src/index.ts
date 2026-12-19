@@ -376,6 +376,9 @@ export {
   migrateSlackWorkspaceAppIndex,
 } from './migrations/slackWorkspaceIndexes';
 export type { SlackWorkspaceAppIndexMigrationResult } from './migrations/slackWorkspaceIndexes';
+export { migrateSlackWorkspaceIdentities } from './migrations/slackWorkspaceIdentities';
+export type { SlackWorkspaceIdentityMigrationResult } from './migrations/slackWorkspaceIdentities';
+export { SLACK_WORKSPACE_IDENTITY_INDEX } from './models/channelIdentity';
 
 export { repairAuthorizationDuplicates } from './migrations/authorization';
 

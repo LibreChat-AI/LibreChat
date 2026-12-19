@@ -12,6 +12,8 @@ export {
   migrateSlackWorkspaceAppIndex,
 } from './slackWorkspaceIndexes';
 export type { SlackWorkspaceAppIndexMigrationResult } from './slackWorkspaceIndexes';
+export { migrateSlackWorkspaceIdentities } from './slackWorkspaceIdentities';
+export type { SlackWorkspaceIdentityMigrationResult } from './slackWorkspaceIdentities';
 export {
   backfillAgentFavoriteCounts,
   warnOnUnbackfilledAgentFavoriteCounts,
