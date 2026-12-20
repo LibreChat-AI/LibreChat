@@ -5,6 +5,7 @@ export {
   scopeRunContext,
   prepareTurnContext,
   resolveTurnContext,
+  createLocalToolSearch,
   withContextAnchorRead,
   withContextAnchorSelect,
   applyTurnContextToAgents,

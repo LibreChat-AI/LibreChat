@@ -43,6 +43,7 @@ const {
   shouldAwaitOAuthSignIn,
   assertModelBoundContent,
   reportLocatorTraversalFailure,
+  createLocalToolSearch,
   getSafeErrorMetadata,
   isContentFilterError,
   isFileAuthoringToolDefinition,
@@ -1917,12 +1918,7 @@ async function loadToolsForExecution({
   );
 
   if (isToolSearch && toolRegistry) {
-    /** With the dispatcher, found tools stay deferred: results carry their schemas. */
-    const toolSearchTool = createToolSearch({
-      mode: 'local',
-      toolRegistry,
-      ...(toolDispatch != null && { toolDispatch }),
-    });
+    const toolSearchTool = createLocalToolSearch(createToolSearch, { toolRegistry, toolDispatch });
     allLoadedTools.push(toolSearchTool);
     configurable.toolRegistry = toolRegistry;
   }

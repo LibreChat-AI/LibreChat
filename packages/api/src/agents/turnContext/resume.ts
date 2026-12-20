@@ -17,9 +17,9 @@ import { assertModelBoundContent } from '../../middleware/modelBoundContent';
 import { hydrateMissingMCPAccess, sampleToolGroups } from './prepare';
 import { isStableContextEnabled } from '../promptCache';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { isToolGroupKey, planTools } from './tools';
 import { ContextPartKeys } from '../systemParts';
 import { getMessageFilterPii } from '../policy';
-import { planTools } from './tools';
 
 type FilterConfig = Parameters<typeof assertModelBoundContent>[0];
 type ResumeAgent = TurnContextAgent & Pick<MCPInstructionsOptions, 'requestScopedConnections'>;
@@ -241,8 +241,9 @@ async function readPinnedContext({
   const groups = await toolGroupsPromise;
   await hydrateMissingMCPAccess(entries, groups, resolveMCPConfig, readers, req.user);
   const dispatch = pin.dispatch === true;
+  const hasAnchoredGroups = entries.some(({ key }) => isToolGroupKey(key));
   const tools =
-    groups != null && (dispatch || groups.groups.size > 0)
+    groups != null && (dispatch || hasAnchoredGroups)
       ? planTools({ agent, anchor: entries, toolGroups: groups, dispatch })
       : undefined;
   return {

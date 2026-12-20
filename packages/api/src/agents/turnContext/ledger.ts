@@ -9,8 +9,8 @@ import {
   compareContextKeys,
   collectLiveContext,
 } from './registry';
+import { collectAnchoredToolNames, findToolResets, isToolGroupKey, planTools } from './tools';
 import { createAnchor, reanchor, readEntries, renderAnchor } from './anchor';
-import { findToolResets, isToolGroupKey, planTools } from './tools';
 import { summarySegmentAt } from '../contextUpdates';
 import { ContextPartKeys } from '../systemParts';
 
@@ -158,8 +158,10 @@ const hasToolGroups = (entries: readonly ContextEntry[] | null | undefined) =>
 interface Fold {
   known: Map<string, string>;
   retainedKnown: Map<string, string>;
-  /** Anchored values by key (directly bound rather than mid-segment deferred). */
-  anchoredValues: ReadonlyMap<string, string>;
+  /** Keys present in the segment anchor. */
+  anchoredKeys: ReadonlySet<string>;
+  /** All tool names bound across every anchored tool group. */
+  anchoredToolNames: ReadonlySet<string>;
   /** The last value each key had at some point of the segment, kept after it is switched off. */
   lastSeen: Map<string, string>;
   /** The last value each key had in the anchor or retained window; pruned announcements drop out. */
@@ -239,7 +241,7 @@ function renderEntry(
     fold.snapshot.agent,
     wasKnown,
     lastSeen,
-    fold.anchoredValues.get(key) ?? null,
+    isToolGroupKey(key) ? fold.anchoredToolNames : fold.anchoredKeys.has(key),
   );
   if (key === ContextPartKeys.memory && value != null) {
     fold.memoryTexts.push(line);
@@ -328,10 +330,13 @@ export function planTurnContext({
   let windowStart = Math.max(segment.visibleFrom, retainedFrom ?? segment.visibleFrom);
   const withheld = getWithheldKeys(live, known.keys());
   const rendered = renderAnchor(anchor, withheld, snapshot.agent);
+  const anchoredToolNames = collectAnchoredToolNames(anchor);
+  const anchoredKeys = new Set(anchor.map(({ key }) => key));
   const fold: Fold = {
     known,
     retainedKnown,
-    anchoredValues: new Map(known),
+    anchoredKeys,
+    anchoredToolNames,
     lastSeen: new Map(known),
     retainedLastSeen: new Map(known),
     withheld,
@@ -386,6 +391,45 @@ export function planTurnContext({
     previewLines: (message, i) => {
       if (i === currentIndex) {
         const lines: string[] = [];
+        const previewKnown = new Map<string, string>(known);
+        const previewLastSeen = new Map<string, string>(known);
+        for (let idx = eventsFrom; idx < i; idx++) {
+          const prior = readEntries(messages[idx]?.contextUpdates).sort((a, b) =>
+            compareContextKeys(a.key, b.key),
+          );
+          for (const { key, value } of prior) {
+            const source = findContextSource(key);
+            if (source == null || source.kind !== 'state') {
+              continue;
+            }
+            const { state } = applyToKnown(previewKnown, source, key, value);
+            if (state != null) {
+              previewLastSeen.set(key, state);
+            }
+          }
+        }
+        const pendingState = diffLive(previewKnown, live, withheld, unavailable);
+        for (const { key, value } of pendingState) {
+          const source = findContextSource(key);
+          if (source == null || withheld.has(key)) {
+            continue;
+          }
+          const wasKnown = previewLastSeen.has(key);
+          const lastSeen = previewLastSeen.get(key) ?? null;
+          const previous = previewKnown.get(key) ?? null;
+          const line = source.renderUpdate(
+            key,
+            value,
+            previous,
+            snapshot.agent,
+            wasKnown,
+            lastSeen,
+            isToolGroupKey(key) ? anchoredToolNames : anchoredKeys.has(key),
+          );
+          if (line) {
+            lines.push(line);
+          }
+        }
         for (const [key, value] of live) {
           const source = findContextSource(key);
           if (source?.kind !== 'message') {

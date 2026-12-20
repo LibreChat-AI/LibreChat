@@ -1,15 +1,16 @@
 import { normalizeServerName } from 'librechat-data-provider';
 import { logger, isMemoryAgentEnabled } from '@librechat/data-schemas';
 import type { MemoryScope } from 'librechat-data-provider';
+import type { LCToolRegistry } from '@librechat/agents';
 import type { MCPInstructionsOptions, MCPLookupUser, ParsedServerConfig } from '~/mcp/types';
 import type { ContextEntry, SnapshotRequest, TurnContextAgent } from './registry';
 import type { MCPAccessSource, MCPInstructionsSource } from '~/mcp/instructions';
+import type { LiveToolGroups, ToolDispatchOptions, ToolPlan } from './tools';
 import type { HistoryLedger, TurnContextUpdates } from '../contextUpdates';
 import type { GetConvoContextAnchor, TurnContextMessage } from './anchor';
 import type { AnchorStoreDb, PendingContextAnchor } from './store';
 import type { AgentRunContext, AgentWithTools } from '../context';
 import type { ReusedUserMessage } from '~/messages/history';
-import type { LiveToolGroups, ToolPlan } from './tools';
 import type { PromptCacheConfig } from '../promptCache';
 import type { TurnContextPin } from './pin';
 import type { TurnPlan } from './ledger';
@@ -584,4 +585,29 @@ export function applyTurnContextToAgents(
       applyTurnMemoryToAgent(agent as RunAgent, plan);
     }
   }
+}
+
+/**
+ * Builds the local `tool_search` tool for a run, forwarding the turn's dispatcher policy
+ * when present so found tools stay deferred and carry their schemas in search results.
+ */
+export function createLocalToolSearch<T>(
+  createToolSearch: (config: {
+    mode: 'local';
+    toolRegistry: LCToolRegistry;
+    toolDispatch?: ToolDispatchOptions;
+  }) => T,
+  {
+    toolRegistry,
+    toolDispatch,
+  }: {
+    toolRegistry: LCToolRegistry;
+    toolDispatch?: ToolDispatchOptions | null;
+  },
+): T {
+  return createToolSearch({
+    mode: 'local',
+    toolRegistry,
+    ...(toolDispatch != null && { toolDispatch }),
+  });
 }

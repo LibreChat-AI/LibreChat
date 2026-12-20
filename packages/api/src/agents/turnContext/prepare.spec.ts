@@ -1060,4 +1060,142 @@ describe('turnContext tool groups integration (#19022)', () => {
     expect(regenerated?.plan.segment.carrier).toBe(2);
     expect(regenerated?.pin.messageId).toBe('u2');
   });
+
+  it('preserves live tools untouched when resuming a legacy context pin with no tool groups or dispatch flag', async () => {
+    jest.spyOn(toolGroupTools, 'hasSdkToolDispatcher').mockReturnValue(true);
+    const alpha = mcpDef('search', 'alpha');
+    const liveAgent: Record<string, unknown> = {
+      id: 'ephemeral',
+      provider: 'anthropic',
+      instructions: 'Base.',
+      toolDefinitions: [alpha],
+      toolRegistry: new Map([[alpha.name, alpha]]),
+    };
+    const resumed = await prepareResumedTurnContext({
+      req: request(),
+      agent: liveAgent as never,
+      conversationId: 'c_legacy',
+      pin: { messageId: null, withheld: [], anchor: ANCHOR },
+      db: {},
+      readers: {
+        getServerInstructions: async () => ({ alpha: 'Alpha rules.' }),
+        getHiddenServers: async () => new Set(),
+      },
+    });
+    expect(resumed).toBeDefined();
+    expect(resumed?.tools?.()).toBeUndefined();
+    applyResumedTurnContext(resumed, request());
+    expect(
+      (liveAgent.toolDefinitions as Array<{ name: string; defer_loading?: boolean }>)[0]
+        .defer_loading,
+    ).toBeUndefined();
+    expect(liveAgent.toolDispatch).toBeUndefined();
+  });
+
+  it('counts current-turn tool-group announcements in previewLines so earlier mid-segment tools pushed out of the window are restated', async () => {
+    jest.spyOn(toolGroupTools, 'hasSdkToolDispatcher').mockReturnValue(true);
+    const alpha = mcpDef('search', 'alpha');
+    const beta = mcpDef('fetch', 'beta');
+    const hugeGamma = {
+      ...mcpDef('analyze', 'gamma'),
+      description: 'G'.repeat(800),
+    };
+
+    const agent1: Record<string, unknown> = {
+      id: 'ephemeral',
+      provider: 'anthropic',
+      instructions: 'Base.',
+      toolDefinitions: [alpha],
+      toolRegistry: new Map([[alpha.name, alpha]]),
+    };
+    const m1 = { messageId: 'u1', isCreatedByUser: true, text: 'start' };
+    const ctx1 = await prepareTurnContext({
+      req: request({ resolvedConversation: { contextAnchor: null } }),
+      agent: agent1 as never,
+      messages: [m1],
+      memories: Promise.resolve(undefined),
+      readers: { getServerInstructions: async () => ({}), getHiddenServers: async () => new Set() },
+      conversationId: 'c_window',
+      db: {},
+    });
+    const conversationAnchor = ctx1!.plan.anchor;
+
+    const agent2: Record<string, unknown> = {
+      id: 'ephemeral',
+      provider: 'anthropic',
+      instructions: 'Base.',
+      toolDefinitions: [alpha, beta],
+      toolRegistry: new Map([
+        [alpha.name, alpha],
+        [beta.name, beta],
+      ]),
+    };
+    const m2 = { messageId: 'u2', isCreatedByUser: true, text: 'enable beta' };
+    const ctx2 = await prepareTurnContext({
+      req: request({ resolvedConversation: { contextAnchor: conversationAnchor } }),
+      agent: agent2 as never,
+      messages: [m1, { messageId: 'a1', isCreatedByUser: false, text: 'ok' }, m2],
+      memories: Promise.resolve(undefined),
+      readers: { getServerInstructions: async () => ({}), getHiddenServers: async () => new Set() },
+      conversationId: 'c_window',
+      db: {},
+    });
+    ctx2!.ledger.lines(m1, 0);
+    ctx2!.ledger.lines(m2, 2);
+
+    const m2Stored = { ...m2, contextUpdates: ctx2!.plan.currentEntries };
+    const m3 = { messageId: 'u3', isCreatedByUser: true, text: 'enable gamma' };
+    const turn3Msgs = [
+      m1,
+      { messageId: 'a1', isCreatedByUser: false, text: 'ok' },
+      m2Stored,
+      { messageId: 'a2', isCreatedByUser: false, text: 'ok' },
+      m3,
+    ];
+    const agent3: Record<string, unknown> = {
+      id: 'ephemeral',
+      provider: 'anthropic',
+      instructions: 'Base.',
+      toolDefinitions: [alpha, beta, hugeGamma],
+      toolRegistry: new Map([
+        [alpha.name, alpha],
+        [beta.name, beta],
+        [hugeGamma.name, hugeGamma],
+      ]),
+    };
+    const ctx3 = await prepareTurnContext({
+      req: request({ resolvedConversation: { contextAnchor: conversationAnchor } }),
+      agent: agent3 as never,
+      messages: turn3Msgs,
+      memories: Promise.resolve(undefined),
+      maxContextTokens: 170,
+      readers: { getServerInstructions: async () => ({}), getHiddenServers: async () => new Set() },
+      conversationId: 'c_window',
+      db: {},
+    });
+
+    const countTokens = (message: { content: string | unknown[] }) =>
+      typeof message.content === 'string' ? Math.ceil(message.content.length / 8) : 0;
+    const historyPrompt = createHistoryPrompt({
+      req: { config: ON },
+      messages: turn3Msgs,
+      agents: [],
+      encoding: 'o200k_base' as never,
+      countTokens: countTokens as never,
+    });
+    const prompt: Array<{ role: string; content: string }> = [];
+    const counts: Record<number, number> = {};
+    turn3Msgs.forEach((row, i) => {
+      const formatted = historyPrompt.format(row, i);
+      prompt.push(formatted.message as { role: string; content: string });
+      counts[i] = formatted.prompt;
+    });
+
+    /** Previewing hugeGamma's current-turn announcement accounts for its token cost before
+     *  computing retention, pushing u2 (beta's announcement) out so u3 restates beta too. */
+    historyPrompt.complete(prompt, counts, undefined, ctx3?.ledger);
+    expect(prompt[4].content).toContain(hugeGamma.name);
+    expect(prompt[4].content).toContain(beta.name);
+    expect(prompt[4].content).toContain('call_tool');
+  });
 });
