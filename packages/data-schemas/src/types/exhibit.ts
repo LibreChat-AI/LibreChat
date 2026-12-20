@@ -54,6 +54,12 @@ export interface IArtifactFile {
   size: number;
   sha256: string;
   blobId: Types.ObjectId;
+  /**
+   * Made from the other files and shown in their place. It is an entry here and not in a list of its
+   * own, since the collector deletes content that no version names in `files`. Its path can be that
+   * of a source, so a lookup by path has to choose between the two.
+   */
+  built?: true;
 }
 
 /**
@@ -78,8 +84,11 @@ export interface IArtifactVersion {
   files: IArtifactFile[];
   /** Path of the file to open first. */
   entry: string;
+  /** Without built files, unlike `totalSize`. */
   fileCount: number;
   totalSize: number;
+  /** What built the files marked `built`. */
+  toolchain?: string;
   /** Labelled versions are never pruned. */
   label?: string;
   /** When a public link was made for this version. It is not pruned while the link names it. */
@@ -302,8 +311,26 @@ export type ArtifactInputCode =
 
 export type ArtifactInputFailure = { code: ArtifactInputCode; path?: string };
 
+/** One reason why the sources do not build. Its texts repeat them, so they are as untrusted. */
+export interface ArtifactBuildError {
+  code: string;
+  message: string;
+  path?: string;
+  line?: number;
+  column?: number;
+  /** The package that cannot be imported, and those that can. */
+  package?: string;
+  available?: string[];
+}
+
+export type ArtifactBuildFailure =
+  | { code: 'build_failed'; errors: ArtifactBuildError[] }
+  /** Nothing is known about the sources: there was nothing to build them with. */
+  | { code: 'build_unavailable' };
+
 export type ArtifactFailure =
   | ArtifactInputFailure
+  | ArtifactBuildFailure
   | { code: 'not_found' }
   | { code: 'version_not_found' }
   | { code: 'version_conflict'; current: ArtifactSnapshot }
@@ -329,6 +356,26 @@ export interface ArtifactFileSource {
   load: () => Promise<ArtifactContent>;
 }
 
+/** What a build returns. One of the files is `ARTIFACT_BUNDLE_ENTRY`. */
+export interface ArtifactBundle {
+  toolchain: string;
+  files: ArtifactFileInput[];
+}
+
+/** The complete sources of a version. Those it carries over are named by where they are stored. */
+export interface ArtifactSources {
+  entry: string;
+  files: (IArtifactFile | ArtifactFileInput | ArtifactFileSource)[];
+}
+
+/**
+ * Runs once the input is known to fit the limits and before anything is written. A version whose
+ * sources are unchanged keeps its built files, and then it does not run.
+ */
+export type BuildArtifact = (
+  sources: ArtifactSources,
+) => Promise<ArtifactResult<ArtifactBundle, ArtifactBuildFailure | { code: 'version_not_found' }>>;
+
 export interface CreateArtifactInput {
   author: string | Types.ObjectId;
   title: string;
@@ -337,6 +384,10 @@ export interface CreateArtifactInput {
   files: (ArtifactFileInput | ArtifactFileSource)[];
   entry?: string;
   copiedFrom?: ArtifactSource;
+  /** For a kind that is not shown as it is written. */
+  build?: BuildArtifact;
+  /** Built files that come along from another version, with what built them. */
+  bundle?: { toolchain: string; files: (ArtifactFileInput | ArtifactFileSource)[] };
   /**
    * Looks at content that is still to be loaded. Runs once the input is known to fit the limits,
    * before anything is written. What it throws ends the call.
@@ -363,6 +414,7 @@ export interface PublishArtifactInput {
   entry?: string;
   label?: string;
   title?: string;
+  build?: BuildArtifact;
   /** See `CreateArtifactInput`. */
   callKey?: string;
   origin?: ArtifactOrigin;

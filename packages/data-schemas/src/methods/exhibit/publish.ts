@@ -14,6 +14,7 @@ import type {
   ArtifactObject,
   ArtifactLimits,
   ArtifactResult,
+  BuildArtifact,
   IArtifactBlob,
   IArtifactFile,
   LeanArtifact,
@@ -26,6 +27,7 @@ import {
   parseDescription,
   buildManifest,
   parseLabel,
+  addBundle,
   parseOrigin,
   parseTitle,
 } from './manifest';
@@ -82,6 +84,20 @@ const idOfCall = (key: string): string =>
 /** Without a place for large content, a file has to fit in the database. */
 const withStorage = (limits: ArtifactLimits, reserve?: ReserveArtifactObject): ArtifactLimits =>
   reserve ? limits : { ...limits, fileSize: Math.min(limits.fileSize, INLINE_CONTENT_MAX_BYTES) };
+
+/** Builds what is shown, unless the built files have come along with their sources. */
+async function withBundle(
+  manifest: Manifest,
+  build: BuildArtifact | undefined,
+  limits: ArtifactLimits,
+): Promise<ArtifactResult<Manifest>> {
+  if (!build || manifest.toolchain !== undefined) {
+    return { ok: true, value: manifest };
+  }
+  const { entry, kept, added } = manifest;
+  const built = await build({ entry, files: [...kept, ...added] });
+  return built.ok ? addBundle(manifest, built.value, limits) : built;
+}
 
 export interface ExhibitPublishMethods {
   /**
@@ -244,12 +260,12 @@ export function createExhibitPublishMethods(
       await ArtifactBlob.insertMany(rows);
       await upload(objects, leaseUntil, uploads);
     }
-    return files.map(({ path, size, sha256 }) => {
+    return files.map(({ path, size, sha256, built }) => {
       const blobId = blobIds.get(sha256);
       if (!blobId) {
         throw new Error('[exhibit] Stored content has no row');
       }
-      return { path, size, sha256, blobId };
+      return { path, size, sha256, blobId, ...(built && { built }) };
     });
   }
 
@@ -511,8 +527,9 @@ export function createExhibitPublishMethods(
           number,
           files,
           entry: manifest.entry,
-          fileCount: files.length,
+          fileCount: files.filter(({ built }) => !built).length,
           totalSize: manifest.totalSize,
+          ...(manifest.toolchain !== undefined && { toolchain: manifest.toolchain }),
           published: false,
           createdBy: { user },
           ...(label !== undefined && { label }),
@@ -596,7 +613,7 @@ export function createExhibitPublishMethods(
     limits: ArtifactLimits,
     reserve?: ReserveArtifactObject,
   ): Promise<ArtifactResult<ArtifactPublication>> {
-    const { author, kind, files, entry, callKey, copiedFrom } = input;
+    const { author, kind, files, entry, callKey, copiedFrom, bundle } = input;
     const title = parseTitle(input.title);
     if (!title.ok) {
       return title;
@@ -609,11 +626,16 @@ export function createExhibitPublishMethods(
     if (!origin.ok) {
       return origin;
     }
-    const manifest = buildManifest({ kind, files, entry, limits: withStorage(limits, reserve) });
+    const sources = buildManifest({ kind, files, entry, limits: withStorage(limits, reserve) });
+    const complete = sources.ok && bundle ? addBundle(sources.value, bundle, limits) : sources;
+    if (!complete.ok) {
+      return complete;
+    }
+    await input.screen?.();
+    const manifest = await withBundle(complete.value, input.build, limits);
     if (!manifest.ok) {
       return manifest;
     }
-    await input.screen?.();
 
     const Artifact: Model<IArtifact> = mongoose.models.Artifact;
     const artifactId = callKey === undefined ? `artifact_${nanoid()}` : idOfCall(callKey);
@@ -737,7 +759,7 @@ export function createExhibitPublishMethods(
     if (label && labelled >= limits.labelled) {
       return { ok: false, error: { code: 'too_many_labels' } };
     }
-    const manifest = buildManifest({
+    const sources = buildManifest({
       kind: artifact.kind,
       source,
       files,
@@ -745,8 +767,11 @@ export function createExhibitPublishMethods(
       entry,
       limits: withStorage(limits, reserve),
     });
+    const manifest = sources.ok ? await withBundle(sources.value, input.build, limits) : sources;
     if (!manifest.ok) {
-      return manifest;
+      /** The live version only loses its content to one that has replaced it. */
+      const isReplaced = manifest.error.code === 'version_not_found' && from === baseVersion;
+      return isReplaced ? conflict(artifactId) : manifest;
     }
     return commit(
       {
