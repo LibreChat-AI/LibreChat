@@ -495,6 +495,17 @@ describe('PDF pages in one request', () => {
     expect(JSON.stringify(formattedMessages)).not.toContain('left out');
   });
 
+  it('is not limited by a subagent, which never gets these messages', async () => {
+    const files = host(Providers.BEDROCK);
+    const child = { provider: Providers.ANTHROPIC, model_parameters: {} };
+    const parent = { ...files.primaryConfig, subagentAgentConfigs: [child] };
+    const { formattedMessages } = await chat(
+      { ...files, primaryConfig: parent, recipients: [parent] },
+      [first, second],
+    );
+    expect(JSON.stringify(formattedMessages)).not.toContain('left out');
+  });
+
   it('refuses a Chat Completions message whose own PDFs pass the limit', async () => {
     await expect(chat(host(), [first, second])).rejects.toMatchObject(refusal);
   });

@@ -730,14 +730,17 @@ export async function resolveRemoteInputFiles(
 
 /** Fits the formatted messages of a run to the PDF pages that its agents' providers accept, as web
  * chat does. The caller is told when the newest message alone holds too many, unless a function
- * returned them: it has already run, so its files make room as those of earlier messages do. */
+ * returned them: it has already run, so its files make room as those of earlier messages do.
+ * Subagents set no limit here: they get only their task, not these messages. */
 export function fitRemotePages(messages: BaseMessage[], host: FileInputHost): void {
   const answered = messages[messages.length - 1]?.getType() === 'tool';
+  const readers = activeRecipients(host).map(({ provider, model, model_parameters }) => ({
+    provider,
+    model,
+    model_parameters,
+  }));
   try {
-    limitRequestPages(
-      answered ? [...messages, { content: null }] : messages,
-      activeRecipients(host),
-    );
+    limitRequestPages(answered ? [...messages, { content: null }] : messages, readers);
   } catch (error) {
     if (!(error instanceof DocumentPageLimitError)) throw error;
     throw new FileInputError(
