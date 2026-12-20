@@ -53,6 +53,8 @@ interface ToolSchema {
 
 /** Stored value of a tool group: what the model is told about it. */
 interface ToolGroupValue {
+  /** Raw MCP server name as stored in the registry, retained to avoid normalization collisions. */
+  serverName?: string;
   instructions?: string;
   tools: ToolSchema[];
 }
@@ -66,22 +68,28 @@ export interface LiveToolGroup {
 export interface LiveToolGroups {
   /** Groups with at least one bindable tool, in their initial order. */
   groups: Map<string, LiveToolGroup>;
+  /** Raw registry names of loaded bindable MCP servers. */
+  rawServers?: ReadonlySet<string>;
   /** Groups the agent selected whose tools failed to load (server unreachable, sign-in pending). */
   unavailable: Set<string>;
   /** Groups of the MCP servers hidden from the acting user: never bound, never instructed. */
   hidden: Set<string>;
+  /** Raw registry names of MCP servers hidden from the acting user. */
+  hiddenRaw?: ReadonlySet<string>;
   /**
    * Groups of the MCP servers currently accessible to the acting user, when known. An anchored
    * MCP group absent from both `groups` and `accessible` was removed or revoked and must leave
    * the prompt and re-anchor the segment.
    */
   accessible?: ReadonlySet<string>;
+  /** Raw registry names of MCP servers currently accessible to the acting user, when known. */
+  accessibleRaw?: ReadonlySet<string>;
   /**
-   * Loaded tool names currently configured with `defer_loading: true`. Used to detect when an
-   * anchored tool switches to deferred discovery so the segment can re-anchor cleanly instead of
-   * treating the tool as switched off.
+   * Loaded grouped tool names that are not directly bindable (`defer_loading: true` or
+   * `allowed_callers` excluding `'direct'`). Used to re-anchor cleanly when an anchored tool's
+   * loading or caller policy changes.
    */
-  deferredTools?: Set<string>;
+  nonBindableTools?: Set<string>;
 }
 
 /** The fields of an initialized agent the tool plan reads and writes. */
@@ -192,20 +200,64 @@ function toMcpGroupKeys(names: Iterable<string>): Set<string> {
 
 /**
  * Whether an anchored MCP group is hidden from, removed from, or no longer accessible to the
- * acting user. A loaded group (`live.has(key)`) keeps its schemas and instructions (for example,
- * a user-sourced server sharing the name of a hidden YAML server).
+ * acting user. Compares raw registry names when preserved in the anchor so servers with colliding
+ * normalized names (such as `Sales Force` and `Sales_Force`) stay distinct. A loaded group with
+ * the matching identity keeps its schemas and instructions (for example, a user-sourced server
+ * sharing the name of a hidden YAML server).
  */
 export function isInaccessibleMCPGroup(
   key: string,
   toolGroups: LiveToolGroups | undefined,
+  rawServerName?: string,
 ): boolean {
-  if (toolGroups == null || !isMcpKey(key) || toolGroups.groups.has(key)) {
+  if (toolGroups == null || !isMcpKey(key)) {
+    return false;
+  }
+  if (rawServerName != null && toolGroups.rawServers != null) {
+    if (toolGroups.rawServers.has(rawServerName)) {
+      return false;
+    }
+    if (toolGroups.hiddenRaw?.has(rawServerName) === true) {
+      return true;
+    }
+    return toolGroups.accessibleRaw != null && !toolGroups.accessibleRaw.has(rawServerName);
+  }
+  if (toolGroups.groups.has(key)) {
     return false;
   }
   if (toolGroups.hidden.has(key)) {
     return true;
   }
   return toolGroups.accessible != null && !toolGroups.accessible.has(key);
+}
+
+/**
+ * Whether an anchor contains an MCP group whose server is absent from the live loaded groups
+ * and not already classified as hidden, so a caller may lazily hydrate the full accessible set.
+ */
+export function hasMissingAnchoredMCPGroup(
+  anchor: readonly IContextEntry[],
+  toolGroups: LiveToolGroups,
+): boolean {
+  for (const { key, value } of anchor) {
+    if (!isMcpKey(key)) {
+      continue;
+    }
+    const rawServerName = readGroupValue(value)?.serverName;
+    if (rawServerName != null && toolGroups.rawServers != null) {
+      if (
+        !toolGroups.rawServers.has(rawServerName) &&
+        toolGroups.hiddenRaw?.has(rawServerName) !== true
+      ) {
+        return true;
+      }
+      continue;
+    }
+    if (!toolGroups.groups.has(key) && !toolGroups.hidden.has(key)) {
+      return true;
+    }
+  }
+  return false;
 }
 
 /**
@@ -231,13 +283,14 @@ export async function collectToolGroups({
 }): Promise<LiveToolGroups> {
   const members = new Map<string, PlanToolDefinition[]>();
   const rawServers = new Map<string, string>();
-  const deferredTools = new Set<string>();
+  const nonBindableTools = new Set<string>();
   for (const definition of loadedDefinitions(agent)) {
-    if (definition.defer_loading === true) {
-      deferredTools.add(definition.name);
-    }
     const key = getToolGroupKey(definition, agent.codeEnvAvailable);
-    if (key == null || !isBindable(definition)) {
+    if (key == null) {
+      continue;
+    }
+    if (!isBindable(definition)) {
+      nonBindableTools.add(definition.name);
       continue;
     }
     members.set(key, [...(members.get(key) ?? []), definition]);
@@ -245,20 +298,12 @@ export async function collectToolGroups({
       rawServers.set(key, definition.serverName ?? key.slice(groupKey(GroupKinds.mcp, '').length));
     }
   }
-  let accessiblePromise: Promise<Iterable<string> | undefined>;
-  if (agent.accessibleMcpServerNames != null) {
-    accessiblePromise = Promise.resolve(agent.accessibleMcpServerNames);
-  } else if (getAccessible != null) {
-    accessiblePromise = getAccessible();
-  } else {
-    accessiblePromise = Promise.resolve(undefined);
-  }
-  const [instructions, hiddenRaw, accessibleRaw] = await Promise.all([
+  const [instructions, hiddenRawIter, accessibleRawIter] = await Promise.all([
     rawServers.size > 0 && getInstructions != null
       ? getInstructions(sortNames(new Set(rawServers.values())))
       : Promise.resolve({} as Record<string, string>),
     getHidden != null ? getHidden() : Promise.resolve([] as Iterable<string>),
-    accessiblePromise,
+    getAccessible != null ? getAccessible() : Promise.resolve(undefined),
   ]);
 
   const builtinKeys = [...members.keys()]
@@ -275,6 +320,7 @@ export async function collectToolGroups({
         ? instructions[server]
         : isBuiltinKey(key) && builtinInstructions(agent, definitions);
     const value: ToolGroupValue = {
+      ...(server != null && { serverName: server }),
       ...(groupInstructions && { instructions: groupInstructions }),
       tools: definitions.map(toSchema).sort(byName),
     };
@@ -285,15 +331,20 @@ export async function collectToolGroups({
       (key) => !groups.has(key),
     ),
   );
+  const rawServerSet = new Set(rawServers.values());
+  const hiddenRaw = new Set(hiddenRawIter);
+  const accessibleRaw = accessibleRawIter != null ? new Set(accessibleRawIter) : undefined;
   /** Raw names, as the registry keeps them, in the form the group keys use. */
   const hidden = toMcpGroupKeys(hiddenRaw);
   const accessible = accessibleRaw != null ? toMcpGroupKeys(accessibleRaw) : undefined;
   return {
     groups,
+    rawServers: rawServerSet,
     unavailable,
     hidden,
-    ...(accessible != null && { accessible }),
-    ...(deferredTools.size > 0 && { deferredTools }),
+    hiddenRaw,
+    ...(accessible != null && { accessible, accessibleRaw }),
+    ...(nonBindableTools.size > 0 && { nonBindableTools }),
   };
 }
 
@@ -466,7 +517,7 @@ export function planTools({
   const toolContext: Record<string, string> = {};
   for (const { key, value } of anchor) {
     const group = isToolGroupKey(key) ? readGroupValue(value) : undefined;
-    if (group == null || isInaccessibleMCPGroup(key, toolGroups)) {
+    if (group == null || isInaccessibleMCPGroup(key, toolGroups, group.serverName)) {
       continue;
     }
     if (group.instructions && isMcpKey(key)) {
@@ -481,23 +532,33 @@ export function planTools({
         : 'unavailable';
     for (const tool of group.tools) {
       const liveTool = liveByName.get(tool.name);
-      const loadedDeferred = liveTool == null ? loadedByName.get(tool.name) : undefined;
-      const isDeferredDirect =
-        loadedDeferred != null &&
-        loadedDeferred.defer_loading === true &&
-        (loadedDeferred.allowed_callers == null ||
-          loadedDeferred.allowed_callers.includes('direct'));
-      if (isDeferredDirect) {
+      const loadedNonBindable = liveTool == null ? loadedByName.get(tool.name) : undefined;
+      const allowsDirect =
+        loadedNonBindable != null &&
+        (loadedNonBindable.allowed_callers == null ||
+          loadedNonBindable.allowed_callers.includes('direct'));
+      if (loadedNonBindable != null && loadedNonBindable.defer_loading === true && allowsDirect) {
         bound.push({
-          ...loadedDeferred,
+          ...loadedNonBindable,
           name: tool.name,
           description: tool.description,
           parameters: tool.parameters,
           defer_loading: false,
         });
         registryEntries.push({
-          ...(registry?.get(tool.name) ?? loadedDeferred),
+          ...(registry?.get(tool.name) ?? loadedNonBindable),
           defer_loading: false,
+        });
+        continue;
+      }
+      if (loadedNonBindable != null && !allowsDirect) {
+        /** Programmatic-only tool: disable only the direct binding, keeping its registry entry active. */
+        bound.push({
+          ...loadedNonBindable,
+          name: tool.name,
+          description: tool.description,
+          parameters: tool.parameters,
+          disabled: { reason: 'unavailable' },
         });
         continue;
       }
@@ -611,11 +672,11 @@ export function findToolResets(
       continue;
     }
     anchored.add(key);
-    if (isInaccessibleMCPGroup(key, toolGroups)) {
+    if (isInaccessibleMCPGroup(key, toolGroups, group.serverName)) {
       reasons.add('mcp_hidden');
     }
     for (const tool of group.tools) {
-      if (toolGroups.deferredTools?.has(tool.name) === true) {
+      if (toolGroups.nonBindableTools?.has(tool.name) === true) {
         reasons.add('tools');
       }
       const liveTool = liveByName.get(tool.name);

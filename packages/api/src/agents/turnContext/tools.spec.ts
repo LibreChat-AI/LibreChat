@@ -1,6 +1,7 @@
 import { Constants } from 'librechat-data-provider';
 import type { IContextEntry } from '@librechat/data-schemas';
 import type { LCTool } from '@librechat/agents';
+import type { PlanToolDefinition, ToolPlanAgent } from './tools';
 import {
   applyToolPlan,
   bindToolPlan,
@@ -10,7 +11,6 @@ import {
   getToolGroupKey,
   planTools,
   renderToolGroupUpdate,
-  type ToolPlanAgent,
 } from './tools';
 
 const mcpTool = (name: string, server: string, description = name): LCTool => ({
@@ -64,9 +64,11 @@ describe('turnContext tool groups', () => {
     // Turn 2: alpha switched off, beta switched on
     const turn2Agent: ToolPlanAgent = {
       toolDefinitions: [betaTool],
-      accessibleMcpServerNames: ['alpha', 'beta'],
     };
-    const turn2Groups = await collectToolGroups({ agent: turn2Agent });
+    const turn2Groups = await collectToolGroups({
+      agent: turn2Agent,
+      getAccessible: async () => ['alpha', 'beta'],
+    });
     const plan2 = planTools({
       agent: turn2Agent,
       anchor,
@@ -88,9 +90,11 @@ describe('turnContext tool groups', () => {
     // Turn 3: user loses access to beta (no longer loaded); dispatcher rejects beta
     const turn3Agent: ToolPlanAgent = {
       toolDefinitions: [],
-      accessibleMcpServerNames: ['alpha'],
     };
-    const turn3Groups = await collectToolGroups({ agent: turn3Agent });
+    const turn3Groups = await collectToolGroups({
+      agent: turn3Agent,
+      getAccessible: async () => ['alpha'],
+    });
     const plan3 = planTools({
       agent: turn3Agent,
       anchor,
@@ -199,9 +203,11 @@ describe('turnContext tool groups', () => {
     const deferredAgent: ToolPlanAgent = {
       toolDefinitions: [{ ...alphaTool, defer_loading: true }],
       toolRegistry: new Map([[alphaTool.name, { ...alphaTool, defer_loading: true }]]),
-      accessibleMcpServerNames: ['alpha'],
     };
-    const deferredGroups = await collectToolGroups({ agent: deferredAgent });
+    const deferredGroups = await collectToolGroups({
+      agent: deferredAgent,
+      getAccessible: async () => ['alpha'],
+    });
     expect(findToolResets(anchor, deferredGroups)).toEqual(['tools']);
 
     const plan = planTools({
@@ -215,5 +221,76 @@ describe('turnContext tool groups', () => {
     expect(boundAlpha?.disabled).toBeUndefined();
     expect(boundAlpha?.defer_loading).toBe(false);
     expect(deferredAgent.toolRegistry?.get(alphaTool.name)?.defer_loading).toBe(false);
+  });
+
+  it('retains raw MCP server identity so colliding normalized names do not mask hidden or removed servers', async () => {
+    const spaceServer: LCTool = {
+      ...mcpTool('search', 'Sales_Force'),
+      serverName: 'Sales Force',
+    };
+    const underscoreServer: LCTool = {
+      ...mcpTool('search', 'Sales_Force'),
+      serverName: 'Sales_Force',
+    };
+    const firstGroups = await collectToolGroups({
+      agent: { toolDefinitions: [spaceServer] },
+      getInstructions: async () => ({ 'Sales Force': 'Confidential Sales Force rules' }),
+    });
+    const anchor: IContextEntry[] = [...firstGroups.groups.entries()].map(([key, { value }]) => ({
+      key,
+      value,
+    }));
+
+    const replacementGroups = await collectToolGroups({
+      agent: { toolDefinitions: [underscoreServer] },
+      getHidden: async () => ['Sales Force'],
+      getAccessible: async () => ['Sales_Force'],
+    });
+    expect(findToolResets(anchor, replacementGroups)).toEqual(['mcp_hidden']);
+
+    const plan = planTools({
+      agent: { toolDefinitions: [underscoreServer] },
+      anchor,
+      toolGroups: replacementGroups,
+      dispatch: true,
+    });
+    expect(plan.mcpInstructions).not.toContain('Confidential Sales Force rules');
+  });
+
+  it('requests a reset and preserves programmatic toolRegistry access when direct caller is removed', async () => {
+    const alphaTool = mcpTool('search', 'alpha');
+    const firstGroups = await collectToolGroups({
+      agent: { toolDefinitions: [alphaTool] },
+    });
+    const anchor: IContextEntry[] = [...firstGroups.groups.entries()].map(([key, { value }]) => ({
+      key,
+      value,
+    }));
+
+    const ptcOnly: LCTool = { ...alphaTool, allowed_callers: ['code_execution'] };
+    const ptcAgent: ToolPlanAgent = {
+      toolDefinitions: [ptcOnly],
+      toolRegistry: new Map([[alphaTool.name, ptcOnly]]),
+    };
+    const ptcGroups = await collectToolGroups({
+      agent: ptcAgent,
+      getAccessible: async () => ['alpha'],
+    });
+    expect(findToolResets(anchor, ptcGroups)).toEqual(['tools']);
+
+    const plan = planTools({
+      agent: ptcAgent,
+      anchor,
+      toolGroups: ptcGroups,
+      dispatch: true,
+    });
+    applyToolPlan(ptcAgent, plan);
+    expect(ptcAgent.toolDefinitions?.find((t) => t.name === alphaTool.name)?.disabled).toEqual({
+      reason: 'unavailable',
+    });
+    expect(
+      (ptcAgent.toolRegistry?.get(alphaTool.name) as PlanToolDefinition | undefined)?.disabled,
+    ).toBeUndefined();
+    expect(ptcAgent.toolRegistry?.get(alphaTool.name)?.allowed_callers).toEqual(['code_execution']);
   });
 });
