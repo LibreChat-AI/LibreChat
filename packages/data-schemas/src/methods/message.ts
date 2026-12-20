@@ -83,10 +83,15 @@ const MAX_SUBAGENT_CONTROL_MESSAGE_LENGTH = 4 * 1024;
 const MAX_SUBAGENT_CONTROL_RECEIPT_CAS_ATTEMPTS = 64;
 const HITL_MESSAGE_FILTER_FIELD_SET = new Set<string>(HITL_MESSAGE_FILTER_FIELDS);
 
+const CONTEXT_PRIVATE_FIELDS = ['contextUpdates', 'contextAnchor'] as const;
+
 /** Written only through `saveMessage` metadata and `setMessageContextAnchor`, never from input. */
 function stripContextFields(record: Record<string, unknown>): void {
-  delete record.contextUpdates;
-  delete record.contextAnchor;
+  for (const key of Object.keys(record)) {
+    if (CONTEXT_PRIVATE_FIELDS.some((field) => key === field || key.startsWith(`${field}.`))) {
+      delete record[key];
+    }
+  }
 }
 
 function normalizeUserSubmittedPaths(paths: unknown): string[] {

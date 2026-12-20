@@ -1228,6 +1228,37 @@ describe('Message Operations', () => {
         }
       });
 
+      it('ignores dotted paths under contextUpdates and contextAnchor on saves, updates and imports', async () => {
+        await saveMessage(
+          mockCtx,
+          { ...mockMessageData, isCreatedByUser: true },
+          { contextUpdates: updates },
+        );
+        await setMessageContextAnchor({ user: 'user123', messageId: 'msg123', anchor });
+
+        const dotted = {
+          'contextUpdates.0.value': 'forged',
+          'contextAnchor.0.value': 'forged',
+        };
+        await saveMessage(mockCtx, {
+          ...mockMessageData,
+          isCreatedByUser: true,
+          ...dotted,
+        } as never);
+        await updateMessage('user123', { messageId: 'msg123', ...dotted });
+        await bulkSaveMessages([
+          { ...mockMessageData, messageId: 'bulk-dotted', ...dotted } as never,
+        ]);
+
+        const stored = await readStored('msg123');
+        expect(stored?.contextUpdates).toEqual(updates);
+        expect(stored?.contextAnchor).toEqual(anchor);
+        const imported = await readStored('bulk-dotted');
+        expect(imported).toBeTruthy();
+        expect(imported).not.toHaveProperty('contextUpdates');
+        expect(imported).not.toHaveProperty('contextAnchor');
+      });
+
       it("stores a segment anchor once, on the owner's message only", async () => {
         await saveMessage(mockCtx, { ...mockMessageData, isCreatedByUser: false });
         await expect(
