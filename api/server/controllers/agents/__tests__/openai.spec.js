@@ -795,7 +795,7 @@ describe('OpenAIChatCompletionController', () => {
 
       expect(steps).toEqual(['balance', 'files', 'memories', 'stream', 'model']);
       expect(mockApplyContextToAgent).toHaveBeenCalledWith(
-        expect.objectContaining({ sharedRunContext: '' }),
+        expect.objectContaining({ runContext: { memory: '', agentFiles: undefined } }),
       );
       expect(res.status).not.toHaveBeenCalled();
     });
@@ -1323,7 +1323,9 @@ describe('OpenAIChatCompletionController', () => {
     expect(mockApplyContextToAgent).toHaveBeenCalledWith(
       expect.objectContaining({
         agent,
-        sharedRunContext: expect.stringContaining(memoryInstructions),
+        runContext: expect.objectContaining({
+          memory: expect.stringContaining(memoryInstructions),
+        }),
       }),
     );
     expect(require('~/models').getFormattedMemories).toHaveBeenCalledWith({
