@@ -20,6 +20,7 @@ import {
   PAUSE_PERSISTENCE_TIMEOUT_ERROR,
   PAUSE_PERSISTENCE_TIMEOUT_MS,
 } from '~/stream/interfaces/IJobStore';
+import { appendResolvedToolApprovals } from '~/agents/hitl/resume';
 import { generationWriteEpoch } from './internal/providerLease';
 
 export interface ApprovalLifecycleCallbacks {
@@ -394,11 +395,14 @@ export class ApprovalLifecycle {
    * A durable dispatcher may reconcile its own preselected provider identity after
    * a lost acknowledgement, but must still win that segment's provider-start CAS.
    * `expectedProviderExecutionId` fences the paused segment as well as the action/epoch.
+   * `toolDecisions` are added to the job's approval records in the same write.
    */
   async resolve(
     streamId: string,
     expectedActionId?: string,
-    resumePatch?: JobMetadataPatch,
+    resumePatch?: JobMetadataPatch & {
+      toolDecisions?: readonly Agents.ToolApprovalResolution[];
+    },
     expectedCreatedAt?: number,
     expectedProviderExecutionId?: string,
   ): Promise<boolean> {
@@ -471,9 +475,15 @@ export class ApprovalLifecycle {
         return false;
       if (!(await this.callbacks.revokePausedWrites?.(job, epoch))) return false;
     }
-    const { steerQuotesCapable, ...ownerPatch } = resumePatch ?? {};
+    const { steerQuotesCapable, toolDecisions, ...ownerPatch } = resumePatch ?? {};
+    const resolvedToolApprovals = appendResolvedToolApprovals(
+      job.resolvedToolApprovals,
+      job.pendingAction,
+      toolDecisions,
+    );
     const boundPatch = {
       ...ownerPatch,
+      ...(resolvedToolApprovals && { resolvedToolApprovals }),
       preResumeProvenance: {
         userSubmittedPaths: job.userSubmittedPaths ?? [],
         userSubmittedMessageFieldPaths: job.userSubmittedMessageFieldPaths ?? [],
