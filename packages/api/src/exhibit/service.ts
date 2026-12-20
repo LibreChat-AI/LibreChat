@@ -113,6 +113,7 @@ export interface ArtifactServiceDeps {
     | 'getArtifactAnswer'
     | 'getArtifactBlobs'
     | 'hasCreatedArtifact'
+    | 'findCreatedArtifact'
     | 'getArtifactAudience'
     | 'getArtifactLink'
     | 'findEntriesByResource'
@@ -483,15 +484,19 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     }
     const { user, config } = caller;
     const { artifact } = opened.value;
-    const version = await db.getArtifactVersion(artifact, number);
-    if (!version) {
-      return fail('version_not_found');
-    }
     const call =
       made ??
       (key === undefined
         ? undefined
         : { key: JSON.stringify(['copy', user.id, id, number, key]), origin: BY_PERSON });
+    const done = call?.key === undefined ? null : await db.findCreatedArtifact(user.id, call.key);
+    if (done) {
+      return reopen(caller, done);
+    }
+    const version = await db.getArtifactVersion(artifact, number);
+    if (!version) {
+      return fail('version_not_found');
+    }
     if (!(await hasRoom(caller, call?.key))) {
       return fail('artifact_limit');
     }
@@ -501,7 +506,6 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
     try {
       const { inline, stored } = await collect(version, config);
       assertArtifactAllowed(config.filters, { names: [name], texts, files: inline });
-      await assertArtifactSourcesAllowed(config.filters, stored);
       return await make(
         caller,
         {
@@ -511,15 +515,23 @@ export function createArtifactService(deps: ArtifactServiceDeps): ArtifactServic
           entry: version.entry,
           files: [...inline, ...stored],
           copiedFrom: { artifactId: id, number },
+          screen: () => assertArtifactSourcesAllowed(config.filters, stored),
         },
         call,
       );
     } catch (error) {
-      /** Its content goes at once when an artifact is deleted, also while it is copied. */
-      if (getContentFilterError(error) || (await db.getArtifact(id))) {
+      if (getContentFilterError(error)) {
         throw error;
       }
-      return fail('not_found');
+      /** The source can be deleted, or the version pruned, while its content is loaded. */
+      const source = await db.getArtifact(id);
+      if (!source) {
+        return fail('not_found');
+      }
+      if (!(await db.getArtifactVersion(source, number))) {
+        return fail('version_not_found');
+      }
+      throw error;
     }
   }
 

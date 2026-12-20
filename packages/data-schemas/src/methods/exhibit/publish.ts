@@ -100,6 +100,11 @@ export interface ExhibitPublishMethods {
   ) => Promise<ArtifactResult<ArtifactPublication>>;
   /** Whether this user's call has made an artifact before, finished or not. */
   hasCreatedArtifact: (author: string, callKey: string) => Promise<boolean>;
+  /**
+   * What this user's call has made, if it is finished. Then nothing that the call was made from
+   * is needed to answer it again. As after `createArtifact`, the caller grants ownership.
+   */
+  findCreatedArtifact: (author: string, callKey: string) => Promise<ArtifactPublication | null>;
   /** Hides an artifact and blocks every publish in progress. Content is removed separately. */
   tombstoneArtifact: (artifactId: string) => Promise<LeanArtifact | null>;
 }
@@ -153,18 +158,26 @@ export function createExhibitPublishMethods(
     }
     const queue = [...objects.values()];
     const lastStart = leaseUntil.getTime() - BLOB_LEASE_MS + WRITER_LIMIT_MS;
+    let hasFailed = false;
     const work = async (): Promise<void> => {
       for (let item = queue.shift(); item; item = queue.shift()) {
+        const content = await item.load();
+        /** Asked after the load, which can take as long as the storage likes. */
+        if (hasFailed) {
+          return;
+        }
         if (Date.now() > lastStart) {
           throw new Error('[exhibit] Publish took too long to complete safely');
         }
-        await item.object.write(await item.load());
+        await item.object.write(content);
       }
     };
     try {
       await Promise.all(Array.from({ length: Math.max(1, uploads) }, work));
-    } finally {
+    } catch (error) {
+      hasFailed = true;
       queue.length = 0;
+      throw error;
     }
     const ArtifactBlob: Model<IArtifactBlob> = mongoose.models.ArtifactBlob;
     const ready = await ArtifactBlob.updateMany(
@@ -557,6 +570,27 @@ export function createExhibitPublishMethods(
     return pending ?? Artifact.findOne(filter).lean<LeanArtifact>();
   }
 
+  async function findCreatedArtifact(
+    author: string,
+    callKey: string,
+  ): Promise<ArtifactPublication | null> {
+    const artifactId = idOfCall(callKey);
+    const artifact = await resume(
+      { artifactId, author, currentVersion: { $gt: 0 }, deletingAt: { $exists: false } },
+      new Date(Date.now() + PURGE_DELAY_MS),
+    );
+    if (!artifact) {
+      return null;
+    }
+    const version = await findCall(artifactId, callKey);
+    /** Later work can have pruned the version of this call. Then the live one answers it. */
+    const snapshot =
+      version && isVersionPublished(version, artifact)
+        ? { artifact, version }
+        : await reads.getArtifactSnapshot(artifactId);
+    return snapshot && { ...snapshot, replayed: true };
+  }
+
   async function createArtifact(
     input: CreateArtifactInput,
     limits: ArtifactLimits,
@@ -579,6 +613,7 @@ export function createExhibitPublishMethods(
     if (!manifest.ok) {
       return manifest;
     }
+    await input.screen?.();
 
     const Artifact: Model<IArtifact> = mongoose.models.Artifact;
     const artifactId = callKey === undefined ? `artifact_${nanoid()}` : idOfCall(callKey);
@@ -741,5 +776,11 @@ export function createExhibitPublishMethods(
     return (await findReplay(input.artifactId, input.callKey)) ?? result;
   }
 
-  return { createArtifact, publishArtifact, tombstoneArtifact, hasCreatedArtifact };
+  return {
+    createArtifact,
+    publishArtifact,
+    tombstoneArtifact,
+    hasCreatedArtifact,
+    findCreatedArtifact,
+  };
 }

@@ -338,6 +338,11 @@ export interface CreateArtifactInput {
   entry?: string;
   copiedFrom?: ArtifactSource;
   /**
+   * Looks at content that is still to be loaded. Runs once the input is known to fit the limits,
+   * before anything is written. What it throws ends the call.
+   */
+  screen?: () => Promise<void>;
+  /**
    * Names one call, for callers that may repeat it. A repetition has the same input and returns
    * what the first one made, or finishes it. The key decides the artifact's id.
    */

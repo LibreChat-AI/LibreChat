@@ -1016,15 +1016,58 @@ describe('copies', () => {
     expect(new Set([ids[0], ...others.map((r) => r.body.artifact.artifactId)]).size).toBe(3);
   });
 
+  it('gives the copy of a repeated request when its version is gone, but not without access', async () => {
+    const { owner, reader, url, artifact } = await shared();
+    const body = { version: 1, key: 'click' };
+    const first = await call(reader, 'post', `${url}/copy`, body);
+    settings = { maxVersions: 1 };
+    const files = [text('index.html', 'second')];
+    await call(owner, 'post', `${url}/versions`, { baseVersion: 1, files });
+    disk.getDownloadStream.mockClear();
+    const again = await call(reader, 'post', `${url}/copy`, body);
+    expect(again.status).toBe(first.status);
+    expect(again.body.artifact.artifactId).toBe(first.body.artifact.artifactId);
+    expect(disk.getDownloadStream).not.toHaveBeenCalled();
+    const other = await call(reader, 'post', `${url}/copy`, { ...body, key: 'other' });
+    expect(other.body).toEqual({ error: { code: 'version_not_found' } });
+
+    await db.revokePermission({
+      principalType: PrincipalType.USER,
+      principalId: reader,
+      resourceType: ResourceType.ARTIFACT,
+      resourceId: artifact._id,
+    });
+    expect((await call(reader, 'post', `${url}/copy`, body)).status).toBe(404);
+  });
+
+  it('says that the version is gone when it is pruned while it is copied', async () => {
+    const { owner, reader, url } = await shared();
+    settings = { maxVersions: 1 };
+    disk.getDownloadStream.mockImplementationOnce(async () => {
+      const files = [text('index.html', 'second')];
+      await call(owner, 'post', `${url}/versions`, { baseVersion: 1, files });
+      throw new Error('gone');
+    });
+    const gone = await call(reader, 'post', `${url}/copy`, { version: 1 });
+    expect([gone.status, gone.body]).toEqual([404, { error: { code: 'version_not_found' } }]);
+  });
+
   it('counts towards the limits of the person, before it loads anything', async () => {
     const { reader, url } = await shared();
     disk.getDownloadStream.mockClear();
+    /** Rules have to look at every file, and a copy that cannot be made is not worth that. */
+    filters = {
+      files: { pii: { customPatterns: [{ id: 'key', label: 'test key', regex: 'zebra-[0-9]+' }] } },
+    };
     settings = { maxPerUser: 0 };
     const full = await call(reader, 'post', `${url}/copy`, { version: 1 });
     expect([full.status, full.body]).toEqual([403, { error: { code: 'artifact_limit' } }]);
     settings = { fileSizeLimit: 1 / 64 };
     const large = await call(reader, 'post', `${url}/copy`, { version: 1 });
     expect([large.status, large.body.error.code]).toEqual([413, 'file_too_large']);
+    settings = { maxFiles: 2 };
+    const many = await call(reader, 'post', `${url}/copy`, { version: 1 });
+    expect(many.body.error.code).toBe('too_many_files');
     expect(disk.getDownloadStream).not.toHaveBeenCalled();
     expect(await db.countArtifacts(reader)).toBe(0);
   });
