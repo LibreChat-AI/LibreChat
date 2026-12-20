@@ -296,14 +296,25 @@ describe('buildHITLRunWiring host-hook failures', () => {
     await new Promise((resolve) => setTimeout(resolve, 10));
   });
 
-  test('a hook returning a non-object payload fails closed to ask', async () => {
+  test('a hook returning a non-object or invalid decision payload fails closed to ask', async () => {
     const wiring = buildHITLRunWiring(
       { enabled: true },
       {},
       [],
-      [{ hook: (() => undefined) as never }],
-    );
+      [
+        { hook: (() => undefined) as never },
+        { hook: (async () => ({ decision: 'approve' })) as never },
+      ],
+    )!;
     expect(await run(wiring)).toEqual({
+      decision: 'ask',
+      reason: HOOK_FAILURE_REASON,
+    });
+    expect(
+      await wiring.hooks
+        .getMatchers('PreToolUse')[2]
+        .hooks[0]({ toolName: 'write_file' } as never, new AbortController().signal),
+    ).toEqual({
       decision: 'ask',
       reason: HOOK_FAILURE_REASON,
     });

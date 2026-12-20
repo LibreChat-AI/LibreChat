@@ -1,4 +1,5 @@
 import { logger } from '@librechat/data-schemas';
+import { HOOK_FAILURE_APPROVAL_REASON } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { HookCallback } from '@librechat/agents';
 
@@ -71,8 +72,10 @@ export const DEFAULT_HOOK_TIMEOUT_MS = 30_000;
  */
 export const HOOK_TIMEOUT_GRACE_MS = 5_000;
 
-/** User-visible reason for any hook that could not produce a decision; never carries error text. */
-export const HOOK_FAILURE_REASON = 'Approval policy hook failed; manual approval is required';
+/** Stable reason code for any hook that could not produce a decision; never carries error text. */
+export const HOOK_FAILURE_REASON: string = HOOK_FAILURE_APPROVAL_REASON;
+
+const VALID_TOOL_DECISIONS = new Set<string>(['allow', 'ask', 'deny']);
 
 /** Normalize an optional hook timeout to a positive finite millisecond ceiling. */
 export function resolveHookTimeoutMs(timeoutMs?: number): number {
@@ -116,7 +119,14 @@ export function guardToolApprovalHook(
       });
       hookPromise = Promise.resolve().then(() => hook(input, hookSignal));
       const result = await Promise.race([hookPromise, timeout]);
-      if (result == null || typeof result !== 'object') {
+      if (
+        result == null ||
+        typeof result !== 'object' ||
+        Array.isArray(result) ||
+        ('decision' in result &&
+          result.decision !== undefined &&
+          (typeof result.decision !== 'string' || !VALID_TOOL_DECISIONS.has(result.decision)))
+      ) {
         logger.error(
           `[toolApprovalHooks] Hook returned invalid decision payload for tool "${input.toolName}"; requiring approval`,
         );
