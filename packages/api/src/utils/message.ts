@@ -179,14 +179,22 @@ export function sanitizeMessageForTransmit<T extends Partial<TMessage>>(
 }
 
 /**
- * Provider output items the agents SDK reports for a finished tool round
- * (`tool_call.providerItems`: OpenAI Responses ids, status and encrypted reasoning) so the
- * next turn replays the round as it was sent. They live in the run's content while it is
- * live; `saveMessage` moves them into a field of their own, so a stored message never
- * carries them in `content`. They are server state: never sent to a client, never accepted
- * from one.
+ * Provider output items the agents SDK reports for a finished response, so the next turn
+ * replays it as it was sent: `tool_call.providerItems` (OpenAI Responses ids, status and
+ * encrypted reasoning of a tool round) and `think.provider_replay` (signed Anthropic / Bedrock
+ * reasoning blocks). They live in the run's content while it is live; `saveMessage` moves them
+ * into a field of their own, so a stored message never carries them in `content`. They are
+ * server state: never sent to a client, never accepted from one.
  */
 const PROVIDER_ITEMS_FIELD = 'providerItems';
+export const THINK_REPLAY_FIELD = 'provider_replay';
+
+export type ReplayCarrierPart = {
+  type?: string;
+  think?: unknown;
+  tool_call?: Record<string, unknown>;
+  [THINK_REPLAY_FIELD]?: unknown;
+} | null;
 
 /**
  * Message content without provider output items. Returns the same array when
@@ -197,7 +205,13 @@ export function stripProviderItems<T>(content: T): T {
     return content;
   }
   let stripped: unknown[] | undefined;
-  content.forEach((part: { tool_call?: Record<string, unknown> } | null, index) => {
+  content.forEach((part: ReplayCarrierPart, index) => {
+    if (part?.type === 'think' && THINK_REPLAY_FIELD in part) {
+      const { [THINK_REPLAY_FIELD]: _replay, ...rest } = part;
+      stripped ??= [...content];
+      stripped[index] = rest;
+      return;
+    }
     if (part?.tool_call == null || !(PROVIDER_ITEMS_FIELD in part.tool_call)) {
       return;
     }
@@ -206,6 +220,17 @@ export function stripProviderItems<T>(content: T): T {
     stripped[index] = { ...part, tool_call: toolCall };
   });
   return (stripped ?? content) as T;
+}
+
+/**
+ * A reasoning delta without the signed blocks of the reasoning parts it carries, for the
+ * client stream. The same object when it carries none.
+ */
+export function omitReasoningReplayFromDelta<T>(data: T): T {
+  const delta = (data as { delta?: { content?: unknown } } | null)?.delta;
+  const parts = delta?.content;
+  const stripped = stripProviderItems(parts);
+  return stripped === parts ? data : ({ ...data, delta: { ...delta, content: stripped } } as T);
 }
 
 type ContentCarrier = { content?: unknown; aggregatedContent?: unknown };

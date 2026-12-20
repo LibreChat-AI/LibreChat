@@ -1557,7 +1557,7 @@ export function createMessageMethods(
         if (params.isCreatedByUser !== true) {
           /** Set per key: a resumed turn's content rebuilt from the stream log no longer carries
            *  the items its paused save stored. */
-          for (const [key, items] of Object.entries(split.providerItems)) {
+          for (const [key, items] of Object.entries(split.providerItems ?? {})) {
             update[`providerItems.${key}`] = items;
           }
         }
