@@ -2,6 +2,7 @@ import { logger } from '@librechat/data-schemas';
 import { HOOK_FAILURE_APPROVAL_REASON } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { HookCallback } from '@librechat/agents';
+import { getSafeErrorMetadata } from '~/utils/errors';
 
 /**
  * Per-run context handed to a {@link ToolApprovalHookFactory} when a run is built. It carries
@@ -138,13 +139,13 @@ export function guardToolApprovalHook(
         hookPromise.catch((lateErr) => {
           logger.error(
             `[toolApprovalHooks] Timed-out hook later rejected for tool "${input.toolName}"`,
-            lateErr,
+            getSafeErrorMetadata(lateErr),
           );
         });
       }
       logger.error(
         `[toolApprovalHooks] Hook failed for tool "${input.toolName}"; requiring approval`,
-        err,
+        { ...getSafeErrorMetadata(err), timedOut },
       );
       return failClosedHook(input, signal);
     } finally {
@@ -223,7 +224,10 @@ export function buildToolApprovalHooks(
         built.push({ hook, matcher, timeoutMs });
       }
     } catch (err) {
-      logger.error('[toolApprovalHooks] Hook factory threw; requiring approval for its tools', err);
+      logger.error(
+        '[toolApprovalHooks] Hook factory threw; requiring approval for its tools',
+        getSafeErrorMetadata(err),
+      );
       built.push({ hook: failClosedHook, matcher, timeoutMs });
     }
   }

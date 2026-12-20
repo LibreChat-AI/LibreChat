@@ -263,6 +263,9 @@ describe('buildHITLRunWiring host-hook failures', () => {
     expect(result.decision).toBe('ask');
     expect(result.reason).toBe(HOOK_FAILURE_REASON);
     expect(result.hasHookFailures).toBeUndefined();
+    expect(JSON.stringify((logger.error as jest.Mock).mock.calls)).not.toContain(
+      'classifier secret down',
+    );
   });
 
   test('a hook past its timeoutMs aborts, asks, and suppresses late rejections', async () => {
@@ -292,8 +295,11 @@ describe('buildHITLRunWiring host-hook failures', () => {
     expect(result.decision).toBe('ask');
     expect(result.reason).toBe(HOOK_FAILURE_REASON);
     expect(seenSignal?.aborted).toBe(true);
-    rejectLate?.(new Error('late socket close'));
+    rejectLate?.(new Error('late secret payload'));
     await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(JSON.stringify((logger.error as jest.Mock).mock.calls)).not.toContain(
+      'late secret payload',
+    );
   });
 
   test('a hook returning a non-object or invalid decision payload fails closed to ask', async () => {

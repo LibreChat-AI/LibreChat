@@ -5,6 +5,7 @@ import { logger } from '@librechat/data-schemas';
 import type { TToolApprovalHookConfig } from 'librechat-data-provider';
 import type { ToolApprovalHookFactory } from './hooks';
 import { registerToolApprovalHook, failClosedHook } from './hooks';
+import { getSafeErrorMetadata } from '~/utils/errors';
 
 /**
  * The default-export contract a tool-approval hook MODULE must satisfy: a builder that takes
@@ -93,10 +94,21 @@ export async function loadToolApprovalHooks(
         throw new Error(`[toolApprovalHooks] ${message}`, { cause: err });
       }
       if (policy === 'skip') {
-        logger.error(`[toolApprovalHooks] ${message}; skipping`, err);
+        if (err !== undefined) {
+          logger.error(`[toolApprovalHooks] ${message}; skipping`, getSafeErrorMetadata(err));
+        } else {
+          logger.error(`[toolApprovalHooks] ${message}; skipping`);
+        }
         return;
       }
-      logger.error(`[toolApprovalHooks] ${message}; requiring approval for its tools`, err);
+      if (err !== undefined) {
+        logger.error(
+          `[toolApprovalHooks] ${message}; requiring approval for its tools`,
+          getSafeErrorMetadata(err),
+        );
+      } else {
+        logger.error(`[toolApprovalHooks] ${message}; requiring approval for its tools`);
+      }
       loadedUnregisters.push(
         registerToolApprovalHook(() => failClosedHook, {
           matcher,

@@ -17,6 +17,7 @@ import {
 } from './hooks';
 import { isHITLEnabled, keepOnlyDenials, mapToolApprovalPolicy } from './policy';
 import { SEND_MESSAGE, START_SESSION } from '../sessions/contract';
+import { getSafeErrorMetadata } from '~/utils/errors';
 import { EDIT_FILE_TOOL_NAME } from '../tools';
 import { normalizeEditArgs } from '../edits';
 
@@ -159,7 +160,7 @@ export function buildHITLRunWiring(
     } catch (regexErr) {
       logger.error(
         `[toolApprovalHooks] Invalid matcher regex ${JSON.stringify(matcher)}; requiring approval for all tools`,
-        regexErr,
+        getSafeErrorMetadata(regexErr),
       );
       regex = null;
     }
