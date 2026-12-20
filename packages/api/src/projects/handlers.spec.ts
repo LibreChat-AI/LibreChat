@@ -50,6 +50,7 @@ function setup(overrides: Partial<Parameters<typeof createProjectHandlers>[0]> =
     addChatProjectFile: jest.fn(),
     removeChatProjectFile: jest.fn(),
     releaseChatProject: jest.fn().mockResolvedValue(0),
+    releaseLostChats: jest.fn().mockResolvedValue(0),
     listSharedChatProjects: jest.fn().mockResolvedValue([]),
     getUserNames: jest.fn().mockResolvedValue(new Map()),
     getProjectFiles: jest.fn().mockResolvedValue([]),
@@ -639,6 +640,23 @@ describe('ChatProject handlers', () => {
         expect.objectContaining({ id: 'owner', tenantId: 'tenant-a' }),
         { search: 'plan', limit: 7 },
       );
+    });
+
+    it('then lets go of chats in projects the person lost', async () => {
+      const releaseLostChats = jest.fn().mockRejectedValueOnce(new Error('down'));
+      const { handlers } = setup({ ...lists(), releaseLostChats });
+      const { res, result } = response();
+      releaseLostChats.mockImplementationOnce(async () => {
+        expect(result.body).toBeDefined();
+        return 1;
+      });
+      await handlers.listProjects(request(), res);
+      expect(result.statusCode).toBe(200);
+      await handlers.listProjects(request({ query: { cursor: 'more' } }), res);
+      await handlers.listProjects(request({ query: { search: 'plan' } }), res);
+      expect(releaseLostChats.mock.calls).toEqual([['owner', ['own', projectId]]]);
+      await handlers.listProjects(request(), res);
+      expect(releaseLostChats).toHaveBeenCalledTimes(2);
     });
 
     it('brings them once', async () => {

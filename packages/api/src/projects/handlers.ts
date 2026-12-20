@@ -98,6 +98,7 @@ type ProjectHandlerDependencies = Pick<
   | 'addChatProjectFile'
   | 'removeChatProjectFile'
   | 'releaseChatProject'
+  | 'releaseLostChats'
 > &
   Pick<ChatProjectAccessMethods, 'listSharedChatProjects'> &
   ProjectAccessDeps & {
@@ -301,8 +302,20 @@ export function createProjectHandlers(deps: ProjectHandlerDependencies): {
     return projects.map((project) => ({ ...project, owner: names.get(project.user) ?? '' }));
   }
 
+  /**
+   * Access can end without a request that moves the chats out, and a chat in a project its author
+   * cannot open is missing from their chat list. Runs after the answer, so nobody waits for it.
+   */
+  function releaseLost(req: ProjectRequest, projects: ReadonlyArray<{ _id?: unknown }>): void {
+    const open = projects.map(({ _id }) => String(_id));
+    void deps.releaseLostChats(getUserId(req), open).catch((error) => {
+      logger.warn('[projects] Chats stay in lost projects', getSafeErrorMetadata(error));
+    });
+  }
+
   async function listProjects(req: ProjectRequest, res: Response): Promise<Response> {
     const cursor = queryString(req.query.cursor);
+    const search = queryString(req.query.search);
     try {
       const [result, shared] = await Promise.all([
         deps.listChatProjects(getUserId(req), {
@@ -310,11 +323,15 @@ export function createProjectHandlers(deps: ProjectHandlerDependencies): {
           limit: normalizeLimit(req.query.limit),
           sortBy: normalizeSortBy(req.query.sortBy),
           sortDirection: normalizeSortDirection(req.query.sortDirection),
-          search: queryString(req.query.search),
+          search,
         }),
         cursor ? undefined : listShared(req),
       ]);
-      return res.status(200).json(shared ? { ...result, shared } : result);
+      res.status(200).json(shared ? { ...result, shared } : result);
+      if (shared && !search) {
+        releaseLost(req, [...result.projects, ...shared]);
+      }
+      return res;
     } catch (error) {
       logger.error('[projects] Error listing projects', error);
       return res.status(500).json({ error: 'Error listing projects' });

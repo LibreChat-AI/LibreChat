@@ -53,6 +53,7 @@ jest.mock('~/models', () => ({
   addChatProjectFile: jest.fn(),
   removeChatProjectFile: jest.fn(),
   releaseChatProject: jest.fn(),
+  releaseLostChats: jest.fn(),
   listSharedChatProjects: jest.fn(),
   getUserNames: jest.fn(),
   getProjectFiles: jest.fn(),

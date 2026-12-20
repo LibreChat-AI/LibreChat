@@ -22,6 +22,7 @@ const handlers = createProjectHandlers({
   recordAuditEntry: db.recordAuditEntry,
   getUserNames: db.getUserNames,
   releaseChatProject: db.releaseChatProject,
+  releaseLostChats: db.releaseLostChats,
   listSharedChatProjects: db.listSharedChatProjects,
   updateChatProject: db.updateChatProject,
   deleteChatProject: db.deleteChatProject,
