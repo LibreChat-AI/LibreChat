@@ -1,7 +1,7 @@
 import bcrypt from 'bcryptjs';
 import { expect, test } from '@playwright/test';
 import type { Page } from '@playwright/test';
-import { randomInt, randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { withMongo, deleteUserByEmail } from '../db';
 
 /**
@@ -85,9 +85,9 @@ test.describe('email verification link', () => {
 
     await page.goto(verifyLink(seeded), { timeout: 15000 });
 
-    await expect(page.getByRole('heading', { name: 'Verify your email address' })).toBeVisible();
+    await expect(page.getByRole('heading', { name: 'Confirm your email' })).toBeVisible();
     await expect(page.getByText(seeded.email)).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Verify email' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Confirm email' })).toBeVisible();
     /** Give a would-be auto-submit time to fire before asserting it did not. */
     await page.waitForLoadState('networkidle', { timeout: 5000 }).catch(() => undefined);
     expect(posts).toHaveLength(0);
@@ -105,20 +105,16 @@ test.describe('email verification link', () => {
     const scanner = await browser.newContext();
     const scannerPage = await scanner.newPage();
     await scannerPage.goto(verifyLink(seeded), { timeout: 15000 });
-    await expect(scannerPage.getByRole('button', { name: 'Verify email' })).toBeVisible();
+    await expect(scannerPage.getByRole('button', { name: 'Confirm email' })).toBeVisible();
     await scanner.close();
 
-    /** The harness trusts one proxy; give each run its own budget on the 2-per-window submission limiter. */
-    await page.setExtraHTTPHeaders({
-      'X-Forwarded-For': `127.${randomInt(1, 255)}.${randomInt(1, 255)}.${randomInt(1, 255)}`,
-    });
     const posts = countPosts(page, '/api/user/verify');
     await page.goto(verifyLink(seeded), { timeout: 15000 });
-    const button = page.getByRole('button', { name: 'Verify email' });
+    const button = page.getByRole('button', { name: 'Confirm email' });
     await button.focus();
     await page.keyboard.press('Enter');
 
-    await expect(page.getByRole('heading', { name: /Email verified successfully/ })).toBeVisible({
+    await expect(page.getByRole('heading', { name: 'Email verified' })).toBeVisible({
       timeout: 15000,
     });
     expect(posts).toHaveLength(1);
@@ -136,7 +132,7 @@ test.describe('email verification link', () => {
       page.getByRole('heading', { name: /Verification failed, token missing/ }),
     ).toBeVisible();
     await expect(page.getByRole('button', { name: 'Resend email' })).toBeVisible();
-    await expect(page.getByRole('button', { name: 'Verify email' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Confirm email' })).toHaveCount(0);
     expect(posts).toHaveLength(0);
   });
 

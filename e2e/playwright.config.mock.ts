@@ -189,9 +189,11 @@ const vanillaOverrides = {
   ALLOW_PASSWORD_RESET: 'true',
   PASSKEY_RP_ID: 'localhost',
   PASSKEY_ORIGINS: passkeyOrigin,
-  /** Every project reruns the reset and passkey sign-in scenarios from one IP, and each
-   *  login page load spends a passkey request on autofill; the defaults allow 2 and 20. */
+  /** Every project reruns the reset, verification and passkey sign-in scenarios from one IP,
+   *  and each login page load spends a passkey request on autofill; the defaults allow 2, 2
+   *  and 20. */
   RESET_PASSWORD_MAX: '100',
+  VERIFY_EMAIL_SUBMISSION_MAX: '100',
   PASSKEY_MAX: '500',
   OPENAI_API_KEY: 'user_provided',
   OPENID_CLIENT_ID: '',

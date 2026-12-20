@@ -242,6 +242,10 @@ test.describe('auth layout, validation, and floating-label stability', () => {
     const regSubmit = page.getByRole('button', { name: /submit registration/i });
     await expect(regSubmit).toBeVisible({ timeout: 15000 });
     const regSubmitBox0 = await regSubmit.boundingBox();
+    const regHeading = page.getByRole('heading', { level: 1 });
+    const regName = page.getByRole('textbox', { name: /full name/i });
+    const regHeadingBox0 = await regHeading.boundingBox();
+    const regNameBox0 = await regName.boundingBox();
 
     await page.getByRole('textbox', { name: /full name/i }).fill('J');
     await page.getByRole('textbox', { name: /username/i }).fill('j');
@@ -264,9 +268,17 @@ test.describe('auth layout, validation, and floating-label stability', () => {
     await regSubmit.click();
 
     await expect(page.getByTestId('registration-error')).toBeVisible({ timeout: 15000 });
+    const regHeadingAfterServerErr = await regHeading.boundingBox();
+    const regNameAfterServerErr = await regName.boundingBox();
     const regSubmitAfterServerErr = await regSubmit.boundingBox();
     expect(
-      Math.abs((regSubmitAfterServerErr?.y ?? 0) - (regSubmitBox0?.y ?? 0)),
+      Math.abs((regHeadingAfterServerErr?.y ?? 0) - (regHeadingBox0?.y ?? 0)),
+    ).toBeLessThanOrEqual(1);
+    /** The error opens above the sign-up options, so the form moves down as one block. */
+    const regShift = (regNameAfterServerErr?.y ?? 0) - (regNameBox0?.y ?? 0);
+    expect(regShift).toBeGreaterThan(0);
+    expect(
+      Math.abs((regSubmitAfterServerErr?.y ?? 0) - (regSubmitBox0?.y ?? 0) - regShift),
     ).toBeLessThanOrEqual(1);
   });
 
@@ -277,7 +289,7 @@ test.describe('auth layout, validation, and floating-label stability', () => {
     await serveDelayedConfig(page, 0);
 
     await page.goto(`/verify?email=${encodeURIComponent(LONG_EMAIL)}&token=synthetic-token`);
-    const confirmButton = page.getByRole('button', { name: /verify email/i });
+    const confirmButton = page.getByRole('button', { name: /confirm email/i });
     await expect(confirmButton).toBeVisible({ timeout: 15000 });
 
     const verifyOverflow = await page.evaluate(() => {

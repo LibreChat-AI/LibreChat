@@ -7,7 +7,6 @@ import AuthStatus, { AuthHeadContext, AuthTitle } from './Status';
 import { ErrorMessage } from '~/components/Auth/ErrorMessage';
 import { hasPublishedPolicies } from '~/utils/policies';
 import { TranslationKeys, useLocalize } from '~/hooks';
-import { withBasePath } from '~/utils/redirect';
 import Logo from '~/components/Brand/Logo';
 import LegalConsent from './LegalConsent';
 import { Banner } from '../Banners';
@@ -113,20 +112,7 @@ function AuthLayout({
     setMeasured(isSettled && height > 0 ? height / rem : null);
   }, [pathname, isSettled, headHidden]);
   const renderRouteError = () => {
-    if (error === 'com_auth_error_invalid_reset_token') {
-      return (
-        <ErrorMessage className="mt-4">
-          {localize('com_auth_error_invalid_reset_token')}{' '}
-          <a
-            className="text-accent-primary font-semibold hover:underline"
-            href={withBasePath('/forgot-password')}
-          >
-            {localize('com_auth_click_here')}
-          </a>{' '}
-          {localize('com_auth_to_try_again')}
-        </ErrorMessage>
-      );
-    } else if (error != null && error) {
+    if (error != null && error) {
       return <ErrorMessage className="mt-4">{localize(error)}</ErrorMessage>;
     }
     return null;

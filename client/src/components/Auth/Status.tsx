@@ -32,6 +32,18 @@ export function StatusMark({
   );
 }
 
+/** A text link of the auth screens, such as "Back to sign in". */
+export function AuthLink({ href, children }: { href: string; children: ReactNode }) {
+  return (
+    <a
+      href={href}
+      className="text-accent-primary hover:text-accent-primary-hover text-sm font-medium underline decoration-transparent underline-offset-2 transition-colors hover:decoration-current focus-visible:decoration-current"
+    >
+      {children}
+    </a>
+  );
+}
+
 /** Holds the place of a screen's fields and buttons while the config they depend on loads. */
 export function AuthSkeleton({ rows = 4 }: { rows?: number }) {
   return (
@@ -75,6 +87,9 @@ export function AuthTitle({
   );
 }
 
+/** Moves focus to a title as it mounts; module-level so its identity never changes. */
+const focusOnMount = (node: HTMLHeadingElement | null) => node?.focus();
+
 /**
  * A screen that reports where the user stands (a link sent, a password updated, a link expired)
  * rather than asking for input: a mark, a title, at most one line of description, and its
@@ -88,6 +103,7 @@ export default function AuthStatus({
   title,
   description,
   live,
+  announce = false,
   titleRef,
   children,
 }: {
@@ -100,6 +116,9 @@ export default function AuthStatus({
   title: ReactNode;
   description?: ReactNode;
   live?: boolean;
+  /** Replaces a form the user just submitted: the title takes focus and is read out, since the
+   *  control that had focus left with the form. */
+  announce?: boolean;
   titleRef?: Ref<HTMLHeadingElement>;
   children?: ReactNode;
 }) {
@@ -121,7 +140,12 @@ export default function AuthStatus({
             {mark}
           </StatusMark>
         )}
-        <AuthTitle title={title} description={description} live={live} titleRef={titleRef} />
+        <AuthTitle
+          title={title}
+          description={description}
+          live={live || announce}
+          titleRef={titleRef ?? (announce ? focusOnMount : undefined)}
+        />
       </div>
       {children != null && (
         <div className="flex w-full flex-col items-center gap-2.5">{children}</div>
