@@ -71,6 +71,8 @@ export interface Setup {
    * `UNWANTED` may not reach a model.
    */
   filtered?: boolean;
+  /** Decisions on tool calls are recorded in the audit log. */
+  audited?: boolean;
   /** Another checkout whose build this server runs, such as the one before a change. */
   root?: string;
   /** Agents may run code, in a stand-in for the code service (`code.mts`). */
