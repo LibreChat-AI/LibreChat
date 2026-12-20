@@ -10,9 +10,11 @@ import { directive } from 'micromark-extension-directive';
 import { directiveFromMarkdown } from 'mdast-util-directive';
 import {
   artifactDirective,
+  countBreaks,
   remarkApproxTilde,
   remarkResources,
   singleDollarMath,
+  trimBreakWhitespace,
 } from '@librechat/chat';
 import type {
   AlignType,
@@ -217,7 +219,13 @@ const image = (url: string, alt: string): string => {
  * serialized.
  */
 function collectContext(nodes: readonly SerializableNode[], context: SerializeContext): void {
-  for (const node of nodes) {
+  for (let i = 0; i < nodes.length; i++) {
+    const node = nodes[i];
+    // Both neighbors must be normalized before the first one is serialized.
+    if (node.type === 'html' && countBreaks(node.value)) {
+      trimBreakWhitespace(nodes[i - 1], nodes[i + 1]);
+      continue;
+    }
     if (node.type === 'definition') {
       /** CommonMark gives precedence to the first definition of a label. */
       if (!context.definitions.has(node.identifier)) {
@@ -283,16 +291,15 @@ function serializeTable(node: Table, context: SerializeContext): string {
   return `<table style="${STYLES.table}">${head}${body && `<tbody>${body}</tbody>`}</table>`;
 }
 
-/**
- * Raw HTML is emitted as text because the message renderer does not enable
- * `rehype-raw` either: what the user sees is the literal markup, and the
- * clipboard copy must not smuggle live markup into the paste target.
- */
+// Only bare breaks become fixed HTML. Escape every other raw tag, including breaks with attributes.
 function serializeNode(node: SerializableNode, context: SerializeContext): string {
   switch (node.type) {
     case 'text':
-    case 'html':
       return escapeText(node.value);
+    case 'html': {
+      const count = countBreaks(node.value);
+      return count ? '<br />'.repeat(count) : escapeText(node.value);
+    }
     case 'paragraph':
       return `<p>${serializeChildren(node.children, context)}</p>`;
     case 'heading':

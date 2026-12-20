@@ -5,9 +5,9 @@ import { isSkippedElement } from './prose';
 const BREAK = /^<br[ \t]*\/?>$/i;
 
 /** Markdown groups consecutive standalone HTML lines into one raw node. Leave mixed blocks alone. */
-function countBreaks(value: string): number {
-  if (BREAK.test(value)) {
-    return 1;
+export function countBreaks(value: string): number {
+  if (!value.includes('\n')) {
+    return BREAK.test(value.trim()) ? 1 : 0;
   }
   let count = 0;
   for (const line of value.split(/\r?\n/)) {
@@ -21,6 +21,18 @@ function countBreaks(value: string): number {
     count++;
   }
   return count;
+}
+
+type Neighbor = { type: string; value?: string };
+
+/** Normalize adjacent soft lines before rendering or copying a bare break in pre-wrapped prose. */
+export function trimBreakWhitespace(previous?: Neighbor, next?: Neighbor): void {
+  if (previous?.type === 'text' && previous.value?.endsWith('\n')) {
+    previous.value = previous.value.replace(/(^|[^\r\n \t])[ \t]*\r?\n$/, '$1');
+  }
+  if (next?.type === 'text' && next.value) {
+    next.value = next.value.replace(/^[ \t]*(?:\r?\n)?/, '');
+  }
 }
 
 function convert(parent: Root | Element): void {
@@ -38,17 +50,9 @@ function convert(parent: Root | Element): void {
     }
 
     result ??= children.slice(0, i);
-    // Chat preserves soft newlines, so a break on a line of its own would render three times.
-    const previous = result[result.length - 1];
-    if (previous?.type === 'text' && previous.value.endsWith('\n')) {
-      previous.value = previous.value.replace(/(^|[^\r\n \t])[ \t]*\r?\n$/, '$1');
-    }
+    trimBreakWhitespace(children[i - 1], children[i + 1]);
     for (let n = 0; n < count; n++) {
       result.push({ type: 'element', tagName: 'br', properties: {}, children: [] });
-    }
-    const next = children[i + 1];
-    if (next?.type === 'text') {
-      next.value = next.value.replace(/^[ \t]*\r?\n/, '');
     }
   }
   if (result) {

@@ -1,11 +1,12 @@
 import React, { useCallback } from 'react';
 import ReactMarkdown from 'react-markdown';
+import type { PluggableList } from 'unified';
+import { MESSAGE_HIGHLIGHT, getLoadedRehypeModules } from '../../react/parts/rehype';
 import { markdownElements, markdownPreviewElements } from './elements';
-import { getLoadedRehypeModules } from '../../react/parts/rehype';
 import { CodeBlockProvider } from '../../react/parts/codeIndex';
 import { useMessagePartsHost } from '../../react/host';
-import { BASE_REMARK, rehypeList } from './plugins';
 import { sandboxUrlTransform } from './url';
+import { BASE_REMARK } from './plugins';
 
 interface BoundaryState {
   hasError: boolean;
@@ -49,9 +50,12 @@ class Boundary extends React.Component<BoundaryProps, BoundaryState> {
     }
     const { content, codeExecution = true } = this.props;
 
-    /* Keep math disabled during recovery and use highlighting only if it already loaded. */
-    const rehypeHighlight = getLoadedRehypeModules()?.rehypeHighlight;
-    const rehypePlugins = rehypeList(rehypeHighlight ? { rehypeHighlight } : null);
+    /* A class component cannot wait on the loader; highlight only if it already arrived. Both
+       plugins are typed against an older `unified`, hence the cast. */
+    const loaded = getLoadedRehypeModules();
+    const rehypePlugins = (loaded?.rehypeHighlight
+      ? [[loaded.rehypeHighlight, MESSAGE_HIGHLIGHT]]
+      : []) as unknown as PluggableList;
 
     /* The recovery path is exactly where a generated reference must still resolve, so it keeps
        the package's `img`: the default one would send `![chart](chart.png)` to a page-relative
