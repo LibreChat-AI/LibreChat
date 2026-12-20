@@ -49,6 +49,9 @@ function setup(overrides: Partial<Parameters<typeof createProjectHandlers>[0]> =
     assignConversationToProject: jest.fn(),
     addChatProjectFile: jest.fn(),
     removeChatProjectFile: jest.fn(),
+    releaseChatProject: jest.fn().mockResolvedValue(0),
+    listSharedChatProjects: jest.fn().mockResolvedValue([]),
+    getUserNames: jest.fn().mockResolvedValue(new Map()),
     getProjectFiles: jest.fn().mockResolvedValue([]),
     serveFile: jest.fn(),
     getAvailableProjectFiles: jest.fn().mockResolvedValue({ files: [], nextCursor: null }),
@@ -245,7 +248,7 @@ describe('ChatProject handlers', () => {
     expect(deps.updateChatProject).toHaveBeenCalledWith(
       'owner',
       projectId,
-      { name: 'Renamed', contextRevision: 3 },
+      { name: 'Renamed', contextRevision: 3, editor: 'owner' },
       undefined,
     );
     expect(result.statusCode).toBe(409);
@@ -261,7 +264,7 @@ describe('ChatProject handlers', () => {
     const ok = response();
     await handlers.updateProject(request({ params: { projectId }, body: { name: 'A' } }), ok.res);
     expect(ok.result.statusCode).toBe(200);
-    expect(updateChatProject.mock.calls[0][2]).toEqual({ name: 'A' });
+    expect(updateChatProject.mock.calls[0][2]).toEqual({ name: 'A', editor: 'owner' });
 
     const bad = response();
     await handlers.updateProject(
@@ -322,7 +325,7 @@ describe('ChatProject handlers', () => {
       res,
     );
     expect(result.statusCode).toBe(200);
-    expect(result.body).toEqual(project);
+    expect(result.body).toEqual({ ...project, permissions: 15 });
   });
 
   it('surfaces atomic resource errors without pretending the attach succeeded', async () => {
@@ -487,12 +490,21 @@ describe('ChatProject handlers', () => {
           _id: projectId,
           user: 'other',
           instructions: 'shared',
+          instructionsBy: 'editor',
+          contributed: [{ file_id: 'file-1', user: 'editor' }],
+          updatedAt: '2026-12-01T00:00:00.000Z',
           conversationCount: 3,
           lastConversationId: 'others-chat',
         },
         owner: false,
         permissions,
       }),
+      getUserNames: jest.fn().mockResolvedValue(
+        new Map([
+          ['other', 'Olga'],
+          ['editor', 'Edgar'],
+        ]),
+      ),
       updateChatProject: jest.fn().mockResolvedValue({
         _id: projectId,
         user: 'other',
@@ -508,7 +520,14 @@ describe('ChatProject handlers', () => {
       const opened = response();
       await handlers.getProject(request({ params: { projectId } }), opened.res);
       expect(opened.result.statusCode).toBe(200);
-      expect(opened.result.body).toEqual({ _id: projectId, user: 'other', instructions: 'shared' });
+      expect(opened.result.body).toEqual({
+        _id: projectId,
+        user: 'other',
+        owner: 'Olga',
+        permissions: PermissionBits.VIEW,
+        instructions: 'shared',
+        instructionsEditor: 'Edgar',
+      });
 
       const edited = response();
       await handlers.updateProject(request(edit), edited.res);
@@ -523,7 +542,12 @@ describe('ChatProject handlers', () => {
         const { res, result } = response();
         await handlers.updateProject(request({ params: { projectId }, body }), res);
 
-        expect(deps.updateChatProject).toHaveBeenCalledWith('other', projectId, body, undefined);
+        expect(deps.updateChatProject).toHaveBeenCalledWith(
+          'other',
+          projectId,
+          { ...body, editor: 'owner' },
+          undefined,
+        );
         expect(result).toEqual({ statusCode: 204, body: undefined });
       },
     );
@@ -533,11 +557,17 @@ describe('ChatProject handlers', () => {
       const { res, result } = response();
       await handlers.updateProject(request(edit), res);
       expect(result.statusCode).toBe(200);
-      expect(result.body).toEqual({ _id: projectId, user: 'other', instructions: 'changed' });
+      expect(result.body).toEqual({
+        _id: projectId,
+        user: 'other',
+        owner: 'Olga',
+        permissions: PermissionBits.VIEW | PermissionBits.EDIT,
+        instructions: 'changed',
+      });
       expect(deps.updateChatProject).toHaveBeenCalledWith(
         'other',
         projectId,
-        { instructions: 'changed' },
+        { instructions: 'changed', editor: 'owner' },
         undefined,
       );
     });
@@ -555,7 +585,78 @@ describe('ChatProject handlers', () => {
         const down = setup({ getChatProjectGrant: jest.fn().mockRejectedValue(new Error('down')) });
         await down.handlers[handler](request(edit), failed.res);
         expect(failed.result.statusCode).toBe(500);
+        expect(down.deps.releaseChatProject).not.toHaveBeenCalled();
       },
     );
+
+    it('answers without the names while they cannot be read', async () => {
+      const { handlers } = setup({
+        ...shared(PermissionBits.VIEW),
+        getUserNames: jest.fn().mockRejectedValue(new Error('down')),
+      });
+      const { res, result } = response();
+      await handlers.getProject(request({ params: { projectId } }), res);
+      expect(result.statusCode).toBe(200);
+      expect(result.body).not.toHaveProperty('owner');
+    });
+
+    it('takes the chats of somebody who lost the project out of it', async () => {
+      const releaseChatProject = jest.fn().mockResolvedValueOnce(2);
+      releaseChatProject.mockRejectedValueOnce(new Error('down'));
+      const { handlers } = setup({ ...shared(0), releaseChatProject });
+      for (const _outcome of ['released', 'failed']) {
+        const { res, result } = response();
+        await handlers.getProject(request({ params: { projectId } }), res);
+        expect(result.statusCode).toBe(404);
+      }
+      expect(releaseChatProject.mock.calls).toEqual([
+        ['owner', projectId],
+        ['owner', projectId],
+      ]);
+    });
+  });
+
+  describe('the list', () => {
+    const page = { projects: [{ _id: 'own' }], nextCursor: 'more' };
+    const lists = () => ({
+      listChatProjects: jest.fn().mockResolvedValue(page),
+      listSharedChatProjects: jest.fn().mockResolvedValue([{ _id: projectId, user: 'other' }]),
+      getUserNames: jest.fn().mockResolvedValue(new Map([['other', 'Olga']])),
+    });
+
+    it('brings the shared projects with their owners on the first page', async () => {
+      const { handlers, deps } = setup(lists());
+      const { res, result } = response();
+      await handlers.listProjects(
+        request({ query: { search: 'plan' }, config: { projects: { maxSharedProjects: 7 } } }),
+        res,
+      );
+      expect(result.body).toEqual({
+        ...page,
+        shared: [{ _id: projectId, user: 'other', owner: 'Olga' }],
+      });
+      expect(deps.listSharedChatProjects).toHaveBeenCalledWith(
+        expect.objectContaining({ id: 'owner', tenantId: 'tenant-a' }),
+        { search: 'plan', limit: 7 },
+      );
+    });
+
+    it('brings them once', async () => {
+      const { handlers, deps } = setup(lists());
+      const { res, result } = response();
+      await handlers.listProjects(request({ query: { cursor: 'more' } }), res);
+      expect(result.body).toEqual(page);
+      expect(deps.listSharedChatProjects).not.toHaveBeenCalled();
+    });
+
+    it('fails as a whole rather than hiding the shared ones', async () => {
+      const { handlers } = setup({
+        ...lists(),
+        listSharedChatProjects: jest.fn().mockRejectedValue(new Error('down')),
+      });
+      const { res, result } = response();
+      await handlers.listProjects(request(), res);
+      expect(result.statusCode).toBe(500);
+    });
   });
 });

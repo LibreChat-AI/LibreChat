@@ -39,6 +39,11 @@ jest.mock('~/hooks/Nav/useDrawerViewport', () => ({
 }));
 
 jest.mock('~/components/Chat/Menus/OpenSidebar', () => () => null);
+jest.mock('~/components/Sharing', () => ({
+  GenericGrantAccessDialog: ({ resourceDbId }: { resourceDbId: string }) => (
+    <button type="button">{`share ${resourceDbId}`}</button>
+  ),
+}));
 jest.mock('../ProjectSettingsDialog', () => () => null);
 jest.mock('../ProjectInstructionsDialog', () => () => null);
 jest.mock('../ProjectResources', () => () => null);
@@ -135,6 +140,59 @@ describe('ProjectWorkspace', () => {
   it('formats large conversationCount in the chats heading', async () => {
     renderWorkspace();
     expect(await screen.findByRole('heading', { name: /com_ui_chats/ })).toHaveTextContent('1,284');
+  });
+
+  describe('by what the person may do', () => {
+    const shared = {
+      ...sampleProject,
+      description: '',
+      instructions: 'Be brief.',
+      conversationCount: undefined,
+      owner: 'Olga',
+      instructionsEditor: 'Edgar',
+      instructionsAt: '2026-11-20T10:00:00.000Z',
+    };
+    const settings = () => screen.queryByRole('button', { name: 'com_ui_project_settings' });
+    const instructions = () =>
+      screen.queryByRole('button', { name: 'com_ui_project_edit_instructions' });
+
+    it('lets the owner share and change it', async () => {
+      handleProjectRequest = async () => ({ ...sampleProject, permissions: 15 });
+      renderWorkspace();
+      expect(await screen.findByRole('button', { name: 'share proj-1' })).toBeInTheDocument();
+      expect(settings()).toBeInTheDocument();
+      expect(instructions()).toBeInTheDocument();
+      expect(screen.queryByText(/com_ui_project_shared_by/)).not.toBeInTheDocument();
+    });
+
+    it('keeps everything but sharing on a server from before it', async () => {
+      renderWorkspace();
+      await screen.findByRole('heading', { name: /com_ui_chats/ });
+      expect(settings()).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'share proj-1' })).not.toBeInTheDocument();
+    });
+
+    it('lets an editor change it, not share it', async () => {
+      handleProjectRequest = async () => ({ ...shared, permissions: 3 });
+      renderWorkspace();
+      expect(await screen.findByText(/com_ui_project_shared_by.*com_ui_role_editor/)).toBeVisible();
+      expect(settings()).toBeInTheDocument();
+      expect(instructions()).toBeInTheDocument();
+      expect(screen.queryByRole('button', { name: 'share proj-1' })).not.toBeInTheDocument();
+    });
+
+    it('lets a viewer read it and see who wrote the instructions', async () => {
+      handleProjectRequest = async () => ({ ...shared, permissions: 1 });
+      renderWorkspace();
+      expect(await screen.findByText(/com_ui_project_shared_by.*com_ui_role_viewer/)).toBeVisible();
+      expect(screen.getByText('Be brief.')).toBeVisible();
+      expect(screen.getByText('com_ui_project_instructions_changed')).toBeVisible();
+      expect(settings()).not.toBeInTheDocument();
+      expect(instructions()).not.toBeInTheDocument();
+      expect(
+        screen.queryByRole('button', { name: 'com_ui_project_add_description' }),
+      ).not.toBeInTheDocument();
+    });
   });
 
   it('shows a retryable load error on HTTP 500 instead of Project not found and recovers on Retry', async () => {

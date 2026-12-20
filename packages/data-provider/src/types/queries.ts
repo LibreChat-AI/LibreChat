@@ -86,6 +86,8 @@ export type ProjectListParams = {
 
 export type ProjectListResponse = {
   projects: t.TChatProject[];
+  /** Projects of others, with the first page only. */
+  shared?: t.TChatProject[];
   nextCursor: string | null;
 };
 

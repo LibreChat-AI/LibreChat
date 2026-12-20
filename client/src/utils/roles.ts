@@ -3,17 +3,11 @@ import type { TranslationKeys } from '~/hooks/useLocalize';
 
 type RoleKeys = { name: TranslationKeys; description: TranslationKeys };
 
-/** Roles of a type that has no share dialog yet. Give them names before one shows them. */
-type UnshownRoleIds =
-  | AccessRoleIds.PROJECT_VIEWER
-  | AccessRoleIds.PROJECT_EDITOR
-  | AccessRoleIds.PROJECT_OWNER;
-
 /**
  * The name and description of every role a share dialog can show. A role id added to
  * `AccessRoleIds` fails the type check here until it has them, instead of showing "Unknown".
  */
-export const ROLE_LOCALIZATIONS: Record<Exclude<AccessRoleIds, UnshownRoleIds>, RoleKeys> = {
+export const ROLE_LOCALIZATIONS: Record<AccessRoleIds, RoleKeys> = {
   agent_viewer: {
     name: 'com_ui_role_viewer',
     description: 'com_ui_role_viewer_desc',
@@ -112,6 +106,18 @@ export const ROLE_LOCALIZATIONS: Record<Exclude<AccessRoleIds, UnshownRoleIds>, 
   eventConnection_owner: {
     name: 'com_ui_role_owner',
     description: 'com_ui_events_connection_role_owner_desc',
+  },
+  project_viewer: {
+    name: 'com_ui_role_viewer',
+    description: 'com_ui_project_role_viewer_desc',
+  },
+  project_editor: {
+    name: 'com_ui_role_editor',
+    description: 'com_ui_project_role_editor_desc',
+  },
+  project_owner: {
+    name: 'com_ui_role_owner',
+    description: 'com_ui_project_role_owner_desc',
   },
   // Marketplace listing roles
   listing_viewer: {

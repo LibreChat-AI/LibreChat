@@ -8,6 +8,8 @@ import {
   MAX_CHAT_PROJECT_INSTRUCTIONS_LENGTH,
   MAX_CHAT_PROJECT_FILES,
   MAX_CHAT_PROJECT_FILES_CEILING,
+  MAX_SHARED_CHAT_PROJECTS,
+  MAX_SHARED_CHAT_PROJECTS_CEILING,
   MAX_CHAT_PROJECTS_PER_USER_CEILING,
   MAX_CHAT_PROJECT_DESCRIPTION_LENGTH_CEILING,
   MAX_CHAT_PROJECT_INSTRUCTIONS_LENGTH_CEILING,
@@ -104,6 +106,7 @@ export {
   setMaxSubagents,
   MAX_GRAPH_SUBAGENT_MEMBERS,
   MAX_CHAT_PROJECT_NAME_LENGTH,
+  MAX_SHARED_CHAT_PROJECTS,
   MAX_CHAT_PROJECT_DESCRIPTION_LENGTH,
   DEFAULT_RETAINED_ANSWER_TOKENS,
   DEFAULT_MAX_RETAINED_TOOL_COUNT_CHARS,
@@ -6361,6 +6364,15 @@ export const chatProjectsConfigSchema = z
       .positive()
       .max(MAX_CHAT_PROJECTS_PER_USER_CEILING)
       .optional(),
+    /** Most projects of others that one person's list and project menus show, by name. Defaults to
+     *  100. The search on the Projects page also finds the ones beyond it. */
+    maxSharedProjects: z
+      .number()
+      .int()
+      .positive()
+      .max(MAX_SHARED_CHAT_PROJECTS_CEILING)
+      .optional()
+      .default(MAX_SHARED_CHAT_PROJECTS),
   })
   .strict()
   .prefault({});

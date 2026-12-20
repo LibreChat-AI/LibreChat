@@ -51,7 +51,10 @@ const GRANTED_ROLES: ReadonlySet<string | undefined> = new Set([
   AccessRoleIds.PROJECT_EDITOR,
 ]);
 
-/** People checked at a time when a group, a role or everyone loses a project. */
+/**
+ * People checked at a time when a group, a role or everyone loses a project. It only keeps one
+ * request from filling the database pool, so it is not a setting.
+ */
 const WITHDRAW_CONCURRENCY = 5;
 
 const isProject = ({ resourceType }: { resourceType: string }): boolean =>

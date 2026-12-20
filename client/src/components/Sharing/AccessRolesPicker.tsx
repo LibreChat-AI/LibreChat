@@ -45,8 +45,9 @@ export default function AccessRolesPicker({
   };
 
   const ownerRoleId = RESOURCE_CONFIGS[resourceType]?.defaultOwnerRoleId;
+  /** A project has one owner, who is never made by sharing it. */
   const filteredRoles =
-    resourceType === ResourceType.SHARED_LINK
+    resourceType === ResourceType.SHARED_LINK || resourceType === ResourceType.PROJECT
       ? (accessRoles || []).filter((role) => role.accessRoleId !== ownerRoleId)
       : accessRoles || [];
 

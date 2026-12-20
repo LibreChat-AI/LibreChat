@@ -19,6 +19,7 @@ const permissionTypes: Partial<Record<ResourceType, PermissionTypes>> = {
   [ResourceType.REMOTE_AGENT]: PermissionTypes.REMOTE_AGENTS,
   [ResourceType.SKILL]: PermissionTypes.SKILLS,
   [ResourceType.ARTIFACT]: PermissionTypes.ARTIFACTS,
+  [ResourceType.PROJECT]: PermissionTypes.PROJECTS,
   [ResourceType.SHARED_LINK]: PermissionTypes.SHARED_LINKS,
 };
 

@@ -1,11 +1,12 @@
-import { PermissionBits, ResourceType } from 'librechat-data-provider';
-import type { ClientSession, Model } from 'mongoose';
+import { ResourceType, PermissionBits, MAX_SHARED_CHAT_PROJECTS } from 'librechat-data-provider';
+import type { ClientSession, Model, QueryFilter } from 'mongoose';
 import type { IChatProject, IChatProjectDocument, IUser } from '~/types';
 import type { UserGroupMethods } from './userGroup';
 import type { AclEntryMethods } from './aclEntry';
 import { OWNER_ACL_PERMISSION_BITS, createAclEntryMethods } from './aclEntry';
 import { isValidObjectIdString } from '~/utils/objectId';
 import { createUserGroupMethods } from './userGroup';
+import { escapeRegExp } from '~/utils/string';
 
 /** Who asks. An omitted `role` or `idOnTheSource` is read from the user when a grant is needed. */
 export interface ChatProjectViewer {
@@ -30,6 +31,18 @@ export interface FilingOptions {
   session?: ClientSession;
 }
 
+/** A project of somebody else in a list: nothing of its content, and nothing of its owner's chats. */
+export type SharedChatProject = Pick<
+  IChatProject,
+  '_id' | 'name' | 'description' | 'user' | 'createdAt'
+>;
+
+export interface SharedProjectsOptions {
+  search?: string;
+  /** `projects.maxSharedProjects`. */
+  limit?: number;
+}
+
 export interface ChatProjectAccessMethods {
   /**
    * A project of the viewer's tenant with what the viewer may do on it, or `null` when there is
@@ -50,11 +63,17 @@ export interface ChatProjectAccessMethods {
     projectIds: string[],
     options?: FilingOptions,
   ): Promise<Set<string>>;
+  /** The projects others share with the viewer, by name; at most `limit`, a search finds the rest. */
+  listSharedChatProjects(
+    viewer: ChatProjectViewer,
+    options?: SharedProjectsOptions,
+  ): Promise<SharedChatProject[]>;
 }
 
 export interface ChatProjectAccessDeps {
   getUserPrincipals: UserGroupMethods['getUserPrincipals'];
   getEffectivePermissionsForResources: AclEntryMethods['getEffectivePermissionsForResources'];
+  findAccessibleResources: AclEntryMethods['findAccessibleResources'];
 }
 
 /** The most a grant can give: sharing and deleting a project stay with its owner. */
@@ -73,6 +92,8 @@ export function createChatProjectAccessMethods(
   const getEffectivePermissionsForResources =
     deps?.getEffectivePermissionsForResources ??
     createAclEntryMethods(mongoose).getEffectivePermissionsForResources;
+  const findAccessibleResources =
+    deps?.findAccessibleResources ?? createAclEntryMethods(mongoose).findAccessibleResources;
 
   async function readGrants(
     viewer: ChatProjectViewer,
@@ -166,5 +187,42 @@ export function createChatProjectAccessMethods(
     return new Set(valid.filter((id) => allowed.has(id.toLowerCase())));
   }
 
-  return { getChatProjectGrant, filterFilingProjects };
+  async function listSharedChatProjects(
+    viewer: ChatProjectViewer,
+    { search, limit = MAX_SHARED_CHAT_PROJECTS }: SharedProjectsOptions = {},
+  ): Promise<SharedChatProject[]> {
+    if (!mongoose.isObjectIdOrHexString(viewer.id)) {
+      return [];
+    }
+    const principals = await getUserPrincipals({
+      userId: viewer.id,
+      role: viewer.role,
+      idOnTheSource: viewer.idOnTheSource,
+    });
+    const ids = await findAccessibleResources(
+      principals,
+      ResourceType.PROJECT,
+      PermissionBits.VIEW,
+    );
+    if (ids.length === 0) {
+      return [];
+    }
+    const term = search?.trim();
+    const pattern = term ? { $regex: escapeRegExp(term), $options: 'i' } : undefined;
+    const filter: QueryFilter<IChatProjectDocument> = {
+      _id: { $in: ids },
+      user: { $ne: viewer.id },
+      /** `null` also finds a project without the field. */
+      tenantId: viewer.tenantId || null,
+      ...(pattern && { $or: [{ name: pattern }, { description: pattern }] }),
+    };
+    const ChatProject = mongoose.models.ChatProject as Model<IChatProjectDocument>;
+    return ChatProject.find(filter)
+      .select('name description user createdAt')
+      .sort({ name: 1, _id: 1 })
+      .limit(limit)
+      .lean<SharedChatProject[]>();
+  }
+
+  return { getChatProjectGrant, filterFilingProjects, listSharedChatProjects };
 }

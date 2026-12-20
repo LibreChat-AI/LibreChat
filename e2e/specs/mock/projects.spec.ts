@@ -2,11 +2,15 @@ import type { Page } from '@playwright/test';
 import {
   MOCK_ENDPOINTS,
   escapeRegExp,
+  getAccessToken,
   mockReply,
+  requestJson,
   selectMockEndpoint,
   sendMessage,
 } from './helpers';
-import { expect, test } from './fixtures';
+import { closeContext, expect, test } from './fixtures';
+import { getSecondaryE2EUser } from '../../setup/users.mock';
+import cleanupUser from '../../setup/cleanupUser';
 import { deleteProjects } from './db';
 
 /** Projects this file created, deleted after each test so later specs start without them. */
@@ -344,6 +348,98 @@ test.describe('chat projects', () => {
       'placeholder',
       new RegExp(name),
     );
+  });
+
+  test('a member uses a shared project until it is taken back, and chats stay private', async ({
+    page,
+    browser,
+    baseURL,
+  }) => {
+    test.setTimeout(150_000);
+    const name = uniqueName('E2E Shared');
+    const projectId = await createProject(page, name);
+    const address = `/workspace/projects/${projectId}`;
+    const token = await getAccessToken(page);
+    const instructions = 'Answer in one sentence.';
+    await requestJson(page, {
+      path: `/api/projects/${projectId}`,
+      token,
+      method: 'PATCH',
+      body: { instructions },
+    });
+
+    const member = getSecondaryE2EUser();
+    await cleanupUser(member);
+    const context = await browser.newContext({
+      baseURL,
+      locale: 'en-US',
+      storageState: { cookies: [], origins: [] },
+    });
+    try {
+      const { email, password } = member;
+      const registered = await context.request.post('/api/auth/register', {
+        data: { name: member.name, email, password, confirm_password: password },
+      });
+      expect(registered.ok()).toBe(true);
+      const { user } = await (
+        await context.request.post('/api/auth/login', { data: { email, password } })
+      ).json();
+      const principal = { type: 'user', id: user.id, name: member.name, email, source: 'local' };
+      const share = (updated: object[], removed: object[] = []) =>
+        requestJson(page, {
+          path: `/api/permissions/project/${projectId}`,
+          token,
+          method: 'PUT',
+          body: { updated, removed },
+        });
+
+      const visitor = await context.newPage();
+      await visitor.goto(address);
+      await expect(visitor.getByText('Project not found')).toBeVisible();
+
+      await share([{ ...principal, accessRoleId: 'project_viewer' }]);
+      await visitor.goto(address);
+      await expect(visitor.getByRole('heading', { name })).toBeVisible();
+      await expect(visitor.getByText(/^Shared by .+ · Viewer$/)).toBeVisible();
+      await expect(visitor.getByText(instructions)).toBeVisible();
+      await expect(visitor.getByRole('button', { name: 'Project settings' })).toHaveCount(0);
+      await expect(visitor.getByRole('button', { name: 'Edit instructions' })).toHaveCount(0);
+
+      await share([{ ...principal, accessRoleId: 'project_editor' }]);
+      await visitor.reload();
+      await expect(visitor.getByText(/^Shared by .+ · Editor$/)).toBeVisible();
+      await expect(visitor.getByRole('button', { name: 'Edit instructions' })).toBeVisible();
+
+      /** A chat of the member is in the project for them, and for nobody else. */
+      await visitor.goto(`/c/new?projectId=${projectId}`);
+      await selectMockEndpoint(visitor, MOCK_ENDPOINTS[0]);
+      const sent = await sendMessage(visitor, 'A private question');
+      expect(sent.ok()).toBe(true);
+      await expect(mockReply(visitor)).toBeVisible();
+      await expect(visitor).toHaveURL(/\/c\/(?!new)/);
+      const chat = visitor.url();
+      const badge = visitor.getByRole('link', { name: new RegExp(escapeRegExp(name)) });
+      await expect(badge.first()).toBeVisible();
+
+      await page.goto(address);
+      await expect(page.getByRole('heading', { name })).toBeVisible();
+      await expect(page.getByText('A private question')).toHaveCount(0);
+      const chatId = new URL(chat).pathname.split('/c/')[1];
+      const seen = await page.request.get(`/api/convos/${chatId}`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      expect(seen.ok()).toBe(false);
+
+      await share([], [principal]);
+      await visitor.goto(address);
+      await expect(visitor.getByText('Project not found')).toBeVisible();
+      await visitor.goto(chat);
+      await expect(mockReply(visitor)).toBeVisible();
+      await expect(badge).toHaveCount(0);
+    } finally {
+      await closeContext(context);
+      await cleanupUser(member);
+    }
   });
 
   test('switches the project via the chip combobox', async ({ page }) => {

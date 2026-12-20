@@ -44,6 +44,8 @@ interface FilePreviewDialogProps {
   fileSource?: string;
   fileSize?: number;
   deliveryPath?: TFile['llmDeliveryPath'];
+  /** The project the file may belong to when the viewer did not add it. */
+  projectId?: string | null;
   /** Where focus returns on close when the dialog is opened without a trigger. */
   triggerRef?: React.RefObject<HTMLElement | null>;
 }
@@ -119,6 +121,7 @@ export default function FilePreviewDialog({
   fileSource,
   fileSize,
   deliveryPath,
+  projectId,
   triggerRef,
 }: FilePreviewDialogProps) {
   const localize = useLocalize();
@@ -136,9 +139,12 @@ export default function FilePreviewDialog({
   const dual = textDelivery && kind === 'pdf';
   const [view, setView] = useState<PreviewView>(DEFAULT_PREVIEW_VIEW);
   // Downloads own URLs; previews share bytes and create only their display URL.
-  const { refetch: downloadOwned } = useFileDownload(user?.id ?? '', fileId, { direct: false });
+  const { refetch: downloadOwned } = useFileDownload(user?.id ?? '', fileId, {
+    direct: false,
+    projectId,
+  });
   const { refetch: downloadShared } = useSharedFileDownload(shareId, fileId);
-  const { refetch: previewFile } = useFilePreviewBlob(user?.id, fileId, shareId);
+  const { refetch: previewFile } = useFilePreviewBlob(user?.id, fileId, shareId, projectId);
   // A shared viewer must stay inside the share-scoped authorization boundary;
   // citation and retrieval previews do not carry a rewritten filepath signal.
   const useShared = shouldUseSharedFileDownload(shareId, fileId);

@@ -421,16 +421,21 @@ export type TChatProject = {
   instructions?: string;
   contextRevision?: number;
   file_ids?: string[];
-  /** Who added a file, for those that are not the owner's. */
-  contributed?: { file_id: string; user: string }[];
+  /** `PermissionBits` of the person asking; absent in lists. */
+  permissions?: number;
+  /** The owner's name, on a project somebody else shares with the person asking. */
+  owner?: string;
+  instructionsEditor?: string;
+  instructionsAt?: string;
   hasInstructions?: boolean;
   fileCount?: number;
   user?: string;
-  conversationCount: number;
+  /** The owner's own chats; absent for everybody else. */
+  conversationCount?: number;
   lastConversationAt?: string | null;
   lastConversationId?: string | null;
   createdAt: string;
-  updatedAt: string;
+  updatedAt?: string;
 };
 
 export type TCreateChatProjectRequest = {
@@ -452,6 +457,8 @@ export type TChatProjectFile = {
   bytes?: number;
   createdAt?: string;
   availability: 'ready' | 'unavailable';
+  /** The name of whoever added it, when that is not the person asking. */
+  addedBy?: string;
 };
 
 export type TDeleteChatProjectResponse = {

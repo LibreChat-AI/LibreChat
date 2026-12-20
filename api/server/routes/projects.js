@@ -9,7 +9,7 @@ const {
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { cleanFileName, getContentDisposition } = require('~/server/utils/files');
 const { hasCapability } = require('~/server/middleware/roles/capabilities');
-const { configMiddleware, requireJwtAuth } = require('~/server/middleware');
+const { checkBan, configMiddleware, requireJwtAuth } = require('~/server/middleware');
 const db = require('~/models');
 
 const router = express.Router();
@@ -20,6 +20,9 @@ const handlers = createProjectHandlers({
   getChatProjectGrant: db.getChatProjectGrant,
   hasCapability,
   recordAuditEntry: db.recordAuditEntry,
+  getUserNames: db.getUserNames,
+  releaseChatProject: db.releaseChatProject,
+  listSharedChatProjects: db.listSharedChatProjects,
   updateChatProject: db.updateChatProject,
   deleteChatProject: db.deleteChatProject,
   assignConversationToProject: db.assignConversationToProject,
@@ -33,8 +36,9 @@ const checkProjectsUse = requireProjectsPermission(Permissions.USE, db);
 const checkProjectsCreate = requireProjectsPermission(Permissions.CREATE, db);
 
 router.use(requireJwtAuth);
+router.use(checkBan);
 router.use(checkProjectsUse);
-router.get('/', handlers.listProjects);
+router.get('/', configMiddleware, handlers.listProjects);
 router.post('/', checkProjectsCreate, configMiddleware, handlers.createProject);
 router.put('/conversations/:conversationId', handlers.assignConversationToProject);
 router.get('/:projectId/files/available', handlers.listAvailableProjectFiles);
