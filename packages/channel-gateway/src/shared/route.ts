@@ -114,6 +114,7 @@ export function slackRouteLookup(
   if (
     [
       'channel_run_open',
+      'channel_sign_in_open',
       'channel_presentation_link_0',
       'channel_presentation_link_1',
       'channel_presentation_link_2',

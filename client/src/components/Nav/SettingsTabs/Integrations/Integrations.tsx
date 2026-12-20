@@ -33,6 +33,8 @@ import { useAuthContext, useClockFormat, useGetAgentsConfig, useLocalize } from 
 import LangfuseConnection, { LangfuseTile, getListStatus } from './LangfuseConnection';
 import { useDiscordApplications } from '~/components/Channels/discord/queries';
 import { useSlackWorkspaces } from '~/components/Channels/useSlackWorkspaces';
+import { useBackgroundSignInQuery } from '~/data-provider/BackgroundSignIn';
+import BackgroundSignIn from '~/components/Nav/Settings/BackgroundSignIn';
 import { eventConnectionsDialogAtom } from '~/components/Events/state';
 import { useLinksSummary } from '~/components/Channels/links/queries';
 import DiscordSettings from '~/components/Channels/discord/Settings';
@@ -56,6 +58,7 @@ type Key =
   | 'slack'
   | 'discord'
   | 'account'
+  | 'backgroundSignIn'
   | 'langfuse'
   | 'links';
 
@@ -119,6 +122,7 @@ export default function Integrations() {
   const links = useLinksSummary(principalKey);
   const slack = useSlackWorkspaces(principalKey, user != null);
   const discord = useDiscordApplications();
+  const signIn = useBackgroundSignInQuery(user?.provider === 'openid');
   const [request, setRequest] = useAtom(eventConnectionsDialogAtom);
   const [open, setOpen] = useState<Key | null>(null);
   const langfuseRef = useRef<HTMLDivElement>(null);
@@ -151,6 +155,15 @@ export default function Integrations() {
       setups(list.data).some((setup) => setup.provider === 'github' && setup.configured));
 
   const entries: Entry[] = [];
+  if (signIn.data?.enabled === true) {
+    entries.push({
+      key: 'backgroundSignIn',
+      name: localize('com_ui_background_sign_in'),
+      icon: null,
+      connected: signIn.data.connected,
+      row: <BackgroundSignIn />,
+    });
+  }
   if ((canList && githubOffered) || (pullShown && pullProvider === 'github')) {
     entries.push({
       key: 'github',

@@ -1980,6 +1980,18 @@ export function getPullRequestConnection(): Promise<t.TPullRequestConnection> {
   return request.get(endpoints.pullRequestConnection());
 }
 
+export function getBackgroundSignIn(): Promise<t.TBackgroundSignInStatus> {
+  return request.get(endpoints.backgroundSignIn());
+}
+
+export function startBackgroundSignIn(returnTo: string): Promise<{ url: string }> {
+  return request.post(endpoints.backgroundSignIn(), { returnTo });
+}
+
+export function removeBackgroundSignIn(): Promise<void> {
+  return request.delete(endpoints.backgroundSignIn());
+}
+
 export function connectPullRequestAccount(): Promise<t.TPullRequestConnectStart> {
   return request.get(endpoints.pullRequestConnect());
 }

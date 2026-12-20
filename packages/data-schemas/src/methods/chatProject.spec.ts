@@ -2,6 +2,9 @@ import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import {
   FileContext,
+  ResourceType,
+  PrincipalType,
+  PermissionBits,
   MAX_CHAT_PROJECT_FILES,
   MAX_CHAT_PROJECT_INSTRUCTIONS_LENGTH,
 } from 'librechat-data-provider';
@@ -555,6 +558,122 @@ describe('ChatProject methods', () => {
     expect(otherRead).toBeNull();
     expect(assignment).toBeNull();
     expect(deleteResult.deletedCount).toBe(0);
+  });
+});
+
+describe('a shared project that goes away', () => {
+  const id = () => new mongoose.Types.ObjectId().toString();
+  const [owner, member, third] = [id(), id(), id()];
+  const grants = () => mongoose.models.AclEntry.find({}).lean();
+
+  async function shared(name: string) {
+    const projectId = String((await methods.createChatProject(owner, { name }))._id);
+    await mongoose.models.AclEntry.create({
+      principalType: PrincipalType.USER,
+      principalModel: 'User',
+      principalId: new mongoose.Types.ObjectId(member),
+      resourceType: ResourceType.PROJECT,
+      resourceId: new mongoose.Types.ObjectId(projectId),
+      permBits: PermissionBits.VIEW,
+    });
+    return projectId;
+  }
+  async function file(user: string, conversationId: string, projectId: string) {
+    await createConversation(user, conversationId, conversationId);
+    await Conversation.updateOne({ conversationId }, { chatProjectId: projectId });
+  }
+  const pointerOf = async (conversationId: string) =>
+    (await Conversation.findOne({ conversationId }).lean<IConversation>())?.chatProjectId;
+
+  afterEach(() => mongoose.models.AclEntry.deleteMany({}));
+
+  it('takes its grants and lets go of the chats of every member, uncounted', async () => {
+    const [gone, kept] = [await shared('Gone'), await shared('Kept')];
+    await file(owner, 'own', gone);
+    await file(member, 'theirs', gone);
+    await file(member, 'other', kept);
+    const before = await Conversation.findOne({ conversationId: 'theirs' }).lean<IConversation>();
+
+    expect(await methods.deleteChatProject(owner, gone)).toEqual({
+      deletedCount: 1,
+      modifiedCount: 1,
+    });
+
+    expect(await pointerOf('own')).toBeUndefined();
+    const after = await Conversation.findOne({ conversationId: 'theirs' }).lean<IConversation>();
+    expect(after?.chatProjectId).toBeUndefined();
+    expect(after?.updatedAt).toEqual(before?.updatedAt);
+    expect(await pointerOf('other')).toBe(kept);
+    expect((await grants()).map((grant) => String(grant.resourceId))).toEqual([kept]);
+  });
+
+  it('does nothing for somebody who does not own it', async () => {
+    const projectId = await shared('Mine');
+    await file(member, 'theirs', projectId);
+    expect((await methods.deleteChatProject(member, projectId)).deletedCount).toBe(0);
+    expect(await pointerOf('theirs')).toBe(projectId);
+    expect(await grants()).toHaveLength(1);
+  });
+
+  it('ends access first and finishes when repeated after a failure', async () => {
+    const projectId = await shared('Halfway');
+    await file(member, 'theirs', projectId);
+    const spy = jest.spyOn(Conversation, 'updateMany').mockRejectedValueOnce(new Error('boom'));
+    await expect(methods.deleteChatProject(owner, projectId)).rejects.toThrow('boom');
+    spy.mockRestore();
+    expect(await grants()).toEqual([]);
+
+    expect((await methods.deleteChatProject(owner, projectId)).deletedCount).toBe(1);
+    expect(await pointerOf('theirs')).toBeUndefined();
+  });
+
+  it('clears a share and a chat that landed while it was being deleted', async () => {
+    const projectId = await shared('Busy');
+    const deleteMany = ChatProject.deleteMany.bind(ChatProject);
+    const spy = jest.spyOn(ChatProject, 'deleteMany').mockImplementationOnce(((
+      ...args: Parameters<typeof deleteMany>
+    ) =>
+      file(member, 'late', projectId)
+        .then(() =>
+          mongoose.models.AclEntry.create({
+            principalType: PrincipalType.PUBLIC,
+            resourceType: ResourceType.PROJECT,
+            resourceId: new mongoose.Types.ObjectId(projectId),
+            permBits: PermissionBits.VIEW,
+          }),
+        )
+        .then(() => deleteMany(...args))) as never);
+    expect((await methods.deleteChatProject(owner, projectId)).deletedCount).toBe(1);
+    spy.mockRestore();
+    expect(await pointerOf('late')).toBeUndefined();
+    expect(await grants()).toEqual([]);
+  });
+
+  it('goes the same way with the account of its owner, every project at once', async () => {
+    const [first, second] = [await shared('First'), await shared('Second')];
+    const foreign = String((await methods.createChatProject(third, { name: 'Foreign' }))._id);
+    await file(member, 'one', first);
+    await file(member, 'two', second);
+    await file(member, 'three', foreign);
+
+    expect(await methods.deleteUserChatProjects(owner)).toBe(2);
+
+    expect(await pointerOf('one')).toBeUndefined();
+    expect(await pointerOf('two')).toBeUndefined();
+    expect(await pointerOf('three')).toBe(foreign);
+    expect(await grants()).toEqual([]);
+    expect(await methods.deleteUserChatProjects(owner)).toBe(0);
+  });
+
+  it('names who has chats in it, and lets go of one person at a time', async () => {
+    const projectId = await shared('Team');
+    await file(owner, 'own', projectId);
+    await file(member, 'theirs', projectId);
+    await file(member, 'theirs-too', projectId);
+    expect((await methods.getChatProjectUsers(projectId)).sort()).toEqual([owner, member].sort());
+
+    expect(await methods.releaseChatProject(member, projectId)).toBe(2);
+    expect(await methods.getChatProjectUsers(projectId)).toEqual([owner]);
   });
 });
 

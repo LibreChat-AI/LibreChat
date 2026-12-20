@@ -31,6 +31,7 @@ const {
   configMiddleware,
 } = require('~/server/middleware');
 const { checkPeoplePickerAccess } = require('~/server/middleware/checkPeoplePickerAccess');
+const projectSharing = require('~/server/services/Projects/sharing');
 const db = require('~/models');
 const { findMCPServerByObjectId, getSkillById, getArtifactByObjectId } = db;
 
@@ -71,6 +72,7 @@ const dispatchResourceAccess = createResourcePermissionAccess({
     [ResourceType.SKILL]: getSkillById,
     [ResourceType.ARTIFACT]: getArtifactByObjectId,
   },
+  guards: { [ResourceType.PROJECT]: projectSharing.guard },
 });
 
 const checkResourcePermissionAccess = (requiredPermission) =>

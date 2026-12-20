@@ -149,6 +149,20 @@ it('lazily resolves an upstream token provider for an OBO preflight', async () =
   );
 });
 
+it('connects with the sign-in the owner stored, and without one as before', async () => {
+  const { check, deps } = setup();
+  const stored: UpstreamTokenProvider = async () => ({ access_token: 'stored' });
+  deps.getUpstreamTokens = jest.fn(async () => stored);
+  await check('agent', principal);
+  expect(deps.connect).toHaveBeenLastCalledWith(
+    expect.objectContaining({ upstreamTokenProvider: stored }),
+  );
+
+  deps.getUpstreamTokens = async () => null;
+  await check('agent', principal);
+  expect(jest.mocked(deps.connect).mock.lastCall?.[0]).not.toHaveProperty('upstreamTokenProvider');
+});
+
 it('reports missing unattended OBO credentials without offering a browser reconnect', async () => {
   const { check, deps } = setup();
   deps.getServerConfigs = jest.fn(async () => ({

@@ -1,5 +1,5 @@
 import { channelConfigSchema } from 'librechat-data-provider';
-import type { ChannelRunStorage } from '@librechat/data-schemas';
+import type { AgentChannelMethods, ChannelRunStorage } from '@librechat/data-schemas';
 import type { ChannelAuthority, ChannelAuthorityDependencies } from './authority';
 import type { ChannelResponseCredentialDependencies } from './credentials';
 import type { ChannelApplicationPolicy } from './applicationPolicy';
@@ -11,8 +11,9 @@ import { updateSlackLinkReply } from './linkReply';
 export interface ChannelApplicationAuthorityDependencies
   extends Omit<
     ChannelAuthorityDependencies,
-    'getConfig' | 'getLifetimes' | 'getAgentPermissions' | 'publicBaseUrl'
+    'channels' | 'getConfig' | 'getLifetimes' | 'getAgentPermissions' | 'publicBaseUrl'
   > {
+  channels: Pick<AgentChannelMethods, 'getAgentChannelMetadata' | 'getActiveAgentChannel'>;
   storage: ChannelRunStorage;
   policy: ChannelApplicationPolicy;
   publicBaseUrl?: string;
@@ -50,6 +51,7 @@ export function createChannelApplicationAuthority(
     channels: deps.channels,
     identityStorage: deps.identityStorage,
     runStorage: deps.storage,
+    requireSignIn: deps.requireSignIn,
     homeStorage: deps.homeStorage,
     reply: deps.reply ?? {
       encrypt: deps.credentials.encrypt,

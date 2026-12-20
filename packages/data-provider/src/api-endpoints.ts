@@ -309,6 +309,8 @@ export const pullRequestConnect = () => `${pullRequestOAuthRoot}/connect`;
 
 export const pullRequestDisconnect = () => pullRequestOAuthRoot;
 
+export const backgroundSignIn = () => `${BASE_URL}/api/background-sign-in`;
+
 export const genTitle = (conversationId: string) =>
   `${conversationsRoot}/gen_title/${encodeURIComponent(conversationId)}`;
 

@@ -1,4 +1,5 @@
 export * from './access';
+export * from './sharing';
 export * from './handlers';
 export * from './resources';
 export * from './context';

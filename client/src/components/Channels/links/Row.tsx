@@ -15,6 +15,8 @@ interface RowProps {
   scope?: string;
   confirming: boolean;
   busy: boolean;
+  /** What else goes with the link, said while asking for the confirmation. */
+  consequence?: string;
   /** Registers the Unlink button, so the dialog can move focus to it after a revocation. */
   register: (node: HTMLButtonElement | null) => void;
   onAsk: () => void;
@@ -29,6 +31,7 @@ export default function Row({
   scope,
   confirming,
   busy,
+  consequence,
   register,
   onAsk,
   onCancel,
@@ -94,7 +97,8 @@ export default function Row({
         }}
         onConfirm={onConfirm}
       >
-        {localize('com_ui_channel_unlink_description', { 0: provider })}
+        <p>{localize('com_ui_channel_unlink_description', { 0: provider })}</p>
+        {consequence && <p className="mt-2">{consequence}</p>}
       </Confirm>
     </li>
   );

@@ -1,6 +1,6 @@
 import { z } from 'zod';
 import { createHash } from 'node:crypto';
-import { sanitizeSlackActorHandle } from 'librechat-data-provider';
+import { CHANNEL_SIGN_IN_REQUIRED, sanitizeSlackActorHandle } from 'librechat-data-provider';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { ChannelBundle, Logger } from './types';
 import type { GatewayRuntimeConfig } from './config';
@@ -365,6 +365,7 @@ export class GatewayApp {
         else if (
           ![
             'channel_link_open',
+            'channel_sign_in_open',
             'channel_run_open',
             HOME_ACTION_IDS.OPEN_THREAD,
             'channel_presentation_link_0',
@@ -519,6 +520,7 @@ export class GatewayApp {
           if (event.unreadableFiles && !admitted.duplicate)
             await this.attachmentNotice(event, bundle.credentials.botToken, signal);
         } catch (error) {
+          if (await this.promptSignIn(error, event.admission, bundle, signal)) return;
           if (!(error instanceof ServiceError && error.code === 'channel_link_required'))
             throw error;
           await this.identity.prompt(
@@ -562,6 +564,26 @@ export class GatewayApp {
     this.shortcutPrompts.set(eventId, { prompt, expiresAt: now + SHORTCUT_PROMPT_CACHE_TTL_MS });
   }
 
+  /** Asks the sender to sign in, where that is why the run was refused. */
+  private async promptSignIn(
+    error: unknown,
+    { externalChannelId, actor }: Parameters<ChannelClient['admit']>[0],
+    bundle: ChannelBundle,
+    signal: AbortSignal,
+  ): Promise<boolean> {
+    if (!(error instanceof ServiceError) || error.code !== CHANNEL_SIGN_IN_REQUIRED || !error.url) {
+      return false;
+    }
+    await this.identity.promptSignIn(
+      externalChannelId,
+      actor.externalUserId,
+      error.url,
+      bundle,
+      signal,
+    );
+    return true;
+  }
+
   private async admitShortcutRun(
     admission: Parameters<ChannelClient['admit']>[0],
     bundle: ChannelBundle,
@@ -581,6 +603,7 @@ export class GatewayApp {
         this.log.info('slack_shortcut_summarize_already_admitted');
         return;
       }
+      if (await this.promptSignIn(error, admission, bundle, signal)) return;
       if (!(error instanceof ServiceError && error.code === 'channel_link_required')) throw error;
       await this.identity.prompt(
         admission.externalChannelId,

@@ -1072,6 +1072,27 @@ describe('durable Channels worker', () => {
     ).toContain('This request was cancelled');
   });
 
+  test('a run that ended for want of a sign-in asks that user privately', async () => {
+    const f = fixture();
+    f.bundle.gateway.nativeSessions = true;
+    f.hooks.prepare = () => ({
+      settled: {
+        ...f.state,
+        state: 'delivering',
+        cancellationRequested: true,
+        snapshot: { text: '', status: 'cancelled', elapsedMs: 0 },
+      },
+      signInUrl: 'https://chat.example.test/background-sign-in',
+    });
+    f.state.cancellationRequested = true;
+    await f.execute();
+
+    const prompt = f.slackRequests.find(({ method }) => method === 'chat.postEphemeral');
+    expect(prompt?.body.get('user')).toBe('U1');
+    expect(prompt?.body.get('blocks')).toContain('https://chat.example.test/background-sign-in');
+    expect(f.paths().some((path) => /agents\/v1/.test(path))).toBe(false);
+  });
+
   test('unproved cancellation without a Response cursor is held instead of creating new work', async () => {
     const f = fixture();
     f.bundle.gateway.nativeSessions = true;
@@ -1452,6 +1473,28 @@ describe('several runs at once', () => {
       await c.work(16, () => jest.mocked(c.log.warn).mock.calls.length > 0);
       expect(refusals()).toEqual([undefined]);
       expect(c.texts(1)).toEqual([':hourglass_flowing_sand: Working…']);
+    });
+
+    test('for want of a sign-in ends once and asks that user privately', async () => {
+      const c = crowd(1);
+      const [f] = c.runs;
+      const url = 'https://chat.example.test/background-sign-in';
+      const refusals = refusedBy(f, 401, { error: { code: 'background_sign_in_required' } });
+      const prepare = f.hooks.prepare;
+      f.hooks.prepare = () => {
+        const prepared = prepare?.() ?? f.grant;
+        return prepared.settled ? { ...prepared, signInUrl: url } : prepared;
+      };
+      await c.work(16);
+      expect(refusals()).toEqual([undefined, 'background_sign_in_required']);
+      expect(c.texts(1)).toEqual([
+        ':hourglass_flowing_sand: Working…',
+        expect.stringContaining('It needs your sign-in'),
+      ]);
+      expect(JSON.stringify(c.texts(1))).not.toContain(url);
+      const asked = c.slackRequests.filter(({ method }) => method === 'chat.postEphemeral');
+      expect(asked.map(({ body }) => body.get('user'))).toEqual(['U1']);
+      expect(asked[0].body.get('blocks')).toContain(url);
     });
 
     test('goes on with an answer that an earlier start had stored', async () => {

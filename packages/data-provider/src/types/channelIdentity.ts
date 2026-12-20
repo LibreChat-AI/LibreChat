@@ -57,6 +57,10 @@ export interface ChannelLinkView {
   lastUsedAtMs?: number;
   /** Populated only for the signed-in owner or verified external actor. */
   accountLabel?: string;
+  /** On the link page only: the name the Slack account gives itself, where the app may read it. */
+  actorName?: string;
+  /** On the link page only: whether both accounts have the same email. Absent where unknown. */
+  emailMatches?: boolean;
   /** Sanitized human-readable Slack @handle (without leading @) when resolved. */
   actorHandle?: string;
   /** Active Slack workspace name when resolved. */
