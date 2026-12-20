@@ -1,21 +1,36 @@
+import { createHash } from 'crypto';
 import { isMemoryAgentEnabled } from '@librechat/data-schemas';
 import type { IContextEntry } from '@librechat/data-schemas';
+import type { LiveToolGroups, ToolPlanAgent } from './tools';
 import type { ContextAgent } from '../systemParts';
 import { agentHasInlineMemoryTools, formatMemoryContext } from '../memory';
 import { applyMemoryDiff, diffMemory, renderMemoryUpdate } from './memory';
 import { QUEUED_CODE_FILES_CONTEXT_KEY } from '~/files/code/queued';
 import { AGENT_TEMPORAL_INSTRUCTIONS_KEY } from '../contextUpdates';
+import { TOOL_GROUP_PREFIX, renderToolGroupUpdate } from './tools';
 import { generateArtifactsPrompt } from '~/prompts';
 import { ContextPartKeys } from '../systemParts';
+import { canonicalJson } from './canonical';
 
 /** One source state; `value` null means the source is switched off. */
 export type ContextEntry = IContextEntry;
 
-export interface TurnContextAgent extends ContextAgent {
+export interface TurnContextAgent extends ContextAgent, ToolPlanAgent {
   id?: string;
+  name?: string | null;
   provider?: string;
+  endpoint?: string | null;
+  model?: string | null;
+  model_parameters?: { model?: string | null; promptCache?: unknown } | null;
+  instructions?: string | null;
   artifacts?: string;
   tools?: unknown[];
+  edges?: readonly (Record<string, unknown> | null | undefined)[];
+  subagents?: unknown;
+  subagentAgentConfigs?: ReadonlyMap<
+    string,
+    { id?: string; name?: string | null; description?: string | null }
+  >;
   memoryToolsRegistered?: boolean;
 }
 
@@ -24,6 +39,8 @@ export interface SendSnapshot {
   agent: TurnContextAgent;
   /** Formatted memory the agent may see; undefined while memory is unavailable. */
   memory?: string;
+  /** Tool groups sampled for this turn; undefined when tool groups are inactive. */
+  toolGroups?: LiveToolGroups;
 }
 
 /**
@@ -40,6 +57,10 @@ export interface ContextSource {
   key: string;
   kind: 'state' | 'message';
   whenOff?: 'announce' | 'withhold';
+  /** Preserve the order `collect` emitted keys in rather than sorting by key name. */
+  keepOrder?: boolean;
+  /** A change in this source breaks the cached prefix and re-anchors the segment instead of emitting an update. */
+  resets?: boolean;
   collect: (snapshot: SendSnapshot) => Iterable<[string, string]>;
   /**
    * The value an update stores for a state source whose live value changed, when it is
@@ -51,12 +72,18 @@ export interface ContextSource {
   apply?: (previous: string | null, stored: string) => string;
   /** System prompt text of an anchored value; omitted when the anchor states it elsewhere. */
   renderAnchor?: (key: string, value: string, agent: TurnContextAgent) => string;
-  /** The update line(s); `previous` is what the model knew before, null when nothing. */
+  /**
+   * The update line(s); `previous` is what the model knew before, null when nothing.
+   * `wasKnown`: the key had a value earlier in the segment (anchored or announced).
+   */
   renderUpdate: (
     key: string,
     value: string | null,
     previous: string | null,
     agent: TurnContextAgent,
+    wasKnown?: boolean,
+    /** The last value the segment had for the key before it was switched off, if any. */
+    lastSeen?: string | null,
   ) => string;
 }
 
@@ -73,10 +100,12 @@ export function createSendSnapshot({
   agent,
   req,
   memories,
+  toolGroups,
 }: {
   agent: TurnContextAgent;
   req: SnapshotRequest;
   memories?: { withKeys?: string; withoutKeys?: string } | null;
+  toolGroups?: LiveToolGroups;
 }): SendSnapshot {
   return {
     agent,
@@ -90,8 +119,12 @@ export function createSendSnapshot({
             },
           )
         : undefined,
+    toolGroups,
   };
 }
+
+/** Key prefix of the source of what the provider bills as one prompt prefix: model, agent setup, provider tools. */
+export const SEGMENT_KEY_PREFIX = 'segment:';
 
 /** System prompt parts the anchor owns for an agent whose context is ledgered. */
 export const LEDGER_PART_KEYS: readonly string[] = [
@@ -125,8 +158,68 @@ function describeText(label: (key: string) => string) {
 
 const runtimeName = (key: string) => key.slice(ContextPartKeys.runtimePrefix.length);
 
+const digest = (value: unknown) => createHash('sha256').update(canonicalJson(value)).digest('hex');
+
+/** Tools the provider runs itself, given as plain objects (`{ type: 'web_search' }`), not instances. */
+const isProviderTool = (tool: unknown) =>
+  tool != null &&
+  typeof tool === 'object' &&
+  typeof (tool as { invoke?: unknown }).invoke !== 'function';
+
+/**
+ * The parts of a request a turn cannot change without breaking its prefix:
+ * the model, the agent's own setup (instructions, subagents, handoffs) and the
+ * provider tools, which the dispatcher cannot reach.
+ */
+function collectSegmentProfile({ agent }: SendSnapshot): Array<[string, string]> {
+  const key = (name: string) => `${SEGMENT_KEY_PREFIX}${name}`;
+  const entries: Array<[string, string]> = [
+    [
+      key('agent'),
+      digest([
+        agent.instructions ?? '',
+        agent.edges ?? null,
+        agent.subagents ?? null,
+        agent.subagents != null ? (agent.name ?? null) : null,
+        Array.from(agent.subagentAgentConfigs?.values() ?? [], ({ id, name, description }) => [
+          id,
+          name,
+          description,
+        ]),
+      ]),
+    ],
+    [key('provider_tools'), canonicalJson((agent.tools ?? []).filter(isProviderTool))],
+  ];
+  if (agent.provider != null) {
+    const model = agent.model_parameters?.model ?? agent.model ?? null;
+    entries.unshift([
+      key('model'),
+      JSON.stringify([agent.provider, agent.endpoint ?? null, model]),
+    ]);
+  }
+  return entries;
+}
+
+/**
+ * Tool groups as a ledger source. The anchor binds a group's tools from its
+ * stored schemas; a group added later is announced and reached through the
+ * dispatcher, and one switched off stays bound but refuses calls. A schema that
+ * changes server-side is announced with the new schema when the user next sends
+ * a message; `tools` itself changes only with the next anchor.
+ */
+const toolGroupSource: ContextSource = {
+  key: TOOL_GROUP_PREFIX,
+  kind: 'state',
+  keepOrder: true,
+  collect: ({ toolGroups }) =>
+    [...(toolGroups?.groups ?? [])].map(([key, { value }]): [string, string] => [key, value]),
+  renderAnchor: () => '',
+  renderUpdate: renderToolGroupUpdate,
+};
+
 /** Registry order is the order of lines in an update and of parts in a new anchor. */
 const SOURCES: ContextSource[] = [
+  toolGroupSource,
   {
     key: ContextPartKeys.memoryGuard,
     kind: 'state',
@@ -209,6 +302,15 @@ const SOURCES: ContextSource[] = [
     },
     renderUpdate: (_key, value) => value ?? '',
   },
+  {
+    key: SEGMENT_KEY_PREFIX,
+    kind: 'state',
+    keepOrder: true,
+    resets: true,
+    collect: collectSegmentProfile,
+    renderAnchor: () => '',
+    renderUpdate: () => '',
+  },
 ];
 
 function findSourceIndex(key: string): number {
@@ -223,10 +325,10 @@ export function findContextSource(key: string): ContextSource | undefined {
   return SOURCES[findSourceIndex(key)];
 }
 
-/** Registry order; keys of one prefix source by name. */
+/** Registry order; keys of one prefix source by name unless the source keeps their order. */
 export function compareContextKeys(a: string, b: string): number {
   const rank = findSourceIndex(a) - findSourceIndex(b);
-  if (rank !== 0 || a === b) {
+  if (rank !== 0 || a === b || SOURCES[findSourceIndex(a)]?.keepOrder === true) {
     return rank;
   }
   return a < b ? -1 : 1;

@@ -1,17 +1,28 @@
 import { logger } from '@librechat/data-schemas';
-import type { PendingContextAnchor, TurnContextDb, TurnContextRequest } from './prepare';
+import type {
+  PendingContextAnchor,
+  ResolveMCPConfig,
+  ToolGroupReaders,
+  TurnContextDb,
+  TurnContextRequest,
+} from './prepare';
 import type { LocatorTraversalReporter } from '../../protection/diagnostics';
 import type { ContextEntry, TurnContextAgent } from './registry';
+import type { MCPInstructionsOptions } from '~/mcp/types';
 import type { TurnContextMessage } from './anchor';
 import type { TurnContextPin } from './pin';
+import type { ToolPlan } from './tools';
 import { applyTurnContext, readEntries, renderAnchor, readConversationAnchor } from './anchor';
 import { assertModelBoundContent } from '../../middleware/modelBoundContent';
+import { hydrateMissingMCPAccess, sampleToolGroups } from './prepare';
 import { isStableContextEnabled } from '../promptCache';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { ContextPartKeys } from '../systemParts';
 import { getMessageFilterPii } from '../policy';
+import { planTools } from './tools';
 
 type FilterConfig = Parameters<typeof assertModelBoundContent>[0];
+type ResumeAgent = TurnContextAgent & Pick<MCPInstructionsOptions, 'requestScopedConnections'>;
 
 /** The request fields a resume reads, with the filters of the content inspection. */
 export interface ResumeRequest extends TurnContextRequest {
@@ -57,12 +68,14 @@ async function checkResumeMemoryAccess(canUseMemories: () => Promise<boolean>): 
 
 /** The pinned context of a paused turn, read back for its resumed run. */
 export interface ResumedTurnContext {
-  agent: TurnContextAgent;
+  agent: ResumeAgent;
+  primary?: ResumeAgent;
   block: string;
   memoryBlock: string;
   memoryTexts: string[];
   keepLiveMemory?: boolean;
   pending?: PendingContextAnchor;
+  tools?: () => ToolPlan | undefined;
 }
 
 function getPinnedMemoryUpdates(pin: TurnContextPin): string[] {
@@ -100,14 +113,18 @@ export function prepareResumedTurnContext({
   conversationId,
   pin,
   db,
+  resolveMCPConfig,
+  readers = {},
   canUseMemories,
   onTraversalFailure,
 }: {
   req: ResumeRequest;
-  agent: TurnContextAgent | null | undefined;
+  agent: ResumeAgent | null | undefined;
   conversationId?: string;
   pin?: TurnContextPin | null;
   db: ResumeDb;
+  resolveMCPConfig?: ResolveMCPConfig;
+  readers?: ToolGroupReaders;
   /** Rechecks current memory eligibility (config, personalization, role) before rendering pinned memory. */
   canUseMemories?: () => Promise<boolean>;
   onTraversalFailure?: LocatorTraversalReporter;
@@ -140,6 +157,8 @@ export function prepareResumedTurnContext({
     pin,
     db,
     userId,
+    resolveMCPConfig,
+    readers,
     canUseMemories,
     memoryUpdates,
     hasMemoryUpdates,
@@ -154,17 +173,21 @@ async function readPinnedContext({
   pin,
   db,
   userId,
+  resolveMCPConfig,
+  readers,
   canUseMemories,
   memoryUpdates,
   hasMemoryUpdates,
   onTraversalFailure,
 }: {
   req: ResumeRequest;
-  agent: TurnContextAgent;
+  agent: ResumeAgent;
   conversationId?: string;
   pin: TurnContextPin;
   db: ResumeDb;
   userId: string;
+  resolveMCPConfig?: ResolveMCPConfig;
+  readers: ToolGroupReaders;
   canUseMemories?: () => Promise<boolean>;
   memoryUpdates: string[];
   hasMemoryUpdates: boolean;
@@ -178,6 +201,8 @@ async function readPinnedContext({
     }
   }
   assertPinnedMemoryUpdatesAllowed(req, memoryUpdates, onTraversalFailure);
+  const toolGroupsPromise = sampleToolGroups(agent, resolveMCPConfig, readers, req.user);
+  void toolGroupsPromise.catch(() => {});
   let anchor: readonly ContextEntry[] | null | undefined = pin.anchor;
   try {
     if (anchor == null && pin.messageId == null) {
@@ -213,12 +238,21 @@ async function readPinnedContext({
     }
   }
   const { block, memoryBlock, memoryTexts } = renderAnchor(entries, withheld, agent);
+  const groups = await toolGroupsPromise;
+  await hydrateMissingMCPAccess(entries, groups, resolveMCPConfig, readers, req.user);
+  const dispatch = pin.dispatch === true;
+  const tools =
+    groups != null && (dispatch || groups.groups.size > 0)
+      ? planTools({ agent, anchor: entries, toolGroups: groups, dispatch })
+      : undefined;
   return {
     agent,
+    primary: agent,
     block,
     memoryBlock,
     memoryTexts: [...memoryTexts, ...memoryUpdates],
     ...(pin.keepLiveMemory === true && { keepLiveMemory: true }),
+    tools: () => tools,
     pending:
       pin.anchor != null && conversationId
         ? { messageId: pin.messageId, conversationId, anchor: entries }
@@ -239,12 +273,17 @@ export function applyResumedTurnContext(
   if (resumed == null) {
     return undefined;
   }
-  applyTurnContext(resumed.agent, resumed);
+  const primary = resumed.primary ?? resumed.agent;
+  applyTurnContext(primary, {
+    block: resumed.block,
+    keepLiveMemory: resumed.keepLiveMemory,
+    tools: resumed.tools?.(),
+  });
   assertModelBoundContent({
     onTraversalFailure,
     filters: req.config?.filters,
     legacyPii: getMessageFilterPii(req.config as Parameters<typeof getMessageFilterPii>[0]),
-    agents: [resumed.agent],
+    agents: [primary],
     memories: resumed.memoryTexts,
   });
   return resumed.pending;

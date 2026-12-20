@@ -1,6 +1,7 @@
 import type { ContextEntry, TurnContextAgent } from './registry';
 import type { PromptCacheConfig } from '../promptCache';
 import type { ContextAgent } from '../systemParts';
+import type { ToolPlan } from './tools';
 import {
   LEDGER_PART_KEYS,
   renderAnchorText,
@@ -9,6 +10,7 @@ import {
 } from './registry';
 import { ContextPartKeys, contributeContext, setConversationContext } from '../systemParts';
 import { isStableContextEnabled } from '../promptCache';
+import { applyToolPlan } from './tools';
 
 /** The fields of a history row the turn context reads. */
 export interface TurnContextMessage {
@@ -145,16 +147,28 @@ export function renderAnchor(
 /**
  * Renders the agent's system prompt from the segment's anchor instead of the
  * live parts, so it stays byte-identical until the next compaction; the live
- * changes reach the model as updates in the history.
+ * changes reach the model as updates in the history. With a tool plan, the
+ * tools and the MCP server instructions come from the anchor too: the caller
+ * leaves the live MCP instructions out of `instructions`.
  */
 export function applyTurnContext(
   agent: TurnContextAgent,
-  plan: { block: string; keepLiveMemory?: boolean },
+  plan: { block: string; keepLiveMemory?: boolean; tools?: ToolPlan },
 ): void {
   const keys = plan.keepLiveMemory
     ? LEDGER_PART_KEYS.filter((key) => key !== ContextPartKeys.memory)
     : LEDGER_PART_KEYS;
   setConversationContext(agent, keys, plan.block);
+  if (plan.tools == null) {
+    return;
+  }
+  applyToolPlan(agent, plan.tools);
+  if (plan.tools.mcpInstructions !== '') {
+    agent.instructions = [agent.instructions, plan.tools.mcpInstructions]
+      .filter(Boolean)
+      .join('\n\n')
+      .trim();
+  }
 }
 
 /**

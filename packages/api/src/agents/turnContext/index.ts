@@ -1,4 +1,5 @@
 export type { TurnContext, TurnContextDb, TurnContextHolder } from './prepare';
+export type { ToolDispatchOptions, ToolPlan } from './tools';
 export type { TurnContextPin } from './pin';
 export {
   scopeRunContext,
@@ -14,3 +15,4 @@ export {
   applyResumedTurnContext,
   prepareResumedTurnContext,
 } from './resume';
+export { bindToolPlan, getToolDispatch } from './tools';

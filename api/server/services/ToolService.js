@@ -965,6 +965,7 @@ async function loadToolDefinitionsWrapper({
         rawServerNames: mcpRawServerNames,
         accessibleServerNames: defsAccessibleServerNames,
         mcpCatalogLookups: appConfig?.concurrency?.mcpCatalogLookups,
+        config: appConfig,
       },
       {
         isBuiltInTool,
@@ -1788,6 +1789,7 @@ async function loadToolsForExecution({
   runFileCodeExecutionContext,
   provisionContext,
   provisionContexts,
+  toolDispatch,
 }) {
   const appConfig = req.config;
   const selection = splitUnselectedMCPTools(requestedToolNames, toolRegistry);
@@ -1915,9 +1917,11 @@ async function loadToolsForExecution({
   );
 
   if (isToolSearch && toolRegistry) {
+    /** With the dispatcher, found tools stay deferred: results carry their schemas. */
     const toolSearchTool = createToolSearch({
       mode: 'local',
       toolRegistry,
+      ...(toolDispatch != null && { toolDispatch }),
     });
     allLoadedTools.push(toolSearchTool);
     configurable.toolRegistry = toolRegistry;

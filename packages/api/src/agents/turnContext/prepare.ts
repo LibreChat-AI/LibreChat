@@ -1,25 +1,34 @@
+import { normalizeServerName } from 'librechat-data-provider';
 import { logger, isMemoryAgentEnabled } from '@librechat/data-schemas';
 import type { MemoryScope } from 'librechat-data-provider';
+import type { MCPInstructionsOptions, MCPLookupUser, ParsedServerConfig } from '~/mcp/types';
 import type { ContextEntry, SnapshotRequest, TurnContextAgent } from './registry';
+import type { MCPAccessSource, MCPInstructionsSource } from '~/mcp/instructions';
 import type { HistoryLedger, TurnContextUpdates } from '../contextUpdates';
 import type { GetConvoContextAnchor, TurnContextMessage } from './anchor';
 import type { AnchorStoreDb, PendingContextAnchor } from './store';
 import type { ReusedUserMessage } from '~/messages/history';
+import type { LiveToolGroups, ToolPlan } from './tools';
 import type { PromptCacheConfig } from '../promptCache';
 import type { AgentRunContext } from '../context';
 import type { TurnContextPin } from './pin';
 import type { TurnPlan } from './ledger';
+import {
+  getAccessibleMCPServerNames,
+  getHiddenMCPServerNames,
+  getMCPServerInstructions,
+} from '~/mcp/instructions';
 import { applyTurnContext, applyTurnMemoryToAgent, readConversationAnchor } from './anchor';
+import { collectToolGroups, hasSdkToolDispatcher, TOOL_GROUP_PREFIX } from './tools';
+import { hasProviderPromptCache, isStableContextEnabled } from '../promptCache';
 import { agentHasInlineMemoryTools, getMemoryAgentId } from '../memory';
-import { isStableContextEnabled } from '../promptCache';
-import { findSummarySegment } from '../contextUpdates';
+import { findSegment, planTurnContext } from './ledger';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { createSendSnapshot } from './registry';
-import { planTurnContext } from './ledger';
 
 /** The request fields the turn context reads and writes. */
 export interface TurnContextRequest extends SnapshotRequest {
-  user?: { id?: string } | null;
+  user?: MCPLookupUser | null;
   config?: SnapshotRequest['config'] &
     PromptCacheConfig & {
       summarization?: { reserveRatio?: number } | null;
@@ -35,11 +44,43 @@ export type { PendingContextAnchor } from './store';
 export { storePendingContextAnchor } from './store';
 
 type MemoryContext = { withKeys?: string; withoutKeys?: string } | null | undefined;
-type RunAgent = TurnContextAgent & {
-  memory_scope?: MemoryScope;
-  instructions?: string | null;
-  maxContextTokens?: number;
-};
+type ConfigServers = Record<string, ParsedServerConfig> | undefined;
+
+/** Resolves the request's MCP config once, on first use (`createMCPConfigResolver`). */
+export type ResolveMCPConfig = () => Promise<ConfigServers>;
+
+/** Reads the instructions of MCP servers, by server name. */
+export type ServerInstructionsReader = (
+  servers: string[],
+  configServers?: ConfigServers,
+  user?: MCPLookupUser | null,
+  options?: MCPInstructionsOptions,
+) => Promise<Record<string, string>>;
+
+/** Reads the names of the MCP servers hidden from a user. */
+export type HiddenServersReader = (user?: MCPLookupUser | null) => Promise<ReadonlySet<string>>;
+
+/** Reads the names of all MCP servers accessible to a user. */
+export type AccessibleServersReader = (
+  user?: MCPLookupUser | null,
+  configServers?: ConfigServers,
+) => Promise<ReadonlySet<string> | undefined>;
+
+/** How the turn context reads the live MCP state of the primary agent's tool groups. */
+export interface ToolGroupReaders {
+  mcpManager?: MCPInstructionsSource;
+  mcpRegistry?: MCPAccessSource;
+  getServerInstructions?: ServerInstructionsReader;
+  getHiddenServers?: HiddenServersReader;
+  getAccessibleServers?: AccessibleServersReader;
+}
+
+type RunAgent = TurnContextAgent &
+  Pick<MCPInstructionsOptions, 'requestScopedConnections'> & {
+    memory_scope?: MemoryScope;
+    instructions?: string | null;
+    maxContextTokens?: number;
+  };
 
 /** The database methods the turn context uses. */
 export interface TurnContextDb extends AnchorStoreDb {
@@ -60,6 +101,97 @@ export interface TurnContext {
   keepLiveMemory: boolean;
   /** A handoff target on the primary agent's memory reads the anchored memory, not a live copy. */
   sharesMemory: (agent: RunAgent) => boolean;
+  /** Fields for the response message: why the turn re-anchored, when the user can lose a cache. */
+  metadata?: { promptCacheReset: string[] };
+  /** The primary agent's tool plan, once the history pass rendered the branch. */
+  tools: () => ToolPlan | undefined;
+}
+
+const MCP_GROUP_PREFIX = `${TOOL_GROUP_PREFIX}mcp:`;
+let warnedAboutSdk = false;
+
+/**
+ * The primary agent's tool groups, sampled for the turn context. Groups need the
+ * agents SDK's dispatcher; without it the tools stay as loaded, with one warning.
+ */
+export async function sampleToolGroups(
+  agent: TurnContextAgent & Pick<MCPInstructionsOptions, 'requestScopedConnections'>,
+  resolveMCPConfig: ResolveMCPConfig | undefined,
+  { mcpManager, mcpRegistry, getServerInstructions, getHiddenServers }: ToolGroupReaders,
+  user?: MCPLookupUser | null,
+): Promise<LiveToolGroups | undefined> {
+  if (!hasSdkToolDispatcher()) {
+    if (!warnedAboutSdk) {
+      warnedAboutSdk = true;
+      logger.warn(
+        '[turnContext] the installed @librechat/agents has no tool dispatcher; tools are not kept stable until the SDK is updated',
+      );
+    }
+    return undefined;
+  }
+  const { requestScopedConnections } = agent;
+  const options =
+    requestScopedConnections != null ? { requestScopedConnections, agentId: agent.id } : undefined;
+  return collectToolGroups({
+    agent,
+    getHidden: () =>
+      getHiddenServers != null
+        ? getHiddenServers(user)
+        : getHiddenMCPServerNames(mcpRegistry, user),
+    getInstructions: async (servers) => {
+      try {
+        const configServers = await resolveMCPConfig?.();
+        if (getServerInstructions != null) {
+          return await getServerInstructions(servers, configServers, user, options);
+        }
+        if (mcpManager != null) {
+          return await getMCPServerInstructions(mcpManager, servers, configServers, user, options);
+        }
+        return {};
+      } catch (error) {
+        logger.warn('[turnContext] MCP server instructions unavailable', error);
+        return {};
+      }
+    },
+  });
+}
+
+/**
+ * Lazily hydrates `toolGroups.accessible` only when an anchored MCP server is missing from
+ * `toolGroups.groups` and not already in `toolGroups.hidden` (and `accessibleMcpServerNames` was
+ * not already resolved at initialization). Distinguishes a user-switched-off server (stays bound
+ * as disabled) from a removed or ACL-revoked server (re-anchors and drops schemas/instructions)
+ * with zero extra reads on steady-state turns.
+ */
+export async function hydrateMissingMCPAccess(
+  anchor: readonly ContextEntry[] | null | undefined,
+  toolGroups: LiveToolGroups | undefined,
+  resolveMCPConfig: ResolveMCPConfig | undefined,
+  { mcpRegistry, getAccessibleServers }: ToolGroupReaders,
+  user?: MCPLookupUser | null,
+): Promise<void> {
+  if (toolGroups == null || toolGroups.accessible != null || anchor == null) {
+    return;
+  }
+  const hasMissingAnchoredMcp = anchor.some(
+    ({ key }) =>
+      key.startsWith(MCP_GROUP_PREFIX) &&
+      !toolGroups.groups.has(key) &&
+      !toolGroups.hidden.has(key),
+  );
+  if (!hasMissingAnchoredMcp) {
+    return;
+  }
+  const configServers = await resolveMCPConfig?.();
+  const accessible =
+    getAccessibleServers != null
+      ? await getAccessibleServers(user, configServers)
+      : await getAccessibleMCPServerNames(mcpRegistry, user, configServers);
+  if (accessible != null) {
+    toolGroups.accessible = new Set(
+      [...accessible].map((name) => `${MCP_GROUP_PREFIX}${normalizeServerName(name)}`),
+    );
+  }
 }
 
 /** `select` for a conversation read that also feeds the turn context. */
@@ -90,6 +222,9 @@ interface TurnContextParams {
   reusedUserMessage?: ReusedUserMessage;
   /** The memories read at the start of the turn. */
   memories: Promise<MemoryContext>;
+  /** The request's MCP config, resolved only when a tool group needs server instructions. */
+  resolveMCPConfig?: ResolveMCPConfig;
+  readers?: ToolGroupReaders;
   conversationId?: string;
   /** A warm event actor continues from its checkpoint, not from the rendered history. */
   continuation?: string | null;
@@ -159,11 +294,12 @@ export function prepareTurnContext(
 export interface TurnContextHolder {
   pendingContextAnchor?: PendingContextAnchor;
   turnContextPin?: TurnContextPin;
+  turnContextMetadata?: { promptCacheReset: string[] };
 }
 
 /**
- * Resolves the turn context and records its pending anchor and pause pin on `target`,
- * clearing both when no turn context is active.
+ * Resolves the turn context and records its pending anchor, pause pin, and reset metadata
+ * on `target`, clearing all three when no turn context is active.
  */
 export function resolveTurnContext(
   params: TurnContextParams,
@@ -175,6 +311,7 @@ export function resolveTurnContext(
     if (target != null) {
       target.pendingContextAnchor = turnContext?.pending;
       target.turnContextPin = turnContext?.pin;
+      target.turnContextMetadata = turnContext?.metadata;
     }
     return turnContext;
   })();
@@ -191,17 +328,20 @@ async function planTurn({
   opts,
   reusedUserMessage,
   memories: memoriesPromise,
+  resolveMCPConfig,
+  readers = {},
   conversationId,
   deferCurrent = false,
   maxContextTokens,
   db,
 }: TurnContextParams & { agent: RunAgent }): Promise<TurnContext | undefined> {
-  const [conversationAnchor, memories] = await Promise.all([
+  const [conversationAnchor, memories, toolGroups] = await Promise.all([
     readConversationAnchor({ req, conversationId, db }).catch((error: unknown) => {
       logger.error('[turnContext] Failed to read the context anchor', getSafeErrorMetadata(error));
       throw error;
     }),
     memoriesPromise,
+    sampleToolGroups(agent, resolveMCPConfig, readers, req.user),
   ]);
 
   const lastIndex = messages.length - 1;
@@ -235,33 +375,44 @@ async function planTurn({
    */
   const keepLiveMemory = peerAgents.some((other) => !matchesPrimaryMemory(other));
 
-  const segment = findSummarySegment(messages);
+  const segment = findSegment(messages);
+  const storedAnchor =
+    segment.carrier >= 0 ? messages[segment.carrier].contextAnchor : conversationAnchor;
+  await hydrateMissingMCPAccess(storedAnchor, toolGroups, resolveMCPConfig, readers, req.user);
+
   const currentIndex = plansCurrent ? lastIndex : undefined;
   const plan = planTurnContext({
     messages,
     segment,
     conversationAnchor,
     currentIndex,
+    regenerates,
     snapshot: createSendSnapshot({
       agent,
       req,
       memories: keepLiveMemory ? undefined : memories,
+      toolGroups,
     }),
   });
 
   const conversationAgents = new Set<object>([agent, ...peerAgents]);
-  const carrierId = segment.carrier >= 0 ? messages[segment.carrier].messageId : undefined;
+  const { carrier } = plan.segment;
+  const carrierId = carrier >= 0 ? messages[carrier].messageId : undefined;
   const windowBudget = maxContextTokens ?? agent.maxContextTokens;
   const pin: TurnContextPin = {
     messageId: carrierId ?? null,
     withheld: [...plan.withheld],
     ...(plan.opened && { anchor: plan.anchor }),
     ...(keepLiveMemory && { keepLiveMemory: true }),
+    /** Read when the pause stores the pin, after the history pass rendered the branch. */
+    get dispatch() {
+      return plan.dispatch || undefined;
+    },
   };
   return {
     plan,
     ledger: {
-      segment,
+      segment: plan.segment,
       deferredIndex: deferCurrent ? currentIndex : undefined,
       setRetrievedContext: plan.setRetrievedContext,
       previewLines: (message, i) =>
@@ -283,7 +434,7 @@ async function planTurn({
         plan.setRetainedFrom(
           computeRetainedFrom({
             messagesLength: messages.length,
-            visibleFrom: segment.visibleFrom,
+            visibleFrom: plan.segment.visibleFrom,
             counts,
             maxContextTokens: windowBudget,
             reserveRatio,
@@ -312,7 +463,10 @@ async function planTurn({
         ? { ...plan.anchorTarget, conversationId, anchor: plan.anchor }
         : undefined,
     pin,
+    ...(plan.reset != null &&
+      hasProviderPromptCache(agent) && { metadata: { promptCacheReset: plan.reset } }),
     primary: agent,
+    tools: plan.planTools,
     conversationAgents,
     keepLiveMemory,
     sharesMemory: (other) =>
@@ -323,23 +477,37 @@ async function planTurn({
   };
 }
 
+/** What `scopeRunContext` reads of a resumed turn context. */
+interface RunScope {
+  primary?: RunAgent;
+  agent?: RunAgent;
+  tools?: () => ToolPlan | undefined;
+}
+
 /**
  * The request-scoped system tail context of one agent: with a turn context the sent message
- * carries the retrieved context for every agent that reads the conversation, and a handoff
- * target sharing the primary agent's memory reads the anchored copy.
+ * carries the retrieved context for every agent that reads the conversation, a handoff
+ * target sharing the primary agent's memory reads the anchored copy, and a primary agent with
+ * a tool plan gets its MCP server instructions from the anchor (`applyTurnContext`).
  */
 export function scopeRunContext(
-  turnContext: TurnContext | undefined,
+  turnContext: TurnContext | RunScope | undefined,
   agent: RunAgent,
   runContext: AgentRunContext,
 ): AgentRunContext {
   if (turnContext == null) {
     return runContext;
   }
+  const primary = turnContext.primary ?? ('agent' in turnContext ? turnContext.agent : undefined);
+  const mcpServers = agent === primary && turnContext.tools?.() != null ? [] : undefined;
+  if (!('conversationAgents' in turnContext)) {
+    return mcpServers != null ? { ...runContext, mcpServers } : runContext;
+  }
   return {
     ...runContext,
     rag: turnContext.conversationAgents.has(agent) ? undefined : runContext.rag,
     memory: turnContext.sharesMemory(agent) ? undefined : runContext.memory,
+    ...(mcpServers != null && { mcpServers }),
   };
 }
 
@@ -359,6 +527,7 @@ export function applyTurnContextToAgents(
   applyTurnContext(turnContext.primary, {
     block: plan.block,
     keepLiveMemory: turnContext.keepLiveMemory,
+    tools: turnContext.tools(),
   });
   plan.memoryTexts.forEach((text) => sinks.memories?.add(text));
   plan.ragTexts.forEach((text) => sinks.files?.add(text));
