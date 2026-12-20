@@ -902,6 +902,23 @@ describe('Agent execution enrollment', () => {
       });
     });
 
+    it('cleans up a run that nothing keeps alive once the stale-job timeout has passed', async () => {
+      jest.useFakeTimers();
+      await manager.destroy();
+      manager = createManager();
+
+      const execution = await enrollAgentExecution(enrollmentParams('silent-remote'), { manager });
+      await execution.beginProviderExecution();
+      jest.spyOn(manager, 'touchJob').mockResolvedValue(false);
+
+      await jest.advanceTimersByTimeAsync(15 * 60_000);
+      expect(await manager.getJob(execution.runId)).toMatchObject({ status: 'running' });
+
+      await jest.advanceTimersByTimeAsync(10 * 60_000);
+      expect(await manager.getJob(execution.runId)).toBeUndefined();
+      expect(execution.signal.aborted).toBe(true);
+    });
+
     it.each(['settle', 'abort', 'external-abort', 'pause'] as const)(
       'stops refreshing liveness after %s',
       async (transition) => {
