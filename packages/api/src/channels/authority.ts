@@ -23,6 +23,7 @@ import type {
 import type { ChannelIdentityDependencies } from './identity';
 import { isTwoFactorEnrollmentRequired } from '~/auth/twoFactor';
 import { createChannelIdentityService } from './identity';
+import { allowsEvent } from './threadText';
 
 export interface ChannelAuthorityDependencies {
   channels: Pick<AgentChannelMethods, 'getAgentChannelMetadata'>;
@@ -198,7 +199,8 @@ export function createChannelAuthority(deps: ChannelAuthorityDependencies): Chan
             channel.status !== 'active' ||
             channel.revision !== prompt.channelRevision ||
             channel.agentId !== prompt.agentId ||
-            !channelActorMatchesChannel(channel, prompt.actor)
+            !channelActorMatchesChannel(channel, prompt.actor) ||
+            !allowsEvent(channel, prompt.eventId)
           ) {
             return false;
           }

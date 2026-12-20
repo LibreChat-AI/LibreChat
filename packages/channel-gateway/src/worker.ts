@@ -656,7 +656,9 @@ export class ChannelWorker {
       let prepared = await this.client.prepare(
         fence,
         signal,
-        threadContext ? { threadContext } : undefined,
+        threadContext
+          ? { threadContext, ownThreadText: bundle.channel.threadContext === 'own' }
+          : undefined,
       );
       if (!prepared.settled) {
         assertGrant(prepared, run, bundle);
@@ -1768,7 +1770,7 @@ export class ChannelWorker {
     bundle: ChannelBundle,
     signal: AbortSignal,
   ): Promise<string | undefined> {
-    if (initial.state !== 'queued') return undefined;
+    if (initial.state !== 'queued' || bundle.channel.threadContext === 'off') return undefined;
     const { externalChannelId, externalThreadKey, externalMessageKey, eventId, input, actor } =
       initial.admission;
     if (externalChannelId.startsWith('D')) return undefined;
@@ -1801,6 +1803,7 @@ export class ChannelWorker {
         botUserId: bundle.channel.slack.botUserId,
         botName: bundle.agent.name,
         requesterUserId: actor.externalUserId,
+        ownOnly: bundle.channel.threadContext === 'own',
       },
       signal,
     );

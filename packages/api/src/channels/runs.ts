@@ -43,6 +43,7 @@ import type { createChannelArtifactService } from './artifacts';
 import type { ChannelInboundFileService } from './inboundFiles';
 import type { ChannelResponseProjection } from './responses';
 import type { ChannelServiceGuard } from './types';
+import { allowsEvent, allowsThreadText, retryEventId } from './threadText';
 import { BackgroundSignInRequiredError } from '~/auth/background/errors';
 import { ChannelExecutionError } from './execution';
 import { ChannelArtifactError } from './artifacts';
@@ -178,6 +179,8 @@ const prepareResponseBody = z
   .object({
     fence: fenceSchema,
     threadContext: z.string().min(1).max(CHANNEL_THREAD_CONTEXT_MAX_CHARS).optional(),
+    /** States that `threadContext` holds only what the asking person wrote. */
+    ownThreadText: z.literal(true).optional(),
     refused: z.enum(CHANNEL_RUN_REFUSALS).optional(),
   })
   .strict();
@@ -841,7 +844,8 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         run.agentId !== channel.agentId ||
         run.state !== 'failed' ||
         run.snapshot?.status !== 'failed' ||
-        !run.snapshot.retryable
+        !run.snapshot.retryable ||
+        !allowsEvent(channel, run.admission.eventId)
       ) {
         res.status(409).json({ error: 'run_not_retryable' });
         return;
@@ -855,7 +859,7 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
           principal: run.principal,
           admission: {
             ...run.admission,
-            eventId: `retry:${run.runId}`,
+            eventId: retryEventId({ eventId: run.admission.eventId, runId: run.runId }),
           },
         },
         now(),
@@ -881,6 +885,10 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
       }
       if (!channelActorMatchesChannel(channel, admission.actor)) {
         res.status(403).json({ error: 'channel_actor_mismatch' });
+        return;
+      }
+      if (!allowsEvent(channel, admission.eventId)) {
+        res.status(403).json({ error: 'channel_thread_context_disabled' });
         return;
       }
       const principal = await deps.resolvePrincipal(channel, admission.actor, { slide: true });
@@ -1252,10 +1260,13 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
           // Optional split-view metadata must not block a user run.
         }
       }
+      const threadContext = allowsThreadText(channel, parsed.data.ownThreadText)
+        ? parsed.data.threadContext
+        : undefined;
       const executionContext =
-        parsed.data.threadContext || viewedChannelId !== undefined
+        threadContext || viewedChannelId !== undefined
           ? {
-              ...(parsed.data.threadContext ? { threadContext: parsed.data.threadContext } : {}),
+              ...(threadContext ? { threadContext } : {}),
               ...(viewedChannelId !== undefined ? { viewedChannelId } : {}),
             }
           : undefined;

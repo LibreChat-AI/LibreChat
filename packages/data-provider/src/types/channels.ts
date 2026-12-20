@@ -237,6 +237,10 @@ export const sharedSlackRouteLookupSchema = z
   );
 export type SharedSlackRouteLookup = z.infer<typeof sharedSlackRouteLookupSchema>;
 
+/** Whose messages of a Slack thread a run may read besides the one that started it. */
+export const CHANNEL_THREAD_CONTEXTS = ['off', 'own', 'everyone'] as const;
+export type ChannelThreadContext = (typeof CHANNEL_THREAD_CONTEXTS)[number];
+
 interface AgentChannelBase {
   channelId: string;
   tenantId?: string;
@@ -244,6 +248,8 @@ interface AgentChannelBase {
   createdBy: string;
   status: 'pending_install' | 'active' | 'disabled' | 'deleting';
   credentialMode: 'shared' | 'per_user';
+  /** Absent means `everyone`. */
+  threadContext?: ChannelThreadContext;
   /** Changes whenever existing identity/execution consent must be re-established. */
   revision: string;
   /** When a gateway bound to this connection last finished starting, in epoch milliseconds. */
