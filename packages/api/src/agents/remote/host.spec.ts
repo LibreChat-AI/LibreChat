@@ -146,6 +146,24 @@ describe('executeAgentRun', () => {
     expect(release).toHaveBeenCalledTimes(1);
   });
 
+  it('leaves what a decision holds to the delivery that started the provider', async () => {
+    const takeDecision = jest.fn(async () => undefined);
+    manager.beginProviderExecution.mockResolvedValueOnce(false);
+
+    await expect(
+      executeAgentRun({
+        envelope: createEnvelope(),
+        runId: 'run-1',
+        conversationId: 'conversation-1',
+        isPrincipalActive: async () => true,
+        balance: { admit: jest.fn(), takeDecision },
+        execute: async () => 'done',
+      }),
+    ).rejects.toThrow();
+
+    expect(takeDecision).not.toHaveBeenCalled();
+  });
+
   it('asks for admission itself when nothing was held for it', async () => {
     const admit = jest.fn(async () => undefined);
     await executeAgentRun({

@@ -79,15 +79,20 @@ export function executeAgentRun<Result>(
   deps?: AgentExecutionEnrollmentDeps,
 ): Promise<Result> {
   // Released after the run settles, which waits for its usage to be recorded.
-  return withBalanceReservations(async (holds) => {
-    // First of all, so that a run that ends before it asks for admission releases it too.
-    const taken = balance?.takeDecision && (await holds.track(balance.takeDecision()));
+  return withBalanceReservations((holds) => {
+    let taken: BalanceReservation | undefined;
     const scope: AgentRunScope = {
       admitBalance: async (admission) => {
         if (balance && !taken) await holds.track(balance.admit(admission));
       },
     };
-    return hostAgentRun({ ...params, execute: (execution) => execute(execution, scope) }, deps);
+    const run = async (execution: AgentExecutionEnrollment): Promise<Result> => {
+      // Only the delivery that started the provider gets here, so one that lost that race leaves
+      // the hold alone. Taken before anything else, so a run that fails early releases it too.
+      if (balance?.takeDecision) taken = await holds.track(balance.takeDecision());
+      return execute(execution, scope);
+    };
+    return hostAgentRun({ ...params, execute: run }, deps);
   }).finally(release);
 }
 

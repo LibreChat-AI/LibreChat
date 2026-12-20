@@ -181,7 +181,9 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
     let record = refusal
       ? await deps.storage.read(owner, responseId)
       : await deps.storage.requestCancellation(owner, responseId, (deps.now ?? Date.now)());
-    if (record?.resume) await deps.releaseDecision?.(record);
+    // A refusal is about the decision it was given for. By now another one may wait for its worker.
+    const decided = refusal?.record ?? record;
+    if (decided?.resume) await deps.releaseDecision?.(decided);
     const retired = await finishRetired(owner, responseId);
     if (retired) return retired;
     if (!record) throw new Error('Response retirement identity unavailable');
