@@ -321,6 +321,32 @@ describe('turnContext tool groups', () => {
     expect(agent.toolRegistry?.get(lateSignedInTool.name)).toEqual(lateSignedInTool);
     expect([...(agent.toolRegistry?.keys() ?? [])]).toContain(lateSignedInTool.name);
     expect(originalRegistry.has(alphaTool.name)).toBe(false);
+
+    // Same-name anchored tool returning via MCP sign-in supersedes its disabled placeholder.
+    expect(
+      (agent.toolRegistry?.get(alphaTool.name) as PlanToolDefinition | undefined)?.disabled,
+    ).toEqual({ reason: 'switched off' });
+    const authenticatedAlpha: LCTool = { ...alphaTool, defer_loading: true };
+    originalRegistry.set(alphaTool.name, authenticatedAlpha);
+    expect(agent.toolRegistry?.get(alphaTool.name)).toEqual(authenticatedAlpha);
+    expect(
+      [...(agent.toolRegistry?.entries() ?? [])].find(([k]) => k === alphaTool.name)?.[1],
+    ).toEqual(authenticatedAlpha);
+
+    // Late deferred sign-in tools are reachable through getToolDispatch and bindToolPlan,
+    // while non-deferred late tools stay outside the dispatcher policy.
+    const lateDeferred: LCTool = {
+      ...mcpTool('deferred_oauth', 'oauth_srv'),
+      defer_loading: true,
+    };
+    const policy = getToolDispatch(agent);
+    const bound = bindToolPlan({}, agent);
+    expect(policy?.canDispatch?.(lateDeferred.name)).toBe(false);
+    originalRegistry.set(lateDeferred.name, lateDeferred);
+    expect(policy?.canDispatch?.(lateDeferred.name)).toBe(true);
+    expect(bound.toolDispatch?.canDispatch?.(lateDeferred.name)).toBe(true);
+    expect(policy?.canDispatch?.(alphaTool.name)).toBe(true);
+    expect(policy?.canDispatch?.(lateSignedInTool.name)).toBe(false);
   });
 
   it('instructs the model to use call_tool when a non-anchored mid-segment tool changes schema', async () => {

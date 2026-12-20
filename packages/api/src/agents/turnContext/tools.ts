@@ -626,7 +626,7 @@ export function planTools({
  * search offers exactly what the dispatcher accepts. Undefined without the dispatcher.
  */
 export function getToolDispatch(
-  agent: Pick<ToolPlanAgent, 'toolDispatch' | 'toolDefinitions'>,
+  agent: Pick<ToolPlanAgent, 'toolDispatch' | 'toolDefinitions' | 'toolRegistry'>,
 ): ToolDispatchOptions | undefined {
   if (agent.toolDispatch !== true) {
     return undefined;
@@ -637,7 +637,12 @@ export function getToolDispatch(
       dispatchable.add(def.name);
     }
   }
-  return { canDispatch: (name: string) => dispatchable.has(name) };
+  return {
+    canDispatch: (name: string) =>
+      dispatchable.has(name) ||
+      (agent.toolRegistry instanceof LayeredToolRegistry &&
+        agent.toolRegistry.isLateDeferredAddition(name)),
+  };
 }
 
 /**
@@ -660,11 +665,39 @@ export function bindToolPlan<T extends object>(
  * written to the live map (such as attended MCP sign-in tools) immediately visible.
  */
 class LayeredToolRegistry extends Map<string, LCTool> {
+  /** Keys present in `base` when the plan was applied; keys arriving later are late additions (e.g. MCP sign-in). */
+  private readonly initialBaseKeys: Set<string>;
+  /** Override keys that were absent from `base` at plan time (e.g. disabled placeholders for unauthenticated tools). */
+  private readonly absentAtPlan: Set<string>;
+
   constructor(
     private readonly base: LCToolRegistry,
     private readonly overrides: Map<string, LCTool>,
   ) {
     super();
+    this.initialBaseKeys = new Set(base.keys());
+    this.absentAtPlan = new Set<string>();
+    for (const key of overrides.keys()) {
+      if (!base.has(key)) {
+        this.absentAtPlan.add(key);
+      }
+    }
+  }
+
+  /** Whether `key` arrived in `base` after planning as a live, enabled deferred tool (e.g. MCP sign-in). */
+  isLateDeferredAddition(key: string): boolean {
+    if (this.initialBaseKeys.has(key) || !this.base.has(key)) {
+      return false;
+    }
+    const live = this.base.get(key) as PlanToolDefinition | undefined;
+    return live?.defer_loading === true && live.disabled == null;
+  }
+
+  private resolveEntry(key: string): LCTool | undefined {
+    if (this.absentAtPlan.has(key) && this.base.has(key)) {
+      return this.base.get(key);
+    }
+    return this.overrides.has(key) ? this.overrides.get(key) : this.base.get(key);
   }
 
   override get size(): number {
@@ -678,7 +711,7 @@ class LayeredToolRegistry extends Map<string, LCTool> {
   }
 
   override get(key: string): LCTool | undefined {
-    return this.overrides.has(key) ? this.overrides.get(key) : this.base.get(key);
+    return this.resolveEntry(key);
   }
 
   override has(key: string): boolean {
@@ -687,24 +720,31 @@ class LayeredToolRegistry extends Map<string, LCTool> {
 
   override set(key: string, value: LCTool): this {
     this.overrides.delete(key);
+    this.absentAtPlan.delete(key);
     this.base.set(key, value);
     return this;
   }
 
   override delete(key: string): boolean {
     const removedOverride = this.overrides.delete(key);
+    this.absentAtPlan.delete(key);
     const removedBase = this.base.delete(key);
     return removedOverride || removedBase;
   }
 
   override clear(): void {
     this.overrides.clear();
+    this.absentAtPlan.clear();
     this.base.clear();
   }
 
   override *entries(): MapIterator<[string, LCTool]> {
     for (const [key, value] of this.base.entries()) {
-      yield [key, this.overrides.has(key) ? (this.overrides.get(key) as LCTool) : value];
+      const resolved =
+        this.overrides.has(key) && !this.absentAtPlan.has(key)
+          ? (this.overrides.get(key) as LCTool)
+          : value;
+      yield [key, resolved];
     }
     for (const [key, value] of this.overrides.entries()) {
       if (!this.base.has(key)) {
@@ -743,7 +783,7 @@ class LayeredToolRegistry extends Map<string, LCTool> {
 export function applyToolPlan(agent: ToolPlanAgent, plan: ToolPlan): void {
   agent.liveTools ??= { toolDefinitions: agent.toolDefinitions, toolRegistry: agent.toolRegistry };
   agent.toolDefinitions = plan.toolDefinitions;
-  if (plan.registryEntries.length > 0) {
+  if (plan.registryEntries.length > 0 || (plan.dispatch && agent.liveTools.toolRegistry != null)) {
     const base = agent.liveTools.toolRegistry ?? new Map<string, LCTool>();
     const overrides = new Map<string, LCTool>(
       plan.registryEntries.map((entry): [string, LCTool] => [entry.name, entry]),
