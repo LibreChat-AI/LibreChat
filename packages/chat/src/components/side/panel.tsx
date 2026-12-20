@@ -212,7 +212,7 @@ const PanelHeader = memo(function PanelHeader({
 }): ReactElement {
   const localize = useLocalize();
   return (
-    <header className="from-surface-primary-alt via-surface-primary-alt/70 text-text-primary absolute top-0 z-10 flex h-[3.25rem] w-full items-center gap-2 bg-gradient-to-b to-transparent p-2 font-semibold">
+    <header className="from-surface-primary-alt via-surface-primary-alt/70 text-text-primary absolute inset-x-0 top-0 z-10 flex h-[3.25rem] items-center gap-2 bg-gradient-to-b to-transparent p-2 font-semibold">
       <h2 className="min-w-0 flex-1 truncate ps-2 text-sm font-semibold" title={title}>
         {title}
       </h2>
