@@ -202,6 +202,40 @@ describe('sharing', () => {
     expect(await links().countDocuments()).toBe(0);
   });
 
+  /** Does something just before, and just after, the next shared chat is written. */
+  const around = (before: () => Promise<unknown>, after?: () => Promise<unknown>) => {
+    const write = links().findOneAndUpdate.bind(links());
+    const late = (...args: Parameters<typeof write>) => ({
+      select: (fields: string) => ({
+        lean: async () => {
+          await before();
+          const row = await write(...args)
+            .select(fields)
+            .lean();
+          await after?.();
+          return row;
+        },
+      }),
+    });
+    return jest.spyOn(links(), 'findOneAndUpdate').mockImplementationOnce(late as never);
+  };
+  const remove = (messageId: string) =>
+    methods.deleteMessage({ user: author, conversationId, messageId });
+
+  it('keeps what another request shared before the clean-up', async () => {
+    await addMessage('m-3', 'm-2');
+    const spy = around(
+      () => remove('m-3'),
+      async () => {
+        await addMessage('m-4', 'm-2');
+        await share({ targetMessageId: 'm-4' });
+      },
+    );
+    const chat = await share({ targetMessageId: 'm-3' });
+    spy.mockRestore();
+    expect(await texts(chat)).toEqual(['text m-1', 'text m-2', 'text m-4']);
+  });
+
   it.each([
     ['finishes', false],
     ['fails halfway', true],
@@ -209,29 +243,17 @@ describe('sharing', () => {
     'leaves a message out whose deletion %s just before the row is written',
     async (_name, fails) => {
       const before = await share();
-      const write = links().findOneAndUpdate.bind(links());
-      const update = jest.spyOn(links(), 'findOneAndUpdate');
-      const remove = jest.spyOn(messages(), 'deleteMany');
-      const late = (...args: Parameters<typeof write>) => ({
-        select: (fields: string) => ({
-          lean: async () => {
-            if (fails) {
-              remove.mockRejectedValueOnce(new Error('down'));
-            }
-            await methods
-              .deleteMessage({ user: author, conversationId, messageId: 'm-2' })
-              .catch(() => undefined);
-            return write(...args)
-              .select(fields)
-              .lean();
-          },
-        }),
+      const erase = jest.spyOn(messages(), 'deleteMany');
+      const spy = around(async () => {
+        if (fails) {
+          erase.mockRejectedValueOnce(new Error('down'));
+        }
+        await remove('m-2').catch(() => undefined);
       });
-      update.mockImplementationOnce(late as never);
 
       const chat = await share();
-      update.mockRestore();
-      remove.mockRestore();
+      spy.mockRestore();
+      erase.mockRestore();
       expect(chat.chatId).toBe(before.chatId);
       expect(await texts(chat)).toEqual(['text m-1']);
       const row = await links().findById(chat.chatId).lean();

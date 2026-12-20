@@ -198,7 +198,8 @@ export function createProjectChatMethods(mongoose: typeof import('mongoose')): P
 
   /**
    * A message deleted while its chat was being shared can have been written back. Takes it out
-   * again; one whose deletion starts later is taken out by that deletion.
+   * again, and nothing else, because another request can have shared another branch since. One
+   * whose deletion starts later is taken out by that deletion.
    */
   async function dropDeleted(
     { author, conversationId }: ShareProjectChatInput,
@@ -206,16 +207,22 @@ export function createProjectChatMethods(mongoose: typeof import('mongoose')): P
     messages: t.IMessage[],
     deleting?: string,
   ): Promise<Row | null> {
+    const ids = messages.map((message) => message._id);
     const left = await stored().distinct('_id', {
       user: author,
       conversationId,
-      _id: { $in: messages.map((message) => message._id) },
+      _id: { $in: ids },
       ...(deleting && { messageId: { $ne: deleting } }),
     });
+    const kept = new Set(left.map(String));
+    const gone = ids.filter((id) => !kept.has(String(id)));
+    if (gone.length === 0) {
+      return null;
+    }
     return links()
       .findOneAndUpdate(
-        { _id, messages: { $elemMatch: { $nin: left } } },
-        { $pull: { messages: { $nin: left } }, $inc: { __v: 1 } },
+        { _id, messages: { $in: gone } },
+        { $pull: { messages: { $in: gone } }, $inc: { __v: 1 } },
         { returnDocument: 'after' },
       )
       .select(ROW)
