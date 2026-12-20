@@ -48,7 +48,7 @@ const tableHeaderVariants = cva('', {
     sticky: {
       /** Stuck per cell rather than on <thead> so separated-border tables stay pinned and each
        *  cell seals the subpixel seam above it at fractional device-pixel ratios. */
-      true: '[&_th]:sticky [&_th]:top-0 [&_th]:z-10 [&_th]:before:pointer-events-none [&_th]:before:absolute [&_th]:before:inset-x-0 [&_th]:before:-top-1 [&_th]:before:h-1 [&_th]:before:content-[""]',
+      true: '[&_th]:sticky [&_th]:top-0 [&_th]:z-10 [&_th]:before:pointer-events-none [&_th]:before:absolute [&_th]:before:inset-x-0 [&_th]:before:-top-0.5 [&_th]:before:bottom-full [&_th]:before:content-[""]',
       false: '',
     },
     filled: {
