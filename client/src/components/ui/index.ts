@@ -2,7 +2,6 @@
 export { Button, FieldMessage } from '@librechat/client';
 export { default as Collapse } from './Collapse';
 export { default as ListLoading } from './ListLoading';
-export { default as NoMatches } from './NoMatches';
 export { default as ScrollSentinel } from './ScrollSentinel';
 export { default as VirtualGrid, GridHeading } from './VirtualGrid';
 export { default as UsageRing } from './UsageRing';

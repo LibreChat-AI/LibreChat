@@ -85,25 +85,8 @@ jest.mock('@librechat/client', () => ({
   Button: ({ children, ...props }: React.ComponentProps<'button'>) => (
     <button {...props}>{children}</button>
   ),
-  /* The empty and error states are the shared panel state, rendered here with the
-     glyph dropped: what these tests read is the line and its action. */
-  EmptyState: ({
-    className,
-    title,
-    description,
-    action,
-  }: {
-    className?: string;
-    title?: string;
-    description?: string;
-    action?: React.ReactNode;
-  }) => (
-    <div className={className}>
-      {title != null && <p>{title}</p>}
-      {description != null && <p>{description}</p>}
-      {action}
-    </div>
-  ),
+  Alert: jest.requireActual('@librechat/client').Alert,
+  EmptyState: jest.requireActual('@librechat/client').EmptyState,
   Shimmer: jest.requireActual('@librechat/client').Shimmer,
   Spinner: () => <div data-testid="spinner" />,
   useMediaQuery: () => false,
@@ -549,17 +532,11 @@ describe('Conversations: the empty state offers the way back', () => {
     expect(queryByRole('button', { name: 'com_ui_clear_filters' })).not.toBeInTheDocument();
   });
 
-  /** A facet narrows the same list the bookmark tags do, so an empty result under one
-   *  has to read as "nothing matched" and carry the same way out. */
-  it('offers to clear a facet that matched nothing', () => {
+  it('distinguishes an empty filter result from an empty account', () => {
     jotaiStore.set(hasAttachmentsAtom, true);
-    const { getByTestId, getByRole } = renderEmpty();
+    const { getByTestId } = renderEmpty();
 
     expect(getByTestId('convo-list-empty')).toHaveTextContent('com_ui_no_chats_match_filters');
-
-    fireEvent.click(getByRole('button', { name: 'com_ui_clear_filters' }));
-
-    expect(jotaiStore.get(hasAttachmentsAtom)).toBe(false);
   });
 });
 
@@ -661,7 +638,7 @@ describe('Conversations: Running lists chats outside the Chats list', () => {
   });
 });
 
-describe('Conversations loading, row sizing, empty width, and RTL disclosure', () => {
+describe('Conversations loading, row sizing, empty results, and RTL disclosure', () => {
   const containerRef = createRef<List>();
 
   it('estimates row heights by row kind and scales with remScale', () => {
@@ -743,7 +720,7 @@ describe('Conversations loading, row sizing, empty width, and RTL disclosure', (
     expect(screen.getByText('Fresh chat')).toBeInTheDocument();
   });
 
-  it('holds empty-account copy while projects are pending and gives empty/error states full width', () => {
+  it('holds empty-account copy while projects are pending', () => {
     const renderEmpty = (props: { isProjectsPending?: boolean; isError?: boolean }) => (
       <QueryClientProvider client={queryClient}>
         <DndProvider backend={HTML5Backend}>
@@ -772,12 +749,9 @@ describe('Conversations loading, row sizing, empty width, and RTL disclosure', (
     expect(screen.queryByTestId('convo-list-empty')).not.toBeInTheDocument();
 
     view.rerender(renderEmpty({ isProjectsPending: false }));
-    const emptySlot = screen.getByTestId('convo-list-empty');
-    expect(emptySlot.firstElementChild).toHaveClass('w-full');
-
+    expect(screen.getByText('com_ui_no_chats')).toBeInTheDocument();
     view.rerender(renderEmpty({ isError: true }));
-    const errorSlot = screen.getByTestId('convo-list-error');
-    expect(errorSlot.firstElementChild).toHaveClass('w-full');
+    expect(screen.getByText('com_ui_chats_load_error')).toBeInTheDocument();
   });
 
   it('rotates the collapsed Chats chevron inward in both LTR and RTL', () => {

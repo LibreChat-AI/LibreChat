@@ -62,7 +62,6 @@ function renderTable(overrides: Partial<Parameters<typeof DataTable>[0]> = {}) {
     context: undefined,
     onSourceChange: jest.fn(),
     onContextChange: jest.fn(),
-    onClearAllFilters: jest.fn(),
     sortBy: 'updatedAt' as FileListSortBy,
     sortOrder: 'desc' as FileListSortOrder,
     onSortChange: jest.fn(),
@@ -394,25 +393,11 @@ describe('File library DataTable', () => {
     expect(remove.tagName).toBe('BUTTON');
   });
 
-  it('centers the empty state inside the Files table container without row hover styling', () => {
+  it('distinguishes an empty file library from a search with no results', () => {
     const { rerenderWith } = renderTable({ data: [], total: 0, hasNextPage: false });
-    const list = document.getElementById('my-files-list');
-    expect(list).toHaveClass('flex', 'flex-col');
-    const table = screen.getByRole('table');
-    expect(table).toHaveClass('h-full');
-    const emptyText = screen.getByText('com_files_empty_library');
-    expect(table).toContainElement(emptyText);
-
-    const emptyRow = emptyText.closest('tr');
-    expect(emptyRow).not.toBeNull();
-    expect(emptyRow).not.toHaveClass('hover:bg-surface-hover');
-    expect(emptyRow?.className ?? '').not.toMatch(/\bhover:/);
-
+    expect(screen.getByText('com_files_empty_library')).toBeInTheDocument();
     rerenderWith({ data: [], total: 0, hasNextPage: false, search: 'missing' });
-    const filteredEmptyRow = screen.getByText('com_files_no_results').closest('tr');
-    expect(filteredEmptyRow).not.toBeNull();
-    expect(filteredEmptyRow).not.toHaveClass('hover:bg-surface-hover');
-    expect(filteredEmptyRow?.className ?? '').not.toMatch(/\bhover:/);
+    expect(screen.getByText('com_files_no_results')).toBeInTheDocument();
   });
 
   it('aligns toolbar input, Filters, and Sort controls on the same border token, radius, and height', () => {

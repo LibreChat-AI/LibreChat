@@ -32,7 +32,6 @@ import {
 import {
   ErrorCard,
   GridHeading,
-  NoMatches,
   PanelContent,
   PanelHeader,
   Refresh,
@@ -332,24 +331,13 @@ export default function ProjectsView() {
   const showSearch = !(showEmpty && search === '' && deferredSearch === '');
 
   const empty = deferredSearch ? (
-    <NoMatches
-      icon={ProjectIcon}
-      message={localize('com_ui_no_matching_projects')}
-      onClear={() => setSearch('')}
-    />
-  ) : (
     <EmptyState
       icon={ProjectIcon}
-      title={localize('com_ui_no_projects')}
-      action={
-        canCreate ? (
-          <Button size="sm" onClick={() => setIsCreating(true)}>
-            <Plus className="size-4" aria-hidden="true" />
-            {localize('com_ui_new_project')}
-          </Button>
-        ) : undefined
-      }
+      title={localize('com_ui_no_results_found')}
+      description={localize('com_ui_no_matching_projects')}
     />
+  ) : (
+    <EmptyState icon={ProjectIcon} title={localize('com_ui_no_projects')} />
   );
 
   const filter = (

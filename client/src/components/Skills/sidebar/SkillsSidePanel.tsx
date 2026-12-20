@@ -76,7 +76,6 @@ export default function SkillsSidePanel({ className }: SkillsSidePanelProps) {
           sectionOpen={sectionOpen}
           onSectionOpenChange={setSectionOpen}
           isFiltered={debouncedSearch.trim().length > 0}
-          onClearFilter={() => setSearchTerm('')}
         />
         {/* Appending the next page, so the loaded rows stay put */}
         {listQuery.isFetchingNextPage && <ListLoading />}

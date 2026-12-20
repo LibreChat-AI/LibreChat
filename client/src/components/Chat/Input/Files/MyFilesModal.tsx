@@ -132,13 +132,6 @@ export function MyFilesModal({
     [resetUndo],
   );
 
-  const handleClearAllFilters = useCallback(() => {
-    setSearchInput('');
-    setDebouncedSearch('');
-    setSource(undefined);
-    setContext(undefined);
-  }, []);
-
   const handleSortChange = useCallback(
     (nextSortBy: FileListSortBy, nextSortOrder: FileListSortOrder) => {
       setSortBy(nextSortBy);
@@ -277,7 +270,6 @@ export function MyFilesModal({
                 context={context}
                 onSourceChange={setSource}
                 onContextChange={setContext}
-                onClearAllFilters={handleClearAllFilters}
                 sortBy={sortBy}
                 sortOrder={sortOrder}
                 onSortChange={handleSortChange}
