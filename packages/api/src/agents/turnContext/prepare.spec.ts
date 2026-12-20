@@ -437,6 +437,22 @@ describe('prepareResumedTurnContext', () => {
     ).rejects.toBeInstanceOf(ResumeMemoryAccessError);
   });
 
+  it('propagates operational database errors when reading a pinned resume anchor instead of continuing live', async () => {
+    const dbError = new Error('mongo timeout');
+    await expect(
+      resume(
+        { messageId: 'a1', withheld: [] },
+        { getMessages: jest.fn().mockRejectedValue(dbError) },
+      ),
+    ).rejects.toThrow('mongo timeout');
+    await expect(
+      resume(
+        { messageId: null, withheld: [] },
+        { getConvoContextAnchor: jest.fn().mockRejectedValue(dbError) },
+      ),
+    ).rejects.toThrow('mongo timeout');
+  });
+
   it('applies the anchor to the agent and returns what is still to store', async () => {
     const resumed = await resume({ messageId: null, withheld: [], anchor: ANCHOR }, {});
     const pending = applyResumedTurnContext(resumed, request());

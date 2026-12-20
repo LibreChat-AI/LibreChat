@@ -113,8 +113,8 @@ async function readPinnedContext({
       throw new ResumeMemoryAccessError();
     }
   }
+  let anchor: readonly ContextEntry[] | null | undefined = pin.anchor;
   try {
-    let anchor: readonly ContextEntry[] | null | undefined = pin.anchor;
     if (anchor == null && pin.messageId == null) {
       anchor = await readConversationAnchor({ req, conversationId, db });
     } else if (anchor == null && conversationId && typeof db.getMessages === 'function') {
@@ -124,40 +124,40 @@ async function readPinnedContext({
       );
       anchor = rows?.[0]?.contextAnchor;
     }
-    if (anchor == null) {
-      logger.warn('[turnContext] The paused turn context anchor is gone; the prompt stays live');
-      return undefined;
-    }
-    const entries = readEntries(anchor);
-    const withheld = new Set(pin.withheld);
-    if (
-      canUseMemories != null &&
-      !withheld.has(ContextPartKeys.memory) &&
-      entries.some(({ key, value }) => key === ContextPartKeys.memory && value != null)
-    ) {
-      memoryAllowed ??= await checkResumeMemoryAccess(canUseMemories);
-      if (!memoryAllowed) {
-        withheld.add(ContextPartKeys.memory);
-      }
-    }
-    const { block, memoryBlock, memoryTexts } = renderAnchor(entries, withheld, agent);
-    return {
-      agent,
-      block,
-      memoryBlock,
-      memoryTexts,
-      pending:
-        pin.anchor != null && conversationId
-          ? { messageId: pin.messageId, conversationId, anchor: entries }
-          : undefined,
-    };
   } catch (error) {
-    logger.warn(
-      '[turnContext] Failed to read the paused turn context; the prompt stays live',
+    logger.error(
+      '[turnContext] Failed to read the paused turn context anchor',
       getSafeErrorMetadata(error),
     );
+    throw error;
+  }
+  if (anchor == null) {
+    logger.warn('[turnContext] The paused turn context anchor is gone; the prompt stays live');
     return undefined;
   }
+  const entries = readEntries(anchor);
+  const withheld = new Set(pin.withheld);
+  if (
+    canUseMemories != null &&
+    !withheld.has(ContextPartKeys.memory) &&
+    entries.some(({ key, value }) => key === ContextPartKeys.memory && value != null)
+  ) {
+    memoryAllowed ??= await checkResumeMemoryAccess(canUseMemories);
+    if (!memoryAllowed) {
+      withheld.add(ContextPartKeys.memory);
+    }
+  }
+  const { block, memoryBlock, memoryTexts } = renderAnchor(entries, withheld, agent);
+  return {
+    agent,
+    block,
+    memoryBlock,
+    memoryTexts,
+    pending:
+      pin.anchor != null && conversationId
+        ? { messageId: pin.messageId, conversationId, anchor: entries }
+        : undefined,
+  };
 }
 
 /**
