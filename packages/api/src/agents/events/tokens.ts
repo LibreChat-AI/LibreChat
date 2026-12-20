@@ -252,8 +252,9 @@ export function createTokenHandlers(deps: TokenHandlersDeps): {
     // Sweep while the account still has a grant. A transient failure leaves the grant for retry.
     const available = await opened(true);
     if (available != null) {
+      const grace = removalGrace(available.timeoutMs);
       const sweep = async (id: string) => {
-        if (!(await available.hooks.reconcile(id))) {
+        if (!(await available.hooks.reconcile(id, undefined, grace))) {
           throw new Error('GitHub webhook removal is pending');
         }
       };
@@ -265,7 +266,7 @@ export function createTokenHandlers(deps: TokenHandlersDeps): {
         if (!remaining?.hooks.length) continue;
         // A create already sent to GitHub can land after the first sweep. Keep the
         // grant through the same grace period used by the background reconciler.
-        await delay(removalGrace(available.timeoutMs));
+        await delay(grace);
         await sweep(id);
       }
     }
@@ -478,7 +479,7 @@ export function createTokenReconciler(deps: TokenReconcilerDeps): {
     for (const id of await deps.pending(batch, refreshMs, graceMs)) {
       if (!(await guard())) break;
       try {
-        if (await found.reconcile(id, guard)) done.reconciled += 1;
+        if (await found.reconcile(id, guard, graceMs)) done.reconciled += 1;
         else done.failed += 1;
       } catch (error) {
         if (error instanceof ReconcileStopped) break;

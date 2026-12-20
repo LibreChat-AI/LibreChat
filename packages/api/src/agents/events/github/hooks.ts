@@ -211,7 +211,7 @@ export function gitHubTokenHooks(client: TokenClient, store: TokenStore): TokenH
 
   /**
    * Brings one connection's webhooks in line with the revision wanted when it starts, or removes a
-   * connection being removed. Only the leader's reconcile job calls it, one connection at a time;
+   * connection being removed. A disconnect may overlap the leader's reconcile job.
    * every step is idempotent (a webhook is found by its address before one is made, and one
    * already gone is deleted), and the revision is marked applied by compare-and-set, so a change
    * asked for meanwhile is simply applied on the next pass, and a pass a new leader repeats does
@@ -220,6 +220,7 @@ export function gitHubTokenHooks(client: TokenClient, store: TokenStore): TokenH
   async function reconcile(
     id: string,
     guard: () => Promise<boolean> = async () => true,
+    graceMs = 0,
   ): Promise<boolean> {
     const held = await store.held(id);
     const may = async () => {
@@ -236,6 +237,10 @@ export function gitHubTokenHooks(client: TokenClient, store: TokenStore): TokenH
       return true;
     }
     if (held.connection.removing === true) {
+      // A disconnect or a queued job can race another sweep after pending() ran.
+      if (held.removedAt != null && Date.now() < held.removedAt.getTime() + graceMs) {
+        return true;
+      }
       if (!held.token) {
         await may();
         await store.finish(held.connection, held.hooks.length);
