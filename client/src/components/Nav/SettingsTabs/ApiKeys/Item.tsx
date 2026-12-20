@@ -32,7 +32,7 @@ export default function Item({ apiKey, grants = false }: ItemProps) {
   const hasExpiry = apiKey.expiresAt != null && apiKey.expiresAt.trim() !== '';
 
   return (
-    <li className="group hover:bg-surface-secondary/50 flex flex-wrap items-start justify-between gap-x-3 gap-y-2 px-3 py-3 transition-colors first:rounded-t-xl last:rounded-b-xl sm:flex-nowrap sm:px-4">
+    <li className="group flex flex-wrap items-start justify-between gap-x-3 gap-y-2 px-3 py-3 first:rounded-t-xl last:rounded-b-xl sm:flex-nowrap sm:px-4">
       <div className="min-w-0 flex-1 basis-[min(100%,11rem)] space-y-1">
         <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1">
           <span className="text-text-primary min-w-0 font-medium wrap-anywhere">{apiKey.name}</span>
