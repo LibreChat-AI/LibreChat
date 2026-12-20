@@ -128,7 +128,7 @@ export default function FilePreviewDialog({
   const viewLabelId = useId();
   const { useUser, useFileMap } = useMessagePartsHost();
   const user = useUser();
-  const { shareId } = useShareContext();
+  const { shareId, projectId: sharedProjectId } = useShareContext();
   const fileMap = useFileMap();
   const textDelivery = shouldUseExtractedTextPreview(
     deliveryPath ?? (!shareId && fileId ? fileMap?.[fileId]?.llmDeliveryPath : undefined),
@@ -143,8 +143,18 @@ export default function FilePreviewDialog({
     direct: false,
     projectId,
   });
-  const { refetch: downloadShared } = useSharedFileDownload(shareId, fileId);
-  const { refetch: previewFile } = useFilePreviewBlob(user?.id, fileId, shareId, projectId);
+  const { refetch: downloadShared } = useSharedFileDownload(
+    shareId,
+    fileId,
+    'download',
+    sharedProjectId,
+  );
+  const { refetch: previewFile } = useFilePreviewBlob(
+    user?.id,
+    fileId,
+    shareId,
+    shareId ? sharedProjectId : projectId,
+  );
   // A shared viewer must stay inside the share-scoped authorization boundary;
   // citation and retrieval previews do not carry a rewritten filepath signal.
   const useShared = shouldUseSharedFileDownload(shareId, fileId);
@@ -172,6 +182,7 @@ export default function FilePreviewDialog({
       enabled: open && showExtractedText && !!fileId,
     },
     shareId,
+    sharedProjectId,
   );
   const downloadFilename = getDownloadFilename(fileName, fileId, fileSource);
   const displayedText = showExtractedText ? (extractedPreview?.text ?? null) : fileContent;

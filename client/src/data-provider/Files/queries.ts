@@ -227,6 +227,7 @@ export const useSharedFileDownload = (
   shareId?: string,
   file_id?: string,
   purpose: 'download' | 'preview' = 'download',
+  projectId?: string,
 ): QueryObserverResult<string> => {
   return useQuery(
     [QueryKeys.fileDownload, 'share', shareId ?? '', file_id ?? '', purpose],
@@ -234,7 +235,7 @@ export const useSharedFileDownload = (
       if (!shareId || !file_id) {
         return;
       }
-      const response = await dataService.getSharedFileDownload(shareId, file_id);
+      const response = await dataService.getSharedFileDownload(shareId, file_id, projectId);
       return window.URL.createObjectURL(response.data);
     },
     {
@@ -244,7 +245,8 @@ export const useSharedFileDownload = (
   );
 };
 
-/** Preview consumers share immutable bytes, never a revocable download URL. */
+/** Preview consumers share immutable bytes, never a revocable download URL. `projectId` is the
+ *  project that opens the file: its own file, or with `shareId` one of a chat shared with it. */
 export const useFilePreviewBlob = (
   userId?: string,
   fileId?: string,
@@ -265,7 +267,7 @@ export const useFilePreviewBlob = (
         throw new Error('Preview identity unavailable');
       }
       const response = shareId
-        ? await dataService.getSharedFileDownload(shareId, fileId)
+        ? await dataService.getSharedFileDownload(shareId, fileId, projectId ?? undefined)
         : await fetchFile(userId ?? '', fileId, projectId);
       return response.data;
     },
@@ -311,13 +313,14 @@ export const fetchFilePreview = async (fileId: string): Promise<t.TFilePreview> 
   }
 };
 
-/** Preview fetch for a snapshotted file served through a shared link. */
+/** Preview fetch for a file of a shared chat, opened by its link or its project. */
 export const fetchSharedFilePreview = async (
   shareId: string,
   fileId: string,
+  projectId?: string,
 ): Promise<t.TFilePreview> => {
   try {
-    const data = await dataService.getSharedFilePreview(shareId, fileId);
+    const data = await dataService.getSharedFilePreview(shareId, fileId, projectId);
     consecutivePreviewErrors.delete(fileId);
     return data;
   } catch (err) {
@@ -364,11 +367,14 @@ export const useFilePreview = (
   file_id: string | undefined,
   config?: UseQueryOptions<t.TFilePreview, unknown, t.TFilePreview>,
   shareId?: string,
+  projectId?: string,
 ): QueryObserverResult<t.TFilePreview, unknown> => {
   return useQuery<t.TFilePreview, unknown, t.TFilePreview>(
     shareId ? [QueryKeys.filePreview, file_id, shareId] : [QueryKeys.filePreview, file_id],
     () =>
-      shareId ? fetchSharedFilePreview(shareId, file_id ?? '') : fetchFilePreview(file_id ?? ''),
+      shareId
+        ? fetchSharedFilePreview(shareId, file_id ?? '', projectId)
+        : fetchFilePreview(file_id ?? ''),
     {
       refetchOnWindowFocus: false,
       refetchOnReconnect: false,

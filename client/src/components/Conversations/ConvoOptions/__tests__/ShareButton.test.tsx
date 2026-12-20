@@ -44,8 +44,21 @@ jest.mock('librechat-data-provider', () => {
   };
 });
 
+const mockLinkQuery = jest.fn();
 jest.mock('librechat-data-provider/react-query', () => ({
-  useGetSharedLinkQuery: () => ({ data: mockShare, isLoading: false }),
+  useGetSharedLinkQuery: (...args: unknown[]) => {
+    mockLinkQuery(...args);
+    return { data: mockShare, isInitialLoading: false };
+  },
+}));
+
+const mockShareChat = jest.fn();
+jest.mock('~/components/Projects/ShareChat', () => ({
+  __esModule: true,
+  default: (props: object) => {
+    mockShareChat(props);
+    return null;
+  },
 }));
 
 jest.mock('~/data-provider', () => ({
@@ -73,7 +86,9 @@ jest.mock('~/hooks/Messages/useLatestMessage', () => ({
     mockLatestMessageId == null ? null : { messageId: mockLatestMessageId },
 }));
 
+let mockCanShareChats = false;
 jest.mock('~/hooks', () => ({
+  useProjectsAccess: () => ({ canShareChats: mockCanShareChats }),
   useLocalize: () => (key: string) => key,
   useCopyToClipboard: () => mockCopyLink,
 }));
@@ -122,7 +137,7 @@ jest.mock('../SharedLinkButton', () => ({
 
 const ACTIVE_CONVERSATION_ID = 'conversation-1';
 
-const renderShareButton = (conversationId = ACTIVE_CONVERSATION_ID) => {
+const renderShareButton = (conversationId = ACTIVE_CONVERSATION_ID, links?: boolean) => {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false } },
   });
@@ -137,7 +152,12 @@ const renderShareButton = (conversationId = ACTIVE_CONVERSATION_ID) => {
     ...render(
       <QueryClientProvider client={queryClient}>
         <RecoilRoot initializeState={initializeState}>
-          <ShareButton conversationId={conversationId} open={true} onOpenChange={jest.fn()} />
+          <ShareButton
+            conversationId={conversationId}
+            open={true}
+            onOpenChange={jest.fn()}
+            links={links}
+          />
         </RecoilRoot>
       </QueryClientProvider>,
     ),
@@ -159,6 +179,40 @@ describe('ShareButton', () => {
     mockLatestMessageId = 'message-1';
     mockResolveTargetMessageId = undefined;
     mockStartupConfig = { sharedLinksSnapshotFilesEnabled: true };
+    mockCanShareChats = false;
+  });
+
+  it('offers the project beside the link to somebody who may share with it', () => {
+    mockCanShareChats = true;
+    renderShareButton();
+    expect(screen.getByRole('dialog', { name: 'com_ui_share_chat' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { name: 'com_ui_share_link_to_chat' })).toBeInTheDocument();
+    expect(screen.getByRole('switch', { name: 'com_ui_share_files' })).toBeInTheDocument();
+    expect(mockShareChat).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        conversationId: ACTIVE_CONVERSATION_ID,
+        targetMessageId: 'message-1',
+        resolveTarget: expect.any(Function),
+        divided: true,
+      }),
+    );
+  });
+
+  it('shows and asks nothing about links where the person may not make any', () => {
+    renderShareButton(ACTIVE_CONVERSATION_ID, false);
+    expect(screen.getByRole('dialog', { name: 'com_ui_share_chat' })).toBeInTheDocument();
+    expect(screen.queryByText('com_ui_share_link_to_chat')).not.toBeInTheDocument();
+    expect(screen.queryByTestId('share-actions')).not.toBeInTheDocument();
+    expect(screen.queryByRole('switch')).not.toBeInTheDocument();
+    expect(mockLinkQuery).toHaveBeenLastCalledWith(ACTIVE_CONVERSATION_ID, { enabled: false });
+    expect(mockShareChat).toHaveBeenLastCalledWith(expect.objectContaining({ divided: false }));
+  });
+
+  it('sends no end of a branch for a chat that is not open', () => {
+    renderShareButton('another-chat');
+    expect(mockShareChat).toHaveBeenLastCalledWith(
+      expect.objectContaining({ targetMessageId: undefined, resolveTarget: undefined }),
+    );
   });
 
   it('centers the active QR code and keeps details behind inline info controls', () => {

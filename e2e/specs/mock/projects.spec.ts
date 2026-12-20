@@ -442,6 +442,144 @@ test.describe('chat projects', () => {
     }
   });
 
+  test('a member reads a chat shared with the project, as it was, until that ends', async ({
+    page,
+    browser,
+    baseURL,
+  }) => {
+    test.setTimeout(150_000);
+    const name = uniqueName('E2E Shared Chat');
+    const projectId = await createProject(page, name);
+    const address = `/workspace/projects/${projectId}`;
+    const token = await getAccessToken(page);
+
+    const signUp = async (user: ReturnType<typeof getSecondaryE2EUser>) => {
+      await cleanupUser(user);
+      const context = await browser.newContext({
+        baseURL,
+        locale: 'en-US',
+        storageState: { cookies: [], origins: [] },
+      });
+      const { email, password } = user;
+      const registered = await context.request.post('/api/auth/register', {
+        data: { name: user.name, email, password, confirm_password: password },
+      });
+      expect(registered.ok()).toBe(true);
+      const signedIn = await context.request.post('/api/auth/login', { data: { email, password } });
+      return { context, id: (await signedIn.json()).user.id };
+    };
+    const member = getSecondaryE2EUser();
+    const outsider = { ...member, name: 'E2E Outsider', email: `outsider-${member.email}` };
+    const [ana, cem] = [await signUp(member), await signUp(outsider)];
+    try {
+      const principal = {
+        type: 'user',
+        id: ana.id,
+        name: member.name,
+        email: member.email,
+        source: 'local',
+        accessRoleId: 'project_viewer',
+      };
+      await requestJson(page, {
+        path: `/api/permissions/project/${projectId}`,
+        token,
+        method: 'PUT',
+        body: { updated: [principal], removed: [] },
+      });
+
+      /** The chat starts outside the project, with an image. */
+      await page.goto('/c/new');
+      await selectMockEndpoint(page, MOCK_ENDPOINTS[0]);
+      await page.getByRole('button', { name: 'Attach and tools' }).click();
+      const chooser = page.waitForEvent('filechooser');
+      const uploaded = page.waitForResponse(
+        (response) =>
+          response.url().includes('/api/files') && response.request().method() === 'POST',
+      );
+      await page.getByRole('button', { name: 'Upload to Provider', exact: true }).click();
+      await (
+        await chooser
+      ).setFiles({
+        name: 'shared.png',
+        mimeType: 'image/png',
+        buffer: Buffer.from(
+          'iVBORw0KGgoAAAANSUhEUgAAABAAAAAQCAYAAAAf8/9hAAAACXBIWXMAAAPoAAAD6AG1e1JrAAAAHUlEQVQ4jWNwaDjwnxLMMGrA/9EwODAaBg3DIgwACY9/HwbtciYAAAAASUVORK5CYII=',
+          'base64',
+        ),
+      });
+      expect((await uploaded).ok()).toBe(true);
+      expect((await sendMessage(page, 'The first question')).ok()).toBe(true);
+      await expect(mockReply(page)).toBeVisible();
+      await expect(page).toHaveURL(/\/c\/(?!new)/);
+      const chat = page.url();
+
+      const openShare = async () => {
+        await page.getByRole('button', { name: 'Chat options' }).click();
+        await page.getByTestId('share-conversation-menu-item').click();
+        return page
+          .getByRole('dialog', { name: 'Share chat' })
+          .getByRole('region', { name: 'Share with project' });
+      };
+      let dialog = await openShare();
+      await expect(page.getByRole('dialog', { name: 'Share chat' })).toBeFocused();
+      await dialog.getByRole('combobox', { name: 'Project' }).click();
+      await page.getByRole('option', { name }).click();
+      await expect(
+        dialog.getByText(/can read this chat, also people who join later/),
+      ).toBeVisible();
+      await expect(dialog.getByRole('switch', { name: 'Include 1 file' })).toBeChecked();
+      await dialog.getByRole('button', { name: 'Add and share' }).click();
+      await expect(dialog.getByText(/can read this chat as it was on/)).toBeVisible();
+
+      await page.goto(chat);
+      expect((await sendMessage(page, 'A later question')).ok()).toBe(true);
+      await expect(mockReply(page)).toHaveCount(2);
+
+      /** The member finds it on the project page, with the image and without what came later. */
+      const reader = await ana.context.newPage();
+      await reader.goto(address);
+      await reader.getByRole('region', { name: 'Shared chats' }).getByRole('link').first().click();
+      await expect(reader).toHaveURL(new RegExp(`${address}/chats/[0-9a-f]{24}$`));
+      const shared = reader.url();
+      await expect(reader.getByText('The first question')).toBeVisible();
+      await expect(reader.getByText('A later question')).toHaveCount(0);
+      await expect(reader.getByText(/^Shared by /)).toBeVisible();
+      const image = reader.locator('img[src*="/api/projects/"]').first();
+      await expect
+        .poll(() => image.evaluate((node) => node instanceof HTMLImageElement && node.naturalWidth))
+        .toBe(16);
+
+      const visitor = await cem.context.newPage();
+      await visitor.goto(shared);
+      await expect(visitor.getByText(/This chat is no longer shared/)).toBeVisible();
+
+      /** A copy of their own, in the project, that the author never sees. */
+      await reader.getByRole('button', { name: 'Continue in my own chat' }).click();
+      await expect(reader).toHaveURL(/\/c\/(?!new)/);
+      await expect(reader.getByText('The first question')).toBeVisible();
+      expect(reader.url()).not.toBe(chat);
+
+      dialog = await openShare();
+      await expect(dialog.getByText('2 newer messages are not included.')).toBeVisible();
+      await dialog.getByRole('button', { name: 'Update' }).click();
+      await expect(dialog.getByText(/newer message/)).toHaveCount(0);
+      await reader.goto(shared);
+      await expect(reader.getByText('A later question')).toBeVisible();
+
+      await dialog.getByRole('button', { name: 'Stop sharing' }).click();
+      await expect(dialog.getByRole('button', { name: 'Share with project' })).toBeVisible();
+      await reader.reload();
+      await expect(reader.getByText(/This chat is no longer shared/)).toBeVisible();
+      await page.goto(chat);
+      await expect(mockReply(page)).toHaveCount(2);
+    } finally {
+      await closeContext(ana.context);
+      await closeContext(cem.context);
+      await cleanupUser(member);
+      await cleanupUser(outsider);
+    }
+  });
+
   test('switches the project via the chip combobox', async ({ page }) => {
     test.setTimeout(90000);
     const nameA = uniqueName('E2E Project A');

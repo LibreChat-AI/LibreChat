@@ -33,6 +33,19 @@ const mockConfigMiddleware = jest.fn((req, _res, next) => {
   next();
 });
 
+/** Signs in by token or, for an `<img>`, by cookie. */
+const mockOptionalJwtAuth = jest.fn((req, _res, next) => {
+  if (req.headers.authorization) {
+    req.user = { id: 'project-user', tenantId: 'tenant-a', role: 'USER' };
+  }
+  next();
+});
+const mockCookieAuth = jest.fn((req, _res, next) => {
+  if (!req.user && req.headers.cookie) {
+    req.user = { id: 'cookie-user', tenantId: 'tenant-a', role: 'USER' };
+  }
+  next();
+});
 const mockLimiter = jest.fn((_req, _res, next) => next());
 const mockCheckBan = jest.fn((_req, _res, next) => next());
 
@@ -55,6 +68,7 @@ jest.mock('@librechat/api', () => ({
     previewFile: mockHandler,
   }),
   createProjectHandlers: mockCreateProjectHandlers,
+  requireFileViewer: jest.requireActual('@librechat/api').requireFileViewer,
   requireProjectsPermission: jest.requireActual('@librechat/api').requireProjectsPermission,
 }));
 jest.mock('~/models', () => ({
@@ -82,6 +96,8 @@ jest.mock('~/server/middleware', () => ({
   configMiddleware: mockConfigMiddleware,
 }));
 
+jest.mock('~/server/middleware/optionalJwtAuth', () => mockOptionalJwtAuth);
+jest.mock('~/server/middleware/optionalShareFileAuth', () => mockCookieAuth);
 jest.mock('~/server/middleware/limiters', () => ({
   createForkLimiters: () => ({ forkIpLimiter: mockLimiter, forkUserLimiter: mockLimiter }),
   createShareLimiters: () => ({ shareIpLimiter: mockLimiter, shareUserLimiter: mockLimiter }),
@@ -138,24 +154,6 @@ const routeCases = [
     name: 'continue a shared chat',
     method: 'post',
     path: '/api/projects/project-id/chats/chat-id/continue',
-    resolvesConfig: true,
-  },
-  {
-    name: 'open a file of a shared chat',
-    method: 'get',
-    path: '/api/projects/project-id/chats/chat-id/files/file-id',
-    resolvesConfig: true,
-  },
-  {
-    name: 'download a file of a shared chat',
-    method: 'get',
-    path: '/api/projects/project-id/chats/chat-id/files/file-id/download',
-    resolvesConfig: true,
-  },
-  {
-    name: 'preview a file of a shared chat',
-    method: 'get',
-    path: '/api/projects/project-id/chats/chat-id/files/file-id/preview',
     resolvesConfig: true,
   },
   {
@@ -300,9 +298,7 @@ describe('Projects route permissions', () => {
   ])('%s when SHARE_CHATS is %s', async (_name, allowed, status) => {
     mockGetRoleByName.mockResolvedValue(projectsRole({ USE: true, SHARE_CHATS: allowed }));
     expect((await request(app).put('/api/projects/project-id/chats')).status).toBe(status);
-    for (const path of ['project-id/chats/chat-id', 'project-id/chats/chat-id/files/file-id']) {
-      expect((await request(app).get(`/api/projects/${path}`)).status).toBe(200);
-    }
+    expect((await request(app).get('/api/projects/project-id/chats/chat-id')).status).toBe(200);
     expect((await request(app).delete('/api/projects/project-id/chats/chat-id')).status).toBe(200);
   });
 
@@ -325,6 +321,38 @@ describe('Projects route permissions', () => {
 
     expect(response.status).toBe(500);
     expect(response.body.message).not.toContain('mongo');
+    expect(mockHandler).not.toHaveBeenCalled();
+  });
+});
+
+describe.each(['', '/download', '/preview'])('files of a shared chat%s', (rest) => {
+  const path = `/api/projects/project-id/chats/chat-id/files/file-id${rest}`;
+  const signedIn = (headers) => request(app).get(path).set(headers);
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    mockGetRoleByName.mockResolvedValue({ name: 'USER', permissions: { PROJECTS: { USE: true } } });
+  });
+
+  it.each([
+    ['a token', { authorization: 'Bearer token' }, 'project-user'],
+    ['the cookie an image sends', { cookie: 'refreshToken=token' }, 'cookie-user'],
+  ])('open with %s', async (_name, headers, user) => {
+    expect((await signedIn(headers)).status).toBe(200);
+    expect(mockHandler.mock.calls[0][0].user.id).toBe(user);
+    expect(mockHandler.mock.calls[0][0].config).toEqual(resolvedConfig);
+    expect(mockCheckBan).toHaveBeenCalledTimes(1);
+  });
+
+  it('refuse somebody signed out, banned or without projects', async () => {
+    expect((await signedIn({})).status).toBe(401);
+    mockCheckBan.mockImplementationOnce((_req, res) => res.status(403).end());
+    expect((await signedIn({ cookie: 'a=b' })).status).toBe(403);
+    mockGetRoleByName.mockResolvedValue({
+      name: 'USER',
+      permissions: { PROJECTS: { USE: false } },
+    });
+    expect((await signedIn({ cookie: 'a=b' })).status).toBe(403);
     expect(mockHandler).not.toHaveBeenCalled();
   });
 });

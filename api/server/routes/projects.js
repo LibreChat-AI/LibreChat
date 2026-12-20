@@ -5,12 +5,15 @@ const {
   createProjectHandlers,
   createProjectChatHandlers,
   isRagEnabled,
+  requireFileViewer,
   requireProjectsPermission,
 } = require('@librechat/api');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { cleanFileName, getContentDisposition } = require('~/server/utils/files');
 const { hasCapability } = require('~/server/middleware/roles/capabilities');
 const { checkBan, configMiddleware, requireJwtAuth } = require('~/server/middleware');
+const optionalShareFileAuth = require('~/server/middleware/optionalShareFileAuth');
+const optionalJwtAuth = require('~/server/middleware/optionalJwtAuth');
 const { createForkLimiters, createShareLimiters } = require('~/server/middleware/limiters');
 const { forkSharedConversation } = require('~/server/utils/import/fork');
 const { getAppConfig } = require('~/server/services/Config/app');
@@ -64,6 +67,19 @@ const chats = createProjectChatHandlers({
 const { forkIpLimiter, forkUserLimiter } = createForkLimiters();
 const { shareIpLimiter, shareUserLimiter } = createShareLimiters();
 
+/** Before the sign-in below: an `<img>` sends no token, so these also take the cookie. */
+const openSharedFile = [
+  optionalJwtAuth,
+  optionalShareFileAuth,
+  requireFileViewer,
+  checkBan,
+  checkProjectsUse,
+  configMiddleware,
+];
+router.get('/:projectId/chats/:chatId/files/:fileId/preview', openSharedFile, chats.previewFile);
+router.get('/:projectId/chats/:chatId/files/:fileId/download', openSharedFile, chats.downloadFile);
+router.get('/:projectId/chats/:chatId/files/:fileId', openSharedFile, chats.openFile);
+
 router.use(requireJwtAuth);
 router.use(checkBan);
 router.use(checkProjectsUse);
@@ -88,13 +104,6 @@ router.post(
   configMiddleware,
   chats.continueChat,
 );
-router.get('/:projectId/chats/:chatId/files/:fileId/preview', configMiddleware, chats.previewFile);
-router.get(
-  '/:projectId/chats/:chatId/files/:fileId/download',
-  configMiddleware,
-  chats.downloadFile,
-);
-router.get('/:projectId/chats/:chatId/files/:fileId', configMiddleware, chats.openFile);
 router.get('/:projectId/files/available', handlers.listAvailableProjectFiles);
 router.get('/:projectId/files', handlers.listProjectFiles);
 router.post('/:projectId/files', configMiddleware, handlers.addProjectFile);

@@ -1634,11 +1634,18 @@ export const useForkSharedConvoMutation = (
 
   return useMutation(
     (payload: t.TForkSharedConvoRequest) =>
-      dataService.forkSharedConversation(
-        payload.shareId,
-        payload.targetMessageIndex,
-        payload.shareRevision,
-      ),
+      payload.projectId
+        ? dataService.continueProjectChat({
+            projectId: payload.projectId,
+            chatId: payload.shareId,
+            targetMessageIndex: payload.targetMessageIndex,
+            shareRevision: payload.shareRevision,
+          })
+        : dataService.forkSharedConversation(
+            payload.shareId,
+            payload.targetMessageIndex,
+            payload.shareRevision,
+          ),
     {
       onSuccess: (data, vars, context) => {
         const forkedConversation = data.conversation;
