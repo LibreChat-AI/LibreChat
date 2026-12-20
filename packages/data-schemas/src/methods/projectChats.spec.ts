@@ -42,6 +42,8 @@ const letIn = (user: string, id: string) =>
 const letOut = (user: string) =>
   grants().deleteMany({ principalId: new mongoose.Types.ObjectId(user) });
 
+/** Messages are read by time, and two can be made within one millisecond. */
+let clock = Date.UTC(2026, 0, 1);
 const addMessage = (
   messageId: string,
   parentMessageId: string | null,
@@ -55,6 +57,7 @@ const addMessage = (
     text: `text ${messageId}`,
     sender: 'User',
     isCreatedByUser: true,
+    createdAt: new Date((clock += 1000)),
     ...extra,
   });
 
@@ -192,6 +195,50 @@ describe('sharing', () => {
     await expect(share()).rejects.toThrow('empty');
     expect(await links().countDocuments()).toBe(0);
   });
+
+  it('refuses while a message is being deleted', async () => {
+    await chats().updateOne({ conversationId }, { $set: { messageDeletionInProgress: 'm-2' } });
+    await expect(share()).rejects.toThrow('changing');
+    expect(await links().countDocuments()).toBe(0);
+  });
+
+  it.each([
+    ['finishes', false],
+    ['fails halfway', true],
+  ])(
+    'leaves a message out whose deletion %s just before the row is written',
+    async (_name, fails) => {
+      const before = await share();
+      const write = links().findOneAndUpdate.bind(links());
+      const update = jest.spyOn(links(), 'findOneAndUpdate');
+      const remove = jest.spyOn(messages(), 'deleteMany');
+      const late = (...args: Parameters<typeof write>) => ({
+        select: (fields: string) => ({
+          lean: async () => {
+            if (fails) {
+              remove.mockRejectedValueOnce(new Error('down'));
+            }
+            await methods
+              .deleteMessage({ user: author, conversationId, messageId: 'm-2' })
+              .catch(() => undefined);
+            return write(...args)
+              .select(fields)
+              .lean();
+          },
+        }),
+      });
+      update.mockImplementationOnce(late as never);
+
+      const chat = await share();
+      update.mockRestore();
+      remove.mockRestore();
+      expect(chat.chatId).toBe(before.chatId);
+      expect(await texts(chat)).toEqual(['text m-1']);
+      const row = await links().findById(chat.chatId).lean();
+      expect(row?.messages).toHaveLength(1);
+      expect(row?.updatedAt).toEqual(chat.updatedAt);
+    },
+  );
 
   it('writes nothing when the content policy refuses', async () => {
     const preflight = jest.fn().mockRejectedValue(new Error('blocked'));

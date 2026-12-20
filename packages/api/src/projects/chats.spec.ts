@@ -147,6 +147,7 @@ beforeEach(async () => {
       isCreatedByUser: true,
       sender: 'User',
       parentMessageId: null,
+      createdAt: new Date('2026-01-01T00:00:00Z'),
       files: [{ file_id: 'f-1', filepath: '/private/notes.txt', filename: 'notes.txt' }],
     },
     {
@@ -157,6 +158,7 @@ beforeEach(async () => {
       isCreatedByUser: false,
       sender: 'Assistant',
       parentMessageId: 'm-1',
+      createdAt: new Date('2026-01-01T00:01:00Z'),
     },
   ]);
 });

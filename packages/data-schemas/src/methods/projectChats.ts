@@ -192,9 +192,35 @@ export function createProjectChatMethods(mongoose: typeof import('mongoose')): P
         ...activeExpirationFilter<t.IConversation>(),
       })
       .select(
-        'title spec chatProjectId isTemporary messageHistoryRevision +playgroundPublication +playgroundSequence',
+        'title spec chatProjectId isTemporary messageHistoryRevision +messageDeletionInProgress +playgroundPublication +playgroundSequence',
       )
       .lean<t.IConversation>();
+
+  /**
+   * A message deleted while its chat was being shared can have been written back. Takes it out
+   * again; one whose deletion starts later is taken out by that deletion.
+   */
+  async function dropDeleted(
+    { author, conversationId }: ShareProjectChatInput,
+    _id: string,
+    messages: t.IMessage[],
+    deleting?: string,
+  ): Promise<Row | null> {
+    const left = await stored().distinct('_id', {
+      user: author,
+      conversationId,
+      _id: { $in: messages.map((message) => message._id) },
+      ...(deleting && { messageId: { $ne: deleting } }),
+    });
+    return links()
+      .findOneAndUpdate(
+        { _id, messages: { $elemMatch: { $nin: left } } },
+        { $pull: { messages: { $nin: left } }, $inc: { __v: 1 } },
+        { returnDocument: 'after' },
+      )
+      .select(ROW)
+      .lean<Row>();
+  }
 
   async function shareProjectChat(input: ShareProjectChatInput): Promise<ShareProjectChatResult> {
     const { author, projectId, conversationId, files } = input;
@@ -247,6 +273,8 @@ export function createProjectChatMethods(mongoose: typeof import('mongoose')): P
     if (
       chat.playgroundPublication ||
       now.playgroundPublication ||
+      chat.messageDeletionInProgress ||
+      now.messageDeletionInProgress ||
       now.messageHistoryRevision !== chat.messageHistoryRevision ||
       now.playgroundSequence !== chat.playgroundSequence
     ) {
@@ -308,7 +336,11 @@ export function createProjectChatMethods(mongoose: typeof import('mongoose')): P
     if (!row) {
       throw new Error('Shared chat was not written');
     }
-    return { ok: true, value: toProjectChat(row) };
+    const after = await readHistory(author, conversationId);
+    const deleting = after?.messageDeletionInProgress;
+    const isSettled = !deleting && after?.messageHistoryRevision === now.messageHistoryRevision;
+    const dropped = isSettled ? null : await dropDeleted(input, _id, chosen.messages, deleting);
+    return { ok: true, value: toProjectChat(dropped ?? row) };
   }
 
   async function getProjectChatStatus(
