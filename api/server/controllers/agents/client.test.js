@@ -9534,6 +9534,9 @@ describe('AgentClient - titleConvo', () => {
             anchor: [
               { key: 'project', value: PROJECT },
               { key: 'runtime:web_search', value: WEB_SEARCH },
+              { key: 'segment:model', value: JSON.stringify(['openAI', 'openAI', 'gpt-4']) },
+              { key: 'segment:agent', value: expect.any(String) },
+              { key: 'segment:provider_tools', value: '[]' },
             ],
           });
           expect(client.turnContextPin).toEqual({
@@ -9650,7 +9653,13 @@ describe('AgentClient - titleConvo', () => {
           expect(client.pendingContextAnchor).toEqual({
             messageId: 'msg-2',
             conversationId: 'convo-123',
-            anchor: [...ANCHOR, { key: 'artifacts', value: 'default' }],
+            anchor: [
+              ...ANCHOR,
+              { key: 'artifacts', value: 'default' },
+              { key: 'segment:model', value: JSON.stringify(['openAI', 'openAI', 'gpt-4']) },
+              { key: 'segment:agent', value: expect.any(String) },
+              { key: 'segment:provider_tools', value: '[]' },
+            ],
           });
           expect(mockAgent.additional_instructions).toContain(artifactsPrompt);
           expect(JSON.stringify(result.prompt)).not.toContain('<context_update>');

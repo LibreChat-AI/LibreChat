@@ -1003,4 +1003,61 @@ describe('turnContext tool groups integration (#19022)', () => {
     expect(joined).toContain('Late server rules.');
     expect(joined).not.toContain('available again');
   });
+
+  it('preserves live MCP instructions in scopeRunContext for deferred-only servers outside the tool plan', async () => {
+    jest.spyOn(toolGroupTools, 'hasSdkToolDispatcher').mockReturnValue(true);
+    const alpha = mcpDef('search', 'alpha');
+    const deferredOnly = { ...mcpDef('lookup', 'deferred_srv'), defer_loading: true };
+    const agentObj: Record<string, unknown> = {
+      id: 'ephemeral',
+      provider: 'anthropic',
+      instructions: 'Base.',
+      toolDefinitions: [alpha, deferredOnly],
+      toolRegistry: new Map([
+        [alpha.name, alpha],
+        [deferredOnly.name, deferredOnly],
+      ]),
+    };
+    const m1 = { messageId: 'u1', isCreatedByUser: true };
+    const ctx = await prepareTurnContext({
+      req: request({ resolvedConversation: { contextAnchor: null } }),
+      agent: agentObj as never,
+      messages: [m1],
+      memories: Promise.resolve(undefined),
+      readers: {
+        getServerInstructions: async () => ({ alpha: 'Alpha rules.' }),
+        getHiddenServers: async () => new Set(),
+      },
+      conversationId: 'c_scope',
+      db: {},
+    });
+    ctx!.ledger.lines(m1, 0);
+    expect(scopeRunContext(ctx, agentObj as never, {}).mcpServers).toEqual(['deferred_srv']);
+    expect(
+      scopeRunContext(ctx, agentObj as never, { mcpServers: ['alpha', 'deferred_srv'] }).mcpServers,
+    ).toEqual(['deferred_srv']);
+  });
+
+  it('restores reusedUserMessage.contextAnchor when regenerating a user message that opened a reset segment', async () => {
+    const oldAnchor: ContextEntry[] = [{ key: 'project', value: 'Old segment project.' }];
+    const resetAnchor: ContextEntry[] = [{ key: 'project', value: 'Reset segment project.' }];
+    const msgs = [
+      { messageId: 'u1', isCreatedByUser: true },
+      { messageId: 'a1', isCreatedByUser: false },
+      { messageId: 'u2', isCreatedByUser: true },
+    ];
+    const regenerated = await prepareTurnContext({
+      req: request({ resolvedConversation: { contextAnchor: oldAnchor } }),
+      agent: agent(),
+      messages: msgs,
+      opts: { isRegenerate: true },
+      reusedUserMessage: { id: 'u2', contextUpdates: [], contextAnchor: resetAnchor },
+      conversationId: 'c_regen',
+      memories: Promise.resolve(undefined),
+      db: {},
+    });
+    expect(regenerated?.plan.block).toBe('Reset segment project.');
+    expect(regenerated?.plan.segment.carrier).toBe(2);
+    expect(regenerated?.pin.messageId).toBe('u2');
+  });
 });

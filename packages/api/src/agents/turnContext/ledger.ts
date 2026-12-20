@@ -158,6 +158,8 @@ const hasToolGroups = (entries: readonly ContextEntry[] | null | undefined) =>
 interface Fold {
   known: Map<string, string>;
   retainedKnown: Map<string, string>;
+  /** Anchored values by key (directly bound rather than mid-segment deferred). */
+  anchoredValues: ReadonlyMap<string, string>;
   /** The last value each key had at some point of the segment, kept after it is switched off. */
   lastSeen: Map<string, string>;
   /** The last value each key had in the anchor or retained window; pruned announcements drop out. */
@@ -230,7 +232,15 @@ function renderEntry(
   if (fold.withheld.has(key)) {
     return undefined;
   }
-  const line = source.renderUpdate(key, value, previous, fold.snapshot.agent, wasKnown, lastSeen);
+  const line = source.renderUpdate(
+    key,
+    value,
+    previous,
+    fold.snapshot.agent,
+    wasKnown,
+    lastSeen,
+    fold.anchoredValues.get(key) ?? null,
+  );
   if (key === ContextPartKeys.memory && value != null) {
     fold.memoryTexts.push(line);
     fold.memoryUpdateTexts.push(line);
@@ -321,6 +331,7 @@ export function planTurnContext({
   const fold: Fold = {
     known,
     retainedKnown,
+    anchoredValues: new Map(known),
     lastSeen: new Map(known),
     retainedLastSeen: new Map(known),
     withheld,

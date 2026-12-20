@@ -84,6 +84,8 @@ export interface ContextSource {
     wasKnown?: boolean,
     /** The last value the segment had for the key before it was switched off, if any. */
     lastSeen?: string | null,
+    /** Anchored value of the key (or boolean when only membership is known), null when added mid-segment. */
+    anchored?: boolean | string | null,
   ) => string;
 }
 

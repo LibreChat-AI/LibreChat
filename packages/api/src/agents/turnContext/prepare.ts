@@ -7,10 +7,10 @@ import type { MCPAccessSource, MCPInstructionsSource } from '~/mcp/instructions'
 import type { HistoryLedger, TurnContextUpdates } from '../contextUpdates';
 import type { GetConvoContextAnchor, TurnContextMessage } from './anchor';
 import type { AnchorStoreDb, PendingContextAnchor } from './store';
+import type { AgentRunContext, AgentWithTools } from '../context';
 import type { ReusedUserMessage } from '~/messages/history';
 import type { LiveToolGroups, ToolPlan } from './tools';
 import type { PromptCacheConfig } from '../promptCache';
-import type { AgentRunContext } from '../context';
 import type { TurnContextPin } from './pin';
 import type { TurnPlan } from './ledger';
 import {
@@ -30,6 +30,7 @@ import { agentHasInlineMemoryTools, getMemoryAgentId } from '../memory';
 import { findSegment, planTurnContext } from './ledger';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { createSendSnapshot } from './registry';
+import { extractMCPServers } from '../context';
 
 /** The request fields the turn context reads and writes. */
 export interface TurnContextRequest extends SnapshotRequest {
@@ -406,14 +407,24 @@ async function planTurn({
    */
   const keepLiveMemory = peerAgents.some((other) => !matchesPrimaryMemory(other));
 
-  const segment = findSegment(messages);
+  const resolvedMessages =
+    reusedUserMessage?.contextAnchor != null &&
+    current?.isCreatedByUser === true &&
+    current.messageId === reusedUserMessage.id &&
+    current.contextAnchor == null
+      ? [
+          ...messages.slice(0, lastIndex),
+          { ...current, contextAnchor: reusedUserMessage.contextAnchor },
+        ]
+      : messages;
+  const segment = findSegment(resolvedMessages);
   const storedAnchor =
-    segment.carrier >= 0 ? messages[segment.carrier].contextAnchor : conversationAnchor;
+    segment.carrier >= 0 ? resolvedMessages[segment.carrier].contextAnchor : conversationAnchor;
   await hydrateMissingMCPAccess(storedAnchor, toolGroups, resolveMCPConfig, readers, req.user);
 
   const currentIndex = plansCurrent ? lastIndex : undefined;
   const plan = planTurnContext({
-    messages,
+    messages: resolvedMessages,
     segment,
     conversationAnchor,
     currentIndex,
@@ -428,7 +439,7 @@ async function planTurn({
 
   const conversationAgents = new Set<object>([agent, ...peerAgents]);
   const { carrier } = plan.segment;
-  const carrierId = carrier >= 0 ? messages[carrier].messageId : undefined;
+  const carrierId = carrier >= 0 ? resolvedMessages[carrier].messageId : undefined;
   const windowBudget = maxContextTokens ?? agent.maxContextTokens;
   const pin: TurnContextPin = {
     messageId: carrierId ?? null,
@@ -530,7 +541,13 @@ export function scopeRunContext(
     return runContext;
   }
   const primary = turnContext.primary ?? ('agent' in turnContext ? turnContext.agent : undefined);
-  const mcpServers = agent === primary && turnContext.tools?.() != null ? [] : undefined;
+  const plan = agent === primary ? turnContext.tools?.() : undefined;
+  const mcpServers =
+    plan != null
+      ? (runContext.mcpServers ?? extractMCPServers(agent as AgentWithTools)).filter(
+          (server) => !plan.mcpServers.has(normalizeServerName(server)),
+        )
+      : undefined;
   if (!('conversationAgents' in turnContext)) {
     return mcpServers != null ? { ...runContext, mcpServers } : runContext;
   }
