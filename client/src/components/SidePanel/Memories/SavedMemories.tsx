@@ -8,7 +8,7 @@ import { useLocalize, useAuthContext, useHasAccess } from '~/hooks';
 import MemoryCardSkeleton from './MemoryCardSkeleton';
 import MemoryCreateDialog from './MemoryCreateDialog';
 import { useMemoriesQuery } from '~/data-provider';
-import MemoryEmptyState from './MemoryEmptyState';
+import { ErrorCard } from '~/components/ui';
 import AdminSettings from './AdminSettings';
 import MemoryUsage from './MemoryUsage';
 import MemoryList from './MemoryList';
@@ -127,7 +127,7 @@ export default function SavedMemories() {
   ) : null;
 
   return (
-    <div className="flex flex-col gap-3">
+    <div className="flex min-h-full flex-col gap-3">
       <div className="flex flex-wrap items-center gap-2">
         <div className="min-w-40 flex-1">
           <FilterInput
@@ -147,13 +147,17 @@ export default function SavedMemories() {
       </div>
       {usage}
       {isLoading && <MemoryCardSkeleton />}
-      {!isLoading && isError && <MemoryEmptyState isError onRetry={() => refetch()} />}
+      {!isLoading && isError && (
+        <ErrorCard
+          message={localize('com_ui_memories_error')}
+          action={{ label: localize('com_ui_retry'), onClick: () => void refetch() }}
+        />
+      )}
       {!isLoading && !isError && (
         <MemoryList
           memories={filteredMemories}
           hasUpdateAccess={hasUpdateAccess}
           isFiltered={searchQuery.length > 0}
-          onClearFilter={() => setSearchQuery('')}
         />
       )}
     </div>

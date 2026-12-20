@@ -4,9 +4,9 @@ import { useSearchParams } from 'react-router-dom';
 import { EmptyState, SectionIcons } from '@librechat/client';
 import type { TSkillSummary } from 'librechat-data-provider';
 import { useWorkspace } from '~/components/Workspace/presentation';
-import { Collapse, NoMatches, VirtualGrid } from '~/components/ui';
 import { TileGrid, Tile } from '~/components/Workspace/Tile';
 import { skillHref } from '~/components/Skills/utils/links';
+import { Collapse, VirtualGrid } from '~/components/ui';
 import SkillListItem from './SkillListItem';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
@@ -17,7 +17,6 @@ interface SkillListProps {
   sectionOpen: boolean;
   onSectionOpenChange: (open: boolean) => void;
   isFiltered?: boolean;
-  onClearFilter?: () => void;
 }
 
 /** Collapsible skill list. Active/inactive toggling lives in the detail view. */
@@ -27,7 +26,6 @@ export default function SkillList({
   sectionOpen,
   onSectionOpenChange,
   isFiltered = false,
-  onClearFilter,
 }: SkillListProps) {
   const localize = useLocalize();
   const workspace = useWorkspace();
@@ -37,16 +35,15 @@ export default function SkillList({
 
   if (skills.length === 0 && isFiltered) {
     return (
-      <NoMatches
+      <EmptyState
         icon={SectionIcons.skills}
-        message={localize('com_ui_no_skills_match')}
-        onClear={onClearFilter}
+        title={localize('com_ui_no_results_found')}
+        description={localize('com_ui_no_skills_match')}
       />
     );
   }
 
-  /* A page has no collapsible "My skills" group to put the message in. */
-  if (workspace && skills.length === 0) {
+  if (skills.length === 0) {
     return (
       <EmptyState
         icon={SectionIcons.skills}
@@ -56,7 +53,7 @@ export default function SkillList({
     );
   }
 
-  if (workspace && skills.length > 0) {
+  if (workspace) {
     return (
       <TileGrid label={localize('com_ui_skills')}>
         {skills.map((skill) => (
@@ -105,26 +102,18 @@ export default function SkillList({
       {/* Skill items */}
       <Collapse open={sectionOpen}>
         <div className="flex flex-col gap-px">
-          {skills.length === 0 ? (
-            <EmptyState
-              icon={SectionIcons.skills}
-              title={localize('com_ui_skills_empty')}
-              description={localize('com_ui_skills_empty_hint')}
-            />
-          ) : (
-            <VirtualGrid label={localize('com_ui_skills')} gap={1} estimateSize={36}>
-              {skills.map((skill) => (
-                <SkillListItem
-                  key={skill._id}
-                  skill={skill}
-                  isActive={skill._id === activeSkillId}
-                  isExpanded={skill._id === expandedSkillId}
-                  activeFile={skill._id === activeSkillId ? activeFile : null}
-                  onToggleExpand={(id) => setExpandedSkillId((prev) => (prev === id ? null : id))}
-                />
-              ))}
-            </VirtualGrid>
-          )}
+          <VirtualGrid label={localize('com_ui_skills')} gap={1} estimateSize={36}>
+            {skills.map((skill) => (
+              <SkillListItem
+                key={skill._id}
+                skill={skill}
+                isActive={skill._id === activeSkillId}
+                isExpanded={skill._id === expandedSkillId}
+                activeFile={skill._id === activeSkillId ? activeFile : null}
+                onToggleExpand={(id) => setExpandedSkillId((prev) => (prev === id ? null : id))}
+              />
+            ))}
+          </VirtualGrid>
         </div>
       </Collapse>
     </div>

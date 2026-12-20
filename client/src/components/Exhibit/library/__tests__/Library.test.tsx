@@ -186,8 +186,8 @@ it('searches once after typing, keeps the search in the address and can clear it
   expect(asked()).toEqual({ scope: 'mine', archived: false, query: 'rose' });
   expect(address).toBe('/workspace/artifacts?q=rose');
   listed.mockResolvedValue({ data: [entry('Garden')], nextCursor: null });
-  const [clear] = screen.getAllByRole('button', { name: 'Clear search' }).slice(-1);
-  await userEvent.click(clear);
+  const clear = screen.getByRole('textbox', { name: 'Search artifacts' });
+  await userEvent.clear(clear);
   expect(await screen.findByRole('link', { name: 'Garden' })).toBeInTheDocument();
   expect(address).toBe('/workspace/artifacts');
   expect(screen.getByRole('textbox', { name: 'Search artifacts' })).toHaveValue('');
@@ -328,12 +328,14 @@ describe('copies', () => {
     copied
       .mockRejectedValueOnce(new AxiosError('offline'))
       .mockRejectedValueOnce(refusal(403, { error: { code: 'artifact_limit' } }))
-      .mockRejectedValueOnce(refusal(500, { error: { code: 'server_error' } }));
+      .mockRejectedValueOnce(refusal(500, { error: { code: 'server_error' } }))
+      .mockRejectedValueOnce(refusal(400, { error: 'content_filter_block' }));
     open();
     const messages = [
       'The copy could not be made. Try again.',
       'You have as many artifacts as you may have. Delete one to make room.',
       'The copy could not be made. Try again.',
+      "This deployment's content rules do not allow this copy.",
     ];
     for (const [index, message] of messages.entries()) {
       await choose('Plan', 'Make a copy');

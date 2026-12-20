@@ -18,6 +18,7 @@ import { useNavigate, useLocation, useSearchParams } from 'react-router-dom';
 import { ChevronDown, Ellipsis, FolderPlus, Pencil, Trash2, Users } from 'lucide-react';
 import {
   Button,
+  EmptyState,
   Skeleton,
   Spinner,
   TooltipAnchor,
@@ -192,13 +193,15 @@ const ProjectChatsInline = memo(function ProjectChatsInline({
       typeof conversationCount === 'number' ? Math.max(0, Math.min(3, conversationCount)) : 3;
     return (
       <div data-testid={`project-chats-loading-${projectId}`} aria-busy="true">
-        <span className="sr-only">{localize('com_ui_loading')}</span>
         {skeletonRows === 0 ? (
-          <div className="flex h-7 w-full items-center ps-2" aria-hidden="true">
-            <Skeleton className="h-3 w-20" />
-          </div>
+          <EmptyState icon={Spinner} title={localize('com_ui_loading')} />
         ) : (
-          Array.from({ length: skeletonRows }, (_, index) => <ProjectChatSkeleton key={index} />)
+          <>
+            <span className="sr-only">{localize('com_ui_loading')}</span>
+            {Array.from({ length: skeletonRows }, (_, index) => (
+              <ProjectChatSkeleton key={index} />
+            ))}
+          </>
         )}
       </div>
     );
@@ -222,11 +225,7 @@ const ProjectChatsInline = memo(function ProjectChatsInline({
   }
 
   if (conversations.length === 0) {
-    return (
-      <div className="text-text-secondary py-1.5 ps-2 text-xs">
-        {localize('com_ui_no_project_chats')}
-      </div>
-    );
+    return <EmptyState icon={SectionIcons.chats} title={localize('com_ui_no_project_chats')} />;
   }
 
   return (
@@ -736,12 +735,8 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
         );
       }
       return (
-        <div
-          className="h-theme-button-sm flex items-center justify-start ps-2"
-          role="status"
-          aria-label={localize('com_ui_loading')}
-        >
-          <Spinner tone="secondary" className="h-4 w-4" />
+        <div role="status" aria-label={localize('com_ui_loading')}>
+          <EmptyState icon={Spinner} title={localize('com_ui_loading')} />
         </div>
       );
     }
@@ -772,31 +767,8 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
       );
     }
 
-    if (projects.length === 0 && !canCreate) {
-      return (
-        <p className="text-text-secondary min-h-theme-button-sm flex items-center ps-2 text-sm">
-          {localize('com_ui_no_projects')}
-        </p>
-      );
-    }
-
     if (projects.length === 0) {
-      return (
-        /* `section-action` owns the quiet-secondary-until-hovered treatment these
-         *  entries share with the section's other controls; only the row shape is
-         *  the caller's. */
-        <Button
-          type="button"
-          variant="section-action"
-          size="sm"
-          data-icon-motion-scope="sidebar"
-          onClick={() => setIsCreateOpen(true)}
-          className="flex w-full justify-start"
-        >
-          <SidebarIcon icon={FolderPlus} className="h-4 w-4 shrink-0" />
-          <span className="truncate">{localize('com_ui_new_project')}</span>
-        </Button>
-      );
+      return <EmptyState icon={ProjectIcon} title={localize('com_ui_no_projects')} />;
     }
 
     return (
@@ -855,6 +827,23 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
             <SidebarIcon icon={ChevronDown} className="h-3 w-3" />
           </span>
         </button>
+        {canCreate && (
+          <TooltipAnchor
+            description={localize('com_ui_new_project')}
+            render={
+              <Button
+                type="button"
+                variant="section-action"
+                size="icon-xs"
+                aria-label={localize('com_ui_new_project')}
+                data-icon-motion-scope="sidebar"
+                onClick={() => setIsCreateOpen(true)}
+              >
+                <SidebarIcon icon={FolderPlus} className="size-4" />
+              </Button>
+            }
+          />
+        )}
         <TooltipAnchor
           description={localize('com_ui_all_projects')}
           render={
