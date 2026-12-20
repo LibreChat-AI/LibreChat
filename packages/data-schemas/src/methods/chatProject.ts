@@ -67,6 +67,12 @@ export type AssignConversationToProjectResult = {
   projectId: string | null;
 };
 
+export interface LostChatsOptions {
+  projectId?: string;
+  /** Projects already known to be open, which are not checked again. */
+  open?: readonly string[];
+}
+
 export interface ChatProjectMethods {
   createChatProject(
     user: string,
@@ -92,14 +98,12 @@ export interface ChatProjectMethods {
   deleteUserChatProjects(user: string): Promise<number>;
   /** Everybody who has a chat in the project, its owner included. */
   getChatProjectUsers(projectId: string): Promise<string[]>;
-  /** Moves `user`'s chats out of a project they lost. Whether they did is the caller's to check. */
-  releaseChatProject(user: string, projectId: string): Promise<number>;
   /**
-   * Moves `user`'s chats out of every project the user can no longer open, or that is gone.
-   * `open` names projects already known to be open, which are not checked again. A failed check
-   * throws and moves nothing.
+   * Moves `user`'s chats out of the projects the user lost (see `findLostProjects`): out of
+   * `projectId`, or without it out of every one their chats are in. It cannot be undone, so access
+   * is always read again here, and a failed read throws and moves nothing.
    */
-  releaseLostChats(user: string, open: readonly string[]): Promise<number>;
+  releaseLostChats(user: string, options?: LostChatsOptions): Promise<number>;
   /** Adds a file from `adder`'s own library (the owner's by default) to `user`'s project. Whether
    *  the adder may is the caller's to check. */
   addChatProjectFile(
@@ -452,9 +456,10 @@ export async function updateChatProjectLastConversationForUser(
 
 export function createChatProjectMethods(
   mongoose: typeof import('mongoose'),
-  access: Pick<ChatProjectAccessMethods, 'filterFilingProjects'> = createChatProjectAccessMethods(
-    mongoose,
-  ),
+  access: Pick<
+    ChatProjectAccessMethods,
+    'filterFilingProjects' | 'findLostProjects'
+  > = createChatProjectAccessMethods(mongoose),
   acl: Pick<AclEntryMethods, 'deleteAclEntries'> = createAclEntryMethods(mongoose),
 ): ChatProjectMethods {
   let slotIndex: Promise<void> | null = null;
@@ -967,31 +972,22 @@ export function createChatProjectMethods(
     return users.filter((user): user is string => typeof user === 'string');
   }
 
-  async function releaseChatProject(user: string, projectId: string): Promise<number> {
-    const Conversation = mongoose.models.Conversation as Model<IConversation>;
-    const result = await Conversation.updateMany(
-      { user, chatProjectId: projectId },
-      { $unset: { chatProjectId: '' } },
-      { timestamps: false },
-    );
-    return result.modifiedCount ?? 0;
-  }
-
-  async function releaseLostChats(user: string, open: readonly string[]): Promise<number> {
+  async function releaseLostChats(
+    user: string,
+    { projectId, open }: LostChatsOptions = {},
+  ): Promise<number> {
     const Conversation = mongoose.models.Conversation as Model<IConversation>;
     /**
      * Outside the tenant filter, which no index has: with it MongoDB loads every chat of the user,
      * without it only one index entry per project. A user id belongs to one tenant, and the
      * check and the update below stay inside it.
      */
-    const filed = await runAsSystem(async () => Conversation.distinct('chatProjectId', { user }));
+    const filed = projectId
+      ? [projectId]
+      : await runAsSystem(async () => Conversation.distinct('chatProjectId', { user }));
     const known = new Set(open);
     const unknown = filed.filter((id): id is string => typeof id === 'string' && !known.has(id));
-    if (unknown.length === 0) {
-      return 0;
-    }
-    const allowed = await access.filterFilingProjects(user, unknown);
-    const lost = unknown.filter((id) => !allowed.has(id.toLowerCase()));
+    const lost = await access.findLostProjects(user, unknown);
     if (lost.length === 0) {
       return 0;
     }
@@ -1059,7 +1055,6 @@ export function createChatProjectMethods(
     deleteChatProject,
     deleteUserChatProjects,
     getChatProjectUsers,
-    releaseChatProject,
     releaseLostChats,
     addChatProjectFile,
     removeChatProjectFile,

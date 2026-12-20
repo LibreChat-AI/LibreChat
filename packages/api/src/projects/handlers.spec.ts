@@ -49,9 +49,9 @@ function setup(overrides: Partial<Parameters<typeof createProjectHandlers>[0]> =
     assignConversationToProject: jest.fn(),
     addChatProjectFile: jest.fn(),
     removeChatProjectFile: jest.fn(),
-    releaseChatProject: jest.fn().mockResolvedValue(0),
     releaseLostChats: jest.fn().mockResolvedValue(0),
-    listSharedChatProjects: jest.fn().mockResolvedValue([]),
+    listSharedChatProjects: jest.fn().mockResolvedValue({ projects: [], hasMore: false }),
+    countChatProjectShares: jest.fn().mockResolvedValue(0),
     getUserNames: jest.fn().mockResolvedValue(new Map()),
     getProjectFiles: jest.fn().mockResolvedValue([]),
     serveFile: jest.fn(),
@@ -586,7 +586,7 @@ describe('ChatProject handlers', () => {
         const down = setup({ getChatProjectGrant: jest.fn().mockRejectedValue(new Error('down')) });
         await down.handlers[handler](request(edit), failed.res);
         expect(failed.result.statusCode).toBe(500);
-        expect(down.deps.releaseChatProject).not.toHaveBeenCalled();
+        expect(down.deps.releaseLostChats).not.toHaveBeenCalled();
       },
     );
 
@@ -598,21 +598,54 @@ describe('ChatProject handlers', () => {
       const { res, result } = response();
       await handlers.getProject(request({ params: { projectId } }), res);
       expect(result.statusCode).toBe(200);
-      expect(result.body).not.toHaveProperty('owner');
+      expect(result.body).toHaveProperty('owner', '');
+    });
+
+    it('tells only the owner how many it is shared with, and answers without it too', async () => {
+      const countChatProjectShares = jest.fn().mockResolvedValueOnce(3);
+      countChatProjectShares.mockRejectedValueOnce(new Error('down'));
+      const { handlers } = setup({ countChatProjectShares });
+      for (const expected of [{ sharedWith: 3 }, {}]) {
+        const { res, result } = response();
+        await handlers.getProject(request({ params: { projectId } }), res);
+        expect(result.statusCode).toBe(200);
+        expect(result.body).toEqual({
+          _id: projectId,
+          user: 'owner',
+          file_ids: [],
+          permissions: 15,
+          ...expected,
+        });
+      }
+      const member = setup({
+        ...shared(PermissionBits.VIEW),
+        countChatProjectShares: jest.fn().mockResolvedValue(3),
+      });
+      const { res, result } = response();
+      await member.handlers.getProject(request({ params: { projectId } }), res);
+      expect(result.body).not.toHaveProperty('sharedWith');
+    });
+
+    it('never takes chats out for something the person may merely not do', async () => {
+      const { handlers, deps } = setup(shared(PermissionBits.VIEW));
+      const { res, result } = response();
+      await handlers.updateProject(request(edit), res);
+      expect(result.statusCode).toBe(403);
+      expect(deps.releaseLostChats).not.toHaveBeenCalled();
     });
 
     it('takes the chats of somebody who lost the project out of it', async () => {
-      const releaseChatProject = jest.fn().mockResolvedValueOnce(2);
-      releaseChatProject.mockRejectedValueOnce(new Error('down'));
-      const { handlers } = setup({ ...shared(0), releaseChatProject });
+      const releaseLostChats = jest.fn().mockResolvedValueOnce(2);
+      releaseLostChats.mockRejectedValueOnce(new Error('down'));
+      const { handlers } = setup({ ...shared(0), releaseLostChats });
       for (const _outcome of ['released', 'failed']) {
         const { res, result } = response();
         await handlers.getProject(request({ params: { projectId } }), res);
         expect(result.statusCode).toBe(404);
       }
-      expect(releaseChatProject.mock.calls).toEqual([
-        ['owner', projectId],
-        ['owner', projectId],
+      expect(releaseLostChats.mock.calls).toEqual([
+        ['owner', { projectId }],
+        ['owner', { projectId }],
       ]);
     });
   });
@@ -621,7 +654,9 @@ describe('ChatProject handlers', () => {
     const page = { projects: [{ _id: 'own' }], nextCursor: 'more' };
     const lists = () => ({
       listChatProjects: jest.fn().mockResolvedValue(page),
-      listSharedChatProjects: jest.fn().mockResolvedValue([{ _id: projectId, user: 'other' }]),
+      listSharedChatProjects: jest
+        .fn()
+        .mockResolvedValue({ projects: [{ _id: projectId, user: 'other' }], hasMore: false }),
       getUserNames: jest.fn().mockResolvedValue(new Map([['other', 'Olga']])),
     });
 
@@ -654,9 +689,33 @@ describe('ChatProject handlers', () => {
       expect(result.statusCode).toBe(200);
       await handlers.listProjects(request({ query: { cursor: 'more' } }), res);
       await handlers.listProjects(request({ query: { search: 'plan' } }), res);
-      expect(releaseLostChats.mock.calls).toEqual([['owner', ['own', projectId]]]);
+      expect(releaseLostChats.mock.calls).toEqual([['owner', { open: ['own', projectId] }]]);
       await handlers.listProjects(request(), res);
       expect(releaseLostChats).toHaveBeenCalledTimes(2);
+    });
+
+    it('says when there are more of them than it lists', async () => {
+      const shared = [{ _id: projectId, user: 'other' }];
+      const { handlers } = setup({
+        ...lists(),
+        listSharedChatProjects: jest.fn().mockResolvedValue({ projects: shared, hasMore: true }),
+      });
+      const { res, result } = response();
+      await handlers.listProjects(request(), res);
+      expect(result.body).toMatchObject({ moreShared: true, shared: [{ owner: 'Olga' }] });
+    });
+
+    it('lists them without a name while the names cannot be read', async () => {
+      const { handlers } = setup({
+        ...lists(),
+        getUserNames: jest.fn().mockRejectedValue(new Error('down')),
+      });
+      const { res, result } = response();
+      await handlers.listProjects(request(), res);
+      expect(result).toEqual({
+        statusCode: 200,
+        body: { ...page, shared: [{ _id: projectId, user: 'other', owner: '' }] },
+      });
     });
 
     it('brings them once', async () => {

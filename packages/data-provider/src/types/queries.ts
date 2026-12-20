@@ -88,6 +88,8 @@ export type ProjectListResponse = {
   projects: t.TChatProject[];
   /** Projects of others, with the first page only. */
   shared?: t.TChatProject[];
+  /** There are more of those than the server lists. A search reaches the rest. */
+  moreShared?: boolean;
   nextCursor: string | null;
 };
 

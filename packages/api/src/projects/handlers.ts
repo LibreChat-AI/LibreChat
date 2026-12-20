@@ -97,10 +97,9 @@ type ProjectHandlerDependencies = Pick<
   | 'assignConversationToProject'
   | 'addChatProjectFile'
   | 'removeChatProjectFile'
-  | 'releaseChatProject'
   | 'releaseLostChats'
 > &
-  Pick<ChatProjectAccessMethods, 'listSharedChatProjects'> &
+  Pick<ChatProjectAccessMethods, 'listSharedChatProjects' | 'countChatProjectShares'> &
   ProjectAccessDeps & {
     recordAuditEntry?: RecordAuditEntry;
     /** Display names by user id; somebody who is gone is left out. */
@@ -135,6 +134,8 @@ type ProjectAnswer = Omit<AccessibleProject, 'contributed' | 'instructionsBy'> &
   owner?: string;
   /** Who last changed the instructions, unless the owner asks and did it themselves. */
   instructionsEditor?: string;
+  /** How many it is shared with, for its owner. */
+  sharedWith?: number;
 };
 
 const normalizeString = (value: string | null | undefined): string =>
@@ -278,12 +279,12 @@ export function createProjectHandlers(deps: ProjectHandlerDependencies): {
     const { contributed: _contributed, instructionsBy, ...rest } = project;
     const editor = owner && instructionsBy === project.user ? undefined : instructionsBy;
     const names = await namesOf([...(owner ? [] : [project.user]), ...(editor ? [editor] : [])]);
-    const ownerName = names.get(project.user);
     const editorName = editor ? names.get(editor) : undefined;
     return {
       ...rest,
       permissions,
-      ...(!owner && ownerName && { owner: ownerName }),
+      /** Empty without a name, so that it still reads as the project of somebody else. */
+      ...(!owner && { owner: names.get(project.user) ?? '' }),
       ...(editorName && { instructionsEditor: editorName }),
     };
   }
@@ -291,15 +292,28 @@ export function createProjectHandlers(deps: ProjectHandlerDependencies): {
   const answerWrite = (project: IChatProject, access: { owner: boolean; permissions: number }) =>
     toAnswer(access.owner ? project : withoutOwnerActivity(project), access);
 
+  /** An extra as well: without it the sharing dialog reads the members itself. */
+  async function countShares(projectId: string): Promise<{ sharedWith?: number }> {
+    try {
+      return { sharedWith: await deps.countChatProjectShares(projectId) };
+    } catch (error) {
+      logger.warn('[projects] Shares not counted', getSafeErrorMetadata(error));
+      return {};
+    }
+  }
+
   /** The projects others share with the caller come with the first page, all at once. */
   async function listShared(req: ProjectRequest) {
     const search = queryString(req.query.search);
-    const projects = await deps.listSharedChatProjects(getViewer(req), {
+    const { projects, hasMore } = await deps.listSharedChatProjects(getViewer(req), {
       search,
       limit: req.config?.projects?.maxSharedProjects,
     });
     const names = await namesOf(projects.map((project) => project.user));
-    return projects.map((project) => ({ ...project, owner: names.get(project.user) ?? '' }));
+    return {
+      shared: projects.map((project) => ({ ...project, owner: names.get(project.user) ?? '' })),
+      ...(hasMore && { moreShared: true }),
+    };
   }
 
   /**
@@ -308,7 +322,7 @@ export function createProjectHandlers(deps: ProjectHandlerDependencies): {
    */
   function releaseLost(req: ProjectRequest, projects: ReadonlyArray<{ _id?: unknown }>): void {
     const open = projects.map(({ _id }) => String(_id));
-    void deps.releaseLostChats(getUserId(req), open).catch((error) => {
+    void deps.releaseLostChats(getUserId(req), { open }).catch((error) => {
       logger.warn('[projects] Chats stay in lost projects', getSafeErrorMetadata(error));
     });
   }
@@ -317,7 +331,7 @@ export function createProjectHandlers(deps: ProjectHandlerDependencies): {
     const cursor = queryString(req.query.cursor);
     const search = queryString(req.query.search);
     try {
-      const [result, shared] = await Promise.all([
+      const [result, others] = await Promise.all([
         deps.listChatProjects(getUserId(req), {
           cursor,
           limit: normalizeLimit(req.query.limit),
@@ -327,9 +341,9 @@ export function createProjectHandlers(deps: ProjectHandlerDependencies): {
         }),
         cursor ? undefined : listShared(req),
       ]);
-      res.status(200).json(shared ? { ...result, shared } : result);
-      if (shared && !search) {
-        releaseLost(req, [...result.projects, ...shared]);
+      res.status(200).json({ ...result, ...others });
+      if (others && !search) {
+        releaseLost(req, [...result.projects, ...others.shared]);
       }
       return res;
     } catch (error) {
@@ -401,17 +415,23 @@ export function createProjectHandlers(deps: ProjectHandlerDependencies): {
     }
 
     try {
-      const access = await checkProjectAccess(getViewer(req), projectId, 'content', deps);
+      /** Side by side, as the owner's page waits for both; nobody else is told the count. */
+      const [access, shares] = await Promise.all([
+        checkProjectAccess(getViewer(req), projectId, 'content', deps),
+        countShares(projectId),
+      ]);
       if (!access.ok) {
-        /** Access can end without anybody removing them, such as with a group they left. */
+        /** Access can end without anybody removing them, such as with a group they left. `not_found`
+         *  says less than that, so the release finds out for itself whether the project is lost. */
         if (access.error.code === 'not_found') {
-          await deps.releaseChatProject(getUserId(req), projectId).catch((error) => {
+          await deps.releaseLostChats(getUserId(req), { projectId }).catch((error) => {
             logger.warn('[projects] Chats stay in a lost project', getSafeErrorMetadata(error));
           });
         }
         return refuse(res, access.error.code);
       }
-      return res.status(200).json(await toAnswer(access.project, access));
+      const answer = await toAnswer(access.project, access);
+      return res.status(200).json({ ...answer, ...(access.owner && shares) });
     } catch (error) {
       logger.error('[projects] Error getting project', error);
       return res.status(500).json({ error: 'Error getting project' });

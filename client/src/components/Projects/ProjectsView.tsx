@@ -26,6 +26,7 @@ import type { TranslationKeys } from '~/hooks';
 import {
   formatProjectCount,
   formatProjectRelativeDate,
+  formatSharedBy,
   getProjectErrorStatus,
   groupProjectsByDate,
   resolveProjectSortTimestamp,
@@ -87,7 +88,7 @@ const ProjectItem = memo(function ProjectItem({
       <ProjectRow
         project={project}
         compactCount={shared ? (project.owner ?? '') : formattedCount}
-        count={shared ? localize('com_ui_project_shared_by', { name: project.owner }) : count}
+        count={shared ? formatSharedBy(localize, project.owner) : count}
         active={active}
       />
     );
@@ -187,7 +188,7 @@ export default function ProjectsView() {
     sortDirection: sortBy === 'name' ? 'asc' : 'desc',
   });
 
-  /** Shared projects follow the person's own, once those are all there. */
+  /** Shared projects follow the person's own, whose next page comes in between. */
   const shown: ProjectsTab = workspace ? tab : 'all';
   const projects = useMemo(() => {
     const own: TChatProject[] = [];
@@ -198,8 +199,11 @@ export default function ProjectsView() {
     if (shown === 'shared') {
       return shared;
     }
-    return shown === 'mine' || hasNextPage === true ? own : [...own, ...shared];
-  }, [data, hasNextPage, shown]);
+    return shown === 'mine' ? own : [...own, ...shared];
+  }, [data, shown]);
+  /** Every shared project came with the first page, or as many as the server lists. */
+  const sharedCount = useMemo(() => projects.filter(isSharedProject).length, [projects]);
+  const isSharedCut = sharedCount > 0 && data?.pages[0]?.moreShared === true;
 
   /** Tracks which query scope's last failure came from fetching a cursor page so Retry
    *  repeats that page instead of refetching the already-loaded prefix. */
@@ -357,6 +361,7 @@ export default function ProjectsView() {
   const paging = {
     label: localize('com_ui_your_projects'),
     hasMore: hasNextPage === true && shown !== 'shared' && !isPreviousData && !isSearchPending,
+    tailRows: sharedCount,
     loading: isFetchingNextPage,
     disabled: showError || isFetching || nextPageFailed,
     onLoadMore: loadNextPage,
@@ -460,6 +465,11 @@ export default function ProjectsView() {
             <VirtualGrid {...paging} gap={1} estimateSize={workspace ? 45 : 36}>
               {listChildren}
             </VirtualGrid>
+            {isSharedCut && (
+              <p className={cn('text-text-secondary py-3 text-xs', workspace ? 'px-3' : 'px-2.5')}>
+                {localize('com_ui_project_shared_cut', { 0: String(sharedCount) })}
+              </p>
+            )}
             {showError && <div className="mt-4">{errorCard}</div>}
           </>
         )}

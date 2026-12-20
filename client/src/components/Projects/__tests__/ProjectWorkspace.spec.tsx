@@ -21,7 +21,8 @@ jest.mock('~/hooks/Roles/useProjectsAccess', () => ({
 }));
 
 jest.mock('~/hooks', () => ({
-  useLocalize: () => (key: string) => key,
+  useLocalize: () => (key: string, options?: { shared?: string; role?: string }) =>
+    options?.role ? `${options.shared} ${options.role}` : key,
   useNewConvo: () => ({ newConversation: jest.fn() }),
   useNavigateToConvo: () => ({ navigateToConvo: jest.fn() }),
   useClockFormat: () => false,
@@ -40,8 +41,18 @@ jest.mock('~/hooks/Nav/useDrawerViewport', () => ({
 
 jest.mock('~/components/Chat/Menus/OpenSidebar', () => () => null);
 jest.mock('~/components/Sharing', () => ({
-  GenericGrantAccessDialog: ({ resourceDbId }: { resourceDbId: string }) => (
-    <button type="button">{`share ${resourceDbId}`}</button>
+  GenericGrantAccessDialog: ({
+    resourceDbId,
+    sharedWith,
+    onGrantAccess,
+  }: {
+    resourceDbId: string;
+    sharedWith?: number;
+    onGrantAccess: () => void;
+  }) => (
+    <button type="button" data-shared-with={sharedWith} onClick={onGrantAccess}>
+      {`share ${resourceDbId}`}
+    </button>
   ),
 }));
 jest.mock('../ProjectSettingsDialog', () => () => null);
@@ -163,6 +174,26 @@ describe('ProjectWorkspace', () => {
       expect(settings()).toBeInTheDocument();
       expect(instructions()).toBeInTheDocument();
       expect(screen.queryByText(/com_ui_project_shared_by/)).not.toBeInTheDocument();
+    });
+
+    it('hands on how many it is shared with, and reads that again after a change', async () => {
+      let sharedWith = 2;
+      handleProjectRequest = async () => ({ ...sampleProject, permissions: 15, sharedWith });
+      renderWorkspace();
+      const share = await screen.findByRole('button', { name: 'share proj-1' });
+      expect(share).toHaveAttribute('data-shared-with', '2');
+      sharedWith = 3;
+      fireEvent.click(share);
+      await waitFor(() => expect(share).toHaveAttribute('data-shared-with', '3'));
+      expect(getSpy.mock.calls.flat()).not.toContainEqual(expect.stringContaining('permissions'));
+    });
+
+    it('says that it is shared when the name of its owner is not known', async () => {
+      handleProjectRequest = async () => ({ ...shared, owner: '', permissions: 1 });
+      renderWorkspace();
+      expect(
+        await screen.findByText('com_ui_project_shared_with_you com_ui_role_viewer'),
+      ).toBeVisible();
     });
 
     it('keeps everything but sharing on a server from before it', async () => {

@@ -423,8 +423,11 @@ export type TChatProject = {
   file_ids?: string[];
   /** `PermissionBits` of the person asking; absent in lists. */
   permissions?: number;
-  /** The owner's name, on a project somebody else shares with the person asking. */
+  /** The owner's name, on a project somebody else shares with the person asking; empty when it
+   *  cannot be read. */
   owner?: string;
+  /** How many it is shared with besides its owner; only for the owner, when they open it. */
+  sharedWith?: number;
   instructionsEditor?: string;
   instructionsAt?: string;
   hasInstructions?: boolean;

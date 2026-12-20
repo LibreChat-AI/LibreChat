@@ -43,13 +43,13 @@ import {
 } from '~/data-provider';
 import { PROJECTS_PATH, projectIdFromPath, projectPath } from '~/components/Projects/links';
 import { useLocalize, useLocalStorage, useNewConvo, useProjectsAccess } from '~/hooks';
+import { formatSharedBy, getProjectErrorStatus } from '~/components/Projects/format';
 import { isSharedProject, listedProjects } from '~/data-provider/Projects/lists';
 import ProjectSettingsDialog from '~/components/Projects/ProjectSettingsDialog';
 import ProjectCreateDialog from '~/components/Projects/ProjectCreateDialog';
 import ProjectDeleteDialog from '~/components/Projects/ProjectDeleteDialog';
 import { runPlaygroundAction } from '~/components/Chat/Playground/state';
 import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
-import { getProjectErrorStatus } from '~/components/Projects/format';
 import { clearMessagesCache, cn, rowActionClasses } from '~/utils';
 import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
 import { ProjectIcon } from '~/components/Projects/icon';
@@ -488,11 +488,11 @@ const ProjectItem = memo(
             {shared && (
               <span
                 className="text-text-tertiary shrink-0"
-                title={localize('com_ui_project_shared_by', { name: project.owner })}
+                title={formatSharedBy(localize, project.owner)}
               >
                 <Users className="size-3.5" aria-hidden="true" />
                 <span id={sharedId} className="sr-only">
-                  {localize('com_ui_project_shared_by', { name: project.owner })}
+                  {formatSharedBy(localize, project.owner)}
                 </span>
               </span>
             )}

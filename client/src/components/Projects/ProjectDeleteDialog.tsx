@@ -167,7 +167,10 @@ export default function ProjectDeleteDialog({
             {localize('com_ui_project_delete_title', { name: project.name })}
           </OGDialogTitle>
           <OGDialogDescription>
-            {isShared ? `${description} ${localize('com_ui_project_delete_shared')}` : description}
+            {description}
+            {isShared && (
+              <span className="mt-2 block">{localize('com_ui_project_delete_shared')}</span>
+            )}
           </OGDialogDescription>
         </OGDialogHeader>
         <OGDialogFooter>
