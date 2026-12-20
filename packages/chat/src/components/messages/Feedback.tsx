@@ -187,26 +187,25 @@ function Feedback({ handleFeedback, feedback: initialFeedback }: FeedbackProps) 
   const previousRating = useRef<TFeedback['rating'] | undefined>(initialFeedback?.rating);
   const [openDialog, setOpenDialog] = useState(false);
   const [draft, setDraft] = useState<string>();
-  const [feedback, setFeedback] = useState<TFeedback | undefined>(() =>
-    resolveTag(initialFeedback),
-  );
+  const [pending, setPending] = useState<{ feedback: TFeedback | undefined }>();
+  const feedback = pending ? pending.feedback : resolveTag(initialFeedback);
 
   useEffect(() => {
-    setFeedback(resolveTag(initialFeedback));
+    setPending(undefined);
   }, [initialFeedback]);
 
   const propagateMinimal = useCallback(
     (fb: TFeedback | undefined) => {
-      setFeedback(fb);
+      setPending({ feedback: fb });
       handleFeedback({
         feedback: fb,
         onError: () => {
           setOpenDialog(false);
-          setFeedback(resolveTag(initialFeedback));
+          setPending(undefined);
         },
       });
     },
-    [handleFeedback, initialFeedback],
+    [handleFeedback],
   );
 
   const handleButtonFeedback = useCallback(
