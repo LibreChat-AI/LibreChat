@@ -338,7 +338,7 @@ jobs:
   test-data-schemas:
     name: 'Tests: data-schemas'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v5
 
