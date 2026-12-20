@@ -38,6 +38,14 @@ export interface AgentRunBalanceParams extends Owner {
   prompt: unknown;
 }
 
+/** A web chat turn, which has counted its whole prompt: instructions, history and files. */
+export interface AgentTurnBalanceParams extends Owner {
+  tokens: number;
+  model?: string;
+  endpoint?: string;
+  endpointTokenConfig?: unknown;
+}
+
 /** The same admission as a run asks for it: whose request it is, its host knows. */
 export type AgentRunAdmission = Omit<AgentRunBalanceParams, 'req' | 'res'>;
 
@@ -55,6 +63,11 @@ export interface AgentRunBalance {
    * `AgentRunBalanceError` when the balance cannot cover the prompt, before any model call.
    */
   admit: (params: AgentRunBalanceParams) => Promise<BalanceReservation | undefined>;
+  /**
+   * Holds the prompt cost of a web chat turn the same way, from the tokens it has counted. A
+   * refusal keeps the amounts `checkBalance` reports, which the chat page shows.
+   */
+  admitTurn: (params: AgentTurnBalanceParams) => Promise<BalanceReservation | undefined>;
   /** Whether balances are on and nothing is left after any due refill. Holds nothing. */
   isExhausted: (owner: Owner) => Promise<boolean>;
   /**
@@ -144,19 +157,14 @@ export function createAgentRunBalance(deps: AgentRunBalanceDeps): AgentRunBalanc
   ): Promise<BalanceReservation | undefined> => {
     const balanceConfig = getBalanceConfig(owner.appConfig);
     if (!balanceConfig?.enabled) return undefined;
-    try {
-      return await checkBalance(
-        {
-          req: owner.req,
-          res: owner.res,
-          txData: { ...txData, user: owner.user, tokenType: 'prompt' },
-        },
-        { ...deps, ...pricing, balanceConfig },
-      );
-    } catch (error) {
-      if (isRefusal(error)) throw new AgentRunBalanceError();
-      throw error;
-    }
+    return checkBalance(
+      {
+        req: owner.req,
+        res: owner.res,
+        txData: { ...txData, user: owner.user, tokenType: 'prompt' },
+      },
+      { ...deps, ...pricing, balanceConfig },
+    );
   };
 
   const isExhausted = async (owner: Owner): Promise<boolean> => {
@@ -166,7 +174,7 @@ export function createAgentRunBalance(deps: AgentRunBalanceDeps): AgentRunBalanc
       await probe?.release();
       return false;
     } catch (error) {
-      if (error instanceof AgentRunBalanceError) return true;
+      if (isRefusal(error)) return true;
       throw error;
     }
   };
@@ -179,19 +187,20 @@ export function createAgentRunBalance(deps: AgentRunBalanceDeps): AgentRunBalanc
         (typeof agent.model_parameters?.model === 'string'
           ? agent.model_parameters.model
           : undefined);
-      return reserve(
-        owner,
-        {
-          model,
-          endpoint: agent.endpoint ?? undefined,
-          endpointTokenConfig: agent.endpointTokenConfig,
-          // At least one token: a free estimate (an image-only prompt) must not pass an
-          // empty balance, which a reservation of zero would.
-          amount: Math.max(1, await estimatePromptTokens(agent.instructions, prompt)),
-        },
-        deps,
-      );
+      // At least one token: a free estimate (an image-only prompt) must not pass an
+      // empty balance, which a reservation of zero would.
+      const amount = Math.max(1, await estimatePromptTokens(agent.instructions, prompt));
+      const { endpointTokenConfig } = agent;
+      const endpoint = agent.endpoint ?? undefined;
+      try {
+        return await reserve(owner, { model, endpoint, endpointTokenConfig, amount }, deps);
+      } catch (error) {
+        if (isRefusal(error)) throw new AgentRunBalanceError();
+        throw error;
+      }
     },
+    admitTurn: ({ tokens, model, endpoint, endpointTokenConfig, ...owner }) =>
+      reserve(owner, { model, endpoint, endpointTokenConfig, amount: tokens }, deps),
     isExhausted,
     admitBackground: async (req, res, next) => {
       const body: unknown = req.body;

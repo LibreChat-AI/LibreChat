@@ -187,6 +187,38 @@ describe('createAgentRunBalance against a real balance store', () => {
     expect(logViolation).not.toHaveBeenCalled();
   });
 
+  it('holds what a web chat turn counted, at the price of its model, until released', async () => {
+    const { balance } = setup();
+    const user = await owner(100_000);
+    const turn = { model: 'gpt-4o-mini', endpoint: 'openAI', tokens: 1000 };
+    const price = methods.getMultiplier({ ...turn, tokenType: 'prompt' });
+
+    const hold = await balance.admitTurn({ req: {}, res: {}, user, appConfig: enabled, ...turn });
+    expect(await reserved(user)).toBe(Math.ceil(1000 * price));
+    await hold?.release();
+    expect(await reserved(user)).toBe(0);
+    await expect(
+      balance.admitTurn({ req: {}, res: {}, user, appConfig: disabled, ...turn }),
+    ).resolves.toBeUndefined();
+  });
+
+  it('keeps the amounts of a refused web chat turn, which the chat page shows', async () => {
+    const { balance } = setup();
+    const user = await owner(10);
+
+    const refused: unknown = await balance
+      .admitTurn({ req: {}, res: {}, user, appConfig: enabled, model: 'gpt-4o-mini', tokens: 1000 })
+      .catch((error: unknown) => error);
+
+    expect(refused).toBeInstanceOf(Error);
+    expect(refused).not.toBeInstanceOf(AgentRunBalanceError);
+    expect(JSON.parse(refused instanceof Error ? refused.message : '')).toMatchObject({
+      type: 'token_balance',
+      balance: 10,
+      promptTokens: 1000,
+    });
+  });
+
   it('reports an exhausted balance without holding any credit', async () => {
     const { balance } = setup();
     const empty = await owner(0);
