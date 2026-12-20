@@ -114,7 +114,7 @@ export interface IntegrationProviderInfo {
 
 /** An account as its owner sees it: the stored record plus what each feature that is on lacks. */
 export interface IntegrationAccountView extends IntegrationAccount {
-  /** The popup that granted this account, so concurrent sign-ins settle independently. */
+  /** The popup that requested event setup, preserved across unrelated sign-ins. */
   flowId?: string;
   /** This account represents the current pull request OAuth grant. */
   linked?: boolean;

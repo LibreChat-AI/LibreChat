@@ -164,6 +164,8 @@ describe('integration service', () => {
       expect(second.url.searchParams.get('scope')).toBe('admin:repo_hook admin:org_hook');
       expect(second.url.searchParams.get('login')).toBe('alice');
 
+      // A pulls-only popup settles on the same account before the events watcher reads it.
+      await signIn(svc, user, 'alice', ['pulls'], gh, first.account.id);
       const [listed] = await svc.list(user, gh);
       expect(listed).toMatchObject({
         id: first.account.id,

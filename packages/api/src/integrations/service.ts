@@ -552,6 +552,21 @@ export function createIntegrationService({
       const prior = existing ? await accounts.credential(userId, existing.id) : null;
       if (existing != null && prior == null) throw new Error('The account is no longer connected');
       const features = state.features.filter((f) => gh.features[f]);
+      // Only event setup consumes the popup id. A pulls-only re-consent can finish
+      // before the events popup reads the list, but must not take over its setup.
+      let flowId = features.includes('events') ? state.flowId : undefined;
+      if (
+        flowId == null &&
+        prior?.account.features.events &&
+        prior.credential.type === 'integration_oauth'
+      ) {
+        const previous = await accounts.readToken(userId, prior.account.id, new Date(now()));
+        if (previous != null) {
+          const grant = pullRequestGrants.parse(previous.token);
+          if (!pullRequestGrants.isRefused(grant) && grant.clientId === gh.clientId)
+            flowId = grant.flowId;
+        }
+      }
       const record = {
         v: randomUUID(),
         usedAt: now(),
@@ -560,7 +575,7 @@ export function createIntegrationService({
         ...(issued.accessExpiresAt != null ? { accessExpiresAt: issued.accessExpiresAt } : {}),
         clientId: gh.clientId,
         lineage: randomUUID(),
-        flowId: state.flowId,
+        flowId,
       };
       const result = await accounts.consent(
         {
