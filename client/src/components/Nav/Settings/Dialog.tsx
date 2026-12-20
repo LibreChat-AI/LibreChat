@@ -207,7 +207,7 @@ export default function SettingsDialog({
             >
               <DialogTitle
                 as="div"
-                className="border-border-inset flex items-center justify-between border-b p-5"
+                className="border-border-inset text-text-primary flex items-center justify-between border-b p-5"
               >
                 {inDetail ? (
                   <Button
@@ -224,9 +224,7 @@ export default function SettingsDialog({
                     </span>
                   </Button>
                 ) : (
-                  <h2 className="text-text-primary text-lg font-medium">
-                    {localize('com_nav_settings')}
-                  </h2>
+                  <h2 className="text-lg font-medium">{localize('com_nav_settings')}</h2>
                 )}
                 <Button
                   variant="quiet"
