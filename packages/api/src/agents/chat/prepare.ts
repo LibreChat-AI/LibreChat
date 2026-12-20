@@ -2,7 +2,6 @@ import { logger } from '@librechat/data-schemas';
 import {
   EModelEndpoint,
   isAgentsEndpoint,
-  AgentCapabilities,
   isEphemeralAgentId,
   resolveSpecUserToggle,
   resolveSpecSkillsEnabled,
@@ -10,10 +9,17 @@ import {
 import type { Agent, TModelSpec, TEndpointOption } from 'librechat-data-provider';
 import type { AppConfig, ConversationMethods } from '@librechat/data-schemas';
 import type {
+  SkillIds,
+  LoadTools,
+  RunAccess,
+  AgentRunHost,
+  AgentToolLoad,
+  ConnectedAgentsParams,
+} from '~/agents/prepare';
+import type {
   PrimeInvokedSkillsResult,
   PrimeInvokedSkillsForProfilesDeps,
 } from '~/agents/skillFiles';
-import type { AgentRunHost, AgentToolLoad, LoadTools, RunAccess, SkillIds } from '~/agents/prepare';
 import type { ChatTools, ChatToolsRun, ChatToolsDeps, ChatToolContext } from './tools';
 import type { InitializedAgent, InitializeAgentParams } from '~/agents/initialize';
 import type { ProjectGrantDeps, ProjectsAccessDeps } from '~/projects/access';
@@ -22,7 +28,7 @@ import type { ResolveModelSpecSkillIdsParams } from '~/agents/skills';
 import type { ExecutionContext } from '~/agents/authority/context';
 import type { GraphSubagentHostConfig } from '~/agents/discovery';
 import type { LoadSkillStatesParams } from '~/skills/skillStates';
-import type { SubagentDeps, SubagentRun } from './subagents';
+import type { ChatSubagentRun, SubagentDeps } from './subagents';
 import type { getCustomEndpointConfig } from '~/app/config';
 import type { SubagentCodeRouting } from '~/code/targets';
 import type { MCPStrictDeps } from '~/agents/remote/mcp';
@@ -90,38 +96,26 @@ export interface ChatRun
 }
 
 /** What the added pane's agent is set up from (`addedConvo.js`). */
-export type AddedAgentRun = Pick<
-  SubagentRun<ChatAgentContext>,
-  | 'signal'
-  | 'skillStates'
-  | 'requestFiles'
-  | 'agentConfigs'
-  | 'conversationId'
-  | 'memoryAvailable'
-  | 'parentMessageId'
-  | 'allowedProviders'
-  | 'editableSkillIds'
-  | 'codeEnvAvailable'
-  | 'skillCreateAllowed'
-  | 'accessibleSkillIds'
-  | 'fileSearchAvailable'
-  | 'toolIntentsAvailable'
-  | 'defaultActiveOnShare'
-  | 'ephemeralSkillsToggle'
-  | 'skillsCapabilityEnabled'
-  | 'recordLinkedPromptUsage'
-  | 'backgroundToolsAvailable'
-  | 'resolveLinkedInstructions'
-  | 'statefulSessionsAvailable'
-> & {
-  turnUsage?: ChatRun['turnUsage'];
-  loadTools: LoadTools;
-  primaryAgent: Agent;
-  primaryAgentId: string;
-  userMCPAuthMap?: MCPAuthMap;
-  endpointOption: ChatEndpointOption;
-  requestBody?: RequestBody;
-};
+export type AddedAgentRun = RunAccess &
+  Pick<
+    ConnectedAgentsParams,
+    | 'signal'
+    | 'requestFiles'
+    | 'conversationId'
+    | 'parentMessageId'
+    | 'allowedProviders'
+    | 'recordLinkedPromptUsage'
+    | 'resolveLinkedInstructions'
+  > & {
+    agentConfigs: ChatSubagentRun<ChatAgentContext>['agentConfigs'];
+    turnUsage?: ChatRun['turnUsage'];
+    loadTools: LoadTools;
+    primaryAgent: Agent;
+    primaryAgentId: string;
+    userMCPAuthMap?: MCPAuthMap;
+    endpointOption: ChatEndpointOption;
+    requestBody?: RequestBody;
+  };
 
 /** The database methods setup calls itself. */
 export type ChatRunMethods = Pick<
@@ -160,7 +154,10 @@ export interface ChatRunDeps
     SubagentDeps<ChatAgentContext>,
     'loadTools' | 'initializeAgent' | 'validateAgentModel'
   >;
-  skills: Pick<SubagentRun<ChatAgentContext>, 'listSkillsByAccess' | 'listAlwaysApplySkills'> & {
+  skills: Pick<
+    ChatSubagentRun<ChatAgentContext>,
+    'listSkillsByAccess' | 'listAlwaysApplySkills'
+  > & {
     getSkillByName: ResolveModelSpecSkillIdsParams['getSkillByName'];
     canCreate: () => Promise<boolean>;
     findAccessible: SkillAccessDeps<SkillIds[number]>['findAccessibleResources'];
@@ -276,8 +273,6 @@ export async function prepareChatRun(run: ChatRun, deps: ChatRunDeps): Promise<P
   });
 
   const enabledCapabilities = new Set<string>(agentsConfig?.capabilities);
-  const deferredToolsAvailable = enabledCapabilities.has(AgentCapabilities.deferred_tools);
-  const programmaticToolsAvailable = enabledCapabilities.has(AgentCapabilities.programmatic_tools);
   /** Resolves any agent's `instructionsPrompt` link this run encounters — primary,
    *  handoff, subagent, or added-conversation agent. A resumed turn records no
    *  usage at all, including for a lazy subagent spawned for the first time
@@ -469,7 +464,7 @@ export async function prepareChatRun(run: ChatRun, deps: ChatRunDeps): Promise<P
     agentConfigs,
     primaryConfig,
     skippedAgentIds,
-    connected: { allowedProviders, allowedStatefulCodeEnvironments },
+    connected,
     userMCPAuthMap: discoveredMCPAuthMap,
     turn: { agent: primaryAgent, parentMessageId, requestConversation, admittedConversation },
   } = await prepareAgentRun(
@@ -533,7 +528,7 @@ export async function prepareChatRun(run: ChatRun, deps: ChatRunDeps): Promise<P
     conversationId,
     parentMessageId,
     requestBody: runtimeRequestBody,
-    allowedProviders,
+    allowedProviders: connected.allowedProviders,
     primaryAgentId: primaryConfig.id,
     accessibleSkillIds,
     editableSkillIds,
@@ -589,48 +584,27 @@ export async function prepareChatRun(run: ChatRun, deps: ChatRunDeps): Promise<P
   const { subagentTasks } = await prepareSubagents<ChatAgentContext>(
     {
       req: scope,
+      access,
       signal,
       appConfig,
-      enabledCapabilities,
-      runtimeRequestBody,
-      requestConversation,
-      admittedConversation,
+      connected,
       runContext,
-      requestFiles,
-      conversationId,
-      parentMessageId,
-      endpointOption,
-      allowedProviders,
-      codeEnvAvailable,
-      fileSearchAvailable,
-      resolveLinkedInstructions,
-      recordLinkedPromptUsage,
-      backgroundToolsAvailable,
-      toolIntentsAvailable,
-      statefulSessionsAvailable,
-      allowedStatefulCodeEnvironments,
-      memoryAvailable,
-      skillStates,
-      defaultActiveOnShare,
-      accessibleSkillIds,
-      editableSkillIds,
-      skillCreateAllowed,
-      skillsCapabilityEnabled,
-      ephemeralSkillsToggle,
-      deferredToolsAvailable,
-      programmaticToolsAvailable,
+      agentConfigs,
+      primaryConfig,
+      userMCPAuthMap,
+      skippedAgentIds,
+      primeAttachments,
+      agentToolContexts,
+      toolExecuteOptions,
+      requestConversation,
+      completionWakeupsEnabled,
+      endpointTokenConfigByAgentId,
+      routing: subagentCodeRouting,
+      requestBody: runtimeRequestBody,
+      capabilities: enabledCapabilities,
+      conversation: admittedConversation,
       listSkillsByAccess: skills.listSkillsByAccess,
       listAlwaysApplySkills: skills.listAlwaysApplySkills,
-      completionWakeupsEnabled,
-      primaryConfig,
-      agentConfigs,
-      discoveredSkippedIds: skippedAgentIds,
-      agentToolContexts,
-      endpointTokenConfigByAgentId,
-      userMCPAuthMap,
-      toolExecuteOptions,
-      subagentCodeRouting,
-      primeAttachments,
     },
     {
       ...deps.subagents,

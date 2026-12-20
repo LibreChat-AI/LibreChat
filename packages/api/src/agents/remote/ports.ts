@@ -225,9 +225,8 @@ export interface RemoteRunDb
  * found. The plain database lookup is left out on purpose, so that no step of a run can use it.
  */
 export interface RemoteAgentDeps
-  extends Required<
-      Pick<DiscoverConnectedAgentsDeps, 'getAgent' | 'getVersionedAgent' | 'getAppConfig'>
-    >,
+  extends Pick<DiscoverConnectedAgentsDeps, 'getAgent'>,
+    Pick<RemoteSubagentsDeps<RemoteToolContext>, 'getVersionedAgent' | 'getAppConfig'>,
     Pick<SkillAccessDeps<SkillId>, 'findAccessibleResources' | 'withDeploymentSkillIds'>,
     Pick<FileInputHost, 'getStrategyFunctions'>,
     GetRemoteAgentPermissionsDeps {

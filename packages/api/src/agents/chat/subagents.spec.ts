@@ -3,7 +3,7 @@ import type { AgentSubagentGraph, AgentSubagentsConfig } from 'librechat-data-pr
 import type { SubagentResolveContext } from '@librechat/agents';
 import type { WorkspaceAttachmentToolContext } from '~/code/attachments';
 import type { GraphSubagentHostConfig } from '~/agents/discovery';
-import type { SubagentRun, SubagentDeps } from './subagents';
+import type { ChatSubagentRun, SubagentDeps } from './subagents';
 import type { TurnScope } from '~/agents/scope';
 import { user, config, makeAgent, makeConfig } from './__tests__/helpers/agents';
 import { createSubagentCodeRouting } from '~/code/targets';
@@ -38,31 +38,42 @@ function setup({
   const primaryConfig: GraphSubagentHostConfig = makeConfig(makeAgent('agent_primary', root));
   const calls: string[] = [];
   const getAppConfig = async () => config;
-  const run: SubagentRun<WorkspaceAttachmentToolContext> = {
+  const run: ChatSubagentRun<WorkspaceAttachmentToolContext> = {
     req,
     signal,
     appConfig: config,
-    enabledCapabilities: new Set(capabilities),
-    runtimeRequestBody: {},
+    capabilities: new Set(capabilities),
+    requestBody: {},
     requestConversation: depth == null ? null : { subagentThread: { depth } },
-    conversationId: 'convo-1',
-    allowedProviders: new Set(['openAI']),
-    memoryAvailable: false,
-    backgroundToolsAvailable,
-    accessibleSkillIds: [],
-    editableSkillIds: [],
-    skillCreateAllowed: false,
-    skillsCapabilityEnabled: false,
-    ephemeralSkillsToggle: false,
-    deferredToolsAvailable: false,
-    programmaticToolsAvailable: false,
+    connected: {
+      signal,
+      primaryConfig,
+      loadTools: undefined,
+      conversationId: 'convo-1',
+      allowedProviders: new Set(['openAI']),
+    },
+    access: {
+      skillStates: {},
+      memoryAvailable: false,
+      codeEnvAvailable: false,
+      fileSearchAvailable: false,
+      defaultActiveOnShare: false,
+      toolIntentsAvailable: false,
+      backgroundToolsAvailable,
+      accessibleSkillIds: [],
+      editableSkillIds: [],
+      skillCreateAllowed: false,
+      ephemeralSkillsToggle: false,
+      skillsCapabilityEnabled: false,
+      statefulSessionsAvailable: false,
+    },
     primaryConfig,
     agentConfigs: new Map(handoffs.map((id) => [id, makeConfig(makeAgent(id))])),
     agentToolContexts: new Map(),
     endpointTokenConfigByAgentId: new Map(),
     userMCPAuthMap: {},
     toolExecuteOptions: {},
-    subagentCodeRouting: createSubagentCodeRouting<WorkspaceAttachmentToolContext>({
+    routing: createSubagentCodeRouting<WorkspaceAttachmentToolContext>({
       getAppConfig,
       getInheritedEnvironments: () => undefined,
       sharedRunFiles: false,
@@ -299,7 +310,7 @@ describe('prepareSubagents', () => {
     const { run, deps, primaryConfig } = setup({
       root: { enabled: true, allowSelf: false, graphs: [team(['agent_member'])] },
     });
-    const place = jest.spyOn(run.subagentCodeRouting, 'place');
+    const place = jest.spyOn(run.routing, 'place');
 
     await prepareSubagents(run, deps);
 
