@@ -933,7 +933,7 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
       createdBy: userId,
       ...mine(),
     };
-    await Model.updateMany({ ...filter, removing: false }, WITHDRAWN);
+    await Model.updateMany({ ...filter, removing: { $ne: true } }, WITHDRAWN);
     const rows = await Model.find({ ...filter, removing: true }, { id: 1 }).lean<
       Pick<ConnectionRecord, 'id'>[]
     >();

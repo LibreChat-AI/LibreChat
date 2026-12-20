@@ -211,6 +211,13 @@ describe('a GitHub token connection backed by an integration account', () => {
     await expect(store.held(made.body.id, 'github.com')).resolves.toBeNull();
     expect(await connections.pending(1)).toEqual([other.body.id]);
 
+    // Older linked connections have no removal flag until their first withdrawal.
+    await tenantStorage.run({ tenantId: TENANT }, () =>
+      mongoose.models.AgentEventConnection.updateOne(
+        { id: made.body.id },
+        { $unset: { removing: 1 } },
+      ),
+    );
     // A transient failure keeps withdrawal retryable before the account is removed.
     config = null;
     hooks.reconcile.mockResolvedValueOnce(false);
