@@ -59,7 +59,7 @@ jest.mock('~/server/services/OpenIDSessionRefresh', () => ({
 jest.mock('~/server/controllers/agents/request', () => jest.fn());
 jest.mock('~/server/controllers/agents/resume', () => jest.fn());
 jest.mock('~/server/services/Agents/balance', () => ({
-  admitResume: () => (_req, _res, next) => next(),
+  admitResume: ({ resume }) => resume,
 }));
 jest.mock('~/server/controllers/agents/steer', () =>
   Object.assign(mockPass, {

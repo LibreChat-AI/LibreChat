@@ -1,5 +1,15 @@
 {
   "caller": {
+    "again": {
+      "body": {
+        "conversationId": "<id:1>",
+        "generationProtocolVersion": 2,
+        "status": "resuming",
+        "streamId": "<id:1>"
+      },
+      "status": 200,
+      "type": "application/json"
+    },
     "events": [
       {
         "data": {
@@ -491,12 +501,10 @@
     ],
     "first": {
       "body": {
-        "conversationId": "<id:1>",
-        "generationProtocolVersion": 2,
-        "status": "resuming",
-        "streamId": "<id:1>"
+        "code": "token_balance",
+        "generationProtocolVersion": 2
       },
-      "status": 200,
+      "status": 429,
       "type": "application/json"
     },
     "status": 200,

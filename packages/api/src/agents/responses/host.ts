@@ -80,8 +80,8 @@ export interface BackgroundResponsesHostDependencies
   fetch?: BackgroundResponseTransportDependencies['fetch'];
   /** Run concurrency: a queued response holds its admitting request's slot until a worker takes it. */
   runs?: Pick<AgentRunConcurrency, 'transfer' | 'release'>;
-  /** Refuses a decision its owner has no balance left for, before it is saved. */
-  balance: Pick<AgentRunBalance, 'isExhausted'>;
+  /** Holds the cost of a decision before it is saved, or refuses it. */
+  balance: Pick<AgentRunBalance, 'holdDecision' | 'releaseDecision'>;
   decisions?: Pick<ResponseDecisionDependencies, 'validate' | 'enqueue'>;
   /** Install together: owner validation, durable dispatch, and same-checkpoint worker admission. */
   interactive?: {
@@ -149,6 +149,11 @@ export function createBackgroundResponsesHost(
     now: deps.now,
     cleanupCheckpoint: cleanupResponseCheckpoint,
     recoverTerminal: completion.finish,
+    releaseDecision: (record) =>
+      tenantStorage.run(
+        { userId: record.userId, tenantId: responseTenantId(record.tenantId) },
+        () => deps.balance.releaseDecision(record),
+      ),
   });
   const refuse = createResponseRefusal({
     retire,
@@ -208,20 +213,24 @@ export function createBackgroundResponsesHost(
   });
 
   /** `request` is the browser's; a trusted transport has none to log a refusal against. */
-  const isExhausted =
-    (request?: { req: Request; res: Response }): ResponseDecisionDependencies['isExhausted'] =>
-    ({ userId, tenantId }, appConfig) => {
-      const scope = { userId, tenantId: responseTenantId(tenantId) };
-      return tenantStorage.run(scope, () =>
-        deps.balance.isExhausted({
+  const hold =
+    (request?: { req: Request; res: Response }): ResponseDecisionDependencies['hold'] =>
+    async (record, intentId, appConfig) => {
+      const { userId } = record;
+      const scope = { userId, tenantId: responseTenantId(record.tenantId) };
+      const held = await tenantStorage.run(scope, () =>
+        deps.balance.holdDecision({
           ...(request ?? {
             req: { user: { id: userId, tenantId: scope.tenantId }, config: appConfig },
             res: undefined,
           }),
           user: userId,
           appConfig,
+          record,
+          intentId,
         }),
       );
+      return held.ok ? { ok: true, release: () => tenantStorage.run(scope, held.release) } : held;
     };
 
   const submitInteractiveReview: ResponseDecisionSubmission = async (owner, responseId, input) => {
@@ -238,7 +247,7 @@ export function createBackgroundResponsesHost(
       now: deps.now,
       onDispatchError: deps.onError,
       ...decisions,
-      isExhausted: isExhausted(),
+      hold: hold(),
       authorize: (record) => resolveAuthority(record, record.agentId, record.sourceKeyId),
     })(owner, responseId, input);
   };
@@ -361,7 +370,7 @@ export function createBackgroundResponsesHost(
         now: deps.now,
         onDispatchError: deps.onError,
         ...decisions,
-        isExhausted: isExhausted({ req, res }),
+        hold: hold({ req, res }),
         authorize: (record) => resolveAuthority(record, record.agentId, record.sourceKeyId, user),
       });
       try {

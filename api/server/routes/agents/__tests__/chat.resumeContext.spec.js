@@ -48,9 +48,9 @@ jest.mock('~/models', () => ({ getFiles: jest.fn(), getRoleByName: jest.fn() }))
 const mockAdmitResume = jest.fn((_req, _res, next) => next());
 jest.mock('~/server/services/Agents/balance', () => ({
   admitResume:
-    () =>
-    (...args) =>
-      mockAdmitResume(...args),
+    ({ resume }) =>
+    (req, res, next) =>
+      mockAdmitResume(req, res, () => resume(req, res, next)),
 }));
 jest.mock('~/server/controllers/agents/request', () => jest.fn());
 jest.mock(

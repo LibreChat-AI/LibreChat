@@ -139,7 +139,7 @@ const appConfig: AppConfig = {
 function fixture(
   options: {
     authorize?: () => boolean;
-    isExhausted?: () => boolean;
+    hold?: ResponseDecisionDependencies['hold'];
     validate?: ResponseDecisionDependencies['validate'];
     now?: () => number;
   } = {},
@@ -154,7 +154,7 @@ function fixture(
       jobs,
       enqueue,
       authorize: async () => (options.authorize?.() ?? true) && appConfig,
-      isExhausted: async () => options.isExhausted?.() ?? false,
+      hold: options.hold ?? (async () => ({ ok: true, release: async () => undefined })),
       validate,
       now: options.now,
     }),
@@ -247,7 +247,12 @@ it.each<
   scoped(async () => {
     const { action } = await setup(payload);
     let exhausted = true;
-    const f = fixture({ isExhausted: () => exhausted });
+    const release = jest.fn(async () => undefined);
+    const hold = jest.fn<
+      ReturnType<ResponseDecisionDependencies['hold']>,
+      Parameters<ResponseDecisionDependencies['hold']>
+    >(async () => (exhausted ? { ok: false } : { ok: true, release }));
+    const f = fixture({ hold });
     const decision = { actionId: action.actionId, ...body };
 
     expect(await f.submit(owner, responseId, decision)).toEqual({
@@ -264,10 +269,51 @@ it.each<
     exhausted = false;
     const accepted = await f.submit(owner, responseId, decision);
     expect(accepted).toMatchObject({ ok: true, receipt: { status: 'queued' } });
+    // Held for the worker of this very decision, and left to it.
+    expect(hold.mock.lastCall?.[1]).toBe((await storage.read(owner, responseId))?.resume?.intentId);
+    expect(release).not.toHaveBeenCalled();
 
     // Sending a saved decision again only confirms it, so it needs no balance.
     exhausted = true;
     expect(await f.submit(owner, responseId, decision)).toEqual(accepted);
+  }),
+);
+
+it('keeps one hold when a decision is sent several times at once', () =>
+  scoped(async () => {
+    const { action } = await setup();
+    const held = new Set<string>();
+    const f = fixture({
+      hold: async (_record, intentId) => {
+        held.add(intentId);
+        return { ok: true, release: async () => void held.delete(intentId) };
+      },
+    });
+    await Promise.all(
+      Array.from({ length: 6 }, () =>
+        f.submit(owner, responseId, { actionId: action.actionId, answer: 'staging' }),
+      ),
+    );
+    expect([...held]).toEqual([(await storage.read(owner, responseId))?.resume?.intentId]);
+  }));
+
+it.each(['lost to a Stop', 'failed'])('frees the hold when saving the decision %s', (end) =>
+  scoped(async () => {
+    const { action } = await setup();
+    const release = jest.fn(async () => undefined);
+    const f = fixture({
+      hold: async () => {
+        if (end === 'failed')
+          jest.spyOn(storage, 'reserveResume').mockRejectedValueOnce(new Error('store down'));
+        else await storage.requestCancellation(owner, responseId, Date.now());
+        return { ok: true, release };
+      },
+    });
+    const sent = f.submit(owner, responseId, { actionId: action.actionId, answer: 'staging' });
+    if (end === 'failed') await expect(sent).rejects.toThrow('store down');
+    else expect(await sent).toMatchObject({ ok: false, status: 409 });
+    expect(release).toHaveBeenCalledTimes(1);
+    expect(f.enqueue).not.toHaveBeenCalled();
   }),
 );
 

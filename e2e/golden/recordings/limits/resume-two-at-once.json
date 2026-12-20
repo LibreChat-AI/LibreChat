@@ -1,6 +1,6 @@
 {
   "caller": {
-    "first": {
+    "again": {
       "body": {
         "conversationId": "<id:1>",
         "generationProtocolVersion": 2,
@@ -10,7 +10,7 @@
       "status": 200,
       "type": "application/json"
     },
-    "second": {
+    "first": {
       "body": {
         "conversationId": "<id:2>",
         "generationProtocolVersion": 2,
@@ -18,6 +18,14 @@
         "streamId": "<id:2>"
       },
       "status": 200,
+      "type": "application/json"
+    },
+    "second": {
+      "body": {
+        "code": "token_balance",
+        "generationProtocolVersion": 2
+      },
+      "status": 429,
       "type": "application/json"
     }
   },
@@ -153,7 +161,7 @@
         "agent_id": "<agent main>",
         "chatProjectId": null,
         "codeEnvironmentMode": "without_attached",
-        "conversationId": "<id:1>",
+        "conversationId": "<id:2>",
         "createdAt": "<time>",
         "endpoint": "agents",
         "expiredAt": null,
@@ -177,7 +185,7 @@
         "agent_id": "<agent child>",
         "chatProjectId": null,
         "codeEnvironmentMode": "without_attached",
-        "conversationId": "<id:2>",
+        "conversationId": "<id:1>",
         "createdAt": "<time>",
         "endpoint": "agents",
         "expiredAt": null,
@@ -201,7 +209,7 @@
     "keyRuns": [],
     "messages": [
       {
-        "conversationId": "<id:1>",
+        "conversationId": "<id:2>",
         "createdAt": "<time>",
         "endpoint": "agents",
         "error": false,
@@ -251,7 +259,7 @@
             "type": "text"
           }
         ],
-        "conversationId": "<id:1>",
+        "conversationId": "<id:2>",
         "createdAt": "<time>",
         "endpoint": "agents",
         "error": false,
@@ -315,7 +323,7 @@
         "user": "<user>"
       },
       {
-        "conversationId": "<id:2>",
+        "conversationId": "<id:1>",
         "createdAt": "<time>",
         "endpoint": "agents",
         "error": false,
@@ -365,7 +373,7 @@
             "type": "text"
           }
         ],
-        "conversationId": "<id:2>",
+        "conversationId": "<id:1>",
         "createdAt": "<time>",
         "endpoint": "agents",
         "error": false,
@@ -432,7 +440,7 @@
     "usage": [
       {
         "context": "message",
-        "conversationId": "<id:2>",
+        "conversationId": "<id:1>",
         "createdAt": "<time>",
         "messageId": "<id:4>",
         "model": "golden-child",
@@ -445,7 +453,7 @@
       },
       {
         "context": "message",
-        "conversationId": "<id:2>",
+        "conversationId": "<id:1>",
         "createdAt": "<time>",
         "messageId": "<id:4>",
         "model": "golden-child",
@@ -458,7 +466,7 @@
       },
       {
         "context": "message",
-        "conversationId": "<id:2>",
+        "conversationId": "<id:1>",
         "createdAt": "<time>",
         "messageId": "<id:4>",
         "model": "golden-child",
@@ -471,7 +479,7 @@
       },
       {
         "context": "message",
-        "conversationId": "<id:2>",
+        "conversationId": "<id:1>",
         "createdAt": "<time>",
         "messageId": "<id:4>",
         "model": "golden-child",
@@ -484,7 +492,7 @@
       },
       {
         "context": "message",
-        "conversationId": "<id:1>",
+        "conversationId": "<id:2>",
         "createdAt": "<time>",
         "messageId": "<id:3>",
         "model": "golden-main",
@@ -497,7 +505,7 @@
       },
       {
         "context": "message",
-        "conversationId": "<id:1>",
+        "conversationId": "<id:2>",
         "createdAt": "<time>",
         "messageId": "<id:3>",
         "model": "golden-main",
@@ -510,7 +518,7 @@
       },
       {
         "context": "message",
-        "conversationId": "<id:1>",
+        "conversationId": "<id:2>",
         "createdAt": "<time>",
         "messageId": "<id:3>",
         "model": "golden-main",
@@ -523,7 +531,7 @@
       },
       {
         "context": "message",
-        "conversationId": "<id:1>",
+        "conversationId": "<id:2>",
         "createdAt": "<time>",
         "messageId": "<id:3>",
         "model": "golden-main",

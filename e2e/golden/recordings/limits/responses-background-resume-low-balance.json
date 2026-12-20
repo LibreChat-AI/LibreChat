@@ -1,6 +1,6 @@
 {
   "caller": {
-    "first": {
+    "again": {
       "body": {
         "actionId": "<id:1>",
         "intentId": "<id:2>",
@@ -8,6 +8,13 @@
         "status": "queued"
       },
       "status": 202,
+      "type": "application/json"
+    },
+    "first": {
+      "body": {
+        "error": "token_balance"
+      },
+      "status": 429,
       "type": "application/json"
     },
     "read": {
@@ -24,6 +31,17 @@
               "provider": "openAI",
               "reason": "pricing_unavailable",
               "usageType": "message"
+            },
+            {
+              "cacheReadTokens": 0,
+              "cacheWriteTokens": 0,
+              "inputTokens": 1102,
+              "model": "golden-main",
+              "modelSource": "runtime_reported",
+              "outputTokens": 102,
+              "provider": "openAI",
+              "reason": "pricing_unavailable",
+              "usageType": "message"
             }
           ],
           "coverage": "none",
@@ -34,11 +52,7 @@
         "background": true,
         "completed_at": "<time>",
         "created_at": "<time>",
-        "error": {
-          "code": "insufficient_quota",
-          "message": "Insufficient token balance for this request.",
-          "type": "insufficient_quota"
-        },
+        "error": null,
         "frequency_penalty": 0,
         "id": "<resp:1>",
         "incomplete_details": null,
@@ -56,6 +70,27 @@
             "name": "guarded_mcp_plain",
             "status": "completed",
             "type": "function_call"
+          },
+          {
+            "call_id": "call_golden_101_1",
+            "id": "<item:2>",
+            "output": "plain guarded one",
+            "status": "completed",
+            "type": "function_call_output"
+          },
+          {
+            "content": [
+              {
+                "annotations": [],
+                "logprobs": [],
+                "text": "Done",
+                "type": "output_text"
+              }
+            ],
+            "id": "<item:3>",
+            "role": "assistant",
+            "status": "completed",
+            "type": "message"
           }
         ],
         "parallel_tool_calls": true,
@@ -65,7 +100,7 @@
         "reasoning": null,
         "safety_identifier": null,
         "service_tier": "default",
-        "status": "failed",
+        "status": "completed",
         "store": true,
         "temperature": 1,
         "text": {
@@ -79,25 +114,25 @@
         "top_p": 1,
         "truncation": "disabled",
         "usage": {
-          "input_tokens": 1101,
+          "input_tokens": 2203,
           "input_tokens_details": {
             "cached_tokens": 0
           },
-          "output_tokens": 101,
+          "output_tokens": 203,
           "output_tokens_details": {
             "reasoning_tokens": 0
           },
           "primary": {
-            "input_tokens": 1101,
-            "output_tokens": 101,
-            "total_tokens": 1202
+            "input_tokens": 2203,
+            "output_tokens": 203,
+            "total_tokens": 2406
           },
           "subagent": {
             "input_tokens": 0,
             "output_tokens": 0,
             "total_tokens": 0
           },
-          "total_tokens": 1202
+          "total_tokens": 2406
         },
         "user": null
       },
@@ -105,7 +140,17 @@
       "type": "application/json"
     }
   },
-  "mcp": [],
+  "mcp": [
+    {
+      "args": {
+        "value": "one"
+      },
+      "headers": {},
+      "method": "tools/call",
+      "server": "plain",
+      "tool": "guarded"
+    }
+  ],
   "provider": [
     {
       "messages": [
@@ -122,6 +167,42 @@
         "input": 1101,
         "output": 101
       }
+    },
+    {
+      "messages": [
+        {
+          "content": "More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words. More words.",
+          "role": "user"
+        },
+        {
+          "content": "",
+          "role": "assistant",
+          "tool_calls": [
+            {
+              "function": {
+                "arguments": "{\"value\":\"one\"}",
+                "name": "guarded_mcp_plain"
+              },
+              "id": "call_golden_101_1",
+              "type": "function"
+            }
+          ]
+        },
+        {
+          "content": "plain guarded one",
+          "name": "guarded_mcp_plain",
+          "role": "tool",
+          "tool_call_id": "call_golden_101_1"
+        }
+      ],
+      "model": "golden-main",
+      "outcome": "answered",
+      "stream": true,
+      "tools": ["guarded_mcp_plain"],
+      "usage": {
+        "input": 1102,
+        "output": 102
+      }
     }
   ],
   "stored": {
@@ -134,10 +215,15 @@
         "createdAt": "<time>",
         "endpoint": "agents",
         "files": [],
+        "fixedScheduleClaim": "<id:4>",
         "initial_agent_id": "<agent main>",
         "isArchived": false,
+        "isMarkedUnread": false,
         "isTemporary": false,
-        "messages": [],
+        "lastResponseAt": "<time>",
+        "lastResponseMessageId": "<resp:1>",
+        "lastSeenAt": "<time>",
+        "messages": ["<object:1>"],
         "model": "golden-main",
         "tags": [],
         "title": "Golden main",
@@ -152,13 +238,12 @@
         "endedAt": "<time>",
         "entry": "responses",
         "expiresAt": "<time>",
-        "inputTokens": 1101,
-        "keyId": "<object:1>",
-        "outputTokens": 101,
-        "reason": "insufficient_quota",
+        "inputTokens": 2203,
+        "keyId": "<object:2>",
+        "outputTokens": 203,
         "runId": "<resp:1>",
         "startedAt": "<time>",
-        "state": "failed",
+        "state": "succeeded",
         "user": "<user>"
       }
     ],
@@ -177,7 +262,7 @@
         "isCreatedByUser": true,
         "isTemporary": false,
         "isUserSubmitted": true,
-        "messageId": "<id:4>",
+        "messageId": "<id:5>",
         "metadata": {
           "responseInputRole": "user"
         },
@@ -190,12 +275,29 @@
         "user": "<user>"
       },
       {
-        "content": [],
+        "content": [
+          {
+            "tool_call": {
+              "args": "{\"value\":\"one\"}",
+              "id": "call_golden_101_1",
+              "mcpServerName": "plain",
+              "name": "guarded_mcp_plain",
+              "output": "plain guarded one",
+              "roundId": "<step:1>",
+              "runStepStatus": "completed"
+            },
+            "type": "tool_call"
+          },
+          {
+            "text": "Done",
+            "type": "text"
+          }
+        ],
         "conversationId": "<id:3>",
         "createdAt": "<time>",
         "endpoint": "agents",
         "error": false,
-        "finish_reason": "in_progress",
+        "finish_reason": "stop",
         "isCreatedByUser": false,
         "isTemporary": false,
         "isUserSubmitted": false,
@@ -217,6 +319,17 @@
                   "provider": "openAI",
                   "reason": "pricing_unavailable",
                   "usageType": "message"
+                },
+                {
+                  "cacheReadTokens": 0,
+                  "cacheWriteTokens": 0,
+                  "inputTokens": 1102,
+                  "model": "golden-main",
+                  "modelSource": "runtime_reported",
+                  "outputTokens": 102,
+                  "provider": "openAI",
+                  "reason": "pricing_unavailable",
+                  "usageType": "message"
                 }
               ],
               "coverage": "none",
@@ -233,39 +346,49 @@
                 "callId": "call_golden_101_1",
                 "id": "<item:1>",
                 "type": "function_call"
+              },
+              {
+                "callId": "call_golden_101_1",
+                "id": "<item:2>",
+                "type": "function_call_output"
+              },
+              {
+                "id": "<item:3>",
+                "textParts": 1,
+                "type": "message"
               }
             ],
             "previousResponseId": null,
-            "status": "in_progress",
+            "status": "completed",
             "usage": {
-              "input_tokens": 1101,
+              "input_tokens": 2203,
               "input_tokens_details": {
                 "cached_tokens": 0
               },
-              "output_tokens": 101,
+              "output_tokens": 203,
               "output_tokens_details": {
                 "reasoning_tokens": 0
               },
               "primary": {
-                "input_tokens": 1101,
-                "output_tokens": 101,
-                "total_tokens": 1202
+                "input_tokens": 2203,
+                "output_tokens": 203,
+                "total_tokens": 2406
               },
               "subagent": {
                 "input_tokens": 0,
                 "output_tokens": 0,
                 "total_tokens": 0
               },
-              "total_tokens": 1202
+              "total_tokens": 2406
             }
           }
         },
         "model": "<agent main>",
-        "parentMessageId": "<id:4>",
+        "parentMessageId": "<id:5>",
         "sender": "Agent",
-        "text": "",
-        "tokenCount": 101,
-        "unfinished": true,
+        "text": "Done",
+        "tokenCount": 203,
+        "unfinished": false,
         "updatedAt": "<time>",
         "user": "<user>"
       }
@@ -275,7 +398,7 @@
         "context": "message",
         "conversationId": "<id:3>",
         "createdAt": "<time>",
-        "keyId": "<object:1>",
+        "keyId": "<object:2>",
         "messageId": "<resp:1>",
         "model": "golden-main",
         "rate": 6,
@@ -289,13 +412,41 @@
         "context": "message",
         "conversationId": "<id:3>",
         "createdAt": "<time>",
-        "keyId": "<object:1>",
+        "keyId": "<object:2>",
+        "messageId": "<resp:1>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -102,
+        "tokenType": "completion",
+        "tokenValue": -612,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:3>",
+        "createdAt": "<time>",
+        "keyId": "<object:2>",
         "messageId": "<resp:1>",
         "model": "golden-main",
         "rate": 6,
         "rawAmount": -1101,
         "tokenType": "prompt",
         "tokenValue": -6606,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:3>",
+        "createdAt": "<time>",
+        "keyId": "<object:2>",
+        "messageId": "<resp:1>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -1102,
+        "tokenType": "prompt",
+        "tokenValue": -6612,
         "updatedAt": "<time>",
         "user": "<user>"
       }

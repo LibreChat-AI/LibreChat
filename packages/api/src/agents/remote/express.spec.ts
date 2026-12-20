@@ -78,7 +78,7 @@ function createPorts(helpers?: RemoteAgentHelpers) {
   const wiring = {
     ...Object.fromEntries(names.map((name) => [name, note(name)])),
     keyRuns: { open: note('open') },
-    balance: { admit: note('admit') },
+    balance: { admit: note('admit'), takeDecision: note('takeDecision') },
     db: {
       getAgent,
       getAgentWithVersionCount,

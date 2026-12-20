@@ -33,6 +33,8 @@ export interface ExecuteAgentRunParams<Result> {
   /** Admits the run against its owner's balance when the run asks, through `scope`. */
   balance?: {
     admit: (params: AgentRunAdmission) => Promise<BalanceReservation | undefined>;
+    /** Takes over what the decision that resumed this run holds for it, if anything. */
+    takeDecision?: () => Promise<BalanceReservation | undefined>;
   };
   handleExecutionError?: (error: unknown, signal?: AbortSignal) => Result | Promise<Result>;
   beforeSettle?: (
@@ -77,10 +79,12 @@ export function executeAgentRun<Result>(
   deps?: AgentExecutionEnrollmentDeps,
 ): Promise<Result> {
   // Released after the run settles, which waits for its usage to be recorded.
-  return withBalanceReservations((holds) => {
+  return withBalanceReservations(async (holds) => {
+    // First of all, so that a run that ends before it asks for admission releases it too.
+    const taken = balance?.takeDecision && (await holds.track(balance.takeDecision()));
     const scope: AgentRunScope = {
       admitBalance: async (admission) => {
-        if (balance) await holds.track(balance.admit(admission));
+        if (balance && !taken) await holds.track(balance.admit(admission));
       },
     };
     return hostAgentRun({ ...params, execute: (execution) => execute(execution, scope) }, deps);

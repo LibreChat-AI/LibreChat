@@ -118,8 +118,8 @@ router.post(
   balance.admitResume({
     jobs: GenerationJobManager,
     getProtocol: negotiateExistingGenerationProtocol,
+    resume: resumeController,
   }),
-  resumeController,
 );
 
 /**

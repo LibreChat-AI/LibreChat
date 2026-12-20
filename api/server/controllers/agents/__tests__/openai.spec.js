@@ -533,6 +533,7 @@ const mockBulkInsertTransactions = jest.fn().mockResolvedValue(undefined);
 
 jest.mock('~/server/services/Agents/balance', () => ({
   admit: jest.fn().mockResolvedValue(undefined),
+  takeDecision: jest.fn().mockResolvedValue(undefined),
   admitBackground: jest.fn(),
 }));
 

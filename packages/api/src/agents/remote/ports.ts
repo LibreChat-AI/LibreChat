@@ -267,6 +267,7 @@ export interface RemoteAgentServices
   openRecord(run: Parameters<KeyRunRecorder['open']>[1]): ReturnType<KeyRunRecorder['open']>;
   readonly balance: {
     admit(params: AgentRunAdmission): Promise<BalanceReservation | undefined>;
+    takeDecision(): Promise<BalanceReservation | undefined>;
   };
 
   prepareGrant(params: Pick<KeyInput, 'executionContext' | 'signal'>): Promise<void>;

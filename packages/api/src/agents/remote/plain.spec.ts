@@ -145,7 +145,7 @@ beforeAll(async () => {
         runId = run.runId;
       },
     },
-    balance: { admit: async () => undefined },
+    balance: { admit: async () => undefined, takeDecision: async () => undefined },
     prepareGrant: async () => undefined,
     canCreateSkill: async () => false,
     getEndpointModels: async () => ({ openAI: ['gpt-4o-mini'] }),
@@ -218,7 +218,7 @@ function createServices(): RemoteAgentServices {
     openRecord: () => undefined,
     openSdkFiles: () => undefined,
     openRunFiles: () => undefined,
-    balance: { admit: async () => undefined },
+    balance: { admit: async () => undefined, takeDecision: async () => undefined },
     prepareGrant: async () => undefined,
     isGranted: () => false,
     isTemporary: () => false,

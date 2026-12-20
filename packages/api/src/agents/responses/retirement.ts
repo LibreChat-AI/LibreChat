@@ -26,6 +26,8 @@ export interface ResponseRetirementDependencies {
     checkpointNamespace: string,
   ) => Promise<void>;
   recoverTerminal?: (record: StoredResponseRecord) => Promise<ResponseCompletionRecord>;
+  /** Frees what a saved decision holds for a worker that may never come. Must not throw. */
+  releaseDecision?: (record: StoredResponseRecord) => Promise<void>;
   now?: () => number;
 }
 
@@ -179,6 +181,7 @@ export function createResponseRetirement(deps: ResponseRetirementDependencies): 
     let record = refusal
       ? await deps.storage.read(owner, responseId)
       : await deps.storage.requestCancellation(owner, responseId, (deps.now ?? Date.now)());
+    if (record?.resume) await deps.releaseDecision?.(record);
     const retired = await finishRetired(owner, responseId);
     if (retired) return retired;
     if (!record) throw new Error('Response retirement identity unavailable');

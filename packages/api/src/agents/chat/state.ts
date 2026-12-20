@@ -28,6 +28,8 @@ export interface ChatTurnState {
   readonly project?: EventProjectFence;
   /** Where the run's code executes, as agent setup decided it. */
   readonly codeEnvironment?: ConversationCodeEnvironmentDecision;
+  /** Credits the turn holds against its owner's balance, which a pause records. */
+  readonly heldCredits?: number;
 }
 
 /** See `ORIGIN` in `agents/chat/origin.ts` for why this is a registered symbol. */
