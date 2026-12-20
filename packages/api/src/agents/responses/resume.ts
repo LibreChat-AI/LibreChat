@@ -273,7 +273,8 @@ export function createResponseResumeValidation(deps: ResponseResumeValidationDep
       decision,
       resolution: mapped.resolution,
     });
-    return provenance ? { ok: true, provenance } : { ok: false };
+    if (!provenance) return { ok: false };
+    return { ok: true, provenance: { ...provenance, toolDecisions: decision.decisions } };
   };
   return { validateDecision, validateResume };
 }
@@ -281,7 +282,10 @@ export function createResponseResumeValidation(deps: ResponseResumeValidationDep
 type ResumeProvenance = Pick<
   JobMetadataPatch,
   'userSubmittedPaths' | 'userSubmittedMessageFieldPaths' | 'resolvedAskUserQuestions'
->;
+> & {
+  /** What the person decided on each tool call, for the job's records and the audit log. */
+  toolDecisions?: readonly Agents.ToolApprovalResolution[];
+};
 
 export interface ResponseResumeAdmissionDependencies {
   storage: ResponseStorage;
