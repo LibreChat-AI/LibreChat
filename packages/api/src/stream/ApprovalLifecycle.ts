@@ -12,6 +12,7 @@ import type {
 } from '~/stream/interfaces/IJobStore';
 import type { ActivityPhaseSnapshot } from '~/agents/activityPhases/runtime';
 import type { AuthoredSkillBinding } from '~/agents/authored';
+import type { DecisionAuditor } from '~/agents/hitl/audit';
 import {
   JobStatusTransitionDeadlineError,
   isPendingActionExpired,
@@ -28,6 +29,8 @@ export interface ApprovalLifecycleCallbacks {
   hasProviderDrain?: (streamId: string, createdAt: number, provider: string) => Promise<boolean>;
   onPaused?: (streamId: string, createdAt: number, actionId: string) => void;
   onResumed?: (streamId: string, createdAt: number, fenced?: boolean) => void | Promise<void>;
+  /** Every decision on a tool call passes here, right before it takes effect. */
+  auditDecision?: DecisionAuditor;
   onExpired?: (streamId: string, createdAt: number) => void;
   onPausePersistenceFailed?: (
     streamId: string,
@@ -493,37 +496,54 @@ export class ApprovalLifecycle {
           steerQuotesExecutionId: ownerPatch.providerExecutionId,
         }),
     };
-    const resumed = await this.store.transitionStatus(streamId, {
-      from: 'requires_action',
-      to: 'running',
-      /** The old suspension marker must not survive into the resumed provider
-       * segment. If that segment re-pauses, its canonical successor is stored
-       * before a new marker is published; clearing here makes a terminal job
-       * in that gap unambiguously recoverable as an unpublished re-pause. */
-      clear: [
-        'pendingAction',
-        'pendingActionId',
-        'agentEventSuspension',
-        'providerExecutionStartedId',
-        'providerExecutionOwnerId',
-      ],
-      // Refresh the liveness basis so a long-paused run isn't reaped as stale
-      // immediately after resuming (cleanup keys off lastActiveAt).
-      /** Ownership can move across replicas on resume. Owner-specific fields
-       *  must change in this SAME CAS: once status is `running`, steering
-       *  routes are live and may atomically inspect them. */
-      patch: {
-        lastActiveAt: Date.now(),
-        ...boundPatch,
-        ...(epoch != null && { providerWriteEpoch: epoch }),
-      },
-      expectActionId: expectedActionId,
-      expectCreatedAt: job.createdAt,
-      expectProviderExecutionId:
-        job.fixedScheduleToken || job.providerWritesFenced
-          ? job.providerExecutionId
-          : expectedProviderExecutionId,
-    });
+    /** Read before the audit: a decision that wins meanwhile clears them on a job held in memory. */
+    const { actionId, expiresAt } = job.pendingAction;
+    const decides = expectedActionId == null || actionId === expectedActionId;
+    const settleAudit = decides
+      ? await this.callbacks.auditDecision?.(job, toolDecisions)
+      : undefined;
+    let resumed: boolean;
+    try {
+      resumed = await this.store.transitionStatus(streamId, {
+        from: 'requires_action',
+        to: 'running',
+        /** The old suspension marker must not survive into the resumed provider
+         * segment. If that segment re-pauses, its canonical successor is stored
+         * before a new marker is published; clearing here makes a terminal job
+         * in that gap unambiguously recoverable as an unpublished re-pause. */
+        clear: [
+          'pendingAction',
+          'pendingActionId',
+          'agentEventSuspension',
+          'providerExecutionStartedId',
+          'providerExecutionOwnerId',
+        ],
+        // Refresh the liveness basis so a long-paused run isn't reaped as stale
+        // immediately after resuming (cleanup keys off lastActiveAt).
+        /** Ownership can move across replicas on resume. Owner-specific fields
+         *  must change in this SAME CAS: once status is `running`, steering
+         *  routes are live and may atomically inspect them. */
+        patch: {
+          lastActiveAt: Date.now(),
+          ...boundPatch,
+          ...(epoch != null && { providerWriteEpoch: epoch }),
+        },
+        expectActionId: expectedActionId,
+        expectCreatedAt: job.createdAt,
+        expectProviderExecutionId:
+          job.fixedScheduleToken || job.providerWritesFenced
+            ? job.providerExecutionId
+            : expectedProviderExecutionId,
+        /** The audit may have waited for its store since the expiry was checked. */
+        notAfterMs: expiresAt,
+      });
+    } catch (error) {
+      if (!(error instanceof JobStatusTransitionDeadlineError)) throw error;
+      void settleAudit?.(false);
+      await this.expire(streamId, actionId, job.createdAt);
+      return false;
+    }
+    void settleAudit?.(resumed);
     if (resumed) {
       const scope: [fenced?: true] = epoch == null ? [] : [true];
       await this.callbacks.onResumed?.(streamId, job.createdAt, ...scope);

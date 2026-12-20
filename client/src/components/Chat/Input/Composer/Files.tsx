@@ -2,8 +2,8 @@ import { memo, useRef, useMemo, useState, useEffect } from 'react';
 import { Eye, Search } from 'lucide-react';
 import { getPreviewKind } from '@librechat/chat';
 import { apiBaseUrl } from 'librechat-data-provider';
-import { Button, IconButton, Spinner, useToastContext } from '@librechat/client';
 import { FilePreview, getFileType, DialogImage } from '@librechat/chat/components';
+import { EmptyState, Button, IconButton, Spinner, useToastContext } from '@librechat/client';
 import type { TFile, FileCatalogView } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
 import FilePreviewDialog, {
@@ -136,7 +136,7 @@ const FileCard = memo(function FileCard({ file, onAttach, onPreview, disabled }:
 
 /** What the grid shows in place of cards: still loading, the list failed to
  *  load, or nothing matches the search and view. */
-function EmptyState({
+function FileStatus({
   loading,
   failed,
   onRetry,
@@ -172,11 +172,8 @@ function EmptyState({
     );
   }
   return (
-    <div role="status" className="flex flex-col items-center justify-center py-16 text-center">
-      <Search className="text-text-tertiary size-8 opacity-40" aria-hidden="true" />
-      <p className="text-text-secondary mt-3 text-sm">
-        {text ?? localize('com_ui_composer_no_results')}
-      </p>
+    <div role="status">
+      <EmptyState icon={Search} title={text ?? localize('com_ui_composer_no_results')} />
     </div>
   );
 }
@@ -329,7 +326,7 @@ export default function FileGrid({
   return (
     <>
       {visible.length === 0 ? (
-        <EmptyState
+        <FileStatus
           loading={isLoading}
           failed={isError && files.length === 0}
           onRetry={() => void refetch()}

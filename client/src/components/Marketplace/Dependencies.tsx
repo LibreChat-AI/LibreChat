@@ -1,4 +1,5 @@
-import { Chip } from '@librechat/client';
+import { PackageOpen } from 'lucide-react';
+import { EmptyState, Chip } from '@librechat/client';
 import type { TListingRequirement } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
 import type { Dependency } from './meta';
@@ -47,7 +48,7 @@ export default function Dependencies({
         };
   });
   if (items.length === 0) {
-    return <p className="text-text-secondary text-sm">{localize('com_marketplace_dep_none')}</p>;
+    return <EmptyState icon={PackageOpen} title={localize('com_marketplace_dep_none')} />;
   }
   return (
     <ul className="flex flex-col gap-2">

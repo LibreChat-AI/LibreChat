@@ -1156,12 +1156,12 @@ const CHUNK_APPEND_LUA =
 
 /**
  * The liveness half of CHUNK_APPEND_LUA with no event: an owner whose run is alive but
- * silent refreshes the idle clock and every lifetime an append would have extended. Same
- * generation and retained-epoch fence; running jobs only, since a paused job keeps its
- * own approval window.
+ * silent refreshes the idle clock, every lifetime an append would have extended, and that of
+ * the run steps. Same generation and retained-epoch fence; running jobs only, since a paused
+ * job keeps its own approval window.
  *
  *   KEYS: [chunks, job, steerReceipts, steerReceiptOrder, claimedSteers, steers,
- *          parkedSteers, generationEpoch]
+ *          parkedSteers, generationEpoch, runSteps]
  *   ARGV: [runningTtl, expectCreatedAt, nowMs, parkedSteersTtl, generationEpochGraceTtl]
  */
 const JOB_TOUCH_LUA =
@@ -1189,7 +1189,7 @@ const JOB_TOUCH_LUA =
   'if cur >= 0 and cur < target then redis.call("EXPIRE", KEYS[1], target) end ' +
   'for i = 3, 4 do local rt = redis.call("TTL", KEYS[i]) ' +
   'if rt >= 0 and rt < recoveryTarget then redis.call("EXPIRE", KEYS[i], recoveryTarget) end end ' +
-  'for i = 5, 6 do local qt = redis.call("TTL", KEYS[i]) ' +
+  'for _, i in ipairs({5, 6, 9}) do local qt = redis.call("TTL", KEYS[i]) ' +
   'if qt >= 0 and qt < target then redis.call("EXPIRE", KEYS[i], target) end end ' +
   'return 1';
 
@@ -5832,7 +5832,7 @@ export class RedisJobStore implements IJobStoreV2 {
   async touchJob(streamId: string, expectedCreatedAt: number): Promise<boolean> {
     const touched = await this.redis.eval(
       JOB_TOUCH_LUA,
-      8,
+      9,
       KEYS.chunks(streamId),
       KEYS.job(streamId),
       KEYS.steerReceipts(streamId),
@@ -5841,6 +5841,7 @@ export class RedisJobStore implements IJobStoreV2 {
       KEYS.steers(streamId),
       KEYS.parkedSteers(streamId),
       KEYS.generationEpoch(streamId),
+      KEYS.runSteps(streamId),
       String(this.runningStorageTtlSeconds()),
       String(expectedCreatedAt),
       String(Date.now()),

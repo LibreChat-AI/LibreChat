@@ -1,9 +1,10 @@
 import { useId, useRef, useState, useEffect } from 'react';
-import { Plus, RefreshCw } from 'lucide-react';
 import { useQueryClient } from '@tanstack/react-query';
+import { Webhook, Plus, RefreshCw } from 'lucide-react';
 import { CopyButton } from '@librechat/chat/components';
 import { CONNECTION_NAME_MAX_LENGTH, MutationKeys } from 'librechat-data-provider';
 import {
+  EmptyState,
   Chip,
   Alert,
   Input,
@@ -121,9 +122,7 @@ export default function Webhooks({
               />
             )}
             {list.data != null && sources.length === 0 && (
-              <p className="text-text-secondary py-6 text-center text-sm">
-                {localize('com_ui_events_sources_empty')}
-              </p>
+              <EmptyState icon={Webhook} title={localize('com_ui_events_sources_empty')} />
             )}
             {shown.length > 0 && (
               <ul className="flex max-h-[50vh] flex-col overflow-y-auto">
