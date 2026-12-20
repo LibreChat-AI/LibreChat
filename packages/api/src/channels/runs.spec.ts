@@ -704,7 +704,7 @@ describe('inbound Slack file routes and prepareResponse assembly', () => {
         };
         return current;
       }),
-      finishUnstartedResponseCancellation: async () => ({
+      finishUnstartedResponse: async () => ({
         ...current,
         state: 'delivering',
         snapshot: { status: 'cancelled', text: '', elapsedMs: 10 },

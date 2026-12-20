@@ -349,11 +349,7 @@ it(
     expect(again.runId).toBe(run.runId);
     await prepare(again);
     // What the server answers a worker that asks for the response of a run that never started.
-    const settled = await storage.finishUnstartedResponseCancellation(
-      tenantId,
-      fence(again),
-      clock,
-    );
+    const settled = await storage.finishUnstartedResponse(tenantId, fence(again), clock);
     expect(settled).toMatchObject({ state: 'delivering', snapshot: { status: 'cancelled' } });
     const part = {
       operationId: 'part',

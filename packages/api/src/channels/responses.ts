@@ -52,6 +52,8 @@ export interface ChannelResponseProjectionDependencies {
 export function createChannelResponseRetirement(deps: {
   storage: Pick<ResponseStorage, 'readCleanupIdentity'>;
   recovery: Pick<ChannelRunStorage, 'recoverResponse'>;
+  /** Whether the run's key can still start a response; absent: it is assumed to. */
+  isCredentialCurrent?: (run: ChannelRunRecord) => Promise<boolean>;
   retireResponse: (owner: ResponseOwner, responseId: string) => Promise<'stopped' | 'pending'>;
   now?: () => number;
 }): (run: ChannelRunRecord) => Promise<'stopped' | 'pending'> {
@@ -64,12 +66,14 @@ export function createChannelResponseRetirement(deps: {
       throw new ChannelExecutionError('execution_identity_changed');
     if (!run.execution.responseId) {
       if (!run.leaseOwner) throw new ChannelExecutionError('execution_identity_changed');
+      // The key first: a response stored while it could still start one is then found.
+      const usable = (await deps.isCredentialCurrent?.(run)) ?? true;
       const recovered = await deps.recovery.recoverResponse(
         run.tenantId,
         { runId: run.runId, owner: run.leaseOwner, epoch: run.leaseEpoch },
         (deps.now ?? Date.now)(),
       );
-      if (!recovered) return 'pending';
+      if (!recovered) return usable ? 'pending' : 'stopped';
       run = recovered;
     }
     const responseId = run.execution?.responseId;

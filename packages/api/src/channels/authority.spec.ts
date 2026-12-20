@@ -492,6 +492,110 @@ it(
 );
 
 it(
+  'ends a refused start as failed, frees its thread and lets nothing start later',
+  scoped(async () => {
+    await link('U1', users[0]);
+    const credentials = responseCredentials();
+    responseCredential.mockImplementation(credentials.provision);
+    retireCredential.mockImplementation(credentials.retire);
+    const admitted = await post('runs').send(event()).expect(201);
+    const next = await post('runs').send(event('U1', 'Ev-next')).expect(201);
+    const { body } = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+    const { fence } = body;
+    const run = `runs/${admitted.body.runId}`;
+    const prepare = `${run}/response/prepare`;
+    await post(prepare).send({ fence }).expect(200);
+    await post(prepare).send({ fence, refused: 'private detail' }).expect(400);
+    await post('runs/claim').send({ owner: 'worker' }).expect(204);
+
+    const ended = await post(prepare).send({ fence, refused: 'access_denied' }).expect(200);
+    // A gateway that restarted before it planned the reply no longer knows the refusal.
+    const again = await post(prepare).send({ fence }).expect(200);
+    expect(again.body.settled.snapshot).toEqual(ended.body.settled.snapshot);
+    expect(ended.body.settled).toMatchObject({
+      state: 'delivering',
+      cancellationRequested: false,
+      snapshot: { status: 'failed', text: '', failureCode: 'access_denied' },
+    });
+    expect(await db.listAgentApiKeys(users[0].id)).toHaveLength(0);
+
+    const at = Date.now();
+    const part = { operationId: 'reply', kind: 'message' as const, required: true, text: 'No.' };
+    const plan = { revision: 'r1', rendererVersion: 'v1', parts: [part] };
+    await storage.savePlan(tenantId, fence, plan, at);
+    await storage.beginDelivery(tenantId, fence, 'reply', at);
+    await storage.settleDelivery(
+      tenantId,
+      fence,
+      { operationId: 'reply', outcome: 'confirmed', attempts: 1, externalMessageKey: 'C1:2' },
+      at,
+    );
+    expect((await storage.commitDelivery(tenantId, fence, at)).state).toBe('failed');
+    const following = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+    expect(following.body.run.runId).toBe(next.body.runId);
+  }),
+);
+
+it(
+  'ends a refused start that was stopped meanwhile as cancelled',
+  scoped(async () => {
+    await link('U1', users[0]);
+    const credentials = responseCredentials();
+    responseCredential.mockImplementation(credentials.provision);
+    retireCredential.mockImplementation(credentials.retire);
+    const admitted = await post('runs').send(event()).expect(201);
+    const { body } = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+    const run = `runs/${admitted.body.runId}`;
+    await post(`${run}/response/prepare`).send({ fence: body.fence }).expect(200);
+    await post(`${run}/cancel`).send({ actor: event().actor, revision: 'revision-1' }).expect(202);
+    const ended = await post(`${run}/response/prepare`)
+      .send({ fence: body.fence, refused: 'access_denied' })
+      .expect(200);
+    expect(ended.body.settled.snapshot).toMatchObject({ status: 'cancelled', text: '' });
+    expect(ended.body.settled.snapshot.failureCode).toBeUndefined();
+  }),
+);
+
+it(
+  'keeps a refused start whose earlier try had stored a response',
+  scoped(async () => {
+    await link('U1', users[0]);
+    const credentials = responseCredentials();
+    responseCredential.mockImplementation(credentials.provision);
+    retireCredential.mockImplementation(credentials.retire);
+    const admitted = await post('runs').send(event()).expect(201);
+    const { runId } = admitted.body;
+    const { body } = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+    const prepare = `runs/${runId}/response/prepare`;
+    await post(prepare).send({ fence: body.fence }).expect(200);
+    const { execution } = (await storage.read(tenantId, 'channel', runId))!;
+    const responseId = `resp_${runId}`;
+    await createResponseStorage(mongoose).reserve({
+      tenantId,
+      userId: users[0].id,
+      responseId,
+      requestKey: `channel:${runId}`,
+      sourceKeyId: execution!.apiKeyId,
+      fingerprint: 'earlier-try',
+      agentId: 'agent',
+      requestJSON: JSON.stringify({
+        model: 'agent',
+        input: event().input,
+        background: true,
+        store: true,
+      }),
+      conversationId: execution!.conversationId,
+      parentMessageId: execution!.parentMessageId,
+    });
+    const kept = await post(prepare)
+      .send({ fence: body.fence, refused: 'access_denied' })
+      .expect(200);
+    expect(kept.body).toMatchObject({ responseId, requestKey: `channel:${runId}` });
+    expect(retireCredential).not.toHaveBeenCalled();
+  }),
+);
+
+it(
   'holds cancelled unbound credentials and recovers a late canonical response without execution',
   scoped(async () => {
     await link('U1', users[0]);

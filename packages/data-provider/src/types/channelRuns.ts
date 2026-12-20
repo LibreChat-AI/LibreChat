@@ -107,7 +107,21 @@ export interface ChannelResponseInputItem {
 
 export type ChannelResponseInput = string | ChannelResponseInputItem[];
 
+/** Why a run was refused for good before it started; `start_refused` stands for every other reason. */
+export const CHANNEL_RUN_REFUSALS = [
+  'access_denied',
+  'model_not_found',
+  'response_not_found',
+  'insufficient_quota',
+  'terms_not_accepted',
+  'content_policy_violation',
+  'TWO_FACTOR_ENROLLMENT_REQUIRED',
+  'start_refused',
+] as const;
+export type ChannelRunRefusal = (typeof CHANNEL_RUN_REFUSALS)[number];
+
 export type ChannelRunFailureCode =
+  | ChannelRunRefusal
   | 'inbound_files_missing_scope'
   | 'inbound_files_vision_disabled'
   | 'inbound_files_disabled'
@@ -332,7 +346,7 @@ export interface ChannelRunLeaseRenewal {
 export interface ChannelRunLease extends ChannelRunLeaseRenewal {
   run: ChannelRunView;
 }
-/** Credentials are absent when cancellation settles before execution starts. */
+/** Credentials are absent when a cancelled or refused run settles before execution starts. */
 export interface ChannelResponseGrant {
   settled?: never;
   apiKey: string;

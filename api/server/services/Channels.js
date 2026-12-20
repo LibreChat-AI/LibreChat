@@ -61,6 +61,7 @@ const execution = createChannelExecutionAdapter({
   responseRetirement: createChannelResponseRetirement({
     storage: responseStorage,
     recovery: storage,
+    isCredentialCurrent: responseCredentials.isCurrent,
     retireResponse: retireBackgroundResponse,
   }),
   responseProjection: createChannelResponseProjection({

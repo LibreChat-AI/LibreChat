@@ -1028,6 +1028,7 @@ export interface SlackPlanOptions {
   appTitle?: string;
 }
 
+const notStarted = 'This request could not be started.';
 const FAILURE_CODE_MESSAGES: Record<ChannelRunFailureCode, string> = {
   inbound_files_missing_scope:
     'I couldn’t read the attached Slack file because this Slack app is missing the files:read permission. Reconnect the Slack app to enable file reading.',
@@ -1043,6 +1044,14 @@ const FAILURE_CODE_MESSAGES: Record<ChannelRunFailureCode, string> = {
     'I couldn’t read the attached file because its file type is not supported (supported: PNG, JPEG, GIF, WebP, PDF, CSV, and plain-text snippets).',
   inbound_files_unreadable:
     'I couldn’t read the attached Slack file. Try sending a PNG, JPEG, GIF, WebP, PDF, CSV, or plain-text file within the size limit.',
+  access_denied: `${notStarted} You don't have access to this agent in LibreChat. Ask its owner or your administrator for access.`,
+  model_not_found: `${notStarted} This agent no longer exists in LibreChat.`,
+  response_not_found: `${notStarted} The conversation of this thread is no longer in LibreChat. Start a new thread.`,
+  insufficient_quota: `${notStarted} Your LibreChat balance is used up. Try again when it has been topped up.`,
+  terms_not_accepted: `${notStarted} Open LibreChat, accept the terms of service, and ask again.`,
+  content_policy_violation: `${notStarted} The moderation check refused it.`,
+  TWO_FACTOR_ENROLLMENT_REQUIRED: `${notStarted} Set up two-factor authentication in LibreChat, and ask again.`,
+  start_refused: `${notStarted} Open LibreChat to check your account, or ask your administrator.`,
 };
 
 export function makeSlackPlan(
