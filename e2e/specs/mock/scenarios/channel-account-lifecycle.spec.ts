@@ -116,27 +116,31 @@ for (const mode of ['light', 'dark'] as const) {
       await page.screenshot({ path: `${process.env.E2E_CHANNEL_VISUAL_PREFIX}-link-${mode}.png` });
     }
     state = 'unavailable';
+    await page.route('**/api/channels/workspaces', (route) =>
+      route.fulfill({ json: { configured: false, workspaces: [] } }),
+    );
     await page.goto(appURL(baseURL, 'c/new'));
     await openSidebar(page);
     await page.getByTestId('nav-user').filter({ visible: true }).first().click();
     await page.getByRole('menuitem', { name: 'Settings', exact: true }).click();
     const settings = page.getByRole('dialog');
-    await settings.getByRole('tab', { name: 'Account', exact: true }).click();
+    await settings.getByRole('tab', { name: 'Integrations', exact: true }).click();
     const section = settings.getByTestId('channel-provider-links');
     await expect(section.getByText('1 connection needs attention', { exact: true })).toBeVisible();
     await section.getByRole('button', { name: 'Manage Slack connections' }).click();
     const manage = page.getByRole('dialog', { name: 'Slack connections' });
     const row = manage.getByRole('listitem');
     await expect(row).toContainText('Unavailable');
+    await expect(manage.getByRole('button', { name: 'Link account' })).toHaveCount(0);
     if (process.env.E2E_CHANNEL_VISUAL_PREFIX) {
       await page.screenshot({
         path: `${process.env.E2E_CHANNEL_VISUAL_PREFIX}-settings-${mode}.png`,
       });
     }
-    await row.getByRole('button', { name: /^Disconnect Agent browser/ }).click();
+    await row.getByRole('button', { name: /^Unlink Agent browser/ }).click();
     expect(revokes).toBe(0);
-    const confirm = row.getByRole('button', { name: /^Confirm disconnecting Agent browser/ });
-    await expect(confirm).toBeFocused();
+    const confirm = page.getByRole('alertdialog').getByRole('button', { name: 'Unlink' });
+    await expect(confirm).toBeVisible();
     await confirm.click();
     await expect(row.getByText('Revoked', { exact: true })).toBeVisible();
     expect(revokes).toBe(1);

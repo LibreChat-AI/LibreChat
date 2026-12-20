@@ -13,7 +13,6 @@ import {
   Button,
   OGDialog,
   OGDialogTemplate,
-  SlackIcon,
   Spinner,
 } from '@librechat/client';
 import type { SlackWorkspace } from 'librechat-data-provider';
@@ -22,7 +21,10 @@ import { watchOAuthSettlements } from '~/data-provider/PullRequest/signIn';
 import { ScrollSentinel, ErrorCard } from '~/components/ui';
 import { useSlackWorkspaces } from './useSlackWorkspaces';
 import { channelErrorLabel } from '~/utils/channelErrors';
+import SettingsRow from '~/components/Nav/Settings/Row';
 import { useAuthContext, useLocalize } from '~/hooks';
+import ProviderIcon from './links/ProviderIcon';
+import LinkAccount from './links/LinkAccount';
 import BotManagers from './BotManagers';
 import Loading from './Loading';
 import Entry from './Entry';
@@ -57,14 +59,14 @@ const POPUP_POLL_MS = 500;
 const POPUP_CLOSED_GRACE_MS = 1000;
 
 /** Org installations and personal identity links deliberately have separate ownership. */
-export default function Workspaces() {
+export default function Workspaces({ showLink = true }: { showLink?: boolean }) {
   const { user } = useAuthContext();
   if (!user) return null;
   const principalKey = JSON.stringify([user.tenantId ?? '_', user.id]);
-  return <OwnedWorkspaces key={principalKey} principalKey={principalKey} />;
+  return <OwnedWorkspaces showLink={showLink} key={principalKey} principalKey={principalKey} />;
 }
 
-function OwnedWorkspaces({ principalKey }: { principalKey: string }) {
+function OwnedWorkspaces({ principalKey, showLink }: { principalKey: string; showLink: boolean }) {
   const localize = useLocalize();
   const id = useId();
   const client = useQueryClient();
@@ -564,24 +566,14 @@ function OwnedWorkspaces({ principalKey }: { principalKey: string }) {
   );
   return (
     <section aria-labelledby={`${id}-title`}>
-      <div className="flex items-center gap-3">
-        <span
-          className="border-border-light bg-surface-secondary text-text-primary flex size-10 shrink-0 items-center justify-center rounded-lg border"
-          aria-hidden="true"
-        >
-          <SlackIcon className="size-5" />
-        </span>
-        <div className="min-w-0 flex-1">
-          <h3
-            ref={headingRef}
-            tabIndex={-1}
-            id={`${id}-title`}
-            className="text-text-primary text-sm font-medium"
-          >
-            {localize('com_ui_slack_workspaces_title')}
-          </h3>
-          <p className="text-text-secondary mt-0.5 text-xs">{description}</p>
-        </div>
+      <SettingsRow
+        heading="h3"
+        headingRef={headingRef}
+        id={`${id}-title`}
+        icon={<ProviderIcon provider="slack" />}
+        label={localize('com_ui_slack_workspaces_title')}
+        description={description}
+      >
         <Button
           ref={manageRef}
           variant="outline"
@@ -590,7 +582,7 @@ function OwnedWorkspaces({ principalKey }: { principalKey: string }) {
         >
           {localize(count > 0 || !first?.configured ? 'com_ui_manage' : 'com_ui_slack_setup')}
         </Button>
-      </div>
+      </SettingsRow>
       {status.isError && (
         <ErrorCard
           message={localize('com_ui_slack_workspaces_error')}
@@ -613,6 +605,7 @@ function OwnedWorkspaces({ principalKey }: { principalKey: string }) {
           }
           main={
             <div className="space-y-4">
+              {showLink && first?.configured && <LinkAccount provider="slack" />}
               {status.isLoading && <Loading />}
               {(status.isError || retire.isError) && (
                 <ErrorCard

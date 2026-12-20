@@ -17,6 +17,7 @@ const pageKey = (principal: string, provider: ChannelLinkProvider) => [
 
 export function useLinksSummary(principal: string) {
   return useQuery<ChannelLinksSummary>(summaryKey(principal), dataService.getChannelLinksSummary, {
+    enabled: principal !== '',
     retry: false,
   });
 }
