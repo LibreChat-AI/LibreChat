@@ -328,12 +328,14 @@ describe('copies', () => {
     copied
       .mockRejectedValueOnce(new AxiosError('offline'))
       .mockRejectedValueOnce(refusal(403, { error: { code: 'artifact_limit' } }))
-      .mockRejectedValueOnce(refusal(500, { error: { code: 'server_error' } }));
+      .mockRejectedValueOnce(refusal(500, { error: { code: 'server_error' } }))
+      .mockRejectedValueOnce(refusal(400, { error: 'content_filter_block' }));
     open();
     const messages = [
       'The copy could not be made. Try again.',
       'You have as many artifacts as you may have. Delete one to make room.',
       'The copy could not be made. Try again.',
+      "This deployment's content rules do not allow this copy.",
     ];
     for (const [index, message] of messages.entries()) {
       await choose('Plan', 'Make a copy');

@@ -4,7 +4,7 @@ import type { TArtifact } from 'librechat-data-provider';
 import useLocalize from '~/hooks/useLocalize';
 import useMakeCopy from './useMakeCopy';
 
-/** In the panel beside a chat, for a person who may look at an artifact but not change it. */
+/** In the panel beside a chat. The page has it in its menu. */
 export default function MakeCopy({ artifact, version }: { artifact: TArtifact; version: number }) {
   const localize = useLocalize();
   const { make, canCopy, isCopying } = useMakeCopy(artifact, version);

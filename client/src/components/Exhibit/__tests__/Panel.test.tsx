@@ -175,11 +175,11 @@ it('shows the title it was given, then the artifact with its own title', async (
   expect(list).not.toHaveBeenCalled();
 });
 
-it('offers a copy of the version on screen to a person who may only view it', async () => {
+it('offers a copy of the version on screen, also to a person who may only view it', async () => {
   mockMayCreate = true;
   const { unmount } = open(2);
   await frame(2);
-  expect(button('Make a copy')).toBeNull();
+  expect(button('Make a copy')).toBeInTheDocument();
   unmount();
 
   permissions = PermissionBits.VIEW;

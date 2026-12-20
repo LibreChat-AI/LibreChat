@@ -322,14 +322,19 @@ describe('copy_of', () => {
   it('refuses a stranger, a version that is gone, and a call with both or neither', async () => {
     const { user, artifact_id } = await setup();
     const copy_of = { artifact_id, version: 1 };
-    const cases: [string, object, string][] = [
-      [newUser(), { files: undefined, copy_of }, 'not_found'],
-      [user, { files: undefined, copy_of: { artifact_id, version: 9 } }, 'version_not_found'],
-      [user, { copy_of }, 'invalid_request'],
-      [user, { files: undefined }, 'invalid_request'],
+    const invalid = (message: string) => ({ code: 'invalid_request', message });
+    const cases: [string, object, object][] = [
+      [newUser(), { files: undefined, copy_of }, { code: 'not_found' }],
+      [
+        user,
+        { files: undefined, copy_of: { artifact_id, version: 9 } },
+        { code: 'version_not_found' },
+      ],
+      [user, { copy_of }, invalid('Pass either files or copy_of, not both.')],
+      [user, { files: undefined }, invalid('Pass files, or copy_of to copy an artifact.')],
     ];
-    for (const [id, input, code] of cases) {
-      expect(await create(as(id), input)).toMatchObject({ saved: false, error: { code } });
+    for (const [id, input, error] of cases) {
+      expect(await create(as(id), input)).toMatchObject({ saved: false, error });
     }
     expect(await versions()).toBe(1);
   });

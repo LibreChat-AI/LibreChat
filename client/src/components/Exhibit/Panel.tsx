@@ -271,9 +271,7 @@ export default function Panel({
                 />
               )}
               <CopyLink url={url} />
-              {onClose && !can(PermissionBits.EDIT) && (
-                <MakeCopy artifact={known} version={shown ?? known.currentVersion} />
-              )}
+              {onClose && <MakeCopy artifact={known} version={shown ?? known.currentVersion} />}
               {shown !== undefined && (
                 <Versions artifactId={artifactId} version={shown} onShow={show} />
               )}
