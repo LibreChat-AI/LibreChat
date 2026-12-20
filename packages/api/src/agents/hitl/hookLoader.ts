@@ -8,6 +8,7 @@ import type { CustomConfigLoadMode } from '~/app/loader';
 import type { ToolApprovalHookFactory } from './hooks';
 import { registerToolApprovalHook, failClosedHook } from './hooks';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { isHITLEnabled } from './policy';
 
 /**
  * The default-export contract a tool-approval hook MODULE must satisfy: a builder that takes
@@ -114,9 +115,47 @@ export async function stageToolApprovalHooks(
   if (mode !== 'reload') {
     return;
   }
-  const policy = appConfig.endpoints?.agents?.toolApproval;
-  const hooks = policy?.enabled ? policy.hooks : undefined;
-  stagedBatches.set(appConfig, await importToolApprovalHooks(hooks, options));
+  stagedBatches.set(appConfig, await importConfiguredHooks(appConfig, options));
+}
+
+/** Load the hooks `librechat.yaml` lists and put them in force. Call once at startup. */
+export async function loadConfiguredToolApprovalHooks(
+  appConfig: AppConfig | undefined,
+  options?: LoadToolApprovalHooksOptions,
+): Promise<number> {
+  const batch = await importConfiguredHooks(appConfig, options);
+  applyBatch(batch);
+  return batch.loaded;
+}
+
+/**
+ * Import the hooks `librechat.yaml` lists, even while it leaves tool approval off: an admin
+ * override can turn approval on for a run, but cannot list hooks. They then act only in runs
+ * whose merged config turned it on, and a `crash` entry guards its tools instead of refusing a
+ * config that does not use it.
+ */
+async function importConfiguredHooks(
+  appConfig: AppConfig | undefined,
+  options: LoadToolApprovalHooksOptions = {},
+): Promise<ToolApprovalHookBatch> {
+  const policy = appConfig?.endpoints?.agents?.toolApproval;
+  if (policy?.enabled === true) {
+    return importToolApprovalHooks(policy.hooks, options);
+  }
+  const hooks = policy?.hooks?.map((entry) =>
+    entry.onLoadError === 'crash' ? { ...entry, onLoadError: 'fail_closed' as const } : entry,
+  );
+  const { entries, loaded } = await importToolApprovalHooks(hooks, options);
+  return {
+    loaded,
+    entries: entries.map((entry) => ({
+      ...entry,
+      factory: (context) =>
+        isHITLEnabled(context.appConfig?.endpoints?.agents?.toolApproval)
+          ? entry.factory(context)
+          : undefined,
+    })),
+  };
 }
 
 /** Put the hooks staged for this config in force; does nothing when none were staged. */

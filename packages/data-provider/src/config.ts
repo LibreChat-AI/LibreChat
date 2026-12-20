@@ -1843,7 +1843,8 @@ export const toolApprovalPolicySchema = z
      * BASE-CONFIG ONLY: hooks are imported + registered once, process-wide, at server
      * startup — they are NOT reloaded from per-role/user/tenant admin overrides. Encode
      * per-user/tenant behavior INSIDE the hook (via its runtime context), not by varying the
-     * module list per override. Honored only when `enabled` is true.
+     * module list per override. Loaded even when `enabled` is off here, since an admin override
+     * can turn it on; they act only in runs where it is on.
      */
     hooks: z.array(toolApprovalHookConfigSchema).optional(),
   })
