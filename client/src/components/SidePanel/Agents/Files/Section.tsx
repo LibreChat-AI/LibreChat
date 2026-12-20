@@ -9,9 +9,9 @@ import type { SharePointFile } from '~/data-provider/Files/sharepoint';
 import type { ExtendedFile } from '~/common';
 import { useSharePointFileHandlingNoChatContext } from '~/hooks/Files/useSharePointFileHandling';
 import { useFileHandlingNoChatContext } from '~/hooks/Files/useFileHandling';
+import useSharePointEnabled from '~/hooks/Files/useSharePointEnabled';
 import { SharePointPickerDialog } from '~/components/SharePoint';
 import { useAgentFileConfig, useLocalize } from '~/hooks';
-import { useGetStartupConfig } from '~/data-provider';
 import { isEphemeralAgent } from '~/common';
 import { formatFileSize } from '~/utils';
 import Group from '../Builder/Group';
@@ -50,7 +50,7 @@ export default function Section({
   const [pickerOpen, setPickerOpen] = useState(false);
   const sharePointRef = useRef<HTMLButtonElement>(null);
   const state = useMemo(() => ({ files, setFiles, conversation: null }), [files, setFiles]);
-  const { data: startupConfig } = useGetStartupConfig();
+  const sharePointEnabled = useSharePointEnabled();
   const { endpointFileConfig, providerValue, endpointType } = useAgentFileConfig();
   const options = {
     additionalMetadata: { agent_id: agentId, tool_resource: resource },
@@ -98,7 +98,7 @@ export default function Section({
     </>
   );
 
-  const upload = startupConfig?.sharePointFilePickerEnabled ? (
+  const upload = sharePointEnabled ? (
     <DropdownPopup
       gutter={2}
       menuId={`${resource}-upload-menu`}

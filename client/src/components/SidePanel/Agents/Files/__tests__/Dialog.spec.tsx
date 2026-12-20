@@ -33,6 +33,8 @@ jest.mock('~/hooks/Files/useSharePointFileHandling', () => ({
   }),
 }));
 
+jest.mock('~/hooks/Files/useSharePointEnabled', () => ({ __esModule: true, default: () => false }));
+
 jest.mock('~/components/SharePoint', () => ({ SharePointPickerDialog: () => null }));
 
 const file = (file_id: string, filename: string): [string, ExtendedFile] => [
