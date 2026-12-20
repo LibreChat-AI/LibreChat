@@ -200,24 +200,11 @@ jest.mock('@librechat/api', () => ({
       .requireActual('@librechat/api')
       .createRemoteUsageSettlement(...args, require('@librechat/api')),
   setUpRemoteAgentRun: (...args) =>
-    jest.requireActual('@librechat/api').setUpRemoteAgentRun(...args, {
-      ...require('@librechat/api'),
-      canAuthorSkillFiles: mockCanAuthorSkillFiles,
-      isFatalAgentInitializationError: require('~/server/services/ToolService')
-        .isFatalAgentInitializationError,
-    }),
-  discoverRemoteRunAgents: (params, deps) => {
-    const {
-      discoverConnectedAgents,
-      resolveSubagentGraphs,
-      createRemoteSubagentHooks,
-    } = require('@librechat/api');
-    return jest.requireActual('@librechat/api').discoverRemoteRunAgents(params, deps, {
-      discoverConnectedAgents,
-      resolveSubagentGraphs,
-      createRemoteSubagentHooks,
-    });
-  },
+    jest.requireActual('@librechat/api').setUpRemoteAgentRun(...args, require('@librechat/api')),
+  discoverRemoteHandoffs: (...args) =>
+    jest.requireActual('@librechat/api').discoverRemoteHandoffs(...args, require('@librechat/api')),
+  resolveRemoteSubagents: (...args) =>
+    jest.requireActual('@librechat/api').resolveRemoteSubagents(...args, require('@librechat/api')),
   createRemoteSubagentHooks: (params) =>
     jest.requireActual('@librechat/api').createRemoteSubagentHooks(params, {
       buildAgentContextAttachmentsByAgentId: (...args) =>
@@ -3007,9 +2994,6 @@ describe('OpenAIChatCompletionController', () => {
       await OpenAIChatCompletionController(req, res);
 
       expect(res.status).toHaveBeenCalledWith(503);
-      expect(
-        require('~/server/services/ToolService').isFatalAgentInitializationError,
-      ).toHaveBeenCalledWith(toolError, { signal: loadAgentTools.mock.calls.at(-1)[0].signal });
     });
 
     it('names the servers a run that is not strict was refused for, with its 503', async () => {

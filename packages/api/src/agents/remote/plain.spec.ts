@@ -233,16 +233,18 @@ function createServices(): RemoteAgentServices {
     loadTools: unused,
     enrichTools: unused,
     provisionFiles: () => unused,
-    discover: async ({ agent, primaryConfig }, { buildAgentToolContext }) => {
-      const context = buildAgentToolContext({ agent, config: primaryConfig });
-      return {
-        runAgents: [primaryConfig],
-        agentToolContexts: new Map([[primaryConfig.id, context]]),
-        handoffAgentConfigs: new Map(),
-        userMCPAuthMap: undefined,
-        getToolContext: () => context,
-      };
-    },
+    discoverConnectedAgents: async () => ({
+      edges: [],
+      agentConfigs: new Map(),
+      skippedAgentIds: new Set(),
+    }),
+    resolveSubagents: async ({ primaryConfig, agentToolContexts }) => ({
+      agentToolContexts,
+      runAgents: [primaryConfig],
+      handoffAgentConfigs: new Map(),
+      userMCPAuthMap: undefined,
+      getToolContext: () => agentToolContexts.get(primaryConfig.id)!,
+    }),
     buildScopedContext: async () => new Map(),
     buildMemory: async () => '',
     applyContext: (apply, params, deps) => apply({ ...params, req: bare }, deps),

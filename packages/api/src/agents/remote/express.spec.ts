@@ -233,7 +233,8 @@ describe('createRemoteAgentPorts', () => {
     const helpers = {
       isGranted: (req: unknown) => note({ req }),
       resolveToolRoleGrants: note,
-      discoverRemoteRunAgents: note,
+      discoverRemoteHandoffs: note,
+      resolveRemoteSubagents: note,
       buildAgentScopedContext: note,
       buildInlineMemoryContext: note,
       primeInvokedSkillsForProfiles: note,
@@ -243,14 +244,15 @@ describe('createRemoteAgentPorts', () => {
 
     services.isGranted();
     void services.resolveToolRoleGrants();
-    void services.discover(any, any);
+    void services.discoverConnectedAgents(any, any);
+    void services.resolveSubagents(any, any);
     void services.buildScopedContext(any);
     void services.buildMemory(any);
     void services.primeSkills(any);
     given.push(services.files(any).req, services.turn);
     await services.applyContext(async (params) => note(params), any);
 
-    expect(given).toHaveLength(9);
+    expect(given).toHaveLength(10);
     for (const req of given) expect(req).toBe(http.req);
   });
 

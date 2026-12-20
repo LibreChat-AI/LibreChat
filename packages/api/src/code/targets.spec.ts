@@ -35,7 +35,7 @@ import {
 } from '~/agents/execution';
 import { collectCodeExecutionProfileRoutes } from '~/agents/codeFilesSession';
 import { collectAttachedCodeEnvironmentAgentIds } from '~/agents/hitl/byom';
-import { discoverRemoteRunAgents } from '~/agents/remote/discovery';
+import { resolveRemoteSubagents } from '~/agents/remote/discovery';
 import { createRun } from '~/agents/run';
 
 /**
@@ -523,6 +523,7 @@ describe('subagent code routing', () => {
         },
       },
     } as AppConfig;
+    const loadTools = jest.fn();
     const params = {
       req: {
         user: { id: 'user-1' },
@@ -531,19 +532,34 @@ describe('subagent code routing', () => {
       } as never,
       res: {} as never,
       primaryConfig: root,
-      requestBody: { codeWorkspaces: requested, codeEnvironmentMode } as never,
-      conversationId: 'convo-1',
-      allowedProviders: new Set<string>(),
+      agentConfigs: new Map(),
+      skippedAgentIds: new Set<string>(),
+      agentToolContexts: new Map([[root.id, 'primary']]),
       getEndpointModels: async () => ({ openAI: ['gpt-4o'] }),
-      loadTools: jest.fn(),
-      codeEnvAvailable: true,
-      agent: { ...child, id: root.id },
-      skillCreateAllowed: false,
-      skillAccess: {
+      connected: {
+        primaryConfig: root,
+        requestBody: { codeWorkspaces: requested, codeEnvironmentMode } as never,
+        conversationId: 'convo-1',
+        allowedProviders: new Set<string>(),
+        loadTools,
+        codeEnvAvailable: true,
+        statefulSessionsAvailable: true,
+        useChatProjectContext: true,
+      },
+      access: {
+        skillStates: {},
+        defaultActiveOnShare: false,
         accessibleSkillIds: [],
         editableSkillIds: [],
+        skillCreateAllowed: false,
         ephemeralSkillsToggle: false,
         skillsCapabilityEnabled: false,
+        memoryAvailable: false,
+        codeEnvAvailable: true,
+        fileSearchAvailable: false,
+        toolIntentsAvailable: false,
+        backgroundToolsAvailable: false,
+        statefulSessionsAvailable: true,
       },
       getRunContext: () => ({
         userId: 'user-1',
@@ -567,15 +583,14 @@ describe('subagent code routing', () => {
         }) as unknown as InitializedAgent,
     );
     const getAgent = async ({ id }: { id?: string }) => (id === 'leaf' ? leaf : child);
-    const discovery = await discoverRemoteRunAgents(params, {
+    const discovery = await resolveRemoteSubagents<string>(params, {
       getAppConfig,
       getAgent,
       getVersionedAgent: getAgent,
       getEffectivePermissions,
       db: {} as never,
       initializeAgent: initialize,
-      loadToolsForSignal: () => params.loadTools,
-      canAuthorSkillFiles: () => false,
+      loadToolsForSignal: () => loadTools,
       buildAgentToolContext: ({ agent }) => agent.code_environment_id ?? 'primary',
     });
     expect(discovery.getToolContext('missing')).toBe(discovery.getToolContext(root.id));

@@ -30,6 +30,7 @@ import { createResponseExecutionRuntime, retireWorkerResponse } from '../respons
 import { toAttachmentData, writeAttachmentEvent, writeDone } from '../responses/handlers';
 import { createChatCompletionOutput, handleChatStorageError } from '../openai/output';
 import { hasModelBoundContentProtection } from '~/middleware/modelBoundContent';
+import { discoverRemoteHandoffs, resolveRemoteSubagents } from './discovery';
 import { GenerationJobManager } from '~/stream/GenerationJobManager';
 import { createRemoteSdkFileTurn } from '../remoteSdk/attachments';
 import { sendResponsesErrorResponse } from '../responses/service';
@@ -45,7 +46,6 @@ import { createErrorResponse } from '../openai/service';
 import { checkMCPLoad, resolveMCPStrict } from './mcp';
 import { getSafeErrorCode } from '../failures/remote';
 import { getPluginHookSource } from '../hooks/source';
-import { discoverRemoteRunAgents } from './discovery';
 import { getRemoteRunKeyId } from '~/apiKeys/grants';
 import { buildInlineMemoryContext } from '../memory';
 import { isGranted } from '../authority/execution';
@@ -161,7 +161,8 @@ export interface RemoteAgentHelpers {
   resolveToolRoleGrants: typeof resolveToolRoleGrants;
   setupStreamingResponse: typeof setupStreamingResponse;
   buildAgentScopedContext: typeof buildAgentScopedContext;
-  discoverRemoteRunAgents: typeof discoverRemoteRunAgents;
+  discoverRemoteHandoffs: typeof discoverRemoteHandoffs;
+  resolveRemoteSubagents: typeof resolveRemoteSubagents;
   buildInlineMemoryContext: typeof buildInlineMemoryContext;
   sendResponsesErrorResponse: typeof sendResponsesErrorResponse;
   primeInvokedSkillsForProfiles: typeof primeInvokedSkillsForProfiles;
@@ -262,7 +263,10 @@ function bindServices(
     enrichTools: (params) => wiring.enrichTools({ ...params, req }),
     provisionFiles: (params) => wiring.provisionFiles({ ...params, req }),
 
-    discover: (params, deps) => helpers.discoverRemoteRunAgents({ ...params, req, res }, deps),
+    discoverConnectedAgents: (params, deps) =>
+      helpers.discoverRemoteHandoffs({ ...params, req, res }, deps),
+    resolveSubagents: (params, deps) =>
+      helpers.resolveRemoteSubagents({ ...params, req, res }, deps),
     buildScopedContext: (params) => helpers.buildAgentScopedContext({ ...params, req }),
     buildMemory: (params) => helpers.buildInlineMemoryContext({ ...params, req }),
     applyContext: (apply, params, deps) => apply({ ...params, req }, deps),
@@ -487,7 +491,8 @@ export function createRemoteAgentPorts(
     resolveToolRoleGrants,
     setupStreamingResponse,
     buildAgentScopedContext,
-    discoverRemoteRunAgents,
+    discoverRemoteHandoffs,
+    resolveRemoteSubagents,
     buildInlineMemoryContext,
     sendResponsesErrorResponse,
     primeInvokedSkillsForProfiles,

@@ -6,6 +6,13 @@ import type {
 import type { Agent, ResourceType, TAttachment, TFile } from 'librechat-data-provider';
 import type { AppConfig, UserMethods } from '@librechat/data-schemas';
 import type {
+  RemoteRunAgents,
+  RemoteHandoffDeps,
+  RemoteHandoffParams,
+  RemoteSubagentsDeps,
+  RemoteSubagentsParams,
+} from './discovery';
+import type {
   ResponseStageInput,
   loadForegroundResponseHistory,
   ResponsePersistenceDependencies,
@@ -29,7 +36,7 @@ import type {
   createResponseExecutionRuntime,
 } from '../responses/runtime';
 import type { GeneratedFileQueueDeps, createGeneratedFileQueue } from '~/files/provision/callback';
-import type { RemoteDiscoveryDeps, RemoteDiscoveryParams, RemoteRunAgents } from './discovery';
+import type { DiscoverConnectedAgentsDeps, DiscoverConnectedAgentsResult } from '../discovery';
 import type { AgentTokenContextLike, RecordUsageDeps, TokenConfigStore } from '../usage';
 import type { ChatRunFileBindings, createChatRunFileBindings } from '../files/binding';
 import type { ResponseTracker, StreamHandlerConfig } from '../responses/handlers';
@@ -45,7 +52,6 @@ import type { ResponseStreamFailure } from '../responses/service';
 import type { LoadSkillStatesParams } from '~/skills/skillStates';
 import type { RemoteSdkFileTurn } from '../remoteSdk/attachments';
 import type { BulkWriteDeps, PricingFns } from '../transactions';
-import type { DiscoverConnectedAgentsDeps } from '../discovery';
 import type { ChatCompletionResponse } from '../openai/types';
 import type { announceReply } from '~/conversations/announce';
 import type { buildAgentScopedContext } from '../attachments';
@@ -298,7 +304,7 @@ export interface RemoteAgentServices
       'payload' | 'signal' | 'accessibleSkillIds' | 'executionProfiles'
     >,
   ): ReturnType<typeof primeInvokedSkillsForProfiles>;
-  getEndpointModels: RemoteDiscoveryParams['getEndpointModels'];
+  getEndpointModels: RemoteHandoffParams['getEndpointModels'];
   getConfigServers(): Promise<Record<string, ParsedServerConfig> | undefined>;
 
   loadToolDefinitions(
@@ -308,9 +314,13 @@ export interface RemoteAgentServices
   enrichTools(params: { result: LoadedTools; ctx: object }): LoadedTools;
   provisionFiles(params: GeneratedFileQueueDeps): NonNullable<ToolExecuteOptions['provisionFiles']>;
 
-  discover<TContext>(
-    params: WithoutHttp<RemoteDiscoveryParams>,
-    deps: RemoteDiscoveryDeps<TContext>,
+  discoverConnectedAgents(
+    params: WithoutHttp<RemoteHandoffParams>,
+    deps: RemoteHandoffDeps,
+  ): Promise<DiscoverConnectedAgentsResult>;
+  resolveSubagents<TContext>(
+    params: WithoutHttp<RemoteSubagentsParams<TContext>>,
+    deps: RemoteSubagentsDeps<TContext>,
   ): Promise<RemoteRunAgents<TContext>>;
   buildScopedContext(
     params: WithoutHttp<Parameters<typeof buildAgentScopedContext>[0]>,
