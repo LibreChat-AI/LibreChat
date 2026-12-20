@@ -6617,6 +6617,19 @@ export const exhibitsConfigSchema = z
       })
       .strict()
       .default({ inlineLimit: 128, readLimit: 64, checkStartMs: 15_000, displayWaitMs: 3_000 }),
+    /**
+     * Artifacts written in React. Each change is built by the Code API of the deployment, which
+     * needs the `artifact-build` program for it. Turn this on once every server runs a release that
+     * knows it: an older one would show the sources of a built artifact.
+     */
+    react: z
+      .object({
+        enabled: z.boolean().default(false),
+        /** Milliseconds for a whole build, waiting for a place in the Code API included. */
+        timeoutMs: z.number().int().min(1_000).max(300_000).default(30_000),
+      })
+      .strict()
+      .default({ enabled: false, timeoutMs: 30_000 }),
     /** What the panel found out when it displayed an artifact, kept for the agent of that person. */
     reports: z
       .object({

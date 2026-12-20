@@ -2711,6 +2711,8 @@
   "com_ui_exhibit_public_withdraw_info": "The address stops working within 30 seconds, also on pages that are open.",
   "com_ui_exhibit_public_withdraw_only": "Your role may not make or change public links. You can withdraw this one.",
   "com_ui_exhibit_refused": "not saved",
+  "com_ui_exhibit_refused_build": "not saved, it does not build",
+  "com_ui_exhibit_refused_builder": "not saved, it could not be built now",
   "com_ui_exhibit_refused_conflict": "not saved, someone else changed it",
   "com_ui_exhibit_refused_edits": "not saved, some edits did not match",
   "com_ui_exhibit_refused_forbidden": "not saved, it can only be viewed",

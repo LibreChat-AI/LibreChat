@@ -2737,6 +2737,7 @@ export async function initializeAgent(
   if (artifactToolsEnabled === true && db.getRoleByName) {
     const artifactResult = await registerArtifactTools({
       logger,
+      config: appConfig,
       toolRegistry,
       toolDefinitions,
       user,

@@ -32,6 +32,7 @@ import type {
 } from './service';
 import type { HasCapabilityFn } from '~/middleware/capabilities';
 import type { ArtifactStorageStrategy } from './store';
+import type { ArtifactBuilder } from './builder';
 import { createArtifactService, exhibitCapabilities } from './service';
 import { ContentFilterError } from '~/middleware/contentFilter';
 import { createArtifactHandlers } from './handlers';
@@ -57,6 +58,20 @@ let grantPermission: jest.Mock<
 >;
 
 const managers = new Set<string>();
+/** The program of the Code API, reduced to a script that holds its sources. */
+const build = jest.fn<ReturnType<ArtifactBuilder['build']>, Parameters<ArtifactBuilder['build']>>(
+  async (_caller, { files }) => ({
+    ok: true,
+    value: {
+      toolchain: 'tools-1',
+      files: [
+        { path: 'index.html', content: '<div id="root"></div>' },
+        { path: 'index.js', content: files.map(({ path, content }) => path + content).join('|') },
+        ...files.filter(({ content }) => typeof content !== 'string'),
+      ],
+    },
+  }),
+);
 const errors = jest.fn();
 const onDisk = (filepath: string) => path.join(root, filepath.replace('/uploads/', ''));
 
@@ -117,6 +132,7 @@ beforeAll(async () => {
       getStrategyFunctions: () => disk,
     }),
     check: createArtifactAccess({ db, hasCapability }),
+    builder: { build },
   });
   const { requireEnabled, ...handlers } = createArtifactHandlers({
     logger: { error: errors },
@@ -1377,5 +1393,108 @@ describe('calls of a model', () => {
       await mongoose.models.ArtifactBlob.deleteMany({});
       await expect(opened.read(['index.html'])).rejects.toThrow('missing');
     });
+  });
+});
+
+describe('artifacts that are built', () => {
+  const sources = [text('App.tsx', '<h1/>'), text('data.json', '[1]')];
+  const react = (files: TArtifactFileInput[] = sources) => ({
+    title: 'Dashboard',
+    kind: 'react',
+    files,
+  });
+  const saved = () => mongoose.models.ArtifactVersion.countDocuments();
+  /** The script that a browser gets. */
+  const scriptOf = async (artifactId: string, version: number) => {
+    const served = await db.getServedArtifact({ artifactId, version });
+    const script = served?.files.find(({ path }) => path === 'index.js');
+    const content = script && (await db.getServedContent(artifactId, script));
+    return content && 'content' in content ? content.content : undefined;
+  };
+
+  beforeEach(() => {
+    settings = { react: { enabled: true } };
+  });
+
+  it('shows people the sources and browsers what was built from them', async () => {
+    const user = newUser();
+    const { artifact, version, url } = await create(user, react());
+    expect(version).toMatchObject({ entry: 'App.tsx', fileCount: 2 });
+    expect(version.files.map(({ path }) => path)).toEqual(['App.tsx', 'data.json']);
+    expect((await call(user, 'get', `${url}/versions/1/files/index.js`)).status).toBe(404);
+    expect((await call(user, 'get', `${url}/versions/1/files/App.tsx`)).status).toBe(200);
+    expect(await scriptOf(artifact.artifactId, 1)).toBe('App.tsx<h1/>|data.json[1]');
+    const [caller] = build.mock.calls[0];
+    expect(caller.user.id).toBe(user);
+  });
+
+  it('builds an edit from all sources, large and binary ones included', async () => {
+    const user = newUser();
+    const large = 'x'.repeat(70 * KB);
+    const logo = { path: 'logo.png', content: PNG.toString('base64'), encoding: 'base64' as const };
+    const { url } = await create(user, react([...sources, text('big.ts', large), logo]));
+    const edited = await call(user, 'post', `${url}/versions`, {
+      baseVersion: 1,
+      files: [text('App.tsx', '<h2/>')],
+    });
+    expect(edited.status).toBe(201);
+    const [, { files }] = build.mock.calls[1];
+    const sent = new Map(files.map(({ path, content }) => [path, content.toString()]));
+    expect(sent.get('App.tsx')).toBe('<h2/>');
+    expect(sent.get('data.json')).toBe('[1]');
+    expect(sent.get('big.ts')).toBe(large);
+    expect(files.find(({ path }) => path === 'logo.png')?.content).toEqual(PNG);
+  });
+
+  it('takes what was built along when a version is restored or copied', async () => {
+    const user = newUser();
+    const { artifact, url } = await create(user, react());
+    await call(user, 'post', `${url}/versions`, {
+      baseVersion: 1,
+      files: [text('App.tsx', '<h2/>')],
+    });
+    build.mockClear();
+    const restored = await call(user, 'post', `${url}/versions`, { baseVersion: 2, from: 1 });
+    expect(restored.status).toBe(201);
+    expect(await scriptOf(artifact.artifactId, 3)).toBe('App.tsx<h1/>|data.json[1]');
+
+    const copied = await call(user, 'post', `${url}/copy`, { version: 2 });
+    expect(copied.body.version.files).toHaveLength(2);
+    expect(await scriptOf(copied.body.artifact.artifactId, 1)).toBe('App.tsx<h2/>|data.json[1]');
+    expect(build).not.toHaveBeenCalled();
+  });
+
+  it('saves nothing when the sources do not build, and says why', async () => {
+    const errors = [{ code: 'syntax', message: 'Unexpected }', path: 'App.tsx', line: 1 }];
+    build.mockResolvedValueOnce({ ok: false, error: { code: 'build_failed', errors } });
+    const refused = await call(newUser(), 'post', '', react());
+    expect(refused.status).toBe(422);
+    expect(refused.body).toEqual({ error: { code: 'build_failed', errors } });
+    expect(await saved()).toBe(0);
+    expect(await mongoose.models.Artifact.countDocuments()).toBe(0);
+  });
+
+  it('answers that it cannot build while this is off, and keeps old versions on show', async () => {
+    const user = newUser();
+    const { artifact, url } = await create(user, react());
+    settings = {};
+    build.mockClear();
+    const refused = await call(user, 'post', '', react());
+    expect(refused.status).toBe(503);
+    expect(refused.body).toEqual({ error: { code: 'build_unavailable' } });
+    const renamed = await call(user, 'post', `${url}/versions`, { baseVersion: 1, title: 'New' });
+    expect(renamed.status).toBe(201);
+    expect(build).not.toHaveBeenCalled();
+    expect(await scriptOf(artifact.artifactId, 2)).toBe('App.tsx<h1/>|data.json[1]');
+  });
+
+  it('builds nothing for a person without access, or one who has no room', async () => {
+    const { url } = await create(newUser(), react());
+    build.mockClear();
+    const change = { baseVersion: 1, files: [text('App.tsx', '')] };
+    expect((await call(newUser(), 'post', `${url}/versions`, change)).status).toBe(404);
+    settings = { react: { enabled: true }, maxPerUser: 0 };
+    expect((await call(newUser(), 'post', '', react())).status).toBe(403);
+    expect(build).not.toHaveBeenCalled();
   });
 });
