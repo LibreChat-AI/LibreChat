@@ -7,6 +7,7 @@ const {
   updateShareUnderLease,
   createFileResponder,
   createSharedFileResolver,
+  createSharedImageHandlers,
   reportLocatorTraversalFailure,
   isEnabled,
   isContentFilterError,
@@ -50,6 +51,8 @@ const {
   findShareConversationRetention,
   getSharedLinkFile,
   backfillSharedLinkFiles,
+  listSharedImages,
+  revokeSharedImage,
   getMessages,
   getRoleByName,
 } = db;
@@ -183,6 +186,11 @@ const streamSharedFile = (req, res, disposition) =>
     text: req.liveFile?.text,
     direct: req.query.direct === 'true',
   });
+
+// Keep owner-side cleanup available even when public shared-link access is disabled.
+const sharedImages = createSharedImageHandlers({ listSharedImages, revokeSharedImage });
+router.get('/images', requireJwtAuth, sharedImages.list);
+router.delete('/images/:shareId/:file_id', requireJwtAuth, sharedImages.revoke);
 
 if (allowSharedLinks) {
   const { forkIpLimiter, forkUserLimiter } = createForkLimiters();

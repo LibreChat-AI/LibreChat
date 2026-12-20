@@ -461,3 +461,5 @@ export type { DiscordPaceStore, DiscordPaceState } from './methods/discord/pacer
 export { createDiscordWebhookPause } from './methods/discord/pause';
 
 export type { DiscordDirectAdmission } from './methods/discord/consent';
+
+export { encodeSharedLinksCursor, sharedImagesCursorFilter } from './methods/share';

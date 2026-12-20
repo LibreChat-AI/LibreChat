@@ -13,6 +13,8 @@ import type * as t from '~/types';
 import {
   createShareMethods,
   anonymizeSharedContent,
+  encodeSharedLinksCursor,
+  sharedImagesCursorFilter,
   type ShareMethods,
   type SharedLinkContentSnapshot,
 } from './share';
@@ -29,6 +31,18 @@ describe('Share Methods', () => {
   let Message: mongoose.Model<t.IMessage>;
   let Conversation: SchemaWithMeiliMethods;
   let File: mongoose.Model<t.IMongoFile>;
+
+  test('resumes the image list at the next id when two shares have the same timestamp', () => {
+    const createdAt = new Date('2030-01-02T00:00:00.000Z');
+    const _id = new mongoose.Types.ObjectId();
+    const boundary = new SharedLink({ _id, createdAt });
+    expect(sharedImagesCursorFilter(encodeSharedLinksCursor(boundary, 'createdAt'))).toEqual({
+      $or: [{ createdAt: { $lt: createdAt } }, { createdAt, _id: { $lt: _id } }],
+    });
+    expect(sharedImagesCursorFilter(createdAt.toISOString())).toEqual({
+      createdAt: { $lt: createdAt },
+    });
+  });
 
   beforeAll(async () => {
     mongoServer = await MongoMemoryServer.create();
@@ -48,6 +62,7 @@ describe('Share Methods', () => {
         expiredAt: { type: Date },
         snapshotFiles: { type: Boolean },
         fileSnapshots: { type: [mongoose.Schema.Types.Mixed], default: undefined },
+        revokedFileIds: { type: [String], default: undefined },
         claim: { type: String, select: false },
       },
       { timestamps: true },
@@ -3668,6 +3683,47 @@ describe('Share Methods', () => {
       expect(JSON.stringify(file)).not.toContain(userId);
     });
 
+    test('getSharedMessages omits files and attachments revoked from the share', async () => {
+      const userId = new mongoose.Types.ObjectId().toString();
+      const conversationId = `conv_${nanoid()}`;
+      await seedConversation(userId, conversationId);
+      const revokedId = await createFile(userId, { type: 'image/png', filename: 'revoked.png' });
+      const visibleId = await createFile(userId, { type: 'image/png', filename: 'visible.png' });
+
+      await Message.create({
+        messageId: `msg_${nanoid()}`,
+        conversationId,
+        user: userId,
+        text: 'images',
+        isCreatedByUser: true,
+        files: [
+          { file_id: revokedId, type: 'image/png', filepath: `/uploads/${userId}/${revokedId}` },
+          { file_id: visibleId, type: 'image/png', filepath: `/uploads/${userId}/${visibleId}` },
+        ],
+        attachments: [
+          { file_id: revokedId, type: 'image/png', filepath: `/uploads/${userId}/${revokedId}` },
+        ],
+      });
+
+      const { shareId } = await shareMethods.createSharedLink(userId, conversationId);
+      await SharedLink.updateOne(
+        { shareId },
+        {
+          $pull: { fileSnapshots: { file_id: revokedId } },
+          $addToSet: { revokedFileIds: revokedId },
+        },
+      );
+
+      const result = await shareMethods.getSharedMessages(shareId);
+      const fileIds = result?.messages[0].files?.map((file) => file.file_id);
+
+      expect(fileIds).toEqual([visibleId]);
+      expect(result?.messages[0].attachments).toBeUndefined();
+      const revokedFile = await shareMethods.getSharedLinkFile(shareId, revokedId);
+      expect(revokedFile.file).toBeNull();
+      expect(revokedFile.hasSnapshots).toBe(true);
+    });
+
     test('updateSharedLink recomputes snapshots from current messages', async () => {
       const userId = new mongoose.Types.ObjectId().toString();
       const conversationId = `conv_${nanoid()}`;
@@ -3725,6 +3781,60 @@ describe('Share Methods', () => {
       expect(missing.hasSnapshots).toBe(true);
     });
 
+    test('owner image inventory excludes other owners, opt-outs, expired and revoked images', async () => {
+      const user = new mongoose.Types.ObjectId().toString();
+      const other = new mongoose.Types.ObjectId().toString();
+      const image = { file_id: 'image-id', type: 'image/png', filename: 'image.png' };
+      const document = {
+        file_id: 'document-id',
+        type: 'application/pdf',
+        filename: 'document.pdf',
+      };
+      const revoked = { file_id: 'revoked-id', type: 'image/png', filename: 'revoked.png' };
+      await SharedLink.create([
+        {
+          user,
+          shareId: 'owned',
+          conversationId: 'chat-1',
+          fileSnapshots: [image, document, revoked],
+          revokedFileIds: [revoked.file_id],
+        },
+        { user: other, shareId: 'foreign', conversationId: 'chat-2', fileSnapshots: [image] },
+        {
+          user,
+          shareId: 'expired',
+          conversationId: 'chat-3',
+          fileSnapshots: [image],
+          expiredAt: new Date(0),
+        },
+        {
+          user,
+          shareId: 'disabled',
+          conversationId: 'chat-4',
+          snapshotFiles: false,
+          fileSnapshots: [image],
+        },
+      ]);
+      const page = await shareMethods.listSharedImages(user, { pageSize: 10 });
+      expect(page.images.map(({ shareId, file_id }) => [shareId, file_id])).toEqual([
+        ['owned', image.file_id],
+      ]);
+      expect(await shareMethods.revokeSharedImage(user, 'foreign', image.file_id)).toBe(false);
+      expect(await shareMethods.revokeSharedImage(user, 'owned', document.file_id)).toBe(false);
+      expect(await shareMethods.revokeSharedImage(user, 'owned', 'never-shared')).toBe(false);
+      expect(await shareMethods.revokeSharedImage(user, 'owned', image.file_id)).toBe(true);
+      expect(await shareMethods.revokeSharedImage(user, 'owned', image.file_id)).toBe(true);
+      const saved = await SharedLink.findOne({ shareId: 'owned' }).lean();
+      expect(saved?.revokedFileIds).toEqual(
+        expect.arrayContaining([revoked.file_id, image.file_id]),
+      );
+      expect(saved?.fileSnapshots?.map((file) => file.file_id)).toEqual([
+        document.file_id,
+        revoked.file_id,
+      ]);
+      expect((await shareMethods.listSharedImages(user, { pageSize: 10 })).images).toEqual([]);
+    });
+
     test('backfillSharedLinkFiles populates a legacy share missing snapshots', async () => {
       const userId = new mongoose.Types.ObjectId().toString();
       const conversationId = `conv_${nanoid()}`;
@@ -3758,6 +3868,89 @@ describe('Share Methods', () => {
       const saved = await SharedLink.findOne({ shareId }).lean();
       expect(saved?.fileSnapshots).toHaveLength(1);
     });
+
+    test('backfillSharedLinkFiles does not restore revoked files on legacy shares', async () => {
+      const userId = new mongoose.Types.ObjectId().toString();
+      const conversationId = `conv_${nanoid()}`;
+      await seedConversation(userId, conversationId);
+      const revokedId = await createFile(userId);
+      const message = await Message.create({
+        messageId: `msg_${nanoid()}`,
+        conversationId,
+        user: userId,
+        text: 'doc',
+        isCreatedByUser: true,
+        files: [{ file_id: revokedId }],
+      });
+
+      const shareId = `share_${nanoid()}`;
+      await SharedLink.create({
+        shareId,
+        conversationId,
+        user: userId,
+        messages: [message._id],
+        revokedFileIds: [revokedId],
+      });
+
+      const backfilled = await shareMethods.backfillSharedLinkFiles(shareId, revokedId);
+      const saved = await SharedLink.findOne({ shareId }).lean();
+
+      expect(backfilled).toBeNull();
+      expect(saved?.fileSnapshots).toEqual([]);
+    });
+
+    test.each(['version', 'revocation', 'both'] as const)(
+      'does not persist a stale legacy backfill when %s changes during preflight',
+      async (change) => {
+        const userId = new mongoose.Types.ObjectId().toString();
+        const conversationId = `conv_${nanoid()}`;
+        await seedConversation(userId, conversationId);
+        const revokedId = await createFile(userId, { type: 'image/png' });
+        const visibleId = await createFile(userId, { type: 'image/png' });
+        const message = await Message.create({
+          messageId: `msg_${nanoid()}`,
+          conversationId,
+          user: userId,
+          text: 'images',
+          isCreatedByUser: true,
+          files: [{ file_id: revokedId }, { file_id: visibleId }],
+        });
+        const shareId = `share_${nanoid()}`;
+        await SharedLink.create({
+          shareId,
+          conversationId,
+          user: userId,
+          messages: [message._id],
+        });
+
+        await shareMethods.getSharedMessages(shareId, undefined, {
+          preflight: async () => {
+            await SharedLink.updateOne(
+              { shareId },
+              {
+                ...(change !== 'revocation' ? { $inc: { __v: 1 } } : {}),
+                ...(change !== 'version' ? { $addToSet: { revokedFileIds: revokedId } } : {}),
+              },
+            );
+          },
+        });
+
+        const afterRace = await SharedLink.findOne({ shareId }).lean();
+        expect(afterRace?.fileSnapshots).toBeUndefined();
+
+        // The next read is allowed to backfill only the currently permitted files.
+        const backfilled = await shareMethods.backfillSharedLinkFiles(shareId);
+        expect(Array.isArray(backfilled)).toBe(true);
+        const ids = (backfilled as t.SharedFileSnapshot[]).map((snapshot) => snapshot.file_id);
+        expect(ids).toEqual(expect.arrayContaining([visibleId]));
+        if (change !== 'version') {
+          expect(ids).not.toContain(revokedId);
+          expect((await shareMethods.getSharedLinkFile(shareId, revokedId)).file).toBeNull();
+        } else {
+          expect(ids).toContain(revokedId);
+        }
+      },
+    );
 
     test('does not snapshot a file owned by another user', async () => {
       const userId = new mongoose.Types.ObjectId().toString();

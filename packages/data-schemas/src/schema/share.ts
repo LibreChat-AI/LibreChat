@@ -22,6 +22,7 @@ export interface ISharedLink extends Document {
   tenantId?: string;
   snapshotFiles?: boolean;
   fileSnapshots?: SharedFileSnapshot[];
+  revokedFileIds?: string[];
   claim?: string;
 }
 
@@ -104,6 +105,10 @@ const shareSchema: Schema<ISharedLink> = new Schema(
     },
     fileSnapshots: {
       type: [fileSnapshotSchema],
+      default: undefined,
+    },
+    revokedFileIds: {
+      type: [String],
       default: undefined,
     },
     /** The key the link was created for (conversation, target message); see `createSharedLink`. */

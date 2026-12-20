@@ -397,6 +397,10 @@ export type TDeleteSharedLinkResponse = {
   message: string;
 };
 
+export type TRevokeSharedImageResponse = {
+  success: boolean;
+};
+
 export type TEditArtifactRequest = {
   revision?: number;
   index: number;

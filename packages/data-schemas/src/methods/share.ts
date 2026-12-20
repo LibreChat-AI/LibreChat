@@ -20,6 +20,7 @@ import { CLAIM_INDEX, CLAIM_INDEX_OPTIONS } from '~/schema/share';
 import { activeExpirationFilter } from '~/utils/retention';
 import { hideTrashedMessageFiles } from './messageFiles';
 import { isValidObjectIdString } from '~/utils/objectId';
+import { createSharedImageMethods } from './shareImages';
 import { CLIENT_MESSAGE_SELECT } from './messageSelect';
 import { MEILI_SEARCH_LIMIT } from '~/common/search';
 import { applySharedParents } from './shareParents';
@@ -276,6 +277,22 @@ function sanitizeSharedFiles(files: unknown): t.SharedFile[] | undefined {
   return sanitized.length > 0 ? sanitized : undefined;
 }
 
+function filterRevokedSharedFiles(
+  files: t.SharedFile[] | undefined,
+  revokedFileIds?: Set<string>,
+): t.SharedFile[] | undefined {
+  if (!files || !revokedFileIds?.size) {
+    return files;
+  }
+
+  const filtered = files.filter((file) => {
+    const fileId = file.file_id;
+    return typeof fileId !== 'string' || !revokedFileIds.has(fileId);
+  });
+
+  return filtered.length > 0 ? filtered : undefined;
+}
+
 function sanitizeSharedAttachments(attachments: unknown): t.SharedFile[] | undefined {
   const sanitized = sanitizeSharedFiles(attachments)?.filter(
     (attachment) => attachment.type !== Tools.ui_resources,
@@ -480,7 +497,15 @@ function buildSharedLinksCursorClauses(
   return clauses;
 }
 
-function encodeSharedLinksCursor(link: t.ISharedLink, sortBy: string): string {
+/** Created-at boundary for owner-side image listings, including historical date cursors. */
+export function sharedImagesCursorFilter(value: string): QueryFilter<t.ISharedLink> {
+  const cursor = decodeSharedLinksCursor(value);
+  return cursor
+    ? { $or: buildSharedLinksCursorClauses(cursor, 'createdAt', true) }
+    : { createdAt: { $lt: new Date(value) } };
+}
+
+export function encodeSharedLinksCursor(link: t.ISharedLink, sortBy: string): string {
   const value = link[sortBy as keyof t.ISharedLink];
   let primary: string | null = null;
   if (value instanceof Date) {
@@ -523,6 +548,7 @@ async function persistBackfilledSnapshots(
   filter: QueryFilter<t.ISharedLink>,
   version: number | undefined,
   fileSnapshots: t.SharedFileSnapshot[],
+  requireSettled = false,
 ): Promise<t.SharedFileSnapshot[]> {
   const result = await SharedLink.updateOne(
     {
@@ -530,6 +556,7 @@ async function persistBackfilledSnapshots(
       __v: version ?? { $exists: false },
       fileSnapshots: { $exists: false },
       snapshotFiles: { $ne: false },
+      revokedFileIds: { $nin: fileSnapshots.map((file) => file.file_id) },
     },
     { $set: { fileSnapshots } },
     { timestamps: false },
@@ -540,12 +567,20 @@ async function persistBackfilledSnapshots(
   }
 
   const current = await SharedLink.findOne(filter)
-    .select('fileSnapshots snapshotFiles user')
+    .select('fileSnapshots snapshotFiles revokedFileIds')
     .lean();
   if (!current || current.snapshotFiles === false) {
     return [];
   }
-  return current.fileSnapshots ?? [];
+  if (requireSettled && current.fileSnapshots === undefined) {
+    throw new ShareServiceError(
+      'Shared history is changing. Please retry.',
+      'SHARE_REVISION_MISMATCH',
+    );
+  }
+  return (current.fileSnapshots ?? []).filter(
+    (file) => !current.revokedFileIds?.includes(file.file_id),
+  );
 }
 
 function snapshotMatchesCurrentVersion(
@@ -747,6 +782,7 @@ export function anonymizeSharedContent(
     textSourceIds?: Set<string>;
     deliveryPathById?: ReadonlyMap<string, t.SharedFileSnapshot['llmDeliveryPath']>;
     includeFiles: boolean;
+    revokedFileIds?: Set<string>;
     sanitizeUIResourceMarkers?: boolean;
   },
 ): unknown[] | undefined {
@@ -769,18 +805,19 @@ export function anonymizeSharedContent(
     }
     const { files: rawFiles, ...rest } = part as Record<string, unknown>;
     const files = params.includeFiles
-      ? sanitizeSharedFiles(rawFiles)?.map((file) =>
-          applyShareFileRoute(
-            {
-              ...file,
-              ...(file.conversationId !== undefined && { conversationId: params.newConvoId }),
-              ...(file.messageId !== undefined && { messageId: params.newMessageId }),
-            },
-            params.shareId,
-            params.snapshotIds,
-            params.textSourceIds,
-            params.deliveryPathById,
-          ),
+      ? filterRevokedSharedFiles(sanitizeSharedFiles(rawFiles), params.revokedFileIds)?.map(
+          (file) =>
+            applyShareFileRoute(
+              {
+                ...file,
+                ...(file.conversationId !== undefined && { conversationId: params.newConvoId }),
+                ...(file.messageId !== undefined && { messageId: params.newMessageId }),
+              },
+              params.shareId,
+              params.snapshotIds,
+              params.textSourceIds,
+              params.deliveryPathById,
+            ),
         )
       : undefined;
     result ??= [...content];
@@ -819,6 +856,7 @@ function anonymizeMessages(
   textSourceIds: Set<string>,
   deliveryPathById: ReadonlyMap<string, t.SharedFileSnapshot['llmDeliveryPath']>,
   includeFiles: boolean,
+  revokedFileIds: Set<string>,
   anonymizeMessageId: (id: string) => string,
   anonymizeAssistantId: (id: string) => string,
 ): { messages: t.SharedMessage[]; hasConfiguredSender: boolean } {
@@ -838,7 +876,10 @@ function anonymizeMessages(
     // When files are not shared for this link, omit files/attachments entirely so
     // viewers can't load them through the owner's original (e.g. static) paths.
     const attachments = includeFiles
-      ? sanitizeSharedAttachments(message.attachments)?.map((attachment) =>
+      ? filterRevokedSharedFiles(
+          sanitizeSharedAttachments(message.attachments),
+          revokedFileIds,
+        )?.map((attachment) =>
           applyShareFileRoute(
             {
               ...attachment,
@@ -855,7 +896,7 @@ function anonymizeMessages(
     // Persisted file records can carry the original conversation/message ids;
     // rewrite them to the anonymized ids so shared files don't expose them.
     const files = includeFiles
-      ? sanitizeSharedFiles(message.files)?.map((file) =>
+      ? filterRevokedSharedFiles(sanitizeSharedFiles(message.files), revokedFileIds)?.map((file) =>
           applyShareFileRoute(
             {
               ...file,
@@ -891,6 +932,7 @@ function anonymizeMessages(
         textSourceIds,
         deliveryPathById,
         includeFiles,
+        revokedFileIds,
         sanitizeUIResourceMarkers: message.isCreatedByUser !== true,
       }),
       ...(message.iconURL && { iconURL: message.iconURL }),
@@ -1117,7 +1159,9 @@ export interface SharedLinkAccessRecord {
 }
 
 /** Factory function that takes mongoose instance and returns the methods */
-export function createShareMethods(mongoose: typeof import('mongoose')): {
+export function createShareMethods(mongoose: typeof import('mongoose')): ReturnType<
+  typeof createSharedImageMethods
+> & {
   findShareConversationRetention: (
     user: string,
     conversationId: string,
@@ -1405,6 +1449,7 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
       const adminEnabled = options?.snapshotFiles !== false;
       const perLinkEnabled = share.snapshotFiles !== false;
       const includeFiles = adminEnabled && perLinkEnabled;
+      const revokedFileIds = new Set<string>(share.revokedFileIds ?? []);
       let fileSnapshots = share.fileSnapshots;
       const originalFileSnapshots = share.fileSnapshots;
       let shouldPersistEnrichedDeliveryPaths = false;
@@ -1420,6 +1465,7 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
 
       if (includeFiles)
         await hideTrashedMessageFiles(mongoose, messagesToShare, share.user?.toString());
+      fileSnapshots = fileSnapshots?.filter((file) => !revokedFileIds.has(file.file_id));
       const snapshotIds = includeFiles
         ? new Set<string>((fileSnapshots ?? []).map((snapshot) => snapshot.file_id))
         : new Set<string>();
@@ -1449,6 +1495,7 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
         textSourceIds,
         deliveryPathById,
         includeFiles,
+        revokedFileIds,
         anonymizeMessageId,
         anonymizeAssistantId,
       );
@@ -2117,8 +2164,11 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
       shareId,
       ...activeExpirationFilter<t.ISharedLink>(),
     })
-      .select('fileSnapshots snapshotFiles user')
-      .lean()) as Pick<t.ISharedLink, 'fileSnapshots' | 'snapshotFiles' | 'user'> | null;
+      .select('fileSnapshots snapshotFiles user revokedFileIds')
+      .lean()) as Pick<
+      t.ISharedLink,
+      'fileSnapshots' | 'snapshotFiles' | 'user' | 'revokedFileIds'
+    > | null;
 
     if (!share) {
       return { file: null, hasSnapshots: false, optedOut: false, owner: null };
@@ -2126,6 +2176,9 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
 
     const hasSnapshots = share.fileSnapshots !== undefined;
     const optedOut = share.snapshotFiles === false;
+    if (share.revokedFileIds?.includes(fileId)) {
+      return { file: null, hasSnapshots: true, optedOut, owner: share.user?.toString() ?? null };
+    }
     const file = share.fileSnapshots?.find((snapshot) => snapshot.file_id === fileId) ?? null;
     return { file, hasSnapshots, optedOut, owner: share.user?.toString() ?? null };
   }
@@ -2138,12 +2191,14 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
   async function backfillSharedLinkFiles(
     shareId: string,
     fileId?: string,
+    options?: { owner: string },
   ): Promise<t.SharedFileSnapshot | t.SharedFileSnapshot[] | null> {
     try {
       const SharedLink = mongoose.models.SharedLink as Model<t.ISharedLink>;
       const share = await loadSettledShare(SharedLink, () =>
         SharedLink.findOne({
           shareId,
+          ...(options ? { user: options.owner } : {}),
           ...activeExpirationFilter<t.ISharedLink>(),
         })
           .populate({ path: 'messages', select: '-_id -__v -user' })
@@ -2161,9 +2216,15 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
 
       const fileSnapshots = await persistBackfilledSnapshots(
         SharedLink,
-        { shareId },
+        {
+          shareId,
+          ...(options ? { user: options.owner, ...activeExpirationFilter<t.ISharedLink>() } : {}),
+        },
         share.__v,
-        await buildFileSnapshots(mongoose, messages, share.user),
+        (await buildFileSnapshots(mongoose, messages, share.user)).filter(
+          (file) => !share.revokedFileIds?.includes(file.file_id),
+        ),
+        options != null,
       );
 
       if (fileId) {
@@ -2171,6 +2232,9 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
       }
       return fileSnapshots;
     } catch (error) {
+      if (options) {
+        throw error;
+      }
       logger.error('[backfillSharedLinkFiles] Error backfilling file snapshots', {
         error: error instanceof Error ? error.message : 'Unknown error',
         shareId,
@@ -2179,8 +2243,23 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
     }
   }
 
+  const imageMethods = createSharedImageMethods({
+    getModel: () => mongoose.models.SharedLink as Model<t.ISharedLink>,
+    activeExpirationFilter: () => activeExpirationFilter<t.ISharedLink>(),
+    cursorFilter: sharedImagesCursorFilter,
+    encodeCursor: encodeSharedLinksCursor,
+    backfill: async (shareId, owner) => {
+      const snapshots = await backfillSharedLinkFiles(shareId, undefined, { owner });
+      if (Array.isArray(snapshots)) {
+        return snapshots;
+      }
+      return snapshots ? [snapshots] : null;
+    },
+  });
+
   // Return all methods
   return {
+    ...imageMethods,
     findShareConversationRetention,
     findActiveSharedLink,
     findSharedLinkById,
