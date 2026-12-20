@@ -4,7 +4,7 @@ import type { Json } from './json.mts';
 import type { Case, Seen } from './harness.mts';
 import { golden, setup } from './harness.mts';
 import { MODELS } from './config.mts';
-import { arrived, ask, askAboutFile, ENTRIES, received, Remote, ROUTES } from './remote.mts';
+import { arrived, ask, askAboutFile, ENTRIES, pdfs, received, Remote, ROUTES } from './remote.mts';
 import { Gate } from './timeline.mts';
 import { text } from './json.mts';
 
@@ -459,6 +459,28 @@ golden(harness, 'responses-json/file-refused', async (run) => {
     download: await ask({ file_url: 'https://example.com/notes.txt' }),
   };
 });
+
+/* The model takes 100 pages. An earlier PDF makes room for a later one, and one message alone
+ * cannot hold more. */
+for (const route of ROUTES) {
+  golden(harness, `${route}-json/pdf-pages`, async (run) => {
+    const agent = await run.agent('native', {
+      model: 'native',
+      model_parameters: { maxContextTokens: 400_000 },
+    });
+    run.script('native', { text: ['Read'] });
+    const list = route === 'completions' ? 'messages' : 'input';
+    const post = (messages: Json[]) => remote.post(route, { model: agent, [list]: messages });
+    return {
+      earlier: await post([
+        pdfs(route, { first: 60 }),
+        { role: 'assistant', content: 'Read' },
+        pdfs(route, { second: 60 }),
+      ]),
+      refused: await post([pdfs(route, { first: 60, second: 60 })]),
+    };
+  });
+}
 
 golden(harness, 'responses-json/file-continued', async (run) => {
   const agent = await run.agent('native', { model: 'native' });

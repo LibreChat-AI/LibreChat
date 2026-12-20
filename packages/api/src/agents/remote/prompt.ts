@@ -39,12 +39,12 @@ import { stripUnresolvedToolCallParts as defaultStripUnresolvedToolCallParts } f
 import { stripUnusableSummaryParts as defaultStripUnusableSummaryParts } from '../compaction';
 import { buildInlineMemoryContext as defaultBuildInlineMemoryContext } from '../memory';
 import { applyContextToAgent as defaultApplyContextToAgent } from '../context';
+import { fitRemotePages, resolveRemoteInputFiles } from './documents';
 import { buildRunToolSet as defaultBuildRunToolSet } from '../tools';
 import { hasResponseReasoning } from '../responses/reasoning';
 import { replayChatToolHistory } from '../openai/toolHistory';
 import { prepareStoredResponseFileTurn } from './fileReplay';
 import { shouldReplayReasoningContent } from '../run';
-import { resolveRemoteInputFiles } from './documents';
 
 type InlineMemoryAgentParam = Parameters<typeof defaultBuildInlineMemoryContext>[0]['agent'];
 type ModelBoundFilesAgent = Parameters<typeof defaultCollectModelBoundAgentFiles>[0][number];
@@ -417,10 +417,12 @@ export async function prepareRemoteChatPrompt(
 ): Promise<PreparedOpenAIRunPrompt> {
   const files = await resolveRemoteInputFiles('chat', params.messages, deps.files);
   const convert = deps.convertMessages ?? defaultConvertMessages;
-  return prepareOpenAIRunPrompt(params, {
+  const prompt = prepareOpenAIRunPrompt(params, {
     ...deps,
     convertMessages: (messages) => convert(messages, files),
   });
+  fitRemotePages(prompt.formattedMessages, deps.files);
+  return prompt;
 }
 
 /** Prepare model and storage histories under one file admission and persistence decision. */
@@ -452,16 +454,18 @@ export async function prepareRemoteResponsePrompt<
     conversationId: params.conversationId,
     host: deps.files,
   });
+  const prompt = prepareResponseRunPrompt(
+    {
+      ...params,
+      requestInput: params.input,
+      previousMessages: turn.previousMessages,
+      submitted: turn.submitted,
+    },
+    deps,
+  );
+  fitRemotePages(prompt.formattedMessages, deps.files);
   return {
-    ...prepareResponseRunPrompt(
-      {
-        ...params,
-        requestInput: params.input,
-        previousMessages: turn.previousMessages,
-        submitted: turn.submitted,
-      },
-      deps,
-    ),
+    ...prompt,
     storedMessages: turn.previousMessages,
     inputChainMessages: turn.messages,
   };
