@@ -26,6 +26,7 @@ import {
   useListingsInfiniteQuery,
   usePromotedListingsQuery,
 } from '~/data-provider';
+import { useReportedListingsQuery, useReviewQueueQuery } from '~/data-provider/Marketplace/review';
 import MarketplaceAdminSettings from '~/components/Agents/MarketplaceAdminSettings';
 import { MARKETPLACE_REVIEW_PATH } from '~/components/Workspace/paths';
 import { useDocumentTitle, useHasAccess, useLocalize } from '~/hooks';
@@ -39,6 +40,24 @@ import Listings, { Featured } from './Listings';
 import Filters, { ALL } from './Filters';
 import { KINDS } from './meta';
 import { cn } from '~/utils';
+
+function ReviewDot() {
+  const pending = useReviewQueueQuery(true);
+  const reported = useReportedListingsQuery(true);
+  const waiting = [pending, reported].some(
+    (query) =>
+      query.isSuccess &&
+      query.fetchStatus === 'idle' &&
+      query.data.pages.some((page) => page.items.length > 0),
+  );
+
+  return waiting ? (
+    <span
+      className="bg-text-primary absolute inset-e-0.5 top-0.5 size-1.5 rounded-full"
+      aria-hidden="true"
+    />
+  ) : null;
+}
 
 /** Synthetic entries of the legacy list: they are views, not categories a listing can carry. */
 const SYSTEM_CATEGORIES = new Set(['all', 'promoted']);
@@ -228,9 +247,10 @@ export default function Marketplace() {
             <MarketplaceAdminSettings />
             {moderator && (
               <Button asChild variant="outline">
-                <Link to={MARKETPLACE_REVIEW_PATH}>
+                <Link to={MARKETPLACE_REVIEW_PATH} className="relative">
                   <ClipboardCheck className="size-4 shrink-0" aria-hidden="true" />
                   {localize('com_marketplace_review')}
+                  <ReviewDot />
                 </Link>
               </Button>
             )}
