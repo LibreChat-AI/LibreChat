@@ -8,7 +8,7 @@ const {
   enrichRemoteAgentPrincipals,
   createPrincipalSearch,
   backfillRemoteAgentPermissions,
-  permissionErrorCode,
+  permissionErrorBody,
   getInsightsPrincipalState,
   maskAgentInsightsBit,
   sanitizeInsightsPermissionPrincipals,
@@ -201,8 +201,7 @@ const updateResourcePermissions = async (req, res) => {
     logger.error('Error updating resource permissions:', error);
     res.status(error.statusCode ?? 400).json({
       error: 'Failed to update permissions',
-      details: error.message,
-      ...permissionErrorCode(error),
+      ...permissionErrorBody(error),
     });
   }
 };
@@ -318,7 +317,6 @@ const getResourcePermissions = async (req, res) => {
     logger.error('Error getting resource permissions principals:', error);
     res.status(500).json({
       error: 'Failed to get permissions principals',
-      details: error.message,
     });
   }
 };
@@ -346,7 +344,6 @@ const getResourceRoles = async (req, res) => {
     logger.error('Error getting resource roles:', error);
     res.status(500).json({
       error: 'Failed to get roles',
-      details: error.message,
     });
   }
 };
@@ -380,7 +377,6 @@ const getUserEffectivePermissions = async (req, res) => {
     logger.error('Error getting user effective permissions:', error);
     res.status(500).json({
       error: 'Failed to get effective permissions',
-      details: error.message,
     });
   }
 };
@@ -444,7 +440,6 @@ const getAllEffectivePermissions = async (req, res) => {
     logger.error('Error getting all effective permissions:', error);
     res.status(500).json({
       error: 'Failed to get all effective permissions',
-      details: error.message,
     });
   }
 };
