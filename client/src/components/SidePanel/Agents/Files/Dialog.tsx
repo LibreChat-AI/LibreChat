@@ -50,6 +50,7 @@ type Props = {
 /** Both file resources in one dialog: rows are marked, and the footer removes what is marked. */
 export default function FilesDialog({ open, agentId, search, context, onClose, onRemove }: Props) {
   const localize = useLocalize();
+  const contentRef = useRef<HTMLDivElement>(null);
   const { setValue } = useFormContext<AgentForm>();
   const [searchFiles, setSearchFiles] = useFiles(search ?? NONE, open);
   const [contextFiles, setContextFiles] = useFiles(context ?? NONE, open);
@@ -104,6 +105,13 @@ export default function FilesDialog({ open, agentId, search, context, onClose, o
   return (
     <OGDialog open={open} onOpenChange={(next) => !next && close()}>
       <OGDialogContent
+        ref={contentRef}
+        tabIndex={-1}
+        focusOutline="hidden"
+        onOpenAutoFocus={(event) => {
+          event.preventDefault();
+          contentRef.current?.focus();
+        }}
         className="w-11/12 max-w-[35rem] gap-0 overflow-hidden p-0 md:max-h-[85dvh]"
         aria-describedby={undefined}
         data-testid="files-dialog"

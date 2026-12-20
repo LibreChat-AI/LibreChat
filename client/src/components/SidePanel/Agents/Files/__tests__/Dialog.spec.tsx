@@ -53,14 +53,15 @@ const context = [file('c1', 'template.docx')];
 
 function Harness({ onRemove, open = true }: { onRemove?: () => void; open?: boolean }) {
   const methods = useForm<AgentForm>();
+  const [closed, setClosed] = React.useState(false);
   return (
     <FormProvider {...methods}>
       <FilesDialog
-        open={open}
+        open={open && !closed}
         agentId="agent_1"
         search={search}
         context={context}
-        onClose={jest.fn()}
+        onClose={() => setClosed(true)}
         onRemove={onRemove}
       />
     </FormProvider>
@@ -76,6 +77,21 @@ beforeEach(() => {
 });
 
 describe('FilesDialog', () => {
+  it('opens with focus on the dialog and closes on the first Escape', async () => {
+    const user = userEvent.setup();
+    render(
+      <RecoilRoot>
+        <QueryClientProvider client={client()}>
+          <Harness />
+        </QueryClientProvider>
+      </RecoilRoot>,
+    );
+
+    expect(screen.getByRole('dialog')).toHaveFocus();
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+  });
+
   it('removes the marked files of both resources from the footer', async () => {
     deleteFiles.mockResolvedValue({ message: 'ok', result: {} } as never);
     const user = userEvent.setup();
