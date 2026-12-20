@@ -4,6 +4,8 @@ import {
   Dropdown,
   Chip,
   Input,
+  Label,
+  OGDialogFooter,
   SecretInput,
   Spinner,
   Skeleton,
@@ -92,7 +94,6 @@ export default function LangfuseConnection() {
   const [isEditingPublicKey, setIsEditingPublicKey] = useState(false);
   const [isEditingSecretKey, setIsEditingSecretKey] = useState(false);
   const [connectionTestState, setConnectionTestState] = useState<ConnectionTestState>('idle');
-  const [connectionTestMessage, setConnectionTestMessage] = useState('');
   const [promptSyncError, setPromptSyncError] = useState(false);
   const [isPromptsDialogOpen, setIsPromptsDialogOpen] = useState(false);
   const autoTestedConnectionRef = useRef<string>();
@@ -183,7 +184,6 @@ export default function LangfuseConnection() {
       connectionTestRequestRef.current += 1;
       setConnectionTestState('failed');
       autoTestedConnectionRef.current = undefined;
-      setConnectionTestMessage(localize('com_ui_langfuse_destination_removed'));
       return;
     }
 
@@ -194,7 +194,6 @@ export default function LangfuseConnection() {
     autoTestedConnectionRef.current = storedConnectionTestKey;
     const requestId = ++connectionTestRequestRef.current;
     setConnectionTestState('checking');
-    setConnectionTestMessage('');
     testMutation.mutate(
       {
         destination: connectionStatus.destination ?? '',
@@ -215,7 +214,7 @@ export default function LangfuseConnection() {
         },
       },
     );
-  }, [connectionStatus, connectionAvailable, localize, testMutation, updateMutation.isLoading]);
+  }, [connectionStatus, connectionAvailable, testMutation, updateMutation.isLoading]);
 
   const handleSave = () => {
     const payload = {
@@ -232,7 +231,6 @@ export default function LangfuseConnection() {
         autoTestedConnectionRef.current = undefined;
         setConnectionStatus(nextStatus);
         setConnectionTestState('checking');
-        setConnectionTestMessage('');
         setSecretKey('');
         setIsEditingPublicKey(false);
         setIsEditingSecretKey(false);
@@ -240,8 +238,6 @@ export default function LangfuseConnection() {
       },
       onError: () => {
         setConnectionTestState('failed');
-        setConnectionTestMessage(localize('com_ui_langfuse_save_error'));
-        showToast({ message: localize('com_ui_langfuse_save_error'), status: 'error' });
       },
     });
   };
@@ -273,7 +269,7 @@ export default function LangfuseConnection() {
             if (requestId !== connectionTestRequestRef.current) {
               return;
             }
-            showToast({ message: localize('com_ui_langfuse_save_error'), status: 'error' });
+            setConnectionTestState('failed');
           },
         },
       );
@@ -332,13 +328,20 @@ export default function LangfuseConnection() {
 
   if ((isConnectionLoading || status != null) && connectionStatus == null) {
     return (
-      <div data-testid="langfuse-connection-loading" role="status" className="pt-5">
-        {[0, 1, 2, 3, 4].map((row) => (
-          <div key={row} className="flex min-h-11 items-center justify-between px-2">
-            <Skeleton className="h-4 w-24 rounded" />
-            <Skeleton className="h-8 w-32 rounded-lg" />
-          </div>
-        ))}
+      <div data-testid="langfuse-connection-loading" role="status" className="space-y-4">
+        {[0, 1, 2, 3, 4].map((row) =>
+          row === 0 || row === 4 ? (
+            <div key={row} className="flex min-h-11 items-center justify-between">
+              <Skeleton className="h-4 w-24 rounded" />
+              <Skeleton className="h-8 w-32 rounded-lg" />
+            </div>
+          ) : (
+            <div key={row} className="space-y-2">
+              <Skeleton className="h-5 w-24 rounded" />
+              <Skeleton className="h-10 w-full rounded-lg" />
+            </div>
+          ),
+        )}
         <span className="sr-only">{localize('com_ui_loading')}</span>
       </div>
     );
@@ -367,14 +370,10 @@ export default function LangfuseConnection() {
   }
 
   return (
-    <div className="flex flex-col gap-4">
+    <>
       {connectionAvailable && (
-        <section className="pt-5">
-          <Row
-            label={localize('com_ui_langfuse_tracing')}
-            info={localize('com_ui_langfuse_beta_info')}
-            id="langfuse-tracing"
-          >
+        <section className="space-y-4">
+          <Row label={localize('com_ui_langfuse_tracing')} className="px-0" id="langfuse-tracing">
             <Switch
               aria-labelledby="langfuse-tracing"
               aria-busy={updateMutation.isLoading && !isEditing}
@@ -387,119 +386,101 @@ export default function LangfuseConnection() {
               onCheckedChange={handleEnabledChange}
             />
           </Row>
-          <Row label={localize('com_ui_langfuse_destination')} id="langfuse-destination-label">
-            <div className="w-32 sm:w-56">
-              <Dropdown
-                value={destination}
-                label={destination === '' ? localize('com_ui_select') : ''}
-                onChange={(next) => {
-                  setDestination(next);
+          <div className="space-y-2">
+            <Label id="langfuse-destination-label">{localize('com_ui_langfuse_destination')}</Label>
+            <Dropdown
+              value={destination}
+              label={destination === '' ? localize('com_ui_select') : ''}
+              onChange={(next) => {
+                setDestination(next);
+                connectionTestRequestRef.current += 1;
+                if (secretConfigured && next !== connectionStatus?.destination) {
+                  setIsEditingSecretKey(true);
+                }
+                setConnectionTestState('unverified');
+              }}
+              options={destinationOptions}
+              disabled={destinations.length === 0 || busy}
+              variant="field"
+              className="w-full"
+              triggerClassName="w-full"
+              sameWidth
+              testId="langfuse-destination"
+              aria-labelledby="langfuse-destination-label"
+            />
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="langfuse-public-token">{localize('com_ui_langfuse_public_key')}</Label>
+            {secretConfigured && !isEditingPublicKey && (
+              <Input
+                type="button"
+                className="cursor-pointer text-start"
+                aria-label={`${localize('com_ui_edit')} ${localize('com_ui_langfuse_public_key')}`}
+                disabled={busy}
+                onClick={() => setIsEditingPublicKey(true)}
+                value={displayPublicKey}
+              />
+            )}
+            {publicKeyInputVisible && (
+              <Input
+                ref={publicKeyInputRef}
+                id="langfuse-public-token"
+                autoComplete="off"
+                data-lpignore="true"
+                data-1p-ignore="true"
+                data-bwignore="true"
+                data-form-type="other"
+                value={publicKey}
+                disabled={busy}
+                placeholder="pk-lf-..."
+                onChange={(e) => {
                   connectionTestRequestRef.current += 1;
-                  if (secretConfigured && next !== connectionStatus?.destination) {
+                  const nextPublicKey = e.target.value;
+                  setPublicKey(nextPublicKey);
+                  if (
+                    secretConfigured &&
+                    nextPublicKey.trim() !== (connectionStatus?.publicKey ?? '')
+                  ) {
                     setIsEditingSecretKey(true);
                   }
                   setConnectionTestState('unverified');
-                  setConnectionTestMessage('');
                 }}
-                options={destinationOptions}
-                disabled={destinations.length === 0 || busy}
-                variant="field"
-                className="w-full"
-                triggerClassName="w-full"
-                sameWidth
-                testId="langfuse-destination"
-                aria-labelledby="langfuse-destination-label"
               />
-            </div>
-          </Row>
-          <Row label={localize('com_ui_langfuse_public_key')} htmlFor="langfuse-public-token">
-            <div className="w-32 sm:w-56">
-              {secretConfigured && !isEditingPublicKey && (
-                <Input
-                  type="button"
-                  className="cursor-pointer text-start"
-                  aria-label={`${localize('com_ui_edit')} ${localize('com_ui_langfuse_public_key')}`}
-                  disabled={busy}
-                  onClick={() => setIsEditingPublicKey(true)}
-                  value={displayPublicKey}
-                />
-              )}
-              {publicKeyInputVisible && (
-                <Input
-                  ref={publicKeyInputRef}
-                  id="langfuse-public-token"
-                  autoComplete="off"
-                  data-lpignore="true"
-                  data-1p-ignore="true"
-                  data-bwignore="true"
-                  data-form-type="other"
-                  value={publicKey}
-                  disabled={busy}
-                  placeholder="pk-lf-..."
-                  onChange={(e) => {
-                    connectionTestRequestRef.current += 1;
-                    const nextPublicKey = e.target.value;
-                    setPublicKey(nextPublicKey);
-                    if (
-                      secretConfigured &&
-                      nextPublicKey.trim() !== (connectionStatus?.publicKey ?? '')
-                    ) {
-                      setIsEditingSecretKey(true);
-                    }
-                    setConnectionTestState('unverified');
-                    setConnectionTestMessage('');
-                  }}
-                />
-              )}
-            </div>
-          </Row>
-          <Row label={localize('com_ui_langfuse_secret_key')} htmlFor="langfuse-private-token">
-            <div className="w-32 sm:w-56">
-              {secretConfigured && !isEditingSecretKey && (
-                <Input
-                  type="button"
-                  className="cursor-pointer text-start"
-                  aria-label={`${localize('com_ui_edit')} ${localize('com_ui_langfuse_secret_key')}`}
-                  disabled={busy}
-                  onClick={() => setIsEditingSecretKey(true)}
-                  value={connectionStatus?.secretKeyPreview}
-                />
-              )}
-              {secretInputVisible && (
-                <SecretInput
-                  ref={secretKeyInputRef}
-                  id="langfuse-private-token"
-                  autoComplete="off"
-                  data-lpignore="true"
-                  data-1p-ignore="true"
-                  data-bwignore="true"
-                  data-form-type="other"
-                  value={secretKey}
-                  disabled={busy}
-                  placeholder="sk-lf-..."
-                  onChange={(e) => {
-                    connectionTestRequestRef.current += 1;
-                    setSecretKey(e.target.value);
-                    setConnectionTestState('unverified');
-                    setConnectionTestMessage('');
-                  }}
-                />
-              )}
-            </div>
-          </Row>
-          <Row
-            label={localize('com_ui_channels_status_label')}
-            description={
-              connectionTestState === 'failed' && connectionTestMessage ? (
-                <span role="alert">{connectionTestMessage}</span>
-              ) : undefined
-            }
-            info={
-              connectionTestState === 'failed'
-                ? localize('com_ui_langfuse_status_failed_hover')
-                : undefined
-            }
-          >
+            )}
+          </div>
+          <div className="space-y-2">
+            <Label htmlFor="langfuse-private-token">{localize('com_ui_langfuse_secret_key')}</Label>
+            {secretConfigured && !isEditingSecretKey && (
+              <Input
+                type="button"
+                className="cursor-pointer text-start"
+                aria-label={`${localize('com_ui_edit')} ${localize('com_ui_langfuse_secret_key')}`}
+                disabled={busy}
+                onClick={() => setIsEditingSecretKey(true)}
+                value={connectionStatus?.secretKeyPreview}
+              />
+            )}
+            {secretInputVisible && (
+              <SecretInput
+                ref={secretKeyInputRef}
+                id="langfuse-private-token"
+                autoComplete="off"
+                data-lpignore="true"
+                data-1p-ignore="true"
+                data-bwignore="true"
+                data-form-type="other"
+                value={secretKey}
+                disabled={busy}
+                placeholder="sk-lf-..."
+                onChange={(e) => {
+                  connectionTestRequestRef.current += 1;
+                  setSecretKey(e.target.value);
+                  setConnectionTestState('unverified');
+                }}
+              />
+            )}
+          </div>
+          <Row className="px-0" label={localize('com_ui_channels_status_label')}>
             <Chip
               data-testid="langfuse-connection-status"
               tone={statusTone(connectionTestState)}
@@ -509,27 +490,6 @@ export default function LangfuseConnection() {
               {localize(getConnectionStatusLabelKey(connectionTestState))}
             </Chip>
           </Row>
-          {isEditing && (
-            <div className="flex justify-end px-2 pt-3">
-              <Button
-                variant="submit"
-                disabled={
-                  !canSubmit || busy || !destinations.some(({ key }) => key === destination)
-                }
-                aria-busy={updateMutation.isLoading}
-                onClick={handleSave}
-              >
-                <span className="inline-grid place-items-center">
-                  <span className={updateMutation.isLoading ? 'opacity-0' : undefined}>
-                    {localize('com_ui_save')}
-                  </span>
-                  {updateMutation.isLoading && (
-                    <Spinner className="absolute size-4" aria-hidden="true" />
-                  )}
-                </span>
-              </Button>
-            </div>
-          )}
         </section>
       )}
 
@@ -595,6 +555,25 @@ export default function LangfuseConnection() {
       {connectionStatus?.promptSync?.enabled === true && (
         <LangfusePromptsDialog open={isPromptsDialogOpen} onOpenChange={setIsPromptsDialogOpen} />
       )}
-    </div>
+      {connectionAvailable && isEditing && (
+        <OGDialogFooter>
+          <Button
+            variant="submit"
+            disabled={!canSubmit || busy || !destinations.some(({ key }) => key === destination)}
+            aria-busy={updateMutation.isLoading}
+            onClick={handleSave}
+          >
+            <span className="inline-grid place-items-center">
+              <span className={updateMutation.isLoading ? 'opacity-0' : undefined}>
+                {localize('com_ui_save')}
+              </span>
+              {updateMutation.isLoading && (
+                <Spinner className="absolute size-4" aria-hidden="true" />
+              )}
+            </span>
+          </Button>
+        </OGDialogFooter>
+      )}
+    </>
   );
 }

@@ -179,15 +179,6 @@ describe('LangfuseConnection', () => {
     expect(screen.queryByText('com_ui_langfuse_status_not_configured')).not.toBeInTheDocument();
   });
 
-  it('opens the connection explanation when the help button is clicked', async () => {
-    render(<LangfuseConnection />);
-
-    expect(screen.queryByText('com_ui_langfuse_description')).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: 'com_ui_langfuse_beta_info' }));
-
-    expect(await screen.findByText('com_ui_langfuse_beta_info')).toBeVisible();
-  });
-
   it('renders a retryable error when the stored connection cannot be loaded', async () => {
     mockGet.mockReturnValue({
       data: undefined,
@@ -300,9 +291,6 @@ describe('LangfuseConnection', () => {
     await waitFor(() =>
       expect(screen.getByText('com_ui_langfuse_status_failed')).toBeInTheDocument(),
     );
-    expect(
-      screen.getByRole('button', { name: 'com_ui_langfuse_status_failed_hover' }),
-    ).toBeInTheDocument();
   });
 
   it('saves the typed secret key without a duplicate preflight test', async () => {
@@ -513,7 +501,7 @@ describe('LangfuseConnection', () => {
 
     expect(mockTest).not.toHaveBeenCalled();
     expect(mockUpdate).toHaveBeenCalledTimes(1);
-    expect(screen.getByText('com_ui_langfuse_save_error')).toBeVisible();
+    expect(screen.getByText('com_ui_langfuse_status_failed')).toBeVisible();
   });
 
   it('replaces a connected status with a failure when an edited public key is rejected', async () => {
@@ -556,7 +544,7 @@ describe('LangfuseConnection', () => {
       }),
       expect.any(Object),
     );
-    expect(screen.getByText('com_ui_langfuse_save_error')).toBeVisible();
+    expect(screen.getByText('com_ui_langfuse_status_failed')).toBeVisible();
   });
 
   it('saves immediately without testing when disabling a configured connection', async () => {
@@ -615,7 +603,7 @@ describe('LangfuseConnection', () => {
     expect(screen.getByTestId('langfuse-destination')).toHaveTextContent(
       'removed-destination - com_ui_langfuse_destination_unavailable',
     );
-    expect(screen.getByText('com_ui_langfuse_destination_removed')).toBeVisible();
+    expect(screen.getByText('com_ui_langfuse_status_failed')).toBeVisible();
     expect(mockTest).not.toHaveBeenCalled();
 
     await userEvent.click(screen.getByRole('switch', { name: 'com_ui_langfuse_tracing' }));

@@ -1,6 +1,6 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { useAtom } from 'jotai';
-import { Webhook } from 'lucide-react';
+import { Info, Webhook } from 'lucide-react';
 import {
   Alert,
   Button,
@@ -11,6 +11,7 @@ import {
   OGDialogHeader,
   OGDialogTitle,
   Skeleton,
+  TooltipAnchor,
 } from '@librechat/client';
 import type { ComponentType, ReactNode } from 'react';
 import type { IntegrationDialog } from '~/components/Events/state';
@@ -475,15 +476,29 @@ export default function Integrations() {
             className="w-11/12 max-w-2xl"
             aria-describedby={undefined}
           >
-            <OGDialogHeader className="flex-row items-center gap-3 pe-10">
+            <OGDialogHeader className="flex-row items-center gap-2 pe-10">
               <OGDialogTitle className="flex items-center">
                 <LangfuseIcon title />
                 {localize('com_ui_settings_section_langfuse')}
               </OGDialogTitle>
+              {startupConfig?.langfuseConnectionAccess === true &&
+                langfuse?.connectionAvailable !== false && (
+                  <TooltipAnchor
+                    description={localize('com_ui_langfuse_beta_info')}
+                    render={
+                      <Button
+                        type="button"
+                        variant="quiet"
+                        size="icon-xs"
+                        aria-label={localize('com_ui_langfuse_beta_info')}
+                      >
+                        <Info className="size-4" aria-hidden="true" />
+                      </Button>
+                    }
+                  />
+                )}
             </OGDialogHeader>
-            <div className="max-h-[65vh] overflow-y-auto">
-              <LangfuseConnection />
-            </div>
+            <LangfuseConnection />
           </OGDialogContent>
         </OGDialog>
       )}
