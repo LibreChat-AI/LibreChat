@@ -46,9 +46,9 @@ interface TableHeaderProps extends React.HTMLAttributes<HTMLTableSectionElement>
 const tableHeaderVariants = cva('', {
   variants: {
     sticky: {
-      /** Stuck per cell rather than on <thead> so separated-border tables stay pinned and each
-       *  cell seals the subpixel seam above it at fractional device-pixel ratios. */
-      true: '[&_th]:sticky [&_th]:top-0 [&_th]:z-10 [&_th]:before:pointer-events-none [&_th]:before:absolute [&_th]:before:inset-x-0 [&_th]:before:-top-0.5 [&_th]:before:bottom-full [&_th]:before:content-[""]',
+      /** Pin both <thead> and each <th> so sticky geometry stays flush on separated-border tables
+       *  and each cell's ::before seals any subpixel seam above it at fractional device-pixel ratios. */
+      true: 'sticky top-0 z-10 [&_th]:sticky [&_th]:top-0 [&_th]:z-10 [&_th]:before:pointer-events-none [&_th]:before:absolute [&_th]:before:inset-x-0 [&_th]:before:-top-0.5 [&_th]:before:bottom-full [&_th]:before:content-[""]',
       false: '',
     },
     filled: {
