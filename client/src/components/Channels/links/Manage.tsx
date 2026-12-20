@@ -308,9 +308,7 @@ export default function Manage({
           {links.isSuccess && items.length === 0 && (
             <EmptyState
               icon={Link2}
-              description={localize(
-                slack ? 'com_ui_channel_link_empty' : 'com_ui_discord_links_empty',
-              )}
+              title={localize(slack ? 'com_ui_channel_link_empty' : 'com_ui_discord_links_empty')}
             />
           )}
           {visible.length > 0 && (
@@ -358,22 +356,11 @@ export default function Manage({
           {query && items.length > 0 && visible.length === 0 && (
             <EmptyState
               icon={Search}
-              description={localize(
+              title={localize(
                 links.hasNextPage
                   ? 'com_ui_channel_links_filter_loaded'
                   : 'com_ui_no_results_found',
               )}
-              action={
-                <Button
-                  variant="outline"
-                  onClick={() => {
-                    setFilter('');
-                    filterRef.current?.focus();
-                  }}
-                >
-                  {localize('com_ui_clear')}
-                </Button>
-              }
             />
           )}
           {links.hasNextPage && !links.isError && (

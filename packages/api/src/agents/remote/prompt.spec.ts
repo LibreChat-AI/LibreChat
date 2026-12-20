@@ -1,6 +1,18 @@
+import { Providers } from '@librechat/agents';
 import { HumanMessage } from '@librechat/agents/langchain/messages';
+import type { AppConfig } from '@librechat/data-schemas';
+import type { InputItem } from '../responses/types';
 import type { RemotePromptAgent } from './prompt';
-import { prepareOpenAIRunPrompt, prepareResponseRunPrompt } from './prompt';
+import type { FileInputHost } from './documents';
+import type { ServerRequest } from '~/types';
+import {
+  prepareOpenAIRunPrompt,
+  prepareRemoteChatPrompt,
+  prepareRemoteResponsePrompt,
+  prepareResponseRunPrompt,
+} from './prompt';
+import { convertInputToMessages } from '../responses/service';
+import { createValidPdf } from '~/files/encode/pdf.fixture';
 
 describe('prepareOpenAIRunPrompt', () => {
   it('strips leading system messages before formatting and appends them after context injection', async () => {
@@ -402,5 +414,139 @@ describe('prepareResponseRunPrompt', () => {
     expect(prepared.formattedMessages[0].content).toContain(
       'Skill base directory: ${LIBRECHAT_CODE_DATA_DIR:-/mnt/data}/skills/docx',
     );
+  });
+});
+
+describe('PDF pages in one request', () => {
+  const pdf = (name: string, pages: number) => ({
+    filename: `${name}.pdf`,
+    file_data: `data:application/pdf;base64,${createValidPdf(pages).toString('base64')}`,
+  });
+  const first = pdf('first', 60);
+  const second = pdf('second', 60);
+  const note = { type: 'text', text: '[File: "first.pdf" left out of this request]' };
+  const kept = expect.objectContaining({ type: 'document' });
+  const refusal = {
+    name: 'Error',
+    status: 400,
+    code: 'invalid_file_input',
+    message:
+      'The PDF files in this request have 120 pages together, and the configured model accepts 100.',
+  };
+
+  function host(provider: Providers = Providers.ANTHROPIC): FileInputHost {
+    const primaryConfig = { id: 'agent', provider, model_parameters: {} };
+    /** Pages are counted in a process of its own, which may start slowly on a busy machine. */
+    const config = { fileConfig: { pdfPageCount: { timeoutMs: 10_000 } } } as AppConfig;
+    return {
+      req: { config } as ServerRequest,
+      principal: { userId: 'owner' },
+      primaryConfig,
+      recipients: [primaryConfig],
+      getOwnedFiles: jest.fn(),
+      getStrategyFunctions: jest.fn(),
+    };
+  }
+
+  const primaryConfig: RemotePromptAgent = { id: 'agent', provider: Providers.ANTHROPIC };
+
+  const chat = (files: FileInputHost, ...turns: Array<Array<ReturnType<typeof pdf>>>) =>
+    prepareRemoteChatPrompt(
+      {
+        primaryConfig,
+        handoffAgents: [],
+        messages: turns.map((turn) => ({
+          role: 'user',
+          content: turn.map((file) => ({ type: 'file' as const, file })),
+        })),
+      },
+      { files },
+    );
+
+  const responses = (input: InputItem[]) => {
+    const submitted = convertInputToMessages(input);
+    return prepareRemoteResponsePrompt(
+      {
+        input,
+        submitted,
+        primaryConfig,
+        chain: [],
+        handoffAgents: [],
+        background: false,
+        previousMessages: [],
+        inputMessages: submitted,
+        conversationId: 'conversation',
+        modelBoundAgents: [primaryConfig],
+      },
+      { files: host(), buildRunToolSet: () => new Set(['lookup']) },
+    );
+  };
+
+  const asks = (...files: Array<ReturnType<typeof pdf>>): InputItem => ({
+    type: 'message',
+    role: 'user',
+    content: files.map((file) => ({ type: 'input_file', ...file })),
+  });
+
+  it('leaves an earlier PDF out of a Chat Completions request that would pass the limit', async () => {
+    const { formattedMessages } = await chat(host(), [first], [second]);
+    expect(formattedMessages.map(({ content }) => content)).toEqual([[note], [kept]]);
+  });
+
+  it('keeps every PDF for a provider without a page limit', async () => {
+    const { formattedMessages } = await chat(host(Providers.OPENAI), [first], [second]);
+    expect(JSON.stringify(formattedMessages)).not.toContain('left out');
+  });
+
+  it('is not limited by a subagent, which never gets these messages', async () => {
+    const files = host(Providers.BEDROCK);
+    const child = { provider: Providers.ANTHROPIC, model_parameters: {} };
+    const parent = { ...files.primaryConfig, subagentAgentConfigs: [child] };
+    const { formattedMessages } = await chat(
+      { ...files, primaryConfig: parent, recipients: [parent] },
+      [first, second],
+    );
+    expect(JSON.stringify(formattedMessages)).not.toContain('left out');
+  });
+
+  it('refuses a Chat Completions message whose own PDFs pass the limit', async () => {
+    await expect(chat(host(), [first, second])).rejects.toMatchObject(refusal);
+  });
+
+  it('leaves an earlier PDF out of a Responses request, also one that a function returned', async () => {
+    const { formattedMessages } = await responses([
+      { type: 'message', role: 'user', content: 'Look it up' },
+      { type: 'function_call', call_id: 'call', name: 'lookup', arguments: '{}' },
+      {
+        type: 'function_call_output',
+        call_id: 'call',
+        output: [{ type: 'input_file', ...first }],
+      },
+      asks(second),
+    ]);
+    expect(formattedMessages.find((message) => message.getType() === 'tool')?.content).toEqual([
+      note,
+    ]);
+    expect(formattedMessages[formattedMessages.length - 1].content).toEqual([kept]);
+  });
+
+  it('leaves PDFs that a function just returned out instead of refusing the request', async () => {
+    const { formattedMessages } = await responses([
+      { type: 'message', role: 'user', content: 'Look it up' },
+      { type: 'function_call', call_id: 'call', name: 'lookup', arguments: '{}' },
+      {
+        type: 'function_call_output',
+        call_id: 'call',
+        output: [first, second].map((file) => ({ type: 'input_file', ...file })),
+      },
+    ]);
+    expect(formattedMessages[formattedMessages.length - 1].content).toEqual([
+      note,
+      expect.objectContaining({ type: 'file', source_type: 'base64' }),
+    ]);
+  });
+
+  it('refuses a Responses message whose own PDFs pass the limit', async () => {
+    await expect(responses([asks(first, second)])).rejects.toMatchObject(refusal);
   });
 });

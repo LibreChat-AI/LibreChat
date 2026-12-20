@@ -276,7 +276,7 @@ test('filters and sorts files without scrolling the surrounding dialog @scenario
   );
   await search.fill('missing-name');
   await expect(table).toContainText('No results.');
-  await table.getByRole('button', { name: 'Clear filters' }).click();
+  await search.clear();
   const desktop = await dialog.boundingBox();
   expect(desktop!.width).toBeCloseTo(1024, 0);
   expect(desktop!.height).toBeCloseTo(800 * 0.84, 0);

@@ -10,7 +10,6 @@ let mockHoldSearch = false;
 jest.mock('~/components/ui', () => ({
   GridHeading: jest.requireActual('~/components/ui/VirtualGrid').GridHeading,
   VirtualGrid: jest.requireActual('~/components/ui/VirtualGrid').default,
-  NoMatches: ({ message }) => <p>{message}</p>,
 }));
 
 jest.mock('~/components/Agents/ErrorDisplay', () => ({

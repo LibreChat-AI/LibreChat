@@ -90,7 +90,6 @@ const FilesGrid = memo(function FilesGrid({
   isError,
   onFetchNextPage,
   onRetry,
-  onClearAllFilters,
   pagesLoaded,
   isSmallScreen,
   rowSelection,
@@ -115,7 +114,6 @@ const FilesGrid = memo(function FilesGrid({
   isError: boolean;
   onFetchNextPage: () => void;
   onRetry: () => void;
-  onClearAllFilters: () => void;
   pagesLoaded: number;
   isSmallScreen: boolean;
   rowSelection: RowSelectionState;
@@ -396,13 +394,6 @@ const FilesGrid = memo(function FilesGrid({
                           ? localize('com_files_no_results')
                           : localize('com_files_empty_library')
                       }
-                      action={
-                        hasActiveFilters ? (
-                          <Button variant="link" onClick={onClearAllFilters}>
-                            {localize('com_ui_clear_filters')}
-                          </Button>
-                        ) : undefined
-                      }
                     />
                   </TableCell>
                 </TableRow>
@@ -447,7 +438,6 @@ export default function DataTable({
   context,
   onSourceChange,
   onContextChange,
-  onClearAllFilters,
   sortBy,
   sortOrder,
   onSortChange,
@@ -472,7 +462,6 @@ export default function DataTable({
   context?: string;
   onSourceChange: (value?: string) => void;
   onContextChange: (value?: string) => void;
-  onClearAllFilters: () => void;
   sortBy: FileListSortBy;
   sortOrder: FileListSortOrder;
   onSortChange: (sortBy: FileListSortBy, sortOrder: FileListSortOrder) => void;
@@ -701,7 +690,6 @@ export default function DataTable({
         isError={isError}
         onFetchNextPage={onFetchNextPage}
         onRetry={onRetry}
-        onClearAllFilters={onClearAllFilters}
         pagesLoaded={pagesLoaded}
         isSmallScreen={isSmallScreen}
         rowSelection={rowSelection}

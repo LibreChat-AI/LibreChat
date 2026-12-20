@@ -21,12 +21,6 @@ jest.mock('@librechat/client', () => ({
 jest.mock('~/components/ui', () => ({
   GridHeading: jest.requireActual('~/components/ui/VirtualGrid').GridHeading,
   VirtualGrid: jest.requireActual('~/components/ui/VirtualGrid').default,
-  NoMatches: ({ message, onClear }) => (
-    <div>
-      <p>{message}</p>
-      <button type="button" aria-label="clear-search" onClick={onClear} />
-    </div>
-  ),
 }));
 
 jest.mock('~/components/Agents/ErrorDisplay', () => ({
@@ -209,12 +203,9 @@ describe('workspace chat list', () => {
     expect(screen.getByText('com_ui_no_pinned_chats')).toBeInTheDocument();
   });
 
-  it('says nothing matched a search and clears it', () => {
-    const onClearSearch = jest.fn();
-    renderList({ conversations: [], hasNextPage: false, query: 'zzz', onClearSearch });
+  it('says nothing matched a search', () => {
+    renderList({ conversations: [], hasNextPage: false, query: 'zzz' });
     expect(screen.getByText('com_ui_no_chats_match')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('button', { name: 'clear-search' }));
-    expect(onClearSearch).toHaveBeenCalledTimes(1);
   });
 
   it('returns to the top when the listing changes and restores that place on return', () => {

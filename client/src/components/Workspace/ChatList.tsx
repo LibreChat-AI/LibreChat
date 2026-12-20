@@ -11,9 +11,9 @@ import { formatProjectRelativeDate, resolveProjectTimestamp } from '~/components
 import EdgeFades, { fadeInset } from '~/components/ui/EdgeFades';
 import { useRelativeClock } from '~/components/Projects/clock';
 import ErrorDisplay from '~/components/Agents/ErrorDisplay';
-import { NoMatches, VirtualGrid } from '~/components/ui';
 import Convo from '~/components/Conversations/Convo';
 import { useActiveJobs } from '~/data-provider';
+import { VirtualGrid } from '~/components/ui';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
 
@@ -47,7 +47,6 @@ interface ChatListProps {
   scrollKey: string;
   /** The search the list is narrowed by, for the empty state. */
   query?: string;
-  onClearSearch?: () => void;
   onLoadMore: () => void;
   onRetry: () => void;
 }
@@ -80,7 +79,6 @@ function ChatList({
   suspended,
   scrollKey,
   query = '',
-  onClearSearch,
   onLoadMore,
   onRetry,
 }: ChatListProps) {
@@ -222,14 +220,14 @@ function ChatList({
     body = errorCard;
   } else if (!hasRows && query !== '') {
     body = (
-      <NoMatches
+      <EmptyState
         icon={SectionIcons.chats}
-        message={localize('com_ui_no_chats_match')}
-        onClear={onClearSearch}
+        title={localize('com_ui_no_results_found')}
+        description={localize('com_ui_no_chats_match')}
       />
     );
   } else if (!hasRows) {
-    body = <EmptyState icon={SectionIcons.chats} description={localize(EMPTY[tab])} />;
+    body = <EmptyState icon={SectionIcons.chats} title={localize(EMPTY[tab])} />;
   } else {
     body = (
       <>
