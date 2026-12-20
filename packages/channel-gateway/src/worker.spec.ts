@@ -5,6 +5,7 @@ import type {
   ChannelDeliveryPlan,
   ChannelDeliveryReceipt,
   ChannelRunActivity,
+  ChannelRunRefusal,
   ChannelRunView,
 } from 'librechat-data-provider';
 import type { ChannelBundle, Lease, Logger, ResponseGrant, ResponsePreparation } from './types';
@@ -24,7 +25,7 @@ const slackOK = (body: object = {}) => json({ ok: true, ...body });
 
 interface MutationBody {
   owner?: string;
-  refused?: string;
+  refused?: ChannelRunRefusal;
   fence?: Lease['fence'];
   responseId?: string;
   revision?: number;

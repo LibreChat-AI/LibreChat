@@ -112,9 +112,9 @@ export interface ChannelRunStorage {
     now: number,
   ): Promise<ChannelRunRecord>;
   /**
-   * Ends a cancelled or refused run that never started; Stop wins over a refusal. A run that was given a key counts as never started
-   * once that key is deleted and no Response is stored: every Response is authorized by its key
-   * again before it executes, so one stored later cannot run.
+   * Ends a cancelled or refused run that never started; Stop wins over a refusal. A run that was
+   * given a key counts as never started once that key is deleted and no Response is stored: every
+   * Response is authorized by its key again before it executes, so one stored later cannot run.
    */
   finishUnstartedResponse(
     tenantId: string,

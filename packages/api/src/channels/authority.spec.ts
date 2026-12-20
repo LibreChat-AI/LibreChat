@@ -518,7 +518,8 @@ it(
 
     const at = Date.now();
     const part = { operationId: 'reply', kind: 'message' as const, required: true, text: 'No.' };
-    await storage.savePlan(tenantId, fence, { rendererVersion: 'v1', parts: [part] }, at);
+    const plan = { revision: 'r1', rendererVersion: 'v1', parts: [part] };
+    await storage.savePlan(tenantId, fence, plan, at);
     await storage.beginDelivery(tenantId, fence, 'reply', at);
     await storage.settleDelivery(
       tenantId,
