@@ -53,7 +53,7 @@ export default function ItemDialog({ item, agentId, onClose }: Props) {
                 'pt-2',
                 isAction
                   ? 'flex min-h-0 flex-1 flex-col overflow-hidden'
-                  : 'flex-1 overflow-y-auto',
+                  : '-mx-theme-dialog-x px-theme-dialog-x flex-1 overflow-y-auto',
               )}
             >
               <AgentPickerPortalContext.Provider value={portalElement}>
