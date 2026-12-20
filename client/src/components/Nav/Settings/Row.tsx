@@ -35,7 +35,7 @@ export default function Row({
     <div
       data-row
       className={cn(
-        'hover:bg-surface-hover flex min-h-11 flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-lg px-2 py-1.5 transition-colors motion-reduce:transition-none',
+        'flex min-h-11 flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-lg px-2 py-1.5',
         className,
       )}
     >
