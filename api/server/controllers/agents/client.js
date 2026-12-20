@@ -4578,7 +4578,6 @@ class AgentClient extends BaseClient {
                 hooks: resolvedToolApprovalHooks,
                 plugins: getPluginHookSource(),
                 agents: topLevelAgents,
-                grant: runGrant,
               }),
             ),
           );

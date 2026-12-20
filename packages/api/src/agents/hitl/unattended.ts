@@ -15,8 +15,6 @@ export interface TurnToolApproval {
   plugins?: PluginHookSource;
   /** Approval modes saved on the turn's agents; like `hooks`, they need an enabled policy. */
   modes?: HookCallback<'PreToolUse'>;
-  /** What the grant of a scheduled or event run allows, whatever the policy says. */
-  grant?: HookCallback<'PreToolUse'>;
 }
 
 /** Keeps the SDK's own limit behind ours: it lets the tool run when a hook reaches that one. */
@@ -80,14 +78,11 @@ export function buildUnattendedApprovalHooks({
   agentId?: string;
   toolNames: readonly string[];
 }): HookRegistry | undefined {
-  const { plugins, modes, grant } = approval;
+  const { plugins, modes } = approval;
   const rules =
     buildHITLRunWiring(approval.policy, context, [], approval.hooks)?.hooks ?? new HookRegistry();
   if (modes && isHITLEnabled(approval.policy)) {
     rules.register('PreToolUse', { hooks: [modes] });
-  }
-  if (grant) {
-    rules.register('PreToolUse', { hooks: [grant] });
   }
   if (plugins?.hasToolApprovalHooks?.(toolNames) ?? plugins?.hasHooks()) {
     plugins?.register({

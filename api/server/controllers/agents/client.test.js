@@ -2,7 +2,6 @@ const mockCreateRun = jest.fn();
 const mockCaptureAgentCheckpointGeneration = jest.fn();
 const mockDeleteAgentCheckpoint = jest.fn();
 const mockIsHITLEnabled = jest.fn().mockReturnValue(false);
-const mockGrantExecution = jest.fn();
 const mockRecordCollectedUsage = jest.fn();
 const mockDetachedUsageRecorder = jest.fn();
 const mockCreateDetachedSubagentUsageRecorder = jest.fn(() => mockDetachedUsageRecorder);
@@ -308,8 +307,6 @@ jest.mock('@librechat/api', () => ({
   decrementPendingRequest: jest.fn(async () => {}),
   initializeAgent: jest.fn(),
   isHITLEnabled: (...args) => mockIsHITLEnabled(...args),
-  grantExecution: (...args) =>
-    mockGrantExecution() ?? jest.requireActual('@librechat/api').grantExecution(...args),
   createMemoryProcessor: jest.fn(),
   isMemoryAgentEnabled: jest.fn((config) => {
     if (!config || config.disabled === true) return false;
@@ -3114,7 +3111,6 @@ describe('AgentClient - startup telemetry', () => {
     afterEach(() => {
       unregister();
       setPluginHookSource(previousSource);
-      mockGrantExecution.mockReset();
     });
 
     const start = (name, facts, body = {}) => {
@@ -3184,26 +3180,6 @@ describe('AgentClient - startup telemetry', () => {
       expect(approval.hooks).toBe(mockCreateRun.mock.calls.at(-1)[0].resolvedToolApprovalHooks);
       expect(approval.plugins).toBe(plugins);
       expect(await approval.modes(call)).toEqual({ decision: 'ask' });
-      expect(approval.grant).toBeUndefined();
-    });
-
-    it('includes the grant a scheduled or event run acts under', async () => {
-      mockGrantExecution.mockReturnValue({
-        enrolled: true,
-        coversTools: true,
-        identity: { agentId: 'agent-123' },
-        checkEnrollment: async () => {},
-        grants: () => false,
-        grantsTool: (_agentId, name) => name === 'web_search',
-        asksAbout: () => false,
-        asksAboutAny: () => false,
-      });
-      const { client, processMemory } = start('memory-grant', { scheduled: true });
-      await client.sendCompletion([]);
-
-      const { grant } = processMemory.mock.calls[0][4];
-      expect(await grant(call)).toMatchObject({ decision: 'deny' });
-      expect(await grant({ ...call, toolName: 'web_search' })).toEqual({});
     });
 
     it('is not needed after an approval: a resumed run starts no automatic memory', async () => {
