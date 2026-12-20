@@ -293,4 +293,57 @@ describe('turnContext tool groups', () => {
     ).toBeUndefined();
     expect(ptcAgent.toolRegistry?.get(alphaTool.name)?.allowed_callers).toEqual(['code_execution']);
   });
+
+  it('keeps late MCP sign-in additions written to the original toolRegistry visible through the planned registry', async () => {
+    const alphaTool = mcpTool('search', 'alpha');
+    const firstGroups = await collectToolGroups({ agent: { toolDefinitions: [alphaTool] } });
+    const anchor: IContextEntry[] = [...firstGroups.groups.entries()].map(([key, { value }]) => ({
+      key,
+      value,
+    }));
+
+    const originalRegistry = new Map<string, LCTool>();
+    const agent: ToolPlanAgent = {
+      toolDefinitions: [],
+      toolRegistry: originalRegistry,
+    };
+    const groups = await collectToolGroups({
+      agent,
+      getAccessible: async () => ['alpha'],
+    });
+    const plan = planTools({ agent, anchor, toolGroups: groups, dispatch: true });
+    applyToolPlan(agent, plan);
+
+    const lateSignedInTool = mcpTool('signed_in_action', 'oauth_srv');
+    originalRegistry.set(lateSignedInTool.name, lateSignedInTool);
+
+    expect(agent.toolRegistry?.has(lateSignedInTool.name)).toBe(true);
+    expect(agent.toolRegistry?.get(lateSignedInTool.name)).toEqual(lateSignedInTool);
+    expect([...(agent.toolRegistry?.keys() ?? [])]).toContain(lateSignedInTool.name);
+    expect(originalRegistry.has(alphaTool.name)).toBe(false);
+  });
+
+  it('instructs the model to use call_tool when a non-anchored mid-segment tool changes schema', async () => {
+    const v1 = mcpTool('fetch', 'beta', 'Fetch v1');
+    const v2 = mcpTool('fetch', 'beta', 'Fetch v2');
+    const g1 = await collectToolGroups({ agent: { toolDefinitions: [v1] } });
+    const g2 = await collectToolGroups({ agent: { toolDefinitions: [v2] } });
+    const val1 = g1.groups.get('tool:mcp:beta')!.value;
+    const val2 = g2.groups.get('tool:mcp:beta')!.value;
+
+    const unanchoredChange = renderToolGroupUpdate(
+      'tool:mcp:beta',
+      val2,
+      val1,
+      {},
+      true,
+      val1,
+      false,
+    );
+    expect(unanchoredChange).toContain('call_tool');
+    expect(unanchoredChange).not.toContain('call them directly');
+
+    const anchoredChange = renderToolGroupUpdate('tool:mcp:beta', val2, val1, {}, true, val1, true);
+    expect(anchoredChange).toContain('call them directly');
+  });
 });

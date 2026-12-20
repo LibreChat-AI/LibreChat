@@ -387,7 +387,12 @@ const sameSchema = (a: ToolSchema, b: ToolSchema) =>
  * the schemas of the anchor, so a changed schema is stated here, in the message: calls follow
  * these parameters, and tools that are new reach the model through the dispatcher.
  */
-function renderGroupChange(label: string, previous: ToolGroupValue, current: ToolGroupValue) {
+function renderGroupChange(
+  label: string,
+  previous: ToolGroupValue,
+  current: ToolGroupValue,
+  anchored = true,
+) {
   const before = new Map(previous.tools.map((tool) => [tool.name, tool]));
   const now = new Map(current.tools.map((tool) => [tool.name, tool]));
   const added = current.tools.filter((tool) => !before.has(tool.name));
@@ -404,7 +409,9 @@ function renderGroupChange(label: string, previous: ToolGroupValue, current: Too
   }
   if (changed.length > 0) {
     lines.push(
-      'Changed tools. Your tool list still shows their previous parameters: call them directly, following these.',
+      anchored
+        ? 'Changed tools. Your tool list still shows their previous parameters: call them directly, following these.'
+        : `Changed tools. They are not in your tool list: call them with \`${TOOL_DISPATCHER_NAME}\`, giving "name" and "arguments" (a JSON object string following "parameters").`,
     );
     changed.forEach((tool) => lines.push(...describeSchema(tool)));
   }
@@ -435,6 +442,7 @@ export function renderToolGroupUpdate(
   _agent: ToolPlanAgent,
   wasKnown = false,
   lastSeen: string | null = null,
+  anchored = true,
 ): string {
   const label = describeGroup(key);
   if (value == null) {
@@ -443,13 +451,13 @@ export function renderToolGroupUpdate(
   const group = readGroupValue(value);
   const earlier = readGroupValue(previous);
   if (group != null && earlier != null) {
-    return renderGroupChange(label, earlier, group);
+    return renderGroupChange(label, earlier, group, anchored);
   }
   if (wasKnown) {
     /** Back after being switched off: state what changed while it was off, if anything. */
     const before = readGroupValue(lastSeen);
     if (group != null && before != null && lastSeen !== value) {
-      return `Tools of ${label} are available again.\n${renderGroupChange(label, before, group)}`;
+      return `Tools of ${label} are available again.\n${renderGroupChange(label, before, group, anchored)}`;
     }
     return `Tools of ${label} are available again.`;
   }
@@ -478,6 +486,8 @@ export interface ToolPlan {
   dispatch: boolean;
   /** Instructions of the anchored MCP servers, for the stable system prompt. */
   mcpInstructions: string;
+  /** Normalized MCP server names owned by the tool plan (anchored or live bindable groups). */
+  mcpServers: ReadonlySet<string>;
   /** Instructions of the anchored built-in capabilities, by capability. */
   toolContext: Record<string, string>;
 }
@@ -514,14 +524,25 @@ export function planTools({
   const bound: PlanToolDefinition[] = [];
   const registryEntries: PlanToolDefinition[] = [];
   const instructions: Record<string, string> = {};
+  const plannedMcpServers = new Set<string>();
   const toolContext: Record<string, string> = {};
+  const mcpPrefix = groupKey(GroupKinds.mcp, '');
+  for (const key of live.keys()) {
+    if (isMcpKey(key)) {
+      plannedMcpServers.add(key.slice(mcpPrefix.length));
+    }
+  }
   for (const { key, value } of anchor) {
     const group = isToolGroupKey(key) ? readGroupValue(value) : undefined;
     if (group == null || isInaccessibleMCPGroup(key, toolGroups, group.serverName)) {
       continue;
     }
-    if (group.instructions && isMcpKey(key)) {
-      instructions[key.slice(groupKey(GroupKinds.mcp, '').length)] = group.instructions;
+    if (isMcpKey(key)) {
+      const serverKey = key.slice(mcpPrefix.length);
+      plannedMcpServers.add(serverKey);
+      if (group.instructions) {
+        instructions[serverKey] = group.instructions;
+      }
     } else if (group.instructions && isBuiltinKey(key)) {
       toolContext[builtinName(key)] = group.instructions;
     }
@@ -594,6 +615,7 @@ export function planTools({
     registryEntries,
     dispatch,
     mcpInstructions: formatMCPServerInstructions(instructions),
+    mcpServers: plannedMcpServers,
     toolContext,
   };
 }
@@ -632,16 +654,101 @@ export function bindToolPlan<T extends object>(
   });
 }
 
+/**
+ * Layered view over the live tool registry map: surfaces planned overrides (`disabled`,
+ * `defer_loading`) without mutating the underlying live map, while keeping late additions
+ * written to the live map (such as attended MCP sign-in tools) immediately visible.
+ */
+class LayeredToolRegistry extends Map<string, LCTool> {
+  constructor(
+    private readonly base: LCToolRegistry,
+    private readonly overrides: Map<string, LCTool>,
+  ) {
+    super();
+  }
+
+  override get size(): number {
+    let count = this.base.size;
+    for (const key of this.overrides.keys()) {
+      if (!this.base.has(key)) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  override get(key: string): LCTool | undefined {
+    return this.overrides.has(key) ? this.overrides.get(key) : this.base.get(key);
+  }
+
+  override has(key: string): boolean {
+    return this.overrides.has(key) || this.base.has(key);
+  }
+
+  override set(key: string, value: LCTool): this {
+    this.overrides.delete(key);
+    this.base.set(key, value);
+    return this;
+  }
+
+  override delete(key: string): boolean {
+    const removedOverride = this.overrides.delete(key);
+    const removedBase = this.base.delete(key);
+    return removedOverride || removedBase;
+  }
+
+  override clear(): void {
+    this.overrides.clear();
+    this.base.clear();
+  }
+
+  override *entries(): MapIterator<[string, LCTool]> {
+    for (const [key, value] of this.base.entries()) {
+      yield [key, this.overrides.has(key) ? (this.overrides.get(key) as LCTool) : value];
+    }
+    for (const [key, value] of this.overrides.entries()) {
+      if (!this.base.has(key)) {
+        yield [key, value];
+      }
+    }
+  }
+
+  override *keys(): MapIterator<string> {
+    for (const [key] of this.entries()) {
+      yield key;
+    }
+  }
+
+  override *values(): MapIterator<LCTool> {
+    for (const [, value] of this.entries()) {
+      yield value;
+    }
+  }
+
+  override [Symbol.iterator](): MapIterator<[string, LCTool]> {
+    return this.entries();
+  }
+
+  override forEach(
+    callbackfn: (value: LCTool, key: string, map: Map<string, LCTool>) => void,
+    thisArg?: unknown,
+  ): void {
+    for (const [key, value] of this.entries()) {
+      callbackfn.call(thisArg, value, key, this);
+    }
+  }
+}
+
 /** Applies a tool plan to the agent the run is built from, keeping the loaded tools aside. */
 export function applyToolPlan(agent: ToolPlanAgent, plan: ToolPlan): void {
   agent.liveTools ??= { toolDefinitions: agent.toolDefinitions, toolRegistry: agent.toolRegistry };
   agent.toolDefinitions = plan.toolDefinitions;
   if (plan.registryEntries.length > 0) {
-    const registry = new Map(agent.liveTools.toolRegistry ?? []);
-    for (const entry of plan.registryEntries) {
-      registry.set(entry.name, entry);
-    }
-    agent.toolRegistry = registry;
+    const base = agent.liveTools.toolRegistry ?? new Map<string, LCTool>();
+    const overrides = new Map<string, LCTool>(
+      plan.registryEntries.map((entry): [string, LCTool] => [entry.name, entry]),
+    );
+    agent.toolRegistry = new LayeredToolRegistry(base, overrides);
   }
   agent.toolDispatch = plan.dispatch || undefined;
   /** Built-in instructions come from the anchor, like the tools they describe. */
