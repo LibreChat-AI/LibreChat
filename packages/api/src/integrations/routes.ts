@@ -23,8 +23,8 @@ import {
   validateOAuthSession,
 } from '~/oauth/csrf';
 import { INTEGRATION_OAUTH_CALLBACK_PATH, createIntegrationService } from './service';
+import { supportsIntegrationPulls, resolvePullRequestHost } from '~/pulls/settings';
 import { getAppConfigOptionsFromUser } from '~/app/service';
-import { supportsIntegrationPulls } from '~/pulls/settings';
 import { createTermsRouteGate } from '~/middleware/terms';
 import { resolveGitHubIntegration } from './settings';
 import { getOAuthCallbackUrl } from '~/oauth/url';
@@ -67,6 +67,9 @@ export function createIntegrationHandlers(deps: {
     // Only offer a replacement for the legacy sign-in when lookups use this host.
     if (gh?.features.pulls && !supportsIntegrationPulls(agents?.pullRequests, gh.host)) {
       gh.features.pulls = false;
+    }
+    if (gh?.features.events && resolvePullRequestHost(agents?.events?.github?.host) !== gh.host) {
+      gh.features.events = false;
     }
     return gh;
   }

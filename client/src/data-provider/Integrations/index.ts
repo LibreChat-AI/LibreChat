@@ -37,6 +37,15 @@ export function useConnectIntegrationMutation() {
   );
 }
 
+// Invalidation alone can reuse a first load started before sign-in or disconnect.
+function cancelAccountReads(queryClient: QueryClient) {
+  return Promise.all([
+    queryClient.cancelQueries([QueryKeys.integrations], { exact: true }),
+    queryClient.cancelQueries([QueryKeys.pullRequestConnection]),
+    queryClient.cancelQueries([QueryKeys.agentEventSetupConnections]),
+  ]);
+}
+
 /**
  * Everything an account change can make stale: the accounts, the pull request sign-in a linked
  * account shares its grant with, the pull requests looked up with it, and event connections.
@@ -56,7 +65,7 @@ function useAccountMutation<T>(key: MutationKeys, mutate: (id: string) => Promis
     onMutate: pullRequestSignInSession,
     onSettled: async (_data, _error, _id, session) => {
       if (session !== pullRequestSignInSession()) return;
-      await queryClient.cancelQueries([QueryKeys.integrations], { exact: true });
+      await cancelAccountReads(queryClient);
       if (session === pullRequestSignInSession()) refreshAccounts(queryClient);
     },
   });
@@ -90,7 +99,7 @@ export function watchIntegrationSignIn(
   let revision = 0;
   async function refresh(link: boolean) {
     const read = ++revision;
-    await queryClient.cancelQueries([QueryKeys.integrations], { exact: true });
+    await cancelAccountReads(queryClient);
     if (!current() || read !== revision) return;
     refreshAccounts(queryClient);
     if (!link || !events) return;
