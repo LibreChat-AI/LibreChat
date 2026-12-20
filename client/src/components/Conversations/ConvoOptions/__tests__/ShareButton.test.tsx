@@ -12,6 +12,7 @@ let mockShare: {
   success: boolean;
   shareId: string | null;
   snapshotFiles?: boolean;
+  includeArtifacts?: boolean;
 } = {
   success: true,
   shareId: 'share-1',
@@ -25,6 +26,7 @@ let mockResolveTargetMessageId: (() => Promise<string>) | undefined;
 let mockLatestMessageId: string | null = 'message-1';
 let mockStartupConfig: {
   sharedLinksSnapshotFilesEnabled: boolean;
+  exhibitsEnabled?: boolean;
   interface?: { sharedLinks?: { qrCode?: boolean } | boolean };
 } = {
   sharedLinksSnapshotFilesEnabled: true,
@@ -52,6 +54,19 @@ jest.mock('~/data-provider', () => ({
     .fetchConversationMessages,
 }));
 
+const mockInclude = jest.fn();
+jest.mock('~/components/Exhibit/shared/Include', () => ({
+  __esModule: true,
+  default: (props: { checked: boolean; onChange: (checked: boolean) => void }) => {
+    mockInclude(props);
+    return (
+      <MockButton type="button" data-testid="include" onClick={() => props.onChange(true)}>
+        {String(props.checked)}
+      </MockButton>
+    );
+  },
+}));
+
 jest.mock('~/hooks/Messages/useLatestMessage', () => ({
   useLatestMessageId: () => mockLatestMessageId,
   useGetLatestMessage: () => () =>
@@ -74,6 +89,7 @@ jest.mock('../SharedLinkButton', () => ({
     setShowQR,
     qrCodeEnabled,
     snapshotFiles,
+    includeArtifacts,
     targetMessageId,
     resolveTargetMessageId,
   }: {
@@ -81,6 +97,7 @@ jest.mock('../SharedLinkButton', () => ({
     setShowQR: (show: boolean) => void;
     qrCodeEnabled: boolean;
     snapshotFiles?: boolean;
+    includeArtifacts?: boolean;
     targetMessageId?: string;
     resolveTargetMessageId?: () => Promise<string>;
   }) => {
@@ -90,6 +107,7 @@ jest.mock('../SharedLinkButton', () => ({
         <span
           data-testid="share-actions"
           data-snapshot-files={String(snapshotFiles)}
+          data-include-artifacts={String(includeArtifacts)}
           data-target-message-id={String(targetMessageId)}
         />
         {qrCodeEnabled && (
@@ -157,6 +175,38 @@ describe('ShareButton', () => {
     expect(screen.getByRole('button', { name: 'com_ui_copy_link' })).toBeInTheDocument();
     expect(screen.getByRole('switch', { name: 'com_ui_share_files' })).toBeChecked();
     expect(document.querySelector('svg[width="200"]')).toBeInTheDocument();
+  });
+
+  const included = () => screen.getByTestId('share-actions').dataset.includeArtifacts;
+
+  it('includes artifacts only once someone asks for it', () => {
+    mockStartupConfig.exhibitsEnabled = true;
+    renderShareButton();
+    expect(mockInclude).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        checked: false,
+        isLinked: true,
+        conversationId: ACTIVE_CONVERSATION_ID,
+        targetMessageId: 'message-1',
+      }),
+    );
+    expect(included()).toBe('false');
+    fireEvent.click(screen.getByTestId('include'));
+    expect(included()).toBe('true');
+  });
+
+  it('shows what the link was saved with', () => {
+    mockStartupConfig.exhibitsEnabled = true;
+    mockShare.includeArtifacts = true;
+    renderShareButton();
+    expect(included()).toBe('true');
+  });
+
+  it('asks nothing about artifacts where they are switched off', () => {
+    mockShare.includeArtifacts = true;
+    renderShareButton();
+    expect(screen.queryByTestId('include')).not.toBeInTheDocument();
+    expect(included()).toBe('undefined');
   });
 
   it('lets the action bar hide and restore the QR code when explicitly enabled', () => {

@@ -164,7 +164,12 @@ import {
   MAX_AUDIT_VERIFY_ROWS,
   type AuditLogMethods,
 } from './auditLog';
-import { createShareMethods, type ShareMethods } from './share';
+import {
+  createShareMethods,
+  type ShareMethods,
+  type ChooseSharedArtifacts,
+  type SharedLinkAccessRecord,
+} from './share';
 /* Tier 1 — Simple CRUD */
 import { createActionMethods, type ActionMethods } from './action';
 import { createHandoffMethods, type HandoffMethods } from './handoff';
@@ -833,6 +838,8 @@ export type {
   SystemGrantMethods,
   AuditLogMethods,
   ShareMethods,
+  ChooseSharedArtifacts,
+  SharedLinkAccessRecord,
   AccessRoleMethods,
   PluginAuthMethods,
   ActionMethods,

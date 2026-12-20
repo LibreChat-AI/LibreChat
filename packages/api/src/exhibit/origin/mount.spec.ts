@@ -117,6 +117,7 @@ async function start(
     isBanned: (id) =>
       checkStoredAccountBan(id, () => ({ get: async (key) => bans.get(key) }), true),
     openPublicLink: async () => null,
+    openChatArtifact: async () => null,
     env,
     store,
     logger: { error: errors },

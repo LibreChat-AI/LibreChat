@@ -30,14 +30,6 @@ import {
   getAppMarkdownExtensions,
 } from '~/components/Chat/Messages/Content/Parts/slots';
 import {
-  useShareContext,
-  useMessageContext,
-  useFileMapContext,
-  useMessagesOperations,
-  useMessagesConversation,
-  useOptionalMessagesOperations,
-} from '~/Providers';
-import {
   draftAtom,
   savedAtom,
   exhibitAtom,
@@ -45,7 +37,16 @@ import {
   followExhibitAtom,
   settleExhibitAtom,
   ExhibitSlotContext,
+  ReaderPanelContext,
 } from '~/components/Exhibit/state';
+import {
+  useShareContext,
+  useMessageContext,
+  useFileMapContext,
+  useMessagesOperations,
+  useMessagesConversation,
+  useOptionalMessagesOperations,
+} from '~/Providers';
 import {
   useAppErrorEnvironment,
   useAppAgentBuilderAccess,
@@ -142,9 +143,10 @@ function useAppArtifactPanel(artifactId: string): MessagePartArtifactPanel {
   return { currentArtifactId, registered, register, open, close, consumeJustResolved };
 }
 
-/** Only a chat has a place for the panel. Elsewhere, such as on a share link, there is none. */
+/** Only a chat has a place for the panel. A shared chat brings a window of its own. */
 function useAppExhibitPanel(): ExhibitPanel | null {
   const hasSlot = useContext(ExhibitSlotContext);
+  const reader = useContext(ReaderPanelContext);
   const exhibit = useAtomValue(exhibitAtom);
   const isCovered = useAtomValue(draftAtom) !== null;
   const { messageId } = useMessageContext();
@@ -161,8 +163,8 @@ function useAppExhibitPanel(): ExhibitPanel | null {
   );
   const current = isCovered ? null : exhibit;
   return useMemo(
-    () => (hasSlot ? { current, saved, open, close, offer, follow, settle } : null),
-    [hasSlot, current, saved, open, close, offer, follow, settle],
+    () => (hasSlot ? { current, saved, open, close, offer, follow, settle } : reader),
+    [hasSlot, reader, current, saved, open, close, offer, follow, settle],
   );
 }
 

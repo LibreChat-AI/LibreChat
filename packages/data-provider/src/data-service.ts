@@ -776,23 +776,17 @@ export function getSharedLink(
 export function createSharedLink(
   conversationId: string,
   targetMessageId?: string,
-  snapshotFiles?: boolean,
+  choices?: t.TSharedLinkChoices,
 ): Promise<t.TSharedLinkResponse> {
-  return request.post(endpoints.createSharedLink(conversationId), {
-    targetMessageId,
-    snapshotFiles,
-  });
+  return request.post(endpoints.createSharedLink(conversationId), { targetMessageId, ...choices });
 }
 
 export function updateSharedLink(
   shareId: string,
   targetMessageId?: string,
-  snapshotFiles?: boolean,
+  choices?: t.TSharedLinkChoices,
 ): Promise<t.TSharedLinkResponse> {
-  return request.patch(endpoints.updateSharedLink(shareId), {
-    targetMessageId,
-    snapshotFiles,
-  });
+  return request.patch(endpoints.updateSharedLink(shareId), { targetMessageId, ...choices });
 }
 
 export function deleteSharedLink(shareId: string): Promise<m.TDeleteSharedLinkResponse> {
@@ -2267,6 +2261,21 @@ export function withdrawArtifactLink(id: string): Promise<{ withdrawn: boolean }
 /** Without sign-in. */
 export function getPublicArtifact(linkId: string): Promise<ex.TPublicArtifact> {
   return request.get(endpoints.publicArtifact(linkId));
+}
+
+export function getChatArtifacts(
+  conversationId: string,
+  targetMessageId?: string,
+): Promise<ex.TChatArtifacts> {
+  return request.get(endpoints.chatArtifacts(conversationId, targetMessageId));
+}
+
+export function getSharedArtifact(
+  shareId: string,
+  artifactId: string,
+  version: number,
+): Promise<ex.TPublicArtifact> {
+  return request.get(endpoints.sharedArtifact(shareId, artifactId, version));
 }
 
 export function listArtifactVersions(

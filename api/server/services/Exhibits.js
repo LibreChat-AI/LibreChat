@@ -8,12 +8,16 @@ const {
   createPublicAccess,
   createPublicLinks,
   createLinkHandlers,
+  createChatArtifacts,
+  createSharedLinkRules,
+  createChatArtifactHandlers,
   createPublicLinkAuditor,
   createViewLinks,
   createDraftChecker,
   draftWorkerPath,
   getLocalStorageRegion,
 } = require('@librechat/api');
+const mongoose = require('mongoose');
 const { logger, runAsSystem } = require('@librechat/data-schemas');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { grantPermission } = require('~/server/services/PermissionService');
@@ -76,6 +80,17 @@ const linkHandlers = createLinkHandlers({
   links: createPublicLinks({ db, check, logger, env: process.env }),
 });
 
+const chatArtifacts = createChatArtifacts({
+  db,
+  check,
+  isBanned,
+  getAppConfig,
+  env: process.env,
+  rules: createSharedLinkRules({ mongoose }),
+});
+
+const chatArtifactHandlers = createChatArtifactHandlers({ views, logger, chats: chatArtifacts });
+
 const mountArtifactOrigin = createArtifactMount({
   db,
   check,
@@ -84,6 +99,7 @@ const mountArtifactOrigin = createArtifactMount({
   isBanned,
   getAppConfig,
   openPublicLink,
+  openChatArtifact: chatArtifacts.open,
   env: process.env,
   loadConfig: () => getAppConfig({ baseOnly: true }),
 });
@@ -92,6 +108,8 @@ module.exports = {
   startArtifactSweep,
   artifactHandlers,
   linkHandlers,
+  chatArtifacts,
+  chatArtifactHandlers,
   artifactTools,
   mountArtifactOrigin,
 };

@@ -3,6 +3,7 @@ import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-quer
 import type {
   TArtifact,
   TPublicArtifact,
+  TChatArtifacts,
   TArtifactAddress,
   TArtifactLinkState,
   TArtifactList,
@@ -39,6 +40,31 @@ export const usePublicArtifactQuery = (linkId: string) =>
       refetchOnReconnect: false,
       refetchOnWindowFocus: false,
     },
+  );
+
+/**
+ * One artifact of a shared chat. Asked each time it is opened, because the chat may have stopped
+ * sharing it, and again when the address ends.
+ */
+export const useSharedArtifactQuery = (shareId: string, artifactId: string, version: number) =>
+  useQuery<TPublicArtifact>(
+    [QueryKeys.sharedArtifact, shareId, artifactId, version],
+    () => dataService.getSharedArtifact(shareId, artifactId, version),
+    {
+      retry: false,
+      cacheTime: 0,
+      staleTime: Infinity,
+      refetchOnReconnect: false,
+      refetchOnWindowFocus: false,
+    },
+  );
+
+/** How many artifacts a chat shows up to a message, and how many of them the person may share. */
+export const useChatArtifactsQuery = (conversationId: string, targetMessageId?: string) =>
+  useQuery<TChatArtifacts>(
+    [QueryKeys.chatArtifacts, conversationId, targetMessageId],
+    () => dataService.getChatArtifacts(conversationId, targetMessageId),
+    { retry: false, keepPreviousData: false, refetchOnWindowFocus: false },
   );
 
 /** Going from the page inside the panel to the chat counts as coming back, so not each time. */

@@ -173,6 +173,11 @@ export const getSharedLinks = (
 ) => `${shareRoot}${buildQuery({ pageSize, sortBy, sortDirection, search, cursor })}`;
 export const createSharedLink = (conversationId: string) => `${shareRoot}/${conversationId}`;
 export const updateSharedLink = (shareId: string) => `${shareRoot}/${shareId}`;
+/** Artifacts of a chat: how many its owner may share with it, and one of a shared chat. */
+export const chatArtifacts = (conversationId: string, targetMessageId?: string) =>
+  `${getSharedLink(encodeURIComponent(conversationId))}/artifacts${buildQuery({ targetMessageId })}`;
+export const sharedArtifact = (shareId: string, artifactId: string, version: number) =>
+  `${shareMessages(encodeURIComponent(shareId))}/artifacts/${encodeURIComponent(artifactId)}/versions/${version}`;
 /** Share-scoped file routes: serve snapshotted files via shared-link permission. */
 export const sharedFile = (shareId: string, fileId: string) =>
   `${shareRoot}/${shareId}/files/${encodeURIComponent(fileId)}`;

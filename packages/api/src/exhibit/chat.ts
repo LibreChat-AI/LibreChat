@@ -1,0 +1,322 @@
+import { z } from 'zod';
+import { tenantStorage } from '@librechat/data-schemas';
+import { Permissions, PermissionTypes, EXHIBITS_CONFIG_KEY } from 'librechat-data-provider';
+import type {
+  TArtifactKind,
+  TChatArtifacts,
+  TArtifactError,
+  TPublicArtifact,
+  ArtifactVersionRef,
+} from 'librechat-data-provider';
+import type {
+  AllMethods,
+  AppConfig,
+  LeanArtifact,
+  ChooseSharedArtifacts,
+} from '@librechat/data-schemas';
+import type { Response } from 'express';
+import type { CapabilityUser } from '~/middleware/capabilities';
+import type { SharedLinkRules } from '~/shared-links/access';
+import type { GetAppConfigOptions } from '~/app/service';
+import type { ChatGrant, ViewLinks } from './origin';
+import type { CheckArtifactAccess } from './access';
+import type { ViewerDeps } from './origin/viewer';
+import type { ServerRequest } from '~/types/http';
+import { createViewerAccess, credentialsOf } from './origin/viewer';
+import { arePublicLinksOn, createFindPublisher } from './public';
+import { isSharedLinksEnabled } from '~/shared-links/config';
+import { createConcurrencyLimiter } from '~/utils/promise';
+import { resolveStrictAppConfig } from '~/app/service';
+import { getSafeErrorMetadata } from '~/utils/errors';
+
+/** Artifacts checked at the same time when a link is made. At most 50 are, each with a few reads. */
+const CHECKS_AT_ONCE = 5;
+
+/** What someone who may read a shared chat sees of an artifact in it. */
+export interface ChatArtifact {
+  tenantId?: string;
+  title: string;
+  kind: TArtifactKind;
+}
+
+/** Null for every reason there is, so that a reader does not learn which one it was. */
+export type OpenChatArtifact = (
+  asked: Pick<ChatGrant, 'shareId' | 'artifactId' | 'version' | 'reader'>,
+) => Promise<ChatArtifact | null>;
+
+export interface ChatArtifactDeps {
+  db: ViewerDeps['db'] &
+    Pick<AllMethods, 'getArtifact' | 'getSharedLink' | 'getArtifactVersion' | 'getShownArtifacts'>;
+  check: CheckArtifactAccess;
+  rules: SharedLinkRules;
+  /** The check that sign-in uses. It knows the account only, not the network address. */
+  isBanned: (userId: string) => Promise<boolean>;
+  getAppConfig: (options: GetAppConfigOptions) => Promise<AppConfig | undefined>;
+  env: NodeJS.ProcessEnv;
+}
+
+/**
+ * Artifacts that were shared with a chat link. That gives no right on the artifact itself: it can
+ * be opened for as long as the link works and whoever made it may share the artifact.
+ */
+export interface ChatArtifacts {
+  /** For a link that is being made, or for the one with this id that is being updated. */
+  choose: (sharer: CapabilityUser, linkId?: string) => ChooseSharedArtifacts;
+  /** How many artifacts a person's chat shows, and how many of those they may share with it. */
+  offer: (
+    sharer: CapabilityUser,
+    conversationId: string,
+    targetMessageId?: string,
+  ) => Promise<TChatArtifacts>;
+  /** Whether a reader of shared chats can open artifacts in them at all. Costs no lookup. */
+  mayShow: (config: AppConfig | undefined, isSignedIn: boolean) => boolean;
+  open: OpenChatArtifact;
+}
+
+const isOn = (config: AppConfig | undefined): boolean =>
+  config?.[EXHIBITS_CONFIG_KEY]?.enabled === true;
+
+export function createChatArtifacts({
+  db,
+  env,
+  check,
+  rules,
+  isBanned,
+  getAppConfig,
+}: ChatArtifactDeps): ChatArtifacts {
+  const viewers = createViewerAccess({ db, check, isBanned, getAppConfig });
+  const findPublisher = createFindPublisher({ db, isBanned });
+
+  /** The role needs what it takes to share the artifact itself with the same people. */
+  async function mayShare({ role }: CapabilityUser, isPublic: boolean): Promise<boolean> {
+    const granted = (await db.getRoleByName(role))?.permissions?.[PermissionTypes.ARTIFACTS];
+    const needed = isPublic ? Permissions.SHARE_PUBLIC : Permissions.SHARE;
+    return granted?.[Permissions.USE] === true && granted[needed] === true;
+  }
+
+  /** The artifact, if this person may share it. */
+  async function findShareable(
+    sharer: CapabilityUser,
+    artifactId: string,
+  ): Promise<LeanArtifact | null> {
+    const artifact = await db.getArtifact(artifactId);
+    if (!artifact || artifact.archivedAt) {
+      return null;
+    }
+    const access = await check(sharer, artifact._id.toString(), 'share');
+    return access.ok ? artifact : null;
+  }
+
+  /** Whether a link is for everyone. A new one is, if the role allows that. */
+  async function isPublic({ role }: CapabilityUser, linkId?: string): Promise<boolean> {
+    if (linkId) {
+      return rules.isPublic(linkId);
+    }
+    const granted = (await db.getRoleByName(role))?.permissions?.[PermissionTypes.SHARED_LINKS];
+    return granted?.[Permissions.SHARE_PUBLIC] === true;
+  }
+
+  const choose =
+    (sharer: CapabilityUser, linkId?: string): ChooseSharedArtifacts =>
+    async (shown) => {
+      if (shown.length === 0) {
+        return [];
+      }
+      const [config, roleAllows] = await Promise.all([
+        resolveStrictAppConfig(getAppConfig, sharer),
+        isPublic(sharer, linkId).then((everyone) => mayShare(sharer, everyone)),
+      ]);
+      if (!isOn(config) || !roleAllows) {
+        return [];
+      }
+      const limit = createConcurrencyLimiter(CHECKS_AT_ONCE);
+      const ids = Array.from(new Set(shown.map(({ artifactId }) => artifactId)));
+      const found = await Promise.all(ids.map((id) => limit(() => findShareable(sharer, id))));
+      const allowed = new Set(found.map((artifact) => artifact?.artifactId));
+      return shown.filter(({ artifactId }) => allowed.has(artifactId));
+    };
+
+  const count = (refs: ArtifactVersionRef[]): number =>
+    new Set(refs.map(({ artifactId }) => artifactId)).size;
+
+  async function offer(
+    sharer: CapabilityUser,
+    conversationId: string,
+    targetMessageId?: string,
+  ): Promise<TChatArtifacts> {
+    const [shown, link] = await Promise.all([
+      db.getShownArtifacts(sharer.id, conversationId, targetMessageId),
+      db.getSharedLink(sharer.id, conversationId),
+    ]);
+    return { shown: count(shown), allowed: count(await choose(sharer, link._id)(shown)) };
+  }
+
+  /** Runs in the tenant of the chat, also without one: that of the reader decides nothing here. */
+  async function resolve(
+    { artifactId, version }: ArtifactVersionRef,
+    {
+      sharerId,
+      tenantId,
+      ...reader
+    }: {
+      sharerId: string;
+      tenantId?: string;
+      isPublic: boolean;
+      isSignedIn: boolean;
+    },
+  ): Promise<ChatArtifact | null> {
+    const sharer = await findPublisher(sharerId, tenantId);
+    if (!sharer) {
+      return null;
+    }
+    const [config, roleAllows, artifact] = await Promise.all([
+      resolveStrictAppConfig(getAppConfig, sharer),
+      mayShare(sharer, reader.isPublic),
+      findShareable(sharer, artifactId),
+    ]);
+    const isAllowed = isOn(config) && (reader.isSignedIn || arePublicLinksOn(config, env));
+    if (!isAllowed || !roleAllows || !artifact) {
+      return null;
+    }
+    const exists = await db.getArtifactVersion(artifact, version);
+    return exists && { tenantId, title: artifact.title, kind: artifact.kind };
+  }
+
+  return {
+    offer,
+    choose,
+    mayShow: (config, isSignedIn) => isOn(config) && (isSignedIn || arePublicLinksOn(config, env)),
+
+    async open({ shareId, artifactId, version, reader }) {
+      if (!isSharedLinksEnabled(env)) {
+        return null;
+      }
+      const viewer =
+        reader &&
+        (await tenantStorage.run({ tenantId: reader.tenantId }, async () => viewers.load(reader)));
+      if (viewer === null) {
+        return null;
+      }
+      const access = await rules.open(shareId, viewer);
+      if (!access.ok) {
+        return null;
+      }
+      const { artifacts, tenantId, user: sharerId } = access.share;
+      const isIncluded = artifacts?.some(
+        (one) => one.artifactId === artifactId && one.version === version,
+      );
+      if (!isIncluded || !sharerId) {
+        return null;
+      }
+      return tenantStorage.run({ tenantId }, async () =>
+        resolve(
+          { artifactId, version },
+          { sharerId, tenantId, isPublic: access.isPublic, isSignedIn: viewer !== undefined },
+        ),
+      );
+    },
+  };
+}
+
+const viewSchema = z.object({
+  shareId: z.string().min(1).max(64),
+  artifactId: z.string().min(1).max(64),
+  version: z.coerce.number().int().min(1),
+});
+const chosenSchema = z.object({ includeArtifacts: z.literal(true) });
+const chatSchema = z.object({ conversationId: z.string().min(1) });
+const tailSchema = z.object({ targetMessageId: z.string().min(1).optional() });
+
+type ChatRequest = ServerRequest & { params: Record<string, string | undefined> };
+
+export interface ChatArtifactHandlers {
+  /** Where a reader of a shared chat loads an artifact of it from. Asks for no sign-in. */
+  view: (req: ChatRequest, res: Response) => Promise<void>;
+  /** For the owner of a chat, before they share it. */
+  offer: (req: ChatRequest, res: Response) => Promise<void>;
+  /** What the person asked to share along with a link they make, or update if it has an id. */
+  chosen: (req: ChatRequest, linkId?: string) => ChooseSharedArtifacts | undefined;
+}
+
+/** What the rights of a signed-in request are read from. */
+export function sharerOf({ user }: Pick<ServerRequest, 'user'>): CapabilityUser {
+  if (!user) {
+    throw new Error('[exhibit] Request has no user');
+  }
+  const { id, role, tenantId, idOnTheSource } = user;
+  return { id, role: role ?? '', tenantId, idOnTheSource: idOnTheSource ?? null };
+}
+
+const NOT_FOUND: TArtifactError = { error: { code: 'not_found' } };
+
+export function createChatArtifactHandlers({
+  chats,
+  views,
+  logger,
+}: {
+  chats: Pick<ChatArtifacts, 'open' | 'offer' | 'choose'>;
+  views: ViewLinks;
+  logger: { error: (...args: unknown[]) => void };
+}): ChatArtifactHandlers {
+  const handle =
+    (name: string, run: ChatArtifactHandlers['view']): ChatArtifactHandlers['view'] =>
+    async (req, res) => {
+      res.set('Cache-Control', 'private, no-store');
+      try {
+        await run(req, res);
+      } catch (error) {
+        logger.error(`[exhibit] ${name} failed`, getSafeErrorMetadata(error));
+        res.status(500).json({ error: { code: 'server_error' } } satisfies TArtifactError);
+      }
+    };
+
+  return {
+    /** Only this one word shares an artifact. Anything else leaves them locked. */
+    chosen: (req, linkId) =>
+      chosenSchema.safeParse(req.body).success ? chats.choose(sharerOf(req), linkId) : undefined,
+
+    view: handle('opening an artifact of a shared chat', async (req, res) => {
+      const asked = viewSchema.safeParse(req.params);
+      if (!asked.success) {
+        res.status(404).json(NOT_FOUND);
+        return;
+      }
+      const { user, config } = req;
+      const grant = {
+        ...asked.data,
+        ...(user && {
+          reader: {
+            userId: user.id,
+            credentials: credentialsOf(user),
+            ...(user.tenantId && { tenantId: user.tenantId }),
+          },
+        }),
+      };
+      const found = await chats.open(grant);
+      const signed = found && views({ ...grant, tenantId: found.tenantId }, config);
+      if (!found || !signed) {
+        res.status(404).json(NOT_FOUND);
+        return;
+      }
+      const shown: TPublicArtifact = {
+        title: found.title,
+        kind: found.kind,
+        url: signed.url,
+        expiresAt: signed.expiresAt.toISOString(),
+      };
+      res.status(200).json(shown);
+    }),
+
+    offer: handle('counting the artifacts of a chat', async (req, res) => {
+      const chat = chatSchema.safeParse(req.params);
+      const tail = tailSchema.safeParse(req.query);
+      if (!chat.success || !tail.success) {
+        res.status(400).json({ error: { code: 'invalid_request' } } satisfies TArtifactError);
+        return;
+      }
+      const { conversationId } = chat.data;
+      const { targetMessageId } = tail.data;
+      res.status(200).json(await chats.offer(sharerOf(req), conversationId, targetMessageId));
+    }),
+  };
+}

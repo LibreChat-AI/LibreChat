@@ -34,6 +34,7 @@ import { useDeploymentThemeOverride } from '~/Providers/DeploymentTheme';
 import { useLocalize, useDocumentTitle, useAuthContext } from '~/hooks';
 import { ThemeSelector, LangSelector } from '~/components/Appearance';
 import { ShareMessagesProvider } from './ShareMessagesProvider';
+import ArtifactReader from '~/components/Exhibit/shared/Reader';
 import { useForkSharedConvoMutation } from '~/data-provider';
 import { useGetSharedStartupConfig } from '~/data-provider';
 import { ShareArtifactsContainer } from './ShareArtifacts';
@@ -282,7 +283,13 @@ function SharedView() {
         <AppChatSurface>
           <div className="bg-presentation relative flex h-screen w-full overflow-hidden">
             <main className="bg-presentation relative flex w-full grow overflow-hidden">
-              {artifactsContainer}
+              <ArtifactReader
+                key={shareId}
+                shareId={shareId ?? ''}
+                app={config?.appTitle || DEFAULT_APP_TITLE}
+              >
+                {artifactsContainer}
+              </ArtifactReader>
             </main>
           </div>
           <SharedSubagentActivityDialog

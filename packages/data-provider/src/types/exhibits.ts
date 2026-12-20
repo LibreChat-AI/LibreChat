@@ -127,7 +127,13 @@ export type TSaveArtifactLink = {
   replace?: boolean;
 };
 
-/** What a public link shows a visitor. Nothing names a person, a tenant or the artifact's id. */
+/** What a chat's owner is told before sharing it: artifacts in it, and those they may share. */
+export type TChatArtifacts = { shown: number; allowed: number };
+
+/**
+ * What a public link shows a visitor, or a shared chat its reader. Nothing names a person, a tenant
+ * or the artifact's id.
+ */
 export type TPublicArtifact = {
   title: string;
   kind: TArtifactKind;

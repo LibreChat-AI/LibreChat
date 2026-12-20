@@ -84,6 +84,7 @@ jest.mock('@librechat/api', () => ({
     .createSharedFileResolver,
   createFileResponder: jest.requireActual('../../../../packages/api/src/files/serve')
     .createFileResponder,
+  createBaseConfigMiddleware: () => (_req, _res, next) => next(),
   prepareResultToolCallPreviews: (...args) => mockPrepareResultToolCallPreviews(...args),
   assertModelBoundContent: (...args) => mockAssertModelBoundContent(...args),
   assertSharedFileMetadataAllowed: (...args) => mockAssertSharedFileMetadataAllowed(...args),
@@ -212,6 +213,16 @@ jest.mock('~/server/middleware/limiters', () => ({
   }),
 }));
 
+const mockChosen = jest.fn();
+const mockMayShow = jest.fn(() => false);
+jest.mock('~/server/services/Exhibits', () => ({
+  chatArtifacts: { mayShow: (...args) => mockMayShow(...args) },
+  chatArtifactHandlers: {
+    chosen: (...args) => mockChosen(...args),
+    view: (req, res) => res.status(200).json(req.params),
+    offer: (_req, res) => res.status(200).json({ shown: 2, allowed: 1 }),
+  },
+}));
 jest.mock('~/server/utils/import/fork', () => ({
   forkSharedConversation: jest.fn(),
 }));
@@ -799,6 +810,8 @@ describe('share routes', () => {
       'msg-123',
       new Date('2030-01-01T00:00:00.000Z'),
       true,
+      undefined,
+      undefined,
     );
     expect(mockGrantCreationPermissions).toHaveBeenCalledWith(
       'link-123',
@@ -822,7 +835,28 @@ describe('share routes', () => {
       'msg-123',
       expect.anything(),
       true,
+      undefined,
+      undefined,
     );
+  });
+
+  it('shares the artifacts that were chosen, with a new link and with an update', async () => {
+    const choose = jest.fn();
+    mockChosen.mockReturnValue(choose);
+    mockGetSharedLinkExpiration.mockResolvedValue(activeExpiration);
+    createSharedLink.mockResolvedValue({ _id: 'link-123', shareId: 'share-123' });
+    findOwnedSharedLink.mockResolvedValue({ _id: 'link-456', conversationId: 'convo-123' });
+    mockUpdatedShare({ _id: 'link-456', shareId: 'share-456' });
+    try {
+      await request(buildApp()).post('/api/share/convo-123').send({ includeArtifacts: true });
+      expect(mockChosen).toHaveBeenLastCalledWith(expect.anything());
+      expect(createSharedLink.mock.calls[0][6]).toBe(choose);
+      await request(buildApp()).patch('/api/share/share-456').send({ includeArtifacts: true });
+      expect(mockChosen).toHaveBeenLastCalledWith(expect.anything(), 'link-456');
+      expect(updateSharedLink.mock.calls[0][7]).toBe(choose);
+    } finally {
+      mockChosen.mockReset();
+    }
   });
 
   it('rejects invalid create options before resolving retention', async () => {
@@ -1035,6 +1069,8 @@ describe('share routes', () => {
       'msg-123',
       expect.anything(),
       false,
+      undefined,
+      undefined,
     );
   });
 
@@ -1053,6 +1089,8 @@ describe('share routes', () => {
       'msg-123',
       expect.anything(),
       false,
+      undefined,
+      undefined,
     );
   });
 
@@ -1071,6 +1109,7 @@ describe('share routes', () => {
       false,
       undefined,
       expect.any(Function),
+      undefined,
     );
   });
 
@@ -1172,6 +1211,7 @@ describe('share routes', () => {
       true,
       undefined,
       expect.any(Function),
+      undefined,
     );
     expect(mockUpdateSharedLinkPermissionsExpiration).toHaveBeenCalledWith(
       'link-456',
@@ -1234,6 +1274,7 @@ describe('share routes', () => {
       true,
       undefined,
       expect.any(Function),
+      undefined,
     );
     expect(mockUpdateSharedLinkPermissionsExpiration).toHaveBeenCalledWith('link-456', null);
     expect(mockSharedLinksAccess).toHaveBeenCalled();
@@ -1266,6 +1307,7 @@ describe('share routes', () => {
       true,
       undefined,
       expect.any(Function),
+      undefined,
     );
     expect(mockUpdateSharedLinkPermissionsExpiration).not.toHaveBeenCalled();
   });
@@ -1294,6 +1336,7 @@ describe('share routes', () => {
       true,
       undefined,
       expect.any(Function),
+      undefined,
     );
     expect(mockUpdateSharedLinkPermissionsExpiration).toHaveBeenCalledWith('link-456', null);
   });
@@ -1316,6 +1359,7 @@ describe('share routes', () => {
       true,
       undefined,
       expect.any(Function),
+      undefined,
     );
   });
 
