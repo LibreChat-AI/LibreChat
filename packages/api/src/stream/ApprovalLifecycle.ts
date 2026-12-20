@@ -12,6 +12,7 @@ import type {
 } from '~/stream/interfaces/IJobStore';
 import type { ActivityPhaseSnapshot } from '~/agents/activityPhases/runtime';
 import type { AuthoredSkillBinding } from '~/agents/authored';
+import type { DecisionAuditor } from '~/agents/hitl/audit';
 import {
   JobStatusTransitionDeadlineError,
   isPendingActionExpired,
@@ -28,6 +29,8 @@ export interface ApprovalLifecycleCallbacks {
   hasProviderDrain?: (streamId: string, createdAt: number, provider: string) => Promise<boolean>;
   onPaused?: (streamId: string, createdAt: number, actionId: string) => void;
   onResumed?: (streamId: string, createdAt: number, fenced?: boolean) => void | Promise<void>;
+  /** Every decision on a tool call passes here, right before it takes effect. */
+  auditDecision?: DecisionAuditor;
   onExpired?: (streamId: string, createdAt: number) => void;
   onPausePersistenceFailed?: (
     streamId: string,
@@ -493,6 +496,10 @@ export class ApprovalLifecycle {
           steerQuotesExecutionId: ownerPatch.providerExecutionId,
         }),
     };
+    const decides = expectedActionId == null || job.pendingAction.actionId === expectedActionId;
+    const settleAudit = decides
+      ? await this.callbacks.auditDecision?.(job, toolDecisions)
+      : undefined;
     const resumed = await this.store.transitionStatus(streamId, {
       from: 'requires_action',
       to: 'running',
@@ -524,6 +531,7 @@ export class ApprovalLifecycle {
           ? job.providerExecutionId
           : expectedProviderExecutionId,
     });
+    void settleAudit?.(resumed);
     if (resumed) {
       const scope: [fenced?: true] = epoch == null ? [] : [true];
       await this.callbacks.onResumed?.(streamId, job.createdAt, ...scope);
