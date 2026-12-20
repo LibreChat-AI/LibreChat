@@ -37,6 +37,7 @@ import type { IUser, ChannelRunRecord } from '@librechat/data-schemas';
 import type { ChannelResponseCredentialDependencies } from './credentials';
 import type { BackgroundResponsesHost } from '~/agents/responses/host';
 import type { ApiKeyAuthRequest } from '~/apiKeys/middleware';
+import type { ChannelLinkIssueOptions } from './identity';
 import { createChannelAuthority, channelExternalIdentity } from './authority';
 import { createChannelResponseCredentials } from './credentials';
 import { createRequireApiKeyAuth } from '~/apiKeys/middleware';
@@ -153,6 +154,7 @@ beforeEach(async () => {
   );
   authority = createChannelAuthority({
     channels: db,
+    runStorage: storage,
     identityStorage: createChannelIdentityStorage(mongoose),
     getConfig: async () => ({ enabled: true }),
     findUser: (id) => db.findUser({ _id: id }),
@@ -507,17 +509,37 @@ it(
     await post('runs')
       .send({ ...summary('3'), actor: { ...event().actor, externalUserId: 'U-unlinked' } })
       .expect(403, refused.body);
-    await post('runs')
-      .send({ ...summary('2'), ownThreadText: true })
-      .expect(201);
+    await post('runs').send(summary('own:2')).expect(201);
 
     await set('off');
-    await post('runs')
-      .send({ ...summary('4'), ownThreadText: true })
-      .expect(403);
+    await post('runs').send(summary('own:4')).expect(403);
     await post('runs').send(event('U1', 'slack-shortcut-ask:1')).expect(201);
     await post('runs').send(event('U1', 'Ev-mention')).expect(201);
   }),
+);
+
+it.each([
+  ['everyone', '1', true],
+  ['own', '1', false],
+  ['own', 'own:1', true],
+  ['off', 'own:1', false],
+] as const)(
+  'with %s set before the account is linked, runs the waiting summary %s: %s',
+  async (threadContext, id, replayed) =>
+    scoped(async () => {
+      const channel = (await db.getAgentChannel('channel'))!;
+      const { channelId, revision: channelRevision, agentId } = channel;
+      const pendingPrompt = {
+        ...event('U1', `slack-shortcut-summarize:${id}`),
+        channelId,
+        channelRevision,
+        agentId,
+      };
+      await db.updateAgentChannel('channel', users[0].id, { threadContext });
+      const confirmed = await link('U1', users[0], { pendingPrompt });
+      expect(Boolean(confirmed.replayed)).toBe(replayed);
+      expect(await models.ChannelRun.countDocuments({})).toBe(replayed ? 1 : 0);
+    })(),
 );
 
 it(
@@ -1185,10 +1207,10 @@ it(
     expect(lane?.activeRunId).toBe(run.runId);
   }),
 );
-async function link(actor: string, user: IUser) {
+async function link(actor: string, user: IUser, options?: ChannelLinkIssueOptions) {
   const channel = (await db.getAgentChannel('channel'))!;
   const identity = channelExternalIdentity(channel, actor);
-  const issued = value(await authority.identity.issue(identity));
+  const issued = value(await authority.identity.issue(identity, options));
   const ticket = new URL(issued.url).hash.slice(1);
   const principal = { tenantId, userId: user.id, accountLabel: user.name! };
   const preview = value(await authority.identity.preview(principal, ticket));

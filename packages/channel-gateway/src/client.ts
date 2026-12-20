@@ -280,9 +280,8 @@ export class ChannelClient extends ServiceClient {
   admit(
     input: ChannelRunAdmission,
     signal?: AbortSignal,
-    ownThreadText = false,
   ): Promise<{ runId: string; duplicate: boolean }> {
-    return this.runs('', ownThreadText ? { ...input, ownThreadText } : input, signal);
+    return this.runs('', input, signal);
   }
   async claim(owner: string, signal?: AbortSignal): Promise<Lease | null> {
     const lease = await this.runs<Lease | null>('/claim', { owner }, signal, null);

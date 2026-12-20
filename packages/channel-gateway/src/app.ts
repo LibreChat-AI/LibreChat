@@ -1,6 +1,10 @@
 import { z } from 'zod';
 import { createHash } from 'node:crypto';
-import { CHANNEL_SUMMARIZE_EVENT_PREFIX, sanitizeSlackActorHandle } from 'librechat-data-provider';
+import {
+  sanitizeSlackActorHandle,
+  CHANNEL_SUMMARIZE_EVENT_PREFIX,
+  CHANNEL_SUMMARIZE_OWN_EVENT_PREFIX,
+} from 'librechat-data-provider';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { ChannelBundle, Logger } from './types';
 import type { GatewayRuntimeConfig } from './config';
@@ -569,9 +573,7 @@ export class GatewayApp {
     fallbackHandle?: string,
   ): Promise<void> {
     try {
-      const summarize = admission.eventId.startsWith(CHANNEL_SUMMARIZE_EVENT_PREFIX);
-      const own = summarize && bundle.channel.threadContext === 'own';
-      const admitted = await this.client.admit(admission, signal, own);
+      const admitted = await this.client.admit(admission, signal);
       if (!admitted.runId) throw new Error('Admission not confirmed');
     } catch (error) {
       if (
@@ -641,7 +643,7 @@ export class GatewayApp {
     }
     const ownOnly = threadContext === 'own';
     const eventId =
-      CHANNEL_SUMMARIZE_EVENT_PREFIX +
+      (ownOnly ? CHANNEL_SUMMARIZE_OWN_EVENT_PREFIX : CHANNEL_SUMMARIZE_EVENT_PREFIX) +
       createHash('sha256')
         .update(
           [
@@ -654,9 +656,7 @@ export class GatewayApp {
           ].join(':'),
         )
         .digest('hex');
-    // Text read under another setting must not be used again after it changed.
-    const cacheKey = `${threadContext}:${eventId}`;
-    let prompt: string | null | undefined = this.readCachedShortcutPrompt(cacheKey);
+    let prompt: string | null | undefined = this.readCachedShortcutPrompt(eventId);
     if (!prompt) {
       const latest =
         callback.action_ts &&
@@ -701,7 +701,7 @@ export class GatewayApp {
         await notice(text);
         return;
       }
-      this.cacheShortcutPrompt(cacheKey, prompt);
+      this.cacheShortcutPrompt(eventId, prompt);
     }
     await this.admitShortcutRun(
       {
