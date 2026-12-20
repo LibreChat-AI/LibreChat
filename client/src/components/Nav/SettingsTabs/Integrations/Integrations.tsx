@@ -419,7 +419,7 @@ export default function Integrations() {
     return (
       <div className="flex flex-col gap-4">
         {linkStatus}
-        {!failed &&
+        {failed ||
           (loading ? (
             <div role="status" className="space-y-2">
               <span className="sr-only">{localize('com_ui_loading')}</span>
