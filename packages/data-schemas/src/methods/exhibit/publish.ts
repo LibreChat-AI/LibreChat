@@ -55,6 +55,12 @@ const LEASE_RETRY_MS = 50;
 
 const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** Content on its way to file storage, loaded when its turn comes. */
+interface Upload {
+  object: ArtifactObject;
+  load: () => Promise<ArtifactContent>;
+}
+
 /** Everything decided before the first write. */
 interface Draft {
   artifact: LeanArtifact;
@@ -138,7 +144,7 @@ export function createExhibitPublishMethods(
    * collected, and then nothing would name the object any more.
    */
   async function upload(
-    objects: Map<Types.ObjectId, { object: ArtifactObject; content: ArtifactContent }>,
+    objects: Map<Types.ObjectId, Upload>,
     leaseUntil: Date,
     uploads: number,
   ): Promise<void> {
@@ -152,7 +158,7 @@ export function createExhibitPublishMethods(
         if (Date.now() > lastStart) {
           throw new Error('[exhibit] Publish took too long to complete safely');
         }
-        await item.object.write(item.content);
+        await item.object.write(await item.load());
       }
     };
     try {
@@ -200,12 +206,11 @@ export function createExhibitPublishMethods(
       }
     }
     if (contents.size > 0) {
-      const objects = new Map<
-        Types.ObjectId,
-        { object: ArtifactObject; content: ArtifactContent }
-      >();
+      const objects = new Map<Types.ObjectId, Upload>();
       const rows = await Promise.all(
-        Array.from(contents.values(), async ({ sha256, size, content }) => {
+        Array.from(contents.values(), async (file) => {
+          const { sha256, size } = file;
+          const content = 'load' in file ? undefined : file.content;
           const _id = new mongoose.Types.ObjectId();
           blobIds.set(sha256, _id);
           const row = { _id, artifactId, sha256, size, checkAt: leaseUntil };
@@ -216,7 +221,10 @@ export function createExhibitPublishMethods(
             throw new Error('[exhibit] Binary content needs file storage');
           }
           const object = await reserve(`exhibit-${_id.toString()}`);
-          objects.set(_id, { object, content });
+          objects.set(_id, {
+            object,
+            load: 'load' in file ? file.load : async () => file.content,
+          });
           return { ...row, storage: object.storage, state: 'pending' };
         }),
       );
@@ -554,7 +562,7 @@ export function createExhibitPublishMethods(
     limits: ArtifactLimits,
     reserve?: ReserveArtifactObject,
   ): Promise<ArtifactResult<ArtifactPublication>> {
-    const { author, kind, files, entry, callKey } = input;
+    const { author, kind, files, entry, callKey, copiedFrom } = input;
     const title = parseTitle(input.title);
     if (!title.ok) {
       return title;
@@ -580,6 +588,7 @@ export function createExhibitPublishMethods(
       kind,
       title: title.value,
       ...(description.value && { description: description.value }),
+      ...(copiedFrom && { copiedFrom }),
       checkAt: new Date(Date.now() + PURGE_DELAY_MS),
     };
     const write = (artifact: LeanArtifact) =>

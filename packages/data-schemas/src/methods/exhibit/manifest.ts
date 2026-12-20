@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type {
   ArtifactInputFailure,
+  ArtifactFileSource,
   ArtifactFileInput,
   ArtifactContent,
   IArtifactVersion,
@@ -22,7 +23,8 @@ const PATH_MAX_LENGTH = 500;
 /** Text up to this size is stored in the database. It decides where content lives, nothing visible. */
 export const INLINE_CONTENT_MAX_BYTES: number = 64 * 1024;
 
-export type AddedFile = Omit<IArtifactFile, 'blobId'> & { content: ArtifactContent };
+export type AddedFile = Omit<IArtifactFile, 'blobId'> &
+  ({ content: ArtifactContent } | Pick<ArtifactFileSource, 'load'>);
 
 export interface Manifest {
   /** Files carried over unchanged from the source version. */
@@ -109,6 +111,16 @@ function resolveEntry(
   return paths.size === 1 ? { ok: true, value: only } : fail('entry_required');
 }
 
+const toAdded = (file: ArtifactFileInput | ArtifactFileSource): AddedFile =>
+  'load' in file
+    ? file
+    : {
+        path: file.path,
+        content: file.content,
+        size: Buffer.byteLength(file.content),
+        sha256: createHash('sha256').update(file.content).digest('hex'),
+      };
+
 /**
  * Works out the complete file list of a new version from the version it starts
  * from plus the requested changes. Pure: every rejection happens before a write.
@@ -116,7 +128,7 @@ function resolveEntry(
 export function buildManifest(params: {
   kind: ArtifactKind;
   source?: Pick<IArtifactVersion, 'files' | 'entry'>;
-  files?: ArtifactFileInput[];
+  files?: (ArtifactFileInput | ArtifactFileSource)[];
   remove?: string[];
   entry?: string;
   limits: ArtifactLimits;
@@ -155,19 +167,14 @@ export function buildManifest(params: {
     if (keys.has(key)) {
       return fail('duplicate_path', file.path);
     }
-    const size = Buffer.byteLength(file.content);
+    const size = 'load' in file ? file.size : Buffer.byteLength(file.content);
     if (size > limits.fileSize) {
       return fail('file_too_large', file.path);
     }
     keys.add(key);
     paths.add(file.path);
     totalSize += size;
-    added.push({
-      path: file.path,
-      content: file.content,
-      size,
-      sha256: createHash('sha256').update(file.content).digest('hex'),
-    });
+    added.push(toAdded(file));
   }
 
   if (paths.size === 0) {
