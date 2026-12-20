@@ -144,6 +144,7 @@ export * from './sdk';
 export * from './convoPersistence';
 export * from './testHook';
 export * from './tools';
+export * from './transcript';
 export * from './summary';
 export * from './validation';
 export { requestScope, createTurnScope } from './scope';
