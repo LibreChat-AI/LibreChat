@@ -509,6 +509,39 @@ describe('resolveCodeExecutionWorkspaceContext', () => {
     });
   });
 
+  it.each([
+    { allowed: true, additional: 'other', reason: null },
+    { allowed: true, additional: 'removed', reason: 'missing' },
+    { allowed: false, additional: 'other', reason: 'unsupported' },
+  ])(
+    'validates every requested source in unattended admission: $reason',
+    async ({ allowed, additional, reason }) => {
+      jest
+        .spyOn(globalThis, 'fetch')
+        .mockResolvedValue(workspaceStatus([{ id: 'docs' }, { id: 'other' }]));
+      const result = resolveCodeExecutionWorkspaceContext({
+        context: {
+          ...context,
+          codeEnvironmentConfigSchema: {
+            workspaces: { allowCheckoutSelection: false, allowAdditionalWorkspaces: allowed },
+          },
+        },
+        requestedSelections: [
+          { environmentId: 'personal', workspaceId: 'docs', additionalWorkspaceIds: [additional] },
+        ],
+        environments,
+        getAppConfig,
+        verifyAllRoots: true,
+      });
+      if (reason) await expect(result).rejects.toMatchObject({ reason });
+      else
+        await expect(result).resolves.toMatchObject({
+          codeWorkspace: { workspaceId: 'docs' },
+          additionalCodeWorkspaces: [{ workspaceId: 'other' }],
+        });
+    },
+  );
+
   it('carries the worker edit features into the selected workspace', async () => {
     const response = workspaceStatus([{ id: 'docs' }]);
     const body = await response.json();

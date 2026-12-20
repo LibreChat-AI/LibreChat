@@ -70,6 +70,12 @@ function getDispatcherOptionsKey(options: DispatcherTimeoutOptions): string {
 /** How long undici's own client waits for a proxy to answer CONNECT unless it is told otherwise. */
 const TUNNEL_HEADERS_TIMEOUT_MS = 300_000;
 
+export function getTunnelHeadersTimeout(headersTimeout?: number): number {
+  return headersTimeout && headersTimeout < TUNNEL_HEADERS_TIMEOUT_MS
+    ? headersTimeout
+    : TUNNEL_HEADERS_TIMEOUT_MS;
+}
+
 /**
  * `ProxyAgent` opens each CONNECT tunnel through a client it builds from `{ connect }` alone, so
  * `headersTimeout` bounds the request inside the tunnel but not the handshake with the proxy. A
@@ -81,8 +87,10 @@ const TUNNEL_HEADERS_TIMEOUT_MS = 300_000;
 export function getTunnelOptions({
   headersTimeout,
 }: DispatcherTimeoutOptions): Pick<ProxyAgent.Options, 'clientFactory'> {
-  if (!headersTimeout || headersTimeout >= TUNNEL_HEADERS_TIMEOUT_MS) return {};
-  return { clientFactory: (origin, opts) => new Pool(origin, { ...opts, headersTimeout }) };
+  const timeout = getTunnelHeadersTimeout(headersTimeout);
+  return timeout === TUNNEL_HEADERS_TIMEOUT_MS
+    ? {}
+    : { clientFactory: (origin, opts) => new Pool(origin, { ...opts, headersTimeout: timeout }) };
 }
 
 export function getDirectDispatcher(options: DispatcherTimeoutOptions = {}): Dispatcher {
@@ -241,6 +249,12 @@ export function getProxyUrlForUrl(targetUrl?: string | URL): string | undefined 
   return getProxyResolution(targetUrl).proxyUrl;
 }
 
+/** Select an explicit proxy for this target so the caller owns the direct fallback. */
+export function getProxyDispatcherForUrl(target: string | URL): Dispatcher | undefined {
+  const proxy = getProxyUrlForUrl(target);
+  return proxy ? getExplicitProxyDispatcher(proxy, {}) : undefined;
+}
+
 export function getHttpsProxyAgent(targetUrl?: string | URL): HttpsProxyAgentInstance | undefined {
   const url = parseUrl(targetUrl);
   if (url && url.protocol !== 'https:' && url.protocol !== 'wss:') return undefined;
@@ -299,6 +313,10 @@ export function applyAxiosProxyConfig(
   config.httpsAgent = agent;
   config.proxy = false;
   return config;
+}
+
+export function getOutboundDispatcher(options: DispatcherTimeoutOptions = {}): Dispatcher {
+  return getEnvProxyDispatcher(options) ?? getDirectDispatcher(options);
 }
 
 export const getOpenIdProxyDispatcher: () => Dispatcher | undefined = getEnvProxyDispatcher;

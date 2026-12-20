@@ -21,7 +21,6 @@ jest.mock('../PrincipalAvatar', () => ({
 jest.mock('@librechat/client', () => ({
   ...jest.requireActual('@librechat/client'),
   TooltipAnchor: ({ render: trigger }: { render: React.ReactNode }) => trigger,
-  useMediaQuery: () => false,
 }));
 
 describe('SelectedPrincipalsList', () => {
@@ -86,5 +85,54 @@ describe('SelectedPrincipalsList', () => {
     expect(
       screen.getByRole('button', { name: 'com_ui_view_agent_insights_admin_description' }),
     ).toBeInTheDocument();
+  });
+
+  it('keeps authorized emails visible for duplicate names, falls back blank names, and keeps Entra ID single-line without title attributes', () => {
+    const principals: TPrincipal[] = [
+      {
+        type: PrincipalType.USER,
+        id: 'u-sam-1',
+        name: 'Sam Lee',
+        email: 'sam.lee.one@example.com',
+        source: 'local',
+        accessRoleId: AccessRoleIds.AGENT_VIEWER,
+      },
+      {
+        type: PrincipalType.USER,
+        id: 'u-sam-2',
+        name: 'Sam Lee',
+        email: 'sam.lee.two@northwind-industries-holdings.example.com',
+        source: 'entra',
+        accessRoleId: AccessRoleIds.AGENT_EDITOR,
+      },
+      {
+        type: PrincipalType.USER,
+        id: 'u-blank',
+        name: '   ',
+        source: 'local',
+        accessRoleId: AccessRoleIds.AGENT_VIEWER,
+      },
+    ];
+
+    const { container } = render(
+      <SelectedPrincipalsList
+        principles={principals}
+        onRemoveHandler={jest.fn()}
+        onRoleChange={jest.fn()}
+        onInsightsAccessChange={jest.fn()}
+        showInsightsAccess
+      />,
+    );
+
+    expect(screen.getByText('sam.lee.one@example.com')).toBeInTheDocument();
+    expect(
+      screen.getByText('sam.lee.two@northwind-industries-holdings.example.com'),
+    ).toBeInTheDocument();
+    expect(screen.getByText('com_ui_unknown')).toBeInTheDocument();
+    expect(screen.getByText('com_ui_azure_ad').parentElement).toHaveClass(
+      'shrink-0',
+      'whitespace-nowrap',
+    );
+    expect(container.querySelectorAll('[title]')).toHaveLength(0);
   });
 });

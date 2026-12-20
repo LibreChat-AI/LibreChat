@@ -16,8 +16,12 @@ import type { AgentKeyMCPIdentity, RunGrant } from 'librechat-data-provider';
 import type { PreflightCredentials, PreflightDeps } from './preflight';
 import type { ReadyCache } from './ready';
 import { pinStorage, untouchedSince, admitsDefinitions } from './execution.helper';
+import { checkMCPLoad, resolveMCPStrict } from '~/agents/remote/mcp';
 import { createAgentKeyMCPGrantHost } from '~/apiKeys/grants';
+import { guardUnattendedOAuth } from '~/mcp/oauth/unattended';
 import { createPreflight, PreflightError } from './preflight';
+import { noteMCPLoadFailure, endMCPLoad } from './readiness';
+import { getMCPRequestContext } from '~/mcp/request';
 import { createReadyCache } from './ready';
 
 const warehouse = { type: 'streamable-http' as const, url: 'https://resource.example/mcp' };
@@ -37,7 +41,11 @@ const identity: AgentKeyMCPIdentity = {
  * granted it the warehouse tool only. No schedule exists: the grant is the key's, read by
  * the key's own host.
  */
-async function setup(credentials?: PreflightCredentials<AgentKeyMCPIdentity>, cache?: ReadyCache) {
+async function setup(
+  credentials?: PreflightCredentials<AgentKeyMCPIdentity>,
+  cache?: ReadyCache,
+  queries = ['query'],
+) {
   const config = {
     interfaceConfig: {},
     endpoints: {
@@ -119,7 +127,7 @@ async function setup(credentials?: PreflightCredentials<AgentKeyMCPIdentity>, ca
       id,
       provider: 'test',
       model: 'test',
-      tools: ['query_mcp_warehouse', 'search_mcp_docs'],
+      tools: [...queries.map((tool) => `${tool}_mcp_warehouse`), 'search_mcp_docs'],
       agent_ids: [],
     }));
   const agentId = new Types.ObjectId();
@@ -144,7 +152,7 @@ async function setup(credentials?: PreflightCredentials<AgentKeyMCPIdentity>, ca
     offerDigest: view.offer!.digest,
     expectedRevision: view.revision,
     lifetimeHours: 1,
-    allow: { warehouse: ['query'] },
+    allow: { warehouse: queries },
   });
   const ready = new Set(['warehouse', 'docs']);
   /** Servers that answer, but only after asking the owner to sign in again. */
@@ -155,7 +163,7 @@ async function setup(credentials?: PreflightCredentials<AgentKeyMCPIdentity>, ca
     docs: { ...docs },
   };
   /** The tools each server lists. */
-  const listed: Record<string, string[]> = { warehouse: ['query'], docs: ['search'] };
+  const listed: Record<string, string[]> = { warehouse: queries, docs: ['search'] };
   /** While set, every connection waits for it: a probe held under way. */
   const gate: { wait?: Promise<void> } = {};
   const deps: PreflightDeps<AgentKeyMCPIdentity> = {
@@ -188,7 +196,7 @@ async function setup(credentials?: PreflightCredentials<AgentKeyMCPIdentity>, ca
   const preflight = createPreflight<AgentKeyMCPIdentity>(deps, credentials, cache);
   const probed = () =>
     (deps.connect as jest.Mock).mock.calls.map(([options]) => options.serverName).sort();
-  return { preflight, probed, ready, expired, state, servers, listed, host, gate };
+  return { preflight, probed, ready, expired, state, servers, listed, host, gate, storage };
 }
 
 it("checks the servers an API key's grant allows, with no schedule to name", async () => {
@@ -198,6 +206,39 @@ it("checks the servers an API key's grant allows, with no schedule to name", asy
   ]);
   // The key's owner left the docs tool out, so the run is not held back for that server.
   expect(probed()).toEqual(['warehouse']);
+});
+
+it('does not authorize a catalog that is missing the selected tools', async () => {
+  const { preflight, listed, storage } = await setup(undefined, undefined, ['query', 'list']);
+  listed.warehouse = [];
+  const read = jest.spyOn(storage, 'readRunGrant');
+  await expect(preflight('agent_a', principal, { identity, concurrency: 2 })).rejects.toMatchObject(
+    {
+      outcomes: [{ server: 'warehouse', status: 'mcp_configuration_missing' }],
+    },
+  );
+  expect(read).toHaveBeenCalledTimes(1);
+});
+
+it('checks tools in parallel up to the request concurrency', async () => {
+  const queries = ['query', 'list', 'schema', 'read'];
+  const { preflight, storage } = await setup(undefined, undefined, queries);
+  const read = storage.readRunGrant;
+  let active = 0;
+  let peak = 0;
+  jest.spyOn(storage, 'readRunGrant').mockImplementation(async (subject) => {
+    peak = Math.max(peak, ++active);
+    try {
+      await new Promise<void>((resolve) => setImmediate(resolve));
+      return await read(subject);
+    } finally {
+      active--;
+    }
+  });
+  await expect(preflight('agent_a', principal, { identity, concurrency: 2 })).resolves.toEqual([
+    { server: 'warehouse', status: 'ready' },
+  ]);
+  expect(peak).toBe(2);
 });
 
 it('checks every server the agents select when no subject is named', async () => {
@@ -261,7 +302,8 @@ it("connects each probe with the subject's credentials, and with none for a subj
     identity,
     'invoke',
     expect.any(AbortSignal),
-    { manual: true },
+    // The owner the check loaded, tenant included: the probe's bearer is minted for them.
+    { manual: true, principal: { userId: 'owner', tenantId: 'tenant' } },
   );
   attach.mockClear();
   await preflight('agent_a', principal, { concurrency: 2 });
@@ -571,4 +613,53 @@ describe('the ready cache', () => {
     expect(cache.pending(key('a', 3))).toBeUndefined();
     expect(cache.pending(key('b', 3))).toBeInstanceOf(Promise);
   });
+});
+
+describe("a server's state as a schedule's preflight and an API run's tool load find it", () => {
+  /**
+   * The API run's side connects as a remote run does: unattended, so the server's sign-in
+   * prompt ends its connection, and its tool load records the server it went without.
+   */
+  async function load(server: 'warehouse', fault: 'expired' | 'down') {
+    const req = { user: { id: 'owner' }, apiKeyId: 'key-1', apiKeyMCPStrict: true };
+    await resolveMCPStrict(req, null, { getAgentApiKeyById: async () => null });
+    const context = getMCPRequestContext(req, undefined, { cleanupOnResponse: false });
+    const guard = guardUnattendedOAuth();
+    const connect = async () => {
+      if (fault === 'down') throw new Error('connection refused');
+      await guard.oauthStart('https://resource.example/authorize');
+    };
+    await connect().catch((error: unknown) => noteMCPLoadFailure(context, server, { error }));
+    endMCPLoad(context, 'agent_a', [{ server, listed: false }]);
+    try {
+      checkMCPLoad(req);
+    } catch (error) {
+      return error;
+    }
+  }
+
+  it.each([
+    ['needs sign-in again', 'expired', 'mcp_reauth_required', 400],
+    ['does not answer', 'down', 'mcp_unavailable', 503],
+  ] as const)(
+    'refuses a server that %s with one code and status',
+    async (_, fault, code, status) => {
+      const { preflight, ready, expired } = await setup();
+      if (fault === 'expired') expired.add('warehouse');
+      else ready.delete('warehouse');
+      const scheduled = await preflight('agent_a', principal, { identity, concurrency: 2 }).catch(
+        (error: unknown) => error,
+      );
+      const run = await load('warehouse', fault);
+
+      expect(scheduled).toBeInstanceOf(PreflightError);
+      expect(run).toBeInstanceOf(PreflightError);
+      for (const refusal of [scheduled, run]) expect(refusal).toMatchObject({ code, status });
+      const statusOf = (refusal: unknown) =>
+        refusal instanceof PreflightError
+          ? refusal.outcomes.find((outcome) => outcome.server === 'warehouse')?.status
+          : undefined;
+      expect(statusOf(run)).toBe(statusOf(scheduled));
+    },
+  );
 });

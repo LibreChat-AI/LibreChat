@@ -45,13 +45,17 @@ formats and examples live in `.github/pull_request_template.md`.
 
 Read the inline review threads themselves — a summary comment or notification list omits findings.
 Audit each one against the current code, fix what is valid, and reject what is obsolete in a reply
-that says why. After each round: focused tests, `npx tsc --noEmit` in every workspace you changed,
+that says why. After each round: focused tests, `npm run typecheck` (or `npx tsc --noEmit` in every workspace you changed),
 push, then request the next review naming the pull request's exact remote head — a clean review of
 an earlier head says nothing about what you just pushed, and CI runs on its own clock. Reply on
 each resolved thread with the resolving commit and evidence. After two actionable rounds, stop
 patching thread by thread and read the subsystem by invariant instead: identity, authorization,
 persistence, retry, cancellation, cleanup and mixed-version behavior where relevant. Which reviewer
 and what phrase triggers it will change; that the review must cover the exact pushed head will not.
+
+When a job has to run again (a runner failure, or a known flake this change does not touch), re-run
+only the failed jobs: `gh run rerun <run-id> --failed`, or "Re-run failed jobs" in the Actions UI.
+Re-running the whole run repeats every job, about fifty in the Playwright workflow.
 
 A clean review is one completion signal, not the definition of done. Ship the observable experience
 — loading, empty, success, failure, cancellation, retry, restored session — with strings localized,
@@ -68,7 +72,7 @@ the CI lane adds 250 ms per Mongo query and checks the visible conversation's LC
 See [budgets, reproduction and failure diagnosis](e2e/lighthouse/README.md).
 
 A green build is not a typecheck: `packages/api`, `packages/client`, `packages/chat` and `packages/data-schemas` build
-with `tsdown`, which emits without checking types. Run `npx tsc --noEmit` in the workspace you
+with `tsdown`, which emits without checking types. Run `npm run typecheck` (the same `bun check` gate CI runs) first, or `npx tsc --noEmit` in the workspace you
 changed. `packages/client` excludes `*.spec.ts(x)` and `*.test.ts(x)` from typechecking entirely.
 `npm run sort-imports` with no arguments rewrites every source root — pass the paths you touched.
 Run `npm run static-checks -- --against origin/dev` to reproduce the PR's static checks; use

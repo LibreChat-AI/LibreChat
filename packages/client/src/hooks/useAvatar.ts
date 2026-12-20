@@ -2,19 +2,24 @@ import { useMemo } from 'react';
 import { createAvatar } from '@dicebear/core';
 import { initials } from '@dicebear/collection';
 import type { TUser } from 'librechat-data-provider';
+import { normalizeImageSrc } from './useImageLoad';
 
 const avatarCache: Record<string, string> = {};
 
-const useAvatar = (user: TUser | undefined): string => {
+/** The fields an avatar is drawn from; a whole `TUser` qualifies. */
+export type AvatarUser = Pick<Partial<TUser>, 'name' | 'username' | 'avatar'>;
+
+const useAvatar = (user: AvatarUser | null | undefined): string => {
   return useMemo(() => {
-    const { username, name } = user ?? {};
-    const seed = name || username;
-    if (!seed) {
-      return '';
+    const customAvatar = normalizeImageSrc(user?.avatar);
+    if (customAvatar != null) {
+      return customAvatar;
     }
 
-    if (user?.avatar && user?.avatar !== '') {
-      return user.avatar;
+    const { username, name } = user ?? {};
+    const seed = name?.trim() || username?.trim();
+    if (!seed) {
+      return '';
     }
 
     if (avatarCache[seed]) {

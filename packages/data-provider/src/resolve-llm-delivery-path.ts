@@ -3,9 +3,14 @@ import type { EndpointFileConfig, FileConfig, RegexLike } from './types/files';
 import type { CodeEnvReferenceSet } from './codeEnvRef';
 import type { TEndpoint } from './config';
 import {
+  excelMimeTypes,
+  codeTypeMapping,
+  knownMimeUniverse,
   retrievalMimeTypes,
   isExplicitMimeConfig,
   isBedrockDocumentType,
+  documentMimeExtensions,
+  extensionlessCodeNames,
   codeInterpreterMimeTypes,
   fileConfig as baseFileConfig,
 } from './file-config';
@@ -105,9 +110,12 @@ const TEXT_RECOVERABLE_MIME_TYPES: RegExp[] = [
   /* Only the formats the built-in document parser handles. Presentations and graphics
    * are absent from documentParserMimeTypes, so on a deployment without OCR they would
    * fall through to the permissive text matcher and be decoded as ZIP bytes. */
-  /^application\/vnd\.openxmlformats-officedocument\.(wordprocessingml\.document|spreadsheetml\.sheet)$/,
+  /^application\/vnd\.openxmlformats-officedocument\.wordprocessingml\.document$/,
   /^application\/vnd\.oasis\.opendocument\.(text|spreadsheet)$/,
-  /^application\/(vnd\.ms-excel|x-msexcel|msexcel|x-ms-excel|x-excel|x-dos_ms_excel|xls|x-xls)$/,
+  /* All Excel-like MIME types, including XLSM and XLSB, kept in sync with file-config.ts by
+   * importing the shared pattern instead of hand-duplicating the alternation (the
+   * DOCX regex above is split out since excelMimeTypes already covers XLSX). */
+  excelMimeTypes,
   /^message\/rfc822$/,
 ];
 
@@ -350,6 +358,93 @@ export function canToolResourceConsume(toolResource: string, mimeType: string): 
     return matchesMimeList(mimeType, codeInterpreterMimeTypes);
   }
   return true;
+}
+
+const FILE_SEARCH_ACCEPT_ALIASES: ReadonlyArray<readonly [string, readonly string[]]> = [
+  ['application/javascript', ['.js']],
+  ['application/x-yaml', ['.yaml', '.yml']],
+  ['text/xml', ['.xml']],
+  ['text/x-script.python', ['.py']],
+];
+
+const FILE_SEARCH_KNOWN_MIME_TYPES: readonly string[] = Array.from(
+  new Set<string>([
+    ...knownMimeUniverse,
+    ...Object.values(codeTypeMapping),
+    ...FILE_SEARCH_ACCEPT_ALIASES.map(([mimeType]) => mimeType),
+  ]),
+);
+
+/**
+ * Builds the HTML `<input type="file" accept="...">` value for `file_search`-consumable types,
+ * optionally intersected with configured `supportedMimeTypes` patterns.
+ *
+ * Derived from {@link canToolResourceConsume} and the shared MIME/extension maps so the file
+ * picker stays aligned with upload-time enforcement and excludes unsupported media/archives.
+ * Returns `undefined` when a configured pattern matches no known MIME type so custom `text/*`
+ * types are never hidden by the OS picker.
+ */
+export function getFileSearchAccept(supportedMimeTypes?: RegexLike[]): string | undefined {
+  if (
+    supportedMimeTypes != null &&
+    supportedMimeTypes.length > 0 &&
+    !supportedMimeTypes.every((pattern) =>
+      FILE_SEARCH_KNOWN_MIME_TYPES.some((mimeType) => pattern.test(mimeType)),
+    )
+  ) {
+    return undefined;
+  }
+
+  const allowed = (mimeType: string): boolean =>
+    canToolResourceConsume(EToolResources.file_search, mimeType) &&
+    (supportedMimeTypes == null || supportedMimeTypes.some((pattern) => pattern.test(mimeType)));
+
+  const tokens: string[] = [];
+  const seen = new Set<string>();
+  const push = (token: string): void => {
+    if (!seen.has(token)) {
+      seen.add(token);
+      tokens.push(token);
+    }
+  };
+
+  /* Any allowed text/* type emits the text/* wildcard so combined patterns like
+   * ^text/(plain|x-custom)$ still let browsers pick custom text/* subtypes, matching
+   * how buildMimeAccept collapses media categories to their wildcard token. */
+  const hasAllowedText =
+    allowed('text/x-librechat-probe') ||
+    FILE_SEARCH_KNOWN_MIME_TYPES.some(
+      (mimeType) => mimeType.startsWith('text/') && allowed(mimeType),
+    );
+  if (hasAllowedText) {
+    push('text/*');
+  }
+
+  for (const [mimeType, extensions] of documentMimeExtensions) {
+    if (!allowed(mimeType)) {
+      continue;
+    }
+    extensions.forEach(push);
+    push(mimeType);
+  }
+
+  for (const [extension, mimeType] of Object.entries(codeTypeMapping)) {
+    if (extensionlessCodeNames.has(extension) || !allowed(mimeType)) {
+      continue;
+    }
+    push(`.${extension}`);
+    push(mimeType);
+  }
+
+  for (const [mimeType, extensions] of FILE_SEARCH_ACCEPT_ALIASES) {
+    if (!allowed(mimeType)) {
+      continue;
+    }
+    extensions.forEach(push);
+    push(mimeType);
+  }
+
+  return tokens.length > 0 ? tokens.join(',') : undefined;
 }
 
 const matchesMimeList = (mimeType: string, patterns: RegExp[]): boolean =>

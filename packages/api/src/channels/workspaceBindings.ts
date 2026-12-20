@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { nanoid } from 'nanoid';
+import { getTenantId } from '@librechat/data-schemas';
 import { tenantIdSchema } from 'librechat-data-provider';
-import { getTenantId, TransactionUnavailableError } from '@librechat/data-schemas';
 import type {
   AgentChannelMethods,
   AgentChannelRecord,
@@ -105,12 +105,7 @@ export function createSlackWorkspaceBindingHandlers(deps: {
         await action(req, res, principal, settings);
       } catch (error) {
         deps.logError(getSafeErrorMetadata(error));
-        res.status(503).json({
-          error:
-            error instanceof TransactionUnavailableError
-              ? error.code
-              : 'workspace_binding_unavailable',
-        });
+        res.status(503).json({ error: 'workspace_binding_unavailable' });
       }
     };
   async function owned(
@@ -119,7 +114,8 @@ export function createSlackWorkspaceBindingHandlers(deps: {
   ): Promise<AgentChannelRecord | null> {
     if (!id.safeParse(req.params.channelId).success) return null;
     const channel = await deps.channels.getAgentChannelMetadata(req.params.channelId);
-    return channel?.workspaceId &&
+    return channel?.type === 'slack' &&
+      channel.workspaceId &&
       channel.agentId === req.params.agentId &&
       channel.createdBy === principal.id &&
       channel.status !== 'deleting'

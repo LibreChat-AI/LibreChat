@@ -3,15 +3,24 @@ import { Agent, fetch as undiciFetch } from 'undici';
 import { KnownEndpoints, EModelEndpoint, ReasoningParameterFormat } from 'librechat-data-provider';
 import type { Dispatcher } from 'undici';
 import type * as t from '~/types';
+import {
+  getGoogleConfig,
+  capGoogleMaxOutputTokens,
+  stripGeminiFlashBlockedParams,
+} from '~/endpoints/google/llm';
+import {
+  createSSRFSafeAgents,
+  createSSRFSafeProxyAgent,
+  createSSRFSafeUndiciConnect,
+} from '~/auth';
+import { getDirectDispatcher, getProxyDispatcher, getProxyUrlForUrl } from '~/utils/proxy';
 import { getOpenAILLMConfig, extractDefaultParams, removeReasoningPayload } from './llm';
-import { getGoogleConfig, stripGeminiFlashBlockedParams } from '~/endpoints/google/llm';
 import { getLLMConfig as getAnthropicLLMConfig } from '~/endpoints/anthropic/llm';
-import { createSSRFSafeAgents, createSSRFSafeUndiciConnect } from '~/auth';
-import { getDirectDispatcher, getProxyDispatcher } from '~/utils/proxy';
-import { constructAzureResponsesURL } from '~/utils/azure';
+import { constructAzureResponsesURL, constructAzureURL } from '~/utils/azure';
+import { mergeHeaders, setLiteralHeader } from '~/utils/headers';
+import { rememberOpenAITransport } from './transportIdentity';
 import { transformToOpenAIConfig } from './transform';
 import { createFetch } from '~/utils/generators';
-import { mergeHeaders } from '~/utils/headers';
 
 type Fetch = (input: string | URL | Request, init?: RequestInit) => Promise<Response>;
 type FetchOptions = RequestInit & { dispatcher?: Dispatcher };
@@ -174,21 +183,29 @@ export function getOpenAIConfig(
     /**
      * Transform handles addParams/dropParams - it knows about OpenAI params.
      * `getGoogleConfig` already stripped Flash-blocked params from `llmConfig`,
-     * but the transform re-applies `addParams` raw, which would undo that; strip
-     * them from the forwarded `addParams` too so the model does not receive
-     * params it rejects. `defaultParams` is applied inside `getGoogleConfig`
-     * (and only read here for tool detection), so it needs no sanitizing.
+     * but the transform re-applies `addParams`, `defaultParams` and
+     * `inferenceParameters` raw, which would undo that; strip them from all three
+     * so the model does not receive params it rejects.
      * The transform drops `thinkingConfig`, so a selected thinking level reaches
      * the gateway as `reasoning_effort` instead.
      */
+    const resolvedModel = (googleResult.llmConfig as { model?: string }).model;
+    const strippedAddParams = stripGeminiFlashBlockedParams(addParams, resolvedModel);
+    const googleAddParams =
+      strippedAddParams && typeof strippedAddParams.maxOutputTokens === 'number'
+        ? {
+            ...strippedAddParams,
+            maxOutputTokens: capGoogleMaxOutputTokens(
+              strippedAddParams.maxOutputTokens,
+              resolvedModel ?? '',
+            ),
+          }
+        : strippedAddParams;
     const transformed = transformToOpenAIConfig({
-      addParams: stripGeminiFlashBlockedParams(
-        addParams,
-        (googleResult.llmConfig as { model?: string }).model,
-      ),
+      addParams: googleAddParams,
       dropParams,
-      defaultParams,
-      inferenceParameters,
+      defaultParams: stripGeminiFlashBlockedParams(defaultParams, resolvedModel),
+      inferenceParameters: stripGeminiFlashBlockedParams(inferenceParameters, resolvedModel),
       tools: googleResult.tools,
       llmConfig: googleResult.llmConfig,
       fromEndpoint: EModelEndpoint.google,
@@ -210,6 +227,9 @@ export function getOpenAIConfig(
       inferenceParameters,
       modelOptions,
       useOpenRouter,
+      promptCacheKeyEnabled: options.promptCacheKeyEnabled,
+      promptCacheScope: options.promptCacheScope,
+      promptCacheRetention: options.promptCacheRetention,
       requestIdentity: options.requestIdentity,
       reasoningEfforts: options.reasoningEfforts,
       reasoningFormat: getReasoningFormat({
@@ -243,11 +263,12 @@ export function getOpenAIConfig(
   }
 
   const configOptions: t.OpenAIConfiguration = {};
+  let defaultHeaders: Record<string, string> | undefined;
   if (baseURL) {
     configOptions.baseURL = baseURL;
   }
   if (useOpenRouter || isVercel) {
-    configOptions.defaultHeaders = Object.assign(
+    defaultHeaders = Object.assign(
       {
         'HTTP-Referer': 'https://librechat.ai',
         'X-Title': 'LibreChat',
@@ -257,7 +278,10 @@ export function getOpenAIConfig(
       headers,
     );
   } else if (headers) {
-    configOptions.defaultHeaders = headers;
+    defaultHeaders = headers;
+  }
+  if (defaultHeaders) {
+    configOptions.defaultHeaders = defaultHeaders;
   }
 
   if (defaultQuery) {
@@ -265,13 +289,23 @@ export function getOpenAIConfig(
   }
 
   const transportTimeouts = options.transportTimeouts;
-  if (shouldProtectUserBaseURL) {
+  const transportBaseURL =
+    shouldProtectUserBaseURL && azure
+      ? constructAzureURL({ baseURL, azureOptions: azure })
+      : baseURL;
+  const guardedAzureProxy =
+    shouldProtectUserBaseURL && endpoint === EModelEndpoint.azureOpenAI
+      ? getProxyUrlForUrl(transportBaseURL ?? undefined)
+      : undefined;
+  if (guardedAzureProxy) {
+    mergeFetchOptions(configOptions, { redirect: 'error' });
+  } else if (shouldProtectUserBaseURL) {
     mergeFetchOptions(configOptions, {
       dispatcher: new Agent({
         ...transportTimeouts,
         connect: createSSRFSafeUndiciConnect(
           options.allowedAddresses,
-          getEffectiveURLPort(baseURL),
+          getEffectiveURLPort(transportBaseURL ?? baseURL),
         ),
       }),
       redirect: 'error',
@@ -300,10 +334,9 @@ export function getOpenAIConfig(
       responsesURL.hash = '';
       configOptions.baseURL = responsesURL.toString();
 
-      configOptions.defaultHeaders = {
-        ...configOptions.defaultHeaders,
-        'api-key': apiKey,
-      };
+      const headers: Record<string, string> = { ...defaultHeaders };
+      setLiteralHeader(headers, 'api-key', apiKey);
+      configOptions.defaultHeaders = headers;
       configOptions.defaultQuery = {
         ...urlQuery,
         ...configOptions.defaultQuery,
@@ -319,9 +352,34 @@ export function getOpenAIConfig(
     configOptions.organization = process.env.OPENAI_ORGANIZATION;
   }
 
-  if (directEndpoint === true && configOptions?.baseURL != null) {
+  if (guardedAzureProxy) {
+    configOptions.fetch = (async (...[input, init]: Parameters<typeof undiciFetch>) => {
+      const signal =
+        init?.signal ?? (typeof input === 'object' && 'signal' in input ? input.signal : undefined);
+      const dispatcher = createSSRFSafeProxyAgent(
+        guardedAzureProxy,
+        options.allowedAddresses,
+        transportTimeouts,
+        signal,
+      );
+      try {
+        const target = directEndpoint && configOptions.baseURL ? configOptions.baseURL : input;
+        return await undiciFetch(target, {
+          ...init,
+          dispatcher,
+          redirect: 'error',
+        });
+      } finally {
+        // Closing an Undici dispatcher waits for the response body to finish.
+        void dispatcher.close().catch(() => dispatcher.destroy());
+      }
+    }) as unknown as Fetch;
+  } else if (directEndpoint === true && configOptions?.baseURL != null) {
     const directURL = configOptions.baseURL;
-    if (transportTimeouts != null) {
+    if (
+      transportTimeouts != null ||
+      (shouldProtectUserBaseURL && endpoint === EModelEndpoint.azureOpenAI)
+    ) {
       /** Keep the exact URL, but use the same proxy/SSRF/timeout policy as SDK requests. */
       configOptions.fetch = ((_url: string | URL | Request, init?: RequestInit) =>
         undiciFetch(directURL, {
@@ -338,6 +396,14 @@ export function getOpenAIConfig(
       }) as unknown as Fetch;
     }
   }
+
+  rememberOpenAITransport(configOptions, {
+    baseURL: configOptions.baseURL,
+    proxy: guardedAzureProxy ?? proxy,
+    shouldProtectUserBaseURL,
+    directEndpoint,
+    allowedAddresses: options.allowedAddresses,
+  });
 
   const result: t.OpenAIConfigResult = {
     llmConfig,

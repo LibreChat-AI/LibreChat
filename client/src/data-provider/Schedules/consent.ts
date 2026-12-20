@@ -1,7 +1,11 @@
 import { useCallback } from 'react';
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import { QueryKeys, MutationKeys, dataService } from 'librechat-data-provider';
-import type { RunGrantView, ConfirmRunGrant } from 'librechat-data-provider';
+import type {
+  RunGrantView,
+  ConfirmRunGrant,
+  CodeWorkspaceSelection,
+} from 'librechat-data-provider';
 
 export function useScheduleMCPConsent(id: string) {
   return useQuery<RunGrantView>(
@@ -21,13 +25,25 @@ export function useScheduleMCPConsent(id: string) {
  * that keeps its agent (`scheduleId`) it is the schedule's own offer, which starts from the
  * grant it has.
  */
-export function useScheduleMCPOffer(agentId: string, scheduleId?: string) {
+export function useScheduleMCPOffer(
+  agentId: string,
+  scheduleId?: string,
+  codeWorkspaces?: CodeWorkspaceSelection[] | null,
+) {
+  const key = scheduleId
+    ? [QueryKeys.scheduleMCPConsent, scheduleId]
+    : [QueryKeys.scheduleMCPOffer, agentId];
   return useQuery<RunGrantView>(
-    scheduleId ? [QueryKeys.scheduleMCPConsent, scheduleId] : [QueryKeys.scheduleMCPOffer, agentId],
-    () =>
-      scheduleId
+    codeWorkspaces === undefined
+      ? key
+      : [QueryKeys.scheduleMCPOffer, agentId, scheduleId, codeWorkspaces],
+    () => {
+      if (codeWorkspaces !== undefined)
+        return dataService.getScheduleMCPOffer(agentId, { scheduleId, codeWorkspaces });
+      return scheduleId
         ? dataService.getScheduleMCPConsent(scheduleId)
-        : dataService.getScheduleMCPOffer(agentId),
+        : dataService.getScheduleMCPOffer(agentId);
+    },
     { enabled: agentId !== '', retry: false, refetchOnWindowFocus: false },
   );
 }

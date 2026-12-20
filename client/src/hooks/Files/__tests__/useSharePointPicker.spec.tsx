@@ -18,16 +18,11 @@ import useSharePointPicker from '../useSharePointPicker';
 
 const configured = {
   sharePointFilePickerEnabled: true,
+  openidReuseTokens: true,
   sharePointBaseUrl: 'https://contoso.sharepoint.example' as string | undefined,
   sharePointPickerSharePointScope: 'https://contoso.sharepoint.example/.default',
 };
-const mockShowToast = jest.fn();
 let mockConfig = configured;
-
-jest.mock('@librechat/client', () => ({
-  ...jest.requireActual('@librechat/client'),
-  useToastContext: () => ({ showToast: mockShowToast }),
-}));
 
 /** The built package exports `dataService` as a frozen namespace; a plain copy can be spied on. */
 jest.mock('librechat-data-provider', () => {
@@ -122,7 +117,11 @@ async function pickerForm(page: Page) {
 }
 
 /** The iframe's side of the picker protocol: the MessagePort it hands over, and what the host sends. */
-function connect(frame: HTMLIFrameElement, channelId: string) {
+function connect(
+  frame: HTMLIFrameElement,
+  channelId: string,
+  origin = new URL(frame.contentDocument!.querySelector('form')!.action).origin,
+) {
   const handlers = new Set<(event: MessageEvent) => void>();
   const sent: Message[] = [];
   const port = {
@@ -139,13 +138,19 @@ function connect(frame: HTMLIFrameElement, channelId: string) {
       Object.assign(new Event('message'), {
         data: { type: 'initialize', channelId },
         source: frame.contentWindow,
+        origin,
         ports: [port],
       }),
     );
   });
-  expect(sent).toContainEqual({ type: 'activate' });
-
   return {
+    sent,
+    /** Sends the host a notification, such as `page-loaded`. */
+    notify(notification: string) {
+      handlers.forEach((handler) =>
+        handler({ data: { type: 'notification', data: { notification } } } as MessageEvent),
+      );
+    },
     /** Sends the host `authenticate` and resolves with the host's answer to it. */
     async authenticate(id: string): Promise<Message> {
       handlers.forEach((handler) =>
@@ -179,15 +184,36 @@ describe('useSharePointPicker token', () => {
     expect(answer.data).toEqual({ result: 'token', token: 'token-3' });
   });
 
+  it('shows the picker once it reports its page loaded', async () => {
+    const page = await loadPage();
+    await open(page);
+    const { frame, channelId } = await pickerForm(page);
+    const picker = connect(frame, channelId);
+    expect(page.result.current.status).toBe('loading');
+
+    act(() => picker.notify('page-loaded'));
+
+    expect(page.result.current.status).toBe('ready');
+  });
+
+  it('ignores a port from a frame that navigated away from the configured SharePoint origin', async () => {
+    const page = await loadPage();
+    await open(page);
+    const { frame, channelId } = await pickerForm(page);
+
+    const foreign = connect(frame, channelId, 'https://another.example');
+    expect(foreign.sent).toEqual([]);
+    const trusted = connect(frame, channelId);
+    expect(trusted.sent).toContainEqual({ type: 'activate' });
+  });
+
   it('refuses to open on the cached token when the server cannot issue a new one', async () => {
     const page = await loadPage();
     outage = true;
     await open(page);
 
     expect(page.container.querySelector('iframe')).toBeNull();
-    expect(mockShowToast).toHaveBeenCalledWith(
-      expect.objectContaining({ status: 'error', message: expect.stringContaining('SharePoint') }),
-    );
+    expect(page.result.current.status).toBe('error');
   });
 
   it('opens on the next attempt once the server can issue a token again', async () => {

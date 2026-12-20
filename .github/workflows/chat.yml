@@ -1,0 +1,102 @@
+name: Publish `@librechat/chat` to NPM
+
+on:
+  push:
+    branches: [main, dev]
+    paths: ['packages/chat/package.json']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish-chat
+
+jobs:
+  pack:
+    # `main` publishes `X.Y.Z-next.N` on `next`; `dev` publishes the same bump as `X.Y.Z-dev.N` on
+    # `dev`. Both stay in this file: npm trusts the workflow by its file name.
+    if: >-
+      github.repository == 'LibreChat-AI/LibreChat' &&
+      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')
+    runs-on: ubuntu-latest
+    outputs:
+      ready: ${{ steps.version.outputs.ready }}
+      tag: ${{ steps.version.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24.24.0'
+          cache: npm
+      - id: version
+        name: Check for an unpublished prerelease of an existing package
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: node scripts/chat-release.mts plan
+      - if: steps.version.outputs.ready == 'true'
+        run: npm ci --no-audit --no-fund
+      - if: steps.version.outputs.ready == 'true'
+        run: npm run build:data-provider && npm run build:client-package
+      - if: steps.version.outputs.ready == 'true' && steps.version.outputs.tag == 'dev'
+        name: Rename the version to its dev build
+        run: node scripts/chat-release.mts stamp
+      - if: steps.version.outputs.ready == 'true'
+        working-directory: packages/chat
+        run: npm pack --pack-destination "$RUNNER_TEMP"
+      - if: steps.version.outputs.ready == 'true'
+        run: npx playwright install --with-deps chromium
+      - if: steps.version.outputs.ready == 'true'
+        uses: actions/setup-node@v5
+        with:
+          node-version: 22.23.4
+      - if: steps.version.outputs.ready == 'true'
+        name: Verify upgrade from the previous release
+        env:
+          PREVIOUS: ${{ steps.version.outputs.previous }}
+        run: |
+          set -euo pipefail
+          previous="$RUNNER_TEMP/previous-chat"
+          mkdir "$previous"
+          (cd "$RUNNER_TEMP" && npm pack "@librechat/chat@$PREVIOUS" --ignore-scripts --pack-destination "$previous")
+          node e2e/packed-chat/run.mjs "$RUNNER_TEMP" "$previous"
+      - if: steps.version.outputs.ready == 'true'
+        name: Generate release notes
+        run: |
+          node scripts/chat-release-notes.mjs > "$RUNNER_TEMP/chat-release-notes.md"
+          cat "$RUNNER_TEMP/chat-release-notes.md" >> "$GITHUB_STEP_SUMMARY"
+      - if: steps.version.outputs.ready == 'true'
+        uses: actions/upload-artifact@v6
+        with:
+          name: librechat-chat-${{ steps.version.outputs.tag }}
+          path: |
+            ${{ runner.temp }}/librechat-chat-*-${{ steps.version.outputs.tag }}.*.tgz
+            ${{ runner.temp }}/chat-release-notes.md
+          if-no-files-found: error
+
+  publish-npm:
+    needs: pack
+    if: >-
+      needs.pack.outputs.ready == 'true' &&
+      github.repository == 'LibreChat-AI/LibreChat' &&
+      (github.ref == 'refs/heads/main' || github.ref == 'refs/heads/dev')
+    runs-on: ubuntu-latest
+    environment: publish
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24.24.0'
+          registry-url: https://registry.npmjs.org
+      - uses: actions/download-artifact@v7
+        with:
+          name: librechat-chat-${{ needs.pack.outputs.tag }}
+      - name: Publish on ${{ needs.pack.outputs.tag }}
+        env:
+          TAG: ${{ needs.pack.outputs.tag }}
+        run: npm publish librechat-chat-*-"$TAG".*.tgz --access public --tag "$TAG" --provenance

@@ -15,6 +15,7 @@ import {
 import { buildToolClassification, aliasMCPToolOptions } from '~/tools/classification';
 import { MAX_TOOL_OPTION_ENTRIES, MAX_TOOL_OPTION_KEY_BYTES } from '../options';
 import { loadToolDefinitions } from '~/tools/definitions';
+import { registerMCPSignInTools } from '~/mcp/signin';
 import { normalizeAgentToolKeys } from '~/mcp/utils';
 import { formatMCPServerTools } from '~/mcp/tools';
 import { agentUpdateSchema } from '../validation';
@@ -59,6 +60,41 @@ describe('canAgentGraphPause', () => {
         agents: [agent],
       }),
     ).toBe(true);
+  });
+
+  describe('with an MCP sign-in tool', () => {
+    const agent = (attended: boolean) => ({
+      tools: [],
+      ...registerMCPSignInTools({
+        signIns: [
+          {
+            serverName: 'Notes',
+            ...(attended && {
+              attended: {
+                signIn: async () => 'signed_in' as const,
+                reload: async () => ({ toolDefinitions: [], toolRegistry: new Map() }),
+              },
+            }),
+          },
+        ],
+        toolDefinitions: [],
+        toolRegistry: undefined,
+        selected: ['write_mcp_Notes'],
+      }),
+    });
+
+    test.each([
+      ['a tool the sign-in can bring is reviewed', ['write_mcp_Notes'], true, true],
+      ['nobody can sign in', ['*'], false, false],
+      ['only the sign-in tool matches', ['sign_in_mcp_Notes'], true, false],
+    ])('answers when %s', (_label, ask, attended, expected) => {
+      expect(
+        canAgentGraphPause({
+          policy: { enabled: true, mode: 'bypass', ask },
+          agents: [agent(attended)],
+        }),
+      ).toBe(expected);
+    });
   });
 
   test('fails closed for an unresolved lazy tool surface that could pause', () => {

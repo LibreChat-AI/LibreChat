@@ -1,5 +1,5 @@
 import { InfoHoverCard } from '@librechat/client';
-import { Info, Hash, Link2, MessageSquare } from 'lucide-react';
+import { Hash, Link2, MessageSquare } from 'lucide-react';
 import { useLocalize } from '~/hooks';
 
 interface ChannelUsageProps {
@@ -25,11 +25,7 @@ export default function ChannelUsage({ name, perUser, isAdmin = false }: Channel
         <h4 className="text-sm font-medium">
           {localize('com_ui_channels_usage_title', { 0: name })}
         </h4>
-        {isAdmin && (
-          <InfoHoverCard text={localize('com_ui_channels_gateway_admin_note')}>
-            <Info className="text-text-tertiary size-3.5" aria-hidden="true" />
-          </InfoHoverCard>
-        )}
+        {isAdmin && <InfoHoverCard text={localize('com_ui_channels_gateway_admin_note')} />}
       </div>
       <ul className="text-text-secondary space-y-1.5 text-sm">
         {items.map(({ icon: Icon, text }) => (

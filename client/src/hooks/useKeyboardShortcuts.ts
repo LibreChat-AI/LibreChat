@@ -1,11 +1,16 @@
 import { useCallback, useEffect, useMemo } from 'react';
-import { useSetAtom } from 'jotai';
 import copy from 'copy-to-clipboard';
+import { useAtomValue, useSetAtom } from 'jotai';
 import { useToastContext } from '@librechat/client';
 import { useMatch, useNavigate } from 'react-router-dom';
 import { useRecoilState, useRecoilValue, useSetRecoilState } from 'recoil';
 import { reachRow, useIsSubmitting, finishProgressiveRowMounts } from '@librechat/chat/react';
-import { PermissionTypes, Permissions, isForcedTemporaryRetention } from 'librechat-data-provider';
+import {
+  PermissionTypes,
+  Permissions,
+  SettingsTabValues,
+  isForcedTemporaryRetention,
+} from 'librechat-data-provider';
 import {
   bindingDisplayString,
   bindingFromEvent,
@@ -19,10 +24,14 @@ import type { ShortcutBinding } from '@librechat/chat';
 import type { ShortcutOverride } from '~/store/misc';
 import useOpenConversationId from '~/hooks/Conversations/useOpenConversationId';
 import { useArchiveConvoMutation, useGetStartupConfig } from '~/data-provider';
+import { runPlaygroundAction } from '~/components/Chat/Playground/state';
+import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import { mainTextareaId, NotificationSeverity } from '~/common';
+import { openSettingsAtom } from '~/components/Nav/Settings';
 import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
 import { showFilesDialogAtom } from '~/store/filesDialog';
 import useNewChat from '~/hooks/Conversations/useNewChat';
+import { prepareTextCopy } from '~/utils/clipboard';
 import { useHasAccess, useLocalize } from '~/hooks';
 import store from '~/store';
 
@@ -221,14 +230,6 @@ export const shortcutDefinitions = {
     displayOther: 'Ctrl+Shift+V',
     ariaMac: 'Meta+Shift+V',
     ariaOther: 'Control+Shift+V',
-  },
-  openAssistants: {
-    labelKey: 'com_shortcut_open_assistants',
-    groupKey: 'com_shortcut_group_panels',
-    displayMac: '',
-    displayOther: '',
-    ariaMac: '',
-    ariaOther: '',
   },
   openAgents: {
     labelKey: 'com_shortcut_open_agents',
@@ -520,6 +521,15 @@ export function useShortcutActions(): ShortcutAction[] {
   const { setSidebarOpen, toggleSidebar } = useSidebarToggle();
   const setShowShortcutsDialog = useSetRecoilState(store.showShortcutsDialog);
   const setShowFilesDialog = useSetAtom(showFilesDialogAtom);
+  const openSettingsTab = useSetAtom(openSettingsAtom);
+  const canUseMemories = useHasAccess({
+    permissionType: PermissionTypes.MEMORIES,
+    permission: Permissions.USE,
+  });
+  const canReadMemories = useHasAccess({
+    permissionType: PermissionTypes.MEMORIES,
+    permission: Permissions.READ,
+  });
   const setIsTemporary = useSetRecoilState(store.isTemporary);
   const setDeleteTarget = useSetRecoilState(store.keyboardDeleteTarget);
   const hasAccessToTemporaryChat = useHasAccess({
@@ -530,6 +540,7 @@ export function useShortcutActions(): ShortcutAction[] {
   const isRetentionEnforced = isForcedTemporaryRetention(startupConfig?.interface?.retentionMode);
 
   const archiveMutation = useArchiveConvoMutation();
+  const run = useSetAtom(runPlaygroundAction);
   /** The archive outlives the key press: the chat it replaces is the one open when it lands. */
   const getOpenConversationId = useOpenConversationId();
 
@@ -538,10 +549,16 @@ export function useShortcutActions(): ShortcutAction[] {
     return true;
   }, [setShowShortcutsDialog]);
 
+  const leaveGuard = useAtomValue(leaveGuardAtom);
   const handleNewChat = useCallback(() => {
+    /* An editor with unsaved edits asks first; a new chat would drop them. */
+    if (leaveGuard) {
+      leaveGuard(startNewChat);
+      return true;
+    }
     startNewChat();
     return true;
-  }, [startNewChat]);
+  }, [leaveGuard, startNewChat]);
 
   const handleFocusChatInput = useCallback(() => {
     const textarea = document.getElementById(mainTextareaId) as HTMLTextAreaElement | null;
@@ -612,21 +629,26 @@ export function useShortcutActions(): ShortcutAction[] {
   }, []);
 
   const handleCopyLastCode = useCallback(() => {
-    const copyLast = () => {
+    const readLast = () => {
       const blocks = document.querySelectorAll('.agent-turn pre code');
-      const text = blocks[blocks.length - 1]?.textContent?.trim() ?? '';
-      return text !== '' && copy(text, { format: 'text/plain' });
+      return blocks[blocks.length - 1]?.textContent?.trim() ?? '';
     };
-    /**
-     * A long thread mounts in steps, and the last block has to be looked for among all of its
-     * rows. One that opened at its start (auto-scroll off) still has its latest rows to come,
-     * so they come in first. One that opened at its end has them already: a block among the
-     * rows in is the last one, and only with none there is the rest of the thread brought in.
-     * Either way it happens within this key press, so the shortcut claims the press only for a
-     * real copy and makes it while the browser still allows one.
-     */
-    finishProgressiveRowMounts('later');
-    return copyLast() || (finishProgressiveRowMounts() && copyLast());
+    let finish: ReturnType<typeof prepareTextCopy>;
+    let text = '';
+    const beforeMount = () => {
+      finish ??= prepareTextCopy();
+    };
+    try {
+      // If the thread opened at its start, its latest rows may not be mounted yet.
+      finishProgressiveRowMounts('later', beforeMount);
+      text = readLast();
+      if (!text && finishProgressiveRowMounts('all', beforeMount)) {
+        text = readLast();
+      }
+      return text !== '' && (finish != null || copy(text, { format: 'text/plain' }));
+    } finally {
+      finish?.(text);
+    }
   }, []);
 
   const handleStopGenerating = useCallback(() => {
@@ -692,20 +714,20 @@ export function useShortcutActions(): ShortcutAction[] {
   const handleScrollToTop = useCallback(() => {
     const container = getMainScrollContainer();
     if (container) {
-      container.scrollTo({ top: 0, behavior: 'smooth' });
+      container.scrollTo({ top: 0, behavior: 'auto' });
       return true;
     }
-    window.scrollTo({ top: 0, behavior: 'smooth' });
+    window.scrollTo({ top: 0, behavior: 'auto' });
     return true;
   }, []);
 
   const handleScrollToBottom = useCallback(() => {
     const container = getMainScrollContainer();
     if (container) {
-      container.scrollTo({ top: container.scrollHeight, behavior: 'smooth' });
+      container.scrollTo({ top: container.scrollHeight, behavior: 'auto' });
       return true;
     }
-    window.scrollTo({ top: document.body.scrollHeight, behavior: 'smooth' });
+    window.scrollTo({ top: document.body.scrollHeight, behavior: 'auto' });
     return true;
   }, []);
 
@@ -788,27 +810,32 @@ export function useShortcutActions(): ShortcutAction[] {
     if (archiveMutation.isLoading) {
       return false;
     }
-    archiveMutation.mutate(
-      { conversationId: convoId, isArchived: true },
-      {
-        onSuccess: () => {
-          if (getOpenConversationId() !== convoId) {
-            return;
-          }
-          newConversation();
-          navigate('/c/new', { replace: true });
-        },
-        onError: () => {
-          showToast({
-            message: localize('com_ui_archive_error'),
-            severity: NotificationSeverity.ERROR,
-            showIcon: true,
-          });
-        },
-      },
+    run(
+      () =>
+        archiveMutation.mutate(
+          { conversationId: convoId, isArchived: true },
+          {
+            onSuccess: () => {
+              if (getOpenConversationId() !== convoId) {
+                return;
+              }
+              newConversation();
+              navigate('/c/new', { replace: true });
+            },
+            onError: () => {
+              showToast({
+                message: localize('com_ui_archive_error'),
+                severity: NotificationSeverity.ERROR,
+                showIcon: true,
+              });
+            },
+          },
+        ),
+      convoId,
     );
     return true;
   }, [
+    run,
     localize,
     showToast,
     routeConvoId,
@@ -886,10 +913,15 @@ export function useShortcutActions(): ShortcutAction[] {
     [sidebarExpanded, setSidebarOpen],
   );
 
-  const handleOpenAssistants = useCallback(() => handleOpenPanel('assistants'), [handleOpenPanel]);
   const handleOpenAgents = useCallback(() => handleOpenPanel('agents'), [handleOpenPanel]);
   const handleOpenPrompts = useCallback(() => handleOpenPanel('prompts'), [handleOpenPanel]);
-  const handleOpenMemories = useCallback(() => handleOpenPanel('memories'), [handleOpenPanel]);
+  const handleOpenMemories = useCallback(() => {
+    if (!canUseMemories || !canReadMemories) {
+      return false;
+    }
+    openSettingsTab({ tab: SettingsTabValues.MEMORIES });
+    return true;
+  }, [canUseMemories, canReadMemories, openSettingsTab]);
   const handleOpenParameters = useCallback(() => handleOpenPanel('parameters'), [handleOpenPanel]);
   /* The file manager moved out of the side panel and into a dialog, so there is
      no `nav-panel-files` button left for `handleOpenPanel` to find. */
@@ -925,7 +957,6 @@ export function useShortcutActions(): ShortcutAction[] {
       bookmarkConversation: handleBookmarkConversation,
       continueResponse: handleContinueResponse,
       readAloudLastResponse: handleReadAloudLastResponse,
-      openAssistants: handleOpenAssistants,
       openAgents: handleOpenAgents,
       openPrompts: handleOpenPrompts,
       openMemories: handleOpenMemories,
@@ -958,7 +989,6 @@ export function useShortcutActions(): ShortcutAction[] {
       handleBookmarkConversation,
       handleContinueResponse,
       handleReadAloudLastResponse,
-      handleOpenAssistants,
       handleOpenAgents,
       handleOpenPrompts,
       handleOpenMemories,

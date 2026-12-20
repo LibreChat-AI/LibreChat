@@ -1,7 +1,8 @@
 import { memo, useEffect, useRef, useState } from 'react';
 import * as Ariakit from '@ariakit/react';
-import { Button, IconButton, TooltipAnchor } from '@librechat/client';
-import { ListTodo, Maximize2, Minimize2, Square, X } from 'lucide-react';
+import { Maximize2, Minimize2 } from 'lucide';
+import { ListTodo, Square, X } from 'lucide-react';
+import { Button, MorphIcon, IconButton, TooltipAnchor } from '@librechat/client';
 import {
   useOpenSubagentPanel,
   durableSubagentSelection,
@@ -126,7 +127,7 @@ function BackgroundTasksButton({
             store={popover}
             aria-label={triggerLabel}
             data-testid="header-background-tasks-button"
-            className="border-border-light bg-presentation text-text-primary hover:bg-surface-active-alt aria-expanded:bg-surface-active-alt rounded-theme-control relative inline-flex size-9 flex-shrink-0 items-center justify-center border transition-all ease-in-out"
+            className="border-border-light bg-presentation text-text-primary hover:bg-surface-active-alt aria-expanded:bg-surface-active-alt rounded-theme-control relative inline-flex size-9 flex-shrink-0 items-center justify-center border transition-colors ease-out"
           >
             <ListTodo className="icon-md" aria-hidden="true" />
             {(activeCount > 0 || awaitingCount > 0 || failedCount > 0 || incomplete) && (
@@ -153,7 +154,7 @@ function BackgroundTasksButton({
         autoFocusOnHide={() => finalFocusRef.current != null}
         aria-label={title}
         className={cn(
-          'animate-composer-popover border-border-medium bg-surface-secondary text-text-primary rounded-theme-menu-panel animate-composer-popover-resize z-[200] flex max-w-[calc(100vw-2rem)] flex-col border shadow-lg focus:outline-none motion-reduce:transition-none',
+          'animate-composer-popover border-border-medium bg-surface-secondary text-text-primary rounded-theme-menu-panel z-[200] flex max-w-[calc(100vw-2rem)] flex-col border shadow-lg focus:outline-none motion-reduce:transition-none',
           wide
             ? 'max-h-[calc(100dvh-5rem)] w-[min(56rem,calc(100vw-2rem))]'
             : 'max-h-[min(36rem,calc(100dvh-5rem))] w-80',
@@ -172,11 +173,7 @@ function BackgroundTasksButton({
             onClick={() => setWide((value) => !value)}
             className="max-sm:hidden"
           >
-            {wide ? (
-              <Minimize2 className="size-4" aria-hidden="true" />
-            ) : (
-              <Maximize2 className="size-4" aria-hidden="true" />
-            )}
+            <MorphIcon icon={wide ? Minimize2 : Maximize2} className="size-4" />
           </Button>
           <Ariakit.PopoverDismiss aria-label={localize('com_ui_close')} className={iconButtonClass}>
             <X className="size-4" aria-hidden="true" />

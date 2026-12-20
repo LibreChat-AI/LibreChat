@@ -168,7 +168,6 @@ jest.mock('~/utils', () => ({
 jest.mock('librechat-data-provider', () => ({
   ...jest.requireActual('librechat-data-provider'),
   dataService: { getFileDownload: (...args: unknown[]) => mockFileDownload(...args) },
-  isAssistantsEndpoint: () => false,
 }));
 
 import usePastedTextEdit from '../usePastedTextEdit';

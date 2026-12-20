@@ -190,7 +190,7 @@ describe('createMCPOAuthDeferral', () => {
   };
   const ownCatalog = declaredCatalog;
 
-  const create = () => {
+  const create = (canSignInOnCall = false) => {
     const pendingOAuthServers = new Set(['sheets']);
     const pendingOAuthStarts = new Map<string, unknown>([['sheets', { authURL: 'x' }]]);
     const rememberAvailableTools = jest.fn();
@@ -201,6 +201,7 @@ describe('createMCPOAuthDeferral', () => {
       knownServerNames: ['sheets'],
       pendingOAuthServers,
       pendingOAuthStarts,
+      canSignInOnCall,
       rememberAvailableTools,
     });
     return { tracker, pendingOAuthServers, pendingOAuthStarts, rememberAvailableTools };
@@ -223,6 +224,28 @@ describe('createMCPOAuthDeferral', () => {
     expect(tracker.deferSignIn('sheets', onStart)).toBeNull();
     expect(pendingOAuthServers.has('sheets')).toBe(true);
     expect(rememberAvailableTools).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['declares no catalog', undefined],
+    ['declares a catalog that misses a selected tool', [{ name: 'read' }]],
+  ])('leaves an on_use server that %s to the sign-in tool', (_label, oauthToolCatalog) => {
+    const { tracker, pendingOAuthServers, pendingOAuthStarts } = create(true);
+
+    expect(tracker.deferSignIn('sheets', { ...onUseConfig, oauthToolCatalog })).toBeNull();
+    expect([...tracker.signInOnCall]).toEqual(['sheets']);
+    expect(pendingOAuthServers.has('sheets')).toBe(false);
+    expect(pendingOAuthStarts.has('sheets')).toBe(false);
+    expect(tracker.hasSignInDecision('sheets')).toBe(true);
+  });
+
+  it('keeps the turn-start prompt beside the sign-in tool unless the server opts out of it', () => {
+    const { tracker, pendingOAuthServers } = create(true);
+    const onStart = { ...onUseConfig, oauthPrompt: undefined, oauthToolCatalog: undefined };
+
+    expect(tracker.deferSignIn('sheets', onStart)).toBeNull();
+    expect(tracker.signInOnCall.size).toBe(0);
+    expect(pendingOAuthServers.has('sheets')).toBe(true);
   });
 
   it('keeps the turn-start prompt when the declared catalog misses a selected tool', () => {
@@ -304,5 +327,28 @@ describe('createMCPOAuthDeferral', () => {
 
     await tracker.promptUnlessDeferred('sheets', onUseConfig, ownCatalog, jest.fn());
     expect(tracker.hasSignInDecision('sheets')).toBe(true);
+  });
+
+  it('filters oauthToolCatalog with toolFilter before offering deferred tools', () => {
+    const { tracker, rememberAvailableTools } = create();
+    const filteredConfig = {
+      ...onUseConfig,
+      toolFilter: { exclude: ['write'] },
+    };
+
+    expect(tracker.deferSignIn('sheets', filteredConfig)).toBeNull();
+    expect(rememberAvailableTools).not.toHaveBeenCalled();
+
+    const readOnlyTracker = createMCPOAuthDeferral({
+      tools: [key('read', 'sheets')],
+      toolOptions: { [key('read', 'sheets')]: { defer_loading: true } },
+      deferredToolsEnabled: true,
+      knownServerNames: ['sheets'],
+      pendingOAuthServers: new Set(['sheets']),
+      pendingOAuthStarts: new Map<string, unknown>([['sheets', { authURL: 'x' }]]),
+      rememberAvailableTools: jest.fn(),
+    });
+    const catalog = readOnlyTracker.deferSignIn('sheets', filteredConfig);
+    expect(Object.keys(catalog ?? {})).toEqual([key('read', 'sheets')]);
   });
 });

@@ -10,6 +10,7 @@ export interface FlowState<T = unknown> {
   status: FlowStatus;
   metadata: FlowMetadata;
   createdAt: number;
+  callbackClaimed?: boolean;
   result?: T;
   error?: string;
   /** Additive wire field; older flow records retain the default Error name. */

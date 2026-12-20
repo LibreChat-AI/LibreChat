@@ -1,25 +1,33 @@
 /* AnimatedTabs.css */
 .animated-tab-panel {
   transition-property: opacity, translate;
-  transition-timing-function: cubic-bezier(0.4, 0, 0.2, 1);
-  transition-duration: 300ms;
-  animation-duration: 300ms;
+  transition-timing-function: cubic-bezier(0.23, 1, 0.32, 1);
+  transition-duration: 200ms;
+  animation-duration: 200ms;
 }
 
-/* Sliding underline animation for tabs */
+/* Sliding underline indicator for tabs (compositor-only transform on leaf element) */
 .animated-tab-list {
   position: relative;
 }
 
-.animated-tab-list::after {
-  content: '';
+.animated-tab-list > [data-tab-indicator] {
   position: absolute;
   bottom: 0;
+  left: 0;
+  width: 1px;
   height: 2px;
-  background-color: currentColor; /* Inherit color from active tab */
-  transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
-  left: var(--tab-left, 0);
-  width: var(--tab-width, 0);
+  background-color: currentColor;
+  pointer-events: none;
+  transform-origin: 0 0;
+  opacity: 0;
+  transition: none;
+}
+
+.animated-tab-list > [data-tab-indicator][data-ready='true'] {
+  transition-property: transform;
+  transition-duration: 200ms;
+  transition-timing-function: cubic-bezier(0.23, 1, 0.32, 1);
 }
 
 .animated-tab {
@@ -36,7 +44,9 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .animated-tab-panel {
+  .animated-tab-panel,
+  .animated-tab-list > [data-tab-indicator],
+  .animated-tab-list > [data-tab-indicator][data-ready='true'] {
     transition: none;
   }
 }

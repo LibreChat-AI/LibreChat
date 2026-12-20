@@ -165,10 +165,10 @@ interface CatalogContentProps {
   searchLabel: string;
   search: string;
   onSearchChange: (value: string) => void;
-  filterLabel: string;
-  viewOptions: Array<{ value: string; label: string }>;
-  view: string;
-  onViewChange: (value: string) => void;
+  filterLabel?: string;
+  viewOptions?: Array<{ value: string; label: string }>;
+  view?: string;
+  onViewChange?: (value: string) => void;
   children: React.ReactNode;
 }
 
@@ -187,6 +187,8 @@ export function CatalogContent({
   children,
 }: CatalogContentProps) {
   const viewLabelId = useId();
+  const hasViewFilter =
+    viewOptions != null && viewOptions.length > 1 && view != null && onViewChange != null;
   return (
     <OGDialogContent className="flex h-[80vh] max-h-[720px] w-11/12 max-w-[960px] flex-col overflow-hidden">
       <div className="flex h-full min-h-0 min-w-0 flex-col gap-3">
@@ -209,16 +211,20 @@ export function CatalogContent({
                 onChange={(event) => onSearchChange(event.target.value)}
               />
             </div>
-            <Label id={viewLabelId} className="sr-only">
-              {filterLabel}
-            </Label>
-            <Radio
-              wrap
-              options={viewOptions}
-              value={view}
-              onChange={onViewChange}
-              aria-labelledby={viewLabelId}
-            />
+            {hasViewFilter && (
+              <>
+                <Label id={viewLabelId} className="sr-only">
+                  {filterLabel}
+                </Label>
+                <Radio
+                  wrap
+                  options={viewOptions}
+                  value={view}
+                  onChange={onViewChange}
+                  aria-labelledby={viewLabelId}
+                />
+              </>
+            )}
           </div>
           {children}
         </div>
@@ -229,6 +235,7 @@ export function CatalogContent({
 
 interface CatalogProps {
   section: CatalogSection | null;
+  initialSearch?: string;
   retrySkills?: () => void;
   onClose: () => void;
   entries: PaletteEntry[];
@@ -245,6 +252,7 @@ interface CatalogProps {
  */
 export default function Catalog({
   section,
+  initialSearch = '',
   onClose,
   retrySkills,
   entries,
@@ -252,14 +260,14 @@ export default function Catalog({
   returnFocusRef,
 }: CatalogProps) {
   const localize = useLocalize();
-  const [search, setSearch] = useState('');
+  const [search, setSearch] = useState(section === 'files' ? initialSearch : '');
   const [view, setView] = useState<View>('marketplace');
   const [fileView, setFileView] = useState<FileView>('all');
   const [shown, setShown] = useState(section);
   if (section !== shown) {
     setShown(section);
     if (section != null) {
-      setSearch('');
+      setSearch(section === 'files' ? initialSearch : '');
       setView('marketplace');
       setFileView('all');
     }

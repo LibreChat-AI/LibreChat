@@ -1,16 +1,58 @@
 import React from 'react';
+import { MemoryRouter } from 'react-router-dom';
 import userEvent from '@testing-library/user-event';
-import { dataService } from 'librechat-data-provider';
+import { createStore, Provider as JotaiProvider } from 'jotai';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
-import { render, screen, waitFor, within } from '@testing-library/react';
-import type { ConnectionChoice, Subscription, RunGrantView } from 'librechat-data-provider';
-import { changes, filtersFrom } from '../EventDialog';
-import Events from '../Events';
+import { dataService, SUBSCRIPTION_SHAPES } from 'librechat-data-provider';
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
+import type {
+  ConnectionChoice,
+  RunGrantView,
+  Subscription,
+  SubscriptionRun,
+} from 'librechat-data-provider';
+import {
+  afterFrom,
+  changes,
+  filtersFrom,
+  groupFrom,
+  offeredRules,
+  seconds,
+  windowFrom,
+} from '~/components/Automations/eventForm';
+import EventPanelEditor from '~/components/Automations/EventPanelEditor';
+import { runLabels } from '../labels';
+
+jest.mock('~/Providers', () => ({
+  useLiveAnnouncer: () => ({
+    announcePolite: jest.fn(),
+    announceAssertive: jest.fn(),
+  }),
+}));
 
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string, values?: Record<string, string>) =>
     values ? `${key}:${Object.values(values).join(',')}` : key,
+  useAuthContext: () => ({ isAuthenticated: true }),
+  useClockFormat: () => true,
+  useHasAccess: () => true,
 }));
+
+jest.mock('~/hooks/Roles/useProjectsAccess', () => ({
+  __esModule: true,
+  default: () => ({ loaded: true, canUse: true, canCreate: true }),
+}));
+
+jest.mock('~/hooks/Agents/useAgentsMap', () => ({
+  __esModule: true,
+  default: () => ({ 'agent-1': { name: 'PR Reviewer' } }),
+}));
+
+jest.mock('~/data-provider', () => ({
+  ...jest.requireActual('~/data-provider'),
+  useGetStartupConfig: () => ({ data: { agentEventsEnabled: true } }),
+}));
+
 jest.mock('librechat-data-provider', () => ({
   ...jest.requireActual('librechat-data-provider'),
   dataService: {
@@ -21,6 +63,9 @@ jest.mock('librechat-data-provider', () => ({
     updateAgentEventSubscription: jest.fn(),
     deleteAgentEventSubscription: jest.fn(),
     getAgentEventSubscriptionGrant: jest.fn(),
+    getAgentEventSubscriptionRuns: jest.fn(),
+    listProjects: jest.fn(),
+    getProjectById: jest.fn(),
   },
 }));
 
@@ -44,29 +89,74 @@ const subscription: Subscription = {
   actors: 'write',
   bots: false,
   enabled: true,
+  watch: false,
   revision: 3,
 };
 
 const grant = (state: RunGrantView['state']) => ({ state }) as RunGrantView;
 
-function renderEvents(agentId = 'agent-1', canCreate = true, onAgentSave = jest.fn()) {
-  const client = new QueryClient({
+const newClient = () =>
+  new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
     logger: { log: () => {}, warn: () => {}, error: () => {} },
   });
-  return render(
-    <QueryClientProvider client={client}>
-      {/* The builder's own form is around the section, as in the agent panel. */}
-      <form
-        onSubmit={(event) => {
-          event.preventDefault();
-          onAgentSave();
-        }}
-      >
-        <Events agentId={agentId || undefined} canCreate={canCreate} />
-      </form>
-    </QueryClientProvider>,
+
+function renderEditor({
+  stored,
+  connections = [connection],
+  decided,
+  placeholders = false,
+  initialProvider,
+}: {
+  stored?: Subscription;
+  connections?: ConnectionChoice[];
+  decided?: Subscription['actors'][];
+  placeholders?: boolean;
+  initialProvider?: ConnectionChoice['provider'];
+} = {}) {
+  const client = newClient();
+  const store = createStore();
+  render(
+    <JotaiProvider store={store}>
+      <MemoryRouter>
+        <QueryClientProvider client={client}>
+          <EventPanelEditor
+            subscription={stored}
+            initialProvider={stored ? undefined : (initialProvider ?? connections[0]?.provider)}
+            agentId="agent-1"
+            connections={connections}
+            decided={decided}
+            placeholders={placeholders}
+            onBack={jest.fn()}
+            onDeleted={jest.fn()}
+          />
+        </QueryClientProvider>
+      </MemoryRouter>
+    </JotaiProvider>,
   );
+  return screen.getByTestId('automations-event-panel-editor');
+}
+
+async function openConditions(editor: HTMLElement) {
+  const toggle = within(editor).getByRole('button', { name: /com_ui_events_conditions/ });
+  if (toggle.getAttribute('aria-expanded') !== 'true') {
+    await userEvent.click(toggle);
+  }
+}
+
+async function openDelivery(editor: HTMLElement) {
+  const toggle = within(editor).getByRole('button', {
+    name: /com_ui_automations_delivery_options/,
+  });
+  if (toggle.getAttribute('aria-expanded') !== 'true') {
+    await userEvent.click(toggle);
+  }
+}
+
+async function pickEvent(label: string) {
+  await userEvent.click(screen.getByRole('combobox', { name: 'com_ui_events_listen' }));
+  await userEvent.click(await screen.findByRole('option', { name: label }));
+  await userEvent.keyboard('{Escape}');
 }
 
 beforeEach(() => {
@@ -74,136 +164,32 @@ beforeEach(() => {
   service.getAgentEventConnections.mockResolvedValue({ connections: [connection] });
   service.getAgentEventSubscriptions.mockResolvedValue({ subscriptions: [subscription] });
   service.getAgentEventSubscriptionGrant.mockResolvedValue(grant('active'));
+  service.getAgentEventSubscriptionRuns.mockResolvedValue({ runs: [] });
 });
 
-describe('Events', () => {
-  it('asks for the agent to be saved first, and reads nothing until it is', () => {
-    renderEvents('');
-    expect(screen.getByText('com_ui_events_save_first')).toBeInTheDocument();
-    expect(service.getAgentEventSubscriptions).not.toHaveBeenCalled();
-    expect(screen.getByRole('button', { name: 'com_ui_events_add' })).toBeDisabled();
-  });
+const ran = (overrides: Partial<SubscriptionRun> = {}): SubscriptionRun => ({
+  key: 'trigger_delivery_1',
+  status: 'success',
+  firedAt: '2026-11-29T08:00:00.000Z',
+  ...overrides,
+});
 
-  it('shows that it is loading', () => {
-    service.getAgentEventSubscriptions.mockReturnValue(new Promise(() => undefined));
-    renderEvents();
-    expect(screen.getByRole('status')).toHaveTextContent('com_ui_events_loading');
-  });
-
-  it('tells an owner with no connection what an operator has to do, with no add button', async () => {
-    service.getAgentEventConnections.mockResolvedValue({ connections: [] });
-    service.getAgentEventSubscriptions.mockResolvedValue({ subscriptions: [] });
-    renderEvents();
-    expect(await screen.findByText('com_ui_events_no_connection')).toBeInTheDocument();
-    expect(screen.queryByRole('button', { name: 'com_ui_events_add' })).not.toBeInTheDocument();
-    expect(screen.queryByText('com_ui_events_empty')).not.toBeInTheDocument();
-  });
-
-  it('says when the agent has no subscription yet', async () => {
-    service.getAgentEventSubscriptions.mockResolvedValue({ subscriptions: [] });
-    renderEvents();
-    expect(await screen.findByText('com_ui_events_empty')).toBeInTheDocument();
-    expect(screen.getByRole('button', { name: 'com_ui_events_add' })).toBeEnabled();
-  });
-
-  it('shows a failed read with a retry that reads again', async () => {
-    service.getAgentEventSubscriptions.mockRejectedValueOnce(new Error('down'));
-    renderEvents();
-    expect(await screen.findByText('com_ui_events_list_error')).toBeInTheDocument();
-    await userEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
-    expect(await screen.findByTestId('event-card')).toBeInTheDocument();
-    expect(service.getAgentEventSubscriptions).toHaveBeenCalledTimes(2);
-  });
-
-  it('lists a subscription by its events and connection', async () => {
-    renderEvents();
-    const card = await screen.findByTestId('event-card');
-    expect(within(card).getByText('com_ui_events_type_review')).toBeInTheDocument();
-    expect(within(card).getByText('acme')).toBeInTheDocument();
-    expect(within(card).queryByText('com_ui_events_needs_regrant')).not.toBeInTheDocument();
-  });
-
-  it.each([
-    ['missing', 'com_ui_events_needs_grant'],
-    ['changed', 'com_ui_events_needs_regrant'],
-    ['expired', 'com_ui_events_grant_expired'],
-  ] as const)('marks a %s grant on the card', async (state, label) => {
-    service.getAgentEventSubscriptionGrant.mockResolvedValue(grant(state));
-    renderEvents();
-    expect(await screen.findByText(label)).toBeInTheDocument();
-  });
-
-  it('says why the server turned a subscription off, and nothing for one it did not', async () => {
-    service.getAgentEventSubscriptions.mockResolvedValue({
-      subscriptions: [
-        {
-          ...subscription,
-          enabled: false,
-          suspended: { reason: 'failures', at: '2026-11-24T10:00:00.000Z', failures: 5 },
-        },
-      ],
-    });
-    renderEvents();
-    const card = await screen.findByTestId('event-card');
-    expect(within(card).getByText('com_ui_events_suspended_failures:5')).toBeInTheDocument();
-  });
-
-  it('turns a subscription off from its switch, fenced on the revision it shows', async () => {
-    service.updateAgentEventSubscription.mockResolvedValue({ ...subscription, enabled: false });
-    renderEvents();
-    const toggle = await screen.findByRole('switch', {
-      name: 'com_ui_events_enabled: com_ui_events_type_review',
-    });
-    await userEvent.click(toggle);
-    await waitFor(() =>
-      expect(service.updateAgentEventSubscription).toHaveBeenCalledWith('sub_1', {
-        enabled: false,
-        expectedRevision: 3,
-      }),
-    );
-  });
-
-  it("shows the server's code as words, never its text", async () => {
-    service.updateAgentEventSubscription.mockRejectedValue(
-      Object.assign(new Error('raw server text'), {
-        isAxiosError: true,
-        response: { data: { code: 'subscription_conflict' } },
-      }),
-    );
-    renderEvents();
-    await userEvent.click(await screen.findByRole('switch'));
-    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_events_error_conflict');
-    expect(screen.queryByText('raw server text')).not.toBeInTheDocument();
-  });
-
-  it('offers no write to a role that may only use subscriptions', async () => {
-    renderEvents('agent-1', false);
-    const card = await screen.findByTestId('event-card');
-    expect(screen.queryByRole('button', { name: 'com_ui_events_add' })).not.toBeInTheDocument();
-    expect(within(card).getByRole('switch')).toBeDisabled();
-    await userEvent.click(within(card).getByRole('button', { name: /com_ui_events_options/ }));
-    expect(await screen.findByRole('menuitem', { name: 'com_ui_delete' })).toBeInTheDocument();
-    expect(screen.queryByRole('menuitem', { name: 'com_ui_edit' })).not.toBeInTheDocument();
-  });
-
-  it('creates a subscription from the dialog with what the owner chose', async () => {
-    service.getAgentEventSubscriptions.mockResolvedValue({ subscriptions: [] });
+describe('event subscription editor invariants', () => {
+  it('creates a subscription with chosen event, prompt, and branch filters', async () => {
     service.createAgentEventSubscription.mockResolvedValue(subscription);
-    const onAgentSave = jest.fn();
-    renderEvents('agent-1', true, onAgentSave);
-    await userEvent.click(await screen.findByRole('button', { name: 'com_ui_events_add' }));
-    const dialog = await screen.findByRole('dialog');
-    const save = within(dialog).getByRole('button', { name: 'com_ui_save' });
+    const editor = renderEditor();
+    const save = within(editor).getByRole('button', { name: 'com_ui_create' });
     expect(save).toBeDisabled();
-    await userEvent.click(
-      within(dialog).getByRole('checkbox', { name: 'com_ui_events_type_checks' }),
-    );
-    await userEvent.type(within(dialog).getByLabelText('com_ui_events_prompt'), 'Fix the build.');
+
+    await pickEvent('com_ui_events_type_checks');
+    await userEvent.type(within(editor).getByLabelText('com_ui_events_prompt'), 'Fix the build.');
+    await openConditions(editor);
     await userEvent.type(
-      within(dialog).getByLabelText('com_ui_events_filter_branches'),
+      within(editor).getByLabelText('com_ui_events_filter_branches'),
       'main, release ',
     );
     await userEvent.click(save);
+
     await waitFor(() =>
       expect(service.createAgentEventSubscription).toHaveBeenCalledWith({
         connection: 'conn_1',
@@ -213,49 +199,322 @@ describe('Events', () => {
         actors: 'write',
         bots: false,
         filters: { branches: ['main', 'release'] },
+        watch: false,
       }),
     );
-    // Saving the subscription is not saving the agent around it.
-    expect(onAgentSave).not.toHaveBeenCalled();
+  });
+
+  it("shows the server's error code as words, never raw server text", async () => {
+    service.updateAgentEventSubscription.mockRejectedValue(
+      Object.assign(new Error('raw server text'), {
+        isAxiosError: true,
+        response: { data: { code: 'subscription_conflict' } },
+      }),
+    );
+    const editor = renderEditor({ stored: subscription });
+    await userEvent.click(within(editor).getByRole('switch'));
+    expect(await within(editor).findByRole('alert')).toHaveTextContent(
+      'com_ui_events_error_conflict',
+    );
+    expect(screen.queryByText('raw server text')).not.toBeInTheDocument();
+  });
+
+  it('shows the subscription limit refusal when creating an event', async () => {
+    service.createAgentEventSubscription.mockRejectedValueOnce(
+      Object.assign(new Error('raw server text'), {
+        isAxiosError: true,
+        response: { data: { code: 'subscription_limit' } },
+      }),
+    );
+    const editor = renderEditor();
+    await pickEvent('com_ui_events_type_review');
+    await userEvent.type(within(editor).getByLabelText('com_ui_events_prompt'), 'Read it.');
+    await userEvent.click(within(editor).getByRole('button', { name: 'com_ui_create' }));
+    expect(await within(editor).findByText('com_ui_events_error_limit')).toBeInTheDocument();
+  });
+
+  describe('filing new conversations in projects', () => {
+    const project = {
+      _id: '507f1f77bcf86cd799439011',
+      name: 'Release notes',
+      createdAt: '2026-11-29',
+      updatedAt: '2026-11-29',
+      conversationCount: 0,
+    };
+    const supported: ConnectionChoice = {
+      ...connection,
+      shape: { ...SUBSCRIPTION_SHAPES.github, projectSelection: true },
+    };
+
+    it('does not offer or query projects on an older server', () => {
+      const editor = renderEditor();
+      expect(
+        within(editor).queryByRole('combobox', { name: 'com_ui_project' }),
+      ).not.toBeInTheDocument();
+      expect(service.listProjects).not.toHaveBeenCalled();
+    });
+
+    it('offers the owner’s projects and saves the choice on create', async () => {
+      service.listProjects.mockResolvedValue({ projects: [project], nextCursor: null });
+      service.createAgentEventSubscription.mockResolvedValue(subscription);
+      const editor = renderEditor({ connections: [supported] });
+      await userEvent.click(within(editor).getByRole('combobox', { name: 'com_ui_project' }));
+      await userEvent.click(await screen.findByRole('option', { name: project.name }));
+      await pickEvent('com_ui_events_type_review');
+      await userEvent.type(within(editor).getByLabelText('com_ui_events_prompt'), 'Read it.');
+      await userEvent.click(within(editor).getByRole('button', { name: 'com_ui_create' }));
+      expect(service.createAgentEventSubscription).toHaveBeenCalledWith(
+        expect.objectContaining({ chatProjectId: project._id }),
+      );
+    });
+
+    it('shows a saved but unavailable project and can explicitly clear it', async () => {
+      service.listProjects.mockResolvedValue({ projects: [], nextCursor: null });
+      service.getProjectById.mockRejectedValue(new Error('unavailable'));
+      service.updateAgentEventSubscription.mockResolvedValue(subscription);
+      const editor = renderEditor({
+        stored: { ...subscription, chatProjectId: project._id },
+        connections: [supported],
+      });
+      const picker = within(editor).getByRole('combobox', { name: 'com_ui_project' });
+      await waitFor(() => expect(picker).toHaveTextContent('com_ui_events_project_unavailable'));
+      await userEvent.click(picker);
+      await userEvent.click(
+        await screen.findByRole('option', { name: 'com_ui_schedule_project_none' }),
+      );
+      await userEvent.click(within(editor).getByRole('button', { name: 'com_ui_save' }));
+      expect(service.updateAgentEventSubscription).toHaveBeenCalledWith(subscription.id, {
+        chatProjectId: null,
+        expectedRevision: subscription.revision,
+      });
+    });
+  });
+
+  describe('grouping, window, and reply-back', () => {
+    const shaped: ConnectionChoice = { ...connection, shape: SUBSCRIPTION_SHAPES.github };
+
+    it("groups a new subscription's runs by pull request, and sends what the owner picked", async () => {
+      service.createAgentEventSubscription.mockResolvedValue(subscription);
+      const editor = renderEditor({ connections: [shaped] });
+      await openDelivery(editor);
+      const group = within(editor).getByTestId('event-group');
+      expect(
+        within(group).getByRole('radio', { name: 'com_ui_events_group_item_github' }),
+      ).toHaveAttribute('aria-checked', 'true');
+      await userEvent.click(
+        within(group).getByRole('radio', { name: 'com_ui_events_group_repository_github' }),
+      );
+      await userEvent.click(
+        within(group).getByRole('checkbox', { name: 'com_ui_events_group_only' }),
+      );
+      await pickEvent('com_ui_events_type_review');
+      await userEvent.type(within(editor).getByLabelText('com_ui_events_prompt'), 'Read it.');
+      await userEvent.click(within(editor).getByRole('button', { name: 'com_ui_create' }));
+      await waitFor(() =>
+        expect(service.createAgentEventSubscription).toHaveBeenCalledWith(
+          expect.objectContaining({ group: { by: 'repository', only: true } }),
+        ),
+      );
+    });
+
+    it('disables reply-back on webhook connections and when gathering across a group window', async () => {
+      const webhookEditor = renderEditor({
+        connections: [{ ...connection, provider: 'webhook', shape: SUBSCRIPTION_SHAPES.webhook }],
+        initialProvider: 'webhook',
+      });
+      await openDelivery(webhookEditor);
+      const after = within(webhookEditor).getByTestId('event-after');
+      expect(within(after).getByRole('checkbox', { name: 'com_ui_events_reply' })).toBeDisabled();
+      expect(after).toHaveAccessibleDescription('com_ui_events_reply_unavailable');
+    });
+
+    it('validates gather window decimals and bounds before allowing save', async () => {
+      service.createAgentEventSubscription.mockResolvedValue(subscription);
+      const editor = renderEditor();
+      await pickEvent('com_ui_events_type_review');
+      await userEvent.type(within(editor).getByLabelText('com_ui_events_prompt'), 'Read it.');
+      await openDelivery(editor);
+
+      const wait = within(editor).getByLabelText('com_ui_events_window');
+      const save = within(editor).getByRole('button', { name: 'com_ui_create' });
+      for (const bad of ['3601', '1.0005', 'soon']) {
+        await userEvent.clear(wait);
+        await userEvent.type(wait, bad);
+        expect(wait).toHaveAttribute('aria-invalid', 'true');
+        expect(save).toBeDisabled();
+      }
+      await userEvent.clear(wait);
+      await userEvent.type(wait, '1.5');
+      expect(wait).toHaveAttribute('aria-invalid', 'false');
+      await userEvent.click(save);
+      await waitFor(() =>
+        expect(service.createAgentEventSubscription).toHaveBeenCalledWith(
+          expect.objectContaining({ window: { ms: 1500 } }),
+        ),
+      );
+    });
+  });
+
+  describe('Linear connections and placeholders', () => {
+    const workspace: ConnectionChoice = {
+      id: 'conn_linear',
+      provider: 'linear',
+      account: 'Acme Linear',
+      status: 'active',
+      shape: SUBSCRIPTION_SHAPES.linear,
+    };
+    const linearSub: Subscription = {
+      ...subscription,
+      id: 'sub_linear',
+      connection: 'conn_linear',
+      events: ['linear.issue.create'],
+      actors: 'any',
+      filters: { teams: ['ENG'], states: ['In Review'] },
+    };
+
+    it('renders Linear team and state filters and preserves them across a prompt edit', async () => {
+      service.updateAgentEventSubscription.mockResolvedValue(linearSub);
+      const editor = renderEditor({
+        stored: linearSub,
+        connections: [workspace],
+        decided: ['write', 'any'],
+      });
+      await openConditions(editor);
+      expect(within(editor).getByLabelText('com_ui_events_filter_teams')).toHaveValue('ENG');
+      expect(within(editor).getByLabelText('com_ui_events_filter_states')).toHaveValue('In Review');
+      const prompt = within(editor).getByLabelText('com_ui_events_prompt');
+      await userEvent.clear(prompt);
+      await userEvent.type(prompt, 'Triage it now.');
+      await userEvent.click(within(editor).getByRole('button', { name: 'com_ui_save' }));
+      await waitFor(() =>
+        expect(service.updateAgentEventSubscription).toHaveBeenCalledWith('sub_linear', {
+          prompt: 'Triage it now.',
+          expectedRevision: 3,
+        }),
+      );
+    });
+
+    it('refuses disallowed text placeholders and allows safe ones', async () => {
+      const editor = renderEditor({ placeholders: true });
+      await pickEvent('com_ui_events_type_review');
+      const prompt = within(editor).getByLabelText('com_ui_events_prompt');
+      fireEvent.change(prompt, { target: { value: 'Read {{ title }} and {{body}} on {{repo}}.' } });
+      expect(within(editor).getByTestId('event-fields-refused')).toHaveTextContent(
+        'com_ui_events_fields_refused:{{title}}, {{body}}',
+      );
+      expect(within(editor).getByRole('button', { name: 'com_ui_create' })).toBeDisabled();
+
+      fireEvent.change(prompt, { target: { value: 'Read {{repo}}.' } });
+      expect(within(editor).queryByTestId('event-fields-refused')).not.toBeInTheDocument();
+      expect(within(editor).getByRole('button', { name: 'com_ui_create' })).toBeEnabled();
+    });
+  });
+
+  describe('recent runs display', () => {
+    it('shows the latest run status, refusal reason, reply status, and retry on load error', async () => {
+      service.getAgentEventSubscriptionRuns.mockResolvedValueOnce({
+        runs: [ran({ status: 'refused', reason: 'binding_mismatch', reply: { status: 'sent' } })],
+      });
+      const editor = renderEditor({ stored: subscription });
+      const line = await within(editor).findByTestId('event-last-run');
+      expect(line).toHaveTextContent(runLabels.refused);
+      expect(within(editor).getByTestId('event-last-reply')).toHaveTextContent(
+        'com_ui_events_reply_sent',
+      );
+    });
   });
 });
 
 describe('changes', () => {
-  const fields = {
+  const base = {
     events: subscription.events,
     prompt: subscription.prompt,
     actors: subscription.actors,
     bots: subscription.bots,
+    watch: subscription.watch,
     filters: null,
+    window: null,
+    when: null,
   };
 
-  it('is nothing when nothing changed, so an unchanged save keeps the grant', () => {
-    expect(changes(subscription, fields)).toBeNull();
-    expect(
-      changes({ ...subscription, events: ['b', 'a'] }, { ...fields, events: ['a', 'b'] }),
-    ).toBeNull();
+  it('sends replying only when it changed, and keeps an action the editor does not show', () => {
+    const other = { kind: 'other' } as never;
+    const withReply = { ...subscription, after: [other, { kind: 'reply' as const }] };
+    expect(changes(withReply, { ...base, after: afterFrom(true, true, withReply) })).toBeNull();
+    expect(changes(withReply, { ...base, after: afterFrom(true, false, withReply) })).toEqual({
+      after: [other],
+    });
   });
 
-  it('is only the fields that changed', () => {
-    expect(changes(subscription, { ...fields, prompt: 'Other.' })).toEqual({ prompt: 'Other.' });
+  it('distinguishes an omitted or unchanged project from an explicit clear', () => {
+    const filed = { ...subscription, chatProjectId: '507f1f77bcf86cd799439011' };
+    expect(changes(filed, base)).toBeNull();
+    expect(changes(filed, { ...base, chatProjectId: '507f1f77bcf86cd799439011' })).toBeNull();
+    expect(changes(filed, { ...base, chatProjectId: null })).toEqual({ chatProjectId: null });
+  });
+
+  it('is nothing when nothing changed, so an unchanged save keeps the grant', () => {
+    expect(changes(subscription, base)).toBeNull();
+  });
+
+  it('sends only the fields that changed', () => {
+    expect(changes(subscription, { ...base, prompt: 'Updated.' })).toEqual({ prompt: 'Updated.' });
+  });
+
+  it('sends no conditions that only come back in another order', () => {
+    const current: Subscription = {
+      ...subscription,
+      when: {
+        match: 'all',
+        rules: [
+          { field: 'repo', op: 'is', value: 'acme/a' },
+          { field: 'bot', op: 'is', value: false },
+        ],
+      },
+    };
     expect(
-      changes({ ...subscription, filters: { labels: ['bug'] } }, { ...fields, filters: null }),
-    ).toEqual({ filters: null });
+      changes(current, {
+        ...base,
+        when: {
+          match: 'all',
+          rules: [
+            { field: 'bot', op: 'is', value: false },
+            { field: 'repo', op: 'is', value: 'acme/a' },
+          ],
+        },
+      }),
+    ).toBeNull();
   });
 });
 
-describe('filtersFrom', () => {
-  const stored = { labels: ['team,backend'], branches: ['main'] };
-  const text = { repositories: '', branches: 'main', labels: 'team,backend' };
-
-  it('keeps a stored list whose field was left as it was, commas and all', () => {
-    expect(filtersFrom(text, stored)).toEqual(stored);
+describe('groupFrom, windowFrom, filtersFrom, offeredRules', () => {
+  it('handles provider grouping defaults and preserves unknown stored grouping', () => {
+    expect(groupFrom(['item', 'event'], undefined, false)).toEqual({ by: 'item' });
+    expect(groupFrom(['item', 'event'], undefined, false, { group: { by: 'single' } })).toEqual({
+      by: 'single',
+    });
+    expect(groupFrom(undefined, 'item', false)).toBeUndefined();
   });
 
-  it('splits a field the owner edited', () => {
-    expect(filtersFrom({ ...text, labels: 'team, ops' }, stored)).toEqual({
-      branches: ['main'],
-      labels: ['team', 'ops'],
+  it('parses decimal seconds into whole milliseconds and rejects invalid values', () => {
+    expect(seconds({ ms: 1500 })).toBe('1.5');
+    expect(windowFrom('')).toBeNull();
+    expect(windowFrom('1.5')).toEqual({ ms: 1500 });
+    expect(windowFrom('1.0005')).toBeUndefined();
+    expect(windowFrom('soon')).toBeUndefined();
+    expect(windowFrom('1.5', { ms: 1500 })).toEqual({ ms: 1500 });
+  });
+
+  it('keeps unrendered filter dimensions and untouched comma-containing values', () => {
+    expect(
+      filtersFrom({ branches: 'a, b' }, ['branches'], {
+        repositories: ['acme/one'],
+        branches: ['a, b'],
+      }),
+    ).toEqual({
+      repositories: ['acme/one'],
+      branches: ['a, b'],
     });
+    expect(offeredRules(['write'], 'any')).toEqual(['write', 'any']);
   });
 });

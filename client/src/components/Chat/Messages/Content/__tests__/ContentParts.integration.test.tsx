@@ -337,10 +337,14 @@ jest.mock('@librechat/chat/components', () => ({
   ...jest.requireActual('@librechat/chat/components'),
   Container: ({ children }: { children?: React.ReactNode }) => <div>{children}</div>,
 }));
-jest.mock('../SiblingHeader', () => ({
+jest.mock('@librechat/chat/dist/components/ColumnHeader.cjs', () => ({
   __esModule: true,
-  default: ({ agentId }: { agentId?: string }) => (
-    <div data-testid="sibling-header" data-agent-id={agentId} />
+  default: ({ agentId, useBranch }: { agentId?: string; useBranch?: unknown }) => (
+    <div
+      data-testid="sibling-header"
+      data-agent-id={agentId}
+      data-branch={String(typeof useBranch === 'function')}
+    />
   ),
 }));
 
@@ -1204,7 +1208,7 @@ describe('ContentParts integration: MCP image hoist and grouping', () => {
     expect(otherConversationView).not.toBe(originalView);
 
     /** A durable id while still submitting is supported only when the response owner remains
-     * explicit (the Assistants sync path spreads the initial response). Owner loss belongs to
+     * explicit when the response is not replaced. Owner loss belongs to
      * `finalHandler`, which also ends submission. */
     rerender(
       frame({
@@ -1397,7 +1401,7 @@ describe('ContentParts integration: MCP image hoist and grouping', () => {
 
     /** A live run is one collapsed row; the reader opens it to reach the group,
      *  which still auto-expands around its running calls. */
-    fireEvent.click(screen.getByRole('button', { name: /com_assistants_running_var/ }));
+    fireEvent.click(screen.getByRole('button', { name: /com_ui_running_var/ }));
     const toggle = screen.getByRole('button', { name: /^Running 2 actions/ });
     expect(toggle).toHaveAttribute('aria-expanded', 'true');
 
@@ -1580,7 +1584,7 @@ describe('ContentParts: synthesized activity folds', () => {
      *  stays one row instead of growing a sibling row per call. */
     expect(screen.getAllByTestId('activity-phase-card')).toHaveLength(1);
     expect(screen.queryByTestId('tool-call')).toBeNull();
-    expect(screen.getByRole('button', { name: /com_assistants_running_var/ })).toHaveAttribute(
+    expect(screen.getByRole('button', { name: /com_ui_running_var/ })).toHaveAttribute(
       'aria-expanded',
       'false',
     );
@@ -2153,6 +2157,8 @@ describe('ContentParts integration: lane groups backed by one agent', () => {
       'agent_a',
       'agent_b____1',
     ]);
+    /** This app can branch, so the package's header gets the hook that does it. */
+    expect(headers.map((header) => header.getAttribute('data-branch'))).toEqual(['true', 'true']);
   });
 
   it('only lets a later part in the same lane settle an artifact text part', () => {
@@ -2734,7 +2740,7 @@ describe('ContentParts — live activity fold', () => {
     expect(liveHeader()).toHaveAccessibleName('Querying');
   });
 
-  it('leaves a span of legacy Assistants calls, which the header cannot name, unfolded', () => {
+  it('leaves a span of historical tool calls, which the header cannot name, unfolded', () => {
     const codeInterpreter = {
       type: ContentTypes.TOOL_CALL,
       [ContentTypes.TOOL_CALL]: {

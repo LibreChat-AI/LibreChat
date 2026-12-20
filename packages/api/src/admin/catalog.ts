@@ -34,7 +34,6 @@ import type {
 import type { Response } from 'express';
 import type { CapabilityUser } from '~/middleware/capabilities';
 import type { GetAppConfigOptions } from '~/app/service';
-import type { ManifestTool } from '~/tools/available';
 import type { ServerRequest } from '~/types/http';
 import {
   canReadSection,
@@ -95,7 +94,7 @@ export interface AdminConfigCatalogDeps {
   /** The tool definitions the server loaded (the tool cache). */
   getCachedTools?: () => Promise<Record<string, unknown> | null | undefined>;
   /** The tool manifest and its toolkits (`api/app/clients/tools`). */
-  toolManifest?: ManifestTool[];
+  toolManifest?: TPlugin[];
   toolkits?: TPlugin[];
   /** Whether the principal exists in the caller's tenant partition (`principalExists`). */
   principalExists?: (principalType: PrincipalType, principalId: string) => Promise<boolean>;
@@ -125,8 +124,6 @@ export interface AdminConfigCatalogDeps {
 export const BUILT_IN_ENDPOINT_ENV: Readonly<Record<string, readonly string[]>> = {
   [EModelEndpoint.openAI]: ['OPENAI_API_KEY', 'OPENAI_REVERSE_PROXY'],
   [EModelEndpoint.agents]: [],
-  [EModelEndpoint.assistants]: ['ASSISTANTS_API_KEY', 'ASSISTANTS_BASE_URL'],
-  [EModelEndpoint.azureAssistants]: ['AZURE_ASSISTANTS_API_KEY', 'AZURE_ASSISTANTS_BASE_URL'],
   [EModelEndpoint.azureOpenAI]: ['AZURE_API_KEY', 'AZURE_OPENAI_BASEURL'],
   [EModelEndpoint.google]: ['GOOGLE_KEY', 'GOOGLE_SERVICE_KEY_FILE'],
   [EModelEndpoint.anthropic]: ['ANTHROPIC_API_KEY', 'ANTHROPIC_USE_VERTEX'],
@@ -250,7 +247,9 @@ function withoutFetchFallbacks(config: AppConfig): AppConfig {
         if (!fetchesWithServerKey(endpoint)) {
           return endpoint;
         }
-        const { default: _fallback, ...models } = endpoint.models ?? {};
+        /** `filter` would intersect the raw catalog with the list removed here; it is applied to
+         *  the served list below instead. */
+        const { default: _fallback, filter: _filter, ...models } = endpoint.models ?? {};
         return { ...endpoint, models: { ...models, fetch: true } };
       }),
     } as AppConfig['endpoints'],
@@ -427,8 +426,13 @@ export function createAdminConfigCatalogHandlers(deps: AdminConfigCatalogDeps): 
         continue;
       }
       const fetched = loaded ?? [];
+      let served = fetched.length > 0 ? fetched : (list ?? []);
+      if (fetched.length > 0 && endpoint.models?.filter) {
+        const offered = new Set(fetched);
+        served = (list ?? []).filter((model) => offered.has(model));
+      }
       models[name] = {
-        served: fetched.length > 0 ? fetched : (list ?? []),
+        served,
         ...(list && { configured: list }),
         defaults: fetched,
       };

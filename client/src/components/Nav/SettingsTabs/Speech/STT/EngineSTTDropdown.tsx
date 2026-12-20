@@ -1,6 +1,8 @@
 import React from 'react';
 import { Dropdown } from '@librechat/client';
 import { useRecoilState, useRecoilValue } from 'recoil';
+import useBrowserSTTBlock from '~/hooks/Input/useBrowserSTTBlock';
+import Row from '~/components/Nav/Settings/Row';
 import { useLocalize } from '~/hooks';
 import store from '~/store';
 
@@ -13,12 +15,11 @@ const EngineSTTDropdown: React.FC<EngineSTTDropdownProps> = ({ external }) => {
   const [engineSTT, setEngineSTT] = useRecoilState<string>(store.engineSTT);
   const speechToText = useRecoilValue(store.speechToText);
 
+  const blocked = useBrowserSTTBlock() != null;
+  const browser = { value: 'browser', label: localize('com_nav_browser'), disabled: blocked };
   const endpointOptions = external
-    ? [
-        { value: 'browser', label: localize('com_nav_browser') },
-        { value: 'external', label: localize('com_nav_external') },
-      ]
-    : [{ value: 'browser', label: localize('com_nav_browser') }];
+    ? [browser, { value: 'external', label: localize('com_nav_external') }]
+    : [browser];
 
   const handleSelect = (value: string) => {
     setEngineSTT(value);
@@ -26,9 +27,22 @@ const EngineSTTDropdown: React.FC<EngineSTTDropdownProps> = ({ external }) => {
 
   const labelId = 'engine-stt-dropdown-label';
 
+  const reasonId = 'engine-stt-dropdown-reason';
+
   return (
-    <div className="flex items-center justify-between">
-      <div id={labelId}>{localize('com_nav_engine')}</div>
+    <Row
+      id={labelId}
+      label={localize('com_nav_engine')}
+      description={
+        blocked ? (
+          <span id={reasonId}>
+            {localize(
+              external ? 'com_ui_speech_not_supported_use_external' : 'com_ui_speech_not_supported',
+            )}
+          </span>
+        ) : undefined
+      }
+    >
       <Dropdown
         value={engineSTT}
         onChange={handleSelect}
@@ -37,9 +51,10 @@ const EngineSTTDropdown: React.FC<EngineSTTDropdownProps> = ({ external }) => {
         testId="EngineSTTDropdown"
         className="z-50"
         aria-labelledby={labelId}
+        aria-describedby={blocked ? reasonId : undefined}
         disabled={!speechToText}
       />
-    </div>
+    </Row>
   );
 };
 

@@ -1,14 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { v4 } from 'uuid';
 import { useStore, useSetAtom, useAtomValue } from 'jotai';
-import {
-  Constants,
-  isAssistantsEndpoint,
-  isForcedTemporaryRetention,
-} from 'librechat-data-provider';
+import { Constants, isRetiredEndpoint, isForcedTemporaryRetention } from 'librechat-data-provider';
 import type { TMessage, Agents } from 'librechat-data-provider';
+import type { MissedRun } from './finished';
 import {
   hasSubmissionUserMessage,
+  hasConcreteConversationId,
   getGenerationProtocolVersion,
   supportsGenerationProtocolV2,
   buildMinimalResumeSubmission,
@@ -18,8 +16,8 @@ import {
   getBranchSiblingIndexesForTarget,
 } from '../../../core';
 import { useSubmission, useIsSubmitting, submissionByIndex } from '../../submission';
+import { attachRunApprovalAtom, pendingApprovalActionFamily } from '../../approval';
 import { activeGenerationCreatedAtByConvoId } from '../../steer/atoms';
-import { pendingApprovalActionFamily } from '../../approval';
 import { siblingIdxFamily, siblingKey } from '../../thread';
 import { detachedRunByConvoId } from '../../steer/queue';
 import { submissionStartFamily } from '../../generation';
@@ -42,7 +40,7 @@ import { useStreamHost } from '../host';
  * @param messagesLoaded - Whether the messages query has finished loading (prevents race condition)
  */
 export function useResumeOnLoad(
-  conversationId: string | undefined,
+  routeConversationId: string | undefined,
   getMessages: () => TMessage[] | undefined,
   runIndex = 0,
   messagesLoaded = true,
@@ -53,19 +51,44 @@ export function useResumeOnLoad(
   const setSubmissionStart = useSetAtom(submissionStartFamily(runIndex));
   const currentSubmission = useSubmission(runIndex);
   const isSubmitting = useIsSubmitting(runIndex);
-  const attachedGenerationCreatedAt = useAtomValue(
-    activeGenerationCreatedAtByConvoId(conversationId ?? ''),
-  );
   const streamHost = useStreamHost();
   const {
     configLoaded,
     retentionMode,
     conversation: currentConversation,
   } = streamHost.useResumeSettings(runIndex);
+  const paneConversationId = currentConversation?.conversationId;
+  const concretePaneConversationId =
+    paneConversationId != null && hasConcreteConversationId(paneConversationId)
+      ? paneConversationId
+      : undefined;
+  const newConvoGenerationCreatedAt = useAtomValue(
+    activeGenerationCreatedAtByConvoId(Constants.NEW_CONVO),
+  );
+  const paneGenerationCreatedAt = useAtomValue(
+    activeGenerationCreatedAtByConvoId(concretePaneConversationId ?? ''),
+  );
+  /**
+   * A new chat updates the address bar via `history.replaceState` while the router stays on
+   * `/c/new` until `finalHandler` navigates. If the first turn hands off to a replacement
+   * generation before `finalHandler` runs, both `NEW_CONVO` and the adopted pane conversation
+   * carry the replacement's epoch while `isSubmitting` stays true; resolve to that concrete id
+   * so resume-on-load can attach the replacement instead of skipping the new-chat route.
+   */
+  const conversationId =
+    routeConversationId === Constants.NEW_CONVO &&
+    isSubmitting &&
+    concretePaneConversationId != null &&
+    newConvoGenerationCreatedAt != null &&
+    paneGenerationCreatedAt === newConvoGenerationCreatedAt
+      ? concretePaneConversationId
+      : routeConversationId;
+  const attachedGenerationCreatedAt = useAtomValue(
+    activeGenerationCreatedAtByConvoId(conversationId ?? ''),
+  );
   const endpoint = currentConversation?.endpoint;
   const endpointType = currentConversation?.endpointType;
-  const actualEndpoint = endpointType ?? endpoint;
-  const resumableEnabled = !isAssistantsEndpoint(actualEndpoint);
+  const resumableEnabled = !isRetiredEndpoint(endpoint) && !isRetiredEndpoint(endpointType);
   const startupConfigSettled = configLoaded;
   const isRetentionForced = isForcedTemporaryRetention(retentionMode);
   // Track conversations we've already processed (either resumed or skipped)
@@ -91,6 +114,15 @@ export function useResumeOnLoad(
    * enter a resume→404→resume loop. A genuinely newer handoff has a different
    * createdAt key and remains eligible. */
   const consumedHandoffGenerationRef = useRef<string | null>(null);
+  /** The history read each conversation's last missed run caused. */
+  const drawnRef = useRef<Map<string, MissedRun>>(new Map());
+  /**
+   * The conversation whose status is being asked for an expected run alone. Such an arm leaves
+   * the history as it is, so a run it finds has to read the history before it is attached to.
+   */
+  const unannouncedRef = useRef<string | null>(null);
+  /** The history read asked for before attaching to a run nothing announced. */
+  const precededRef = useRef<{ run: string; askedAt: number; arm: number } | null>(null);
   const restoreResumeBranch = useCallback(
     (resumeState: Agents.ResumeState, messages: TMessage[], activeConversationId: string) => {
       const targetMessageId = getResumeBranchTargetMessageId(resumeState, messages);
@@ -284,6 +316,7 @@ export function useResumeOnLoad(
       settleFinishedRun({
         jotaiStore,
         cache,
+        drawn: drawnRef.current,
         steers: steerState,
         conversationId,
         streamStatus,
@@ -296,6 +329,29 @@ export function useResumeOnLoad(
       return;
     }
 
+    /**
+     * A run found by asking, with nothing having announced it, may not be the first this pane
+     * missed: another can have started and finished since the history was read, and the
+     * submission built here carries that history into the cache when the run ends. So the
+     * history is read first, and the run is attached to once a read asked for after it was
+     * found has landed. A read that failed attaches nothing; the next heartbeat asks again.
+     */
+    if (unannouncedRef.current === conversationId) {
+      const run = `${conversationId}:${streamStatus.createdAt}`;
+      const asked = precededRef.current?.run === run ? precededRef.current : null;
+      const landed =
+        asked != null && (cache.messagesUpdatedAt(conversationId) ?? 0) >= asked.askedAt;
+      if (!landed) {
+        if (asked?.arm !== externalRunArm) {
+          precededRef.current = { run, askedAt: Date.now(), arm: externalRunArm };
+          cache.invalidateMessages(conversationId);
+        }
+        return;
+      }
+      unannouncedRef.current = null;
+      precededRef.current = null;
+    }
+
     /** Still generating: a marker left for this run stays until the resume's stream delivers its
      *  end or its recovery reads it from history, and the resume's start retires a marker left
      *  for any other run, so the job deleted between this read and the attach is not lost. */
@@ -304,6 +360,12 @@ export function useResumeOnLoad(
       consumedHandoffGenerationRef.current = handoffGenerationKey;
     }
     if (streamStatus.createdAt != null) {
+      jotaiStore.set(attachRunApprovalAtom, {
+        conversationId,
+        createdAt: streamStatus.createdAt,
+        mode: streamStatus.codeApprovalMode,
+        askedAt: streamStatus.askedAt,
+      });
       updateActiveGenerationCreatedAt(
         conversationId,
         streamStatus.createdAt,
@@ -417,6 +479,8 @@ export function useResumeOnLoad(
       processedConvoRef.current = null;
       consumedHandoffGenerationRef.current = null;
       answeredActiveJobRef.current = null;
+      unannouncedRef.current = null;
+      precededRef.current = null;
     }
   }, [conversationId]);
 
@@ -428,6 +492,7 @@ export function useResumeOnLoad(
     owed,
     processedConvoRef,
     answeredActiveJobRef,
+    unannouncedRef,
     setExternalRunArm,
     setSubmission,
     routeConversationLoaded: currentConversation?.conversationId === conversationId,

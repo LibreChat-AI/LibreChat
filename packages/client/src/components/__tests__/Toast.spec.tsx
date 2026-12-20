@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { Provider } from 'jotai';
+import '@testing-library/jest-dom';
 import * as RadixToast from '@radix-ui/react-toast';
 import { render, act, fireEvent } from '@testing-library/react';
 import type { ReactElement } from 'react';
@@ -14,7 +15,7 @@ const NOTICE_STATUSES = ['warning', 'success', 'info'] as const;
 
 const persistentError: TShowToast = { message: MESSAGE, status: 'error', duration: Infinity };
 
-let show: (toast: TShowToast) => void = () => undefined;
+let show: (toast: TShowToast) => (() => void) | undefined = () => undefined;
 
 /** Hands the hook's `showToast` to the test, so each request lands when the test says. */
 function Trigger({ showDelay }: { showDelay?: number }): null {
@@ -160,6 +161,50 @@ describe('Toast duration', () => {
 
     advance(2000);
     expect(state()).not.toBe('open');
+  });
+
+  test('cancels a pending toast when a newer trigger arrives within showDelay', () => {
+    renderToast(<Trigger showDelay={100} />);
+    request({ message: MESSAGE, duration: 3000 });
+    advance(50);
+    request({ message: REPLACEMENT, duration: 3000 });
+    advance(100);
+
+    expect(document.querySelectorAll('.toast-root')).toHaveLength(1);
+    expect(state()).toBe('open');
+    expect(message()).toContain(REPLACEMENT);
+    expect(message()).not.toContain(MESSAGE);
+  });
+
+  test('keeps a single mounted toast when rapidly replacing an open or just-dismissed toast', () => {
+    renderToast(<Trigger showDelay={0} />);
+    request({ message: MESSAGE, duration: 3000 });
+    advance(0);
+    expect(document.querySelectorAll('.toast-root')).toHaveLength(1);
+
+    request({ message: REPLACEMENT, duration: 3000 });
+    advance(0);
+    expect(document.querySelectorAll('.toast-root')).toHaveLength(1);
+    expect(state()).toBe('open');
+    expect(message()).toContain(REPLACEMENT);
+
+    const dismiss = show({ message: NOTICE, duration: 0, status: 'info' });
+    advance(0);
+    expect(document.querySelectorAll('.toast-root')).toHaveLength(1);
+    expect(document.querySelector('[aria-label="com_ui_close"]')).toHaveClass(
+      'motion-reduce:transition-none',
+    );
+
+    act(() => {
+      dismiss?.();
+    });
+    expect(state()).not.toBe('open');
+
+    request({ message: REPLACEMENT, duration: 3000 });
+    advance(0);
+    expect(document.querySelectorAll('.toast-root')).toHaveLength(1);
+    expect(state()).toBe('open');
+    expect(message()).toContain(REPLACEMENT);
   });
 });
 

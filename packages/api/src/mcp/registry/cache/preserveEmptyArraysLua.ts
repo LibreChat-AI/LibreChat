@@ -5,19 +5,22 @@
  */
 export const PRESERVE_EMPTY_ARRAYS_LUA = `
 local function emptyArraySentinel(...)
-  local sentinel = '__librechat_empty_array__'
-  while true do
-    local collision = false
-    for index = 1, select('#', ...) do
-      local json = select(index, ...)
-      if json and string.find(json, sentinel, 1, true) then
-        collision = true
-        break
+  local prefix = '__librechat_empty_array_'
+  local occupied = {}
+  for index = 1, select('#', ...) do
+    local input = select(index, ...)
+    if input then
+      -- Leave the trailing underscores unconsumed so neighboring markers can overlap.
+      for suffix in string.gmatch(input, prefix .. '(%d+)') do
+        occupied[suffix] = true
       end
     end
-    if not collision then return sentinel end
-    sentinel = sentinel .. '_'
   end
+  local nextSuffix = 0
+  while occupied[tostring(nextSuffix)] do
+    nextSuffix = nextSuffix + 1
+  end
+  return prefix .. tostring(nextSuffix) .. '__'
 end
 
 local function protectEmptyArrays(json, sentinel)

@@ -1,0 +1,188 @@
+import { createRef } from 'react';
+import userEvent from '@testing-library/user-event';
+import { dataService } from 'librechat-data-provider';
+import { render, screen, waitFor, within } from '@testing-library/react';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import type {
+  CodeWorkspaceSelection,
+  RunGrantView,
+  Subscription,
+  TConversation,
+} from 'librechat-data-provider';
+import EventGrant from '../EventGrant';
+
+jest.mock('~/hooks', () => ({ useLocalize: () => (key: string) => key }));
+jest.mock('librechat-data-provider', () => ({
+  ...jest.requireActual('librechat-data-provider'),
+  dataService: {
+    updateAgentEventSubscription: jest.fn(),
+    getAgentEventSubscriptionGrant: jest.fn(),
+    confirmAgentEventSubscriptionGrant: jest.fn(),
+  },
+}));
+jest.mock('~/components/Chat/Input/CodeWorkspaceMenu', () => () => null);
+jest.mock('~/hooks/Agents/useCodeWorkspace', () => (draft: TConversation | null) => ({
+  required: true,
+  visible: true,
+  mode: 'attached',
+  selections: draft?.codeWorkspaces ?? [{ environmentId: 'byom', workspaceId: 'librechat' }],
+  environments: [
+    {
+      environment: {
+        id: 'byom',
+        configSchema: { workspaces: { allowAdditionalWorkspaces: true } },
+      },
+      state: 'ready',
+      workspaces: [{ id: 'librechat' }, { id: 'agents', name: 'ClickHouse/Agents' }],
+    },
+  ],
+}));
+
+const service = jest.mocked(dataService);
+const primary: CodeWorkspaceSelection = { environmentId: 'byom', workspaceId: 'librechat' };
+const subscription: Subscription = {
+  id: 'sub_1',
+  user: 'owner',
+  agentId: 'agent-1',
+  connection: 'conn_1',
+  events: ['github.pull_request.closed'],
+  target: 'new',
+  prompt: 'Sync upstream',
+  actors: 'write',
+  bots: false,
+  enabled: true,
+  watch: false,
+  revision: 3,
+};
+
+const active: RunGrantView = {
+  state: 'active',
+  revision: 'grant-3',
+  expiresAtMs: 1000,
+  targets: [],
+  allowed: {},
+  changed: {},
+  asking: {},
+  tools: { offered: [], allowed: [] },
+  everything: true,
+  approval: false,
+  required: false,
+  requireAfterMs: null,
+  offer: { digest: 'offer-3', maxLifetimeHours: 168, everything: true },
+};
+
+function show({ current = subscription, canConfirm = true, workspaces = true } = {}) {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+    logger: { log: jest.fn(), warn: jest.fn(), error: jest.fn() },
+  });
+  render(
+    <QueryClientProvider client={client}>
+      <EventGrant
+        canConfirm={canConfirm}
+        subscription={current}
+        workspaces={workspaces}
+        name="Sync upstream"
+        onOpenChange={jest.fn()}
+        triggerRef={createRef<HTMLButtonElement>()}
+      />
+    </QueryClientProvider>,
+  );
+}
+
+const workspace = () => screen.getByRole('region', { name: 'com_ui_events_workspaces' });
+const choose = () =>
+  within(workspace()).getByRole('button', { name: 'com_ui_code_workspace_choose' });
+const confirm = () => screen.getByRole('button', { name: 'com_ui_schedule_consent_confirm' });
+const save = () =>
+  within(workspace()).getByRole('button', { name: 'com_ui_events_workspaces_save' });
+
+beforeEach(() => {
+  jest.resetAllMocks();
+  service.getAgentEventSubscriptionGrant.mockResolvedValue(active);
+});
+
+it('saves primary and additional workspaces before allowing a separate authorization for the fresh offer', async () => {
+  const selected = [{ ...primary, additionalWorkspaceIds: ['agents'] }];
+  service.updateAgentEventSubscription.mockResolvedValue({
+    ...subscription,
+    revision: 4,
+    codeWorkspaces: selected,
+  });
+  const refreshed: RunGrantView = {
+    ...active,
+    state: 'changed',
+    revision: 'grant-4',
+    offer: { digest: 'offer-4', maxLifetimeHours: 168, everything: true },
+  };
+  let finish = (_view: RunGrantView) => {};
+  service.getAgentEventSubscriptionGrant
+    .mockResolvedValueOnce(active)
+    .mockImplementationOnce(() => new Promise((resolve) => (finish = resolve)))
+    .mockResolvedValue(refreshed);
+  service.confirmAgentEventSubscriptionGrant.mockResolvedValue(active);
+  show();
+  expect(workspace()).toHaveTextContent('com_ui_events_workspaces_none');
+  await waitFor(() => expect(confirm()).toBeEnabled());
+  await userEvent.click(choose());
+  expect(confirm()).toBeDisabled();
+  await userEvent.click(within(workspace()).getByRole('checkbox', { name: 'ClickHouse/Agents' }));
+  await userEvent.click(save());
+  expect(service.updateAgentEventSubscription).toHaveBeenCalledWith('sub_1', {
+    codeWorkspaces: selected,
+    expectedRevision: 3,
+  });
+  await waitFor(() => expect(workspace()).toHaveTextContent('librechat, agents'));
+  expect(confirm()).toBeDisabled();
+  expect(service.confirmAgentEventSubscriptionGrant).not.toHaveBeenCalled();
+  finish(refreshed);
+  await waitFor(() => expect(confirm()).toBeEnabled());
+  await userEvent.click(confirm());
+  expect(service.confirmAgentEventSubscriptionGrant).toHaveBeenCalledWith(
+    'sub_1',
+    expect.objectContaining({ expectedRevision: 'grant-4', offerDigest: 'offer-4' }),
+  );
+});
+
+it('preserves the selection on a failed update and does not allow approval until the edit is cancelled', async () => {
+  service.updateAgentEventSubscription.mockRejectedValueOnce({
+    isAxiosError: true,
+    response: { data: { code: 'subscription_conflict' } },
+  });
+  show();
+  await waitFor(() => expect(confirm()).toBeEnabled());
+  await userEvent.click(choose());
+  const additional = within(workspace()).getByRole('checkbox', { name: 'ClickHouse/Agents' });
+  await userEvent.click(additional);
+  await userEvent.click(save());
+  expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_events_error_conflict');
+  expect(additional).toBeChecked();
+  expect(confirm()).toBeDisabled();
+  await userEvent.click(
+    within(workspace()).getByRole('button', { name: 'com_ui_events_workspaces_cancel' }),
+  );
+  expect(choose()).toHaveFocus();
+  expect(confirm()).toBeEnabled();
+  expect(service.confirmAgentEventSubscriptionGrant).not.toHaveBeenCalled();
+});
+
+it('leaves the grant alone when applying the same saved workspace', async () => {
+  show({ current: { ...subscription, codeWorkspaces: [primary] } });
+  await userEvent.click(choose());
+  await userEvent.click(save());
+  expect(choose()).toHaveFocus();
+  expect(service.updateAgentEventSubscription).not.toHaveBeenCalled();
+});
+
+it('shows saved workspaces without edit controls when authorization is read-only', () => {
+  show({ current: { ...subscription, codeWorkspaces: [primary] }, canConfirm: false });
+  expect(workspace()).toHaveTextContent('librechat');
+  expect(within(workspace()).queryByRole('button')).not.toBeInTheDocument();
+});
+
+it('does not offer workspace changes on a server that lacks subscription workspace support', () => {
+  show({ workspaces: false });
+  expect(
+    screen.queryByRole('region', { name: 'com_ui_events_workspaces' }),
+  ).not.toBeInTheDocument();
+});

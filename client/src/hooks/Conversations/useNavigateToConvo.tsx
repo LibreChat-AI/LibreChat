@@ -2,6 +2,7 @@ import { useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import { useSetAtom, getDefaultStore } from 'jotai';
 import { submissionByIndex } from '@librechat/chat/react';
+import { isRetiredEndpoint } from 'librechat-data-provider';
 import { useQueryClient, isCancelledError } from '@tanstack/react-query';
 import {
   QueryKeys,
@@ -28,6 +29,12 @@ import {
   updateConvoInAllQueries,
   logger,
 } from '~/utils';
+import {
+  applyDraftApproval,
+  mergeDraftApproval,
+  fetchConversationRecord,
+} from '~/utils/draftApproval';
+import { guardPlaygroundNavigation } from '~/components/Chat/Playground/state';
 import { navigationGenerationAtom } from '~/store/navigation';
 import { useApplyModelSpecEffects } from '~/hooks/Agents';
 import { startupConfigKey } from '~/data-provider';
@@ -130,15 +137,15 @@ const useNavigateToConvo = (index = 0) => {
   );
 
   const applyConversation = (conversation: TConversation) => {
-    const target = { ...conversation };
+    const target = { ...applyDraftApproval(queryClient, conversation) };
     clearModelForNonEphemeralAgent(target);
     setConversation(target);
     requestChatFocus();
   };
 
-  const fetchConversationRecord = (conversationId: string) =>
-    queryClient.fetchQuery([QueryKeys.conversation, conversationId], () =>
-      dataService.getConversationById(conversationId),
+  const fetchRecord = (conversationId: string) =>
+    queryClient.fetchQuery([QueryKeys.conversation, conversationId], (request) =>
+      fetchConversationRecord(queryClient, conversationId, request),
     );
 
   /**
@@ -180,6 +187,7 @@ const useNavigateToConvo = (index = 0) => {
           !endpoints[stored.endpoint];
         data = keepTarget ? { ...stored, ...conversationTarget(cached) } : stored;
       }
+      if (response.conversationId === conversationId) data = mergeDraftApproval(queryClient, data);
       queryClient.setQueryData(key, data);
       logger.log('conversation', 'Refreshed cached conversation record', data);
       // Refresh only the routing fields so a stale row cannot undo a target change
@@ -231,7 +239,7 @@ const useNavigateToConvo = (index = 0) => {
     const routeAtStart = currentRoute();
     let record = conversation;
     try {
-      record = await fetchConversationRecord(conversationId);
+      record = await fetchRecord(conversationId);
       logger.log('conversation', 'Fetched fresh conversation data', record);
     } catch (error) {
       if (isCancelledError(error)) {
@@ -271,6 +279,12 @@ const useNavigateToConvo = (index = 0) => {
       logger.warn('conversation', 'Conversation not provided to `navigateToConvo`');
       return;
     }
+    if (
+      getDefaultStore().set(guardPlaygroundNavigation, conversation.conversationId, () =>
+        navigateToConvo(conversation, options),
+      )
+    )
+      return;
     const { currentConvoId } = options || {};
     logger.log('conversation', 'Navigating to conversation', conversation);
     hasSetConversation.current = true;
@@ -282,7 +296,8 @@ const useNavigateToConvo = (index = 0) => {
     let convo = { ...conversation };
     const endpointsConfig = queryClient.getQueryData<TEndpointsConfig>([QueryKeys.endpoints]);
     const retiredSpec = hasRetiredSavedSpec(convo, endpointsConfig);
-    if (!retiredSpec && (!convo.endpoint || !endpointsConfig?.[convo.endpoint])) {
+    const readOnly = isRetiredEndpoint(convo.endpoint) || isRetiredEndpoint(convo.endpointType);
+    if (!readOnly && !retiredSpec && (!convo.endpoint || !endpointsConfig?.[convo.endpoint])) {
       /* undefined/removed endpoint edge case */
       const defaultEndpoint = getDefaultEndpoint({
         convoSetup: conversation,
@@ -330,7 +345,7 @@ const useNavigateToConvo = (index = 0) => {
        * `refetchOnMount: true`, so a cached conversation renders immediately
        * and revalidates in the background instead of unmounting into a
        * spinner (the old removeQueries path), including when navigating in
-       * from a non-chat route (e.g. /projects).
+       * from a non-chat route (e.g. a project page).
        */
       queryClient.invalidateQueries([QueryKeys.messages, convo.conversationId]);
       const cachedConvo = queryClient.getQueryData<TConversation>([
@@ -345,6 +360,7 @@ const useNavigateToConvo = (index = 0) => {
       // A retired row cannot supply the target, but a compatible cached detail
       // can still open immediately and revalidate in the background.
       const recoveredTarget =
+        !readOnly &&
         retiredSpec &&
         cachedConvo?.spec === convo.spec &&
         cachedConvo?.endpoint &&

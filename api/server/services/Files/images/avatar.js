@@ -37,7 +37,7 @@ async function fetchAvatarBuffer(input, fetchOptions = {}) {
     throw new Error(`Refusing to fetch avatar over ${parsed.protocol}`);
   }
 
-  const { httpAgent, httpsAgent } = createSSRFSafeAgents();
+  const { httpAgent, httpsAgent } = createSSRFSafeAgents(null, null, { blockLiteralHosts: true });
   /**
    * `node-fetch` v2's `timeout` is the total request budget (request initiation
    * through full body receipt), not a TCP-connect-only timeout. That is the

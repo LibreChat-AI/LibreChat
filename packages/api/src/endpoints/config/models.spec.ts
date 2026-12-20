@@ -216,6 +216,85 @@ describe('createLoadConfigModels – user-provided baseURL header guard', () => 
   });
 });
 
+describe('createLoadConfigModels - model fetch timeout', () => {
+  const fetchModels = jest.fn().mockResolvedValue([]);
+
+  beforeEach(() => {
+    fetchModels.mockReset().mockResolvedValue([]);
+  });
+
+  it('forwards models.fetchTimeoutMs to fetchModels for server-key endpoints', async () => {
+    const loadConfigModels = createLoadConfigModels({
+      getAppConfig: jest.fn().mockResolvedValue({
+        endpoints: {
+          [EModelEndpoint.custom]: [
+            {
+              name: 'CustomLlama',
+              baseURL: 'https://llama.example.com/v1',
+              apiKey: 'sk-llama',
+              models: { fetch: true, fetchTimeoutMs: 15000 },
+            },
+          ],
+        },
+      }),
+      getUserKeyValues: jest.fn(),
+      fetchModels,
+    });
+
+    const req = {
+      user: { id: 'user-1' },
+      config: undefined,
+    } as unknown as ServerRequest;
+
+    await loadConfigModels(req);
+
+    expect(fetchModels).toHaveBeenCalledTimes(1);
+    expect(fetchModels).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'CustomLlama',
+        timeout: 15000,
+      }),
+    );
+  });
+
+  it('forwards models.fetchTimeoutMs to fetchModels for user-provided credential endpoints', async () => {
+    const loadConfigModels = createLoadConfigModels({
+      getAppConfig: jest.fn().mockResolvedValue({
+        endpoints: {
+          [EModelEndpoint.custom]: [
+            {
+              name: 'UserLlama',
+              baseURL: 'user_provided',
+              apiKey: 'user_provided',
+              models: { fetch: true, fetchTimeoutMs: 25000 },
+            },
+          ],
+        },
+      }),
+      getUserKeyValues: jest.fn().mockResolvedValue({
+        apiKey: 'user-sk-llama',
+        baseURL: 'https://user-llama.example.com/v1',
+      }),
+      fetchModels,
+    });
+
+    const req = {
+      user: { id: 'user-1' },
+      config: undefined,
+    } as unknown as ServerRequest;
+
+    await loadConfigModels(req);
+
+    expect(fetchModels).toHaveBeenCalledTimes(1);
+    expect(fetchModels).toHaveBeenCalledWith(
+      expect.objectContaining({
+        name: 'UserLlama',
+        timeout: 25000,
+      }),
+    );
+  });
+});
+
 describe('createLoadConfigModels – in-request fetch coalescing', () => {
   const fetchModels = jest.fn().mockResolvedValue([]);
 
@@ -333,7 +412,77 @@ describe('createLoadConfigModels – in-request fetch coalescing', () => {
 
     await loadConfigModels(req);
 
-    // Same baseURL + apiKey + headers → one fetch shared across both endpoints.
+    // Same baseURL + apiKey + headers -> one fetch shared across both endpoints.
+    expect(fetchModels).toHaveBeenCalledTimes(1);
+  });
+
+  it('does NOT coalesce two endpoints with the same baseURL+apiKey but different fetchTimeoutMs', async () => {
+    const loadConfigModels = createLoadConfigModels({
+      getAppConfig: jest.fn().mockResolvedValue({
+        endpoints: {
+          [EModelEndpoint.custom]: [
+            {
+              name: 'FastBackend',
+              baseURL: 'https://shared-proxy.example.com/v1',
+              apiKey: 'sk-shared',
+              models: { fetch: true },
+            },
+            {
+              name: 'SlowBackend',
+              baseURL: 'https://shared-proxy.example.com/v1',
+              apiKey: 'sk-shared',
+              models: { fetch: true, fetchTimeoutMs: 30000 },
+            },
+          ],
+        },
+      }),
+      getUserKeyValues: jest.fn(),
+      fetchModels,
+    });
+
+    await loadConfigModels({
+      user: { id: 'user-1' },
+      config: undefined,
+    } as unknown as ServerRequest);
+
+    expect(fetchModels).toHaveBeenCalledTimes(2);
+    const timeoutsByName = new Map<string, number | undefined>();
+    for (const call of fetchModels.mock.calls) {
+      timeoutsByName.set(call[0].name, call[0].timeout);
+    }
+    expect(timeoutsByName.get('FastBackend')).toBeUndefined();
+    expect(timeoutsByName.get('SlowBackend')).toBe(30000);
+  });
+
+  it('coalesces two endpoints when one omits fetchTimeoutMs and the other sets the default 5000', async () => {
+    const loadConfigModels = createLoadConfigModels({
+      getAppConfig: jest.fn().mockResolvedValue({
+        endpoints: {
+          [EModelEndpoint.custom]: [
+            {
+              name: 'DefaultOmitted',
+              baseURL: 'https://shared-proxy.example.com/v1',
+              apiKey: 'sk-shared',
+              models: { fetch: true },
+            },
+            {
+              name: 'DefaultExplicit',
+              baseURL: 'https://shared-proxy.example.com/v1',
+              apiKey: 'sk-shared',
+              models: { fetch: true, fetchTimeoutMs: 5000 },
+            },
+          ],
+        },
+      }),
+      getUserKeyValues: jest.fn(),
+      fetchModels,
+    });
+
+    await loadConfigModels({
+      user: { id: 'user-1' },
+      config: undefined,
+    } as unknown as ServerRequest);
+
     expect(fetchModels).toHaveBeenCalledTimes(1);
   });
 });
@@ -515,7 +664,6 @@ describe('createLoadConfigModels – Azure and Vertex models a profile merges', 
     instanceName: 'east',
     version: '2024-10-21',
     deploymentName: 'gpt-4o',
-    assistants: true,
     models: { 'gpt-4o': true },
   };
   const load = (config: AppConfig) =>
@@ -526,7 +674,7 @@ describe('createLoadConfigModels – Azure and Vertex models a profile merges', 
     })({ user: { id: 'user-1' }, config } as unknown as ServerRequest);
 
   it("serves librechat.yaml's Azure models with those a profile's group adds, with re-derivation on", async () => {
-    const yaml = { endpoints: { azureOpenAI: { assistants: true, groups: [east] } } };
+    const yaml = { endpoints: { azureOpenAI: { groups: [east] } } };
     const base = await AppService({ config: structuredClone(yaml) });
     const merge = (rederiveEndpoints: boolean) =>
       mergeOverrideLayers(
@@ -553,9 +701,7 @@ describe('createLoadConfigModels – Azure and Vertex models a profile merges', 
     const models = await load(merge(true));
     const inert = await load(merge(false));
     expect(models[EModelEndpoint.azureOpenAI]).toEqual(['gpt-4o', 'gpt-4o-mini']);
-    expect(models[EModelEndpoint.azureAssistants]).toEqual(['gpt-4o', 'gpt-4o-mini']);
     expect(inert[EModelEndpoint.azureOpenAI]).toEqual(['gpt-4o']);
-    expect(inert[EModelEndpoint.azureAssistants]).toEqual(['gpt-4o']);
   });
 
   it('serves the Vertex AI models a profile writes, with re-derivation on', async () => {
@@ -683,13 +829,11 @@ describe('createLoadConfigModels – scoped discovery', () => {
       google: { models: ['gemini'] },
       azureOpenAI: {
         modelNames: ['deployment'],
-        assistants: true,
-        assistantModels: ['assistant-deployment'],
       },
     });
     await expect(load(req, 'openAI')).resolves.toEqual({ openAI: ['configured'] });
-    await expect(load(req, 'azureAssistants')).resolves.toEqual({
-      azureAssistants: ['assistant-deployment'],
+    await expect(load(req, 'azureOpenAI')).resolves.toEqual({
+      azureOpenAI: ['deployment'],
     });
     expect(fetchModels).not.toHaveBeenCalled();
     expect(getUserKeyValues).not.toHaveBeenCalled();

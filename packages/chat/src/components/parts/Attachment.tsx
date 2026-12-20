@@ -1,9 +1,18 @@
-import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import {
+  memo,
+  useCallback,
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+} from 'react';
 import { Tools } from 'librechat-data-provider';
-import { Button, useLocalize, useRemScale } from '@librechat/client';
+import { Button, useLocalize, useMediaQuery, useRemScale } from '@librechat/client';
 import { Loader2, AlertCircle, Download, ChevronDown, Files as FilesIcon } from 'lucide-react';
 import type { TAttachment, TFile, TAttachmentMetadata } from 'librechat-data-provider';
-import type { ReactNode, MemoExoticComponent } from 'react';
+import type { ReactNode, MemoExoticComponent, TransitionEvent } from 'react';
 import type { AttachmentArtifact } from '../../react/files';
 import {
   bySalience,
@@ -17,6 +26,7 @@ import {
 import { ARTIFACT_ROW_NAV_SPACING, NAV_CLEARANCE, ROW_GLYPH_SLOT, TOOL_ROW_CLASSES } from './rows';
 import { renderImage as defaultRenderImage } from '../renderers';
 import FileContainer from '../composer/files/FileContainer';
+import { attachmentFileKey } from '../../core/attachments';
 import { useMessagePartsHost } from '../../react/host';
 import useExpandCollapse from './useExpandCollapse';
 import { useFilesHost } from '../../react/files';
@@ -27,6 +37,80 @@ const PLACEHOLDER_ROW_CLASS = `${TOOL_ROW_CLASSES} ${ARTIFACT_ROW_NAV_SPACING} t
 
 const COLLAPSED_MAX_HEIGHT = 320;
 const OVERFLOW_TOLERANCE = 1;
+/** Bounded fallback when CSS `transitionend` cannot fire (collapsed group, background tab, jsdom). */
+const SETTLE_FALLBACK_MS = 280;
+
+type SettlePhase = 'entering' | 'settling' | 'settled';
+
+function useAttachmentSettle(enabled = true, settleNow = false) {
+  const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)');
+  const wrapperRef = useRef<HTMLDivElement>(null);
+  const [phase, setPhase] = useState<SettlePhase>(() =>
+    reducedMotion || !enabled || settleNow ? 'settled' : 'entering',
+  );
+
+  if (phase !== 'settled' && (reducedMotion || !enabled || settleNow)) {
+    setPhase('settled');
+  }
+
+  useEffect(() => {
+    if (reducedMotion || !enabled || settleNow || phase === 'settled') {
+      return;
+    }
+    const element = wrapperRef.current;
+    const handleCancel = (event: Event) => {
+      const prop = (event as { propertyName?: string }).propertyName;
+      if (
+        event.target === element &&
+        (prop == null || prop === 'opacity' || prop === 'transform')
+      ) {
+        setPhase('settled');
+      }
+    };
+    element?.addEventListener('transitioncancel', handleCancel);
+    const timer = setTimeout(() => setPhase('settled'), SETTLE_FALLBACK_MS);
+
+    if (phase === 'entering') {
+      let innerFrame = 0;
+      const outerFrame = requestAnimationFrame(() => {
+        innerFrame = requestAnimationFrame(() => setPhase('settling'));
+      });
+      return () => {
+        clearTimeout(timer);
+        element?.removeEventListener('transitioncancel', handleCancel);
+        cancelAnimationFrame(outerFrame);
+        if (innerFrame !== 0) {
+          cancelAnimationFrame(innerFrame);
+        }
+      };
+    }
+
+    return () => {
+      clearTimeout(timer);
+      element?.removeEventListener('transitioncancel', handleCancel);
+    };
+  }, [enabled, phase, reducedMotion, settleNow]);
+
+  const handleTransitionEnd = useCallback((event: TransitionEvent<HTMLDivElement>) => {
+    if (event.target !== event.currentTarget) {
+      return;
+    }
+    if (event.propertyName !== 'opacity' && event.propertyName !== 'transform') {
+      return;
+    }
+    setPhase('settled');
+  }, []);
+
+  if (phase === 'settled') {
+    return undefined;
+  }
+
+  return {
+    ref: wrapperRef,
+    'data-settle': phase,
+    onTransitionEnd: handleTransitionEnd,
+  };
+}
 
 /**
  * Row placeholder for a code-execution office file whose inline preview
@@ -68,7 +152,7 @@ const PreviewPlaceholderRow = memo(
       <div className={PLACEHOLDER_ROW_CLASS}>
         <span className={ROW_GLYPH_SLOT} aria-hidden="true">
           {status === 'pending' ? (
-            <Loader2 className="size-4 shrink-0 animate-spin" />
+            <Loader2 className="size-4 shrink-0 motion-safe:animate-spin" />
           ) : (
             <AlertCircle className="size-4 shrink-0" />
           )}
@@ -98,7 +182,6 @@ const PreviewPlaceholderRow = memo(
 PreviewPlaceholderRow.displayName = 'PreviewPlaceholderRow';
 
 const FileAttachment = memo(({ attachment }: { attachment: Partial<TAttachment> }) => {
-  const [isVisible, setIsVisible] = useState(false);
   const file = attachment as TFile & TAttachmentMetadata;
   const { useAttachmentDownload, useAttachmentPreview } = useFilesHost();
   const handleDownload = useAttachmentDownload({
@@ -114,11 +197,11 @@ const FileAttachment = memo(({ attachment }: { attachment: Partial<TAttachment> 
    * no-op for terminal states (legacy records, ready, failed
    * already-known) so calling it unconditionally is cheap. */
   const { status: previewStatus, previewError } = useAttachmentPreview(attachment as TAttachment);
-
-  useEffect(() => {
-    const timer = setTimeout(() => setIsVisible(true), 50);
-    return () => clearTimeout(timer);
-  }, []);
+  const [initialStatus] = useState(previewStatus);
+  const settleProps = useAttachmentSettle(
+    Boolean(attachment.filepath),
+    previewStatus !== initialStatus,
+  );
 
   if (!attachment.filepath) {
     return null;
@@ -130,13 +213,7 @@ const FileAttachment = memo(({ attachment }: { attachment: Partial<TAttachment> 
    * instead of a jump from "file download" to "artifact card". */
   if (previewStatus === 'pending' || previewStatus === 'failed') {
     return (
-      <div
-        className={
-          isVisible
-            ? 'attachment-settle w-full min-w-0 translate-y-0 subpixel-antialiased opacity-100 transition-all duration-300 ease-out'
-            : 'attachment-settle w-full min-w-0 translate-y-2 subpixel-antialiased opacity-0 transition-all duration-300 ease-out'
-        }
-      >
+      <div className="attachment-settle w-full min-w-0 subpixel-antialiased" {...settleProps}>
         <PreviewPlaceholderRow
           attachment={attachment}
           status={previewStatus}
@@ -146,13 +223,7 @@ const FileAttachment = memo(({ attachment }: { attachment: Partial<TAttachment> 
     );
   }
   return (
-    <div
-      className={
-        isVisible
-          ? 'attachment-settle translate-y-0 subpixel-antialiased opacity-100 transition-all duration-300 ease-out'
-          : 'attachment-settle translate-y-2 subpixel-antialiased opacity-0 transition-all duration-300 ease-out'
-      }
-    >
+    <div className="attachment-settle subpixel-antialiased" {...settleProps}>
       <FileContainer
         file={attachment}
         onClick={handleDownload}
@@ -170,10 +241,22 @@ const FileAttachmentGroup = memo(({ attachments }: { attachments: TAttachment[] 
   const panelId = useId();
   const [isExpanded, setIsExpanded] = useState(false);
   const { ref: expandRef } = useExpandCollapse(isExpanded);
-  const visibleAttachments = useMemo(
-    () => attachments.filter((attachment) => Boolean(attachment.filepath)),
-    [attachments],
-  );
+  const visibleAttachments = useMemo(() => {
+    // Same file identity can arrive twice (e.g. two tool calls touching one
+    // file in a message); keep the last occurrence so the folded row lists it
+    // once instead of repeating the same filename.
+    const byIdentity = new Map<string, TAttachment>();
+    let unidentifiedCount = 0;
+    for (const attachment of attachments) {
+      if (!attachment.filepath) {
+        continue;
+      }
+      const key = attachmentFileKey(attachment) || `__unidentified-${unidentifiedCount++}`;
+      byIdentity.delete(key);
+      byIdentity.set(key, attachment);
+    }
+    return Array.from(byIdentity.values());
+  }, [attachments]);
   const count = visibleAttachments.length;
   const summary = useMemo(() => {
     const names = visibleAttachments.map((attachment) => displayFilename(attachment.filename));
@@ -242,8 +325,8 @@ const FileAttachmentGroup = memo(({ attachments }: { attachments: TAttachment[] 
         <ChevronDown
           className={
             isExpanded
-              ? 'ms-auto size-4 shrink-0 rotate-180 transition-transform duration-200 ease-out'
-              : 'ms-auto size-4 shrink-0 transition-transform duration-200 ease-out'
+              ? 'ms-auto size-4 shrink-0 rotate-180 transition-transform duration-200 ease-out motion-reduce:transition-none'
+              : 'ms-auto size-4 shrink-0 transition-transform duration-200 ease-out motion-reduce:transition-none'
           }
           aria-hidden="true"
         />
@@ -290,7 +373,7 @@ const TextAttachment = memo(
     const overflowTolerance = OVERFLOW_TOLERANCE * remScale;
     const preId = useId();
     const preRef = useRef<HTMLPreElement>(null);
-    const [isVisible, setIsVisible] = useState(false);
+    const settleProps = useAttachmentSettle();
     const [expanded, setExpanded] = useState(false);
     const [overflowed, setOverflowed] = useState(false);
     const file = attachment as TFile & TAttachmentMetadata;
@@ -305,11 +388,6 @@ const TextAttachment = memo(
     const text = file.text ?? '';
     const visibleFilename = displayFilename(attachment.filename);
 
-    useEffect(() => {
-      const timer = setTimeout(() => setIsVisible(true), 50);
-      return () => clearTimeout(timer);
-    }, []);
-
     useLayoutEffect(() => {
       const el = preRef.current;
       if (!el) {
@@ -322,11 +400,8 @@ const TextAttachment = memo(
 
     return (
       <div
-        className={
-          isVisible
-            ? 'attachment-settle flex w-full translate-y-0 flex-col gap-1.5 subpixel-antialiased opacity-100 transition-all duration-300 ease-out'
-            : 'attachment-settle flex w-full translate-y-2 flex-col gap-1.5 subpixel-antialiased opacity-0 transition-all duration-300 ease-out'
-        }
+        className="attachment-settle flex w-full flex-col gap-1.5 subpixel-antialiased"
+        {...settleProps}
       >
         {attachment.filepath && showFileChip && (
           <FileContainer

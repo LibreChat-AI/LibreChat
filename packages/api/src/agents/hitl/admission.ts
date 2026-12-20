@@ -31,6 +31,7 @@ import { ASK_USER_QUESTION_TOOL_NAME } from './askUserQuestionTool';
 import { aliasMCPToolOptions } from '~/tools/classification';
 import { resolvedToolApprovalHooksCanMatch } from './hooks';
 import { buildEffectiveToolApprovalPolicy } from './allow';
+import { getMCPSignInRunner } from '~/mcp/signin';
 
 interface ApprovalToolReference {
   readonly name?: string;
@@ -418,6 +419,16 @@ export function canAgentGraphPause({
     for (const definition of surface.toolDefinitions ?? []) {
       if (definition.name) reachable.add(definition.name);
     }
+    /** A sign-in tool never asks for approval, but the tools it can add to this run may. */
+    for (const definition of surface.toolDefinitions ?? []) {
+      const signIn = getMCPSignInRunner(definition);
+      if (!signIn || !definition.name) continue;
+      reachable.delete(definition.name);
+      for (const tool of signIn.reachable) {
+        consume(tool);
+        reachable.add(tool);
+      }
+    }
     // A closed empty surface cannot review a tool, regardless of unrelated persisted options.
     const sourceOptions =
       surface.tools != null && reachable.size === 0 ? undefined : surface.tool_options;
@@ -585,8 +596,12 @@ export function canAgentGraphPause({
   return asksUserQuestion;
 }
 
-/** What a scheduled run that could pause is missing where it cannot. */
-/** What keeps a run from pausing. `unattended`: its subject's runs never pause. */
+/**
+ * What keeps a run that could pause from pausing here. `shared_store` and
+ * `durable_checkpointer`: what the deployment lacks to hold a pause for a schedule's run or an
+ * event subscription's. `unattended`: the turn is on no run's record, as the one that reports
+ * a subscription run's background work is, so nothing would hold its pause.
+ */
 export type ScheduledPauseGap = 'shared_store' | 'durable_checkpointer' | 'unattended';
 
 /** Whether a run keeps its pause and resume wiring, and whether its checkpoints may be pruned. */

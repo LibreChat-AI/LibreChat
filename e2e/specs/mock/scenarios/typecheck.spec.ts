@@ -135,7 +135,7 @@ test.describe('the shared type checker', () => {
     }
   });
 
-  test('the root command checks every TypeScript workspace and the chat test project @scenario:root-typecheck-covers-all-workspaces', () => {
+  test("the root command checks every TypeScript workspace and the chat's test and workbench projects @scenario:root-typecheck-covers-all-workspaces", () => {
     const { dir, bin } = scratch('export const value: number = 1;\n');
     const log = join(dir, 'bun.log');
     try {
@@ -161,6 +161,7 @@ test.describe('the shared type checker', () => {
         [
           ...projects.map((path) => `${join(repoRoot, path)}: check`),
           `${join(repoRoot, 'packages/chat')}: check -p test/tsconfig.json`,
+          `${join(repoRoot, 'packages/chat')}: check -p workbench/tsconfig.json`,
         ].sort(),
       );
 
@@ -199,7 +200,7 @@ test.describe('the shared type checker', () => {
         expect(workflow.on[event].paths, `${file}: ${event}`).toContain('.bun-version');
       }
     }
-    expect(setupCount).toBe(3);
+    expect(setupCount).toBe(4);
     const listed = staticChecks(['.bun-version', '--list', '--full']);
     expect(listed.output).toMatch(/TypeScript \(typecheck\)\s+would run/);
   });

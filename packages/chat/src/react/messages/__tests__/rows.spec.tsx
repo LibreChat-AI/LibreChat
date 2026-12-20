@@ -6,6 +6,8 @@ import { Provider, createStore } from 'jotai';
 import { renderHook } from '@testing-library/react';
 import type { TMessage } from 'librechat-data-provider';
 import { resolveThreadRows } from '../../../core/thread';
+import { PlaygroundEditingContext } from '../host';
+import { siblingIdxFamily } from '../../thread';
 import useThreadRows from '../rows';
 
 /** Wrap the real resolver so calls are recorded and rows still resolve. */
@@ -79,5 +81,39 @@ describe('useThreadRows ownership', () => {
     rerender({ messages, conversationId: 'same' });
 
     expect(resolve.mock.calls[resolve.mock.calls.length - 1][3]).toBeNull();
+  });
+});
+
+describe('useThreadRows while a playground draft is open', () => {
+  const turn = (messageId: string, parentMessageId: string | null) =>
+    ({ messageId, parentMessageId, conversationId: 'convo', text: messageId }) as TMessage;
+  const before = [turn('u', null), turn('a1', 'u')];
+  const after = [...before, turn('a2', 'u')];
+
+  function run(editing: boolean) {
+    const store = createStore();
+    const hook = renderHook(
+      (props: { messages: TMessage[] }) => useThreadRows(props.messages, 'convo'),
+      {
+        initialProps: { messages: before },
+        wrapper: ({ children }: { children: React.ReactNode }) => (
+          <Provider store={store}>
+            <PlaygroundEditingContext.Provider value={editing}>
+              {children}
+            </PlaygroundEditingContext.Provider>
+          </Provider>
+        ),
+      },
+    );
+    hook.rerender({ messages: after });
+    return store.get(siblingIdxFamily('u'));
+  }
+
+  it('follows an appended answer in ordinary mode', () => {
+    expect(run(false)).toBe(0);
+  });
+
+  it('keeps the answer the draft sits under', () => {
+    expect(run(true)).toBe(1);
   });
 });

@@ -21,26 +21,34 @@ jest.mock('~/hooks', () => ({
   useAgentDefaultPermissionLevel: () => 1,
 }));
 
-jest.mock('@librechat/client', () => ({
-  ControlCombobox: ({
-    searchActions,
-    items,
-  }: {
-    searchActions?: React.ReactNode;
-    items: { label: string; value: string }[];
-  }) => (
-    <div data-testid="agent-select-combobox">
-      {searchActions}
-      {items.map((item) => (
-        <span key={item.value}>{item.label}</span>
-      ))}
-    </div>
-  ),
-  Button: ({ children, ...props }: React.ComponentProps<'button'>) => (
-    <button {...props}>{children}</button>
-  ),
-  TooltipAnchor: ({ render }: { render: React.ReactNode }) => render,
-}));
+jest.mock('@librechat/client', () => {
+  const { createMorphIconMock } = jest.requireActual('~/../test/mockMorphIcon');
+  const { UserRound, UserRoundCheck } = jest.requireActual('lucide');
+  return {
+    ControlCombobox: ({
+      searchActions,
+      items,
+    }: {
+      searchActions?: React.ReactNode;
+      items: { label: string; value: string }[];
+    }) => (
+      <div data-testid="agent-select-combobox">
+        {searchActions}
+        {items.map((item) => (
+          <span key={item.value}>{item.label}</span>
+        ))}
+      </div>
+    ),
+    Button: ({ children, ...props }: React.ComponentProps<'button'>) => (
+      <button {...props}>{children}</button>
+    ),
+    MorphIcon: createMorphIconMock([
+      [UserRound, 'user-round'],
+      [UserRoundCheck, 'user-round-check'],
+    ]),
+    TooltipAnchor: ({ render }: { render: React.ReactNode }) => render,
+  };
+});
 
 /**
  * Renders `AgentSelect` with an already-successful `agentQuery`, which drives its
@@ -218,7 +226,7 @@ describe('AgentSelect ownership filter', () => {
     render(<Harness agent={createAgent()} onMethods={() => undefined} />);
     const toggle = screen.getByRole('button', { name: 'com_agents_my_agents' });
     fireEvent.click(toggle);
-    expect(toggle.querySelector('.lucide-user-round-check')).toBeInTheDocument();
+    expect(toggle.querySelector('[data-icon="user-round-check"]')).toBeInTheDocument();
   });
 
   it('defaults to the original query and an unpressed filter', () => {
@@ -257,5 +265,50 @@ describe('AgentSelect ownership filter', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: 'com_agents_my_agents' }));
     expect(screen.getByText('Shared agent')).toBeInTheDocument();
+  });
+});
+
+describe('AgentSelect routed selection', () => {
+  /** One stable query, as the real one is, so the form resets once. */
+  const routedQuery = {
+    data: createAgent({ id: 'agent_1' }),
+    isSuccess: true,
+  } as unknown as QueryObserverResult<Agent>;
+
+  function Routed({
+    routed,
+    setCurrentAgentId,
+  }: {
+    routed: boolean;
+    setCurrentAgentId: jest.Mock;
+  }) {
+    const methods = useForm<AgentForm>();
+    return (
+      <FormProvider {...methods}>
+        <AgentSelect
+          agentQuery={routedQuery}
+          selectedAgentId="agent_view_only"
+          setCurrentAgentId={setCurrentAgentId}
+          createMutation={
+            { reset: jest.fn() } as unknown as UseMutationResult<Agent, Error, AgentCreateParams>
+          }
+          defaultStatefulCodeEnvironment="user"
+          routed={routed}
+        />
+      </FormProvider>
+    );
+  }
+
+  it('keeps a routed agent the viewer can only see instead of falling back to a new one', async () => {
+    const setCurrentAgentId = jest.fn();
+    render(<Routed routed={true} setCurrentAgentId={setCurrentAgentId} />);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(setCurrentAgentId).not.toHaveBeenCalled();
+  });
+
+  it('still drops an agent it cannot find when the switcher itself picks', async () => {
+    const setCurrentAgentId = jest.fn();
+    render(<Routed routed={false} setCurrentAgentId={setCurrentAgentId} />);
+    await waitFor(() => expect(setCurrentAgentId).toHaveBeenCalledWith(undefined));
   });
 });

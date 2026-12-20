@@ -133,7 +133,10 @@ async function computeRetentionExpiry(
       : {};
   }
   if (isForcedTemporary) {
-    return createRetentionExpiry(req, dependencies, true);
+    const parent =
+      conversationId && userId ? await dependencies.getConvo(userId, conversationId) : null;
+    const expiredAt = getConversationExpirationDate(parent);
+    return expiredAt ? { expiredAt } : createRetentionExpiry(req, dependencies, true);
   }
   if (
     isRetentionAll &&
@@ -270,7 +273,10 @@ export async function getSharedLinkExpiration(
     if (!isRetentionAll) {
       return null;
     }
-  } else if (!isActiveExpirationDate(conversationExpiredAt)) {
+  } else if (
+    isForcedTemporaryRetention(req?.config?.interfaceConfig?.retentionMode) ||
+    !isActiveExpirationDate(conversationExpiredAt)
+  ) {
     return conversationExpiredAt;
   }
 

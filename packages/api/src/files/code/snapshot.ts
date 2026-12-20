@@ -4,7 +4,7 @@ import type { Readable } from 'node:stream';
 import type { AxiosInstance } from 'axios';
 import type { RunArtifactDescriptor } from './publication';
 import type { CodeOutputTypeDetector } from './inspection';
-import type { ServerRequest } from '~/types';
+import type { TurnCaller } from '~/agents/scope';
 import {
   assertRemoteFileContentLength,
   createRemoteFileByteLimitTransform,
@@ -37,9 +37,9 @@ export function createRunArtifactSnapshotAdapter({
   getBaseURL,
   determineFileType,
 }: {
-  req: ServerRequest;
+  req: TurnCaller;
   request: AxiosInstance;
-  getAuthHeaders: (req: ServerRequest, bridgeWorkerId?: string) => Promise<Record<string, string>>;
+  getAuthHeaders: (req: TurnCaller, bridgeWorkerId?: string) => Promise<Record<string, string>>;
   getBaseURL: (profile: 'default' | 'stateful') => string;
   determineFileType: CodeOutputTypeDetector;
 }): RunArtifactSnapshotAdapter {
@@ -123,6 +123,7 @@ export function createRunArtifactSnapshotAdapter({
           fileSizeLimit: Math.min(fileSizeLimit, maxBytes),
           inspectContent,
           determineFileType,
+          metafileLimits: fileConfig.pptxMetafile,
         }),
     });
     signal?.throwIfAborted();

@@ -249,17 +249,35 @@ test('a session refresh keeps the readable session hint on the refresh session e
   const before = await sessionHint(page);
   expect(before?.expires).toBeGreaterThan(Date.now());
 
-  const refreshed = await page.evaluate(async () => {
-    const response = await fetch('/api/auth/refresh', { method: 'POST', credentials: 'include' });
-    return response.ok;
+  // Let Chromium's cookie clock adjustment cross a whole second.
+  const session = await page.context().newCDPSession(page);
+  await session.send('Network.enable');
+  await session.send('Network.emulateNetworkConditions', {
+    offline: false,
+    latency: 1250,
+    downloadThroughput: -1,
+    uploadThroughput: -1,
   });
-  expect(refreshed).toBe(true);
+
+  const [response] = await Promise.all([
+    page.waitForResponse(
+      (res) =>
+        new URL(res.url()).pathname === '/api/auth/refresh' && res.request().method() === 'POST',
+    ),
+    page.evaluate(async () => {
+      await fetch('/api/auth/refresh', { method: 'POST', credentials: 'include' });
+    }),
+  ]);
+  expect(response.ok()).toBe(true);
+
+  const cookies = await response.headerValues('set-cookie');
+  const refresh = cookies.find((cookie) => cookie.startsWith('refreshToken='));
+  const expires = /;\s*Expires=([^;]+)/i.exec(refresh ?? '')?.[1];
+  expect(/;\s*HttpOnly(?:;|$)/i.test(refresh ?? '')).toBe(true);
+  expect(expires).toBeDefined();
 
   const after = await sessionHint(page);
-  const refreshCookie = (await page.context().cookies()).find(
-    (cookie) => cookie.name === 'refreshToken',
-  );
   expect(after?.owner).toBe(before?.owner);
   expect(after?.expires).toBeGreaterThanOrEqual(before?.expires ?? Number.POSITIVE_INFINITY);
-  expect(Math.floor((after?.expires ?? 0) / 1000)).toBe(Math.floor(refreshCookie?.expires ?? -1));
+  expect(Math.floor((after?.expires ?? 0) / 1000)).toBe(Date.parse(expires ?? '') / 1000);
 });

@@ -1,33 +1,39 @@
 import { useMemo } from 'react';
 import { useLocalize } from '@librechat/client';
-import { isEphemeralAgentId } from 'librechat-data-provider';
+import { isEphemeralAgentId, isRetiredEndpoint } from 'librechat-data-provider';
 import type {
   AgentDisplay,
   TMessage,
-  Assistant,
   TAttachment,
   TConversation,
   SearchResultData,
 } from 'librechat-data-provider';
-import type { ReactNode } from 'react';
+import type { ComponentProps, ReactNode } from 'react';
 import type { MessageIconData } from '../../react/messages/host';
+import type { WakeupTask } from '../../core/parts/wakeup';
 import type { TAskFunction } from '../../core';
 import { getHeaderPrefixForScreenReader, getMessageAriaLabel } from './labels';
-import { MessageIconSlot, useMessagesHost } from '../../react/messages/host';
 import { ErrorSourceProvider } from '../../react/messages/error';
+import { parseWakeupMessage } from '../../core/parts/wakeup';
+import { useMessagesHost } from '../../react/messages/host';
 import { AuthorContext } from '../../react/messages/author';
+import { renderMessageIcon } from '../icons/MessageIcon';
 import { renderContentParts } from '../contentRenderer';
+import { resolveHeaderHoverLabel } from './HeaderLabel';
 import { useMessagePartsHost } from '../../react/host';
-import { getHeaderHoverLabel } from './HeaderLabel';
 import { renderMessageBody } from './MessageBody';
 import MessageFooter from './MessageFooter';
+import { renderWakeup } from './Wakeup';
 import MessageRow from './MessageRow';
+import WakeupRow from './WakeupRow';
 
 /**
  * A message row whose body is its content parts: what the app's row hooks resolved for it. A
  * message with no content parts, such as a prompt, draws its text with the messages host's body
- * (the package's `MessageBody` by default), read-only: editing one needs the chat's `ask`, which
- * the thread's own row supplies.
+ * (the package's `MessageBody` by default). Its body gets no `ask`, so a row asked to edit one
+ * draws the host's `renderMessageEditor`, which sends through its own means. A wake-up turn a
+ * finished task posted draws its card (the package's `Wakeup` by default) in the row the thread
+ * gives it.
  */
 export type ContentRowProps = {
   message: TMessage;
@@ -38,7 +44,6 @@ export type ContentRowProps = {
   label: string;
   iconData: MessageIconData;
   agent?: AgentDisplay;
-  assistant?: Assistant;
   /** Whether the sender's name comes from configuration rather than the model. */
   hasConfiguredSender: boolean;
   /** Drops the avatar and name from a turn by the agent the header's model selector shows. */
@@ -74,9 +79,18 @@ export type ContentRowProps = {
   notice?: ReactNode;
 };
 
-/** A row drawn outside the chat's context cannot resubmit; its text body is read-only. */
+/** A row drawn outside the chat's context cannot resubmit through `ask`. */
 const noAsk: TAskFunction = () => undefined;
 const noSiblings = (): void => undefined;
+const noEndpointsConfig = () => undefined;
+
+/** A subagent's wake-up row, named and drawn as the subagent; only such a row reads the agents. */
+function SubagentWakeupRow(
+  props: Omit<ComponentProps<typeof WakeupRow>, 'agentsMap'> & { task: WakeupTask },
+): ReactNode {
+  const agentsMap = useMessagesHost().useAgentsMap();
+  return <WakeupRow {...props} agentsMap={agentsMap} />;
+}
 
 /** Whether a response came from the conversation's own selection: the saved agent the selector
  *  shows, or, with no saved agent, the spec or endpoint and model it runs, under the sender that
@@ -88,24 +102,21 @@ function isSelectedAuthor({
   agent,
   index,
   message,
-  assistant,
   conversation,
   selectedSender,
   hasParallelContent,
 }: Pick<
   ContentRowProps,
-  | 'agent'
-  | 'index'
-  | 'message'
-  | 'assistant'
-  | 'conversation'
-  | 'selectedSender'
-  | 'hasParallelContent'
+  'agent' | 'index' | 'message' | 'conversation' | 'selectedSender' | 'hasParallelContent'
 >): boolean {
   if (message.isCreatedByUser === true || conversation == null) {
     return false;
   }
-  if (conversation.subagentThread != null) {
+  if (
+    conversation.subagentThread != null ||
+    isRetiredEndpoint(conversation.endpoint) ||
+    isRetiredEndpoint(conversation.endpointType)
+  ) {
     return false;
   }
   if (agent != null) {
@@ -113,10 +124,7 @@ function isSelectedAuthor({
   }
   /** A spec or endpoint turn runs as an ephemeral agent, whose id the server saves on the
    *  conversation; only a saved agent is another author. */
-  if (
-    assistant != null ||
-    (conversation.agent_id != null && !isEphemeralAgentId(conversation.agent_id))
-  ) {
+  if (conversation.agent_id != null && !isEphemeralAgentId(conversation.agent_id)) {
     return false;
   }
   return (
@@ -140,7 +148,6 @@ export default function ContentRow({
   label,
   iconData,
   agent,
-  assistant,
   hasConfiguredSender,
   hideSelectedAuthor = false,
   selectedSender,
@@ -165,7 +172,19 @@ export default function ContentRow({
 }: ContentRowProps): ReactNode {
   const localize = useLocalize();
   const host = useMessagePartsHost();
-  const { renderMessageBody: renderBody = renderMessageBody } = useMessagesHost();
+  const {
+    renderMessageBody: renderBody = renderMessageBody,
+    renderMessageIcon: renderIcon,
+    renderWakeup: renderWakeupCard = renderWakeup,
+    useEndpointsConfig = noEndpointsConfig,
+  } = useMessagesHost();
+  const endpointsConfig = useEndpointsConfig() ?? undefined;
+  const textOnly = body == null && message.content == null;
+  /** Only a row with no content parts can be a wake-up, so a parts row parses nothing. */
+  const wakeup = useMemo(
+    () => (textOnly ? parseWakeupMessage(message) : null),
+    [textOnly, message],
+  );
   const showThinking = host.useShowThinking();
   const autoExpandTools = host.useAutoExpandTools();
   const isCreatedByUser = message.isCreatedByUser === true;
@@ -175,7 +194,6 @@ export default function ContentRow({
       agent,
       index,
       message,
-      assistant,
       conversation,
       selectedSender,
       hasParallelContent,
@@ -183,54 +201,82 @@ export default function ContentRow({
 
   const author = useMemo(
     () => ({
-      icon: <MessageIconSlot iconData={iconData} assistant={assistant} agent={agent} />,
+      icon: (renderIcon ?? renderMessageIcon)({ iconData, agent }),
       label,
     }),
-    [iconData, assistant, agent, label],
+    [renderIcon, iconData, agent, label],
   );
 
+  const subagentTask = wakeup?.kind === 'subagent' ? wakeup.tasks[0] : undefined;
+  /** A background task's wake-up has no author to name: it reads as a system turn. */
+  const isUserSide = isCreatedByUser && (wakeup == null || subagentTask != null);
+  const rowProps: Omit<ComponentProps<typeof MessageRow>, 'children'> = {
+    message: wakeup == null ? message : undefined,
+    id: message.messageId,
+    icon: author.icon,
+    label: author.label,
+    hoverLabel: resolveHeaderHoverLabel(
+      endpointsConfig,
+      message.endpoint ?? conversation?.endpoint,
+      hasConfiguredSender,
+      agent?.model,
+      message.model,
+      conversation?.model,
+    ),
+    authorHidden,
+    timestamp: message.createdAt ?? message.clientTimestamp,
+    ariaLabel: getMessageAriaLabel(message, localize),
+    headerPrefix: getHeaderPrefixForScreenReader(message, localize),
+    isCreatedByUser,
+    hasParallelContent,
+    fullWidth,
+    isEditing: edit,
+    systemLabel:
+      wakeup != null && subagentTask == null ? localize('com_ui_system_event') : undefined,
+    footer: (
+      <MessageFooter
+        index={index}
+        isSubmitting={isSubmitting}
+        isLatestMessage={isLatestMessage}
+        isCreatedByUser={message.isCreatedByUser}
+        isUserSide={isUserSide}
+        siblingsLast={wakeup == null ? undefined : isUserSide}
+        siblingIdx={siblingIdx}
+        siblingCount={siblingCount}
+        setSiblingIdx={setSiblingIdx}
+        toolbar={toolbar}
+      />
+    ),
+  };
+
+  if (wakeup != null) {
+    const card = renderWakeupCard({
+      display: wakeup,
+      conversationId: conversation?.conversationId,
+    });
+    const conversationId = message.conversationId ?? conversation?.conversationId ?? '';
+    return subagentTask == null ? (
+      <MessageRow {...rowProps}>
+        {card}
+        {notice}
+      </MessageRow>
+    ) : (
+      <SubagentWakeupRow {...rowProps} task={subagentTask} conversationId={conversationId}>
+        {card}
+        {notice}
+      </SubagentWakeupRow>
+    );
+  }
+
   return (
-    <MessageRow
-      message={message}
-      id={message.messageId}
-      icon={author.icon}
-      label={author.label}
-      hoverLabel={getHeaderHoverLabel(
-        hasConfiguredSender,
-        agent?.model,
-        assistant?.model,
-        message.model,
-        conversation?.model,
-      )}
-      authorHidden={authorHidden}
-      timestamp={message.createdAt ?? message.clientTimestamp}
-      ariaLabel={getMessageAriaLabel(message, localize)}
-      headerPrefix={getHeaderPrefixForScreenReader(message, localize)}
-      isCreatedByUser={isCreatedByUser}
-      hasParallelContent={hasParallelContent}
-      fullWidth={fullWidth}
-      isEditing={edit}
-      footer={
-        <MessageFooter
-          index={index}
-          isSubmitting={isSubmitting}
-          isLatestMessage={isLatestMessage}
-          isCreatedByUser={message.isCreatedByUser}
-          isUserSide={isCreatedByUser}
-          siblingIdx={siblingIdx}
-          siblingCount={siblingCount}
-          setSiblingIdx={setSiblingIdx}
-          toolbar={toolbar}
-        />
-      }
-    >
+    <MessageRow {...rowProps}>
       <AuthorContext.Provider value={author}>
         <ErrorSourceProvider message={message}>
           {body ??
             (message.content == null
               ? renderBody({
                   ask: noAsk,
-                  edit: false,
+                  edit,
                   isLast,
                   text: message.text || '',
                   message,
@@ -260,7 +306,7 @@ export default function ContentRow({
                   messageId: message.messageId,
                   manualSkills: message.manualSkills,
                   foldLiveActivity: !autoExpandTools,
-                  conversationId: conversation?.conversationId ?? null,
+                  conversationId: conversation?.conversationId ?? message.conversationId ?? null,
                   content: message.content,
                 }))}
         </ErrorSourceProvider>

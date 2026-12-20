@@ -2,6 +2,15 @@ import type { AccountingBasis, ResponseAccounting } from './responseAccounting';
 
 export const CHANNEL_DELIVERY_TEXT_MAX_CHARS = 40_000;
 export const CHANNEL_DELIVERY_PRESENTATION_MAX_BYTES = 64_000;
+/** The most text of an unfinished answer a run's view carries; Slack streams at most 12,000. */
+export const CHANNEL_PREVIEW_MAX_CHARS = 12_000;
+/** Hard upper bound on hydrated Slack thread context attached when preparing a run's response. */
+export const CHANNEL_THREAD_CONTEXT_MAX_CHARS = 16_000;
+/** Hard ceilings for inbound Slack attachments per turn (further tightened by fileConfig). */
+export const CHANNEL_INBOUND_MAX_FILES = 4;
+export const CHANNEL_INBOUND_MAX_FILE_BYTES = 10 * 1024 * 1024;
+export const CHANNEL_INBOUND_MAX_TOTAL_BYTES = 20 * 1024 * 1024;
+export const CHANNEL_INBOUND_MAX_TEXT_FALLBACK_CHARS = 32_000;
 /**
  * A run is stored in one document (at most 16 MiB). JSON escaping can expand
  * strings sixfold; eightfold leaves room for the service's lease envelope.
@@ -10,11 +19,27 @@ export const CHANNEL_DELIVERY_PRESENTATION_MAX_BYTES = 64_000;
 export const CHANNEL_RUN_MAX_JSON_BYTES = 128 * 1024 * 1024;
 
 /** Verified transport identities are supplied by the gateway, never by Agent output. */
-export interface ChannelRunActor {
+export interface SlackChannelRunActor {
+  provider?: never;
+  applicationId?: never;
+  guildId?: never;
   teamId: string;
   appId: string;
   externalUserId: string;
 }
+
+export interface DiscordChannelRunActor {
+  provider: 'discord';
+  applicationId: string;
+  guildId: string;
+  externalUserId: string;
+  teamId?: never;
+  appId?: never;
+}
+
+export type ProviderChannelRunActor = SlackChannelRunActor | DiscordChannelRunActor;
+
+export type ChannelRunActor = SlackChannelRunActor;
 
 export interface ChannelRunPrincipal {
   userId: string;
@@ -23,13 +48,87 @@ export interface ChannelRunPrincipal {
   linkRevision?: string;
 }
 
+/** Bounded inbound Slack attachment descriptor admitted with a user message. */
+export interface ChannelInboundFileRef {
+  externalFileId: string;
+  filename: string;
+  mediaType: string;
+  bytes: number;
+  downloadUrl: string;
+  mode?: string;
+}
+
+export type ChannelInboundFileSkipReason =
+  | 'missing_scope'
+  | 'too_large'
+  | 'total_limit'
+  | 'unsupported_type'
+  | 'vision_disabled'
+  | 'files_disabled'
+  | 'document_unsupported'
+  | 'invalid_content'
+  | 'download_failed';
+
+export interface ChannelIngestedFileView {
+  externalFileId: string;
+  filename: string;
+  mediaType: string;
+  bytes: number;
+  kind: 'image' | 'document' | 'text';
+  fileId?: string;
+}
+
+export interface ChannelIngestedFile extends ChannelIngestedFileView {
+  /** Bounded UTF-8 fallback content when provider lacks native document input for CSV/snippets. */
+  inlineText?: string;
+}
+
+export interface ChannelSkippedFile {
+  externalFileId: string;
+  filename: string;
+  reason: ChannelInboundFileSkipReason;
+}
+
+export interface ChannelRunInboundFilesView {
+  ingested: ChannelIngestedFileView[];
+  skipped: ChannelSkippedFile[];
+}
+
+export type ChannelResponseInputPart =
+  | { type: 'input_text'; text: string }
+  | { type: 'input_image'; file_id: string; detail?: 'auto' | 'low' | 'high' }
+  | { type: 'input_file'; file_id: string; filename?: string };
+
+export interface ChannelResponseInputItem {
+  type?: 'message';
+  role: 'user';
+  content: ChannelResponseInputPart[];
+}
+
+export type ChannelResponseInput = string | ChannelResponseInputItem[];
+
+export type ChannelRunFailureCode =
+  | 'inbound_files_missing_scope'
+  | 'inbound_files_vision_disabled'
+  | 'inbound_files_disabled'
+  | 'inbound_files_document_unsupported'
+  | 'inbound_files_too_large'
+  | 'inbound_files_unsupported_type'
+  | 'inbound_files_unreadable';
+
 export interface ChannelRunAdmission {
   eventId: string;
   externalChannelId: string;
   externalThreadKey: string;
   externalMessageKey: string;
   actor: ChannelRunActor;
+  /** May be empty only when `files` is non-empty. */
   input: string;
+  files?: ChannelInboundFileRef[];
+  /** Count of additional files dropped at ingress beyond `CHANNEL_INBOUND_MAX_FILES`. */
+  overflowFiles?: number;
+  /** Count of external or non-Slack attachments dropped at ingress. */
+  unreadableFiles?: number;
 }
 
 export type ChannelRunState =
@@ -90,6 +189,10 @@ export interface ChannelRunSnapshot {
   responseId?: string;
   text: string;
   status: 'running' | 'requires_action' | 'completed' | 'failed' | 'cancelled';
+  /** Stable machine-readable failure code mapped to user-safe copy by the channel renderer. */
+  failureCode?: ChannelRunFailureCode;
+  /** True when a failed run hit a transient error and may be retried by its actor. */
+  retryable?: boolean;
   elapsedMs: number;
   usage?: ChannelRunUsage;
   accounting?: ResponseAccounting;
@@ -158,6 +261,18 @@ export interface ChannelRunProgress
   text: string;
 }
 
+/** Renderer of the streamed message that shows an answer while it is written. */
+export const CHANNEL_PREVIEW_RENDERER = 'slack-preview-v1';
+
+/**
+ * The streamed message that shows an answer while it is written. Recorded before Slack is asked to
+ * start it, so a run never starts two; its text is never stored.
+ */
+export interface ChannelRunPreview
+  extends Omit<ChannelDeliveryReceipt, 'operationId' | 'externalFileId' | 'upload'> {
+  rendererVersion: string;
+}
+
 export interface ChannelRunView {
   runId: string;
   channelId: string;
@@ -167,9 +282,46 @@ export interface ChannelRunView {
   sequence: number;
   snapshot?: ChannelRunSnapshot;
   progress?: ChannelRunProgress;
+  preview?: ChannelRunPreview;
   plan?: ChannelDeliveryPlan;
   receipts: ChannelDeliveryReceipt[];
   cancellationRequested: boolean;
+  /** Public web link to continue this run's conversation in LibreChat; never stored on the run. */
+  conversationUrl?: string;
+  /** The answer so far while the run works; never stored with the run. */
+  live?: ChannelRunLive;
+  /** Terminal tool-step outcomes from the final response; never stored with the run. */
+  tasks?: ChannelRunLiveTask[];
+  /** Latest Slack input message key already consumed in this actor's lane, for intervening-reply hydration. */
+  previousExternalMessageKey?: string;
+  /** Slack message keys delivered by the previous turn in this actor's lane, excluded from intervening context. */
+  previousDeliveredMessageKeys?: string[];
+  /** Staged inbound file outcomes for idempotent worker retries; never carries raw file bytes. */
+  inboundFiles?: ChannelRunInboundFilesView;
+}
+
+/** What an agent is doing while it works; never what it thinks or raw tool arguments. */
+export const CHANNEL_RUN_ACTIVITIES = ['thinking', 'tools', 'writing'] as const;
+export type ChannelRunActivity = (typeof CHANNEL_RUN_ACTIVITIES)[number];
+
+export const CHANNEL_RUN_TASK_STATUSES = ['pending', 'in_progress', 'complete', 'error'] as const;
+export type ChannelRunTaskStatus = (typeof CHANNEL_RUN_TASK_STATUSES)[number];
+
+/** Safe live tool-step summary for Slack native streaming task/plan cards; never holds args or output. */
+export interface ChannelRunLiveTask {
+  id: string;
+  name: string;
+  status: ChannelRunTaskStatus;
+}
+
+/** The start of an unfinished answer, at most `CHANNEL_PREVIEW_MAX_CHARS`, and its full length. */
+export interface ChannelRunLive {
+  /** Empty until the agent writes its first words. */
+  text: string;
+  length: number;
+  activity?: ChannelRunActivity;
+  /** Bounded live tool-step names and states for native task_update/plan_update stream chunks. */
+  tasks?: ChannelRunLiveTask[];
 }
 
 /** Renewal extends a fence's lifetime without returning another run snapshot. */
@@ -188,7 +340,7 @@ export interface ChannelResponseGrant {
   responseId?: string;
   request: {
     model: string;
-    input: string;
+    input: ChannelResponseInput;
     background: true;
     store: true;
     previous_response_id?: string;

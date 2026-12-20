@@ -20,6 +20,7 @@ const {
   mapAgentManagementError,
   restoreTenantContextFromReq,
   resolveToolRoleGrants,
+  toUpdatableAgent,
 } = require('@librechat/api');
 const {
   checkBan,
@@ -48,14 +49,14 @@ const readHandlers = createAgentManagementReadHandlers({
 });
 const createHandler = createAgentManagementCreateHandler({
   getRoleByName: db.getRoleByName,
-  createAgent: v1.createAgent,
+  createAgent: v1.createAgentForRequest,
 });
 const updateHandler = createAgentManagementUpdateHandler({
   getRoleByName: db.getRoleByName,
-  getAgentWithVersionCount: db.getAgentWithVersionCount,
+  getAgentWithVersionCount: (search) => db.getAgentWithVersionCount(search).then(toUpdatableAgent),
   checkPermission,
   hasCapability,
-  updateAgent: v1.updateAgent,
+  updateAgent: v1.updateAgentForRequest,
 });
 const deleteHandler = createAgentManagementDeleteHandler({
   getRoleByName: db.getRoleByName,

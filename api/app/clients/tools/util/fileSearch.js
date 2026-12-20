@@ -2,6 +2,7 @@ const axios = require('axios');
 const { logger } = require('@librechat/data-schemas');
 const { tool } = require('@librechat/agents/langchain/tools');
 const {
+  toSearchFile,
   logAxiosError,
   selectFileCitationSources,
   generateShortLivedToken,
@@ -74,11 +75,7 @@ const primeFiles = async (options) => {
     toolContext += `\n\t- ${file.filename}${
       agentResourceIds.has(file.file_id) ? '' : ' (just attached by user)'
     }`;
-    files.push({
-      file_id: file.file_id,
-      filename: file.filename,
-      fromAgent: agentResourceIds.has(file.file_id),
-    });
+    files.push(toSearchFile(file, agentResourceIds));
   }
 
   return { files, toolContext };

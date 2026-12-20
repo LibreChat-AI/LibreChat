@@ -46,7 +46,8 @@ describe('DeletePrompt', () => {
         promptId="prompt-1"
         groupId="group-1"
         promptName="My Prompt"
-        disabled={false}
+        open={true}
+        onOpenChange={jest.fn()}
       />,
     );
 
@@ -61,7 +62,8 @@ describe('DeletePrompt', () => {
         promptId="prompt-1"
         groupId="group-1"
         promptName="My Prompt"
-        disabled={false}
+        open={true}
+        onOpenChange={jest.fn()}
       />,
     );
 
@@ -83,7 +85,8 @@ describe('DeletePrompt', () => {
         promptId="prompt-1"
         groupId="group-1"
         promptName="My Prompt"
-        disabled={false}
+        open={true}
+        onOpenChange={jest.fn()}
       />,
     );
 

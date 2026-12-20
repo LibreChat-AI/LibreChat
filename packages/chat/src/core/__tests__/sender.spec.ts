@@ -29,6 +29,19 @@ describe('resolveSender', () => {
     expect(resolveSender(option, endpointsConfig, modelSpecs)).toBe('Fast Qwen');
   });
 
+  it('resolves a localized model spec label to a plain string', () => {
+    const localizedSpecs = [
+      {
+        name: 'localized-qwen',
+        label: { de: 'Schnelles Qwen', en: 'Fast Qwen' },
+        preset: { endpoint: EModelEndpoint.custom },
+      },
+    ] as TModelSpec[];
+    const option = { ...together, spec: 'localized-qwen' };
+    expect(resolveSender(option, endpointsConfig, localizedSpecs)).toBe('Fast Qwen');
+    expect(resolveSender(option, endpointsConfig, localizedSpecs, 'de-DE')).toBe('Schnelles Qwen');
+  });
+
   it('lets the endpoint modelDisplayLabel beat the family heuristic', () => {
     const option = { ...together, model: 'mistralai/Mixtral-8x7B-Instruct-v0.1' };
     expect(resolveSender(option, endpointsConfig, modelSpecs)).toBe('Together');

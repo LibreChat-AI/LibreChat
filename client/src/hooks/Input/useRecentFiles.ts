@@ -1,18 +1,12 @@
-import { useMemo } from 'react';
 import { DEFAULT_COMPOSER_RECENT_FILES } from 'librechat-data-provider';
 import type { TFile } from 'librechat-data-provider';
 import type { AttachExistingContext } from '~/hooks/Files/useAttachExisting';
-import { useGetFiles, useGetRecentFiles, useGetStartupConfig } from '~/data-provider';
+import { useFileCatalogPreview, useGetRecentFiles, useGetStartupConfig } from '~/data-provider';
 import useAttachExisting from '~/hooks/Files/useAttachExisting';
 
-/**
- * The user's files for the composer palette attach section.
- *
- * Unsearched: a short server-sorted page of the most recently touched files
- * (opened only while the palette is open). Searching: the full list, filtered
- * client-side by filename: the palette is a shortcut when idle, a finder
- * once the user starts typing.
- */
+const NO_FILES: TFile[] = [];
+
+/** Recent uploads while idle, or the first matching catalog page while searching. */
 export default function useRecentFiles(
   enabled: boolean,
   context: AttachExistingContext,
@@ -31,21 +25,12 @@ export default function useRecentFiles(
   const recentQuery = useGetRecentFiles(recentFileCount, {
     enabled: enabled && !searching,
   });
-  const allQuery = useGetFiles<TFile[]>({ enabled: enabled && searching });
-  const active = searching ? allQuery : recentQuery;
-  const { data: all } = allQuery;
-  const { data: recent } = recentQuery;
+  const preview = useFileCatalogPreview(query, enabled && searching);
+  const active = searching ? preview : recentQuery;
   const attach = useAttachExisting(context);
 
-  const files = useMemo(() => {
-    if (searching) {
-      return (all ?? []).filter((file) => file.filename?.toLowerCase().includes(query));
-    }
-    return recent ?? [];
-  }, [searching, query, all, recent]);
-
   return {
-    files,
+    files: (searching ? preview.data?.files : recentQuery.data) ?? NO_FILES,
     attach,
     loading: enabled && active.isInitialLoading,
     retry: enabled && active.isError ? active.refetch : undefined,

@@ -7,6 +7,8 @@ export type ConversationRenderProps = {
    *  owning list can act on it, so a change here has to reach the DOM. */
   keyShortcuts?: string;
   showProjectBadge?: boolean;
+  /** The date a workspace page row shows, already formatted for the list's clock. */
+  date?: { raw: string; label: string };
 };
 
 export function areConversationIconFieldsEqual(
@@ -21,8 +23,7 @@ export function areConversationIconFieldsEqual(
     prevConversation.modelLabel === nextConversation.modelLabel &&
     prevConversation.chatGptLabel === nextConversation.chatGptLabel &&
     prevConversation.spec === nextConversation.spec &&
-    prevConversation.agent_id === nextConversation.agent_id &&
-    prevConversation.assistant_id === nextConversation.assistant_id
+    prevConversation.agent_id === nextConversation.agent_id
   );
 }
 
@@ -34,6 +35,7 @@ export function areConversationListItemFieldsEqual(
     areConversationIconFieldsEqual(prevConversation, nextConversation) &&
     prevConversation.conversationId === nextConversation.conversationId &&
     prevConversation.title === nextConversation.title &&
+    prevConversation.titleSetByUser === nextConversation.titleSetByUser &&
     prevConversation.chatProjectId === nextConversation.chatProjectId &&
     prevConversation.pinned === nextConversation.pinned &&
     prevConversation.isArchived === nextConversation.isArchived &&
@@ -62,6 +64,8 @@ export function areConversationRenderPropsEqual(
     areConversationListItemFieldsEqual(prevProps.conversation, nextProps.conversation) &&
     prevProps.isGenerating === nextProps.isGenerating &&
     prevProps.keyShortcuts === nextProps.keyShortcuts &&
-    prevProps.showProjectBadge === nextProps.showProjectBadge
+    prevProps.showProjectBadge === nextProps.showProjectBadge &&
+    prevProps.date?.raw === nextProps.date?.raw &&
+    prevProps.date?.label === nextProps.date?.label
   );
 }

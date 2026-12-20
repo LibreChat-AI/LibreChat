@@ -5,6 +5,7 @@ import type {
   EventSubmission,
   SubagentUpdateEvent,
   PtcToolCallEvent,
+  ArtifactVersionEvent,
 } from 'librechat-data-provider';
 import type { StepEvent, StepEffect, StepContext, StreamState, AnnounceOptions } from '../../core';
 import {
@@ -17,6 +18,7 @@ import {
   subagentParentStreamOpenByToolCallId,
   subagentProgressByToolCallId,
   takeRegisteredSubagentProgressKeys,
+  subagentSelectionProgressKey,
 } from '../subagents/state';
 import {
   reduceStep,
@@ -25,7 +27,6 @@ import {
   resetStreamState,
   syncStreamMessage,
   createStreamState,
-  subagentProgressKey,
   MESSAGE_UPDATE_INTERVAL,
 } from '../../core';
 import { ptcTraceByToolCallId, EMPTY_PTC_TRACE, PTC_TRACE_MAX_ENTRIES, ptcTraceKey } from './ptc';
@@ -44,6 +45,7 @@ type TUseStepHandler = {
    */
   onSkillAuthoringComplete?: () => void;
   onSubagentIndexChange?: (conversationId: string) => void;
+  onArtifactVersion?: (event: ArtifactVersionEvent) => void;
 };
 
 /** The handlers a pane's stream feeds run steps through, and the resets around a run. */
@@ -65,6 +67,7 @@ export function useStepHandler({
   lastAnnouncementTimeRef,
   onSkillAuthoringComplete,
   onSubagentIndexChange,
+  onArtifactVersion,
 }: TUseStepHandler): StepHandlers {
   const subagentStore = useStore();
   const stream = useRef<StreamState>(createStreamState());
@@ -112,11 +115,7 @@ export function useStepHandler({
       const selected = preserveSelectedTask ? subagentStore.get(activeSubagentPanel) : null;
       const retainedKey =
         selected?.host === 'conversation' && selected.durable != null
-          ? subagentProgressKey(
-              selected.parentMessageId,
-              selected.event?.progressKey ?? selected.toolCallId,
-              selected.partIndex,
-            )
+          ? subagentSelectionProgressKey(selected)
           : null;
       for (const invocationKey of takeRegisteredSubagentProgressKeys()) {
         subagentStore.set(subagentParentStreamOpenByToolCallId(invocationKey), false);
@@ -323,6 +322,9 @@ export function useStepHandler({
           case 'skill-authored':
             onSkillAuthoringComplete?.();
             break;
+          case 'artifact-version':
+            onArtifactVersion?.(effect.event);
+            break;
           case 'ptc':
             applyPtcToolCall(effect.event, effect.parentMessageId);
             break;
@@ -343,6 +345,7 @@ export function useStepHandler({
       applyPtcToolCall,
       applySubagentProgress,
       onSubagentIndexChange,
+      onArtifactVersion,
       scheduleCoalescedMessagesFlush,
     ],
   );

@@ -6,12 +6,15 @@ services:
     #   target: api-build
     image: registry.librechat.ai/librechat-ai/librechat-dev-api:latest
     container_name: LibreChat-API
-    ports:
-      - 3080:3080
+    expose:
+      - "3080"
     depends_on:
       - mongodb
       - rag_api
     restart: always
+    # Shutdown drains provider streams and finalizes runs for up to 60 s before force-exiting;
+    # keep this above that budget (the Compose default is 10 s, which kills runs mid-drain).
+    stop_grace_period: 75s
     extra_hosts:
     - "host.docker.internal:host-gateway"
     env_file:
@@ -19,6 +22,8 @@ services:
     environment:
       - HOST=0.0.0.0
       - NODE_ENV=production
+      # The API is reachable through the bundled Nginx ingress, which replaces forwarded headers.
+      - TRUST_PROXY=1
       - MONGO_URI=mongodb://mongodb:27017/LibreChat
       - MEILI_HOST=http://meilisearch:7700
       - LIBRECHAT_TEMP_CREDENTIALS_PATH=/app/data/.env.temp

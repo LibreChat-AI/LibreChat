@@ -4,6 +4,7 @@ import type { CodeEnvReferenceSet } from 'librechat-data-provider';
 import type { FileStorageDeletionObserver } from './dispatch';
 import type { FileDeleteStorage } from './operations';
 import { withFileDeletion, isDefinitiveFileStorageFailure } from './operations';
+import { assertRetainedFileCleanup } from './eligibility';
 import { getSafeErrorMetadata } from '../utils/errors';
 
 const MISSING_STORAGE_CODES = new Set<string | number>([
@@ -20,6 +21,7 @@ type StorageFile = {
   user?: { toString(): string };
   tenantId?: string;
   updatedAt?: Date | string;
+  expiredAt?: Date | string | null;
   embedded?: boolean;
   metadata?: Record<string, unknown>;
 };
@@ -79,7 +81,6 @@ export function createDeleteFileWithSecondaryStorage<
     config?: {
       fileConfig?: { retainedFileCleanup?: boolean; vectorOwnershipTrackingStart?: string };
     };
-    body?: { assistant_id?: string };
   },
   TFile extends StorageFile,
   TClient,
@@ -103,23 +104,17 @@ export function createDeleteFileWithSecondaryStorage<
   return async (req, file, client) => {
     const hasCodeEnvRef =
       getCodeEnvRefs(file.metadata as CodeEnvReferenceSet | undefined).length > 0;
-    const providerOnly =
-      (source === FileSources.openai || source === FileSources.azure) &&
-      req.body?.assistant_id != null &&
-      file.user == null &&
-      file.updatedAt == null &&
-      file.embedded !== true &&
-      !hasCodeEnvRef;
-    if (
-      (file.embedded === true || hasCodeEnvRef) &&
-      req.config?.fileConfig?.retainedFileCleanup !== true
-    ) {
-      throw new Error('Retained file cleanup requires upgraded readers');
-    }
+    assertRetainedFileCleanup(
+      file.embedded,
+      hasCodeEnvRef,
+      req.config?.fileConfig?.retainedFileCleanup,
+    );
     const deleteStorage = async (
       primaryDeleted: (confirmed?: boolean) => void,
       onOutcomeUnknown: () => void,
+      complete?: true,
     ): Promise<void> => {
+      if (complete) return;
       const secondaries: Array<DeleteStorageFile<TRequest, TFile>> = [];
       let vectorIndex = -1;
       if (file.embedded === true && source !== FileSources.vectordb) {
@@ -213,9 +208,8 @@ export function createDeleteFileWithSecondaryStorage<
             !(await isFileStorageClean({
               file_id: file.file_id,
               userId: file.user?.toString() ?? req.user.id,
-              tenantId: providerOnly ? req.user.tenantId : file.tenantId,
+              tenantId: file.tenantId,
               updatedAt: file.updatedAt,
-              ...(providerOnly ? { allowMissingFileRecord: true } : {}),
               source,
               embedded: file.embedded,
               embeddedEntities: readEmbeddedEntities(file.metadata?.embeddedEntities),
@@ -239,7 +233,9 @@ export function createDeleteFileWithSecondaryStorage<
       const marked =
         source === FileSources.s3 ||
         source === FileSources.cloudfront ||
-        source === FileSources.azure_blob;
+        source === FileSources.azure_blob ||
+        source === FileSources.openai ||
+        source === FileSources.azure;
       if (!marked) onDelete();
       const primary = await remove(
         () => (marked ? deleteFile(req, file, client, onDelete) : deleteFile(req, file, client)),
@@ -259,7 +255,7 @@ export function createDeleteFileWithSecondaryStorage<
       if (source === FileSources.vectordb && file.embedded === true) await reconcileVectors();
       if (source === FileSources.execute_code) await confirmCleanup();
     };
-    if (!file.file_id || providerOnly)
+    if (!file.file_id)
       return deleteStorage(
         () => undefined,
         () => undefined,
@@ -268,6 +264,7 @@ export function createDeleteFileWithSecondaryStorage<
       file: { ...file, file_id: file.file_id },
       userId: req.user.id,
       storage: fileStorage,
+      rememberCompletion: source === FileSources.openai || source === FileSources.azure,
       operation: deleteStorage,
     });
   };

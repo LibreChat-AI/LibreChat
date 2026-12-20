@@ -53,6 +53,10 @@ interface Tap {
  * Web Speech API never exposes audio at all), and a visualiser has no business
  * interfering with either. The stream is torn down the moment `active` goes
  * false, so the recording indicator does not linger.
+ *
+ * `active` is the take's own lifetime, which the host derives from the dictation
+ * hook that owns the recording. This capture therefore ends in the same render as
+ * the recording's own, whether the take is stopped, dropped or left mid-way.
  */
 export default function useAudioLevels(active: boolean): () => number | null {
   const tapRef = useRef<Tap | null>(null);
@@ -78,17 +82,23 @@ export default function useAudioLevels(active: boolean): () => number | null {
         return;
       }
 
-      context = new AudioContext();
-      /* Created after the permission prompt resolved, which is outside the click
-         that started recording, so the browser may hand it over suspended; a
-         suspended graph reads as silence forever. */
-      if (context.state === 'suspended') {
-        void context.resume();
+      try {
+        context = new AudioContext();
+        /* Created after the permission prompt resolved, which is outside the click
+           that started recording, so the browser may hand it over suspended; a
+           suspended graph reads as silence forever. */
+        if (context.state === 'suspended') {
+          void context.resume();
+        }
+        const analyser = context.createAnalyser();
+        analyser.fftSize = 1024;
+        context.createMediaStreamSource(stream).connect(analyser);
+        tapRef.current = { analyser, buffer: new Uint8Array(analyser.fftSize) };
+      } catch {
+        /* No audio graph to draw from, so the capture has no reader. Let it go now
+           rather than hold the device for the rest of the take. */
+        stream.getTracks().forEach((track) => track.stop());
       }
-      const analyser = context.createAnalyser();
-      analyser.fftSize = 1024;
-      context.createMediaStreamSource(stream).connect(analyser);
-      tapRef.current = { analyser, buffer: new Uint8Array(analyser.fftSize) };
     };
 
     void start();

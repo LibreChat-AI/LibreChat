@@ -73,7 +73,10 @@ describe('SecretInput', () => {
 
     expect(field).toHaveClass('peer', 'rounded-theme-auth-control', 'pe-11');
     expect(field).toHaveAttribute('placeholder', ' ');
-    expect(screen.getByText('Password')).toHaveClass('peer-placeholder-shown:top-1/2');
+    expect(screen.getByText('Password')).toHaveClass(
+      'top-1/2',
+      'peer-placeholder-shown:-translate-y-1/2',
+    );
     expect(screen.getByRole('button', { name: 'Show secret' })).toHaveClass(
       'size-theme-auth-field-action',
       'rounded-xl',

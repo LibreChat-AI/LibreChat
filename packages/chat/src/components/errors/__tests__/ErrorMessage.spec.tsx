@@ -164,6 +164,28 @@ describe('an error with the host members', () => {
 });
 
 describe('error text', () => {
+  it('shows a content-filter block with its rule label, not as a provider failure', () => {
+    /* The body `contentFilterBlockResponse` answers a filtered chat start with. */
+    const block = getStreamStartFailureText({
+      error: 'content_filter_block',
+      message: 'Submitted content contains a credential (GitHub token). Remove it and try again.',
+      source: 'messages',
+      field: 'text',
+    });
+    draw(<ErrorText text={block} message={row} />);
+
+    expect(
+      screen.getByText('This message was blocked by a content filter, so it was not sent.'),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByText(
+        'Submitted content contains a credential (GitHub token). Remove it and try again.',
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(/could not complete this request/)).not.toBeInTheDocument();
+    expect(screen.queryByText('content_filter_block')).not.toBeInTheDocument();
+  });
+
   it('says a chat start refused for its agent is an access problem, not a provider failure', () => {
     /* The body the agents chat route answers a refused agent with, as a failed start keeps it. */
     const refusal = getStreamStartFailureText({
@@ -205,6 +227,34 @@ describe('error text', () => {
     expect(screen.queryByText(/not found/i)).not.toBeInTheDocument();
   });
 
+  it.each([
+    [
+      'at its start',
+      /* What the chat route stores for a start the subscription's host refused. */
+      text({
+        status: 403,
+        code: ErrorTypes.SUBSCRIPTION_RUN_REFUSED,
+        error: 'subscription_run_refused: binding_mismatch',
+      }),
+    ],
+    [
+      'when its owner answered an approval',
+      /* What the resume route publishes for a resume the subscription's host refused. */
+      text({ type: ErrorTypes.SUBSCRIPTION_RUN_REFUSED }),
+    ],
+  ])('says in words that a subscription run was refused %s', (_case, failure) => {
+    draw(
+      <ErrorText text={failure} message={{ endpoint: EModelEndpoint.agents, model: 'agent_1' }} />,
+    );
+
+    expect(screen.getByText(/^This run was not carried out\./)).toBeInTheDocument();
+    expect(screen.getByText(/Events section/)).toBeInTheDocument();
+    // Never a code: not the run record's, not the route's, and no MCP status to sign in for.
+    expect(screen.queryByText(/subscription_run_refused|binding_mismatch|mcp_/)).toBeNull();
+    expect(screen.queryByText(/model provider could not complete/)).not.toBeInTheDocument();
+    expect(screen.queryByText(/did not report a reason/)).not.toBeInTheDocument();
+  });
+
   it('treats a payload typed with an inherited name as unexplained, not as a card', () => {
     draw(<ErrorText text={text({ type: 'constructor' })} />);
 
@@ -222,11 +272,32 @@ describe('error text', () => {
     expect(disclosure).toHaveAttribute('aria-expanded', 'false');
     expect(panel).toHaveAttribute('data-expanded', 'false');
     expect(panel).toHaveClass('part-expand');
+    expect(panel?.firstElementChild).toHaveClass('min-w-0');
 
     fireEvent.click(disclosure);
 
     expect(disclosure).toHaveAttribute('aria-expanded', 'true');
     expect(panel).toHaveAttribute('data-expanded', 'true');
+  });
+
+  it('constrains unbreakable URLs and emails within the error alert box', () => {
+    const longUrl =
+      'https://example.com/workspaces/acme/projects/2026-q3-launch/docs/9f8e7d6c5b4a?tab=comments&filter=unresolved';
+    draw(<ErrorMessage text={`Upstream error at ${longUrl}`} message={row} />);
+
+    const alert = screen.getByRole('alert');
+    expect(alert).toHaveClass('max-w-full', 'min-w-0', 'wrap-anywhere');
+    expect(alert).toHaveTextContent(longUrl);
+  });
+
+  it('allows long action button labels to wrap instead of overflowing narrow error boxes', () => {
+    draw(<ErrorText text={text({ type: ErrorTypes.NO_USER_KEY })} message={row} />, {
+      useErrorEnvironment: () => environment(),
+      renderSetKeyDialog: () => null,
+    });
+
+    const action = screen.getByRole('button');
+    expect(action).toHaveClass('max-w-full', 'whitespace-normal', 'h-auto');
   });
 });
 
@@ -240,7 +311,7 @@ describe('a turn that never reached the server', () => {
 
     const alert = screen.getByRole('alert');
     expect(alert).toHaveTextContent(copy);
-    expect(alert).toHaveClass('text-text-secondary');
+    expect(alert).toHaveClass('text-text-secondary', 'max-w-full', 'wrap-anywhere');
     expect(alert).not.toHaveClass('text-status-error');
     onLine.mockRestore();
   });

@@ -17,6 +17,8 @@ import { getRunGrantConfigurationRevision } from './configuration';
 import { createRunGrantExecution } from './execution';
 import { getRunGrantPolicyRevision } from './policy';
 import { createRunGrantService } from './service';
+import { actingPrincipal } from './principal';
+import { createSafeUser } from '~/utils/env';
 
 /** The owner's choice in tests that are not about choosing: every tool on offer. */
 export function allowOffered(targets: readonly RunGrantTarget[]): Record<string, string[]> {
@@ -131,7 +133,11 @@ export async function executionFixture(
     type: 'streamable-http',
     url,
   };
+  /** The owner as a request authenticates them and a store returns them, tenant included. */
   const user = { id: 'owner', tenantId: 'tenant', role: 'USER' } as IUser;
+  /** What a tool call is handed: the user the run carries in its config, which has no tenant. */
+  const caller = createSafeUser(user) as IUser;
+  const principal = actingPrincipal(user);
   const target: RunGrantTarget = {
     resource: {
       serverName: 'warehouse',
@@ -205,7 +211,7 @@ export async function executionFixture(
     ...(choice.everything && { everything: true as const }),
   });
   const loadAuthorization = jest.fn(async () => ({ authority: service.authority }));
-  const factory = createRunGrantExecution({
+  const placed = createRunGrantExecution({
     storage,
     loadAuthorization,
     coversTools: choice.coversTools ?? true,
@@ -213,6 +219,15 @@ export async function executionFixture(
     wording: SCHEDULE_WORDING,
     now: () => time,
   });
+  /**
+   * The real factory, placing each run for the owner as the run host does from the request's
+   * user. A test about another principal, or none, passes `principal` itself.
+   */
+  const factory: typeof placed = {
+    resolve: (subject, at, options) => placed.resolve(subject, at, { principal, ...options }),
+    attach: (context, subject, at, require, options) =>
+      placed.attach(context, subject, at, require, { principal, ...options }),
+  };
   const execution = (await factory.resolve(identity, stage, {
     approvedToolCalls: choice.approvedToolCalls,
   }))!;
@@ -220,6 +235,8 @@ export async function executionFixture(
     identity,
     config,
     user,
+    caller,
+    principal,
     target,
     snapshot,
     storage,

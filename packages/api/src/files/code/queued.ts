@@ -15,9 +15,17 @@ import {
   sortCodeFilesByDestinationPriority,
   selectCodeFileGenerations,
   getCodeFileDestination,
+  getPersistedMcpDestination,
   planCodeSnapshotMounts,
 } from './destinations';
-import { appendCodeFileContextLine, getCodeFileContextLine, getCodeFileLocation } from './priming';
+import {
+  OVERSIZED_CODE_FILES_CONTEXT_KEY,
+  appendCodeFileContextLine,
+  formatOversizedCodeFilesNote,
+  getCodeFileContextLine,
+  getCodeFileLocation,
+  setOversizedCodeFilesContext,
+} from './priming';
 import { getCodeEnvUploadFilename } from './form';
 
 /** Shared file state used by prompt construction and lazy provisioning. */
@@ -28,6 +36,8 @@ export interface ProvisionToolContext {
   codeExecutionContext?: CodeExecutionRoute;
   /** Successful refs retained while another file in the same batch awaits retry. */
   pendingProvisionedCodeFiles?: CodeEnvFile[];
+  /** Files skipped with HTTP 413 whose notice has not yet been delivered to a code tool result. */
+  pendingOversizedCodeFiles?: TFile[];
   /** Files a tool produced earlier in this run, such as a generated image, possibly still
    *  being saved. The next code call queues them for upload with the agent's other inputs. */
   generatedFiles?: Array<Promise<TFile | null | undefined>>;
@@ -51,6 +61,14 @@ function routeKey(context: ProvisionToolContext): string {
     context.codeExecutionContext?.executionProfile ??
     'default'
   );
+}
+
+/** Releases a previously reserved code destination when persistence fails or is aborted. */
+export function releaseCodeFileDestination(
+  context: ProvisionToolContext | undefined,
+  fileId: string,
+): void {
+  context?.provisionState?.codeEnvDestinations?.delete(fileId);
 }
 
 /** Uses the same destination plan before inference and when files are uploaded lazily. */
@@ -157,12 +175,22 @@ export function planCodeFileUploads({
   const selected = new Map(queuedFiles.map((file) => [file.file_id, file]));
   const advertisedNames = new Map<string, string>();
   if (useAdvertisedNames) {
-    // An agent's frozen plan survives later discovery in other execution contexts.
+    // An agent's frozen plan survives later discovery in other execution contexts, while
+    // rejecting duplicate destinations within the agent's own advertised map.
+    const ownAdvertised = createCodeDestinationSet();
+    for (const name of snapshotMounts.values()) {
+      reserveCodeDestination(ownAdvertised, name);
+    }
     for (const [id, name] of state.codeEnvDestinations ?? []) {
       if (!queued.has(id)) continue;
-      const destination = snapshotMounts.get(id) ?? name;
-      reserveCodeDestination(destinations, destination);
-      advertisedNames.set(id, destination);
+      const snapshotDestination = snapshotMounts.get(id);
+      if (snapshotDestination != null) {
+        advertisedNames.set(id, snapshotDestination);
+        continue;
+      }
+      if (!reserveCodeDestination(ownAdvertised, name)) continue;
+      reserveCodeDestination(destinations, name);
+      advertisedNames.set(id, name);
     }
     // Inherited paths are hints until checked against this agent's live mounts.
     for (const [id, candidate] of queued) {
@@ -171,6 +199,15 @@ export function planCodeFileUploads({
       if (name != null && reserveCodeDestination(destinations, name)) {
         advertisedNames.set(id, name);
       }
+    }
+  }
+  // Persisted MCP transfer destinations were already advertised to the model and must survive
+  // reload before the first code execution without being displaced by recency sorting.
+  for (const [id, candidate] of queued) {
+    if (advertisedNames.has(id) || liveNames.has(id)) continue;
+    const persistedName = getPersistedMcpDestination(candidate.file);
+    if (persistedName != null && reserveCodeDestination(destinations, persistedName)) {
+      advertisedNames.set(id, persistedName);
     }
   }
   const uploads: CodeFileUpload[] = [];
@@ -193,6 +230,7 @@ export function planCodeFileUploads({
               ? getCodeFileDestination(file, route)
               : (getCodeEnvRefForProfile(file.metadata, route)?.sandboxFilename ??
                   candidate?.recoveryName ??
+                  getPersistedMcpDestination(file) ??
                   file.filename),
             file.type,
           ),
@@ -205,6 +243,124 @@ export function planCodeFileUploads({
   return uploads;
 }
 
+/**
+ * Plans and retains a collision-free sandbox destination for a newly persisted file
+ * (e.g. an MCP binary attachment) against live, queued, pending, and already-advertised
+ * code destinations on the same route, so the path advertised to the model matches the
+ * destination later uploaded by `planCodeFileUploads(..., { useAdvertisedNames: true })`.
+ */
+export function reserveCodeFileDestination({
+  file,
+  context,
+  contexts,
+  agentId,
+  userId,
+}: {
+  file: TFile;
+  context?: ProvisionToolContext;
+  contexts?: Map<string, ProvisionToolContext> | Iterable<ProvisionToolContext>;
+  agentId?: string;
+  userId?: string;
+}): string {
+  const fallback = getCodeEnvUploadFilename(resolveSandboxFilename(file.filename, file.type));
+  if (!context) {
+    return fallback;
+  }
+
+  context.provisionState ??= {
+    codeEnvFiles: [],
+    vectorDBFiles: [],
+    aliveFileIds: new Set(),
+    agentScopedFileIds: new Set(),
+  };
+  const state = context.provisionState;
+  state.codeEnvDestinations ??= new Map();
+
+  const existing = state.codeEnvDestinations.get(file.file_id);
+  if (existing) {
+    return existing;
+  }
+
+  let allContexts: ProvisionToolContext[];
+  if (contexts instanceof Map) {
+    allContexts = [...contexts.values()];
+  } else if (contexts) {
+    allContexts = [...contexts];
+  } else {
+    allContexts = [context];
+  }
+  if (!allContexts.includes(context)) {
+    allContexts.push(context);
+  }
+
+  // Lock existing queued files first so newcomers never displace already-queued destinations.
+  if (state.codeEnvFiles.length > 0) {
+    const priorUploads = planCodeFileUploads({
+      context,
+      contexts: allContexts,
+      agentId,
+      userId,
+      useAdvertisedNames: true,
+    });
+    for (const upload of priorUploads) {
+      if (!state.codeEnvDestinations.has(upload.file.file_id)) {
+        state.codeEnvDestinations.set(upload.file.file_id, upload.destination);
+      }
+    }
+  }
+
+  const route = routeKey(context);
+  const routeContexts = allContexts.filter((candidate) => routeKey(candidate) === route);
+  const activeIds = new Set<string>();
+  for (const candidate of routeContexts) {
+    for (const entry of candidate.tool_resources?.execute_code?.files ?? []) {
+      activeIds.add(entry.file_id);
+    }
+    for (const entry of candidate.provisionState?.codeEnvFiles ?? []) {
+      activeIds.add(entry.file_id);
+    }
+    for (const entry of candidate.pendingProvisionedCodeFiles ?? []) {
+      activeIds.add(entry.id);
+    }
+  }
+
+  const syntheticPending: CodeEnvFile[] = [...(context.pendingProvisionedCodeFiles ?? [])];
+  const addedPendingIds = new Set(syntheticPending.map((entry) => entry.id));
+  for (const candidate of routeContexts) {
+    for (const [id, name] of candidate.provisionState?.codeEnvDestinations ?? []) {
+      if (id === file.file_id || activeIds.has(id) || addedPendingIds.has(id)) {
+        continue;
+      }
+      addedPendingIds.add(id);
+      syntheticPending.push({ id, name } as CodeEnvFile);
+    }
+  }
+
+  const alreadyQueued = state.codeEnvFiles.some((entry) => entry.file_id === file.file_id);
+  const probeContext: ProvisionToolContext = {
+    ...context,
+    pendingProvisionedCodeFiles: syntheticPending,
+    provisionState: {
+      ...state,
+      codeEnvFiles: alreadyQueued ? state.codeEnvFiles : [...state.codeEnvFiles, file],
+    },
+  };
+  const probeContexts = allContexts.map((candidate) =>
+    candidate === context ? probeContext : candidate,
+  );
+  const planned = planCodeFileUploads({
+    context: probeContext,
+    contexts: probeContexts,
+    agentId,
+    userId,
+    useAdvertisedNames: true,
+  });
+  const resolved =
+    planned.find((upload) => upload.file.file_id === file.file_id)?.destination ?? fallback;
+  state.codeEnvDestinations.set(file.file_id, resolved);
+  return resolved;
+}
+
 /** Adds metadata independently of extracted text, using only already-authorized file queues. */
 export function prepareQueuedCodeFileContext(
   agent: CodeFileAgent,
@@ -213,8 +369,22 @@ export function prepareQueuedCodeFileContext(
   useAdvertisedNames = false,
 ): void {
   const key = 'queued_code_files';
-  if (agent.dynamicToolContextMap) delete agent.dynamicToolContextMap[key];
+  if (agent.dynamicToolContextMap) {
+    delete agent.dynamicToolContextMap[key];
+    delete agent.dynamicToolContextMap[OVERSIZED_CODE_FILES_CONTEXT_KEY];
+  }
   if (agent.fileConsumers?.executeCode !== true || !agent.provisionState) return;
+  const described = agent.provisionState.describedFileIds;
+  const tooLarge = (agent.provisionState.tooLargeCodeFiles ?? []).filter(
+    (file) => !described?.has(file.file_id),
+  );
+  if (tooLarge.length > 0) {
+    agent.dynamicToolContextMap ??= {};
+    setOversizedCodeFilesContext(
+      agent.dynamicToolContextMap,
+      formatOversizedCodeFilesNote(tooLarge),
+    );
+  }
   const uploads = planCodeFileUploads({
     context: agent,
     contexts,
@@ -227,7 +397,6 @@ export function prepareQueuedCodeFileContext(
   );
   const location = getCodeFileLocation(agent.codeExecutionContext);
   let context = '';
-  const described = agent.provisionState.describedFileIds;
   for (const { file, destination } of uploads) {
     if (described?.has(file.file_id)) continue;
     context = appendCodeFileContextLine(

@@ -3,6 +3,14 @@ import type { AppConfig } from '@librechat/data-schemas';
 process.env.CREDS_KEY =
   process.env.CREDS_KEY ?? '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
 
+const mockAgentsRuntime: {
+  LANGFUSE_PRIVACY_ENFORCEMENT_SUPPORTED?: boolean;
+  LANGFUSE_MASKED_PRIVACY_SUPPORTED?: boolean;
+} = {
+  LANGFUSE_PRIVACY_ENFORCEMENT_SUPPORTED: true,
+};
+jest.mock('@librechat/agents', () => mockAgentsRuntime);
+
 const CENTRAL_EXPORT_ATTRIBUTE = 'librechat.langfuse.central_export.enabled';
 const exportTelemetry = (plan: string, reason: string) => ({
   'librechat.langfuse.export_plan': plan,
@@ -169,6 +177,246 @@ describe('buildLangfuseConfig', () => {
       publicKey: 'pk-env',
       secretKey: 'sk-env',
       baseUrl: 'https://env.langfuse.example',
+    });
+  });
+
+  describe('for a chat on a PII-protected deployment', () => {
+    const SUPPRESSED = { deterministicTraceId: true, enabled: false };
+    const MASKED = {
+      privacy: {
+        mode: 'masked',
+        mask: expect.any(Function),
+        redactionText: '[CONTENT REDACTED]',
+      },
+      ignoreSuppression: true,
+    };
+    const pii = { action: 'audit' } as const;
+    const protect = (langfuse: Record<string, unknown> = {}, messages: object = pii) =>
+      ({ langfuse, filters: { messages: { pii: messages } } }) as unknown as AppConfig;
+
+    /** The runtime's exports are read when the policy module loads, so each case loads it anew. */
+    const runtime = (masks: boolean): void => {
+      mockAgentsRuntime.LANGFUSE_MASKED_PRIVACY_SUPPORTED = masks ? true : undefined;
+      jest.resetModules();
+    };
+
+    beforeEach(() => {
+      runtime(true);
+      process.env.LANGFUSE_PUBLIC_KEY = 'pk-env';
+      process.env.LANGFUSE_SECRET_KEY = 'sk-env';
+      process.env.LANGFUSE_FANOUT_ENABLED = 'true';
+      process.env.LANGFUSE_FANOUT_COLLECTOR_URL = 'http://collector-from-env:4318';
+    });
+
+    afterEach(() => {
+      runtime(false);
+    });
+
+    it('exports with the mask installed and the host suppression lifted', async () => {
+      const { buildLangfuseConfig } = await import('./config');
+      const input = { tenantId: 'tenant-1', runId: 'run-1' };
+
+      const masked = buildLangfuseConfig({ ...input, appConfig: protect() });
+      expect(masked).toMatchObject({ ...MASKED, baseUrl: 'http://collector-from-env:4318' });
+      expect(masked).not.toHaveProperty('enabled');
+
+      const ordinary = buildLangfuseConfig({ ...input, appConfig: undefined });
+      expect(ordinary).toMatchObject({ baseUrl: 'http://collector-from-env:4318' });
+      expect(ordinary).not.toHaveProperty('privacy');
+      expect(ordinary).not.toHaveProperty('ignoreSuppression');
+    });
+
+    it('masks an output-protected run the same way', async () => {
+      const { buildLangfuseConfig } = await import('./config');
+      const assistantText = { action: 'block', customPatterns: [] };
+
+      expect(
+        buildLangfuseConfig({
+          tenantId: 'tenant-1',
+          runId: 'run-1',
+          appConfig: {
+            config: { outputProtection: { version: 1, assistantText } },
+          } as unknown as AppConfig,
+        }),
+      ).toMatchObject(MASKED);
+    });
+
+    it('takes the redaction text from the privacy settings', async () => {
+      const { buildLangfuseConfig } = await import('./config');
+
+      expect(
+        buildLangfuseConfig({
+          tenantId: 'tenant-1',
+          runId: 'run-1',
+          appConfig: protect({ privacy: { redactionText: ' [private] ' } }),
+        }),
+      ).toMatchObject({ privacy: { mode: 'masked', redactionText: '[private]' } });
+    });
+
+    it.each([
+      ['the deployment turns protected traces off', protect({ protectedTraces: { mode: 'off' } })],
+      ['the mode is not one it knows', protect({ protectedTraces: { mode: 'everything' } })],
+      ['privacy is metricsOnly', protect({ privacy: { mode: 'metricsOnly' } })],
+      ['no PII pattern is active', protect({}, { ...pii, starterPatterns: [] })],
+      [
+        'a PII pattern does not compile',
+        protect({}, { ...pii, customPatterns: [{ id: 'bad', label: 'bad', regex: '(unclosed' }] }),
+      ],
+      [
+        'protection has no pattern of its own',
+        { config: { outputProtection: { version: 1 } } } as unknown as AppConfig,
+      ],
+    ])('sends nothing when %s', async (_name, appConfig) => {
+      const { buildLangfuseConfig } = await import('./config');
+
+      expect(buildLangfuseConfig({ tenantId: 'tenant-1', runId: 'run-1', appConfig })).toEqual(
+        SUPPRESSED,
+      );
+    });
+
+    it('sends nothing when the tracing runtime cannot mask', async () => {
+      runtime(false);
+      const { buildLangfuseConfig } = await import('./config');
+      const input = {
+        tenantId: 'tenant-1',
+        runId: 'run-1',
+        appConfig: protect({ trace: { temporaryChats: true } }),
+      };
+
+      expect(buildLangfuseConfig(input)).toEqual(SUPPRESSED);
+      expect(buildLangfuseConfig({ ...input, appConfig: undefined })).toMatchObject({
+        baseUrl: 'http://collector-from-env:4318',
+      });
+    });
+
+    it('sends nothing for a run with no trace to bind the admission to', async () => {
+      const { buildLangfuseConfig } = await import('./config');
+
+      expect(buildLangfuseConfig({ tenantId: 'tenant-1', appConfig: protect() })).toEqual(
+        SUPPRESSED,
+      );
+    });
+
+    it('still honors the temporary chat rule', async () => {
+      const { buildLangfuseConfig } = await import('./config');
+
+      expect(
+        buildLangfuseConfig({
+          tenantId: 'tenant-1',
+          runId: 'run-1',
+          isTemporary: true,
+          appConfig: protect(),
+        }),
+      ).toEqual(SUPPRESSED);
+    });
+
+    it('exports nothing read from the user and keeps the request fields', async () => {
+      const { buildLangfuseConfig } = await import('./config');
+      const trace = {
+        userIdField: 'email',
+        userMetadataFields: ['email', 'role'],
+        conversationMetadataFields: ['conversationId', 'model'],
+      };
+      const input = {
+        tenantId: 'tenant-1',
+        runId: 'run-1',
+        user: { id: 'user-1', email: 'alice@example.com', role: 'USER' },
+        traceContext: { conversationId: 'convo-1', model: 'gpt-5' },
+      };
+
+      const masked = buildLangfuseConfig({ ...input, appConfig: protect({ trace }) });
+      expect(masked).not.toHaveProperty('userId');
+      expect(masked.metadata).toEqual({
+        'librechat.conversation.id': 'convo-1',
+        'librechat.model': 'gpt-5',
+        'librechat.tenant.id': 'tenant-1',
+      });
+
+      const ordinary = buildLangfuseConfig({
+        ...input,
+        appConfig: { langfuse: { trace } } as unknown as AppConfig,
+      });
+      expect(ordinary.userId).toBe('alice@example.com');
+      expect(ordinary.metadata).toMatchObject({ 'librechat.user.email': 'alice@example.com' });
+    });
+
+    it('reaches the tenant project and the central one by default', async () => {
+      const { encryptV3 } = await import('@librechat/data-schemas');
+      const { buildLangfuseConfig } = await import('./config');
+
+      const config = buildLangfuseConfig({
+        tenantId: 'tenant-1',
+        runId: 'run-1',
+        appConfig: protect({
+          enabled: true,
+          publicKey: 'pk-tenant-1',
+          secretKey: encryptV3('sk-tenant-1'),
+          destination: 'eu',
+        }),
+      });
+
+      expect(config).toMatchObject({
+        ...MASKED,
+        baseUrl: 'http://collector-from-env:4318/tenant/eu',
+        librechatTraceAttributes: {
+          ...exportTelemetry('tenant_fanout', 'configured'),
+          'librechat.langfuse.tenant_export.enabled': 'true',
+        },
+      });
+      expect(config.librechatTraceAttributes).not.toHaveProperty(CENTRAL_EXPORT_ATTRIBUTE);
+    });
+
+    it('reaches only the tenant project in tenant mode', async () => {
+      const { encryptV3 } = await import('@librechat/data-schemas');
+      const { buildLangfuseConfig } = await import('./config');
+      const protectedTraces = { mode: 'tenant' };
+
+      const config = buildLangfuseConfig({
+        tenantId: 'tenant-1',
+        runId: 'run-1',
+        appConfig: protect({
+          enabled: true,
+          publicKey: 'pk-tenant-1',
+          secretKey: encryptV3('sk-tenant-1'),
+          destination: 'eu',
+          protectedTraces,
+        }),
+      });
+      expect(config).toMatchObject({
+        ...MASKED,
+        publicKey: 'pk-tenant-1',
+        librechatTraceAttributes: {
+          [CENTRAL_EXPORT_ATTRIBUTE]: 'false',
+          'librechat.langfuse.tenant_export.enabled': 'true',
+          'librechat.langfuse.destination': 'eu',
+        },
+      });
+      expect(config.baseUrl).toMatch(/^http:\/\/collector-from-env:4318\/tenant\/eu\//);
+      expect(config).not.toHaveProperty('enabled');
+
+      // The same mode leaves an unprotected deployment's central export alone.
+      expect(
+        buildLangfuseConfig({
+          tenantId: 'tenant-1',
+          runId: 'run-1',
+          appConfig: { langfuse: { protectedTraces } } as unknown as AppConfig,
+        }).librechatTraceAttributes,
+      ).not.toHaveProperty(CENTRAL_EXPORT_ATTRIBUTE);
+    });
+
+    it('sends nothing in tenant mode without a tenant project', async () => {
+      const { buildLangfuseConfig } = await import('./config');
+      const appConfig = protect({ protectedTraces: { mode: 'tenant' } });
+
+      expect(
+        buildLangfuseConfig({ tenantId: 'tenant-1', runId: 'run-1', appConfig }),
+      ).toMatchObject({ enabled: false });
+
+      delete process.env.LANGFUSE_FANOUT_ENABLED;
+      delete process.env.TENANT_ISOLATION_STRICT;
+      expect(
+        buildLangfuseConfig({ tenantId: 'tenant-1', runId: 'run-1', appConfig }),
+      ).toMatchObject({ enabled: false });
     });
   });
 
@@ -1097,5 +1345,120 @@ describe('buildLangfuseConfig', () => {
         appConfig: { langfuse: { headers: {} } } as unknown as AppConfig,
       }),
     ).not.toHaveProperty('additionalHeaders');
+  });
+
+  it('attaches metricsOnly privacy to an otherwise unchanged export', async () => {
+    delete process.env.TENANT_ISOLATION_STRICT;
+    process.env.LANGFUSE_PUBLIC_KEY = 'pk-env';
+    process.env.LANGFUSE_SECRET_KEY = 'sk-env';
+    process.env.LANGFUSE_BASE_URL = 'https://env.langfuse.example';
+    const { buildLangfuseConfig } = await import('./config');
+
+    expect(
+      buildLangfuseConfig({
+        runId: 'run-1',
+        tenantId: 'tenant-7',
+        appConfig: {
+          langfuse: {
+            privacy: { mode: 'metricsOnly', redactionText: ' [private] ' },
+          },
+        } as unknown as AppConfig,
+      }),
+    ).toEqual({
+      deterministicTraceId: true,
+      privacy: { mode: 'metricsOnly', redactionText: '[private]' },
+      publicKey: 'pk-env',
+      secretKey: 'sk-env',
+      baseUrl: 'https://env.langfuse.example',
+    });
+  });
+
+  it('fails closed when the runtime cannot enforce privacy masking', async () => {
+    delete process.env.TENANT_ISOLATION_STRICT;
+    process.env.LANGFUSE_PUBLIC_KEY = 'pk-env';
+    process.env.LANGFUSE_SECRET_KEY = 'sk-env';
+    const policyModule = await import('./policy');
+    const supportSpy = jest
+      .spyOn(policyModule, 'isLangfusePrivacyMaskingSupported')
+      .mockReturnValue(false);
+    const { buildLangfuseConfig } = await import('./config');
+
+    try {
+      expect(
+        buildLangfuseConfig({
+          runId: 'run-1',
+          appConfig: {
+            langfuse: { privacy: { mode: 'metricsOnly' } },
+          } as unknown as AppConfig,
+        }),
+      ).toEqual({
+        deterministicTraceId: true,
+        privacy: { mode: 'metricsOnly' },
+        enabled: false,
+      });
+    } finally {
+      supportSpy.mockRestore();
+    }
+  });
+
+  it('drops allowlisted user and request trace fields under metricsOnly', async () => {
+    delete process.env.TENANT_ISOLATION_STRICT;
+    process.env.LANGFUSE_PUBLIC_KEY = 'pk-env';
+    process.env.LANGFUSE_SECRET_KEY = 'sk-env';
+    const { buildLangfuseConfig } = await import('./config');
+    const trace = {
+      userIdField: 'email',
+      userMetadataFields: ['email', 'username'],
+      conversationMetadataFields: ['conversationId', 'model'],
+    };
+    const input = {
+      runId: 'run-1',
+      user: { id: 'user-1', email: 'alice@example.com', username: 'alice' },
+      traceContext: { conversationId: 'convo-1', model: 'gpt-5' },
+    };
+
+    const full = buildLangfuseConfig({
+      ...input,
+      appConfig: { langfuse: { trace } } as unknown as AppConfig,
+    });
+    expect(full).toEqual(
+      expect.objectContaining({
+        userId: 'alice@example.com',
+        metadata: expect.objectContaining({ 'librechat.user.email': 'alice@example.com' }),
+      }),
+    );
+
+    const masked = buildLangfuseConfig({
+      ...input,
+      appConfig: {
+        langfuse: { trace, privacy: { mode: 'metricsOnly' } },
+      } as unknown as AppConfig,
+    });
+    expect(masked).not.toHaveProperty('userId');
+    expect(masked).not.toHaveProperty('metadata');
+    expect(masked).toEqual(expect.objectContaining({ privacy: { mode: 'metricsOnly' } }));
+  });
+
+  it('keeps full privacy mode exporting tenant trace data untouched', async () => {
+    delete process.env.TENANT_ISOLATION_STRICT;
+    process.env.LANGFUSE_PUBLIC_KEY = 'pk-env';
+    process.env.LANGFUSE_SECRET_KEY = 'sk-env';
+    const { buildLangfuseConfig } = await import('./config');
+
+    const built = buildLangfuseConfig({
+      runId: 'run-1',
+      tenantId: 'tenant-7',
+      appConfig: {
+        langfuse: { privacy: { mode: 'full' } },
+      } as unknown as AppConfig,
+    });
+
+    expect(built).not.toHaveProperty('privacy');
+    expect(built).toEqual(
+      expect.objectContaining({
+        metadata: { 'librechat.tenant.id': 'tenant-7' },
+        tags: ['tenant:tenant-7'],
+      }),
+    );
   });
 });

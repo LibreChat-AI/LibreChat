@@ -123,6 +123,48 @@ describe('MessageRow', () => {
     expect(screen.getByTestId('message-body')).toBeInTheDocument();
   });
 
+  it('draws a prompt’s files with the package’s own when the host names no renderer', () => {
+    const files = [
+      {
+        file_id: 'file-1',
+        filename: 'notes.txt',
+        type: 'text/plain',
+        filepath: '/files/notes.txt',
+      },
+      {
+        file_id: 'file-2',
+        filename: 'chart.png',
+        type: 'image/png',
+        filepath: '/images/chart.png',
+        width: 2,
+        height: 2,
+      },
+    ] as TMessage['files'];
+    render(
+      <MessagesHostProvider host={createMessagesHost({ renderFiles: undefined })}>
+        <MessageRow
+          id="message-1"
+          message={attachedMessage({ files })}
+          label="You"
+          icon={<span />}
+          footer={null}
+          ariaLabel="User message"
+          headerPrefix="Message from "
+          isCreatedByUser
+        >
+          <p>{MESSAGE_BODY}</p>
+        </MessageRow>
+      </MessagesHostProvider>,
+    );
+
+    const attachments = screen.getByTestId('message-attachments');
+    expect(attachments).toHaveTextContent('notes.txt');
+    expect(attachments.querySelector('img')).toHaveAttribute(
+      'src',
+      expect.stringContaining('/images/chart.png'),
+    );
+  });
+
   it('renders a system row in the transcript under a visible heading', () => {
     renderRow({ isCreatedByUser: true, systemLabel: 'System' });
 
@@ -181,6 +223,29 @@ describe('MessageRow', () => {
     expect(messageSurface).toHaveClass('border', 'border-border-medium');
     expect(messageSurface).not.toHaveClass('bg-surface-user-message');
     expect(screen.getByRole('heading', { name: 'Message from You' })).toBeVisible();
+  });
+
+  it('keeps the rail clearance off the user bubble and on the controls around it', () => {
+    renderRow({ isCreatedByUser: true, message: attachedMessage() });
+
+    const userTurn = screen.getByLabelText('User message').querySelector('.user-turn');
+    const claims = (element: Element | null | undefined) =>
+      element?.className.includes('data-message-nav') === true;
+
+    /** The bubble stays at the column's end; the rail's box only has to be cleared by what a
+     *  reader presses: the attached files and the action row. */
+    expect(claims(userTurn)).toBe(false);
+    expect(claims(screen.getByText(MESSAGE_BODY).parentElement)).toBe(false);
+    expect(claims(screen.getByTestId('message-attachments'))).toBe(true);
+    expect(claims(screen.getByTestId('message-actions').parentElement)).toBe(true);
+  });
+
+  it('does not move an assistant turn for the rail, whose actions start at the column', () => {
+    renderRow({ isCreatedByUser: false });
+
+    expect(screen.getByTestId('message-actions').parentElement?.className).not.toContain(
+      'data-message-nav',
+    );
   });
 
   it('renders user content as a right-aligned semantic surface without a visible avatar', () => {
@@ -302,9 +367,30 @@ describe('MessageRow', () => {
     );
   });
 
-  it('allows the maximized preference to use the full conversation width', () => {
-    renderRow({ isCreatedByUser: false, fullWidth: true });
+  it('allows the maximized preference to use the full conversation width without max-width transitions', () => {
+    const { rerender } = renderRow({ isCreatedByUser: false, fullWidth: false });
+    const row = screen.getByLabelText('Assistant message');
+    expect(row).not.toHaveClass('transition-max-width', 'duration-theme-normal');
 
-    expect(screen.getByLabelText('Assistant message')).toHaveClass('max-w-full');
+    rerender(
+      <MessagesHostProvider host={host}>
+        <MessageRow
+          id="message-1"
+          label="Assistant"
+          hoverLabel="gpt-5.6"
+          icon={<span data-testid="message-icon" />}
+          footer={<div data-testid="message-actions" />}
+          ariaLabel="Assistant message"
+          headerPrefix="Message from "
+          isCreatedByUser={false}
+          fullWidth
+        >
+          <p>{MESSAGE_BODY}</p>
+        </MessageRow>
+      </MessagesHostProvider>,
+    );
+
+    expect(row).toHaveClass('max-w-full');
+    expect(row).not.toHaveClass('transition-max-width', 'duration-theme-normal');
   });
 });

@@ -78,6 +78,173 @@ const cardFor = (page: Page, toolCallId: string) =>
   page.locator(`[data-subagent-tool-call="${toolCallId}"]`);
 
 /**
+ * The detail chevron on a subagent card nudges only for fine-pointer non-touch devices when the
+ * viewer has not requested reduced motion, narrows its transition to transform properties, keeps
+ * its RTL mirror intact across all modes, and leaves click, tap, keyboard, and ARIA behavior
+ * unchanged.
+ */
+test('a subagent card chevron honors touch gating, RTL mirroring, and reduced motion @scenario:subagent-card-chevron-touch-and-reduced-motion', async ({
+  page,
+  isMobile,
+  hasTouch,
+}) => {
+  test.setTimeout(120_000);
+  const chat = await seedSubagentChat([subagentCall('call_chevron_motion')]);
+  try {
+    await page.emulateMedia({ reducedMotion: 'no-preference' });
+    await page.goto(`/c/${chat.conversationId}`);
+    const card = cardFor(page, 'call_chevron_motion');
+    await expect(card).toBeVisible();
+    await expect(card).toBeEnabled();
+    await expect(card).toHaveAttribute('aria-label', 'Ran agent');
+
+    const chevron = card.locator('svg').last();
+    await expect(chevron).toHaveAttribute('aria-hidden', 'true');
+
+    const readChevron = () =>
+      chevron.evaluate((element) => {
+        const style = getComputedStyle(element);
+        return {
+          transitionProperty: style.transitionProperty,
+          translate: style.translate,
+          scale: style.scale,
+          runningTransitions: element
+            .getAnimations()
+            .filter(
+              (animation) =>
+                animation instanceof CSSTransition && animation.playState === 'running',
+            ).length,
+        };
+      });
+
+    /** Verify the compiled stylesheet gates both LTR and RTL hover translations behind
+     *  prefers-reduced-motion: no-preference, (hover: hover), and not (any-pointer: coarse),
+     *  covering pure touch devices as well as hybrid 2-in-1 touchscreens. */
+    const originalDir = await page.evaluate(() => document.documentElement.getAttribute('dir'));
+    const hoverMediaGuards = await page.evaluate(() => {
+      const found: Record<string, string[]> = {};
+      const targets = [
+        'motion-safe\\:no-touch\\:group-hover\\:translate-x-0\\.5',
+        'rtl\\:motion-safe\\:no-touch\\:group-hover\\:-translate-x-0\\.5',
+      ];
+      const walk = (rules: CSSRuleList, media: string[]) => {
+        for (const rule of Array.from(rules)) {
+          if (rule instanceof CSSMediaRule) {
+            walk(rule.cssRules, [...media, rule.conditionText]);
+            continue;
+          }
+          if (rule instanceof CSSStyleRule) {
+            for (const target of targets) {
+              if (rule.selectorText.includes(target)) {
+                found[target] = [...(found[target] ?? []), ...media];
+              }
+            }
+          }
+          if ('cssRules' in rule && rule.cssRules != null) {
+            walk(rule.cssRules as CSSRuleList, media);
+          }
+        }
+      };
+      for (const sheet of Array.from(document.styleSheets)) {
+        try {
+          walk(sheet.cssRules, []);
+        } catch {
+          // Skip cross-origin sheets if any exist.
+        }
+      }
+      return found;
+    });
+    for (const key of [
+      'motion-safe\\:no-touch\\:group-hover\\:translate-x-0\\.5',
+      'rtl\\:motion-safe\\:no-touch\\:group-hover\\:-translate-x-0\\.5',
+    ]) {
+      const conditions = (hoverMediaGuards[key] ?? []).join(' | ');
+      expect(conditions).toMatch(/prefers-reduced-motion:\s*no-preference/);
+      expect(conditions).toMatch(/hover:\s*hover/);
+      expect(conditions).toMatch(/not\s+(?:all\s+and\s+)?\(\s*any-pointer:\s*coarse\s*\)/);
+    }
+
+    const noTouchDevice = await page.evaluate(
+      () => matchMedia('(hover: hover)').matches && !matchMedia('(any-pointer: coarse)').matches,
+    );
+
+    const restLtr = await readChevron();
+    expect(restLtr.transitionProperty).toBe('transform, translate, scale, rotate');
+    expect(restLtr.translate).toBe('none');
+    expect(restLtr.scale).toBe('none');
+
+    try {
+      if (noTouchDevice && !isMobile && !hasTouch) {
+        /** Fine-pointer desktop, normal motion: LTR nudges +2px and RTL nudges -2px while mirrored. */
+        await card.hover();
+        await expect(chevron).toHaveCSS('translate', '2px');
+        await page.mouse.move(0, 0);
+        await expect(chevron).toHaveCSS('translate', 'none');
+
+        await page.evaluate(() => document.documentElement.setAttribute('dir', 'rtl'));
+        await expect(chevron).toHaveCSS('scale', '-1 1');
+        await card.hover();
+        await expect(chevron).toHaveCSS('translate', '-2px');
+        await expect(chevron).toHaveCSS('scale', '-1 1');
+        await page.mouse.move(0, 0);
+        await expect(chevron).toHaveCSS('translate', 'none');
+
+        /** Reduced motion suppresses transition and decorative hover translation in both directions. */
+        await page.emulateMedia({ reducedMotion: 'reduce' });
+        await expect(chevron).toHaveCSS('transition-property', 'none');
+        await card.hover();
+        const reducedRtl = await readChevron();
+        expect(reducedRtl.translate).toBe('none');
+        expect(reducedRtl.scale).toBe('-1 1');
+        expect(reducedRtl.runningTransitions).toBe(0);
+        await page.mouse.move(0, 0);
+
+        await page.evaluate(() => document.documentElement.setAttribute('dir', 'ltr'));
+        await card.hover();
+        const reducedLtr = await readChevron();
+        expect(reducedLtr.translate).toBe('none');
+        expect(reducedLtr.runningTransitions).toBe(0);
+
+        /** Interactive operation stays intact under reduced motion. */
+        await card.click();
+        const panel = childActivityPanel(page);
+        await expect(panel).toBeVisible();
+        await expect(panel).toContainText(RESULT, { timeout: 30_000 });
+      } else {
+        /** Touch device: tapping opens the panel without applying sticky hover translation. */
+        await card.tap();
+        const panel = childActivityPanel(page);
+        await expect(panel).toBeVisible();
+        await expect(panel).toContainText(RESULT, { timeout: 30_000 });
+        await expect(chevron).toHaveCSS('translate', 'none');
+        await page.keyboard.press('Escape');
+        await expect(panel).toBeHidden();
+
+        await page.evaluate(() => document.documentElement.setAttribute('dir', 'rtl'));
+        await expect(chevron).toHaveCSS('scale', '-1 1');
+        await expect(chevron).toHaveCSS('translate', 'none');
+
+        await page.emulateMedia({ reducedMotion: 'reduce' });
+        await expect(chevron).toHaveCSS('transition-property', 'none');
+        await expect(chevron).toHaveCSS('scale', '-1 1');
+      }
+    } finally {
+      await page
+        .evaluate((dir) => {
+          if (dir == null) {
+            document.documentElement.removeAttribute('dir');
+          } else {
+            document.documentElement.setAttribute('dir', dir);
+          }
+        }, originalDir)
+        .catch(() => {});
+    }
+  } finally {
+    await chat.cleanup();
+  }
+});
+
+/**
  * The card is a native button, so it keeps the app's own focus outline instead of a ring of its
  * own. A keyboard user tabs onto it, sees that outline, and opens the child run with Enter.
  */

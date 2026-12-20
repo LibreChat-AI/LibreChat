@@ -35,7 +35,8 @@ export function filterSettings(
       continue;
     }
     const label = localize(entry.labelKey);
-    if (matchesQuery(query, { label, keywords: entry.keywords })) {
+    const keywords = typeof entry.keywords === 'function' ? entry.keywords(ctx) : entry.keywords;
+    if (matchesQuery(query, { label, keywords })) {
       results.push({ entry, label });
     }
   }

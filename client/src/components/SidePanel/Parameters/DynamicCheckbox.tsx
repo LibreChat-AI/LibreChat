@@ -1,11 +1,10 @@
 import { useMemo } from 'react';
+import { Label, Checkbox } from '@librechat/client';
 import { OptionTypes } from 'librechat-data-provider';
-import { Label, Checkbox, HoverCard, HoverCardTrigger } from '@librechat/client';
 import type { DynamicSettingProps } from 'librechat-data-provider';
 import { TranslationKeys, useLocalize, useDebouncedInput, useParameterEffects } from '~/hooks';
 import { useChatContext } from '~/Providers';
-import OptionHover from './OptionHover';
-import { ESide } from '~/common';
+import ParamInfo from './ParamInfo';
 
 function DynamicCheckbox({
   label = '',
@@ -55,9 +54,9 @@ function DynamicCheckbox({
         columnSpan != null ? `col-span-${columnSpan}` : 'col-span-full'
       }`}
     >
-      <HoverCard openDelay={300}>
-        <HoverCardTrigger className="grid w-full items-center">
-          <div className="flex justify-start gap-4">
+      <div className="grid w-full items-center">
+        <div className="flex justify-start gap-4">
+          <span className="flex items-center gap-1">
             <Label
               htmlFor={`${settingKey}-dynamic-checkbox`}
               className="text-start text-xs font-medium"
@@ -70,27 +69,18 @@ function DynamicCheckbox({
                 </small>
               )}
             </Label>
-            <Checkbox
-              id={`${settingKey}-dynamic-checkbox`}
-              disabled={readonly}
-              checked={selectedValue}
-              onCheckedChange={handleCheckedChange}
-              className="mt-[0.125rem]"
-              aria-label={localize(label as TranslationKeys)}
-            />
-          </div>
-        </HoverCardTrigger>
-        {description && (
-          <OptionHover
-            description={
-              descriptionCode
-                ? (localize(description as TranslationKeys) ?? description)
-                : description
-            }
-            side={ESide.Left}
+            <ParamInfo description={description} descriptionCode={descriptionCode} />
+          </span>
+          <Checkbox
+            id={`${settingKey}-dynamic-checkbox`}
+            disabled={readonly}
+            checked={selectedValue}
+            onCheckedChange={handleCheckedChange}
+            className="mt-[0.125rem]"
+            aria-label={localize(label as TranslationKeys)}
           />
-        )}
-      </HoverCard>
+        </div>
+      </div>
     </div>
   );
 }

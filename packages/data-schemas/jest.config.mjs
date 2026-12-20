@@ -1,12 +1,18 @@
+import { fileURLToPath } from 'node:url';
 import { maxWorkers, workerIdleMemoryLimit } from '../../config/jest.workers.cjs';
+
+const swcTransformer = fileURLToPath(new URL('../../config/jest.swc.cjs', import.meta.url));
 
 export default {
   collectCoverageFrom: ['src/**/*.{js,jsx,ts,tsx}', '!<rootDir>/node_modules/'],
   coveragePathIgnorePatterns: ['/node_modules/', '/dist/'],
   testPathIgnorePatterns: ['/node_modules/', '/dist/', '/misc/'],
   transformIgnorePatterns: [
-    '/node_modules/(?!mdast-util-|micromark|decode-named-character-reference|devlop|longest-streak|unist-util-|zwitch|character-(?:entities|reference)|parse-entities|stringify-entities|is-(?:alphanumerical|alphabetical|decimal|hexadecimal)|ccount|markdown-table|escape-string-regexp)',
+    '/node_modules/(?!mongodb/|mdast-util-|micromark|decode-named-character-reference|devlop|longest-streak|unist-util-|zwitch|character-(?:entities|reference)|parse-entities|stringify-entities|is-(?:alphanumerical|alphabetical|decimal|hexadecimal)|ccount|markdown-table|escape-string-regexp)',
   ],
+  transform: {
+    '\\.[cm]?[jt]sx?$': swcTransformer,
+  },
   coverageReporters: ['text', 'cobertura'],
   testResultsProcessor: 'jest-junit',
   moduleNameMapper: {

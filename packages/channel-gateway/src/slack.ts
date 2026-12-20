@@ -1,14 +1,27 @@
 import { isIP } from 'node:net';
+import { createHash } from 'node:crypto';
 import { isSlackReplyURL } from 'librechat-data-provider';
 import { setTimeout as delay } from 'node:timers/promises';
 import { WebClient, LogLevel, WebAPIPlatformError, WebAPIRateLimitedError } from '@slack/web-api';
+import type { SlackSuggestedPrompt } from 'librechat-data-provider';
 import type { Block, KnownBlock, View } from '@slack/types';
 import type { WebAPICallResult } from '@slack/web-api';
 import type { GatewayConfig } from './config';
 import type { Logger } from './types';
+import { boundedBody } from './transport';
 
 export type SlackBlocks = (Block | KnownBlock)[];
 export type SlackView = View;
+export type SlackStreamChunk =
+  | { type: 'markdown_text'; text: string }
+  | {
+      type: 'task_update';
+      id: string;
+      title: string;
+      status: 'pending' | 'in_progress' | 'complete' | 'error';
+      details?: string;
+    }
+  | { type: 'plan_update'; title: string };
 export type SlackWriteOutcome = 'permanent' | 'retryable' | 'unknown';
 type SlackPresentationRejection = 'invalid_blocks' | 'invalid_attachments' | 'msg_blocks_too_long';
 export interface SlackMessage {
@@ -21,6 +34,34 @@ export interface SlackMessageReceipt {
   channel: string;
   ts: string;
 }
+export interface SlackThreadReply {
+  ts: string;
+  user?: string;
+  bot_id?: string;
+  /** Bot or webhook display name when Slack provides `bot_profile.name` or `username`. */
+  botName?: string;
+  /** Sanitized attachment filenames shown in Slack on this thread message (metadata only). */
+  fileNames?: string[];
+  text: string;
+}
+export interface SlackThreadRepliesPage {
+  messages: SlackThreadReply[];
+  hasMore: boolean;
+  nextCursor?: string;
+}
+/** Generic sanitized Slack user profile projection (no email/phone PII). */
+export interface SlackUserInfo {
+  id: string;
+  displayName: string;
+  handle?: string;
+  isBot?: boolean;
+}
+export type SlackUserInfoResult =
+  | { ok: true; user: SlackUserInfo }
+  | { ok: false; reason: 'missing_scope' | 'not_found' | 'unavailable' };
+export type SlackFileDownloadResult =
+  | { ok: true; bytes: Buffer; contentType: string }
+  | { ok: false; reason: 'missing_scope' | 'too_large' | 'download_failed' };
 interface SlackResult extends WebAPICallResult {
   channel?: unknown;
   ts?: unknown;
@@ -36,6 +77,8 @@ export class SlackWriteError extends Error {
     readonly outcome: SlackWriteOutcome,
     readonly retryAfterMs = 0,
     readonly code: SlackPresentationRejection | '' = '',
+    /** Slack's own error code when it answered with one (bounded to known codes), else ''. */
+    readonly platform = '',
   ) {
     super(`Slack write ${outcome}`);
     this.name = 'SlackWriteError';
@@ -48,16 +91,24 @@ const updates = new Set([
   'reactions.add',
   'reactions.remove',
   'agents.sessions.setStatus',
+  'assistant.threads.setSuggestedPrompts',
+  'assistant.threads.setTitle',
+  'views.publish',
+  'users.info',
 ]);
 const methods = new Set([
   ...updates,
   'chat.postMessage',
   'chat.postEphemeral',
   'conversations.open',
+  'conversations.replies',
   'views.open',
   'views.update',
   'files.getUploadURLExternal',
   'files.completeUploadExternal',
+  'chat.startStream',
+  'chat.appendStream',
+  'chat.stopStream',
 ]);
 const diagnosticCodes = new Set([
   'invalid_arguments',
@@ -70,6 +121,7 @@ const diagnosticCodes = new Set([
   'missing_scope',
   'not_allowed',
   'channel_not_found',
+  'not_in_channel',
   'thread_not_found',
   'invalid_thread_ts',
   'invalid_status',
@@ -81,6 +133,17 @@ const diagnosticCodes = new Set([
   'fatal_error',
   'ratelimited',
   'service_unavailable',
+  'message_not_in_streaming_state',
+  'message_not_owned_by_app',
+  'streaming_state_conflict',
+  'stopped_by_user',
+  'msg_too_long',
+  'not_allowed_token_type',
+  'restricted_action',
+  'feature_not_enabled',
+  'paid_only',
+  'team_access_not_granted',
+  'user_not_found',
 ]);
 /** Only explicit method/authorization rejections prove that Slack did not execute a write. */
 const permanentRejections = new Set([
@@ -92,6 +155,7 @@ const permanentRejections = new Set([
   'missing_scope',
   'not_allowed',
   'channel_not_found',
+  'not_in_channel',
   'thread_not_found',
   'invalid_thread_ts',
   'invalid_status',
@@ -118,6 +182,57 @@ const mutedLogger = {
   getLevel: () => LogLevel.ERROR,
 };
 
+const SLACK_FILE_DOWNLOAD_HOSTS = new Set(['files.slack.com', 'files-origin.slack.com']);
+const SLACK_FILE_DOWNLOAD_TIMEOUT_MS = 15_000;
+const SLACK_FILE_DOWNLOAD_MAX_REDIRECTS = 2;
+const SLACK_LOGIN_HTML_RE =
+  /<title>\s*Sign in\b|slack\.com\/signin|action="\/signin|name="signin"|redir=%2Ffiles/i;
+
+/** Inbound Slack files may only be fetched from Slack's private file hosts or the exact loopback fixture. */
+export function validSlackFileDownloadURL(raw: string, apiBase: string): boolean {
+  try {
+    const url = new URL(raw);
+    if (url.username || url.password || url.hash) return false;
+    const host = url.hostname.toLowerCase();
+    if (url.protocol === 'https:' && url.port === '' && SLACK_FILE_DOWNLOAD_HOSTS.has(host)) {
+      return true;
+    }
+    const base = new URL(apiBase);
+    const bare = host.replace(/^\[|\]$/g, '');
+    const loopback = isIP(bare) && (bare === '::1' || bare.startsWith('127.'));
+    return Boolean(
+      loopback && url.protocol === 'http:' && base.protocol === 'http:' && url.host === base.host,
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isSlackLoginRedirect(raw: string): boolean {
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== 'https:' || url.port !== '' || url.username || url.password) return false;
+    const host = url.hostname.toLowerCase();
+    return (
+      host === 'slack.com' || (host.endsWith('.slack.com') && !SLACK_FILE_DOWNLOAD_HOSTS.has(host))
+    );
+  } catch {
+    return false;
+  }
+}
+
+function looksLikeSlackLoginHtml(
+  contentType: string,
+  bytes: Buffer,
+  expectedMediaType?: string,
+): boolean {
+  const mime = contentType.split(';', 1)[0].trim().toLowerCase();
+  if (mime !== 'text/html' && mime !== 'application/xhtml+xml') return false;
+  if (expectedMediaType?.split(';', 1)[0].trim().toLowerCase() !== 'text/html') return true;
+  const sample = bytes.subarray(0, 4096).toString('utf8');
+  return SLACK_LOGIN_HTML_RE.test(sample);
+}
+
 /** Signed upload capabilities stay in memory; only Slack or exact loopback fixtures may receive bytes. */
 export function validSlackUploadURL(raw: string, apiBase: string): boolean {
   try {
@@ -135,7 +250,86 @@ export function validSlackUploadURL(raw: string, apiBase: string): boolean {
   }
 }
 
+const USER_INFO_CACHE_MAX_ENTRIES = 500;
+const USER_INFO_CACHE_TTL_MS = 10 * 60_000;
+const USER_INFO_NEGATIVE_TTL_MS = 60_000;
+const USER_INFO_MISSING_SCOPE_MAX_TOKENS = 100;
+const USER_LABEL_MAX_POINTS = 80;
+const THREAD_FILE_NAMES_MAX = 10;
+const THREAD_FILENAME_MAX_POINTS = 120;
+
+function sanitizeSlackLabel(raw: unknown, maxPoints = USER_LABEL_MAX_POINTS): string {
+  if (typeof raw !== 'string') return '';
+  const cleaned = raw
+    .replace(/[\p{Cc}\p{Cf}]+/gu, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!cleaned) return '';
+  const points = [...cleaned];
+  return points.length <= maxPoints ? cleaned : points.slice(0, maxPoints).join('').trimEnd();
+}
+
+function sanitizeSlackHandle(raw: unknown): string | undefined {
+  const cleaned = sanitizeSlackLabel(raw, USER_LABEL_MAX_POINTS).replace(/^@+/, '').trim();
+  return cleaned || undefined;
+}
+
+function tokenCachePrefix(token: string): string {
+  return createHash('sha256').update(token).digest('hex').slice(0, 16);
+}
+
+function parseSlackUserInfo(userId: string, raw: unknown): SlackUserInfo | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const user = raw as Record<string, unknown>;
+  const profile =
+    user.profile && typeof user.profile === 'object'
+      ? (user.profile as Record<string, unknown>)
+      : undefined;
+  const handle = sanitizeSlackHandle(user.name);
+  const displayName =
+    sanitizeSlackLabel(profile?.display_name_normalized) ||
+    sanitizeSlackLabel(profile?.display_name) ||
+    sanitizeSlackLabel(profile?.real_name_normalized) ||
+    sanitizeSlackLabel(profile?.real_name) ||
+    sanitizeSlackLabel(user.real_name) ||
+    handle ||
+    '';
+  if (!displayName) return null;
+  return {
+    id: userId,
+    displayName,
+    ...(handle ? { handle } : {}),
+    ...(user.is_bot === true ? { isBot: true } : {}),
+  };
+}
+
+function raceWithSignal<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T | null> {
+  if (!signal) return promise;
+  if (signal.aborted) return Promise.resolve(null);
+  return new Promise<T | null>((resolve, reject) => {
+    const onAbort = () => resolve(null);
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (error) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      },
+    );
+  });
+}
+
 export class SlackClient {
+  private readonly userCache = new Map<
+    string,
+    { result: SlackUserInfoResult; expiresAt: number }
+  >();
+  private readonly userMissingScope = new Map<string, number>();
+  private readonly userInFlight = new Map<string, Promise<SlackUserInfoResult>>();
+
   constructor(
     private readonly config: Pick<GatewayConfig, 'SLACK_API_BASE_URL' | 'API_CALL_TIMEOUT_MS'>,
     private readonly logger?: Logger,
@@ -238,7 +432,7 @@ export class SlackClient {
         const code =
           platformCode === 'invalid_blocks' ||
           platformCode === 'invalid_attachments' ||
-          (method === 'chat.postMessage' &&
+          ((method === 'chat.postMessage' || method === 'chat.stopStream') &&
             status === 200 &&
             platformCode === 'msg_blocks_too_long')
             ? platformCode
@@ -257,12 +451,14 @@ export class SlackClient {
         } else if (permanentHttpRejections.has(status)) {
           outcome = 'permanent';
         }
-        const failure = new SlackWriteError(outcome, retryAfterMs, code);
+        let platform = '';
+        if (platformCode != null)
+          platform = diagnosticCodes.has(platformCode) ? platformCode : 'platform_error';
+        const failure = new SlackWriteError(outcome, retryAfterMs, code, platform);
         const operation = methods.has(method) ? method : 'unknown';
         let reason = status ? 'http_error' : 'transport_error';
         if (boundedSignal.aborted) reason = 'cancelled';
-        if (platformCode != null)
-          reason = diagnosticCodes.has(platformCode) ? platformCode : 'platform_error';
+        if (platform) reason = platform;
         this.logger?.warn(`slack_api_call_failed:${operation}:${status}:${reason}`);
         const wait = retryAfterMs || 200 * 2 ** attempt;
         if (
@@ -370,6 +566,112 @@ export class SlackClient {
     return { channel, ts: result.ts };
   }
 
+  /** Starts a streamed reply in a thread. Never repeated: a second call would start a second one. */
+  async startStream(
+    token: string,
+    stream: {
+      channel: string;
+      threadTs: string;
+      teamId: string;
+      userId: string;
+      text?: string;
+      chunks?: SlackStreamChunk[];
+      taskDisplayMode?: 'timeline' | 'plan';
+    },
+    signal?: AbortSignal,
+  ): Promise<SlackMessageReceipt> {
+    const payload: Record<string, unknown> = {
+      channel: stream.channel,
+      thread_ts: stream.threadTs,
+      recipient_team_id: stream.teamId,
+      recipient_user_id: stream.userId,
+    };
+    if (stream.chunks?.length) {
+      payload.chunks = stream.chunks;
+      if (stream.taskDisplayMode) payload.task_display_mode = stream.taskDisplayMode;
+    } else {
+      payload.markdown_text = stream.text ?? '';
+      if (stream.taskDisplayMode === 'plan') payload.task_display_mode = stream.taskDisplayMode;
+    }
+    const result = await this.call(token, 'chat.startStream', payload, signal, true);
+    return this.messageReceipt(result, stream.channel);
+  }
+
+  /** Adds text or task chunks to a streamed reply. Never repeated: Slack would duplicate entries. */
+  async appendStream(
+    token: string,
+    stream: SlackMessageReceipt & { text?: string; chunks?: SlackStreamChunk[] },
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const payload: Record<string, unknown> = {
+      channel: stream.channel,
+      ts: stream.ts,
+    };
+    if (stream.chunks?.length) payload.chunks = stream.chunks;
+    else payload.markdown_text = stream.text ?? '';
+    await this.call(token, 'chat.appendStream', payload, signal, true);
+  }
+
+  /** Ends a streamed reply where it is; one that has already ended counts as ended. */
+  async stopStream(
+    token: string,
+    stream: SlackMessageReceipt & {
+      /** What Slack sets the session to; it uses `active` when this is left out. */
+      sessionStatus?: 'processing' | 'suspended' | 'active' | 'closed';
+    },
+    signal?: AbortSignal,
+  ): Promise<void> {
+    try {
+      await this.call(
+        token,
+        'chat.stopStream',
+        {
+          channel: stream.channel,
+          ts: stream.ts,
+          ...(stream.sessionStatus ? { session_status: stream.sessionStatus } : {}),
+        },
+        signal,
+        true,
+      );
+    } catch (error) {
+      if (error instanceof SlackWriteError && error.platform === 'message_not_in_streaming_state')
+        return;
+      throw error;
+    }
+  }
+
+  /**
+   * Finalizes a live streamed reply in place with any remaining markdown tail and trailing
+   * blocks. Unlike best-effort `stopStream`, `message_not_in_streaming_state` throws so the
+   * caller knows the tail and blocks were not applied and can fall back to `chat.postMessage`.
+   */
+  async finalizeStream(
+    token: string,
+    stream: SlackMessageReceipt & {
+      text?: string;
+      chunks?: SlackStreamChunk[];
+      blocks?: SlackBlocks;
+      sessionStatus?: 'processing' | 'suspended' | 'active' | 'closed';
+    },
+    signal?: AbortSignal,
+  ): Promise<SlackMessageReceipt> {
+    const payload: Record<string, unknown> = {
+      channel: stream.channel,
+      ts: stream.ts,
+      ...(stream.blocks?.length ? { blocks: stream.blocks } : {}),
+      ...(stream.sessionStatus ? { session_status: stream.sessionStatus } : {}),
+    };
+    if (stream.chunks?.length) payload.chunks = stream.chunks;
+    else if (stream.text) payload.markdown_text = stream.text;
+    const result = await this.call(token, 'chat.stopStream', payload, signal, true);
+    if (
+      (result.channel !== undefined && result.channel !== stream.channel) ||
+      (result.ts !== undefined && result.ts !== stream.ts)
+    )
+      throw new SlackWriteError('unknown');
+    return { channel: stream.channel, ts: stream.ts };
+  }
+
   async ephemeral(
     token: string,
     message: SlackMessage & { user: string },
@@ -401,6 +703,179 @@ export class SlackClient {
     return result.channel.id;
   }
 
+  /**
+   * Resolves a Slack user's sanitized display name and handle via `users.info` with a bounded
+   * per-token-hash TTL/LRU cache and graceful `missing_scope` degradation. Never reads email PII.
+   */
+  async getUserInfo(
+    token: string,
+    userId: string,
+    signal?: AbortSignal,
+  ): Promise<SlackUserInfoResult> {
+    if (!userId || !/^[^:\s/\\]{1,128}$/.test(userId)) {
+      return { ok: false, reason: 'not_found' };
+    }
+    const now = Date.now();
+    const prefix = tokenCachePrefix(token);
+    const missingUntil = this.userMissingScope.get(prefix);
+    if (missingUntil != null) {
+      if (missingUntil > now) return { ok: false, reason: 'missing_scope' };
+      this.userMissingScope.delete(prefix);
+    }
+    const cacheKey = `${prefix}:${userId}`;
+    const cached = this.userCache.get(cacheKey);
+    if (cached) {
+      if (cached.expiresAt > now) {
+        this.userCache.delete(cacheKey);
+        this.userCache.set(cacheKey, cached);
+        return cached.result;
+      }
+      this.userCache.delete(cacheKey);
+    }
+    const pending = this.userInFlight.get(cacheKey);
+    if (pending) {
+      return (await raceWithSignal(pending, signal)) ?? { ok: false, reason: 'unavailable' };
+    }
+    const fetchPromise: Promise<SlackUserInfoResult> = (async () => {
+      try {
+        const result = await this.call(token, 'users.info', { user: userId });
+        const user = parseSlackUserInfo(userId, (result as { user?: unknown }).user);
+        if (!user) {
+          const outcome: SlackUserInfoResult = { ok: false, reason: 'not_found' };
+          this.setUserCache(cacheKey, outcome, USER_INFO_NEGATIVE_TTL_MS);
+          return outcome;
+        }
+        const outcome: SlackUserInfoResult = { ok: true, user };
+        this.setUserCache(cacheKey, outcome, USER_INFO_CACHE_TTL_MS);
+        return outcome;
+      } catch (error) {
+        if (error instanceof SlackWriteError) {
+          if (error.platform === 'missing_scope') {
+            this.setMissingScopeCache(prefix);
+            return { ok: false, reason: 'missing_scope' };
+          }
+          if (error.platform === 'user_not_found') {
+            const outcome: SlackUserInfoResult = { ok: false, reason: 'not_found' };
+            this.setUserCache(cacheKey, outcome, USER_INFO_NEGATIVE_TTL_MS);
+            return outcome;
+          }
+        }
+        return { ok: false, reason: 'unavailable' };
+      } finally {
+        this.userInFlight.delete(cacheKey);
+      }
+    })();
+    this.userInFlight.set(cacheKey, fetchPromise);
+    return (await raceWithSignal(fetchPromise, signal)) ?? { ok: false, reason: 'unavailable' };
+  }
+
+  private setUserCache(key: string, result: SlackUserInfoResult, ttlMs: number): void {
+    const now = Date.now();
+    this.userCache.delete(key);
+    if (this.userCache.size >= USER_INFO_CACHE_MAX_ENTRIES) {
+      for (const [entryKey, entry] of this.userCache) {
+        if (entry.expiresAt <= now) this.userCache.delete(entryKey);
+      }
+      while (this.userCache.size >= USER_INFO_CACHE_MAX_ENTRIES) {
+        const oldest = this.userCache.keys().next().value;
+        if (oldest === undefined) break;
+        this.userCache.delete(oldest);
+      }
+    }
+    this.userCache.set(key, { result, expiresAt: now + ttlMs });
+  }
+
+  private setMissingScopeCache(prefix: string): void {
+    const now = Date.now();
+    this.userMissingScope.delete(prefix);
+    if (this.userMissingScope.size >= USER_INFO_MISSING_SCOPE_MAX_TOKENS) {
+      for (const [entryKey, expiresAt] of this.userMissingScope) {
+        if (expiresAt <= now) this.userMissingScope.delete(entryKey);
+      }
+      while (this.userMissingScope.size >= USER_INFO_MISSING_SCOPE_MAX_TOKENS) {
+        const oldest = this.userMissingScope.keys().next().value;
+        if (oldest === undefined) break;
+        this.userMissingScope.delete(oldest);
+      }
+    }
+    this.userMissingScope.set(prefix, now + USER_INFO_NEGATIVE_TTL_MS);
+  }
+
+  async listThreadReplies(
+    token: string,
+    input: {
+      channel: string;
+      ts: string;
+      limit?: number;
+      cursor?: string;
+      oldest?: string;
+      latest?: string;
+      inclusive?: boolean;
+    },
+    signal?: AbortSignal,
+  ): Promise<SlackThreadRepliesPage> {
+    const limit = Math.min(Math.max(1, Math.trunc(input.limit ?? 30)), 100);
+    const result = await this.call(
+      token,
+      'conversations.replies',
+      {
+        channel: input.channel,
+        ts: input.ts,
+        limit,
+        ...(input.cursor ? { cursor: input.cursor } : {}),
+        ...(input.oldest ? { oldest: input.oldest } : {}),
+        ...(input.latest ? { latest: input.latest } : {}),
+        ...(input.oldest || input.latest ? { inclusive: input.inclusive ?? true } : {}),
+      },
+      signal,
+    );
+    const raw = (result as { messages?: unknown }).messages;
+    const messages: SlackThreadReply[] = [];
+    if (Array.isArray(raw)) {
+      for (const item of raw) {
+        if (!item || typeof item !== 'object') continue;
+        const msg = item as Record<string, unknown>;
+        if (typeof msg.ts !== 'string' || !msg.ts) continue;
+        const botProfile =
+          msg.bot_profile && typeof msg.bot_profile === 'object'
+            ? (msg.bot_profile as Record<string, unknown>)
+            : undefined;
+        const botName =
+          sanitizeSlackLabel(botProfile?.name) || sanitizeSlackLabel(msg.username) || undefined;
+        const fileNames: string[] = [];
+        if (Array.isArray(msg.files)) {
+          for (const rawFile of msg.files) {
+            if (fileNames.length >= THREAD_FILE_NAMES_MAX) break;
+            if (!rawFile || typeof rawFile !== 'object') continue;
+            const file = rawFile as Record<string, unknown>;
+            const name =
+              sanitizeSlackLabel(file.name, THREAD_FILENAME_MAX_POINTS) ||
+              sanitizeSlackLabel(file.title, THREAD_FILENAME_MAX_POINTS);
+            if (name) fileNames.push(name);
+          }
+        }
+        messages.push({
+          ts: msg.ts,
+          ...(typeof msg.user === 'string' && msg.user ? { user: msg.user } : {}),
+          ...(typeof msg.bot_id === 'string' && msg.bot_id ? { bot_id: msg.bot_id } : {}),
+          ...(botName ? { botName } : {}),
+          ...(fileNames.length ? { fileNames } : {}),
+          text: typeof msg.text === 'string' ? msg.text : '',
+        });
+      }
+    }
+    const meta = (result as { response_metadata?: unknown }).response_metadata;
+    const nextCursor =
+      meta &&
+      typeof meta === 'object' &&
+      typeof (meta as { next_cursor?: unknown }).next_cursor === 'string' &&
+      (meta as { next_cursor: string }).next_cursor.trim()
+        ? (meta as { next_cursor: string }).next_cursor.trim()
+        : undefined;
+    const hasMore = (result as { has_more?: unknown }).has_more === true || Boolean(nextCursor);
+    return { messages, hasMore, ...(nextCursor ? { nextCursor } : {}) };
+  }
+
   async openView(
     token: string,
     triggerId: string,
@@ -421,6 +896,21 @@ export class SlackClient {
       token,
       'views.update',
       { view_id: viewId, view, ...(hash ? { hash } : {}) },
+      signal,
+    );
+  }
+
+  async publishHome(
+    token: string,
+    userId: string,
+    view: SlackView,
+    hash?: string,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    await this.call(
+      token,
+      'views.publish',
+      { user_id: userId, view, ...(hash ? { hash } : {}) },
       signal,
     );
   }
@@ -469,6 +959,50 @@ export class SlackClient {
     }
   }
 
+  async setSuggestedPrompts(
+    token: string,
+    input: {
+      channelId: string;
+      threadTs?: string;
+      title?: string;
+      prompts: readonly SlackSuggestedPrompt[];
+    },
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const prompts = input.prompts.slice(0, 4).map(({ title, message }) => ({ title, message }));
+    if (!prompts.length) return;
+    await this.call(
+      token,
+      'assistant.threads.setSuggestedPrompts',
+      {
+        channel_id: input.channelId,
+        ...(input.threadTs ? { thread_ts: input.threadTs } : {}),
+        ...(input.title?.trim() ? { title: [...input.title.trim()].slice(0, 200).join('') } : {}),
+        prompts,
+      },
+      signal,
+    );
+  }
+
+  async setThreadTitle(
+    token: string,
+    input: { channelId: string; threadTs: string; title: string },
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const title = [...input.title.trim()].slice(0, 200).join('');
+    if (!title) return;
+    await this.call(
+      token,
+      'assistant.threads.setTitle',
+      {
+        channel_id: input.channelId,
+        thread_ts: input.threadTs,
+        title,
+      },
+      signal,
+    );
+  }
+
   async allocateArtifact(
     token: string,
     filename: string,
@@ -511,6 +1045,92 @@ export class SlackClient {
     } catch {
       throw new SlackWriteError('unknown');
     }
+  }
+
+  /**
+   * Downloads a Slack private file using the bot token without leaking the token off Slack's
+   * file hosts. Follows at most 2 validated Slack file redirects and detects missing files:read
+   * login redirects/HTML pages cleanly.
+   */
+  async downloadFile(
+    token: string,
+    url: string,
+    maxBytes: number,
+    signal?: AbortSignal,
+    expectedMediaType?: string,
+  ): Promise<SlackFileDownloadResult> {
+    if (!validSlackFileDownloadURL(url, this.config.SLACK_API_BASE_URL) || maxBytes <= 0) {
+      return { ok: false, reason: 'download_failed' };
+    }
+    const timeoutMs = Math.max(SLACK_FILE_DOWNLOAD_TIMEOUT_MS, this.config.API_CALL_TIMEOUT_MS);
+    const deadline = AbortSignal.any([AbortSignal.timeout(timeoutMs), ...(signal ? [signal] : [])]);
+    let current = url;
+    for (let hop = 0; hop <= SLACK_FILE_DOWNLOAD_MAX_REDIRECTS; hop++) {
+      let response: Response;
+      try {
+        response = await this.transport(current, {
+          method: 'GET',
+          headers: { Authorization: `Bearer ${token}` },
+          redirect: 'manual',
+          signal: deadline,
+        });
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        return { ok: false, reason: 'download_failed' };
+      }
+      if (response.status >= 300 && response.status < 400) {
+        const location = response.headers.get('location');
+        await response.body?.cancel().catch(() => {});
+        if (!location) return { ok: false, reason: 'download_failed' };
+        let nextUrl: string;
+        try {
+          nextUrl = new URL(location, current).toString();
+        } catch {
+          return { ok: false, reason: 'download_failed' };
+        }
+        if (validSlackFileDownloadURL(nextUrl, this.config.SLACK_API_BASE_URL)) {
+          current = nextUrl;
+          continue;
+        }
+        if (isSlackLoginRedirect(nextUrl)) {
+          return { ok: false, reason: 'missing_scope' };
+        }
+        this.logger?.warn('slack_file_redirect_blocked');
+        return { ok: false, reason: 'download_failed' };
+      }
+      if (response.status === 401 || response.status === 403) {
+        await response.body?.cancel().catch(() => {});
+        return { ok: false, reason: 'missing_scope' };
+      }
+      if (!response.ok) {
+        await response.body?.cancel().catch(() => {});
+        return { ok: false, reason: 'download_failed' };
+      }
+      const contentLengthHeader = response.headers.get('content-length');
+      if (contentLengthHeader != null) {
+        const declared = Number(contentLengthHeader);
+        if (Number.isFinite(declared) && declared > maxBytes) {
+          await response.body?.cancel().catch(() => {});
+          return { ok: false, reason: 'too_large' };
+        }
+      }
+      let bytes: Buffer;
+      try {
+        bytes = await boundedBody(response, maxBytes);
+      } catch (error) {
+        if (signal?.aborted) throw error;
+        if (error instanceof Error && error.message === 'Remote response exceeds size limit') {
+          return { ok: false, reason: 'too_large' };
+        }
+        return { ok: false, reason: 'download_failed' };
+      }
+      const contentType = response.headers.get('content-type') ?? '';
+      if (looksLikeSlackLoginHtml(contentType, bytes, expectedMediaType)) {
+        return { ok: false, reason: 'missing_scope' };
+      }
+      return { ok: true, bytes, contentType };
+    }
+    return { ok: false, reason: 'download_failed' };
   }
 
   async completeArtifact(

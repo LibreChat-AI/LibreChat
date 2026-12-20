@@ -13,9 +13,11 @@ import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { IMongoFile } from '@librechat/data-schemas';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { ServerRequest, StrategyFunctions } from '~/types';
+import { resolveRemoteInputFiles } from '~/agents/remote/documents';
 import { encodeAndFormatDocuments } from './document';
 import { encodeAndFormatAudios } from './audio';
 import { encodeAndFormatVideos } from './video';
+import { createValidPdf } from './pdf.fixture';
 
 /** An agent reading the conversation, with the parameters its initialization resolved. */
 interface Agent {
@@ -54,7 +56,7 @@ const gateway: Agent = {
   model_parameters: { model: 'voxtral-small' },
 };
 
-const PDF = Buffer.from('%PDF-1.4\n1 0 obj << /Type /Page >> endobj\ntrailer << >>\n%%EOF\n');
+const PDF = createValidPdf(1);
 const pdfData = PDF.toString('base64');
 
 function createFile(type: string, filename: string, bytes: number): IMongoFile {
@@ -251,6 +253,32 @@ describe('documents in a history that agents on different providers read', () =>
     },
   );
 
+  it('formats a real PDF from both remote input protocols for native provider delivery', async () => {
+    const payload = { filename: 'report.pdf', file_data: `data:application/pdf;base64,${pdfData}` };
+    const host = {
+      req: { config: {} } as ServerRequest,
+      principal: { userId: 'owner' },
+      primaryConfig: claude,
+      recipients: [claude],
+      getOwnedFiles: jest.fn(),
+      getStrategyFunctions: jest.fn(),
+    };
+    for (const protocol of ['chat', 'responses'] as const) {
+      const part =
+        protocol === 'chat' ? { type: 'file', file: payload } : { type: 'input_file', ...payload };
+      const input = [{ role: 'user', content: [part] }];
+      const files = await resolveRemoteInputFiles(protocol, input, host);
+      expect(files?.get(part)).toEqual(
+        expect.objectContaining({
+          type: 'document',
+          source: { type: 'base64', media_type: 'application/pdf', data: pdfData },
+        }),
+      );
+    }
+    expect(host.getOwnedFiles).not.toHaveBeenCalled();
+    expect(host.getStrategyFunctions).not.toHaveBeenCalled();
+  });
+
   it('sends every agent the text of a text file', async () => {
     const text = 'quarterly total: 42 €';
     const content = Buffer.from(text);
@@ -266,13 +294,26 @@ describe('documents in a history that agents on different providers read', () =>
   });
 
   it("refuses a PDF that another agent's provider would reject, with that provider's reason", async () => {
-    const pages = '1 0 obj << /Type /Page >> endobj\n'.repeat(101);
-    const content = Buffer.from(`%PDF-1.4\n${pages}%%EOF\n`);
+    const content = createValidPdf(101);
     const file = createFile('application/pdf', 'scans.pdf', content.length);
 
     await expect(encode(gpt, [], file, content)).resolves.toBeDefined();
     await expect(encode(gpt, [claude], file, content)).rejects.toThrow(
-      "PDF validation failed: PDF has approximately 101 pages, exceeding Anthropic's 100-page limit",
+      "PDF validation failed: PDF has 101 pages, exceeding Anthropic's 100-page limit",
+    );
+  });
+
+  it("refuses a PDF over a 200k Anthropic reader's limit when the primary is a 1M Anthropic model", async () => {
+    const opus1m: Agent = {
+      provider: Providers.ANTHROPIC,
+      model_parameters: { model: 'claude-opus-5-5' },
+    };
+    const content = createValidPdf(150);
+    const file = createFile('application/pdf', 'report.pdf', content.length);
+
+    await expect(encode(opus1m, [], file, content)).resolves.toBeDefined();
+    await expect(encode(opus1m, [claude], file, content)).rejects.toThrow(
+      "PDF validation failed: PDF has 150 pages, exceeding Anthropic's 100-page limit",
     );
   });
 

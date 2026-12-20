@@ -18,9 +18,12 @@ import type {
   BrowserEnrollmentApproval,
 } from '@librechat/code/browser-enrollment';
 import type { AppConfig } from '@librechat/data-schemas';
+import type { Response } from 'supertest';
+import type { Express } from 'express';
 import { createCodeEnvironmentRegistry } from '../environments';
 import { createSameOriginGuard } from '~/middleware/origin';
 import { createCodeSetupRouter } from './router';
+import { createSetupPolicy } from './policy';
 
 const identity = generateKeyPairSync('ed25519');
 const publicKey = identity.publicKey.export({ type: 'spki', format: 'pem' }).toString();
@@ -96,6 +99,53 @@ function body(
     ...changes,
   };
   return { request: input, proof, signature: signBrowserSetupProof(signingKey, proof) };
+}
+
+/**
+ * The CLI never retries a failed setup request in-process: any non-OK response ends the run with
+ * the saved key and attempt intact, and rerunning the same command resumes through capabilities,
+ * start and complete. Tests allow a few reruns, and only for `SETUP_BUSY`.
+ */
+const cliReruns = 3;
+
+function busy(response: Response): boolean {
+  return response.status === 409 && response.body?.code === 'SETUP_BUSY';
+}
+
+async function complete(
+  server: Express,
+  input: BrowserEnrollmentRequest,
+  redemptionSignature: string,
+): Promise<Response> {
+  return await request(server)
+    .post('/api/code-environments/setup/complete')
+    .send({ ...body(input, 'setup.complete'), redemptionSignature });
+}
+
+async function resume(
+  server: Express,
+  input: BrowserEnrollmentRequest,
+  redemptionSignature: string,
+): Promise<Response> {
+  const capabilities = await request(server).get('/api/code-environments/setup/capabilities');
+  if (capabilities.status !== 200) return capabilities;
+  const started = await request(server)
+    .post('/api/code-environments/setup/start')
+    .send(body(input));
+  if (started.status !== 200 || !['approved', 'completed'].includes(started.body.status))
+    return started;
+  return await complete(server, input, redemptionSignature);
+}
+
+async function completeLikeCli(
+  server: Express,
+  input: BrowserEnrollmentRequest,
+  redemptionSignature: string,
+): Promise<Response> {
+  let response = await complete(server, input, redemptionSignature);
+  for (let rerun = 0; rerun < cliReruns && busy(response); rerun++)
+    response = await resume(server, input, redemptionSignature);
+  return response;
 }
 
 describe('browser setup HTTP protocol boundary', () => {
@@ -196,9 +246,10 @@ describe('browser setup HTTP protocol boundary', () => {
     await mongo?.stop();
   });
 
-  function app(options: { registrationUnavailable?: boolean } = {}) {
+  function app(options: { registrationUnavailable?: boolean; sweeps?: boolean } = {}) {
     const lifetime = new AbortController();
     lifetimes.push(lifetime);
+    if (options.sweeps === false) lifetime.abort();
     const backend = createBrowserSetupBackend(mongoose);
     if (options.registrationUnavailable)
       backend.ensureRegistration = async () => {
@@ -269,26 +320,116 @@ describe('browser setup HTTP protocol boundary', () => {
     expect(JSON.stringify(approved.body)).not.toMatch(
       /server-only-administrator|credential|binding|codeApiUrl/,
     );
-    const complete = {
-      ...body(input, 'setup.complete'),
-      redemptionSignature: signBrowserEnrollmentRedemption(privateKey, approval!),
-    };
-    const response = await request(second)
-      .post('/api/code-environments/setup/complete')
-      .send(complete);
+    const redemptionSignature = signBrowserEnrollmentRedemption(privateKey, approval!);
+    const response = await completeLikeCli(second, input, redemptionSignature);
     expect(response.status).toBe(200);
     expect(response.body.status).toBe('completed');
     expect(response.body.credential.workerId).toBe(approval!.workerId);
+    expect((await complete(first, input, redemptionSignature)).body.credential).toEqual(
+      response.body.credential,
+    );
+  });
+
+  test('a first signed completion that meets a held reconcile lease is busy until the CLI resumes', async () => {
+    const server = app({ sweeps: false });
+    const input = setupRequest();
+    expect(
+      (await request(server).post('/api/code-environments/setup/start').send(body(input))).status,
+    ).toBe(200);
+    expect(
+      (
+        await request(server)
+          .post(`/api/code-environments/setup/${input.attemptId}/approve`)
+          .set('Authorization', 'Bearer browser-session')
+          .set('Origin', 'https://chat.example.test')
+          .send({ controlPlaneId: 'code-api' })
+      ).body.status,
+    ).toBe('approved');
+    const sweep = createBrowserSetupBackend(mongoose).createStore();
+    const approved = (await sweep.get(input.attemptId))!;
+    expect(approved.status).toBe('approved');
+    const held = await sweep.claim({
+      attemptId: approved.attemptId,
+      requestHash: approved.requestHash,
+      revision: approved.revision,
+      leaseId: 'background-sweep',
+      now: Date.now(),
+      leaseMs: 120_000,
+    });
+    expect(held).not.toBeNull();
+    const redemptionSignature = signBrowserEnrollmentRedemption(privateKey, approval!);
+    const first = await complete(server, input, redemptionSignature);
+    expect(first.status).toBe(409);
+    expect(first.body).toEqual({ code: 'SETUP_BUSY' });
+    expect(completed).toBe(false);
+    const during = await sweep.get(input.attemptId);
+    expect(during?.status).toBe('approved');
+    expect(during?.leaseId).toBe('background-sweep');
+    expect(
+      await sweep.release({
+        attemptId: held!.attemptId,
+        requestHash: held!.requestHash,
+        revision: held!.revision,
+        leaseId: 'background-sweep',
+      }),
+    ).not.toBeNull();
+    const resumed = await resume(server, input, redemptionSignature);
+    expect(resumed.status).toBe(200);
+    expect(resumed.body.status).toBe('completed');
+    expect(resumed.body.credential.workerId).toBe(approval!.workerId);
+    expect(completed).toBe(true);
+    expect((await sweep.get(input.attemptId))?.leaseId).toBeUndefined();
+  });
+
+  test('signed completion replay returns the enrollment credential while a sweep holds the lease', async () => {
+    const first = app();
+    const second = app();
+    const input = setupRequest();
+    expect(
+      (await request(first).post('/api/code-environments/setup/start').send(body(input))).status,
+    ).toBe(200);
+    const path = `/api/code-environments/setup/${input.attemptId}`;
     expect(
       (
         await request(first)
-          .post('/api/code-environments/setup/complete')
-          .send({
-            ...body(input, 'setup.complete'),
-            redemptionSignature: complete.redemptionSignature,
-          })
-      ).body.credential,
-    ).toEqual(response.body.credential);
+          .post(`${path}/approve`)
+          .set('Authorization', 'Bearer browser-session')
+          .set('Origin', 'https://chat.example.test')
+          .send({ controlPlaneId: 'code-api' })
+      ).body.status,
+    ).toBe('approved');
+    const redemptionSignature = signBrowserEnrollmentRedemption(privateKey, approval!);
+    const completed = await request(second)
+      .post('/api/code-environments/setup/complete')
+      .send({ ...body(input, 'setup.complete'), redemptionSignature });
+    expect(completed.body.status).toBe('completed');
+    const sweep = createBrowserSetupBackend(mongoose).createStore();
+    const settled = (await sweep.get(input.attemptId))!;
+    expect(
+      await sweep.claim({
+        attemptId: settled.attemptId,
+        requestHash: settled.requestHash,
+        revision: settled.revision,
+        leaseId: 'background-sweep',
+        now: Date.now(),
+        leaseMs: 120_000,
+      }),
+    ).not.toBeNull();
+    const replay = await request(first)
+      .post('/api/code-environments/setup/complete')
+      .send({ ...body(input, 'setup.complete'), redemptionSignature });
+    expect(replay.status).toBe(200);
+    expect(replay.body.status).toBe('completed');
+    expect(replay.body.credential).toEqual(completed.body.credential);
+    const forged = await request(first)
+      .post('/api/code-environments/setup/complete')
+      .send({
+        ...body(input, 'setup.complete'),
+        redemptionSignature: signBrowserEnrollmentRedemption(otherPrivateKey, approval!),
+      });
+    expect(forged.status).toBe(401);
+    expect(forged.body.credential).toBeUndefined();
+    expect((await sweep.get(input.attemptId))?.leaseId).toBe('background-sweep');
   });
 
   test.each([
@@ -385,6 +526,92 @@ describe('browser setup HTTP protocol boundary', () => {
     );
     expect(refreshCount).toBe(admitted);
   });
+
+  test('deployment policy accepts explicit refresh option and suppresses reload on sweeps', async () => {
+    refreshCount = 0;
+    const policy = createSetupPolicy({
+      getAppConfig: async (options) => {
+        if (options.refresh) refreshCount++;
+        return base;
+      },
+      getUser: async () => null,
+      userIsBanned: async () => false,
+      principalAuthEnabled: () => true,
+      principalAuthReady: () => undefined,
+    });
+    const deployed = await policy.deployment({ refresh: false });
+    expect(deployed.config.instance).toBe(
+      base.endpoints!.agents!.statefulCodeSessions!.principalWorkers!.browserSetup!.instance,
+    );
+    expect(refreshCount).toBe(0);
+    await policy.deployment();
+    expect(refreshCount).toBe(1);
+  });
+
+  function watchSweeps(targetCount: number) {
+    const calls: Array<{ baseOnly?: boolean; failClosed?: boolean; refresh?: boolean }> = [];
+    const realBackend = createBrowserSetupBackend(mongoose);
+    let sweeps = 0;
+    let done!: () => void;
+    const finished = new Promise<void>((resolve) => {
+      done = resolve;
+    });
+    const lifetime = new AbortController();
+    lifetimes.push(lifetime);
+    createCodeSetupRouter({
+      backend: {
+        ...realBackend,
+        createStore: () => {
+          const store = realBackend.createStore();
+          return {
+            ...store,
+            listReconcile: async (limit, now) => {
+              const result = await store.listReconcile(limit, now);
+              sweeps++;
+              if (sweeps >= targetCount) done();
+              return result;
+            },
+          };
+        },
+      },
+      signal: lifetime.signal,
+      getAppConfig: async (options) => {
+        calls.push(options);
+        if (options.refresh) refreshCount++;
+        return base;
+      },
+      registry: () => createCodeEnvironmentRegistry(mongoose),
+      requireJwtAuth: (_req, _res, next) => next(),
+      checkBan: (_req, _res, next) => next(),
+      requireSameOrigin: createSameOriginGuard({ trustedOrigins: [instance] }),
+      banStore: { get: async () => undefined },
+    });
+    return { calls, finished, stop: () => lifetime.abort() };
+  }
+
+  test('background reconcile sweep reads cached base config without forcing a reload when browserSetup is absent', async () => {
+    delete base.endpoints!.agents!.statefulCodeSessions;
+    const sweep = watchSweeps(1);
+    await sweep.finished;
+    sweep.stop();
+    expect(sweep.calls).toHaveLength(1);
+    expect(sweep.calls[0]).toEqual({ baseOnly: true, failClosed: true, refresh: false });
+    expect(refreshCount).toBe(0);
+  });
+
+  test('background reconcile sweep honors reconcileIntervalMs after capability withdrawal without forcing a reload', async () => {
+    const settings = base.endpoints!.agents!.statefulCodeSessions!.principalWorkers!.browserSetup!;
+    settings.enabled = false;
+    settings.reconcileIntervalMs = 1_000;
+    const startedAt = Date.now();
+    const sweep = watchSweeps(2);
+    await sweep.finished;
+    sweep.stop();
+    expect(Date.now() - startedAt).toBeLessThan(8_000);
+    expect(sweep.calls.length).toBeGreaterThanOrEqual(2);
+    expect(sweep.calls.every((options) => options.refresh === false)).toBe(true);
+    expect(refreshCount).toBe(0);
+  }, 10_000);
 
   test('capabilities fail closed when the required unique registration indexes cannot be enforced', async () => {
     const response = await request(app({ registrationUnavailable: true })).get(

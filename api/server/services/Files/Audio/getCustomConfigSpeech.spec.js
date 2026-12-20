@@ -26,6 +26,15 @@ describe('getCustomConfigSpeech', () => {
     },
   );
 
+  it('does not enable an external engine when only prefetchChunks is set', async () => {
+    const res = createResponse();
+    await getCustomConfigSpeech({ config: { speech: { tts: { prefetchChunks: 2 } } } }, res);
+    expect(res.send).toHaveBeenCalledWith({
+      sttExternal: false,
+      ttsExternal: false,
+    });
+  });
+
   it.each(['openai', 'azureOpenAI'])(
     'normalizes the legacy STT provider "%s" to the external engine',
     async (engineSTT) => {

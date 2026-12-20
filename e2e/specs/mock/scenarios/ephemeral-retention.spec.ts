@@ -294,12 +294,12 @@ async function archiveAll(request: APIRequestContext, token: string): Promise<vo
   expect(result.ok, `Expected archiving all chats to succeed: ${result.text}`).toBe(true);
 }
 
-/** Settings > Data & Privacy > Archive all chats, up to its confirmation. */
+/** Settings > Data controls > Archive all chats, up to its confirmation. */
 async function openArchiveAllDialog(page: Page): Promise<Locator> {
   await page.goto(NEW_CHAT_PATH);
   await openSettings(page);
   const settings = page.getByRole('dialog', { name: 'Settings' });
-  await settings.getByRole('tab', { name: 'Data & Privacy' }).click();
+  await settings.getByRole('tab', { name: 'Data controls' }).click();
   await settings.getByRole('button', { name: 'Archive all chats' }).click();
   const dialog = page.getByRole('dialog', { name: 'Confirm Archive' });
   await expect(dialog).toBeVisible();
@@ -434,88 +434,20 @@ test.describe('ephemeral retention', () => {
       /** The resume converts the conversation before the turn runs and saves the response
        *  after its text streams, so wait on the response row, not on the conversation. */
       await expect(async () => {
-        expectForcedTemporary(await readConversation(conversationId));
+        const parent = await readConversation(conversationId);
+        expectForcedTemporary(parent);
         const storedMessages = await readMessages(conversationId);
-        const responseMessage = storedMessages.find((message) => message.isTemporary === true);
-        expect(responseMessage, 'the resumed response must be saved temporary').toBeDefined();
-        expectForcedTemporary(responseMessage ?? null);
+        expect(storedMessages.length).toBeGreaterThanOrEqual(2);
+        for (const message of storedMessages) {
+          expectForcedTemporary(message);
+          expect(message.expiredAt).toEqual(parent?.expiredAt);
+        }
       }).toPass({ timeout: 10000 });
       const history = await requestResult(request, { path: '/api/convos?limit=25', token });
       expect(history.ok).toBe(true);
       expect(history.text).not.toContain(conversationId);
     } finally {
       await cleanupAgent(page, agentId);
-    }
-  });
-
-  test('Assistant chats are forced temporary @scenario:assistant-chats-are-forced-temporary', async ({
-    request,
-  }) => {
-    await setRetentionMode(request, token, userId);
-    const created = await requestResult(request, {
-      path: '/api/assistants/v2',
-      token,
-      method: 'POST',
-      data: {
-        endpoint: 'assistants',
-        model: 'gpt-4o-mini',
-        name: `Retention Assistant ${randomUUID()}`,
-        instructions: 'Answer the user briefly.',
-        tools: [],
-      },
-    });
-    expect(created.ok, created.text).toBe(true);
-    const assistantId = (created.body as { id: string }).id;
-    expect(assistantId).toBeTruthy();
-    try {
-      const messageId = randomUUID();
-      const result = await requestResult(request, {
-        path: '/api/assistants/v2/chat',
-        token,
-        method: 'POST',
-        data: {
-          text: 'E2E_REPLY:temporary Assistant reply',
-          sender: 'User',
-          clientTimestamp: new Date().toISOString(),
-          isCreatedByUser: true,
-          parentMessageId: NO_PARENT,
-          conversationId: null,
-          messageId,
-          responseMessageId: `${messageId}_response`,
-          endpoint: 'assistants',
-          endpointType: 'assistants',
-          model: 'gpt-4o-mini',
-          assistant_id: assistantId,
-          files: [],
-          isTemporary: false,
-          isRegenerate: false,
-          error: false,
-        },
-      });
-      expect(result.ok, result.text).toBe(true);
-      expect(result.text).toContain('"final":true');
-      expect(result.text).not.toContain('event: error');
-      const conversationId = result.text.match(/"conversationId":"([^"]+)"/)?.[1];
-      if (!conversationId) {
-        throw new Error('Assistant completion did not identify its conversation');
-      }
-      cleanupConversationIds.push(conversationId);
-      expectForcedTemporary(await readConversation(conversationId));
-      const messages = await readMessages(conversationId);
-      expect(messages).toHaveLength(2);
-      for (const message of messages) {
-        expectForcedTemporary(message);
-      }
-      const history = await requestResult(request, { path: '/api/convos?limit=25', token });
-      expect(history.ok).toBe(true);
-      expect(history.text).not.toContain(conversationId);
-    } finally {
-      await requestResult(request, {
-        path: `/api/assistants/v2/${encodeURIComponent(assistantId)}?endpoint=assistants&model=gpt-4o-mini`,
-        token,
-        method: 'DELETE',
-        data: { endpoint: 'assistants' },
-      });
     }
   });
 
@@ -564,6 +496,12 @@ test.describe('ephemeral retention', () => {
         isCreatedByUser: true,
         text: 'Original question',
       },
+      {
+        messageId: randomUUID(),
+        parentMessageId: messageId,
+        isCreatedByUser: false,
+        text: 'Untouched reply',
+      },
     ]);
 
     await setRetentionMode(request, token, userId);
@@ -575,9 +513,14 @@ test.describe('ephemeral retention', () => {
     });
     expect(edit.ok, `Expected the edit to succeed: ${edit.text}`).toBe(true);
 
-    expectForcedTemporary(await readConversation(conversationId));
-    const [message] = await readMessages(conversationId);
-    expectForcedTemporary(message);
+    const parent = await readConversation(conversationId);
+    expectForcedTemporary(parent);
+    const messages = await readMessages(conversationId);
+    expect(messages).toHaveLength(2);
+    for (const message of messages) {
+      expectForcedTemporary(message);
+      expect(message.expiredAt).toEqual(parent?.expiredAt);
+    }
   });
 
   test('archiving a chat converts a chat saved before the mode @scenario:archiving-a-chat-converts-a-pre-existing-chat', async ({

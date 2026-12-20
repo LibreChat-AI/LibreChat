@@ -333,7 +333,7 @@ export function createCodeEnvironmentHttpHandlers(deps: CodeEnvironmentHttpDeps)
   async function assertWorkspaceRegistered(
     policy: WorkerPolicy,
     selection: CodeWorkspaceSelection,
-    previousWorkspaceId?: string,
+    previous?: CodeWorkspaceSelection,
   ): Promise<void> {
     const target = selectWorkerTarget(policy, selection.environmentId);
     if (target == null) {
@@ -380,10 +380,34 @@ export function createCodeEnvironmentHttpHandlers(deps: CodeEnvironmentHttpDeps)
     ) {
       throw new CodeWorkspaceSelectionError('unsupported');
     }
+    if (selection.additionalWorkspaceIds?.length) {
+      if (effectiveEnvironment?.configSchema?.workspaces?.allowAdditionalWorkspaces !== true) {
+        throw new CodeWorkspaceSelectionError('unsupported');
+      }
+      const retained = previous?.additionalWorkspaceIds ?? [];
+      const removing =
+        previous?.workspaceId === selection.workspaceId &&
+        previous.checkout === selection.checkout &&
+        selection.additionalWorkspaceIds.length < retained.length &&
+        selection.additionalWorkspaceIds.every((id) => retained.includes(id));
+      for (const id of removing ? [] : selection.additionalWorkspaceIds) {
+        const additional = current.workspaces.find((workspace) => workspace.id === id);
+        if (additional == null) throw new CodeWorkspaceSelectionError('missing');
+        if (
+          !isCodeWorkspaceCheckoutAvailable(
+            selection,
+            additional,
+            effectiveEnvironment.configSchema?.workspaces?.allowCheckoutSelection === true,
+          )
+        ) {
+          throw new CodeWorkspaceSelectionError('unsupported');
+        }
+      }
+    }
     if (
-      previousWorkspaceId != null &&
-      previousWorkspaceId !== selection.workspaceId &&
-      current.workspaces.some(({ id }) => id === previousWorkspaceId)
+      previous != null &&
+      previous.workspaceId !== selection.workspaceId &&
+      current.workspaces.some(({ id }) => id === previous.workspaceId)
     ) {
       throw new CodeWorkspaceSelectionError('locked');
     }
@@ -471,7 +495,7 @@ export function createCodeEnvironmentHttpHandlers(deps: CodeEnvironmentHttpDeps)
             selection,
             conversation.codeWorkspaces?.find(
               ({ environmentId }) => environmentId === selection.environmentId,
-            )?.workspaceId,
+            ),
           ),
         ),
       );

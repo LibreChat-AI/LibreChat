@@ -1,6 +1,6 @@
 import { memo, useState, useEffect } from 'react';
 import { Ellipsis } from 'lucide-react';
-import { Button } from '@librechat/client';
+import { Button, useMediaQuery } from '@librechat/client';
 import type { MouseEvent } from 'react';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { ConvoOptions } from './ConvoOptions';
@@ -64,6 +64,8 @@ function ConvoActions({
 }: ConvoActionsProps) {
   const localize = useLocalize();
   const isSmallScreen = useDrawerViewport();
+  const hasCoarsePointer = useMediaQuery('(any-pointer: coarse)');
+  const touchReachable = isSmallScreen || hasCoarsePointer;
   const [hasOpenedMenu, setHasOpenedMenu] = useState(false);
 
   useEffect(() => {
@@ -79,7 +81,7 @@ function ConvoActions({
     onOpenChange(open);
   };
 
-  const showMenu = isSmallScreen
+  const showMenu = touchReachable
     ? isPopoverActive || isActiveConvo || hasOpenedMenu
     : isPopoverActive || hasOpenedMenu || hasInteracted || isActiveConvo;
 
@@ -95,7 +97,7 @@ function ConvoActions({
     );
   }
 
-  if (!isSmallScreen && !isGenerating) {
+  if (!touchReachable && !isGenerating) {
     return null;
   }
 
@@ -105,7 +107,7 @@ function ConvoActions({
       variant="ghost"
       aria-label={localize('com_nav_convo_menu_options')}
       data-testid="convo-options-trigger"
-      className="size-9"
+      className={isSmallScreen ? 'size-9' : 'size-7'}
       onClick={(event) => {
         event.stopPropagation();
         handleOpenChange(true);

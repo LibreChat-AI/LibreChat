@@ -12,27 +12,43 @@ import {
   activeRunFamily,
   activeSubagentPanel,
   SideChatHostProvider,
+  PlaygroundGapProvider,
   ParentSubagentsProvider,
+  PlaygroundEditingContext,
 } from '@librechat/chat/react';
-import type { SideChat } from '@librechat/chat/react';
+import type { ActiveSubagentPanel, SideChat } from '@librechat/chat/react';
+import {
+  ExhibitSlotContext,
+  draftAtom,
+  exhibitAtom,
+  openExhibitAtom,
+  showExhibitVersionAtom,
+} from '~/components/Exhibit/state';
 import useArtifactsRegistryLifetime from '~/hooks/Artifacts/useArtifactsRegistryLifetime';
+import { useSessionSubagentSelection } from '~/components/Chat/Session/foreground';
 import { MessageSurfaceContext } from '~/components/Chat/Messages/ui/surface';
 import useArtifactsLiveReply from '~/hooks/Artifacts/useArtifactsLiveReply';
 import DragDropWrapper from '~/components/Chat/Input/Files/DragDropWrapper';
 import UndockedArtifacts from '~/components/Artifacts/UndockedArtifacts';
 import { useLatestMessageId } from '~/hooks/Messages/useLatestMessage';
+import { PublicLinksContext } from '~/components/Exhibit/public/offer';
 import { appSideChatHost } from '~/Providers/SideChatHostContext';
 import { artifactsUndocked } from '~/components/Artifacts/state';
 import { EditorProvider, ArtifactsProvider } from '~/Providers';
+import { ARTIFACTS_SHEET_MAX_WIDTH } from '~/utils/breakpoints';
 import { SessionRailLayout } from '~/components/Chat/Session';
+import useScaledMaxWidth from '~/hooks/useScaledMaxWidth';
 import { SidePanelGroup } from '~/components/SidePanel';
 import AppChatSurface from '~/components/Chat/Surface';
 import { useGetStartupConfig } from '~/data-provider';
+import useStageText from '~/hooks/Input/useStageText';
 import { lazyWithRecovery } from '~/lib/assets/lazy';
 import { migrateStoredFileDeletions } from '~/utils';
 import store from '~/store';
 
 const Artifacts = lazyWithRecovery(() => import('~/components/Artifacts/Artifacts'));
+const ExhibitPanel = lazyWithRecovery(() => import('~/components/Exhibit/Panel'));
+const ExhibitDraft = lazyWithRecovery(() => import('~/components/Exhibit/Draft'));
 /** The panel draws message rows, so the app's message hosts load with it. */
 const SubagentThreadPanel = lazyWithRecovery(() =>
   Promise.all([
@@ -47,6 +63,19 @@ const SideChatPanel = lazyWithRecovery(() =>
     import('~/components/Chat/Messages/hosts'),
   ]).then(([panel]) => panel),
 );
+
+function SessionSubagentPanel({
+  selection,
+  latestMessageId,
+  isSubmitting,
+}: {
+  selection: ActiveSubagentPanel;
+  latestMessageId: string | null;
+  isSubmitting: boolean;
+}) {
+  const resolved = useSessionSubagentSelection(selection, latestMessageId, isSubmitting);
+  return resolved == null ? null : <SubagentThreadPanel selection={resolved} />;
+}
 
 export default function Presentation({
   children,
@@ -89,6 +118,24 @@ export default function Presentation({
       ),
     [setSideChat],
   );
+  const exhibit = useAtomValue(exhibitAtom);
+  const draft = useAtomValue(draftAtom);
+  const openExhibit = useSetAtom(openExhibitAtom);
+  const closeExhibit = useCallback(() => openExhibit(null), [openExhibit]);
+  const showExhibitVersion = useSetAtom(showExhibitVersionAtom);
+  const hasAgent = conversationEndpoint === EModelEndpoint.agents && conversationAgentId != null;
+  const stage = useStageText(0);
+  const isSheet = useScaledMaxWidth(ARTIFACTS_SHEET_MAX_WIDTH);
+  const askAgent = useCallback(
+    (request: string) => {
+      stage(request);
+      if (isSheet) {
+        /** There the panel lies over the composer. */
+        closeExhibit();
+      }
+    },
+    [stage, isSheet, closeExhibit],
+  );
   const previousConversationIdRef = useRef<string | null>(null);
 
   const latestMessageId = useLatestMessageId(0);
@@ -114,6 +161,8 @@ export default function Presentation({
   }, [conversationId, setSelectedSubagent, setSideChat]);
 
   useEffect(() => () => setSideChat(null), [setSideChat]);
+  /** Stays from one conversation to the next, and leaves with the chat: it names what a person sees. */
+  useEffect(() => closeExhibit, [closeExhibit]);
 
   /**
    * One panel at a time: a child's activity opened after the side chat takes its place, and
@@ -124,8 +173,9 @@ export default function Presentation({
     if (selectedSubagent != null) {
       withdrawSideChatRequest(null);
       setSideChat(null);
+      closeExhibit();
     }
-  }, [selectedSubagent, setSideChat, withdrawSideChatRequest]);
+  }, [selectedSubagent, setSideChat, closeExhibit, withdrawSideChatRequest]);
 
   const { data: startupConfig, isSuccess: hasStartupConfig } = useGetStartupConfig();
 
@@ -163,11 +213,34 @@ export default function Presentation({
       return;
     }
     setSelectedSubagent(null);
+    closeExhibit();
     if (!undocked.current) {
       resetCurrentArtifactId();
       setArtifactsVisible(false);
     }
-  }, [sideChatId, setSelectedSubagent, resetCurrentArtifactId, setArtifactsVisible]);
+  }, [sideChatId, setSelectedSubagent, closeExhibit, resetCurrentArtifactId, setArtifactsVisible]);
+
+  /** The same for an artifact of the library. Keyed on which one: another version asks nothing. */
+  const exhibitId = exhibit?.artifactId;
+  useEffect(() => {
+    if (exhibitId == null) {
+      return;
+    }
+    setSelectedSubagent(null);
+    withdrawSideChatRequest(null);
+    setSideChat(null);
+    if (!undocked.current) {
+      resetCurrentArtifactId();
+      setArtifactsVisible(false);
+    }
+  }, [
+    exhibitId,
+    setSideChat,
+    setSelectedSubagent,
+    setArtifactsVisible,
+    resetCurrentArtifactId,
+    withdrawSideChatRequest,
+  ]);
 
   const artifactsElement = useMemo(() => {
     if (
@@ -205,8 +278,9 @@ export default function Presentation({
     if (artifactShown) {
       withdrawSideChatRequest(null);
       setSideChat(null);
+      closeExhibit();
     }
-  }, [artifactShown, currentArtifactId, setSideChat, withdrawSideChatRequest]);
+  }, [artifactShown, currentArtifactId, setSideChat, closeExhibit, withdrawSideChatRequest]);
 
   const subagentElement = useMemo(() => {
     if (
@@ -219,11 +293,19 @@ export default function Presentation({
     return (
       <ParentSubagentsProvider conversationId={selectedSubagent.parentConversationId} enabled>
         <Suspense fallback={null}>
-          <SubagentThreadPanel selection={selectedSubagent} />
+          {selectedSubagent.sessionPart == null ? (
+            <SubagentThreadPanel selection={selectedSubagent} />
+          ) : (
+            <SessionSubagentPanel
+              selection={selectedSubagent}
+              latestMessageId={latestMessageId}
+              isSubmitting={isSubmitting}
+            />
+          )}
         </Suspense>
       </ParentSubagentsProvider>
     );
-  }, [conversationId, selectedSubagent]);
+  }, [conversationId, selectedSubagent, latestMessageId, isSubmitting]);
 
   const sideChatElement = useMemo(() => {
     if (sideChat == null) {
@@ -232,29 +314,61 @@ export default function Presentation({
     const { conversationId: sideConversationId, endpoint, agent_id } = sideChat.conversation;
     return (
       <SideChatHostProvider host={appSideChatHost}>
-        {/* Children the side conversation's agent dispatches are its own, not the main one's. */}
-        <ParentSubagentsProvider
-          conversationId={sideConversationId ?? ''}
-          enabled={endpoint === EModelEndpoint.agents && agent_id != null}
-          isSubmitting={isSideChatSubmitting}
-        >
-          <Suspense fallback={null}>
-            <SideChatPanel
-              key={sideConversationId}
-              chat={sideChat}
-              onClose={closeSideChat}
-              onHandedTextTaken={takeSideChatText}
-              onDraftTaken={takeSideChatDraft}
-            />
-          </Suspense>
-        </ParentSubagentsProvider>
+        {/* Playground mode belongs to the main conversation, not to the one beside it. */}
+        <PlaygroundGapProvider value={undefined}>
+          <PlaygroundEditingContext.Provider value={false}>
+            {/* Children the side conversation's agent dispatches are its own, not the main one's. */}
+            <ParentSubagentsProvider
+              conversationId={sideConversationId ?? ''}
+              enabled={endpoint === EModelEndpoint.agents && agent_id != null}
+              isSubmitting={isSideChatSubmitting}
+            >
+              <Suspense fallback={null}>
+                <SideChatPanel
+                  key={sideConversationId}
+                  chat={sideChat}
+                  onClose={closeSideChat}
+                  onHandedTextTaken={takeSideChatText}
+                  onDraftTaken={takeSideChatDraft}
+                />
+              </Suspense>
+            </ParentSubagentsProvider>
+          </PlaygroundEditingContext.Provider>
+        </PlaygroundGapProvider>
       </SideChatHostProvider>
     );
   }, [closeSideChat, isSideChatSubmitting, sideChat, takeSideChatDraft, takeSideChatText]);
 
+  const exhibitElement = useMemo(() => {
+    if (draft !== null) {
+      return (
+        <Suspense fallback={null}>
+          <ExhibitDraft key={draft} onClose={closeExhibit} />
+        </Suspense>
+      );
+    }
+    return (
+      exhibit && (
+        <Suspense fallback={null}>
+          <PublicLinksContext.Provider value={startupConfig?.exhibitsPublicLinks === true}>
+            <ExhibitPanel
+              key={exhibit.artifactId}
+              {...exhibit}
+              onShow={showExhibitVersion}
+              onClose={closeExhibit}
+              onAsk={hasAgent ? askAgent : undefined}
+              fileLimit={startupConfig?.exhibitsFileSizeLimit}
+            />
+          </PublicLinksContext.Provider>
+        </Suspense>
+      )
+    );
+  }, [draft, exhibit, showExhibitVersion, closeExhibit, hasAgent, askAgent, startupConfig]);
+
   /* Undocked, the pane renders into its own window: the side panel gives its
    * width back to the conversation instead of holding an empty column. */
-  const panelElement = (isUndocked ? null : artifactsElement) ?? subagentElement ?? sideChatElement;
+  const panelElement =
+    exhibitElement ?? (isUndocked ? null : artifactsElement) ?? subagentElement ?? sideChatElement;
 
   return (
     <DragDropWrapper className="bg-surface-canvas relative flex w-full grow overflow-hidden">
@@ -264,23 +378,25 @@ export default function Presentation({
         <EditorProvider>
           <ParentSubagentsProvider
             conversationId={conversationId ?? ''}
-            enabled={conversationEndpoint === EModelEndpoint.agents && conversationAgentId != null}
+            enabled={hasAgent}
             isSubmitting={isSubmitting}
           >
             {/* The session rail's own column sits past the side panel: the header's control
                 draws the rail there, so the list of what is running stays put while a panel
                 opens. */}
             <SessionRailLayout>
-              <SidePanelGroup panel={panelElement}>
-                {/* A size container: the composer caps its width against this column
+              <ExhibitSlotContext.Provider value>
+                <SidePanelGroup panel={panelElement}>
+                  {/* A size container: the composer caps its width against this column
                     (`cqw`), so it keeps clear of the edges when the sidebar or a side panel
                     narrows the column, which a viewport unit cannot see. */}
-                <main className="@container flex h-full flex-col overflow-y-auto" role="main">
-                  <MessageSurfaceContext.Provider value="bg-surface-canvas">
-                    {children}
-                  </MessageSurfaceContext.Provider>
-                </main>
-              </SidePanelGroup>
+                  <main className="@container flex h-full flex-col overflow-y-auto" role="main">
+                    <MessageSurfaceContext.Provider value="bg-surface-canvas">
+                      {children}
+                    </MessageSurfaceContext.Provider>
+                  </main>
+                </SidePanelGroup>
+              </ExhibitSlotContext.Provider>
             </SessionRailLayout>
           </ParentSubagentsProvider>
           {isUndocked && artifactsElement != null && (

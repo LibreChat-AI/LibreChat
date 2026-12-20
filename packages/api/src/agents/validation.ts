@@ -1,7 +1,9 @@
 import { z } from 'zod';
+import { isDeepStrictEqual } from 'node:util';
 import { isValidObjectIdString } from '@librechat/data-schemas';
 import {
   CODE_WORKSPACE_ID_PATTERN,
+  MAX_ADDITIONAL_CODE_WORKSPACES,
   MAX_AGENT_CODE_ENVIRONMENT_CHOICES,
   MemoryScope,
   SkillsScope,
@@ -22,7 +24,9 @@ import type {
   AgentSubagentsConfig,
   AgentInstructionsPrompt,
 } from 'librechat-data-provider';
+import type { AppConfig } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
+import { isEndpointWithheld } from '~/endpoints/config/availability';
 import { getToolOptionsLimitError } from './options';
 import { AgentModelPolicyError } from './errors';
 
@@ -31,7 +35,7 @@ import { AgentModelPolicyError } from './errors';
  * the default Express `Request` or the project-specific `ServerRequest`
  * (see `~/types/http`), whose `params` type is widened to `unknown`.
  */
-type LooseRequest = Request<unknown, unknown, unknown>;
+type LooseRequest = Request<unknown, unknown, unknown> & { config?: AppConfig };
 
 /** A string enum schema over the literal union `T`. */
 type EnumOf<T extends string> = z.ZodEnum<{ [K in T]: K }>;
@@ -45,6 +49,11 @@ const agentCodeWorkspaceIdSchema: z.ZodUnion<readonly [z.ZodLiteral<''>, z.ZodSt
   z.literal(''),
   z.string().regex(CODE_WORKSPACE_ID_PATTERN),
 ]);
+
+const agentAdditionalWorkspaceIdsSchema: z.ZodArray<z.ZodString> = z
+  .array(z.string().regex(CODE_WORKSPACE_ID_PATTERN))
+  .max(MAX_ADDITIONAL_CODE_WORKSPACES)
+  .refine((ids) => new Set(ids).size === ids.length, 'Additional workspace IDs must be unique');
 
 /** Avatar schema shared between create and update */
 export const agentAvatarSchema: z.ZodObject<{
@@ -222,6 +231,19 @@ export const agentSubagentsSchema: z.ZodOptional<z.ZodType<AgentSubagentsConfig>
   })
   .optional();
 
+/** Unchanged subagent settings need neither a fresh grant nor a write. */
+export function omitUnchangedSubagents(
+  update: { subagents?: AgentSubagentsConfig },
+  stored: AgentSubagentsConfig | undefined,
+): void {
+  if (update.subagents == null || stored == null) {
+    return;
+  }
+  if (isDeepStrictEqual(update.subagents, stored)) {
+    delete update.subagents;
+  }
+}
+
 /** Base agent schema with all common fields */
 const agentCodeEnvironmentIdSchema = z.string().regex(/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/);
 const agentCodeEnvironmentIdsSchema: z.ZodArray<z.ZodString> = z
@@ -301,6 +323,7 @@ type AgentBaseShape = {
   code_environment_id: z.ZodOptional<z.ZodString>;
   code_environment_ids: z.ZodOptional<typeof agentCodeEnvironmentIdsSchema>;
   code_workspace_id: z.ZodOptional<typeof agentCodeWorkspaceIdSchema>;
+  code_additional_workspace_ids: z.ZodOptional<typeof agentAdditionalWorkspaceIdsSchema>;
   repositoryInstructions: z.ZodOptional<EnumOf<'prefer' | 'defer' | 'off'>>;
   git_identity: typeof agentGitIdentitySchema;
   sdk_runtime: z.ZodOptional<z.ZodNullable<typeof sdkRuntimeBindingSchema>>;
@@ -339,6 +362,7 @@ export const agentBaseSchema: z.ZodObject<AgentBaseShape> = z.object({
   code_environment_id: agentCodeEnvironmentIdSchema.optional(),
   code_environment_ids: agentCodeEnvironmentIdsSchema.optional(),
   code_workspace_id: agentCodeWorkspaceIdSchema.optional(),
+  code_additional_workspace_ids: agentAdditionalWorkspaceIdsSchema.optional(),
   repositoryInstructions: z.enum(['prefer', 'defer', 'off']).optional(),
   git_identity: agentGitIdentitySchema,
   artifacts: z.string().optional(),
@@ -359,8 +383,8 @@ export const agentCreateSchema: z.ZodObject<
     tools: z.ZodDefault<z.ZodOptional<z.ZodArray<z.ZodString>>>;
   }
 > = agentBaseSchema.extend({
-  provider: z.string(),
-  model: z.string().nullable(),
+  provider: z.string().min(1),
+  model: z.string().min(1).nullable(),
   tools: z.array(z.string()).optional().default([]),
 });
 
@@ -377,28 +401,47 @@ export const agentUpdateSchema: z.ZodObject<
   avatar: z.union([agentAvatarSchema, z.null()]).optional(),
   code_environment_id: agentCodeEnvironmentIdSchema.nullable().optional(),
   code_workspace_id: agentCodeWorkspaceIdSchema.optional(),
+  code_additional_workspace_ids: agentAdditionalWorkspaceIdsSchema.optional(),
   repositoryInstructions: z.enum(['prefer', 'defer', 'off']).optional(),
   git_identity: agentGitIdentityUpdateSchema,
-  provider: z.string().optional(),
-  model: z.string().nullable().optional(),
+  provider: z.string().min(1).optional(),
+  model: z.string().min(1).nullable().optional(),
 });
 
+/** Logs a violation against the caller of a request; it may store a ban and end the sessions. */
+export type ViolationLogger = (
+  req: LooseRequest,
+  res: Response,
+  type: string,
+  details: Record<string, unknown>,
+  score?: number | string,
+) => Promise<void>;
+
+/** Records a violation for the caller of a run. The route binds it over its own request. */
+export type ReportViolation = (
+  type: string,
+  details: Record<string, unknown>,
+  score?: number | string,
+) => Promise<void>;
+
+/** Binds a violation logger to the request it was found in, so a run needs neither. */
+export function bindViolationReporter(
+  req: LooseRequest,
+  res: Response,
+  logViolation: ViolationLogger,
+): ReportViolation {
+  return (type, details, score) => logViolation(req, res, type, details, score);
+}
+
 export interface ValidateAgentModelParams {
-  req: LooseRequest;
-  res: Response;
+  config?: AppConfig | null;
   agent: Agent;
   /**
    * Loads the model catalog entry for an endpoint. Only the agent's own provider is requested,
    * so a request never loads the model lists of endpoints none of its agents use.
    */
   getEndpointModels: (endpoint: string) => Promise<TModelsConfig>;
-  logViolation?: (
-    req: LooseRequest,
-    res: Response,
-    type: string,
-    errorMessage: Record<string, unknown>,
-    score?: number | string,
-  ) => Promise<void>;
+  reportViolation?: ReportViolation;
 }
 
 interface ValidateAgentModelResult {
@@ -419,24 +462,21 @@ interface ValidateAgentModelResult {
 export async function validateAgentModel(
   params: ValidateAgentModelParams,
 ): Promise<ValidateAgentModelResult> {
-  const { req, res, agent, getEndpointModels, logViolation } = params;
-  return checkAgentModel(agent, getEndpointModels, async () => {
-    const { ILLEGAL_MODEL_REQ_SCORE: score = 1 } = process.env ?? {};
-    const type = ViolationTypes.ILLEGAL_MODEL_REQUEST;
-    await logViolation?.(
-      req,
-      res,
-      type,
-      { type, model: agent.model, endpoint: agent.provider },
-      score,
-    );
+  const { config, agent, getEndpointModels, reportViolation } = params;
+  return checkAgentModel(agent, getEndpointModels, {
+    config,
+    onMismatch: async () => {
+      const { ILLEGAL_MODEL_REQ_SCORE: score = 1 } = process.env ?? {};
+      const type = ViolationTypes.ILLEGAL_MODEL_REQUEST;
+      await reportViolation?.(type, { type, model: agent.model, endpoint: agent.provider }, score);
+    },
   });
 }
 
 async function checkAgentModel(
   agent: Agent,
   getEndpointModels: ValidateAgentModelParams['getEndpointModels'],
-  onMismatch?: () => Promise<void>,
+  options: { config?: AppConfig | null; onMismatch?: () => Promise<void> } = {},
 ): Promise<ValidateAgentModelResult> {
   const { model, provider: endpoint } = agent;
 
@@ -459,7 +499,8 @@ async function checkAgentModel(
     };
   }
 
-  const availableModels = modelsConfig[resolveModelCatalogKey(endpoint, modelsConfig)];
+  const catalogKey = resolveModelCatalogKey(endpoint, modelsConfig);
+  const availableModels = modelsConfig[catalogKey];
   if (!availableModels) {
     return {
       isValid: false,
@@ -475,7 +516,19 @@ async function checkAgentModel(
     return { isValid: true };
   }
 
-  await onMismatch?.();
+  /** A filter-managed endpoint serving no models is unavailable, not being asked for an illegal
+   *  model: a violation would penalize the owner of a stored agent naming an endpoint that no
+   *  longer serves it. */
+  if (isEndpointWithheld(options.config, catalogKey, availableModels)) {
+    return {
+      isValid: false,
+      error: {
+        message: `{ "type": "${ErrorTypes.ENDPOINT_MODELS_NOT_LOADED}", "info": "${endpoint}" }`,
+      },
+    };
+  }
+
+  await options.onMismatch?.();
 
   return {
     isValid: false,

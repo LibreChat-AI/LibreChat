@@ -48,7 +48,7 @@ const ActionButton: React.ForwardRefExoticComponent<
         tabIndex={tabIndex}
         aria-label={currentLabel}
         className={cn(
-          'text-text-secondary inline-flex items-center justify-center transition-all duration-200 ease-out select-none',
+          'text-text-secondary duration-theme-fast inline-flex items-center justify-center transition-colors ease-out select-none motion-reduce:transition-none',
           'hover:bg-surface-hover hover:text-text-primary',
           'disabled:pointer-events-none',
           disabledInkClasses,
@@ -71,7 +71,7 @@ const ActionButton: React.ForwardRefExoticComponent<
           <span className="relative overflow-hidden">
             <span
               className={cn(
-                'block transition-all duration-300 ease-out',
+                'duration-theme-normal transition-slide block ease-out motion-reduce:transition-none',
                 isActive ? '-translate-y-full opacity-0' : 'translate-y-0 opacity-100',
               )}
             >
@@ -79,7 +79,7 @@ const ActionButton: React.ForwardRefExoticComponent<
             </span>
             <span
               className={cn(
-                'absolute inset-0 transition-all duration-300 ease-out',
+                'duration-theme-normal transition-slide absolute inset-0 ease-out motion-reduce:transition-none',
                 isActive ? 'translate-y-0 opacity-100' : 'translate-y-full opacity-0',
               )}
             >

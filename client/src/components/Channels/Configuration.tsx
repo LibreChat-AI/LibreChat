@@ -1,15 +1,7 @@
 import { useId, useRef, useState } from 'react';
-import { ExternalLink, Settings2 } from 'lucide-react';
+import { ExternalLink } from 'lucide-react';
 import { CopyButton } from '@librechat/chat/components';
-import {
-  Button,
-  IconButton,
-  Input,
-  Label,
-  OGDialog,
-  OGDialogTemplate,
-  TooltipAnchor,
-} from '@librechat/client';
+import { Button, Input, Label, OGDialog, OGDialogTemplate } from '@librechat/client';
 import type { SlackAppPage, SlackAppRegistration } from 'librechat-data-provider';
 import { useCopyToClipboard, useLocalize } from '~/hooks';
 
@@ -30,24 +22,24 @@ export default function Configuration({
   const trigger = useRef<HTMLButtonElement | null>(null);
   return (
     <OGDialog open={open} onOpenChange={setOpen} triggerRef={trigger}>
-      <TooltipAnchor
-        description={localize('com_ui_slack_apps_connection_settings')}
-        render={
-          <IconButton
-            ref={trigger}
-            label={localize('com_ui_slack_apps_connection_settings_named', {
-              0: app.name ? `${app.name} (${app.appId})` : app.appId,
-            })}
-            variant="ghost"
-            size="sm"
-            shape="control"
-            disabled={disabled}
-            onClick={() => setOpen(true)}
-          >
-            <Settings2 className="size-4" aria-hidden="true" />
-          </IconButton>
-        }
-      />
+      <div className="flex items-center gap-3">
+        <h3 className="text-text-primary min-w-0 flex-1 text-sm font-medium">
+          {localize('com_ui_slack_apps_connection_settings')}
+        </h3>
+        <Button
+          ref={trigger}
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={disabled}
+          aria-label={localize('com_ui_slack_apps_connection_settings_named', {
+            0: app.name ? `${app.name} (${app.appId})` : app.appId,
+          })}
+          onClick={() => setOpen(true)}
+        >
+          {localize('com_ui_manage')}
+        </Button>
+      </div>
       <OGDialogTemplate
         className="max-w-xl"
         title={localize('com_ui_slack_apps_connection_settings')}

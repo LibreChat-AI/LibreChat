@@ -102,7 +102,7 @@ export default function useAskAnswerMode(conversationId?: string | null) {
    * composer, and the chat card (always mounted for the live pause) becomes
    * the sole surface — it carries the only "this action expired" message, so
    * suppressing it behind an open popover would strand the user at a locked
-   * card with no explanation. (`error`, unlike `expired`, stays active: it is
+   * card with no explanation. (`error` and `balance`, unlike `expired`, stay active: they are
    * retryable — see the composer-preserving submit path.)
    *
    * A `submitted` question is likewise done — the run has resumed and there is
@@ -710,7 +710,8 @@ export default function useAskAnswerMode(conversationId?: string | null) {
     /** The last submission failed but the question is still answerable — the
      *  popover surfaces this so a composer/popover answer doesn't fail
      *  silently (the chat card's error line is hidden while the popover is up). */
-    errored: status === 'error',
+    errored: status === 'error' || status === 'balance',
+    exhausted: status === 'balance',
     /** Model-supplied "Other"-style label, folded into the inline input. */
     otherLabel,
     draftId,

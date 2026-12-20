@@ -16,6 +16,11 @@ import { createChannelHandlers } from './service';
 
 const serviceToken = 'local-channel-identity-test-token-32-characters';
 const tenantId = 'tenant-a';
+type Discord = NonNullable<Parameters<typeof createChannelIdentityHandlers>[0]['discord']>;
+const discord = {
+  preview: jest.fn<ReturnType<Discord['preview']>, Parameters<Discord['preview']>>(),
+  accept: jest.fn<ReturnType<Discord['accept']>, Parameters<Discord['accept']>>(),
+};
 let mongo: MongoMemoryReplSet;
 let app: express.Express;
 let db: ReturnType<typeof createMethods>;
@@ -87,7 +92,13 @@ beforeEach(async () => {
     ticketLifetimeMs: 60000,
     linkLifetimeMs: 600000,
   });
-  const handlers = createChannelIdentityHandlers({ identity, guard: channelHandlers.service });
+  discord.preview.mockReset();
+  discord.accept.mockReset();
+  const handlers = createChannelIdentityHandlers({
+    identity,
+    guard: channelHandlers.service,
+    discord,
+  });
   app = express();
   app.use(express.json());
   app.use((req, _res, next) => {
@@ -267,6 +278,7 @@ test('lets an owner withdraw existing consent after the channel is disabled', as
         channelRevision: 'rev-1',
         agentId: 'agent-a',
         teamId: 'T1',
+        appId: 'A1',
         externalUserId: 'U1',
       }),
     ).toMatchObject({ ok: false, error: { code: 'revoked' } });
@@ -309,4 +321,115 @@ test('acknowledges registered Slack callbacks before a slow outbound message upd
     release();
   }
   await settled;
+});
+
+test('rejects a malformed Discord acceptance revision at the HTTP boundary', async () => {
+  const result = await browser('/links/accept')
+    .send({ ticket: 'discord.' + 'A'.repeat(43), revision: 'invalid' })
+    .expect(400);
+  expect(result.body).toEqual({ ok: false, error: { code: 'invalid_ticket' } });
+});
+
+test('routes Discord preview and acceptance to the authenticated account and sanitizes outages', async () => {
+  const ticket = 'discord.' + 'A'.repeat(43);
+  const revision = '4c5f9871-563f-465a-9630-e9c9b5b4b1f1';
+  const actor = { userId: 'user-a', name: 'Account name' };
+  const value = {
+    provider: 'discord' as const,
+    state: 'pending' as const,
+    revision,
+    expiresAtMs: Date.now() + 60000,
+    accountLabel: actor.name,
+    scopeType: 'channel' as const,
+    authMode: 'oauth' as const,
+    workspaceName: 'Guild',
+  };
+  discord.preview.mockResolvedValueOnce({ ok: true, value });
+  await browser('/links/preview').send({ ticket }).expect(200, { ok: true, value });
+  expect(discord.preview).toHaveBeenLastCalledWith(actor, ticket.slice(8));
+  expect(discord.accept).not.toHaveBeenCalled();
+  const accepted = {
+    ...value,
+    state: 'accepted' as const,
+    nextStep: 'oauth_redirect' as const,
+    redirectUrl: 'https://discord.com/oauth2/authorize?state=s',
+  };
+  discord.accept.mockImplementationOnce(async (_req, res) => {
+    res.cookie('discord_link', 'signed');
+    return { ok: true, value: accepted };
+  });
+  const response = await browser('/links/accept')
+    .send({ ticket, revision })
+    .expect(200, { ok: true, value: accepted });
+  expect(response.headers['set-cookie']).toEqual([expect.stringMatching(/^discord_link=signed/)]);
+  expect(discord.accept).toHaveBeenLastCalledWith(
+    expect.objectContaining({ body: { ticket, revision } }),
+    expect.anything(),
+    actor,
+    ticket.slice(8),
+    revision,
+  );
+  discord.accept.mockResolvedValueOnce({ ok: false, error: { code: 'reauthenticate' } });
+  await browser('/links/accept')
+    .send({ ticket, revision })
+    .expect(200, { ok: false, error: { code: 'reauthenticate' } });
+  discord.accept.mockRejectedValueOnce(new Error('private credential material'));
+  await browser('/links/accept')
+    .send({ ticket, revision })
+    .expect(503, { ok: false, error: { code: 'unavailable' } });
+  expect(discord.preview).toHaveBeenCalledTimes(1);
+});
+
+test('accepts actorHandle and pendingPrompt on ticket issuance, rejects actor mismatch, and hides prompt text from browser preview', async () => {
+  await svc('/service/channel-a/identity/U1/ticket')
+    .send({
+      pendingPrompt: {
+        eventId: 'EvBad',
+        externalChannelId: 'C1',
+        externalThreadKey: 'C1:1.0',
+        externalMessageKey: 'C1:1.0',
+        actor: { teamId: 'T1', appId: 'A1', externalUserId: 'U2' },
+        input: 'spoofed actor prompt',
+      },
+    })
+    .expect(400);
+
+  const issued = await svc('/service/channel-a/identity/U1/ticket')
+    .send({
+      actorHandle: '@alice',
+      originExternalChannelId: 'C01234567',
+      pendingPrompt: {
+        eventId: 'EvGood',
+        externalChannelId: 'C01234567',
+        externalThreadKey: 'C01234567:1.0',
+        externalMessageKey: 'C01234567:1.0',
+        actor: { teamId: 'T1', appId: 'A1', externalUserId: 'U1' },
+        input: 'private first message',
+      },
+    })
+    .expect(200);
+  const ticket = new URL(issued.body.value.url).hash.slice(1);
+  const preview = await browser('/links/preview', 'user-a').send({ ticket }).expect(200);
+  expect(preview.body.value).toMatchObject({
+    scope: 'workspace',
+    actorHandle: 'alice',
+    originExternalChannelId: 'C01234567',
+    hasPendingPrompt: true,
+  });
+  expect(JSON.stringify(preview.body)).not.toContain('private first message');
+
+  const accepted = await browser('/links/accept', 'user-a')
+    .send({ ticket, revision: preview.body.value.revision })
+    .expect(200);
+  const confirmed = await svc('/service/channel-a/identity/U1/confirm')
+    .send({
+      linkId: accepted.body.value.linkId,
+      revision: accepted.body.value.revision,
+      actorHandle: 'alice.updated',
+    })
+    .expect(200);
+  expect(confirmed.body).toMatchObject({
+    ok: true,
+    value: { state: 'active', scope: 'workspace', actorHandle: 'alice.updated' },
+  });
 });

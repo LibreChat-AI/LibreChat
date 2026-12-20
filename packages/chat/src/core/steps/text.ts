@@ -23,7 +23,7 @@ export type DeltaResult = {
   foldedEditPrefix: boolean;
 };
 
-const toParts = (
+export const toParts = (
   content: Agents.MessageContentComplex | Agents.MessageContentComplex[],
 ): Agents.MessageContentComplex[] => (Array.isArray(content) ? content : [content]);
 

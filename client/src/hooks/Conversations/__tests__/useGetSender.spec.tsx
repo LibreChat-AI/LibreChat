@@ -9,7 +9,13 @@ import useGetSender from '../useGetSender';
 
 const startupConfig = {
   modelSpecs: {
-    list: [{ name: 'fast-qwen', label: 'Fast Qwen' }],
+    list: [
+      { name: 'fast-qwen', label: 'Fast Qwen' },
+      {
+        name: 'localized-qwen',
+        label: { en: 'Fast Qwen', de: 'Schnelles Qwen' },
+      },
+    ],
   },
 } as unknown as TStartupConfig;
 
@@ -18,13 +24,13 @@ const endpointsConfig = {
   openAI: {},
 } as unknown as TEndpointsConfig;
 
-const renderGetSender = () => {
+const renderGetSender = (lang?: string) => {
   const queryClient = new QueryClient({
     defaultOptions: { queries: { retry: false, enabled: false } },
   });
   queryClient.setQueryData([QueryKeys.endpoints], endpointsConfig);
   queryClient.setQueryData(startupConfigKey(false), startupConfig);
-  const { result } = renderHook(() => useGetSender(), {
+  const { result } = renderHook(() => useGetSender(lang), {
     wrapper: function Wrapper({ children }: { children: ReactNode }) {
       return (
         <RecoilRoot>
@@ -66,6 +72,17 @@ describe('useGetSender', () => {
         }),
       ),
     ).toBe('Fast Qwen');
+  });
+
+  it('uses deterministic default when lang is omitted and resolves against provided lang', () => {
+    const option = asOption({
+      endpoint: 'Together AI',
+      endpointType: EModelEndpoint.custom,
+      model: 'Qwen/Qwen2.5-72B-Instruct',
+      spec: 'localized-qwen',
+    });
+    expect(renderGetSender()(option)).toBe('Fast Qwen');
+    expect(renderGetSender('de-DE')(option)).toBe('Schnelles Qwen');
   });
 
   it('lets the explicit modelDisplayLabel beat the family heuristic', () => {

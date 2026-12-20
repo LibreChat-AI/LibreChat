@@ -1,6 +1,10 @@
+import { fileURLToPath } from 'node:url';
 import { maxWorkers, workerIdleMemoryLimit } from '../../config/jest.workers.cjs';
 
+const swcTransformer = fileURLToPath(new URL('../../config/jest.swc.cjs', import.meta.url));
+
 const esModules = [
+  'mongodb',
   '@librechat/agents',
   '@librechat/code',
   '@langchain/langgraph',
@@ -8,12 +12,16 @@ const esModules = [
   '@langchain/langgraph-sdk',
   '@mistralai/mistralai',
   '@modelcontextprotocol/ext-apps',
+  // The real OTLP HTTP transport lazily imports node:http and node:https.
+  '@opentelemetry/otlp-exporter-base',
+  'css-what',
   'domelementtype',
   'domhandler',
   'dom-serializer',
   'domutils',
   'entities',
   'htmlparser2',
+  'parse5',
   'sanitize-html',
   'uuid',
 ].join('|');
@@ -33,15 +41,7 @@ export default {
   coverageReporters: ['text', 'cobertura'],
   testResultsProcessor: 'jest-junit',
   transform: {
-    '\\.[cm]?[jt]sx?$': [
-      'babel-jest',
-      {
-        presets: [
-          ['@babel/preset-env', { targets: { node: 'current' } }],
-          '@babel/preset-typescript',
-        ],
-      },
-    ],
+    '\\.[cm]?[jt]sx?$': swcTransformer,
   },
   transformIgnorePatterns: [`/node_modules/(?!(${esModules})/).*/`],
   moduleNameMapper: {

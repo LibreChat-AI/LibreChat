@@ -34,7 +34,7 @@ export type NewConversationOptions = NewConversationParams & {
   /** Set when a model, endpoint, spec, preset or agent selection changes what the open chat is
    * sent to, rather than starting another (New Chat). An unsent chat keeps its composer through
    * it, attachments and draft identity included, unless a run is in flight or the switch crosses
-   * into or out of an assistants endpoint, whose uploads live in that provider's storage. Unlike
+   * when starting a separate chat. Unlike
    * `keepComposerState`, the call is the user's own, so it still supersedes a pending navigation. */
   retarget?: boolean;
 };

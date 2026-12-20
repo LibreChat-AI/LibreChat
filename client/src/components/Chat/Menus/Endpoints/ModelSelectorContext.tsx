@@ -1,6 +1,6 @@
 import React, { createContext, useContext, useState, useMemo, useCallback } from 'react';
 import debounce from 'lodash/debounce';
-import { PermissionBits, isAgentsEndpoint, isAssistantsEndpoint } from 'librechat-data-provider';
+import { EModelEndpoint, PermissionBits, isAgentsEndpoint } from 'librechat-data-provider';
 import type * as t from 'librechat-data-provider';
 import type { Endpoint, SelectedValues } from '~/common';
 import {
@@ -10,13 +10,13 @@ import {
   useEndpoints,
   useLocalize,
 } from '~/hooks';
-import { useAgentsMapContext, useAssistantsMapContext, useLiveAnnouncer } from '~/Providers';
-import { useGetEndpointsQuery, useListAgentsQuery } from '~/data-provider';
+import { useGetEndpointsQuery, useGetFavoritesQuery, useListAgentsQuery } from '~/data-provider';
+import { filterItems, filterSelectorAgents, getModelName } from './utils';
 import { useModelSelectorChatContext } from './ModelSelectorChatContext';
+import { useAgentsMapContext, useLiveAnnouncer } from '~/Providers';
 import useSelectMention from '~/hooks/Input/useSelectMention';
 import { useCatalogReady } from '~/hooks/useCatalogWarmup';
 import useModelSpecs from '~/hooks/Agents/specs';
-import { filterItems } from './utils';
 
 type ModelSelectorContextType = {
   // State
@@ -28,7 +28,6 @@ type ModelSelectorContextType = {
   modelSpecs: t.TModelSpec[];
   mappedEndpoints: Endpoint[];
   agentsMap: t.TAgentsMap | undefined;
-  assistantsMap: t.TAssistantsMap | undefined;
   endpointsConfig: t.TEndpointsConfig;
 
   // Functions
@@ -42,6 +41,8 @@ type ModelSelectorContextType = {
 } & ReturnType<typeof useKeyDialog>;
 
 const ModelSelectorContext = createContext<ModelSelectorContextType | undefined>(undefined);
+
+const NO_SPECS: t.TModelSpec[] = [];
 
 export function useModelSelectorContext() {
   const context = useContext(ModelSelectorContext);
@@ -59,13 +60,14 @@ interface ModelSelectorProviderProps {
 export function ModelSelectorProvider({ children, startupConfig }: ModelSelectorProviderProps) {
   const agentsReady = useCatalogReady('agents');
   const agentsMap = useAgentsMapContext();
-  const assistantsMap = useAssistantsMapContext();
   const { data: endpointsConfig } = useGetEndpointsQuery();
-  const { endpoint, model, spec, agent_id, assistant_id, getConversation, newConversation } =
+  const { endpoint, model, spec, agent_id, getConversation, newConversation, only, onSelectModel } =
     useModelSelectorChatContext();
   const localize = useLocalize();
   const { announcePolite } = useLiveAnnouncer();
-  const modelSpecs = useModelSpecs(startupConfig);
+  const configuredSpecs = useModelSpecs(startupConfig);
+  /** A host that stores only an endpoint and a model has no use for a spec. */
+  const modelSpecs = only ? NO_SPECS : configuredSpecs;
 
   const permissionLevel = useAgentDefaultPermissionLevel();
   /**
@@ -73,18 +75,36 @@ export function ModelSelectorProvider({ children, startupConfig }: ModelSelector
    * with `useAgentsMap` and `useMentions`. Asking for EDIT here spawned a second full
    * fetch under its own key, holding a duplicate copy of the whole agent list. The
    * marketplace's "my agents" framing is preserved by filtering on `isEditable`, which
-   * the list endpoint resolves from the same ACL read it already performs.
+   * the list endpoint resolves from the same ACL read it already performs. Agents the
+   * user pinned stay in the list too, so a pinned shared agent can be picked here.
    */
+  const agentsAllowed =
+    !!endpointsConfig?.[EModelEndpoint.agents] && (!only || only.includes(EModelEndpoint.agents));
   const wantsEditableOnly = permissionLevel === PermissionBits.EDIT;
+  const needsPinnedAgents = wantsEditableOnly && agentsReady && agentsAllowed;
+  const { data: favoritesQueryData } = useGetFavoritesQuery({ enabled: needsPinnedAgents });
+  const favorites = needsPinnedAgents ? favoritesQueryData : undefined;
+  const pinnedAgentIdsKey = useMemo(() => {
+    if (!Array.isArray(favorites)) {
+      return '';
+    }
+    const ids = Array.from(
+      new Set(
+        favorites
+          .map((favorite) => favorite?.agentId)
+          .filter((agentId): agentId is string => !!agentId),
+      ),
+    ).sort();
+    return JSON.stringify(ids);
+  }, [favorites]);
+  const pinnedAgentIds = useMemo(
+    () => new Set<string>(pinnedAgentIdsKey ? (JSON.parse(pinnedAgentIdsKey) as string[]) : []),
+    [pinnedAgentIdsKey],
+  );
   const selectAgents = useCallback(
-    (data: t.AgentListResponse) => {
-      const list = data?.data;
-      if (!wantsEditableOnly) {
-        return list;
-      }
-      return list?.filter((agent) => agent.isEditable !== false);
-    },
-    [wantsEditableOnly],
+    (data: t.AgentListResponse) =>
+      filterSelectorAgents(data?.data, { editableOnly: wantsEditableOnly, pinnedAgentIds }),
+    [wantsEditableOnly, pinnedAgentIds],
   );
   const agentsQuery = useListAgentsQuery(
     { requiredPermission: PermissionBits.VIEW },
@@ -94,19 +114,20 @@ export function ModelSelectorProvider({ children, startupConfig }: ModelSelector
   const { mappedEndpoints, endpointRequiresUserKey } = useEndpoints({
     agents: agentsQuery.data ?? null,
     agentsQuery,
-    assistantsMap,
     startupConfig,
     endpointsConfig,
+    only,
   });
 
   const getModelDisplayName = useCallback(
     (endpoint: Endpoint, model: string): string => {
-      if (isAgentsEndpoint(endpoint.value)) {
-        return endpoint.agentNames?.[model] ?? agentsMap?.[model]?.name ?? model;
+      const customName = getModelName(endpoint, model);
+      if (customName != null) {
+        return customName;
       }
 
-      if (isAssistantsEndpoint(endpoint.value)) {
-        return endpoint.assistantNames?.[model] ?? model;
+      if (isAgentsEndpoint(endpoint.value)) {
+        return agentsMap?.[model]?.name ?? model;
       }
 
       return model;
@@ -118,7 +139,6 @@ export function ModelSelectorProvider({ children, startupConfig }: ModelSelector
     // presets,
     modelSpecs,
     getConversation,
-    assistantsMap,
     endpointsConfig,
     newConversation,
     returnHandlers: true,
@@ -129,8 +149,6 @@ export function ModelSelectorProvider({ children, startupConfig }: ModelSelector
     let initialModel = model || '';
     if (isAgentsEndpoint(endpoint) && agent_id) {
       initialModel = agent_id;
-    } else if (isAssistantsEndpoint(endpoint) && assistant_id) {
-      initialModel = assistant_id;
     }
     return {
       endpoint: endpoint || '',
@@ -146,10 +164,8 @@ export function ModelSelectorProvider({ children, startupConfig }: ModelSelector
           model: model ?? null,
           spec: spec ?? null,
           agent_id: agent_id ?? null,
-          assistant_id: assistant_id ?? null,
         } as any)
       : null,
-    assistantsMap,
     setSelectedValues,
   });
 
@@ -164,8 +180,8 @@ export function ModelSelectorProvider({ children, startupConfig }: ModelSelector
       return null;
     }
     const allItems = [...modelSpecs, ...mappedEndpoints];
-    return filterItems(allItems, searchValue, agentsMap, assistantsMap || {}, localize);
-  }, [searchValue, modelSpecs, mappedEndpoints, agentsMap, assistantsMap, localize]);
+    return filterItems(allItems, searchValue, agentsMap, localize);
+  }, [searchValue, modelSpecs, mappedEndpoints, agentsMap, localize]);
 
   const setDebouncedSearchValue = useMemo(
     () =>
@@ -189,8 +205,6 @@ export function ModelSelectorProvider({ children, startupConfig }: ModelSelector
       const endpoint = spec.preset.endpoint ?? null;
       if (isAgentsEndpoint(endpoint)) {
         model = spec.preset.agent_id ?? '';
-      } else if (isAssistantsEndpoint(endpoint)) {
-        model = spec.preset.assistant_id ?? '';
       }
       setSelectedValues({
         endpoint,
@@ -203,6 +217,10 @@ export function ModelSelectorProvider({ children, startupConfig }: ModelSelector
 
   const handleSelectEndpoint = useCallback(
     (endpoint: Endpoint) => {
+      /** A host that needs a model cannot take an endpoint on its own. */
+      if (onSelectModel) {
+        return;
+      }
       if (!endpoint.hasModels) {
         if (endpoint.value) {
           onSelectEndpoint?.(endpoint.value);
@@ -214,20 +232,17 @@ export function ModelSelectorProvider({ children, startupConfig }: ModelSelector
         });
       }
     },
-    [onSelectEndpoint],
+    [onSelectEndpoint, onSelectModel],
   );
 
   const handleSelectModel = useCallback(
     (endpoint: Endpoint, model: string) => {
-      if (isAgentsEndpoint(endpoint.value)) {
+      if (onSelectModel) {
+        onSelectModel(endpoint.value, model);
+      } else if (isAgentsEndpoint(endpoint.value)) {
         onSelectEndpoint?.(endpoint.value, {
           agent_id: model,
           model: agentsMap?.[model]?.model ?? '',
-        });
-      } else if (isAssistantsEndpoint(endpoint.value)) {
-        onSelectEndpoint?.(endpoint.value, {
-          assistant_id: model,
-          model: assistantsMap?.[endpoint.value]?.[model]?.model ?? '',
         });
       } else if (endpoint.value) {
         onSelectEndpoint?.(endpoint.value, { model });
@@ -242,7 +257,7 @@ export function ModelSelectorProvider({ children, startupConfig }: ModelSelector
       const announcement = localize('com_ui_model_selected', { 0: modelDisplayName });
       announcePolite({ message: announcement, isStatus: true });
     },
-    [agentsMap, announcePolite, assistantsMap, getModelDisplayName, localize, onSelectEndpoint],
+    [agentsMap, announcePolite, getModelDisplayName, localize, onSelectEndpoint, onSelectModel],
   );
 
   const value = useMemo(
@@ -253,7 +268,6 @@ export function ModelSelectorProvider({ children, startupConfig }: ModelSelector
       endpointSearchValues,
       agentsMap,
       modelSpecs,
-      assistantsMap,
       mappedEndpoints,
       endpointsConfig,
       handleSelectSpec,
@@ -272,7 +286,6 @@ export function ModelSelectorProvider({ children, startupConfig }: ModelSelector
       endpointSearchValues,
       agentsMap,
       modelSpecs,
-      assistantsMap,
       mappedEndpoints,
       endpointsConfig,
       handleSelectSpec,

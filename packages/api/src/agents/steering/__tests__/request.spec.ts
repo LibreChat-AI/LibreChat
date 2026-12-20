@@ -143,6 +143,19 @@ describe('handleSteerRequest (real in-memory job manager)', () => {
     expect(result.body.code).toBe('STEER_UNSUPPORTED');
   });
 
+  it('refuses a protected generation even without current request policy', async () => {
+    const streamId = 'steer-protected-generation';
+    const job = await GenerationJobManager.createJob(streamId, user.id, undefined, {
+      initialMetadata: { assistantProtected: true, preemptCapable: true },
+    });
+    const target = { conversationId: streamId, generationCreatedAt: job.createdAt };
+    const result = await handleSteerRequest(user, { ...target, text: 'keep this queued' });
+    expect(result).toMatchObject({ status: 501, body: { code: 'STEER_UNSUPPORTED' } });
+    const arm = await handleSteerArm(user, { ...target, steerId: 'old-steer' });
+    expect(arm).toMatchObject({ status: 501, body: { code: 'STEER_UNSUPPORTED' } });
+    await expect(GenerationJobManager.steering.peek(streamId)).resolves.toEqual([]);
+  });
+
   it('404s before the capability gate when the run already finished', async () => {
     // A steer racing completion on an unsupported SDK must send-now (404),
     // not strand text in a queue with no run-end signal left to drain it.

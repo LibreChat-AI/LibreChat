@@ -1,6 +1,8 @@
 import { useRef } from 'react';
 import {
   Button,
+  OGDialog,
+  OGDialogTemplate,
   AlertDialog,
   AlertDialogCancel,
   AlertDialogContent,
@@ -27,43 +29,59 @@ export default function Confirm({
 }) {
   const localize = useLocalize();
   const submitted = useRef(false);
-  let description = localize('com_files_confirm_delete_selection', { 0: String(files.length) });
-  if (permanent) description = localize('com_files_purge_confirm', { 0: files[0].filename });
-  else if (files.length === 1)
-    description = localize('com_files_confirm_delete_named', { 0: files[0].filename });
-  return (
-    <AlertDialog open onOpenChange={(open) => !open && onClose()}>
-      <AlertDialogContent
-        className="w-11/12 max-w-md"
-        onCloseAutoFocus={(event) => {
-          const target = submitted.current
-            ? document.getElementById(permanent ? 'my-files-trash-list' : 'my-files-list')
-            : triggerRef.current;
-          if (target?.isConnected) {
-            event.preventDefault();
-            target.focus({ preventScroll: true });
+  const close = (open: boolean) => {
+    if (!open) onClose();
+  };
+  const restoreFocus = (event: Event) => {
+    const target =
+      submitted.current || !triggerRef.current?.isConnected
+        ? document.getElementById(permanent ? 'my-files-trash-list' : 'my-files-list')
+        : triggerRef.current;
+    if (target?.isConnected) {
+      event.preventDefault();
+      target.focus({ preventScroll: true });
+    }
+  };
+  const confirm = () => {
+    submitted.current = true;
+    onConfirm();
+    onClose();
+  };
+  if (permanent) {
+    const title = localize('com_files_purge');
+    return (
+      <OGDialog open onOpenChange={close}>
+        <OGDialogTemplate
+          className="max-w-md"
+          title={title}
+          description={localize('com_files_purge_confirm', { 0: files[0].filename })}
+          onCloseAutoFocus={restoreFocus}
+          selection={
+            <Button variant="destructive" onClick={confirm}>
+              {title}
+            </Button>
           }
-        }}
-      >
+        />
+      </OGDialog>
+    );
+  }
+  const description =
+    files.length === 1
+      ? localize('com_files_confirm_delete_named', { 0: files[0].filename })
+      : localize('com_files_confirm_delete_selection', { 0: String(files.length) });
+  return (
+    <AlertDialog open onOpenChange={close}>
+      <AlertDialogContent className="w-11/12 max-w-md" onCloseAutoFocus={restoreFocus}>
         <AlertDialogHeader>
-          <AlertDialogTitle>
-            {localize(permanent ? 'com_files_purge' : 'com_files_move_to_trash')}
-          </AlertDialogTitle>
+          <AlertDialogTitle>{localize('com_files_move_to_trash')}</AlertDialogTitle>
           <AlertDialogDescription>{description}</AlertDialogDescription>
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel asChild>
             <Button variant="outline">{localize('com_ui_cancel')}</Button>
           </AlertDialogCancel>
-          <Button
-            variant="destructive"
-            onClick={() => {
-              submitted.current = true;
-              onConfirm();
-              onClose();
-            }}
-          >
-            {localize(permanent ? 'com_files_purge' : 'com_files_move_to_trash')}
+          <Button variant="destructive" onClick={confirm}>
+            {localize('com_files_move_to_trash')}
           </Button>
         </AlertDialogFooter>
       </AlertDialogContent>

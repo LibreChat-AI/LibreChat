@@ -128,8 +128,8 @@ jest.mock('~/server/services/Config', () => ({
   getEndpointsConfig: mockGetEndpointsConfig,
 }));
 jest.mock('~/server/controllers/agents/v1', () => ({
-  createAgent: mockBrowserCreate,
-  updateAgent: mockBrowserUpdate,
+  createAgentForRequest: mockBrowserCreate,
+  updateAgentForRequest: mockBrowserUpdate,
 }));
 jest.mock('~/server/middleware/roles/capabilities', () => ({ hasCapability: jest.fn() }));
 jest.mock('~/server/services/PermissionService', () => ({

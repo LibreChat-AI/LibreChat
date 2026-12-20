@@ -4,6 +4,8 @@ import { SkillsScope, isEphemeralAgentId, resolveAgentSkillsScope } from 'librec
 import { formatSkillCatalog, SkillToolDefinition, ReadFileToolDefinition } from '@librechat/agents';
 import type {
   Agent,
+  SkillSource,
+  SkillLearningMode,
   CodeWorkspaceOperation,
   CodeWorkspaceDescriptor,
 } from 'librechat-data-provider';
@@ -11,7 +13,11 @@ import type { LCToolRegistry, LCTool, InjectedMessage } from '@librechat/agents'
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { Types } from 'mongoose';
+import type { CodeFileLocation } from '~/files/code/priming';
+import type { CodeExecutionContext } from './execution';
 import { getSkillToolDefinition, isSkillToolAvailable, registerCodeExecutionTools } from './tools';
+import { CODE_FILE_CONTEXT_ROOTS, getCodeFileLocation } from '~/files/code/priming';
+import { appendAgentInstructionTail } from './instructionTail';
 import { createSkillContentDigest } from './compatibility';
 import { getLookupConcurrency } from '~/utils/concurrency';
 import { mapWithConcurrency } from '~/utils/promise';
@@ -64,6 +70,9 @@ export type TGetSkillByName = (
   userInvocable?: boolean;
   /** True for deployment-directory skills that are loaded in memory. */
   deployment?: boolean;
+  source?: SkillSource;
+  /** The author's learning mode; absent means the admin default. */
+  learning?: SkillLearningMode;
 } | null>;
 
 /** List skill summaries for catalog injection (paginated, omits body/frontmatter). */
@@ -90,6 +99,8 @@ export type TListSkillsByAccess = (params: {
     userInvocable?: boolean;
     /** True for deployment-directory skills that are loaded in memory. */
     deployment?: boolean;
+    /** A Marketplace copy; `disabled` is set by a security takedown. */
+    marketplace?: { disabled?: boolean };
   }>;
   has_more?: boolean;
   after?: string | null;
@@ -395,9 +406,79 @@ export function resolveAgentScopedSkillIds(
   return scopeSkillIds(accessibleSkillIds, agent.skills);
 }
 
+export interface AgentSkillAuthoringParams {
+  /** Agent being initialized. Reads its id and skill enablement flags. */
+  agent: Pick<Agent, 'id' | 'skills_enabled' | 'skill_authoring_enabled'>;
+  /** Admin capability: `AgentCapabilities.skills` on the agents endpoint. */
+  skillsCapabilityEnabled: boolean;
+  /** Per-conversation skills badge toggle (`req.body.ephemeralAgent.skills`). */
+  ephemeralSkillsToggle: boolean;
+}
+
+export interface CanAuthorSkillFilesParams extends AgentSkillAuthoringParams {
+  /** Editable skill IDs inside this agent's resolved scope. */
+  scopedEditableSkillIds?: readonly unknown[];
+  /** Whether the user holds `SKILLS.USE` + `SKILLS.CREATE`. */
+  skillCreateAllowed?: boolean;
+}
+
+/**
+ * Resolves whether an agent may author (`create_file` / `edit_file`) skill files
+ * during a run.
+ *
+ * An explicit `skill_authoring_enabled: false` always opts out, even when
+ * `skills_enabled` is true. When `skill_authoring_enabled` is omitted on a
+ * persisted agent, `skills_enabled === true` preserves the existing default.
+ */
+export function isAgentSkillAuthoringEnabledForRun({
+  agent,
+  skillsCapabilityEnabled,
+  ephemeralSkillsToggle,
+}: AgentSkillAuthoringParams): boolean {
+  if (!skillsCapabilityEnabled) {
+    return false;
+  }
+  if (agent.skill_authoring_enabled === false) {
+    return false;
+  }
+  if (isEphemeralAgentId(agent.id)) {
+    if (agent.skills_enabled === false) {
+      return false;
+    }
+    if (agent.skills_enabled === true) {
+      return true;
+    }
+    return ephemeralSkillsToggle === true;
+  }
+  return agent.skills_enabled === true || agent.skill_authoring_enabled === true;
+}
+
+export function canAuthorSkillFiles({
+  agent,
+  scopedEditableSkillIds = [],
+  skillCreateAllowed,
+  skillsCapabilityEnabled,
+  ephemeralSkillsToggle,
+}: CanAuthorSkillFilesParams): boolean {
+  return (
+    isAgentSkillAuthoringEnabledForRun({
+      agent,
+      skillsCapabilityEnabled,
+      ephemeralSkillsToggle,
+    }) &&
+    (scopedEditableSkillIds.length > 0 || skillCreateAllowed === true)
+  );
+}
+
 export interface ResolveSkillActiveParams {
   /** Skill being evaluated. Only `_id` and `author` matter for resolution. */
-  skill: { _id: Types.ObjectId | string; author: Types.ObjectId | string; deployment?: boolean };
+  skill: {
+    _id: Types.ObjectId | string;
+    author: Types.ObjectId | string;
+    deployment?: boolean;
+    /** A Marketplace copy a takedown disabled is never active, whatever the user's state says. */
+    marketplace?: { disabled?: boolean };
+  };
   /** Per-user overrides: `{ [skillId]: boolean }`. Missing entries use the default. */
   skillStates?: Record<string, boolean>;
   /** Current user ID. When absent, the function fails closed for all non-overridden skills. */
@@ -418,6 +499,9 @@ export interface ResolveSkillActiveParams {
  */
 export function resolveSkillActive(params: ResolveSkillActiveParams): boolean {
   const { skill, skillStates, userId, defaultActiveOnShare = false } = params;
+  if (skill.marketplace?.disabled === true) {
+    return false;
+  }
   const override = skillStates?.[skill._id.toString()];
   if (override !== undefined) {
     return override;
@@ -818,9 +902,15 @@ export async function injectSkillCatalog(
             : `[injectSkillCatalog] skill "${s.name}" description reached the model truncated to ${reached} of ${s.description.length} chars`,
         );
       }
-      agent.additional_instructions = agent.additional_instructions
-        ? `${agent.additional_instructions}\n\n${catalog}`
-        : catalog;
+      /**
+       * Configuration, not conversation: a skill's name or description in this
+       * catalog is model-visible system text, so editing it has to retire the
+       * prompt cache identity.
+       */
+      appendAgentInstructionTail(
+        agent as typeof agent & { configuredAdditionalInstructions?: string },
+        catalog,
+      );
     }
   }
 
@@ -905,6 +995,158 @@ export async function injectSkillCatalog(
   };
 }
 
+export type SkillInstructionLocation = CodeFileLocation | 'mixed';
+
+export type CodeExecutionLocationContext = Pick<
+  CodeExecutionContext,
+  'environmentType' | 'codeWorkspace'
+>;
+
+export interface SkillInstructionLocationAgent {
+  codeEnvAvailable?: boolean;
+  codeExecutionContext?: CodeExecutionLocationContext | null;
+  codeExecutionChoices?: ReadonlyArray<CodeExecutionLocationContext | null | undefined>;
+}
+
+export type SkillInstructionLocationSource =
+  | CodeExecutionLocationContext
+  | SkillInstructionLocationAgent
+  | null
+  | undefined;
+
+const SKILL_INSTRUCTION_ROOTS: Record<SkillInstructionLocation, string> = {
+  ...CODE_FILE_CONTEXT_ROOTS,
+  mixed: '${LIBRECHAT_CODE_DATA_DIR:-/mnt/data}',
+};
+
+const SKILL_INSTRUCTION_LOCATIONS: readonly SkillInstructionLocation[] = [
+  'sandbox',
+  'programmatic',
+  'mixed',
+];
+
+function isLocationAgent(
+  source: Exclude<SkillInstructionLocationSource, null | undefined>,
+): source is SkillInstructionLocationAgent {
+  return (
+    'codeExecutionContext' in source ||
+    'codeExecutionChoices' in source ||
+    'codeEnvAvailable' in source
+  );
+}
+
+function resolveOptionalSkillInstructionLocation(
+  sources: SkillInstructionLocationSource | Iterable<SkillInstructionLocationSource> | undefined,
+): SkillInstructionLocation | undefined {
+  if (sources == null) {
+    return undefined;
+  }
+  const list = typeof sources === 'object' && Symbol.iterator in sources ? sources : [sources];
+  const locations = new Set<CodeFileLocation>();
+  for (const source of list) {
+    if (source == null) {
+      continue;
+    }
+    if (isLocationAgent(source)) {
+      if (source.codeEnvAvailable !== false && source.codeExecutionContext != null) {
+        locations.add(getCodeFileLocation(source.codeExecutionContext));
+      }
+      for (const choice of source.codeExecutionChoices ?? []) {
+        if (choice != null) {
+          locations.add(getCodeFileLocation(choice));
+        }
+      }
+      continue;
+    }
+    locations.add(getCodeFileLocation(source));
+  }
+  if (locations.size === 0) {
+    return undefined;
+  }
+  if (locations.size > 1) {
+    return 'mixed';
+  }
+  return locations.values().next().value;
+}
+
+/**
+ * Resolves the shared skill base-directory mode across one or more execution contexts
+ * or agents, skipping agents with `codeEnvAvailable === false` (unless they declare
+ * `codeExecutionChoices`) to match `collectCodeExecutionProfileRoutes`.
+ */
+export function resolveSkillInstructionLocation(
+  sources: SkillInstructionLocationSource | Iterable<SkillInstructionLocationSource>,
+): SkillInstructionLocation {
+  return resolveOptionalSkillInstructionLocation(sources) ?? 'sandbox';
+}
+
+function buildSkillInstructionsPrefix(name: string, location: SkillInstructionLocation): string {
+  const directory = `${SKILL_INSTRUCTION_ROOTS[location]}/${SKILL_FILE_PREFIX}${name}`;
+  return (
+    `Skill base directory: ${directory}\n` +
+    `When bundled files are available in the code environment, resolve relative paths in this skill ` +
+    `against this directory, not the shell's working directory. Use absolute paths when invoking ` +
+    `bundled scripts (for example, "${directory}/scripts/example.py"). ` +
+    `Keep input and output paths explicit; do not change the working directory implicitly.\n\n`
+  );
+}
+
+/**
+ * The learning footer a skill's prime ends with when the skill can be improved. The text does
+ * not depend on the skill's learning mode, so changing the mode never changes the prompt.
+ */
+function buildSkillLearningFooter(name: string): string {
+  return (
+    'This skill can be improved. If, while using it, the user corrects you, an approach fails and ' +
+    'another works, or the user repeats a procedural instruction, and the lesson is reusable ' +
+    `beyond this conversation, make one targeted \`edit_file\` to \`${SKILL_FILE_PREFIX}${name}/SKILL.md\` ` +
+    'that changes only the body below the frontmatter: change or add the smallest passage, do not ' +
+    'duplicate existing text, do not include names, data, credentials or other details of this ' +
+    'conversation. Then tell the user in one sentence what you changed. Do not edit for one-off ' +
+    'preferences.'
+  );
+}
+
+/**
+ * Adds runtime path context without rewriting the portable, stored Skill body.
+ * The location describes the active execution route's mount layout, not a guarantee
+ * that priming succeeded. Idempotent so bodies formatted during historical skill
+ * priming are not prefixed twice when merged into event-actor checkpoint overlays.
+ *
+ * With `guidance` the instructions end with the learning footer, once. Callers decide it with
+ * `shouldGuideSkill`; the event-actor overlay never passes it, since its message ids are digests
+ * of this text.
+ */
+export function formatSkillInstructions(
+  skill: { name: string; body: string },
+  location?: SkillInstructionLocation,
+  options?: { guidance?: boolean },
+): string {
+  const name = skill.name.trim();
+  if (!skill.body || !name) {
+    return skill.body;
+  }
+  const finish = (instructions: string): string => {
+    if (options?.guidance !== true) {
+      return instructions;
+    }
+    const footer = buildSkillLearningFooter(name);
+    return instructions.endsWith(footer) ? instructions : `${instructions.trimEnd()}\n\n${footer}`;
+  };
+  for (const candidate of SKILL_INSTRUCTION_LOCATIONS) {
+    const existingPrefix = buildSkillInstructionsPrefix(name, candidate);
+    if (skill.body.startsWith(existingPrefix)) {
+      if (location == null || location === candidate) {
+        return finish(skill.body);
+      }
+      return finish(
+        `${buildSkillInstructionsPrefix(name, location)}${skill.body.slice(existingPrefix.length)}`,
+      );
+    }
+  }
+  return finish(`${buildSkillInstructionsPrefix(name, location ?? 'sandbox')}${skill.body}`);
+}
+
 /**
  * Builds the meta user message that carries a skill's SKILL.md body into a
  * turn's context. Shape mirrors what `handleSkillToolCall` emits when the
@@ -917,10 +1159,14 @@ export async function injectSkillCatalog(
  *  - `handleSkillToolCall` for model-invoked skills — called from the tool
  *    execution handler.
  */
-export function buildSkillPrimeMessage(skill: { name: string; body: string }): InjectedMessage {
+export function buildSkillPrimeMessage(
+  skill: { name: string; body: string },
+  location: SkillInstructionLocation = 'sandbox',
+  options?: { guidance?: boolean },
+): InjectedMessage {
   return {
     role: 'user',
-    content: skill.body,
+    content: formatSkillInstructions(skill, location, options),
     isMeta: true,
     source: SKILL_MESSAGE_SOURCE,
     skillName: skill.name,
@@ -930,22 +1176,24 @@ export function buildSkillPrimeMessage(skill: { name: string; body: string }): I
 /** Builds the exact live Skill overlay placed at the tail of an event actor checkpoint fork. */
 export function buildAgentEventActorSkillMessages(
   skills: ReadonlyMap<string, string>,
+  sources?: SkillInstructionLocationSource | Iterable<SkillInstructionLocationSource>,
 ): HumanMessage[] {
+  const location = resolveOptionalSkillInstructionLocation(sources);
   return [...skills.entries()]
     .sort(([left], [right]) => left.localeCompare(right))
-    .map(
-      ([name, body]) =>
-        new HumanMessage({
-          id: `event-actor-skill:${createSkillContentDigest(`${name}\0${body}`)}`,
-          content: body,
-          additional_kwargs: {
-            isMeta: true,
-            source: SKILL_MESSAGE_SOURCE,
-            trigger: SKILL_TRIGGER_MODEL,
-            skillName: name,
-          },
-        }),
-    );
+    .map(([name, body]) => {
+      const content = formatSkillInstructions({ name, body }, location);
+      return new HumanMessage({
+        id: `event-actor-skill:${createSkillContentDigest(`${name}\0${content}`)}`,
+        content,
+        additional_kwargs: {
+          isMeta: true,
+          source: SKILL_MESSAGE_SOURCE,
+          trigger: SKILL_TRIGGER_MODEL,
+          skillName: name,
+        },
+      });
+    });
 }
 
 export interface ResolveManualSkillsParams {
@@ -984,6 +1232,9 @@ export interface ResolveManualSkillsParams {
      * Defaults to `true` when omitted.
      */
     userInvocable?: boolean;
+    source?: SkillSource;
+    /** The author's learning mode; absent means the admin default. */
+    learning?: SkillLearningMode;
   } | null>;
   /** ACL-accessible skill IDs for this user (already scoped by `scopeSkillIds`). */
   accessibleSkillIds: Types.ObjectId[];
@@ -1026,6 +1277,16 @@ export interface ResolvedSkillPrime {
    * union these into the agent's effective tool set for the turn.
    */
   allowedTools?: string[];
+  /** Where the skill's definition came from; only `inline` skills are editable in place. */
+  source?: SkillSource;
+  /** Id of the skill's author, as a string. */
+  author?: string;
+  /** The author's learning mode; absent means the admin default. */
+  learning?: SkillLearningMode;
+  /** Set where the prime is resolved (`shouldGuideSkill`): its body ends with the learning footer. */
+  guidance?: boolean;
+  /** Runtime code-file root selected for the agent's active execution route. */
+  codeFileLocation?: CodeFileLocation;
 }
 
 /**
@@ -1153,9 +1414,14 @@ export async function resolveManualSkills(
           body: skill.body,
           version: skill.version,
           frontmatter: skill.frontmatter,
+          source: skill.source,
+          author: skill.author.toString(),
         };
         if (skill.allowedTools !== undefined) {
           resolved.allowedTools = skill.allowedTools;
+        }
+        if (skill.learning !== undefined) {
+          resolved.learning = skill.learning;
         }
         return resolved;
       } catch {
@@ -1190,6 +1456,9 @@ export interface ResolveAlwaysApplySkillsParams {
       allowedTools?: string[];
       version?: number;
       deployment?: boolean;
+      source?: SkillSource;
+      /** The author's learning mode; absent means the admin default. */
+      learning?: SkillLearningMode;
     }>;
     has_more?: boolean;
     after?: string | null;
@@ -1315,9 +1584,14 @@ export async function resolveAlwaysApplySkills(
         body: skill.body,
         version: skill.version,
         frontmatter: skill.frontmatter,
+        source: skill.source,
+        author: skill.author.toString(),
       };
       if (skill.allowedTools !== undefined) {
         prime.allowedTools = skill.allowedTools;
+      }
+      if (skill.learning !== undefined) {
+        prime.learning = skill.learning;
       }
       resolved.push(prime);
     }
@@ -1360,7 +1634,12 @@ export interface InjectManualSkillPrimesParams {
    * lets tests pass minimal `{ name, body }` literals without inventing
    * `_id`s. The resolver always returns full primes in production.
    */
-  manualSkillPrimes: Pick<ResolvedManualSkill, 'name' | 'body'>[];
+  manualSkillPrimes: (Pick<ResolvedManualSkill, 'name' | 'body'> &
+    Partial<Pick<ResolvedManualSkill, 'codeFileLocation' | 'guidance'>>)[];
+  /** Default runtime code-file root when individual primes do not specify one. */
+  codeFileLocation?: SkillInstructionLocation;
+  /** Reachable agents sharing `initialMessages`; overrides per-agent prime location when mixed. */
+  agents?: Iterable<SkillInstructionLocationSource>;
 }
 
 export interface InjectManualSkillPrimesResult {
@@ -1422,7 +1701,9 @@ export function injectManualSkillPrimes(
   const primeMessages = manualSkillPrimes.map(
     (p) =>
       new HumanMessage({
-        content: p.body,
+        content: formatSkillInstructions(p, p.codeFileLocation ?? params.codeFileLocation, {
+          guidance: p.guidance,
+        }),
         additional_kwargs: {
           isMeta: true,
           source: SKILL_MESSAGE_SOURCE,
@@ -1463,14 +1744,21 @@ export function collectFreshSkillPrimeNames({
 }
 
 export interface InjectSkillPrimesParams {
+  onSkillPrimed?: (id: string) => void;
   /** Formatted LangChain messages produced by `formatAgentMessages`. Mutated in place. */
   initialMessages: BaseMessage[];
   /** Per-index token count map returned by `formatAgentMessages`. */
   indexTokenCountMap: Record<number, number> | undefined;
   /** Resolved manual-invocation primes ($-popover). */
-  manualSkillPrimes?: Pick<ResolvedManualSkill, 'name' | 'body'>[];
+  manualSkillPrimes?: (Pick<ResolvedManualSkill, 'name' | 'body'> &
+    Partial<Pick<ResolvedManualSkill, '_id' | 'codeFileLocation' | 'guidance'>>)[];
   /** Resolved `always-apply` primes (frontmatter-driven, auto-applied every turn). */
-  alwaysApplySkillPrimes?: Pick<ResolvedAlwaysApplySkill, 'name' | 'body'>[];
+  alwaysApplySkillPrimes?: (Pick<ResolvedAlwaysApplySkill, 'name' | 'body'> &
+    Partial<Pick<ResolvedAlwaysApplySkill, '_id' | 'codeFileLocation' | 'guidance'>>)[];
+  /** Default runtime code-file root when individual primes do not specify one. */
+  codeFileLocation?: SkillInstructionLocation;
+  /** Reachable agents sharing `initialMessages`; overrides per-agent prime location when mixed. */
+  agents?: Iterable<SkillInstructionLocationSource>;
   /**
    * Combined ceiling on primes per turn. Defaults to
    * `MAX_PRIMED_SKILLS_PER_TURN`. When the sum of `manualSkillPrimes` +
@@ -1621,9 +1909,17 @@ export function injectSkillPrimes(params: InjectSkillPrimesParams): InjectSkillP
     indexTokenCountMap = shifted;
   }
 
-  const buildPrime = (p: { name: string; body: string }, trigger: SkillTrigger): HumanMessage =>
+  const sharedLocation = resolveOptionalSkillInstructionLocation(params.agents);
+  const buildPrime = (
+    p: { name: string; body: string; codeFileLocation?: CodeFileLocation; guidance?: boolean },
+    trigger: SkillTrigger,
+  ): HumanMessage =>
     new HumanMessage({
-      content: p.body,
+      content: formatSkillInstructions(
+        p,
+        sharedLocation ?? p.codeFileLocation ?? params.codeFileLocation,
+        { guidance: p.guidance },
+      ),
       additional_kwargs: {
         isMeta: true,
         source: SKILL_MESSAGE_SOURCE,
@@ -1637,6 +1933,14 @@ export function injectSkillPrimes(params: InjectSkillPrimesParams): InjectSkillP
     ...manualSkillPrimes.map((p) => buildPrime(p, SKILL_TRIGGER_MANUAL)),
   ];
   initialMessages.splice(insertIdx, 0, ...primeMessages);
+  if (params.onSkillPrimed) {
+    for (const prime of manualSkillPrimes) {
+      if (prime._id) params.onSkillPrimed(prime._id.toString());
+    }
+    for (const prime of alwaysApply) {
+      if (prime._id) params.onSkillPrimed(prime._id.toString());
+    }
+  }
 
   return {
     initialMessages,
@@ -1738,6 +2042,8 @@ export interface SkillPrimeWithTools {
   name: string;
   /** Author-declared `allowed-tools` from frontmatter, if any. */
   allowedTools?: string[];
+  /** Runtime code-file root selected for the agent's active execution route. */
+  codeFileLocation?: CodeFileLocation;
 }
 
 export interface UnionPrimeAllowedToolsParams {

@@ -1,4 +1,5 @@
-import { MAX_CHAT_PROJECT_INSTRUCTIONS_LENGTH } from 'librechat-data-provider';
+import { ChatProjectError } from '@librechat/data-schemas';
+import { PermissionBits, MAX_CHAT_PROJECT_INSTRUCTIONS_LENGTH } from 'librechat-data-provider';
 import type { Response } from 'express';
 import { createProjectHandlers } from './handlers';
 
@@ -21,6 +22,7 @@ function response() {
       result.statusCode = statusCode;
       return res;
     }),
+    end: jest.fn(() => res),
     json: jest.fn((body: unknown) => {
       result.body = body;
       return res;
@@ -29,17 +31,26 @@ function response() {
   return { res, result };
 }
 
+/** A grant lookup that answers with the caller's own project. */
+const owned = (project: Record<string, unknown>) =>
+  jest.fn().mockResolvedValue({
+    project: { _id: projectId, user: 'owner', file_ids: [], ...project },
+    owner: true,
+    permissions: 15,
+  });
+
 function setup(overrides: Partial<Parameters<typeof createProjectHandlers>[0]> = {}) {
   const deps = {
     listChatProjects: jest.fn(),
     createChatProject: jest.fn().mockResolvedValue({ _id: projectId }),
-    getChatProject: jest.fn().mockResolvedValue({ _id: projectId, file_ids: [] }),
+    getChatProjectGrant: owned({}),
     updateChatProject: jest.fn().mockResolvedValue({ _id: projectId }),
     deleteChatProject: jest.fn().mockResolvedValue({ deletedCount: 1, modifiedCount: 1 }),
     assignConversationToProject: jest.fn(),
     addChatProjectFile: jest.fn(),
     removeChatProjectFile: jest.fn(),
     getProjectFiles: jest.fn().mockResolvedValue([]),
+    serveFile: jest.fn(),
     getAvailableProjectFiles: jest.fn().mockResolvedValue({ files: [], nextCursor: null }),
     ...overrides,
   };
@@ -47,6 +58,82 @@ function setup(overrides: Partial<Parameters<typeof createProjectHandlers>[0]> =
 }
 
 describe('ChatProject handlers', () => {
+  it.each([
+    ['Project files are turned off', 403, 'CHAT_PROJECT_FILES_OFF'],
+    ['Project file too large', 400, 'CHAT_PROJECT_FILE_TOO_LARGE'],
+    ['Project file type not allowed', 400, 'CHAT_PROJECT_FILE_TYPE'],
+    ['Project storage limit reached', 409, 'CHAT_PROJECT_STORAGE_LIMIT'],
+  ] as const)('maps the attach refusal "%s" to %i %s', async (message, status, code) => {
+    const { handlers } = setup({
+      addChatProjectFile: jest.fn().mockRejectedValue(new ChatProjectError(code, message)),
+    });
+    const { res, result } = response();
+    await handlers.addProjectFile(request({ params: { projectId }, body: { file_id: 'f' } }), res);
+
+    expect(result.statusCode).toBe(status);
+    expect(result.body).toEqual({ error: message, code });
+  });
+
+  it('answers 500 for an attach failure that is not a typed refusal', async () => {
+    const { handlers } = setup({
+      addChatProjectFile: jest.fn().mockRejectedValue(new Error('Project files are turned off')),
+    });
+    const { res, result } = response();
+    await handlers.addProjectFile(request({ params: { projectId }, body: { file_id: 'f' } }), res);
+    expect(result.statusCode).toBe(500);
+  });
+
+  describe('turned-off fields and the project cap', () => {
+    const off = { projects: { maxInstructionsLength: 0, maxDescriptionLength: 0 } };
+
+    it.each([
+      ['create', { name: 'P', instructions: 'Be terse.' }],
+      ['create', { name: 'P', description: 'About' }],
+      ['update', { instructions: 'Be terse.' }],
+      ['update', { description: 'About' }],
+    ])('refuses a turned-off field on %s', async (action, body) => {
+      const { handlers, deps } = setup();
+      const { res, result } = response();
+      const req = request({ body, config: off, params: { projectId } });
+      await (action === 'create'
+        ? handlers.createProject(req, res)
+        : handlers.updateProject(req, res));
+
+      expect(result.statusCode).toBe(400);
+      expect(String((result.body as { error: string }).error)).toMatch(/turned off/);
+      expect(deps.createChatProject).not.toHaveBeenCalled();
+      expect(deps.updateChatProject).not.toHaveBeenCalled();
+    });
+
+    it('still accepts clearing a turned-off field', async () => {
+      const { handlers, deps } = setup();
+      const { res, result } = response();
+      await handlers.updateProject(
+        request({
+          body: { instructions: '', description: '' },
+          config: off,
+          params: { projectId },
+        }),
+        res,
+      );
+      expect(result.statusCode).toBe(200);
+      expect(deps.updateChatProject).toHaveBeenCalled();
+    });
+
+    it('answers 409 with a stable code when the user is at the cap', async () => {
+      const { handlers } = setup({
+        createChatProject: jest
+          .fn()
+          .mockRejectedValue(new ChatProjectError('CHAT_PROJECT_LIMIT', 'Project limit reached')),
+      });
+      const { res, result } = response();
+      await handlers.createProject(request({ body: { name: 'P' } }), res);
+
+      expect(result.statusCode).toBe(409);
+      expect(result.body).toEqual({ error: 'Project limit reached', code: 'CHAT_PROJECT_LIMIT' });
+    });
+  });
+
   it.each([
     ['non-string', 42],
     ['oversized', 'x'.repeat(MAX_CHAT_PROJECT_INSTRUCTIONS_LENGTH + 1)],
@@ -131,6 +218,36 @@ describe('ChatProject handlers', () => {
     expect(deps.updateChatProject).not.toHaveBeenCalled();
   });
 
+  it('rejects attachments before persistence when RAG is disabled @scenario:rag-disabled', async () => {
+    const { handlers, deps } = setup({
+      isRagEnabled: () => false,
+      addChatProjectFile: jest.fn().mockResolvedValue({ _id: projectId }),
+    });
+    const { res, result } = response();
+    await handlers.addProjectFile(
+      request({ params: { projectId }, body: { file_id: 'file-1' } }),
+      res,
+    );
+    expect(result.statusCode).toBe(409);
+    expect(result.body).toEqual({ error: 'Project file search is disabled' });
+    expect(deps.addChatProjectFile).not.toHaveBeenCalled();
+  });
+
+  it('attaches a file when RAG is configured @scenario:rag-enabled', async () => {
+    const project = { _id: projectId, file_ids: ['file-1'] };
+    const { handlers } = setup({
+      isRagEnabled: () => true,
+      addChatProjectFile: jest.fn().mockResolvedValue(project),
+    });
+    const { res, result } = response();
+    await handlers.addProjectFile(
+      request({ params: { projectId }, body: { file_id: 'file-1' } }),
+      res,
+    );
+    expect(result.statusCode).toBe(200);
+    expect(result.body).toEqual(project);
+  });
+
   it('surfaces atomic resource errors without pretending the attach succeeded', async () => {
     const { handlers } = setup({
       addChatProjectFile: jest.fn().mockRejectedValue(new Error('Project file limit reached')),
@@ -146,11 +263,7 @@ describe('ChatProject handlers', () => {
 
   it('keeps missing resource references as unavailable placeholders', async () => {
     const { handlers } = setup({
-      getChatProject: jest.fn().mockResolvedValue({
-        _id: projectId,
-        tenantId: 'tenant-a',
-        file_ids: ['gone'],
-      }),
+      getChatProjectGrant: owned({ tenantId: 'tenant-a', file_ids: ['gone'] }),
     });
     const { res, result } = response();
     await handlers.listProjectFiles(request({ params: { projectId } }), res);
@@ -162,7 +275,7 @@ describe('ChatProject handlers', () => {
     '%s treats an empty caller tenant as no tenant for a tenantless project',
     async (handler) => {
       const { handlers } = setup({
-        getChatProject: jest.fn().mockResolvedValue({ _id: projectId, file_ids: [] }),
+        getChatProjectGrant: owned({}),
       });
       const { res, result } = response();
       await handlers[handler](
@@ -173,13 +286,9 @@ describe('ChatProject handlers', () => {
     },
   );
 
-  it('denies attached-file metadata for a foreign tenant', async () => {
+  it('denies attached-file metadata without a grant', async () => {
     const { handlers, deps } = setup({
-      getChatProject: jest.fn().mockResolvedValue({
-        _id: projectId,
-        tenantId: 'tenant-b',
-        file_ids: ['attached'],
-      }),
+      getChatProjectGrant: jest.fn().mockResolvedValue(null),
     });
     const { res, result } = response();
     await handlers.listProjectFiles(request({ params: { projectId } }), res);
@@ -203,11 +312,7 @@ describe('ChatProject handlers', () => {
       text: 'must not be returned',
     };
     const { handlers } = setup({
-      getChatProject: jest.fn().mockResolvedValue({
-        _id: projectId,
-        tenantId: 'tenant-a',
-        file_ids: ['attached'],
-      }),
+      getChatProjectGrant: owned({ tenantId: 'tenant-a', file_ids: ['attached'] }),
       getAvailableProjectFiles: jest.fn().mockResolvedValue({
         files: [file],
         nextCursor: 'next',
@@ -243,11 +348,7 @@ describe('ChatProject handlers', () => {
       tenantId: 'tenant-a',
     };
     const { handlers } = setup({
-      getChatProject: jest.fn().mockResolvedValue({
-        _id: projectId,
-        tenantId: 'tenant-a',
-        file_ids: [],
-      }),
+      getChatProjectGrant: owned({ tenantId: 'tenant-a', file_ids: [] }),
       getAvailableProjectFiles: jest.fn().mockResolvedValue({
         files: [
           { ...base, _id: 'a', file_id: 'dated', filename: 'dated.txt', createdAt, updatedAt },
@@ -278,7 +379,7 @@ describe('ChatProject handlers', () => {
       const { res, result } = response();
       await handlers.listAvailableProjectFiles(request({ params: { projectId }, query }), res);
       expect(result.statusCode).toBe(400);
-      expect(deps.getChatProject).not.toHaveBeenCalled();
+      expect(deps.getChatProjectGrant).not.toHaveBeenCalled();
     },
   );
 
@@ -290,19 +391,94 @@ describe('ChatProject handlers', () => {
       res,
     );
     expect(result.statusCode).toBe(400);
-    expect(deps.getChatProject).not.toHaveBeenCalled();
+    expect(deps.getChatProjectGrant).not.toHaveBeenCalled();
   });
-  it('denies available-file metadata for a foreign tenant', async () => {
+  it('denies available-file metadata without a grant', async () => {
     const { handlers, deps } = setup({
-      getChatProject: jest.fn().mockResolvedValue({
-        _id: projectId,
-        tenantId: 'tenant-b',
-        file_ids: [],
-      }),
+      getChatProjectGrant: jest.fn().mockResolvedValue(null),
     });
     const { res, result } = response();
     await handlers.listAvailableProjectFiles(request({ params: { projectId } }), res);
     expect(result.statusCode).toBe(404);
     expect(deps.getAvailableProjectFiles).not.toHaveBeenCalled();
+  });
+
+  describe("for somebody else's project", () => {
+    const shared = (permissions: number) => ({
+      getChatProjectGrant: jest.fn().mockResolvedValue({
+        project: {
+          _id: projectId,
+          user: 'other',
+          instructions: 'shared',
+          conversationCount: 3,
+          lastConversationId: 'others-chat',
+        },
+        owner: false,
+        permissions,
+      }),
+      updateChatProject: jest.fn().mockResolvedValue({
+        _id: projectId,
+        user: 'other',
+        instructions: 'changed',
+        conversationCount: 3,
+        lastConversationId: 'others-chat',
+      }),
+    });
+    const edit = { params: { projectId }, body: { instructions: 'changed' } };
+
+    it('shows a viewer the project without the owner chat statistics and refuses edits', async () => {
+      const { handlers, deps } = setup(shared(PermissionBits.VIEW));
+      const opened = response();
+      await handlers.getProject(request({ params: { projectId } }), opened.res);
+      expect(opened.result.statusCode).toBe(200);
+      expect(opened.result.body).toEqual({ _id: projectId, user: 'other', instructions: 'shared' });
+
+      const edited = response();
+      await handlers.updateProject(request(edit), edited.res);
+      expect(edited.result.statusCode).toBe(403);
+      expect(deps.updateChatProject).not.toHaveBeenCalled();
+    });
+
+    it.each([{}, { instructions: 'changed' }])(
+      'updates a project without returning its content for an edit-only grant (%o)',
+      async (body) => {
+        const { handlers, deps } = setup(shared(PermissionBits.EDIT));
+        const { res, result } = response();
+        await handlers.updateProject(request({ params: { projectId }, body }), res);
+
+        expect(deps.updateChatProject).toHaveBeenCalledWith('other', projectId, body, undefined);
+        expect(result).toEqual({ statusCode: 204, body: undefined });
+      },
+    );
+
+    it('saves an edit of an editor on the project of its owner', async () => {
+      const { handlers, deps } = setup(shared(PermissionBits.VIEW | PermissionBits.EDIT));
+      const { res, result } = response();
+      await handlers.updateProject(request(edit), res);
+      expect(result.statusCode).toBe(200);
+      expect(result.body).toEqual({ _id: projectId, user: 'other', instructions: 'changed' });
+      expect(deps.updateChatProject).toHaveBeenCalledWith(
+        'other',
+        projectId,
+        { instructions: 'changed' },
+        undefined,
+      );
+    });
+
+    it.each(['getProject', 'updateProject'] as const)(
+      '%s answers 404 without a grant and 500 when the lookup fails',
+      async (handler) => {
+        const refused = response();
+        const { handlers, deps } = setup(shared(0));
+        await handlers[handler](request(edit), refused.res);
+        expect(refused.result.statusCode).toBe(404);
+        expect(deps.updateChatProject).not.toHaveBeenCalled();
+
+        const failed = response();
+        const down = setup({ getChatProjectGrant: jest.fn().mockRejectedValue(new Error('down')) });
+        await down.handlers[handler](request(edit), failed.res);
+        expect(failed.result.statusCode).toBe(500);
+      },
+    );
   });
 });

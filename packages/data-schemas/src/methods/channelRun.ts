@@ -1,20 +1,28 @@
 import { randomUUID } from 'node:crypto';
 import {
   channelStorageConfigSchema,
+  CHANNEL_PREVIEW_RENDERER,
   CHANNEL_DELIVERY_PARTS_HARD_MAX,
+  CHANNEL_INBOUND_MAX_FILES,
+  CHANNEL_INBOUND_MAX_TOTAL_BYTES,
 } from 'librechat-data-provider';
 import type {
   ChannelStorageConfig,
+  ChannelRunFailureCode,
   ChannelRunFence,
   ChannelRunSnapshot,
   ChannelDeliveryPlan,
   ChannelDeliveryReceipt,
   ChannelRunProgress,
+  ChannelRunPreview,
+  ChannelIngestedFile,
+  ChannelSkippedFile,
 } from 'librechat-data-provider';
-import type { ClientSession } from 'mongoose';
 import type { ChannelLaneScope, ChannelRunEnrollment } from './channelProtocol';
 import type { ChannelRunRecord, ChannelLaneRecord } from '~/models/channelRun';
+import type { SlackThreadRouteRecord } from '~/models/slackRoute';
 import type { StoredResponseRecord } from '~/models/response';
+import type { IMessage } from '~/types';
 import {
   digest,
   laneKey,
@@ -28,19 +36,46 @@ import {
   hasPermanentDeliveryFailure,
   leaseDeadline,
   ChannelRunConflict,
+  buildChannelResponseInput,
+  channelResponseInputsEqual,
 } from './channelProtocol';
-import { initializeChannelScope, touchChannelAuthority, touchChannelScope } from './channelScope';
-import { startRequiredTransactionSession } from '~/utils/transactions';
+import { hasChannelAuthority, initializeChannelScope, isChannelScopeClosed } from './channelScope';
+import { eraseLateConnections, eraseLateFeedback, lateModels } from './channelLate';
+import { assertChannelOwner, isChannelOwnerClosed } from './channelOwner';
 import { createSlackThreadRouteModel } from '~/models/slackRoute';
-import { prepareChannelOwnerAdmission } from './channelOwner';
 import { createChannelIndexGate } from './channelIndexes';
+import { CONTENTION_ATTEMPTS } from '~/utils/contention';
 import { responseOwnerFilter } from './responseScope';
 import { getTenantId } from '~/config/tenantContext';
 
-export type { ChannelRunRecord, ChannelLaneRecord } from '~/models/channelRun';
+export type {
+  ChannelRunRecord,
+  ChannelRunInboundFiles,
+  ChannelLaneRecord,
+} from '~/models/channelRun';
 
 export type { ChannelLaneScope, ChannelRunEnrollment } from './channelProtocol';
-export { ChannelRunConflict } from './channelProtocol';
+export {
+  ChannelRunConflict,
+  buildChannelResponseInput,
+  channelResponseInputsEqual,
+} from './channelProtocol';
+
+export interface ChannelExecutionContext {
+  threadContext?: string;
+  /** `string` when viewing a channel, `null` when cleared/absent, `undefined` when not inspected. */
+  viewedChannelId?: string | null;
+}
+
+export interface ChannelInboundFileLimits {
+  maxFiles?: number;
+  maxTotalBytes?: number;
+  contextCharLimit?: number;
+}
+
+export type ChannelInboundFileOutcome =
+  | { kind: 'ingested'; file: ChannelIngestedFile; limits?: ChannelInboundFileLimits }
+  | { kind: 'skipped'; skipped: ChannelSkippedFile };
 
 export interface ChannelRunStorage {
   listPendingMetadata(
@@ -87,6 +122,7 @@ export interface ChannelRunStorage {
     tenantId: string,
     fence: ChannelRunFence,
     now: number,
+    context?: ChannelExecutionContext,
   ): Promise<ChannelRunRecord>;
   bindResponse(
     tenantId: string,
@@ -106,9 +142,26 @@ export interface ChannelRunStorage {
     credential: { apiKeyId: string; encryptedApiKey: string },
     now: number,
   ): Promise<ChannelRunRecord>;
+  /**
+   * Ends a cancelled run that never started. A run that was given a key counts as never started
+   * once that key is deleted and no Response is stored: every Response is authorized by its key
+   * again before it executes, so one stored later cannot run.
+   */
   finishUnstartedResponseCancellation(
     tenantId: string,
     fence: ChannelRunFence,
+    now: number,
+  ): Promise<ChannelRunRecord>;
+  recordInboundFile(
+    tenantId: string,
+    fence: ChannelRunFence,
+    entry: ChannelInboundFileOutcome,
+    now: number,
+  ): Promise<ChannelRunRecord>;
+  finishUnreadableInboundFiles(
+    tenantId: string,
+    fence: ChannelRunFence,
+    failureCode: ChannelRunFailureCode,
     now: number,
   ): Promise<ChannelRunRecord>;
   saveSnapshot(
@@ -140,6 +193,17 @@ export interface ChannelRunStorage {
     tenantId: string,
     fence: ChannelRunFence,
     receipt: Omit<ChannelRunProgress, 'rendererVersion' | 'text'>,
+    now: number,
+  ): Promise<ChannelRunRecord>;
+  /**
+   * Records that the streamed message for the answer so far is about to start. Only an executing
+   * run without one gets it, or one whose start Slack deferred; otherwise the record is unchanged.
+   */
+  beginPreview(tenantId: string, fence: ChannelRunFence, now: number): Promise<ChannelRunRecord>;
+  settlePreview(
+    tenantId: string,
+    fence: ChannelRunFence,
+    receipt: Omit<ChannelRunPreview, 'rendererVersion'>,
     now: number,
   ): Promise<ChannelRunRecord>;
   reconcileProgress(
@@ -191,6 +255,66 @@ export interface ChannelRunStorage {
     scope: ChannelLaneScope,
     externalMessageKey: string,
   ): Promise<ChannelRunRecord | null>;
+  /** Removes lanes and thread routes that a writer stored after their account was erased. Looks
+   * once at each new row; true when there may be more. */
+  eraseLateRows(limit: number): Promise<boolean>;
+}
+
+/** What the steps of a run decide on. The lease has fields of its own. */
+const decided = [
+  'state',
+  'execution',
+  'snapshot',
+  'progress',
+  'preview',
+  'plan',
+  'receipts',
+  'inboundFiles',
+  'cancellationRequested',
+  'errorCode',
+] as const;
+
+/** The most times one run may ask Slack to start its streamed message. */
+const PREVIEW_ATTEMPTS = 3;
+
+/** A start whose outcome nobody recorded may have reached Slack; it is never repeated. */
+function unsettledPreview(run: ChannelRunRecord): Partial<ChannelRunRecord> {
+  return run.preview?.outcome === 'inflight'
+    ? { preview: { ...run.preview, outcome: 'unknown' } }
+    : {};
+}
+
+/**
+ * Matches a run only while these fields are exactly as they were read. The stored values are
+ * compared, not `updatedAt`, which two writes of one millisecond share. `$ifNull` stands for a
+ * missing field, and it keeps mongoose from casting the value to one that no row would match.
+ */
+function unchanged(run: ChannelRunRecord, fields: readonly (typeof decided)[number][] = decided) {
+  return {
+    $expr: {
+      $and: fields.map((field) => ({
+        $eq: [{ $ifNull: [`$${field}`, null] }, { $literal: run[field] ?? null }],
+      })),
+    },
+  };
+}
+
+const MAX_LANE_DELIVERED_KEYS = 20;
+
+/** Confirmed Slack message keys posted by this run in its channel, excluded from the next turn's intervening context. */
+function deliveredLaneMessageKeys(run: ChannelRunRecord): string[] {
+  const prefix = `${run.admission.externalChannelId}:`;
+  const keys = new Set<string>();
+  if (run.preview?.outcome === 'confirmed' && run.preview.externalMessageKey?.startsWith(prefix)) {
+    keys.add(run.preview.externalMessageKey);
+  }
+  for (const receipt of run.receipts) {
+    if (receipt.outcome === 'confirmed' && receipt.externalMessageKey?.startsWith(prefix)) {
+      keys.add(receipt.externalMessageKey);
+      if (keys.size >= MAX_LANE_DELIVERED_KEYS) break;
+    }
+  }
+  return [...keys];
 }
 
 function authorityLost(run: ChannelRunRecord): Partial<ChannelRunRecord> {
@@ -203,10 +327,15 @@ function authorityLost(run: ChannelRunRecord): Partial<ChannelRunRecord> {
     ...(run.progress?.outcome === 'inflight'
       ? { progress: { ...run.progress, outcome: 'unknown' as const } }
       : {}),
+    ...unsettledPreview(run),
   };
 }
 
-/** Mongo transactions protect FIFO and cursor/receipt commit; a standalone Mongo fails closed. */
+/**
+ * Every step is one conditional write, in an order that the next claim or a repeated call can pick
+ * up after any of them. A lane names the one run that may work in its thread. It is set before the
+ * run gets a lease and released before the run ends, so a stopped server never blocks a thread.
+ */
 export function createChannelRunStorage(
   mongoose: typeof import('mongoose'),
   options: Partial<ChannelStorageConfig> = {},
@@ -216,20 +345,7 @@ export function createChannelRunStorage(
   const lanes = () => mongoose.model<ChannelLaneRecord>('ChannelLane');
   const threads = createSlackThreadRouteModel(mongoose);
   const ensureIndexes = createChannelIndexGate(() => [runs(), lanes(), threads]);
-  async function transaction<T>(work: (session: ClientSession) => Promise<T>): Promise<T> {
-    await ensureIndexes();
-    const session = await startRequiredTransactionSession(mongoose);
-    try {
-      let result: T | undefined;
-      await session.withTransaction(async () => {
-        result = await work(session);
-      });
-      if (result === undefined) throw new Error('Channel transaction did not commit');
-      return result;
-    } finally {
-      await session.endSession();
-    }
-  }
+  const ensureLateIndexes = createChannelIndexGate(() => lateModels(mongoose));
   const terminalUnset = { leaseOwner: 1, 'execution.encryptedApiKey': 1 } as const;
   const predicate = (tenantId: string, fence: ChannelRunFence, now: number) => ({
     tenantId,
@@ -239,38 +355,181 @@ export function createChannelRunStorage(
     leaseExpiresAt: { $gt: now },
     state: { $in: activeStates },
   });
-  async function owned(
-    tenantId: string,
-    fence: ChannelRunFence,
-    now: number,
-    session: ClientSession,
-  ) {
+  const ownerOf = (tenantId: string, userId: string) => ({
+    userId,
+    tenantId: tenantId === '_' ? undefined : tenantId,
+  });
+  const isDuplicate = (error: unknown) =>
+    error instanceof mongoose.mongo.MongoServerError && error.code === 11000;
+  async function owned(tenantId: string, fence: ChannelRunFence, now: number) {
     const run = await runs()
       .findOne(predicate(tenantId, fence, now))
-      .session(session)
+      .read('primary')
       .lean();
     if (!run) throw new ChannelRunConflict('stale_fence');
     return run;
+  }
+  /** Decides on the run as it is and stores the result only if nothing changed in between. */
+  async function revise(
+    tenantId: string,
+    fence: ChannelRunFence,
+    now: number,
+    change: (run: ChannelRunRecord) => Promise<Partial<ChannelRunRecord> | null>,
+  ): Promise<ChannelRunRecord | null> {
+    await ensureIndexes();
+    for (let attempt = 0; attempt < CONTENTION_ATTEMPTS; attempt++) {
+      const run = await owned(tenantId, fence, now);
+      const patch = await change(run);
+      if (!patch) return null;
+      if (!Object.keys(patch).length) return run;
+      const result = await runs()
+        .findOneAndUpdate(
+          { ...predicate(tenantId, fence, now), ...unchanged(run) },
+          { $set: patch },
+          { returnDocument: 'after' },
+        )
+        .lean();
+      if (result) return result;
+    }
+    throw new Error('Channel run is contended');
   }
   async function mutate(
     tenantId: string,
     fence: ChannelRunFence,
     now: number,
-    change: (run: ChannelRunRecord, session: ClientSession) => Promise<Partial<ChannelRunRecord>>,
+    change: (run: ChannelRunRecord) => Promise<Partial<ChannelRunRecord>>,
   ): Promise<ChannelRunRecord> {
-    return transaction(async (session) => {
-      const run = await owned(tenantId, fence, now, session);
-      const patch = await change(run, session);
-      const result = await runs()
-        .findOneAndUpdate(predicate(tenantId, fence, now), { $set: patch }, { new: true, session })
-        .lean();
-      if (!result) throw new ChannelRunConflict('stale_fence');
-      return result;
+    const run = await revise(tenantId, fence, now, change);
+    if (!run) throw new ChannelRunConflict('invalid_transition');
+    return run;
+  }
+  async function isActive(tenantId: string, runId: string): Promise<boolean> {
+    const run = await runs()
+      .exists({ tenantId, runId, state: { $in: activeStates } })
+      .read('primary');
+    return run != null;
+  }
+  const releaseLane = (tenantId: string, laneId: string, runId: string) =>
+    lanes().updateOne({ tenantId, laneId, activeRunId: runId }, { $unset: { activeRunId: 1 } });
+  /** What a writer that was already on its way could still store for an erased account. */
+  async function eraseOwnerRows(tenantId: string, userId: string): Promise<void> {
+    await lanes().deleteMany({ tenantId, userId });
+    await threads.deleteMany({
+      tenantId: tenantId === '_' ? { $in: [null, ''] } : tenantId,
+      userId,
     });
   }
+  /** Two requests can both try to insert a row that does not exist yet; the second one finds it. */
+  async function repeated<T>(write: () => Promise<T>): Promise<T> {
+    try {
+      return await write();
+    } catch (error) {
+      if (!isDuplicate(error)) throw error;
+      return write();
+    }
+  }
+  const threadKey = ({ tenantId, workspaceId, admission }: ChannelRunEnrollment) => ({
+    tenantId: tenantId === '_' ? null : tenantId,
+    workspaceId,
+    externalUserId: admission.actor.externalUserId,
+    externalThreadKey: admission.externalThreadKey,
+  });
+  /**
+   * A thread stays with the channel that was first used in it. True while no message in it has been
+   * accepted; `confirmThread` then has to follow the acceptance.
+   */
+  async function bindThread(input: ChannelRunEnrollment): Promise<boolean> {
+    if (!input.workspaceId) return false;
+    const key = threadKey(input);
+    const { channelId } = input;
+    const { userId } = input.principal;
+    const thread = await threads.findOne(key).read('primary').lean();
+    if (thread && thread.channelId !== channelId)
+      throw new ChannelRunConflict('thread_route_changed');
+    if (thread?.userId === userId) return thread.pending === true;
+    try {
+      const bound = await repeated(() =>
+        threads
+          .findOneAndUpdate(
+            { ...key, channelId },
+            { $set: { userId, unchecked: true }, $setOnInsert: { pending: true } },
+            { upsert: true, returnDocument: 'after' },
+          )
+          .lean(),
+      );
+      return bound?.pending === true;
+    } catch (error) {
+      if (isDuplicate(error)) throw new ChannelRunConflict('thread_route_changed');
+      throw error;
+    }
+  }
+  /** From here on the thread stays. If it was freed meanwhile it is bound again, which makes a
+   * new row that has to be compared with the deletions once more. */
+  async function confirmThread(
+    input: ChannelRunEnrollment,
+    assertAuthority: () => Promise<void>,
+  ): Promise<void> {
+    const { channelId } = input;
+    for (let attempt = 0; attempt < CONTENTION_ATTEMPTS; attempt++) {
+      const kept = await threads.updateOne(
+        { ...threadKey(input), channelId },
+        { $unset: { pending: 1 } },
+      );
+      if (kept.matchedCount) return;
+      const unconfirmed = await bindThread(input);
+      await assertAuthority();
+      if (!unconfirmed) return;
+    }
+    throw new Error('Channel thread is contended');
+  }
+  /**
+   * Frees a thread that no accepted message uses. A message that is just being accepted confirms
+   * the thread after its run is stored, and binds it again if it is gone.
+   */
+  async function freeThread(
+    thread: Omit<SlackThreadRouteRecord, 'userId' | 'tenantId'> & { tenantId?: string | null },
+  ): Promise<void> {
+    const { tenantId, workspaceId, externalUserId, externalThreadKey, channelId } = thread;
+    // An older server stores its run without confirming the thread.
+    const used = await runs()
+      .exists({
+        tenantId: tenantId || '_',
+        workspaceId,
+        'admission.actor.externalUserId': externalUserId,
+        'admission.externalThreadKey': externalThreadKey,
+      })
+      .read('primary');
+    if (used) return;
+    await threads.deleteOne({
+      tenantId: tenantId || { $in: [null, ''] },
+      workspaceId,
+      externalUserId,
+      externalThreadKey,
+      channelId,
+      pending: true,
+    });
+  }
+  /** Whether a stopped run left an answer that the next run can continue from: text that the thread
+   * shows, and a reply in the conversation. The reply can be missing, for example after a deletion. */
+  async function leftReply({ execution, snapshot, principal, tenantId }: ChannelRunRecord) {
+    if (!execution?.responseId || !snapshot?.text) return false;
+    const { tenantId: tenant, userId } = responseOwnerFilter(ownerOf(tenantId, principal.userId));
+    const reply = await mongoose
+      .model<IMessage>('Message')
+      .exists({
+        messageId: execution.responseId,
+        user: userId,
+        tenantId: tenant,
+        conversationId: execution.conversationId,
+        finish_reason: 'cancelled',
+      })
+      .read('primary');
+    return reply != null;
+  }
+  const keyExists = async (keyId: string): Promise<boolean> =>
+    (await mongoose.model('AgentApiKey').exists({ _id: keyId }).read('primary')) != null;
   async function responseBinding(
     run: ChannelRunRecord,
-    session: ClientSession,
     responseId?: string,
   ): Promise<Partial<ChannelRunRecord> | null> {
     if (
@@ -284,32 +543,51 @@ export function createChannelRunStorage(
     const response = await mongoose
       .model<StoredResponseRecord>('StoredResponse')
       .findOne({
-        ...responseOwnerFilter({
-          tenantId: run.tenantId === '_' ? undefined : run.tenantId,
-          userId: run.principal.userId,
-        }),
+        ...responseOwnerFilter(ownerOf(run.tenantId, run.principal.userId)),
         agentId: run.agentId,
         ...(responseId === undefined ? {} : { responseId }),
         requestKey: `channel:${run.runId}`,
         ...(run.execution.apiKeyId ? { sourceKeyId: run.execution.apiKeyId } : {}),
       })
-      .session(session)
+      .read('primary')
       .lean();
     if (!response) return null;
     const request: {
-      input?: string;
+      input?: unknown;
       model?: string;
       previous_response_id?: string;
       background?: boolean;
       store?: boolean;
+      stream?: boolean;
     } = JSON.parse(response.requestJSON);
     const previous =
       run.execution.parentMessageId === '00000000-0000-0000-0000-000000000000'
         ? undefined
         : run.execution.parentMessageId;
+    const expectedInput = buildChannelResponseInput(run);
+    const expectedPrevious =
+      run.execution.responseId == null ? previous : request.previous_response_id;
+    const isSealedFileInput =
+      Array.isArray(expectedInput) &&
+      request.input != null &&
+      typeof request.input === 'object' &&
+      !Array.isArray(request.input) &&
+      Object.keys(request.input).length === 1 &&
+      typeof (request.input as { sealedFileInput?: unknown }).sealedFileInput === 'string' &&
+      (request.input as { sealedFileInput: string }).sealedFileInput.length > 0;
+    const inputMatches = isSealedFileInput
+      ? digest({
+          model: run.agentId,
+          input: expectedInput,
+          background: true,
+          store: true,
+          ...(expectedPrevious === undefined ? {} : { previous_response_id: expectedPrevious }),
+          ...(request.stream === false ? { stream: false } : {}),
+        }) === response.fingerprint
+      : channelResponseInputsEqual(request.input, expectedInput);
     if (
       request.model !== run.agentId ||
-      request.input !== run.admission.input ||
+      !inputMatches ||
       (run.execution.responseId == null && request.previous_response_id !== previous) ||
       request.background !== true ||
       request.store === false
@@ -353,23 +631,24 @@ export function createChannelRunStorage(
     async claimAuthorityLost(run, owner, now, leaseMs) {
       if (!owner || !Number.isSafeInteger(leaseMs) || leaseMs <= 0)
         throw new Error('Invalid cleanup lease');
-      return transaction(async (session) => {
-        const filter = {
-          tenantId: run.tenantId,
-          channelId: run.channelId,
-          runId: run.runId,
-          leaseEpoch: run.leaseEpoch,
-          state: { $in: activeStates },
-          $or: [
-            { errorCode: { $ne: 'channel_authority_changed' } },
-            { leaseExpiresAt: { $lte: now } },
-          ],
-        };
-        const current = await runs().findOne(filter).session(session).lean();
+      await ensureIndexes();
+      const filter = {
+        tenantId: run.tenantId,
+        channelId: run.channelId,
+        runId: run.runId,
+        leaseEpoch: run.leaseEpoch,
+        state: { $in: activeStates },
+        $or: [
+          { errorCode: { $ne: 'channel_authority_changed' } },
+          { leaseExpiresAt: { $lte: now } },
+        ],
+      };
+      for (let attempt = 0; attempt < CONTENTION_ATTEMPTS; attempt++) {
+        const current = await runs().findOne(filter).read('primary').lean();
         if (!current) return null;
-        return runs()
+        const claimed = await runs()
           .findOneAndUpdate(
-            filter,
+            { ...filter, ...unchanged(current, ['receipts', 'progress', 'preview']) },
             {
               $set: {
                 ...authorityLost(current),
@@ -378,220 +657,245 @@ export function createChannelRunStorage(
               },
               $inc: { leaseEpoch: 1 },
             },
-            { new: true, session },
+            { returnDocument: 'after' },
           )
           .lean();
-      });
+        if (claimed) return claimed;
+      }
+      throw new Error('Channel run is contended');
     },
     async admit(input, now) {
-      const ownerAdmission = await prepareChannelOwnerAdmission(mongoose, {
-        userId: input.principal.userId,
-        tenantId: input.tenantId === '_' ? undefined : input.tenantId,
-      });
-      await initializeChannelScope(mongoose, input.tenantId, input.channelId);
-      const assertAuthority = async (session: ClientSession) => {
-        if (!(await ownerAdmission(session))) throw new ChannelRunConflict('invalid_transition');
-        if (
-          !(await touchChannelAuthority(
-            mongoose,
-            {
-              tenantId: input.tenantId,
-              channelId: input.channelId,
-              agentId: input.agentId,
-              channelRevision: input.principal.channelRevision,
-              teamId: input.admission.actor.teamId,
-              appId: input.admission.actor.appId,
-              principal: input.principal,
-              externalUserId: input.admission.actor.externalUserId,
-              now,
-            },
-            session,
-          ))
-        )
-          throw new ChannelRunConflict('invalid_transition');
-      };
-      const eventKey = {
-        tenantId: input.tenantId,
-        channelId: input.channelId,
-        'admission.actor.teamId': input.admission.actor.teamId,
-        'admission.actor.appId': input.admission.actor.appId,
-        'admission.eventId': input.admission.eventId,
+      const { tenantId, channelId } = input;
+      const { actor } = input.admission;
+      const owner = ownerOf(tenantId, input.principal.userId);
+      assertChannelOwner(owner);
+      await ensureIndexes();
+      // Nothing here needs the row, but feedback and route changes still lock it.
+      await initializeChannelScope(mongoose, tenantId, channelId);
+      const assertAuthority = async () => {
+        const [erased, allowed] = await Promise.all([
+          isChannelOwnerClosed(mongoose, owner),
+          hasChannelAuthority(mongoose, {
+            tenantId,
+            channelId,
+            agentId: input.agentId,
+            channelRevision: input.principal.channelRevision,
+            teamId: actor.teamId,
+            appId: actor.appId,
+            principal: input.principal,
+            externalUserId: actor.externalUserId,
+            now,
+          }),
+        ]);
+        if (erased) await eraseOwnerRows(tenantId, owner.userId);
+        if (erased || !allowed) throw new ChannelRunConflict('invalid_transition');
       };
       const payloadHash = digest(input.admission);
+      const replay = async () => {
+        const existing = await runs()
+          .findOne({
+            tenantId,
+            channelId,
+            'admission.actor.teamId': actor.teamId,
+            'admission.actor.appId': actor.appId,
+            'admission.eventId': input.admission.eventId,
+          })
+          .read('primary')
+          .lean();
+        if (!existing) return null;
+        if (
+          digest(existing.admission) !== payloadHash ||
+          existing.agentId !== input.agentId ||
+          digest(existing.principal) !== digest(input.principal)
+        )
+          throw new ChannelRunConflict('event_conflict');
+        return { run: existing, duplicate: true };
+      };
+      await assertAuthority();
+      const prior = await replay();
+      if (prior) return prior;
+      const unconfirmed = await bindThread(input);
       const laneId = laneKey(input);
-      try {
-        return await transaction(async (session) => {
-          await assertAuthority(session);
-          const existing = await runs().findOne(eventKey).session(session).lean();
-          if (existing) {
-            if (
-              digest(existing.admission) !== payloadHash ||
-              existing.agentId !== input.agentId ||
-              digest(existing.principal) !== digest(input.principal)
-            )
-              throw new ChannelRunConflict('event_conflict');
-            return { run: existing, duplicate: true };
-          }
-          if (input.workspaceId) {
-            const threadKey = {
-              tenantId: input.tenantId === '_' ? null : input.tenantId,
-              workspaceId: input.workspaceId,
-              externalUserId: input.admission.actor.externalUserId,
-              externalThreadKey: input.admission.externalThreadKey,
-            };
-            const thread = await threads.findOne(threadKey).session(session).lean();
-            if (thread && thread.channelId !== input.channelId)
-              throw new ChannelRunConflict('thread_route_changed');
-            await threads.updateOne(
-              threadKey,
-              {
-                $set: { userId: input.principal.userId },
-                $setOnInsert: { channelId: input.channelId },
-              },
-              { session, upsert: true },
-            );
-          }
-          const lane = await lanes()
-            .findOneAndUpdate(
-              { tenantId: input.tenantId, laneId },
-              {
-                $inc: { nextSequence: 1 },
-                $setOnInsert: {
-                  channelId: input.channelId,
-                  userId: input.principal.userId,
-                },
-              },
-              { upsert: true, new: true, session },
-            )
-            .lean();
-          if (!lane) throw new Error('Channel lane unavailable');
-          const [record] = await runs().create(
-            [
-              {
-                ...input,
-                runId: randomUUID(),
-                laneId,
-                payloadHash,
-                sequence: lane.nextSequence,
-                receivedAt: now,
-                state: 'queued',
-                leaseEpoch: 0,
-                leaseExpiresAt: 0,
-                receipts: [],
-                cancellationRequested: false,
-              },
-            ],
-            { session },
-          );
-          return { run: record.toObject(), duplicate: false };
-        });
-      } catch (error) {
-        if (
-          error instanceof mongoose.mongo.MongoServerError &&
-          error.code === 11000 &&
-          error.message.includes('slack_thread_binding')
-        )
-          throw new ChannelRunConflict('thread_route_changed');
-        if (
-          !(error instanceof mongoose.mongo.MongoServerError) ||
-          error.code !== 11000 ||
-          (error.keyPattern?.['admission.eventId'] == null &&
-            !error.message.includes('channel_run_event_v2'))
-        )
-          throw error;
-        return transaction(async (session) => {
-          await assertAuthority(session);
-          const existing = await runs().findOne(eventKey).session(session).lean();
-          if (!existing) throw new ChannelRunConflict('event_conflict');
-          if (
-            digest(existing.admission) !== payloadHash ||
-            existing.agentId !== input.agentId ||
-            digest(existing.principal) !== digest(input.principal)
+      // The number is taken before the run is stored. A message that comes in after this one was
+      // confirmed therefore gets a higher number, and a stopped server only leaves a gap.
+      const lane = await repeated(() =>
+        lanes()
+          .findOneAndUpdate(
+            { tenantId, laneId },
+            {
+              $inc: { nextSequence: 1 },
+              $setOnInsert: { channelId, userId: owner.userId, unchecked: true },
+            },
+            { upsert: true, returnDocument: 'after' },
           )
-            throw new ChannelRunConflict('event_conflict');
-          return { run: existing, duplicate: true };
+          .lean(),
+      );
+      if (!lane) throw new Error('Channel lane unavailable');
+      const runId = randomUUID();
+      try {
+        const record = await runs().create({
+          ...input,
+          runId,
+          laneId,
+          payloadHash,
+          sequence: lane.nextSequence,
+          receivedAt: now,
+          state: 'queued',
+          leaseEpoch: 0,
+          leaseExpiresAt: 0,
+          receipts: [],
+          cancellationRequested: false,
         });
+        await assertAuthority();
+        if (unconfirmed) await confirmThread(input, assertAuthority);
+        return { run: record.toObject(), duplicate: false };
+      } catch (error) {
+        const refused = error instanceof ChannelRunConflict;
+        if (!refused && !isDuplicate(error)) throw error;
+        // A worker that was faster asks for authority itself before it does anything.
+        if (refused) await runs().deleteOne({ tenantId, runId, state: 'queued', leaseEpoch: 0 });
+        if (lane.nextSequence === 1)
+          await lanes().deleteOne({
+            tenantId,
+            laneId,
+            nextSequence: 1,
+            activeRunId: null,
+            stopObservation: null,
+          });
+        if (refused) {
+          const { workspaceId } = input;
+          if (unconfirmed && workspaceId)
+            await freeThread({ ...threadKey(input), workspaceId, channelId });
+          throw error;
+        }
+        const winner = await replay();
+        if (!winner) throw error;
+        await assertAuthority();
+        return winner;
       }
     },
     async claim(tenantId, channelId, owner, now, leaseMs) {
       if (!owner || !Number.isSafeInteger(leaseMs) || leaseMs <= 0)
         throw new Error('Invalid channel lease');
-      return transaction(async (session) => {
-        const candidates = await runs()
-          .find({
-            tenantId,
-            channelId,
-            state: { $in: activeStates },
-            leaseExpiresAt: { $lte: now },
-          })
-          .sort({ claimCheckedAt: 1, receivedAt: 1, sequence: 1 })
-          .hint('channel_run_fair_claim')
-          .limit(limits.claimBatchSize)
-          .session(session)
-          .lean();
-        const laneCache = new Map<string, ChannelLaneRecord | null>();
-        for (const run of candidates) {
-          if (!laneCache.has(run.laneId))
-            laneCache.set(
-              run.laneId,
-              await lanes().findOne({ tenantId, laneId: run.laneId }).session(session).lean(),
-            );
-          const lane = laneCache.get(run.laneId);
-          if (
-            !lane ||
-            (lane.activeRunId && lane.activeRunId !== run.runId) ||
-            (await runs()
-              .exists({
-                tenantId,
-                laneId: run.laneId,
-                sequence: { $lt: run.sequence },
-                state: { $in: activeStates },
-              })
-              .hint('channel_run_active_predecessor')
-              .session(session))
-          ) {
-            await runs().updateOne(
-              {
-                tenantId,
-                runId: run.runId,
-                leaseEpoch: run.leaseEpoch,
-                leaseExpiresAt: run.leaseExpiresAt,
-              },
-              { $set: { claimCheckedAt: now } },
-              { session },
-            );
-            continue;
-          }
-          await lanes().updateOne(
-            { tenantId, laneId: run.laneId },
-            { $set: { activeRunId: run.runId } },
-            { session },
-          );
-          // An expired sender may have reached Slack. Recovery must never turn this into a repost.
-          const receipts = run.receipts.map((receipt) =>
-            receipt.outcome === 'inflight' ? { ...receipt, outcome: 'unknown' as const } : receipt,
-          );
-          return runs()
-            .findOneAndUpdate(
-              { tenantId, runId: run.runId, leaseEpoch: run.leaseEpoch },
-              {
-                $set: {
-                  leaseOwner: owner,
-                  leaseExpiresAt: leaseDeadline(now, leaseMs),
-                  claimCheckedAt: now,
-                  receipts,
-                  ...(run.progress?.outcome === 'inflight'
-                    ? { progress: { ...run.progress, outcome: 'unknown' } }
-                    : {}),
-                },
-                $inc: { leaseEpoch: 1 },
-              },
-              { new: true, session },
-            )
-            .lean();
+      await ensureIndexes();
+      const candidates = await runs()
+        .find({
+          tenantId,
+          channelId,
+          state: { $in: activeStates },
+          leaseExpiresAt: { $lte: now },
+        })
+        .sort({ claimCheckedAt: 1, receivedAt: 1, sequence: 1 })
+        .hint('channel_run_fair_claim')
+        .limit(limits.claimBatchSize)
+        .read('primary')
+        .lean();
+      const holders = new Map<string, string | null>();
+      const laneCursors = new Map<
+        string,
+        { lastExternalMessageKey?: string; lastDeliveredMessageKeys?: string[] }
+      >();
+      /** The run that the lane names, '' for a free lane and null for a lane that is gone. */
+      const holder = async (laneId: string): Promise<string | null> => {
+        const known = holders.get(laneId);
+        if (known !== undefined) return known;
+        const lane = await lanes().findOne({ tenantId, laneId }).read('primary').lean();
+        let runId = lane && (lane.activeRunId ?? '');
+        // A server took the lane for a run that had just ended, and stopped before it noticed.
+        if (runId && !(await isActive(tenantId, runId))) {
+          await releaseLane(tenantId, laneId, runId);
+          runId = '';
         }
-        return null;
-      });
+        holders.set(laneId, runId);
+        laneCursors.set(laneId, {
+          lastExternalMessageKey: lane?.lastExternalMessageKey,
+          lastDeliveredMessageKeys: lane?.lastDeliveredMessageKeys,
+        });
+        return runId;
+      };
+      /** A started run finishes first, also when a message with a lower number arrives late.
+       * Otherwise the two would wait for each other. */
+      const hasPredecessor = async ({ runId, laneId, sequence, execution }: ChannelRunRecord) =>
+        !execution &&
+        (await runs()
+          .exists({
+            tenantId,
+            laneId,
+            runId: { $ne: runId },
+            state: { $in: activeStates },
+            $or: [{ sequence: { $lt: sequence } }, { execution: { $exists: true } }],
+          })
+          .hint('channel_run_active_predecessor')
+          .read('primary')) != null;
+      for (const run of candidates) {
+        const { runId, laneId, leaseEpoch, leaseExpiresAt } = run;
+        const current = await holder(laneId);
+        const held = current === runId;
+        if (!held && (current !== '' || (await hasPredecessor(run)))) {
+          await runs().updateOne(
+            { tenantId, runId, leaseEpoch, leaseExpiresAt },
+            { $set: { claimCheckedAt: now } },
+          );
+          continue;
+        }
+        // This one write decides which run works in the thread.
+        if (!held) {
+          const taken = await lanes().updateOne(
+            { tenantId, laneId, activeRunId: null },
+            { $set: { activeRunId: runId } },
+          );
+          if (taken.matchedCount !== 1) continue;
+        }
+        // An expired sender may have reached Slack. Recovery must never turn this into a repost.
+        const receipts = run.receipts.map((receipt) =>
+          receipt.outcome === 'inflight' ? { ...receipt, outcome: 'unknown' as const } : receipt,
+        );
+        const claimed = await runs()
+          .findOneAndUpdate(
+            {
+              tenantId,
+              runId,
+              leaseEpoch,
+              leaseExpiresAt,
+              state: { $in: activeStates },
+              ...unchanged(run, ['receipts', 'progress', 'preview']),
+            },
+            {
+              $set: {
+                leaseOwner: owner,
+                leaseExpiresAt: leaseDeadline(now, leaseMs),
+                claimCheckedAt: now,
+                receipts,
+                ...(run.progress?.outcome === 'inflight'
+                  ? { progress: { ...run.progress, outcome: 'unknown' } }
+                  : {}),
+                ...unsettledPreview(run),
+              },
+              $inc: { leaseEpoch: 1 },
+            },
+            { returnDocument: 'after' },
+          )
+          .lean();
+        if (claimed) {
+          const laneCursor = claimed.state === 'queued' ? laneCursors.get(laneId) : undefined;
+          const previousExternalMessageKey = laneCursor?.lastExternalMessageKey;
+          const previousDeliveredMessageKeys = laneCursor?.lastDeliveredMessageKeys?.length
+            ? laneCursor.lastDeliveredMessageKeys
+            : undefined;
+          return previousExternalMessageKey || previousDeliveredMessageKeys
+            ? {
+                ...claimed,
+                ...(previousExternalMessageKey ? { previousExternalMessageKey } : {}),
+                ...(previousDeliveredMessageKeys ? { previousDeliveredMessageKeys } : {}),
+              }
+            : claimed;
+        }
+        // Another worker has the run, or it ended after the list was read.
+        holders.delete(laneId);
+        laneCursors.delete(laneId);
+        if (!(await isActive(tenantId, runId))) await releaseLane(tenantId, laneId, runId);
+      }
+      return null;
     },
     async renew(tenantId, fence, now, leaseMs) {
       const result = await runs().updateOne(predicate(tenantId, fence, now), {
@@ -624,21 +928,35 @@ export function createChannelRunStorage(
     async read(tenantId, channelId, runId) {
       return runs().findOne({ tenantId, channelId, runId }).lean();
     },
-    async prepareExecution(tenantId, fence, now) {
-      return mutate(tenantId, fence, now, async (run, session) => {
+    async prepareExecution(tenantId, fence, now, context) {
+      return mutate(tenantId, fence, now, async (run) => {
         if (run.execution) return {};
         if (run.state !== 'queued') throw new ChannelRunConflict('invalid_transition');
         const lane = await lanes()
           .findOne({ tenantId, laneId: run.laneId, activeRunId: run.runId })
-          .session(session)
+          .read('primary')
           .lean();
         if (!lane) throw new ChannelRunConflict('stale_fence');
+        let viewedChannelId: string | null | undefined;
+        if (context?.viewedChannelId === null) {
+          if (lane.lastViewedChannelId) {
+            viewedChannelId = null;
+          }
+        } else if (
+          context?.viewedChannelId &&
+          context.viewedChannelId !== run.admission.externalChannelId &&
+          context.viewedChannelId !== lane.lastViewedChannelId
+        ) {
+          viewedChannelId = context.viewedChannelId;
+        }
         return {
           state: 'executing',
           execution: {
             requestId: run.runId,
             conversationId: lane.conversationId ?? randomUUID(),
             parentMessageId: lane.responseId ?? '00000000-0000-0000-0000-000000000000',
+            ...(context?.threadContext ? { threadContext: context.threadContext } : {}),
+            ...(viewedChannelId !== undefined ? { viewedChannelId } : {}),
           },
         };
       });
@@ -649,7 +967,6 @@ export function createChannelRunStorage(
         if (
           !run.cancellationRequested ||
           !execution ||
-          execution.apiKeyId ||
           execution.responseId ||
           execution.generationCreatedAt != null ||
           execution.deliveryKey ||
@@ -657,11 +974,115 @@ export function createChannelRunStorage(
           run.plan
         )
           throw new ChannelRunConflict('invalid_transition');
+        const { apiKeyId, encryptedApiKey: _, ...unstarted } = execution;
+        // The key first: a Response stored before it was deleted is then found.
+        if (apiKeyId && ((await keyExists(apiKeyId)) || (await responseBinding(run))))
+          throw new ChannelRunConflict('invalid_transition');
+        return {
+          state: 'delivering' as const,
+          execution: { ...unstarted, protocol: 'responses' as const },
+          snapshot: {
+            status: 'cancelled' as const,
+            text: '',
+            elapsedMs: Math.max(0, now - run.receivedAt),
+          },
+        };
+      });
+    },
+    async recordInboundFile(tenantId, fence, entry, now) {
+      return mutate(tenantId, fence, now, async (run) => {
+        if (run.state !== 'queued' || run.execution || run.plan)
+          throw new ChannelRunConflict('invalid_transition');
+        const externalFileId =
+          entry.kind === 'ingested' ? entry.file.externalFileId : entry.skipped.externalFileId;
+        if (!run.admission.files?.some((ref) => ref.externalFileId === externalFileId))
+          throw new ChannelRunConflict('invalid_transition');
+        const current = run.inboundFiles ?? { ingested: [], skipped: [] };
+        if (
+          current.ingested.some((item) => item.externalFileId === externalFileId) ||
+          current.skipped.some((item) => item.externalFileId === externalFileId)
+        ) {
+          return {};
+        }
+        if (entry.kind === 'ingested') {
+          const charLimit = entry.limits?.contextCharLimit;
+          let totalChars = entry.file.inlineText?.length ?? 0;
+          let totalBytes = entry.file.bytes;
+          for (const item of current.ingested) {
+            totalChars += item.inlineText?.length ?? 0;
+            totalBytes += item.bytes;
+          }
+          const maxFiles = Math.min(
+            CHANNEL_INBOUND_MAX_FILES,
+            entry.limits?.maxFiles != null && entry.limits.maxFiles > 0
+              ? Math.trunc(entry.limits.maxFiles)
+              : CHANNEL_INBOUND_MAX_FILES,
+          );
+          const maxTotalBytes = Math.min(
+            CHANNEL_INBOUND_MAX_TOTAL_BYTES,
+            entry.limits?.maxTotalBytes != null && entry.limits.maxTotalBytes > 0
+              ? Math.trunc(entry.limits.maxTotalBytes)
+              : CHANNEL_INBOUND_MAX_TOTAL_BYTES,
+          );
+          if (
+            current.ingested.length >= maxFiles ||
+            totalBytes > maxTotalBytes ||
+            (entry.file.inlineText != null &&
+              charLimit != null &&
+              charLimit > 0 &&
+              totalChars > charLimit)
+          ) {
+            return {
+              inboundFiles: {
+                ingested: current.ingested,
+                skipped: [
+                  ...current.skipped,
+                  {
+                    externalFileId: entry.file.externalFileId,
+                    filename: entry.file.filename,
+                    reason: 'total_limit' as const,
+                  },
+                ],
+              },
+            };
+          }
+          return {
+            inboundFiles: {
+              ingested: [...current.ingested, entry.file],
+              skipped: current.skipped,
+            },
+          };
+        }
+        return {
+          inboundFiles: {
+            ingested: current.ingested,
+            skipped: [...current.skipped, entry.skipped],
+          },
+        };
+      });
+    },
+    async finishUnreadableInboundFiles(tenantId, fence, failureCode, now) {
+      return mutate(tenantId, fence, now, async (run) => {
+        const execution = run.execution;
+        if (
+          !execution ||
+          execution.apiKeyId ||
+          execution.responseId ||
+          execution.generationCreatedAt != null ||
+          execution.deliveryKey ||
+          execution.enqueueAttemptedAt ||
+          run.plan ||
+          run.admission.input.trim().length > 0 ||
+          !(run.admission.files?.length ?? 0) ||
+          (run.inboundFiles?.ingested.length ?? 0) > 0
+        )
+          throw new ChannelRunConflict('invalid_transition');
         return {
           state: 'delivering' as const,
           execution: { ...execution, protocol: 'responses' as const },
           snapshot: {
-            status: 'cancelled' as const,
+            status: 'failed' as const,
+            failureCode,
             text: '',
             elapsedMs: Math.max(0, now - run.receivedAt),
           },
@@ -692,16 +1113,15 @@ export function createChannelRunStorage(
       });
     },
     async bindResponse(tenantId, fence, responseId, now) {
-      return mutate(tenantId, fence, now, async (run, session) => {
-        const patch = await responseBinding(run, session, responseId);
+      return mutate(tenantId, fence, now, async (run) => {
+        const patch = await responseBinding(run, responseId);
         if (!patch) throw new ChannelRunConflict('invalid_transition');
         return patch;
       });
     },
     async recoverResponse(tenantId, fence, now) {
       if ((getTenantId() ?? '_') !== tenantId) throw new ChannelRunConflict('invalid_transition');
-      return transaction(async (session) => {
-        const run = await owned(tenantId, fence, now, session);
+      return revise(tenantId, fence, now, async (run) => {
         if (
           !run.cancellationRequested ||
           run.execution?.protocol !== 'responses' ||
@@ -710,18 +1130,7 @@ export function createChannelRunStorage(
           run.execution.enqueueAttemptedAt != null
         )
           throw new ChannelRunConflict('invalid_transition');
-        if (run.execution.responseId) return run;
-        const patch = await responseBinding(run, session);
-        if (!patch) return null;
-        const recovered = await runs()
-          .findOneAndUpdate(
-            { ...predicate(tenantId, fence, now), cancellationRequested: true },
-            { $set: patch },
-            { new: true, session },
-          )
-          .lean();
-        if (!recovered) throw new ChannelRunConflict('stale_fence');
-        return recovered;
+        return run.execution.responseId ? {} : responseBinding(run);
       });
     },
     async saveSnapshot(tenantId, fence, snapshot, now, generationCreatedAt) {
@@ -895,6 +1304,51 @@ export function createChannelRunStorage(
         };
       });
     },
+    async beginPreview(tenantId, fence, now) {
+      return mutate(tenantId, fence, now, async (run) => {
+        const previous = run.preview;
+        if (run.plan || run.state !== 'executing' || run.cancellationRequested)
+          throw new ChannelRunConflict('invalid_transition');
+        if (
+          previous &&
+          (previous.outcome !== 'retryable' ||
+            (previous.retryAt ?? 0) > now ||
+            previous.attempts >= PREVIEW_ATTEMPTS)
+        )
+          return {};
+        return {
+          preview: {
+            rendererVersion: CHANNEL_PREVIEW_RENDERER,
+            outcome: 'inflight',
+            attempts: (previous?.attempts ?? 0) + 1,
+          },
+        };
+      });
+    },
+    async settlePreview(tenantId, fence, receipt, now) {
+      return mutate(tenantId, fence, now, async (run) => {
+        const previous = run.preview;
+        const outcomes = ['confirmed', 'retryable', 'unknown', 'permanent_failure'];
+        if (
+          previous &&
+          previous.outcome !== 'inflight' &&
+          outcomes.includes(receipt.outcome) &&
+          previous.attempts === receipt.attempts &&
+          digest({ ...previous, ...receipt }) === digest(previous)
+        )
+          return {};
+        if (
+          !previous ||
+          previous.outcome !== 'inflight' ||
+          previous.attempts !== receipt.attempts ||
+          !outcomes.includes(receipt.outcome) ||
+          (receipt.outcome === 'confirmed') !== Boolean(receipt.externalMessageKey) ||
+          (receipt.outcome === 'retryable') !== (receipt.retryAt != null)
+        )
+          throw new ChannelRunConflict('invalid_transition');
+        return { preview: { rendererVersion: previous.rendererVersion, ...receipt } };
+      });
+    },
     async reconcileProgress(tenantId, fence, receipt, now) {
       return mutate(tenantId, fence, now, async (run) => {
         if (run.progress?.revision !== receipt.revision || !receipt.externalMessageKey)
@@ -965,47 +1419,56 @@ export function createChannelRunStorage(
       });
     },
     async commitDelivery(tenantId, fence, now) {
-      return transaction(async (session) => {
+      await ensureIndexes();
+      for (let attempt = 0; attempt < CONTENTION_ATTEMPTS; attempt++) {
         const existing = await runs()
           .findOne({
             tenantId,
             runId: fence.runId,
             state: { $in: ['delivered', 'failed', 'cancelled'] },
           })
-          .session(session)
+          .read('primary')
           .lean();
         if (existing) {
           await runs().updateOne(
             { tenantId, runId: existing.runId, state: existing.state },
             { $unset: terminalUnset },
-            { session },
           );
           if (existing.execution) delete existing.execution.encryptedApiKey;
           delete existing.leaseOwner;
           return existing;
         }
-        const run = await owned(tenantId, fence, now, session);
+        const run = await owned(tenantId, fence, now);
+        const { laneId, runId, execution } = run;
         const state = deliveryDisposition(run, CHANNEL_DELIVERY_PARTS_HARD_MAX);
-        const success = state === 'delivered';
-        const laneUpdate = await lanes().updateOne(
-          { tenantId, laneId: run.laneId, activeRunId: run.runId },
-          {
-            $unset: { activeRunId: 1 },
-            ...(success
-              ? {
-                  $set: {
-                    conversationId: run.execution?.conversationId,
-                    responseId: run.execution?.responseId,
-                  },
-                }
-              : {}),
-          },
-          { session },
+        const moves = state === 'delivered' || (state === 'cancelled' && (await leftReply(run)));
+        const lastExternalMessageKey = run.admission.externalMessageKey;
+        const lastDeliveredMessageKeys = deliveredLaneMessageKeys(run);
+        const cursor = {
+          conversationId: execution?.conversationId,
+          responseId: execution?.responseId,
+          lastExternalMessageKey,
+          lastDeliveredMessageKeys,
+          ...(execution?.viewedChannelId ? { lastViewedChannelId: execution.viewedChannelId } : {}),
+        };
+        const unset: Record<string, 1> = { activeRunId: 1 };
+        if (moves && execution?.viewedChannelId === null) {
+          unset.lastViewedChannelId = 1;
+        }
+        // The lane first: until the run has ended it still holds back its successors, and after
+        // the lease expires it is claimed and committed again. Its receipts are all settled.
+        const released = await lanes().updateOne(
+          { tenantId, laneId, activeRunId: runId },
+          { $unset: unset, ...(moves ? { $set: cursor } : {}) },
         );
-        if (laneUpdate.modifiedCount !== 1) throw new ChannelRunConflict('stale_fence');
+        if (
+          released.matchedCount !== 1 &&
+          !(await lanes().exists({ tenantId, laneId }).read('primary'))
+        )
+          throw new ChannelRunConflict('stale_fence');
         const result = await runs()
           .findOneAndUpdate(
-            predicate(tenantId, fence, now),
+            { ...predicate(tenantId, fence, now), ...unchanged(run) },
             {
               $set: {
                 state,
@@ -1017,37 +1480,33 @@ export function createChannelRunStorage(
               },
               $unset: terminalUnset,
             },
-            { new: true, session },
+            { returnDocument: 'after' },
           )
           .lean();
-        if (!result) throw new ChannelRunConflict('stale_fence');
-        return result;
-      });
+        if (result) return result;
+      }
+      throw new Error('Channel run is contended');
     },
     async markAuthorityLost(tenantId, fence, now) {
       return mutate(tenantId, fence, now, async (run) => authorityLost(run));
     },
     async finishAuthorityLost(tenantId, fence, now) {
-      await transaction(async (session) => {
-        const run = await owned(tenantId, fence, now, session);
-        if (run.errorCode !== 'channel_authority_changed' || !run.cancellationRequested)
-          throw new ChannelRunConflict('invalid_transition');
-        await lanes().updateOne(
-          { tenantId, laneId: run.laneId, activeRunId: run.runId },
-          { $unset: { activeRunId: 1 } },
-          { session },
-        );
-        const result = await runs().updateOne(
-          predicate(tenantId, fence, now),
-          {
-            $set: { state: 'cancelled', leaseExpiresAt: 0 },
-            $unset: terminalUnset,
-          },
-          { session },
-        );
-        if (result.modifiedCount !== 1) throw new ChannelRunConflict('stale_fence');
-        return true;
+      const run = await owned(tenantId, fence, now);
+      if (run.errorCode !== 'channel_authority_changed' || !run.cancellationRequested)
+        throw new ChannelRunConflict('invalid_transition');
+      await releaseLane(tenantId, run.laneId, run.runId);
+      const filter = predicate(tenantId, fence, now);
+      // A run that was stored while its account was erased must not stay as a cancelled one.
+      if (await isChannelOwnerClosed(mongoose, ownerOf(tenantId, run.principal.userId))) {
+        const removed = await runs().deleteOne(filter);
+        if (removed.deletedCount !== 1) throw new ChannelRunConflict('stale_fence');
+        return;
+      }
+      const result = await runs().updateOne(filter, {
+        $set: { state: 'cancelled', leaseExpiresAt: 0 },
+        $unset: terminalUnset,
       });
+      if (result.modifiedCount !== 1) throw new ChannelRunConflict('stale_fence');
     },
     async readActiveThread(scope, before) {
       const { tenantId, channelId } = scope;
@@ -1073,95 +1532,92 @@ export function createChannelRunStorage(
       if (!Number.isSafeInteger(eventAt) || eventAt <= 0 || !Number.isFinite(observedAt))
         throw new ChannelRunConflict('invalid_transition');
       const { tenantId, channelId } = scope;
+      const owner = ownerOf(tenantId, scope.principal.userId);
+      assertChannelOwner(owner);
+      await ensureIndexes();
       const laneId = laneKey(scope);
       const scopeId = stopScopeKey(scope);
-      const ownerAdmission = await prepareChannelOwnerAdmission(mongoose, {
-        userId: scope.principal.userId,
-        tenantId: tenantId === '_' ? undefined : tenantId,
+      const stopId = `stop:${scopeId}`;
+      const eligible = (before: number) => ({
+        tenantId,
+        channelId,
+        laneId,
+        state: { $in: ['queued' as const, 'executing' as const, 'requires_action' as const] },
+        claimCheckedAt: { $lte: before },
+        receivedAt: { $lte: before },
       });
-      await initializeChannelScope(mongoose, tenantId, channelId);
-      return transaction(async (session) => {
-        // Serialize occurrence ownership across principal lanes, including empty targets.
-        // This records an observation, not permission; the caller still checks live authority.
-        if (
-          !(await ownerAdmission(session)) ||
-          !(await touchChannelScope(mongoose, tenantId, channelId, session))
-        )
-          return null;
-        const previousLane = await lanes()
-          .findOne({ tenantId, channelId, 'stopObservation.scopeId': scopeId })
-          .session(session)
+      // One document per thread and person holds the newest click, whichever lane it belongs to.
+      // Earlier versions kept it on the lane itself, so the newest of both counts. They must not
+      // find this document: they would take it for another lane's and drop a repeated click.
+      const newest = async () => {
+        const rows = await lanes()
+          .find({ tenantId, channelId, 'stopObservation.scopeId': { $in: [stopId, scopeId] } })
+          .read('primary')
           .lean();
-        let observation = previousLane?.stopObservation;
-        if (
-          observation &&
-          (observation.eventAt > eventAt ||
-            (observation.eventAt === eventAt && previousLane?.laneId !== laneId))
-        )
-          return null;
-        if (!observation || observation.eventAt < eventAt) {
-          const lane =
-            previousLane?.laneId === laneId
-              ? previousLane
-              : await lanes().findOne({ tenantId, channelId, laneId }).session(session).lean();
-          const before = Math.min(eventAt, observedAt);
-          const run = lane?.activeRunId
-            ? await runs()
-                .findOne({
-                  tenantId,
-                  channelId,
-                  laneId,
-                  runId: lane.activeRunId,
-                  state: { $in: ['queued', 'executing', 'requires_action'] },
-                  claimCheckedAt: { $lte: before },
-                  receivedAt: { $lte: before },
-                })
-                .session(session)
-                .lean()
-            : null;
-          observation = {
-            scopeId,
-            eventAt,
-            before,
-            ...(run ? { runId: run.runId, epoch: run.leaseEpoch } : {}),
-          };
-          // Persist even absence: a retried click must not acquire work admitted later.
-          // A newer click moves its one bounded observation to the current owning lane.
-          if (previousLane && previousLane.laneId !== laneId) {
-            await lanes().updateOne(
-              { tenantId, channelId, laneId: previousLane.laneId },
-              { $unset: { stopObservation: 1 } },
-              { session },
-            );
-          }
-          await lanes().updateOne(
-            { tenantId, laneId },
-            {
-              $set: { stopObservation: observation, userId: scope.principal.userId },
-              $setOnInsert: {
-                channelId,
-                nextSequence: 0,
+        return rows
+          .flatMap(({ laneId, stopObservation }) =>
+            stopObservation ? [{ laneId, ...stopObservation }] : [],
+          )
+          .sort((a, b) => b.eventAt - a.eventAt)[0];
+      };
+      let observation = await newest();
+      if (!observation || observation.eventAt < eventAt) {
+        const before = Math.min(eventAt, observedAt);
+        const lane = await lanes().findOne({ tenantId, channelId, laneId }).read('primary').lean();
+        const run = lane?.activeRunId
+          ? await runs()
+              .findOne({ ...eligible(before), runId: lane.activeRunId })
+              .read('primary')
+              .lean()
+          : null;
+        // Persist even absence: a retried click must not acquire work admitted later.
+        const stopObservation = {
+          scopeId: stopId,
+          eventAt,
+          before,
+          laneId,
+          ...(run ? { runId: run.runId, epoch: run.leaseEpoch } : {}),
+        };
+        try {
+          await repeated(() =>
+            lanes().updateOne(
+              {
+                tenantId,
+                laneId: stopId,
+                $or: [{ stopObservation: null }, { 'stopObservation.eventAt': { $lt: eventAt } }],
               },
-            },
-            { upsert: true, session },
+              {
+                $set: { stopObservation, userId: owner.userId, unchecked: true },
+                $setOnInsert: { channelId, nextSequence: 0 },
+              },
+              { upsert: true },
+            ),
           );
+        } catch (error) {
+          // The row exists and still does not match: it holds this click, or a newer one.
+          if (!isDuplicate(error)) throw error;
         }
-        if (!observation.runId || observation.epoch == null) return null;
-        const run = await runs()
-          .findOne({
-            tenantId,
-            channelId,
-            laneId,
-            runId: observation.runId,
-            leaseEpoch: observation.epoch,
-            state: { $in: ['queued', 'executing', 'requires_action'] },
-            claimCheckedAt: { $lte: observation.before },
-            receivedAt: { $lte: observation.before },
-          })
-          .session(session)
-          .lean();
-        return run ? { run, before: observation.before } : null;
-      });
+        observation = await newest();
+      }
+      // This records an observation, not permission; the caller still checks live authority.
+      if (await isChannelOwnerClosed(mongoose, owner)) {
+        await eraseOwnerRows(tenantId, owner.userId);
+        return null;
+      }
+      if (
+        (await isChannelScopeClosed(mongoose, tenantId, channelId)) ||
+        observation?.eventAt !== eventAt ||
+        observation.laneId !== laneId ||
+        !observation.runId ||
+        observation.epoch == null
+      )
+        return null;
+      const { runId, epoch, before } = observation;
+      const run = await runs()
+        .findOne({ ...eligible(before), runId, leaseEpoch: epoch })
+        .read('primary')
+        .lean();
+      return run ? { run, before } : null;
     },
     async requestCancel(scope, runId, observed) {
       const { tenantId, channelId } = scope;
@@ -1202,6 +1658,37 @@ export function createChannelRunStorage(
           receipts: { $elemMatch: { externalMessageKey, outcome: 'confirmed' } },
         })
         .lean();
+    },
+    async eraseLateRows(limit) {
+      await ensureIndexes();
+      const [late, routes] = await Promise.all([
+        lanes().find({ unchecked: true }).limit(limit).read('primary').lean(),
+        threads.find({ unchecked: true }).limit(limit).read('primary').lean(),
+      ]);
+      const owners = new Map<string, { tenantId: string; userId: string; ids: unknown[] }>();
+      for (const { _id, tenantId, userId } of [...late, ...routes]) {
+        const key = JSON.stringify([tenantId || '_', userId]);
+        const owner = owners.get(key) ?? { tenantId: tenantId || '_', userId, ids: [] };
+        owner.ids.push(_id);
+        owners.set(key, owner);
+      }
+      for (const { tenantId, userId, ids } of owners.values()) {
+        if (await isChannelOwnerClosed(mongoose, ownerOf(tenantId, userId))) {
+          await eraseOwnerRows(tenantId, userId);
+          continue;
+        }
+        for (const route of routes)
+          if (route.pending && ids.includes(route._id)) await freeThread(route);
+        // Stored before any deletion, which will then find the row by itself.
+        const checked = { $unset: { unchecked: 1 } };
+        await lanes().updateMany({ _id: { $in: ids }, userId }, checked);
+        await threads.updateMany({ _id: { $in: ids }, userId }, checked);
+      }
+      await ensureLateIndexes();
+      const connections = await eraseLateConnections(mongoose, limit);
+      const feedback = await eraseLateFeedback(mongoose, limit);
+      const more = connections || feedback;
+      return more || late.length === limit || routes.length === limit;
     },
   };
 }

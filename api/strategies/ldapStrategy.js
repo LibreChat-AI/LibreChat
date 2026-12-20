@@ -1,6 +1,6 @@
 const fs = require('fs');
 const LdapStrategy = require('passport-ldapauth');
-const { logger } = require('@librechat/data-schemas');
+const { logger, getTenantId } = require('@librechat/data-schemas');
 const { ErrorTypes } = require('librechat-data-provider');
 const {
   isEnabled,
@@ -11,10 +11,12 @@ const {
   resolvePreAuthAppConfig,
   resolveAppConfigForUser,
 } = require('@librechat/api');
+const accountIsBanned = require('~/cache/accountBan');
 const {
   findUser,
-  updateUser,
-  countUsers,
+  updateProviderUser: updateUser,
+  countUsersForBootstrap,
+  withUserBootstrapLock,
   findBalanceByUser,
   createUserIfAbsent,
 } = require('~/models');
@@ -140,6 +142,10 @@ const ldapLogin = new LdapStrategy(ldapOptions, async (userinfo, done) => {
       return done(null, false, { message: ErrorTypes.AUTH_FAILED });
     }
 
+    if (found.user && (await accountIsBanned(found.user._id))) {
+      return done(null, false, { message: ErrorTypes.AUTH_BANNED });
+    }
+
     const appConfig = found.user
       ? await resolveAppConfigForUser(getAppConfig, found.user)
       : baseConfig;
@@ -159,7 +165,9 @@ const ldapLogin = new LdapStrategy(ldapOptions, async (userinfo, done) => {
       getBalanceConfig,
       getAppConfig,
       findUser,
-      countUsers,
+      tenant: getTenantId,
+      countUsersForBootstrap,
+      withUserBootstrapLock,
       createUserIfAbsent,
       findBalanceByUser,
     });

@@ -297,9 +297,6 @@ export default function useQueueDrain(
       }
       return null;
     }
-    // Intent-held and explicitly refused rows are skipped by the redesigned rail.
-    consumeEnd();
-
     /** A row the rail is mid-edit or mid-remove on is spoken for: its words
      * are already on their way to the composer, and sending them from here
      * would deliver the message the user is in the middle of taking back.
@@ -318,6 +315,13 @@ export default function useQueueDrain(
               null,
         )
       : { next: null, remainder: merged, origin: undefined };
+
+    // The receipt can leave the queue before the reveal releases `ask`.
+    // Read the live guard: reveal settlement may already have run in this commit.
+    if (next != null && jotaiStore.get(revealedQueuedTurnFamily(conversationId)) != null) {
+      return null;
+    }
+    consumeEnd();
 
     if (shouldMigrate && newConvoQueue.length > 0) {
       jotaiStore.set(queuedMessagesByConvoId(Constants.NEW_CONVO), recoveredRows);

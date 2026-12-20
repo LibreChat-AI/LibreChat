@@ -6,6 +6,7 @@ import {
   shouldUseSharedFileDownload,
 } from '@librechat/chat';
 import { getDownloadFilename } from '~/utils/downloadFile';
+import { getDisplayType } from '../FilePreviewDialog';
 
 describe('FilePreviewDialog text-source behavior', () => {
   it('previews extracted PDF content as text', () => {
@@ -20,6 +21,21 @@ describe('FilePreviewDialog text-source behavior', () => {
   it('preserves the original behavior for stored files', () => {
     expect(getPreviewKind('report.pdf', 'application/pdf', FileSources.local)).toBe('pdf');
     expect(getDownloadFilename('report.pdf', 'file-3', FileSources.local)).toBe('report.pdf');
+  });
+
+  it('does not preview OOXML office files as text', () => {
+    const ooxml = 'application/vnd.openxmlformats-officedocument';
+    expect(getPreviewKind('deck.pptx', `${ooxml}.presentationml.presentation`)).toBe(false);
+    expect(getPreviewKind('report.docx', `${ooxml}.wordprocessingml.document`)).toBe(false);
+    expect(getPreviewKind('book.xlsx', `${ooxml}.spreadsheetml.sheet`)).toBe(false);
+  });
+
+  it('previews XML media types as text', () => {
+    expect(getPreviewKind('feed', 'application/xml')).toBe('text');
+    expect(getPreviewKind('feed', 'application/xml; charset=utf-8')).toBe('text');
+    expect(getPreviewKind('feed', 'application/atom+xml')).toBe('text');
+    expect(getPreviewKind('logo', 'image/svg+xml')).toBe('text');
+    expect(getPreviewKind('schema', 'application/xml-dtd')).toBe('text');
   });
 
   it('uses stored extracted text when the delivery path is text', () => {
@@ -37,5 +53,19 @@ describe('FilePreviewDialog text-source behavior', () => {
     expect(shouldUseSharedFileDownload('share-1', 'file-1')).toBe(true);
     expect(shouldUseSharedFileDownload('share-1', undefined)).toBe(false);
     expect(shouldUseSharedFileDownload(undefined, 'file-1')).toBe(false);
+  });
+
+  it('classifies OOXML spreadsheets and presentations before generic document MIME substrings', () => {
+    const ooxml = 'application/vnd.openxmlformats-officedocument';
+    const localize = ((key: string) => key) as Parameters<typeof getDisplayType>[0];
+    expect(getDisplayType(localize, `${ooxml}.spreadsheetml.sheet`, 'matrix.xlsx')).toBe(
+      'com_ui_file_type_spreadsheet',
+    );
+    expect(getDisplayType(localize, `${ooxml}.presentationml.presentation`, 'deck.pptx')).toBe(
+      'com_ui_file_type_presentation',
+    );
+    expect(getDisplayType(localize, `${ooxml}.wordprocessingml.document`, 'brief.docx')).toBe(
+      'com_ui_file_type_document',
+    );
   });
 });

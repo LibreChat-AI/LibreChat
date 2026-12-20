@@ -1,13 +1,12 @@
 import React from 'react';
 import { RecoilRoot } from 'recoil';
-import { render, screen } from '@testing-library/react';
+import { fireEvent, render, screen } from '@testing-library/react';
 import {
   useMessageContext,
   useOptionalMessagesConversation,
   useOptionalMessagesOperations,
 } from '~/Providers';
 import { MCPUIResource } from '../MCPUIResource';
-import { handleUIAction } from '~/utils';
 import { useLocalize } from '~/hooks';
 
 // Mock dependencies
@@ -20,14 +19,17 @@ jest.mock('~/Providers/MCPAppsPolicyContext', () => ({
   useMCPAppsPolicy: () => ({ enabled: true, legacyHtmlEnabled: true }),
 }));
 jest.mock('~/hooks', () => ({ useLocalize: jest.fn() }));
-jest.mock('~/utils', () => ({ handleUIAction: jest.fn() }));
+jest.mock('~/Providers/MessagesViewContext', () => ({
+  useIsMessagesViewReadOnly: () => false,
+  useOptionalMessagesConversation: () => ({ conversationId: 'conversation-1' }),
+}));
 
 jest.mock('@mcp-ui/client', () => ({
   UIResourceRenderer: ({ resource, onUIAction }: any) => (
     <div
       data-testid="ui-resource-renderer"
       data-resource-uri={resource?.uri}
-      onClick={() => onUIAction({ action: 'test' })}
+      onClick={() => onUIAction?.({ type: 'prompt', payload: { prompt: 'Preview this' } })}
     />
   ),
 }));
@@ -40,7 +42,6 @@ const mockUseMessagesOperations = useOptionalMessagesOperations as jest.MockedFu
   typeof useOptionalMessagesOperations
 >;
 const mockUseLocalize = useLocalize as jest.MockedFunction<typeof useLocalize>;
-const mockHandleUIAction = handleUIAction as jest.MockedFunction<typeof handleUIAction>;
 
 describe('MCPUIResource', () => {
   const mockLocalize = (key: string, values?: any) => {
@@ -210,7 +211,7 @@ describe('MCPUIResource', () => {
   });
 
   describe('UI action handling', () => {
-    it('should handle UI actions with handleUIAction', async () => {
+    it('requires host confirmation before submitting a legacy prompt', async () => {
       currentTestMessages = [
         {
           messageId: 'msg123',
@@ -233,9 +234,11 @@ describe('MCPUIResource', () => {
       renderWithRecoil(<MCPUIResource node={{ properties: { resourceId: 'resource-1' } }} />);
 
       const renderer = await screen.findByTestId('ui-resource-renderer');
-      renderer.click();
+      fireEvent.click(renderer);
 
-      expect(mockHandleUIAction).toHaveBeenCalledWith({ action: 'test' }, mockAskFn);
+      expect(mockAskFn).not.toHaveBeenCalled();
+      fireEvent.click(screen.getByRole('button', { name: 'com_ui_send_as_new' }));
+      expect(mockAskFn).toHaveBeenCalledWith({ text: 'Preview this' });
     });
   });
 

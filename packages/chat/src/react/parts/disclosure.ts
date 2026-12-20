@@ -1,9 +1,21 @@
-import { createContext, useContext, useEffect, useMemo } from 'react';
+import { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
 import { atom, useAtom } from 'jotai';
-import type { PrimitiveAtom, SetStateAction } from 'jotai';
+import type { StoredContentPart } from 'librechat-data-provider';
+import type { PrimitiveAtom } from 'jotai';
 import type { Context } from 'react';
 import type { ToolContentQuery } from '../host';
 import { useMessagePartsHost } from '../host';
+
+/** The reader opened or closed something a reply folds away. `key` is the tool card's
+ *  {@link ToolDisclosureKeyContext}, and `parts` what a group's header stands for. */
+export type Disclosure =
+  | { kind: 'reasoning'; open: boolean }
+  | { kind: 'tool'; open: boolean; key?: string }
+  | { kind: 'group'; open: boolean; parts: readonly (StoredContentPart | undefined)[] };
+
+/** Told of each disclosure in the message below it. `null` where nobody listens. */
+export const DisclosureReportContext: Context<((disclosure: Disclosure) => void) | null> =
+  createContext<((disclosure: Disclosure) => void) | null>(null);
 
 export type ReasoningDisclosures = Map<number, PrimitiveAtom<boolean | undefined>>;
 
@@ -32,6 +44,24 @@ export function useReasoningDisclosure(index: number): PrimitiveAtom<boolean | u
         : reasoningDisclosure(disclosures, index),
     [disclosures, index],
   );
+}
+
+/** A reasoning part's disclosure: the reader's choice, else `initial` as it was first drawn. */
+export function useReasoningExpansion(
+  index: number,
+  initial: boolean,
+): readonly [boolean, (open: boolean) => void] {
+  const report = useContext(DisclosureReportContext);
+  const [override, setOverride] = useAtom(useReasoningDisclosure(index));
+  const [fallback] = useState(initial);
+  const setExpanded = useCallback(
+    (open: boolean) => {
+      setOverride(open);
+      report?.({ kind: 'reasoning', open });
+    },
+    [setOverride, report],
+  );
+  return [override ?? fallback, setExpanded] as const;
 }
 
 /** Panel spacing is genuine feature layout, so it stays here. The chevron
@@ -117,14 +147,21 @@ export function useToolContentRequest(active: boolean): void {
  *  per-tool atom, so it survives the card remounting when a live batch
  *  regroups. Until they choose, the card follows `useToolAutoExpand` and
  *  closes again if a sole call's group gains a second call. */
-export function useToolExpansion(
-  canExpand: boolean,
-): readonly [boolean, (update: SetStateAction<boolean | undefined>) => void] {
+export function useToolExpansion(canExpand: boolean): readonly [boolean, (open: boolean) => void] {
   const autoExpand = useToolAutoExpand();
+  const report = useContext(DisclosureReportContext);
+  const key = useContext(ToolDisclosureKeyContext);
   const [override, setOverride] = useAtom(useToolDisclosure());
   const expanded = override ?? (autoExpand && canExpand);
   useToolContentRequest(expanded);
-  return [expanded, setOverride] as const;
+  const setExpanded = useCallback(
+    (open: boolean) => {
+      setOverride(open);
+      report?.({ kind: 'tool', open, key });
+    },
+    [setOverride, report, key],
+  );
+  return [expanded, setExpanded] as const;
 }
 
 export type { ToolContentQuery };
@@ -132,4 +169,9 @@ export type { ToolContentQuery };
 /** Undefined uses normal message access; null keeps a nested transcript view-only. */
 export const ToolContentQueryContext: Context<ToolContentQuery | null | undefined> = createContext<
   ToolContentQuery | null | undefined
+>(undefined);
+
+/** Resets preview-owned state without remounting the surrounding chat. */
+export const ToolContentScopeContext: Context<string | undefined> = createContext<
+  string | undefined
 >(undefined);

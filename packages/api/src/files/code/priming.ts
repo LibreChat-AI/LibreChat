@@ -16,8 +16,8 @@ import type {
 import type { AxiosInstance } from 'axios';
 import type { CodeExecutionRoute } from '../provision/service';
 import type { CodeExecutionContext } from '~/agents/execution';
+import type { TurnCaller } from '~/agents/scope';
 import type { CodeObjectInfo } from './receipt';
-import type { ServerRequest } from '~/types';
 import {
   claimCodeDestination,
   createCodeDestinationSet,
@@ -30,6 +30,7 @@ import {
   codeServerHttpAgent,
   codeServerHttpsAgent,
   createCodeApiUploadRegistry,
+  isCodeApiPayloadTooLargeError,
   withCodeApiUploadSlot,
 } from '~/utils/code';
 import { checkCodeFileActive, getSnapshotReceipt, provesStoredContent } from './receipt';
@@ -87,12 +88,12 @@ export async function getCodeFileInfo({
   getAuthHeaders,
 }: {
   ref: CodeEnvRef;
-  req: ServerRequest;
+  req: TurnCaller;
   route: CodeExecutionRoute & { bridgeWorkerId?: string };
   signal?: AbortSignal;
   request: AxiosInstance;
   getBaseURL: () => string;
-  getAuthHeaders: (req: ServerRequest, bridgeWorkerId?: string) => Promise<Record<string, string>>;
+  getAuthHeaders: (req: TurnCaller, bridgeWorkerId?: string) => Promise<Record<string, string>>;
 }): Promise<CodeFileInfo | null> {
   try {
     signal?.throwIfAborted();
@@ -346,7 +347,7 @@ export interface CodeContextEntry {
   source?: { storage_session_id: string; file_id: string };
 }
 
-const CODE_FILE_CONTEXT_ROOTS: Record<CodeFileLocation, string> = {
+export const CODE_FILE_CONTEXT_ROOTS: Record<CodeFileLocation, string> = {
   sandbox: '/mnt/data',
   programmatic: '$LIBRECHAT_CODE_DATA_DIR',
 };
@@ -446,6 +447,53 @@ export function appendCodeFileContextLine(
 
 /** Dynamic tool context key for code files whose stored copy was deleted. */
 const MISSING_CODE_FILES_CONTEXT_KEY = 'missing_code_files';
+/** Dynamic tool context key for code files that exceed the Code API upload size limit. */
+export const OVERSIZED_CODE_FILES_CONTEXT_KEY = 'oversized_code_files';
+
+export interface OversizedCodeFile {
+  file_id?: string;
+  filename?: string;
+  bytes?: number;
+}
+
+function formatFileSize(bytes: number | undefined): string {
+  if (typeof bytes !== 'number' || !Number.isFinite(bytes) || bytes <= 0) {
+    return '';
+  }
+  const mb = bytes / (1024 * 1024);
+  if (mb >= 1) {
+    return ` (${mb >= 10 ? Math.round(mb) : mb.toFixed(1)} MB)`;
+  }
+  const kb = bytes / 1024;
+  return kb >= 1 ? ` (${Math.round(kb)} KB)` : ` (${bytes} B)`;
+}
+
+/**
+ * Names files rejected by the Code API as larger than its upload limit so the model
+ * does not search for them in the sandbox and can explain the limitation to the user.
+ */
+export function formatOversizedCodeFilesNote(files: readonly OversizedCodeFile[]): string {
+  if (!files.length) {
+    return '';
+  }
+  const entries = files.map(
+    (file) => `"${file.filename || file.file_id || 'file'}"${formatFileSize(file.bytes)}`,
+  );
+  if (entries.length === 1) {
+    return `Note: ${entries[0]} exceeds the code environment's upload size limit and is not available in the sandbox.`;
+  }
+  return `Note: The following files exceed the code environment's upload size limit and are not available in the sandbox: ${entries.join(', ')}.`;
+}
+
+/** Puts the oversized-files note under its own context key. */
+export function setOversizedCodeFilesContext(
+  dynamicToolContextMap: Record<string, unknown>,
+  oversizedFilesContext: string | undefined,
+): void {
+  if (oversizedFilesContext) {
+    dynamicToolContextMap[OVERSIZED_CODE_FILES_CONTEXT_KEY] = oversizedFilesContext;
+  }
+}
 
 /**
  * Names the conversation files that could not be restored into the code environment because
@@ -528,10 +576,11 @@ export function createCodeReuploadFailures(): {
   add: (
     error: unknown,
     category: string,
-    file: Pick<CodeContextFile, 'file_id' | 'filename'>,
+    file: Pick<CodeContextFile, 'file_id' | 'filename'> & { bytes?: number },
   ) => void;
   readonly count: number;
   readonly missingCount: number;
+  readonly oversizedCount: number;
   requiresRecovery: (required: number, primed: number) => boolean;
   recoveryCategory: () => string;
   missingFilesContext: () => string;
@@ -539,11 +588,16 @@ export function createCodeReuploadFailures(): {
   let count = 0;
   const categories = new Set<string>();
   const missingFilenames: string[] = [];
+  const oversizedFiles: OversizedCodeFile[] = [];
   return {
     add: (error, category, file) => {
       count += 1;
       if (error instanceof CodeSourceMissingError) {
         missingFilenames.push(file.filename || file.file_id);
+        return;
+      }
+      if (isCodeApiPayloadTooLargeError(error)) {
+        oversizedFiles.push(file);
         return;
       }
       categories.add(category);
@@ -554,10 +608,16 @@ export function createCodeReuploadFailures(): {
     get missingCount() {
       return missingFilenames.length;
     },
+    get oversizedCount() {
+      return oversizedFiles.length;
+    },
     requiresRecovery: (required, primed) =>
       required > 0 && primed === 0 && count === required && categories.size > 0,
     recoveryCategory: () =>
       categories.size === 1 ? Array.from(categories)[0] : 'mixed_reupload_failure',
-    missingFilesContext: () => formatMissingCodeFilesNote(missingFilenames),
+    missingFilesContext: () =>
+      [formatMissingCodeFilesNote(missingFilenames), formatOversizedCodeFilesNote(oversizedFiles)]
+        .filter(Boolean)
+        .join('\n'),
   };
 }

@@ -24,6 +24,8 @@ type Props = {
   interactive?: boolean;
   /** Classes for the wrapper, such as the phase of the fade that shows and hides it. */
   className?: string;
+  onFocus?: () => void;
+  onBlur?: () => void;
 };
 
 const ScrollToBottom: ForwardRefExoticComponent<Props & RefAttributes<HTMLDivElement>> = forwardRef<
@@ -31,7 +33,15 @@ const ScrollToBottom: ForwardRefExoticComponent<Props & RefAttributes<HTMLDivEle
   Props
 >(
   (
-    { scrollHandler, maximizeChatSpace, overlayHeight = 0, interactive = false, className },
+    {
+      scrollHandler,
+      maximizeChatSpace,
+      overlayHeight = 0,
+      interactive = false,
+      className,
+      onFocus,
+      onBlur,
+    },
     ref,
   ) => {
     const localize = useLocalize();
@@ -61,6 +71,8 @@ const ScrollToBottom: ForwardRefExoticComponent<Props & RefAttributes<HTMLDivEle
             size="icon-theme"
             shape="round"
             onClick={scrollHandler}
+            onFocus={onFocus}
+            onBlur={onBlur}
             disabled={!interactive}
             aria-label={localize('com_ui_scroll_to_bottom')}
             className={cn(

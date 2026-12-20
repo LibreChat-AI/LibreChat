@@ -1,0 +1,159 @@
+import type { Setup } from './server.mts';
+
+/** The model endpoint; its provider is scripted (`provider.mts`). */
+export const PROVIDER = 'Golden';
+/** The same provider behind Anthropic's protocol. */
+export const NATIVE = 'Golden Messages';
+
+/** A word that the content filter keeps from the model, where a setup has one. */
+export const BLOCKED = 'BLOCKED';
+
+/** The same for a word that only memories are filtered for. */
+export const UNWANTED = 'UNWANTED';
+
+/** Turns are scripted per model, so each role in a case has a model of its own. */
+export const MODELS = {
+  main: 'golden-main',
+  child: 'golden-child',
+  other: 'golden-other',
+  title: 'golden-title',
+  native: 'golden-native',
+  /** What an agent on the native protocol is changed to. */
+  successor: 'golden-native-successor',
+} as const;
+
+/**
+ * What a count needs of the server, and no other run does (`Setup.counted`): the leader no longer
+ * renews its lease, a timer that would land in counted turns, and roles stay cached for the
+ * longest the app allows, longer than a count takes. `count.mts` refuses to count without them.
+ */
+export const COUNTED = {
+  env: { LEADER_RENEW_INTERVAL: '3600', LEADER_LEASE_DURATION: '7200' },
+  /* The TTL applies only to an enabled cache; without change streams nothing else is started. */
+  config: { roleCache: { enabled: true, changeStreamsEnabled: false, ttlMs: 300_000 } },
+} as const;
+
+/** The whole server configuration. Written as JSON, which is also YAML. */
+export function createConfig(
+  urls: { provider: string; mcp: string },
+  { approvalSeconds, limited, filtered, delegated, exhibits, shown, counted, code }: Setup,
+): Record<string, unknown> {
+  const { host } = new URL(urls.mcp);
+  const server = (path: string, headers?: Record<string, string>) => ({
+    type: 'streamable-http',
+    url: `${urls.mcp}/${path}`,
+    startup: false,
+    ...(path !== 'locked' && { requiresOAuth: false }),
+    ...(headers && { headers }),
+  });
+  return {
+    version: '1.3.11',
+    cache: true,
+    ...(counted && COUNTED.config),
+    sessionHandoff: true,
+    ...(exhibits && {
+      exhibits: {
+        enabled: true,
+        origin: { url: 'http://artifacts.localhost' },
+        /* Every run of a measurement saves more than a hundred, all for one person. */
+        ...(shown && { maxPerUser: 1_000_000 }),
+      },
+    }),
+    /* And more in a minute than a person may. */
+    ...(shown && { rateLimits: { fileUploads: { ipMax: 10_000, userMax: 10_000 } } }),
+    ...(limited && { balance: { enabled: true, startBalance: 10_000_000 } }),
+    ...(filtered && {
+      memory: { personalize: true },
+      filters: {
+        agentInstructions: {
+          pii: {
+            starterPatterns: [],
+            customPatterns: [{ id: 'golden', label: 'blocked word', regex: BLOCKED }],
+          },
+        },
+        memories: {
+          pii: {
+            starterPatterns: [],
+            customPatterns: [{ id: 'golden', label: 'unwanted word', regex: UNWANTED }],
+          },
+        },
+      },
+    }),
+    interface: {
+      remoteAgents: { use: true, create: true },
+      schedules: { use: true, minIntervalMinutes: 1 },
+      multiConvo: true,
+    },
+    mcpSettings: { allowedDomains: [urls.mcp], allowedAddresses: [host] },
+    mcpServers: {
+      plain: server('plain'),
+      /* Nothing answers here. */
+      gone: server('gone'),
+      bound: server('bound', {
+        'X-Golden-User': '{{LIBRECHAT_USER_ID}}',
+        'X-Golden-Agent': '{{LIBRECHAT_AGENT_ID}}',
+        'X-Golden-Conversation': '{{LIBRECHAT_BODY_CONVERSATIONID}}',
+        'X-Golden-Message': '{{LIBRECHAT_BODY_MESSAGEID}}',
+      }),
+      parented: server('parented', {
+        'X-Golden-Conversation': '{{LIBRECHAT_BODY_CONVERSATIONID}}',
+        'X-Golden-Parent': '{{LIBRECHAT_BODY_PARENTMESSAGEID}}',
+      }),
+      locked: {
+        ...server('locked'),
+        requiresOAuth: true,
+        oauth: {
+          authorization_url: `${urls.mcp}/authorize`,
+          token_url: `${urls.mcp}/token`,
+          client_id: 'golden',
+        },
+      },
+    },
+    endpoints: {
+      agents: {
+        capabilities: [
+          'deferred_tools',
+          'subagents',
+          'subagent_graphs',
+          'actions',
+          'tools',
+          'chain',
+          'artifacts',
+          'artifact_tools',
+          'ask_user_question',
+          'run_in_background',
+          'skills',
+          ...(filtered ? ['memory'] : []),
+          ...(code ? ['execute_code'] : []),
+        ],
+        fileSharing: { enabled: true },
+        ...(approvalSeconds && { checkpointer: { ttl: approvalSeconds } }),
+        remoteApi: {
+          background: { enabled: true },
+          ...(delegated && { integrations: { mode: 'delegated' } }),
+        },
+        /* With approvals on, the results of a batch are passed on together. */
+        toolApproval: { enabled: !exhibits, mode: 'bypass', ask: ['mcp:plain:guarded'] },
+      },
+      custom: [
+        {
+          name: PROVIDER,
+          apiKey: 'golden-provider-key',
+          baseURL: urls.provider,
+          models: { default: Object.values(MODELS), fetch: false },
+          titleConvo: false,
+          modelDisplayLabel: PROVIDER,
+        },
+        {
+          name: NATIVE,
+          provider: 'anthropic',
+          apiKey: 'golden-provider-key',
+          baseURL: new URL(urls.provider).origin,
+          models: { default: [MODELS.native, MODELS.successor], fetch: false },
+          titleConvo: false,
+          modelDisplayLabel: NATIVE,
+        },
+      ],
+    },
+  };
+}

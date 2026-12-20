@@ -31,10 +31,9 @@ beforeAll(async () => {
   await mongoose.connect(mongoServer.getUri());
   createModels(mongoose);
   ScheduleRun = mongoose.models.ScheduleRun as Model<IScheduleRunDocument>;
+  // The indexes the schema declares: neither of the two earlier releases held every row by.
+  // The tests of a collection that still has them build them.
   await ScheduleRun.init();
-  // As the release after this one leaves the collection: a subscription's row is written only
-  // once the two legacy indexes are gone. The tests that need them build them again.
-  await legacy(false);
 }, DB_SETUP_TIMEOUT_MS);
 
 afterAll(async () => {
@@ -51,7 +50,7 @@ beforeEach(async () => {
   runs = createTriggerRuns(mongoose);
 });
 
-/** The two indexes that cover every row, which this release builds and the next one drops. */
+/** The two indexes that cover every row, which earlier releases declared and a start drops. */
 const LEGACY: Array<{
   key: Record<string, 1>;
   name: string;
@@ -125,7 +124,7 @@ const skipped: ScheduleMCPOutcome = {
 describe('the indexes a run row is held by', () => {
   afterEach(() => legacy(false));
 
-  it('builds every unique index this release declares, the legacy pair included', async () => {
+  it('builds every unique index the schema declares, the legacy pair not among them', async () => {
     await ScheduleRun.collection.dropIndexes();
     await ScheduleRun.createIndexes();
 
@@ -154,16 +153,6 @@ describe('the indexes a run row is held by', () => {
         name: 'occurrence',
         key: { scheduledFor: 1, scheduleId: 1 },
         partialFilterExpression: { scheduleId: { $exists: true } },
-      },
-      {
-        name: 'scheduleId_1',
-        key: { scheduleId: 1 },
-        partialFilterExpression: { status: 'started' },
-      },
-      {
-        name: 'scheduleId_1_scheduledFor_1',
-        key: { scheduleId: 1, scheduledFor: 1 },
-        partialFilterExpression: undefined,
       },
     ]);
   });
@@ -391,8 +380,24 @@ describe('the row of a subscription run that is starting', () => {
 
   it.each([
     ['scheduleId_1_scheduledFor_1', { scheduleId: 1, scheduledFor: 1 }],
-    ['occurrence', { scheduledFor: 1, scheduleId: 1 }],
     ['scheduleId_1', { scheduleId: 1 }],
+  ])(
+    'writes once more after a refusal by %s, which a replica on an earlier release built',
+    async (index, keyPattern) => {
+      for (const [n, error] of refusals(index, keyPattern).entries()) {
+        const create = jest.spyOn(ScheduleRun, 'create').mockRejectedValueOnce(error as never);
+        try {
+          expect(await runs.reserve(ref(`trigger_${n}`), fresh())).toHaveProperty('run');
+          expect(create).toHaveBeenCalledTimes(2);
+        } finally {
+          create.mockRestore();
+        }
+      }
+    },
+  );
+
+  it.each([
+    ['occurrence', { scheduledFor: 1, scheduleId: 1 }],
     ['active', { scheduleId: 1, status: 1 }],
   ])('passes on a refusal by %s, which cannot hold its row', async (index, keyPattern) => {
     for (const error of refusals(index, keyPattern)) {
@@ -718,9 +723,18 @@ describe('the row of a subscription run that never starts', () => {
   });
 });
 
-describe('while an index that would hold a subscription row to a schedule rule still exists', () => {
-  beforeEach(() => legacy(true));
-  afterEach(() => legacy(false));
+describe('while an index that would hold a subscription row to a schedule rule cannot be dropped', () => {
+  let refused: jest.SpyInstance;
+  beforeEach(async () => {
+    await legacy(true);
+    refused = jest
+      .spyOn(ScheduleRun.collection, 'dropIndex')
+      .mockRejectedValue(Object.assign(new Error('not authorized'), { code: 13 }));
+  });
+  afterEach(async () => {
+    refused.mockRestore();
+    await legacy(false);
+  });
 
   const occurrence: TriggerRunRef = {
     subject: { kind: 'schedule', id: 'sched_a' },
@@ -741,7 +755,11 @@ describe('while an index that would hold a subscription row to a schedule rule s
 
   it.each(LEGACY.map(({ name }) => name))('is blocked by %s alone', async (name) => {
     const other = LEGACY.find((index) => index.name !== name)?.name as string;
+    refused.mockRestore();
     await ScheduleRun.collection.dropIndex(other);
+    refused = jest
+      .spyOn(ScheduleRun.collection, 'dropIndex')
+      .mockRejectedValue(Object.assign(new Error('not authorized'), { code: 13 }));
 
     expect(await runs.reserve(ref('trigger_a'), fresh())).toEqual({ conflict: 'blocked' });
     expect(await stored()).toEqual([]);
@@ -751,12 +769,14 @@ describe('while an index that would hold a subscription row to a schedule rule s
     const list = jest.spyOn(ScheduleRun, 'listIndexes');
     try {
       expect(await runs.reserve(ref('trigger_a'), fresh())).toEqual({ conflict: 'blocked' });
+      refused.mockRestore();
       await legacy(false);
       expect(await runs.reserve(ref('trigger_a'), fresh())).toHaveProperty('run');
       expect(await runs.skip(ref('trigger_b'), { user: owner, status: 'skipped_balance' })).toEqual(
         expect.objectContaining({ firedAt: expect.any(Date) }),
       );
-      expect(list).toHaveBeenCalledTimes(2);
+      // Twice for the refused drop (before it and after), once to find them gone.
+      expect(list).toHaveBeenCalledTimes(3);
     } finally {
       list.mockRestore();
     }

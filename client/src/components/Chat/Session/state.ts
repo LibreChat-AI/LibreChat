@@ -14,6 +14,13 @@ export const sessionRailSlot = atom<HTMLElement | null>(null);
 /** Where the small-screen sheet is drawn: always there, and it takes no room in the layout. */
 export const sessionRailSheetSlot = atom<HTMLElement | null>(null);
 
+/** Where the open rail shows the routed composer's workspace controls. */
+export const sessionWorkspaceSlot = atom<{
+  id: string;
+  element: HTMLDivElement;
+  sheet: boolean;
+} | null>(null);
+
 /**
  * Whether a docked rail is showing, which is when the layout gives it a column and a handle.
  * Written by the header's control, the only thing that knows; read by the layout alone.

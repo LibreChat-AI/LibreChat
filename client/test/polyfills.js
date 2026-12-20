@@ -1,3 +1,4 @@
+require('regenerator-runtime/runtime');
 const { TextEncoder, TextDecoder } = require('node:util');
 
 if (typeof globalThis.TextEncoder === 'undefined') {

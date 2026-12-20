@@ -1,4 +1,5 @@
 import React, { useRef, useState } from 'react';
+import { useSetAtom, useAtomValue } from 'jotai';
 import { useIsMutating } from '@tanstack/react-query';
 import {
   Constants,
@@ -17,11 +18,13 @@ import {
   OGDialogTemplate,
 } from '@librechat/client';
 import type { TConversation } from 'librechat-data-provider';
+import { playgroundSession, runPlaygroundAction } from '~/components/Chat/Playground/state';
 import { useArchiveAllConversationsMutation, useGetStartupConfig } from '~/data-provider';
 import useGetConversation from '~/hooks/Conversations/useGetConversation';
 import useNewChat from '~/hooks/Conversations/useNewChat';
 import { isTemporaryConversation } from '~/utils';
 import { NotificationSeverity } from '~/common';
+import Row from '~/components/Nav/Settings/Row';
 import { useLocalize } from '~/hooks';
 
 type SubmittedConversation = Pick<
@@ -44,6 +47,8 @@ const isSubmittedChatStillActive = (
 
 export const ArchiveAllChats = () => {
   const localize = useLocalize();
+  const run = useSetAtom(runPlaygroundAction);
+  const saving = useAtomValue(playgroundSession)?.saving;
   const [open, setOpen] = useState(false);
   const submittedConversationRef = useRef<SubmittedConversation | null>(null);
   const getConversation = useGetConversation();
@@ -99,30 +104,30 @@ export const ArchiveAllChats = () => {
     },
   });
 
-  const archiveAllChats = () => {
-    const conversation = getConversation();
-    submittedConversationRef.current = conversation?.conversationId
-      ? {
-          conversationId: conversation.conversationId,
-          isArchived: conversation.isArchived,
-          isTemporary: conversation.isTemporary,
-          expiredAt: conversation.expiredAt,
-        }
-      : null;
-    archiveAllMutation.mutate();
-  };
+  const archiveAllChats = () =>
+    run(() => {
+      const conversation = getConversation();
+      submittedConversationRef.current = conversation?.conversationId
+        ? {
+            conversationId: conversation.conversationId,
+            isArchived: conversation.isArchived,
+            isTemporary: conversation.isTemporary,
+            expiredAt: conversation.expiredAt,
+          }
+        : null;
+      archiveAllMutation.mutate();
+    });
 
   const isArchivePending = archiveAllMutation.isLoading || pendingArchives > 0;
 
   return (
-    <div className="flex items-center justify-between">
-      <Label id="archive-all-chats-label">{localize('com_nav_archive_all_chats')}</Label>
+    <Row id="archive-all-chats-label" label={localize('com_nav_archive_all_chats')}>
       <OGDialog open={open} onOpenChange={setOpen}>
         <OGDialogTrigger asChild>
           <Button
             aria-labelledby="archive-all-chats-label"
             variant="outline"
-            disabled={isArchivePending}
+            disabled={isArchivePending || saving}
             onClick={() => setOpen(true)}
           >
             {localize('com_ui_archive')}
@@ -146,17 +151,22 @@ export const ArchiveAllChats = () => {
               <Button
                 aria-label={localize('com_ui_archive')}
                 aria-busy={isArchivePending}
-                disabled={isArchivePending}
+                disabled={isArchivePending || saving}
                 variant="submit"
-                className="border-none font-normal max-sm:order-first max-sm:w-full sm:order-none"
+                className="border-none font-normal"
                 onClick={archiveAllChats}
               >
-                {isArchivePending ? <Spinner /> : localize('com_ui_archive')}
+                <span className="inline-grid place-items-center">
+                  <span className={isArchivePending ? 'opacity-0' : undefined}>
+                    {localize('com_ui_archive')}
+                  </span>
+                  {isArchivePending && <Spinner className="absolute size-4" aria-hidden="true" />}
+                </span>
               </Button>
             </OGDialogClose>
           }
         />
       </OGDialog>
-    </div>
+    </Row>
   );
 };

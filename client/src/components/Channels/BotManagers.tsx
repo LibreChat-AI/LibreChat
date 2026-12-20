@@ -1,11 +1,9 @@
 import { useRef, useState } from 'react';
-import { CircleHelpIcon, UsersRound } from 'lucide-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { dataService, MutationKeys, PrincipalType, QueryKeys } from 'librechat-data-provider';
 import {
   Alert,
   Button,
-  IconButton,
   InfoHoverCard,
   OGDialog,
   OGDialogContent,
@@ -15,12 +13,12 @@ import {
   OGDialogFooter,
   OGDialogClose,
   Spinner,
-  TooltipAnchor,
 } from '@librechat/client';
 import type { SlackWorkspace, SlackBotManager } from 'librechat-data-provider';
 import PeoplePickerSearchItem from '~/components/Sharing/PeoplePicker/PeoplePickerSearchItem';
 import { SearchPicker } from '~/components/Sharing/PeoplePicker/SearchPicker';
 import PrincipalAvatar from '~/components/Sharing/PrincipalAvatar';
+import { ErrorCard } from '~/components/ui';
 import { useLocalize } from '~/hooks';
 import Loading from './Loading';
 
@@ -64,20 +62,17 @@ function ManagerSearch({
         minQueryLengthForNoResults={search.isError ? Infinity : 2}
       />
       {search.isError && (
-        <Alert variant="error">
-          <p>{localize('com_ui_slack_bot_managers_search_error')}</p>
-          <Button
-            type="button"
-            variant="outline"
-            disabled={search.isFetching}
-            onClick={() => {
+        <ErrorCard
+          message={localize('com_ui_slack_bot_managers_search_error')}
+          action={{
+            label: localize('com_ui_retry'),
+            disabled: search.isFetching,
+            onClick: () => {
               void search.refetch();
               inputRef.current?.focus();
-            }}
-          >
-            {localize('com_ui_retry')}
-          </Button>
-        </Alert>
+            },
+          }}
+        />
       )}
     </div>
   );
@@ -131,27 +126,27 @@ export default function BotManagers({
   const tooMany = Boolean(query.data && managers.length > query.data.maxManagers);
   return (
     <>
-      <TooltipAnchor
-        description={localize('com_ui_slack_manage_access')}
-        render={
-          <IconButton
-            ref={trigger}
-            label={localize('com_ui_slack_manage_access_named', {
-              0: `${workspace.teamName} (${workspace.workspaceId})`,
-            })}
-            variant="ghost"
-            size="sm"
-            shape="control"
-            disabled={disabled}
-            onClick={() => {
-              mutation.reset();
-              setOpen(true);
-            }}
-          >
-            <UsersRound className="size-4" aria-hidden="true" />
-          </IconButton>
-        }
-      />
+      <div className="flex items-center gap-3">
+        <h3 className="text-text-primary min-w-0 flex-1 text-sm font-medium">
+          {localize('com_ui_slack_bot_access')}
+        </h3>
+        <Button
+          ref={trigger}
+          type="button"
+          size="sm"
+          variant="outline"
+          disabled={disabled}
+          aria-label={localize('com_ui_slack_manage_access_named', {
+            0: `${workspace.teamName} (${workspace.workspaceId})`,
+          })}
+          onClick={() => {
+            mutation.reset();
+            setOpen(true);
+          }}
+        >
+          {localize('com_ui_manage')}
+        </Button>
+      </div>
       <OGDialog
         open={open}
         onOpenChange={(value) => {
@@ -177,29 +172,24 @@ export default function BotManagers({
           <OGDialogHeader className="text-start break-words">
             <div className="flex items-center gap-1.5">
               <OGDialogTitle>{localize('com_ui_slack_bot_managers')}</OGDialogTitle>
-              <InfoHoverCard text={localize('com_ui_slack_bot_managers_hint')}>
-                <CircleHelpIcon className="text-text-tertiary size-4" aria-hidden="true" />
-              </InfoHoverCard>
+              <InfoHoverCard text={localize('com_ui_slack_bot_managers_hint')} />
             </div>
             <OGDialogDescription>{workspace.teamName}</OGDialogDescription>
           </OGDialogHeader>
           <div className="space-y-4 py-2 text-sm">
             {query.isFetching && <Loading />}
             {(query.isError || mutation.isError) && (
-              <Alert variant="error">
-                <p>{localize('com_ui_slack_bot_managers_error')}</p>
-                <Button
-                  type="button"
-                  variant="outline"
-                  disabled={query.isFetching || mutation.isLoading}
-                  onClick={() => {
+              <ErrorCard
+                message={localize('com_ui_slack_bot_managers_error')}
+                action={{
+                  label: localize('com_ui_slack_bot_managers_reload'),
+                  disabled: query.isFetching || mutation.isLoading,
+                  onClick: () => {
                     mutation.reset();
                     void query.refetch();
-                  }}
-                >
-                  {localize('com_ui_slack_bot_managers_reload')}
-                </Button>
-              </Alert>
+                  },
+                }}
+              />
             )}
             {query.isSuccess && !query.isFetching && (
               <>
@@ -217,41 +207,44 @@ export default function BotManagers({
                     }
                   />
                 )}
-                {managers.map((manager) => (
-                  <div
-                    key={manager.id}
-                    className="border-border-light flex items-center justify-between gap-3 rounded-lg border p-3"
-                  >
-                    <div className="flex min-w-0 items-center gap-3">
-                      <PrincipalAvatar
-                        principal={{ ...manager, type: PrincipalType.USER }}
-                        size="sm"
-                      />
-                      <div className="min-w-0">
-                        <p className="truncate font-medium">{manager.name || manager.email}</p>
-                        {manager.name && (
-                          <p className="text-text-secondary truncate text-xs">{manager.email}</p>
-                        )}
-                      </div>
-                    </div>
-                    <Button
-                      type="button"
-                      variant="section-action"
-                      size="compact"
-                      disabled={mutation.isLoading}
-                      aria-label={localize('com_ui_slack_bot_managers_remove', {
-                        0: manager.name || manager.email,
-                      })}
-                      onClick={() =>
-                        setManagers((current) =>
-                          current.filter((person) => person.id !== manager.id),
-                        )
-                      }
-                    >
-                      {localize('com_ui_remove')}
-                    </Button>
-                  </div>
-                ))}
+                {managers.length > 0 && (
+                  <ul className="flex flex-col gap-3">
+                    {managers.map((manager) => (
+                      <li key={manager.id} className="flex items-center justify-between gap-3 py-1">
+                        <div className="flex min-w-0 items-center gap-3">
+                          <PrincipalAvatar
+                            principal={{ ...manager, type: PrincipalType.USER }}
+                            size="sm"
+                          />
+                          <div className="min-w-0">
+                            <p className="truncate font-medium">{manager.name || manager.email}</p>
+                            {manager.name && (
+                              <p className="text-text-secondary truncate text-xs">
+                                {manager.email}
+                              </p>
+                            )}
+                          </div>
+                        </div>
+                        <Button
+                          type="button"
+                          variant="section-action"
+                          size="compact"
+                          disabled={mutation.isLoading}
+                          aria-label={localize('com_ui_slack_bot_managers_remove', {
+                            0: manager.name || manager.email,
+                          })}
+                          onClick={() =>
+                            setManagers((current) =>
+                              current.filter((person) => person.id !== manager.id),
+                            )
+                          }
+                        >
+                          {localize('com_ui_remove')}
+                        </Button>
+                      </li>
+                    ))}
+                  </ul>
+                )}
                 {tooMany && (
                   <Alert variant="warning">
                     {localize('com_ui_slack_bot_managers_limit', { 0: query.data.maxManagers })}
@@ -260,7 +253,7 @@ export default function BotManagers({
               </>
             )}
           </div>
-          <OGDialogFooter className="sm:justify-between">
+          <OGDialogFooter>
             <OGDialogClose asChild>
               <Button variant="outline" disabled={mutation.isLoading}>
                 {localize('com_ui_cancel')}
@@ -268,6 +261,7 @@ export default function BotManagers({
             </OGDialogClose>
             <Button
               type="button"
+              variant="submit"
               disabled={
                 disabled ||
                 !query.isSuccess ||

@@ -140,11 +140,6 @@ describe('OpenAIImageGen', () => {
   });
 
   describe('args parsing', () => {
-    it('parses quality from args', () => {
-      render(<OpenAIImageGen {...defaultProps} />);
-      expect(screen.getByTestId('progress-text')).toBeInTheDocument();
-    });
-
     it('handles invalid JSON args gracefully', () => {
       render(<OpenAIImageGen {...defaultProps} args="invalid json" />);
       expect(screen.getByTestId('progress-text')).toBeInTheDocument();

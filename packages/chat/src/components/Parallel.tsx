@@ -3,6 +3,7 @@ import { cn } from '@librechat/client';
 import { ContentTypes } from 'librechat-data-provider';
 import type { StoredContentPart, SearchResultData, TAttachment } from 'librechat-data-provider';
 import type { NamedExoticComponent, ReactNode } from 'react';
+import type { ParallelColumnHeaderProps, UseColumnBranch } from './ColumnHeader';
 import type { ParallelColumn, ParallelSection } from '../core/parallel';
 import type { PartWithIndex } from '../core/content';
 import {
@@ -15,16 +16,10 @@ import { SearchContext } from '../react/parts/search';
 import MemoryArtifacts from './parts/MemoryArtifacts';
 import { getPartKeyIndex } from '../core/content';
 import Container from './parts/Container';
+import ColumnHeader from './ColumnHeader';
 import EmptyText from './EmptyText';
 
-/** Who a column belongs to, for the header a host draws above it. */
-export type ParallelColumnHeaderProps = {
-  agentId: string;
-  messageId: string;
-  createdAt?: string | null;
-  isSubmitting: boolean;
-  conversationId?: string | null;
-};
+export type { ParallelColumnHeaderProps };
 
 type RenderPart = (
   part: StoredContentPart,
@@ -33,7 +28,7 @@ type RenderPart = (
   nextInLane?: StoredContentPart['type'] | null,
 ) => ReactNode;
 
-/** Draws the header of one column: the agent it belongs to. Without it a column has none. */
+/** Draws the header of one column in place of the package's `ColumnHeader`. */
 type RenderColumnHeader = (props: ParallelColumnHeaderProps) => ReactNode;
 
 export type ParallelColumnsProps = {
@@ -46,6 +41,8 @@ export type ParallelColumnsProps = {
   conversationId?: string | null;
   renderPart: RenderPart;
   renderColumnHeader?: RenderColumnHeader;
+  /** How the package's column header branches the conversation; without it, it has no button. */
+  useColumnBranch?: UseColumnBranch;
 };
 
 /**
@@ -62,6 +59,7 @@ export const ParallelColumns: NamedExoticComponent<ParallelColumnsProps> = memo(
     lastContentIdx,
     renderPart,
     renderColumnHeader,
+    useColumnBranch,
   }: ParallelColumnsProps) {
     return (
       <div className={cn('flex w-full flex-col gap-3 md:flex-row', 'sibling-content-group')}>
@@ -86,13 +84,18 @@ export const ParallelColumns: NamedExoticComponent<ParallelColumnsProps> = memo(
               data-fold-column=""
               className="border-border-light min-w-0 flex-1 rounded-lg border p-3"
             >
-              {renderColumnHeader?.({
-                agentId,
-                messageId,
-                createdAt,
-                isSubmitting,
-                conversationId,
-              })}
+              {renderColumnHeader ? (
+                renderColumnHeader({ agentId, messageId, createdAt, isSubmitting, conversationId })
+              ) : (
+                <ColumnHeader
+                  agentId={agentId}
+                  messageId={messageId}
+                  createdAt={createdAt}
+                  isSubmitting={isSubmitting}
+                  conversationId={conversationId}
+                  useBranch={useColumnBranch}
+                />
+              )}
               {showLoadingCursor ? (
                 <Container>
                   <EmptyText />
@@ -127,6 +130,8 @@ export type ParallelContentRendererProps = {
   isSubmitting: boolean;
   renderPart: RenderPart;
   renderColumnHeader?: RenderColumnHeader;
+  /** How the package's column header branches the conversation; without it, it has no button. */
+  useColumnBranch?: UseColumnBranch;
   /**
    * Author re-attribution for a part that resumes after an inline steer —
    * returns the header node to render before that part, or null. Only the
@@ -158,6 +163,7 @@ export const ParallelContentRenderer: NamedExoticComponent<ParallelContentRender
     isSubmitting,
     renderPart,
     renderColumnHeader,
+    useColumnBranch,
     renderResumeAttribution,
     showDecorations = true,
     contentIndexOffset = 0,
@@ -222,6 +228,7 @@ export const ParallelContentRenderer: NamedExoticComponent<ParallelContentRender
               createdAt={createdAt}
               renderPart={renderPart}
               renderColumnHeader={renderColumnHeader}
+              useColumnBranch={useColumnBranch}
               isSubmitting={isSubmitting}
               conversationId={conversationId}
               lastContentIdx={lastContentIdx}

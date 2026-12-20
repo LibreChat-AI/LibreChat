@@ -2,7 +2,7 @@ import { logger } from '@librechat/data-schemas';
 import { formatMessage } from '@librechat/agents';
 import { ContentTypes } from 'librechat-data-provider';
 import type { TFile, TurnFileConsumers } from 'librechat-data-provider';
-import type { IMongoFile } from '@librechat/data-schemas';
+import type { FileRecord } from '@librechat/data-schemas';
 import type { SteerQueueItem } from '~/stream/interfaces/IJobStore';
 import type { SteerFileFetcher } from './request';
 import type { SteerMediaResult } from './runtime';
@@ -16,17 +16,17 @@ import { prependFileContext } from '../client';
 /** The BaseClient encode surface the steer media pipeline reuses. */
 export interface SteerMediaClient {
   /** The turn's view of stored records, which every check and encode below must share. */
-  resolveTurnAttachments(files: IMongoFile[], consumers?: TurnFileConsumers): IMongoFile[];
+  resolveTurnAttachments(files: FileRecord[], consumers?: TurnFileConsumers): FileRecord[];
   addFileContextToMessage(
     message: Record<string, unknown>,
-    files: IMongoFile[],
+    files: FileRecord[],
     consumers?: TurnFileConsumers,
   ): Promise<void>;
   processAttachments(
     message: Record<string, unknown>,
-    files: IMongoFile[],
+    files: FileRecord[],
     consumers?: TurnFileConsumers,
-  ): Promise<IMongoFile[] | undefined>;
+  ): Promise<FileRecord[] | undefined>;
 }
 
 interface PseudoMessage {
@@ -89,7 +89,7 @@ async function encodeSteerContent({
   text: string;
   quotes?: string[] | null;
   steerId: string;
-  fileDocs: IMongoFile[];
+  fileDocs: FileRecord[];
   fileConsumers?: TurnFileConsumers;
 }): Promise<SteerMediaResult> {
   const modelText = mergeSteerModelText(text, quotes);
@@ -138,7 +138,7 @@ export async function buildSteerMedia({
   user: SteerRequestUser | undefined;
   item: SteerQueueItem;
   getFiles: SteerFileFetcher;
-  assertFilesAllowed?: (files: IMongoFile[]) => void;
+  assertFilesAllowed?: (files: FileRecord[]) => void;
 }): Promise<SteerMediaResult | undefined> {
   const ids = collectFileIds(item.files);
   const filter = buildOwnerFilter(ids, user);
@@ -155,7 +155,7 @@ export async function buildSteerMedia({
    * it can access them; use the opted-in text fallback until a new turn provisions them. */
   const fileConsumers: TurnFileConsumers = { executeCode: false, fileSearch: false };
   const fileDocs = client.resolveTurnAttachments(
-    ids.map((id) => docsById.get(id)).filter((doc): doc is IMongoFile => doc != null),
+    ids.map((id) => docsById.get(id)).filter((doc): doc is FileRecord => doc != null),
     fileConsumers,
   );
   assertFilesAllowed?.(fileDocs);
@@ -247,7 +247,7 @@ export async function stampSteerPartMedia({
   /** Pre-collected via `collectSteerStampTargets` so the caller's zero-await
    *  probe and this stamp share one payload scan; collected here otherwise. */
   targets?: SteerStampTarget[];
-  docsById?: Map<string, IMongoFile>;
+  docsById?: Map<string, FileRecord>;
   getFiles: SteerFileFetcher;
   resendFiles?: boolean;
 }): Promise<StampedSteerMedia[]> {
@@ -279,7 +279,7 @@ export async function stampSteerPartMedia({
         const partDocs = encodeFiles
           ? (part.files ?? [])
               .map((file) => (file?.file_id != null ? docs?.get(file.file_id) : undefined))
-              .filter((doc): doc is IMongoFile => doc != null)
+              .filter((doc): doc is FileRecord => doc != null)
           : [];
         const stampPart = (content: Array<Record<string, unknown>>, fileIds: string[]) => {
           message.content = (message.content as SteerPart[]).map((candidate) =>

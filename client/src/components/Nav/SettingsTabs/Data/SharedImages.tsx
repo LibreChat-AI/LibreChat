@@ -7,7 +7,7 @@ import {
   Button,
   Spinner,
   OGDialog,
-  DataTable,
+  VirtualizedDataTable,
   OGDialogTitle,
   TooltipAnchor,
   OGDialogHeader,
@@ -17,12 +17,18 @@ import {
   OGDialogTemplate,
 } from '@librechat/client';
 import type { SharedImageItem } from 'librechat-data-provider';
+import type { TableColumn } from '@librechat/client';
 import { useSharedImagesQuery, useRevokeSharedImageMutation } from '~/data-provider';
+import Row from '~/components/Nav/Settings/Row';
+import { withBasePath } from '~/utils/redirect';
 import { NotificationSeverity } from '~/common';
 import { useLocalize } from '~/hooks';
 import { formatDate } from '~/utils';
 
 const PAGE_SIZE = 50;
+
+type SharedImageRow = SharedImageItem & Record<string, unknown>;
+const getRowId = (row: SharedImageRow) => JSON.stringify([row.shareId, row.file_id]);
 
 export default function SharedImages() {
   const localize = useLocalize();
@@ -66,20 +72,16 @@ export default function SharedImages() {
   });
 
   const confirmRevoke = useCallback(() => {
-    if (revokeRow) {
+    if (revokeRow && !revokeMutation.isLoading) {
       revokeMutation.mutate({ shareId: revokeRow.shareId, file_id: revokeRow.file_id });
     }
   }, [revokeRow, revokeMutation]);
 
-  const columns = useMemo(
+  const columns = useMemo<TableColumn<SharedImageRow, unknown>[]>(
     () => [
       {
         accessorKey: 'filename',
-        header: () => (
-          <Label className="px-2 py-0 text-xs sm:px-2 sm:py-2 sm:text-sm">
-            {localize('com_ui_name')}
-          </Label>
-        ),
+        header: localize('com_ui_name'),
         cell: ({ row }) => {
           const { filename, shareId, shareTitle } = row.original;
           return (
@@ -89,9 +91,11 @@ export default function SharedImages() {
                 to={`/share/${shareId}`}
                 target="_blank"
                 rel="noopener noreferrer"
-                className="group flex w-fit items-center gap-1 truncate text-xs text-blue-600 underline decoration-1 underline-offset-2 hover:decoration-2"
+                className="group text-text-primary flex w-fit items-center gap-1 truncate text-xs underline decoration-1 underline-offset-2 hover:decoration-2"
               >
-                <span className="truncate">{shareTitle}</span>
+                <span className="truncate">
+                  {shareTitle?.trim() || localize('com_ui_untitled')}
+                </span>
                 <ExternalLink
                   className="size-3 flex-shrink-0 opacity-70 group-hover:opacity-100"
                   aria-hidden="true"
@@ -100,50 +104,44 @@ export default function SharedImages() {
             </div>
           );
         },
-        meta: { size: '40%', mobileSize: '55%' },
+        meta: { width: 55, isRowHeader: true },
       },
       {
         accessorKey: 'createdAt',
-        header: () => (
-          <Label className="px-2 py-0 text-xs sm:px-2 sm:py-2 sm:text-sm">
-            {localize('com_ui_date')}
-          </Label>
-        ),
+        header: localize('com_ui_date'),
         cell: ({ row }) => formatDate(row.original.createdAt?.toString() ?? '', false),
-        meta: { size: '15%', mobileSize: '20%' },
+        meta: { width: 25, desktopOnly: true },
       },
       {
-        accessorKey: 'actions',
-        header: () => (
-          <Label className="px-2 py-0 text-xs sm:px-2 sm:py-2 sm:text-sm">
-            {localize('com_assistants_actions')}
-          </Label>
-        ),
-        meta: { size: '10%', mobileSize: '25%' },
+        id: 'actions',
+        header: localize('com_ui_tools_kind_actions'),
+        enableSorting: false,
+        meta: { width: 20 },
         cell: ({ row }) => (
           <div className="flex items-center gap-2">
             <TooltipAnchor
               description={localize('com_ui_open_source_chat_new_tab')}
               render={
-                <a
-                  href={`/c/${row.original.conversationId}`}
-                  target="_blank"
-                  rel="noopener noreferrer"
-                  className="hover:bg-surface-hover focus:ring-ring flex h-8 w-8 items-center justify-center rounded-md p-0 transition-colors focus:ring-2 focus:outline-none"
-                  aria-label={localize('com_ui_open_source_chat_new_tab_title', {
-                    title: row.original.shareTitle || localize('com_ui_untitled'),
-                  })}
-                >
-                  <MessageSquare className="size-4" aria-hidden="true" />
-                </a>
+                <Button asChild variant="row-action" size="icon-sm">
+                  <a
+                    href={withBasePath(`/c/${row.original.conversationId}`)}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    aria-label={localize('com_ui_open_source_chat_new_tab_title', {
+                      title: row.original.shareTitle?.trim() || localize('com_ui_untitled'),
+                    })}
+                  >
+                    <MessageSquare className="size-4" aria-hidden="true" />
+                  </a>
+                </Button>
               }
             />
             <TooltipAnchor
               description={localize('com_ui_revoke_shared_image_heading')}
               render={
                 <Button
-                  variant="ghost"
-                  className="hover:bg-surface-hover h-8 w-8 p-0"
+                  variant="row-action"
+                  size="icon-sm"
                   onClick={() => {
                     setRevokeRow(row.original);
                     setIsRevokeOpen(true);
@@ -164,9 +162,7 @@ export default function SharedImages() {
   );
 
   return (
-    <div className="flex items-center justify-between">
-      <Label id="shared-images-label">{localize('com_nav_shared_images')}</Label>
-
+    <Row id="shared-images-label" label={localize('com_nav_shared_images')}>
       <OGDialog open={isOpen} onOpenChange={setIsOpen}>
         <OGDialogTrigger asChild onClick={() => setIsOpen(true)}>
           <Button aria-labelledby="shared-images-label" variant="outline">
@@ -174,10 +170,7 @@ export default function SharedImages() {
           </Button>
         </OGDialogTrigger>
 
-        <OGDialogContent
-          title={localize('com_nav_shared_images')}
-          className="bg-background text-text-primary w-11/12 max-w-4xl shadow-2xl"
-        >
+        <OGDialogContent className="w-11/12 max-w-4xl">
           <OGDialogHeader>
             <OGDialogTitle>{localize('com_nav_shared_images')}</OGDialogTitle>
           </OGDialogHeader>
@@ -187,22 +180,30 @@ export default function SharedImages() {
               {localize('com_ui_shared_images_load_error')}
             </p>
           )}
-          {!isLoading && !isError && allImages.length === 0 && (
+          {!isLoading && !isError && allImages.length === 0 && !hasNextPage && (
             <p className="text-text-secondary py-6 text-center text-sm">
               {localize('com_ui_shared_images_empty')}
             </p>
           )}
+          {!isLoading && !isError && allImages.length === 0 && hasNextPage && (
+            <Button variant="outline" disabled={isFetchingNextPage} onClick={handleFetchNextPage}>
+              {localize(isFetchingNextPage ? 'com_ui_loading' : 'com_ui_load_more')}
+            </Button>
+          )}
           {!isLoading && !isError && allImages.length > 0 && (
-            <DataTable
+            <VirtualizedDataTable
               columns={columns}
               data={allImages}
-              className="scrollbar-gutter-stable"
-              showCheckboxes={false}
+              getRowId={getRowId}
+              className="max-h-[60vh] min-h-80 scrollbar-gutter-stable"
               hasNextPage={hasNextPage}
               isFetchingNextPage={isFetchingNextPage}
               fetchNextPage={handleFetchNextPage}
               isLoading={isLoading}
-              enableSearch={false}
+              config={{
+                selection: { enableRowSelection: false, showCheckboxes: false },
+                search: { enableSearch: false },
+              }}
             />
           )}
         </OGDialogContent>
@@ -211,7 +212,7 @@ export default function SharedImages() {
         <OGDialogTemplate
           showCloseButton={false}
           title={localize('com_ui_revoke_shared_image_heading')}
-          className="max-w-[450px]"
+          className="max-w-[28.125rem]"
           main={
             <div
               id="revoke-shared-image-dialog"
@@ -224,15 +225,18 @@ export default function SharedImages() {
               </div>
             </div>
           }
-          selection={{
-            selectHandler: confirmRevoke,
-            selectClasses: `bg-red-700 dark:bg-red-600 hover:bg-red-800 dark:hover:bg-red-800 text-white ${
-              revokeMutation.isLoading ? 'cursor-not-allowed opacity-80' : ''
-            }`,
-            selectText: revokeMutation.isLoading ? <Spinner /> : localize('com_ui_delete'),
-          }}
+          selection={
+            <Button
+              variant="destructive"
+              onClick={confirmRevoke}
+              disabled={revokeMutation.isLoading}
+              aria-busy={revokeMutation.isLoading || undefined}
+            >
+              {revokeMutation.isLoading ? <Spinner /> : localize('com_ui_delete')}
+            </Button>
+          }
         />
       </OGDialog>
-    </div>
+    </Row>
   );
 }

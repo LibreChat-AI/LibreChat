@@ -111,6 +111,7 @@ export default function useResumablePane({
       publishRunEnd: setRunEnd,
       setAbortScroll,
       setConversation,
+      ownsSubmission: (submission) => jotaiStore.get(submissionByIndex(runIndex)) === submission,
       startNewConversation: newConversation
         ? () => newConversation({ template: { conversationId: String(Constants.NEW_CONVO) } })
         : undefined,

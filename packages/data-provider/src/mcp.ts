@@ -235,11 +235,62 @@ const DeclaredToolPropertySchema = z
   })
   .strict();
 
+/** Validates that a string compiles to a valid regular expression. */
+const isValidRegex = (value: string): boolean => {
+  try {
+    new RegExp(value);
+    return true;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * A single tool-filter matcher: either an exact tool name or a regular
+ * expression wrapped in `{ regex: "..." }`. Matching is performed against the
+ * server's original (un-prefixed) tool names. Regex patterns are validated at
+ * parse time so misconfigurations surface immediately on config load.
+ */
+export const ToolFilterPatternSchema = z.union([
+  z.string().min(1),
+  z
+    .object({
+      regex: z.string().min(1).refine(isValidRegex, {
+        message: 'Invalid regular expression pattern',
+      }),
+    })
+    .strict(),
+]);
+
+/**
+ * Optional allow/block filtering of the tools an MCP server exposes.
+ * `include` is applied first (allowlist), then `exclude` (blocklist).
+ * An absent or empty filter exposes every tool (backward compatible).
+ */
+export const ToolFilterSchema = z
+  .object({
+    /** Allowlist: only tools matching at least one entry are kept. */
+    include: z.array(ToolFilterPatternSchema).optional(),
+    /** Blocklist: tools matching any entry are removed (after `include`). */
+    exclude: z.array(ToolFilterPatternSchema).optional(),
+  })
+  .strict();
+
+export type ToolFilterPattern = z.infer<typeof ToolFilterPatternSchema>;
+export type ToolFilter = z.infer<typeof ToolFilterSchema>;
+
 const BaseOptionsSchema = z.object({
   /** Display name for the MCP server */
   title: z.string().regex(MCP_SERVER_TITLE_PATTERN, MCP_SERVER_TITLE_ERROR).optional(),
   /** Description of the MCP server */
   description: z.string().optional(),
+  /** Optional support contact displayed to users of the MCP server */
+  support_contact: z
+    .object({
+      name: z.string().optional(),
+      email: z.union([z.literal(''), z.string().email()]).optional(),
+    })
+    .optional(),
   /**
    * Controls whether the MCP server is initialized during application startup.
    * - true (default): Server is initialized during app startup and included in app-level connections
@@ -282,6 +333,21 @@ const BaseOptionsSchema = z.object({
    */
   chatMenu: z.boolean().optional(),
   /**
+   * Optional filtering of the tools this server exposes to the model, used to
+   * reduce context-window consumption from large tool sets. `include` (allowlist)
+   * is applied first, then `exclude` (blocklist). Each entry is an exact tool
+   * name or a `{ regex: "..." }` pattern. Omitting this exposes all tools.
+   */
+  toolFilter: ToolFilterSchema.optional(),
+  /**
+   * When `true`, omits top-level `""` (empty-string) tool arguments whose keys
+   * are provably optional in the tool's input schema before invoking the server.
+   * Helps with models that pad unused optional fields with `""` when the server
+   * rejects empty values. Defaults to `false` (pass-through) to preserve servers
+   * where `""` is a meaningful optional value.
+   */
+  omitEmptyOptionalArgs: z.boolean().optional(),
+  /**
    * Controls server instruction behavior:
    * - undefined/not set: No instructions included (default)
    * - true: Use server-provided instructions
@@ -296,9 +362,10 @@ const BaseOptionsSchema = z.object({
   /**
    * When an OAuth server asks the user to sign in:
    * - `on_start` (default): when the conversation turn starts
-   * - `on_use`: when the agent first calls one of the server's tools, as long as every
-   *   tool the agent selected from it is deferred (`defer_loading`) and the server declares
-   *   an `oauthToolCatalog`
+   * - `on_use`: when the agent first needs the server. If every tool the agent selected from
+   *   it is deferred (`defer_loading`) and the server declares an `oauthToolCatalog`, that is
+   *   its first call to one of those tools. Otherwise the agent gets one tool that asks the
+   *   user to sign in, and the server's tools once they have
    */
   oauthPrompt: z.enum(['on_start', 'on_use']).optional(),
   /**
@@ -351,6 +418,17 @@ const BaseOptionsSchema = z.object({
       authorization_type: z.enum(['basic', 'bearer', 'custom']),
       /** Custom header name when authorization_type is 'custom' */
       custom_header: z.string().optional(),
+    })
+    .optional(),
+  /**
+   * Optional per-server policy for transferring embedded MCP binary resources
+   * (`resource.blob`) into file storage and the code execution environment.
+   * Requires `mcpSettings.fileTransfer.enabled: true` globally.
+   */
+  fileTransfer: z
+    .object({
+      enabled: z.boolean().optional(),
+      allowedMimeTypes: z.array(z.string().trim().min(1)).max(100).optional(),
     })
     .optional(),
   customUserVars: z
@@ -588,6 +666,9 @@ const omitServerManagedFields = <T extends z.ZodObject<z.ZodRawShape>>(schema: T
     oauthToolCatalog: true,
     customUserVars: true,
     oauth_headers: true,
+    toolFilter: true,
+    omitEmptyOptionalArgs: true,
+    fileTransfer: true,
   });
 
 const userManagedServerFields = <T extends z.ZodObject<z.ZodRawShape>>(schema: T) =>

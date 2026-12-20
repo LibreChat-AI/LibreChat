@@ -292,7 +292,7 @@ test.describe('marketplace mine filter', () => {
       const mineToggle = page.getByRole('button', { name: /My Agents/i });
       await mineToggle.click();
       await expect(page).toHaveURL(
-        /\/agents\/all\?q=E2E(?:%20|\+)Mine(?:%20|\+)Link(?:%20|\+)Mine&mine=1/,
+        /\/workspace\/marketplace\/all\?q=E2E(?:%20|\+)Mine(?:%20|\+)Link(?:%20|\+)Mine&mine=1/,
       );
       await expectMarketplaceAgent(page, mineName, true);
       await expect(page.getByRole('tab', { name: /All/i })).toHaveAttribute(

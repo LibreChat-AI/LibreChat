@@ -7,12 +7,12 @@ import type {
   TPromotedSteer,
   TAttachment,
   ChatTransport,
+  CodeApprovalMode,
   ChatTransportRequest,
   ChatTitleFrame,
   ChatFinalFrame,
   EventSubmission,
   ChatCreatedFrame,
-  ChatContentFrame,
   TTokenUsageEvent,
   TContextUsageEvent,
   TSteerUpdatedEvent,
@@ -62,6 +62,12 @@ export interface StreamStatusResponse {
    *  can rebuild a clock-local elapsed baseline free of cross-machine skew. */
   elapsedMs?: number;
   resumeState?: Agents.ResumeState;
+  /** The code approval mode the active run's next gated call is decided under, which the
+   *  conversation's stored mode does not say. Absent from an older server. */
+  codeApprovalMode?: CodeApprovalMode;
+  /** When this client asked, on its own clock. Set by the host as it sends the request: the
+   *  response can be older than something the reader did before it arrived. */
+  askedAt?: number;
   /** The run's temporary state as the server recorded it at admission, so a rebuilt
    *  submission keeps a hidden chat out of history and titling after a reload. */
   isTemporary?: boolean;
@@ -183,8 +189,14 @@ export interface ResumableCache {
   invalidateStreamStatus: (conversationId: string) => void;
   addActiveJob: (streamId: string) => void;
   removeActiveJob: (streamId: string) => void;
-  /** Reads the conversation's saved record; rejects with the HTTP failure, a 404 included. */
-  fetchConversation: (conversationId: string) => Promise<TConversation | undefined>;
+  /** Reads the saved record or rejects with the HTTP failure. A settled draft's pick binds
+   * before the read and is discarded only on a confirmed 404. */
+  fetchConversation: (
+    conversationId: string,
+    settledDraft?: TSubmission,
+  ) => Promise<TConversation | undefined>;
+  /** Reapplies the local field after the saved conversations are refreshed. */
+  refreshDraftApproval?: (conversationId: string) => void;
   setConversation: (conversationId: string, conversation: TConversation) => void;
   /** Places the conversation's snapshot into every conversation list. */
   upsertConversation: (conversation: TConversation) => void;
@@ -193,8 +205,9 @@ export interface ResumableCache {
   getConversation: (conversationId: string) => TConversation | undefined;
   /** Drops the conversation's own record and messages from the cache. */
   removeConversationQueries: (conversationId: string) => void;
-  /** Polls for the title the server generates for a new conversation. */
-  queueTitleGeneration: (conversationId: string) => void;
+  /** Waits for the title the server generates for a new conversation. `restored` marks one
+   *  re-attached after a reload, which waits only if the server still reports a title pending. */
+  queueTitleGeneration: (conversationId: string, options?: { restored?: boolean }) => void;
   /**
    * Gives a new chat its conversation record and messages under the id the server assigned,
    * before any stream event names it; returns the submission rewritten onto that id.
@@ -246,6 +259,11 @@ export interface ResumablePane {
     generationProtocolVersion?: GenerationProtocolVersion,
   ) => boolean;
   setPendingAction: (conversationId: string, action: Agents.PendingAction | null) => void;
+  recordCompaction?: (
+    conversationId: string,
+    generationCreatedAt: number,
+    phase: 'queued' | 'started',
+  ) => void;
   /** Drops the composer drafts the finished run consumed. */
   clearComposerDrafts: (
     conversationId: string | null | undefined,
@@ -265,6 +283,8 @@ export interface ResumablePane {
     earlyAbort: boolean;
     startedAsNewConvo: boolean;
   }) => { conversationId: string; startedAsNewConvo: boolean };
+  /** Reads whether the pane still owns this submission, before a navigation re-renders. */
+  ownsSubmission?: (submission: TSubmission) => boolean;
   /** Sets the pane's conversation, whatever response the pane adds. */
   setConversation?: (update: (current: TConversation | null) => TConversation | null) => void;
   /** Resets the pane to a fresh new chat. */
@@ -289,14 +309,17 @@ export interface ResumableEvents {
   stepHandler: (event: StepEvent, submission: EventSubmission) => void;
   finalHandler: (data: ChatFinalFrame, submission: EventSubmission) => void;
   createdHandler: (data: ChatCreatedFrame, submission: EventSubmission) => void;
-  attachmentHandler: (params: { data: TAttachment; submission: EventSubmission }) => void;
+  /** `replayed` marks an attachment the run sent before this connection, which may be held already. */
+  attachmentHandler: (params: {
+    data: TAttachment;
+    submission: EventSubmission;
+    replayed?: boolean;
+  }) => void;
   titleHandler: (data: ChatTitleFrame) => void;
-  contentHandler: (params: { data: ChatContentFrame; submission: EventSubmission }) => void;
   /** Legacy streams' cumulative text. */
   messageHandler: (text: string | undefined, submission: EventSubmission) => void;
   /** Marks programmatic tool calls a resume cannot rebuild as interrupted. */
   prunePtcTraces: () => void;
-  resetContentHandler: () => void;
   /** Replaces the step handler's copy of a message the run patched outside it. */
   syncStepMessage: (message: TMessage) => void;
   clearStepMaps: () => void;
@@ -311,7 +334,11 @@ export interface ResumableEvents {
     reason?: 'recovery_held',
   ) => void;
   /** Writes the failed turn's error card from the text (or raw error value) the server sent. */
-  showError: (text: string | boolean | { message?: string }, submission: TSubmission) => void;
+  showError: (
+    text: string | boolean | { message?: string },
+    submission: TSubmission,
+    conversation?: Partial<TConversation>,
+  ) => void;
 }
 
 /** The run's token usage: the live estimate while it streams and the totals it settles to. */

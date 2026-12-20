@@ -11,10 +11,14 @@ import type {
   AnyBulkWriteOperation,
   ClientSession,
   PipelineStage,
+  UpdateQuery,
+  QueryFilter,
   DeleteResult,
+  QueryOptions,
   Model,
 } from 'mongoose';
 import type { IAclEntry } from '~/types';
+import { normalizePrincipalId, principalClauses } from '~/utils/principal';
 import { tenantPartitionFilter } from '~/models/plugins/tenantIsolation';
 import { tenantSafeBulkWrite } from '~/utils/tenantBulkWrite';
 import { MAX_PERM_BITS } from '~/common/permissions';
@@ -35,11 +39,20 @@ function isDuplicateKeyError(error: unknown): boolean {
   return typeof error === 'object' && error != null && (error as { code?: unknown }).code === 11000;
 }
 
+/**
+ * Matches grants whose `expiredAt` is absent, null or still in the future, so an expired grant
+ * stops authorizing at once rather than at the TTL monitor's next sweep (up to a minute later).
+ * `$nor` leaves the callers' top-level `$or` over principals intact.
+ */
+function activeGrantFilter(): { $nor: Array<{ expiredAt: { $lte: Date } }> } {
+  return { $nor: [{ expiredAt: { $lte: new Date() } }] };
+}
+
 /** Names an entry after the grant it records, so two inserts of the same grant collide on `_id`. */
 function grantEntryId(
-  principalType: string,
+  principalType: PrincipalType,
   principalId: string | Types.ObjectId | null | undefined,
-  resourceType: string,
+  resourceType: ResourceType,
   resourceId: string | Types.ObjectId,
 ): Types.ObjectId {
   const grant = [resourceType, resourceId, principalType, principalId ?? ''].join(':');
@@ -147,41 +160,95 @@ export const OWNER_ACL_PERMISSION_BIT_SUPERSETS: readonly number[] =
  */
 const OBJECT_ID_HEX = /^[0-9a-fA-F]{24}$/;
 
+/** The display fields of a user or group joined onto an ACL entry; never its credentials. */
+export type JoinedPrincipal = {
+  _id: Types.ObjectId;
+  tenantId?: string;
+  name?: string;
+  username?: string;
+  email?: string;
+  avatar?: string;
+  role?: string;
+  description?: string;
+  source?: string;
+  idOnTheSource?: string;
+};
+
+/** One ACL entry of a resource with its role label and principal details, for the sharing UI. */
+export type ResourcePermissionEntry = {
+  principalType: string;
+  principalId?: Types.ObjectId | string;
+  permBits: number;
+  accessRoleId?: string;
+  userInfo?: JoinedPrincipal;
+  groupInfo?: JoinedPrincipal;
+};
+
+const JOINED_FIELDS: ReadonlyArray<keyof JoinedPrincipal> = [
+  '_id',
+  'tenantId',
+  'name',
+  'username',
+  'email',
+  'avatar',
+  'role',
+  'description',
+  'source',
+  'idOnTheSource',
+];
+
+/** Nested inclusion paths that keep only {@link JOINED_FIELDS} of a joined principal. */
+const JOINED_PROJECTION: Record<string, 1> = Object.fromEntries(
+  ['userInfo', 'groupInfo'].flatMap((joined) =>
+    JOINED_FIELDS.map((key) => [`${joined}.${key}`, 1 as const]),
+  ),
+);
+
+/** The schema's compound index that leads with the principal, then the resource type and id. */
+const PRINCIPAL_GRANT_INDEX = {
+  principalId: 1,
+  principalType: 1,
+  resourceType: 1,
+  resourceId: 1,
+  tenantId: 1,
+} as const;
+
 export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
   deleteSharedLinkAclEntries: (resourceIds: string[], keepUser?: string) => Promise<DeleteResult>;
   updateSharedLinkAclExpiration: (resourceId: string, expiredAt: Date | null) => Promise<void>;
   findEntriesByResource: (
-    resourceType: string,
+    resourceType: ResourceType,
     resourceId: string | Types.ObjectId,
     session?: ClientSession,
   ) => Promise<IAclEntry[]>;
   findEntriesByPrincipalsAndResource: (
-    principalsList: Array<{ principalType: string; principalId?: string | Types.ObjectId }>,
-    resourceType: string,
+    principalsList: Array<{ principalType: PrincipalType; principalId?: string | Types.ObjectId }>,
+    resourceType: ResourceType,
     resourceId: string | Types.ObjectId,
     session?: ClientSession,
     readPrimary?: boolean,
+    includeExpired?: boolean,
   ) => Promise<IAclEntry[]>;
   hasPermission: (
-    principalsList: Array<{ principalType: string; principalId?: string | Types.ObjectId }>,
-    resourceType: string,
+    principalsList: Array<{ principalType: PrincipalType; principalId?: string | Types.ObjectId }>,
+    resourceType: ResourceType,
     resourceId: string | Types.ObjectId,
     permissionBit: number,
   ) => Promise<boolean>;
   getEffectivePermissions: (
-    principalsList: Array<{ principalType: string; principalId?: string | Types.ObjectId }>,
-    resourceType: string,
+    principalsList: Array<{ principalType: PrincipalType; principalId?: string | Types.ObjectId }>,
+    resourceType: ResourceType,
     resourceId: string | Types.ObjectId,
   ) => Promise<number>;
   getEffectivePermissionsForResources: (
-    principalsList: Array<{ principalType: string; principalId?: string | Types.ObjectId }>,
-    resourceType: string,
+    principalsList: Array<{ principalType: PrincipalType; principalId?: string | Types.ObjectId }>,
+    resourceType: ResourceType,
     resourceIds: Array<string | Types.ObjectId>,
   ) => Promise<Map<string, number>>;
   grantPermission: (
-    principalType: string,
+    principalType: PrincipalType,
     principalId: string | Types.ObjectId | null,
-    resourceType: string,
+    resourceType: ResourceType,
     resourceId: string | Types.ObjectId,
     permBits: number,
     grantedBy?: string | Types.ObjectId,
@@ -191,9 +258,9 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
     uniqueEntry?: boolean,
   ) => Promise<IAclEntry | null>;
   modifyPermissionBits: (
-    principalType: string,
+    principalType: PrincipalType,
     principalId: string | Types.ObjectId | null,
-    resourceType: string,
+    resourceType: ResourceType,
     resourceId: string | Types.ObjectId,
     addBits?: number | null,
     removeBits?: number | null,
@@ -201,17 +268,24 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
     maxAttempts?: number,
   ) => Promise<IAclEntry | null>;
   findAccessibleResources: (
-    principalsList: Array<{ principalType: string; principalId?: string | Types.ObjectId }>,
-    resourceType: string,
+    principalsList: Array<{ principalType: PrincipalType; principalId?: string | Types.ObjectId }>,
+    resourceType: ResourceType,
     requiredPermBit: number,
     resourceIds?: Types.ObjectId[],
     readPrimary?: boolean,
+    limit?: number,
   ) => Promise<Types.ObjectId[]>;
   deleteAclEntriesForUser: (userId: string) => Promise<DeleteResult>;
   deleteAclEntries: (
     filter: Record<string, unknown>,
     options?: { session?: ClientSession },
   ) => Promise<DeleteResult>;
+  revokePermission: (params: {
+    principalType: PrincipalType;
+    principalId: string | Types.ObjectId;
+    resourceType: ResourceType;
+    resourceId: string | Types.ObjectId;
+  }) => Promise<number>;
   deletePrincipalAclEntries: (principal: {
     principalType: PrincipalType;
     principalId: string | Types.ObjectId;
@@ -231,19 +305,34 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
     options?: { session?: ClientSession },
   ) => Promise<import('mongodb').BulkWriteResult>;
   findPublicResourceIds: (
-    resourceType: string,
+    resourceType: ResourceType,
     requiredPermissions: number,
     resourceIds?: Types.ObjectId[],
     readPrimary?: boolean,
   ) => Promise<Types.ObjectId[]>;
+  /**
+   * Of these resources, the ids anyone besides `ownerId` holds an active grant on (another user,
+   * a group, a role or the public), in one read.
+   */
+  findSharedResourceIds: (
+    resourceType: ResourceType,
+    resourceIds: readonly string[],
+    ownerId: string,
+    /** Count only grants that carry all of these bits, such as `PermissionBits.EDIT`. */
+    requiredBits?: number,
+  ) => Promise<string[]>;
   aggregateAclEntries: (pipeline: PipelineStage[]) => Promise<unknown[]>;
+  findResourcePermissionEntries: (
+    resourceType: ResourceType,
+    resourceId: string | Types.ObjectId,
+  ) => Promise<ResourcePermissionEntry[]>;
   getFirstOwnerIdsByResource: (
-    resourceType: string,
+    resourceType: ResourceType,
     resourceIds: Array<string | Types.ObjectId>,
   ) => Promise<Map<string, string>>;
   getSoleOwnedResourceIds: (
     userObjectId: Types.ObjectId,
-    resourceTypes: string | string[],
+    resourceTypes: ResourceType | ResourceType[],
   ) => Promise<Types.ObjectId[]>;
 } {
   /**
@@ -253,7 +342,7 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
    * @returns Array of ACL entries
    */
   async function findEntriesByResource(
-    resourceType: string,
+    resourceType: ResourceType,
     resourceId: string | Types.ObjectId,
     session?: ClientSession,
   ): Promise<IAclEntry[]> {
@@ -270,25 +359,26 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
    * @param principalsList - List of principals, each containing { principalType, principalId }
    * @param resourceType - The type of resource
    * @param resourceId - The ID of the resource
+   * @param includeExpired - Also return entries past `expiredAt`. Only for mutation snapshots,
+   *   which must see every stored row they may overwrite or delete; never for authorization.
    * @returns Array of matching ACL entries
    */
   async function findEntriesByPrincipalsAndResource(
-    principalsList: Array<{ principalType: string; principalId?: string | Types.ObjectId }>,
-    resourceType: string,
+    principalsList: Array<{ principalType: PrincipalType; principalId?: string | Types.ObjectId }>,
+    resourceType: ResourceType,
     resourceId: string | Types.ObjectId,
     session?: ClientSession,
     readPrimary?: boolean,
+    includeExpired?: boolean,
   ): Promise<IAclEntry[]> {
     const AclEntry = mongoose.models.AclEntry as Model<IAclEntry>;
-    const principalsQuery = principalsList.map((p) => ({
-      principalType: p.principalType,
-      ...(p.principalType !== PrincipalType.PUBLIC && { principalId: p.principalId }),
-    }));
+    const principalsQuery = principalClauses(principalsList);
 
     const query = AclEntry.find({
       $or: principalsQuery,
       resourceType,
       resourceId,
+      ...(!includeExpired && activeGrantFilter()),
     });
     if (session) {
       query.session(session);
@@ -310,22 +400,20 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
    * @returns Whether any of the principals has the permission
    */
   async function hasPermission(
-    principalsList: Array<{ principalType: string; principalId?: string | Types.ObjectId }>,
-    resourceType: string,
+    principalsList: Array<{ principalType: PrincipalType; principalId?: string | Types.ObjectId }>,
+    resourceType: ResourceType,
     resourceId: string | Types.ObjectId,
     permissionBit: number,
   ): Promise<boolean> {
     const AclEntry = mongoose.models.AclEntry as Model<IAclEntry>;
-    const principalsQuery = principalsList.map((p) => ({
-      principalType: p.principalType,
-      ...(p.principalType !== PrincipalType.PUBLIC && { principalId: p.principalId }),
-    }));
+    const principalsQuery = principalClauses(principalsList);
 
     const entry = await AclEntry.findOne({
       $or: principalsQuery,
       resourceType,
       resourceId,
       permBits: { $in: permissionBitSupersets(permissionBit) },
+      ...activeGrantFilter(),
     })
       .select('_id')
       .lean();
@@ -341,8 +429,8 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
    * @returns {Promise<number>} Effective permission bitmask
    */
   async function getEffectivePermissions(
-    principalsList: Array<{ principalType: string; principalId?: string | Types.ObjectId }>,
-    resourceType: string,
+    principalsList: Array<{ principalType: PrincipalType; principalId?: string | Types.ObjectId }>,
+    resourceType: ResourceType,
     resourceId: string | Types.ObjectId,
   ): Promise<number> {
     const aclEntries = await findEntriesByPrincipalsAndResource(
@@ -378,8 +466,8 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
    * // permMap.get(id1.toString()) → 7 (VIEW|EDIT|DELETE)
    */
   async function getEffectivePermissionsForResources(
-    principalsList: Array<{ principalType: string; principalId?: string | Types.ObjectId }>,
-    resourceType: string,
+    principalsList: Array<{ principalType: PrincipalType; principalId?: string | Types.ObjectId }>,
+    resourceType: ResourceType,
     resourceIds: Array<string | Types.ObjectId>,
   ): Promise<Map<string, number>> {
     if (!Array.isArray(resourceIds) || resourceIds.length === 0) {
@@ -387,16 +475,14 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
     }
 
     const AclEntry = mongoose.models.AclEntry as Model<IAclEntry>;
-    const principalsQuery = principalsList.map((p) => ({
-      principalType: p.principalType,
-      ...(p.principalType !== PrincipalType.PUBLIC && { principalId: p.principalId }),
-    }));
+    const principalsQuery = principalClauses(principalsList);
 
     // Batch query for all resources at once
     const aclEntries = await AclEntry.find({
       $or: principalsQuery,
       resourceType,
       resourceId: { $in: resourceIds },
+      ...activeGrantFilter(),
     }).lean();
 
     // Compute effective permissions per resource
@@ -427,9 +513,9 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
    * @returns The created or updated ACL entry
    */
   async function grantPermission(
-    principalType: string,
+    principalType: PrincipalType,
     principalId: string | Types.ObjectId | null,
-    resourceType: string,
+    resourceType: ResourceType,
     resourceId: string | Types.ObjectId,
     permBits: number,
     grantedBy?: string | Types.ObjectId,
@@ -439,7 +525,7 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
     uniqueEntry?: boolean,
   ): Promise<IAclEntry | null> {
     const AclEntry = mongoose.models.AclEntry as Model<IAclEntry>;
-    const query: Record<string, unknown> = {
+    const query: QueryFilter<IAclEntry> = {
       principalType,
       resourceType,
       resourceId,
@@ -459,7 +545,7 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
       }
     }
 
-    const update = {
+    const update: UpdateQuery<IAclEntry> = {
       $set: {
         permBits,
         grantedAt: new Date(),
@@ -481,18 +567,18 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
 
     const options = {
       upsert: true,
-      new: true,
+      returnDocument: 'after',
       ...(session ? { session } : {}),
-    };
+    } satisfies QueryOptions;
 
     try {
-      return await AclEntry.findOneAndUpdate(query, update, options);
+      return await AclEntry.findOneAndUpdate<IAclEntry>(query, update, options).exec();
     } catch (error) {
       /** A duplicate key aborts a transaction, so only a standalone write can be replayed. */
       if (!uniqueEntry || session?.inTransaction() || !isDuplicateKeyError(error)) {
         throw error;
       }
-      return await AclEntry.findOneAndUpdate(query, update, options);
+      return await AclEntry.findOneAndUpdate<IAclEntry>(query, update, options).exec();
     }
   }
 
@@ -508,9 +594,9 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
    * @returns The updated ACL entry
    */
   async function modifyPermissionBits(
-    principalType: string,
+    principalType: PrincipalType,
     principalId: string | Types.ObjectId | null,
-    resourceType: string,
+    resourceType: ResourceType,
     resourceId: string | Types.ObjectId,
     addBits?: number | null,
     removeBits?: number | null,
@@ -518,7 +604,7 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
     maxAttempts?: number,
   ): Promise<IAclEntry | null> {
     const AclEntry = mongoose.models.AclEntry as Model<IAclEntry>;
-    const query: Record<string, unknown> = {
+    const query: QueryFilter<IAclEntry> = {
       principalType,
       resourceType,
       resourceId,
@@ -559,27 +645,150 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
    *   nothing rather than lifting the bound.
    * @param readPrimary - Read from the primary so a lagging secondary cannot
    *   pin pre-mutation IDs into a caller's cache.
+   * @param limit - Returns at most this many ids, newest resource first, without reading the rest.
    * @returns Array of resource IDs
    */
   async function findAccessibleResources(
-    principalsList: Array<{ principalType: string; principalId?: string | Types.ObjectId }>,
-    resourceType: string,
+    principalsList: Array<{ principalType: PrincipalType; principalId?: string | Types.ObjectId }>,
+    resourceType: ResourceType,
     requiredPermBit: number,
     resourceIds?: Types.ObjectId[],
     readPrimary = false,
+    limit?: number,
   ): Promise<Types.ObjectId[]> {
     const AclEntry = mongoose.models.AclEntry as Model<IAclEntry>;
-    const principalsQuery = principalsList.map((p) => ({
-      principalType: p.principalType,
-      ...(p.principalType !== PrincipalType.PUBLIC && { principalId: p.principalId }),
-    }));
-
-    const query = AclEntry.find({
+    const principalsQuery = principalClauses(principalsList);
+    const filter = {
       $or: principalsQuery,
       ...(resourceIds !== undefined && { resourceId: { $in: resourceIds } }),
       resourceType,
       permBits: { $in: permissionBitSupersets(requiredPermBit) },
-    });
+      ...activeGrantFilter(),
+    };
+
+    if (limit !== undefined) {
+      const cap = Math.max(0, limit);
+      const permSupersets = permissionBitSupersets(requiredPermBit);
+      /** No principal, zero cap, unrecognized bits, or empty candidate bound reaches nothing. */
+      if (
+        cap === 0 ||
+        principalsQuery.length === 0 ||
+        permSupersets.length === 0 ||
+        (resourceIds !== undefined && resourceIds.length === 0)
+      ) {
+        return [];
+      }
+      const now = new Date();
+      const base = {
+        resourceType,
+        permBits: { $in: permSupersets },
+        $nor: [{ expiredAt: { $lte: now } }],
+      };
+      const streams = principalsQuery.map((clause) => ({
+        clause,
+        /** A public clause has no principal id for the principal-first index to seek. */
+        useHint: clause.principalId !== undefined,
+        buffer: [] as Types.ObjectId[],
+        pos: 0,
+        lastId: undefined as Types.ObjectId | undefined,
+        exhausted: false,
+      }));
+
+      const refill = async (stream: (typeof streams)[number], batchSize: number): Promise<void> => {
+        if (stream.exhausted) {
+          return;
+        }
+        let bound: Types.ObjectId[] | undefined;
+        if (resourceIds !== undefined) {
+          bound = stream.lastId
+            ? resourceIds.filter((id) => id.toString() < stream.lastId!.toString())
+            : resourceIds;
+        }
+        if (bound !== undefined && bound.length === 0) {
+          stream.exhausted = true;
+          stream.buffer = [];
+          stream.pos = 0;
+          return;
+        }
+        const queryFilter: Record<string, unknown> = {
+          ...stream.clause,
+          ...base,
+        };
+        if (bound !== undefined) {
+          queryFilter.resourceId = { $in: bound };
+        } else if (stream.lastId !== undefined) {
+          queryFilter.resourceId = { $lt: stream.lastId };
+        }
+        const run = (hinted: boolean) => {
+          const query = AclEntry.find(queryFilter, { _id: 0, resourceId: 1 })
+            .sort({ resourceId: -1 })
+            .limit(batchSize);
+          if (hinted) {
+            query.hint(PRINCIPAL_GRANT_INDEX);
+          }
+          if (readPrimary) {
+            query.read('primary');
+          }
+          return query.lean<Array<{ resourceId: Types.ObjectId }>>();
+        };
+        /** A deployment whose compound index is not built yet falls back to the planner's choice. */
+        const rows = stream.useHint
+          ? await run(true).catch(() => {
+              stream.useHint = false;
+              return run(false);
+            })
+          : await run(false);
+        stream.buffer = rows.map((row) => row.resourceId);
+        stream.pos = 0;
+        if (rows.length < batchSize) {
+          stream.exhausted = true;
+        }
+        if (rows.length > 0) {
+          stream.lastId = rows[rows.length - 1].resourceId;
+        }
+      };
+
+      await Promise.all(streams.map((stream) => refill(stream, cap)));
+
+      const result: Types.ObjectId[] = [];
+      while (result.length < cap) {
+        const empty = streams.filter(
+          (stream) => !stream.exhausted && stream.pos >= stream.buffer.length,
+        );
+        if (empty.length > 0) {
+          const remaining = cap - result.length;
+          const chunk = Math.min(cap, Math.max(remaining * 2, 64));
+          await Promise.all(empty.map((stream) => refill(stream, chunk)));
+        }
+        let maxId: Types.ObjectId | undefined;
+        let maxHex = '';
+        for (const stream of streams) {
+          if (stream.pos < stream.buffer.length) {
+            const candidate = stream.buffer[stream.pos];
+            const hex = candidate.toString();
+            if (!maxId || hex > maxHex) {
+              maxId = candidate;
+              maxHex = hex;
+            }
+          }
+        }
+        if (!maxId) {
+          break;
+        }
+        result.push(maxId);
+        for (const stream of streams) {
+          while (
+            stream.pos < stream.buffer.length &&
+            stream.buffer[stream.pos].toString() === maxHex
+          ) {
+            stream.pos += 1;
+          }
+        }
+      }
+      return result;
+    }
+
+    const query = AclEntry.find(filter);
     if (readPrimary) {
       /** Cache builds must not capture a lagging secondary's pre-mutation state */
       query.read('primary');
@@ -602,6 +811,28 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
   ): Promise<DeleteResult> {
     const AclEntry = mongoose.models.AclEntry as Model<IAclEntry>;
     return AclEntry.deleteMany(filter, options || {});
+  }
+
+  /**
+   * Removes one principal's entries on one resource. The ids are normalized to the types the
+   * grant stores (ObjectId for users and groups), so a string id matches its row; the tenant
+   * partition applies like any other ACL query. Returns the number of entries removed.
+   */
+  async function revokePermission(params: {
+    principalType: PrincipalType;
+    principalId: string | Types.ObjectId;
+    resourceType: ResourceType;
+    resourceId: string | Types.ObjectId;
+  }): Promise<number> {
+    const AclEntry = mongoose.models.AclEntry as Model<IAclEntry>;
+    const { principalType, principalId, resourceType, resourceId } = params;
+    const result = await AclEntry.deleteMany({
+      principalType,
+      principalId: normalizePrincipalId(principalId, principalType),
+      resourceType,
+      resourceId: new Types.ObjectId(resourceId),
+    });
+    return result.deletedCount;
   }
 
   /**
@@ -829,7 +1060,7 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
    * @param readPrimary - Read from the primary; see {@link findAccessibleResources}
    */
   async function findPublicResourceIds(
-    resourceType: string,
+    resourceType: ResourceType,
     requiredPermissions: number,
     resourceIds?: Types.ObjectId[],
     readPrimary = false,
@@ -840,6 +1071,7 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
       ...(resourceIds !== undefined && { resourceId: { $in: resourceIds } }),
       resourceType,
       permBits: { $in: permissionBitSupersets(requiredPermissions) },
+      ...activeGrantFilter(),
     });
     if (readPrimary) {
       /** Cache builds must not capture a lagging secondary's pre-mutation state */
@@ -852,9 +1084,104 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
    * Runs an aggregation pipeline on the AclEntry collection.
    * @param pipeline - MongoDB aggregation pipeline stages
    */
+  async function findSharedResourceIds(
+    resourceType: ResourceType,
+    resourceIds: readonly string[],
+    ownerId: string,
+    requiredBits?: number,
+  ): Promise<string[]> {
+    const ids = resourceIds
+      .filter((id) => OBJECT_ID_HEX.test(id))
+      .map((id) => new Types.ObjectId(id));
+    if (ids.length === 0 || !OBJECT_ID_HEX.test(ownerId)) {
+      return [];
+    }
+    const AclEntry = mongoose.models.AclEntry as Model<IAclEntry>;
+    const shared = await AclEntry.distinct('resourceId', {
+      resourceType,
+      resourceId: { $in: ids },
+      $or: [
+        { principalType: { $ne: PrincipalType.USER } },
+        { principalId: { $ne: new Types.ObjectId(ownerId) } },
+      ],
+      ...(requiredBits != null && { permBits: { $in: permissionBitSupersets(requiredBits) } }),
+      ...activeGrantFilter(),
+    });
+    return shared.map((id) => String(id));
+  }
+
   async function aggregateAclEntries(pipeline: PipelineStage[]): Promise<unknown[]> {
     const AclEntry = mongoose.models.AclEntry as Model<IAclEntry>;
     return AclEntry.aggregate(pipeline);
+  }
+
+  /**
+   * Every ACL entry of a resource, joined with its access role label and the user or group it
+   * grants to, for the sharing UI. Expired entries are kept: the dialog shows what is stored,
+   * which a renewal of the share would reinstate.
+   *
+   * `$lookup` bypasses the tenant plugin, so the joined roles are filtered to the global
+   * defaults (no `tenantId`), which tenant grants normally reference, and the entry tenant's own
+   * copies. Filtered after the join because DocumentDB lacks the `let`/`pipeline` form. Joined
+   * users and groups are not tenant-filtered here; callers check them against the request.
+   */
+  async function findResourcePermissionEntries(
+    resourceType: ResourceType,
+    resourceId: string | Types.ObjectId,
+  ): Promise<ResourcePermissionEntry[]> {
+    const AclEntry = mongoose.models.AclEntry as Model<IAclEntry>;
+    const hex = String(resourceId);
+    const id = OBJECT_ID_HEX.test(hex) ? new Types.ObjectId(hex) : resourceId;
+    return AclEntry.aggregate<ResourcePermissionEntry>([
+      { $match: { resourceType, resourceId: id } },
+      { $lookup: { from: 'accessroles', localField: 'roleId', foreignField: '_id', as: 'role' } },
+      {
+        $addFields: {
+          role: {
+            $filter: {
+              input: '$role',
+              as: 'r',
+              cond: {
+                $or: [
+                  { $eq: [{ $ifNull: ['$$r.tenantId', null] }, null] },
+                  { $eq: ['$$r.tenantId', { $ifNull: ['$tenantId', null] }] },
+                ],
+              },
+            },
+          },
+        },
+      },
+      {
+        $lookup: { from: 'users', localField: 'principalId', foreignField: '_id', as: 'userInfo' },
+      },
+      {
+        $lookup: {
+          from: 'groups',
+          localField: 'principalId',
+          foreignField: '_id',
+          as: 'groupInfo',
+        },
+      },
+      {
+        $project: {
+          principalType: 1,
+          principalId: 1,
+          permBits: 1,
+          accessRoleId: { $arrayElemAt: ['$role.accessRoleId', 0] },
+          userInfo: { $arrayElemAt: ['$userInfo', 0] },
+          groupInfo: { $arrayElemAt: ['$groupInfo', 0] },
+        },
+      },
+      {
+        $project: {
+          principalType: 1,
+          principalId: 1,
+          permBits: 1,
+          accessRoleId: 1,
+          ...JOINED_PROJECTION,
+        },
+      },
+    ]);
   }
 
   /**
@@ -865,7 +1192,7 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
    * marketplace's author sort applies inside its own aggregation (`agent.ts`).
    */
   async function getFirstOwnerIdsByResource(
-    resourceType: string,
+    resourceType: ResourceType,
     resourceIds: Array<string | Types.ObjectId>,
   ): Promise<Map<string, string>> {
     /* `$match` inside an aggregation does no schema casting, so a caller that passes
@@ -913,7 +1240,7 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
    */
   async function getSoleOwnedResourceIds(
     userObjectId: Types.ObjectId,
-    resourceTypes: string | string[],
+    resourceTypes: ResourceType | ResourceType[],
   ): Promise<Types.ObjectId[]> {
     const AclEntry = mongoose.models.AclEntry as Model<IAclEntry>;
     const types = Array.isArray(resourceTypes) ? resourceTypes : [resourceTypes];
@@ -997,11 +1324,14 @@ export function createAclEntryMethods(mongoose: typeof import('mongoose')): {
     findAccessibleResources,
     deleteAclEntriesForUser,
     deleteAclEntries,
+    revokePermission,
     deletePrincipalAclEntries,
     replaceRoleBits,
     bulkWriteAclEntries,
     findPublicResourceIds,
+    findSharedResourceIds,
     aggregateAclEntries,
+    findResourcePermissionEntries,
     getFirstOwnerIdsByResource,
     getSoleOwnedResourceIds,
     moveAclEntriesToPrincipal,

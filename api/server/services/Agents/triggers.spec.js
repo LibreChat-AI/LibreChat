@@ -18,13 +18,23 @@ const mockQueuedTurnLifecycle = {
   cancel: jest.fn(),
 };
 
+const mockWatchContinue = jest.fn();
+
 jest.mock('@librechat/api', () => ({
+  createEphemeralRunAccess: jest.fn(() => ({ authorize: jest.fn(), bind: jest.fn() })),
   createCheckpointDeletionReclaimer: jest.fn((getJobs) => () => getJobs('owner', 'tenant')),
   createBackgroundToolDeadClaimRecovery: jest.fn(() => jest.fn()),
+  createSessionRunBudgetReader: jest.requireActual('@librechat/api').createSessionRunBudgetReader,
+  createSessionStartAuthorization:
+    jest.requireActual('@librechat/api').createSessionStartAuthorization,
+  isEnabled: jest.requireActual('@librechat/api').isEnabled,
   createAgentTriggerService: (...args) => mockCreateAgentTriggerService(...args),
+  createManualActivity: jest.fn(() => jest.fn()),
   createDeadLetters: (...args) => mockCreateDeadLetters(...args),
   createAgentContinuationResolver: jest.fn(() => jest.fn()),
   createAgentEventContinueResolver: jest.fn(() => jest.fn()),
+  createWatchContinueResolver: jest.fn(() => mockWatchContinue),
+  SUBSCRIPTION_SOURCE: 'subscription',
   createBackgroundToolCompletionWakeupResolver: (...args) =>
     mockCreateBackgroundToolCompletionWakeupResolver(...args),
   createSubagentCompletionWakeupResolver: jest.fn(() => jest.fn()),
@@ -35,6 +45,8 @@ jest.mock('@librechat/api', () => ({
   GenerationJobManager: mockGenerationJobManager,
 }));
 
+jest.mock('~/server/services/Config/app', () => ({ getAppConfig: jest.fn() }));
+
 jest.mock('~/models', () => ({
   isAgentTriggerPrincipalActive: jest.fn(),
 }));
@@ -44,6 +56,22 @@ jest.mock('../ChannelAuthority', () => {
 });
 
 describe('agent trigger service composition', () => {
+  it("continues a subscription's watched conversation through the watch resolver", () => {
+    require('./triggers');
+    const {
+      createAgentContinuationResolver,
+      createWatchContinueResolver,
+    } = require('@librechat/api');
+    expect(createWatchContinueResolver).toHaveBeenCalledWith(
+      expect.objectContaining({
+        watches: expect.any(Object),
+        subscriptions: expect.objectContaining({ get: expect.any(Function) }),
+      }),
+    );
+    const { sources } = createAgentContinuationResolver.mock.calls.at(-1)[0];
+    expect(sources.get('subscription')).toBe(mockWatchContinue);
+  });
+
   beforeEach(() => {
     jest.resetModules();
     jest.clearAllMocks();
@@ -89,7 +117,7 @@ describe('agent trigger service composition', () => {
     );
   });
 
-  it('installs Responses dispatch without obsolete channel chat-source authorization', () => {
+  it('installs Responses dispatch and leaves unrelated sources outside session-start authorization', async () => {
     const composition = require('./triggers');
     expect(composition.isAgentTriggerServiceReady).toBe(
       mockCreateAgentTriggerService.mock.results[0].value.isReady,
@@ -98,7 +126,14 @@ describe('agent trigger service composition', () => {
     expect(dependencies.sourceDispatchers).toBe(
       require('../Responses').backgroundResponseSourceDispatchers,
     );
-    expect(dependencies.authorizeSource).toBeUndefined();
+    expect(dependencies.authorizeSource).toEqual(expect.any(Function));
+    await expect(
+      dependencies.authorizeSource({
+        event: { source: { type: 'internal', id: 'agent-queued-turn' } },
+      }),
+    ).resolves.toBeUndefined();
+    const { getAppConfig } = require('~/server/services/Config/app');
+    expect(getAppConfig).not.toHaveBeenCalled();
   });
 
   it('advertises detached completion capability for every compatible generation store', () => {
@@ -143,6 +178,20 @@ describe('agent trigger service composition', () => {
       maxIdleIntervalMs: 60_000,
       idleCeilingMs: 900_000,
     });
+  });
+
+  it('binds the MCP lookup it is initialized with to the model-only run check', async () => {
+    const { initializeAgentTriggerService } = require('./triggers');
+    const { createEphemeralRunAccess, createAgentQueuedTurnLifecycle } = require('@librechat/api');
+    const handle = createEphemeralRunAccess.mock.results[0].value;
+    expect(createAgentQueuedTurnLifecycle.mock.calls[0][0].authorizeEphemeralRun).toBe(
+      handle.authorize,
+    );
+
+    const getAccessibleMCPServers = jest.fn();
+    await initializeAgentTriggerService({ address: 'local', getAccessibleMCPServers });
+
+    expect(handle.bind).toHaveBeenCalledWith(getAccessibleMCPServers);
   });
 
   it('injects the configured background completion batch size', async () => {

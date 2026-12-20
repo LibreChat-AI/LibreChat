@@ -1,19 +1,18 @@
 import type { RunGrantIdentity } from 'librechat-data-provider';
 import type { SubjectAdapter, SubjectInput } from './subject';
 import { isOwnedAbortError } from '~/utils/errors';
+import { isTriggered } from '~/agents/chat/origin';
 import { RunGrantPolicyError } from './policy';
+import { actingPrincipal } from './principal';
 
 /**
  * The turn that reports work a run sent to the background: a request the trigger host makes
  * for a task's wake-up, which names no trigger and no delivery of its own. Only the signed
  * host may project a task's captured origin into completion admission.
  */
-export function isCompletionTurn(req: {
-  _isAgentTrigger?: boolean;
-  body?: Record<string, unknown>;
-}): boolean {
+export function isCompletionTurn(req: { body?: Record<string, unknown> }): boolean {
   return (
-    req._isAgentTrigger === true &&
+    isTriggered(req) &&
     typeof req.body?.conversationId === 'string' &&
     req.body.agentTrigger == null &&
     req.body.agentEventDelivery == null
@@ -64,16 +63,23 @@ async function put<Identity extends RunGrantIdentity, Input extends SubjectInput
   input.signal?.throwIfAborted();
   const found = await adapter.resolve(input);
   if (!found) return;
-  const without = await adapter.restore?.(input, found);
+  const without = found.without ?? (await adapter.restore?.(input, found));
+  // Taken from the request, not from what the subject resolved: the grant then checks the
+  // identity the subject named against the user the server authenticated.
+  const principal = actingPrincipal(input.req.user);
   const placed = await adapter.execution.attach(
     found.context,
     found.identity,
     found.stage,
     found.require === 'grant',
-    { ...found.options, ...(without && { without }) },
+    { ...found.options, ...(principal && { principal }), ...(without && { without }) },
   );
   if (!placed && found.require === 'run')
     throw new RunGrantPolicyError('binding_mismatch', '', found.agentId);
+  if (placed && found.admit) {
+    input.signal?.throwIfAborted();
+    await found.admit();
+  }
   if (placed && adapter.retain) {
     input.signal?.throwIfAborted();
     await adapter.retain(found.identity, input);

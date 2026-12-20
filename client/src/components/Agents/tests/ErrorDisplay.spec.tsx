@@ -437,14 +437,6 @@ describe('ErrorDisplay', () => {
 
       expect(mockLocalize).toHaveBeenCalledWith('com_agents_error_category_title');
     });
-
-    it('shows generic error title when no context', () => {
-      const error = { message: 'Some error' };
-
-      render(<ErrorDisplay error={error} />);
-
-      expect(mockLocalize).toHaveBeenCalledWith('com_agents_error_title');
-    });
   });
 
   describe('Fallback error handling', () => {

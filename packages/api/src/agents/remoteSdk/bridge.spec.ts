@@ -627,18 +627,20 @@ describe('remote SDK runtime bridge', () => {
   });
   it('cancels an active remote graph when the host aborts', async () => {
     let signal: AbortSignal | undefined;
+    let aborted!: Promise<void>;
     let started!: () => void;
     const ready = new Promise<void>((resolve) => {
       started = resolve;
     });
     const runtime = await fixture(async (input) => {
       signal = input.signal;
+      aborted = new Promise<void>((resolve) =>
+        input.signal.addEventListener('abort', () => resolve(), { once: true }),
+      );
       const run = await factory(input);
       run.processStream = async () => {
         started();
-        await new Promise<void>((resolve) =>
-          input.signal.addEventListener('abort', () => resolve(), { once: true }),
-        );
+        await aborted;
         return [];
       };
       return run;
@@ -658,7 +660,8 @@ describe('remote SDK runtime bridge', () => {
       await ready;
       controller.abort();
       expect(await rejected).toMatchObject({ name: 'AbortError' });
-      await new Promise((resolve) => setTimeout(resolve, 20));
+      // The host rejects once its close is sent; the worker aborts when its own end sees it.
+      await aborted;
       expect(signal?.aborted).toBe(true);
     } finally {
       await runtime.close();

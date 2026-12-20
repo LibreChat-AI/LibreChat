@@ -137,7 +137,12 @@ const createSocialUser = async ({
     findBalanceByUser,
     finishNewUser: (user, appConfig) => finishNewSocialUser(user._id, avatarUrl, appConfig),
     refreshExistingUser: (user, accountConfig) =>
-      handleExistingUser(user, avatarUrl, accountConfig, email),
+      handleExistingUser(
+        user,
+        avatarUrl,
+        accountConfig,
+        emailVerified === true ? email : undefined,
+      ),
   });
 
 module.exports = {

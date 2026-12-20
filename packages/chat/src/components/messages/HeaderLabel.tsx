@@ -1,4 +1,11 @@
 import { cn, useLocalize } from '@librechat/client';
+import {
+  getModelLabel,
+  getEndpointField,
+  isAgentsEndpoint,
+  isRetiredEndpoint,
+} from 'librechat-data-provider';
+import type { TEndpointsConfig } from 'librechat-data-provider';
 import type { ReactElement } from 'react';
 import { isDocumentId } from '../../core/documents';
 
@@ -31,6 +38,22 @@ export function getHeaderHoverLabel(
     return undefined;
   }
   return getHeaderModelName(...candidates);
+}
+
+/** Resolves the header hover label, substituting a configured custom endpoint
+ *  model label when available and falling back to the raw model id. */
+export function resolveHeaderHoverLabel(
+  endpointsConfig: TEndpointsConfig | null | undefined,
+  endpoint: string | null | undefined,
+  hasConfiguredSender: boolean | undefined,
+  ...candidates: Array<string | null | undefined>
+): string | undefined {
+  const model = getHeaderHoverLabel(hasConfiguredSender, ...candidates);
+  if (!model || !endpoint || isAgentsEndpoint(endpoint) || isRetiredEndpoint(endpoint)) {
+    return model;
+  }
+  const modelLabels = getEndpointField(endpointsConfig, endpoint, 'modelLabels');
+  return getModelLabel(modelLabels, model) ?? model;
 }
 
 /** Both names occupy one grid cell so the slot is sized by the longer of the

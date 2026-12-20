@@ -523,19 +523,23 @@ export async function completeProgressiveRowMounts(): Promise<void> {
 /**
  * Mounts the remaining rows of every thread still mounting before it returns, and says whether
  * there were any. For an action that reads the thread from the document and has to answer
- * inside the event that asked: a keyboard shortcut reports whether it did anything, and a copy
- * made after the key press is one the browser may refuse.
+ * inside the event that asked. `beforeMount` runs only when rows will be mounted, for actions
+ * that need to use the current browser activation before a long commit.
  *
  * The rest of the thread lands in one commit, which is what mounting in steps exists to avoid,
  * so call it once the rows already in have been found not to hold the answer. `'later'` keeps
  * to the threads with rows still to come after the ones already in, for an action that wants
  * the latest of something: there the rows already in cannot be trusted to hold it.
  */
-export function finishProgressiveRowMounts(which: 'all' | 'later' = 'all'): boolean {
+export function finishProgressiveRowMounts(
+  which: 'all' | 'later' = 'all',
+  beforeMount?: () => void,
+): boolean {
   const threads = [...mounting].filter((thread) => which === 'all' || thread.later());
   if (threads.length === 0) {
     return false;
   }
+  beforeMount?.();
   flushSync(() => {
     for (const thread of threads) {
       thread.finish();

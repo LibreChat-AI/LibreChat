@@ -16,8 +16,7 @@
  *
  * The per-file checks see the exact staged content of a commit, because the
  * pre-commit hook runs them through lint-staged. The tree-wide gates read the
- * working tree, the same as running them by hand — reading the index instead
- * would mean materializing a second checkout with its own installs and builds.
+ * working tree only when it matches the index. CI runs the deferred gates.
  *
  * Runs on Node 24+ via native type-stripping (`.mts` keeps ESM semantics under
  * the CommonJS repo root):
@@ -33,17 +32,17 @@
  *   Explicit files:
  *     node scripts/static-checks.mts packages/api/src/index.ts
  *
- * Flags: --staged, --full, --fast, --only <ids>, --skip <ids>, --verbose,
- * --list. Check ids: eslint, prettier, imports, eslint-config, json,
+ * Flags: --staged, --full, --fast, --only <ids>, --skip <ids>, --concurrency <n>,
+ * --serial, --verbose, --list. Check ids: eslint, prettier, imports, eslint-config, json,
  * suppressions, css-colors, casing, circular-deps, typecheck, config-tests, i18n, depcheck.
  */
 
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
-import { spawnSync } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { readFile, readdir } from 'node:fs/promises';
 import { join, relative, resolve, dirname } from 'node:path';
-import { tmpdir } from 'node:os';
+import { availableParallelism, tmpdir } from 'node:os';
 import {
   existsSync,
   mkdirSync,
@@ -58,11 +57,18 @@ import {
 
 import type { Dirent } from 'node:fs';
 import type { LintReport, SuppressionsFile } from './diagnostics.mts';
+import { crashMessage, findCrash, resolveTypecheck } from './typecheck.mts';
 import { isTranslationReferenced, referenceIn } from './i18n.mts';
 import { introducedViolations, isDesignRule } from './diagnostics.mts';
 import { findCasingCollisions, trackedPaths } from './casing.mts';
-import { resolveTypecheck } from './typecheck.mts';
 import { importedPackages } from './imports.mts';
+import type { BuildResult } from './static-checks-pool.mts';
+import {
+  ConcurrencyLimiter,
+  parseConcurrency,
+  runOrderedPool,
+  runPlannedBuilds,
+} from './static-checks-pool.mts';
 
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -144,6 +150,7 @@ const FILTERS = {
   ],
   i18n: [
     'scripts/i18n*.mts',
+    'scripts/*locize*',
     'scripts/static-checks.mts',
     'api/**',
     'client/src/**',
@@ -327,6 +334,7 @@ interface CheckOutcome {
 }
 
 interface CheckContext {
+  staged: boolean;
   files: string[];
   sourceFiles: string[];
   groups: Record<FilterName, boolean>;
@@ -375,6 +383,8 @@ const KNOWN_FLAGS = new Set([
   '--commit',
   '--only',
   '--skip',
+  '--concurrency',
+  '--serial',
   '--staged',
   '--full',
   '--fast',
@@ -382,11 +392,14 @@ const KNOWN_FLAGS = new Set([
   '--verbose',
 ]);
 
+const OPTION_VALUE_INDICES = new Set<number>();
+
 function readOption(name: string): string | undefined {
   const index = argv.indexOf(name);
   if (index === -1) return undefined;
   const value = argv[index + 1];
   if (!value || value.startsWith('--')) fail(`${name} requires a value`);
+  OPTION_VALUE_INDICES.add(index + 1);
   return value;
 }
 
@@ -395,29 +408,43 @@ const VALUED_OPTIONS = {
   commit: readOption('--commit'),
   only: readOption('--only'),
   skip: readOption('--skip'),
+  concurrency: readOption('--concurrency'),
 };
+
+const DEFAULT_CONCURRENCY = Math.min(4, Math.max(1, availableParallelism()));
+const PARSED_CONCURRENCY = parseConcurrency({
+  flagValue: VALUED_OPTIONS.concurrency,
+  envValue: process.env.STATIC_CHECKS_CONCURRENCY,
+  serial: argv.includes('--serial'),
+  defaultConcurrency: DEFAULT_CONCURRENCY,
+});
+if (PARSED_CONCURRENCY.error) fail(PARSED_CONCURRENCY.error);
 
 const OPTIONS = {
   against: VALUED_OPTIONS.against,
   commit: VALUED_OPTIONS.commit,
   only: parseList(VALUED_OPTIONS.only),
   skip: parseList(VALUED_OPTIONS.skip),
+  concurrency: PARSED_CONCURRENCY.concurrency as number,
   list: argv.includes('--list'),
   verbose: argv.includes('--verbose'),
   full:
     argv.includes('--full') || (process.env.STATIC_CHECKS_FULL === '1' && !argv.includes('--fast')),
 };
 
-const OPTION_VALUES = new Set(
-  Object.values(VALUED_OPTIONS).filter((value): value is string => value !== undefined),
+const UNKNOWN_FLAGS = argv.filter(
+  (arg, index) => !OPTION_VALUE_INDICES.has(index) && arg.startsWith('-') && !KNOWN_FLAGS.has(arg),
 );
-
-const UNKNOWN_FLAGS = argv.filter((arg) => arg.startsWith('-') && !KNOWN_FLAGS.has(arg));
 if (UNKNOWN_FLAGS.length > 0) {
   fail(`unknown option(s): ${UNKNOWN_FLAGS.join(', ')}`);
 }
 
-const FILE_ARGS = argv.filter((arg) => !arg.startsWith('-') && !OPTION_VALUES.has(arg));
+const FILE_ARGS = argv.filter(
+  (arg, index) => !OPTION_VALUE_INDICES.has(index) && !arg.startsWith('-'),
+);
+
+const SUBPROCESS_LIMITER = new ConcurrencyLimiter(OPTIONS.concurrency);
+const MAX_OUTPUT_BYTES = 64 * 1024 * 1024;
 
 /** Runs a command, capturing output so only failures have to be printed. */
 function runCommand(executable: Executable, args: string[], cwd = ROOT): CommandResult {
@@ -459,12 +486,74 @@ function batchFiles(files: string[]): string[][] {
   return batches;
 }
 
-function runOnFiles(executable: Executable, args: string[], files: string[]): CommandResult {
+/** Runs a command asynchronously under the shared concurrency cap so checks overlap without oversubscribing. */
+function runCommandAsync(
+  executable: Executable,
+  args: string[],
+  cwd = ROOT,
+): Promise<CommandResult> {
+  return SUBPROCESS_LIMITER.run(
+    () =>
+      new Promise<CommandResult>((resolveResult) => {
+        const child = spawn(executable.command, [...executable.args, ...args], {
+          cwd,
+          shell: executable.shell === true,
+          stdio: ['ignore', 'pipe', 'pipe'],
+        });
+        let stdout = '';
+        let stderr = '';
+        let outputBytes = 0;
+        let overflowed = false;
+        let settled = false;
+
+        const finish = (status: number, extraStderr = ''): void => {
+          if (settled) return;
+          settled = true;
+          const finalStderr = extraStderr ? `${stderr}${extraStderr}` : stderr;
+          resolveResult({
+            status,
+            stdout,
+            stderr: finalStderr,
+            output: `${stdout}${finalStderr}`,
+          });
+        };
+
+        const appendChunk = (target: 'stdout' | 'stderr', chunk: string): void => {
+          if (overflowed) return;
+          outputBytes += Buffer.byteLength(chunk, 'utf8');
+          if (outputBytes > MAX_OUTPUT_BYTES) {
+            overflowed = true;
+            child.kill();
+            finish(1, 'static-checks: command output exceeded 64 MiB limit\n');
+            return;
+          }
+          if (target === 'stdout') stdout += chunk;
+          else stderr += chunk;
+        };
+
+        child.stdout?.setEncoding('utf8');
+        child.stderr?.setEncoding('utf8');
+        child.stdout?.on('data', (chunk: string) => appendChunk('stdout', chunk));
+        child.stderr?.on('data', (chunk: string) => appendChunk('stderr', chunk));
+        child.on('error', (error: Error) => finish(1, `${error.message}\n`));
+        child.on('close', (code) => finish(code ?? 1));
+      }),
+  );
+}
+
+async function runOnFilesAsync(
+  executable: Executable,
+  args: string[],
+  files: string[],
+): Promise<CommandResult> {
+  const batches = batchFiles(files);
+  const results = await Promise.all(
+    batches.map((batch) => runCommandAsync(executable, [...args, ...batch])),
+  );
   let status = 0;
   let stdout = '';
   let stderr = '';
-  for (const batch of batchFiles(files)) {
-    const result = runCommand(executable, [...args, ...batch]);
+  for (const result of results) {
     if (status === 0) status = result.status;
     stdout += result.stdout;
     stderr += result.stderr;
@@ -707,13 +796,13 @@ async function collectFiles(dirs: string[], extensions: string[]): Promise<strin
 
 // --------------------------------------------------------------- per-file checks
 
-function lintChangedFiles(context: CheckContext): CheckOutcome {
+async function lintChangedFiles(context: CheckContext): Promise<CheckOutcome> {
   if (context.sourceFiles.length === 0) {
     return { ok: true, skipped: 'no changed JS/TS files' };
   }
   const eslint = resolveBin('eslint');
   if (!eslint) return missingBin('eslint');
-  const built = buildClientPackage();
+  const built = await buildClientPackage();
   if (built) return built;
 
   // --no-warn-ignored: changed files under config-ignored paths
@@ -724,7 +813,7 @@ function lintChangedFiles(context: CheckContext): CheckOutcome {
   // very diff that fixed it. `npm run lint:design:prune` tightens the counts. The
   // CI step passes the same flag; a local run that failed here would be a lie about
   // what the pull request will do.
-  const result = runOnFiles(
+  const result = await runOnFilesAsync(
     eslint,
     [
       '--no-error-on-unmatched-pattern',
@@ -744,14 +833,14 @@ function lintChangedFiles(context: CheckContext): CheckOutcome {
   };
 }
 
-function checkFormatting(context: CheckContext): CheckOutcome {
+async function checkFormatting(context: CheckContext): Promise<CheckOutcome> {
   if (context.sourceFiles.length === 0) {
     return { ok: true, skipped: 'no changed JS/TS files' };
   }
   const prettier = resolveBin('prettier');
   if (!prettier) return missingBin('prettier');
 
-  const result = runOnFiles(
+  const result = await runOnFilesAsync(
     prettier,
     ['--check', '--no-error-on-unmatched-pattern', '--'],
     context.sourceFiles,
@@ -763,7 +852,7 @@ function checkFormatting(context: CheckContext): CheckOutcome {
   };
 }
 
-function checkImportOrder(context: CheckContext): CheckOutcome {
+async function checkImportOrder(context: CheckContext): Promise<CheckOutcome> {
   if (context.sourceFiles.length === 0) {
     return { ok: true, skipped: 'no changed JS/TS files' };
   }
@@ -771,7 +860,7 @@ function checkImportOrder(context: CheckContext): CheckOutcome {
     command: process.execPath,
     args: [resolve(ROOT, 'scripts/sort-imports.mts'), '--check'],
   };
-  const result = runOnFiles(sortImports, [], context.sourceFiles);
+  const result = await runOnFilesAsync(sortImports, [], context.sourceFiles);
   return {
     ok: result.status === 0,
     output: result.output,
@@ -789,21 +878,23 @@ function checkImportOrder(context: CheckContext): CheckOutcome {
  * sources. CI additionally runs a full-tree regression sweep, which is too
  * slow to be worth repeating locally.
  */
-function validateEslintConfig(): CheckOutcome {
+async function validateEslintConfig(): Promise<CheckOutcome> {
   const eslint = resolveBin('eslint');
   if (!eslint) return missingBin('eslint');
-  const result = runCommand(eslint, ['--config', 'eslint.config.mjs', ...CONFIG_SMOKE_FILES]);
-  const ruleTests = runCommand(
-    {
-      command: process.execPath,
-      args: [
-        '--test',
-        resolve(ROOT, 'scripts/eslint/design.test.mjs'),
-        resolve(ROOT, 'scripts/eslint/chat.test.mjs'),
-      ],
-    },
-    [],
-  );
+  const [result, ruleTests] = await Promise.all([
+    runCommandAsync(eslint, ['--config', 'eslint.config.mjs', ...CONFIG_SMOKE_FILES]),
+    runCommandAsync(
+      {
+        command: process.execPath,
+        args: [
+          '--test',
+          resolve(ROOT, 'scripts/eslint/design.test.mjs'),
+          resolve(ROOT, 'scripts/eslint/chat.test.mjs'),
+        ],
+      },
+      [],
+    ),
+  ]);
   return {
     ok: result.status === 0 && ruleTests.status === 0,
     output: [result.output, ruleTests.status === 0 ? '' : ruleTests.output]
@@ -812,13 +903,20 @@ function validateEslintConfig(): CheckOutcome {
   };
 }
 
-async function validatePackageJson(): Promise<CheckOutcome> {
+async function validatePackageJson(context: CheckContext): Promise<CheckOutcome> {
   const invalid: string[] = [];
-  for (const file of PACKAGE_JSON_FILES) {
+  const manifests = context.staged
+    ? captureStdout(GIT, ['ls-files', '-z', '--', ...PACKAGE_JSON_FILES])
+        .split('\0')
+        .filter(Boolean)
+    : PACKAGE_JSON_FILES;
+  for (const file of manifests) {
     const path = resolve(ROOT, file);
-    if (!existsSync(path)) continue;
+    if (!context.staged && !existsSync(path)) continue;
     try {
-      JSON.parse(await readFile(path, 'utf8'));
+      JSON.parse(
+        context.staged ? captureStdout(GIT, ['show', `:${file}`]) : await readFile(path, 'utf8'),
+      );
     } catch (error) {
       invalid.push(`${file}: ${(error as Error).message}`);
     }
@@ -867,7 +965,7 @@ async function validateSuppressions(context: CheckContext): Promise<CheckOutcome
   const problems: string[] = [];
   /** The swap comparison is specified on its own: a regression in it lets a
    *  violation through, which reads here as a pass. */
-  const comparison = runCommand(
+  const comparison = await runCommandAsync(
     { command: process.execPath, args: ['--test', resolve(ROOT, 'scripts/diagnostics.test.mts')] },
     [],
   );
@@ -891,7 +989,7 @@ async function validateSuppressions(context: CheckContext): Promise<CheckOutcome
    *  inside the capacity scan: the directive check lints first, and without the
    *  metadata it reports strictly fewer design diagnostics — so a comment
    *  silencing a `no-restyle` violation would be invisible in both of its runs. */
-  const built = buildClientPackage();
+  const built = await buildClientPackage();
   if (built) return built;
 
   problems.push(...workflowSelectsWhatItFilters());
@@ -1022,56 +1120,67 @@ async function inlineDirectives(context: CheckContext): Promise<string[]> {
    *  `suppressedMessages`, so the configured run counts only what the baseline
    *  silenced; everything an inline comment took out of play is then exactly the
    *  difference against the run that ignores inline configuration. */
-  const count = (
+  const count = async (
     chunk: string[],
     extra: string[],
     baselineOnly: boolean,
-  ): Map<string, number> | string => {
+  ): Promise<Map<string, number> | string> => {
     const directory = mkdtempSync(join(tmpdir(), 'librechat-directives-'));
     const reportPath = join(directory, 'report.json');
-    const result = runCommand(eslint, [
-      '--no-error-on-unmatched-pattern',
-      '--config',
-      'eslint.config.mjs',
-      '--no-warn-ignored',
-      '--pass-on-unpruned-suppressions',
-      ...extra,
-      '--format',
-      'json',
-      '-o',
-      reportPath,
-      '--',
-      ...chunk,
-    ]);
-    if (result.status > 1 || !existsSync(reportPath)) {
-      rmSync(directory, { force: true, recursive: true });
-      return `the design sources could not be linted for inline directives (exit ${result.status})`;
-    }
-    const report = JSON.parse(readFileSync(reportPath, 'utf8')) as LintReport[];
-    rmSync(directory, { force: true, recursive: true });
-    const counts = new Map<string, number>();
-    for (const file of report) {
-      const relative = reportedPath(file.filePath);
-      const suppressed = (file.suppressedMessages ?? []).filter((message) =>
-        baselineOnly
-          ? message.suppressions?.every((suppression) => suppression.kind === 'file')
-          : true,
-      );
-      for (const message of [...file.messages, ...suppressed]) {
-        if (!isDesignRule(message.ruleId)) continue;
-        const key = `${relative}\u0000${message.ruleId}`;
-        counts.set(key, (counts.get(key) ?? 0) + 1);
+    try {
+      const result = await runCommandAsync(eslint, [
+        '--no-error-on-unmatched-pattern',
+        '--config',
+        'eslint.config.mjs',
+        '--no-warn-ignored',
+        '--pass-on-unpruned-suppressions',
+        ...extra,
+        '--format',
+        'json',
+        '-o',
+        reportPath,
+        '--',
+        ...chunk,
+      ]);
+      if (result.status > 1 || !existsSync(reportPath)) {
+        return `the design sources could not be linted for inline directives (exit ${result.status})`;
       }
+      const report = JSON.parse(readFileSync(reportPath, 'utf8')) as LintReport[];
+      const counts = new Map<string, number>();
+      for (const file of report) {
+        const relative = reportedPath(file.filePath);
+        const suppressed = (file.suppressedMessages ?? []).filter((message) =>
+          baselineOnly
+            ? message.suppressions?.every((suppression) => suppression.kind === 'file')
+            : true,
+        );
+        for (const message of [...file.messages, ...suppressed]) {
+          if (!isDesignRule(message.ruleId)) continue;
+          const key = `${relative}\u0000${message.ruleId}`;
+          counts.set(key, (counts.get(key) ?? 0) + 1);
+        }
+      }
+      return counts;
+    } finally {
+      rmSync(directory, { force: true, recursive: true });
     }
-    return counts;
   };
 
-  const problems = new Set(await directiveComments(files));
+  const chunks: string[][] = [];
   for (let index = 0; index < files.length; index += SUPPRESSION_LINT_CHUNK) {
-    const chunk = files.slice(index, index + SUPPRESSION_LINT_CHUNK);
-    const configured = count(chunk, [], true);
+    chunks.push(files.slice(index, index + SUPPRESSION_LINT_CHUNK));
+  }
+  const [commentProblems, chunkPairs] = await Promise.all([
+    directiveComments(files),
+    Promise.all(
+      chunks.map((chunk) =>
+        Promise.all([count(chunk, [], true), count(chunk, ['--no-inline-config'], false)]),
+      ),
+    ),
+  ]);
+  const problems = new Set(commentProblems);
+  for (const [configured, ignored] of chunkPairs) {
     if (typeof configured === 'string') return [configured];
-    const ignored = count(chunk, ['--no-inline-config'], false);
     if (typeof ignored === 'string') return [ignored];
     for (const [key, total] of ignored) {
       if (total <= (configured.get(key) ?? 0)) continue;
@@ -1311,42 +1420,51 @@ async function unusedCapacity(target: string, context: CheckContext): Promise<st
 
   const eslint = resolveBin('eslint');
   if (!eslint) return [`${target}: ESLint is not installed, so recorded counts cannot be checked`];
-  const built = buildClientPackage();
+  const built = await buildClientPackage();
   if (built) return [`${target}: ${built.output ?? 'the component library did not build'}`];
 
   /** Chunked by hand, each chunk's report read from its own file: concatenated
    *  JSON arrays cannot be rejoined safely — a rule message may contain `][` —
    *  and ESLint's exit status has to be read, because 2 means it never linted. */
-  const report: LintReport[] = [];
+  const chunks: string[][] = [];
   for (let index = 0; index < files.length; index += SUPPRESSION_LINT_CHUNK) {
-    const chunk = files.slice(index, index + SUPPRESSION_LINT_CHUNK);
-    const directory = mkdtempSync(join(tmpdir(), 'librechat-suppressions-'));
-    const reportPath = join(directory, 'report.json');
-    const result = runCommand(eslint, [
-      '--no-error-on-unmatched-pattern',
-      '--config',
-      'eslint.config.mjs',
-      '--no-warn-ignored',
-      '--pass-on-unpruned-suppressions',
-      /** Read the baseline under test, not the repository's: a nested one is
-       *  checked against what it silences, not against what the root records. */
-      '--suppressions-location',
-      resolve(ROOT, target),
-      '--format',
-      'json',
-      '-o',
-      reportPath,
-      '--',
-      ...chunk,
-    ]);
-    if (result.status > 1 || !existsSync(reportPath)) {
-      rmSync(directory, { force: true, recursive: true });
-      return [
-        `${target}: ESLint could not report on the recorded files (exit ${result.status}):\n${result.output}`,
-      ];
-    }
-    report.push(...(JSON.parse(readFileSync(reportPath, 'utf8')) as LintReport[]));
-    rmSync(directory, { force: true, recursive: true });
+    chunks.push(files.slice(index, index + SUPPRESSION_LINT_CHUNK));
+  }
+  const chunkReports = await Promise.all(
+    chunks.map(async (chunk): Promise<LintReport[] | string> => {
+      const directory = mkdtempSync(join(tmpdir(), 'librechat-suppressions-'));
+      const reportPath = join(directory, 'report.json');
+      try {
+        const result = await runCommandAsync(eslint, [
+          '--no-error-on-unmatched-pattern',
+          '--config',
+          'eslint.config.mjs',
+          '--no-warn-ignored',
+          '--pass-on-unpruned-suppressions',
+          /** Read the baseline under test, not the repository's: a nested one is
+           *  checked against what it silences, not against what the root records. */
+          '--suppressions-location',
+          resolve(ROOT, target),
+          '--format',
+          'json',
+          '-o',
+          reportPath,
+          '--',
+          ...chunk,
+        ]);
+        if (result.status > 1 || !existsSync(reportPath)) {
+          return `${target}: ESLint could not report on the recorded files (exit ${result.status}):\n${result.output}`;
+        }
+        return JSON.parse(readFileSync(reportPath, 'utf8')) as LintReport[];
+      } finally {
+        rmSync(directory, { force: true, recursive: true });
+      }
+    }),
+  );
+  const report: LintReport[] = [];
+  for (const chunkReport of chunkReports) {
+    if (typeof chunkReport === 'string') return [chunkReport];
+    report.push(...chunkReport);
   }
   const problems: string[] = [];
   const reported = new Set(report.map((file) => reportedPath(file.filePath)));
@@ -1468,14 +1586,15 @@ async function introducedWithinAllowance(
 
   let lintText: (source: string, options: { filePath: string }) => Promise<LintReport[]>;
   try {
-    const { ESLint } = createRequire(import.meta.url)('eslint') as {
+    const lintRoot = process.env.STATIC_CHECKS_BASE_ROOT ?? ROOT;
+    const { ESLint } = createRequire(resolve(lintRoot, 'package.json'))('eslint') as {
       ESLint: new (options: Record<string, unknown>) => {
         lintText: (source: string, options: { filePath: string }) => Promise<LintReport[]>;
       };
     };
     const instance = new ESLint({
-      cwd: ROOT,
-      overrideConfigFile: resolve(ROOT, 'eslint.config.mjs'),
+      cwd: lintRoot,
+      overrideConfigFile: resolve(lintRoot, 'eslint.config.mjs'),
       warnIgnored: false,
     });
     lintText = (source, options) => instance.lintText(source, options);
@@ -1508,9 +1627,15 @@ async function introducedWithinAllowance(
     const base = inheritedFrom && {
       path: inheritedFrom.path,
       reports: await lintText(inheritedFrom.source, {
-        filePath: resolve(ROOT, inheritedFrom.path),
+        filePath: resolve(process.env.STATIC_CHECKS_BASE_ROOT ?? ROOT, inheritedFrom.path),
       }),
     };
+    // ESLint can omit source when every diagnostic was suppressed.
+    file.source ??= readFileSync(file.filePath, 'utf8').replace(/^\uFEFF/, '');
+    if (base && inheritedFrom) {
+      for (const report of base.reports)
+        report.source ??= inheritedFrom.source.replace(/^\uFEFF/, '');
+    }
     problems.push(...introducedViolations({ path, head: file, base }, recorded, recordedBefore));
   }
   return problems;
@@ -1691,9 +1816,33 @@ function newestModification(directory: string, skip?: (path: string) => boolean)
  * else, which is the failure this whole function exists to prevent, arrived at
  * through the branch that was supposed to fix it.
  */
-function buildClientPackage(): CheckOutcome | null {
+/** Build outcomes populated once before concurrent checks start so no two checks race on dist/. */
+let plannedBuildOutcomes = new Map<string, BuildResult>();
+
+async function buildClientPackage(): Promise<CheckOutcome | null> {
+  const planned = plannedBuildOutcomes.get('build:client-package');
+  if (planned) {
+    if (!planned.ok) {
+      if (planned.failedScript && planned.failedScript !== 'build:client-package') {
+        return { ok: false, output: `npm run ${planned.failedScript} failed:\n${planned.output}` };
+      }
+      return {
+        ok: false,
+        output: `npm run build:client-package failed; the design rules cannot read the primitives' variants without it:\n${planned.output}`,
+      };
+    }
+    if (!designMetadataIsFresh()) {
+      return {
+        ok: false,
+        output:
+          'npm run build:client-package reported success, but packages/client/dist is still incomplete or older than the sources it is built from. The design rules would classify against a bundle that does not describe these primitives and report fewer violations than CI.',
+      };
+    }
+    return null;
+  }
+
   if (designMetadataIsFresh()) return null;
-  const build = runCommand(NPM, ['run', 'build:client-package']);
+  const build = await runCommandAsync(NPM, ['run', 'build:client-package']);
   if (build.status !== 0) {
     return {
       ok: false,
@@ -1730,10 +1879,29 @@ const BUILD_ORDER = [
   'build:chat',
 ];
 
+/** Direct workspace build dependencies so independent sibling builds can overlap safely. */
+const BUILD_DEPS: Record<string, string[]> = {
+  'build:data-provider': [],
+  'build:data-schemas': ['build:data-provider'],
+  'build:api': ['build:data-provider', 'build:data-schemas'],
+  'build:client-package': ['build:data-provider'],
+  'build:chat': ['build:data-provider', 'build:client-package'],
+};
+
 /** Returns the failing build's outcome, or null when every build succeeded. */
-function buildWorkspaces(scripts: string[]): CheckOutcome | null {
+async function buildWorkspaces(scripts: string[]): Promise<CheckOutcome | null> {
   for (const script of BUILD_ORDER.filter((entry) => scripts.includes(entry))) {
-    const build = runCommand(NPM, ['run', script]);
+    const planned = plannedBuildOutcomes.get(script);
+    if (planned) {
+      if (!planned.ok) {
+        return {
+          ok: false,
+          output: `npm run ${planned.failedScript ?? script} failed:\n${planned.output}`,
+        };
+      }
+      continue;
+    }
+    const build = await runCommandAsync(NPM, ['run', script]);
     if (build.status !== 0) {
       return { ok: false, output: `npm run ${script} failed:\n${build.output}` };
     }
@@ -1741,8 +1909,8 @@ function buildWorkspaces(scripts: string[]): CheckOutcome | null {
   return null;
 }
 
-function runConfigTests(): CheckOutcome {
-  const buildFailure = buildWorkspaces(CONFIG_TEST_BUILDS);
+async function runConfigTests(): Promise<CheckOutcome> {
+  const buildFailure = await buildWorkspaces(CONFIG_TEST_BUILDS);
   if (buildFailure) return buildFailure;
 
   mkdirSync(resolve(ROOT, 'api/data'), { recursive: true });
@@ -1757,7 +1925,7 @@ function runConfigTests(): CheckOutcome {
   if (!jest) return missingBin('jest');
 
   // Same invocation as `npm run test:config`.
-  const result = runCommand(jest, ['--config', 'config/jest.config.js']);
+  const result = await runCommandAsync(jest, ['--config', 'config/jest.config.js']);
   return { ok: result.status === 0, output: result.output };
 }
 
@@ -1823,16 +1991,18 @@ async function findUnusedI18nKeys(): Promise<CheckOutcome> {
 
 // --------------------------------------------------------------- CSS colours
 
-function checkCssColors(): CheckOutcome {
+async function checkCssColors(): Promise<CheckOutcome> {
   const script = resolve(ROOT, 'scripts/css-colors.mts');
   if (!existsSync(script)) {
     return { ok: false, output: 'scripts/css-colors.mts is missing' };
   }
-  const scan = runCommand({ command: process.execPath, args: [script] }, []);
-  const scannerTests = runCommand(
-    { command: process.execPath, args: ['--test', resolve(ROOT, 'scripts/css-colors.test.mts')] },
-    [],
-  );
+  const [scan, scannerTests] = await Promise.all([
+    runCommandAsync({ command: process.execPath, args: [script] }, []),
+    runCommandAsync(
+      { command: process.execPath, args: ['--test', resolve(ROOT, 'scripts/css-colors.test.mts')] },
+      [],
+    ),
+  ]);
   return {
     ok: scan.status === 0 && scannerTests.status === 0,
     output: [scan.output, scannerTests.status === 0 ? '' : scannerTests.output]
@@ -1867,12 +2037,12 @@ function checkCasing(context: CheckContext): CheckOutcome {
 
 // --------------------------------------------------------------- circular dependencies
 
-function findCircularDependencies(): CheckOutcome {
+async function findCircularDependencies(): Promise<CheckOutcome> {
   const script = resolve(ROOT, 'config/circular-deps.mjs');
   if (!existsSync(script)) {
     return { ok: false, output: 'config/circular-deps.mjs is missing' };
   }
-  const result = runCommand({ command: process.execPath, args: [script] }, []);
+  const result = await runCommandAsync({ command: process.execPath, args: [script] }, []);
   return { ok: result.status === 0, output: result.output };
 }
 
@@ -1965,9 +2135,14 @@ const TYPECHECK_PROJECTS = [
     requires: ['build:data-provider', 'build:client-package'],
   },
   // The workspace's `npm run typecheck`, which CI runs, checks its consumer
-  // specs under a second config that maps @librechat/chat to the sources.
+  // specs and its workbench under configs that map @librechat/chat to the sources.
   {
     project: 'packages/chat/test/tsconfig.json',
+    paths: CHAT_TYPECHECK_PATHS,
+    requires: ['build:data-provider', 'build:client-package'],
+  },
+  {
+    project: 'packages/chat/workbench/tsconfig.json',
     paths: CHAT_TYPECHECK_PATHS,
     requires: ['build:data-provider', 'build:client-package'],
   },
@@ -1988,7 +2163,7 @@ const TYPECHECK_PROJECTS = [
   },
 ];
 
-function runTypecheck(context: CheckContext): CheckOutcome {
+async function runTypecheck(context: CheckContext): Promise<CheckOutcome> {
   const selected = TYPECHECK_PROJECTS.filter((entry) => groupIsActive(context.files, entry.paths));
   if (selected.length === 0) {
     return { ok: true, skipped: 'no changed TypeScript project' };
@@ -1997,24 +2172,34 @@ function runTypecheck(context: CheckContext): CheckOutcome {
   const typecheck = resolveTypecheck(ROOT);
   if (!typecheck) return missingBin('typescript');
 
-  const buildFailure = buildWorkspaces([...new Set(selected.flatMap((entry) => entry.requires))]);
+  const buildFailure = await buildWorkspaces([
+    ...new Set(selected.flatMap((entry) => entry.requires)),
+  ]);
   if (buildFailure) return buildFailure;
 
+  const results = await Promise.all(
+    selected.map((entry) => runCommandAsync(typecheck, ['-p', entry.project])),
+  );
+
   const failures: string[] = [];
-  for (const entry of selected) {
-    const result = runCommand(typecheck, ['-p', entry.project]);
-    if (result.status !== 0) {
-      failures.push(`${entry.project}:\n${result.output.trim()}`);
-    }
+  let crash: string | null = null;
+  for (let index = 0; index < selected.length; index++) {
+    const entry = selected[index];
+    const result = results[index];
+    if (result.status === 0) continue;
+    failures.push(`${entry.project}:\n${result.output.trim()}`);
+    if (typecheck.checker === 'tsc') crash ??= findCrash(result.output);
   }
 
   return {
     ok: failures.length === 0,
     output: failures.join('\n\n'),
-    hints: [
-      'Missing properties on a workspace type usually mean a stale build: run npm run build:packages.',
-      'In a git worktree, librechat-data-provider resolves to the main checkout, whose dist may predate your branch.',
-    ],
+    hints: crash
+      ? [crashMessage(crash)]
+      : [
+          'Missing properties on a workspace type usually mean a stale build: run npm run build:packages.',
+          'In a git worktree, librechat-data-provider resolves to the main checkout, whose dist may predate your branch.',
+        ],
   };
 }
 
@@ -2076,8 +2261,11 @@ function resolveDepcheck(): Executable {
   );
 }
 
-function unusedDependencies(depcheck: Executable, cwd: string): string[] | null {
-  const result = runCommand(depcheck, ['--json'], cwd);
+async function unusedDependenciesAsync(
+  depcheck: Executable,
+  cwd: string,
+): Promise<string[] | null> {
+  const result = await runCommandAsync(depcheck, ['--json'], cwd);
   // depcheck exits non-zero when it reports findings, so only parse failures matter.
   try {
     const report = JSON.parse(result.stdout) as { dependencies?: string[] };
@@ -2088,14 +2276,15 @@ function unusedDependencies(depcheck: Executable, cwd: string): string[] | null 
 }
 
 async function findUnusedPackages(): Promise<CheckOutcome> {
-  const extractorTests = runCommand(
-    { command: process.execPath, args: ['--test', resolve(ROOT, 'scripts/imports.test.mts')] },
-    [],
-  );
-  if (extractorTests.status !== 0) return { ok: false, output: extractorTests.output };
-
   const depcheck = resolveDepcheck();
-  const probe = runCommand(depcheck, ['--version']);
+  const [extractorTests, probe] = await Promise.all([
+    runCommandAsync(
+      { command: process.execPath, args: ['--test', resolve(ROOT, 'scripts/imports.test.mts')] },
+      [],
+    ),
+    runCommandAsync(depcheck, ['--version']),
+  ]);
+  if (extractorTests.status !== 0) return { ok: false, output: extractorTests.output };
   if (probe.status !== 0) {
     return { ok: true, skipped: 'depcheck is not installed — npm install -g depcheck' };
   }
@@ -2166,14 +2355,19 @@ async function findUnusedPackages(): Promise<CheckOutcome> {
       name: 'Chat',
       dir: resolve(ROOT, 'packages/chat'),
       allowed: [scriptWords(packagesChatManifest), imported('packages/chat')],
-      ignored: new Set<string>(),
+      // Imported by the published bundle through the inlined companion packages.
+      ignored: new Set(['react-textarea-autosize', 'use-sync-external-store', 'zod']),
     },
   ];
 
+  const existingTargets = targets.filter((target) => existsSync(join(target.dir, 'package.json')));
+  const unusedByTarget = await Promise.all(
+    existingTargets.map((target) => unusedDependenciesAsync(depcheck, target.dir)),
+  );
   const findings: string[] = [];
-  for (const target of targets) {
-    if (!existsSync(join(target.dir, 'package.json'))) continue;
-    const unused = unusedDependencies(depcheck, target.dir);
+  for (let index = 0; index < existingTargets.length; index++) {
+    const target = existingTargets[index];
+    const unused = unusedByTarget[index];
     if (unused === null) {
       return { ok: false, output: `depcheck produced no JSON report for ${target.name}` };
     }
@@ -2288,6 +2482,7 @@ async function main(): Promise<void> {
   ) as Record<FilterName, boolean>;
 
   const context: CheckContext = {
+    staged: target.label === 'staged diff',
     files: target.files,
     groups,
     sourceFiles: target.existing
@@ -2322,53 +2517,173 @@ async function main(): Promise<void> {
     return;
   }
 
-  const failures: string[] = [];
-  let skipped = 0;
+  const mixed =
+    context.staged &&
+    (runCommand(GIT, ['diff', '--quiet', '--']).status !== 0 ||
+      captureStdout(GIT, ['ls-files', '--others', '--exclude-standard', '-z']).length > 0);
+  type PlannedEntry =
+    | { kind: 'static'; title: string; detail: string; countsAsSkipped: boolean }
+    | { kind: 'deferred'; title: string }
+    | { kind: 'run'; check: Check; orderIndex: number };
+
+  const planned: PlannedEntry[] = [];
+  const activeChecks: Array<{ check: Check; orderIndex: number }> = [];
 
   for (const check of selected) {
     if (OPTIONS.skip.includes(check.id)) {
-      skipped++;
-      report('–', check.title, 'skipped (--skip)');
+      planned.push({
+        kind: 'static',
+        title: check.title,
+        detail: 'skipped (--skip)',
+        countsAsSkipped: true,
+      });
       continue;
     }
     if (!groups[check.group]) {
-      report('–', check.title, 'not affected by this diff');
+      planned.push({
+        kind: 'static',
+        title: check.title,
+        detail: 'not affected by this diff',
+        countsAsSkipped: false,
+      });
       continue;
     }
     if (check.tier === 'slow' && !OPTIONS.full && !OPTIONS.only.includes(check.id)) {
-      skipped++;
-      report('–', check.title, 'skipped (run with --full)');
+      planned.push({
+        kind: 'static',
+        title: check.title,
+        detail: 'skipped (run with --full)',
+        countsAsSkipped: true,
+      });
       continue;
     }
-
-    const started = Date.now();
-    // The CI job gives every step continue-on-error; a check that throws
-    // (malformed translation JSON, say) must not cancel the ones after it.
-    let outcome: CheckOutcome;
-    try {
-      outcome = await check.run(context);
-    } catch (error) {
-      outcome = { ok: false, output: `${check.title} threw: ${(error as Error).stack ?? error}` };
-    }
-    const elapsed = `${((Date.now() - started) / 1000).toFixed(1)}s`;
-
-    if (outcome.skipped) {
-      skipped++;
-      report('–', check.title, `skipped: ${outcome.skipped}`);
+    if (mixed && check.id !== 'json') {
+      planned.push({ kind: 'deferred', title: check.title });
       continue;
     }
-    if (outcome.ok) {
-      report('✓', check.title, elapsed);
-      if (OPTIONS.verbose) printBlock(outcome.output ?? '');
-      continue;
-    }
-
-    failures.push(check.title);
-    report('✗', check.title, elapsed);
-    printBlock(outcome.output ?? '');
-    for (const hint of outcome.hints ?? []) printBlock(hint);
+    const orderIndex = planned.length;
+    planned.push({ kind: 'run', check, orderIndex });
+    activeChecks.push({ check, orderIndex });
   }
 
+  // Phase 1: build every workspace required by active checks once before
+  // checks overlap, preventing concurrent builds from rewriting dist/ mid-read.
+  const requiredBuilds: string[] = [];
+  const activeIds = new Set(activeChecks.map((entry) => entry.check.id));
+  if (activeIds.has('config-tests')) {
+    requiredBuilds.push(...CONFIG_TEST_BUILDS);
+  }
+  if (activeIds.has('typecheck')) {
+    const selectedProjects = TYPECHECK_PROJECTS.filter((entry) =>
+      groupIsActive(context.files, entry.paths),
+    );
+    if (selectedProjects.length > 0 && resolveTypecheck(ROOT)) {
+      requiredBuilds.push(...selectedProjects.flatMap((entry) => entry.requires));
+    }
+  }
+  const needsClientBuild =
+    (activeIds.has('eslint') && context.sourceFiles.length > 0 && resolveBin('eslint') !== null) ||
+    (activeIds.has('suppressions') &&
+      ![
+        SUPPRESSIONS_FILE,
+        ...context.files.filter((file) => file.endsWith(`/${SUPPRESSIONS_FILE}`)),
+      ].some((file) => !existsSync(resolve(ROOT, file))));
+  if (needsClientBuild && !designMetadataIsFresh()) {
+    requiredBuilds.push('build:client-package');
+  }
+
+  plannedBuildOutcomes = await runPlannedBuilds(
+    requiredBuilds,
+    BUILD_ORDER,
+    BUILD_DEPS,
+    OPTIONS.concurrency,
+    async (script) => {
+      const result = await runCommandAsync(NPM, ['run', script]);
+      return { ok: result.status === 0, output: result.output };
+    },
+  );
+
+  // Phase 2: run active checks concurrently up to OPTIONS.concurrency while
+  // streaming every report line in deterministic CHECKS order.
+  const deferred: string[] = [];
+  const failures: string[] = [];
+  let skipped = 0;
+
+  type CompletedRun = { check: Check; outcome: CheckOutcome; elapsed: string };
+  const completedRuns = new Map<number, CompletedRun>();
+  let nextToEmit = 0;
+
+  const emitEntry = (): void => {
+    while (nextToEmit < planned.length) {
+      const entry = planned[nextToEmit];
+      if (entry.kind === 'static') {
+        if (entry.countsAsSkipped) skipped++;
+        report('–', entry.title, entry.detail);
+        nextToEmit++;
+        continue;
+      }
+      if (entry.kind === 'deferred') {
+        deferred.push(entry.title);
+        nextToEmit++;
+        continue;
+      }
+      const completed = completedRuns.get(nextToEmit);
+      if (!completed) break;
+      completedRuns.delete(nextToEmit);
+      nextToEmit++;
+
+      const { check, outcome, elapsed } = completed;
+      if (outcome.skipped) {
+        skipped++;
+        report('–', check.title, `skipped: ${outcome.skipped}`);
+        continue;
+      }
+      if (outcome.ok) {
+        report('✓', check.title, elapsed);
+        if (OPTIONS.verbose) printBlock(outcome.output ?? '');
+        continue;
+      }
+      failures.push(check.title);
+      report('✗', check.title, elapsed);
+      printBlock(outcome.output ?? '');
+      for (const hint of outcome.hints ?? []) printBlock(hint);
+    }
+  };
+
+  emitEntry();
+
+  await runOrderedPool(
+    activeChecks,
+    OPTIONS.concurrency,
+    async ({ check }) => {
+      const started = Date.now();
+      // The CI job gives every step continue-on-error; a check that throws
+      // (malformed translation JSON, say) must not cancel the ones after it.
+      let outcome: CheckOutcome;
+      try {
+        outcome = await check.run(context);
+      } catch (error) {
+        outcome = {
+          ok: false,
+          output: `${check.title} threw: ${(error as Error).stack ?? error}`,
+        };
+      }
+      const elapsed = `${((Date.now() - started) / 1000).toFixed(1)}s`;
+      return { check, outcome, elapsed };
+    },
+    ({ orderIndex }, completed) => {
+      completedRuns.set(orderIndex, completed);
+      emitEntry();
+    },
+  );
+  emitEntry();
+
+  if (deferred.length) {
+    console.log(
+      `Skipped against the index because the working tree has unstaged files: ${deferred.join(', ')}. CI will run these checks.`,
+    );
+    if (failures.length === 0) return;
+  }
   const tail = skipped > 0 ? ` (${skipped} skipped)` : '';
   if (failures.length === 0) {
     console.log(`\nAll affected static checks passed${tail}.`);

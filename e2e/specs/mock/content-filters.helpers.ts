@@ -20,7 +20,7 @@ const RELOAD_PATH = '/api/admin/config/reload';
 
 type RequestFetchOptions = NonNullable<Parameters<APIRequestContext['fetch']>[1]>;
 
-type RuntimeConfig = {
+export type RuntimeConfig = {
   filters?: FiltersConfig;
   messageFilter?: MessageFilterConfig;
   [key: string]: unknown;
@@ -307,6 +307,22 @@ export async function setRuntimeFilters(
       base: { filters, messageFilter: config.messageFilter },
       effective: { filters, messageFilter: config.messageFilter },
     });
+}
+
+/**
+ * Rewrites the server's base config through `change` and has every instance load it, for
+ * every user. `restoreRuntimeFilters` puts the lane's own config back.
+ */
+export async function rewriteRuntimeConfig(
+  request: APIRequestContext,
+  token: string,
+  change: (config: RuntimeConfig) => RuntimeConfig,
+): Promise<void> {
+  const baseline = captureBaseline();
+  const config = change(parseRuntimeConfig(baseline.contents));
+  validateRuntimeConfig(config);
+  atomicWrite(baseline, yaml.dump(config, { noRefs: true, lineWidth: 120 }));
+  await triggerConfigReload(request, token);
 }
 
 export async function setRuntimeMessageFilterPii(

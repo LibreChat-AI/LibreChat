@@ -24,6 +24,15 @@ export function useFileCatalog(filter: t.FileCatalogFilter, enabled: boolean) {
   );
 }
 
+export function useFileCatalogPreview(search: string, enabled: boolean) {
+  const queriesEnabled = useRecoilValue(store.queriesEnabled);
+  return useQuery(
+    [QueryKeys.fileCatalog, 'preview', search],
+    ({ signal }) => dataService.getFileCatalog({ search, view: 'all' }, undefined, signal),
+    { enabled: enabled && queriesEnabled },
+  );
+}
+
 export const useGetFiles = <TData = t.TFile[] | boolean>(
   config?: UseQueryOptions<t.TFile[], unknown, TData>,
 ): QueryObserverResult<TData, unknown> => {
@@ -35,6 +44,25 @@ export const useGetFiles = <TData = t.TFile[] | boolean>(
     ...config,
     enabled: (config?.enabled ?? true) === true && queriesEnabled,
   });
+};
+
+export const useFilesInfiniteQuery = (
+  params: t.FileListFilter & { limit?: number },
+  config?: { enabled?: boolean },
+) => {
+  const queriesEnabled = useRecoilValue<boolean>(store.queriesEnabled);
+  return useInfiniteQuery<t.FileListPage>(
+    [QueryKeys.filesPage, params],
+    ({ pageParam, signal }) =>
+      dataService.getFilesPage({ ...params, cursor: pageParam as string | undefined }, signal),
+    {
+      getNextPageParam: (page) => page.nextCursor ?? undefined,
+      refetchOnWindowFocus: false,
+      refetchOnReconnect: false,
+      retry: 1,
+      enabled: (config?.enabled ?? true) && queriesEnabled,
+    },
+  );
 };
 
 /**

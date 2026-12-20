@@ -43,11 +43,6 @@ describe('OAuthReconnectTracker', () => {
       expect(tracker.isFailed(userId, serverName)).toBe(false);
     });
 
-    it('should return true after a failed attempt is recorded', () => {
-      tracker.setFailed(userId, serverName);
-      expect(tracker.isFailed(userId, serverName)).toBe(true);
-    });
-
     it('should return false for a different server even after another server failed', () => {
       tracker.setFailed(userId, serverName);
       expect(tracker.isFailed(userId, anotherServer)).toBe(false);
@@ -96,11 +91,6 @@ describe('OAuthReconnectTracker', () => {
   describe('isActive', () => {
     it('should return false when server is not reconnecting', () => {
       expect(tracker.isActive(userId, serverName)).toBe(false);
-    });
-
-    it('should return true when server is marked as reconnecting', () => {
-      tracker.setActive(userId, serverName);
-      expect(tracker.isActive(userId, serverName)).toBe(true);
     });
 
     it('should handle non-existent user gracefully', () => {

@@ -1355,10 +1355,13 @@ describe('settleExistingRowsBeforeErrorTurn', () => {
   });
 
   it('announces the live row it finalized', async () => {
-    const announceSettledTurn = jest.fn(async () => undefined);
+    const conversation = { lastResponseMessageId: 'live-response', lastResponseAt: new Date() };
+    const announceSettledTurn = jest.fn(async () => conversation);
     const { deps: d } = deps({ 'live-response': [partialSummaryRow()] });
 
-    await settleExistingRowsBeforeErrorTurn({ compact: true }, { ...d, announceSettledTurn });
+    await expect(
+      settleExistingRowsBeforeErrorTurn({ compact: true }, { ...d, announceSettledTurn }),
+    ).resolves.toEqual({ covered: true, conversation });
 
     expect(announceSettledTurn).toHaveBeenCalledWith('live-response');
   });
@@ -1853,6 +1856,36 @@ describe('createDisconnectSnapshotQueue', () => {
   const text = { type: ContentTypes.TEXT, text: 'Partial' } as TMessageContentParts;
   const stored = { type: ContentTypes.TEXT, text: 'Stored' } as TMessageContentParts;
 
+  it('settles the owned row when a remote reap wins during its first save', async () => {
+    const settle = jest.fn();
+    const readJob = jest.fn().mockResolvedValue(null);
+    const queue = createDisconnectSnapshotQueue({
+      isCompaction: true,
+      owner: { streamId: 'stream', createdAt: 1, readJob, settle },
+      persist: jest.fn(),
+      readContent: jest.fn(),
+    });
+    const write = jest.fn().mockResolvedValue({ _id: 'row', __v: 0 });
+    await queue.save(
+      write,
+      { userId: 'user' },
+      { conversationId: 'conversation', messageId: 'reply', unfinished: true },
+    );
+    expect(settle).toHaveBeenCalledWith(
+      expect.objectContaining({
+        streamId: 'stream',
+        createdAt: 1,
+        userId: 'user',
+        conversationId: 'conversation',
+        messageId: 'reply',
+      }),
+      expect.any(Function),
+    );
+    expect(settle.mock.calls[0][1]([])).toEqual([
+      expect.objectContaining({ type: ContentTypes.ERROR, initiatedBy: 'user' }),
+    ]);
+  });
+
   it('@scenario:refresh-owned uses the inserted revision for the next disconnect in this run', async () => {
     const queue = createDisconnectSnapshotQueue({
       isCompaction: false,
@@ -1925,6 +1958,28 @@ describe('createDisconnectSnapshotQueue', () => {
     await Promise.all([live, settled]);
 
     expect(order).toEqual(['live:start', 'live:end', 'settle:start', 'settle:end']);
+  });
+
+  it('drains an in-flight disconnect save and rejects later snapshots after close', async () => {
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const persist = jest.fn(() => blocked);
+    const queue = createDisconnectSnapshotQueue({
+      isCompaction: false,
+      persist,
+      readContent: jest.fn(),
+    });
+    void queue.onDisconnect([text]);
+    const done = jest.fn();
+    const closed = queue.close().then(done);
+    void queue.onDisconnect([stored]);
+    await Promise.resolve();
+    expect(done).not.toHaveBeenCalled();
+    release();
+    await closed;
+    expect(persist.mock.calls).toHaveLength(1);
   });
 
   it('reports a failed settle plan and still runs after a failed live write', async () => {

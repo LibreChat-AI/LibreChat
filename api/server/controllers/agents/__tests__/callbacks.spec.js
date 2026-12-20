@@ -19,6 +19,7 @@ jest.mock('@librechat/api', () => ({
   },
   sendEvent: jest.fn(),
   writeAttachmentEvent: jest.fn(),
+  toAttachmentData: jest.requireActual('@librechat/api').toAttachmentData,
   createOwnedToolEndHandler: jest.fn((callback) => ({ handle: callback })),
   getAttachmentOwnership: jest.fn((metadata) => {
     const agentId = metadata?.executingAgentId ?? metadata?.agentId ?? metadata?.agent_id;
@@ -32,6 +33,7 @@ jest.mock('@librechat/api', () => ({
     emitChunk: jest.fn(),
   },
   HOST_FILE_AUTHORING_ARTIFACT_KEY: '__librechat_file_authoring',
+  MODEL_ONLY_ARTIFACT_KEY: jest.requireActual('@librechat/api').MODEL_ONLY_ARTIFACT_KEY,
   getToolInputValidationDetails: jest.fn((result, validationError) =>
     validationError != null
       ? {
@@ -45,6 +47,12 @@ jest.mock('@librechat/api', () => ({
   isCodeSessionToolName: jest.requireActual('@librechat/api').isCodeSessionToolName,
   collectToolCallIds: jest.requireActual('@librechat/api').collectToolCallIds,
   getImageAttachmentContent: jest.requireActual('@librechat/api').getImageAttachmentContent,
+  enqueueMCPFileArtifacts: (...args) =>
+    jest.requireActual('@librechat/api').enqueueMCPFileArtifacts(...args),
+  createMCPStreamAttachmentEmitter: (...args) =>
+    jest.requireActual('@librechat/api').createMCPStreamAttachmentEmitter(...args),
+  createMCPResponsesAttachmentEmitter: (...args) =>
+    jest.requireActual('@librechat/api').createMCPResponsesAttachmentEmitter(...args),
   captureSubagentIdentity: jest.requireActual('@librechat/api').captureSubagentIdentity,
   feedSubagentAggregator: jest.requireActual('@librechat/api').feedSubagentAggregator,
   createToolTimingAdapter: jest.requireActual('@librechat/api').createToolTimingAdapter,
@@ -114,6 +122,7 @@ jest.mock('~/server/services/Tools/credentials', () => ({
   loadAuthValues: jest.fn(),
 }));
 
+jest.mock('~/server/services/Files/retention', () => ({ getRetentionExpiry: jest.fn() }));
 jest.mock('~/server/services/Files/process', () => ({
   saveBase64Image: jest.fn(),
 }));
@@ -871,6 +880,64 @@ describe('createToolEndCallback', () => {
   );
 
   it.each(['createToolEndCallback', 'createResponsesToolEndCallback'])(
+    '%s queues persisted MCP binary files for code execution alongside image artifacts',
+    async (factoryName) => {
+      const { saveBase64Image } = require('~/server/services/Files/process');
+      saveBase64Image.mockResolvedValue({ file_id: 'img-1', type: 'image/png' });
+      const queueGeneratedFile = jest.fn();
+      const tracker = { nextSequence: jest.fn(() => 1) };
+      const callback = require('../callbacks')[factoryName]({
+        req,
+        res,
+        tracker,
+        artifactPromises,
+        queueGeneratedFile,
+      });
+      const metadata = {
+        run_id: 'run-mcp',
+        thread_id: 'thread-mcp',
+        executingAgentId: 'agent-a',
+      };
+      await callback(
+        {
+          output: {
+            name: 'download_mcp_docs',
+            tool_call_id: 'mcp-call-1',
+            artifact: {
+              mcp_files: [
+                {
+                  file_id: 'mcp-pdf-1',
+                  filename: 'report.pdf',
+                  type: 'application/pdf',
+                  filepath: '/uploads/user-1/mcp-pdf-1__report.pdf',
+                },
+              ],
+              content: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,image' } }],
+            },
+          },
+        },
+        metadata,
+      );
+
+      expect(queueGeneratedFile).toHaveBeenCalledTimes(2);
+      await expect(queueGeneratedFile.mock.calls[0][0]).resolves.toMatchObject({
+        file_id: 'mcp-pdf-1',
+        filename: 'report.pdf',
+      });
+      expect(queueGeneratedFile.mock.calls[0][1]).toBe(metadata);
+      const settled = await Promise.all(artifactPromises);
+      expect(settled[0]).toMatchObject({
+        file_id: 'mcp-pdf-1',
+        filename: 'report.pdf',
+        toolCallId: 'mcp-call-1',
+        messageId: 'run-mcp',
+        conversationId: 'thread-mcp',
+      });
+      expect(settled[1]).toMatchObject({ file_id: 'img-1' });
+    },
+  );
+
+  it.each(['createToolEndCallback', 'createResponsesToolEndCallback'])(
     '%s preserves memory payloads and their execution owner',
     async (factoryName) => {
       const toolEndCallback = require('../callbacks')[factoryName]({ req, res, artifactPromises });
@@ -969,6 +1036,81 @@ describe('createToolEndCallback', () => {
       }
     },
   );
+
+  describe('image_url artifact content', () => {
+    const imageOutput = (artifact) => ({
+      name: 'read_file',
+      tool_call_id: 'call_read',
+      artifact: {
+        ...artifact,
+        content: [{ type: 'image_url', image_url: { url: 'data:image/png;base64,iVBORw0KGgo=' } }],
+      },
+    });
+
+    beforeEach(() => {
+      res.headersSent = true;
+      res.writableEnded = false;
+      require('~/server/services/Files/process').saveBase64Image.mockResolvedValue({
+        file_id: 'file_img',
+        filename: 'read_file_img_mock-id',
+        filepath: '/images/read_file_img_mock-id.png',
+        type: 'image/png',
+      });
+    });
+
+    it.each(['createToolEndCallback', 'createResponsesToolEndCallback'])(
+      '%s keeps a model-only image out of the chat',
+      async (factoryName) => {
+        const { MODEL_ONLY_ARTIFACT_KEY, writeAttachmentEvent } = require('@librechat/api');
+        const { saveBase64Image } = require('~/server/services/Files/process');
+        const tracker = { nextSequence: jest.fn(() => 1) };
+        const queueGeneratedFile = jest.fn();
+        const toolEndCallback = require('../callbacks')[factoryName]({
+          req,
+          res,
+          tracker,
+          artifactPromises,
+          queueGeneratedFile,
+        });
+
+        for (let read = 0; read < 3; read++) {
+          await toolEndCallback(
+            { output: imageOutput({ [MODEL_ONLY_ARTIFACT_KEY]: true }) },
+            { run_id: 'run456', thread_id: 'thread789' },
+          );
+        }
+
+        expect(artifactPromises).toHaveLength(0);
+        expect(saveBase64Image).not.toHaveBeenCalled();
+        expect(queueGeneratedFile).not.toHaveBeenCalled();
+        expect(res.write).not.toHaveBeenCalled();
+        expect(writeAttachmentEvent).not.toHaveBeenCalled();
+      },
+    );
+
+    it.each(['createToolEndCallback', 'createResponsesToolEndCallback'])(
+      '%s still attaches an image the tool did not mark as model-only',
+      async (factoryName) => {
+        const { saveBase64Image } = require('~/server/services/Files/process');
+        const tracker = { nextSequence: jest.fn(() => 1) };
+        const toolEndCallback = require('../callbacks')[factoryName]({
+          req,
+          res,
+          tracker,
+          artifactPromises,
+        });
+
+        await toolEndCallback(
+          { output: imageOutput({}) },
+          { run_id: 'run456', thread_id: 'thread789' },
+        );
+
+        const [attachment] = await Promise.all(artifactPromises);
+        expect(saveBase64Image).toHaveBeenCalledTimes(1);
+        expect(attachment).toMatchObject({ file_id: 'file_img', toolCallId: 'call_read' });
+      },
+    );
+  });
 
   describe('ui_resources artifact handling', () => {
     it('should process ui_resources artifact and return attachment when headers not sent', async () => {

@@ -223,6 +223,29 @@ describe('sse', () => {
       expect(res.status).toHaveBeenCalledWith(200);
       expect(res.json).toHaveBeenCalledWith({ message: 'Upload complete', file_id: 'abc' });
     });
+
+    it('returns a private-container image at the app image route', () => {
+      const env = { ...process.env };
+      process.env.AZURE_STORAGE_PUBLIC_ACCESS = 'false';
+      process.env.AZURE_STORAGE_CONNECTION_STRING =
+        'AccountName=account;SharedAccessSignature=sv=1&sig=x';
+      const res = createMockRes();
+      const owner = '65cfb246f7ecadb8b1e8036c';
+      try {
+        sendUploadSuccess(res, null, 'Upload complete', {
+          source: 'azure_blob',
+          filepath: `https://account.blob.core.windows.net/files/images/${owner}/a.webp`,
+        });
+      } finally {
+        process.env = env;
+      }
+
+      expect(res.json).toHaveBeenCalledWith({
+        message: 'Upload complete',
+        source: 'azure_blob',
+        filepath: `/images/${owner}/a.webp`,
+      });
+    });
   });
 
   describe('sendUploadPolicyError', () => {

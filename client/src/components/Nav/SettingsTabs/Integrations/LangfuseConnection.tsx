@@ -1,21 +1,20 @@
 import { useState, useEffect, useRef } from 'react';
 import {
   Button,
-  CircleHelpIcon,
   Dropdown,
-  InfoHoverCard,
+  Chip,
   Input,
   Label,
+  labelVariants,
+  OGDialogFooter,
   SecretInput,
   Spinner,
+  Skeleton,
   Switch,
-  ESide,
   useToastContext,
 } from '@librechat/client';
-import type {
-  TLangfuseConnectionStatus,
-  TLangfuseConnectionTestErrorCode,
-} from 'librechat-data-provider';
+import type { TLangfuseConnectionStatus } from 'librechat-data-provider';
+import type { ReactNode } from 'react';
 import type { TranslationKeys } from '~/hooks';
 import {
   useGetStartupConfig,
@@ -25,8 +24,12 @@ import {
   useUpdateLangfusePromptSyncMutation,
   useSyncLangfusePromptsMutation,
 } from '~/data-provider';
+import { getMCPStatusColor } from '~/components/MCP/mcpServerUtils';
+import ConnectionTile from '~/components/Channels/ConnectionTile';
 import LangfusePromptsDialog from './LangfusePromptsDialog';
+import Row from '~/components/Nav/Settings/Row';
 import { getPromptErrorMessage } from '~/utils';
+import { ErrorCard } from '~/components/ui';
 import { useLocalize } from '~/hooks';
 
 type ConnectionTestState = 'idle' | 'unverified' | 'checking' | 'connected' | 'failed';
@@ -36,7 +39,12 @@ function getStoredConnectionTestKey(status?: TLangfuseConnectionStatus): string 
     return undefined;
   }
 
-  return [status.destination, status.publicKey].join('\u0000');
+  return [status.destination, status.publicKey, status.updatedAt].join('\u0000');
+}
+
+function statusTone(state: ConnectionTestState) {
+  if (state === 'failed') return 'error';
+  return state === 'connected' ? 'success' : 'neutral';
 }
 
 function getConnectionStatusLabelKey(state: ConnectionTestState): TranslationKeys {
@@ -55,44 +63,53 @@ function getConnectionStatusLabelKey(state: ConnectionTestState): TranslationKey
   }
 }
 
-function getConnectionTestErrorLabelKey(
-  errorCode?: TLangfuseConnectionTestErrorCode,
-): TranslationKeys {
-  switch (errorCode) {
-    case 'invalid_credentials':
-      return 'com_ui_langfuse_test_invalid_credentials';
-    case 'access_denied':
-      return 'com_ui_langfuse_test_access_denied';
-    case 'rate_limited':
-      return 'com_ui_langfuse_test_rate_limited';
-    case 'server_error':
-      return 'com_ui_langfuse_test_server_error';
-    case 'timeout':
-      return 'com_ui_langfuse_test_timeout';
-    case 'missing_secret':
-      return 'com_ui_langfuse_test_missing_secret';
-    case 'stored_secret_unavailable':
-      return 'com_ui_langfuse_test_stored_secret_unavailable';
-    case 'unexpected_response':
-      return 'com_ui_langfuse_test_unexpected_response';
-    case 'unreachable':
-    default:
-      return 'com_ui_langfuse_test_error';
-  }
+export type ConnectionCheck = {
+  key: string;
+  state: 'failed' | 'connected';
+};
+
+export function getListStatus(
+  status: TLangfuseConnectionStatus | undefined,
+  check: ConnectionCheck | undefined,
+  loading: boolean,
+  failed: boolean,
+): ConnectionTestState {
+  if (loading) return 'checking';
+  if (failed) return 'failed';
+  const key = getStoredConnectionTestKey(status);
+  if (!key) return 'idle';
+  if (!status?.destinations?.some((item) => item.key === status.destination)) return 'failed';
+  return check?.key === key ? check.state : 'unverified';
 }
 
-function getConnectionStatusDotClass(state: ConnectionTestState): string {
-  switch (state) {
-    case 'connected':
-      return 'bg-status-success';
-    case 'failed':
-      return 'bg-status-error';
-    case 'checking':
-      return 'bg-status-warning';
-    case 'idle':
-    default:
-      return 'border border-border-medium';
-  }
+const states = {
+  connected: 'connected',
+  failed: 'error',
+  idle: 'disconnected',
+  unverified: 'disconnected',
+  checking: 'connecting',
+} as const;
+
+export function LangfuseTile({
+  state,
+  announce = false,
+}: {
+  state?: ConnectionTestState;
+  announce?: boolean;
+}) {
+  const localize = useLocalize();
+  return (
+    <ConnectionTile
+      color={state && getMCPStatusColor({ connectionState: states[state], requiresOAuth: false })}
+      label={announce && state ? localize(getConnectionStatusLabelKey(state)) : undefined}
+    >
+      <span
+        aria-hidden="true"
+        data-langfuse-mark
+        className="inline-block size-7 shrink-0 bg-current"
+      />
+    </ConnectionTile>
+  );
 }
 
 function getDisplayPublicKey(publicKey: string): string {
@@ -104,12 +121,18 @@ function getDisplayPublicKey(publicKey: string): string {
   return `${trimmedPublicKey.slice(0, 6)}...${trimmedPublicKey.slice(-4)}`;
 }
 
-export default function LangfuseConnection() {
+export default function LangfuseConnection({
+  onCheck,
+  renderHeader,
+}: {
+  renderHeader?: (state: ConnectionTestState) => ReactNode;
+  onCheck?: (check: ConnectionCheck | undefined) => void;
+}) {
   const localize = useLocalize();
   const { showToast } = useToastContext();
   const { data: startupConfig } = useGetStartupConfig();
   // The server's `POST /prompts/sync` route requires `manage:prompts` in addition to the
-  // `langfuse` config capability that gates this whole tab, so an admin can see the
+  // `langfuse` config capability that gates this dialog, so an admin can see the
   // connection without being able to run the sync.
   const canManagePrompts = startupConfig?.langfusePromptManageAccess === true;
   const {
@@ -131,7 +154,6 @@ export default function LangfuseConnection() {
   const [isEditingPublicKey, setIsEditingPublicKey] = useState(false);
   const [isEditingSecretKey, setIsEditingSecretKey] = useState(false);
   const [connectionTestState, setConnectionTestState] = useState<ConnectionTestState>('idle');
-  const [connectionTestMessage, setConnectionTestMessage] = useState('');
   const [promptSyncError, setPromptSyncError] = useState(false);
   const [isPromptsDialogOpen, setIsPromptsDialogOpen] = useState(false);
   const autoTestedConnectionRef = useRef<string>();
@@ -210,17 +232,18 @@ export default function LangfuseConnection() {
 
   useEffect(() => {
     const storedConnectionTestKey = getStoredConnectionTestKey(connectionStatus);
-    if (!connectionStatus || !connectionAvailable) {
+    if (!connectionStatus || !connectionAvailable || updateMutation.isLoading) {
       return;
     }
     if (!storedConnectionTestKey) {
+      autoTestedConnectionRef.current = undefined;
       return;
     }
 
     if (!connectionStatus.destinations?.some(({ key }) => key === connectionStatus.destination)) {
       connectionTestRequestRef.current += 1;
       setConnectionTestState('failed');
-      setConnectionTestMessage(localize('com_ui_langfuse_destination_removed'));
+      autoTestedConnectionRef.current = undefined;
       return;
     }
 
@@ -231,41 +254,23 @@ export default function LangfuseConnection() {
     autoTestedConnectionRef.current = storedConnectionTestKey;
     const requestId = ++connectionTestRequestRef.current;
     setConnectionTestState('checking');
+    onCheck?.(undefined);
+    const finish = (state: ConnectionCheck['state']) => {
+      if (requestId !== connectionTestRequestRef.current) return;
+      setConnectionTestState(state);
+      onCheck?.({ key: storedConnectionTestKey, state });
+    };
     testMutation.mutate(
       {
         destination: connectionStatus.destination ?? '',
         publicKey: connectionStatus.publicKey ?? '',
       },
       {
-        onSuccess: (result) => {
-          if (requestId !== connectionTestRequestRef.current) {
-            return;
-          }
-          setConnectionTestState(result.success ? 'connected' : 'failed');
-          setConnectionTestMessage(
-            result.success ? '' : localize(getConnectionTestErrorLabelKey(result.errorCode)),
-          );
-        },
-        onError: () => {
-          if (requestId !== connectionTestRequestRef.current) {
-            return;
-          }
-          setConnectionTestState('failed');
-          setConnectionTestMessage(localize('com_ui_langfuse_test_error'));
-        },
+        onSuccess: (result) => finish(result.success ? 'connected' : 'failed'),
+        onError: () => finish('failed'),
       },
     );
-  }, [connectionStatus, connectionAvailable, localize, testMutation]);
-
-  const connectionStatusLabel =
-    connectionTestState === 'failed' && connectionTestMessage !== ''
-      ? connectionTestMessage
-      : localize(getConnectionStatusLabelKey(connectionTestState));
-  const connectionStatusDotClass = getConnectionStatusDotClass(connectionTestState);
-  const connectionStatusTextClass =
-    connectionTestState === 'failed' ? 'text-text-destructive' : 'text-text-secondary';
-  const connectionStatusTitle =
-    connectionTestState === 'failed' ? localize('com_ui_langfuse_status_failed_hover') : undefined;
+  }, [connectionStatus, connectionAvailable, testMutation, updateMutation.isLoading, onCheck]);
 
   const handleSave = () => {
     const payload = {
@@ -278,10 +283,10 @@ export default function LangfuseConnection() {
     connectionTestRequestRef.current += 1;
     updateMutation.mutate(payload, {
       onSuccess: (nextStatus) => {
-        autoTestedConnectionRef.current = getStoredConnectionTestKey(nextStatus);
+        // Even a secret-only rotation needs a fresh check of the stored credentials.
+        autoTestedConnectionRef.current = undefined;
         setConnectionStatus(nextStatus);
-        setConnectionTestState('connected');
-        setConnectionTestMessage('');
+        setConnectionTestState('checking');
         setSecretKey('');
         setIsEditingPublicKey(false);
         setIsEditingSecretKey(false);
@@ -289,60 +294,8 @@ export default function LangfuseConnection() {
       },
       onError: () => {
         setConnectionTestState('failed');
-        setConnectionTestMessage(localize('com_ui_langfuse_save_error'));
-        showToast({ message: localize('com_ui_langfuse_save_error'), status: 'error' });
       },
     });
-  };
-
-  const handleDestinationChange = (nextDestination: string) => {
-    setDestination(nextDestination);
-    const requestId = ++connectionTestRequestRef.current;
-    const credentialsChanged =
-      nextDestination !== (connectionStatus?.destination ?? '') ||
-      trimmedPublicKey !== (connectionStatus?.publicKey ?? '');
-
-    if (secretConfigured && credentialsChanged) {
-      setIsEditingSecretKey(true);
-    }
-
-    if (
-      nextDestination === '' ||
-      trimmedPublicKey === '' ||
-      ((!secretConfigured || credentialsChanged) && trimmedSecretKey === '')
-    ) {
-      setConnectionTestState(credentialsChanged ? 'unverified' : 'idle');
-      setConnectionTestMessage('');
-      return;
-    }
-
-    setConnectionTestState('checking');
-    setConnectionTestMessage('');
-    testMutation.mutate(
-      {
-        destination: nextDestination,
-        publicKey: trimmedPublicKey,
-        ...(trimmedSecretKey ? { secretKey: trimmedSecretKey } : {}),
-      },
-      {
-        onSuccess: (result) => {
-          if (requestId !== connectionTestRequestRef.current) {
-            return;
-          }
-          setConnectionTestState(result.success ? 'connected' : 'failed');
-          setConnectionTestMessage(
-            result.success ? '' : localize(getConnectionTestErrorLabelKey(result.errorCode)),
-          );
-        },
-        onError: () => {
-          if (requestId !== connectionTestRequestRef.current) {
-            return;
-          }
-          setConnectionTestState('failed');
-          setConnectionTestMessage(localize('com_ui_langfuse_test_error'));
-        },
-      },
-    );
   };
 
   const handleEnabledChange = () => {
@@ -372,7 +325,7 @@ export default function LangfuseConnection() {
             if (requestId !== connectionTestRequestRef.current) {
               return;
             }
-            showToast({ message: localize('com_ui_langfuse_save_error'), status: 'error' });
+            setConnectionTestState('failed');
           },
         },
       );
@@ -429,75 +382,91 @@ export default function LangfuseConnection() {
     });
   };
 
-  if (isConnectionLoading && connectionStatus == null) {
+  if ((isConnectionLoading || status != null) && connectionStatus == null) {
     return (
-      <div
-        data-testid="langfuse-connection-loading"
-        className="border-border-light flex items-center justify-center rounded-xl border py-12"
-      >
-        <Spinner tone="secondary" className="h-6 w-6" />
-        <span className="sr-only">{localize('com_ui_loading')}</span>
-      </div>
+      <>
+        {renderHeader?.('checking')}
+        <div data-testid="langfuse-connection-loading" role="status" className="space-y-4">
+          {[0, 1, 2, 3, 4].map((row) =>
+            row === 0 || row === 4 ? (
+              <div key={row} className="flex min-h-11 items-center justify-between">
+                <Skeleton className="h-4 w-24 rounded" />
+                <Skeleton className="h-8 w-32 rounded-lg" />
+              </div>
+            ) : (
+              <div key={row} className="space-y-2">
+                <Skeleton className="h-5 w-24 rounded" />
+                <Skeleton className="h-10 w-full rounded-lg" />
+              </div>
+            ),
+          )}
+          <span className="sr-only">{localize('com_ui_loading')}</span>
+        </div>
+      </>
     );
   }
 
   if (isConnectionError && connectionStatus == null) {
     return (
-      <div className="border-border-light flex flex-col items-center gap-3 rounded-xl border px-6 py-10 text-center">
-        <p className="text-text-secondary text-sm">{localize('com_ui_langfuse_load_error')}</p>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => refetchConnection()}
-          disabled={isConnectionFetching}
-        >
-          {localize('com_ui_retry')}
-        </Button>
-      </div>
+      <>
+        {renderHeader?.('failed')}
+        <ErrorCard
+          message={localize('com_ui_langfuse_load_error')}
+          actions={
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => refetchConnection()}
+              disabled={isConnectionFetching}
+              aria-busy={isConnectionFetching}
+            >
+              <span className="inline-grid place-items-center">
+                <span className={isConnectionFetching ? 'opacity-0' : undefined}>
+                  {localize('com_ui_retry')}
+                </span>
+                {isConnectionFetching && <Spinner className="absolute size-4" aria-hidden="true" />}
+              </span>
+            </Button>
+          }
+        />
+      </>
     );
   }
 
   return (
-    <div className="flex flex-col gap-4">
-      <div className="flex flex-wrap items-start justify-between gap-x-4 gap-y-2">
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-          <div className="font-medium">{localize('com_ui_langfuse_title')}</div>
-          <div className="border-brand-purple/40 bg-brand-purple/10 text-brand-purple rounded-full border px-2 py-0.5 text-xs font-medium">
-            {localize('com_ui_beta')}
-          </div>
-          <InfoHoverCard side={ESide.Top} text={localize('com_ui_langfuse_beta_info')}>
-            <span className="text-text-tertiary hover:bg-surface-hover hover:text-text-primary flex size-6 items-center justify-center rounded-md transition-colors">
-              <CircleHelpIcon className="h-4 w-4" aria-hidden="true" />
-            </span>
-          </InfoHoverCard>
-        </div>
-        {connectionAvailable && (
-          <div
-            data-testid="langfuse-connection-status"
-            className={`ms-auto flex max-w-full shrink-0 items-start justify-end gap-1.5 text-end text-xs sm:max-w-[50%] ${connectionStatusTextClass}`}
-            aria-live="polite"
-            title={connectionStatusTitle}
-          >
-            {connectionTestState === 'checking' ? (
-              <Spinner className="h-3 w-3" />
-            ) : (
-              <span className={`mt-1 h-2 w-2 shrink-0 rounded-full ${connectionStatusDotClass}`} />
-            )}
-            <span>{connectionStatusLabel}</span>
-          </div>
-        )}
-      </div>
-
+    <>
+      {renderHeader?.(connectionTestState)}
       {connectionAvailable && (
-        <>
-          <div className="flex flex-col gap-1.5">
+        <section className="space-y-4">
+          <Row label={localize('com_ui_langfuse_tracing')} className="px-0" id="langfuse-tracing">
+            <Switch
+              aria-labelledby="langfuse-tracing"
+              aria-busy={updateMutation.isLoading && !isEditing}
+              checked={connectionStatus?.enabled === true}
+              disabled={
+                isEditing ||
+                busy ||
+                (connectionStatus?.enabled !== true && !connectionDestinationAvailable)
+              }
+              onCheckedChange={handleEnabledChange}
+            />
+          </Row>
+          <div className="space-y-2">
             <Label id="langfuse-destination-label">{localize('com_ui_langfuse_destination')}</Label>
             <Dropdown
               value={destination}
               label={destination === '' ? localize('com_ui_select') : ''}
-              onChange={handleDestinationChange}
+              onChange={(next) => {
+                setDestination(next);
+                connectionTestRequestRef.current += 1;
+                if (secretConfigured && next !== connectionStatus?.destination) {
+                  setIsEditingSecretKey(true);
+                }
+                setConnectionTestState('unverified');
+              }}
               options={destinationOptions}
               disabled={destinations.length === 0 || busy}
+              variant="field"
               className="w-full"
               triggerClassName="w-full"
               sameWidth
@@ -505,21 +474,17 @@ export default function LangfuseConnection() {
               aria-labelledby="langfuse-destination-label"
             />
           </div>
-
-          <div className="flex flex-col gap-1.5">
+          <div className="space-y-2">
             <Label htmlFor="langfuse-public-token">{localize('com_ui_langfuse_public_key')}</Label>
             {secretConfigured && !isEditingPublicKey && (
-              <button
+              <Input
                 type="button"
-                className="border-border-light hover:border-border-medium focus-visible:ring-ring-primary w-full rounded-lg border px-3 py-2 text-start focus-visible:ring-2 focus-visible:outline-hidden"
+                className="cursor-pointer text-start"
                 aria-label={`${localize('com_ui_edit')} ${localize('com_ui_langfuse_public_key')}`}
                 disabled={busy}
                 onClick={() => setIsEditingPublicKey(true)}
-              >
-                <code className="text-text-primary block min-w-0 truncate font-mono text-sm">
-                  {displayPublicKey}
-                </code>
-              </button>
+                value={displayPublicKey}
+              />
             )}
             {publicKeyInputVisible && (
               <Input
@@ -544,26 +509,21 @@ export default function LangfuseConnection() {
                     setIsEditingSecretKey(true);
                   }
                   setConnectionTestState('unverified');
-                  setConnectionTestMessage('');
                 }}
               />
             )}
           </div>
-
-          <div className="flex flex-col gap-1.5">
+          <div className="space-y-2">
             <Label htmlFor="langfuse-private-token">{localize('com_ui_langfuse_secret_key')}</Label>
             {secretConfigured && !isEditingSecretKey && (
-              <button
+              <Input
                 type="button"
-                className="border-border-light hover:border-border-medium focus-visible:ring-ring-primary w-full rounded-lg border px-3 py-2 text-start focus-visible:ring-2 focus-visible:outline-hidden"
+                className="cursor-pointer text-start"
                 aria-label={`${localize('com_ui_edit')} ${localize('com_ui_langfuse_secret_key')}`}
                 disabled={busy}
                 onClick={() => setIsEditingSecretKey(true)}
-              >
-                <code className="text-text-primary block min-w-0 truncate font-mono text-sm">
-                  {connectionStatus?.secretKeyPreview}
-                </code>
-              </button>
+                value={connectionStatus?.secretKeyPreview}
+              />
             )}
             {secretInputVisible && (
               <SecretInput
@@ -581,96 +541,103 @@ export default function LangfuseConnection() {
                   connectionTestRequestRef.current += 1;
                   setSecretKey(e.target.value);
                   setConnectionTestState('unverified');
-                  setConnectionTestMessage('');
                 }}
               />
             )}
           </div>
-
-          <div className="flex min-h-9 items-center justify-end gap-2">
-            {isEditing ? (
-              <Button variant="submit" disabled={!canSubmit || busy} onClick={handleSave}>
-                {testMutation.isLoading ? (
-                  <span className="flex items-center gap-2">
-                    <Spinner className="h-4 w-4" />
-                    {localize('com_ui_langfuse_testing')}
-                  </span>
-                ) : (
-                  localize('com_ui_save')
-                )}
-              </Button>
-            ) : (
-              <Button
-                variant={connectionStatus?.enabled === true ? 'outline' : 'submit'}
-                disabled={
-                  busy || (connectionStatus?.enabled !== true && !connectionDestinationAvailable)
-                }
-                onClick={handleEnabledChange}
-              >
-                {localize(
-                  connectionStatus?.enabled === true
-                    ? 'com_ui_langfuse_disable'
-                    : 'com_ui_langfuse_enable',
-                )}
-              </Button>
-            )}
-          </div>
-        </>
+          <Row className="px-0" label={localize('com_ui_channels_status_label')}>
+            <Chip
+              data-testid="langfuse-connection-status"
+              tone={statusTone(connectionTestState)}
+              aria-live="polite"
+            >
+              {localize(getConnectionStatusLabelKey(connectionTestState))}
+            </Chip>
+          </Row>
+        </section>
       )}
 
       {connectionStatus?.promptSync?.available === true && (
-        <div className="border-border-light flex flex-col gap-2 border-t pt-4">
-          <div className="flex items-center justify-between gap-4">
-            <div className="flex flex-col gap-0.5">
-              <Label id="langfuse-prompt-sync-label">
-                {localize('com_ui_langfuse_prompt_sync')}
-              </Label>
-              <span className="text-text-secondary text-xs">
-                {localize('com_ui_langfuse_prompt_sync_description')}
-              </span>
-            </div>
+        <section>
+          <h3 className={labelVariants({ variant: 'section', className: 'mb-1' })}>
+            {localize('com_ui_prompts')}
+          </h3>
+          <Row
+            id="langfuse-prompt-sync-label"
+            label={localize('com_ui_langfuse_prompt_sync')}
+            info={localize('com_ui_langfuse_prompt_sync_description')}
+          >
             <Switch
+              aria-busy={promptSyncMutation.isLoading}
               checked={connectionStatus.promptSync.enabled}
               onCheckedChange={handlePromptSyncChange}
               disabled={isSavingStatus || syncPromptsMutation.isLoading}
               aria-labelledby="langfuse-prompt-sync-label"
             />
-          </div>
+            {connectionStatus.promptSync.enabled && canManagePrompts && (
+              <Button
+                variant="outline"
+                disabled={busy}
+                aria-busy={syncPromptsMutation.isLoading}
+                aria-label={
+                  syncPromptsMutation.isLoading
+                    ? localize('com_ui_langfuse_prompt_sync_running')
+                    : undefined
+                }
+                onClick={handleSyncPrompts}
+              >
+                <span className="inline-grid place-items-center">
+                  <span className={syncPromptsMutation.isLoading ? 'opacity-0' : undefined}>
+                    {localize('com_ui_langfuse_prompt_sync_run')}
+                  </span>
+                  {syncPromptsMutation.isLoading && (
+                    <Spinner className="absolute size-4" aria-hidden="true" />
+                  )}
+                </span>{' '}
+              </Button>
+            )}
+          </Row>
           {promptSyncError && (
             <p className="text-text-destructive text-xs">
               {localize('com_ui_langfuse_prompt_sync_error')}
             </p>
           )}
           {connectionStatus.promptSync.enabled && (
-            <div className="flex flex-wrap items-center gap-2">
-              {canManagePrompts && (
-                <Button variant="submit" size="sm" disabled={busy} onClick={handleSyncPrompts}>
-                  {syncPromptsMutation.isLoading ? (
-                    <span className="flex items-center gap-2">
-                      <Spinner className="h-4 w-4" />
-                      {localize('com_ui_langfuse_prompt_sync_running')}
-                    </span>
-                  ) : (
-                    localize('com_ui_langfuse_prompt_sync_run')
-                  )}
-                </Button>
-              )}
+            <Row label={localize('com_ui_langfuse_synced_prompts')}>
               <Button
                 variant="outline"
-                size="sm"
                 disabled={busy}
                 onClick={() => setIsPromptsDialogOpen(true)}
               >
                 {localize('com_ui_langfuse_prompt_sync_open')}
               </Button>
-            </div>
+            </Row>
           )}
-        </div>
+        </section>
       )}
 
       {connectionStatus?.promptSync?.enabled === true && (
         <LangfusePromptsDialog open={isPromptsDialogOpen} onOpenChange={setIsPromptsDialogOpen} />
       )}
-    </div>
+      {connectionAvailable && isEditing && (
+        <OGDialogFooter>
+          <Button
+            variant="submit"
+            disabled={!canSubmit || busy || !destinations.some(({ key }) => key === destination)}
+            aria-busy={updateMutation.isLoading}
+            onClick={handleSave}
+          >
+            <span className="inline-grid place-items-center">
+              <span className={updateMutation.isLoading ? 'opacity-0' : undefined}>
+                {localize('com_ui_save')}
+              </span>
+              {updateMutation.isLoading && (
+                <Spinner className="absolute size-4" aria-hidden="true" />
+              )}
+            </span>
+          </Button>
+        </OGDialogFooter>
+      )}
+    </>
   );
 }

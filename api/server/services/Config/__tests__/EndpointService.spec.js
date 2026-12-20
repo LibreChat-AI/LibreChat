@@ -1,29 +1,14 @@
 const mockDataProvider = {
-  Capabilities: {
-    actions: 'actions',
-    code_interpreter: 'code_interpreter',
-    image_vision: 'image_vision',
-    retrieval: 'retrieval',
-    tools: 'tools',
-  },
   EModelEndpoint: {
     agents: 'agents',
     anthropic: 'anthropic',
-    assistants: 'assistants',
-    azureAssistants: 'azureAssistants',
     azureOpenAI: 'azureOpenAI',
     bedrock: 'bedrock',
     google: 'google',
     openAI: 'openAI',
   },
   defaultAgentCapabilities: [],
-  defaultRetrievalModels: [],
-  defaultAssistantsVersion: {
-    assistants: 1,
-    azureAssistants: 2,
-  },
   isAgentsEndpoint: (endpoint) => endpoint === 'agents',
-  isAssistantsEndpoint: (endpoint) => endpoint === 'assistants' || endpoint === 'azureAssistants',
 };
 
 jest.mock('@librechat/api', () => ({

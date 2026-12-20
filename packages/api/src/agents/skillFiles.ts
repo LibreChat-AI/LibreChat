@@ -8,7 +8,10 @@ import {
   type CodeEnvRefMap,
 } from 'librechat-data-provider';
 import type { CodeEnvFile, ToolSessionMap, CodeSessionContext } from '@librechat/agents';
+import type { SkillLearningMode } from 'librechat-data-provider';
 import type { Types } from 'mongoose';
+import type { SkillInstructionLocation } from './skills';
+import type { CodeApiUploadRegistry } from '~/utils';
 import type { ServerRequest } from '~/types';
 import {
   extractFileContent,
@@ -26,16 +29,22 @@ import {
   type CodeApiRateLimitBudget,
   withCodeApiUploadRecovery,
 } from '~/utils';
+import {
+  formatSkillInstructions,
+  resolveSkillInstructionLocation,
+  SKILL_FILE_PREFIX,
+} from './skills';
 import { seedCodeFilesIntoSessions, type CodeExecutionProfileRoute } from './codeFilesSession';
 import { ContentFilterError, isContentFilterError } from '~/middleware/contentFilter';
 import { getCodeExecutionRouteKey, type CodeExecutionContext } from './execution';
 import { assertSkillFileContentAllowed } from '~/skills/protection';
+import { noteSkillUsed, shouldGuideSkill } from '~/skills/learning';
+import { getCodeFileLocation } from '~/files/code/priming';
 import { createSkillContentDigest } from './compatibility';
 import { getLookupConcurrency } from '~/utils/concurrency';
 import { extractInvokedSkillsFromPayload } from './run';
 import { resolveDownloadPath } from '~/storage/path';
 import { mapWithConcurrency } from '~/utils/promise';
-import { SKILL_FILE_PREFIX } from './skills';
 
 const MAX_INSPECTABLE_SKILL_FILE_BYTES = 10 * 1024 * 1024;
 /** Bounds buffered bytes in flight: at most this many files of up to the cap above. */
@@ -65,6 +74,8 @@ export interface PrimeSkillFilesParams {
   };
   skillFiles: SkillFileRecord[];
   req: ServerRequest;
+  /** Limits concurrent uploads. Every uploader of the process has to share one. */
+  uploadRegistry: CodeApiUploadRegistry;
   /** Optional operation-wide wait allowance shared by sibling skill primes. */
   rateLimitBudget?: CodeApiRateLimitBudget;
   /** Effective foreground cancellation signal for acquisition, waits, and transport. */
@@ -420,6 +431,7 @@ async function executePrimeSkillFiles(
     skill,
     skillFiles,
     req,
+    uploadRegistry,
     getStrategyFunctions,
     batchUploadCodeEnvFiles,
     getSessionInfo,
@@ -561,7 +573,7 @@ async function executePrimeSkillFiles(
   try {
     const uploadOptions = getCodeApiUploadOptions(req, executionRouteKey);
     const uploaded = await withCodeApiUploadRecovery({
-      registry: req.app.locals.codeApiUploadRegistry,
+      registry: uploadRegistry,
       scope: uploadOptions.scope,
       concurrency: uploadOptions.concurrency,
       label: `priming skill "${skill.name}"`,
@@ -698,6 +710,7 @@ async function executePrimeSkillFiles(
 
 export interface PrimeInvokedSkillsDeps {
   req: ServerRequest;
+  uploadRegistry: PrimeSkillFilesParams['uploadRegistry'];
   /** Effective cancellation signal for the historical priming operation. */
   signal?: AbortSignal;
   /** Raw message payload (before formatAgentMessages). Used to extract invoked skill names. */
@@ -719,14 +732,23 @@ export interface PrimeInvokedSkillsDeps {
     _id: Types.ObjectId;
     version: number;
     fileCount: number;
+    source?: string;
+    /** Any id type: the learning checks compare it as a string. */
+    author?: string | { toString(): string };
+    learning?: SkillLearningMode;
   } | null>;
+  /** The primary agent can author skill files; its history primes then carry the learning footer. */
+  skillAuthoringAvailable?: boolean;
   listSkillFiles: (skillId: Types.ObjectId | string) => Promise<SkillFileRecord[]>;
   getStrategyFunctions: PrimeSkillFilesParams['getStrategyFunctions'];
   batchUploadCodeEnvFiles: PrimeSkillFilesParams['batchUploadCodeEnvFiles'];
   getSessionInfo?: PrimeSkillFilesParams['getSessionInfo'];
   checkIfActive?: PrimeSkillFilesParams['checkIfActive'];
   updateSkillFileCodeEnvIds?: PrimeSkillFilesParams['updateSkillFileCodeEnvIds'];
-  codeExecutionContext?: PrimeSkillFilesParams['codeExecutionContext'];
+  codeExecutionContext?: PrimeSkillFilesParams['codeExecutionContext'] &
+    Pick<CodeExecutionContext, 'environmentType' | 'codeWorkspace'>;
+  /** Explicit code-file root used when formatting skill bodies across multi-profile priming. */
+  skillInstructionLocation?: SkillInstructionLocation;
   rateLimitBudget?: CodeApiRateLimitBudget;
 }
 
@@ -790,11 +812,20 @@ export async function primeInvokedSkills(
     version: number;
     fileCount: number;
   }> = [];
+  const instructionLocation =
+    deps.skillInstructionLocation ?? getCodeFileLocation(deps.codeExecutionContext);
   for (const r of resolveResults) {
     if (r.status === 'fulfilled' && r.value) {
       assertStoredSkillBodyAllowed(r.value, deps.req);
-      skills.set(r.value.name, r.value.body);
+      const guidance = shouldGuideSkill({
+        req: deps.req,
+        skill: r.value,
+        authoring: deps.skillAuthoringAvailable === true,
+      });
+      skills.set(r.value.name, formatSkillInstructions(r.value, instructionLocation, { guidance }));
       resolvedSkills.push(r.value);
+      /** History primes resolve by name, so the gate checks the record that actually ran. */
+      noteSkillUsed(deps.req, r.value);
     } else if (r.status === 'rejected') {
       logger.warn('[primeInvokedSkills] Skill resolution failed:', getSafeErrorMetadata(r.reason));
     }
@@ -945,6 +976,7 @@ export async function primeInvokedSkills(
           skill,
           skillFiles: files,
           req: deps.req,
+          uploadRegistry: deps.uploadRegistry,
           getStrategyFunctions: deps.getStrategyFunctions,
           batchUploadCodeEnvFiles: deps.batchUploadCodeEnvFiles,
           getSessionInfo: deps.getSessionInfo,
@@ -1022,6 +1054,7 @@ export async function primeInvokedSkillsForProfiles(
     deps.req.config?.endpoints?.agents?.codeApiMaxRetryWaitMs,
   );
 
+  const skillInstructionLocation = resolveSkillInstructionLocation(deps.executionProfiles);
   const profileResults = await Promise.all(
     deps.executionProfiles.map(async (profile) => ({
       profile,
@@ -1029,6 +1062,7 @@ export async function primeInvokedSkillsForProfiles(
         ...deps,
         codeEnvAvailable: true,
         codeExecutionContext: profile.codeExecutionContext,
+        skillInstructionLocation,
         updateSkillFileCodeEnvIds: deps.updateSkillFileCodeEnvIds,
         rateLimitBudget,
         signal: deps.signal,

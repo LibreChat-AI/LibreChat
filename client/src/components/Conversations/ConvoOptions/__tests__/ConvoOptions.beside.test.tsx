@@ -1,8 +1,17 @@
 import React from 'react';
 import { Provider, createStore } from 'jotai';
 import { ToastContext } from '@librechat/client';
+import { Constants, QueryKeys } from 'librechat-data-provider';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { sideChatAtom, sideChatBesideAtom, sideChatRequestAtom } from '@librechat/chat/react';
-import type { TConversation } from 'librechat-data-provider';
+import type { TConversation, TSubmission } from 'librechat-data-provider';
+import {
+  adoptDraftApproval,
+  applyDraftApproval,
+  mergeDraftApproval,
+  pickDraftApproval,
+  fetchConversationRecord,
+} from '~/utils/draftApproval';
 import { act, render, screen, waitFor, fireEvent } from 'test/layout-test-utils';
 import { ChatContext } from '~/Providers/ChatContext';
 import ConvoOptions from '../ConvoOptions';
@@ -48,31 +57,34 @@ function setup({
   toggleNav?: (afterSlide?: () => void) => void;
 } = {}) {
   const store = createStore();
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   /** The reader is in `conversation-1`, with room beside it. */
   store.set(sideChatBesideAtom, available ? { conversationId: 'conversation-1' } : null);
   const showToast = jest.fn();
   const setIsPopoverActive = jest.fn();
   const chat = { index: 0, conversation: null, setConversation: jest.fn() };
   render(
-    <Provider store={store}>
-      <ToastContext.Provider value={{ showToast }}>
-        <ChatContext.Provider value={chat as never}>
-          <ConvoOptions
-            conversationId={conversationId}
-            title="An earlier chat"
-            isArchived={isArchived}
-            retainView={jest.fn()}
-            toggleNav={toggleNav}
-            renameHandler={jest.fn()}
-            isPopoverActive={true}
-            setIsPopoverActive={setIsPopoverActive}
-            isActiveConvo={isActiveConvo}
-          />
-        </ChatContext.Provider>
-      </ToastContext.Provider>
-    </Provider>,
+    <QueryClientProvider client={client}>
+      <Provider store={store}>
+        <ToastContext.Provider value={{ showToast }}>
+          <ChatContext.Provider value={chat as never}>
+            <ConvoOptions
+              conversationId={conversationId}
+              title="An earlier chat"
+              isArchived={isArchived}
+              retainView={jest.fn()}
+              toggleNav={toggleNav}
+              renameHandler={jest.fn()}
+              isPopoverActive={true}
+              setIsPopoverActive={setIsPopoverActive}
+              isActiveConvo={isActiveConvo}
+            />
+          </ChatContext.Provider>
+        </ToastContext.Provider>
+      </Provider>
+    </QueryClientProvider>,
   );
-  return { store, showToast, setIsPopoverActive };
+  return { client, store, showToast, setIsPopoverActive };
 }
 
 const openBeside = () => screen.findByRole('menuitem', { name: OPEN_BESIDE });
@@ -94,6 +106,96 @@ describe('ConvoOptions open beside', () => {
     expect(setIsPopoverActive).toHaveBeenCalledWith(false);
     expect(showToast).not.toHaveBeenCalled();
   });
+
+  const baseline: TConversation = {
+    ...record,
+    codeApprovalMode: 'ask',
+    lastResponseMessageId: 'first-reply',
+  };
+  const key = [QueryKeys.conversation, record.conversationId];
+  const pending = (client: QueryClient, id: string) => {
+    const submission = { conversation: { conversationId: Constants.NEW_CONVO } } as TSubmission;
+    pickDraftApproval(client, submission, 'fullAccess');
+    adoptDraftApproval(client, submission, id);
+    return submission;
+  };
+
+  it.each([
+    ['saved mode', { codeApprovalMode: 'acceptEdits' as const }],
+    ['saved reply', { lastResponseMessageId: 'later-reply' }],
+  ])('publishes and opens a newer %s without keeping the old pick', async (_, change) => {
+    const { client, store } = setup();
+    const submission = pending(client, 'conversation-2');
+    const other = { ...baseline, conversationId: 'other-chat' };
+    pending(client, 'other-chat');
+    client.setQueryData(key, mergeDraftApproval(client, baseline));
+    expect(client.getQueryData(key)).toMatchObject({ codeApprovalMode: 'fullAccess' });
+    const newer = { ...baseline, ...change, title: 'Newer saved record' };
+    mockGetConversation.mockResolvedValueOnce(newer);
+
+    fireEvent.click(await openBeside());
+
+    await waitFor(() => expect(store.get(sideChatAtom)).toEqual({ conversation: newer }));
+    expect(client.getQueryData(key)).toEqual(newer);
+    expect(adoptDraftApproval(client, submission, 'conversation-2')).toBeUndefined();
+    expect(applyDraftApproval(client, baseline)).toBe(baseline);
+    expect(applyDraftApproval(client, other)).toEqual({ ...other, codeApprovalMode: 'fullAccess' });
+    expect(mockGetConversation).toHaveBeenCalledTimes(1);
+  });
+
+  it('projects a pending pick onto a sign-in view without treating it as saved detail', async () => {
+    const { client, store } = setup();
+    const submission = pending(client, 'conversation-2');
+    mockGetConversation.mockResolvedValueOnce(record);
+
+    fireEvent.click(await openBeside());
+
+    await waitFor(() =>
+      expect(store.get(sideChatAtom)).toEqual({
+        conversation: { ...record, codeApprovalMode: 'fullAccess' },
+      }),
+    );
+    mockGetConversation.mockResolvedValueOnce(baseline);
+    await expect(fetchConversationRecord(client, 'conversation-2')).resolves.toEqual({
+      ...baseline,
+      codeApprovalMode: 'fullAccess',
+    });
+    mockGetConversation.mockResolvedValueOnce(record);
+    await expect(fetchConversationRecord(client, 'conversation-2')).resolves.toEqual({
+      ...record,
+      codeApprovalMode: 'fullAccess',
+    });
+    expect(adoptDraftApproval(client, submission, 'conversation-2')).toBe('fullAccess');
+
+    const saved = { ...record, messages: [] };
+    mockGetConversation.mockResolvedValueOnce(saved);
+    await expect(fetchConversationRecord(client, 'conversation-2')).resolves.toEqual(saved);
+    expect(adoptDraftApproval(client, submission, 'conversation-2')).toBeUndefined();
+  });
+
+  it.each(['same-run read', 'cache hit'])(
+    'keeps the pick on a %s without self-ack',
+    async (source) => {
+      const { client, store } = setup();
+      const submission = pending(client, 'conversation-2');
+      const projected = mergeDraftApproval(client, baseline);
+      expect(projected).toEqual({ ...baseline, codeApprovalMode: 'fullAccess' });
+      client.setQueryData(key, projected);
+      if (source === 'cache hit') {
+        client.setQueryDefaults(key, { staleTime: Infinity });
+      } else {
+        mockGetConversation.mockResolvedValueOnce(baseline);
+      }
+
+      fireEvent.click(await openBeside());
+
+      await waitFor(() => expect(store.get(sideChatAtom)).toEqual({ conversation: projected }));
+      expect(client.getQueryData(key)).toEqual(projected);
+      expect(mockGetConversation).toHaveBeenCalledTimes(source === 'cache hit' ? 0 : 1);
+      expect(adoptDraftApproval(client, submission, 'conversation-2')).toBe('fullAccess');
+      expect(mergeDraftApproval(client, baseline)).toEqual(projected);
+    },
+  );
 
   it.each([
     ['there is no chat on screen to sit beside, or side chats are off', { available: false }],
@@ -121,7 +223,7 @@ describe('ConvoOptions open beside', () => {
     expect(store.get(sideChatAtom)).toBeNull();
   });
 
-  it('refuses a conversation that runs over routes a side chat does not drive', async () => {
+  it('refuses an archived transcript in the interactive side chat', async () => {
     mockGetConversation.mockResolvedValue({ ...record, endpoint: 'assistants' });
     const { store, showToast } = setup();
 

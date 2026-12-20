@@ -196,9 +196,9 @@ const FOLD_PROPERTIES = [
   'transition-delay',
 ];
 const DEV_FOLD_TRANSITION =
-  'grid-template-rows 0.3s cubic-bezier(0.16, 1, 0.3, 1), opacity 0.3s cubic-bezier(0.16, 1, 0.3, 1)';
+  'grid-template-rows 0.01ms linear, opacity 0.16s cubic-bezier(0.23, 1, 0.32, 1)';
 const DEV_FOLD_REDUCED = 'grid-template-rows 0.01ms linear, opacity 0.01ms linear';
-const DEV_SETTLE = 'transform-origin: center top; will-change: opacity, transform';
+const DEV_SETTLE = 'transform-origin: center top; will-change: auto';
 
 /**
  * Where a stylesheet rule replaced an inline style, the app's later stylesheet can win a tie the

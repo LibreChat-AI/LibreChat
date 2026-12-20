@@ -104,6 +104,7 @@ async function setup(
     await handler(
       {
         params: req.params,
+        query: req.query,
         user: options.user === null ? undefined : (options.user ?? owner),
       },
       res,
@@ -357,4 +358,50 @@ test('requires authentication before any data lookup', async () => {
   const { app, getConvo } = await setup({ user: null });
   await request(app).get(`/${conversationId}`).expect(401);
   expect(getConvo).not.toHaveBeenCalled();
+});
+
+describe('?missing=empty, for a caller asking about a chat that may not be written yet', () => {
+  test('answers a chat with nothing to show 204 instead of 404, with an empty body', async () => {
+    const { app } = await setup({ prompt: false });
+    await request(app).get(`/${conversationId}`).expect(404);
+    const result = await request(app).get(`/${conversationId}?missing=empty`).expect(204);
+    expect(result.text).toBe('');
+  });
+
+  test('answers an owned child thread the same 204 as a missing chat', async () => {
+    const { app } = await setup({
+      prompt: false,
+      stored: { conversationId, subagentThread: { parentConversationId: 'parent' } as never },
+    });
+    const result = await request(app).get(`/${conversationId}?missing=empty`);
+    expect(result.status).toBe(204);
+  });
+
+  test('answers a non-uuid id with nothing stored 204', async () => {
+    const { app } = await setup({ prompt: false });
+    const result = await request(app).get('/not-a-uuid?missing=empty');
+    expect(result.status).toBe(204);
+  });
+
+  test('still recovers a first-turn OAuth job as its read-only view', async () => {
+    const { app } = await setup();
+    const result = await request(app).get(`/${conversationId}?missing=empty`).expect(200);
+    expect(result.body).toMatchObject({
+      conversationId,
+      title: 'New Chat',
+      agent_id: 'agent-clock',
+    });
+  });
+
+  test('returns a stored chat unchanged', async () => {
+    const { app } = await setup({ prompt: false, stored: { conversationId } });
+    const result = await request(app).get(`/${conversationId}?missing=empty`).expect(200);
+    expect(result.body).toEqual({ conversationId });
+  });
+
+  test('keeps 404 for any other value of missing', async () => {
+    const { app } = await setup({ prompt: false });
+    const result = await request(app).get(`/${conversationId}?missing=yes`);
+    expect(result.status).toBe(404);
+  });
 });

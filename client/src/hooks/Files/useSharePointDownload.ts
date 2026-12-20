@@ -1,118 +1,61 @@
-import { useCallback, useState } from 'react';
+import { useCallback } from 'react';
 import { useToastContext } from '@librechat/client';
-import type { SharePointFile, SharePointBatchProgress } from '~/data-provider/Files';
+import type { SharePointFile } from '~/data-provider/Files';
 import { useSharePointBatchDownload } from '~/data-provider/Files';
-import useSharePointToken from './useSharePointToken';
-
-interface UseSharePointDownloadProps {
-  onFilesDownloaded?: (files: File[]) => void | Promise<void>;
-  onError?: (error: Error) => void;
-}
+import useLocalize from '~/hooks/useLocalize';
 
 interface UseSharePointDownloadReturn {
-  downloadSharePointFiles: (files: SharePointFile[]) => Promise<File[]>;
-  isDownloading: boolean;
-  downloadProgress: SharePointBatchProgress | null;
-  error: string | null;
+  /** Downloads the files, handing each to `onFile` as it settles (`null` when it failed), and
+   * resolves with the ones that arrived. Failures end in one toast naming what was not added. */
+  downloadSharePointFiles: (
+    files: SharePointFile[],
+    onFile?: (file: SharePointFile, downloaded: File | null) => void,
+  ) => Promise<File[]>;
 }
 
-export default function useSharePointDownload({
-  onFilesDownloaded,
-  onError,
-}: UseSharePointDownloadProps = {}): UseSharePointDownloadReturn {
+export default function useSharePointDownload(): UseSharePointDownloadReturn {
   const { showToast } = useToastContext();
-  const [downloadProgress, setDownloadProgress] = useState<SharePointBatchProgress | null>(null);
-  const [error, setError] = useState<string | null>(null);
-
-  const { getToken } = useSharePointToken({
-    enabled: false,
-    purpose: 'Download',
-  });
-
+  const localize = useLocalize();
   const batchDownloadMutation = useSharePointBatchDownload();
 
   const downloadSharePointFiles = useCallback(
-    async (files: SharePointFile[]): Promise<File[]> => {
-      if (!files || files.length === 0) {
-        throw new Error('No files provided for download');
+    async (
+      files: SharePointFile[],
+      onFile?: (file: SharePointFile, downloaded: File | null) => void,
+    ): Promise<File[]> => {
+      if (files.length === 0) {
+        return [];
       }
-
-      setError(null);
-      setDownloadProgress({ completed: 0, total: files.length, failed: [] });
-
+      const failed: string[] = [];
+      const report = (file: SharePointFile, downloaded: File | null) => {
+        if (downloaded == null) {
+          failed.push(file.name);
+        }
+        onFile?.(file, downloaded);
+      };
+      let downloaded: File[];
       try {
-        const accessToken = (await getToken())?.access_token;
-        if (!accessToken) {
-          throw new Error('Failed to obtain SharePoint access token');
-        }
-
-        showToast({
-          message: `Downloading ${files.length} file(s) from SharePoint...`,
-          status: 'info',
-          duration: 3000,
-        });
-
-        const downloadedFiles = await batchDownloadMutation.mutateAsync({
-          files,
-          accessToken,
-          onProgress: (progress) => {
-            setDownloadProgress(progress);
-
-            if (files.length > 5 && progress.completed % 3 === 0) {
-              showToast({
-                message: `Downloaded ${progress.completed}/${progress.total} files...`,
-                status: 'info',
-                duration: 1000,
-              });
-            }
-          },
-        });
-
-        if (downloadedFiles.length > 0) {
-          const failedCount = files.length - downloadedFiles.length;
-          const successMessage =
-            failedCount > 0
-              ? `Downloaded ${downloadedFiles.length}/${files.length} files from SharePoint (${failedCount} failed)`
-              : `Successfully downloaded ${downloadedFiles.length} file(s) from SharePoint`;
-
-          showToast({
-            message: successMessage,
-            status: failedCount > 0 ? 'warning' : 'success',
-            duration: 4000,
-          });
-
-          if (onFilesDownloaded) {
-            await onFilesDownloaded(downloadedFiles);
-          }
-        }
-
-        setDownloadProgress(null);
-        return downloadedFiles;
+        downloaded = await batchDownloadMutation.mutateAsync({ files, onFile: report });
       } catch (error) {
-        const errorMessage = error instanceof Error ? error.message : 'Unknown download error';
-        setError(errorMessage);
-
         showToast({
-          message: `SharePoint download failed: ${errorMessage}`,
+          message: localize('com_files_sharepoint_failed_count', { 0: files.length }),
           status: 'error',
-          duration: 5000,
         });
-
-        if (onError) {
-          onError(error instanceof Error ? error : new Error(errorMessage));
-        }
-
-        setDownloadProgress(null);
         throw error;
       }
+      if (failed.length > 0) {
+        showToast({
+          message:
+            failed.length === 1
+              ? localize('com_files_sharepoint_failed', { 0: failed[0] })
+              : localize('com_files_sharepoint_failed_count', { 0: failed.length }),
+          status: 'error',
+        });
+      }
+      return downloaded;
     },
-    [getToken, showToast, batchDownloadMutation, onFilesDownloaded, onError],
+    [showToast, localize, batchDownloadMutation],
   );
 
-  return {
-    downloadSharePointFiles,
-    isDownloading: batchDownloadMutation.isLoading,
-    downloadProgress,
-    error,
-  };
+  return { downloadSharePointFiles };
 }

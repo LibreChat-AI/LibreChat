@@ -124,7 +124,7 @@ test.describe('copy last code in a long thread', () => {
     info.annotations.push({ type: 'rows at the key press', description: `${before} of ${TURNS}` });
 
     /** The press copied the block, having brought the rest of the thread in to find it. */
-    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(CODE);
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(CODE);
     expect(after).toBe(TURNS);
     /** The reader is still where the thread opened: on its latest turn. */
     await expect(page.locator('.message-render').last()).toBeInViewport();
@@ -166,7 +166,7 @@ test.describe('copy last code in a long thread', () => {
     await copyLastCode(page);
     const after = await top();
 
-    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(CODE);
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(CODE);
     await expect(rows).toHaveCount(TURNS + 2);
     /** Hundreds of rows landed above the row they were reading, tens of thousands of pixels
      *  of them. Stepping beside a reply lets a row slip a few pixels between the two
@@ -192,7 +192,7 @@ test.describe('copy last code in a long thread', () => {
     await expect(rows.first()).toBeInViewport();
     await copyLastCode(page);
 
-    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(LATEST);
+    await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(LATEST);
     expect(await mountedRows(page)).toBe(TURNS);
     /** The latest rows landed below the reader, who is still on the first turn. */
     await expect(rows.first()).toBeInViewport();
@@ -311,7 +311,7 @@ async function pressBesideReply(page: Page, info: TestInfo): Promise<Press> {
 /** The press copied the block, having brought the rows still to come in above the reader,
  *  and the row they had marked is where it was. */
 async function expectHeld(page: Page, { before, after }: Press, rows = TURNS): Promise<void> {
-  expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(CODE);
+  await expect.poll(() => page.evaluate(() => navigator.clipboard.readText())).toBe(CODE);
   expect(before.rows).toBeLessThan(rows);
   expect(after.rows).toBe(rows);
   expect(after.scrollTop - before.scrollTop).toBeGreaterThan(LANDED_ABOVE);

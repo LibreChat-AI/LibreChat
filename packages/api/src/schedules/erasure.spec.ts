@@ -17,10 +17,16 @@ const oldRun = (overrides: Partial<IScheduleRun> = {}): IScheduleRun =>
 async function sweepOnce(options: {
   canInferOwnerDeathFromMissingJob: boolean;
   job?: JobState | null;
+  fixed?: boolean;
 }) {
   const methods = {
-    getDeletingSchedules: jest.fn(async () => [{ id: 'schedule-1' }]),
-    getActiveRunsForSchedule: jest.fn(async () => [oldRun()]),
+    getDeletingSchedules: jest.fn(async () => [{ id: 'schedule-1', user: 'user-1' }]),
+    getActiveRunsForSchedule: jest.fn(async () => [
+      oldRun(
+        options.fixed ? { fixedScheduleTarget: 'conversation-1', deliveryKey: 'delivery' } : {},
+      ),
+    ]),
+    cancelFixedScheduleRun: jest.fn(async () => false),
     recordRunOutcome: jest.fn(async () => undefined),
     eraseScheduleIfDrained: jest.fn(async () => false),
     markEraseAttempted: jest.fn(async () => undefined),
@@ -29,9 +35,12 @@ async function sweepOnce(options: {
     finalizeBookkeeping: jest.fn(async () => undefined),
     markRunsReconciled: jest.fn(async () => undefined),
   };
+  const drainFixedRun = jest.fn(async () => false);
+  const getJobStatus = jest.fn(async () => options.job ?? null);
   const sweep = startScheduleErasureSweep({
     methods: methods as unknown as ScheduleMethods,
-    getJobStatus: jest.fn(async () => options.job ?? null),
+    getJobStatus,
+    drainFixedRun,
     getTriggerDelivery: jest.fn(async () => null),
     abortScheduledJob: jest.fn(async () => true),
     clearReconciledJob: jest.fn(async () => undefined),
@@ -39,7 +48,7 @@ async function sweepOnce(options: {
   });
   await jest.advanceTimersByTimeAsync(5 * 60_000);
   sweep.stop();
-  return methods;
+  return { ...methods, drainFixedRun, getJobStatus };
 }
 
 describe('schedule erasure fallback owner-death evidence', () => {
@@ -93,6 +102,19 @@ describe('schedule erasure fallback owner-death evidence', () => {
         error: 'Schedule deleted',
       }),
     );
+  });
+
+  it('routes fixed erasure through the private drain without consulting the public job', async () => {
+    const methods = await sweepOnce({
+      canInferOwnerDeathFromMissingJob: true,
+      fixed: true,
+    });
+    expect(methods.drainFixedRun).toHaveBeenCalledWith(
+      expect.objectContaining({ fixedScheduleTarget: 'conversation-1', deliveryKey: 'delivery' }),
+      'user-1',
+    );
+    expect(methods.getJobStatus).not.toHaveBeenCalled();
+    expect(methods.recordRunOutcome).not.toHaveBeenCalled();
   });
 
   it('still trusts an identity-matched terminal job in an unsafe topology', async () => {

@@ -59,6 +59,7 @@ import {
 } from './openid';
 import { PENDING_STALE_MS, FlowStateNotFoundError, normalizeExpiresAt } from '~/flow/manager';
 import { createLazyOboUpstreamTokenProvider, awaitOboOperation } from '~/mcp/oauth/obo';
+import { refuseUnattendedOAuth } from './oauth/unattended';
 import { invokeOAuthStart } from './oauth/publication';
 import { preProcessGraphTokens } from '~/utils/graph';
 import { isAbortError } from '~/utils/errors';
@@ -104,6 +105,7 @@ export class MCPConnectionFactory {
   protected readonly directBearerRecoveryEnabled: boolean;
   private readonly resolveRequestHeaders?: t.MCPRequestHeaderResolver;
   protected readonly capabilityProfile: t.BasicConnectionOptions['capabilityProfile'];
+  protected readonly cycles: t.BasicConnectionOptions['cycles'];
   protected readonly operationLimits: t.BasicConnectionOptions['operationLimits'];
 
   // OAuth-related properties (only set when useOAuth is true)
@@ -457,6 +459,7 @@ export class MCPConnectionFactory {
         allowedAddresses: this.allowedAddresses,
         ephemeralConnection: this.ephemeralConnection,
         resolveRequestHeaders: this.resolveRequestHeaders,
+        ...(this.cycles && { cycles: this.cycles }),
         ...(this.capabilityProfile && { capabilityProfile: this.capabilityProfile }),
         ...(this.operationLimits && { operationLimits: this.operationLimits }),
         ...(this.directBearerRecoveryEnabled && { directBearerRecoveryEnabled: true }),
@@ -506,7 +509,7 @@ export class MCPConnectionFactory {
           await this.disposeQuietly(connection);
           throw error;
         }
-        MCPConnection.decrementCycleCount(this.serverName);
+        this.releaseCycle();
         logger.debug(
           `${this.logPrefix} [Discovery] Connection failed, attempting unauthenticated tool listing`,
         );
@@ -537,14 +540,23 @@ export class MCPConnectionFactory {
         );
         return { tools, connection: null, oauthRequired, oauthUrl };
       }
-      MCPConnection.decrementCycleCount(this.serverName);
+      this.releaseCycle();
     } catch (error) {
       if (isMCPInitializationError(error)) throw error;
-      MCPConnection.decrementCycleCount(this.serverName);
+      this.releaseCycle();
       logger.debug(`${this.logPrefix} [Discovery] Unauthenticated tool listing failed`);
     }
 
     return { tools: null, connection: null, oauthRequired, oauthUrl };
+  }
+
+  /** Gives back the cycle of a failed discovery attempt, which says nothing about a loop. */
+  private releaseCycle(): void {
+    if (this.cycles) {
+      this.cycles.release();
+      return;
+    }
+    MCPConnection.decrementCycleCount(this.serverName);
   }
 
   /** Clamps a single `connect()` to whatever remains of the caller's overall discovery budget. */
@@ -636,6 +648,7 @@ export class MCPConnectionFactory {
       allowedAddresses: this.allowedAddresses,
       ephemeralConnection: this.ephemeralConnection,
       resolveRequestHeaders: this.resolveRequestHeaders,
+      ...(this.cycles && { cycles: this.cycles }),
       ...(this.capabilityProfile && { capabilityProfile: this.capabilityProfile }),
       ...(this.operationLimits && { operationLimits: this.operationLimits }),
     });
@@ -695,6 +708,7 @@ export class MCPConnectionFactory {
       basic.directBearerSourceConfig ?? basic.serverConfig,
     );
     this.capabilityProfile = basic.capabilityProfile;
+    this.cycles = basic.cycles;
     this.operationLimits = basic.operationLimits;
     this.connectionTimeout = options?.connectionTimeout;
     this.deadlineMs = options?.deadlineMs;
@@ -839,6 +853,7 @@ export class MCPConnectionFactory {
       allowedAddresses: this.allowedAddresses,
       ephemeralConnection: this.ephemeralConnection,
       resolveRequestHeaders: this.resolveRequestHeaders,
+      ...(this.cycles && { cycles: this.cycles }),
       ...(this.capabilityProfile && { capabilityProfile: this.capabilityProfile }),
       ...(this.operationLimits && { operationLimits: this.operationLimits }),
       ...(this.directBearerRecoveryEnabled && {
@@ -1558,8 +1573,13 @@ export class MCPConnectionFactory {
         return;
       }
       const oldState = meta?.state;
-      await this.flowManager.deleteFlow(flowId, 'mcp_oauth');
-      if (oldState) {
+      const result = await this.flowManager.deleteFlowIfCurrent(
+        flowId,
+        'mcp_oauth',
+        existing.createdAt,
+        oldState,
+      );
+      if (oldState && result === 'updated') {
         await MCPOAuthHandler.deleteStateMapping(oldState, this.flowManager);
       }
     } catch {
@@ -1979,6 +1999,12 @@ export class MCPConnectionFactory {
         return;
       }
 
+      /** A person has to sign in from here. A caller nobody can sign in for ends as that, however
+       *  the prompt it would refuse fares: a flow that ended or was replaced before it was offered
+       *  is no reason to report the server as down. */
+      const failSignIn = (error: Error) =>
+        connection.emit('oauthFailed', refuseUnattendedOAuth(this.oauthStart) ?? error);
+
       // Silent refresh failed and we're about to fall through to interactive
       // OAuth. Invalidate any COMPLETED `mcp_oauth` flow first so
       // `handleOAuthRequired`'s recent-completion fast path can't re-serve the
@@ -2007,10 +2033,7 @@ export class MCPConnectionFactory {
                 const expiresAt = this.getOAuthReplayExpiresAt(existingFlow.createdAt);
                 if (!expiresAt) {
                   logger.debug(`${this.logPrefix} PENDING OAuth flow expired before replay`);
-                  connection.emit(
-                    'oauthFailed',
-                    new Error('Pending OAuth flow expired before replay'),
-                  );
+                  failSignIn(new Error('Pending OAuth flow expired before replay'));
                   return;
                 }
                 logger.info(
@@ -2020,7 +2043,7 @@ export class MCPConnectionFactory {
                   expectedGeneration: oauthLeaseGeneration,
                 });
                 if (!replayLease) {
-                  connection.emit('oauthFailed', new Error('OAuth replay superseded by teardown'));
+                  failSignIn(new Error('OAuth replay superseded by teardown'));
                   return;
                 }
                 let publication: { completed: Promise<void> };
@@ -2031,10 +2054,7 @@ export class MCPConnectionFactory {
                 }
                 await publication.completed;
               }
-              connection.emit(
-                'oauthFailed',
-                new MCPOAuthDeferredError('Pending OAuth flow reused - return early'),
-              );
+              failSignIn(new MCPOAuthDeferredError('Pending OAuth flow reused - return early'));
               return;
             }
 
@@ -2062,15 +2082,6 @@ export class MCPConnectionFactory {
             ),
           );
 
-          if (existingFlow) {
-            const oldMeta = existingFlow.metadata as MCPOAuthFlowMetadata | undefined;
-            const oldState = oldMeta?.state;
-            await this.flowManager!.deleteFlow(flowId, 'mcp_oauth');
-            if (oldState) {
-              await MCPOAuthHandler.deleteStateMapping(oldState, this.flowManager!);
-            }
-          }
-
           // Store flow state BEFORE redirecting so the callback can find it
           const metadataWithUrl = {
             ...flowMetadata,
@@ -2083,22 +2094,39 @@ export class MCPConnectionFactory {
             expectedGeneration: oauthLeaseGeneration,
           });
           if (!publicationLease) {
-            connection.emit('oauthFailed', new Error('OAuth initiation superseded by teardown'));
+            failSignIn(new Error('OAuth initiation superseded by teardown'));
             return;
           }
-          let publication: { completed: Promise<void> };
+          let publication: { completed: Promise<void> } | undefined;
+          let installed = false;
           try {
-            await this.flowManager!.initFlow(newFlowId, 'mcp_oauth', metadataWithUrl);
-            await MCPOAuthHandler.storeStateMapping(
-              flowMetadata.state,
+            installed = await MCPOAuthHandler.initializeAttempt(
               newFlowId,
+              metadataWithUrl,
+              existingFlow,
               this.flowManager!,
             );
-            publication = await this.beginOAuthStart(newFlowId, authorizationUrl);
+            if (installed) {
+              publication = await this.beginOAuthStart(newFlowId, authorizationUrl);
+            } else {
+              const current = await this.flowManager!.getFlowState(flowId, 'mcp_oauth');
+              const metadata = current?.metadata as MCPOAuthFlowMetadata | undefined;
+              if (
+                current?.status === 'PENDING' &&
+                metadata?.authorizationUrl &&
+                this.isReplayablePendingOAuthFlow(metadata)
+              ) {
+                publication = await this.beginOAuthStart(flowId, metadata.authorizationUrl);
+              }
+            }
           } finally {
             await publicationLease.release();
           }
-          await publication.completed;
+          await publication?.completed;
+          if (!installed) {
+            failSignIn(new MCPOAuthDeferredError('OAuth attempt already started'));
+            return;
+          }
 
           // Start monitoring in background — createFlow will find the existing PENDING state
           // written by initFlow above, so metadata arg is unused (pass {} to make that explicit)
@@ -2111,14 +2139,11 @@ export class MCPConnectionFactory {
             logger.info(`${this.logPrefix} OAuth flow started, issuing authorization URL`);
           }
 
-          connection.emit(
-            'oauthFailed',
-            new MCPOAuthDeferredError('OAuth flow initiated - return early'),
-          );
+          failSignIn(new MCPOAuthDeferredError('OAuth flow initiated - return early'));
           return;
         } catch {
           logger.error(`${this.logPrefix} Failed to initiate OAuth flow`);
-          connection.emit('oauthFailed', new Error('OAuth initiation failed'));
+          failSignIn(new Error('OAuth initiation failed'));
           return;
         }
       }
@@ -2203,7 +2228,7 @@ export class MCPConnectionFactory {
       } else {
         await this.clearStaleClientIfRejected(result?.reusedClientCredentialSetId, result?.error);
         logger.warn(`${this.logPrefix} OAuth failed, emitting oauthFailed event`);
-        connection.emit('oauthFailed', new Error('OAuth authentication failed'));
+        failSignIn(new Error('OAuth authentication failed'));
       }
     };
 
@@ -2383,7 +2408,10 @@ export class MCPConnectionFactory {
   }
 
   /** Manages OAuth flow initiation and completion */
-  protected async handleOAuthRequired(expectedLeaseGeneration?: number): Promise<{
+  protected async handleOAuthRequired(
+    expectedLeaseGeneration?: number,
+    joinOnly = false,
+  ): Promise<{
     tokens: MCPOAuthTokens | null;
     clientInfo?: OAuthClientInformation;
     metadata?: OAuthMetadata;
@@ -2481,7 +2509,7 @@ export class MCPConnectionFactory {
           }
 
           logger.debug(
-            `${this.logPrefix} Found stale PENDING OAuth flow (${Math.round(pendingAge / 1000)}s old), will delete and start fresh`,
+            `${this.logPrefix} Found stale PENDING OAuth flow (${Math.round(pendingAge / 1000)}s old), will replace`,
           );
         }
 
@@ -2524,19 +2552,10 @@ export class MCPConnectionFactory {
             }
           }
         }
+      }
 
-        logger.debug(
-          `${this.logPrefix} Found existing OAuth flow (status: ${existingFlow.status}), cleaning up to start fresh`,
-        );
-        try {
-          const oldState = flowMeta?.state;
-          await this.flowManager.deleteFlow(flowId, 'mcp_oauth');
-          if (oldState) {
-            await MCPOAuthHandler.deleteStateMapping(oldState, this.flowManager);
-          }
-        } catch {
-          logger.warn(`${this.logPrefix} Failed to clean up existing OAuth flow`);
-        }
+      if (joinOnly) {
+        throw new Error('OAuth attempt changed before it could be joined');
       }
 
       logger.debug(`${this.logPrefix} Initiating new OAuth flow`);
@@ -2575,13 +2594,23 @@ export class MCPConnectionFactory {
       if (!publicationLease) {
         throw new Error('OAuth initiation superseded by teardown');
       }
-      let publication: { completed: Promise<void> };
+      let publication: { completed: Promise<void> } | undefined;
       try {
-        await this.flowManager.initFlow(newFlowId, 'mcp_oauth', metadataWithUrl);
-        await MCPOAuthHandler.storeStateMapping(flowMetadata.state, newFlowId, this.flowManager);
-        publication = await this.beginOAuthStart(newFlowId, authorizationUrl);
+        if (
+          await MCPOAuthHandler.initializeAttempt(
+            newFlowId,
+            metadataWithUrl,
+            existingFlow,
+            this.flowManager,
+          )
+        ) {
+          publication = await this.beginOAuthStart(newFlowId, authorizationUrl);
+        }
       } finally {
         await publicationLease.release();
+      }
+      if (!publication) {
+        return this.handleOAuthRequired(oauthLeaseGeneration, true);
       }
       await publication.completed;
 

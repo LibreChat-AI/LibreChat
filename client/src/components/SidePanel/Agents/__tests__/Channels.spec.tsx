@@ -1,10 +1,13 @@
 import React from 'react';
+import axios from 'axios';
+import { createStore, Provider } from 'jotai';
 import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import { dataService, request, QueryKeys, MutationKeys } from 'librechat-data-provider';
 import { SLACK_CHANNEL_BOT_SCOPES, SLACK_CHANNEL_BOT_EVENTS } from 'librechat-data-provider';
 import type { AgentChannel, SlackChannelManifest, SlackWorkspace } from 'librechat-data-provider';
+import { settingsOpenAtom } from '~/components/Nav/Settings';
 import Channels from '../Channels';
 
 jest.mock('~/hooks', () => ({
@@ -29,6 +32,9 @@ jest.mock('librechat-data-provider', () => ({
     disableAgentChannel: jest.fn(),
     deleteAgentChannel: jest.fn(),
     changeAgentChannelMode: jest.fn(),
+    getDiscordApplications: jest.fn(),
+    getDiscordGuilds: jest.fn(),
+    getDiscordAgentBindings: jest.fn(),
   },
 }));
 const pending: AgentChannel = {
@@ -62,6 +68,7 @@ function renderChannels({
   userId = 'admin-1',
   tenantId = 'tenant-a',
   isAdmin = false,
+  discord = false,
 } = {}) {
   const client = new QueryClient({
     defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
@@ -74,6 +81,7 @@ function renderChannels({
       userId={userId}
       tenantId={tenantId}
       isAdmin={isAdmin}
+      discord={discord}
     />
   );
   const view = render(
@@ -145,7 +153,7 @@ test('unsaved Agent shows a disabled row without fetching', () => {
   expect(screen.queryByRole('status')).not.toBeInTheDocument();
   expect(dataService.listAgentChannels).not.toHaveBeenCalled();
 });
-test('each connection is a row: the Slack mark with a status dot, the name, and its actions', async () => {
+test('each connection is a row: the Slack mark with a status dot, the name, and its manage action', async () => {
   jest
     .mocked(dataService.listAgentChannels)
     .mockResolvedValue([
@@ -157,8 +165,12 @@ test('each connection is a row: the Slack mark with a status dot, the name, and 
   expect(rows).toHaveLength(2);
 
   rows.forEach((row) => {
-    expect(row.querySelector('img')).toHaveAttribute('src', 'assets/slack.svg');
+    expect(row.querySelector('svg')).toBeInTheDocument();
+    expect(row.querySelector('img')).not.toBeInTheDocument();
     expect(within(row).getByText('com_ui_channels_slack')).toBeInTheDocument();
+    expect(
+      within(row).queryByRole('button', { name: 'com_ui_channels_delete_connection' }),
+    ).not.toBeInTheDocument();
   });
 
   // The state is the dot on the mark; its words stay for assistive technology only.
@@ -168,46 +180,38 @@ test('each connection is a row: the Slack mark with a status dot, the name, and 
   expect(within(rows[0]).getByText('com_ui_channels_pending')).not.toHaveClass('sr-only');
   expect(within(rows[1]).getByText('com_ui_channels_active')).toHaveClass('sr-only');
 
-  // Every row's action waits for hover or focus, like the X.
+  // Every row's action waits for hover or focus.
   const setup = within(rows[0]).getByRole('button', { name: 'com_ui_channels_setup' });
   const manage = within(rows[1]).getByRole('button', { name: 'com_ui_channels_manage' });
   expect(setup.parentElement).toHaveClass('no-touch:opacity-0', 'group-hover:opacity-100');
   expect(manage.parentElement).toHaveClass('no-touch:opacity-0', 'group-hover:opacity-100');
-
-  // The action and the X sit together in one tight group.
-  const group = setup.closest('div.gap-0\\.5')!;
-  expect(group).toBeInTheDocument();
-  expect(group).toContainElement(
-    within(rows[0]).getByRole('button', { name: 'com_ui_channels_delete_connection' }),
-  );
-
-  // Every row has the delete X, revealed on hover like the Tools rows.
-  rows.forEach((row) => {
-    const remove = within(row).getByRole('button', { name: 'com_ui_channels_delete_connection' });
-    expect(remove.parentElement).toHaveClass('no-touch:opacity-0', 'group-hover:opacity-100');
-  });
 });
-test('the row X deletes a connection only after a confirmation dialog', async () => {
+test('deleting a connection lives inside its manage dialog behind a confirmation alertdialog', async () => {
   const user = userEvent.setup();
   jest.mocked(dataService.listAgentChannels).mockResolvedValue([pending]);
   renderChannels();
-  const row = (await screen.findAllByRole('listitem'))[0];
+  await openConnection(user);
+  const dialog = await screen.findByRole('dialog');
 
-  await user.click(within(row).getByRole('button', { name: 'com_ui_channels_delete_connection' }));
-  const confirm = await screen.findByRole('dialog', { name: 'com_ui_channels_delete_title' });
+  await user.click(
+    within(dialog).getByRole('button', { name: 'com_ui_channels_delete_connection' }),
+  );
+  const confirm = await screen.findByRole('alertdialog', { name: 'com_ui_channels_delete_title' });
   expect(dataService.deleteAgentChannel).not.toHaveBeenCalled();
 
   await user.click(within(confirm).getByRole('button', { name: 'com_ui_cancel' }));
   await waitFor(() =>
     expect(
-      screen.queryByRole('dialog', { name: 'com_ui_channels_delete_title' }),
+      screen.queryByRole('alertdialog', { name: 'com_ui_channels_delete_title' }),
     ).not.toBeInTheDocument(),
   );
   expect(dataService.deleteAgentChannel).not.toHaveBeenCalled();
 
   jest.mocked(dataService.listAgentChannels).mockResolvedValue([]);
-  await user.click(within(row).getByRole('button', { name: 'com_ui_channels_delete_connection' }));
-  const again = await screen.findByRole('dialog', { name: 'com_ui_channels_delete_title' });
+  await user.click(
+    within(dialog).getByRole('button', { name: 'com_ui_channels_delete_connection' }),
+  );
+  const again = await screen.findByRole('alertdialog', { name: 'com_ui_channels_delete_title' });
   await user.click(within(again).getByRole('button', { name: 'com_ui_delete' }));
   await waitFor(() =>
     expect(dataService.deleteAgentChannel).toHaveBeenCalledWith('agent-1', 'channel-1'),
@@ -268,9 +272,6 @@ test.each(['per_user', 'shared'] as const)(
       JSON.stringify(manifest, null, 2),
     );
     expect(screen.getByLabelText('com_ui_channels_manifest')).toHaveAttribute('readonly');
-    expect(
-      screen.queryByRole('link', { name: 'com_ui_channels_download_manifest' }),
-    ).not.toBeInTheDocument();
     await next(user);
     await user.type(screen.getByLabelText('com_ui_channels_app_id'), 'A123{Enter}');
     expect(screen.getByLabelText('com_ui_channels_bot_token')).toHaveAttribute('type', 'password');
@@ -350,7 +351,21 @@ test('setup is three steps: create the app, add credentials, review and activate
   // The bar starts empty on the first step, then half, then full.
   const bar = within(dialog).getByRole('progressbar', { name: 'com_ui_channels_setup_progress' });
   expect(bar).toHaveAttribute('aria-valuenow', '0');
-  expect(bar.firstElementChild).toHaveClass('transition-all', 'duration-500', 'ease-out');
+  expect(bar.firstElementChild).toHaveClass(
+    'w-full',
+    'origin-left',
+    'dir-rtl:origin-right',
+    'transition-transform',
+    'duration-250',
+    'ease-(--resize-ease)',
+    'motion-reduce:transition-none',
+  );
+  expect(bar.firstElementChild).not.toHaveClass('transition-all');
+  expect(bar.firstElementChild).toHaveStyle({ transform: 'scaleX(0)' });
+  const fallbackToggle = within(dialog).getByRole('button', {
+    name: 'com_ui_channels_manifest_fallback',
+  });
+  expect(fallbackToggle.querySelector('svg')).toHaveClass('motion-reduce:transition-none');
   const create = within(dialog).getByRole('link', { name: /com_ui_channels_create_in_slack/ });
   expect(create.getAttribute('href')).toContain(
     'https://api.slack.com/apps?new_app=1&manifest_json=',
@@ -365,13 +380,13 @@ test('setup is three steps: create the app, add credentials, review and activate
 
   // The navigation lives in the dialog footer, bottom right, not inside the step.
   const proceed = within(dialog).getByRole('button', { name: 'com_ui_continue' });
-  expect(proceed.parentElement).toHaveClass('sm:justify-end');
-  expect(proceed).toHaveClass('flex-1');
+  expect(proceed.parentElement).toHaveClass('justify-end');
   expect(within(dialog).queryByRole('button', { name: 'com_ui_back' })).not.toBeInTheDocument();
 
   // 2: credentials, which survive going back and forward
   await next(user);
   expect(bar).toHaveAttribute('aria-valuenow', '50');
+  expect(bar.firstElementChild).toHaveStyle({ transform: 'scaleX(0.5)' });
   expect(current()).toHaveTextContent('com_ui_channels_step_credentials');
   expect(within(dialog).getByRole('button', { name: 'com_ui_continue' })).toBeDisabled();
   // Each field previews the shape of its value before typing.
@@ -454,7 +469,8 @@ test('the connection dialog shows the Slack mark with a status dot, and one way 
   const details = within(dialog).getByRole('button', {
     name: 'com_ui_channels_connection_details',
   });
-  expect(details.querySelector('img')).toHaveAttribute('src', 'assets/slack.svg');
+  expect(details.querySelector('svg')).toBeInTheDocument();
+  expect(details.querySelector('img')).not.toBeInTheDocument();
   expect(details.querySelector('.bg-status-warning')).toBeInTheDocument();
 
   // Opening the dialog focuses the dialog itself, so the icon's card does not open on its own.
@@ -497,9 +513,6 @@ test('manifest is a read-only definition without editing or download controls', 
   await user.type(field, 'changed');
   expect(field).toHaveValue(JSON.stringify(manifest, null, 2));
   expect(
-    screen.queryByRole('link', { name: 'com_ui_channels_download_manifest' }),
-  ).not.toBeInTheDocument();
-  expect(
     screen.queryByRole('button', { name: 'com_ui_channels_manifest_reset' }),
   ).not.toBeInTheDocument();
   expect(dataService.activateAgentChannel).not.toHaveBeenCalled();
@@ -518,7 +531,7 @@ test('active credentials require disabling before replacement', async () => {
     .mockResolvedValue([{ ...pending, status: 'disabled', revision: 'r1' }]);
   await user.click(screen.getByRole('button', { name: 'com_ui_channels_disable' }));
   expect(dataService.disableAgentChannel).not.toHaveBeenCalled();
-  const confirm = screen.getByRole('dialog', { name: 'com_ui_channels_disable_title' });
+  const confirm = screen.getByRole('alertdialog', { name: 'com_ui_channels_disable_title' });
   await user.click(within(confirm).getByRole('button', { name: 'com_ui_channels_disable' }));
   await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
   await openConnection(user, 'disabled');
@@ -591,7 +604,7 @@ test('manifest failure in Manage can retry without hiding connection controls', 
   await screen.findByText('com_ui_channels_manifest_error');
   expect(screen.getByRole('button', { name: 'com_ui_channels_disable' })).toBeEnabled();
   expect(screen.queryByText('private-error')).not.toBeInTheDocument();
-  await user.click(screen.getByRole('button', { name: 'com_ui_channels_retry' }));
+  await user.click(screen.getByRole('button', { name: 'com_ui_retry' }));
   expect(await screen.findByLabelText('com_ui_channels_manifest')).toHaveValue(
     JSON.stringify(manifest, null, 2),
   );
@@ -641,7 +654,7 @@ test('an active connection must be disabled before its identity can change', asy
   renderChannels();
   await openConnection(user, 'active');
   await user.click(screen.getByRole('button', { name: 'com_ui_channel_link_change_mode' }));
-  const confirm = screen.getByRole('dialog', { name: 'com_ui_channels_mode_disable_title' });
+  const confirm = screen.getByRole('alertdialog', { name: 'com_ui_channels_mode_disable_title' });
   expect(within(confirm).getByText('com_ui_channels_mode_disable_first')).toBeInTheDocument();
   expect(
     within(confirm).getByRole('button', { name: 'com_ui_channels_mode_disable_confirm' }),
@@ -661,7 +674,7 @@ test('confirming the disable from the identity control lands directly on the car
   jest
     .mocked(dataService.listAgentChannels)
     .mockResolvedValue([{ ...pending, status: 'disabled', revision: 'r1' }]);
-  const confirm = screen.getByRole('dialog', { name: 'com_ui_channels_mode_disable_title' });
+  const confirm = screen.getByRole('alertdialog', { name: 'com_ui_channels_mode_disable_title' });
   await user.click(
     within(confirm).getByRole('button', { name: 'com_ui_channels_mode_disable_confirm' }),
   );
@@ -723,9 +736,9 @@ test('list/manifest/activation errors can retry without exposing backend details
     .mockRejectedValueOnce(new Error('private-error'))
     .mockResolvedValue({ ...pending, status: 'active' });
   renderChannels();
-  await user.click(await screen.findByRole('button', { name: 'com_ui_channels_retry' }));
+  await user.click(await screen.findByRole('button', { name: 'com_ui_retry' }));
   await openConnection(user);
-  await user.click(await screen.findByRole('button', { name: 'com_ui_channels_retry' }));
+  await user.click(await screen.findByRole('button', { name: 'com_ui_retry' }));
   await screen.findByRole('button', { name: 'com_ui_channels_manifest_fallback' });
   await next(user);
   await user.type(screen.getByLabelText('com_ui_channels_app_id'), 'A123');
@@ -774,12 +787,13 @@ describe('asynchronous deletion refresh', () => {
       .mockResolvedValueOnce([{ ...pending, status: 'deleting' }])
       .mockResolvedValue([]);
     renderChannels();
+    await openConnection(user);
     await user.click(
       await screen.findByRole('button', { name: 'com_ui_channels_delete_connection' }),
     );
     expect(dataService.deleteAgentChannel).not.toHaveBeenCalled();
     await user.click(
-      within(screen.getByRole('dialog', { name: 'com_ui_channels_delete_title' })).getByRole(
+      within(screen.getByRole('alertdialog', { name: 'com_ui_channels_delete_title' })).getByRole(
         'button',
         { name: 'com_ui_delete' },
       ),
@@ -841,7 +855,7 @@ describe('asynchronous deletion refresh', () => {
     expect(screen.getByRole('button', { name: 'com_ui_channels_manage' })).toBeDisabled();
     await advance(10000);
     expect(dataService.listAgentChannels).toHaveBeenCalledTimes(2);
-    await user.click(screen.getByRole('button', { name: 'com_ui_channels_retry' }));
+    await user.click(screen.getByRole('button', { name: 'com_ui_retry' }));
     await waitFor(() => expect(dataService.listAgentChannels).toHaveBeenCalledTimes(3));
     await advance(2000);
     await waitFor(() =>
@@ -1110,22 +1124,20 @@ test('a completed closed operation cannot close a new dialog for the same channe
   expect(dataService.activateAgentChannel).toHaveBeenCalledTimes(1);
 });
 
-test('channel creation explains the transaction prerequisite', async () => {
+test('channel creation can be repeated after a storage failure', async () => {
   const user = userEvent.setup();
   jest.mocked(dataService.createAgentChannel).mockRejectedValueOnce({
     isAxiosError: true,
-    response: { status: 503, data: { error: 'transactions_unavailable' } },
+    response: { status: 503, data: { error: 'channel_operation_failed' } },
   });
   renderChannels();
   await openAdd(user);
   await user.click(screen.getByRole('button', { name: 'com_ui_continue' }));
-  expect(await screen.findByRole('alert')).toHaveTextContent(
-    'com_ui_channels_transaction_required',
-  );
+  expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_channels_action_error');
   expect(screen.getByRole('button', { name: 'com_ui_continue' })).toBeEnabled();
 });
 
-test('the activation adapter preserves only the approved setup code and clears credentials', async () => {
+test('the activation adapter keeps nothing of a failure and clears credentials', async () => {
   const user = userEvent.setup();
   jest.mocked(dataService.listAgentChannels).mockResolvedValue([pending]);
   jest
@@ -1135,7 +1147,7 @@ test('the activation adapter preserves only the approved setup code and clears c
     );
   const patch = jest.spyOn(request, 'patch').mockRejectedValueOnce({
     isAxiosError: true,
-    response: { status: 503, data: { error: 'transactions_unavailable', secret: 'test-secret' } },
+    response: { status: 503, data: { error: 'channel_operation_failed', secret: 'test-secret' } },
     config: { data: 'test-token' },
     request: { authorization: 'test-token' },
   });
@@ -1147,12 +1159,10 @@ test('the activation adapter preserves only the approved setup code and clears c
     await user.type(screen.getByLabelText('com_ui_channels_bot_token'), 'test-token');
     await next(user);
     await user.click(screen.getByRole('button', { name: 'com_ui_channels_activate' }));
-    expect(await screen.findByRole('alert')).toHaveTextContent(
-      'com_ui_channels_transaction_required',
-    );
+    expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_channels_action_error');
     expect(screen.getByLabelText('com_ui_channels_bot_token')).toHaveValue('');
     const mutations = client.getMutationCache().getAll();
-    expect(mutations[0].state.error).toMatchObject({ code: 'transactions_unavailable' });
+    expect(mutations[0].state.error).toEqual(new Error('Channel credential update failed'));
     expect(JSON.stringify(mutations.map((mutation) => mutation.state))).not.toMatch(
       /test-token|test-secret/,
     );
@@ -1247,7 +1257,7 @@ describe('organization workspace connections', () => {
     ).not.toBeInTheDocument();
     await user.click(activate);
     expect(dataService.setAgentChannelWorkspaceRoute).not.toHaveBeenCalled();
-    const confirmation = screen.getByRole('dialog', {
+    const confirmation = screen.getByRole('alertdialog', {
       name: 'com_ui_channels_workspace_replace_assignment',
     });
     expect(screen.queryByLabelText('com_ui_channels_bot_token')).not.toBeInTheDocument();
@@ -1285,7 +1295,7 @@ describe('organization workspace connections', () => {
       name: 'com_ui_channels_workspace_delete_connection',
     });
     await user.click(remove);
-    const confirmation = screen.getByRole('dialog', {
+    const confirmation = screen.getByRole('alertdialog', {
       name: 'com_ui_channels_workspace_delete_connection',
     });
     await user.click(within(confirmation).getByRole('button', { name: /Cancel/i }));
@@ -1297,7 +1307,7 @@ describe('organization workspace connections', () => {
     await user.click(remove);
     await user.click(
       within(
-        screen.getByRole('dialog', { name: 'com_ui_channels_workspace_delete_connection' }),
+        screen.getByRole('alertdialog', { name: 'com_ui_channels_workspace_delete_connection' }),
       ).getByRole('button', { name: 'com_ui_channels_workspace_delete_connection' }),
     );
     await waitFor(() =>
@@ -1328,7 +1338,7 @@ describe('organization workspace connections', () => {
     await act(async () => {
       await client.invalidateQueries([QueryKeys.agentChannelWorkspaceTarget]);
     });
-    const confirmation = screen.getByRole('dialog', {
+    const confirmation = screen.getByRole('alertdialog', {
       name: 'com_ui_channels_workspace_replace_assignment',
     });
     expect(
@@ -1346,7 +1356,7 @@ describe('organization workspace connections', () => {
     );
     await user.click(
       within(
-        screen.getByRole('dialog', { name: 'com_ui_channels_workspace_replace_assignment' }),
+        screen.getByRole('alertdialog', { name: 'com_ui_channels_workspace_replace_assignment' }),
       ).getByRole('button', { name: 'com_ui_channels_workspace_replace_assignment' }),
     );
     await waitFor(() =>
@@ -1587,7 +1597,7 @@ describe('organization workspace connections', () => {
     expect(dataService.removeAgentChannelWorkspaceRoute).not.toHaveBeenCalled();
     await user.click(
       within(
-        screen.getByRole('dialog', { name: 'com_ui_channels_workspace_remove_assignment' }),
+        screen.getByRole('alertdialog', { name: 'com_ui_channels_workspace_remove_assignment' }),
       ).getByRole('button', { name: 'com_ui_channels_workspace_remove_assignment' }),
     );
     await waitFor(() =>
@@ -1636,7 +1646,10 @@ describe('organization workspace connections', () => {
       expect(dataService.getAgentChannelWorkspaceRoutes).not.toHaveBeenCalled();
       expect(dataService.getAgentChannelWorkspaceTarget).not.toHaveBeenCalled();
       expect(screen.queryByText('not-for-display')).not.toBeInTheDocument();
-      await user.click(within(dialog).getByRole('button', { name: 'com_ui_close' }));
+      expect(
+        within(dialog).queryByRole('button', { name: 'com_ui_close' }),
+      ).not.toBeInTheDocument();
+      await user.click(within(dialog).getByRole('button', { name: 'Close' }));
       expect(screen.getByRole('button', { name: 'com_ui_channels_manage' })).toHaveFocus();
     },
   );
@@ -1763,14 +1776,14 @@ describe('organization workspace connections', () => {
       name: 'com_ui_channels_workspace_delete_connection',
     });
     await user.click(remove);
-    let confirmation = screen.getByRole('dialog', {
+    let confirmation = screen.getByRole('alertdialog', {
       name: 'com_ui_channels_workspace_delete_connection',
     });
     expect(dataService.deleteAgentChannel).not.toHaveBeenCalled();
     await user.click(within(confirmation).getByRole('button', { name: /Cancel/i }));
     expect(remove).toHaveFocus();
     await user.click(remove);
-    confirmation = screen.getByRole('dialog', {
+    confirmation = screen.getByRole('alertdialog', {
       name: 'com_ui_channels_workspace_delete_connection',
     });
     await user.click(
@@ -1785,6 +1798,7 @@ describe('organization workspace connections', () => {
         name: 'com_ui_channels_workspace_delete_connection',
       }),
     );
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument());
     await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
     expect(dataService.deleteAgentChannel).toHaveBeenCalledTimes(2);
   });
@@ -1854,9 +1868,6 @@ describe('organization workspace connections', () => {
     await openAdd(user);
     const dialog = screen.getByRole('dialog');
     expect(dialog).toHaveFocus();
-    expect(
-      screen.queryByRole('button', { name: 'com_ui_channels_org_workspace' }),
-    ).not.toBeInTheDocument();
     expect(
       screen.queryByRole('button', { name: 'com_ui_channels_manual_app' }),
     ).not.toBeInTheDocument();
@@ -1969,7 +1980,7 @@ describe('organization workspace connections', () => {
       expect(dataService.createAgentChannel).not.toHaveBeenCalled();
     },
   );
-  test('loading another page keeps the selected picker visible while creation waits', async () => {
+  test('opening the picker loads the remaining bots while creation waits', async () => {
     let finish!: (value: Awaited<ReturnType<typeof dataService.getSlackWorkspaces>>) => void;
     jest.mocked(dataService.getSlackWorkspaces).mockImplementation(async (cursor) => {
       if (cursor)
@@ -1983,16 +1994,171 @@ describe('organization workspace connections', () => {
     await openAdd(user);
     await chooseBot(user);
     const picker = screen.getByRole('combobox', { name: 'com_ui_channels_slack_bot' });
-    const more = screen.getByRole('button', { name: 'com_ui_slack_workspaces_more' });
-    await user.click(more);
+    await user.click(picker);
+    await waitFor(() =>
+      expect(jest.mocked(dataService.getSlackWorkspaces)).toHaveBeenCalledWith('page-2'),
+    );
+    await user.keyboard('{Escape}');
     expect(picker).toBeInTheDocument();
-    expect(picker).toBeDisabled();
-    expect(more).toBeInTheDocument();
-    expect(more).toBeDisabled();
     expect(screen.getByRole('button', { name: 'com_ui_continue' })).toBeDisabled();
     await act(async () => finish({ configured: true, canManage: true, workspaces: [] }));
     await waitFor(() => expect(picker).toBeEnabled());
     expect(picker).toHaveTextContent('com_ui_channels_slack_app_fallback');
     expect(screen.getByRole('button', { name: 'com_ui_continue' })).toBeEnabled();
+  });
+  test('hides Discord from the channel library when management access is denied', async () => {
+    const forbidden = Object.assign(new axios.AxiosError('Forbidden'), {
+      response: { status: 403 },
+    });
+    jest.mocked(dataService.getDiscordApplications).mockRejectedValueOnce(forbidden);
+    const user = userEvent.setup();
+    renderChannels({ discord: true });
+    const add = await screen.findByRole('button', { name: 'com_ui_channels_add' });
+    await waitFor(() => expect(add).toBeEnabled());
+    await waitFor(() => expect(dataService.getDiscordApplications).toHaveBeenCalledTimes(1));
+    await user.click(add);
+    const library = await screen.findByRole('dialog', { name: 'com_ui_channels_title' });
+    expect(within(library).getByRole('button', { name: /com_ui_channels_slack/ })).toBeVisible();
+    expect(
+      within(library).queryByRole('button', { name: /com_ui_discord_name/ }),
+    ).not.toBeInTheDocument();
+  });
+  test('shows Discord in the channel library when management access succeeds', async () => {
+    jest.mocked(dataService.getDiscordApplications).mockResolvedValueOnce({
+      applications: [],
+      setup: { oauthCallbackUrl: '/callback' },
+    });
+    const user = userEvent.setup();
+    renderChannels({ discord: true });
+    const add = await screen.findByRole('button', { name: 'com_ui_channels_add' });
+    await waitFor(() => expect(add).toBeEnabled());
+    await user.click(add);
+    const library = await screen.findByRole('dialog', { name: 'com_ui_channels_title' });
+    expect(
+      await within(library).findByRole('button', { name: /com_ui_discord_name/ }),
+    ).toBeVisible();
+  });
+  test('unmounts Radix channel dialogs before handing off from Discord setup recovery to Settings', async () => {
+    jest.mocked(dataService.getDiscordApplications).mockResolvedValueOnce({
+      applications: [],
+      setup: { oauthCallbackUrl: '/callback' },
+    });
+    jest.mocked(dataService.getDiscordGuilds).mockResolvedValue({ guilds: [] });
+    jest.mocked(dataService.getDiscordAgentBindings).mockResolvedValue({ bindings: [] });
+    const store = createStore();
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+      logger: { log: () => {}, warn: () => {}, error: () => {} },
+    });
+    const user = userEvent.setup();
+    render(
+      <Provider store={store}>
+        <QueryClientProvider client={client}>
+          <Channels agentId="agent-1" userId="admin-1" tenantId="tenant-a" discord />
+        </QueryClientProvider>
+      </Provider>,
+    );
+    const add = await screen.findByRole('button', { name: 'com_ui_channels_add' });
+    await waitFor(() => expect(add).toBeEnabled());
+    await user.click(add);
+    const library = await screen.findByRole('dialog', { name: 'com_ui_channels_title' });
+    await user.click(await within(library).findByRole('button', { name: /com_ui_discord_name/ }));
+    const recovery = await screen.findByRole('button', { name: 'com_ui_discord_take_me_there' });
+    await user.click(recovery);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    const escape = new KeyboardEvent('keydown', { key: 'Escape', cancelable: true });
+    document.dispatchEvent(escape);
+    expect(escape.defaultPrevented).toBe(false);
+    await waitFor(() => expect(store.get(settingsOpenAtom)).toBe(true));
+  });
+  test('shows workspace and bot names on shared Slack connection rows', async () => {
+    jest.mocked(dataService.getSlackWorkspaces).mockResolvedValue({
+      configured: true,
+      canManage: true,
+      workspaces: [
+        { ...workspace, workspaceId: 'workspace-1', appName: 'Support Bot', teamName: 'Acme' },
+        { ...workspace, workspaceId: 'workspace-2', appName: undefined, teamName: 'Design' },
+      ],
+    });
+    rows = [
+      { ...configured, channelId: 'channel-1', workspaceId: 'workspace-1', status: 'active' },
+      { ...configured, channelId: 'channel-2', workspaceId: 'workspace-2', status: 'active' },
+    ];
+    renderChannels();
+    const items = await screen.findAllByRole('listitem');
+    expect(within(items[0]).getByText('Support Bot')).toBeInTheDocument();
+    expect(within(items[0]).getByText('Acme')).toBeInTheDocument();
+    expect(within(items[1]).getByText('Design')).toBeInTheDocument();
+    expect(within(items[0]).queryByText('com_ui_channels_slack')).not.toBeInTheDocument();
+  });
+  test('allows deleting a cached owned connection after a channels refetch fails', async () => {
+    const user = userEvent.setup();
+    jest
+      .mocked(dataService.listAgentChannels)
+      .mockResolvedValueOnce([{ ...pending, status: 'active' }])
+      .mockRejectedValueOnce(new Error('private-error'));
+    const { client } = renderChannels();
+    await screen.findByRole('button', { name: 'com_ui_channels_manage' });
+    await act(async () => {
+      await client.refetchQueries([QueryKeys.agentChannels, 'admin-1', 'tenant-a', 'agent-1']);
+    });
+    await screen.findByText('com_ui_channels_list_error');
+    await openConnection(user, 'active');
+    await user.click(screen.getByRole('button', { name: 'com_ui_channels_delete_connection' }));
+    const confirm = await screen.findByRole('alertdialog');
+    await user.click(within(confirm).getByRole('button', { name: 'com_ui_delete' }));
+    await waitFor(() =>
+      expect(dataService.deleteAgentChannel).toHaveBeenCalledWith('agent-1', 'channel-1'),
+    );
+  });
+  test('allows deleting a manual connection while the channels query is refetching', async () => {
+    const user = userEvent.setup();
+    jest
+      .mocked(dataService.listAgentChannels)
+      .mockResolvedValueOnce([{ ...pending, status: 'active' }]);
+    let resolveRefetch!: (value: AgentChannel[]) => void;
+    jest.mocked(dataService.listAgentChannels).mockImplementationOnce(
+      () =>
+        new Promise<AgentChannel[]>((resolve) => {
+          resolveRefetch = resolve;
+        }),
+    );
+    const { client } = renderChannels();
+    await openConnection(user, 'active');
+    void client.refetchQueries([QueryKeys.agentChannels, 'admin-1', 'tenant-a', 'agent-1']);
+    await user.click(screen.getByRole('button', { name: 'com_ui_channels_delete_connection' }));
+    const confirm = await screen.findByRole('alertdialog');
+    await user.click(within(confirm).getByRole('button', { name: 'com_ui_delete' }));
+    await waitFor(() =>
+      expect(dataService.deleteAgentChannel).toHaveBeenCalledWith('agent-1', 'channel-1'),
+    );
+    resolveRefetch([]);
+  });
+  test('empty Slack workspace state hands off to Settings via Open Slack settings', async () => {
+    jest.mocked(dataService.getSlackWorkspaces).mockResolvedValue({
+      configured: true,
+      canManage: true,
+      workspaces: [],
+    });
+    const store = createStore();
+    const client = new QueryClient({
+      defaultOptions: { queries: { retry: false }, mutations: { retry: false } },
+      logger: { log: () => {}, warn: () => {}, error: () => {} },
+    });
+    const user = userEvent.setup();
+    render(
+      <Provider store={store}>
+        <QueryClientProvider client={client}>
+          <Channels agentId="agent-1" userId="admin-1" tenantId="tenant-a" />
+        </QueryClientProvider>
+      </Provider>,
+    );
+    await openAdd(user);
+    const handoff = await screen.findByRole('button', {
+      name: 'com_ui_channels_open_slack_settings',
+    });
+    await user.click(handoff);
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    await waitFor(() => expect(store.get(settingsOpenAtom)).toBe(true));
   });
 });

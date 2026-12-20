@@ -30,6 +30,10 @@ const mockLocalize = jest.fn((key: string, values?: Record<number, string>) =>
 
 const mockMCPRefresh = jest.fn();
 
+jest.mock('~/data-provider', () => ({
+  useGetStartupConfig: () => ({ data: { interface: { mcpServers: { contacts: true } } } }),
+}));
+
 jest.mock('~/hooks/MCP/useMCPRefresh', () => ({
   useMCPRefresh: (options: { enabled: boolean; tools?: boolean }) => mockMCPRefresh(options),
 }));
@@ -109,7 +113,7 @@ jest.mock('../../../MCPToolItem', () => ({
     isSelected,
     onToggleSelect,
   }: {
-    tool: { tool_id: string; name?: string };
+    tool: { tool_id: string; name?: string; metadata?: { name?: string } };
     isSelected: boolean;
     onToggleSelect: () => void;
   }) => (
@@ -119,7 +123,7 @@ jest.mock('../../../MCPToolItem', () => ({
       aria-pressed={isSelected}
       onClick={onToggleSelect}
     >
-      {tool.name || tool.tool_id}
+      {tool.metadata?.name || tool.name || tool.tool_id}
     </button>
   ),
 }));
@@ -179,8 +183,8 @@ const item: McpItem = {
     serverName: 'srv',
     isConfigured: true,
     tools: [
-      { tool_id: 'mcp:srv:a', name: 'A' },
-      { tool_id: 'mcp:srv:b', name: 'B' },
+      { tool_id: 'mcp:srv:a', metadata: { name: 'A' } },
+      { tool_id: 'mcp:srv:b', metadata: { name: 'B' } },
     ],
     metadata: { description: 'desc' },
   } as never,
@@ -223,6 +227,108 @@ describe('McpSection', () => {
     render(<McpSection item={item} />);
     expect(screen.getByTestId('tool-mcp:srv:a')).toBeInTheDocument();
     expect(screen.getByTestId('tool-mcp:srv:b')).toBeInTheDocument();
+  });
+
+  test('lists tools by display name, ignoring case and comparing numbers by value', () => {
+    const rawTools = [
+      { tool_id: 'mcp:srv:t10', metadata: { name: 'tool10' } },
+      { tool_id: 'mcp:srv:beta', metadata: { name: 'Beta' } },
+      { tool_id: 'mcp:srv:t2', metadata: { name: 'tool2' } },
+      { tool_id: 'mcp:srv:alpha', metadata: { name: 'alpha' } },
+    ];
+    const unsortedItem: McpItem = {
+      ...item,
+      server: {
+        ...item.server,
+        tools: rawTools,
+      } as never,
+      toolCount: 4,
+    };
+    render(<McpSection item={unsortedItem} />);
+    expect(screen.getAllByTestId(/^tool-/).map((el) => el.dataset.testid)).toEqual([
+      'tool-mcp:srv:alpha',
+      'tool-mcp:srv:beta',
+      'tool-mcp:srv:t2',
+      'tool-mcp:srv:t10',
+    ]);
+    expect(rawTools.map((tool) => tool.tool_id)).toEqual([
+      'mcp:srv:t10',
+      'mcp:srv:beta',
+      'mcp:srv:t2',
+      'mcp:srv:alpha',
+    ]);
+  });
+
+  test('breaks display-name ties deterministically by tool_id and tolerates missing names', () => {
+    const tiedItem: McpItem = {
+      ...item,
+      server: {
+        ...item.server,
+        tools: [
+          { tool_id: 'mcp:srv:z_alpha', metadata: { name: 'Alpha' } },
+          { tool_id: 'mcp:srv:a_alpha', metadata: { name: 'alpha' } },
+          { tool_id: 'mcp:srv:unnamed' },
+        ],
+      } as never,
+      toolCount: 3,
+    };
+    render(<McpSection item={tiedItem} />);
+    expect(screen.getAllByTestId(/^tool-/).map((el) => el.dataset.testid)).toEqual([
+      'tool-mcp:srv:unnamed',
+      'tool-mcp:srv:a_alpha',
+      'tool-mcp:srv:z_alpha',
+    ]);
+  });
+
+  test('select-all writes sorted tool ids when the server returned them unsorted', () => {
+    const unsortedItem: McpItem = {
+      ...item,
+      server: {
+        ...item.server,
+        tools: [
+          { tool_id: 'mcp:srv:t10', metadata: { name: 'tool10' } },
+          { tool_id: 'mcp:srv:t2', metadata: { name: 'tool2' } },
+          { tool_id: 'mcp:srv:a', metadata: { name: 'alpha' } },
+        ],
+      } as never,
+      toolCount: 3,
+    };
+    render(<McpSection item={unsortedItem} />);
+    fireEvent.click(screen.getByLabelText('com_ui_tools_mcp_select_all'));
+    expect(mockSetValue).toHaveBeenCalledWith(
+      'tools',
+      ['sys__server__sys_mcp_srv', 'mcp:srv:a', 'mcp:srv:t2', 'mcp:srv:t10'],
+      expect.objectContaining({ shouldDirty: true }),
+    );
+  });
+
+  test('does not render contact information for a YAML server without a configured contact', () => {
+    render(<McpSection item={item} />);
+
+    expect(screen.queryByText('com_ui_mcp_contact:')).not.toBeInTheDocument();
+    expect(screen.queryByText('com_ui_mcp_no_contact_available')).not.toBeInTheDocument();
+  });
+
+  test('renders the server contact once above connection status', () => {
+    mockMcpServersMap.mockReturnValue(
+      new Map([
+        [
+          'srv',
+          {
+            ...item.server,
+            support_contact: { name: 'Platform Support', email: 'support@example.com' },
+          },
+        ],
+      ]),
+    );
+
+    render(<McpSection item={item} />);
+
+    expect(screen.getByRole('link', { name: 'Platform Support' })).toHaveAttribute(
+      'href',
+      'mailto:support@example.com',
+    );
+    expect(screen.getAllByText('com_ui_mcp_contact:')).toHaveLength(1);
   });
 
   test('interpolates the server name when another manager reports a connecting state', () => {
@@ -295,6 +401,26 @@ describe('McpSection', () => {
     render(<McpSection item={item} />);
     expect(screen.getByText('com_nav_mcp_connect_server')).toBeInTheDocument();
   });
+
+  test.each(['disconnected', 'error'] as const)(
+    'opens the saved variables from Connect while the server is %s',
+    (connectionState) => {
+      const onConfigClick = jest.fn();
+      mockGetServerStatusIconProps.mockReturnValue({
+        serverName: 'srv',
+        serverStatus: { connectionState, requiresOAuth: false, configurationState: 'configured' },
+        isInitializing: false,
+        canCancel: false,
+        hasCustomUserVars: true,
+        onConfigClick,
+      });
+      render(<McpSection item={item} />);
+
+      fireEvent.click(screen.getByRole('button', { name: 'com_nav_mcp_connect_server' }));
+      expect(onConfigClick).toHaveBeenCalledTimes(1);
+      expect(mockInitializeServer).not.toHaveBeenCalled();
+    },
+  );
 
   test('clicking Connect initializes the server without auto-opening OAuth', () => {
     mockInitializeServer.mockResolvedValue({ success: true });

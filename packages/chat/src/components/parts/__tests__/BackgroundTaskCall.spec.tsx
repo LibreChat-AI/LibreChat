@@ -141,6 +141,28 @@ describe('BackgroundTaskCall', () => {
     expect(screen.queryByTestId('task-app-views')).not.toBeInTheDocument();
   });
 
+  it("draws the package's file rows when the host's chrome names no attachment renderer", () => {
+    const bare = createMessagePartsHost({
+      useMessage: () => useMessageContext(),
+      useToolCallChrome: () => ({ ...emptyToolCallChrome(), renderAttachments: undefined }),
+    });
+    const attachments = [
+      { type: 'text/csv', file_id: 'log', filename: 'log.csv', filepath: '/files/log.csv' },
+    ] as NonNullable<React.ComponentProps<typeof BackgroundTaskCall>['attachments']>;
+    render(
+      <MessagePartsHostProvider host={bare}>
+        <BackgroundTaskCall
+          args={'{"background_task_id":"bg-1"}'}
+          output={JSON.stringify(completed)}
+          isSubmitting={false}
+          initialProgress={1}
+          attachments={attachments}
+        />
+      </MessagePartsHostProvider>,
+    );
+    expect(screen.getByRole('button', { name: 'log.csv' })).toBeInTheDocument();
+  });
+
   it('presents a completed code task as a native result without leaking its JSON envelope', () => {
     renderCall(JSON.stringify(completed));
     const header = screen.getByTestId('task-header');

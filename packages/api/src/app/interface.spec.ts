@@ -37,6 +37,11 @@ describe('buildPreLoginInterface', () => {
     });
   });
 
+  it('carries the logo so the signed-out pages can show it', () => {
+    const logo = { url: 'https://example.com/logo.svg', darkUrl: '/dark.svg' };
+    expect(buildPreLoginInterface({ logo, modelSelect: true })).toEqual({ logo });
+  });
+
   it('carries a bundled theme name', () => {
     expect(buildPreLoginInterface({ theme: 'clickhouse', modelSelect: true })).toEqual({
       theme: 'clickhouse',

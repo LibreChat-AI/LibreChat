@@ -12,6 +12,9 @@ import type { NodeSDKConfiguration } from '@opentelemetry/sdk-node';
 import type { Span, Attributes } from '@opentelemetry/api';
 import type { RequestOptions } from 'node:http';
 import type { TelemetryConfig, TelemetryStatus } from './config';
+import { isChatTelemetryCandidate, isSearchTelemetryCandidate } from '../protection/telemetry';
+import { deferRequestSpan, setTelemetryRequestSpan } from './requests';
+import { startMemoryTelemetry, stopMemoryTelemetry } from './memory';
 import { emitTelemetryWarning, getErrorMessage } from './warnings';
 import { attachLogsTransport, detachLogsTransport } from './logs';
 import { registerShutdownTask } from '../app/shutdown';
@@ -47,14 +50,21 @@ let startPromise: Promise<void> | undefined;
 let shutdownPromise: Promise<void> | undefined;
 let status: TelemetryStatus = 'stopped';
 let shutdownTaskRegistered = false;
-let requestSpans = new WeakMap<IncomingMessage, Span>();
 
 function isBunRuntime(): boolean {
   return Reflect.get(globalThis, 'Bun') != null;
 }
 
 function shouldIgnoreIncomingRequest(request: IncomingMessage, healthPath: string): boolean {
-  return request.url === healthPath || request.url?.startsWith(`${healthPath}?`) === true;
+  if (isChatTelemetryCandidate(request.method, request.url)) {
+    deferRequestSpan(request);
+    return true;
+  }
+  return (
+    request.url === healthPath ||
+    request.url?.startsWith(`${healthPath}?`) === true ||
+    isSearchTelemetryCandidate(request.method, request.url)
+  );
 }
 
 function getIncomingUrlInfo(request: IncomingMessage): { hasQuery: boolean; pathname: string } {
@@ -306,7 +316,7 @@ function createInstrumentations(config: TelemetryConfig): NodeSDKConfiguration['
       },
       requestHook: (span: Span, request: object) => {
         if (request instanceof IncomingMessage) {
-          requestSpans.set(request, span);
+          setTelemetryRequestSpan(request, span);
         }
       },
       startIncomingSpanHook: (request: IncomingMessage) =>
@@ -354,10 +364,6 @@ function createSdk(config: TelemetryConfig): NodeSDK {
   }
 
   return new NodeSDK(sdkConfig);
-}
-
-export function getTelemetryRequestSpan(request: IncomingMessage): Span | undefined {
-  return requestSpans.get(request);
 }
 
 /**
@@ -425,6 +431,12 @@ function withTimeout<T>(promise: Promise<T>, timeoutMs: number): Promise<T> {
 function markStarted(sdk: NodeSDK, config: TelemetryConfig): void {
   activeSdk = sdk;
   status = 'started';
+  if (
+    config.tracingEnabled &&
+    !process.env.OTEL_METRICS_EXPORTER?.split(',').some((v) => v.trim() === 'none')
+  ) {
+    startMemoryTelemetry();
+  }
   ensureShutdownTaskRegistered();
   if (config.logsEnabled) {
     attachLogsTransport(config);
@@ -493,6 +505,7 @@ async function performShutdownTelemetry(): Promise<void> {
   const sdk = activeSdk;
   try {
     await sdk.shutdown();
+    stopMemoryTelemetry();
     detachLogsTransport();
     activeSdk = undefined;
     status = 'stopped';
@@ -524,13 +537,13 @@ export async function resetTelemetryForTests(): Promise<void> {
       await Promise.resolve(activeSdk.shutdown()).catch(() => undefined);
     }
   } finally {
+    stopMemoryTelemetry();
     detachLogsTransport();
     activeSdk = undefined;
     pendingSdk = undefined;
     startPromise = undefined;
     shutdownPromise = undefined;
     status = 'stopped';
-    requestSpans = new WeakMap<IncomingMessage, Span>();
     shutdownTaskRegistered = false;
   }
 }

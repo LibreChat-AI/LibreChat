@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
-import { useForm, FormProvider } from 'react-hook-form';
-import { EModelEndpoint, alternateName, isAssistantsEndpoint } from 'librechat-data-provider';
+import { useForm, Controller, FormProvider } from 'react-hook-form';
+import { EModelEndpoint, alternateName } from 'librechat-data-provider';
 import {
   useRevokeUserKeyMutation,
   useRevokeAllUserKeysMutation,
@@ -15,6 +15,7 @@ import {
   OGDialogHeader,
   OGDialogFooter,
   OGDialogContent,
+  OGDialogDescription,
   useToastContext,
   OGDialogTrigger,
 } from '@librechat/client';
@@ -22,21 +23,19 @@ import type { TDialogProps } from '~/common';
 import { useUserKey, useLocalize, useClockFormat } from '~/hooks';
 import { NotificationSeverity } from '~/common';
 import { formatKeyExpiryLabel } from './utils';
+import InputWithLabel from './InputWithLabel';
 import CustomConfig from './CustomEndpoint';
 import BedrockConfig from './BedrockConfig';
 import GoogleConfig from './GoogleConfig';
 import OpenAIConfig from './OpenAIConfig';
 import OtherConfig from './OtherConfig';
 import HelpText from './HelpText';
-import { logger } from '~/utils';
 
 const endpointComponents = {
   [EModelEndpoint.google]: GoogleConfig,
   [EModelEndpoint.openAI]: OpenAIConfig,
   [EModelEndpoint.custom]: CustomConfig,
   [EModelEndpoint.azureOpenAI]: OpenAIConfig,
-  [EModelEndpoint.assistants]: OpenAIConfig,
-  [EModelEndpoint.azureAssistants]: OpenAIConfig,
   [EModelEndpoint.bedrock]: BedrockConfig,
   default: OtherConfig,
 };
@@ -45,8 +44,6 @@ const formSet: Set<string> = new Set([
   EModelEndpoint.openAI,
   EModelEndpoint.custom,
   EModelEndpoint.azureOpenAI,
-  EModelEndpoint.assistants,
-  EModelEndpoint.azureAssistants,
   EModelEndpoint.bedrock,
 ]);
 
@@ -133,12 +130,7 @@ const RevokeKeysButton = ({
             <Button variant="outline" onClick={() => setOpen(false)}>
               {localize('com_ui_cancel')}
             </Button>
-            <Button
-              variant="destructive"
-              onClick={onClick}
-              disabled={isLoading}
-              className="transition-all duration-200"
-            >
+            <Button variant="destructive" onClick={onClick} disabled={isLoading}>
               {isLoading ? <Spinner /> : localize('com_ui_revoke')}
             </Button>
           </OGDialogFooter>
@@ -153,6 +145,7 @@ const SetKeyDialog = ({
   onOpenChange,
   endpoint,
   endpointType,
+  archiveLabel,
   userProvideURL,
   userProvideAccessKeyId,
   userProvideSecretAccessKey,
@@ -161,6 +154,7 @@ const SetKeyDialog = ({
 }: Pick<TDialogProps, 'open' | 'onOpenChange'> & {
   endpoint: EModelEndpoint | string;
   endpointType?: EModelEndpoint;
+  archiveLabel?: string;
   userProvideURL?: boolean | null;
   userProvideAccessKeyId?: boolean;
   userProvideSecretAccessKey?: boolean;
@@ -188,7 +182,7 @@ const SetKeyDialog = ({
 
   const [userKey, setUserKey] = useState('');
   const [expiresAtLabel, setExpiresAtLabel] = useState(EXPIRY.TWELVE_HOURS.label);
-  const { getExpiry, saveUserKey } = useUserKey(endpoint);
+  const { getExpiry, saveUserKey, isSaving } = useUserKey(endpoint);
   const { showToast } = useToastContext();
   const localize = useLocalize();
 
@@ -199,7 +193,7 @@ const SetKeyDialog = ({
     setExpiresAtLabel(label);
   };
 
-  const submit = () => {
+  const submit = async () => {
     const selectedOption = expirationOptions.find((option) => option.label === expiresAtLabel);
     let expiresAt: number | null;
 
@@ -209,32 +203,48 @@ const SetKeyDialog = ({
       expiresAt = Date.now() + (selectedOption ? selectedOption.value : 0);
     }
 
-    const saveKey = (key: string) => {
+    const saveKey = async (key: string) => {
       try {
-        saveUserKey(key, expiresAt);
+        await saveUserKey(key, expiresAt);
         showToast({
           message: localize('com_ui_save_key_success'),
           status: NotificationSeverity.SUCCESS,
         });
         onOpenChange(false);
-      } catch (error) {
-        logger.error('Error saving user key:', error);
+        return true;
+      } catch {
+        // Do not log mutation errors that can contain the submitted credential.
         showToast({
           message: localize('com_ui_save_key_error'),
           status: NotificationSeverity.ERROR,
         });
+        return false;
       }
     };
 
+    if (archiveLabel) {
+      const apiKey = methods.getValues('apiKey').trim();
+      const baseURL = methods.getValues('baseURL').trim();
+      if (!apiKey || (userProvideURL && !baseURL)) {
+        const field = localize(apiKey ? 'com_ui_archive_base_url' : 'com_ui_api_key');
+        showToast({
+          message: `${localize('com_endpoint_config_required_fields')} ${field}`,
+          status: NotificationSeverity.ERROR,
+        });
+        return;
+      }
+      if (await saveKey(JSON.stringify({ apiKey, ...(userProvideURL && { baseURL }) }))) {
+        methods.reset();
+      }
+      return;
+    }
+
     if (formSet.has(endpoint) || formSet.has(endpointType ?? '')) {
       // TODO: handle other user provided options besides baseURL and apiKey
-      methods.handleSubmit((data) => {
+      await methods.handleSubmit(async (data) => {
         const isAzure = configuredEndpoint === EModelEndpoint.azureOpenAI;
         const isBedrock = configuredEndpoint === EModelEndpoint.bedrock;
-        const isOpenAIBase =
-          isAzure ||
-          configuredEndpoint === EModelEndpoint.openAI ||
-          isAssistantsEndpoint(configuredEndpoint);
+        const isOpenAIBase = isAzure || configuredEndpoint === EModelEndpoint.openAI;
         if (isAzure) {
           data.apiKey = 'n/a';
         }
@@ -344,8 +354,7 @@ const SetKeyDialog = ({
           }
         }
 
-        saveKey(JSON.stringify(userProvidedData));
-        methods.reset();
+        if (await saveKey(JSON.stringify(userProvidedData))) methods.reset();
       })();
       return;
     }
@@ -358,8 +367,7 @@ const SetKeyDialog = ({
       return;
     }
 
-    saveKey(userKey);
-    setUserKey('');
+    if (await saveKey(userKey)) setUserKey('');
   };
 
   const EndpointComponent = endpointComponents[configuredEndpoint] ?? endpointComponents['default'];
@@ -377,8 +385,11 @@ const SetKeyDialog = ({
       <OGDialogContent className="w-11/12 max-w-2xl">
         <OGDialogHeader>
           <OGDialogTitle>
-            {`${localize('com_endpoint_config_key_for')} ${alternateName[endpoint] ?? endpoint}`}
+            {`${localize('com_endpoint_config_key_for')} ${archiveLabel ?? alternateName[endpoint] ?? endpoint}`}
           </OGDialogTitle>
+          {archiveLabel && (
+            <OGDialogDescription>{localize('com_ui_archive_key_description')}</OGDialogDescription>
+          )}
         </OGDialogHeader>
         <div className="grid w-full items-center gap-2 py-2">
           {currentExpiryLabel && (
@@ -392,18 +403,48 @@ const SetKeyDialog = ({
             sizeClasses="w-[min(11.5625rem,90vw)]"
             portal={false}
           />
-          <FormProvider {...methods}>
-            <EndpointComponent
-              userKey={userKey}
-              endpoint={endpoint}
-              setUserKey={setUserKey}
-              userProvideURL={userProvideURL}
-              userProvideAccessKeyId={userProvideAccessKeyId}
-              userProvideSecretAccessKey={userProvideSecretAccessKey}
-              userProvideSessionToken={userProvideSessionToken}
-              userProvideBearerToken={userProvideBearerToken}
-            />
-          </FormProvider>
+          {archiveLabel ? (
+            <>
+              <Controller
+                name="apiKey"
+                control={methods.control}
+                render={({ field }) => (
+                  <InputWithLabel
+                    {...field}
+                    id="apiKey"
+                    label={localize('com_ui_api_key')}
+                    secret
+                  />
+                )}
+              />
+              {userProvideURL && (
+                <Controller
+                  name="baseURL"
+                  control={methods.control}
+                  render={({ field }) => (
+                    <InputWithLabel
+                      {...field}
+                      id="baseURL"
+                      label={localize('com_ui_archive_base_url')}
+                    />
+                  )}
+                />
+              )}
+            </>
+          ) : (
+            <FormProvider {...methods}>
+              <EndpointComponent
+                userKey={userKey}
+                endpoint={endpoint}
+                setUserKey={setUserKey}
+                userProvideURL={userProvideURL}
+                userProvideAccessKeyId={userProvideAccessKeyId}
+                userProvideSecretAccessKey={userProvideSecretAccessKey}
+                userProvideSessionToken={userProvideSessionToken}
+                userProvideBearerToken={userProvideBearerToken}
+              />
+            </FormProvider>
+          )}
           <HelpText endpoint={endpoint} />
         </div>
         <OGDialogFooter>
@@ -412,7 +453,7 @@ const SetKeyDialog = ({
             disabled={!(expiryTime ?? '')}
             setDialogOpen={onOpenChange}
           />
-          <Button variant="submit" onClick={submit}>
+          <Button variant="submit" onClick={submit} disabled={isSaving}>
             {localize('com_ui_submit')}
           </Button>
         </OGDialogFooter>

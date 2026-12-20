@@ -1,13 +1,22 @@
 import {
+  Constants,
   parseConvo,
   EModelEndpoint,
   isAgentsEndpoint,
   isEphemeralAgentId,
-  isAssistantsEndpoint,
 } from 'librechat-data-provider';
 import type { TConversation, TPreset, EndpointSchemaKey } from 'librechat-data-provider';
 import { clearModelForNonEphemeralAgent } from './endpoints';
 import { getLocalStorageItems } from './localStorage';
+
+/** A pending preference must survive draft updates without becoming a sendable or persisted model. */
+export const rememberedModel = Symbol('rememberedModel');
+
+export type Preference = { [rememberedModel]?: string };
+
+export function pickModel(models?: string[], preferred?: string) {
+  return preferred && models?.includes(preferred) ? preferred : models?.[0];
+}
 
 const buildDefaultConvo = ({
   models,
@@ -19,7 +28,7 @@ const buildDefaultConvo = ({
   models?: string[];
   conversation: TConversation;
   endpoint?: EModelEndpoint | null;
-  lastConversationSetup: Partial<TConversation | TPreset> | null;
+  lastConversationSetup: (Partial<TConversation | TPreset> & Preference) | null;
   defaultParamsEndpoint?: string | null;
 }): TConversation => {
   const { lastSelectedModel, lastSelectedTools } = getLocalStorageItems();
@@ -37,10 +46,15 @@ const buildDefaultConvo = ({
   const presetMatches =
     lastConversationSetup?.endpoint == null || lastConversationSetup.endpoint === endpoint;
   const conversationMatches = conversation.endpoint == null || conversation.endpoint === endpoint;
-  const model =
+  const explicit =
     (presetMatches ? lastConversationSetup?.model : undefined) ??
-    (conversationMatches ? conversation.model : undefined) ??
-    (isAssistantsEndpoint(endpoint) ? undefined : lastSelectedModel?.[endpoint]);
+    (conversationMatches ? conversation.model : undefined);
+  const preferred =
+    (presetMatches ? lastConversationSetup?.[rememberedModel] : undefined) ??
+    lastSelectedModel?.[endpoint];
+  const checkCatalog =
+    conversation.conversationId === Constants.NEW_CONVO && endpointType === EModelEndpoint.custom;
+  const model = explicit ?? (checkCatalog ? pickModel(models, preferred) : preferred);
   const possibleModels = model ? [model] : models;
 
   const convo = parseConvo({
@@ -53,22 +67,19 @@ const buildDefaultConvo = ({
     defaultParamsEndpoint,
   });
 
-  if (!model && models == null && convo) {
+  if (!model && (models == null || (checkCatalog && !models.length)) && convo) {
     convo.model = undefined;
   }
 
-  const defaultConvo = {
+  const defaultConvo: TConversation & Preference = {
     ...conversation,
     ...convo,
     endpointType,
     endpoint,
   };
 
-  // Ensures assistant_id is always defined
-  const assistantId = convo?.assistant_id ?? conversation?.assistant_id ?? '';
-  const defaultAssistantId = lastConversationSetup?.assistant_id ?? '';
-  if (isAssistantsEndpoint(endpoint) && !defaultAssistantId && assistantId) {
-    defaultConvo.assistant_id = assistantId;
+  if (checkCatalog && !model && preferred) {
+    defaultConvo[rememberedModel] = preferred;
   }
 
   // Ensures agent_id is always defined

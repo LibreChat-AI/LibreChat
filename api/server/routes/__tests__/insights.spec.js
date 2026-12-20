@@ -3,25 +3,33 @@ const request = require('supertest');
 
 const mockCreateInsightsAccessHandler = jest.fn(() => (_req, res) => res.json({ access: true }));
 const mockCreateInsightsHandler = jest.fn(() => (_req, res) => res.json({ summary: {} }));
-const mockGetAccessibleAgents = jest.fn();
-const mockGetInsights = jest.fn();
+const mockCreateConversationsHandler = jest.fn(
+  () => (_req, res) => res.json({ conversations: [] }),
+);
+const mockResolveAccess = jest.fn();
 let mockResolverCreateCount = 0;
 let mockAccessHandlerDeps;
 let mockDashboardHandlerDeps;
+let mockConversationsHandlerDeps;
 let mockUser = { id: 'user-id', role: 'USER' };
 
 jest.mock('@librechat/api', () => ({
+  createUsageHandler: () => jest.fn(),
   createInsightsAccessHandler: (...args) => {
     [mockAccessHandlerDeps] = args;
     return mockCreateInsightsAccessHandler(...args);
   },
-  createInsightsAgentAccessResolver: () => {
+  createInsightsAccessResolver: () => {
     mockResolverCreateCount += 1;
-    return mockGetAccessibleAgents;
+    return mockResolveAccess;
   },
   createInsightsHandler: (...args) => {
     [mockDashboardHandlerDeps] = args;
     return mockCreateInsightsHandler(...args);
+  },
+  createInsightsConversationsHandler: (...args) => {
+    [mockConversationsHandlerDeps] = args;
+    return mockCreateConversationsHandler(...args);
   },
   isEnabled: (value) => value === 'true',
 }));
@@ -31,12 +39,17 @@ jest.mock('~/server/middleware', () => ({
     req.user = mockUser;
     next();
   },
+  configMiddleware: (req, _res, next) => {
+    req.config = { interfaceConfig: {} };
+    next();
+  },
 }));
 
 jest.mock('~/models', () => ({
   findAccessibleResources: jest.fn(),
   getAgents: jest.fn(),
-  getInsights: (...args) => mockGetInsights(...args),
+  getInsights: jest.fn(),
+  getInsightsConversations: jest.fn(),
   getUserPrincipals: jest.fn(),
   hasCapabilityForPrincipals: jest.fn(),
 }));
@@ -54,7 +67,7 @@ describe('Insights routes', () => {
     mockUser = { id: 'user-id', role: 'USER' };
   });
 
-  it('serves the access probe and dashboard for authenticated users', async () => {
+  it('serves the access probe, the dashboard and the conversations for authenticated users', async () => {
     const app = createApp();
 
     await expect(request(app).get('/api/insights/access')).resolves.toMatchObject({
@@ -65,15 +78,20 @@ describe('Insights routes', () => {
       status: 200,
       body: { summary: {} },
     });
+    await expect(request(app).get('/api/insights/conversations')).resolves.toMatchObject({
+      status: 200,
+      body: { conversations: [] },
+    });
   });
 
-  it('uses one shared agent access resolver for both handlers', () => {
+  it('uses one shared access resolver for every handler', () => {
     expect(mockResolverCreateCount).toBe(1);
-    expect(mockAccessHandlerDeps).toEqual(
-      expect.objectContaining({ getAccessibleAgents: mockGetAccessibleAgents }),
-    );
-    expect(mockDashboardHandlerDeps).toEqual(
-      expect.objectContaining({ getAccessibleAgents: mockGetAccessibleAgents }),
-    );
+    for (const deps of [
+      mockAccessHandlerDeps,
+      mockDashboardHandlerDeps,
+      mockConversationsHandlerDeps,
+    ]) {
+      expect(deps).toEqual(expect.objectContaining({ resolveAccess: mockResolveAccess }));
+    }
   });
 });

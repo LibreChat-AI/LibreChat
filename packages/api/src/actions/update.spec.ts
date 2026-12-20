@@ -34,6 +34,8 @@ import {
   legacyActionDomainEncode,
   planAgentActionUpdate,
   getAgentActionWriteStatus,
+  planActionSave,
+  removeAgentActionRef,
 } from './update';
 
 const specFor = (serverUrl: string, operationId = 'echoMessage'): string =>
@@ -159,5 +161,45 @@ describe('buildActionOAuthTokenDeleteQueries', () => {
     expect(accessQuery.identifier.test('user-1:action.1')).toBe(true);
     expect(accessQuery.identifier.test('user-1:actionx1')).toBe(false);
     expect(refreshQuery.identifier.test('user-1:action.1:refresh')).toBe(true);
+  });
+});
+
+describe('planActionSave', () => {
+  const plan = (
+    storedAction?: { agent_id: string; metadata?: ActionMetadata },
+    refs: string[] = [],
+  ) =>
+    planActionSave({
+      agentId: 'agent',
+      requestedActionId: 'old',
+      storedAction,
+      agentActions: refs,
+      agentTools: [],
+      incomingFunctions: [toolFor('echoMessage')],
+      incomingMetadata: { domain: 'https://api.example.com' },
+      encodedDomain: 'api',
+      createId: () => 'fresh',
+    });
+
+  it('keeps an ID only while its action is stored on this agent', () => {
+    expect(plan({ agent_id: 'agent' }, ['api_action_old'])).toMatchObject({
+      ok: true,
+      value: { actionId: 'old', isNew: false },
+    });
+  });
+
+  it.each([undefined, { agent_id: 'other' }, { agent_id: 'agent' }])(
+    'replaces an unowned or unreferenced identifier',
+    (stored) => {
+      expect(plan(stored)).toMatchObject({ ok: true, value: { actionId: 'fresh', isNew: true } });
+    },
+  );
+});
+
+describe('removeAgentActionRef', () => {
+  it('removes only the matching action, not an identifier containing it', () => {
+    expect(
+      removeAgentActionRef(['api_action_target', 'api_action_target-other'], 'target'),
+    ).toEqual({ actions: ['api_action_target-other'], domain: 'api' });
   });
 });

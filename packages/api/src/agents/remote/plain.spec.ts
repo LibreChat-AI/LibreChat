@@ -1,0 +1,600 @@
+import express from 'express';
+import request from 'supertest';
+import mongoose from 'mongoose';
+import { createServer } from 'node:http';
+import { createHash } from 'node:crypto';
+import { MongoMemoryServer } from 'mongodb-memory-server';
+import { FileContext, FileSources } from 'librechat-data-provider';
+import { createModels, createMethods, runAsSystem } from '@librechat/data-schemas';
+import type { AppConfig } from '@librechat/data-schemas';
+import type { AddressInfo } from 'node:net';
+import type { Response } from 'express';
+import type { Server } from 'node:http';
+import type {
+  RemoteAgentHost,
+  RemoteChatOutput,
+  RemoteAgentServices,
+  RemoteResponsesOutput,
+} from './ports';
+import type { RemoteAgentPorts, RemoteAgentWiring, RemoteRequest } from './express';
+import type { ChatCompletionRunEnvelope, ResponsesRunEnvelope } from '../envelope';
+import type { ServerRequest } from '~/types/http';
+import { InMemoryEventTransport } from '~/stream/implementations/InMemoryEventTransport';
+import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
+import { createChatCompletionOutput } from '../openai/output';
+import { createRemoteAgentExecutor } from './executor';
+import { createAgentRunEnvelope } from '../envelope';
+import { createRemoteAgentPorts } from './express';
+import { GenerationJobManager } from '~/stream';
+
+const TENANT = 'tenant-1';
+const appConfig = { endpoints: { agents: { capabilities: [] } } } as unknown as AppConfig;
+
+let mongo: MongoMemoryServer;
+let model: Server;
+let ports: RemoteAgentPorts;
+let user: RemoteRequest['user'];
+/** The skills that the caller may see. */
+let visible: object[] = [];
+/** What the model was asked, without what only names the run. */
+let asked: object[] = [];
+/** What the model does instead of answering. */
+let failure: 'refuse' | 'cut' | undefined;
+const env = { ...process.env };
+/** The run that was opened last, and the files that its tools save. */
+let runId = '';
+let saveFiles: () => ReturnType<typeof saveFile>[] = () => [];
+const methods = () => createMethods(mongoose);
+
+/** Stores a file as code execution does, and gives back what a run gets for it. */
+async function saveFile(
+  conversationId: string,
+  { file_id, text = file_id }: { file_id: string; text?: string },
+) {
+  const file = {
+    file_id,
+    user: user.id,
+    conversationId,
+    messageId: runId,
+    filename: `${file_id}.txt`,
+    filepath: `/uploads/${file_id}.txt`,
+    bytes: text.length,
+    type: 'text/plain',
+    source: FileSources.local,
+    context: FileContext.execute_code_snapshot,
+    text,
+    metadata: {
+      codeOutput: {
+        messageId: runId,
+        sha256: createHash('sha256').update(text).digest('hex'),
+      },
+    },
+  };
+  await mongoose.models.File.create(file);
+  return { ...file, toolCallId: 'call_1' };
+}
+
+const collectFiles = ({ artifactPromises }: { artifactPromises: Promise<unknown>[] }) => {
+  artifactPromises.push(...saveFiles());
+  return async () => undefined;
+};
+
+beforeAll(async () => {
+  model = createServer((req, res) => {
+    let body = '';
+    req.on('data', (chunk) => {
+      body += chunk;
+    });
+    req.on('end', () => {
+      const { messages, model: name, stream } = JSON.parse(body);
+      asked.push({ messages, name, stream });
+      if (failure === 'refuse') {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        const error = { message: 'The model said no', code: 'refused' };
+        return res.end(JSON.stringify({ error }));
+      }
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      const chunk = (delta: object, finish_reason: string | null = null, usage?: object) =>
+        res.write(
+          `data: ${JSON.stringify({
+            id: 'completion',
+            object: 'chat.completion.chunk',
+            created: 1,
+            model: name,
+            choices: [{ index: 0, delta, finish_reason }],
+            usage,
+          })}\n\n`,
+        );
+      chunk({ role: 'assistant', content: 'Hello from ' });
+      if (failure === 'cut') return setTimeout(() => res.destroy(), 50);
+      chunk({ content: 'the model.' });
+      chunk({}, 'stop', { prompt_tokens: 11, completion_tokens: 4, total_tokens: 15 });
+      res.end('data: [DONE]\n\n');
+    });
+  });
+  await new Promise<void>((resolve) => model.listen(0, '127.0.0.1', resolve));
+  const { port } = model.address() as AddressInfo;
+  process.env.OPENAI_API_KEY = 'test-key';
+  process.env.OPENAI_REVERSE_PROXY = `http://127.0.0.1:${port}/v1`;
+
+  mongo = await MongoMemoryServer.create();
+  await mongoose.connect(mongo.getUri(), { autoIndex: false });
+  createModels(mongoose);
+  const db = createMethods(mongoose);
+  await runAsSystem(async () => {
+    const owner = await mongoose.models.User.create({
+      email: 'plain@example.test',
+      role: 'USER',
+      tenantId: TENANT,
+    });
+    user = { id: String(owner._id), role: 'USER', tenantId: TENANT } as RemoteRequest['user'];
+    await mongoose.models.Agent.create({
+      id: 'agent_plain',
+      name: 'Plain',
+      author: owner._id,
+      tenantId: TENANT,
+      provider: 'openAI',
+      model: 'gpt-4o-mini',
+      instructions: 'Answer briefly.',
+    });
+  });
+  ports = createRemoteAgentPorts({
+    db,
+    keyRuns: {
+      open: (_req: object, run: { runId: string }) => {
+        runId = run.runId;
+      },
+    },
+    balance: { admit: async () => undefined },
+    prepareGrant: async () => undefined,
+    canCreateSkill: async () => false,
+    getEndpointModels: async () => ({ openAI: ['gpt-4o-mini'] }),
+    getConfigServers: async () => undefined,
+    loadToolDefinitions: async () => undefined,
+    loadTools: async () => ({ loadedTools: [] }),
+    provisionFiles: () => async () => undefined,
+    toolEnd: collectFiles,
+    streamToolEnd: collectFiles,
+    summarization: () => ({}),
+    getSkillMethods: () => db,
+    getSkillToolDeps: () => ({
+      getSkillByName: db.getSkillByName,
+      listSkillFiles: db.listSkillFiles,
+    }),
+    buildAgentToolContext: ({ agent }: { agent: object }) => ({ agent }),
+    resolveMemoryAvailability: () => false,
+    getLinkedInstructionsResolver: () => async () => undefined,
+    findAccessibleResources: async () => visible,
+    withDeploymentSkillIds: (ids: object[]) => ids,
+    getTokenConfigStore: () => undefined,
+    getMCPManager: () => ({}),
+    getKey: () => undefined,
+    agentLogHandler: { handle: () => undefined },
+    contextualizeModelUsage: (usage: object) => usage,
+  } as unknown as RemoteAgentWiring);
+});
+
+afterAll(async () => {
+  process.env = env;
+  await mongoose.disconnect();
+  await mongo.stop();
+  await new Promise((resolve) => model.close(resolve));
+});
+
+beforeEach(() => {
+  asked = [];
+  failure = undefined;
+  visible = [];
+  saveFiles = () => [];
+  GenerationJobManager.configure({
+    jobStore: new InMemoryJobStore(),
+    eventTransport: new InMemoryEventTransport(),
+  });
+});
+
+afterEach(() => GenerationJobManager.destroy());
+
+const base = () => ({ requestId: 'request-1', receivedAt: Date.now(), principal: user });
+
+/** What a caller inside the process may use: plain values, and no request behind any of them. */
+function createServices(): RemoteAgentServices {
+  const turn: RemoteAgentServices['turn'] = { user, config: appConfig };
+  /** Context and files still name a request. They read only its caller and its config. */
+  const bare = turn as ServerRequest;
+  const unused = () => {
+    throw new Error('not used by an agent without tools');
+  };
+  return {
+    user,
+    appConfig,
+    tenantId: TENANT,
+    turn,
+    get hasResolvedConversation() {
+      return 'resolvedConversation' in turn;
+    },
+    publish: (facts) => {
+      Object.assign(turn, facts);
+    },
+    openRecord: () => undefined,
+    openSdkFiles: () => undefined,
+    openRunFiles: () => undefined,
+    balance: { admit: async () => undefined },
+    prepareGrant: async () => undefined,
+    isGranted: () => false,
+    isTemporary: () => false,
+    resolveMCPStrict: async () => false,
+    checkMCPLoad: () => undefined,
+    resolveToolRoleGrants: async () => ({ runCode: false, fileSearch: false, webSearch: false }),
+    canCreateSkill: async () => false,
+    primeSkills: async () => ({}),
+    getEndpointModels: async () => ({ openAI: ['gpt-4o-mini'] }),
+    getConfigServers: async () => undefined,
+    loadToolDefinitions: async () => null,
+    loadTools: unused,
+    enrichTools: unused,
+    provisionFiles: () => unused,
+    discover: async ({ agent, primaryConfig }, { buildAgentToolContext }) => {
+      const context = buildAgentToolContext({ agent, config: primaryConfig });
+      return {
+        runAgents: [primaryConfig],
+        agentToolContexts: new Map([[primaryConfig.id, context]]),
+        handoffAgentConfigs: new Map(),
+        userMCPAuthMap: undefined,
+        getToolContext: () => context,
+      };
+    },
+    buildScopedContext: async () => new Map(),
+    buildMemory: async () => '',
+    applyContext: (apply, params, deps) => apply({ ...params, req: bare }, deps),
+    files: (host) => ({ ...host, req: bare }),
+  };
+}
+
+function chatOutput(): { output: RemoteChatOutput; answers: unknown[]; frames: string[] } {
+  const answers: unknown[] = [];
+  const frames: string[] = [];
+  const writer = { write: (frame: string) => frames.push(frame) > 0 };
+  const output: RemoteChatOutput = {
+    writer,
+    connection: { isClosed: () => false, onClose: () => () => undefined },
+    beginStream: () => undefined,
+    end: () => undefined,
+    json: (body) => {
+      answers.push(body);
+    },
+    error: (status, message) => {
+      throw new Error(`${status}: ${message}`);
+    },
+    executionError: (error) => {
+      throw error;
+    },
+    toolEnd: () => async () => undefined,
+    attachments: () => () => undefined,
+    summarization: () => ({}),
+    createCompletion: (options) =>
+      createChatCompletionOutput({
+        ...options,
+        req: {} as Parameters<typeof createChatCompletionOutput>[0]['req'],
+        writer,
+        storage: {} as Parameters<typeof createChatCompletionOutput>[0]['storage'],
+      }),
+  };
+  return { output, answers, frames };
+}
+
+function responsesOutput(): { output: RemoteResponsesOutput; answers: unknown[] } {
+  const answers: unknown[] = [];
+  /** The transport and writer are typed as an HTTP response. A plain answer uses only `json`. */
+  const response = {
+    json: (body: unknown) => {
+      answers.push(body);
+      return response;
+    },
+  } as Partial<Response> as Response;
+  const output: RemoteResponsesOutput = {
+    writer: response,
+    beginStream: () => undefined,
+    error: (status, message) => {
+      throw new Error(`${status}: ${message}`);
+    },
+    executionError: (error) => {
+      throw error;
+    },
+    retire: async () => undefined,
+    toolEnd: () => async () => undefined,
+    attachments: () => () => undefined,
+    streamToolEnd: () => async () => undefined,
+    streamAttachments: () => () => undefined,
+    summarization: () => ({}),
+    createRuntime: ({ generateResponseId }) => ({
+      background: false,
+      responseId: generateResponseId?.() ?? 'resp_plain',
+      hooks: {},
+      inputChain: (chain) => ({ ...chain, lastStoredId: chain.parentMessageId }),
+      graphOptions: async () => ({}),
+      graphMessages: (messages) => messages,
+      seedAggregator: () => undefined,
+      composeResponse: (value) => value,
+      composeFiles: async (files) => files,
+      visibleOutputTokens: (tokens) => tokens,
+      completeTurn: (_input, complete) => complete(),
+      toolContext: () => ({ streamId: null }),
+      processRun: (run, ...args) => run.processStream(...args),
+      resolveContinuation: async () => ({
+        conversationId: 'conversation-plain',
+        parentMessageId: 'parent-plain',
+      }),
+    }),
+    transport: () => ({ type: 'json', response }),
+  };
+  return { output, answers };
+}
+
+/** The route as the app builds it: the same executor, with a host bound to a request. */
+function createApp(config = appConfig) {
+  const app = express();
+  app.use(express.json());
+  app.use((req, _res, next) => {
+    Object.assign(req, { user, config, tenantId: TENANT });
+    next();
+  });
+  const executor = createRemoteAgentExecutor(ports.deps);
+  app.post('/chat', async (req, res) => {
+    const envelope = createAgentRunEnvelope({
+      ...base(),
+      protocol: 'chat.completions',
+      payload: req.body,
+    });
+    await executor.chat(envelope, ports.chat(envelope, { req: req as RemoteRequest, res }));
+  });
+  app.post('/responses', async (req, res) => {
+    const envelope = createAgentRunEnvelope({
+      ...base(),
+      protocol: 'responses',
+      payload: req.body,
+    });
+    await executor.responses(
+      envelope,
+      ports.responses(envelope, { req: req as RemoteRequest, res }),
+    );
+  });
+  return app;
+}
+
+/** An answer without its ids and times, which differ between any two runs. */
+const stable = (value: unknown) =>
+  JSON.parse(
+    JSON.stringify(value, (key, inner) =>
+      ['id', 'created', 'created_at', 'completed_at'].includes(key) ? undefined : inner,
+    ),
+  );
+
+describe('a remote agent run without Express', () => {
+  const chat = { model: 'agent_plain', messages: [{ role: 'user' as const, content: 'Hi' }] };
+  const responses = { model: 'agent_plain', input: 'Hi', store: false };
+
+  it('answers Chat Completions as the route does', async () => {
+    const http = await request(createApp()).post('/chat').send(chat).expect(200);
+    const { output, answers } = chatOutput();
+    const envelope: ChatCompletionRunEnvelope = createAgentRunEnvelope({
+      ...base(),
+      protocol: 'chat.completions',
+      payload: chat,
+    });
+    const host: RemoteAgentHost<RemoteChatOutput> = { services: createServices(), output };
+
+    await createRemoteAgentExecutor(ports.deps).chat(envelope, host);
+
+    expect(http.body.choices[0].message.content).toBe('Hello from the model.');
+    expect(answers.map(stable)).toEqual([stable(http.body)]);
+    expect(asked).toHaveLength(2);
+    expect(asked[1]).toEqual(asked[0]);
+  });
+
+  it('streams Chat Completions as the route does', async () => {
+    const payload = { ...chat, stream: true };
+    const http = await request(createApp()).post('/chat').send(payload).expect(200);
+    const { output, frames } = chatOutput();
+    const envelope: ChatCompletionRunEnvelope = createAgentRunEnvelope({
+      ...base(),
+      protocol: 'chat.completions',
+      payload,
+    });
+
+    await createRemoteAgentExecutor(ports.deps).chat(envelope, {
+      services: createServices(),
+      output,
+    });
+
+    const events = (text: string) =>
+      text
+        .split('\n\n')
+        .filter((frame) => frame.startsWith('data: {'))
+        .map((frame) => stable(JSON.parse(frame.slice('data: '.length))));
+    expect(events(http.text).length).toBeGreaterThan(2);
+    expect(events(frames.join(''))).toEqual(events(http.text));
+  });
+
+  it('answers Responses as the route does', async () => {
+    const http = await request(createApp()).post('/responses').send(responses).expect(200);
+    const { output, answers } = responsesOutput();
+    const envelope: ResponsesRunEnvelope = createAgentRunEnvelope({
+      ...base(),
+      protocol: 'responses',
+      payload: responses,
+    });
+    const host: RemoteAgentHost<RemoteResponsesOutput> = { services: createServices(), output };
+
+    await createRemoteAgentExecutor(ports.deps).responses(envelope, host);
+
+    expect(http.body).toMatchObject({ object: 'response', status: 'completed' });
+    expect(answers.map(stable)).toEqual([stable(http.body)]);
+    expect(asked[1]).toEqual(asked[0]);
+  });
+});
+
+describe('a streamed Responses run that fails', () => {
+  const ask = async () => {
+    const payload = { model: 'agent_plain', input: 'Hi', store: false, stream: true };
+    const { text } = await request(createApp()).post('/responses').send(payload).expect(200);
+    const frames = text
+      .split('\n')
+      .filter((line) => line.startsWith('data: '))
+      .map((line) => line.slice('data: '.length));
+    expect(frames.pop()).toBe('[DONE]');
+    return frames.map((frame) => JSON.parse(frame));
+  };
+  const ends = ['response.completed', 'response.failed', 'error'];
+
+  it.each(['refuse', 'cut'] as const)('says so once, as the last event (%s)', async (kind) => {
+    failure = kind;
+    const events = await ask();
+    const last = events[events.length - 1];
+    expect(events.filter(({ type }) => ends.includes(type))).toEqual([last]);
+    expect(events.map((event) => event.sequence_number)).toEqual(events.map((_, index) => index));
+    expect(last).toMatchObject({
+      type: 'response.failed',
+      response: { id: events[0].response.id, status: 'failed', completed_at: null, usage: null },
+    });
+  });
+
+  it('gives the error the JSON answer gives', async () => {
+    failure = 'refuse';
+    const payload = { model: 'agent_plain', input: 'Hi', store: false };
+    const json = await request(createApp()).post('/responses').send(payload).expect(400);
+    const events = await ask();
+    const { error } = events[events.length - 1].response;
+    const { type, message, code } = json.body.error;
+    expect(message).toContain('The model said no');
+    const [failed, refused] = [events[0].response.id, message.match(/resp_\w+/)[0]];
+    expect(error).toEqual({ type, message: message.replace(refused, failed), code });
+  });
+
+  it('keeps what the caller has already received, as incomplete', async () => {
+    failure = 'cut';
+    const events = await ask();
+    expect(events[events.length - 1].response.output).toEqual([
+      expect.objectContaining({
+        type: 'message',
+        status: 'incomplete',
+        content: [expect.objectContaining({ type: 'output_text', text: 'Hello from ' })],
+      }),
+    ]);
+  });
+});
+
+describe('a skill that an earlier turn of a stored response used', () => {
+  const agents = { capabilities: ['skills'] };
+  const config = { endpoints: { agents } } as unknown as AppConfig;
+  const body = 'Always greet twice.';
+  let skillId: object;
+
+  beforeAll(() =>
+    runAsSystem(async () => {
+      const skill = await mongoose.models.Skill.create({
+        name: 'greeting',
+        description: 'How to greet',
+        body,
+        author: user.id,
+        authorName: 'Owner',
+        tenantId: TENANT,
+      });
+      skillId = skill._id;
+      await mongoose.models.Agent.create({
+        id: 'agent_skilled',
+        name: 'Skilled',
+        author: user.id,
+        tenantId: TENANT,
+        provider: 'openAI',
+        model: 'gpt-4o-mini',
+        skills_enabled: true,
+      });
+    }),
+  );
+
+  /** Answers a first turn, lets its stored answer use the skill, and continues from it. */
+  async function continueTurn(payload: object = {}) {
+    const app = createApp(config);
+    const turn = { model: 'agent_skilled', store: true };
+    const first = await request(app)
+      .post('/responses')
+      .send({ ...turn, input: 'Greet me' })
+      .expect(200);
+    const tool_call = {
+      id: 'call_1',
+      name: 'skill',
+      args: JSON.stringify({ skillName: 'greeting' }),
+      output: 'Skill loaded',
+      type: 'tool_call',
+      progress: 1,
+    };
+    const stored = await mongoose.models.Message.collection.updateOne(
+      { messageId: first.body.id },
+      { $push: { content: { $each: [{ type: 'tool_call', tool_call }], $position: 0 } } } as object,
+    );
+    expect(stored.modifiedCount).toBe(1);
+    await request(app)
+      .post('/responses')
+      .send({ ...turn, input: 'And goodbye?', previous_response_id: first.body.id, ...payload })
+      .expect(200);
+    return asked.map((turn) => JSON.stringify(turn).split(body).length - 1);
+  }
+
+  it('gives the model its instructions again, once', async () => {
+    visible = [skillId];
+    expect(await continueTurn()).toEqual([0, 1]);
+  });
+
+  it('leaves them out when the caller may no longer see the skill', async () => {
+    expect(await continueTurn()).toEqual([0, 0]);
+  });
+
+  it('adds them once when the new turn asks for the skill as well', async () => {
+    visible = [skillId];
+    expect(await continueTurn({ manualSkills: ['greeting'] })).toEqual([0, 1]);
+  });
+});
+
+describe('the files that a stored Responses run made', () => {
+  const ask = async (previous?: string, payload: object = {}) => {
+    await request(createApp())
+      .post('/responses')
+      .send({
+        model: 'agent_plain',
+        input: 'Hi',
+        store: true,
+        previous_response_id: previous,
+        ...payload,
+      })
+      .expect(200);
+    const reply = await methods().getMessage({ user: user.id, messageId: runId });
+    return { id: runId, conversationId: reply!.conversationId };
+  };
+  const list = async (
+    { id, conversationId }: { id: string; conversationId: string },
+    userId = user.id,
+  ) => {
+    const files = await methods().readResponseArtifacts(
+      { userId, tenantId: TENANT, conversationId, runId: id },
+      { kind: 'list', limit: 10 },
+    );
+    return files?.map(({ file_id }) => file_id);
+  };
+
+  it.each([false, true])('are in its catalog, and in no other one (stream: %s)', async (stream) => {
+    const before = await ask();
+    saveFiles = () => [
+      saveFile(before.conversationId, { file_id: `chart-${stream}` }),
+      saveFile(before.conversationId, { file_id: `counts-${stream}` }),
+    ];
+    const made = await ask(before.id, { stream });
+    saveFiles = () => [];
+    const after = await ask(made.id);
+
+    expect(made.conversationId).toBe(before.conversationId);
+    expect((await list(made))?.sort()).toEqual([`chart-${stream}`, `counts-${stream}`]);
+    expect(await list(before)).toEqual([]);
+    expect(await list(after)).toEqual([]);
+    expect(await list(made, String(new mongoose.Types.ObjectId()))).toBeUndefined();
+  });
+});

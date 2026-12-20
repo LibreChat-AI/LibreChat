@@ -1,5 +1,9 @@
+import { logger } from '@librechat/data-schemas';
 import type { Cluster } from 'ioredis';
+import type { SerializableJobData } from '../interfaces/IJobStore';
+import { InMemoryEventTransport } from '../implementations/InMemoryEventTransport';
 import { InMemoryJobStore } from '../implementations/InMemoryJobStore';
+import { GenerationJobManagerClass } from '../GenerationJobManager';
 import { RedisJobStore } from '../implementations/RedisJobStore';
 
 jest.mock('~/cache/redisTelemetry', () => ({
@@ -32,8 +36,8 @@ async function waitFor(predicate: () => boolean): Promise<void> {
 
 function jobHashFromCreationCall(call: unknown[]): Record<string, string> {
   const keyCount = Number(call[1]);
-  // JOB_CREATE_LUA receives thirteen scalar arguments before its HSET pairs.
-  const fields = call.slice(15 + keyCount);
+  // JOB_CREATE_LUA receives fourteen scalar arguments before its HSET pairs.
+  const fields = call.slice(16 + keyCount);
   const hash = Object.fromEntries(
     Array.from({ length: fields.length / 2 }, (_, index) => [
       String(fields[index * 2]),
@@ -124,6 +128,7 @@ describe('RedisJobStore', () => {
       receiptsKey,
       receiptOrderKey,
       terminalOutcomeKey,
+      terminalAttemptKey,
       from,
       actionId,
       createdAt,
@@ -151,11 +156,12 @@ describe('RedisJobStore', () => {
       receiptsKey,
       receiptOrderKey,
       terminalOutcomeKey,
+      terminalAttemptKey,
       from,
       actionId,
       createdAt,
     ]).toEqual([
-      11,
+      12,
       'stream:{stream-epoch}:job',
       'stream:{stream-epoch}:seq',
       'stream:{stream-epoch}:chunks',
@@ -167,6 +173,7 @@ describe('RedisJobStore', () => {
       'stream:{stream-epoch}:steer-receipts',
       'stream:{stream-epoch}:steer-receipt-order',
       'stream:{stream-epoch}:terminal-outcome',
+      'stream:{stream-epoch}:terminal-attempt',
       'running',
       '',
       '123456',
@@ -203,7 +210,7 @@ describe('RedisJobStore', () => {
 
     // ARGV[5] is the terminal job TTL. The persistence owner/recovery path
     // gets five minutes even when ordinary completed records are immediate.
-    expect(evalTransition.mock.calls.find((call) => call[1] === 11)?.[17]).toBe('300');
+    expect(evalTransition.mock.calls.find((call) => call[1] === 12)?.[18]).toBe('300');
   });
 
   test('retains the generation epoch beyond the paused job TTL', async () => {
@@ -220,13 +227,13 @@ describe('RedisJobStore', () => {
       expectCreatedAt: 123456,
     });
 
-    const transitionCall = evalTransition.mock.calls.find((call) => call[1] === 11)!;
+    const transitionCall = evalTransition.mock.calls.find((call) => call[1] === 12)!;
     expect(transitionCall[0]).toContain(
       'redis.call("SET", KEYS[8], currentCreatedAt, "EX", ttl + generationEpochGraceTtl)',
     );
-    expect(transitionCall[17]).toBe('4621');
-    expect(transitionCall[18]).toBe('0');
-    expect(transitionCall[22]).toBe('300');
+    expect(transitionCall[18]).toBe('4621');
+    expect(transitionCall[19]).toBe('0');
+    expect(transitionCall[23]).toBe('300');
   });
 
   test('seeds the guarded epoch when reaping a legacy job without a marker', async () => {
@@ -274,6 +281,9 @@ describe('RedisJobStore', () => {
       '60000',
       '300',
       '300',
+      '0',
+      'Generation timed out',
+      '86400',
     ]);
   });
 
@@ -343,6 +353,7 @@ describe('RedisJobStore', () => {
       isTemporary: false,
       isNewConversation: false,
       retentionExpiresAt,
+      messageHistoryRevision: 'observed-revision',
       responseCheckpointConfigJSON: '{"type":"mongo","checkpointCollectionName":"responses"}',
       agentEventDeliveryKey: 'completion-delivery-1',
       agentEventInvocationKey: 'original-delivery-1',
@@ -375,6 +386,7 @@ describe('RedisJobStore', () => {
       authoredSkills: [
         { agentId: 'a', name: 'new-skill', id: '507f1f77bcf86cd799439011', primed: true },
       ],
+      invokedSkills: ['earlier-skill', 'another-skill'],
       contextMeta: {
         calibrationRatio: 1.25,
         encoding: 'claude',
@@ -418,6 +430,8 @@ describe('RedisJobStore', () => {
      * degrading to ordinary steering in every Redis deployment.
      */
     expect(job.preemptCapable).toBe(true);
+    /** A resume primes these again; dropped on read, the branch's earlier skills lose their files. */
+    expect(job.invokedSkills).toEqual(['earlier-skill', 'another-skill']);
     /** The abort paths read this flag from a reloaded job, so it has to
      *  survive the Redis round trip for a stopped compaction to be stamped. */
     expect(job.compact).toBe(true);
@@ -464,6 +478,7 @@ describe('RedisJobStore', () => {
       isTemporary: false,
       isNewConversation: false,
       retentionExpiresAt,
+      messageHistoryRevision: 'observed-revision',
       responseCheckpointConfigJSON: '{"type":"mongo","checkpointCollectionName":"responses"}',
       scheduleId: 'schedule-1',
       scheduleMCPCompletion: {
@@ -535,6 +550,7 @@ describe('RedisJobStore', () => {
       isTemporary: '0',
       isNewConversation: '0',
       retentionExpiresAt,
+      messageHistoryRevision: 'observed-revision',
       responseCheckpointConfigJSON: '{"type":"mongo","checkpointCollectionName":"responses"}',
       scheduleId: 'schedule-1',
       scheduledFor: '2026-08-17T12:00:00.000Z',
@@ -568,6 +584,30 @@ describe('RedisJobStore', () => {
           contentMissing: true,
         },
       ]),
+    });
+  });
+
+  test('reads the answer so far from Redis for another process', async () => {
+    const redis = {
+      isCluster: true,
+      hgetall: jest.fn().mockResolvedValue({
+        streamId: 'stream-preview',
+        userId: 'user-1',
+        status: 'running',
+        createdAt: '100',
+        preview: 'Partial answer',
+        previewLength: '40',
+        previewActivity: 'writing',
+        previewTasks: JSON.stringify([{ id: 'tc-1', name: 'search_web', status: 'in_progress' }]),
+      }),
+    } as unknown as Cluster;
+    const store = new RedisJobStore(redis);
+
+    await expect(store.getJob('stream-preview')).resolves.toMatchObject({
+      preview: 'Partial answer',
+      previewLength: 40,
+      previewActivity: 'writing',
+      previewTasks: [{ id: 'tc-1', name: 'search_web', status: 'in_progress' }],
     });
   });
 
@@ -625,6 +665,33 @@ describe('RedisJobStore', () => {
 
     await expect(store.getJob('stream-detached-terminal')).resolves.toMatchObject({
       agentEventDetachedTerminalEvidence: evidence,
+    });
+  });
+
+  it('round-trips the exact prompt anchor on a different job facade', async () => {
+    const conversationCreatedAt = '2026-03-09T20:00:00.000Z';
+    const evalJobCreation = jest
+      .fn()
+      .mockImplementation((...args: unknown[]) => ['', '', args[Number(args[1]) + 3]]);
+    const store = new RedisJobStore({
+      isCluster: true,
+      eval: evalJobCreation,
+      hgetall: jest.fn(() => jobHashFromCreationCall(evalJobCreation.mock.calls[0])),
+      sadd: jest.fn().mockResolvedValue(1),
+      srem: jest.fn().mockResolvedValue(1),
+      expire: jest.fn().mockResolvedValue(1),
+    } as unknown as Cluster);
+
+    await store.createJob('stream-anchor', 'user-1', 'conversation-1', undefined, {
+      conversationCreatedAt,
+    });
+
+    const { GenerationJobManagerClass } = await import('../GenerationJobManager');
+    const { InMemoryEventTransport } = await import('../implementations/InMemoryEventTransport');
+    const peer = new GenerationJobManagerClass();
+    peer.configure({ jobStore: store, eventTransport: new InMemoryEventTransport() });
+    await expect(peer.getJob('stream-anchor')).resolves.toMatchObject({
+      metadata: { conversationCreatedAt },
     });
   });
 
@@ -1024,7 +1091,7 @@ describe('RedisJobStore', () => {
     const redis = {
       isCluster: true,
       eval: jest.fn(async (_script: string, keyCount: number, ...args: string[]) => {
-        if (keyCount === 11) {
+        if (keyCount === 12) {
           durableHash = { ...durableHash, status: 'requires_action' };
         } else {
           const [ownerKey, streamId] = args;
@@ -1213,10 +1280,10 @@ describe('RedisJobStore', () => {
     expect(sadd.mock.invocationCallOrder[0]).toBeLessThan(
       evalTransition.mock.invocationCallOrder[0],
     );
-    const transitionCall = evalTransition.mock.calls.find((call) => call[1] === 11)!;
-    expect(transitionCall[17]).toBe('86400');
-    expect(transitionCall[19]).toBe('86400');
+    const transitionCall = evalTransition.mock.calls.find((call) => call[1] === 12)!;
+    expect(transitionCall[18]).toBe('86400');
     expect(transitionCall[20]).toBe('86400');
+    expect(transitionCall[21]).toBe('86400');
   });
 
   test('pre-arms detached completion recovery outside the legacy terminal index', async () => {
@@ -1273,7 +1340,7 @@ describe('RedisJobStore', () => {
       'stream:terminal_host_action',
       '["stream-detached-host-action",100]',
     ]);
-    const transitionCall = evalTransition.mock.calls.find((call) => call[1] === 11)!;
+    const transitionCall = evalTransition.mock.calls.find((call) => call[1] === 12)!;
     expect(transitionCall).toContain('status');
     expect(transitionCall).toContain('detached_terminal_pending_v1');
     expect(transitionCall).toContain('detachedAgentEventTerminalStatus');
@@ -1611,5 +1678,178 @@ describe('retained creation read repair', () => {
     expect(redis.hgetall).toHaveBeenCalledTimes(1);
     expect(redis.sadd).not.toHaveBeenCalled();
     expect(redis.eval).not.toHaveBeenCalled();
+  });
+});
+
+describe('corrupt job hashes and bounded runtime reconciliation (#20191)', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  test.each([
+    ['only finalEvent', { finalEvent: '{}' }],
+    ['finalEvent and syncSent without createdAt', { finalEvent: '{}', syncSent: '1' }],
+    ['empty createdAt', { streamId: 'corrupt', createdAt: '' }],
+    ['NaN createdAt', { streamId: 'corrupt', createdAt: 'NaN' }],
+    ['trailing non-digits in createdAt', { streamId: 'corrupt', createdAt: '123abc' }],
+    ['leading zero in createdAt', { streamId: 'corrupt', createdAt: '0123' }],
+    ['exponent in createdAt', { streamId: 'corrupt', createdAt: '1e3' }],
+    ['negative createdAt', { streamId: 'corrupt', createdAt: '-1' }],
+    ['unsafe integer createdAt', { streamId: 'corrupt', createdAt: '99999999999999999999' }],
+  ])('RedisJobStore.getJob returns null and logs warning for %s', async (_label, rawHash) => {
+    const warnSpy = jest.spyOn(logger, 'warn').mockImplementation();
+    const hgetall = jest.fn().mockResolvedValue(rawHash);
+    const redis = { isCluster: false, hgetall } as unknown as Cluster;
+    const store = new RedisJobStore(redis);
+
+    await expect(store.getJob('corrupt-stream-1')).resolves.toBeNull();
+    expect(hgetall).toHaveBeenCalledTimes(1);
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('corrupt-stream-1'));
+  });
+
+  test('RedisJobStore.getJob accepts valid non-negative safe-integer createdAt including 0', async () => {
+    const hgetall = jest.fn().mockResolvedValue({
+      streamId: 'valid-zero',
+      userId: 'user-1',
+      status: 'complete',
+      createdAt: '0',
+    });
+    const redis = { isCluster: false, hgetall } as unknown as Cluster;
+    const store = new RedisJobStore(redis);
+
+    await expect(store.getJob('valid-zero')).resolves.toMatchObject({
+      streamId: 'valid-zero',
+      createdAt: 0,
+    });
+  });
+
+  test('GenerationJobManager handles corrupt Redis job hash without recursing', async () => {
+    const warnSpy = jest.spyOn(logger, 'warn').mockImplementation();
+    const hgetall = jest.fn().mockResolvedValue({ finalEvent: '{}' });
+    const redis = { isCluster: false, hgetall } as unknown as Cluster;
+    const store = new RedisJobStore(redis);
+    const manager = new GenerationJobManagerClass();
+    manager.configure({
+      jobStore: store,
+      eventTransport: new InMemoryEventTransport(),
+      isRedis: false,
+    });
+    manager.initialize();
+    try {
+      const runtime = await (
+        manager as unknown as {
+          getOrCreateRuntimeState: (streamId: string) => Promise<unknown>;
+        }
+      ).getOrCreateRuntimeState('corrupt-redis-stream');
+      expect(runtime).toBeNull();
+      expect(hgetall).toHaveBeenCalledTimes(1);
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('corrupt-redis-stream'));
+    } finally {
+      await manager.destroy();
+    }
+  });
+
+  test('GenerationJobManager rejects non-finite createdAt from any IJobStore without recursing', async () => {
+    const warnSpy = jest.spyOn(logger, 'warn').mockImplementation();
+    const baseStore = new InMemoryJobStore();
+    const getJobSpy = jest.spyOn(baseStore, 'getJob').mockResolvedValue({
+      streamId: 'nan-stream',
+      userId: 'user-1',
+      status: 'running',
+      createdAt: Number.NaN,
+    } as SerializableJobData);
+    const manager = new GenerationJobManagerClass();
+    manager.configure({
+      jobStore: baseStore,
+      eventTransport: new InMemoryEventTransport(),
+      isRedis: false,
+    });
+    manager.initialize();
+    try {
+      const runtime = await (
+        manager as unknown as {
+          getOrCreateRuntimeState: (streamId: string) => Promise<unknown>;
+        }
+      ).getOrCreateRuntimeState('nan-stream');
+      expect(runtime).toBeNull();
+      expect(getJobSpy).toHaveBeenCalledTimes(1);
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('nan-stream'));
+    } finally {
+      await manager.destroy();
+    }
+  });
+
+  test('GenerationJobManager cleans up runtime and stops if confirmedJobData has invalid createdAt', async () => {
+    const warnSpy = jest.spyOn(logger, 'warn').mockImplementation();
+    const baseStore = new InMemoryJobStore();
+    const getJobSpy = jest
+      .spyOn(baseStore, 'getJob')
+      .mockResolvedValueOnce({
+        streamId: 'corrupt-confirm-stream',
+        userId: 'user-1',
+        status: 'complete',
+        createdAt: 1000,
+      } as SerializableJobData)
+      .mockResolvedValue({
+        streamId: 'corrupt-confirm-stream',
+        userId: 'user-1',
+        status: 'complete',
+        createdAt: Number.NaN,
+      } as SerializableJobData);
+    const manager = new GenerationJobManagerClass();
+    manager.configure({
+      jobStore: baseStore,
+      eventTransport: new InMemoryEventTransport(),
+      isRedis: false,
+    });
+    manager.initialize();
+    try {
+      const runtime = await (
+        manager as unknown as {
+          getOrCreateRuntimeState: (streamId: string) => Promise<unknown>;
+        }
+      ).getOrCreateRuntimeState('corrupt-confirm-stream');
+      expect(runtime).toBeNull();
+      expect(getJobSpy).toHaveBeenCalledTimes(2);
+      expect(
+        (manager as unknown as { runtimeState: Map<string, unknown> }).runtimeState.has(
+          'corrupt-confirm-stream',
+        ),
+      ).toBe(false);
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('corrupt-confirm-stream'));
+    } finally {
+      await manager.destroy();
+    }
+  });
+
+  test.each([
+    [undefined, 8],
+    [2, 2],
+  ])('bounds reconciliation under generation churn (override: %p)', async (override, attempts) => {
+    const warn = jest.spyOn(logger, 'warn').mockImplementation();
+    const store = new InMemoryJobStore();
+    let epoch = 1000;
+    const get = jest.spyOn(store, 'getJob').mockImplementation(async () => ({
+      streamId: 'churn-stream',
+      userId: 'user-1',
+      status: 'complete',
+      createdAt: ++epoch,
+      syncSent: false,
+    }));
+    const manager = new GenerationJobManagerClass();
+    manager.configure({
+      jobStore: store,
+      eventTransport: new InMemoryEventTransport(),
+      maxRuntimeReconcileAttempts: override,
+    });
+    manager.initialize();
+    try {
+      await expect(manager.getJob('churn-stream')).resolves.toBeUndefined();
+      expect(get).toHaveBeenCalledTimes(1 + attempts);
+      expect(manager.getRuntimeStats().runtimeStateSize).toBe(0);
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('churn-stream'));
+    } finally {
+      await manager.destroy();
+    }
   });
 });

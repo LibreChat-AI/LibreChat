@@ -168,7 +168,7 @@ export async function resolveGraphTokenPlaceholder(
     );
 
     if (graphTokenResponse?.access_token) {
-      return value.replace(GRAPH_TOKEN_REGEX, graphTokenResponse.access_token);
+      return value.replace(GRAPH_TOKEN_REGEX, () => graphTokenResponse.access_token);
     }
 
     logger.warn(

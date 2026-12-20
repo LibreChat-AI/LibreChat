@@ -9,6 +9,8 @@ import {
   isMCPTransportAuthenticationError,
   MCPTransportAuthenticationError,
   isMCPInitializationError,
+  isOAuthAuthenticationError,
+  readsAsMCPSignIn,
   createScheduledMCPTransportError,
   ScheduledMCPBearerError,
   MCPAuthenticationRejectedError,
@@ -56,6 +58,47 @@ describe('direct bearer transport rejection classification', () => {
   ])('does not infer transport rejection from tool codes or messages: %s', (error) => {
     expect(isMCPTransportAuthenticationError(error)).toBe(false);
   });
+});
+
+describe('sign-in classification', () => {
+  const quoted = 'upstream said HTTP 401: OAuth authentication required, invalid_token';
+
+  it.each([
+    new StreamableHTTPError(500, `Error POSTing to endpoint: ${quoted}`),
+    new StreamableHTTPError(503, `Error POSTing to endpoint: ${quoted}`),
+    new SseError(502, quoted, new ErrorEvent('error')),
+    new Error(`Error POSTing to endpoint (HTTP 500): ${quoted}`),
+  ])('does not read a server failure that quotes a 401 as a sign-in: %s', (error) => {
+    expect(isOAuthAuthenticationError(error)).toBe(false);
+    expect(readsAsMCPSignIn(error)).toBe(false);
+  });
+
+  it.each([
+    new StreamableHTTPError(401, `Error POSTing to endpoint: ${quoted}`),
+    new StreamableHTTPError(403, `Error POSTing to endpoint: ${quoted}`),
+    new SseError(401, 'Non-200 status code (401)', new ErrorEvent('error')),
+    new Error('Error POSTing to endpoint (HTTP 401): no'),
+    new Error(quoted),
+    new StreamableHTTPError(-1, quoted),
+  ])('still reads a refusal, or an error without a status, as a sign-in: %s', (error) => {
+    expect(isOAuthAuthenticationError(error)).toBe(true);
+    expect(readsAsMCPSignIn(error)).toBe(true);
+  });
+
+  it('still starts a sign-in for a server that answers 400 to a missing token', () => {
+    const error = new StreamableHTTPError(
+      400,
+      'Error POSTing to endpoint: no authorization header',
+    );
+    expect(isOAuthAuthenticationError(error)).toBe(true);
+  });
+
+  it.each([undefined, null, 'HTTP 401', {}])(
+    'ignores a thrown value without a message: %s',
+    (v) => {
+      expect(readsAsMCPSignIn(v)).toBe(false);
+    },
+  );
 });
 
 describe('MCP HTTP error response mapping', () => {

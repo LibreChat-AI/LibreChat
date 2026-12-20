@@ -42,7 +42,8 @@ describe('parseItemKey', () => {
     ['a leading zero in the number', 'github:pr:700100#042'],
     ['a zero number', 'github:pr:700100#0'],
     ['a missing number', 'github:pr:700100#'],
-    ['another kind', 'github:issue:700100#42'],
+    ['another kind', 'github:discussion:700100#42'],
+    ['an issue in upper case', 'github:ISSUE:700100#42'],
     ['another provider', 'gitlab:pr:700100#42'],
     ['upper case', 'GitHub:PR:700100#42'],
     ['text after the key', 'github:pr:700100#42 '],
@@ -56,6 +57,13 @@ describe('parseItemKey', () => {
     ['an empty string', ''],
   ])('returns null for %s', (_name, key) => {
     expect(parseItemKey(key)).toBeNull();
+  });
+
+  it('reads an issue as its own kind, and writes it back the same', () => {
+    const issue = { provider: 'github', kind: 'issue', repo: 700100, number: 57 } as const;
+    expect(parseItemKey('github:issue:700100#57')).toEqual(issue);
+    expect(itemKey(issue)).toBe('github:issue:700100#57');
+    expect(parseItemKey('github:pr:700100#57')?.kind).toBe('pr');
   });
 
   it('reads the largest exact id', () => {

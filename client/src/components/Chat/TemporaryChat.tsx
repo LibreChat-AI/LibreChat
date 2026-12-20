@@ -29,7 +29,7 @@ export function TemporaryChat() {
             aria-disabled={isEnforced}
             aria-keyshortcuts={isEnforced ? undefined : ariaKey}
             className={cn(
-              'border-border-light text-text-primary rounded-theme-control inline-flex size-9 shrink-0 items-center justify-center border transition-all ease-in-out',
+              'border-border-light text-text-primary rounded-theme-control duration-theme-fast inline-flex size-9 shrink-0 items-center justify-center border transition-colors ease-out motion-reduce:transition-none',
               isTemporary
                 ? 'bg-surface-active'
                 : 'bg-presentation hover:bg-surface-active-alt shadow-xs',

@@ -54,6 +54,7 @@ export function resolveAgentParameterSettings({
   provider,
   startupConfig,
   webSearchAllowed,
+  webSearch,
   modelReasoning,
 }: AgentParameterConfig & {
   model: string;
@@ -62,6 +63,7 @@ export function resolveAgentParameterSettings({
    *  Anthropic and Google column sets, so without this the builder offers a
    *  switch the server will refuse. Narrows `visibleParameters` only. */
   webSearchAllowed: boolean;
+  webSearch?: boolean | null;
   /** Provider-reported efforts for `model` on an OpenRouter endpoint; `undefined` while unknown. */
   modelReasoning?: TModelReasoning | null;
 }): ResolvedAgentParameterSettings {
@@ -115,6 +117,7 @@ export function resolveAgentParameterSettings({
     model,
     resolvedEndpointsConfig[parameterEndpoint]?.responsesApiRouting,
     modelReasoning,
+    webSearch,
   )
     .map(applyOverride)
     .filter((param) => param.key !== 'web_search' || webSearchAllowed)

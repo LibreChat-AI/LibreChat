@@ -16,28 +16,30 @@ import type {
   MistralOCRUploadResult,
   MistralOCRError,
   OCRResultPage,
-  ServerRequest,
   OCRResult,
   OCRImage,
 } from '~/types';
+import type { OCRAuthParams, OCRAuthResult } from './auth';
+import type { TurnCaller } from '~/agents/scope';
 import {
   getOutboundTimeout,
   outboundRequestBudget,
   getOutboundTimeoutMs,
   DEFAULT_OUTBOUND_TIMEOUTS_MS,
 } from '~/utils/timeouts';
+import { applySSRFSafeAgentIfDirect, createSSRFSafeNodeProxyAgent } from '~/auth/agent';
 import { decryptConfigSecret, isEncryptedSecretPayload } from '~/admin/secrets';
+import { applyAxiosProxyConfig, getProxyUrlForUrl } from '~/utils/proxy';
 import { logAxiosError, createAxiosInstance } from '~/utils/axios';
-import { applySSRFSafeAgentIfDirect } from '~/auth/agent';
 import { hasActiveFilePolicy } from '~/protection/files';
 import { getSafeErrorMetadata } from '~/utils/errors';
-import { applyAxiosProxyConfig } from '~/utils/proxy';
 import { readFileAsBuffer } from '~/utils/files';
 import { loadServiceKey } from '~/utils/key';
 
 const axios = createAxiosInstance();
 const DEFAULT_MISTRAL_BASE_URL = 'https://api.mistral.ai/v1';
 const DEFAULT_MISTRAL_MODEL = 'mistral-ocr-latest';
+const MAX_MISTRAL_UPLOAD_RESPONSE_BYTES = 128 * 1024;
 
 /** Helper type for auth configuration */
 interface AuthConfig {
@@ -55,13 +57,9 @@ interface GoogleServiceAccount {
 /** Helper type for OCR request context */
 interface OCRContext {
   signal?: AbortSignal;
-  req: ServerRequest;
+  req: TurnCaller;
   file: Express.Multer.File;
-  loadAuthValues: (params: {
-    userId: string;
-    authFields: string[];
-    optional?: Set<string>;
-  }) => Promise<Record<string, string | undefined>>;
+  loadOCRAuthValues: (params: OCRAuthParams) => Promise<OCRAuthResult>;
 }
 
 function createProtectedProviderError(
@@ -82,6 +80,19 @@ function createProtectedProviderError(
   return new Error(message);
 }
 
+function configureMistralTransport(
+  config: AxiosRequestConfig,
+  url: string,
+  allowedAddresses?: string[] | null,
+): void {
+  const proxy = getProxyUrlForUrl(url);
+  config.proxy = false;
+  if (proxy) {
+    config.httpAgent = config.httpsAgent = createSSRFSafeNodeProxyAgent(proxy, allowedAddresses);
+  }
+  applySSRFSafeAgentIfDirect(config, url, allowedAddresses);
+}
+
 /**
  * Uploads a document to Mistral API using file streaming to avoid loading the entire file into memory
  * @param params Upload parameters
@@ -97,6 +108,7 @@ export async function uploadDocumentToMistral({
   baseURL = DEFAULT_MISTRAL_BASE_URL,
   fileName = '',
   allowedAddresses,
+  uploadResponseMaxBytes = MAX_MISTRAL_UPLOAD_RESPONSE_BYTES,
   signal,
   timeout = DEFAULT_OUTBOUND_TIMEOUTS_MS.ocrMs,
 }: {
@@ -105,6 +117,7 @@ export async function uploadDocumentToMistral({
   baseURL?: string;
   fileName?: string;
   allowedAddresses?: string[] | null;
+  uploadResponseMaxBytes?: number;
   signal?: AbortSignal;
   timeout?: number;
 }): Promise<MistralFileUploadResponse> {
@@ -119,11 +132,10 @@ export async function uploadDocumentToMistral({
       ...form.getHeaders(),
     },
     maxBodyLength: Infinity,
-    maxContentLength: Infinity,
+    maxContentLength: uploadResponseMaxBytes,
   };
 
-  applyAxiosProxyConfig(config, `${baseURL}/files`);
-  applySSRFSafeAgentIfDirect(config, `${baseURL}/files`, allowedAddresses);
+  configureMistralTransport(config, `${baseURL}/files`, allowedAddresses);
 
   const fileStream = fs.createReadStream(filePath);
   form.append('file', fileStream, { filename: actualFileName });
@@ -163,8 +175,7 @@ export async function getSignedUrl({
   };
 
   const signedUrlTarget = `${baseURL}/files/${fileId}/url?expiry=${expiry}`;
-  applyAxiosProxyConfig(config, signedUrlTarget);
-  applySSRFSafeAgentIfDirect(config, signedUrlTarget, allowedAddresses);
+  configureMistralTransport(config, signedUrlTarget, allowedAddresses);
 
   return axios
     .get(`${baseURL}/files/${fileId}/url?expiry=${expiry}`, config)
@@ -224,8 +235,7 @@ export async function performOCR({
   };
 
   const ocrURL = baseURL.endsWith('/ocr') ? baseURL : `${baseURL}/ocr`;
-  applyAxiosProxyConfig(config, ocrURL);
-  applySSRFSafeAgentIfDirect(config, ocrURL, allowedAddresses);
+  configureMistralTransport(config, ocrURL, allowedAddresses);
 
   return axios
     .post(
@@ -286,8 +296,7 @@ export async function deleteMistralFile({
     },
   };
 
-  applyAxiosProxyConfig(config, `${baseURL}/files/${fileId}`);
-  applySSRFSafeAgentIfDirect(config, `${baseURL}/files/${fileId}`, allowedAddresses);
+  configureMistralTransport(config, `${baseURL}/files/${fileId}`, allowedAddresses);
 
   try {
     const result = await axios.delete(`${baseURL}/files/${fileId}`, config);
@@ -336,7 +345,7 @@ function isDefaultOCRDestination(baseURL: string): boolean {
 async function resolveConfigValue(
   configValue: string,
   defaultEnvName: string,
-  authValues: Record<string, string | undefined>,
+  authValues: OCRAuthResult['values'],
   defaultValue?: string,
 ): Promise<string> {
   // If it's a hardcoded value (not env var and not empty), use it directly
@@ -346,7 +355,7 @@ async function resolveConfigValue(
 
   // Otherwise, get from auth values
   const envVarName = getEnvVarName(configValue, defaultEnvName);
-  return authValues[envVarName] || defaultValue || '';
+  return authValues[envVarName]?.value || defaultValue || '';
 }
 
 /**
@@ -395,7 +404,7 @@ async function loadAuthConfig(context: OCRContext): Promise<AuthConfig> {
     authFields.push(getEnvVarName(apiKeyConfig, 'OCR_API_KEY'));
   }
 
-  const authValues = await context.loadAuthValues({
+  const { values: authValues, trustedBaseURL } = await context.loadOCRAuthValues({
     userId: context.req.user?.id || '',
     authFields,
     optional: new Set([DEFAULT_OCR_BASEURL_VAR]),
@@ -410,6 +419,16 @@ async function loadAuthConfig(context: OCRContext): Promise<AuthConfig> {
     authValues,
     DEFAULT_MISTRAL_BASE_URL,
   );
+
+  const keyField = apiKeyFromEnv ? getEnvVarName(apiKeyConfig, 'OCR_API_KEY') : undefined;
+  const urlField = baseURLFromEnv
+    ? getEnvVarName(baseURLConfig, DEFAULT_OCR_BASEURL_VAR)
+    : undefined;
+  const userURL = urlField != null && authValues[urlField]?.source === 'user';
+  const userKey = keyField != null && authValues[keyField]?.source === 'user';
+  if (userURL && apiKey && !userKey) {
+    return { apiKey, baseURL: trustedBaseURL || DEFAULT_MISTRAL_BASE_URL };
+  }
 
   return { apiKey, baseURL };
 }
@@ -521,6 +540,7 @@ export const uploadMistralOCR = async (context: OCRContext): Promise<MistralOCRU
       signal: context.signal,
       filePath: context.file.path,
       fileName: context.file.originalname,
+      uploadResponseMaxBytes: context.req.config?.ocr?.uploadResponseMaxBytes,
       apiKey,
       baseURL,
       allowedAddresses,

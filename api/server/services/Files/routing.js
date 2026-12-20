@@ -2,7 +2,6 @@ const {
   resolveUploadAgent: resolveAgent,
   resolveEffectiveToolResource: resolveToolResource,
   resolveUploadEndpoint: resolveEndpoint,
-  resolveUploadLLMDeliveryPath,
 } = require('@librechat/api');
 const db = require('~/models');
 
@@ -19,6 +18,5 @@ const resolveEffectiveToolResource = ({ req, metadata }) =>
 module.exports = {
   resolveUploadAgent,
   resolveUploadEndpoint,
-  resolveUploadLLMDeliveryPath,
   resolveEffectiveToolResource,
 };

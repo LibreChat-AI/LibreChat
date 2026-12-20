@@ -1,9 +1,13 @@
 import { Types } from 'mongoose';
 import { randomUUID } from 'node:crypto';
+import { Constants, isAgentsEndpoint, isRetiredEndpoint } from 'librechat-data-provider';
 import {
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V2,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V3,
+  AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V4,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_RUN_BUDGET_V1,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_MESSAGE_V1,
   logger,
   runAsSystem,
 } from '@librechat/data-schemas';
@@ -20,16 +24,20 @@ import type {
   AgentTriggerExecutionHostDeps,
 } from './triggers/host';
 import type { AgentContinueTriggerEnvelope, AgentTriggerEnvelope } from './triggers/envelope';
+import type { EphemeralRunAccess, EphemeralRunAccessResult } from './ephemeral';
 import type { SteerPromotionOutcome } from '~/stream/interfaces/IJobStore';
 import type { AgentTriggerEnqueueOptions } from './triggers/delivery';
 import type { AgentTriggerDeliveryFailure } from './triggers/engine';
 import { getAgentTriggerIdempotencyKey, parseAgentTriggerEnvelope } from './triggers/envelope';
 import { createIdleRecoveryLoop, resolveIdleCeilingMs } from './recovery';
 import { createAgentTriggerEnvelope } from './triggers/envelope';
+import { withDetachedTelemetry } from '~/protection/detached';
 import { AgentTriggerExecutionError } from './triggers/host';
+import { acceptsSessionCeiling } from './sessions/budget';
+import { AGENT_QUEUED_TURN_SOURCE } from './chat/origin';
+import { toEphemeralRequest } from './ephemeral';
 import { getSafeErrorMetadata } from '~/utils';
 
-export const AGENT_QUEUED_TURN_SOURCE = 'agent-queued-turn';
 const AGENT_QUEUED_TURN_EVENT = 'agent.queued-turn';
 const MESSAGE_SELECT = 'messageId parentMessageId isCreatedByUser createdAt unfinished error';
 const CLAIM_LEASE_MS = 2 * 60 * 1000;
@@ -39,6 +47,9 @@ const RECONCILIATION_BACKOFF_MAX_MS = 5 * 60 * 1000;
 const DEFAULT_RECOVERY_INTERVAL_MS = 30_000;
 const DEFAULT_RECOVERY_MAX_IDLE_INTERVAL_MS = 2 * 60_000;
 const DEFAULT_RECOVERY_LIMIT = 100;
+/** Outlasts the running-job lifetime (20 min) plus the claim lease, so no late
+ * admission receipt can still arrive once an unconfirmed admission is given up. */
+const DEFAULT_ADMISSION_UNCONFIRMED_AFTER_MINUTES = 30;
 const MAX_FAILURE_CODE_LENGTH = 128;
 const MAX_FAILURE_MESSAGE_LENGTH = 2048;
 /** PID is commonly identical across container replicas. Keep claim ownership
@@ -91,6 +102,9 @@ export interface AgentQueuedTurnResolverDeps {
   getGenerationJob: (conversationId: string) => Promise<GenerationState | null>;
   /** Settles a promoted steer's job-store hand-off before its turn may run. */
   completeSteerHandoff?: CompletePromotedSteerHandoff;
+  /** Whether a model-only turn's tools are still allowed; without it none runs. */
+  authorizeEphemeralRun?: EphemeralRunAccess;
+  getSessionRunBudget?: () => Promise<number | undefined>;
   now?: () => number;
   claimBy?: string;
 }
@@ -114,6 +128,9 @@ export interface AgentQueuedTurnLoopOptions {
   maxIdleIntervalMs?: number;
   /** The deployment-wide `eventDriven.idlePolling.maxIntervalMs`, when configured. It replaces the ceiling above. */
   idleCeilingMs?: number;
+  /** `endpoints.agents.eventDriven.queuedTurnUnconfirmedAfterMinutes`: how long an admission
+   *  may stay unconfirmed before the turn is settled as not confirmed delivered. */
+  admissionUnconfirmedAfterMinutes?: number;
 }
 
 export interface AgentQueuedTurnScheduler {
@@ -150,6 +167,8 @@ export interface AgentQueuedTurnLifecycleDeps {
   methods: QueuedTurnResolverMethods;
   getGenerationJob: AgentQueuedTurnResolverDeps['getGenerationJob'];
   completeSteerHandoff?: CompletePromotedSteerHandoff;
+  authorizeEphemeralRun?: EphemeralRunAccess;
+  getSessionRunBudget?: () => Promise<number | undefined>;
   getGenerationAdmissionEvidence: GetGenerationAdmissionEvidence;
   enqueue: EnqueueAgentQueuedTurnDelivery;
   retireDelivery?: (
@@ -378,6 +397,19 @@ function sameTenant(actual: unknown, expected: string | undefined): boolean {
   return expected == null ? actual == null : actual === expected;
 }
 
+/** A saved agent's turn runs only in a conversation still on that agent, and a
+ * model-only turn only in a conversation that is still model-only. */
+function runsTarget(
+  conversation: { agent_id?: string | null; endpoint?: string | null },
+  agentId: string,
+): boolean {
+  if (agentId !== Constants.EPHEMERAL_AGENT_ID) {
+    return conversation.agent_id === agentId;
+  }
+  const { endpoint } = conversation;
+  return endpoint != null && !isAgentsEndpoint(endpoint) && !isRetiredEndpoint(endpoint);
+}
+
 function timestamp(message: IMessage): number {
   const value = message.createdAt;
   if (value instanceof Date) {
@@ -574,6 +606,8 @@ function createAgentQueuedTurnResolver({
   methods,
   getGenerationJob,
   completeSteerHandoff,
+  authorizeEphemeralRun,
+  getSessionRunBudget,
   now = Date.now,
   claimBy = PROCESS_CLAIM_OWNER,
 }: AgentQueuedTurnResolverDeps): NonNullable<AgentTriggerExecutionHostDeps['prepareContinue']> {
@@ -618,7 +652,7 @@ function createAgentQueuedTurnResolver({
     if (
       conversation == null ||
       !sameTenant(conversation.tenantId, envelope.principal.tenantId) ||
-      conversation.agent_id !== envelope.target.agentId
+      !runsTarget(conversation, envelope.target.agentId)
     ) {
       throw executionError('The queued turn conversation is no longer available.', {
         code: 'PARENT_NOT_FOUND',
@@ -658,7 +692,10 @@ function createAgentQueuedTurnResolver({
       return { status: 'settled' };
     }
     let messages: IMessage[];
+    const checkCeiling = claim.sessionTarget != null && claim.admissionStartedAt == null;
+    let ceiling: number | undefined;
     try {
+      if (checkCeiling) ceiling = await getSessionRunBudget?.();
       messages = await methods.getMessages(
         { user: userId, conversationId: envelope.target.conversationId },
         MESSAGE_SELECT,
@@ -690,7 +727,36 @@ function createAgentQueuedTurnResolver({
         },
       );
     }
+    if (checkCeiling && !acceptsSessionCeiling(claim.sessionTarget?.ceiling, ceiling)) {
+      await deadClaim(
+        methods,
+        envelope,
+        claim,
+        'SESSION_RUN_BUDGET_UNAVAILABLE',
+        'The approved session spend ceiling no longer meets the current policy.',
+      );
+      return { status: 'settled' };
+    }
     const parentMessage = latestAssistantDescendant(messages, claim.parentMessageId);
+    if (
+      claim.sessionTarget &&
+      (String(conversation._id) !== claim.sessionTarget.document ||
+        (conversation.messageHistoryRevision ?? null) !== claim.sessionTarget.revision ||
+        conversation.lastResponseMessageId !== claim.parentMessageId ||
+        parentMessage?.messageId !== claim.parentMessageId ||
+        (generation != null &&
+          generation.createdAt !== claim.expectedPredecessorCreatedAt &&
+          generation.metadata?.idempotencyClientRequestId !== context.idempotencyKey))
+    ) {
+      await deadClaim(
+        methods,
+        envelope,
+        claim,
+        'SESSION_TARGET_CHANGED',
+        'The approved conversation changed before execution.',
+      );
+      return { status: 'settled' };
+    }
     if (parentMessage == null) {
       await deadClaim(
         methods,
@@ -722,6 +788,48 @@ function createAgentQueuedTurnResolver({
       );
       return { status: 'settled' };
     }
+    if (claim.ephemeralRun != null) {
+      let access: EphemeralRunAccessResult = 'denied';
+      try {
+        access = (await authorizeEphemeralRun?.(userId, claim.ephemeralRun)) ?? 'denied';
+      } catch (error) {
+        await releaseClaim(methods, envelope, claim).catch(() => undefined);
+        logger.warn('[agent-queued-turns] Model-only turn access is temporarily unavailable', {
+          conversationId: claim.conversationId,
+          queuedTurnId: claim.queuedTurnId,
+          ...getSafeErrorMetadata(error),
+        });
+        throw executionError('The queued turn tool access check is temporarily unavailable.', {
+          code: 'EPHEMERAL_RUN_ACCESS_UNAVAILABLE',
+          retryable: true,
+          deferWithoutAttempt: true,
+        });
+      }
+      /** A server missing from the catalog may be a partial resolution failure,
+       * so it spends a counted attempt before the turn is held for review. */
+      if (
+        access === 'unreachable' &&
+        context.attempt != null &&
+        context.maxAttempts != null &&
+        context.attempt < context.maxAttempts
+      ) {
+        await releaseClaim(methods, envelope, claim);
+        throw executionError('An MCP server this queued turn uses is not reachable yet.', {
+          code: 'EPHEMERAL_MCP_UNREACHABLE',
+          retryable: true,
+        });
+      }
+      if (access !== 'allowed') {
+        await deadClaim(
+          methods,
+          envelope,
+          claim,
+          'EPHEMERAL_TOOL_UNAVAILABLE',
+          'A tool or MCP server this queued turn uses is no longer available. Review it before sending it.',
+        );
+        return { status: 'settled' };
+      }
+    }
 
     const admission = await methods.beginAgentQueuedTurnAdmission({
       user: claim.user,
@@ -746,6 +854,11 @@ function createAgentQueuedTurnResolver({
     }
     const effectivePredecessorCreatedAt = admission.turn.admissionEffectivePredecessorCreatedAt;
     const lineagePredecessorId = admission.turn.admissionLineagePredecessorId;
+    // An agent's permission to send text does not choose the recipient's workspace mode.
+    const codeApprovalMode =
+      claim.sessionTarget != null
+        ? (conversation.codeApprovalMode ?? 'ask')
+        : claim.codeApprovalMode;
 
     return {
       status: 'ready',
@@ -757,8 +870,11 @@ function createAgentQueuedTurnResolver({
       ...(claim.files != null && { files: claim.files }),
       ...(claim.quotes != null && { quotes: claim.quotes }),
       ...(claim.manualSkills != null && { manualSkills: claim.manualSkills }),
-      ...(claim.codeApprovalMode != null && { codeApprovalMode: claim.codeApprovalMode }),
+      ...(codeApprovalMode != null && { codeApprovalMode }),
       ...(claim.reasoningOverride != null && { reasoningOverride: claim.reasoningOverride }),
+      ...(claim.ephemeralRun != null && { ephemeral: toEphemeralRequest(claim.ephemeralRun) }),
+      ...(claim.sessionTarget && { sessionRecipient: true as const }),
+      ...(claim.sessionTarget?.ceiling != null && { sessionCeiling: claim.sessionTarget.ceiling }),
       admissionSource: {
         source: AGENT_QUEUED_TURN_SOURCE,
         sourceId: claim.queuedTurnId,
@@ -814,15 +930,39 @@ function createAgentQueuedTurnResolver({
 /**
  * What a row needs from the worker that runs it, and the delivery identity
  * that keeps a worker without it away. Each version includes the ones before:
- * v2 carries the approval snapshot through admission, and v3 proves a promoted
- * steer's ownership before running it. The version is part of the delivery
+ * v2 carries the approval snapshot through admission, v3 proves a promoted
+ * steer's ownership before running it, and v4 runs a model-only chat's turn
+ * from its frozen run. The version is part of the delivery
  * key, so a replica that projects an older version can neither publish the
  * row's reserved delivery nor claim it.
  */
-function deliveryVersion(turn: Pick<AgentQueuedTurnRecord, 'codeApprovalMode' | 'steerSource'>): {
+function deliveryVersion(
+  turn: Pick<
+    AgentQueuedTurnRecord,
+    'codeApprovalMode' | 'steerSource' | 'ephemeralRun' | 'sessionTarget'
+  >,
+): {
   capability: string;
   eventId: (queuedTurnId: string) => string;
 } {
+  if (turn.sessionTarget?.ceiling != null) {
+    return {
+      capability: AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_RUN_BUDGET_V1,
+      eventId: (id) => `${id}:session-budget`,
+    };
+  }
+  if (turn.sessionTarget != null) {
+    return {
+      capability: AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_MESSAGE_V1,
+      eventId: (id) => `${id}:session`,
+    };
+  }
+  if (turn.ephemeralRun != null) {
+    return {
+      capability: AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V4,
+      eventId: (queuedTurnId) => `${queuedTurnId}:v4`,
+    };
+  }
   if (turn.steerSource != null) {
     return {
       capability: AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V3,
@@ -854,6 +994,8 @@ function deliveryEnvelope(
     | 'parentMessageId'
     | 'codeApprovalMode'
     | 'steerSource'
+    | 'ephemeralRun'
+    | 'sessionTarget'
   >,
 ) {
   const occurredAt = turn.createdAt.getTime();
@@ -905,6 +1047,7 @@ function createAgentQueuedTurnScheduler({
   let initialization: Promise<void> | undefined;
   let stopped = false;
   let recovery: Promise<{ repaired: number; idle: boolean }> | undefined;
+  let unconfirmedAfterMs = DEFAULT_ADMISSION_UNCONFIRMED_AFTER_MINUTES * 60_000;
 
   const publish = async (turn: AgentQueuedTurnRecord): Promise<string> => {
     const envelope = deliveryEnvelope(turn);
@@ -956,7 +1099,7 @@ function createAgentQueuedTurnScheduler({
     }
   };
 
-  const recoverPass = (): Promise<{ repaired: number; idle: boolean }> => {
+  const recoverPass = withDetachedTelemetry((): Promise<{ repaired: number; idle: boolean }> => {
     if (recovery != null) {
       return recovery;
     }
@@ -1038,13 +1181,42 @@ function createAgentQueuedTurnScheduler({
             }
             continue;
           }
+          /** Where no evidence decides the admission: wait for it, until the last
+           * moment a late receipt could still arrive. Past that the turn stops
+           * fencing its lane; it is never re-sent and its owner decides. */
+          const deferOrExpire = async () => {
+            const startedAt = turn.admissionStartedAt?.getTime();
+            if (startedAt == null || reconciliationNow.getTime() - startedAt < unconfirmedAfterMs) {
+              await defer();
+              return;
+            }
+            const expired = await runAsSystem(() =>
+              methods.expireAgentQueuedTurnAdmission({
+                user: turn.user,
+                ...(turn.tenantId != null && { tenantId: turn.tenantId }),
+                conversationId: turn.conversationId,
+                queuedTurnId: turn.queuedTurnId,
+                deliveryKey,
+                claimId: reconciliationClaimId,
+                claimBy: PROCESS_CLAIM_OWNER,
+                startedBefore: new Date(reconciliationNow.getTime() - unconfirmedAfterMs),
+                settledAt: new Date(),
+              }),
+            );
+            if (expired) {
+              repaired += 1;
+              logger.warn(
+                `[agentQueuedTurns] Gave up an unconfirmed admission: queuedTurnId=${turn.queuedTurnId} deliveryKey=${deliveryKey} conversationId=${turn.conversationId}`,
+              );
+            }
+          };
           if (turn.admissionProtocolVersion === 2) {
             /** The provider may have been invoked before its Mongo receipt
              * became durable. Transient job evidence cannot decide that
              * boundary, so retain explicit indeterminate evidence and rotate
-             * the work with bounded backoff until an exact late receipt or
-             * operator reconciliation arrives. */
-            await defer();
+             * the work with bounded backoff until an exact late receipt
+             * arrives or the window for one has passed. */
+            await deferOrExpire();
             continue;
           }
           const admissionEvidence = await getGenerationAdmissionEvidence(
@@ -1054,7 +1226,7 @@ function createAgentQueuedTurnScheduler({
             turn.conversationId,
           );
           if (admissionEvidence == null) {
-            await defer();
+            await deferOrExpire();
             continue;
           }
           const settled = await runAsSystem(() =>
@@ -1118,7 +1290,7 @@ function createAgentQueuedTurnScheduler({
       },
     );
     return task;
-  };
+  }, 'queue');
   const recover = async (): Promise<number> => (await recoverPass()).repaired;
 
   return {
@@ -1130,6 +1302,9 @@ function createAgentQueuedTurnScheduler({
       }
       if (stopped) {
         return Promise.resolve();
+      }
+      if (options.admissionUnconfirmedAfterMinutes != null) {
+        unconfirmedAfterMs = options.admissionUnconfirmedAfterMinutes * 60_000;
       }
       const maxIdleIntervalMs = resolveIdleCeilingMs({
         intervalMs: recoveryIntervalMs,
@@ -1143,8 +1318,9 @@ function createAgentQueuedTurnScheduler({
           intervalMs: recoveryIntervalMs,
           maxIdleIntervalMs,
           scan: async () => (await recoverPass()).idle,
-          onError: (error) =>
-            logger.warn('[agentQueuedTurns] Delivery recovery pass failed', error),
+          onError: withDetachedTelemetry((error: unknown) => {
+            logger.warn('[agentQueuedTurns] Delivery recovery pass failed', error);
+          }, 'queue'),
         });
         await runAsSystem(() => methods.ensureAgentQueuedTurnIndexes());
         if (!stopped) {
@@ -1215,6 +1391,8 @@ export function createAgentQueuedTurnLifecycle({
   methods,
   getGenerationJob,
   completeSteerHandoff,
+  authorizeEphemeralRun,
+  getSessionRunBudget,
   getGenerationAdmissionEvidence,
   enqueue,
   retireDelivery,
@@ -1236,6 +1414,8 @@ export function createAgentQueuedTurnLifecycle({
       methods,
       getGenerationJob,
       ...(completeSteerHandoff != null && { completeSteerHandoff }),
+      ...(authorizeEphemeralRun != null && { authorizeEphemeralRun }),
+      ...(getSessionRunBudget != null && { getSessionRunBudget }),
       ...(now != null && { now }),
       ...(claimBy != null && { claimBy }),
     }),

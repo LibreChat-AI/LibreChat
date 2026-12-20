@@ -1,4 +1,10 @@
-const { logger, tenantStorage, createChatExpirationDate } = require('@librechat/data-schemas');
+const {
+  logger,
+  tenantStorage,
+  createChatExpirationDate,
+  withGenerationWrites,
+  captureGenerationWrites,
+} = require('@librechat/data-schemas');
 const { v5: uuidv5 } = require('uuid');
 const {
   Constants,
@@ -9,6 +15,7 @@ const {
 } = require('librechat-data-provider');
 const {
   persistedReasoningOverrideFields,
+  classifyTurnFailure,
   getViolationInfo,
   applyForcedTemporaryRequest,
   resolveResumableRetention,
@@ -19,6 +26,12 @@ const {
   GenerationJobManager,
   getTrustedNewConversationId,
   buildGenerationStartedResponse,
+  checkHandoffRequest,
+  beginOrdinaryTurn,
+  sendEarlyGenerationStarted,
+  createHandoffTurn,
+  publishHandoffTerminal,
+  handoffFailureWriter,
   createConvoPersistenceSignal,
   recoverTurnMessageReference,
   filterPersistableAbortContent,
@@ -29,20 +42,29 @@ const {
   exemptFromConcurrencyLimiter,
   isScheduleFireRequest,
   createTriggerExecutionContext,
+  subscriptionGenerationFence,
   toMessageTrigger,
+  isCompletionTurn,
+  prepareForegroundAppend,
+  foregroundAppendRetry,
   stampMessageTrigger,
   isUnpersistedPreliminaryParent,
   startAgentProjectContextResolution,
+  projectsAccessFor,
+  requestProjectReader,
   assertChatProjectInstructions,
   getChatProjectTurnFailure,
   resolveConversationAnchor,
+  attachConversationCreatedAt,
+  getConversationWriteContext,
+  isExistingEventProjectTurn,
+  getPromptAnchorMetadata,
   getAgentStartupTelemetry,
   acceptAgentStartupTelemetry,
   isSteerPreemptSupported,
   buildRecoveredSteerPayload,
   getSteerRecoveryFailure,
   deleteAgentCheckpoint,
-  getAttachmentTitleText,
   createMCPRuntimeRequestBody,
   resolveRunCodeWorkspaces,
   logGenerationStartFailure,
@@ -54,17 +76,30 @@ const {
   EVENT_ACTOR_DETACHED_COMPLETION_TYPE,
   findAgentEventAppliedAction,
   createAgentEventActionRecorder,
-  isHITLEnabled,
-  agentRequestsAskUserQuestion,
+  canEventActorPause,
   resolveAgentTurnExecutionPlan,
   logAgentMemorySnapshot,
   getCodeWorkspaceSelectionErrorDetails,
   getAgentErrorMetadata,
-  shouldPersistCodeWorkspaceInitializationError,
+  getSafeErrorMetadata,
+  shouldPersistEventInitializationError,
+  getInitializedAgentJobMetadata,
+  getStartedCodeApprovalMode,
+  assistantBatchJob,
+  partialAssistantFields,
+  ensureEventTurnConversation,
+  canPersistEventFireError,
+  persistEventTurnSnapshot,
   resolvePersistableCodeEnvironmentDecision,
   getFailedTurnTraceFields,
   resolveFailedTurnContent,
+  authorizeAssistantFailureContent,
   savePrivateTextMessage,
+  saveTerminalUserMessage,
+  persistPausedUserMessage,
+  getTurnSaveMetadata,
+  withInputModel,
+  inputForStream,
   savePrivateTextErrorTurn,
   getUserFacingGenerationError,
   stampPreliminaryPrivateTextMessage,
@@ -77,6 +112,20 @@ const {
   isTemporaryTurn,
   getPreliminaryResponseMessageId,
   describeCreatedTurn,
+
+  admitTurnTitle,
+  settleStoppedTurn,
+  createScheduleDispatch,
+  createFixedOccurrenceWriter,
+  toEphemeralRun,
+  isTriggered,
+  readTurnKind,
+  isManualFire,
+  readEventBinding,
+  readChatTurnState,
+  updateChatTurnState,
+  isConcurrencyExempt,
+  bindViolationReporter,
 } = require('@librechat/api');
 const { disposeClient } = require('~/server/cleanup');
 const {
@@ -88,11 +137,19 @@ const { recordScheduleOutcome, isScheduleLive } = require('~/server/services/Sch
 const settleTriggeredRun = require('~/server/services/Events/settle');
 const {
   saveMessage,
+  getPersistedPrivateTextId,
+  settleCompactionSnapshot,
+  admitFixedScheduleRun,
+  declineFixedScheduleRun,
+  claimFixedScheduleJob,
+  bindFixedScheduleJob,
+  getFixedScheduleJob,
   saveConvo,
   getMessages,
   getConvo,
-  getChatProject,
+  getChatProjectGrant,
   getProjectFiles,
+  getRoleByName,
   getAgentEventActorSnapshot,
   commitAgentEventActorState,
   storeAgentEventActorSuspension,
@@ -118,6 +175,7 @@ const {
 const {
   acquireEventChildGenerationLease,
 } = require('~/server/services/Endpoints/agents/eventChildLease');
+const { titleTasks } = require('~/server/services/Endpoints/agents/titles');
 const {
   GENERATION_PROTOCOL_HEADER,
   GENERATION_PROTOCOL_V2,
@@ -164,7 +222,9 @@ function resolveConversationCreatedAt({ userId, conversationId, isNewConvo, conv
   return resolveConversationAnchor({
     isNewConversation: isNewConvo,
     loadConversation: () =>
-      conversation !== undefined ? Promise.resolve(conversation) : getConvo(userId, conversationId),
+      conversation !== undefined
+        ? Promise.resolve(conversation)
+        : getConvo(userId, conversationId, { omitMessages: true }),
     onLoadError: (error) => {
       logger.warn('[AgentController] Failed to resolve conversation timestamp anchor', {
         conversationId,
@@ -172,15 +232,6 @@ function resolveConversationCreatedAt({ userId, conversationId, isNewConvo, conv
       });
     },
   });
-}
-
-async function attachConversationCreatedAt(req, conversationId, conversationAnchorPromise) {
-  req.body.conversationId = conversationId;
-  const resolved = await conversationAnchorPromise;
-  req.conversationCreatedAt = resolved.createdAt;
-  if (resolved.conversation !== undefined) {
-    req.resolvedConversation = resolved.conversation ?? null;
-  }
 }
 
 /**
@@ -378,7 +429,7 @@ async function finishResumableRequest(req, userId) {
   try {
     await cleanupMCPRequestContextForReq(req);
   } finally {
-    if (req._scheduleConcurrencyExempt !== true) {
+    if (!isConcurrencyExempt(req)) {
       await decrementPendingRequest(userId);
     }
   }
@@ -403,6 +454,7 @@ async function saveErrorTurn(
     const { isContinued, isRegenerate, editedContent, responseMessageId, overrideParentMessageId } =
       req.body ?? {};
     if (
+      !canPersistEventFireError(req) ||
       isContinued ||
       editedContent != null ||
       (responseMessageId && !isRegenerate) ||
@@ -453,7 +505,11 @@ async function saveErrorTurn(
             }
           : stampMessageTrigger(
               req,
-              getPreliminaryUserMessage(req.body, conversationId, req._agentEventTriggerProjection),
+              getPreliminaryUserMessage(
+                req.body,
+                conversationId,
+                readChatTurnState(req).projection,
+              ),
             );
       if (!userMessage) {
         return;
@@ -469,14 +525,8 @@ async function saveErrorTurn(
 
     const userId = req.user.id;
     const reqCtx = {
-      userId,
-      isTemporary:
-        req?._agentEventBindingRetention?.isTemporary ??
-        req?.resolvedConversation?.isTemporary ??
-        req?.body?.isTemporary,
-      expiredAt:
-        req?._agentEventBindingRetention?.expiredAt ?? req?.resolvedConversation?.expiredAt,
-      interfaceConfig: req?.config?.interfaceConfig,
+      ...getConversationWriteContext(req),
+      messageHistoryRevision: req.observedHistory?.revision,
     };
     /** The existing-row settlement (which row a failed turn settles, and
      *  whether its error row may be written at all) lives in @librechat/api;
@@ -504,7 +554,7 @@ async function saveErrorTurn(
         ),
     });
     if (settlement.covered) {
-      return;
+      return settlement.conversation;
     }
     /** The settlement names the error row's id, so an anchor-shaped
      *  collision can never overwrite the anchor. */
@@ -515,20 +565,59 @@ async function saveErrorTurn(
     const model = getAgentResponseModel(req, endpointOption);
     const iconURL = getEndpointIconURL(req, endpointOption);
 
+    const agentId = endpointOption?.agent_id ?? req.body?.agent_id;
+    const chatProjectId = req.chatProjectContext?.projectId;
+    const seedConvo = isNewConvo || req.resolvedConversation === null;
+    /** A stored turn seals the decision it ran under, on a saved chat as much as on a new one: the
+     * error turn below enters the conversation, so leaving its validated decision out would let a
+     * retry choose a different workspace than the failure already recorded. The resolver the
+     * streaming saves already use decides what this turn may write, so an error turn and a
+     * completed one record a decision under one rule. */
+    const decisionFields = resolvePersistableCodeEnvironmentDecision({
+      conversationId,
+      decision: readChatTurnState(req).codeEnvironment,
+      conversation: req.resolvedConversation,
+    });
+    const convoFields = seedConvo
+      ? {
+          ...(endpoint != null && { endpoint }),
+          ...(endpointOption?.endpointType != null && {
+            endpointType: endpointOption.endpointType,
+          }),
+          ...(model != null && { model }),
+          ...(iconURL != null && { iconURL }),
+          ...(endpointOption?.spec != null && { spec: endpointOption.spec }),
+          ...(agentId != null && { agent_id: agentId }),
+          ...(typeof chatProjectId === 'string' && chatProjectId.length > 0 && { chatProjectId }),
+          ...decisionFields,
+        }
+      : decisionFields;
+    await ensureEventTurnConversation(
+      { getConvo, saveConvo },
+      {
+        req,
+        conversationId,
+        endpoint,
+        endpointOptions: convoFields,
+        agentId: initialAgentId,
+        context,
+      },
+    );
+
     if (userMessage) {
       const savedUserMessage = await savePrivateTextMessage(
         saveMessage,
         req,
         reqCtx,
         {
-          ...userMessage,
+          ...withInputModel(userMessage, model),
           user: userId,
           sender: 'User',
           isCreatedByUser: true,
           error: false,
           unfinished: false,
         },
-        { context },
+        getTurnSaveMetadata(req, context),
       );
       if (!savedUserMessage) {
         throw new Error('Failed user message could not be persisted');
@@ -556,7 +645,17 @@ async function saveErrorTurn(
         error: true,
         unfinished: false,
         isCreatedByUser: false,
-        ...resolveFailedTurnContent(req.body, errorText, receivedContent),
+        ...resolveFailedTurnContent(
+          req.body,
+          errorText,
+          authorizeAssistantFailureContent(
+            req,
+            userId,
+            errorMessageId,
+            conversationId,
+            receivedContent,
+          ),
+        ),
       },
       { context },
     );
@@ -564,39 +663,13 @@ async function saveErrorTurn(
       throw new Error('Failed response message could not be persisted');
     }
 
-    const agentId = endpointOption?.agent_id ?? req.body?.agent_id;
-    const chatProjectId = req.chatProjectContext?.projectId;
-    const seedConvo = isNewConvo || req.resolvedConversation === null;
-    /** A stored turn seals the decision it ran under, on a saved chat as much as on a new one: the
-     * error turn below enters the conversation, so leaving its validated decision out would let a
-     * retry choose a different workspace than the failure already recorded. The resolver the
-     * streaming saves already use decides what this turn may write, so an error turn and a
-     * completed one record a decision under one rule. */
-    const decisionFields = resolvePersistableCodeEnvironmentDecision({
-      conversationId,
-      decision: req._codeEnvironmentDecision,
-      conversation: req.resolvedConversation,
-    });
-    const convoFields = seedConvo
-      ? {
-          ...(endpoint != null && { endpoint }),
-          ...(endpointOption?.endpointType != null && {
-            endpointType: endpointOption.endpointType,
-          }),
-          ...(model != null && { model }),
-          ...(iconURL != null && { iconURL }),
-          ...(endpointOption?.spec != null && { spec: endpointOption.spec }),
-          ...(agentId != null && { agent_id: agentId }),
-          ...(typeof chatProjectId === 'string' && chatProjectId.length > 0 && { chatProjectId }),
-          ...decisionFields,
-        }
-      : decisionFields;
     await saveConvo(
       reqCtx,
       { conversationId, ...convoFields },
       seedConvo
         ? {
             context,
+            noUpsert: isExistingEventProjectTurn(req, conversationId),
             initialAgentId:
               typeof initialAgentId === 'string' && !isEphemeralAgentId(initialAgentId)
                 ? initialAgentId
@@ -606,7 +679,7 @@ async function saveErrorTurn(
     );
     /* A failed run still persisted an assistant message, and a user on another device has no
        other way to learn the turn ended. */
-    await announceErrorTurn(
+    return await announceErrorTurn(
       { stampConvoLastResponse },
       {
         userId,
@@ -620,16 +693,6 @@ async function saveErrorTurn(
     logger.error('[AgentController] Failed to persist error turn', err);
     throw err;
   }
-}
-
-function classifyScheduledFailure(error, aborted = false) {
-  if (aborted || error?.code === 'SCHEDULE_NO_LONGER_ACTIVE') {
-    return { status: 'interrupted', error: error?.message };
-  }
-  if (error?.message?.includes(ViolationTypes.TOKEN_BALANCE)) {
-    return { status: 'skipped_balance' };
-  }
-  return { status: 'error', error: error?.message || 'Generation failed' };
 }
 
 const JOB_RECORD_WAIT_ATTEMPTS = 5;
@@ -781,10 +844,18 @@ function rejectMissingTriggerParentMessageId(res, generationProtocolVersion) {
  * Resumable Agent Controller - Generation runs independently of HTTP connection.
  * Returns streamId immediately, client subscribes separately via SSE.
  */
-const ResumableAgentController = async (req, res, next, initializeClient, addTitle) => {
+/** @param {import('@librechat/api').HandoffAdmission} [handoff] Trusted server caller only. */
+const ResumableAgentController = async (
+  req,
+  res,
+  _next,
+  initializeClient,
+  generateTitle,
+  handoff,
+) => {
   applyForcedTemporaryRequest(req);
   const startupTelemetry = getAgentStartupTelemetry(req);
-  let generationProtocolVersion = negotiateNewGenerationProtocol(req);
+  const generationProtocolVersion = negotiateNewGenerationProtocol(req);
   const {
     text,
     isRegenerate,
@@ -792,15 +863,16 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
     conversationId: reqConversationId,
     isContinued = false,
     editedContent = null,
-    parentMessageId = null,
     overrideParentMessageId = null,
     responseMessageId: editedResponseMessageId = null,
     scheduleId: bodyScheduleId = null,
     scheduledFor: bodyScheduledFor = null,
     scheduleConfigRevision: bodyScheduleConfigRevision = null,
   } = req.body;
+  const { parentMessageId = null } = req.body;
 
   const isScheduledFire = isScheduleFireRequest(req);
+  checkHandoffRequest(req, isScheduledFire, handoff);
   const scheduleId = isScheduledFire ? bodyScheduleId : null;
   const scheduledFor = isScheduledFire ? bodyScheduledFor : null;
   const scheduleConfigRevision = isScheduledFire ? bodyScheduleConfigRevision : undefined;
@@ -944,9 +1016,95 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
     req.body.overrideUserMessageId = `${recoveredSteerId}${Constants.COMMON_DIVIDER}0`;
   }
   const isNewConvo = !reqConversationId || reqConversationId === 'new';
+  const dispatch = createScheduleDispatch(
+    req,
+    {
+      admitFixedScheduleRun,
+      declineFixedScheduleRun,
+      claimFixedScheduleJob,
+      bindFixedScheduleJob,
+      getFixedScheduleJob,
+    },
+    GenerationJobManager,
+    isScheduleLive,
+    recordScheduleOutcome,
+  );
+  return dispatch.proceed(isScheduledFire, isNewConvo, res, () =>
+    continueRequest({
+      req,
+      res,
+      initializeClient,
+      generateTitle,
+      handoff,
+      dispatch,
+      isScheduledFire,
+      isNewConvo,
+      generationProtocolVersion,
+      startupTelemetry,
+      text,
+      isRegenerate,
+      endpointOption,
+      reqConversationId,
+      isContinued,
+      editedContent,
+      overrideParentMessageId,
+      editedResponseMessageId,
+      parentMessageId,
+      scheduleId,
+      scheduledFor,
+      scheduleConfigRevision,
+      userId,
+      tenantId,
+      isCompaction,
+      clientRequestId,
+      rawOverrideUserMessageId,
+      rawOverrideConversationId,
+      expectedPredecessorCreatedAt,
+      recoveredSteerId,
+      isRecoveredSteerRequest,
+      recoveredSteerPayload,
+    }),
+  );
+};
+
+async function continueRequest({
+  req,
+  res,
+  initializeClient,
+  generateTitle,
+  handoff,
+  dispatch,
+  isScheduledFire,
+  isNewConvo,
+  generationProtocolVersion,
+  startupTelemetry,
+  text,
+  isRegenerate,
+  endpointOption,
+  reqConversationId,
+  isContinued,
+  editedContent,
+  overrideParentMessageId,
+  editedResponseMessageId,
+  parentMessageId,
+  scheduleId,
+  scheduledFor,
+  scheduleConfigRevision,
+  userId,
+  tenantId,
+  isCompaction,
+  clientRequestId,
+  rawOverrideUserMessageId,
+  rawOverrideConversationId,
+  expectedPredecessorCreatedAt,
+  recoveredSteerId,
+  isRecoveredSteerRequest,
+  recoveredSteerPayload,
+}) {
+  const submittedParent = parentMessageId;
   const scheduledNewConversationId = getTrustedNewConversationId({
     isScheduledFire,
-    isAgentTrigger: req._isAgentTrigger === true,
+    isAgentTrigger: isTriggered(req),
     newConversationId: req.body?.newConversationId,
   });
   let conversationId = reqConversationId;
@@ -974,25 +1132,28 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
     conversationId,
     isNewConvo,
     conversationAnchorPromise,
-    getConvo,
-    getChatProject,
+    getConvo: (user, id) => getConvo(user, id, { omitMessages: true }),
+    getChatProject: requestProjectReader(req, { getChatProjectGrant }),
     getProjectFiles,
+    canUseProjects: projectsAccessFor(req.user, { getRoleByName }),
+    projectsConfig: req.config?.projects,
   });
 
   /** A newly bound actor conversation has no child messages yet, so its first
    * event legitimately uses the root parent id. The authenticated write guard
    * supplies the binding identity before this controller; that durable binding,
    * not the presence of an earlier child message, proves this is a continuation. */
+  const eventBinding = readEventBinding(req);
   const boundEventBindingId =
-    req._agentEventBindingId ?? req.resolvedConversation?.agentEventBinding?.bindingId;
+    eventBinding?.bindingId ?? req.resolvedConversation?.agentEventBinding?.bindingId;
   const isBoundEventContinuation =
-    req._isAgentTrigger === true &&
+    isTriggered(req) &&
     !isNewConvo &&
-    req._agentEventBindingParentConversationId != null &&
+    eventBinding?.parentConversationId != null &&
     typeof boundEventBindingId === 'string' &&
     boundEventBindingId.length > 0;
   const isTriggerContinuation =
-    req._isAgentTrigger === true &&
+    isTriggered(req) &&
     !isNewConvo &&
     (parentMessageId !== Constants.NO_PARENT || isBoundEventContinuation);
   const queuedTurnAdmissionSource = isTriggerContinuation
@@ -1094,10 +1255,13 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
    *  `final` defers it until the full response completes (legacy behavior).
    *  Resolved from the agent's actual endpoint once the client is initialized. */
   let titleTiming = 'immediate';
+  /** The first turn's handle on its conversation title, admitted before the browser can ask
+   *  about it. Every path that does not start it releases it. */
+  let title = null;
 
-  // Generate conversationId upfront if not provided - streamId === conversationId always
+  // Ordinary jobs use conversationId as their streamId; fixed dispatch replaces it with a private ID.
   // Treat "new" as a placeholder that needs a real UUID (frontend may send "new" for new convos)
-  const streamId = conversationId;
+  let streamId = conversationId;
   req.body.conversationId = conversationId;
 
   /** A durable continuation trigger appends below a completed parent response. If
@@ -1152,7 +1316,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
   // check so a deduped retry is never counted against the limiter. Once a
   // stable id is present, an ambiguous store outcome must fail closed.
   let ownedIdempotencyClaim = null;
-  if (clientRequestId) {
+  if (dispatch.usePublicClaim(clientRequestId)) {
     let claim = null;
     try {
       claim = await GenerationJobManager.claimGeneration(
@@ -1485,6 +1649,10 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
             streamId: existingStreamId,
             conversationId: claim.existing.conversationId,
             generationCreatedAt: liveJob.createdAt,
+            ...(liveJob.metadata?.userMessage?.parentMessageId != null && {
+              parentMessageId: liveJob.metadata.userMessage.parentMessageId,
+              responseMessageId: liveJob.metadata.responseMessageId,
+            }),
             status: 'resumed',
           },
           generationProtocolVersion,
@@ -1539,7 +1707,6 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
   }
 
   const scheduleConcurrencyExempt = exemptFromConcurrencyLimiter(req);
-  req._scheduleConcurrencyExempt = scheduleConcurrencyExempt;
   if (!scheduleConcurrencyExempt) {
     const { allowed, pendingRequests, limit } = await checkAndIncrementPendingRequest(userId);
     if (!allowed) {
@@ -1571,11 +1738,11 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
    * it as the public child-task identity so the lease, persisted turn, and
    * parent activity index continue to agree after the live lease is released. */
   const eventTaskId =
-    req._agentEventBindingParentConversationId != null
+    eventBinding?.parentConversationId != null
       ? (clientRequestId ?? crypto.randomUUID())
       : undefined;
   if (eventTaskId != null) {
-    req._agentEventTaskId = eventTaskId;
+    updateChatTurnState(req, { task: eventTaskId });
   }
   const preallocatedUserMessageId = resolvePreallocatedUserMessageId({
     isCompaction,
@@ -1600,42 +1767,31 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
   }
 
   let client = null;
+  let userMessage;
   let verifiedInitialAgentId = null;
   let jobCreatedAt;
+  let appendEpoch;
   let providerExecutionId;
   let releaseEventChildLease;
-  let scheduleTerminalOutcomeRecorded = false;
-  const settleScheduledRun = async ({ status, error, clearConversationId = false }) => {
-    if (!scheduleId) {
-      return settleTriggeredRun(req, {
-        status,
-        error,
-        conversationId,
-        clearConversationId,
-        checkpointNamespace: client?.checkpointNamespace,
-      });
-    }
-    if (status !== 'requires_action' && scheduleTerminalOutcomeRecorded) {
-      return true;
-    }
-    const recorded = await recordScheduleOutcome({
+  let disconnectSnapshots;
+  const occurrence = createFixedOccurrenceWriter(userId, conversationId);
+  const scheduleOwner = () => ({ streamId, jobCreatedAt, providerExecutionId });
+  const {
+    settle: settleScheduledRun,
+    terminalRecorded,
+    shouldSettleInitialization,
+  } = dispatch.outcome({
+    scheduled: isScheduledFire,
+    isNew: isNewConvo,
+    read: () => ({
+      ...scheduleOwner(),
       scheduleId,
       scheduledFor,
-      streamId,
-      jobCreatedAt,
-      status,
       conversationId,
-      ...(status === 'requires_action' && client?.checkpointNamespace != null
-        ? { checkpointNamespace: client.checkpointNamespace }
-        : {}),
-      clearConversationId,
-      error,
-    });
-    if (recorded && status !== 'requires_action') {
-      scheduleTerminalOutcomeRecorded = true;
-    }
-    return recorded;
-  };
+      checkpointNamespace: client?.checkpointNamespace,
+    }),
+    trigger: (outcome) => settleTriggeredRun(req, outcome),
+  });
   /** The loopback trigger host binds this lifecycle identity to the same
    * idempotency key that owns generation admission. Ignore mismatched or
    * direct-chat metadata rather than letting callers relabel another run. */
@@ -1657,13 +1813,26 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
     (rawAgentEventDelivery.deliveryKey === clientRequestId || isInternalDetachedCompletion)
       ? rawAgentEventDelivery
       : undefined;
-  req._agentEventTriggerProjection = getAgentEventTriggerProjection(agentEventDelivery);
+  updateChatTurnState(req, { projection: getAgentEventTriggerProjection(agentEventDelivery) });
 
   try {
-    assertChatProjectInstructions({
-      context: await chatProjectContextPromise,
-      filters: req.config?.filters,
-    });
+    const [context, anchor] = await Promise.all([
+      chatProjectContextPromise,
+      conversationAnchorPromise,
+    ]);
+    assertChatProjectInstructions({ context, filters: req.config?.filters });
+    ({ parent: parentMessageId, epoch: appendEpoch } = await prepareForegroundAppend({
+      req,
+      userId,
+      conversationId,
+      parent: parentMessageId,
+      isNewConvo,
+      isRecoveredSteerRequest,
+      maxTurns: req.config?.endpoints?.agents?.backgroundTasks?.completionAppendMaxTurns,
+      getMessages,
+      getEpoch: () => GenerationJobManager.getGenerationEpoch(streamId),
+      getJob: () => GenerationJobManager.getJob(streamId),
+    }));
     const mcpRequestBody = createMCPRuntimeRequestBody({
       messageId: preallocatedResponseMessageId,
       conversationId: effectiveConversationId,
@@ -1686,7 +1855,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
     const endpointIconURL = getEndpointIconURL(req, endpointOption);
     const responseModel = getAgentResponseModel(req, endpointOption);
     const executionContext = createTriggerExecutionContext(req);
-    req._messageTrigger = toMessageTrigger(executionContext, req);
+    updateChatTurnState(req, { trigger: toMessageTrigger(executionContext, req) });
     const preliminaryUserMessage = isCompaction
       ? projectCompactionAnchor({ messageId: parentMessageId, conversationId })
       : stampMessageTrigger(
@@ -1696,21 +1865,32 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
             getPreliminaryUserMessage(
               { ...req.body, messageId: preallocatedUserMessageId },
               conversationId,
-              req._agentEventTriggerProjection,
+              readChatTurnState(req).projection,
             ),
           ),
         );
-    const job = await GenerationJobManager.createJob(streamId, userId, conversationId, {
+    const fence = await subscriptionGenerationFence(req, executionContext, conversationId, () =>
+      require('~/server/services/Events/subject'),
+    );
+    const checkDispatch = dispatch.checkLive();
+    if (checkDispatch) await checkDispatch;
+    const jobOptions = {
       startupTelemetry,
       ...(recoveredSteerId && { recoveredSteerId }),
       ...(recoveredSteerPayload && { recoveredSteerPayload }),
-      ...(expectedPredecessorCreatedAt != null && { expectedPredecessorCreatedAt }),
+      ...((appendEpoch ?? expectedPredecessorCreatedAt) != null && {
+        expectedPredecessorCreatedAt: appendEpoch ?? expectedPredecessorCreatedAt,
+      }),
       ...(isTriggerContinuation && { rejectActivePredecessor: true }),
+      ...fence,
       ...(ownedIdempotencyClaim?.claimToken && {
         idempotencyClientRequestId: clientRequestId,
         idempotencyClaimToken: ownedIdempotencyClaim.claimToken,
       }),
       initialMetadata: {
+        ...getPromptAnchorMetadata(req.config, anchor.createdAt),
+        ...assistantBatchJob(req.config),
+        messageHistoryRevision: req.resolvedConversation?.messageHistoryRevision,
         conversationId,
         isNewConversation: isNewConvo,
         generationProtocolVersion,
@@ -1728,6 +1908,9 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
         // Persist the originating agent so a HITL resume can refuse to rebuild this
         // paused run on a different agent (see resume.js).
         agent_id: endpointOption.agent_id ?? req.body?.agent_id,
+        // A model-only run's settings, which turns queued or promoted behind it replay.
+        ephemeralRun: toEphemeralRun(req.body, req.config?.modelSpecs),
+        codeApprovalMode: getStartedCodeApprovalMode(req.body?.codeApprovalMode),
         // Persist temporary-chat state so a HITL resume keeps the resumed response
         // non-persisted instead of trusting the resume request to re-send the flag.
         ...resolveResumableRetention(req, createChatExpirationDate),
@@ -1763,7 +1946,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
               ...(Number.isSafeInteger(scheduleConfigRevision) && {
                 scheduleConfigRevision,
               }),
-              ...(req._isManualScheduledFire === true && { scheduleManual: true }),
+              ...(isManualFire(req) && { scheduleManual: true }),
             }
           : {}),
         trigger: executionContext?.source,
@@ -1771,7 +1954,21 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
         mcpRequestBody,
         userMessage: preliminaryUserMessage,
       },
-    });
+    };
+    const claimedConversation = await dispatch.claim(
+      userId,
+      conversationId,
+      effectiveConversationId,
+    );
+    const job = await dispatch.createJob(streamId, userId, conversationId, jobOptions, () => ({
+      agentId: endpointOption.agent_id,
+      parentMessageId,
+      isTemporary: isTemporaryTurn(req),
+      retentionMode: req.config?.interfaceConfig?.retentionMode,
+    }));
+    streamId = dispatch.streamId(job, streamId);
+    occurrence.attach(job.metadata, claimedConversation);
+    dispatch.attach(job.abortController);
     startupTelemetry?.mark('job_created');
     generationProtocolVersion = negotiateExistingGenerationProtocol(req, job);
     jobCreatedAt = job.createdAt; // Capture creation time to detect job replacement
@@ -1780,22 +1977,22 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
 
     /** Account-deletion admission is enforced inside `createJob`, after the job is committed, so a
      * fence that wins first refuses this run and one that starts later finds the job in its drain. */
-    if (req._agentEventBindingParentConversationId != null) {
+    if (eventBinding?.parentConversationId != null) {
       /** The generation job is the durable marker that a deletion on another replica
        * can abort. Recheck only after that marker exists: either the deletion fence
        * wins and this run stops here, or the deletion observes and drains this job. */
       releaseEventChildLease = await acquireEventChildGenerationLease({
         userId,
-        tenantId: req._agentEventBindingTenantId,
+        tenantId: eventBinding.tenantId,
         conversationId,
         streamId,
         taskId: eventTaskId,
         jobCreatedAt,
-        retentionExpiresAt: req._agentEventBindingRetention?.expiredAt,
+        retentionExpiresAt: readChatTurnState(req).retention?.expiredAt,
       });
       if (releaseEventChildLease == null) {
         const bindingActive = isAgentEventRetentionActive(
-          req._agentEventBindingRetention?.expiredAt,
+          readChatTurnState(req).retention?.expiredAt,
         );
         throw Object.assign(
           new Error(
@@ -1810,7 +2007,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
         );
       }
       const [eventParent, ownerAdmissible] = await Promise.all([
-        getConvo(userId, req._agentEventBindingParentConversationId),
+        getConvo(userId, eventBinding.parentConversationId, { omitMessages: true }),
         isSubagentOwnerAdmissible(userId),
       ]);
       if (!ownerAdmissible) {
@@ -1822,9 +2019,9 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
       if (
         eventParent == null ||
         eventParent.subagentThread != null ||
-        eventParent.agent_id !== req._agentEventBindingParentAgentId ||
-        (eventParent.tenantId ?? undefined) !== req._agentEventBindingTenantId ||
-        !isAgentEventRetentionActive(req._agentEventBindingRetention?.expiredAt) ||
+        eventParent.agent_id !== eventBinding.parentAgentId ||
+        (eventParent.tenantId ?? undefined) !== eventBinding.tenantId ||
+        !isAgentEventRetentionActive(readChatTurnState(req).retention?.expiredAt) ||
         !isAgentEventRetentionActive(eventParent.expiredAt)
       ) {
         throw Object.assign(new Error('The event binding parent is no longer available'), {
@@ -1833,35 +2030,46 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
         });
       }
     }
-    if (
-      scheduleId &&
-      !(await isScheduleLive(scheduleId, scheduleConfigRevision, {
-        automatic: req._isManualScheduledFire !== true,
-        policy: true,
-        // The occurrence's OWN recorded scope, exactly as the resume path passes it.
-        // The run row is reserved before this loopback request is dispatched, so a pin
-        // introduced while the request sat queued must not be validated in place of the
-        // destination this occurrence's envelope was already built with.
-        scheduledFor,
-      }))
-    ) {
-      throw Object.assign(new Error('This scheduled occurrence is no longer active'), {
-        code: 'SCHEDULE_NO_LONGER_ACTIVE',
-        status: 409,
-      });
-    }
+    const legacySchedule = dispatch.checkLegacy(scheduleId, scheduleConfigRevision, scheduledFor);
+    if (legacySchedule) await legacySchedule;
     const finalization = createChatFinalization({
       jobs: GenerationJobManager,
       config: req.config?.endpoints?.agents,
+      legacyHandoff: handoff != null,
       streamId,
       createdAt: jobCreatedAt,
       provider: providerExecutionId,
       signal: job.abortController.signal,
+      assertClaim: dispatch.assertClaim,
+      failure: {
+        req,
+        read: () => ({
+          content: client?.contentParts,
+          turn: {
+            conversationId,
+            endpointOption,
+            isNewConvo,
+            liveUserMessage: userMessage,
+            liveResponseMessageId,
+            runCreated: client?.run != null,
+            sender: client?.sender,
+            initialAgentId: verifiedInitialAgentId,
+          },
+        }),
+        save: handoffFailureWriter(
+          handoff,
+          () => userMessage != null,
+          (...args) => occurrence.save(() => saveErrorTurn(...args)),
+        ),
+        settle: () => disconnectSnapshots.settle(),
+      },
     });
-    await finalization.begin();
+    await beginOrdinaryTurn(handoff, finalization.begin);
+    const recheckDispatch = dispatch.checkLive();
+    if (recheckDispatch) await recheckDispatch;
     acceptAgentStartupTelemetry(req, streamId);
     startupTelemetry?.mark('metadata_persisted');
-    req._resumableStreamId = streamId;
+    updateChatTurnState(req, { streamId });
     getMCPRequestContext(req, undefined, { cleanupOnResponse: false });
     let recoveredSteerCommitted = false;
     const commitRecoveredSteer = async () => {
@@ -1892,29 +2100,44 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
         return;
       }
       generationStartResponseSent = true;
-      sendGenerationJson(
-        res,
-        200,
-        buildGenerationStartedResponse({
-          streamId,
-          conversationId,
-          generationCreatedAt: jobCreatedAt,
-          responseMessageId: preallocatedResponseMessageId,
-        }),
-        generationProtocolVersion,
+      dispatch.acknowledge(res, jobCreatedAt, () =>
+        sendGenerationJson(
+          res,
+          200,
+          buildGenerationStartedResponse({
+            streamId,
+            conversationId,
+            generationCreatedAt: jobCreatedAt,
+            responseMessageId: preallocatedResponseMessageId,
+            ...(parentMessageId !== submittedParent && { parentMessageId }),
+          }),
+          generationProtocolVersion,
+        ),
       );
     };
     /** Ordinary clients need the stream id before tool discovery. A queued
      * source instead keeps its local loopback response open until the provider
      * invocation exists, so an accepted HTTP result can never retire text that
      * died between job creation and provider startup. */
-    if (!hasQueuedTurnAdmissionSource) {
-      sendGenerationStarted();
-    }
-
-    await attachConversationCreatedAt(req, conversationId, conversationAnchorPromise).then(() =>
-      startupTelemetry?.mark('conversation_resolved'),
+    title = await admitTurnTitle(
+      generateTitle && { tasks: titleTasks, generate: generateTitle, env: process.env },
+      req,
+      { conversationId, parentMessageId, isNewConvo },
     );
+    sendEarlyGenerationStarted(handoff, hasQueuedTurnAdmissionSource, sendGenerationStarted);
+
+    await attachConversationCreatedAt(
+      req,
+      conversationId,
+      conversationAnchorPromise,
+      job.metadata?.messageHistoryRevision,
+      (revision) =>
+        GenerationJobManager.updateMetadata(
+          streamId,
+          { messageHistoryRevision: revision },
+          jobCreatedAt,
+        ),
+    ).then(() => startupTelemetry?.mark('conversation_resolved'));
 
     // Note: We no longer use res.on('close') to abort since we send JSON immediately.
     // The response closes normally after res.json(), which is not an abort condition.
@@ -1989,6 +2212,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
           sender: client?.sender ?? 'AI',
           content: snapshot.content,
           unfinished: snapshot.unfinished,
+          ...partialAssistantFields(jobRecord),
           error: snapshot.error,
           isCreatedByUser: false,
           user: userId,
@@ -2003,20 +2227,24 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
         }
 
         const isTemporary =
-          req?._agentEventBindingRetention?.isTemporary ??
+          readChatTurnState(req).retention?.isTemporary ??
           req?.resolvedConversation?.isTemporary ??
           req?.body?.isTemporary;
         const savePartialMessage = () =>
-          disconnectSnapshots.save(
-            saveMessage,
-            {
-              userId,
-              isTemporary,
-              expiredAt:
-                req?._agentEventBindingRetention?.expiredAt ?? req?.resolvedConversation?.expiredAt,
-              interfaceConfig: req?.config?.interfaceConfig,
-            },
-            partialMessage,
+          persistEventTurnSnapshot(req, () =>
+            disconnectSnapshots.save(
+              (...args) => savePrivateTextMessage(saveMessage, req, ...args),
+              {
+                userId,
+                messageHistoryRevision: req.observedHistory?.revision,
+                isTemporary,
+                expiredAt:
+                  readChatTurnState(req).retention?.expiredAt ??
+                  req?.resolvedConversation?.expiredAt,
+                interfaceConfig: req?.config?.interfaceConfig,
+              },
+              partialMessage,
+            ),
           );
 
         const savedPartialMessage = tenantId
@@ -2045,9 +2273,16 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
         logger.error('[ResumableAgentController] Error saving partial response:', error);
       }
     };
-    const disconnectSnapshots = createDisconnectSnapshotQueue({
+    disconnectSnapshots = createDisconnectSnapshotQueue({
+      owner: {
+        streamId,
+        createdAt: jobCreatedAt,
+        tenantId,
+        readJob: () => GenerationJobManager.getJobStore().getJob(streamId),
+        settle: settleCompactionSnapshot,
+      },
       isCompaction,
-      persist: persistDisconnectSnapshot,
+      persist: (content) => occurrence.save(() => persistDisconnectSnapshot(content)),
       readContent: async () =>
         (await GenerationJobManager.getJobStore().getContentParts(streamId, jobCreatedAt))
           ?.content ?? [],
@@ -2057,12 +2292,30 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
           error,
         ),
     });
-    job.emitter.on('allSubscribersLeft', disconnectSnapshots.onDisconnect);
+    job.emitter.on('allSubscribersLeft', captureGenerationWrites(disconnectSnapshots.onDisconnect));
+
+    const handoffTurn = createHandoffTurn(
+      handoff,
+      { userId, tenantId },
+      text,
+      {
+        conversationId,
+        parentMessageId,
+        clientRequestId,
+        userMessageId: preallocatedUserMessageId,
+        responseMessageId: preallocatedResponseMessageId,
+        generationId: streamId,
+        generationCreatedAt: jobCreatedAt,
+      },
+      job.abortController.signal,
+      finalization.begin,
+    );
 
     /** @type {{ client: TAgentClient; userMCPAuthMap?: Record<string, Record<string, string>> }} */
     const result = await initializeClient({
       req,
       res,
+      reportViolation: bindViolationReporter(req, res, logViolation),
       endpointOption,
       executionContext,
       // Use the job's abort controller signal - allows abort via GenerationJobManager.abortJob()
@@ -2071,6 +2324,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
       checkpointNamespace: job.metadata?.checkpointNamespace,
       foregroundRunId: mcpRequestBody.messageId,
       requestBody: mcpRequestBody,
+      admitAgent: handoffTurn?.admitAgent,
     });
     startupTelemetry?.mark('client_initialized');
     client = result.client;
@@ -2083,12 +2337,14 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
         parentMessageId: mcpRequestBody.parentMessageId,
       }),
     });
-    if (JSON.stringify(normalizedMCPRequestBody) !== JSON.stringify(mcpRequestBody)) {
-      await GenerationJobManager.updateMetadata(
-        streamId,
-        { mcpRequestBody: normalizedMCPRequestBody },
-        jobCreatedAt,
-      );
+    const initializedMetadata = getInitializedAgentJobMetadata(
+      req,
+      mcpRequestBody,
+      normalizedMCPRequestBody,
+      [client?.options?.agent, ...(client?.agentConfigs?.values() ?? [])],
+    );
+    if (initializedMetadata) {
+      await GenerationJobManager.updateMetadata(streamId, initializedMetadata, jobCreatedAt);
     }
     if (
       typeof client?.options?.agent?.id === 'string' &&
@@ -2131,19 +2387,15 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
           disposeClient(client);
         }
         client = null;
-        if (providerExecutionId) {
-          await GenerationJobManager.markProviderExecutionDrained?.(
-            streamId,
-            jobCreatedAt,
-            providerExecutionId,
-          ).catch((drainError) => {
-            logger.warn(
-              '[ResumableAgentController] Failed to record initialization-abort provider drain',
-              drainError,
-            );
-          });
-        }
+        await dispatch.drainInitialization(
+          scheduleOwner(),
+          occurrence,
+          disconnectSnapshots,
+          logger,
+          'abort',
+        );
       }
+      await dispatch.settle(scheduleOwner());
       return;
     }
 
@@ -2151,32 +2403,33 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
     // (pause CAS, checkpoint prune) can tell whether a newer request has since replaced
     // this job on the same conversationId before acting on it.
     client.jobCreatedAt = jobCreatedAt;
+    client.providerExecutionId = providerExecutionId;
+    client.generationProtocolVersion = generationProtocolVersion;
+
+    handoffTurn?.announce(verifiedInitialAgentId, sendGenerationStarted);
 
     const agentsConfig = req.config?.endpoints?.[EModelEndpoint.agents];
     const eventActorAgents = [
       client?.options?.agent,
       ...(client?.agentConfigs?.values?.() ?? []),
     ].filter(Boolean);
-    const eventActorMayPause =
-      isHITLEnabled(agentsConfig?.toolApproval) ||
-      eventActorAgents.some(agentRequestsAskUserQuestion);
+    const eventActorMayPause = canEventActorPause(req, eventActorAgents);
     const turnExecutionPlan = resolveAgentTurnExecutionPlan({
       conversationId,
       parentMessageId,
       isNewConversation: isNewConvo,
-      isSchedule: scheduleId != null,
-      isEvent: req._isAgentTrigger === true,
+      kind: readTurnKind(req),
       event:
         agentEventDelivery?.event != null
           ? {
               type: agentEventDelivery.event.type,
               ...(typeof boundEventBindingId === 'string' &&
               boundEventBindingId.length > 0 &&
-              req._agentEventBindingParentConversationId != null
+              eventBinding?.parentConversationId != null
                 ? {
                     binding: {
                       bindingId: boundEventBindingId,
-                      parentConversationId: req._agentEventBindingParentConversationId,
+                      parentConversationId: eventBinding.parentConversationId,
                     },
                   }
                 : {}),
@@ -2215,7 +2468,6 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
       GenerationJobManager.setContentParts(streamId, client.contentParts, jobCreatedAt);
     }
 
-    let userMessage;
     let liveResponseMessageId = preallocatedResponseMessageId;
 
     /** What this turn's message writes reported about the conversation row: the
@@ -2235,12 +2487,11 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
        *  earliest proof the title's row exists. Waiting for the turn to end
        *  instead leaves the database on "New Chat" for the whole run, and every
        *  reader without the live stream reads that. */
+      occurrence.track(data.userMessagePromise);
       convoSignal.observeMessageWrite(data.userMessagePromise);
       // conversationId is pre-generated, no need to update from callback
     };
 
-    let immediateTitlePromise = null;
-    let trailingWritePromise = null;
     let backgroundClientCleanupScheduled = false;
     let terminalClaim = null;
     let terminalClaimFinished = false;
@@ -2299,27 +2550,20 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
       }
       backgroundClientCleanupScheduled = true;
 
-      if (immediateTitlePromise) {
-        immediateTitlePromise.finally(() => {
-          if (client) {
-            disposeClient(client);
-          }
-        });
-      } else if (client) {
-        disposeClient(client);
+      const dispose = () => client && disposeClient(client);
+      // The title runs on this client's agent run, so disposal follows its generation.
+      if (title) {
+        title.afterTitle(dispose);
+      } else {
+        dispose();
       }
     };
 
     // Start background generation immediately. The stream layer buffers and persists events
     // until an SSE subscriber attaches, so generation no longer waits on subscriber readiness.
     const startGeneration = async () => {
-      /** Immediate-mode title generation runs in parallel with the response, so
-       *  the conversation row may not exist when the title resolves. `convoReady`
-       *  resolves once that row is known to exist — normally the user-message
-       *  write reporting it, and otherwise the success tail or the catch block,
-       *  which also gate `disposeClient` on the title. */
-      let titleEventPromise = null;
-      let acceptsTitleEvents = true;
+      /** A title only fills an existing row, so its save waits for this: normally the
+       *  user-message write reporting the row, otherwise the success tail or the catch block. */
       const convoReady = convoSignal.ready;
       const resolveConvoReady = () => convoSignal.open();
       /** A row this turn restored with a bare `saveMessage`, which writes the message and
@@ -2336,53 +2580,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
             context,
           },
         );
-      /** Dedicated controller so a user Stop (or a replaced stream) cancels the
-       *  in-flight title — kept separate from `job.abortController`, which
-       *  `completeJob` also aborts on *successful* completion and would otherwise
-       *  cancel a title that is merely slower than a short response. */
-      const titleAbortController = new AbortController();
-      /** Separate from `titleAbortController`: a user Stop cancels the in-flight
-       *  title model call but keeps a title that already finished generating.
-       *  Only a superseded/failed stream aborts this to discard such a title so it
-       *  cannot clobber the conversation now owned by the newer run. */
-      const titleDiscardController = new AbortController();
-      const abortTitleOnJobAbort = () => titleAbortController.abort();
-      if (job.abortController.signal.aborted) {
-        titleAbortController.abort();
-      } else {
-        job.abortController.signal.addEventListener('abort', abortTitleOnJobAbort, { once: true });
-      }
-      const titleEligible =
-        addTitle && parentMessageId === Constants.NO_PARENT && isNewConvo && !req.body?.isTemporary;
-      const emitTitleEvent = ({ conversationId: titleConversationId, title }) => {
-        titleEventPromise = (async () => {
-          if (!acceptsTitleEvents || titleAbortController.signal.aborted) {
-            return;
-          }
-          const currentJob = await GenerationJobManager.getJob(streamId);
-          if (!currentJob || currentJob.createdAt !== jobCreatedAt) {
-            return;
-          }
-          if (titleAbortController.signal.aborted) {
-            return;
-          }
-          await GenerationJobManager.emitChunk(
-            streamId,
-            {
-              event: 'title',
-              data: {
-                conversationId: titleConversationId,
-                title,
-              },
-            },
-            { expectedCreatedAt: jobCreatedAt },
-          );
-        })().catch((err) => {
-          logger.error('[ResumableAgentController] Error emitting title event', err);
-        });
-        return titleEventPromise;
-      };
-      const eventActorTenantId = req._agentEventBindingTenantId;
+      const eventActorTenantId = eventBinding?.tenantId;
       let appliedEventActor;
       let eventActorPersistenceComplete = false;
       let eventActorTurn;
@@ -2449,7 +2647,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
             {
               created: true,
               message: {
-                ...userMessage,
+                ...inputForStream(userMessage),
                 // Carry files so trackUserMessage (the authoritative writer) persists them on
                 // job.metadata.userMessage for a HITL resume (see the updateMetadata above).
                 ...(Array.isArray(req.body?.files) &&
@@ -2475,6 +2673,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
           user: userId,
           onStart,
           getReqData,
+          beforeTurnStart: handoffTurn?.verify,
           isContinued,
           isRegenerate,
           isCompaction,
@@ -2488,6 +2687,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
           userMCPAuthMap: result.userMCPAuthMap,
           responseMessageId: editedResponseMessageId,
           preallocatedUserMessageId,
+          recoveredSteerId,
           preallocatedResponseMessageId,
           progressOptions: {
             res: {
@@ -2592,6 +2792,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
             );
           }
         }
+        const invoke = () => dispatch.invoke(() => client.sendMessage(text, messageOptions));
         const readAppliedEventAction = () =>
           eventActorActionRecorder.read() ??
           (internalDetachedAction?.status === 'succeeded'
@@ -2649,7 +2850,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
                 client.eventActorCheckpointId = actorContext.checkpointId;
                 client.eventActorInvocationId = actorContext.invocationId;
                 client.eventActorContinuation = actorContext.continuation;
-                return client.sendMessage(text, messageOptions);
+                return invoke();
               },
               readAppliedAction: readAppliedEventAction,
               readSuspension: () =>
@@ -2677,7 +2878,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
                 client.eventActorCheckpointId = actorContext.checkpointId;
                 client.eventActorInvocationId = actorContext.invocationId;
                 client.eventActorContinuation = actorContext.continuation;
-                return client.sendMessage(text, messageOptions);
+                return invoke();
               },
               readAppliedAction: readAppliedEventAction,
               readSuspension: () =>
@@ -2686,7 +2887,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
           };
         }
         const isBoundEventActor =
-          agentEventDelivery?.event != null && req._agentEventBindingParentConversationId != null;
+          agentEventDelivery?.event != null && eventBinding?.parentConversationId != null;
         eventActorTurn = isBoundEventActor
           ? createAgentEventActorTurn(
               {
@@ -2704,7 +2905,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
                       { agentEventLegacyTurnToken: token },
                       jobCreatedAt,
                     ),
-                  invoke: () => client.sendMessage(text, messageOptions),
+                  invoke,
                 },
               },
               {
@@ -2716,6 +2917,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
               },
             )
           : undefined;
+        dispatch.assertClaim();
         const sendPromise = eventActorTurn
           ? eventActorTurn.run().then(async ({ adapter, value, execution }) => {
               if (adapter !== 'checkpoint') {
@@ -2754,7 +2956,9 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
               });
               return value;
             })
-          : client.sendMessage(text, messageOptions);
+          : invoke();
+
+        occurrence.trackResponse(sendPromise);
 
         if (hasQueuedTurnAdmissionSource) {
           const {
@@ -2773,20 +2977,12 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
           sendGenerationStarted();
         }
 
-        if (titleEligible && titleTiming === 'immediate') {
-          immediateTitlePromise = addTitle(req, {
-            text: text || getAttachmentTitleText(req.body.files),
-            conversationId,
-            client,
-            immediate: true,
-            convoReady,
-            signal: titleAbortController.signal,
-            discardSignal: titleDiscardController.signal,
-            onTitleGenerated: emitTitleEvent,
-          }).catch((err) => {
-            logger.error('[ResumableAgentController] Error in immediate title generation', err);
-          });
-        }
+        title?.begin({
+          timing: titleTiming,
+          client,
+          ready: convoReady,
+          signal: job.abortController.signal,
+        });
 
         const response = await sendPromise;
 
@@ -2816,79 +3012,50 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
           );
           if (ownsPausePersistence) {
             try {
-              /** BaseClient awaits its first user/conversation write before the
-               * pause hook, but deliberately swallows a failed/falsy user save
-               * and may still record the id locally. Re-save idempotently for
-               * every ordinary user turn before exposing the approval. */
-              if (!client?.skipSaveUserMessage) {
-                if (!userMessage) {
-                  throw new Error('User message was unavailable before HITL pause');
-                }
-                if (
-                  typeof client.saveMessageToDatabase === 'function' &&
-                  typeof client.getSaveOptions === 'function'
-                ) {
-                  /** Retry through BaseClient so a failure before its original
-                   * saveConvo is repaired along with the message row. Direct
-                   * saveMessage alone cannot recreate that conversation. */
-                  const savedUserTurn = await client.saveMessageToDatabase(
-                    userMessage,
-                    client.getSaveOptions(),
-                    userId,
-                  );
-                  if (!savedUserTurn?.message) {
-                    throw new Error('User message could not be persisted before HITL pause');
-                  }
-                  if (!client.skipSaveConvo && !savedUserTurn.conversation) {
-                    throw new Error('Conversation could not be persisted before HITL pause');
-                  }
-                  /** This re-save reports its own conversation write, which the signal has
-                   * not seen: it does not run through `getReqData`. */
-                  convoSignal.observeMessageWrite(Promise.resolve(savedUserTurn));
-                } else {
-                  // Custom clients used by integrations/tests may not inherit BaseClient.
-                  const savedUserMessage = await savePrivateTextMessage(
+              await persistPausedUserMessage({
+                req,
+                edited: !!editedContent,
+                userId,
+                message: userMessage,
+                client,
+                get: getPersistedPrivateTextId,
+                save: (message) =>
+                  savePrivateTextMessage(
                     saveMessage,
                     req,
                     {
                       userId,
                       isTemporary:
-                        req?._agentEventBindingRetention?.isTemporary ??
+                        readChatTurnState(req).retention?.isTemporary ??
                         req?.resolvedConversation?.isTemporary ??
                         req?.body?.isTemporary,
                       expiredAt:
-                        req?._agentEventBindingRetention?.expiredAt ??
+                        readChatTurnState(req).retention?.expiredAt ??
                         req?.resolvedConversation?.expiredAt,
                       interfaceConfig: req?.config?.interfaceConfig,
                     },
-                    userMessage,
-                    {
-                      context:
-                        'api/server/controllers/agents/request.js - user message before HITL pause',
-                    },
-                  );
-                  if (!savedUserMessage) {
-                    throw new Error('User message could not be persisted before HITL pause');
-                  }
-                  /** A custom client's bare save leaves the same gap as the retries below. */
-                  await recoverMessageReference(
-                    savedUserMessage,
-                    'api/server/controllers/agents/request.js - recovered paused user reference',
-                  );
-                }
-              }
+                    withInputModel(message, response.model),
+                    getTurnSaveMetadata(
+                      req,
+                      'api/server/controllers/agents/request.js - user message before HITL pause',
+                    ),
+                  ),
+                recover: recoverMessageReference,
+                observe: convoSignal.observeMessageWrite,
+              });
               if (!response?.messageId) {
                 throw new Error('Response message was unavailable before HITL pause');
               }
               const savedResponseMessage = await saveMessage(
                 {
                   userId,
+                  messageHistoryRevision: req.observedHistory?.revision,
                   isTemporary:
-                    req?._agentEventBindingRetention?.isTemporary ??
+                    readChatTurnState(req).retention?.isTemporary ??
                     req?.resolvedConversation?.isTemporary ??
                     req?.body?.isTemporary,
                   expiredAt:
-                    req?._agentEventBindingRetention?.expiredAt ??
+                    readChatTurnState(req).retention?.expiredAt ??
                     req?.resolvedConversation?.expiredAt,
                   interfaceConfig: req?.config?.interfaceConfig,
                 },
@@ -2963,6 +3130,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
               streamId,
               pauseActionId,
               pauseCreatedAt,
+              ...(handoffTurn?.pauseReceipt() ?? []),
             );
             if (!released) {
               logger.warn(
@@ -2985,14 +3153,13 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
               `[ResumableAgentController] Skipping stale pause persistence — ${streamId} no longer owns its barrier`,
             );
           }
-          titleAbortController.abort();
-          acceptsTitleEvents = false;
+          title?.stop();
           resolveConvoReady();
           // handleRunInterrupt already released the concurrency slot the moment it paused
           // (so a fast /resume isn't 429'd); only release here if that didn't happen.
           // Always run the MCP request-context cleanup.
           await cleanupMCPRequestContextForReq(req);
-          if (!client?.pendingRequestReleased && req._scheduleConcurrencyExempt !== true) {
+          if (!client?.pendingRequestReleased && !isConcurrencyExempt(req)) {
             await decrementPendingRequest(userId);
           }
           if (client) {
@@ -3028,13 +3195,10 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
           conversation && !conversation.title ? null : conversation?.title || 'New Chat';
         if (!terminalClaim) {
           /** Stop/replacement won before the response persistence hook. The
-           * BaseClient contract skipped its completed response write; cancel
-           * title work and leave terminal publication/persistence to the
-           * actual winner. */
-          titleAbortController.abort();
-          titleDiscardController.abort();
-          job.abortController.signal.removeEventListener('abort', abortTitleOnJobAbort);
-          acceptsTitleEvents = false;
+           * BaseClient contract skipped its completed response write; stop a
+           * title still generating and leave terminal publication/persistence
+           * to the actual winner. */
+          title?.stop();
           resolveConvoReady();
           try {
             await recordEventActorPersistenceFailure(
@@ -3049,6 +3213,12 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
               reconciliationError,
             );
           }
+          await settleStoppedTurn(settleTriggeredRun, req, {
+            aborted: job.abortController.signal.aborted,
+            current: () => GenerationJobManager.getJob(streamId),
+            conversationId,
+            jobCreatedAt,
+          });
           /** This controller lost terminal persistence ownership, so it cannot
            * prove the winning Stop/replacement has written the unfinished
            * response yet. Keep the conversation fence closed; a HITL resume
@@ -3068,23 +3238,17 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
           delete userMessage.image_urls;
         }
 
-        const shouldGenerateTitle =
-          addTitle &&
-          parentMessageId === Constants.NO_PARENT &&
-          isNewConvo &&
-          !terminalWasAborted &&
-          !preemptIncomplete;
-
         // Save user message BEFORE sending final event to avoid race condition
         // where client refetch happens before database is updated
         const reqCtx = {
+          messageHistoryRevision: req.observedHistory?.revision,
           userId: req?.user?.id,
           isTemporary:
-            req?._agentEventBindingRetention?.isTemporary ??
+            readChatTurnState(req).retention?.isTemporary ??
             req?.resolvedConversation?.isTemporary ??
             req?.body?.isTemporary,
           expiredAt:
-            req?._agentEventBindingRetention?.expiredAt ?? req?.resolvedConversation?.expiredAt,
+            readChatTurnState(req).retention?.expiredAt ?? req?.resolvedConversation?.expiredAt,
           interfaceConfig: req?.config?.interfaceConfig,
         };
         const terminalMemoryContext = {
@@ -3103,14 +3267,16 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
           if (!userMessage) {
             throw new Error('User message was unavailable before terminal persistence');
           }
-          const savedUserMessage = await savePrivateTextMessage(
-            saveMessage,
+          const savedUserMessage = await saveTerminalUserMessage(
+            { saveMessage, getPersistedPrivateTextId },
             req,
+            !!editedContent,
             reqCtx,
-            userMessage,
-            {
-              context: 'api/server/controllers/agents/request.js - resumable user message',
-            },
+            withInputModel(userMessage, response.model),
+            getTurnSaveMetadata(
+              req,
+              'api/server/controllers/agents/request.js - resumable user message',
+            ),
           );
           if (!savedUserMessage) {
             throw new Error('User message could not be persisted before terminal publication');
@@ -3134,7 +3300,9 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
          * save resolved falsy. Re-save the terminal row idempotently and require
          * the returned durable row before publishing the normal FINAL. */
         const responseIsUnfinished = terminalWasAborted || preemptIncomplete || stepLimitReached;
-        const savedResponseMessage = await saveMessage(
+        const savedResponseMessage = await savePrivateTextMessage(
+          saveMessage,
+          req,
           reqCtx,
           {
             ...response,
@@ -3221,26 +3389,20 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
           }
         }
 
-        // If the user stopped this turn — or an empty preempt boundary truncated
-        // it, which persists under the same honest `unfinished` contract — cancel
-        // the title still being generated, which never reaches its save. A title
-        // that finished generating is kept, and is normally already persisted: the
-        // gate opened when the user-message write created its row.
-        if (terminalWasAborted || preemptIncomplete) {
-          titleAbortController.abort();
-        } else {
-          job.abortController.signal.removeEventListener('abort', abortTitleOnJobAbort);
-        }
+        // Before the job completes and aborts its signal: a stopped or truncated turn (the same
+        // honest `unfinished` contract) stops a title still generating, and a `final` title
+        // starts from the finished reply. Neither waits for the title.
+        title?.finish({
+          timing: titleTiming,
+          stopped: terminalWasAborted || preemptIncomplete,
+          client,
+          ready: convoReady,
+        });
 
         // Backstop for a turn whose user-message write never reported a conversation
         // (a deferred or skipped write): the row exists by now, so let any title
         // waiting on it persist (saveConvo uses noUpsert).
         resolveConvoReady();
-        acceptsTitleEvents = false;
-
-        if (titleEventPromise) {
-          await titleEventPromise;
-        }
 
         await settleScheduledRun(
           completedOutcome({
@@ -3264,7 +3426,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
             final: true,
             conversation,
             title: conversation.title,
-            requestMessage: sanitizeMessageForTransmit(userMessage),
+            requestMessage: sanitizeMessageForTransmit(inputForStream(userMessage)),
             responseMessage: {
               ...response,
               ...(responseIsUnfinished && { unfinished: true }),
@@ -3291,9 +3453,12 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
 
           terminalPublicationStarted = true;
           logAgentMemorySnapshot('before_final_publish', terminalMemoryContext);
-          const publication = await GenerationJobManager.publishTerminalClaim(
+          const publication = await publishHandoffTerminal(
+            handoffTurn,
             terminalClaim,
-            finalEvent,
+            response,
+            responseIsUnfinished,
+            () => GenerationJobManager.publishTerminalClaim(terminalClaim, finalEvent),
           );
           logAgentMemorySnapshot('after_final_publish', terminalMemoryContext);
           let terminalOutcome = 'completed_without_delta';
@@ -3328,47 +3493,16 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
         }
         await finishResumableRequest(req, userId);
 
-        if (titleTiming === 'immediate') {
-          // Title was fired in parallel above (if eligible); a stopped turn already
-          // aborted it before `resolveConvoReady`. Defer disposal until it settles
-          // so the run/req aren't torn down mid-generation.
-          if (immediateTitlePromise) {
-            immediateTitlePromise.finally(() => {
-              if (client) {
-                disposeClient(client);
-              }
-            });
-          } else if (client) {
-            disposeClient(client);
-          }
-        } else if (shouldGenerateTitle) {
-          trailingWritePromise = addTitle(req, {
-            text: text || getAttachmentTitleText(req.body.files),
-            response: { ...response },
-            client,
-          })
-            .catch((err) => {
-              logger.error('[ResumableAgentController] Error in title generation', err);
-            })
-            .finally(() => {
-              if (client) {
-                disposeClient(client);
-              }
-            });
-        } else {
-          if (client) {
-            disposeClient(client);
-          }
-        }
+        disposeBackgroundClient();
       } catch (error) {
+        /** Read before the job is finalized below, which aborts its controller however the
+         *  job ends: read afterwards, every failure would settle as a stop. */
+        const abortedBeforeFailure = job.abortController.signal.aborted;
         // Any failure (user Stop, or a preflight/quota failure before the run is
-        // even created) must cancel the title and unblock its waits: the title's
-        // `_waitForRun` would otherwise never resolve, deferring client disposal
-        // until the 45s title timeout, and no title should persist for a failed turn.
-        titleAbortController.abort();
-        titleDiscardController.abort();
-        job.abortController.signal.removeEventListener('abort', abortTitleOnJobAbort);
-        acceptsTitleEvents = false;
+        // even created) discards the title and unblocks its waits: the title's
+        // `_waitForRun` would otherwise wait out the title deadline, deferring client
+        // disposal, and no title should persist for a failed turn.
+        title?.discard();
         resolveConvoReady();
         if (!res.headersSent) {
           sendGenerationJson(
@@ -3442,27 +3576,7 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
           try {
             // completeJob first wins running -> error and atomically parks
             // steers, then publishes. A competing abort/pause emits nothing.
-            ownsScheduledFailure =
-              (await finalization.fail(
-                generationError,
-                () => client?.contentParts,
-                (receivedContent) =>
-                  savePrivateTextErrorTurn(req, error, () =>
-                    saveErrorTurn(req, {
-                      conversationId,
-                      endpointOption,
-                      isNewConvo,
-                      errorText: generationError,
-                      liveUserMessage: userMessage,
-                      liveResponseMessageId,
-                      receivedContent,
-                      runCreated: client?.run != null,
-                      sender: client?.sender,
-                      initialAgentId: verifiedInitialAgentId,
-                    }),
-                  ),
-                disconnectSnapshots.settle,
-              )) === true;
+            ownsScheduledFailure = (await finalization.fail(error, generationError)) === true;
             /** A true completion means this owner won the terminal CAS and
              * the beforeErrorPublication barrier above finished. Only that
              * combination proves the failed-turn rows are durable enough to
@@ -3485,11 +3599,8 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
           await eventActorTurn?.historyPersisted();
         }
 
-        if (ownsScheduledFailure && !scheduleTerminalOutcomeRecorded) {
-          const scheduledFailure = classifyScheduledFailure(
-            error,
-            job.abortController.signal.aborted,
-          );
+        if (ownsScheduledFailure && !terminalRecorded()) {
+          const scheduledFailure = classifyTurnFailure(error, abortedBeforeFailure);
           await settleScheduledRun(scheduledFailure);
         }
 
@@ -3505,10 +3616,12 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
     };
 
     // Start generation and handle any unhandled errors
-    void startGeneration()
-      .catch(async (err) => {
+    void dispatch.launch(
+      () => occurrence.save(startGeneration),
+      async (err) => {
         logger.error(
-          `[ResumableAgentController] Unhandled error in background generation: ${err.message}`,
+          '[ResumableAgentController] Unhandled error in background generation',
+          getSafeErrorMetadata(err),
         );
         startupTelemetry?.end('error', err);
         if (!res.headersSent) {
@@ -3519,44 +3632,48 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
             generationProtocolVersion,
           );
         }
-        let errorFinalized = false;
-        if (!pausePersistenceFailed) {
-          errorFinalized =
-            (await GenerationJobManager.completeJob(
-              streamId,
-              getUserFacingGenerationError(err, req.config, 'Generation failed'),
-              jobCreatedAt,
-            ).catch((completeErr) => {
+        const errorFinalized =
+          (await finalization
+            .failBackground(
+              err,
+              () => getUserFacingGenerationError(err, req.config, 'Generation failed'),
+              {
+                pausePersistenceFailed,
+                isCompaction,
+              },
+            )
+            .catch((completeErr) => {
               logger.warn(
                 '[ResumableAgentController] completeJob failed during background-error cleanup',
                 completeErr,
               );
               return false;
             })) === true;
-        }
         if (
           (errorFinalized || (pausePersistenceFailed && pausePersistenceFailureFinalized)) &&
-          !scheduleTerminalOutcomeRecorded
+          !terminalRecorded()
         ) {
-          await settleScheduledRun(classifyScheduledFailure(err));
+          await settleScheduledRun(classifyTurnFailure(err));
         }
         try {
           await finishResumableRequest(req, userId);
         } finally {
           disposeBackgroundClient();
         }
-      })
-      .finally(async () => {
-        await Promise.allSettled([immediateTitlePromise, trailingWritePromise].filter(Boolean));
-        await finalization.drain(releaseEventChildLease);
-      })
-      .catch((drainError) => {
-        logger.warn(
-          '[ResumableAgentController] Failed to record completed provider drain',
-          drainError,
-        );
-      });
+      },
+      () => ({
+        owner: scheduleOwner(),
+        writer: occurrence,
+        snapshots: disconnectSnapshots,
+        drain: async () => {
+          await title?.release();
+          await finalization.drain(releaseEventChildLease);
+        },
+      }),
+      logger,
+    );
   } catch (error) {
+    void title?.release();
     logGenerationStartFailure(error, {
       streamId,
       conversationId,
@@ -3567,10 +3684,14 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
     const streamStarted = res.headersSent;
     try {
       if (!res.headersSent) {
-        if (error?.code === 'GENERATION_PREDECESSOR_MISMATCH') {
+        const retry = foregroundAppendRetry(error, appendEpoch);
+        if (retry != null) {
+          res.set('Retry-After', retry.retryAfter);
+          sendGenerationJson(res, retry.status, retry.body, generationProtocolVersion);
+        } else if (dispatch.usePublicPredecessor(error)) {
           const currentJob = error.currentJob;
           const currentStatus = currentJob?.status;
-          if (isTriggerContinuation && currentJob?.active === true) {
+          if (isTriggerContinuation && (currentJob?.active === true || isCompletionTurn(req))) {
             res.set('Retry-After', '1');
             sendGenerationJson(
               res,
@@ -3656,23 +3777,29 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
       const initializationError = initializationFailure
         ? JSON.stringify(initializationFailure)
         : getUserFacingGenerationError(error, req.config, 'Failed to start generation');
-      const persistInitializationError = shouldPersistCodeWorkspaceInitializationError({
-        streamStarted,
-        isNewConversation: isNewConvo,
-        failureCode: initializationFailure?.code,
-        hasValidatedDecision: req._codeEnvironmentDecision != null,
-      });
+      const persistInitializationError = shouldPersistEventInitializationError(
+        req,
+        {
+          streamStarted,
+          isNewConversation: isNewConvo,
+          failureCode: initializationFailure?.code,
+          hasValidatedDecision: readChatTurnState(req).codeEnvironment != null,
+        },
+        handoff,
+      );
       const completionPromise = persistInitializationError
         ? GenerationJobManager.completeJob(streamId, initializationError, jobCreatedAt, {
             beforeErrorPublication: () =>
-              savePrivateTextErrorTurn(req, error, () =>
-                saveErrorTurn(req, {
-                  conversationId,
-                  endpointOption,
-                  isNewConvo,
-                  errorText: initializationError,
-                  initialAgentId: verifiedInitialAgentId,
-                }),
+              occurrence.save(() =>
+                savePrivateTextErrorTurn(req, error, () =>
+                  saveErrorTurn(req, {
+                    conversationId,
+                    endpointOption,
+                    isNewConvo,
+                    errorText: initializationError,
+                    initialAgentId: verifiedInitialAgentId,
+                  }),
+                ),
               ),
           })
         : GenerationJobManager.completeJob(streamId, initializationError, jobCreatedAt);
@@ -3685,8 +3812,8 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
           return false;
         })) === true;
     }
-    if (initializationFinalized && !scheduleTerminalOutcomeRecorded) {
-      await settleScheduledRun(classifyScheduledFailure(error));
+    if (shouldSettleInitialization(initializationFinalized, jobCreatedAt)) {
+      await settleScheduledRun(classifyTurnFailure(error));
     }
     if (ownedIdempotencyClaim) {
       await GenerationJobManager.releaseGeneration(
@@ -3700,20 +3827,11 @@ const ResumableAgentController = async (req, res, next, initializeClient, addTit
     if (client) {
       disposeClient(client);
     }
-    if (jobCreatedAt != null && providerExecutionId) {
-      await GenerationJobManager.markProviderExecutionDrained?.(
-        streamId,
-        jobCreatedAt,
-        providerExecutionId,
-      ).catch((drainError) => {
-        logger.warn(
-          '[ResumableAgentController] Failed to record initialization-error provider drain',
-          drainError,
-        );
-      });
-    }
+    await dispatch.finishInitialization(scheduleOwner(), occurrence, disconnectSnapshots, logger);
     await releaseEventChildLease?.();
+  } finally {
+    await dispatch.releaseForeground();
   }
-};
+}
 
-module.exports = ResumableAgentController;
+module.exports = (...args) => withGenerationWrites(() => ResumableAgentController(...args));

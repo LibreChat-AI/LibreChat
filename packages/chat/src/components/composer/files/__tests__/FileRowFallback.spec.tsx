@@ -30,10 +30,10 @@ describe('FileRow without a files host', () => {
   it('removes the deleted file from the map', async () => {
     render(<Harness />);
 
-    expect(screen.getByText('document.pdf')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'document.pdf' })).toHaveTextContent('document.pdf');
 
     await userEvent.click(screen.getByRole('button', { name: 'Remove file' }));
 
-    expect(screen.queryByText('document.pdf')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'document.pdf' })).not.toBeInTheDocument();
   });
 });

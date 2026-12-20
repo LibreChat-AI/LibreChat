@@ -83,10 +83,15 @@ const mockCreateShareContentPreflight = jest.fn((filters, options = {}) => {
 });
 
 jest.mock('@librechat/api', () => ({
+  ...jest.requireActual('../../../../packages/api/src/shared-links/publication'),
+  withConversationHistory: (_db, _user, _conversation, action) => action(async () => {}),
   createSharedFileResolver: jest.requireActual('../../../../packages/api/src/shared-links/files')
     .createSharedFileResolver,
+  createSharedImageHandlers: jest.requireActual('../../../../packages/api/src/shared-links/images')
+    .createSharedImageHandlers,
+  createFileResponder: jest.requireActual('../../../../packages/api/src/files/serve')
+    .createFileResponder,
   prepareResultToolCallPreviews: (...args) => mockPrepareResultToolCallPreviews(...args),
-  resolveDownloadPath: (file) => file.storageKey || file.filepath,
   assertModelBoundContent: (...args) => mockAssertModelBoundContent(...args),
   assertSharedFileMetadataAllowed: (...args) => mockAssertSharedFileMetadataAllowed(...args),
   createShareContentPreflight: (...args) => mockCreateShareContentPreflight(...args),
@@ -107,8 +112,6 @@ jest.mock('@librechat/api', () => ({
      to be wired to them, so they stand in as doubles here. */
   parseSharedLinksPageSize: (...args) => mockParseSharedLinksPageSize(...args),
   isValidSharedLinksCursor: (...args) => mockIsValidSharedLinksCursor(...args),
-  buildShareFileEtag: (file) =>
-    `"share-${file.file_id}-${file.previewRevision ?? 0}-${file.bytes ?? 0}-${file.filepath ?? ''}"`,
   MAX_SHARED_LINK_SEARCH_LENGTH: 256,
   createSharedLangfuseSessionResolver: jest.fn(
     () =>
@@ -127,7 +130,11 @@ jest.mock('@librechat/api', () => ({
 jest.mock('@librechat/data-schemas', () => ({
   logger: { error: jest.fn(), warn: jest.fn() },
   createChatExpirationDate: jest.fn(() => new Date('2030-01-01T00:00:00.000Z')),
-  encodeSharedLinksCursor: jest.fn(() => 'opaque-image-cursor'),
+  encodeSharedLinksCursor: jest.fn(() =>
+    Buffer.from(
+      JSON.stringify({ primary: '2030-01-02T00:00:00.000Z', id: '000000000000000000000020' }),
+    ).toString('base64'),
+  ),
   sharedImagesCursorFilter: jest.fn(() => ({ $or: [{ createdAt: { $lt: new Date(0) } }] })),
   activeExpirationFilter: (...args) => mockActiveExpirationFilter(...args),
   runAsSystem: jest.fn((fn) => fn()),
@@ -168,22 +175,41 @@ jest.mock('mongoose', () => ({
   models: { SharedLink: { find: jest.fn(), updateOne: jest.fn() } },
 }));
 
-jest.mock('~/models', () => ({
-  getFiles: jest.fn(),
-  updateFile: jest.fn(),
-  getSharedMessages: jest.fn(),
-  createSharedLink: jest.fn(),
-  updateSharedLink: jest.fn(),
-  deleteSharedLink: jest.fn(),
-  getSharedLinks: jest.fn(),
-  getSharedLink: jest.fn(),
-  findOwnedSharedLink: jest.fn(),
-  findShareConversationRetention: jest.fn(),
-  getSharedLinkFile: jest.fn(),
-  backfillSharedLinkFiles: jest.fn(),
-  getMessages: jest.fn(),
-  getRoleByName: jest.fn(),
-}));
+jest.mock('~/models', () => {
+  const { createSharedImageMethods } = jest.requireActual(
+    '../../../../packages/data-schemas/src/methods/shareImages',
+  );
+  const {
+    activeExpirationFilter,
+    sharedImagesCursorFilter,
+    encodeSharedLinksCursor,
+  } = require('@librechat/data-schemas');
+  const { models } = require('mongoose');
+  const backfillSharedLinkFiles = jest.fn();
+  return {
+    ...createSharedImageMethods({
+      getModel: () => models.SharedLink,
+      activeExpirationFilter,
+      cursorFilter: sharedImagesCursorFilter,
+      encodeCursor: encodeSharedLinksCursor,
+      backfill: (shareId, user) => backfillSharedLinkFiles(shareId, undefined, { owner: user }),
+    }),
+    getFiles: jest.fn(),
+    updateFile: jest.fn(),
+    getSharedMessages: jest.fn(),
+    createSharedLink: jest.fn(),
+    updateSharedLink: jest.fn(),
+    deleteSharedLink: jest.fn(),
+    getSharedLinks: jest.fn(),
+    getSharedLink: jest.fn(),
+    findOwnedSharedLink: jest.fn(),
+    findShareConversationRetention: jest.fn(),
+    getSharedLinkFile: jest.fn(),
+    backfillSharedLinkFiles,
+    getMessages: jest.fn(),
+    getRoleByName: jest.fn(),
+  };
+});
 
 jest.mock('~/server/middleware/roles/capabilities', () => ({
   hasCapability: (...args) => mockHasCapability(...args),
@@ -817,6 +843,7 @@ describe('share routes', () => {
       'user-123',
       true,
       new Date('2030-01-01T00:00:00.000Z'),
+      expect.any(Function),
     );
     expect(mockSharedLinksAccess).toHaveBeenCalled();
   });
@@ -1276,7 +1303,7 @@ describe('share routes', () => {
       undefined,
       true,
       undefined,
-      undefined,
+      expect.any(Function),
     );
     expect(mockUpdateSharedLinkPermissionsExpiration).not.toHaveBeenCalled();
   });
@@ -1507,7 +1534,9 @@ describe('shared images (owner-side view across all shares)', () => {
         createdAt: '2030-01-01T00:00:00.000Z',
       },
     ]);
-    expect(backfillSharedLinkFiles).toHaveBeenCalledWith('share-legacy');
+    expect(backfillSharedLinkFiles).toHaveBeenCalledWith('share-legacy', undefined, {
+      owner: 'user-123',
+    });
   });
 
   it('does not list images already revoked from a share', async () => {
@@ -1559,7 +1588,11 @@ describe('shared images (owner-side view across all shares)', () => {
     expect(response.status).toBe(200);
     expect(response.body.images.map((img) => img.file_id)).toEqual(['file-1']);
     expect(response.body.hasNextPage).toBe(true);
-    expect(response.body.nextCursor).toBe('opaque-image-cursor');
+    expect(response.body.nextCursor).toBe(
+      Buffer.from(
+        JSON.stringify({ primary: '2030-01-02T00:00:00.000Z', id: '000000000000000000000020' }),
+      ).toString('base64'),
+    );
     expect(require('@librechat/data-schemas').encodeSharedLinksCursor).toHaveBeenCalledWith(
       expect.objectContaining({ _id: '000000000000000000000020' }),
       'createdAt',
@@ -1572,6 +1605,22 @@ describe('shared images (owner-side view across all shares)', () => {
       response.body.nextCursor,
     );
     expect(mongoose.models.SharedLink.find.mock.lastCall[0].$or).toBeDefined();
+  });
+
+  it('rejects invalid cursors without querying the inventory', async () => {
+    const response = await request(buildApp()).get('/api/share/images?cursor=not-a-cursor');
+    expect(response.status).toBe(400);
+    expect(mongoose.models.SharedLink.find).not.toHaveBeenCalled();
+  });
+
+  it('returns an error when a legacy share backfill fails rather than reporting no images', async () => {
+    mongoose.models.SharedLink.find.mockReturnValue(
+      findChain([{ shareId: 'legacy', conversationId: 'convo', createdAt: new Date() }]),
+    );
+    backfillSharedLinkFiles.mockRejectedValueOnce(new Error('db down'));
+    const response = await request(buildApp()).get('/api/share/images');
+    expect(response.status).toBe(500);
+    expect(response.body).toEqual({ message: 'Error listing shared images' });
   });
 
   it('returns an empty list when the user has no shares with snapshotted files', async () => {
@@ -1591,7 +1640,7 @@ describe('shared images (owner-side view across all shares)', () => {
     const response = await request(buildApp()).get('/api/share/images');
 
     expect(response.status).toBe(500);
-    expect(logger.error).toHaveBeenCalledWith('Error listing shared images:', expect.any(Error));
+    expect(logger.error).toHaveBeenCalledWith('Error listing shared images');
   });
 
   it('revokes a single image without touching the rest of the share', async () => {
@@ -1602,10 +1651,23 @@ describe('shared images (owner-side view across all shares)', () => {
     expect(response.status).toBe(200);
     expect(response.body).toEqual({ success: true });
     expect(mongoose.models.SharedLink.updateOne).toHaveBeenCalledWith(
-      { shareId: 'share-1', user: 'user-123', ...activeShareFilter },
+      {
+        shareId: 'share-1',
+        user: 'user-123',
+        $and: [
+          activeShareFilter,
+          {
+            $or: [
+              { fileSnapshots: { $elemMatch: { file_id: 'file-1', type: /^image\// } } },
+              { revokedFileIds: 'file-1' },
+            ],
+          },
+        ],
+      },
       {
         $pull: { fileSnapshots: { file_id: 'file-1' } },
         $addToSet: { revokedFileIds: 'file-1' },
+        $inc: { __v: 1 },
       },
     );
   });
@@ -1624,7 +1686,7 @@ describe('shared images (owner-side view across all shares)', () => {
     const response = await request(buildApp()).delete('/api/share/images/share-1/file-1');
 
     expect(response.status).toBe(500);
-    expect(logger.error).toHaveBeenCalledWith('Error revoking shared image:', expect.any(Error));
+    expect(logger.error).toHaveBeenCalledWith('Error revoking shared image');
   });
 });
 

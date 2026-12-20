@@ -11,6 +11,7 @@ import {
 import type { GraphEdge } from '@librechat/agents';
 import { SCHEDULE_TOOL_NOT_ALLOWED, SCHEDULE_WORDING } from '~/schedules/authorization/subject';
 import { executionFixture, readTool } from '~/agents/authority/execution.helper';
+import { registerMCPSignInTools, unattendedMCPSignIns } from '~/mcp/signin';
 import { createRunGrantExecution } from '~/agents/authority/execution';
 import { createRunPolicy } from './run';
 
@@ -322,6 +323,31 @@ describe('a tool the owner left out of the grant', () => {
     expect(record).toHaveBeenCalledTimes(1);
   });
 
+  it('lets the model hear that the server needs a sign-in, and no tool of that name', async () => {
+    const { policy, input, signal } = await partial();
+    const { toolDefinitions } = registerMCPSignInTools({
+      signIns: unattendedMCPSignIns(['warehouse']),
+      toolDefinitions: [],
+      toolRegistry: undefined,
+    });
+    policy.registerAgent({ id: 'child', toolDefinitions });
+    expect(await policy.hook(input('sign_in_mcp_warehouse', 'child'), signal)).toEqual({});
+    policy.registerAgent({ id: 'other', toolDefinitions: [tool('sign_in')] });
+    expect(await policy.hook(input('sign_in_mcp_warehouse', 'other'), signal)).toMatchObject({
+      decision: 'deny',
+    });
+  });
+
+  it('lets the watch controls through a selective grant, as the host offers them', async () => {
+    const { policy, record, input, signal } = await partial();
+    for (const name of ['watch', 'unwatch']) {
+      const call = input(name);
+      expect(await policy.hook(call, signal)).toEqual({});
+      await policy.receipt(call, signal);
+    }
+    expect(record).not.toHaveBeenCalled();
+  });
+
   it('leaves a tool whose key does not name its server to the check at the call', async () => {
     const fixture = await executionFixture('invoke', readTool, undefined, { offered: ['export'] });
     const policy = createRunPolicy(fixture.execution, [
@@ -402,7 +428,7 @@ describe('a grant that limits MCP tools only', () => {
     const { fixture, policy, record } = await limited();
     const call = (selection: string) =>
       fixture.invocation('root', selection).authorize({
-        user: fixture.user,
+        user: fixture.caller,
         serverName: 'warehouse',
         serverConfig: fixture.config,
         toolName: selection,

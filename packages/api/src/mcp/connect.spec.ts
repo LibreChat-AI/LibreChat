@@ -13,10 +13,15 @@ function setup() {
   });
   const invalidate = jest.fn().mockResolvedValue('connect-generation');
   const disconnect = jest.fn().mockResolvedValue(undefined);
+  const release = jest.fn();
+  const beginRefresh = jest.fn(() => release);
   const dependencies: MCPReinitializeDependencies = {
     oauthHandlingTimeout: 12345,
     getOAuthFlowId: (userId, serverName) => `injected-${userId}-${serverName}`,
-    getMCPManager: () => ({ disconnectUserConnection: disconnect }),
+    getMCPManager: () => ({
+      disconnectUserConnection: disconnect,
+      beginCatalogRefresh: beginRefresh,
+    }),
     getMCPServersRegistry: () => ({
       recoverServerConfig: jest.fn(),
       getServerConfig: jest.fn().mockResolvedValue({
@@ -38,7 +43,7 @@ function setup() {
     next();
   });
   app.post('/:serverName/reinitialize', createMCPReinitializeHandler(dependencies));
-  return { app, dependencies, reinitialize, invalidate, disconnect };
+  return { app, dependencies, reinitialize, invalidate, disconnect, beginRefresh, release };
 }
 
 const originalSecret = process.env.JWT_SECRET;
@@ -66,6 +71,25 @@ describe('Connect response ownership', () => {
     expect(fixture.reinitialize).toHaveBeenCalledWith(
       expect.objectContaining({ signal: expect.any(AbortSignal), forceNew: true }),
     );
+  });
+  it('holds a catalog refresh from invalidation until the reconnect returns', async () => {
+    const fixture = setup();
+    fixture.reinitialize.mockImplementationOnce(async () => {
+      expect(fixture.release).not.toHaveBeenCalled();
+      return { success: true, message: 'Connected', serverName: 'server', oauthRequired: false };
+    });
+    await request(fixture.app).post('/server/reinitialize').expect(200);
+    expect(fixture.beginRefresh).toHaveBeenCalledWith('user', 'server');
+    expect(fixture.beginRefresh.mock.invocationCallOrder[0]).toBeLessThan(
+      fixture.invalidate.mock.invocationCallOrder[0],
+    );
+    expect(fixture.release).toHaveBeenCalledTimes(1);
+  });
+  it('releases the catalog refresh when the reconnect throws', async () => {
+    const fixture = setup();
+    fixture.reinitialize.mockRejectedValueOnce(new Error('boom'));
+    await request(fixture.app).post('/server/reinitialize').expect(500);
+    expect(fixture.release).toHaveBeenCalledTimes(1);
   });
   it('returns confirmed failure without treating the HTTP 200 as successful Connect', async () => {
     const fixture = setup();
@@ -97,6 +121,37 @@ describe('Connect response ownership', () => {
     expect(response.body.flowId).toBe('injected-user-server');
     expect(response.body.oauthTimeout).toBeGreaterThan(0);
     expect(response.headers['set-cookie']).toBeDefined();
+  });
+  it('closes a connection whose server gave no tool list', async () => {
+    const fixture = setup();
+    fixture.reinitialize.mockResolvedValueOnce({
+      success: false,
+      message: 'Failed',
+      serverName: 'server',
+      oauthRequired: false,
+      failureReason: 'credentials_rejected',
+      toolListFailed: true,
+    });
+    const response = await request(fixture.app).post('/server/reinitialize').expect(200);
+    expect(response.body).toMatchObject({
+      success: false,
+      failureReason: 'credentials_rejected',
+    });
+    expect(response.body).not.toHaveProperty('toolListFailed');
+    expect(fixture.disconnect).toHaveBeenCalledTimes(2);
+    expect(fixture.disconnect).toHaveBeenLastCalledWith('user', 'server', { reason: 'lifecycle' });
+  });
+  it('leaves connections alone when connecting itself failed', async () => {
+    const fixture = setup();
+    fixture.reinitialize.mockResolvedValueOnce({
+      success: false,
+      message: 'Failed',
+      serverName: 'server',
+      oauthRequired: false,
+      failureReason: 'initialization_failed',
+    });
+    await request(fixture.app).post('/server/reinitialize').expect(200);
+    expect(fixture.disconnect).toHaveBeenCalledTimes(1);
   });
   it('sanitizes unexpected failures at the HTTP boundary', async () => {
     const fixture = setup();

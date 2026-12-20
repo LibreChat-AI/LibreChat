@@ -23,6 +23,7 @@ import PendingSteers from './PendingSteers';
 import ScrollButton from './ScrollButton';
 import PendingTurn from './PendingTurn';
 import MessageNav from './MessageNav';
+import { scroller } from './scroller';
 import Thread from './thread/Thread';
 
 export type { MessagesThreadProps, MessagesScrollButtonProps };
@@ -146,6 +147,7 @@ export default function MessagesView({
     debouncedHandleScroll,
     handleNearBottomChange,
     handleInsertAbove,
+    isGliding,
   } = useMessageScrolling({
     messagesTree,
     conversationId,
@@ -237,14 +239,16 @@ export default function MessagesView({
   const nav = renderNav?.({ conversationId: treeConversationId, scrollableRef });
   return (
     <div className="relative flex-1 overflow-hidden overflow-y-auto">
-      {/* `NAV_CLEARANCE` keys off this mark, so controls give way only where a rail is drawn. */}
+      {/* `NAV_CLEARANCE` keys off this mark, so controls give way only where a rail is drawn and
+          its box reaches the column. */}
       <div className="relative h-full" data-message-nav={nav == null ? undefined : ''}>
         {/* While the mount hook pins the anchor row itself (document-space measurement), the
             browser's scroll anchoring is off: the two reacting to the same insertions would
             double-correct. Otherwise the browser holds the reader and the hook stands down. */}
         <div
+          {...scroller}
           className={cn(
-            'h-full w-full scrollbar-gutter-stable overflow-y-auto',
+            scroller.className,
             mountWindow != null && pinsByHand(isSubmitting) && '[overflow-anchor:none]',
           )}
           onScroll={debouncedHandleScroll}
@@ -314,6 +318,7 @@ export default function MessagesView({
           messagesEndRef,
           scrollHandler: handleSmoothToRef,
           onNearBottomChange: handleNearBottom,
+          isGliding,
         })}
 
         {nav}

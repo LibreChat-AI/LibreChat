@@ -8,12 +8,13 @@ import {
   RowReachProvider,
   OFFSCREEN_ROW_CLASSES,
 } from '../../react/messages/offscreen';
+import { useMessagesHost, usePlaygroundGap } from '../../react/messages/host';
 import { useWidenedRow } from '../../react/messages/useProgressiveRowMount';
-import { useMessagesHost } from '../../react/messages/host';
 import MessageTimestamp from './MessageTimestamp';
 import { getMessageRowWidthClass } from './width';
 import { NAV_CLEARANCE } from '../parts/rows';
 import HeaderLabel from './HeaderLabel';
+import MessageFiles from './Files';
 
 type MessageRowProps = {
   id?: string;
@@ -111,6 +112,7 @@ export default function MessageRow({
   outlined = false,
 }: MessageRowProps): ReactElement {
   const { renderFiles } = useMessagesHost();
+  const renderPlaygroundGap = usePlaygroundGap();
   const { rowRef, reach } = useOffscreenRow(useWidenedRow());
   // Same column as ChatForm: max-width plus `sm:px-2`, so the body lines
   // up with the composer surface rather than the form's outer box.
@@ -137,105 +139,108 @@ export default function MessageRow({
     );
 
   return (
-    <div
-      ref={rowRef}
-      id={id}
-      role="group"
-      aria-label={ariaLabel}
-      className={cn(
-        'message-render group font-theme-ui duration-theme-normal transition-max-width mx-auto flex min-w-0 flex-1 motion-reduce:transition-none',
-        'focus-visible:ring-text-primary focus-visible:ring-2 focus-visible:outline-hidden',
-        OFFSCREEN_ROW_CLASSES,
-        isUserSide ? 'justify-end' : 'items-start',
-        widthClass,
-        className,
-      )}
-    >
+    <>
       <div
-        data-system-turn={isSystem || undefined}
+        ref={rowRef}
+        id={id}
+        role="group"
+        aria-label={ariaLabel}
         className={cn(
-          'relative flex min-w-0 flex-col',
-          isUserSide && 'user-turn',
-          !isUserSide && !isSystem && 'agent-turn',
-          (hasParallelContent || isEditing) && 'w-full',
-          !hasParallelContent &&
-            isUserSide &&
-            cn(
-              'ms-auto items-end',
-              NAV_CLEARANCE.pad,
-              !isEditing && 'w-fit max-w-[90%] sm:max-w-[85%]',
-            ),
-          !hasParallelContent && !isUserSide && !isEditing && 'flex-1',
+          'message-render group font-theme-ui mx-auto flex min-w-0 flex-1',
+          'focus-visible:ring-text-primary focus-visible:ring-2 focus-visible:outline-hidden',
+          OFFSCREEN_ROW_CLASSES,
+          isUserSide ? 'justify-end' : 'items-start',
+          widthClass,
+          className,
         )}
       >
-        {isSystem && (
-          <h2 className="text-text-secondary mb-1 flex items-center gap-1.5 pe-1.5 text-xs font-medium select-none">
-            <Zap size={12} aria-hidden="true" />
-            {systemLabel}
-            <span className="sr-only">
+        <div
+          data-system-turn={isSystem || undefined}
+          className={cn(
+            'relative flex min-w-0 flex-col',
+            isUserSide && 'user-turn',
+            !isUserSide && !isSystem && 'agent-turn',
+            (hasParallelContent || isEditing) && 'w-full',
+            !hasParallelContent &&
+              isUserSide &&
+              cn('ms-auto items-end', !isEditing && 'w-fit max-w-[90%] sm:max-w-[85%]'),
+            !hasParallelContent && !isUserSide && !isEditing && 'flex-1',
+          )}
+        >
+          {isSystem && (
+            <h2 className="text-text-secondary mb-1 flex items-center gap-1.5 pe-1.5 text-xs font-medium select-none">
+              <Zap size={12} aria-hidden="true" />
+              {systemLabel}
+              <span className="sr-only">
+                <MessageTimestamp value={timestamp} />
+              </span>
+            </h2>
+          )}
+          {!hasParallelContent && !isSystem && isCreatedByUser && !showAuthor && (
+            <h2 className="sr-only">
+              {headerPrefix}
+              {label}
               <MessageTimestamp value={timestamp} />
-            </span>
-          </h2>
-        )}
-        {!hasParallelContent && !isSystem && isCreatedByUser && !showAuthor && (
-          <h2 className="sr-only">
-            {headerPrefix}
-            {label}
-            <MessageTimestamp value={timestamp} />
-          </h2>
-        )}
-        {!hasParallelContent && !isSystem && !isCreatedByUser && authorHidden && (
-          <h2 className="sr-only">
-            {headerPrefix}
-            <HeaderLabel label={label} hoverLabel={hoverLabel} />
-            <MessageTimestamp value={timestamp} />
-          </h2>
-        )}
-        {!hasParallelContent &&
-          !isSystem &&
-          (!isCreatedByUser || showAuthor) &&
-          !authorHidden &&
-          renderAuthorHeader({
-            icon,
-            label,
-            hoverLabel,
-            headerPrefix,
-            timestamp,
-            align: isCreatedByUser ? 'end' : 'start',
-          })}
+            </h2>
+          )}
+          {!hasParallelContent && !isSystem && !isCreatedByUser && authorHidden && (
+            <h2 className="sr-only">
+              {headerPrefix}
+              <HeaderLabel label={label} hoverLabel={hoverLabel} />
+              <MessageTimestamp value={timestamp} />
+            </h2>
+          )}
+          {!hasParallelContent &&
+            !isSystem &&
+            (!isCreatedByUser || showAuthor) &&
+            !authorHidden &&
+            renderAuthorHeader({
+              icon,
+              label,
+              hoverLabel,
+              headerPrefix,
+              timestamp,
+              align: isCreatedByUser ? 'end' : 'start',
+            })}
 
-        <div className={cn('flex w-full flex-col gap-1', isUserSide && 'items-end')}>
-          {hasFiles && message != null && (
-            <div
-              data-testid="message-attachments"
-              className="flex max-w-full flex-col items-end gap-3 pb-2"
-            >
-              {renderFiles(message)}
+          <div className={cn('flex w-full flex-col gap-1', isUserSide && 'items-end')}>
+            {hasFiles && message != null && (
+              <div
+                data-testid="message-attachments"
+                className={cn('flex max-w-full flex-col items-end gap-3 pb-2', NAV_CLEARANCE.pad)}
+              >
+                {renderFiles ? renderFiles(message) : <MessageFiles files={message.files} />}
+              </div>
+            )}
+            {hasBody && (
+              <div
+                className={cn(
+                  'flex min-h-[1.25rem] max-w-full grow flex-col gap-0',
+                  isUserSide && !isEditing
+                    ? cn(
+                        'rounded-theme-surface rounded-ee-theme-control px-theme-normal w-fit',
+                        isSystem || outlined
+                          ? 'border-border-medium border py-1.5'
+                          : 'bg-surface-user-message py-2.5',
+                      )
+                    : 'w-full',
+                )}
+                data-testid="message-body"
+              >
+                {children}
+              </div>
+            )}
+            <div className={cn('w-full', isUserSide && ['flex justify-end', NAV_CLEARANCE.pad])}>
+              <RowReachProvider reach={reach}>{footer}</RowReachProvider>
             </div>
-          )}
-          {hasBody && (
-            <div
-              className={cn(
-                'flex min-h-[1.25rem] max-w-full grow flex-col gap-0',
-                isUserSide && !isEditing
-                  ? cn(
-                      'rounded-theme-surface rounded-ee-theme-control px-theme-normal w-fit',
-                      isSystem || outlined
-                        ? 'border-border-medium border py-1.5'
-                        : 'bg-surface-user-message py-2.5',
-                    )
-                  : 'w-full',
-              )}
-              data-testid="message-body"
-            >
-              {children}
-            </div>
-          )}
-          <div className={cn('w-full', isUserSide && 'flex justify-end')}>
-            <RowReachProvider reach={reach}>{footer}</RowReachProvider>
           </div>
         </div>
       </div>
-    </div>
+      {message && renderPlaygroundGap && (
+        <div className={cn('mx-auto flex min-w-0 flex-1 flex-col', widthClass)}>
+          {renderPlaygroundGap(message)}
+        </div>
+      )}
+    </>
   );
 }

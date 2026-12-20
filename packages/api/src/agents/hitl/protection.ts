@@ -1,6 +1,7 @@
 import { isMemoryAgentEnabled, isMemoryEnabled } from '@librechat/data-schemas';
 import {
   Constants,
+  ErrorTypes,
   Permissions,
   EModelEndpoint,
   PermissionTypes,
@@ -30,7 +31,7 @@ import type { AppConfig, IUser } from '@librechat/data-schemas';
 import type {
   AgentContentInput,
   MemoryContentInput,
-  AssistantActionContentInput,
+  ActionContentInput,
 } from '~/protection/adapters/submissions';
 import type {
   ResumeContentInspection,
@@ -63,6 +64,7 @@ import { applyCheckpointDelivery } from '../files/delivery';
 import { hasActiveFilePolicy } from '~/protection/files';
 import { parseSkillMarkdown } from '../../skills/parse';
 import { inspectContent } from '~/protection/runtime';
+import { getRunRefusal } from '~/stream/admission';
 import { isSkillPrimeMessage } from '../skills';
 
 const GENERIC_RESUME_ERROR = 'Resume failed';
@@ -135,7 +137,7 @@ interface ResumeCheckpointer {
   >;
 }
 
-type ResumeAction = Action & AssistantActionContentInput;
+type ResumeAction = Action & ActionContentInput;
 
 interface ResumeEndpointOption
   extends Pick<Partial<TEndpointOption>, 'agent' | 'model_parameters'> {
@@ -927,7 +929,7 @@ async function assertResumeModelBoundContentAllowed(
     resolvedFiles: contentInspection.hydratedFiles,
     sourceMessages: contentInspection.originalStoredMessages,
     checkpointMessages,
-    historyLoaded: true,
+    historyLoaded: contentInspection.historyLoaded,
   };
 }
 
@@ -1046,9 +1048,11 @@ export async function assertResumeRuntimeContentAllowed(
   const missingSourceMessageIds = [...checkpointSourceMessageIds].filter(
     (messageId) => !resolvedSourceMessageIds.has(messageId),
   );
+  /** The preflight only carries the paused turn; earlier turns referenced by the
+   * checkpoint are read back for temporary chats too, whose messages stay
+   * persisted until `expiredAt`. */
   if (
     modelBoundProjection?.historyLoaded !== true &&
-    !input.isTemporary &&
     missingSourceMessageIds.length > 0 &&
     input.user?.id
   ) {
@@ -1150,10 +1154,21 @@ export async function assertResumeRuntimeContentAllowed(
   return { resolvedFiles, checkpointFiles: applyCheckpointDelivery(checkpointFiles) };
 }
 
+/**
+ * What a reader is told when a paused turn could not be resumed. A resume its subscription's
+ * host refused, such as an approval given after the subscription was turned off or the run
+ * had ended, is told by its own code, which the client has words for: the refusal's message
+ * names a code meant for the run's record. That code is one fixed word, so it is told under a
+ * content policy too. Anything else is the error's own text, or the generic sentence where a
+ * content policy withholds text.
+ */
 export function getUserFacingResumeError(
   error: { readonly message?: string } | null | undefined,
   appConfig: ResumeProtectionConfig | undefined,
 ): string {
+  if (getRunRefusal(error) != null) {
+    return JSON.stringify({ type: ErrorTypes.SUBSCRIPTION_RUN_REFUSED });
+  }
   if (hasResumeContentProtection(appConfig)) {
     return GENERIC_RESUME_ERROR;
   }

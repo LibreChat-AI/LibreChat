@@ -1,13 +1,14 @@
 import { memo, useMemo, useState, useEffect } from 'react';
 import { useRecoilValue } from 'recoil';
 import { useParams } from 'react-router-dom';
+import { handoffId } from 'librechat-data-provider';
 import { useIsSubmitting } from '@librechat/chat/react';
+import { hasConcreteConversationId } from '@librechat/chat';
 import {
   getConfigDefaults,
   Constants,
   PermissionTypes,
   Permissions,
-  isAssistantsEndpoint,
   isForcedTemporaryRetention,
 } from 'librechat-data-provider';
 import { OpenSidebar, PresetsMenu, NewChat, HeaderMenu } from './Menus';
@@ -20,6 +21,8 @@ import { TraceButton, useTraceControl } from './Trace';
 import { useGetStartupConfig } from '~/data-provider';
 import ExportAndShareMenu from './ExportAndShareMenu';
 import SubagentThreadLink from './SubagentThreadLink';
+import { useAuthContext } from '~/hooks/AuthContext';
+import { useHandoffAction } from './Handoff/action';
 import { PullRequestChip } from './PullRequest';
 import BookmarkMenu from './Menus/BookmarkMenu';
 import { useChatContext } from '~/Providers';
@@ -56,12 +59,51 @@ function Header({
   const isNewChat = routeConversationId == null || routeConversationId === Constants.NEW_CONVO;
   /** The context conversation can still be the previous chat for a render, so it counts only
    *  once it is the routed one. Only a code conversation can have a pull request. */
-  const { conversation } = useChatContext();
+  const { conversation, getMessages, latestMessageId } = useChatContext();
+  const acknowledgedId = conversation?.conversationId;
+  // The first reply can finish before the router adopts its acknowledged conversation.
+  // Keep the same Session mounted while the visible /new cache still belongs to that chat.
+  const firstReplyConversationId =
+    isNewChat &&
+    latestMessageId != null &&
+    hasConcreteConversationId(acknowledgedId) &&
+    getMessages()?.some(
+      (message) =>
+        message.messageId === latestMessageId && message.conversationId === acknowledgedId,
+    )
+      ? acknowledgedId
+      : undefined;
+  const sessionConversationId = isNewChat ? firstReplyConversationId : routeConversationId;
   const showPullRequest =
     !isNewChat &&
     parentConversationId == null &&
     conversation?.conversationId === routeConversationId &&
     isCodeConversation(conversation);
+
+  const { user } = useAuthContext();
+  const canHandoff = useHasAccess({
+    permissionType: PermissionTypes.AGENTS,
+    permission: Permissions.USE,
+  });
+  const handoff = useHandoffAction(
+    startupConfig?.sessionHandoff === true &&
+      !startupConfig.modelSpecs?.enforce &&
+      canHandoff === true &&
+      !readOnly &&
+      parentConversationId == null &&
+      acknowledgedId === routeConversationId &&
+      typeof routeConversationId === 'string' &&
+      handoffId.safeParse(routeConversationId).success &&
+      user?.id != null &&
+      conversation?.user === user.id
+      ? {
+          user: user.id,
+          conversation: routeConversationId,
+          anchor: isSubmitting ? undefined : latestMessageId,
+          getMessages,
+        }
+      : undefined,
+  );
 
   const interfaceConfig = useMemo(
     () => startupConfig?.interface ?? defaultInterface,
@@ -113,7 +155,7 @@ function Header({
       <div
         className={cn(
           'flex min-w-0 flex-1 items-center gap-2',
-          !isSmallScreen && 'ps-3 transition-all duration-200 ease-in-out',
+          !isSmallScreen && 'ps-3',
           hiddenBehindNav,
         )}
       >
@@ -129,7 +171,7 @@ function Header({
             <BookmarkMenu />
           </div>
         )}
-        {hasAccessToMultiConvo === true && (
+        {!readOnly && hasAccessToMultiConvo === true && (
           <div className={cn('items-center empty:hidden', isSmallScreen ? 'hidden' : 'flex')}>
             <AddMultiConvo />
           </div>
@@ -144,14 +186,15 @@ function Header({
       <div className={cn('flex shrink-0 items-center gap-2', hiddenBehindNav)}>
         {showTemporaryChat && <TemporaryChatIndicator />}
         {!isNewChat && <NewChat className={isSmallScreen ? undefined : 'hidden'} />}
-        {sessionRail && !isNewChat && parentConversationId == null && (
+        {sessionRail && sessionConversationId != null && parentConversationId == null && (
           <Session
-            key={routeConversationId}
-            conversationId={routeConversationId}
+            key={sessionConversationId}
+            conversationId={sessionConversationId}
+            latestMessageId={latestMessageId}
             agentId={conversation?.agent_id}
             isSubmitting={isSubmitting}
             autoOpen={interfaceConfig.sessionRailAutoOpen !== false}
-            files={!isAssistantsEndpoint(conversation?.endpoint)}
+            files={!readOnly}
           />
         )}
         {startupConfig != null && !sessionRail && !isNewChat && parentConversationId == null && (
@@ -165,6 +208,7 @@ function Header({
             so resizing does not discard dialogs opened from the mobile menu. */}
         {(isSmallScreen || hasShownMobileMenu) && (
           <HeaderMenu
+            handoffItem={isSmallScreen ? handoff?.item : undefined}
             startupConfig={startupConfig}
             trace={trace}
             readOnly={readOnly}
@@ -175,12 +219,14 @@ function Header({
         <div className={cn('items-center gap-2', isSmallScreen ? 'hidden' : 'flex')}>
           {trace.show && <TraceButton onClick={trace.open} />}
           <ExportAndShareMenu
+            handoffItem={!isSmallScreen ? handoff?.item : undefined}
             isSharedButtonEnabled={startupConfig?.sharedLinksEnabled ?? false}
             readOnly={readOnly}
           />
           {showTemporaryChat && <TemporaryChat />}
         </div>
       </div>
+      {handoff?.dialog}
     </div>
   );
 }

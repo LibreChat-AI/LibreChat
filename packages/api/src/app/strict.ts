@@ -41,6 +41,20 @@ export async function loadStrictAppConfig(
   return config;
 }
 
+/** Replay and keepalive share a strict config read without runtime augmentation. */
+export function createReplayConfigLoader(
+  read: ConfigReader,
+): (req: StrictConfigRequest) => Promise<void> {
+  return async (req) => {
+    const config = await resolveStrictAppConfig(
+      (options) => read({ ...options, skipRuntimeAugmentation: true }),
+      req.user,
+    );
+    if (!config) throw new Error('Effective app configuration unavailable');
+    req.config = config;
+  };
+}
+
 export function createStrictConfigMiddleware(getAppConfig: ConfigReader): RequestHandler {
   return async (req: StrictConfigRequest & { path: string }, _res, next) => {
     try {

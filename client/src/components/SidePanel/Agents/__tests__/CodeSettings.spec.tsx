@@ -8,6 +8,7 @@ import type { AgentForm } from '~/common';
 import CodeSettings from '../Code/Settings';
 const mockWorkspaceStatusQueries = jest.fn();
 const mockMachineChoicesEnabled = jest.fn();
+const mockAllowAdditionalWorkspaces = jest.fn();
 const mockMachineChoiceLimit = jest.fn();
 jest.mock('~/data-provider', () => ({
   useCodeEnvironmentStatusQueries: () => mockWorkspaceStatusQueries(),
@@ -23,7 +24,15 @@ jest.mock('~/hooks', () => ({
         allowEnvironmentSelection: mockMachineChoicesEnabled(),
         maxEnvironmentChoices: mockMachineChoiceLimit(),
         environments: [
-          { id: 'byom', name: 'My machine', type: 'attached', default: true },
+          {
+            id: 'byom',
+            name: 'My machine',
+            type: 'attached',
+            default: true,
+            configSchema: {
+              workspaces: { allowAdditionalWorkspaces: mockAllowAdditionalWorkspaces() },
+            },
+          },
           { id: 'runtime', name: 'Runtime machine', type: 'attached' },
         ],
       },
@@ -33,6 +42,7 @@ jest.mock('~/hooks', () => ({
 
 beforeEach(() => {
   mockMachineChoicesEnabled.mockReturnValue(false);
+  mockAllowAdditionalWorkspaces.mockReturnValue(false);
   mockMachineChoiceLimit.mockReturnValue(32);
   mockWorkspaceStatusQueries.mockReturnValue([
     {
@@ -82,6 +92,9 @@ function IdentityForm({
       </button>
       <output data-testid="identity">{JSON.stringify(methods.watch('git_identity'))}</output>
       <output data-testid="workspace-default">{methods.watch('code_workspace_id')}</output>
+      <output data-testid="workspace-allowlist">
+        {JSON.stringify(methods.watch('code_additional_workspace_ids'))}
+      </output>
       <output data-testid="machine-default">{methods.watch('code_environment_id')}</output>
       <output data-testid="machine-allowlist">
         {JSON.stringify(methods.watch('code_environment_ids'))}
@@ -289,4 +302,21 @@ test('preserves a complete identity when switching away from the attached enviro
   fireEvent.click(screen.getByText('Use managed'));
   expect(screen.getByTestId('identity')).toHaveTextContent('Coding Agent');
   expect(screen.getByTestId('identity')).toHaveTextContent('agent@example.com');
+});
+
+test('lets the builder add another default workspace on the selected machine', () => {
+  mockAllowAdditionalWorkspaces.mockReturnValue(true);
+  mockWorkspaceStatusQueries()[0].data.workspaces.push({
+    id: 'project-b',
+    name: 'Project B',
+  });
+  render(<IdentityForm savedWorkspace="project-a" />);
+  expect(screen.queryByRole('checkbox', { name: 'Project A' })).not.toBeInTheDocument();
+  const additional = screen.getByRole('checkbox', { name: 'Project B' });
+  fireEvent.click(additional);
+  expect(additional).toBeChecked();
+  expect(screen.getByTestId('workspace-allowlist')).toHaveTextContent('["project-b"]');
+  expect(screen.getByTestId('workspace-default')).toHaveTextContent('project-a');
+  fireEvent.click(additional);
+  expect(screen.getByTestId('workspace-allowlist')).toHaveTextContent('[]');
 });

@@ -5,6 +5,7 @@ import {
   assertConversationImportWriteSize,
   executeConversationImportWrites,
   isConversationImportError,
+  stripCopiedConversationFields,
 } from './import';
 
 describe('conversation import writes', () => {
@@ -168,5 +169,31 @@ describe('conversation import writes', () => {
     expect(deleteMessages).not.toHaveBeenCalled();
     expect(deleteConversations).not.toHaveBeenCalled();
     expect(onTagCountError).toHaveBeenCalledWith(tagError);
+  });
+
+  it('strips source-only identity, pin, lineage, and unread fields from copied conversations', () => {
+    const stripped = stripCopiedConversationFields({
+      _id: 'mongo-id',
+      conversationId: 'new-convo',
+      title: 'Pinned Chat',
+      model: 'gpt-4o',
+      isArchived: true,
+      tags: ['work'],
+      pinned: true,
+      subagentThread: { parentConversationId: 'parent-1' },
+      lastResponseAt: new Date('2026-08-16T10:00:00.000Z'),
+      lastResponseMessageId: 'msg-1',
+      lastResponseIsManual: true,
+      isMarkedUnread: true,
+      lastSeenAt: new Date('2026-08-16T10:01:00.000Z'),
+    });
+
+    expect(stripped).toEqual({
+      conversationId: 'new-convo',
+      title: 'Pinned Chat',
+      model: 'gpt-4o',
+      isArchived: true,
+      tags: ['work'],
+    });
   });
 });

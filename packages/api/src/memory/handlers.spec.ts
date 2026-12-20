@@ -162,4 +162,41 @@ describe('createMemoryManagementHandlers', () => {
     expect(response.status).toHaveBeenCalledWith(200);
     expect(response.json).toHaveBeenCalledWith({ deleted: true });
   });
+
+  it('accepts a replacement key containing digits and rejects invalid characters', async () => {
+    const validResponse = createResponse();
+    const validRequest = createRequest({
+      params: { id: storedId.toString() },
+      query: {},
+      body: { key: 'pull_request_feature_final_status_v2', value: 'safe replacement' },
+      user: { id: userId.toString() },
+    });
+
+    await handlers.updateById(validRequest, validResponse);
+
+    expect(setMemoryById).toHaveBeenCalledWith(
+      expect.objectContaining({
+        key: 'pull_request_feature_final_status_v2',
+        value: 'safe replacement',
+      }),
+    );
+    expect(validResponse.status).toHaveBeenCalledWith(200);
+
+    jest.clearAllMocks();
+    const invalidResponse = createResponse();
+    const invalidRequest = createRequest({
+      params: { id: storedId.toString() },
+      query: {},
+      body: { key: 'Invalid-Key!', value: 'safe replacement' },
+      user: { id: userId.toString() },
+    });
+
+    await handlers.updateById(invalidRequest, invalidResponse);
+
+    expect(setMemoryById).not.toHaveBeenCalled();
+    expect(invalidResponse.status).toHaveBeenCalledWith(400);
+    expect(invalidResponse.json).toHaveBeenCalledWith({
+      error: 'Key must only contain lowercase letters, numbers, and underscores.',
+    });
+  });
 });

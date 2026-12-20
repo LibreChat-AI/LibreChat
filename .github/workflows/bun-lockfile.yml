@@ -1,0 +1,34 @@
+name: Bun Lockfile
+
+on:
+  pull_request:
+    paths: &install-inputs
+      - '**/package.json'
+      - 'bun.lock'
+      - '.bun-version'
+      - '.npmrc'
+      - 'bunfig.toml'
+      - '.github/workflows/bun-lockfile.yml'
+  push:
+    branches: [dev]
+    paths: *install-inputs
+  merge_group:
+
+permissions:
+  contents: read
+
+concurrency:
+  # A newer push to the pull request cancels this run; every other event gets a group per commit.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
+
+jobs:
+  frozen-install:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v5
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version-file: .bun-version
+      - run: bun install --frozen-lockfile

@@ -1,6 +1,8 @@
+import { z } from 'zod';
 import { createHash } from 'node:crypto';
 import {
   channelGatewayWirePolicySchema,
+  channelPreviewConfigSchema,
   channelStorageConfigSchema,
 } from 'librechat-data-provider';
 import type {
@@ -12,8 +14,14 @@ import type {
   ChannelLinkTicket,
   ChannelIdentityResult,
   ChannelArtifact,
+  ChannelInboundFileSkipReason,
+  ChannelIngestedFileView,
+  ChannelSkippedFile,
   ResponseReviewDecision,
   ResponseReviewDecisionReceipt,
+  SlackAssistantThreadEvent,
+  SlackAssistantThreadResult,
+  SlackHomeSnapshot,
 } from 'librechat-data-provider';
 import type {
   ChannelBundle,
@@ -26,6 +34,76 @@ import type {
 } from './types';
 import type { GatewayConfig } from './config';
 import { ServiceClient, ServiceError, boundedBody } from './transport';
+
+const codePointBounded = (maxPoints: number) =>
+  z
+    .string()
+    .min(1)
+    .max(maxPoints * 2)
+    .refine((value) => [...value].length <= maxPoints);
+
+const suggestedPromptsSchema = z
+  .array(
+    z.object({
+      title: codePointBounded(200),
+      message: codePointBounded(2000),
+    }),
+  )
+  .max(4);
+
+const assistantThreadResultSchema = z.object({
+  authorized: z.boolean(),
+  agentName: z.string().max(256).optional(),
+  suggestedPrompts: suggestedPromptsSchema.optional(),
+});
+
+export const slackHomeAgentSchema = z.object({
+  channelId: z.string().min(1).max(256),
+  agentId: z.string().min(1).max(256),
+  name: z.string().min(1).max(256),
+  description: z.string().max(512).optional(),
+  linked: z.boolean(),
+  selected: z.boolean(),
+  isDefault: z.boolean().optional(),
+});
+
+export const slackHomeSnapshotSchema = z.object({
+  linked: z.boolean(),
+  accountLabel: z.string().max(256).optional(),
+  botToken: z.string().startsWith('xoxb-').min(6).max(512).optional(),
+  nativeSessions: z.boolean(),
+  activeChannelId: z.string().min(1).max(256).optional(),
+  agents: z.array(slackHomeAgentSchema).max(100),
+  recentThreads: z
+    .array(
+      z.object({
+        runId: z.string().min(1).max(256),
+        channelId: z.string().min(1).max(256),
+        agentName: z.string().min(1).max(256),
+        externalChannelId: z.string().min(1).max(256),
+        externalThreadKey: z.string().min(1).max(512),
+        state: z.string().min(1).max(64),
+        updatedAt: z.number(),
+        url: z.string().max(2048).optional(),
+      }),
+    )
+    .max(20),
+  suggestedPrompts: suggestedPromptsSchema.optional(),
+});
+
+export const slackAgentSwitchResultSchema = z.discriminatedUnion('ok', [
+  z.object({
+    ok: z.literal(true),
+    selected: slackHomeAgentSchema.nullable(),
+    cleared: z.boolean().optional(),
+    agents: z.array(slackHomeAgentSchema).max(100),
+  }),
+  z.object({
+    ok: z.literal(false),
+    error: z.enum(['unlinked', 'not_found', 'ambiguous', 'unauthorized', 'single_agent']),
+    agents: z.array(slackHomeAgentSchema).max(100).optional(),
+  }),
+]);
 
 const validId = (value: unknown): value is string =>
   typeof value === 'string' && /^[\w:.-]{1,256}$/.test(value);
@@ -45,6 +123,10 @@ function validFence(
       (expected.epoch === undefined || value.epoch === expected.epoch),
   );
 }
+
+export type InboundFileStageResult =
+  | { status: 'ingested'; file: ChannelIngestedFileView; run: ChannelRunView }
+  | { status: 'skipped'; skipped: ChannelSkippedFile; run: ChannelRunView };
 
 export class ChannelClient extends ServiceClient {
   readonly root: string;
@@ -86,7 +168,27 @@ export class ChannelClient extends ServiceClient {
       })
       .safeParse(value.delivery);
     if (!delivery.success) throw new Error('Invalid channel delivery policy');
-    return { ...value, gateway: policy.data, delivery: delivery.data };
+    // Unknown or unreadable preview settings mean no preview, never an unusable channel.
+    const preview = z.object(channelPreviewConfigSchema.shape).safeParse(value.delivery?.preview);
+    const telemetryFooter = value.delivery?.telemetryFooter === true;
+    return {
+      ...value,
+      gateway: policy.data,
+      delivery: {
+        ...delivery.data,
+        ...(preview.success ? { preview: preview.data } : {}),
+        ...(telemetryFooter ? { telemetryFooter: true } : {}),
+      },
+    };
+  }
+  /** Tells LibreChat once that this gateway finished starting, for the connection's admin page. */
+  async started(signal?: AbortSignal): Promise<void> {
+    await this.request(
+      `/api/channels/service/slack/${encodeURIComponent(this.config.CHANNEL_TENANT_ID)}/${encodeURIComponent(this.config.CHANNEL_ID)}/started`,
+      {},
+      signal,
+      true,
+    );
   }
   async runs<T>(suffix: string, body: object, signal?: AbortSignal, empty?: T): Promise<T> {
     return this.request<T>(this.root + '/runs' + suffix, body, signal, empty);
@@ -117,11 +219,31 @@ export class ChannelClient extends ServiceClient {
       !run.admission.externalThreadKey.startsWith(run.admission.externalChannelId + ':') ||
       !validId(run.admission.actor?.teamId) ||
       !validId(run.admission.actor?.appId) ||
-      !validId(run.admission.actor?.externalUserId)
+      !validId(run.admission.actor?.externalUserId) ||
+      (run.previousExternalMessageKey !== undefined && !validId(run.previousExternalMessageKey)) ||
+      (run.previousDeliveredMessageKeys !== undefined &&
+        (!Array.isArray(run.previousDeliveredMessageKeys) ||
+          run.previousDeliveredMessageKeys.length > 20 ||
+          !run.previousDeliveredMessageKeys.every((key) => validId(key)))) ||
+      (run.inboundFiles !== undefined &&
+        (!Array.isArray(run.inboundFiles?.ingested) || !Array.isArray(run.inboundFiles?.skipped)))
     )
       throw new Error('Channel run identity changed');
   }
   private assertGrant(grant: ResponseGrant): void {
+    const input = grant?.request?.input;
+    const validInput =
+      typeof input === 'string' ||
+      (Array.isArray(input) &&
+        input.length > 0 &&
+        input.every(
+          (item) =>
+            item &&
+            typeof item === 'object' &&
+            item.role === 'user' &&
+            Array.isArray(item.content) &&
+            item.content.length > 0,
+        ));
     if (
       !grant ||
       typeof grant !== 'object' ||
@@ -134,7 +256,7 @@ export class ChannelClient extends ServiceClient {
       /[\r\n]/.test(grant.requestKey) ||
       typeof grant.request?.model !== 'string' ||
       !grant.request.model ||
-      typeof grant.request.input !== 'string' ||
+      !validInput ||
       grant.request.background !== true ||
       grant.request.store !== true
     )
@@ -189,10 +311,57 @@ export class ChannelClient extends ServiceClient {
   yield(fence: ChannelRunFence, signal?: AbortSignal): Promise<null> {
     return this.runs(`/${encodeURIComponent(fence.runId)}/yield`, { fence }, signal, null);
   }
-  async prepare(fence: ChannelRunFence, signal?: AbortSignal): Promise<ResponsePreparation> {
+  async uploadInboundFile(
+    fence: ChannelRunFence,
+    externalFileId: string,
+    bytes: Uint8Array,
+    signal?: AbortSignal,
+  ): Promise<InboundFileStageResult> {
+    const response = await this.rawBinary(
+      `${this.root}/runs/${encodeURIComponent(fence.runId)}/files`,
+      bytes,
+      {
+        'X-Channel-Fence-Owner': fence.owner,
+        'X-Channel-Fence-Epoch': String(fence.epoch),
+        'X-Channel-External-File-Id': externalFileId,
+      },
+      signal,
+    );
+    const result = await this.decode<InboundFileStageResult>(response);
+    if (!result || typeof result !== 'object' || !('run' in result)) {
+      throw new Error('Invalid inbound file upload response');
+    }
+    this.assertRun(result.run, fence.runId);
+    return result;
+  }
+  async skipInboundFile(
+    fence: ChannelRunFence,
+    externalFileId: string,
+    reason: ChannelInboundFileSkipReason,
+    signal?: AbortSignal,
+  ): Promise<InboundFileStageResult> {
+    const result = await this.runs<InboundFileStageResult>(
+      `/${encodeURIComponent(fence.runId)}/files/skip`,
+      { fence, externalFileId, reason },
+      signal,
+    );
+    if (!result || typeof result !== 'object' || !('run' in result)) {
+      throw new Error('Invalid inbound file skip response');
+    }
+    this.assertRun(result.run, fence.runId);
+    return result;
+  }
+  async prepare(
+    fence: ChannelRunFence,
+    signal?: AbortSignal,
+    options?: { threadContext?: string },
+  ): Promise<ResponsePreparation> {
     const result = await this.runs<ResponsePreparation>(
       `/${encodeURIComponent(fence.runId)}/response/prepare`,
-      { fence },
+      {
+        fence,
+        ...(options?.threadContext ? { threadContext: options.threadContext } : {}),
+      },
       signal,
     );
     if (!result || typeof result !== 'object') throw new Error('Invalid Response preparation');
@@ -250,6 +419,19 @@ export class ChannelClient extends ServiceClient {
       signal,
     );
   }
+  retry(
+    runId: string,
+    actor: ChannelRunActor,
+    revision: string,
+    externalChannelId: string,
+    signal?: AbortSignal,
+  ): Promise<{ runId: string; duplicate: boolean }> {
+    return this.runs(
+      `/${encodeURIComponent(runId)}/retry`,
+      { actor, revision, externalChannelId },
+      signal,
+    );
+  }
   stop(
     actor: ChannelRunActor,
     externalThreadKey: string,
@@ -261,6 +443,19 @@ export class ChannelClient extends ServiceClient {
       '/stop-thread',
       { actor, externalThreadKey, externalChannelId, eventAt },
       signal,
+    );
+  }
+  async assistantThread(
+    event: SlackAssistantThreadEvent,
+    signal?: AbortSignal,
+  ): Promise<SlackAssistantThreadResult> {
+    return assistantThreadResultSchema.parse(
+      await this.request<unknown>(`${this.root}/assistant/thread`, event, signal),
+    );
+  }
+  async home(actor: ChannelRunActor, signal?: AbortSignal): Promise<SlackHomeSnapshot> {
+    return slackHomeSnapshotSchema.parse(
+      await this.request<unknown>(`${this.root}/home`, { actor }, signal),
     );
   }
   identity<T extends ChannelLinkView | ChannelLinkTicket | null>(

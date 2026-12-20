@@ -1,0 +1,57 @@
+# Action icon motion
+
+The sidebar rail, search field, drawer navigation and account and Help menus share the
+application's IconMotion controller. Mark each navigation surface and portaled menu with
+`data-icon-motion-scope`. Other uses of SectionIcons stay static outside these scopes.
+Sidebar gestures hold their final pose until pointer exit, then reverse from the current
+playhead. Selection changes and keyboard focus do not start a gesture.
+
+The controller's recipe registry is an explicit list of
+moving SVG parts whose selectors refer to the installed Lucide 0.528 artwork; check them when
+updating Lucide. Unknown graphics get no fallback animation. State feedback such as Copy to Check
+is not hover motion: `MorphIcon` morphs it on every surface, and reduced motion swaps it instantly.
+
+## Motion language
+
+- Stable silhouette, small internal movement, no loops or elastic bounce.
+- One gesture per entry: 420 ms for a simple movement, 480-1100 ms for navigation.
+  Each movement eases in and out independently; the overall timeline stays linear.
+- Outbound movement reverses the current playhead at the same speed. Completed
+  gestures that already returned to rest are removed immediately.
+  Recipes declare `endsAtRest` for equivalent poses such as a complete turn.
+- Fine-pointer hover only (`(hover: hover) and (pointer: fine)` with non-touch pointer).
+  Keyboard focus (`Tab` / `:focus-visible`), keyboard activation (`Enter` / `Space`), and touch
+  interactions stay immediate and static so focus feedback and taps remain responsive apart from
+  hover. Pointer press during an active fine-pointer hover preserves the gesture's speed.
+- Transform origins use SVG view-box coordinates applied statically on the target element (and
+  restored on cleanup) rather than animated per frame. Recipes animate only `transform` and
+  `opacity`. No custom frame loop, timer, React hover state or per-icon hooks; icons stay static
+  if WAAPI is unavailable or rejects a keyframe property.
+- Reduced motion suppresses motion and cancels any active effect immediately.
+- Disable, detach, change glyph, hide the document, or blur the window: cancel
+  affected effects. Each active control observes only its own subtree and non-subtree ancestor chain
+  (never `document.documentElement` with `subtree: true`), and disconnects immediately on disposal
+  or once a `returnsToRest` gesture completes.
+
+Message actions, composer controls, tool pickers, header overflow menus, dialogs and other
+surfaces have no animation scope. Account and Help menus use 950-1100 ms gestures: an opening archive lid, separating
+file sheets, typing keys, a turning gear and buoy spokes, a balancing scale, and a
+reaffirming check. The logout arrow extends from its fixed tail. Icon frames and
+disclosure chevrons stay still; the scale pans follow the beam while staying upright.
+
+## Reference and limits
+
+Discord's first-party engineering discussion documents the cost of hidden
+animations and direct interaction feedback:
+https://discord.com/blog/how-discord-achieves-native-ios-performance-with-react-native
+
+That article does not publish icon timelines. Our choreography and timings are
+original; they are not claimed to reproduce measured Discord icon animations.
+
+## Verification
+
+Controller tests cover delegation, fine-pointer hover vs touch and keyboard modality, scoped
+observer isolation and cleanup, static transform-origin restoration, interruption, nested controls,
+reduced motion, disabled/detached controls, state swaps, portals, WAAPI fallback and cleanup.
+Check native animation playback in the running application as well: jsdom tests
+cannot prove browser interpolation or subjective motion quality.

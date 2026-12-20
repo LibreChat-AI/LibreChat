@@ -1,4 +1,5 @@
 const express = require('express');
+const { adminSamlRelay } = require('~/strategies/samlStrategy');
 const passport = require('passport');
 const crypto = require('node:crypto');
 const openIdClient = require('openid-client');
@@ -24,6 +25,7 @@ const {
   preAuthTenantMiddleware,
   applyAdminRefresh,
   applyGoogleAdminRefresh,
+  applyGoogleOfflineAuth,
   AdminRefreshError,
   buildOpenIDRefreshParams,
   isEmailDomainAllowed,
@@ -299,8 +301,9 @@ router.get(
   preAuthTenantMiddleware,
   requirePreAuthTenantContext,
   requireAdminStrategy('samlAdmin', 'SAML'),
+  adminSamlRelay.start,
   async (req, res, next) => {
-    const state = generateState();
+    const state = req.oauthState;
     const cache = getLogStores(CacheKeys.ADMIN_OAUTH_EXCHANGE);
     const stored = await storeAndStripChallenge(cache, req, state, 'saml');
     if (!stored) {
@@ -322,11 +325,10 @@ router.post(
   createPreAuthTenantGuard({
     failureRedirect: `${getAdminPanelUrl()}/auth/saml/callback?error=${TENANT_CONTEXT_REQUIRED}&error_description=Tenant+context+required+in+strict+isolation+mode`,
   }),
-  (req, res, next) => {
-    req.oauthState = typeof req.body.RelayState === 'string' ? req.body.RelayState : undefined;
-    next();
-  },
   requireAdminStrategy('samlAdmin', 'SAML'),
+  adminSamlRelay.verify(
+    `${getAdminPanelUrl()}/auth/saml/callback?error=auth_failed&error_description=Authentication+failed`,
+  ),
   passport.authenticate('samlAdmin', {
     failureRedirect: `${getAdminPanelUrl()}/auth/saml/callback?error=auth_failed&error_description=Authentication+failed`,
     failureMessage: true,
@@ -359,13 +361,14 @@ router.get(
       );
     }
 
-    return passport.authenticate('googleAdmin', {
-      scope: ['openid', 'profile', 'email'],
-      session: false,
-      state,
-      accessType: 'offline',
-      prompt: 'consent',
-    })(req, res, next);
+    return passport.authenticate(
+      'googleAdmin',
+      applyGoogleOfflineAuth({
+        scope: ['openid', 'profile', 'email'],
+        session: false,
+        state,
+      }),
+    )(req, res, next);
   },
 );
 

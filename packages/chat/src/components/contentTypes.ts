@@ -6,11 +6,12 @@ import type {
   TAttachment,
 } from 'librechat-data-provider';
 import type { Dispatch, ReactNode, SetStateAction } from 'react';
+import type { ParallelColumnHeaderProps, UseColumnBranch } from './ColumnHeader';
 import type { ToolCallGroupExpansionState } from './parts/ToolCallGroup';
 import type { WorkspaceChangeAttachment } from '../core/attachments';
+import type { ResourceSlotProps } from '../react/parts/resources';
 import type { ToolCallStepOwners } from '../core/parts/owners';
 import type { MCPAppResourceOccurrence } from '../core/apps';
-import type { ParallelColumnHeaderProps } from './Parallel';
 import type { PartRenderers } from './partTypes';
 
 /** What the content renderer hands a host's editor for a message in edit mode. */
@@ -45,6 +46,12 @@ export type ContentPartsSlots = {
    * `ordinal` numbers the message's Apps from 1. Without it an App is left to `renderAppViews`.
    */
   renderApp?: (resource: MCPAppResourceOccurrence, ordinal: number) => ReactNode;
+  /**
+   * Draws one UI resource where a reply's text names it, `\ui{id}`; `null` draws nothing. Several
+   * ids in one marker become a carousel of those drawn. It is called while rendering and is not a
+   * component: return an element for anything that holds state. Without it markers stay text.
+   */
+  renderResource?: (props: ResourceSlotProps) => ReactNode;
   /** A hook: whether the reader may run MCP Apps at all. Absent, `renderApp` alone decides. */
   useAppsEnabled?: () => boolean;
   /**
@@ -56,8 +63,17 @@ export type ContentPartsSlots = {
   renderEdit?: (props: ContentEditProps) => ReactNode;
   /** Draws the sources of a web search above a reply that splits into columns. */
   renderSources?: (props: { messageId: string; conversationId?: string }) => ReactNode;
-  /** Draws the header of one column where agents ran side by side. */
+  /**
+   * Draws the header of one column where agents ran side by side, in place of the package's
+   * (`ColumnHeader`: the agent's icon and name, and the time of the message).
+   */
   renderColumnHeader?: (props: ParallelColumnHeaderProps) => ReactNode;
+  /**
+   * A hook that starts a conversation branched from one agent's column, and calls the outcome it
+   * is given once the branch settles. The package's column header calls it on every render and
+   * draws its branch button from it; without it that header has no button.
+   */
+  useColumnBranch?: UseColumnBranch;
   /**
    * A hook that asks the server, in batches, which subagent transcripts hold the given files:
    * one a background task delivers after the message loaded names a child call the loaded

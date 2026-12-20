@@ -329,9 +329,27 @@ function withBaseOutputProtection(config: AppConfig, base: AppConfig): AppConfig
   return { ...config, config: yaml };
 }
 
+/** Keep tenant-specific sync sources outside other tenants' YAML views and env policies. */
+function scopeSkillSources(config: AppConfig, tenantId?: string): AppConfig {
+  const yaml = config.config;
+  const github = yaml?.skillSync?.github;
+  const sources = github?.sources;
+  if (!sources?.some((source) => source.tenantId && source.tenantId !== tenantId)) {
+    return config;
+  }
+  const scoped = sources.filter((source) => !source.tenantId || source.tenantId === tenantId);
+  return {
+    ...config,
+    config: {
+      ...yaml,
+      skillSync: { ...yaml.skillSync, github: { ...github, sources: scoped } },
+    },
+  };
+}
+
 /** Re-derive only spec-dependent controls before principal overrides are applied. */
 function scopeBaseConfig(config: AppConfig, tenantId?: string): AppConfig {
-  const scoped = scopeCustomEndpoints(config, tenantId);
+  const scoped = scopeCustomEndpoints(scopeSkillSources(config, tenantId), tenantId);
   if (scoped.modelSpecs === config.modelSpecs) {
     return scoped;
   }
@@ -496,6 +514,11 @@ interface CacheStore {
 }
 
 export interface AppConfigServiceDeps {
+  updateUsageCoverage?: (
+    tenantId: string | undefined,
+    at: Date,
+    retentionDays: number | null,
+  ) => Promise<void>;
   /** Load the base AppConfig from YAML + AppService processing. */
   loadBaseConfig: (mode?: CustomConfigLoadMode) => Promise<AppConfig | undefined>;
   /** Synchronous process-wide effects, after tools and the current base config publish. */
@@ -505,7 +528,7 @@ export interface AppConfigServiceDeps {
   /** Get a cache store by key. */
   getCache: (key: string) => CacheStore;
   /** The CacheKeys constants from librechat-data-provider. */
-  cacheKeys: { APP_CONFIG: string };
+  cacheKeys: { APP_CONFIG: string; AGENT_AUTHOR_ORDER?: string };
   /** Fetch applicable DB config overrides for a set of principals. */
   getApplicableConfigs: (principals?: AppConfigPrincipal[]) => Promise<ConfigOverrideLayer[]>;
   /** Resolve full principal list (user + role + groups) from userId/role. */
@@ -530,8 +553,7 @@ export interface AppConfigServiceDeps {
    */
   overrideEnvAllowlist?: string;
   /**
-   * Whether config overrides of Azure `groups`, Vertex AI (`endpoints.anthropic.vertex`) and the
-   * Azure Assistants switch derive the served endpoints again (`CONFIG_REDERIVE_ENDPOINTS=true`).
+   * Whether config overrides of Azure `groups`, Vertex AI (`endpoints.anthropic.vertex`) derive the served endpoints again (`CONFIG_REDERIVE_ENDPOINTS=true`).
    * Off, those overrides stay inert, as before.
    */
   rederiveEndpoints?: boolean;
@@ -605,6 +627,16 @@ export function getAppConfigOptionsFromUser(
     idOnTheSource: userId && hasSourceIdentity ? (user.idOnTheSource ?? null) : undefined,
     tenantId: tenantId ?? user?.tenantId ?? getTenantId(),
   };
+}
+
+/**
+ * A fully loaded user whose external id is settled: `null` says it has none, where an absent field
+ * makes every group lookup read the user again. Returns a copy, because loaded users are cached.
+ */
+export function withSourceIdentity<T extends { idOnTheSource?: string | null }>(
+  user: T | null,
+): T | null {
+  return user && { ...user, idOnTheSource: user.idOnTheSource ?? null };
 }
 
 /**
@@ -720,7 +752,7 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
   reloadBaseConfig: () => Promise<ConfigLoadResult>;
   /** The TTL in ms this service caches per-principal merged configs for. */
   overrideCacheTtl: number;
-  /** Whether this service derives Azure groups, Vertex AI and Azure Assistants again. */
+  /** Whether this service derives Azure groups and Vertex AI again. */
   rederiveEndpoints: boolean;
 } {
   const {
@@ -807,6 +839,23 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
    */
   let globalOverrideGeneration = 0;
   const tenantOverrideGenerations = new Map<string, number>();
+  // Serialize configuration transitions per tenant, away from the response path.
+  // Disabling collection invalidates the previous interval even after a restart.
+  const observed = new Map<string | undefined, { days: number | null; pending: Promise<void> }>();
+  function observeUsage(tenantId: string | undefined, days: number | null) {
+    const update = deps.updateUsageCoverage;
+    const previous = observed.get(tenantId);
+    if (!update || previous?.days === days) return;
+    const at = new Date();
+    const pending = (previous?.pending ?? Promise.resolve())
+      .then(() => new Promise<void>((resolve) => setImmediate(resolve)))
+      .then(() => update(tenantId, at, days))
+      .catch(() => {
+        if (observed.get(tenantId)?.pending === pending) observed.delete(tenantId);
+        logger.warn('[usage] Could not update collection coverage');
+      });
+    observed.set(tenantId, { days, pending });
+  }
 
   function getOverrideGeneration(tenantId: string | undefined): string {
     const tenant = tenantId ? (tenantOverrideGenerations.get(tenantId) ?? 0) : 0;
@@ -910,6 +959,11 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
       return baseConfig;
     }
     cache.opts?.store?.configure?.(baseConfig.config?.configCache);
+    if (cacheKeys.AGENT_AUTHOR_ORDER != null) {
+      getCache(cacheKeys.AGENT_AUTHOR_ORDER).opts?.store?.configure?.(
+        baseConfig.config?.authorOrderCache,
+      );
+    }
     if ((await cache.set(BASE_CONFIG_KEY, baseConfig)) === false) {
       throw new Error('Base cache refused configuration publication.');
     }
@@ -1134,6 +1188,7 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
     let hasOverrides = false;
     try {
       const configs = await getApplicableConfigs(principals);
+      let settings = scopedBaseConfig.interfaceConfig;
       if (configs.length > 0) {
         hasOverrides = true;
         const { appConfig: layered, raw } = mergeOverrideLayersWithSource(
@@ -1141,6 +1196,9 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
           configs,
           {
             envPolicy: getEnvPolicy(baseConfig, scopedBaseConfig, effectiveTenantId),
+            onBaseInterface(value) {
+              settings = value;
+            },
             onRebinding: warnRebinding,
             rederiveEndpoints,
           },
@@ -1162,6 +1220,14 @@ export function createAppConfigService(deps: AppConfigServiceDeps): {
           scopedMerge,
           raw.interface,
           getChangedSpecFields(scopedBaseConfig, scopedMerge, raw.interface),
+        );
+      }
+      // Cached merges include role, group and user choices. Only the deployment
+      // profile and YAML can change the tenant-wide collection interval.
+      if (deps.updateUsageCoverage && generation === getOverrideGeneration(cacheTenantId)) {
+        observeUsage(
+          effectiveTenantId,
+          settings?.usageStats === true ? (settings.usageStatsRetentionDays ?? 90) : null,
         );
       }
     } catch (error) {

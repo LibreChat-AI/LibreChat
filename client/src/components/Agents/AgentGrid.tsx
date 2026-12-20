@@ -1,14 +1,16 @@
 import React, { useMemo, useEffect, useCallback, useLayoutEffect, useRef, useState } from 'react';
-import { Spinner } from '@librechat/client';
 import { PermissionBits } from 'librechat-data-provider';
+import { EmptyState, SectionIcons, Spinner } from '@librechat/client';
 import type t from 'librechat-data-provider';
 import type { ApiError } from './ErrorDisplay';
 import { useMarketplaceAgentsInfiniteQuery } from '~/data-provider/Agents';
 import { useAgentCategories, useLocalize, TranslationKeys } from '~/hooks';
 import VirtualizedAgentGrid from './VirtualizedAgentGrid';
 import { DEFAULT_SORT_OPTION } from './SortDropdown';
+import { NoMatches } from '~/components/ui';
 import GridSkeleton from './GridSkeleton';
 import ErrorDisplay from './ErrorDisplay';
+import { cn } from '~/utils';
 
 interface AgentGridProps {
   category: string;
@@ -19,6 +21,12 @@ interface AgentGridProps {
   sort?: t.AgentSortOption;
   /** When 1, restrict the list to agents authored by the current user. */
   mine?: 0 | 1;
+  /** Clears the search, offered when it is what left the grid empty. */
+  onClearSearch?: () => void;
+  /** Inside a page that has other content, so an empty grid does not claim the viewport. */
+  compact?: boolean;
+  /** Shares a scroller with other content, so the grid never moves it on its own. */
+  embedded?: boolean;
 }
 
 /**
@@ -31,6 +39,9 @@ const AgentGrid: React.FC<AgentGridProps> = ({
   scrollElementRef,
   sort,
   mine,
+  onClearSearch,
+  compact,
+  embedded,
 }) => {
   const localize = useLocalize();
 
@@ -164,10 +175,10 @@ const AgentGrid: React.FC<AgentGridProps> = ({
   const failure = heldFailure?.error ?? null;
   const isPendingResults = isPreviousData || (!hasData && (isLoading || isFetching || hasNextPage));
   useLayoutEffect(() => {
-    if (isPendingResults && scrollElementRef.current) {
+    if (!embedded && isPendingResults && scrollElementRef.current) {
       scrollElementRef.current.scrollTop = 0;
     }
-  }, [isPendingResults, scopeKey, scrollElementRef]);
+  }, [isPendingResults, scopeKey, scrollElementRef, embedded]);
   /**
    * Two removals take the reader's focus with them. A scope change remounts the grid and
    * the dialog it hosts — a debounced search or a restored history entry can commit while
@@ -245,10 +256,10 @@ const AgentGrid: React.FC<AgentGridProps> = ({
     const delta = recoveryInset - appliedInsetRef.current;
     appliedInsetRef.current = recoveryInset;
     frame.style.scrollPaddingTop = recoveryInset > 0 ? `${recoveryInset}px` : '';
-    if (delta !== 0 && frame.scrollTop > 0) {
+    if (!embedded && delta !== 0 && frame.scrollTop > 0) {
       frame.scrollTop = Math.max(0, frame.scrollTop + delta);
     }
-  }, [recoveryInset, scrollElementRef]);
+  }, [recoveryInset, scrollElementRef, embedded]);
 
   // An empty cursor page can occur when its selected agents change during the request.
   useEffect(() => {
@@ -360,7 +371,7 @@ const AgentGrid: React.FC<AgentGridProps> = ({
             itself. With rows already loaded the card is rendered before them so keyboard
             and reading order reach it immediately; without rows it is the whole of the
             page. */}
-        <div ref={recoveryCardRef} className="pointer-events-auto w-full max-w-xl pb-5">
+        <div ref={recoveryCardRef} className="pointer-events-auto w-full pb-5">
           <div className="rounded-theme-surface border-border-light bg-surface-card high-contrast:border-border-medium high-contrast:shadow-none border shadow-lg">
             {errorCard}
           </div>
@@ -375,13 +386,32 @@ const AgentGrid: React.FC<AgentGridProps> = ({
     );
   } else if (!hasData) {
     listPlaceholder = (
+      /* The same states the workspace sections show, centered in what is left of the page. */
       <div
-        className="text-text-secondary py-12 text-center"
+        className={cn(
+          'flex flex-col items-center justify-center',
+          compact ? 'py-8' : 'min-h-[calc(100dvh-14rem)]',
+        )}
         role="status"
         aria-live="polite"
-        aria-label={localize(emptyState.key, emptyState.values)}
+        aria-label={
+          searchQuery
+            ? localize('com_ui_no_results_found')
+            : localize(emptyState.key, emptyState.values)
+        }
       >
-        <h3 className="mb-2 text-lg font-medium">{localize(emptyState.key, emptyState.values)}</h3>
+        {searchQuery ? (
+          <NoMatches
+            icon={SectionIcons.agents}
+            message={localize('com_agents_search_no_results', { query: searchQuery })}
+            onClear={onClearSearch}
+          />
+        ) : (
+          <EmptyState
+            icon={SectionIcons.agents}
+            title={localize(emptyState.key, emptyState.values)}
+          />
+        )}
       </div>
     );
   }
@@ -422,6 +452,7 @@ const AgentGrid: React.FC<AgentGridProps> = ({
         onSelectAgent={onSelectAgent}
         placeholder={listPlaceholder}
         placeholderInset={recoveryInset}
+        embedded={embedded}
       />
 
       {isFetchingNextPage && (

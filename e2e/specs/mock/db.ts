@@ -243,3 +243,42 @@ export async function seedPasswordReset(userEmail: string): Promise<string> {
   });
   return token;
 }
+
+const TERMINAL_TRIGGER_DELIVERY_STATUSES = ['succeeded', 'dead', 'capability_dead'] as const;
+
+export interface DetachedSubagentSettlement {
+  childConversationIds: string[];
+  activeLeaseCount: number;
+  pendingDeliveryCount: number;
+}
+
+/**
+ * Inspects MongoDB for detached subagent child threads and wake-up trigger
+ * deliveries belonging to `parentConversationId`.
+ */
+export async function readDetachedSubagentSettlement(
+  parentConversationId: string,
+): Promise<DetachedSubagentSettlement> {
+  return withMongo(async (db) => {
+    const [children, pendingDeliveryCount] = await Promise.all([
+      db
+        .collection('conversations')
+        .find(
+          { 'subagentThread.parentConversationId': parentConversationId },
+          { projection: { conversationId: 1, subagentThreadLease: 1 } },
+        )
+        .toArray(),
+      db.collection('agenttriggerdeliveries').countDocuments({
+        'envelope.target.conversationId': parentConversationId,
+        status: { $nin: [...TERMINAL_TRIGGER_DELIVERY_STATUSES] },
+      }),
+    ]);
+
+    const childConversationIds = children
+      .map((child) => child.conversationId)
+      .filter((id): id is string => typeof id === 'string' && id.length > 0);
+    const activeLeaseCount = children.filter((child) => child.subagentThreadLease != null).length;
+
+    return { childConversationIds, activeLeaseCount, pendingDeliveryCount };
+  });
+}

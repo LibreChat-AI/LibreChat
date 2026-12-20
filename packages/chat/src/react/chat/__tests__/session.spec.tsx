@@ -14,7 +14,7 @@ import { ChatHostProvider } from '../host';
 
 const mockUseChatHelpers = jest.fn();
 const mockUseQueueDrain = jest.fn();
-const mockUseAdaptiveSSE = jest.fn();
+const mockUseResumableSSE = jest.fn();
 const mockUseResumeOnLoad = jest.fn();
 const mockRevealQueuedTurn = jest.fn();
 
@@ -28,9 +28,9 @@ jest.mock('../../steering/useQueuedTurnReveal', () => ({
   __esModule: true,
   default: () => mockRevealQueuedTurn,
 }));
-jest.mock('../../stream/adaptive', () => ({
+jest.mock('../../stream/resumable', () => ({
   __esModule: true,
-  default: (...args: unknown[]) => mockUseAdaptiveSSE(...args),
+  default: (...args: unknown[]) => mockUseResumableSSE(...args),
 }));
 jest.mock('../../stream/resume/load', () => ({
   useResumeOnLoad: (...args: unknown[]) => mockUseResumeOnLoad(...args),
@@ -125,7 +125,7 @@ describe('ChatSessionProvider', () => {
 
     expect(mockUseChatHelpers).toHaveBeenCalledWith(1, 'convo-1');
     expect(served).toBe(contract);
-    expect(mockUseAdaptiveSSE).toHaveBeenLastCalledWith(submission, contract, false, 1);
+    expect(mockUseResumableSSE).toHaveBeenLastCalledWith(submission, contract, false, 1);
     expect(mockUseResumeOnLoad).toHaveBeenLastCalledWith('convo-1', contract.getMessages, 1, true);
     expect(mockUseQueueDrain).toHaveBeenCalledWith(
       1,
@@ -152,7 +152,7 @@ describe('ChatSessionProvider', () => {
       return contract;
     });
     mockUseQueueDrain.mockImplementation(() => order.push('drain'));
-    mockUseAdaptiveSSE.mockImplementation(() => order.push('stream'));
+    mockUseResumableSSE.mockImplementation(() => order.push('stream'));
     const { host, useMessages } = createHost({
       messages,
       isLoading: false,

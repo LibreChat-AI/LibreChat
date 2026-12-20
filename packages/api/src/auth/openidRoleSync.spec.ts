@@ -1,5 +1,6 @@
 import { SystemRoles } from 'librechat-data-provider';
 import {
+  getOpenIdAdminRoleOutcome,
   getOpenIdRoleSyncOptions,
   getOpenIdRolesForOpenIdSync,
   getLibreChatRolesForOpenIdSync,
@@ -7,6 +8,38 @@ import {
   writeIdpRoleChange,
   recordIdpRoleChange,
 } from './openidRoleSync';
+
+describe('getOpenIdAdminRoleOutcome', () => {
+  it('preserves an existing ADMIN on a mismatched access-token audience', () => {
+    expect(
+      getOpenIdAdminRoleOutcome({
+        kind: 'access',
+        source: null,
+        roles: undefined,
+        adminRole: 'admin',
+      }),
+    ).toBeUndefined();
+  });
+
+  it('demotes an existing ADMIN only when its accepted token lacks the admin claim', () => {
+    expect(
+      getOpenIdAdminRoleOutcome({
+        kind: 'access',
+        source: {},
+        roles: ['other'],
+        adminRole: 'admin',
+      }),
+    ).toBe(false);
+    expect(
+      getOpenIdAdminRoleOutcome({
+        kind: 'access',
+        source: { roles: ['admin'] },
+        roles: ['admin'],
+        adminRole: 'admin',
+      }),
+    ).toBe(true);
+  });
+});
 
 describe('getOpenIdRoleSyncOptions', () => {
   it('defaults role sync and API role sync to disabled', () => {
@@ -94,6 +127,15 @@ describe('getOpenIdRoleSyncOptions', () => {
 });
 
 describe('getOpenIdRolesForOpenIdSync', () => {
+  const previous = process.env.OPENID_ROLE_TOKEN_AUDIENCE;
+  beforeAll(() => {
+    process.env.OPENID_ROLE_TOKEN_AUDIENCE = 'role-resource';
+  });
+  afterAll(() => {
+    if (previous === undefined) delete process.env.OPENID_ROLE_TOKEN_AUDIENCE;
+    else process.env.OPENID_ROLE_TOKEN_AUDIENCE = previous;
+  });
+
   const options = {
     enabled: true,
     apiEnabled: false,
@@ -142,8 +184,28 @@ describe('getOpenIdRolesForOpenIdSync', () => {
     ).resolves.toEqual(['group-a']);
   });
 
+  it('uses the verified API audience for access roles without accepting a different audience', async () => {
+    const input = {
+      options: { ...options, claimSource: 'access' as const },
+      audience: 'remote-agent-api',
+      decodeToken: () => ({}),
+    };
+    await expect(
+      getOpenIdRolesForOpenIdSync({
+        ...input,
+        accessClaims: { aud: 'remote-agent-api', roles: ['STANDARD-USER'] },
+      }),
+    ).resolves.toEqual(['STANDARD-USER']);
+    await expect(
+      getOpenIdRolesForOpenIdSync({
+        ...input,
+        accessClaims: { aud: 'other-resource', roles: ['STANDARD-USER'] },
+      }),
+    ).resolves.toBeUndefined();
+  });
+
   it('decodes only the configured access token source', async () => {
-    const decodeToken = jest.fn((token: string) => ({ token }));
+    const decodeToken = jest.fn((token: string) => ({ token, aud: 'role-resource' }));
 
     await expect(
       getOpenIdRolesForOpenIdSync({
@@ -161,6 +223,7 @@ describe('getOpenIdRolesForOpenIdSync', () => {
       getOpenIdRolesForOpenIdSync({
         options: { ...options, claimSource: 'access', claim: 'groups' },
         accessClaims: {
+          aud: 'role-resource',
           _claim_names: { groups: 'src1' },
           _claim_sources: { src1: { endpoint: 'https://graph' } },
         },
@@ -168,6 +231,36 @@ describe('getOpenIdRolesForOpenIdSync', () => {
         resolveGroupOverage: async () => ['group-a'],
       }),
     ).resolves.toEqual(['group-a']);
+  });
+
+  it('skips mismatched access roles before group overage or fallback selection', async () => {
+    const resolveGroupOverage = jest.fn(async () => ['ADMIN']);
+    await expect(
+      getOpenIdRolesForOpenIdSync({
+        options: { ...options, claimSource: 'access', claim: 'groups' },
+        accessClaims: { aud: 'other-resource', hasgroups: true, groups: ['ADMIN'] },
+        decodeToken: jest.fn(),
+        resolveGroupOverage,
+      }),
+    ).resolves.toBeUndefined();
+    expect(resolveGroupOverage).not.toHaveBeenCalled();
+  });
+
+  it('accepts matching access claims and rejects azp-only claims', async () => {
+    await expect(
+      getOpenIdRolesForOpenIdSync({
+        options: { ...options, claimSource: 'access' },
+        accessClaims: { aud: ['other', 'role-resource'], roles: ['STANDARD-USER'] },
+        decodeToken: jest.fn(),
+      }),
+    ).resolves.toEqual(['STANDARD-USER']);
+    await expect(
+      getOpenIdRolesForOpenIdSync({
+        options: { ...options, claimSource: 'access' },
+        accessClaims: { aud: 'other', azp: 'role-resource', roles: ['ADMIN'] },
+        decodeToken: jest.fn(),
+      }),
+    ).resolves.toBeUndefined();
   });
 
   it('uses claims for the id source when no id token is available', async () => {

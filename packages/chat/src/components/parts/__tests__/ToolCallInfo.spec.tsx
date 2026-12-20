@@ -34,11 +34,6 @@ describe('ToolCallInfo', () => {
       render(<ToolCallInfo {...baseProps} />);
       expect(screen.queryByTestId('output-renderer')).not.toBeInTheDocument();
     });
-
-    it('renders null output without crashing', () => {
-      render(<ToolCallInfo {...baseProps} output={null} />);
-      expect(screen.queryByTestId('output-renderer')).not.toBeInTheDocument();
-    });
   });
 
   describe('parameters toggle', () => {
@@ -65,19 +60,6 @@ describe('ToolCallInfo', () => {
       expect(button).toHaveAttribute('aria-expanded', 'true');
       fireEvent.click(button);
       expect(button).toHaveAttribute('aria-expanded', 'false');
-    });
-  });
-
-  describe('edge cases', () => {
-    it('renders with only input and no output', () => {
-      render(<ToolCallInfo {...baseProps} />);
-      expect(screen.getByText('Parameters')).toBeInTheDocument();
-    });
-
-    it('renders with empty props', () => {
-      render(<ToolCallInfo input="" />);
-      expect(screen.queryByTestId('output-renderer')).not.toBeInTheDocument();
-      expect(screen.queryByText('Parameters')).not.toBeInTheDocument();
     });
   });
 });

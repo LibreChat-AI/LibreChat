@@ -9,6 +9,7 @@ import type {
   ChannelArtifact,
   ChannelRunView,
   ChannelRunUsage,
+  ChannelRunFailureCode,
   ChannelRunSummary,
   ChannelDeliveryPart,
   ChannelDeliveryPlan,
@@ -17,10 +18,14 @@ import type {
 import type { Nodes, Root, Definition } from 'mdast';
 import {
   richSlackBlockSchema,
+  isBrokenPresentation,
   parsePresentation,
+  presentationFence,
   presentComponent,
   richBlockCount,
+  withoutOpenPresentation,
 } from './presentation';
+import { PREVIEW_MAX_CHARS } from './preview';
 
 export const rendererVersion = 'slack-structured-v1';
 export const presentationFormat = 'slack-blocks-v1';
@@ -103,6 +108,19 @@ const blockSchema = z.union([
       )
       .length(1),
   }),
+  z.strictObject({
+    type: z.literal('actions'),
+    elements: z
+      .array(
+        z.strictObject({
+          type: z.literal('button'),
+          text: text('plain_text', 75),
+          action_id: z.literal('channel_run_retry'),
+          value: boundedText(1024),
+        }),
+      )
+      .length(1),
+  }),
   richSlackBlockSchema,
 ]);
 const blocksSchema = z
@@ -125,6 +143,10 @@ export interface SlackMessage {
 /** Semantic text is construction state, never part of a durable or SDK message. */
 interface RenderedMessage extends SlackMessage {
   plain: string;
+  /** Stands in for a formatted view that could not be shown. */
+  degraded?: boolean;
+  /** A formatted view, shown as one only if its blocks are still part of the finished plan. */
+  view?: boolean;
 }
 
 /** Every presentation path uses the same block and serialized-payload boundary. */
@@ -232,6 +254,12 @@ function labelText(node: Nodes): string {
   return text;
 }
 
+/** Slack's mrkdwn has no lists, so a `-`, `*` or `+` marker would be shown as typed. */
+function bullet(marker: string, node: Nodes): string {
+  const nested = (node.position?.start.column ?? 1) > 1;
+  return marker.replace(/^[-*+](?=\s)/, nested ? '◦' : '•');
+}
+
 /** Parse once; the AST owns grammar and emitted links/code never reenter a formatter. */
 function inlineDocument(document: MarkdownDocument, initial: Nodes, wire = true): InlineDocument {
   const output: InlineDocument = { text: '', plain: '', spans: [], replacements: [] };
@@ -331,7 +359,10 @@ function inlineDocument(document: MarkdownDocument, initial: Nodes, wire = true)
       let cursor = style && children.length ? bounds(children[0])[0] : start;
       for (const child of children) {
         const [childStart, childEnd] = bounds(child);
-        if (cursor < childStart) tasks.push(literal(document.source.slice(cursor, childStart)));
+        if (cursor < childStart) {
+          const gap = document.source.slice(cursor, childStart);
+          tasks.push(literal(wire && node.type === 'listItem' ? bullet(gap, node) : gap));
+        }
         tasks.push({ node: child });
         cursor = childEnd;
       }
@@ -614,7 +645,11 @@ export function renderAgentAnswer(value: string): RenderedMessage[] {
 export function renderRichAnswer(value: string, native = false, notice = ''): RenderedMessage[] {
   const parsed = parsePresentation(value);
   const prose = native ? renderAgentAnswer : renderSlackDocument;
-  if (!parsed) return prose(value + notice);
+  if (!parsed) {
+    const messages = prose(value + notice);
+    messages[0].degraded = isBrokenPresentation(value);
+    return messages;
+  }
   const messages = parsed.text.trim() ? prose(parsed.text) : [];
   for (const component of parsed.presentation.blocks) {
     const rendered = presentComponent(component);
@@ -622,13 +657,15 @@ export function renderRichAnswer(value: string, native = false, notice = ''): Re
       text: escapeSlackText(rendered.plain),
       plain: rendered.plain,
       blocks: [rendered.block],
+      view: true,
     };
     // Oversized nested layouts, JSON escaping and multibyte text all share the durable boundary.
     // Keep every datum in the text renderer when a component cannot fit in one rich message.
     if (Buffer.byteLength(message.text) <= chunkLimit && presentationFor(message))
       messages.push(message);
     else
-      messages.push(...plainChunks(rendered.plain, chunkLimit).filter(Boolean).map(plainMessage));
+      for (const chunk of plainChunks(rendered.plain, chunkLimit).filter(Boolean))
+        messages.push({ ...plainMessage(chunk), degraded: true });
   }
   if (notice) messages.push(...prose(notice.trim()));
   return messages;
@@ -650,7 +687,7 @@ export function accountingPriceDescription(accounting?: ResponseAccounting): str
     validAmount(accounting.amount) &&
     validBasis(accounting.basis)
   ) {
-    return `$${accounting.amount} USD (${accounting.basis?.replaceAll('_', ' ')})`;
+    return `$${accounting.amount}`;
   }
   return 'Cost unavailable';
 }
@@ -743,6 +780,24 @@ export function safeSummarySessionURL(raw: string): boolean {
   }
 }
 
+export function safeConversationURL(raw: string): boolean {
+  if (raw.length > 2048 || /[<>|\s\p{Cc}\p{Cf}]/u.test(raw)) return false;
+  try {
+    const url = new URL(raw);
+    return (
+      !url.username &&
+      !url.password &&
+      !url.search &&
+      !url.hash &&
+      /\/c\/[^/?#]+$/.test(url.pathname) &&
+      (url.protocol === 'https:' ||
+        (url.protocol === 'http:' && ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname)))
+    );
+  } catch {
+    return false;
+  }
+}
+
 function shortRunId(id: string): string {
   return model.test(id) && !/[/:]/.test(id)
     ? id.slice(0, 8)
@@ -759,9 +814,9 @@ function threadDetails(run: ChannelRunView): string[] {
   let price = 'cost unavailable';
   if (validCoverage(cost.coverage, cost.coveredRuns, summary) && validBasis(cost.basis)) {
     if (cost.coverage === 'complete' && validAmount(cost.value)) {
-      price = `$${cost.value} USD (${cost.basis?.replaceAll('_', ' ')})`;
+      price = `$${cost.value}`;
     } else if (cost.coverage === 'partial' && validAmount(cost.knownValue)) {
-      price = `known $${cost.knownValue} USD (${cost.basis?.replaceAll('_', ' ')}; partial ${cost.coveredRuns}/${summary.expectedRuns} runs)`;
+      price = `at least $${cost.knownValue} (${cost.coveredRuns} of ${summary.expectedRuns} runs priced)`;
     }
   }
   parts.push(price);
@@ -780,7 +835,7 @@ function threadDetails(run: ChannelRunView): string[] {
     (elapsed.knownValue ?? -1) >= 0
   ) {
     parts.push(
-      `known ${((elapsed.knownValue ?? 0) / 1000).toFixed(1)}s processing (partial ${elapsed.coveredRuns}/${summary.expectedRuns})`,
+      `at least ${((elapsed.knownValue ?? 0) / 1000).toFixed(1)}s processing (${elapsed.coveredRuns} of ${summary.expectedRuns} runs timed)`,
     );
   } else {
     parts.push('time unavailable');
@@ -798,7 +853,7 @@ function threadDetails(run: ChannelRunView): string[] {
     validUsage(tokens.knownValue)
   ) {
     parts.push(
-      `known ${tokens.knownValue?.totalTokens} tokens (partial ${tokens.coveredRuns}/${summary.expectedRuns})`,
+      `at least ${tokens.knownValue?.totalTokens} tokens (${tokens.coveredRuns} of ${summary.expectedRuns} runs counted)`,
     );
   } else {
     parts.push('tokens unavailable');
@@ -848,6 +903,24 @@ function appendFooter(parts: RenderedMessage[], run: ChannelRunView): void {
   (last.blocks ??= []).push({ type: 'context', elements: [{ type: 'mrkdwn', text: line }] });
 }
 
+/** Its own block, not more text: the answer may have stopped inside a code block. */
+function appendStopped(parts: RenderedMessage[], notice: string): void {
+  const line = 'Stopped.' + notice;
+  let last = parts[parts.length - 1];
+  if (
+    !last?.blocks?.length ||
+    last.blocks.length >= 40 ||
+    Buffer.byteLength(last.text + line) + 2 > chunkLimit
+  ) {
+    last = { text: '', plain: '', blocks: [] };
+    parts.push(last);
+  }
+  const separator = last.text ? '\n\n' : '';
+  last.text += separator + line;
+  last.plain += separator + line;
+  (last.blocks ??= []).push({ type: 'section', text: { type: 'plain_text', text: line } });
+}
+
 function appendFeedback(parts: RenderedMessage[]): void {
   let last = parts[parts.length - 1];
   if (!last || (last.blocks?.length ?? 0) >= 40) {
@@ -890,10 +963,93 @@ export function validArtifact(artifact: ChannelArtifact): boolean {
   );
 }
 
+/** The API offers the answer itself as a file; only the rendered reply shows whether it is needed. */
+function isAnswerFile(artifact: ChannelArtifact): boolean {
+  return artifact.artifactId === `answer:${artifact.sha256}`;
+}
+
+function continueLabel(appTitle: string): string {
+  const title = appTitle.trim() || 'LibreChat';
+  return `Continue in ${title}`;
+}
+
+function continueBlock(url: string, appTitle: string): SlackBlock {
+  return {
+    type: 'context',
+    elements: [
+      {
+        type: 'mrkdwn',
+        text: `<${escapeSlackText(url)}|${escapeSlackText(continueLabel(appTitle))}>`,
+      },
+    ],
+  };
+}
+
+function appendContinueLink(parts: RenderedMessage[], url: string, appTitle: string): void {
+  const label = continueLabel(appTitle);
+  const link = `<${escapeSlackText(url)}|${escapeSlackText(label)}>`;
+  const plainLink = `${label} (${url})`;
+  let last = parts[parts.length - 1];
+  if (
+    !last ||
+    (last.blocks?.length ?? 0) >= 40 ||
+    Buffer.byteLength(last.text + (last.text ? '\n\n' : '') + link) > chunkLimit
+  ) {
+    last = { text: '', plain: '', blocks: [] };
+    parts.push(last);
+  }
+  const separator = last.text ? '\n\n' : '';
+  last.plain = (last.plain ?? decodeSlackText(last.text)) + separator + plainLink;
+  last.text += separator + link;
+  (last.blocks ??= []).push(continueBlock(url, appTitle));
+}
+
+function appendRetry(parts: RenderedMessage[], run: ChannelRunView): void {
+  let last = parts[parts.length - 1];
+  if (!last || (last.blocks?.length ?? 0) >= 40) {
+    last = { text: 'Retry', plain: 'Retry', blocks: [] };
+    parts.push(last);
+  }
+  (last.blocks ??= []).push({
+    type: 'actions',
+    elements: [
+      {
+        type: 'button',
+        text: { type: 'plain_text', text: 'Retry' },
+        action_id: 'channel_run_retry',
+        value: JSON.stringify({ runId: run.runId, revision: run.revision }),
+      },
+    ],
+  });
+}
+
+export interface SlackPlanOptions {
+  telemetryFooter?: boolean;
+  appTitle?: string;
+}
+
+const FAILURE_CODE_MESSAGES: Record<ChannelRunFailureCode, string> = {
+  inbound_files_missing_scope:
+    'I couldn’t read the attached Slack file because this Slack app is missing the files:read permission. Reconnect the Slack app to enable file reading.',
+  inbound_files_vision_disabled:
+    'I couldn’t read the attached image because this agent does not have vision enabled.',
+  inbound_files_disabled:
+    'I couldn’t read the attached file because file uploads are disabled for this agent.',
+  inbound_files_document_unsupported:
+    'I couldn’t read the attached document because this agent’s model does not support document inputs.',
+  inbound_files_too_large:
+    'I couldn’t read the attached file because it exceeds the configured file size limit.',
+  inbound_files_unsupported_type:
+    'I couldn’t read the attached file because its file type is not supported (supported: PNG, JPEG, GIF, WebP, PDF, CSV, and plain-text snippets).',
+  inbound_files_unreadable:
+    'I couldn’t read the attached Slack file. Try sending a PNG, JPEG, GIF, WebP, PDF, CSV, or plain-text file within the size limit.',
+};
+
 export function makeSlackPlan(
   run: ChannelRunView,
   native = false,
   maxDeliveryParts = channelStorageConfigSchema.shape.maxDeliveryParts.parse(undefined),
+  options: SlackPlanOptions = {},
 ): ChannelDeliveryPlan {
   const budget = channelStorageConfigSchema.shape.maxDeliveryParts.parse(maxDeliveryParts);
   if (run.plan) {
@@ -907,10 +1063,16 @@ export function makeSlackPlan(
     throw new Error('Completed snapshot has no response cursor');
   }
   const empty = snapshot.status === 'completed' && !snapshot.text.trim();
+  // A stopped run keeps what it had written; a run that stored nothing only says it was cancelled.
+  const kept = snapshot.status === 'cancelled' ? withoutOpenPresentation(snapshot.text) : '';
+  const stopped = Boolean(kept.trim());
   let answer = snapshot.text;
-  if (snapshot.status === 'failed') {
+  if (stopped) {
+    answer = kept;
+  } else if (snapshot.status === 'failed') {
     answer =
-      'Sorry — something went wrong while talking to the agent. Please try again in a moment.';
+      (snapshot.failureCode && FAILURE_CODE_MESSAGES[snapshot.failureCode]) ||
+      'Something went wrong while generating a reply. Please try again.';
   } else if (snapshot.status === 'cancelled') {
     answer = 'This request was cancelled.';
   }
@@ -926,28 +1088,68 @@ export function makeSlackPlan(
     : '';
   let messages: RenderedMessage[];
   if (snapshot.status === 'completed') messages = renderRichAnswer(answer, native, notice);
-  else
+  else if (stopped) {
+    messages = renderRichAnswer(answer, native);
+    appendStopped(messages, notice);
+  } else
     messages = native ? renderAgentAnswer(answer + notice) : renderSlackDocument(answer + notice);
-  appendFooter(messages, run);
+  let lossy = messages.some((message) => message.degraded);
+  let hidden = messages.filter((message) => message.view).length;
+  if (options.telemetryFooter) {
+    appendFooter(messages, run);
+  }
+  const continueUrl =
+    run.conversationUrl && safeConversationURL(run.conversationUrl)
+      ? run.conversationUrl
+      : undefined;
+  const appTitle = options.appTitle?.trim() || 'LibreChat';
+  const showContinue = Boolean(continueUrl && (snapshot.status === 'completed' || stopped));
+  const plainBeforeContinue = messages.map((message) => message.plain).join('\n\n');
+  if (showContinue && continueUrl) {
+    appendContinueLink(messages, continueUrl, appTitle);
+  }
   if (native && snapshot.status === 'completed' && !empty) {
     appendFeedback(messages);
   }
+  if (snapshot.status === 'failed' && snapshot.retryable) {
+    appendRetry(messages, run);
+  }
   if (messages.length > budget) {
-    const notice =
-      '\n\nReply shortened to fit this channel’s delivery limit. The full answer remains in the saved execution.';
-    const plain = plainChunks(
-      messages.map((message) => message.plain).join('\n\n'),
-      chunkLimit - Buffer.byteLength(notice),
-    );
-    const selected = plain.slice(0, budget);
-    if (plain.length > budget) selected[selected.length - 1] += notice;
+    const label = continueLabel(appTitle);
+    const continueFallback =
+      showContinue && continueUrl
+        ? `\n\n<${escapeSlackText(continueUrl)}|${escapeSlackText(label)}>`
+        : '';
+    const shortNotice =
+      (stopped ? '\n\nStopped.' : '') +
+      '\n\nReply shortened to fit this channel’s delivery limit.' +
+      (showContinue ? '' : ' The full answer remains in the saved execution.');
+    const reserved = Buffer.byteLength(shortNotice) + Buffer.byteLength(continueFallback);
+    const plain = plainChunks(plainBeforeContinue, chunkLimit - reserved);
+    let selected = plain;
+    if (plain.length > budget) {
+      const file =
+        snapshot.status === 'completed' &&
+        snapshot.artifacts?.some((artifact) => isAnswerFile(artifact) && validArtifact(artifact));
+      // The file that makes up for the cut text, and its status line, need two parts of their own.
+      selected = plain.slice(0, file && budget > 2 ? budget - 2 : budget);
+      selected[selected.length - 1] += shortNotice;
+      lossy = true;
+    }
     messages = selected.map(plainMessage);
+    if (showContinue && continueUrl) {
+      const last = messages[messages.length - 1];
+      last.text += continueFallback;
+      last.plain += `\n\n${label} (${continueUrl})`;
+      (last.blocks ??= []).push(continueBlock(continueUrl, appTitle));
+    }
   }
   if (!messages.length || messages.length > budget) {
     throw new Error('Durable answer exceeds part budget');
   }
   const parts: ChannelDeliveryPart[] = messages.map((message, index) => {
     const presentation = presentationFor(message);
+    if (message.view && presentation) hidden--;
     return {
       operationId: `${run.runId}:reply:${index}`,
       kind: 'message',
@@ -956,6 +1158,8 @@ export function makeSlackPlan(
       ...(presentation ? { presentation } : {}),
     };
   });
+  // Shortening, the footer or the feedback buttons can each cost a view its formatting.
+  lossy ||= hidden > 0;
   const summary = snapshot.summary;
   const traceUrl = validSummary(summary, run.sequence) && summary.session?.url;
   if (traceUrl && safeSummarySessionURL(traceUrl)) {
@@ -971,6 +1175,7 @@ export function makeSlackPlan(
   let invalid = false;
   if (snapshot.status === 'completed') {
     for (const [index, artifact] of (snapshot.artifacts ?? []).entries()) {
+      if (isAnswerFile(artifact) && !lossy) continue;
       if (index >= 20 || !validArtifact(artifact) || seen.has(artifact.artifactId)) {
         invalid = true;
         continue;
@@ -1036,4 +1241,97 @@ export function makeSlackPlan(
   const plan = { revision: '', rendererVersion, parts };
   plan.revision = createHash('sha256').update(JSON.stringify(plan)).digest('hex');
   return plan;
+}
+
+const trailingBlockTypes = new Set<SlackBlock['type']>(['context', 'actions', 'context_actions']);
+const nonStreamableBodyTypes = new Set<SlackBlock['type']>([
+  'table',
+  'data_visualization',
+  'data_table',
+  'card',
+  'carousel',
+  'container',
+  'layout',
+]);
+
+function hasUnsafeMarkdownLink(document: MarkdownDocument): boolean {
+  if (!document.sourcePositions) return true;
+  const pending: Nodes[] = [document.root];
+  while (pending.length) {
+    const node = pending.pop()!;
+    if (
+      node.type === 'link' ||
+      node.type === 'image' ||
+      node.type === 'linkReference' ||
+      node.type === 'imageReference'
+    ) {
+      const target = 'url' in node ? node : document.definitions.get(node.identifier);
+      if (!target?.url || !displayUrl(target.url)) return true;
+    } else if (node.type === 'definition') {
+      if (!displayUrl(node.url)) return true;
+    }
+    if ('children' in node) {
+      for (const child of node.children) pending.push(child);
+    }
+  }
+  return false;
+}
+
+/**
+ * Returns the remaining markdown tail and trailing blocks needed to finalize a single-part
+ * streamed reply in place via `chat.stopStream`, or null when delivery must fall back to
+ * posting the durable plan via `chat.postMessage`.
+ */
+export function streamFinalization(
+  run: ChannelRunView,
+  parts: readonly ChannelDeliveryPart[],
+  shown: string,
+  renderer: string,
+): { tail: string; blocks: SlackBlock[] } | null {
+  const snapshot = run.snapshot;
+  if (
+    !snapshot ||
+    snapshot.status !== 'completed' ||
+    !snapshot.text.trim() ||
+    parts.filter((part) => part.required).length !== 1
+  )
+    return null;
+  const part = parts[0];
+  if (!part || part.kind !== 'message' || !part.required || !part.presentation) return null;
+  const notice = snapshot.artifactsUnavailable
+    ? '\n\nAttachments are unavailable. The answer is preserved.'
+    : '';
+  const finalSource = snapshot.text + notice;
+  if (
+    finalSource.length > PREVIEW_MAX_CHARS ||
+    finalSource.includes(presentationFence) ||
+    /<[@!#]/.test(finalSource) ||
+    parsePresentation(snapshot.text) ||
+    isBrokenPresentation(snapshot.text)
+  )
+    return null;
+  if (hasUnsafeMarkdownLink(parseMarkdown(finalSource))) return null;
+  if (!finalSource.startsWith(shown)) return null;
+  const message = durableSlackMessage(part, renderer);
+  const blocks = message.blocks ?? [];
+  if (!blocks.length) return null;
+  let split = blocks.length;
+  while (split > 0 && trailingBlockTypes.has(blocks[split - 1].type)) split--;
+  if (split === 0) return null;
+  const bodyBlocks = blocks.slice(0, split);
+  if (
+    bodyBlocks.some(
+      (block) =>
+        nonStreamableBodyTypes.has(block.type) ||
+        (block.type === 'section' &&
+          block.text.type === 'plain_text' &&
+          (block.text.text.includes('Reply shortened') || block.text.text.includes('omitted'))),
+    ) ||
+    part.text.includes('omitted by this channel')
+  )
+    return null;
+  return {
+    tail: finalSource.slice(shown.length),
+    blocks: blocks.slice(split),
+  };
 }

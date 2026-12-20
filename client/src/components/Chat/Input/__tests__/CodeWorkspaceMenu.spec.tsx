@@ -2,6 +2,7 @@ import { AxiosError } from 'axios';
 import { Provider, createStore } from 'jotai';
 import userEvent from '@testing-library/user-event';
 import { dataService } from 'librechat-data-provider';
+import { OGDialog, OGDialogTemplate } from '@librechat/client';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, within, waitFor, fireEvent, configure } from '@testing-library/react';
 import type { TConversation } from 'librechat-data-provider';
@@ -36,6 +37,11 @@ jest.mock('@librechat/client', () => {
   const {
     CheckboxGlyph,
     TooltipAnchor,
+    usePopoverZIndex,
+    useDialogDepth,
+    useHeldEscape,
+    OGDialog,
+    OGDialogTemplate,
     cn,
     mergeComposerClasses,
     disabledFillClasses,
@@ -50,6 +56,11 @@ jest.mock('@librechat/client', () => {
     composerControlClasses: () => 'composer-control',
     useToastContext: () => ({ showToast: mockShowToast }),
     TooltipAnchor,
+    usePopoverZIndex,
+    useDialogDepth,
+    useHeldEscape,
+    OGDialog,
+    OGDialogTemplate,
   };
 });
 
@@ -528,6 +539,30 @@ describe('CodeWorkspaceMenu', () => {
     if (source != null) fireEvent.click(source);
     expect(setter).not.toHaveBeenCalled();
     expect(graph.rememberSelection).not.toHaveBeenCalled();
+  });
+
+  test('keeps the workspace menu inside a modal and closes it before the dialog on Escape', async () => {
+    const close = jest.fn();
+    renderMenu(
+      <OGDialog open onOpenChange={close}>
+        <OGDialogTemplate
+          title="Tool access"
+          main={
+            <CodeWorkspaceMenu
+              setConversation={jest.fn()}
+              workspace={workspace()}
+              disabled={false}
+            />
+          }
+        />
+      </OGDialog>,
+    );
+    const dialog = screen.getByRole('dialog', { name: 'Tool access' });
+    await userEvent.click(within(dialog).getByTestId('code-workspace'));
+    expect(within(dialog).getByRole('menu')).toBeVisible();
+    await userEvent.keyboard('{Escape}');
+    await waitFor(() => expect(within(dialog).queryByRole('menu')).not.toBeInTheDocument());
+    expect(close).not.toHaveBeenCalled();
   });
 
   test('tells same-named workspaces apart by id', async () => {

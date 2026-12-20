@@ -35,6 +35,7 @@ import store from '~/store';
 const mockCopy = jest.fn((_text: string, _options?: { format?: string }) => true);
 const mockReachRow = jest.fn((_row?: Element | null) => undefined);
 const mockFinishRowMounts = jest.fn((_which: 'all' | 'later') => false);
+let mockBeforeMount: (() => void) | undefined;
 
 jest.mock('~/components/Chat/Input/Reasoning', () => ({
   __esModule: true,
@@ -69,7 +70,10 @@ jest.mock('@librechat/chat/react', () => ({
   ...jest.requireActual('@librechat/chat/react'),
   useReducedMotion: () => true,
   reachRow: (row?: Element | null) => mockReachRow(row),
-  finishProgressiveRowMounts: (which?: 'all' | 'later') => mockFinishRowMounts(which ?? 'all'),
+  finishProgressiveRowMounts: (which?: 'all' | 'later', beforeMount?: () => void) => {
+    mockBeforeMount = beforeMount;
+    return mockFinishRowMounts(which ?? 'all');
+  },
 }));
 
 jest.mock('copy-to-clipboard', () => ({
@@ -699,6 +703,51 @@ describe('clipboard shortcuts', () => {
     expect(event.defaultPrevented).toBe(true);
   });
 
+  it('starts a clipboard write before mounting the latest rows', async () => {
+    const items = Object.getOwnPropertyDescriptor(window, 'ClipboardItem');
+    const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    class Item {
+      constructor(readonly data: Record<string, Promise<Blob>>) {}
+    }
+    const order: string[] = [];
+    const write = jest.fn(async ([item]: Item[]) => {
+      order.push('write');
+      const blob = await item.data['text/plain'];
+      const text = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(reader.error);
+        reader.readAsText(blob);
+      });
+      order.push(text);
+    });
+    Object.defineProperty(window, 'ClipboardItem', { configurable: true, value: Item });
+    Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { write } });
+    try {
+      renderHarness();
+      appendCodeBlock('older');
+      mockFinishRowMounts.mockImplementation((which) => {
+        if (which !== 'later') return false;
+        mockBeforeMount?.();
+        order.push('mount');
+        appendCodeBlock('latest');
+        return true;
+      });
+
+      const event = dispatchKey({ key: 'k', ctrlKey: true, shiftKey: true });
+
+      expect(event.defaultPrevented).toBe(true);
+      expect(mockCopy).not.toHaveBeenCalled();
+      await write.mock.results[0]?.value;
+      expect(order).toEqual(['write', 'mount', 'latest']);
+    } finally {
+      if (items) Object.defineProperty(window, 'ClipboardItem', items);
+      else Reflect.deleteProperty(window, 'ClipboardItem');
+      if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard);
+      else Reflect.deleteProperty(navigator, 'clipboard');
+    }
+  });
+
   it('does not claim the key press when the whole thread holds no code', () => {
     renderHarness();
     mockFinishRowMounts.mockImplementation((which) => which === 'all');
@@ -1210,5 +1259,35 @@ describe('delete shortcut confirmation', () => {
 
     expect(event.defaultPrevented).toBe(false);
     expect(getByTestId('delete-target').textContent).toBe('none');
+  });
+});
+
+describe('scroll shortcuts', () => {
+  it('scrolls instantly with behavior auto on Ctrl+Shift+ArrowUp and ArrowDown', () => {
+    const conversation = buildConversation('test-convo', 'My Chat');
+    renderHarness(conversation, '/c/test-convo');
+
+    const scroller = document.createElement('div');
+    scroller.setAttribute('role', 'log');
+    Object.defineProperty(scroller, 'scrollHeight', { value: 2400, configurable: true });
+    Object.defineProperty(scroller, 'clientHeight', { value: 600, configurable: true });
+    const scrollTo = jest.fn();
+    scroller.scrollTo = scrollTo;
+    document.body.append(scroller);
+
+    const windowScrollTo = jest.spyOn(window, 'scrollTo').mockImplementation(() => undefined);
+    try {
+      dispatchKey({ key: 'ArrowUp', ctrlKey: true, shiftKey: true });
+      dispatchKey({ key: 'ArrowDown', ctrlKey: true, shiftKey: true });
+
+      const calls =
+        scrollTo.mock.calls.length > 0 ? scrollTo.mock.calls : windowScrollTo.mock.calls;
+      expect(calls).toHaveLength(2);
+      expect(calls[0][0]).toEqual(expect.objectContaining({ top: 0, behavior: 'auto' }));
+      expect(calls[1][0]).toEqual(expect.objectContaining({ behavior: 'auto' }));
+    } finally {
+      windowScrollTo.mockRestore();
+      scroller.remove();
+    }
   });
 });

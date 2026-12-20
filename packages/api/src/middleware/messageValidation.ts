@@ -1,3 +1,4 @@
+import type { IConversation } from '@librechat/data-schemas';
 import type { NextFunction, Response } from 'express';
 
 type MessageValidationUser = {
@@ -25,10 +26,17 @@ export type MessageValidationRequest = {
   messageRequestValidation?: MessageRequestValidation;
 };
 
-type ConversationRecord = {
-  user?: string;
-  subagentThread?: unknown;
-} | null;
+type Publication = Pick<
+  IConversation,
+  'messageHistoryRevision' | 'playgroundSequence' | 'playgroundPublication'
+>;
+
+type ConversationRecord =
+  | ({
+      user?: string;
+      subagentThread?: unknown;
+    } & Publication)
+  | null;
 
 type PendingActionRecord = unknown;
 
@@ -44,6 +52,7 @@ type GenerationJobRecord = {
 export type MessageValidationResult =
   | {
       ok: true;
+      publication?: Publication;
     }
   | {
       ok: false;
@@ -59,6 +68,15 @@ export type MessageRequestValidation = {
   shouldFetchMessages: boolean;
   promise: Promise<MessageValidationResult>;
 };
+
+export function historyOwnership(
+  validation: MessageRequestValidation,
+): Promise<Publication | null> {
+  return validation.promise.then(
+    (result) => (result.ok ? (result.publication ?? {}) : null),
+    () => null,
+  );
+}
 
 type MessageValidationLogger = {
   warn: (message: string, error: unknown) => void;
@@ -187,7 +205,16 @@ export function createMessageRequestMiddleware(
       return { ok: false, status: 404, body: { error: 'Conversation not found' } };
     }
 
-    return { ok: true };
+    return conversation.playgroundSequence || conversation.playgroundPublication
+      ? {
+          ok: true,
+          publication: {
+            messageHistoryRevision: conversation.messageHistoryRevision,
+            playgroundSequence: conversation.playgroundSequence,
+            playgroundPublication: conversation.playgroundPublication,
+          },
+        }
+      : { ok: true };
   }
 
   function createMessageRequestValidation(
@@ -258,6 +285,7 @@ export function createMessageRequestMiddleware(
     if (!result.ok) {
       return sendValidationResponse(res, result);
     }
+    req.messageRequestValidation = validation;
     next();
   }
 

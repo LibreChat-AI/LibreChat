@@ -1,5 +1,6 @@
 import type { SubjectAdapter } from './subject';
-import { createRunSettler } from './settle';
+import { classifyTurnFailure, createRunSettler, settleStoppedTurn } from './settle';
+import { asTurn } from '~/agents/chat/turn.helper';
 
 type Adapter = Pick<SubjectAdapter, 'claims' | 'settle'>;
 
@@ -8,7 +9,7 @@ const OWNER = 'owner-1';
 function trigger(source: Record<string, unknown>) {
   return {
     user: { id: OWNER },
-    _isAgentTrigger: true,
+    ...asTurn({ triggered: true }),
     body: {
       agent_id: 'agent_1',
       clientRequestId: 'delivery-1',
@@ -62,7 +63,7 @@ describe('createRunSettler', () => {
 
   it('settles nothing for a request no trigger made', async () => {
     const mine = adapter('subscription');
-    const req = { ...subscription, _isAgentTrigger: false };
+    const req = { ...subscription, ...asTurn({ triggered: false }, subscription) };
     await expect(createRunSettler([mine])(req, { status: 'success' })).resolves.toBe(true);
     expect(mine.settle).not.toHaveBeenCalled();
   });
@@ -81,5 +82,91 @@ describe('createRunSettler', () => {
       createRunSettler([silent, mine])(subscription, { status: 'success' }),
     ).resolves.toBe(true);
     expect(mine.settle).toHaveBeenCalled();
+  });
+});
+
+describe('settleStoppedTurn', () => {
+  const stopped = async () => ({ createdAt: 1000, status: 'aborted' });
+
+  it('settles a generation its Stop ended as stopped, for that generation', async () => {
+    const settle = jest.fn(async () => true);
+    const turn = { aborted: true, current: stopped, conversationId: 'convo-1', jobCreatedAt: 1000 };
+    await expect(settleStoppedTurn(settle, subscription, turn)).resolves.toBe(true);
+    expect(settle).toHaveBeenCalledWith(subscription, {
+      status: 'interrupted',
+      error: 'Scheduled run was stopped',
+      conversationId: 'convo-1',
+      jobCreatedAt: 1000,
+    });
+  });
+
+  it.each([
+    [
+      'a newer generation holds the conversation',
+      async () => ({ createdAt: 2000, status: 'running' }),
+    ],
+    ['the job is gone', async () => undefined],
+    ['its own job did not end aborted', async () => ({ createdAt: 1000, status: 'complete' })],
+  ])('leaves an aborted turn alone when %s', async (_name, current) => {
+    const settle = jest.fn(async () => true);
+    const turn = { aborted: true, current, jobCreatedAt: 1000 };
+    await expect(settleStoppedTurn(settle, subscription, turn)).resolves.toBe(true);
+    expect(settle).not.toHaveBeenCalled();
+  });
+
+  it('reads nothing for a turn whose signal never fired', async () => {
+    const settle = jest.fn(async () => true);
+    const current = jest.fn(stopped);
+    await settleStoppedTurn(settle, subscription, { aborted: false, current, jobCreatedAt: 1000 });
+    expect(current).not.toHaveBeenCalled();
+    expect(settle).not.toHaveBeenCalled();
+  });
+
+  it('answers false, without throwing, when the job cannot be read', async () => {
+    const settle = jest.fn(async () => true);
+    const current = async () => {
+      throw new Error('store down');
+    };
+    const turn = { aborted: true, current, jobCreatedAt: 1000 };
+    await expect(settleStoppedTurn(settle, subscription, turn)).resolves.toBe(false);
+    expect(settle).not.toHaveBeenCalled();
+  });
+
+  it("records a stopped subscription run through the subject's own settle", async () => {
+    const mine = adapter('subscription');
+    const settle = createRunSettler([mine]);
+    await settleStoppedTurn(settle, subscription, {
+      aborted: true,
+      current: stopped,
+      jobCreatedAt: 1000,
+    });
+    expect(mine.settle).toHaveBeenCalledWith(
+      expect.objectContaining({ status: 'interrupted', error: 'Scheduled run was stopped' }),
+    );
+  });
+});
+
+describe('classifyTurnFailure', () => {
+  const balance = new Error(JSON.stringify({ type: 'token_balance', balance: 0, tokenCost: 12 }));
+
+  it('settles a balance refusal as skipped for the balance', () => {
+    expect(classifyTurnFailure(balance)).toEqual({ status: 'skipped_balance' });
+  });
+
+  it('settles any other failure as an error with its message', () => {
+    expect(classifyTurnFailure(new Error('provider exploded'))).toEqual({
+      status: 'error',
+      error: 'provider exploded',
+    });
+    expect(classifyTurnFailure({})).toEqual({ status: 'error', error: 'Generation failed' });
+  });
+
+  it('settles a stopped turn, or one whose schedule ended, as interrupted', () => {
+    expect(classifyTurnFailure(balance, true)).toEqual({
+      status: 'interrupted',
+      error: balance.message,
+    });
+    const ended = Object.assign(new Error('schedule ended'), { code: 'SCHEDULE_NO_LONGER_ACTIVE' });
+    expect(classifyTurnFailure(ended)).toEqual({ status: 'interrupted', error: 'schedule ended' });
   });
 });

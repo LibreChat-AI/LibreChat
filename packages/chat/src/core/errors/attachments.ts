@@ -73,17 +73,25 @@ const remedialLangChainCodes = new Set([
   'MODEL_AUTHENTICATION',
 ]);
 
-/** The code a typed payload names, top level first, then an OpenAI-style `error` envelope. */
-function readErrorCode(text: string): string | undefined {
+type ErrorEnvelope = {
+  code?: unknown;
+  type?: unknown;
+  internal?: unknown;
+  error?: { code?: unknown; type?: unknown } | null;
+};
+
+/** The typed payload a failed turn's text carries, if any. */
+function readErrorPayload(text: string): ErrorEnvelope | undefined {
   const json = extractJson(text);
   if (json === '' || !isJson(json)) {
     return undefined;
   }
-  const payload = JSON.parse(json) as {
-    code?: unknown;
-    type?: unknown;
-    error?: { code?: unknown; type?: unknown } | null;
-  };
+  const payload: unknown = JSON.parse(json);
+  return payload != null && typeof payload === 'object' ? (payload as ErrorEnvelope) : undefined;
+}
+
+/** The code a typed payload names, top level first, then an OpenAI-style `error` envelope. */
+function readErrorCode(payload: ErrorEnvelope): string | undefined {
   const outer = [payload.code, payload.type];
   const nested = [payload.error?.code, payload.error?.type];
   /** A generic `error` type is only the envelope; what failed is named inside it. */
@@ -95,7 +103,8 @@ function readErrorCode(text: string): string | undefined {
  * Whether dropping files is a plausible way out of this failure. Anything that reads as a file
  * problem is; so is a provider failure that says nothing about its cause. A failure with its own
  * remedy (a missing key, a balance, a rate or message limit, a moderation block) is not, and
- * offering files as the fix there would point the reader the wrong way.
+ * offering files as the fix there would point the reader the wrong way. Neither is a failure the
+ * server marks `internal`: our own code broke handling the call, and the provider refused nothing.
  */
 export function mayBeAttachmentError(text: string): boolean {
   if (isAttachmentError(text)) {
@@ -106,7 +115,14 @@ export function mayBeAttachmentError(text: string): boolean {
   if (langChainCode != null && remedialLangChainCodes.has(langChainCode)) {
     return false;
   }
-  const code = readErrorCode(text);
+  const payload = readErrorPayload(text);
+  if (payload == null) {
+    return true;
+  }
+  if (payload.type === ErrorTypes.UPSTREAM_MODEL_ERROR && payload.internal === true) {
+    return false;
+  }
+  const code = readErrorCode(payload);
   return code == null || fileAgnosticErrorCodes().has(code);
 }
 

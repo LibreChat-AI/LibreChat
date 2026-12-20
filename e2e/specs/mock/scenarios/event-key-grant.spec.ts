@@ -29,7 +29,11 @@ async function setup(request: APIRequestContext, subagents = false) {
     const origin = `http://127.0.0.1:${process.env.E2E_MCP_HTTP_PORT || '8765'}`;
     const configured = await request.put(overridePath, {
       headers,
-      data: { overrides: { mcpSettings: { allowedDomains: [origin] } } },
+      data: {
+        overrides: {
+          mcpSettings: { allowedDomains: [origin], allowedAddresses: [new URL(origin).host] },
+        },
+      },
     });
     expect(configured.ok(), await configured.text()).toBe(true);
     await expect

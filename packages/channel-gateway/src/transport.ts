@@ -41,6 +41,9 @@ export async function boundedBody(response: Response, limit: number): Promise<Bu
   }
 }
 
+/** Refusals a caller may act on; any other code stays hidden. */
+const namedLimits = new Set(['token_balance', 'concurrent_runs_exceeded', 'rate_limit_exceeded']);
+
 export class ServiceClient {
   private readonly base: string;
   constructor(
@@ -74,19 +77,43 @@ export class ServiceClient {
     });
   }
 
+  protected async rawBinary(
+    path: string,
+    body: Uint8Array,
+    extraHeaders: Record<string, string>,
+    signal?: AbortSignal,
+    timeout = Math.max(this.connection.API_CALL_TIMEOUT_MS, 30_000),
+  ): Promise<Response> {
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${this.connection.CHANNEL_SERVICE_TOKEN}`,
+      'Content-Type': 'application/octet-stream',
+      ...extraHeaders,
+    };
+    if (this.connection.CHANNEL_TENANT_ID && this.connection.CHANNEL_TENANT_ID !== '_')
+      headers['X-Tenant-Id'] = this.connection.CHANNEL_TENANT_ID;
+    return this.transport(this.base + path, {
+      method: 'POST',
+      headers,
+      body: Buffer.from(body),
+      redirect: 'error',
+      signal: AbortSignal.any([AbortSignal.timeout(timeout), ...(signal ? [signal] : [])]),
+    });
+  }
+
   protected async decode<T>(response: Response, empty?: T): Promise<T> {
     if (response.status === 204 && empty !== undefined) return empty;
     const bytes = await boundedBody(response, response.ok ? CHANNEL_RUN_MAX_JSON_BYTES : 64 * 1024);
     if (!response.ok) {
       let code = '';
       try {
-        const failure: { error?: string } = JSON.parse(bytes.toString());
+        const { error }: { error?: string | { code?: string } } = JSON.parse(bytes.toString());
+        const name = (typeof error === 'object' ? error.code : error) ?? '';
         if (
-          (response.status === 403 && failure.error === 'channel_link_required') ||
-          (response.status === 409 && failure.error === 'trace_unavailable') ||
-          (response.status === 503 && failure.error === 'transactions_unavailable')
+          (response.status === 403 && name === 'channel_link_required') ||
+          (response.status === 409 && name === 'trace_unavailable') ||
+          (response.status === 429 && namedLimits.has(name))
         )
-          code = failure.error;
+          code = name;
       } catch {
         /* Untrusted error bodies are never exposed. */
       }

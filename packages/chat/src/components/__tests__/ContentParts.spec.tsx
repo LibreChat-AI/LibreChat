@@ -199,6 +199,9 @@ jest.mock('../Part', () => {
   };
 });
 
+/** The branch hook the parallel layout was last handed. */
+const mockColumnBranch: { current?: unknown } = {};
+
 jest.mock('../Parallel', () => ({
   /** Invokes `renderResumeAttribution` per content index like the real
    *  renderer does for its sequential stretches, so the wiring is testable. */
@@ -206,15 +209,23 @@ jest.mock('../Parallel', () => ({
     content,
     contentIndexOffset = 0,
     renderResumeAttribution,
+    renderColumnHeader,
+    useColumnBranch,
   }: {
     content?: Array<TMessageContentParts | undefined>;
     contentIndexOffset?: number;
     renderResumeAttribution?: (idx: number) => React.ReactNode;
-  }) => (
-    <div data-testid="parallel-renderer" data-index-offset={contentIndexOffset}>
-      {content?.map((_, idx) => renderResumeAttribution?.(idx + contentIndexOffset))}
-    </div>
-  ),
+    renderColumnHeader?: (props: { agentId: string }) => React.ReactNode;
+    useColumnBranch?: unknown;
+  }) => {
+    mockColumnBranch.current = useColumnBranch;
+    return (
+      <div data-testid="parallel-renderer" data-index-offset={contentIndexOffset}>
+        {renderColumnHeader?.({ agentId: 'agent_a' })}
+        {content?.map((_, idx) => renderResumeAttribution?.(idx + contentIndexOffset))}
+      </div>
+    );
+  },
 }));
 
 import { ContentParts as ChatContentParts } from '../ContentParts';
@@ -1932,6 +1943,25 @@ describe('ContentParts: host slots', () => {
     expect(screen.queryByTestId('workspace-changes')).not.toBeInTheDocument();
     expect(screen.getByTestId('tool-call-group')).toHaveAttribute('data-attachments', 'report.csv');
     expect(screen.queryByTestId('app-views')).not.toBeInTheDocument();
+  });
+
+  it("hands the columns the host's header and its branch, and neither when it has none", () => {
+    const lanes = ['agent_a', 'agent_b'].map(
+      (agentId) =>
+        ({ type: ContentTypes.TEXT, text: agentId, agentId, groupId: 1 }) as TMessageContentParts,
+    );
+    const columnSlots: ContentPartsSlots = {
+      renderColumnHeader: ({ agentId }) => <h3>{agentId}</h3>,
+      useColumnBranch: () => ({ branch: () => undefined, pending: true }),
+    };
+    const { rerender } = render(<ChatContentParts {...baseProps} content={lanes} />);
+    expect(screen.getByTestId('parallel-renderer')).toBeInTheDocument();
+    expect(mockColumnBranch.current).toBeUndefined();
+    expect(screen.queryByRole('heading')).not.toBeInTheDocument();
+
+    rerender(<ChatContentParts {...baseProps} content={lanes} slots={columnSlots} />);
+    expect(mockColumnBranch.current).toBe(columnSlots.useColumnBranch);
+    expect(screen.getByRole('heading', { name: 'agent_a' })).toBeInTheDocument();
   });
 
   it('hands the host renderer table to every part, and none when the host has none', () => {

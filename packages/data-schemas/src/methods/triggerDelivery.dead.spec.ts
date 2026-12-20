@@ -33,8 +33,10 @@ beforeAll(async () => {
   await mongoose.connect(mongoServer.getUri());
   Delivery = createAgentTriggerDeliveryModel(mongoose);
   LaneSequence = createAgentTriggerLaneSequenceModel(mongoose);
-  createAgentTriggerUserPurgeModel(mongoose);
-  await Promise.all([Delivery.createIndexes(), LaneSequence.createIndexes()]);
+  const UserPurge = createAgentTriggerUserPurgeModel(mongoose);
+  /** Every registered model builds its indexes in the background; tests below record exact
+   * command lists, so those builds must finish before any recording starts. */
+  await Promise.all([Delivery.init(), LaneSequence.init(), UserPurge.init()]);
 }, DB_SETUP_TIMEOUT_MS);
 
 afterAll(async () => {

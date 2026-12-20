@@ -15,6 +15,7 @@ import {
   getFileExtension,
   getPreviewKind,
   isExtractedTextPreviewLoading,
+  isXmlMime,
   shouldUseExtractedTextPreview,
   shouldUseSharedFileDownload,
 } from '@librechat/chat';
@@ -80,14 +81,14 @@ export function getDisplayType(
     if (fileType.includes('pdf')) {
       return 'PDF';
     }
-    if (fileType.includes('word') || fileType.includes('document')) {
-      return localize('com_ui_file_type_document');
-    }
     if (fileType.includes('spreadsheet') || fileType.includes('excel')) {
       return localize('com_ui_file_type_spreadsheet');
     }
     if (fileType.includes('presentation') || fileType.includes('powerpoint')) {
       return localize('com_ui_file_type_presentation');
+    }
+    if (fileType.includes('word') || fileType.includes('document')) {
+      return localize('com_ui_file_type_document');
     }
     if (fileType.includes('image')) {
       return localize('com_ui_file_type_image');
@@ -98,7 +99,7 @@ export function getDisplayType(
     if (fileType.includes('json')) {
       return 'JSON';
     }
-    if (fileType.includes('xml')) {
+    if (isXmlMime(fileType)) {
       return 'XML';
     }
   }

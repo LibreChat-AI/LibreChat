@@ -87,7 +87,7 @@ async function expectAuthorOnlyAnnounced(row: Locator, name?: string) {
 }
 
 const sectionHeading = (page: Page, name: string) =>
-  page.getByRole('button', { name, exact: true }).first();
+  page.getByRole('button', { name, exact: true }).and(page.locator('[aria-expanded]')).first();
 
 const textLeft = (page: Page, selector: string, text: string) =>
   page.evaluate(
@@ -343,7 +343,7 @@ test.describe('sidebar', () => {
       for (const heading of ['Projects', 'Chats']) {
         await expect
           .poll(async () => {
-            const left = await textLeft(page, 'button > span', heading);
+            const left = await textLeft(page, 'nav button > span', heading);
             return Math.abs((left ?? 0) - (await dateLeft()));
           })
           .toBeLessThan(1);
@@ -351,32 +351,5 @@ test.describe('sidebar', () => {
     } finally {
       await cleanupAgent(page, agentId);
     }
-  });
-
-  test('the memories panel stays off the agents route and returns to the chat @scenario:memories-panel-stays-off-the-agents-route', async ({
-    page,
-  }) => {
-    await page.goto(NEW_CHAT_PATH, { timeout: 15000 });
-    const rail = page.getByTestId('nav-panel-memories');
-    await rail.click();
-    await expect(rail).toHaveAttribute('aria-pressed', 'true');
-    const filter = page
-      .getByPlaceholder('Filter memories...')
-      .or(page.getByLabel('Filter memories...'));
-    await expect(filter.first()).toBeVisible();
-
-    await page.getByTestId('nav-agents-marketplace-button').click();
-    await page.waitForURL(/\/agents/);
-    await expect(filter).toHaveCount(0);
-    await expect(rail).toHaveCount(0);
-    await expect(page.getByTestId('nav-panel-conversations')).toHaveAttribute(
-      'aria-pressed',
-      'true',
-    );
-
-    await page.goBack();
-    await page.waitForURL(/\/c\//);
-    await expect(rail).toHaveAttribute('aria-pressed', 'true');
-    await expect(filter.first()).toBeVisible();
   });
 });

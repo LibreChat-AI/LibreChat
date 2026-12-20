@@ -3,7 +3,6 @@ import { MemoryRouter } from 'react-router-dom';
 import { request } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import ProjectEditor from '~/components/Projects/ProjectEditor';
 
 type Page = { conversations: { conversationId: string; title: string }[]; nextCursor: null };
 
@@ -13,6 +12,7 @@ const mockProjects = [
   { _id: 'p1', name: 'Home' },
   { _id: 'p2', name: 'Guardrails' },
 ];
+const mockListed = { current: mockProjects };
 
 jest.mock('~/data-provider', () => {
   const { useInfiniteQuery } = jest.requireActual('@tanstack/react-query');
@@ -23,7 +23,7 @@ jest.mock('~/data-provider', () => {
       .useUpdateProjectMutation,
     useActiveJobs: () => ({ data: undefined }),
     useProjectsInfiniteQuery: () => ({
-      data: { pages: [{ projects: mockProjects, nextCursor: null }] },
+      data: { pages: [{ projects: mockListed.current, nextCursor: null }] },
       isLoading: false,
     }),
     /** The real observer, so the spec sees what a disabled query actually reports. */
@@ -47,7 +47,9 @@ jest.mock('../dnd', () => ({
   useEffectiveProjectId: () => () => null,
 }));
 
+const mockProjectsAccess = { current: { loaded: true, canUse: true, canCreate: true } };
 jest.mock('~/hooks', () => ({
+  useProjectsAccess: () => mockProjectsAccess.current,
   useLocalize: () => (key: string) => key,
   useLocalStorage: () => [true, () => undefined],
   useNewConvo: () => ({ newConversation: () => undefined }),
@@ -254,64 +256,81 @@ describe('sidebar project editing', () => {
     jest.spyOn(request, 'get').mockResolvedValue({ appTitle: 'LibreChat' });
   });
   afterEach(() => jest.restoreAllMocks());
-  const editor = (
-    <ProjectEditor
-      project={{ ...mockProjects[0], conversationCount: 0, createdAt: '', updatedAt: '' }}
-      onDone={() => undefined}
-    />
-  );
   const edit = (row: number) => {
     fireEvent.click(screen.getAllByRole('button', { name: 'com_ui_more_options' })[row]);
-    fireEvent.click(screen.getByRole('menuitem', { name: 'com_ui_edit_project' }));
+    fireEvent.click(screen.getByRole('menuitem', { name: 'com_ui_edit' }));
   };
 
-  it('focuses the mounted workspace draft for the same project @scenario:focus-draft', async () => {
-    renderSection(editor);
-    const name = screen.getByRole('textbox', { name: 'com_ui_project_name' });
-    fireEvent.change(name, { target: { value: 'Unsaved name' } });
-    act(() => screen.getByRole('button', { name: 'Home' }).focus());
+  it('opens the project settings dialog and saves the updated name', async () => {
+    renderSection();
     edit(0);
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-    await waitFor(() => expect(name).toHaveFocus());
-    expect(name).toHaveValue('Unsaved name');
+    const dialog = screen.getByRole('dialog', { name: 'com_ui_project_settings' });
+    const name = within(dialog).getByRole('textbox', { name: 'com_ui_name' });
+    expect(name).toHaveValue('Home');
+
+    fireEvent.change(name, { target: { value: 'Updated Home' } });
     const patch = jest
       .spyOn(request, 'patch')
-      .mockResolvedValue({ ...mockProjects[0], name: 'Unsaved name' });
-    fireEvent.click(screen.getByRole('button', { name: 'com_ui_save' }));
+      .mockResolvedValue({ ...mockProjects[0], name: 'Updated Home' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'com_ui_save' }));
     await waitFor(() =>
       expect(patch).toHaveBeenCalledWith('/api/projects/p1', {
-        name: 'Unsaved name',
-        description: '',
+        name: 'Updated Home',
       }),
     );
   });
 
-  it('waits for the mobile workspace to leave inert before restoring focus', async () => {
-    renderSection(<div data-testid="pane">{editor}</div>);
-    const pane = screen.getByTestId('pane');
-    const input = screen.getByRole('textbox', { name: 'com_ui_project_name' });
-    act(() => screen.getByRole('button', { name: 'Home' }).focus());
-    pane.setAttribute('inert', '');
-    edit(0);
-    await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument());
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
-    expect(input).not.toHaveFocus();
-    pane.removeAttribute('inert');
-    await waitFor(() => expect(input).toHaveFocus());
+  it.each([
+    [0, 'Home'],
+    [1, 'Guardrails'],
+  ] as const)('opens the settings dialog populated for row %i', (row, name) => {
+    renderSection();
+    edit(row);
+    const dialog = screen.getByRole('dialog', { name: 'com_ui_project_settings' });
+    expect(within(dialog).getByRole('textbox', { name: 'com_ui_name' })).toHaveValue(name);
   });
 
-  it.each([
-    [undefined, 0, 'Home'],
-    [editor, 1, 'Guardrails'],
-  ] as const)(
-    'opens a dialog for a project without its own workspace draft %#',
-    (workspace, row, name) => {
-      renderSection(workspace);
-      edit(row);
-      expect(screen.getByRole('dialog', { name: 'com_ui_edit_project' })).toBeInTheDocument();
-      expect(
-        within(screen.getByRole('dialog')).getByRole('textbox', { name: 'com_ui_project_name' }),
-      ).toHaveValue(name);
-    },
-  );
+  it('restores focus to the row More options trigger when settings closes on Escape', async () => {
+    renderSection();
+    edit(0);
+    const dialog = screen.getByRole('dialog', { name: 'com_ui_project_settings' });
+    const name = within(dialog).getByRole('textbox', { name: 'com_ui_name' });
+    fireEvent.keyDown(name, { key: 'Escape' });
+
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: 'com_ui_project_settings' })).toBeNull(),
+    );
+    await waitFor(() =>
+      expect(screen.getAllByRole('button', { name: 'com_ui_more_options' })[0]).toHaveFocus(),
+    );
+  });
+});
+
+describe('ProjectsSection without PROJECTS.CREATE', () => {
+  afterEach(() => {
+    mockListed.current = mockProjects;
+    mockProjectsAccess.current = { loaded: true, canUse: true, canCreate: true };
+  });
+
+  it('offers to create the first project only to a role that may', () => {
+    mockListed.current = [];
+    renderSection();
+    expect(screen.getByRole('button', { name: 'com_ui_new_project' })).toBeInTheDocument();
+  });
+
+  it('says there are no projects instead of offering one it would refuse', () => {
+    mockListed.current = [];
+    mockProjectsAccess.current = { loaded: true, canUse: true, canCreate: false };
+    renderSection();
+
+    expect(screen.queryByRole('button', { name: 'com_ui_new_project' })).not.toBeInTheDocument();
+    expect(screen.getByText('com_ui_no_projects')).toBeInTheDocument();
+  });
+
+  it('keeps listing existing projects', () => {
+    mockProjectsAccess.current = { loaded: true, canUse: true, canCreate: false };
+    renderSection();
+
+    expect(screen.getByText('Home')).toBeInTheDocument();
+  });
 });

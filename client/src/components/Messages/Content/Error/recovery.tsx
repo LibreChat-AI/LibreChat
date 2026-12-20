@@ -1,6 +1,6 @@
 import { useContext, useRef } from 'react';
-import { useStore } from 'jotai';
 import { useRecoilCallback } from 'recoil';
+import { useSetAtom, useStore } from 'jotai';
 import { useToastContext } from '@librechat/client';
 import { ErrorAction, ErrorActions } from '@librechat/chat/components';
 import {
@@ -8,7 +8,7 @@ import {
   ContentTypes,
   findMessageById,
   messageCarriesFiles,
-  isAssistantsEndpoint,
+  isRetiredEndpoint,
 } from 'librechat-data-provider';
 import {
   isCountLimitError,
@@ -37,6 +37,7 @@ import {
   useFileExclusionQuery,
   useFileExclusionMutation,
 } from '~/data-provider';
+import { runPlaygroundAction } from '~/components/Chat/Playground/state';
 import useGetAddedConvo from '~/hooks/Conversations/useGetAddedConvo';
 import { useMessageContext } from '~/Providers/MessageContext';
 import { useLocalize, useNavigateToConvo } from '~/hooks';
@@ -96,6 +97,7 @@ function RecoveryActions({
   conversationId: string;
 }) {
   const localize = useLocalize();
+  const run = useSetAtom(runPlaygroundAction);
   const isSubmitting = useMessagesIsSubmitting();
   const { ask, getMessages } = useOptionalMessagesOperations();
   const getAddedConvo = useGetAddedConvo();
@@ -231,12 +233,14 @@ function RecoveryActions({
     if (branchTargetId == null) {
       return;
     }
-    failedTurnRef.current = parent;
-    forkConvo.mutate({
-      conversationId,
-      messageId: branchTargetId,
-      option: ForkOptions.DIRECT_PATH,
-      excludeFiles: true,
+    run(() => {
+      failedTurnRef.current = parent;
+      forkConvo.mutate({
+        conversationId,
+        messageId: branchTargetId,
+        option: ForkOptions.DIRECT_PATH,
+        excludeFiles: true,
+      });
     });
   };
 
@@ -298,13 +302,12 @@ export default function AttachmentRecoveryActions({
   const { getMessages } = useOptionalMessagesOperations();
   const { messageId: contextMessageId, partIndex } = useMessageContext();
 
-  /** An assistants thread keeps its own copy of every attachment upstream, so neither a retry
-   *  nor a local copy leaves them behind; those endpoints offer no fork for the same reason. */
   if (
     chat == null ||
     readOnly ||
     conversation?.subagentThread != null ||
-    isAssistantsEndpoint(conversation?.endpoint) ||
+    isRetiredEndpoint(conversation?.endpoint) ||
+    isRetiredEndpoint(conversation?.endpointType) ||
     !mayBeAttachmentError(text)
   ) {
     return null;

@@ -96,8 +96,17 @@ describe('createHardenedOAuthFetch request policy', () => {
     }
   });
 
-  it('allows explicitly trusted local OAuth endpoints', async () => {
+  it('blocks private hosts that only match the domain allowlist', async () => {
     const oauthFetch = createHardenedOAuthFetch({ allowedDomains: ['localhost'] });
+    await expect(oauthFetch(`http://localhost:${server.port}/token`)).rejects.toThrow();
+    expect(server.requestCount()).toBe(0);
+  });
+
+  it('allows local OAuth endpoints with an explicit address and domain rule', async () => {
+    const oauthFetch = createHardenedOAuthFetch({
+      allowedDomains: ['localhost'],
+      allowedAddresses: [`localhost:${server.port}`],
+    });
 
     const response = await oauthFetch(`http://localhost:${server.port}/token`, {
       signal: AbortSignal.timeout(1000),
@@ -117,10 +126,14 @@ describe('createHardenedOAuthFetch request policy', () => {
       });
       try {
         await expect(
-          createHardenedOAuthFetch({ allowedDomains: ['localhost'] })(
-            `http://localhost:${redirector.port}/token`,
-            { method: 'POST', body: 'grant_type=refresh_token', redirect: 'follow' },
-          ),
+          createHardenedOAuthFetch({
+            allowedDomains: ['localhost'],
+            allowedAddresses: [`localhost:${redirector.port}`],
+          })(`http://localhost:${redirector.port}/token`, {
+            method: 'POST',
+            body: 'grant_type=refresh_token',
+            redirect: 'follow',
+          }),
         ).rejects.toThrow();
         expect(redirector.requestCount()).toBe(1);
         expect(target.requestCount()).toBe(0);

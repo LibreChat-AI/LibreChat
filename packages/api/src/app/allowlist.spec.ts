@@ -68,6 +68,24 @@ describe('createEnvReferencePolicy', () => {
     expect(policy.allows('HOME', anywhere)).toBe(false);
   });
 
+  it('limits names to managed sections, including built-in endpoint credentials', () => {
+    const policy = createEnvReferencePolicy({
+      config: yaml,
+      sections: new Set(['mcpServers']),
+    });
+    const path = ['mcpServers', 'github', 'headers', 'Authorization'];
+
+    expect(policy.allows('GH_PAT', path)).toBe(true);
+    expect(policy.allows('GATEWAY_KEY', path)).toBe(false);
+    expect(policy.allows('OPENAI_API_KEY', path)).toBe(false);
+    expect(
+      getEnvReferenceIssues(
+        { mcpServers: { github: { headers: { Authorization: '${GATEWAY_KEY}' } } } },
+        policy,
+      ),
+    ).toHaveLength(1);
+  });
+
   it('allows the OCR key reference loading fills in, only where it fills it in', () => {
     const configured = createEnvReferencePolicy({
       config: { ocr: { baseURL: 'https://ocr.internal.example/v1' } },

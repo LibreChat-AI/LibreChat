@@ -1,16 +1,26 @@
 import { v4 as uuidv4 } from 'uuid';
-import { Constants, ContentTypes, isFailedToolOutput } from 'librechat-data-provider';
+import {
+  Constants,
+  ContentTypes,
+  isFailedToolOutput,
+  normalizeServerName,
+} from 'librechat-data-provider';
 import type { Agents } from 'librechat-data-provider';
 import type { FunctionCallOutputItem, Response } from './types';
+import type { CitationReceipt } from './annotations';
 import type { InternalMessage } from './service';
+import { responseToolRound } from './types';
 
 const rootParent = String(Constants.NO_PARENT);
 
 export interface StoredResponseOutputLayout {
   id: string;
-  type: 'message' | 'function_call' | 'function_call_output';
+  type: 'message' | 'function_call' | 'function_call_output' | 'reasoning';
+  encryptedContent?: string;
+  privateReasoning?: boolean;
   callId?: string;
   textParts?: number;
+  citations?: CitationReceipt[];
   pendingClientTool?: boolean;
 }
 
@@ -34,6 +44,7 @@ export function pendingResponseCalls(response: Response): Set<string> {
 /** Keep canonical tool content, including caller-owned calls awaiting a result. */
 export function projectResponseMessage(
   response: Pick<Response, 'output'> & Partial<Pick<Response, 'status' | 'tools'>>,
+  mcpServerNames?: Readonly<Record<string, string>>,
 ): {
   text: string;
   content: Agents.MessageContentComplex[];
@@ -48,6 +59,14 @@ export function projectResponseMessage(
     response.tools?.flatMap((tool) => (tool.type === 'function' ? [tool.name] : [])),
   );
   for (const item of response.output) {
+    if (item.type === 'reasoning') {
+      for (const part of item.content ?? []) {
+        if (part.type === 'reasoning_text' && typeof part.text === 'string' && part.text) {
+          content.push({ type: ContentTypes.THINK, think: part.text });
+        }
+      }
+      continue;
+    }
     if (item.type === 'function_call') {
       const result = results.get(item.call_id);
       const isClientTool = clientTools.has(item.name);
@@ -60,12 +79,19 @@ export function projectResponseMessage(
       } else if (response.status === 'cancelled' || response.status === 'failed') {
         runStepStatus = response.status;
       }
+      const rawServerName = !isClientTool ? mcpServerNames?.[item.call_id] : undefined;
+      const mcpServerName =
+        typeof rawServerName === 'string' && rawServerName.length > 0
+          ? normalizeServerName(rawServerName)
+          : undefined;
       content.push({
         type: ContentTypes.TOOL_CALL,
         tool_call: {
           id: item.call_id,
           name: item.name,
           args: item.arguments,
+          ...(item[responseToolRound] && { roundId: item[responseToolRound] }),
+          ...(mcpServerName ? { mcpServerName } : {}),
           ...(isClientTool && response.status === 'completed'
             ? { clientToolCall: true as const }
             : {}),
@@ -87,7 +113,7 @@ export function projectResponseMessage(
     content,
     ...(response.status == null
       ? {}
-      : { unfinished: response.status === 'in_progress' || response.status === 'queued' }),
+      : { unfinished: ['in_progress', 'queued', 'cancelled'].includes(response.status) }),
   };
 }
 
@@ -95,25 +121,33 @@ export function projectResponseMessage(
 export function projectResponseInputContent(
   content: Exclude<InternalMessage['content'], string>,
   origin?: InternalMessage['clientToolOrigin'],
+  mcpServerNames?: Readonly<Record<string, string>>,
 ): Exclude<InternalMessage['content'], string> {
-  if (!origin) return content;
-  const ids = new Set(origin.callIds);
-  if (ids.size === 0 || ids.size !== origin.callIds.length) throw new ResponsePersistenceError();
+  if (!origin && !mcpServerNames) return content;
+  const ids = origin ? new Set(origin.callIds) : undefined;
+  if (ids && (ids.size === 0 || ids.size !== origin!.callIds.length)) {
+    throw new ResponsePersistenceError();
+  }
   const projected = content.map((part) => {
-    if (
-      part.type !== ContentTypes.TOOL_CALL ||
-      !('tool_call' in part) ||
-      !ids.has(part.tool_call.id)
-    )
-      return part;
-    if (part.tool_call.output == null) throw new ResponsePersistenceError();
-    ids.delete(part.tool_call.id);
-    return {
-      ...part,
-      tool_call: { ...part.tool_call, clientToolCall: true, runStepStatus: 'completed' as const },
-    };
+    if (part.type !== ContentTypes.TOOL_CALL || !('tool_call' in part)) return part;
+    if (ids?.has(part.tool_call.id)) {
+      if (part.tool_call.output == null) throw new ResponsePersistenceError();
+      ids.delete(part.tool_call.id);
+      return {
+        ...part,
+        tool_call: { ...part.tool_call, clientToolCall: true, runStepStatus: 'completed' as const },
+      };
+    }
+    const rawServerName = mcpServerNames?.[part.tool_call.id];
+    if (typeof rawServerName === 'string' && rawServerName.length > 0) {
+      return {
+        ...part,
+        tool_call: { ...part.tool_call, mcpServerName: normalizeServerName(rawServerName) },
+      };
+    }
+    return part;
   });
-  if (ids.size !== 0) throw new ResponsePersistenceError();
+  if (ids && ids.size !== 0) throw new ResponsePersistenceError();
   return projected;
 }
 
@@ -125,6 +159,7 @@ export type StoredResponseMessage = {
   isUserSubmitted?: boolean;
   text?: string;
   tokenCount?: number;
+  attachments?: unknown[];
   createdAt?: Date | string;
 };
 

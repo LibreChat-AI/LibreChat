@@ -8,6 +8,7 @@ import {
 } from 'librechat-data-provider';
 import type { PartMetadata, TAttachment } from 'librechat-data-provider';
 import type { CSSProperties, ReactNode } from 'react';
+import type { ToolInfo, ToolInfoMatcher } from '../partTypes';
 import {
   LoneGroupContext,
   SoleToolContext,
@@ -29,6 +30,7 @@ import ToolIcon, { getToolIconType } from './ToolIcon';
 import useRowHandoff from '../../react/parts/handoff';
 import useExpandCollapse from './useExpandCollapse';
 import { useToolPreparation } from './preparation';
+import { AttachmentGroup } from './Attachment';
 import { useFailedReveal } from './reveal';
 import ToolCallInfo from './ToolCallInfo';
 import ProgressText from './ProgressText';
@@ -57,6 +59,10 @@ export type ToolCallProps = {
   toolDispatchedAt?: PartMetadata['toolDispatchedAt'];
   toolPreparationDurationMs?: PartMetadata['toolPreparationDurationMs'];
   toolExecutionDurationMs?: PartMetadata['toolExecutionDurationMs'];
+  /** Draws the expanded body in place of the parameters and output. */
+  info?: ToolInfo;
+  /** Finds such a body from the tool's name and server. `info` wins over it. */
+  matchInfo?: ToolInfoMatcher;
 };
 
 export default function ToolCall({
@@ -79,6 +85,8 @@ export default function ToolCall({
   toolDispatchedAt,
   toolPreparationDurationMs,
   toolExecutionDurationMs,
+  info,
+  matchInfo,
 }: ToolCallProps): ReactNode {
   const {
     localize,
@@ -145,6 +153,12 @@ export default function ToolCall({
       mcpServerName: '',
     };
   }, [name, clientToolCall, parsedAuthUrl, mcpServerNames]);
+
+  const Info = useMemo(
+    () =>
+      info ?? matchInfo?.({ name, functionName: function_name ?? '', domain: domain || undefined }),
+    [info, matchInfo, name, function_name, domain],
+  );
 
   const displayFunctionName = useMemo(
     () =>
@@ -395,8 +409,8 @@ export default function ToolCall({
   let inProgressText =
     intent ??
     (displayFunctionName
-      ? localize('com_assistants_running_var', { 0: displayFunctionName })
-      : localize('com_assistants_running_action'));
+      ? localize('com_ui_running_var', { 0: displayFunctionName })
+      : localize('com_ui_running_action'));
   if (toolDispatchedAt != null) {
     inProgressText = localize('com_ui_tool_calling', { 0: subject });
   } else if (preparing) {
@@ -404,7 +418,7 @@ export default function ToolCall({
       preparationText ??
       (displayFunctionName
         ? localize('com_ui_tool_preparing', { 0: displayFunctionName })
-        : localize('com_assistants_preparing_action'));
+        : localize('com_ui_preparing_action'));
   }
 
   const getFinishedText = () => {
@@ -432,12 +446,12 @@ export default function ToolCall({
       return intent;
     }
     if (isMCPToolCall === true) {
-      return localize('com_assistants_completed_function', { 0: displayFunctionName });
+      return localize('com_ui_completed_function', { 0: displayFunctionName });
     }
     if (domain != null && domain && domain.length !== Constants.ENCODED_DOMAIN_LENGTH) {
-      return localize('com_assistants_completed_action', { 0: domain });
+      return localize('com_ui_completed_action', { 0: domain });
     }
-    return localize('com_assistants_completed_function', { 0: displayFunctionName });
+    return localize('com_ui_completed_function', { 0: displayFunctionName });
   };
 
   if (!isLast && (!function_name || function_name.length === 0) && !output) {
@@ -460,8 +474,8 @@ export default function ToolCall({
               return inProgressText;
             }
             return displayFunctionName
-              ? localize('com_assistants_running_var', { 0: displayFunctionName })
-              : localize('com_assistants_running_action');
+              ? localize('com_ui_running_var', { 0: displayFunctionName })
+              : localize('com_ui_running_action');
           }
           return getFinishedText();
         })()}
@@ -518,7 +532,17 @@ export default function ToolCall({
         <div className="min-h-0 overflow-hidden" ref={expandRef}>
           {hasInfo && shouldRenderBody && (
             <div className={INFO_PANEL_CLASS}>
-              <ToolCallInfo input={args ?? ''} output={output} />
+              {Info ? (
+                <Info
+                  name={name}
+                  args={args ?? ''}
+                  output={output}
+                  functionName={function_name}
+                  domain={domain || undefined}
+                />
+              ) : (
+                <ToolCallInfo input={args ?? ''} output={output} />
+              )}
             </div>
           )}
         </div>
@@ -547,7 +571,11 @@ export default function ToolCall({
       {!hideAttachments &&
         attachments != null &&
         attachments.length > 0 &&
-        renderAttachments(attachments)}
+        (renderAttachments ? (
+          renderAttachments(attachments)
+        ) : (
+          <AttachmentGroup attachments={attachments} />
+        ))}
     </>
   );
 }

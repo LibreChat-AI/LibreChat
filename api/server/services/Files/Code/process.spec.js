@@ -132,6 +132,7 @@ jest.mock('@librechat/api', () => {
         return attempt();
       }
     }),
+    createCodeApiUploadRegistry: () => ({ scopes: new Map() }),
     withCodeApiUploadRecovery: jest.fn(async ({ openSource, upload }) => {
       try {
         return await upload(await openSource());
@@ -261,10 +262,6 @@ jest.mock('~/server/services/Files/images/convert', () => ({
   convertImage: jest.fn(),
 }));
 
-jest.mock('~/server/services/Files/retention', () => ({
-  getRetentionExpiry: jest.fn(() => ({})),
-}));
-
 // Mock determineFileType
 jest.mock('~/server/utils', () => ({
   determineFileType: jest.fn(),
@@ -273,7 +270,6 @@ jest.mock('~/server/utils', () => ({
 const http = require('http');
 const https = require('https');
 const { createFile, getFiles } = require('~/models');
-const { getRetentionExpiry } = require('~/server/services/Files/retention');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { convertImage } = require('~/server/services/Files/images/convert');
 const { determineFileType } = require('~/server/utils');
@@ -311,8 +307,10 @@ describe('Code Process', () => {
     },
   };
 
+  const getExpiry = jest.fn(async () => ({}));
   const baseParams = {
     req: mockReq,
+    getExpiry,
     id: 'file-id-123',
     name: 'test-file.txt',
     apiKey: 'test-api-key',
@@ -591,7 +589,7 @@ describe('Code Process', () => {
         claimRunArtifactFile: async () => ({ file_id: 'published-id' }),
         publishRunArtifactFile,
         findRunArtifactFile: async () => null,
-        processCodeOutput: (input) => processCodeOutput({ ...input, req: mockReq }),
+        processCodeOutput: (input) => processCodeOutput({ ...input, req: mockReq, getExpiry }),
         prepare: async () => Buffer.from('report data'),
         discard,
         finalize: jest.fn(),
@@ -627,7 +625,7 @@ describe('Code Process', () => {
         claimRunArtifactFile: async () => ({ file_id: 'published-id' }),
         publishRunArtifactFile,
         findRunArtifactFile: async () => null,
-        processCodeOutput: (input) => processCodeOutput({ ...input, req: mockReq }),
+        processCodeOutput: (input) => processCodeOutput({ ...input, req: mockReq, getExpiry }),
         prepare: async () => Buffer.from('image data'),
         discard,
         finalize: jest.fn(),
@@ -684,7 +682,7 @@ describe('Code Process', () => {
         }),
       );
       expect(file.usage).toBe(1);
-      expect(getRetentionExpiry).toHaveBeenCalledWith(baseParams.req);
+      expect(getExpiry).toHaveBeenCalledTimes(1);
     });
 
     it('keeps an older background capture instead of discarding its history', async () => {
@@ -3126,9 +3124,11 @@ describe('Code Process', () => {
       });
 
       const { withCodeApiUploadRecovery } = require('@librechat/api');
+      const { uploadRegistry } = require('./uploads');
       expect(withCodeApiUploadRecovery).toHaveBeenCalledWith(
         expect.objectContaining({ signal: controller.signal }),
       );
+      expect(withCodeApiUploadRecovery.mock.calls[0][0].registry).toBe(uploadRegistry);
       expect(handleFileUpload).toHaveBeenCalledTimes(2);
       expect(handleFileUpload).toHaveBeenCalledWith(
         expect.objectContaining({ signal: controller.signal }),
@@ -4344,6 +4344,50 @@ describe('Code Process', () => {
       });
 
       expect(newest).toEqual({ base64: Buffer.from('cached').toString('base64'), bytes: 6 });
+      expect(mockAxios).not.toHaveBeenCalled();
+    });
+
+    it('scales per-request prepared buffer capacity with configured agents fileLimit', async () => {
+      const req = {
+        user: { id: 'artifact-user' },
+        config: {
+          ...mockReq.config,
+          fileConfig: {
+            endpoints: {
+              agents: {
+                fileLimit: 12,
+              },
+            },
+          },
+        },
+      };
+      mockAxios.mockResolvedValue({ data: Buffer.from('cached') });
+
+      for (let index = 0; index < 12; index++) {
+        await prepareCodeOutputForInspection({
+          ...baseParams,
+          req,
+          id: `artifact-${index}`,
+          name: `slide-${index}.png`,
+          session_id: 'artifact-session',
+          inspectContent: false,
+        });
+      }
+      mockAxios.mockClear();
+
+      const oldest = await readSandboxImage({
+        req,
+        file_path: '/mnt/data/slide-0.png',
+        files: [
+          {
+            id: 'artifact-0',
+            name: 'slide-0.png',
+            storage_session_id: 'artifact-session',
+          },
+        ],
+      });
+
+      expect(oldest).toEqual({ base64: Buffer.from('cached').toString('base64'), bytes: 6 });
       expect(mockAxios).not.toHaveBeenCalled();
     });
 

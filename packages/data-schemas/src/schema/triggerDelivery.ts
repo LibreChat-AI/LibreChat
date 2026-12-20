@@ -1,6 +1,7 @@
 import { Schema } from 'mongoose';
 import type { IAgentTriggerDeliveryDocument } from '~/types/triggerDelivery';
 import { AGENT_BACKGROUND_TOOL_RESULT_STORAGE_MAX_CHARS } from '~/types/triggerDelivery';
+import { mcpOutcomeSchema } from './mcpOutcome';
 
 export const BACKGROUND_POLL_INDEX: string = 'trigger_delivery_background_poll';
 
@@ -50,6 +51,28 @@ const handlingSchema = new Schema(
       ),
       required: false,
     },
+  },
+  { _id: false },
+);
+
+const runSchema = new Schema(
+  {
+    status: {
+      type: String,
+      enum: ['running', 'paused', 'succeeded', 'failed', 'cancelled'],
+      required: true,
+    },
+    reason: { type: String, maxlength: 64 },
+    conversationId: { type: String, required: true, maxlength: 256 },
+    generationCreatedAt: { type: Number, min: 0 },
+    startedAt: { type: Date, required: true },
+    endedAt: { type: Date },
+    /** When the sweep last found the run still open; moves it behind the others. */
+    checkedAt: { type: Date },
+    /** Times the run was resumed; fences a late pause report from an earlier turn. */
+    turn: { type: Number, min: 0 },
+    /** The MCP servers the last reported turn went without; absent when all loaded. */
+    mcp: { type: [mcpOutcomeSchema], default: undefined },
   },
   { _id: false },
 );
@@ -130,6 +153,7 @@ const triggerDeliverySchema: Schema<IAgentTriggerDeliveryDocument> = new Schema(
       enum: [
         'staging',
         'capability_staging',
+        'joining',
         'batched',
         'pending',
         'capability_pending',
@@ -201,12 +225,14 @@ const triggerDeliverySchema: Schema<IAgentTriggerDeliveryDocument> = new Schema(
     },
     backgroundToolResultErasedAt: { type: Date, select: false },
     backgroundToolResultDeletionPendingAt: { type: Date, select: false },
+    completionSettleUntil: Date,
     attempts: { type: Number, required: true, default: 0, min: 0 },
     availableAt: { type: Date, required: true },
     envelopeBytes: { type: Number, min: 0 },
     coalesceKey: { type: String, maxlength: 128 },
     coalesceFrom: { type: Date },
     coalesceUntil: { type: Date },
+    joinOnly: { type: Boolean },
     batchSize: { type: Number, min: 1 },
     batchBytes: { type: Number, min: 0 },
     batchMemberIds: {
@@ -218,6 +244,7 @@ const triggerDeliverySchema: Schema<IAgentTriggerDeliveryDocument> = new Schema(
     batchMembersSettledAt: { type: Date },
     awaitTerminalHandling: { type: Boolean },
     handling: { type: handlingSchema },
+    run: { type: runSchema },
     actorReceipt: { type: actorReceiptSchema, select: false },
     actorDetachedAction: { type: actorDetachedActionSchema, select: false },
     actorDetachedActionHistory: {
@@ -272,11 +299,31 @@ triggerDeliverySchema.index({
   laneSequence: 1,
 });
 triggerDeliverySchema.index({ batchRootId: 1 }, { sparse: true });
+/** The sweep's open runs, least recently looked at first. Partial on deliveries that started
+ *  a run, so the rest never write to it. */
+triggerDeliverySchema.index(
+  { 'run.status': 1, updatedAt: 1 },
+  { partialFilterExpression: { 'run.status': { $exists: true } } },
+);
+/** Batch-receipt recovery: roots whose members are not yet settled, oldest settlement first.
+ *  Partial on batch roots, so ordinary deliveries never write to it and the idle pass reads
+ *  only unsettled roots instead of every succeeded or dead delivery. */
+triggerDeliverySchema.index(
+  { batchMembersSettledAt: 1, settledAt: 1, _id: 1 },
+  { partialFilterExpression: { batchMemberIds: { $exists: true } } },
+);
 triggerDeliverySchema.index(
   { orderingKey: 1, coalesceKey: 1, status: 1, coalesceUntil: 1 },
   { sparse: true },
 );
 triggerDeliverySchema.index({ status: 1, updatedAt: -1 });
+/** Staging recovery's `capabilityStatus: 'publishing'` branch. Without an index that leads
+ *  with the field the whole `$or` ran as a collection scan on every maintenance pass. Partial,
+ *  not sparse: a sparse compound index still holds every row that has `updatedAt` or `_id`. */
+triggerDeliverySchema.index(
+  { capabilityStatus: 1, updatedAt: 1, _id: 1 },
+  { partialFilterExpression: { capabilityStatus: { $exists: true } } },
+);
 /** One user's waiting deliveries, read when that user's generation settles. */
 triggerDeliverySchema.index({ user: 1, status: 1, availableAt: 1 });
 /** Bounded background-result polls by owner, conversation, capability and status. */

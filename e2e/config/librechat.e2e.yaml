@@ -11,6 +11,7 @@ skillDeletion:
   sweepIntervalMs: 1000
 
 interface:
+  playground: true
   # Isolated test fleet contains only ownership-aware replicas.
   runningChatRename: true
   # Off the 300 ms default, so highlight-throttle.spec.ts can tell a configured
@@ -58,6 +59,13 @@ rateLimits:
 
 # __E2E_MCP_APP_SANDBOX__
 
+# The library of artifacts, shown from a host of its own. Browsers resolve every name under
+# `localhost` to this machine. exhibit.spec.ts opens one in a chat.
+exhibits:
+  enabled: true
+  origin:
+    url: http://artifacts.localhost:3180
+
 mcpSettings:
   # __E2E_MCP_APPS_SETTING__
   # Deliberately excludes the e2e-http origin below, so that server is blocked
@@ -69,6 +77,9 @@ mcpSettings:
     - http://127.0.0.1:8767
     # __E2E_MCP_APPS_ALLOWED_DOMAIN__
     # __E2E_DYNAMIC_MCP_ALLOWED_DOMAIN__
+  allowedAddresses:
+    - 127.0.0.1:8767
+    # __E2E_MCP_ALLOWED_ADDRESSES__
 
 actions:
   allowedDomains:
@@ -119,6 +130,20 @@ mcpServers:
     startup: false
     title: E2E OAuth
     description: Protected MCP fixture used to verify resumable OAuth prompts.
+    timeout: 30000
+    requiresOAuth: true
+    oauth:
+      authorization_url: http://127.0.0.1:8767/authorize
+      token_url: http://127.0.0.1:8767/token
+      client_id: e2e-oauth-client
+  e2e-oauth-second:
+    type: streamable-http
+    url: http://127.0.0.1:8767/mcp
+    startup: false
+    title: E2E OAuth Second
+    description: A second protected MCP fixture that asks to sign in when the turn starts.
+    # Reached through agent tools only; kept out of the composer so palette specs keep their layout.
+    chatMenu: false
     timeout: 30000
     requiresOAuth: true
     oauth:
@@ -186,7 +211,10 @@ endpoints:
   # Default capabilities plus run_in_background (off by default upstream) so the
   # background tool-call e2e can opt an MCP tool into detached dispatch.
   agents:
+    sessionSend: true
     remoteApi:
+      background:
+        enabled: true
       integrations:
         # The API-key grant e2e needs an offer to accept; `owner`, the default, has none.
         mode: delegated
@@ -197,6 +225,12 @@ endpoints:
             issuer: null
             audience: null
             scopes: []
+    # Skill learning is on so the skill-learning spec can exercise review and automatic
+    # modes. Every skill defaults to `off`, which this gate leaves untouched.
+    skills:
+      learning:
+        enabled: true
+        maxMode: automatic
     sdkHostFiles: {}
     sdkRuntimes:
       remote-example:
@@ -225,6 +259,7 @@ endpoints:
       - file_search
       - web_search
       - artifacts
+      - artifact_tools
       - subagents
       - subagent_graphs
       - actions
@@ -290,6 +325,15 @@ endpoints:
         fetch: false
       titleConvo: false
       modelDisplayLabel: 'Mock Run Files'
+    - name: 'Mock Responses Transport'
+      apiKey: 'e2e-native-fixture'
+      baseURL: 'http://127.0.0.1:8889/v1'
+      models:
+        default: ['mock-native']
+        fetch: false
+      titleConvo: false
+      addParams:
+        useResponsesApi: true
     - name: 'Mock Provider A'
       apiKey: 'e2e-mock-key-a'
       baseURL: 'http://127.0.0.1:8889/v1'
@@ -338,6 +382,8 @@ endpoints:
         fetch: false
       titleConvo: false
       modelDisplayLabel: 'Mock Provider B'
+      customParams:
+        includeReasoningHistory: true
 
     # No model spec mirrors this endpoint's label, so it stays unambiguous in the
     # selector and gives e2e tests a real ephemeral endpoint → model option.
@@ -426,6 +472,20 @@ endpoints:
         topP: 0.95
         presencePenalty: 0.5
 
+    # Dedicated custom endpoint for custom modelLabels acceptance tests.
+    # No modelDisplayLabel so message attribution hover labels are also exercised.
+    - name: 'Mock Labelled'
+      apiKey: 'e2e-mock-key-labelled'
+      baseURL: 'http://127.0.0.1:8889/v1'
+      models:
+        default:
+          - 'mock-labelled-opus'
+          - 'mock-unlabelled-sonnet'
+        fetch: false
+      modelLabels:
+        mock-labelled-opus: 'Opus 4.8 Friendly'
+      titleConvo: false
+
 modelSpecs:
   prioritize: true
   # Enforcement would reject sends from the non-spec paths addedEndpoints
@@ -442,6 +502,7 @@ modelSpecs:
     - 'Mock Provider E'
     - 'Mock Provider F'
     - 'Mock Gemini'
+    - 'Mock Labelled'
     - 'agents'
   list:
     - name: 'e2e-handoff-specialist'

@@ -20,10 +20,12 @@ export function getChatPaneView({
   conversationId,
   hasMessages,
   isLoading,
+  empty = false,
 }: {
   conversationId?: string | null;
   hasMessages: boolean;
   isLoading: boolean;
+  empty?: boolean;
 }): ChatPaneView {
   const isNew = !conversationId || conversationId === Constants.NEW_CONVO;
   const isLanding = !hasMessages && isNew;
@@ -33,7 +35,7 @@ export function getChatPaneView({
   if (isLanding) {
     return { isLanding, column: 'landing' };
   }
-  if (isLoading || (!hasMessages && conversationId != null)) {
+  if (isLoading || (!hasMessages && !empty && conversationId != null)) {
     return { isLanding, column: 'loading' };
   }
   return { isLanding, column: 'messages' };

@@ -1,6 +1,9 @@
 import jwt from 'jsonwebtoken';
-import { TWO_FACTOR_ENROLLMENT_REQUIRED_CODE } from 'librechat-data-provider';
 import { hashToken, REFRESH_TOKEN_ROTATED, DEFAULT_SESSION_EXPIRY } from '@librechat/data-schemas';
+import {
+  AUTH_SESSION_CHECK_UNAVAILABLE,
+  TWO_FACTOR_ENROLLMENT_REQUIRED_CODE,
+} from 'librechat-data-provider';
 import type { ISession, OIDCTokens } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
 import type { TwoFactorConfigReader, TokenIssuance, TwoFactorAccount } from './twoFactor';
@@ -14,6 +17,8 @@ import {
   readTwoFactorConfig,
 } from './twoFactor';
 import { clearSessionHintCookie, setLocalSessionCookies } from '~/oauth/csrf';
+import { sanitizeAzureUser } from '~/cdn/response';
+import { createRefreshUserLookup } from './ban';
 import { math } from '~/utils/math';
 
 const EXPIRED_REFRESH_MESSAGE = 'Refresh token expired or not found for this user';
@@ -44,7 +49,7 @@ type RefreshUser = Pick<
   | 'credentialsChangedAt'
 >;
 
-type RefreshSession = Pick<ISession, 'expiration' | 'previousRefreshTokens'> & {
+type RefreshSession = Pick<ISession, 'expiration' | 'previousRefreshTokens' | 'authMethod'> & {
   _id: UserIdentifier;
 };
 type SessionDeletionResult = { deletedCount?: number };
@@ -52,8 +57,11 @@ type AuthResponseSource = TwoFactorAccount & { __v?: number; federatedTokens?: O
 
 interface LocalRefreshDependencies {
   getAppConfig?: TwoFactorConfigReader;
+  endpoint?: string;
   userProjection: string;
   getUserById: (userId: string, projection: string) => Promise<RefreshUser | null>;
+  /** Whether the account is banned; a banned account cannot refresh. */
+  isBanned?: (userId: string) => Promise<boolean>;
   findSession: (
     query: { userId: string; refreshToken: string },
     options: { lean: false; graceMs: number },
@@ -88,7 +96,8 @@ interface LocalRefreshDependencies {
  */
 export function sanitizeUserForAuthResponse<T extends object>(
   user: T | null | undefined,
-): Partial<T> {
+  endpoint?: string,
+): Partial<AuthResponseSource> {
   const hydrated = user as (T & { toObject?: () => AuthResponseSource }) | null | undefined;
   const source = (typeof hydrated?.toObject === 'function' ? hydrated.toObject() : hydrated) ?? {};
   const {
@@ -103,7 +112,7 @@ export function sanitizeUserForAuthResponse<T extends object>(
     federatedTokens: _federatedTokens,
     ...safeUser
   } = source as AuthResponseSource;
-  return safeUser as Partial<T>;
+  return sanitizeAzureUser(safeUser, endpoint);
 }
 
 /** Handles only the local refresh branch after OpenID ownership has been resolved. */
@@ -116,6 +125,11 @@ export function createLocalRefreshHandler(deps: LocalRefreshDependencies) {
    * between, deleting the old session while the newly minted token postdates credentialsChangedAt.
    * Read the cutoff after minting so that race withdraws the resurrected session.
    */
+  const isBanned = deps.isBanned;
+  const readUser = isBanned
+    ? createRefreshUserLookup({ getUserById: deps.getUserById, isBanned })
+    : deps.getUserById;
+
   const isCredentialRetired = async (userId: string, credential: TokenIssuance) => {
     const current = await deps.getUserById(userId, TOKEN_RETIREMENT_FIELDS);
     return isTokenRetired(credential, current);
@@ -183,16 +197,20 @@ export function createLocalRefreshHandler(deps: LocalRefreshDependencies) {
       return res.status(200).send('Refresh token not provided');
     }
 
+    /** Set once this response has removed the session; a later failure cannot leave it to retry. */
+    let ended = false;
     try {
-      const payload = jwt.verify(refreshToken, process.env.JWT_REFRESH_SECRET ?? '');
+      const secret = process.env.JWT_REFRESH_SECRET;
+      if (!secret) throw new Error('JWT refresh secret is not configured');
+      const payload = jwt.verify(refreshToken, secret);
       if (typeof payload === 'string' || typeof payload.id !== 'string') {
-        throw new Error('Invalid refresh token payload');
+        throw new jwt.JsonWebTokenError('Invalid refresh token payload');
       }
       const userId = payload.id;
-      const user = await deps.getUserById(userId, deps.userProjection);
+      const user = await readUser(userId, deps.userProjection);
       if (!user) {
         clearSessionHintCookie(res);
-        return res.status(401).redirect('/login');
+        return res.status(401).send({ message: EXPIRED_REFRESH_MESSAGE });
       }
 
       const credential: TokenIssuance = {
@@ -214,7 +232,9 @@ export function createLocalRefreshHandler(deps: LocalRefreshDependencies) {
 
       if (process.env.NODE_ENV === 'CI') {
         const token = await deps.setAuthTokens(userId, res, null, req);
-        return res.status(200).send({ token, user: sanitizeUserForAuthResponse(user) });
+        return res
+          .status(200)
+          .send({ token, user: sanitizeUserForAuthResponse(user, deps.endpoint) });
       }
 
       const session = await findSession(userId, refreshToken);
@@ -222,6 +242,7 @@ export function createLocalRefreshHandler(deps: LocalRefreshDependencies) {
         if (requiresEnrollment(user)) {
           const config = await readTwoFactorConfig(deps.getAppConfig);
           await deps.deleteSession({ sessionId: session._id.toString() });
+          ended = true;
           res.clearCookie('refreshToken');
           clearSessionHintCookie(res);
           deps.clearCloudFrontCookies(res, {
@@ -230,7 +251,12 @@ export function createLocalRefreshHandler(deps: LocalRefreshDependencies) {
             storageRegion: user.storageRegion,
           });
           /** The setup token outranks the refresh credential that bought it. */
-          const tempToken = mintSetupToken(userId, process.env.JWT_SECRET ?? '', config);
+          const tempToken = mintSetupToken(
+            userId,
+            process.env.JWT_SECRET ?? '',
+            config,
+            session.authMethod,
+          );
           if (await isCredentialRetired(userId, credential)) {
             return withdrawSession(res, user, userId);
           }
@@ -256,12 +282,17 @@ export function createLocalRefreshHandler(deps: LocalRefreshDependencies) {
           }
           const retired = await recheckMintedCredential(
             () => isCredentialRetired(userId, credential),
-            () => revokeSession(res, user, userId),
+            () => {
+              ended = true;
+              return revokeSession(res, user, userId);
+            },
           );
           if (retired) {
             return withdrawSession(res, user, userId);
           }
-          return res.status(200).send({ token, user: sanitizeUserForAuthResponse(user) });
+          return res
+            .status(200)
+            .send({ token, user: sanitizeUserForAuthResponse(user, deps.endpoint) });
         }
       }
       clearSessionHintCookie(res);
@@ -269,13 +300,22 @@ export function createLocalRefreshHandler(deps: LocalRefreshDependencies) {
         return res.status(403).send('No session found');
       }
       if (typeof payload.exp === 'number' && payload.exp < Date.now() / 1000) {
-        return res.status(403).redirect('/login');
+        return res.status(403).send({ message: EXPIRED_REFRESH_MESSAGE });
       }
       return res.status(401).send(EXPIRED_REFRESH_MESSAGE);
     } catch (error) {
-      deps.error('[refreshController] Invalid refresh token:', error);
-      clearSessionHintCookie(res);
-      return res.status(403).send('Invalid refresh token');
+      if (error instanceof jwt.JsonWebTokenError) {
+        deps.error('[refreshController] Invalid refresh token:', error);
+        clearSessionHintCookie(res);
+        return res.status(403).send('Invalid refresh token');
+      }
+      if (ended) {
+        deps.error('[refreshController] Session ended before the check could complete:', error);
+        clearSessionHintCookie(res);
+        return res.status(401).send(EXPIRED_REFRESH_MESSAGE);
+      }
+      deps.error('[refreshController] Session check unavailable:', error);
+      return res.status(503).send({ code: AUTH_SESSION_CHECK_UNAVAILABLE });
     }
   };
 }

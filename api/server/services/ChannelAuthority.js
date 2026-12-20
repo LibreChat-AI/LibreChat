@@ -8,6 +8,7 @@ const {
   createChannelIdentityStorage,
   createChannelRunStorage,
   createResponseStorage,
+  createSlackHomeStorage,
   logger,
 } = require('@librechat/data-schemas');
 const mongoose = require('mongoose');
@@ -24,6 +25,7 @@ module.exports = createChannelApplicationAuthority({
   }),
   channels: db,
   identityStorage: createChannelIdentityStorage(mongoose),
+  homeStorage: createSlackHomeStorage(mongoose),
   onLinkReplyError: () => logger.warn('[Channels] Slack account-link message update failed'),
   findUser: (id) => db.findUser({ _id: id }),
   getRole: db.getRoleByName,
@@ -34,6 +36,7 @@ module.exports = createChannelApplicationAuthority({
     encrypt: encryptCredential,
     decrypt: decryptCredential,
     responses: createResponseStorage(mongoose, {
+      ...db.fixedScheduleWrites,
       getMCPAppMessageBudget: db.getMCPAppMessageBudget,
     }),
     createKey: db.createAgentApiKey,

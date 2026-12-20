@@ -1,4 +1,6 @@
-import { atom } from 'jotai';
+import { useCallback, useMemo } from 'react';
+import { atom, useAtomValue, useSetAtom } from 'jotai';
+import type { Artifact } from '~/common';
 
 export interface UndockedArtifactsTarget {
   /** The popup hosting the pane. */
@@ -55,3 +57,71 @@ export const artifactsLiveReply = atom<{ run: number; messageId: string | null }
   run: 0,
   messageId: null,
 });
+
+type ToolArtifactClaimSetter = (
+  next: string | null | ((prev: string | null) => string | null),
+) => void;
+
+/**
+ * Per-key claim map backing both message-scoped display claims and global
+ * tie-break claims for tool artifact cards. Keys are deleted when released to
+ * `null` so claims never accumulate across a session.
+ */
+export const toolArtifactClaimsAtom = atom<Record<string, string>>({});
+
+/**
+ * Jotai-backed host implementation for `MessagePartsHost.useToolArtifactClaim`.
+ * Subscribes only to `key`'s slice so claims for unrelated artifacts do not
+ * re-render this card.
+ */
+export function useAppToolArtifactClaim(key: string): [string | null, ToolArtifactClaimSetter] {
+  const sliceAtom = useMemo(() => atom((get) => get(toolArtifactClaimsAtom)[key] ?? null), [key]);
+  const claim = useAtomValue(sliceAtom);
+  const setClaims = useSetAtom(toolArtifactClaimsAtom);
+  const setClaim = useCallback<ToolArtifactClaimSetter>(
+    (next) => {
+      setClaims((prev) => {
+        const current = prev[key] ?? null;
+        const resolved = typeof next === 'function' ? next(current) : next;
+        if (resolved === current) {
+          return prev;
+        }
+        if (resolved == null) {
+          if (!(key in prev)) {
+            return prev;
+          }
+          const updated = { ...prev };
+          delete updated[key];
+          return updated;
+        }
+        return { ...prev, [key]: resolved };
+      });
+    },
+    [key, setClaims],
+  );
+  return [claim, setClaim];
+}
+
+/**
+ * Per-file-identity "newest version seen" map for tool-diagram artifacts.
+ * Every mounted `ToolMermaidArtifact` offers its own artifact here on mount
+ * (and re-offers if a conversation reset clears the map), keeping whichever
+ * entry has the larger `lastUpdateTime`. On a timestamp tie, only the global
+ * latest-mount claim holder replaces the entry, matching `ToolArtifactCard`
+ * so remounts and later messages update cleanly while siblings do not
+ * ping-pong. Stored as a single map atom so `useArtifactsRegistryLifetime`
+ * can reset it on conversation switch or host unmount.
+ */
+export const newestToolArtifactsAtom = atom<Record<string, Artifact>>({});
+
+/**
+ * Shared by `ToolArtifactCard`'s self-heal registration and
+ * `ToolMermaidArtifact`/`Mermaid`'s newest-version handling so both apply the
+ * same "is `candidate` strictly newer than `other`" rule.
+ */
+export function isStrictlyNewer(
+  candidate: Pick<Artifact, 'lastUpdateTime'>,
+  other: Pick<Artifact, 'lastUpdateTime'> | null | undefined,
+): boolean {
+  return other != null && candidate.lastUpdateTime > other.lastUpdateTime;
+}

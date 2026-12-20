@@ -1,7 +1,10 @@
 const express = require('express');
 const { isAuditFailClosed, createAdminRolesHandlers } = require('@librechat/api');
 const { SystemCapabilities } = require('@librechat/data-schemas');
-const { requireCapability } = require('~/server/middleware/roles/capabilities');
+const {
+  requireCapability,
+  getHeldCapabilities,
+} = require('~/server/middleware/roles/capabilities');
 const { invalidateConfigCaches } = require('~/server/services/Config');
 const { requireJwtAuth } = require('~/server/middleware');
 const db = require('~/models');
@@ -14,6 +17,8 @@ const requireManageRoles = requireCapability(SystemCapabilities.MANAGE_ROLES);
 
 const roles = db.withRoleRecovery(invalidateConfigCaches);
 const handlers = createAdminRolesHandlers({
+  getHeldCapabilities,
+  getMembershipGrants: db.getCapabilitiesForPrincipal,
   listRoles: db.listRoles,
   countRoles: db.countRoles,
   getRoleByName: db.getPartitionRole,

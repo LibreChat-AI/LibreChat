@@ -50,6 +50,22 @@ describe('MCP server title validation', () => {
 });
 
 describe('MCPOptionsSchema', () => {
+  it('should accept support contact in operator configuration', () => {
+    const result = MCPOptionsSchema.safeParse({
+      type: 'sse',
+      url: 'https://mcp-server.com/sse',
+      support_contact: { name: 'Platform Team', email: 'platform@example.com' },
+    });
+
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.support_contact).toEqual({
+        name: 'Platform Team',
+        email: 'platform@example.com',
+      });
+    }
+  });
+
   describe('OBO transport support', () => {
     it('should accept obo on SSE transport', () => {
       const result = MCPOptionsSchema.safeParse({
@@ -101,6 +117,52 @@ describe('MCPOptionsSchema', () => {
 });
 
 describe('MCP schemas', () => {
+  describe('support contact', () => {
+    const baseConfig = {
+      type: 'streamable-http' as const,
+      url: 'https://mcp-server.com/http',
+    };
+
+    it.each([
+      ['name and email', { name: 'Support Team', email: 'support@example.com' }],
+      ['name only', { name: 'Support Team' }],
+      ['email only', { email: 'support@example.com' }],
+      ['empty strings', { name: '', email: '' }],
+      ['an empty object', {}],
+    ])('should accept %s', (_case, support_contact) => {
+      const result = MCPServerUserInputSchema.safeParse({
+        ...baseConfig,
+        support_contact,
+      });
+
+      expect(result.success).toBe(true);
+      if (result.success) {
+        expect(result.data.support_contact).toEqual(support_contact);
+      }
+    });
+
+    it('should reject an invalid non-empty email', () => {
+      const result = MCPServerUserInputSchema.safeParse({
+        ...baseConfig,
+        support_contact: { name: 'Support Team', email: 'not-an-email' },
+      });
+
+      expect(result.success).toBe(false);
+    });
+
+    it('should strip response-only owner_contact from user input', () => {
+      const result = MCPServerUserInputSchema.safeParse({
+        ...baseConfig,
+        owner_contact: { name: 'Server Owner' },
+      });
+
+      expect(result.success).toBe(true);
+      if (result.success) {
+        expect(result.data).not.toHaveProperty('owner_contact');
+      }
+    });
+  });
+
   describe('env variable exfiltration prevention', () => {
     it('should confirm admin schema resolves env vars (attack vector baseline)', () => {
       process.env.FAKE_SECRET = 'leaked-secret-value';
@@ -867,6 +929,7 @@ describe('MCP_USER_INPUT_FIELDS', () => {
     expect(MCP_USER_INPUT_FIELDS.has('title')).toBe(true);
     expect(MCP_USER_INPUT_FIELDS.has('description')).toBe(true);
     expect(MCP_USER_INPUT_FIELDS.has('iconPath')).toBe(true);
+    expect(MCP_USER_INPUT_FIELDS.has('support_contact')).toBe(true);
     expect(MCP_USER_INPUT_FIELDS.has('oauth')).toBe(true);
     expect(MCP_USER_INPUT_FIELDS.has('apiKey')).toBe(true);
     expect(MCP_USER_INPUT_FIELDS.has('obo')).toBe(true);
@@ -884,6 +947,8 @@ describe('MCP_USER_INPUT_FIELDS', () => {
     expect(MCP_USER_INPUT_FIELDS.has('oauth_headers')).toBe(false);
     expect(MCP_USER_INPUT_FIELDS.has('oauthPrompt')).toBe(false);
     expect(MCP_USER_INPUT_FIELDS.has('oauthToolCatalog')).toBe(false);
+    expect(MCP_USER_INPUT_FIELDS.has('toolFilter')).toBe(false);
+    expect(MCP_USER_INPUT_FIELDS.has('omitEmptyOptionalArgs')).toBe(false);
 
     // Stdio is intentionally excluded from MCPServerUserInputSchema (security
     // posture), so its transport-only fields should not be in the set either.
@@ -991,5 +1056,99 @@ describe('oauthToolCatalog', () => {
     const parsed = MCPServerUserInputSchema.parse({ ...server, oauthToolCatalog: catalog });
     expect(parsed).not.toHaveProperty('oauthToolCatalog');
     expect(parsed).not.toHaveProperty('oauthPrompt');
+  });
+});
+
+describe('toolFilter', () => {
+  const withFilter = (toolFilter: unknown) =>
+    MCPOptionsSchema.safeParse({
+      type: 'streamable-http',
+      url: 'https://mcp-server.com/http',
+      toolFilter,
+    });
+
+  it('accepts string and regex include/exclude entries', () => {
+    const result = withFilter({
+      include: ['search', { regex: '.*Jira.*' }],
+      exclude: ['lookupJiraAccountId'],
+    });
+    expect(result.success).toBe(true);
+  });
+
+  it('accepts a config with no toolFilter', () => {
+    const result = MCPOptionsSchema.safeParse({
+      type: 'streamable-http',
+      url: 'https://mcp-server.com/http',
+    });
+    expect(result.success).toBe(true);
+  });
+
+  it('rejects an invalid regex pattern at parse time', () => {
+    const result = withFilter({ include: [{ regex: '[' }] });
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.error.issues[0].message).toBe('Invalid regular expression pattern');
+    }
+  });
+
+  it('rejects empty exact tool names and empty regex patterns', () => {
+    expect(withFilter({ include: [''] }).success).toBe(false);
+    expect(withFilter({ exclude: [{ regex: '' }] }).success).toBe(false);
+  });
+
+  it('rejects unknown keys on toolFilter and regex pattern objects', () => {
+    expect(withFilter({ includes: ['search'] }).success).toBe(false);
+    expect(withFilter({ include: [{ regex: '.*Jira.*', extra: true }] }).success).toBe(false);
+  });
+
+  it('is omitted from the user-managed server schema', () => {
+    const parsed = MCPServerUserInputSchema.parse({
+      type: 'streamable-http',
+      url: 'https://mcp-server.com/http',
+      toolFilter: { include: ['search'] },
+    });
+    expect(parsed).not.toHaveProperty('toolFilter');
+  });
+});
+
+describe('omitEmptyOptionalArgs', () => {
+  const withOption = (omitEmptyOptionalArgs: unknown) =>
+    MCPOptionsSchema.safeParse({
+      type: 'streamable-http',
+      url: 'https://mcp-server.com/http',
+      omitEmptyOptionalArgs,
+    });
+
+  it('defaults to undefined (off) and accepts boolean values', () => {
+    const omitted = MCPOptionsSchema.parse({
+      type: 'streamable-http',
+      url: 'https://mcp-server.com/http',
+    });
+    expect(omitted.omitEmptyOptionalArgs).not.toBe(true);
+
+    const enabled = withOption(true);
+    expect(enabled.success).toBe(true);
+    if (enabled.success) {
+      expect(enabled.data.omitEmptyOptionalArgs).toBe(true);
+    }
+
+    const disabled = withOption(false);
+    expect(disabled.success).toBe(true);
+    if (disabled.success) {
+      expect(disabled.data.omitEmptyOptionalArgs).toBe(false);
+    }
+  });
+
+  it('rejects non-boolean values', () => {
+    expect(withOption('true').success).toBe(false);
+  });
+
+  it('is omitted from the user-managed server schema', () => {
+    const parsed = MCPServerUserInputSchema.parse({
+      type: 'streamable-http',
+      url: 'https://mcp-server.com/http',
+      omitEmptyOptionalArgs: true,
+    });
+    expect(parsed).not.toHaveProperty('omitEmptyOptionalArgs');
   });
 });

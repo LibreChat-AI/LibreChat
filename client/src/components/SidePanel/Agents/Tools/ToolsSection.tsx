@@ -1,7 +1,7 @@
-import { useState, useMemo, useCallback } from 'react';
+import { useId, useState, useMemo, useCallback } from 'react';
 import { Plus } from 'lucide-react';
 import { useFormContext, useWatch } from 'react-hook-form';
-import { Label, OGDialog, OGDialogTemplate, useToastContext } from '@librechat/client';
+import { OGDialog, OGDialogTemplate, useToastContext } from '@librechat/client';
 import {
   PermissionTypes,
   Permissions,
@@ -22,6 +22,8 @@ import {
 } from './hooks';
 import { useSkillsInfiniteQuery, useDeleteAgentAction } from '~/data-provider';
 import { setSubagentsEnabled, removeHandoffs } from './items/orchestration';
+import { AddButton, RowHead } from '~/components/Workspace/Page/Section';
+import { useWorkspace } from '~/components/Workspace/presentation';
 import { requiresFileManagerRemoval } from './items/capabilities';
 import { useRemoveMCPTool, useVisibleTools } from '~/hooks/MCP';
 import ToolsMarketplaceDialog from './ToolsMarketplaceDialog';
@@ -55,13 +57,13 @@ export default function ToolsSection({ agentId }: Props) {
   const deleteAgentAction = useDeleteAgentAction({
     onSuccess: () => {
       showToast({
-        message: localize('com_assistants_delete_actions_success'),
+        message: localize('com_ui_delete_action_success'),
         status: 'success',
       });
     },
     onError: (error) => {
       showToast({
-        message: (error as Error).message || localize('com_assistants_delete_actions_error'),
+        message: (error as Error).message || localize('com_ui_delete_action_error'),
         status: 'error',
       });
     },
@@ -308,9 +310,9 @@ export default function ToolsSection({ agentId }: Props) {
           title={localize('com_ui_delete_action')}
           className="max-w-[28.125rem]"
           main={
-            <Label className="text-start text-sm font-medium">
+            <p className="text-text-primary text-start text-sm font-medium">
               {localize('com_ui_delete_action_confirm')}
-            </Label>
+            </p>
           }
           selection={{
             selectHandler: confirmActionRemoval,
@@ -333,9 +335,9 @@ export default function ToolsSection({ agentId }: Props) {
           title={localize('com_ui_delete_tool')}
           className="max-w-[28.125rem]"
           main={
-            <Label className="text-start text-sm font-medium">
+            <p className="text-text-primary text-start text-sm font-medium">
               {localize('com_ui_delete_tool_confirm')}
-            </Label>
+            </p>
           }
           selection={{
             selectHandler: confirmMcpRemoval,
@@ -371,12 +373,36 @@ function SelectedSection({
   onRemove,
 }: SelectedSectionProps) {
   const localize = useLocalize();
+  const workspace = useWorkspace();
+  const headingId = useId();
+  if (workspace) {
+    /* A page row: the label, a line about it while it is empty, and Add at the end. */
+    return (
+      <div className="flex flex-col pb-2">
+        <RowHead label={title} info={emptyHint}>
+          <AddButton label={addLabel} onClick={onAdd} />
+        </RowHead>
+        {items.length > 0 && (
+          <ul className="-mx-2 flex flex-col">
+            {items.map((item) => (
+              <li key={`${item.kind}:${item.id}`}>
+                <ToolRow item={item} onInfo={onInfo} onRemove={onRemove} />
+              </li>
+            ))}
+          </ul>
+        )}
+      </div>
+    );
+  }
   return (
-    <div className="mb-3 flex flex-col">
+    <section aria-labelledby={headingId} className="mb-3 flex flex-col">
       <div className="mb-1 flex items-center justify-between">
-        <label className="text-text-secondary text-2xs block font-medium tracking-wide uppercase">
+        <h3
+          id={headingId}
+          className="text-text-secondary text-2xs block font-medium tracking-wide uppercase"
+        >
           {title}
-        </label>
+        </h3>
         <button
           type="button"
           onClick={onAdd}
@@ -406,6 +432,6 @@ function SelectedSection({
           ))}
         </ul>
       )}
-    </div>
+    </section>
   );
 }

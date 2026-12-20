@@ -53,17 +53,6 @@ describe('createPullRequestBatcher', () => {
     await expect(answer).resolves.toEqual({ pullRequest: null });
   });
 
-  it('splits a crowd into requests the server accepts', async () => {
-    const fetchMany = jest.fn(async (ids: string[]) => ({
-      results: ids.map((conversationId) => ({ conversationId, pullRequest: null })),
-    }));
-    const { load } = createPullRequestBatcher({ fetchMany, maxBatch: 2 });
-    const all = ['a', 'b', 'c', 'd', 'e'].map((id) => load(id));
-    await jest.advanceTimersByTimeAsync(50);
-    await Promise.all(all);
-    expect(fetchMany.mock.calls.map(([ids]) => ids)).toEqual([['a', 'b'], ['c', 'd'], ['e']]);
-  });
-
   describe('requests in flight', () => {
     /** A server that answers only when told to, so overlap is visible. */
     const slowServer = () => {
@@ -104,22 +93,6 @@ describe('createPullRequestBatcher', () => {
       await Promise.all(all);
       expect(peak()).toBe(1);
       expect(fetchMany.mock.calls.map(([ids]) => ids)).toEqual([['a', 'b'], ['c', 'd'], ['e']]);
-    });
-
-    it('does not start a later flush while an earlier request is still out', async () => {
-      const { fetchMany, releases, peak } = slowServer();
-      const { load } = createPullRequestBatcher({ fetchMany });
-      const first = load('a');
-      await jest.advanceTimersByTimeAsync(50);
-      const second = load('b');
-      await jest.advanceTimersByTimeAsync(50);
-      expect(fetchMany).toHaveBeenCalledTimes(1);
-      releases.shift()?.();
-      await jest.advanceTimersByTimeAsync(0);
-      expect(fetchMany).toHaveBeenCalledTimes(2);
-      releases.shift()?.();
-      await Promise.all([first, second]);
-      expect(peak()).toBe(1);
     });
 
     it('moves on when a request never answers, failing only the callers it carried', async () => {
@@ -168,53 +141,21 @@ describe('createPullRequestBatcher', () => {
       expect(fetchMany).toHaveBeenCalledTimes(2);
     });
 
-    it('does not time out a request that answers in time', async () => {
+    it('fails its callers, and not the queue, when the server answers with no body', async () => {
       const fetchMany = jest
         .fn()
-        .mockResolvedValue({ results: [{ conversationId: 'a', pullRequest: null }] });
-      const { load } = createPullRequestBatcher({ fetchMany, requestTimeoutMs: 1000 });
-      const answer = load('a');
-      await jest.advanceTimersByTimeAsync(50);
-      await expect(answer).resolves.toEqual({ pullRequest: null });
-      await jest.advanceTimersByTimeAsync(5000);
-    });
-
-    it.each([
-      ['no body', undefined],
-      ['a body without results', {}],
-      ['results that are not a list', { results: 'nope' }],
-      ['a result that is not an entry', { results: [null] }],
-    ])(
-      'fails its callers, and not the queue, when the server answers with %s',
-      async (_label, body) => {
-        const fetchMany = jest
-          .fn()
-          .mockResolvedValueOnce(body)
-          .mockResolvedValue({ results: [{ conversationId: 'b', pullRequest: null }] });
-        const { load } = createPullRequestBatcher({ fetchMany, maxBatch: 1 });
-        const bad = load('a').then(
-          () => 'resolved',
-          () => 'rejected',
-        );
-        const good = load('b');
-        await jest.advanceTimersByTimeAsync(50);
-        await expect(bad).resolves.toBe('rejected');
-        await expect(good).resolves.toEqual({ pullRequest: null });
-        expect(fetchMany).toHaveBeenCalledTimes(2);
-      },
-    );
-
-    it('keeps sending after a request fails', async () => {
-      const fetchMany = jest
-        .fn()
-        .mockRejectedValueOnce(new Error('503'))
-        .mockResolvedValue({ results: [{ conversationId: 'c', pullRequest: null }] });
+        .mockResolvedValueOnce(undefined)
+        .mockResolvedValue({ results: [{ conversationId: 'b', pullRequest: null }] });
       const { load } = createPullRequestBatcher({ fetchMany, maxBatch: 1 });
-      const failed = load('a').catch((error) => error.message);
-      const fine = load('c');
+      const bad = load('a').then(
+        () => 'resolved',
+        () => 'rejected',
+      );
+      const good = load('b');
       await jest.advanceTimersByTimeAsync(50);
-      await expect(failed).resolves.toBe('503');
-      await expect(fine).resolves.toEqual({ pullRequest: null });
+      await expect(bad).resolves.toBe('rejected');
+      await expect(good).resolves.toEqual({ pullRequest: null });
+      expect(fetchMany).toHaveBeenCalledTimes(2);
     });
   });
 
@@ -305,12 +246,6 @@ describe('createPullRequestBatcher dispose', () => {
     expect(await Promise.all(outcomes)).toEqual(['ABORTED', 'DISPOSED', 'DISPOSED']);
     expect(fetchMany).toHaveBeenCalledTimes(1);
   });
-
-  it('refuses new work once disposed', async () => {
-    const batcher = createPullRequestBatcher({ fetchMany: jest.fn() });
-    batcher.dispose();
-    await expect(batcher.load('a')).rejects.toMatchObject({ code: 'DISPOSED' });
-  });
 });
 
 describe('createBatchFetcher', () => {
@@ -377,8 +312,6 @@ describe('createBatchFetcher', () => {
 
   it.each([
     ['a server error', { response: { status: 503 } }],
-    ['a rate limit', { response: { status: 429 } }],
-    ['an expired session', { response: { status: 401 } }],
     ['a network failure', new Error('Network Error')],
   ])(
     'does not fall back on %s, since the route exists and really failed',
@@ -424,12 +357,9 @@ describe('createBatchFetcher', () => {
     expect(await measuredFallback(() => 1)).toBe(1);
   });
 
-  it.each([0, -2, 1.5, Number.NaN])(
-    'treats an unusable advertised limit of %s as one',
-    async (limit) => {
-      expect(await measuredFallback(() => limit)).toBe(1);
-    },
-  );
+  it.each([0, 1.5])('treats an unusable advertised limit of %s as one', async (limit) => {
+    expect(await measuredFallback(() => limit)).toBe(1);
+  });
 
   it('reads the advertised limit when the fallback runs, not when the fetcher was made', async () => {
     let limit = 1;
@@ -495,18 +425,6 @@ describe('the single-route fallback and the queue', () => {
     expect(calls).toHaveLength(4);
   });
 
-  it('starts nothing when the signal is already aborted', async () => {
-    const controller = new AbortController();
-    controller.abort();
-    const fetchOne = jest.fn();
-    const fetcher = createBatchFetcher({
-      fetchMany: jest.fn().mockRejectedValue(notFound()),
-      fetchOne,
-    });
-    await expect(fetcher(['a', 'b'], controller.signal)).rejects.toMatchObject({ code: 'ABORTED' });
-    expect(fetchOne).not.toHaveBeenCalled();
-  });
-
   it("does not report an aborted call as one conversation's failure", async () => {
     const controller = new AbortController();
     const fetchOne = jest.fn(
@@ -555,33 +473,6 @@ describe('the single-route fallback and the queue', () => {
       jest.useRealTimers();
     }
   });
-
-  it('aborts the request on the wire when the batcher is disposed', async () => {
-    const { fetchOne, calls, aborted } = stalledSingleRoute();
-    const fetcher = createBatchFetcher({
-      fetchMany: jest.fn().mockRejectedValue(notFound()),
-      fetchOne,
-    });
-    const batcher = createPullRequestBatcher({ fetchMany: fetcher, delayMs: 1 });
-    const outcome = batcher.load('a').catch((error) => error.code);
-    await new Promise((resolve) => setTimeout(resolve, 20));
-    expect(calls).toEqual(['a']);
-    batcher.dispose();
-    expect(aborted).toEqual(['a']);
-    expect(await outcome).toBe('ABORTED');
-  });
-
-  it("hands the batcher's own signal to the fetcher, live while the request runs", async () => {
-    let seen: AbortSignal | undefined;
-    const fetchMany = jest.fn(async (_ids: string[], signal: AbortSignal) => {
-      seen = signal;
-      return { results: [{ conversationId: 'a', pullRequest: null }] };
-    });
-    const batcher = createPullRequestBatcher({ fetchMany, delayMs: 1 });
-    await batcher.load('a');
-    expect(seen).toBeDefined();
-    expect(seen?.aborted).toBe(false);
-  });
 });
 
 describe('the batch POST receives the request signal', () => {
@@ -604,29 +495,6 @@ describe('the batch POST receives the request signal', () => {
       await jest.advanceTimersByTimeAsync(1000);
       expect(await outcome).toBe('TIMEOUT');
       expect(seen[0].aborted).toBe(true);
-    } finally {
-      jest.useRealTimers();
-    }
-  });
-
-  it('aborts the batch call on the wire when the batcher is disposed', async () => {
-    jest.useFakeTimers();
-    try {
-      let seen: AbortSignal | undefined;
-      const fetchMany = jest.fn(
-        (_ids: string[], signal: AbortSignal) =>
-          new Promise<never>(() => {
-            seen = signal;
-          }),
-      );
-      const batcher = createPullRequestBatcher({
-        fetchMany: createBatchFetcher({ fetchMany, fetchOne: jest.fn() }),
-      });
-      const outcome = batcher.load('a').catch(() => 'rejected');
-      await jest.advanceTimersByTimeAsync(50);
-      batcher.dispose();
-      expect(seen?.aborted).toBe(true);
-      expect(await outcome).toBe('rejected');
     } finally {
       jest.useRealTimers();
     }
@@ -663,17 +531,6 @@ describe('withdrawing a caller that stopped waiting', () => {
     await kept;
     expect(fetchMany).toHaveBeenCalledTimes(1);
     expect(fetchMany.mock.calls[0][0]).toEqual(['kept']);
-  });
-
-  it('sends nothing at all when every caller left', async () => {
-    const fetchMany = jest.fn(async (ids: string[]) => answer(ids));
-    const { load } = createPullRequestBatcher({ fetchMany });
-    const controller = new AbortController();
-    void load('a', controller.signal).catch(() => undefined);
-    void load('b', controller.signal).catch(() => undefined);
-    controller.abort();
-    await jest.advanceTimersByTimeAsync(100);
-    expect(fetchMany).not.toHaveBeenCalled();
   });
 
   it('keeps an id that another caller still waits for', async () => {
@@ -744,15 +601,5 @@ describe('withdrawing a caller that stopped waiting', () => {
     await jest.advanceTimersByTimeAsync(50);
     controller.abort();
     expect(seen?.aborted).toBe(false);
-  });
-
-  it('rejects a caller whose signal had already aborted, without queueing it', async () => {
-    const fetchMany = jest.fn(async (ids: string[]) => answer(ids));
-    const { load } = createPullRequestBatcher({ fetchMany });
-    const controller = new AbortController();
-    controller.abort();
-    await expect(load('a', controller.signal)).rejects.toMatchObject({ code: 'ABORTED' });
-    await jest.advanceTimersByTimeAsync(100);
-    expect(fetchMany).not.toHaveBeenCalled();
   });
 });

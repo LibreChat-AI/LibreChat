@@ -1,5 +1,5 @@
-import type { TBalanceResponse } from 'librechat-data-provider';
-import { summarizeBalance, formatTimeUntil } from '../balance';
+import type { BalanceDisplay, TBalanceResponse } from 'librechat-data-provider';
+import { summarizeBalance, formatTimeUntil, usageFigure } from '../balance';
 
 const refilling = (over: Partial<TBalanceResponse> = {}): TBalanceResponse => ({
   tokenCredits: 12_400,
@@ -98,6 +98,25 @@ describe('summarizeBalance', () => {
 
   it('drops an unreadable last-refill date instead of inventing one', () => {
     expect(summarizeBalance(refilling({ lastRefill: 'not a date' })).nextRefill).toBeNull();
+  });
+});
+
+describe('usageFigure', () => {
+  const figure = (tokenCredits: number, display: BalanceDisplay = 'credits', compact = false) =>
+    usageFigure(summarizeBalance(refilling({ tokenCredits }), { display }), undefined, compact);
+
+  it('reads what remains, not 0 used, once credits exceed the allowance', () => {
+    expect(figure(12_400)).toEqual({ value: '7,600', unit: 'com_ui_usage_credits_used' });
+    expect(figure(20_000)).toEqual({ value: '0', unit: 'com_ui_usage_credits_used' });
+    expect(figure(20_001)).toEqual({ value: '20,001', unit: 'com_ui_usage_remaining' });
+    expect(figure(98_137_433_291.42, 'credits', true)).toEqual({
+      value: '98.1B',
+      unit: 'com_ui_usage_remaining',
+    });
+    expect(figure(5_000_000, 'currency')).toEqual({
+      value: '$5.00',
+      unit: 'com_ui_usage_remaining',
+    });
   });
 });
 

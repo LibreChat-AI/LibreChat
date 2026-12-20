@@ -13,7 +13,13 @@ import { openSidebar } from './sidebar';
  */
 
 const CHATS = 12;
+const UNRELATED_CHAT = 'Unrelated chat';
 const userEmail = getE2EUser().email;
+
+function fixtureRows(history: Locator, chats: SeedConvo[]): Locator {
+  const ids = chats.map(({ conversationId }) => `[data-conversation-id="${conversationId}"]`);
+  return history.getByTestId('convo-item').and(history.locator(ids.join(', ')));
+}
 
 /**
  * Brings the conversation list on screen. A narrow viewport keeps the closed drawer mounted but
@@ -23,7 +29,7 @@ const userEmail = getE2EUser().email;
  */
 async function showHistory(page: Page): Promise<Locator> {
   await openSidebar(page);
-  const history = page.getByRole('region', { name: 'Chat History' });
+  const history = page.getByRole('region', { name: 'Chats', exact: true });
   await expect(history).toBeVisible();
   await expect
     .poll(async () => (await history.boundingBox())?.x ?? Number.NEGATIVE_INFINITY)
@@ -68,7 +74,11 @@ test.describe('shift over the sidebar', () => {
       title: `Shift chat ${String(index).padStart(2, '0')}`,
       updatedAt: new Date(noon.getTime() - index * 1000),
     }));
-    await seedConversations(userEmail, chats);
+    await seedConversations(userEmail, [
+      ...chats,
+      // A previous test's run can persist another row after the history is cleared.
+      { conversationId: randomUUID(), title: UNRELATED_CHAT, updatedAt: noon },
+    ]);
     await page.goto(`/c/${chats[0].conversationId}`);
   });
 
@@ -80,7 +90,7 @@ test.describe('shift over the sidebar', () => {
     page,
   }) => {
     const history = await showHistory(page);
-    const rows = history.getByTestId('convo-item');
+    const rows = fixtureRows(history, chats);
     await expect(rows).toHaveCount(CHATS);
     const open = rows.filter({ hasText: chats[0].title });
     await expect(open.getByRole('button', { name: 'Archive' })).toHaveCount(0);
@@ -98,7 +108,8 @@ test.describe('shift over the sidebar', () => {
     page,
   }) => {
     const history = await showHistory(page);
-    const rows = history.getByTestId('convo-item');
+    await expect(history.getByText(UNRELATED_CHAT, { exact: true })).toBeVisible();
+    const rows = fixtureRows(history, chats);
     await expect(rows).toHaveCount(CHATS);
     const next = rows.filter({ hasText: chats[3].title });
 
@@ -114,7 +125,7 @@ test.describe('shift over the sidebar', () => {
     page,
   }) => {
     const history = await showHistory(page);
-    const rows = history.getByTestId('convo-item');
+    const rows = fixtureRows(history, chats);
     await expect(rows).toHaveCount(CHATS);
     const next = rows.filter({ hasText: chats[5].title });
 
@@ -134,7 +145,7 @@ test.describe('shift over the sidebar', () => {
   }) => {
     await page.goto('/c/new');
     const history = await showHistory(page);
-    const rows = history.getByTestId('convo-item');
+    const rows = fixtureRows(history, chats);
     await expect(rows).toHaveCount(CHATS);
     const next = rows.filter({ hasText: chats[2].title });
 
@@ -152,7 +163,7 @@ test.describe('shift over the sidebar', () => {
     page,
   }) => {
     const history = await showHistory(page);
-    await expect(history.getByTestId('convo-item')).toHaveCount(CHATS);
+    await expect(fixtureRows(history, chats)).toHaveCount(CHATS);
 
     expect(await windowListeners(page, 'keyup')).toBe(1);
   });

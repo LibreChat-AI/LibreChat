@@ -294,6 +294,28 @@ test.describe('semantic colour roles on builder, tools and sharing surfaces', ()
     await page.goto('/c/new');
     const name = uniqueAgentName('Theme Share Avatar');
     const agentId = await createAgent(page, name, []);
+    /** The dialog lists the people an agent is shared with, not its sole owner, so serve one. */
+    await page.route(/\/api\/permissions\/agent\/[0-9a-f]{24}(?:\?.*)?$/, async (route) => {
+      if (route.request().method() !== 'GET') {
+        await route.continue();
+        return;
+      }
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          principals: [
+            {
+              type: 'user',
+              id: 'theme-user',
+              name: 'Theme Reviewer',
+              accessRoleId: 'agent_viewer',
+            },
+          ],
+          public: false,
+        }),
+      });
+    });
 
     try {
       for (const mode of MODES) {
@@ -482,10 +504,10 @@ test.describe('semantic colour roles on builder, tools and sharing surfaces', ()
         const dialog = page.getByRole('dialog');
         await expect(dialog).toBeVisible();
         await dialog
-          .getByRole('textbox', { name: 'Prompt Name' })
+          .getByRole('textbox', { name: 'Name', exact: true })
           .fill(`Theme variable ${mode} ${randomUUID().slice(0, 8)}`);
         await dialog
-          .getByRole('textbox', { name: 'Prompt text input field' })
+          .getByRole('textbox', { name: 'Text', exact: true })
           .fill('Summarize {{topic}} for the team.');
         const [created] = await Promise.all([
           page.waitForResponse(
@@ -495,14 +517,16 @@ test.describe('semantic colour roles on builder, tools and sharing surfaces', ()
               response.ok(),
             { timeout: 30000 },
           ),
-          dialog.getByRole('button', { name: 'Create Prompt' }).click(),
+          dialog.getByRole('button', { name: 'Create', exact: true }).click(),
         ]);
         const body = (await created.json()) as { group?: { _id: string } };
         const groupId = body.group?._id ?? '';
         expect(groupId).not.toBe('');
         groupIds.push(groupId);
-        await expect(page).toHaveURL(new RegExp(`/prompts/${groupId}$`));
+        await expect(page).toHaveURL(new RegExp(`[?&]promptId=${groupId}$`));
 
+        /** The variable is marked where the prompt is read, which the text field's preview shows. */
+        await page.getByRole('dialog').getByRole('radio', { name: 'Preview', exact: true }).click();
         const chip = page.locator('b').filter({ hasText: '{{topic}}' }).first();
         await expect(chip).toBeVisible({ timeout: 20000 });
         const colors = colorsFor(mode);

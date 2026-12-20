@@ -1,3 +1,4 @@
+import { isRetiredEndpoint } from 'librechat-data-provider';
 import type { TChatProject, TConversation } from 'librechat-data-provider';
 import type { ChatPaneView } from './view';
 
@@ -61,7 +62,10 @@ export function getChatPaneChrome({
     footerBelow: bandFooter || (fullFooter && !composerFooter),
     landingProject: view.isLanding && project != null ? project : undefined,
     projectId: active?.chatProjectId || undefined,
-    readOnly: subagentThread != null,
+    readOnly:
+      subagentThread != null ||
+      isRetiredEndpoint(active?.endpoint) ||
+      isRetiredEndpoint(active?.endpointType),
     parentConversationId: subagentThread?.parentConversationId,
   };
 }

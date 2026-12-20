@@ -1,10 +1,7 @@
-import { resolve } from 'node:path';
-import { spawnSync } from 'node:child_process';
 import { expect, test } from '@playwright/test';
 import type { Browser, Page, TestInfo } from '@playwright/test';
 import type { TMessage } from 'librechat-data-provider';
 import cleanupUser from '../../../setup/cleanupUser';
-import { inOneProject, repoRoot } from './lint.helpers';
 import {
   MOCK_ENDPOINTS,
   NEW_CHAT_PATH,
@@ -145,7 +142,7 @@ test.describe('skill call identity', () => {
       await expandSkill(page, name);
       await expect(view.getByText(instructions)).toBeVisible();
       await view.getByRole('button', { name: 'Open skill' }).click();
-      await expect(page).toHaveURL(new RegExp(`/skills/${skill._id}`));
+      await expect(page).toHaveURL(new RegExp(`[?&]skill=${skill._id}`));
     } finally {
       await deleteSkill(page, token, skill._id);
     }
@@ -195,7 +192,7 @@ test.describe('skill call identity', () => {
       await expandSkill(page, name);
       await expect(view.getByText(instructions)).toBeVisible();
       await view.getByRole('button', { name: 'Open skill' }).click();
-      await expect(page).toHaveURL(new RegExp(`/skills/${skill._id}`));
+      await expect(page).toHaveURL(new RegExp(`[?&]skill=${skill._id}`));
     } finally {
       await deleteSkill(page, token, skill._id);
     }
@@ -300,48 +297,4 @@ test.describe('skill call identity', () => {
       await deleteSkill(page, token, authorSkill._id);
     }
   });
-});
-
-type JestAssertion = { fullName: string; status: string };
-type JestReport = { testResults: { assertionResults: JestAssertion[] }[] };
-
-const CALLBACKS_SPEC = 'server/controllers/agents/__tests__/callbacks.spec.js';
-const SUITE = 'skill call identity';
-
-/**
- * A subagent's calls reach the browser and the saved transcript through the host's subagent
- * aggregation, which the mock model has no child skill call to drive, so its verdict comes from
- * one run of the callbacks spec on the real handlers and the SDK's aggregator.
- */
-function subagentResults(): JestAssertion[] {
-  const result = spawnSync(
-    resolve(repoRoot, 'node_modules/.bin/jest'),
-    [CALLBACKS_SPEC, '-t', SUITE, '--json', '--maxWorkers=1'],
-    {
-      cwd: resolve(repoRoot, 'api'),
-      encoding: 'utf8',
-      maxBuffer: 64 * 1024 * 1024,
-      timeout: 150_000,
-    },
-  );
-  const stdout = result.stdout ?? '';
-  const output = `${stdout}${result.stderr ?? ''}`;
-  if (result.error || result.status !== 0) {
-    throw new Error(`jest did not pass (${result.error?.message ?? result.status}):\n${output}`);
-  }
-  const start = stdout.indexOf('{');
-  if (start === -1) {
-    throw new Error(`jest printed no JSON report:\n${output}`);
-  }
-  const report = JSON.parse(stdout.slice(start)) as JestReport;
-  return report.testResults.flatMap((file) => file.assertionResults);
-}
-
-test("a subagent's skill call is sent and saved with the skill it loaded @scenario:subagent-skill-call-keeps-its-skill", () => {
-  inOneProject();
-  test.setTimeout(180_000);
-  const fullName = `${SUITE} stamps a subagent's skill call in the update sent on and the saved transcript`;
-  const assertion = subagentResults().find((entry) => entry.fullName === fullName);
-  expect(assertion, `no callbacks spec named "${fullName}"`).toBeDefined();
-  expect(assertion?.status).toBe('passed');
 });
