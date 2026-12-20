@@ -210,17 +210,19 @@ export default function SettingsDialog({
                 className="border-border-inset flex items-center justify-between border-b p-5"
               >
                 {inDetail ? (
-                  <button
+                  <Button
                     type="button"
+                    variant="ghost"
+                    size="sm"
                     onClick={() => setMobileDetail(false)}
-                    className="text-text-primary hover:bg-surface-hover focus:ring-border-xheavy -ms-1 flex items-center gap-1 rounded-lg p-1 transition-colors focus:ring-2 focus:outline-hidden"
+                    className="-ms-3"
                     aria-label={localize('com_ui_back')}
                   >
                     <ChevronLeft className="h-5 w-5 rtl:-scale-x-100" aria-hidden="true" />
                     <span className="text-lg font-medium">
                       {activeMeta ? localize(activeMeta.labelKey) : localize('com_nav_settings')}
                     </span>
-                  </button>
+                  </Button>
                 ) : (
                   <h2 className="text-text-primary text-lg font-medium">
                     {localize('com_nav_settings')}
@@ -228,10 +230,9 @@ export default function SettingsDialog({
                 )}
                 <Button
                   variant="quiet"
-                  size="icon"
+                  size="icon-xs"
                   onClick={requestClose}
                   aria-label={localize('com_ui_close_settings')}
-                  className="focus:ring-border-xheavy h-auto w-auto p-1 focus:ring-2"
                 >
                   <X className="h-5 w-5" aria-hidden="true" />
                 </Button>
