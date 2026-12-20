@@ -177,6 +177,31 @@ describe('ApprovalLifecycle via GenerationJobManager.approvals (in-memory)', () 
       });
     });
 
+    test('a later pause keeps the decided approval, and a rebuilt reply gets it back', async () => {
+      const streamId = 'stream-repause-retains-approval';
+      await manager.createJob(streamId, 'user-1');
+      const action = buildAction(streamId);
+      const approval = {
+        actionId: action.actionId,
+        allowed_decisions: ['approve' as const, 'reject' as const],
+        decision: 'approve' as const,
+      };
+      expect(await manager.approvals.pause(streamId, action)).toBe(true);
+      expect(
+        await manager.approvals.resolve(streamId, action.actionId, {
+          resolvedToolApprovals: [{ toolCallId: 'call-1', approval }],
+        }),
+      ).toBe(true);
+      expect(await manager.approvals.pause(streamId, buildAction(streamId))).toBe(true);
+
+      const call = { id: 'call-1', name: 'search', args: '{}', output: 'found' };
+      manager.setContentParts(streamId, [{ type: 'tool_call', tool_call: call }]);
+      const state = await manager.getResumeState(streamId);
+      expect(state?.aggregatedContent).toEqual([
+        { type: 'tool_call', tool_call: { ...call, approval } },
+      ]);
+    });
+
     test('a later tool approval retains a legacy answer for cross-replica reconstruction', async () => {
       const streamId = 'stream-repause-retains-legacy-answer';
       await manager.createJob(streamId, 'user-1');

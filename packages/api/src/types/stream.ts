@@ -17,9 +17,9 @@ import type {
   AgentEventSuspensionProjection,
   AgentTriggerExpectedAction,
 } from '../agents/triggers/types';
+import type { ResolvedAskUserQuestion, ResolvedToolApproval } from '../agents/hitl/resume';
 import type { ActivityPhaseSnapshot } from '~/agents/activityPhases/runtime';
 import type { EarlyBufferOverflowState } from './earlyBufferRecovery';
-import type { ResolvedAskUserQuestion } from '../agents/hitl/resume';
 import type { ErrorTurnSnapshot } from '~/conversations/announce';
 import type { AuthoredSkillBinding } from '~/agents/authored';
 import type { CreatedEvent, ServerSentEvent } from './events';
@@ -201,6 +201,8 @@ export interface GenerationJobMetadata {
   pendingAction?: Agents.PendingAction;
   /** Accepted ask-user answer retained until this generation terminalizes. */
   resolvedAskUserQuestions?: ResolvedAskUserQuestion[];
+  /** Accepted tool approvals retained until this generation terminalizes. */
+  resolvedToolApprovals?: ResolvedToolApproval[];
 }
 
 export type GenerationJobStatus = 'running' | 'complete' | 'error' | 'aborted' | 'requires_action';

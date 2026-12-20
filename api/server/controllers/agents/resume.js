@@ -26,6 +26,7 @@ const {
   resolveAskUserQuestionResume,
   buildResolvedAskUserQuestion,
   appendResolvedAskUserQuestion,
+  appendResolvedToolApprovals,
   attachAskUserQuestionAnswers,
   findAskUserQuestionContentIndex,
   computeAgentRequestFingerprint,
@@ -1069,6 +1070,11 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
     job.metadata?.resolvedAskUserQuestions,
     resolvedAskUserQuestion,
   );
+  const resolvedToolApprovals = appendResolvedToolApprovals(
+    job.metadata?.resolvedToolApprovals,
+    pendingAction,
+    req.body.decisions,
+  );
 
   // A legacy job has no saver-level generation namespace, so snapshot its exact
   // durable ids before the atomic resume claim. New jobs can skip this indexed
@@ -1561,6 +1567,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
           providerExecutionId,
           providerDrained: true,
           ...(resolvedAskUserQuestion && { resolvedAskUserQuestions }),
+          ...(resolvedToolApprovals && { resolvedToolApprovals }),
           ...(userSubmittedPaths.length > 0 && { userSubmittedPaths }),
           ...(userSubmittedMessageFieldPaths.length > 0 && { userSubmittedMessageFieldPaths }),
         },
