@@ -84,7 +84,13 @@ async function pause(audit: Audit, failing?: (attempt: number) => boolean) {
         arguments: { path: 'private argument' },
       })),
     ),
-    { streamId: 'run-1', conversationId: 'conversation-1', runId: 'run-1', responseMessageId: 'm' },
+    {
+      streamId: 'run-1',
+      conversationId: 'conversation-1',
+      runId: 'run-1',
+      responseMessageId: 'm',
+      ttlMs: 60_000,
+    },
   );
   expect(await manager.approvals.pause('run-1', action)).toBe(true);
   const decide = (actionId = action.actionId) =>
@@ -187,6 +193,19 @@ describe('createDecisionAuditor', () => {
       expect(await decide()).toBe(true);
       await settled(11);
       expect(await manager.getJobStatus('run-1')).toBe('running');
+    });
+
+    it('does not take a decision whose approval expires while it is recorded', async () => {
+      const { action, decide, settled } = await pause(audit, (attempt) => {
+        if (attempt === 4) jest.spyOn(Date, 'now').mockReturnValue(action.expiresAt ?? 0);
+        return false;
+      });
+      expect(await decide()).toBe(false);
+      await settled(8);
+      expect(await manager.getJobStatus('run-1')).toBe('aborted');
+      const found = await summary();
+      expect(found.filter((entry) => entry.endsWith('pending'))).toHaveLength(4);
+      expect(found.filter((entry) => entry.endsWith('failure'))).toHaveLength(4);
     });
 
     it('records a decision that came too late as failed', async () => {
