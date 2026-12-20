@@ -435,6 +435,16 @@ describe('prepareResumedTurnContext', () => {
         canUseMemories: jest.fn().mockRejectedValue(new Error('role lookup failed')),
       }),
     ).rejects.toBeInstanceOf(ResumeMemoryAccessError);
+    await expect(
+      prepareResumedTurnContext({
+        req: request({ config: {} }),
+        agent: agent(),
+        conversationId: 'c1',
+        pin: { messageId: null, withheld: [], hasMemoryUpdates: true },
+        db: {},
+        canUseMemories: jest.fn().mockResolvedValue(false),
+      }),
+    ).rejects.toBeInstanceOf(ResumeMemoryAccessError);
   });
 
   it('propagates operational database errors when reading a pinned resume anchor instead of continuing live', async () => {
@@ -500,10 +510,17 @@ describe('storePendingContextAnchor', () => {
     });
   });
 
-  it('keeps the anchor pending while its conversation does not exist', async () => {
+  it('keeps the anchor pending while its conversation does not exist and propagates database errors', async () => {
     const pending = { messageId: null, conversationId: 'c1', anchor: ANCHOR };
     expect(await storePendingContextAnchor({ pending, userId: 'user-1', db: db(false) })).toBe(
       pending,
     );
+    const failingDb: TurnContextDb = {
+      setConvoContextAnchor: jest.fn().mockRejectedValue(new Error('write failed')),
+      setMessageContextAnchor: jest.fn().mockResolvedValue(true),
+    };
+    await expect(
+      storePendingContextAnchor({ pending, userId: 'user-1', db: failingDb }),
+    ).rejects.toThrow('write failed');
   });
 });

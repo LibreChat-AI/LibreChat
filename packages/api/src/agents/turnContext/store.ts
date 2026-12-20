@@ -57,6 +57,6 @@ export async function storePendingContextAnchor({
     return stored ? undefined : pending;
   } catch (error) {
     logger.error('[turnContext] Failed to store the context anchor', getSafeErrorMetadata(error));
-    return pending;
+    throw error;
   }
 }

@@ -141,8 +141,7 @@ function computeRetainedFrom({
  * retrieved context (`createHistoryPrompt().complete`).
  *
  * Returns undefined synchronously, leaving the prompt and its timing as without the setting, when
- * `promptCache.stableContext` is off or the run continues a warm event actor checkpoint; the
- * promise resolves to undefined when the anchor cannot be read.
+ * `promptCache.stableContext` is off or the run continues a warm event actor checkpoint.
  */
 export function prepareTurnContext(
   params: TurnContextParams,
@@ -197,17 +196,11 @@ async function planTurn({
 }: TurnContextParams & { agent: RunAgent }): Promise<TurnContext | undefined> {
   const [conversationAnchor, memories] = await Promise.all([
     readConversationAnchor({ req, conversationId, db }).catch((error: unknown) => {
-      logger.warn(
-        '[turnContext] Failed to read the context anchor; the prompt stays live',
-        getSafeErrorMetadata(error),
-      );
-      return undefined;
+      logger.error('[turnContext] Failed to read the context anchor', getSafeErrorMetadata(error));
+      throw error;
     }),
     memoriesPromise,
   ]);
-  if (conversationAnchor === undefined) {
-    return undefined;
-  }
 
   const lastIndex = messages.length - 1;
   const current = messages[lastIndex];

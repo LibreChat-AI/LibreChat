@@ -83,8 +83,19 @@ export function prepareResumedTurnContext({
   canUseMemories?: () => Promise<boolean>;
 }): Promise<ResumedTurnContext | undefined> | undefined {
   const userId = req.user?.id;
-  if (agent == null || pin == null || !userId || !isStableContextEnabled(req.config)) {
+  if (agent == null || pin == null || !userId) {
     return undefined;
+  }
+  if (!isStableContextEnabled(req.config)) {
+    if (canUseMemories == null || pin.hasMemoryUpdates !== true) {
+      return undefined;
+    }
+    return checkResumeMemoryAccess(canUseMemories).then((allowed) => {
+      if (!allowed) {
+        throw new ResumeMemoryAccessError();
+      }
+      return undefined;
+    });
   }
   return readPinnedContext({ req, agent, conversationId, pin, db, userId, canUseMemories });
 }
