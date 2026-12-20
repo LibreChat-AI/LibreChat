@@ -46,7 +46,7 @@ const {
   performStartupChecks,
   handleJsonParseError,
   initializeFileStorage,
-  loadToolApprovalHooks,
+  loadConfiguredToolApprovalHooks,
   maybeInjectQueryDevtoolsBootstrap,
   injectConfiguredFooterBootstrap,
   injectSidebarBootstrap,
@@ -626,7 +626,7 @@ if (cluster.isMaster) {
     startSkillDeletionSweep(appConfig.skillDeletion);
     startArtifactSweep(appConfig);
     // Register configured tool-approval policy hooks (mirrors the standard startup path).
-    // Honors the `enabled` kill switch; hooks are registered process-wide.
+    // Hooks are registered process-wide and act only in runs where approval is on.
     await configureSubagentTaskRouting(appConfig?.endpoints?.agents?.subagentActivity);
     configureTitleStream();
     registerBackgroundTaskShutdown({
@@ -634,8 +634,7 @@ if (cluster.isMaster) {
       getBudgetMs: clusterShutdownBudgetMs,
     });
     configureAgentEventRuntime(appConfig?.endpoints?.agents?.eventDriven);
-    const toolApproval = appConfig?.endpoints?.agents?.toolApproval;
-    await loadToolApprovalHooks(toolApproval?.enabled ? toolApproval.hooks : undefined, {
+    await loadConfiguredToolApprovalHooks(appConfig, {
       basePath: path.resolve(__dirname, '../..'),
     });
     expiredFileSweep.configure({ appConfig, loadAppConfig: getAppConfig });
