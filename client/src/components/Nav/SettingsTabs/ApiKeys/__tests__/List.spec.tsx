@@ -17,7 +17,7 @@ const mockQuery = useGetAgentApiKeysQuery as jest.Mock;
 const mockDelete = useDeleteAgentApiKeyMutation as jest.Mock;
 
 function renderList(props: Partial<React.ComponentProps<typeof List>> = {}) {
-  return render(<List onCreate={jest.fn()} {...props} />);
+  return render(<List {...props} />);
 }
 
 describe('List', () => {
@@ -61,14 +61,6 @@ describe('List', () => {
     expect(getByRole('alert')).toHaveTextContent('Failed to load API keys');
     fireEvent.click(getByRole('button', { name: 'Retry' }));
     expect(refetch).toHaveBeenCalled();
-  });
-
-  it('shows the onboarding empty state with a create CTA', () => {
-    const onCreate = jest.fn();
-    const { getByText, getByRole } = renderList({ onCreate });
-    expect(getByText('Connect your agents to external apps')).toBeInTheDocument();
-    fireEvent.click(getByRole('button', { name: 'Create API Key' }));
-    expect(onCreate).toHaveBeenCalled();
   });
 
   it('renders a semantic list of keys', () => {
