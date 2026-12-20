@@ -238,7 +238,6 @@ export async function setUpRemoteAgentRun(
     {
       db,
       loadToolsForSignal,
-      getAgent: deps.getAgent,
       getAppConfig: deps.getAppConfig,
       getVersionedAgent: deps.getVersionedAgent,
       initializeAgent: helpers.initializeAgent,

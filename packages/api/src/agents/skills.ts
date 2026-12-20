@@ -17,7 +17,8 @@ import type { CodeFileLocation } from '~/files/code/priming';
 import type { CodeExecutionContext } from './execution';
 import { getSkillToolDefinition, isSkillToolAvailable, registerCodeExecutionTools } from './tools';
 import { CODE_FILE_CONTEXT_ROOTS, getCodeFileLocation } from '~/files/code/priming';
-import { appendAgentInstructionTail } from './instructionTail';
+import { ContextPartKeys, contributeContext } from './systemParts';
+import { recordConfiguredInstructions } from './instructionTail';
 import { createSkillContentDigest } from './compatibility';
 import { getLookupConcurrency } from '~/utils/concurrency';
 import { mapWithConcurrency } from '~/utils/promise';
@@ -907,10 +908,11 @@ export async function injectSkillCatalog(
        * catalog is model-visible system text, so editing it has to retire the
        * prompt cache identity.
        */
-      appendAgentInstructionTail(
+      recordConfiguredInstructions(
         agent as typeof agent & { configuredAdditionalInstructions?: string },
         catalog,
       );
+      contributeContext(agent, ContextPartKeys.skills, catalog);
     }
   }
 

@@ -115,6 +115,57 @@ for (const [entry, begin] of Object.entries(entries())) {
     return { second: await put(agent, 'And goodbye?') };
   });
 
+  /* The second turn adds the skill on its own, so the call of the first may not add it again. */
+  golden('always-on-skill-in-an-earlier-turn', async (run, put) => {
+    const name = `golden-standing-${entry}`;
+    const skill = await harness.client.expect('/api/skills', {
+      token: harness.owner.token,
+      body: {
+        name,
+        description: 'How to greet',
+        body: '---\nalways-apply: true\n---\n\nAlways greet twice.',
+      },
+    });
+    const agent = await run.agent('main', { skills_enabled: true, skills: [text(skill, '_id')] });
+    const tools = [{ name: 'skill', args: { skillName: name } }];
+    run.script('main', { tools }, { text: ['Hi, hi'] }, { text: ['Bye, bye'] });
+    await put(agent, 'Greet me');
+    return { second: await put(agent, 'And goodbye?') };
+  });
+
+  /* An endpoint can ask for the reasoning of earlier steps, which then goes back with them. */
+  golden('reasoning-in-an-earlier-turn', async (run, put) => {
+    const agent = await run.agent('main', { model: 'thinker', tools: ['echo_mcp_plain'] });
+    const tools = [{ name: 'echo_mcp_plain', args: { value: 'one' } }];
+    run.script(
+      'thinker',
+      { reasoning: 'A tool helps.', tools },
+      { reasoning: 'That is all.', text: ['Done'] },
+      { text: ['It said one'] },
+    );
+    await put(agent, 'Use the tool');
+    return { second: await put(agent, 'What did it say?') };
+  });
+
+  /* The same when only the agent that takes over in the second turn has such an endpoint. */
+  golden('reasoning-for-a-handoff-agent', async (run, put) => {
+    const other = await run.agent('thinker', { model: 'thinker', description: 'Thinks' });
+    const agent = await run.agent('main', { tools: ['echo_mcp_plain'] });
+    await run.change(agent, { edges: [{ from: agent, to: other, edgeType: 'handoff' }] });
+    run.script(
+      'main',
+      {
+        reasoning: 'A tool helps.',
+        tools: [{ name: 'echo_mcp_plain', args: { value: 'one' } }],
+      },
+      { reasoning: 'That is all.', text: ['Done'] },
+      { tools: [{ name: `lc_transfer_to_${other}`, args: {} }] },
+    );
+    run.script('thinker', { text: ['It said one'] });
+    await put(agent, 'Use the tool');
+    return { second: await put(agent, 'What did it say?') };
+  });
+
   golden('tool-that-outlives-the-run', async (run, put) => {
     const agent = await run.agent('main', {
       tools: ['echo_mcp_plain'],
@@ -142,6 +193,41 @@ for (const [entry, begin] of Object.entries(entries())) {
     return put(agent, 'Delegate');
   });
 }
+
+/* What is summed up may not gain the skill that each turn of the agent starts with. */
+record(
+  harness,
+  'entries/compact-with-an-always-on-skill-chat',
+  async (run) => {
+    const skill = await harness.client.expect('/api/skills', {
+      token: harness.owner.token,
+      body: {
+        name: 'golden-always-compact',
+        description: 'How to greet',
+        body: '---\nalways-apply: true\n---\n\nAlways greet twice.',
+      },
+    });
+    const agent = await run.agent('main', { skills_enabled: true, skills: [text(skill, '_id')] });
+    run.script('main', { text: ['Blue'] }, { text: ['Seven'] }, { text: ['Cat'] });
+    run.script('main', { text: ['They asked for a colour'] });
+    const { conversation } = (await chat.run(chat.turn(agent, 'A colour?'))).started;
+    for (const question of ['A number?', 'An animal?']) {
+      const { reply } = await chat.last(conversation);
+      const next = { conversationId: conversation, parentMessageId: reply };
+      await chat.run(chat.turn(agent, question, next));
+    }
+    const { reply } = await chat.last(conversation);
+    const compact = chat.turn(agent, '', {
+      conversationId: conversation,
+      messageId: reply,
+      parentMessageId: reply,
+      overrideUserMessageId: undefined,
+      compact: true,
+    });
+    return (await chat.run(compact)).seen;
+  },
+  { done: () => chat.idle() },
+);
 
 type Put = (body: { agent: string; question: string; extra?: Json }) => Promise<Seen>;
 
@@ -245,6 +331,62 @@ for (const [entry, put] of Object.entries(SETUPS)) {
     const agent = await run.agent('main');
     await run.change(agent, { edges: [{ from: agent, to: child, edgeType: 'handoff' }] });
     return put({ agent, question: 'Hand it over' });
+  });
+}
+
+/** One call of a subagent, as a turn of the model. */
+const delegate = (to: string) => ({
+  tools: [{ name: 'subagent', args: { description: 'Look', subagent_type: to } }],
+});
+
+for (const entry of ['chat', 'completions', 'responses']) {
+  const golden = (name: string, run: (current: Case) => Promise<Seen>) =>
+    record(harness, `subagents/${name}-${entry}`, run, { done: () => chat.idle() });
+
+  golden('child-of-a-child', async (run) => {
+    const last = await run.agent('last', { model: 'other', description: 'Knows it' });
+    const child = await run.agent('child', {
+      model: 'child',
+      description: 'Asks around',
+      subagents: { enabled: true, allowSelf: false, agent_ids: [last] },
+    });
+    const agent = await run.agent('main', {
+      subagents: { enabled: true, allowSelf: false, agent_ids: [child] },
+    });
+    run.script('main', delegate(child), { text: ['Done'] });
+    run.script('child', delegate(last), { text: ['They know it'] });
+    run.script('other', { text: ['I know it'] });
+    return SETUPS[entry]({ agent, question: 'Delegate' });
+  });
+
+  /* A team runs only when all of its agents can be read. */
+  golden('team-without-a-member', async (run) => {
+    const there = await run.agent('there', { model: 'other', description: 'Is there' });
+    const gone = await run.agent('gone', { model: 'other', description: 'Is not' });
+    const team = {
+      type: 'team',
+      name: 'Team',
+      description: 'Looks things up',
+      agent_ids: [there, gone],
+      edges: [{ from: there, to: gone, edgeType: 'direct' }],
+      entry_agent_id: there,
+      result_agent_id: gone,
+    };
+    const child = await run.agent('child', {
+      model: 'child',
+      description: 'Has a team',
+      subagents: { enabled: true, graphsEnabled: true, allowSelf: false, graphs: [team] },
+    });
+    const agent = await run.agent('main', {
+      subagents: { enabled: true, allowSelf: false, agent_ids: [child] },
+    });
+    await harness.client.expect(`/api/agents/${gone}`, {
+      method: 'DELETE',
+      token: harness.owner.token,
+    });
+    run.script('main', delegate(child), { text: ['Done'] });
+    run.script('child', { text: ['I have no team'] });
+    return SETUPS[entry]({ agent, question: 'Delegate' });
   });
 }
 

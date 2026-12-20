@@ -186,7 +186,7 @@ import { interruptToolHandler, supportsRunInterruption } from '~/agents/steering
 import { getBuiltInBaseURL, hasFixedAzureOrigin } from '~/endpoints/openai/initialize';
 import { ARTIFACT_WRITE_TOOL_NAMES, INSPECT_ARTIFACT } from '~/exhibit/tools/names';
 import { getLLMConfig as getAnthropicLLMConfig } from '~/endpoints/anthropic/llm';
-import { formatRunDateContext, splitConversationContext } from './contextUpdates';
+import { assembleSystemPrompt, sdkCachesConversationBlock } from './systemParts';
 import { hasModelBoundContentProtection } from '../middleware/modelBoundContent';
 import { reportSubagentResolutionFailure } from '~/agents/failures/subagent';
 import { CREATE_FILE_TOOL_NAME, EDIT_FILE_TOOL_NAME } from '~/agents/tools';
@@ -213,6 +213,7 @@ import { isEnabled, isUserProvided } from '~/utils/common';
 import { canSkillLearningPause } from '~/skills/learning';
 import { createRunPolicy } from '~/agents/authority/run';
 import { limitToolSurfaceForModel } from '~/tools/clamp';
+import { formatRunDateContext } from './contextUpdates';
 import { buildLangfuseConfig } from '~/langfuse/config';
 import { getCustomEndpointConfig } from '~/app/config';
 import { isStableContextEnabled } from './promptCache';
@@ -556,6 +557,8 @@ type RunAgent = Omit<Agent, 'tools'> & {
   vision?: boolean;
   toolContextMap?: Record<string, unknown>;
   dynamicToolContextMap?: Record<string, unknown>;
+  /** Text of each contributed system prompt part, by key (see `systemParts`). */
+  contextParts?: Readonly<Record<string, string>>;
   /**
    * The author's `additional_instructions`, captured before the host appended
    * this run's memory, file and tool context to the same field. Stable, so it
@@ -3402,33 +3405,23 @@ export async function createRun({
       cacheOptions.promptCacheStableInstructions = agent.configuredAdditionalInstructions;
     }
 
-    const joinInstructionMap = (map?: Record<string, unknown>) =>
-      Object.values(map ?? {})
-        .filter((value): value is string => typeof value === 'string' && value !== '')
-        .join('\n')
-        .trim();
-
-    const toolInstructions = joinInstructionMap(agent.toolContextMap);
-    const { conversation: conversationInstructions, dynamic: dynamicToolContext } =
-      splitConversationContext(agent.dynamicToolContextMap, stableContext);
-    const dynamicToolInstructions = joinInstructionMap(dynamicToolContext);
-
-    let systemContent = [toolInstructions, agent.instructions ?? ''].join('\n').trim();
+    /**
+     * With `stableContext` and a provider that caches the conversation block, the block is passed
+     * even when empty: the SDK keeps a compaction summary right after it only when it is set.
+     * Subagent runs are isolated and keep the split.
+     */
+    const conversationBlock =
+      stableContext && !isSubagent && sdkCachesConversationBlock(provider, llmConfig);
+    const assembled = assembleSystemPrompt(agent, { stableContext });
+    const conversationInstructions = assembled.conversation_instructions;
+    let systemContent = assembled.instructions;
     if (!isSubagent && grantExecution?.instructions != null) {
       systemContent = systemContent
         ? `${systemContent}\n${grantExecution.instructions}`
         : grantExecution.instructions;
     }
 
-    /** With `stableContext` the one-turn context follows the agent's own additional
-     *  instructions, so a provider cache keeps those. */
-    let additionalInstructions = (
-      stableContext
-        ? [agent.additional_instructions ?? '', dynamicToolInstructions]
-        : [dynamicToolInstructions, agent.additional_instructions ?? '']
-    )
-      .join('\n')
-      .trim();
+    let additionalInstructions = assembled.additional_instructions;
     if (conversationInstructions !== '') {
       runDate ??= formatRunDateContext(promptClock) ?? '';
       if (runDate !== '') {
@@ -3611,7 +3604,9 @@ export async function createRun({
       tools,
       clientOptions: llmConfig,
       instructions: systemContent,
-      conversation_instructions: conversationInstructions || undefined,
+      conversation_instructions: conversationBlock
+        ? conversationInstructions
+        : conversationInstructions || undefined,
       additional_instructions:
         frameDynamicInstructions({
           instructions: additionalInstructions,

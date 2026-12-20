@@ -361,6 +361,9 @@ export function reserveCodeFileDestination({
   return resolved;
 }
 
+/** `dynamicToolContextMap` key of the code files queued for this turn. */
+export const QUEUED_CODE_FILES_CONTEXT_KEY = 'queued_code_files';
+
 /** Adds metadata independently of extracted text, using only already-authorized file queues. */
 export function prepareQueuedCodeFileContext(
   agent: CodeFileAgent,
@@ -368,9 +371,8 @@ export function prepareQueuedCodeFileContext(
   userId?: string,
   useAdvertisedNames = false,
 ): void {
-  const key = 'queued_code_files';
   if (agent.dynamicToolContextMap) {
-    delete agent.dynamicToolContextMap[key];
+    delete agent.dynamicToolContextMap[QUEUED_CODE_FILES_CONTEXT_KEY];
     delete agent.dynamicToolContextMap[OVERSIZED_CODE_FILES_CONTEXT_KEY];
   }
   if (agent.fileConsumers?.executeCode !== true || !agent.provisionState) return;
@@ -407,7 +409,7 @@ export function prepareQueuedCodeFileContext(
   }
   if (!context) return;
   agent.dynamicToolContextMap ??= {};
-  agent.dynamicToolContextMap[key] =
+  agent.dynamicToolContextMap[QUEUED_CODE_FILES_CONTEXT_KEY] =
     `${context}\nFiles are staged at these paths on demand for code execution. ` +
     'You can read or edit them even when their extracted text is already in context.';
 }

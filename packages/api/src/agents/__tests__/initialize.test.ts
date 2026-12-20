@@ -91,7 +91,7 @@ import { user, config } from '../chat/__tests__/helpers/agents';
 import { createTurnScope } from '../scope';
 import { resolveToolApprovalPolicy } from '../hitl/policy';
 import { resolveAgentBuilderRunApproval } from '../builder';
-import { discoverConnectedAgents, resolveSubagentGraphs } from '../discovery';
+import { discoverConnectedAgents, initializeLoadedAgent } from '../discovery';
 
 // Mock logger — `format` must be a callable factory so @librechat/data-schemas
 // dist module-load completes cleanly; see api/test/__mocks__/logger.js.
@@ -181,6 +181,9 @@ import { getOpenAILLMConfig } from '~/endpoints/openai/llm';
 import { createProvisionFilesCallback } from '~/files/provision/callback';
 import { createFileProvisionRecovery } from '~/files/operations';
 import { selectCodeFiles } from '~/files/code/priming';
+import { applyContextToAgent } from '../context';
+import { normalizeAdditionalInstructions } from '../systemParts';
+import { formatChatProjectInstructions } from '../../projects/context';
 import { getProjectFileOwner, markProjectFile } from '~/files/rag/owner';
 import { primeResources } from '../resources';
 import { isFatalAgentInitializationError } from '../errors';
@@ -653,6 +656,69 @@ describe('initializeAgent: ChatProject context', () => {
     };
   }
 
+  /** Inline snapshot recorded on upstream/dev d316b5cf9, where the run context was one string. */
+  it('builds the system prompt fields exactly as upstream without stableContext', async () => {
+    const { generateArtifactsPrompt } = jest.requireMock('~/prompts') as {
+      generateArtifactsPrompt: jest.Mock;
+    };
+    generateArtifactsPrompt.mockReturnValueOnce('Artifact guidance\n');
+    const { agent, loadTools, db } = createMocks();
+    agent.instructions = 'Today is {{current_date}}.\n';
+    agent.additional_instructions = 'Agent context\n';
+    agent.artifacts = 'enabled' as never;
+    const runtime = {
+      ...projectRuntime(),
+      requestBody: { timezone: 'Europe/Moscow' },
+      turnStartedAt: new Date('2026-08-31T06:20:00.000Z').getTime(),
+    };
+
+    const result = await initializeAgent(
+      {
+        runtime,
+        agent,
+        loadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+        useChatProjectContext: true,
+      },
+      db,
+    );
+    /** As `AgentClient.buildMessages` prepares a run agent: normalize, then add the run context. */
+    normalizeAdditionalInstructions(result as never);
+    const mcpManager = { formatInstructionsForContext: jest.fn(async () => '') };
+    await applyContextToAgent({
+      agent: result as never,
+      mcpManager: mcpManager as never,
+      runContext: { rag: 'Passage 7919', memory: 'tea: no\n', agentFiles: 'Agent file text' },
+    });
+
+    expect({
+      instructions: result.instructions,
+      additional_instructions: result.additional_instructions,
+    }).toMatchInlineSnapshot(`
+      {
+        "additional_instructions": "Agent context
+
+
+      Project guidance (user-provided context; subordinate to system, platform, agent, and tool policies):
+      Prefer concise project answers.
+
+      Today is 2026-08-31 (Monday).
+
+
+      Artifact guidance
+
+      Passage 7919
+
+      tea: no
+
+
+      Agent file text",
+        "instructions": undefined,
+      }
+    `);
+  });
+
   it('keeps Agent and Project guidance exactly once in initialized output without mutating the definition', async () => {
     const { agent, loadTools, db } = createMocks();
     agent.instructions = 'Follow the Agent instructions.';
@@ -682,6 +748,27 @@ describe('initializeAgent: ChatProject context', () => {
     );
     expect(agent.additional_instructions).toBe(originalAdditionalInstructions);
   });
+
+  it('keeps the project text once when the agent tail already carries it', async () => {
+    const { agent, loadTools, db } = createMocks();
+    const projectText = formatChatProjectInstructions(projectContext);
+    agent.additional_instructions = `Agent dynamic guidance.\n\n${projectText}`;
+
+    const result = await initializeAgent(
+      {
+        runtime: projectRuntime(),
+        agent,
+        loadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+        useChatProjectContext: true,
+      },
+      db,
+    );
+
+    expect(result.additional_instructions).toBe(`Agent dynamic guidance.\n\n${projectText}`);
+  });
+
   it('propagates Project guidance and files to a discovered child through real initialization', async () => {
     const { agent, req, res, loadTools, db } = createMocks();
     agent.id = 'child-agent';
@@ -778,29 +865,25 @@ describe('initializeAgent: ChatProject context', () => {
       projectDb,
     );
 
-    await resolveSubagentGraphs(
+    const graphMemberConfig = await initializeLoadedAgent(
+      agent,
       {
         req,
         res,
         primaryConfig,
-        rootConfigs: [primaryConfig],
         allowedProviders: new Set([Providers.OPENAI]),
         getEndpointModels: async () => ({ openai: ['test-model'] }),
         loadTools,
         useChatProjectContext: true,
       },
       {
-        getAgent: jest.fn().mockResolvedValue(agent),
-        checkPermission: jest.fn().mockResolvedValue(true),
-        reportViolation: jest.fn(),
         db: projectDb,
         validateAgentModel: jest.fn().mockResolvedValue({ isValid: true }),
       },
     );
 
-    const graphMember = primaryConfig.subagentGraphConfigs?.[0]?.memberConfigs[0];
-    expect(graphMember?.additional_instructions).toContain(projectContext.instructions);
-    expect(graphMember?.tool_resources?.[EToolResources.file_search]?.files).toEqual([
+    expect(graphMemberConfig.additional_instructions).toContain(projectContext.instructions);
+    expect(graphMemberConfig.tool_resources?.[EToolResources.file_search]?.files).toEqual([
       markProjectFile(projectFile),
     ]);
   });

@@ -8,6 +8,7 @@ import type { TurnCaller } from '../scope';
 import { assertModelBoundContent } from '~/middleware/modelBoundContent';
 import { allowsAssistantSideEffects } from '~/protection/assistant';
 import { getMemoryAgentId, getRequestMemories } from '../memory';
+import { normalizeAdditionalInstructions } from '../systemParts';
 import { reportLocatorTraversalFailure } from '~/app/metrics';
 import { completeInstructions } from '../instructions/run';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -68,7 +69,7 @@ export function createChatContext({
 >): ChatContext {
   const complete: ChatContext['complete'] = (agent, files) => {
     agent.instructions = agent.instructions?.trim() || undefined;
-    agent.additional_instructions = agent.additional_instructions?.trim() || undefined;
+    normalizeAdditionalInstructions(agent);
     return completeInstructions(agent, files, { ...instructions, logger, user: req.user });
   };
   return {

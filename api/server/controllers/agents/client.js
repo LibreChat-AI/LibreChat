@@ -7,7 +7,6 @@ const {
   isEnabled,
   settleOutputTruncation,
   checkAccess,
-  buildRunToolSet,
   logToolError,
   sanitizeTitle,
   payloadParser,
@@ -22,6 +21,7 @@ const {
   getProviderConfig,
   resolveTitleConfig,
   createCachedTokenCounter,
+  normalizeAdditionalInstructions,
   prefetchMCPConfig,
   createMCPConfigResolver,
   isMemoryAgentEnabled,
@@ -175,9 +175,8 @@ const {
   countFormattedMessageTokens,
   createHistoryPrompt,
   hydrateMissingIndexTokenCounts,
-  injectSkillPrimes,
+  formatTranscript,
   buildAgentEventActorSkillMessages,
-  collectFreshSkillPrimeNames,
   isSkillPrimeMessage,
   collectFileIds,
   dedupeDocumentNames,
@@ -2233,7 +2232,7 @@ class AgentClient extends BaseClient {
     /** Normalize instruction fields before applying per-run context. */
     const normalizeInstructions = (agent) => {
       agent.instructions = agent.instructions?.trim() || undefined;
-      agent.additional_instructions = agent.additional_instructions?.trim() || undefined;
+      normalizeAdditionalInstructions(agent);
       return agent;
     };
 
@@ -4116,12 +4115,6 @@ class AgentClient extends BaseClient {
         version: 'v2',
       };
 
-      const toolSet = buildRunToolSet(
-        this.options.agent,
-        this.agentConfigs?.values(),
-        this.options.subagentTasks == null ? undefined : [Constants.CHECK_BACKGROUND_TASK],
-        payload,
-      );
       const tokenCounter = withRetainedAnswerTokenCounter(
         await createCachedTokenCounter(this.getEncoding(), agentsEConfig?.tokenCountCache),
         this.getEncoding(),
@@ -4159,29 +4152,10 @@ class AgentClient extends BaseClient {
         this.options.agent,
         ...(this.agentConfigs ? Array.from(this.agentConfigs.values()) : []),
       ]);
-      /**
-       * Skills primed fresh this turn — manual ($ popover) and always-apply
-       * (frontmatter). `injectSkillPrimes` (below) splices their SKILL.md
-       * bodies in, so `formatAgentMessages` must NOT also reconstruct the
-       * same names from a historical `skill` tool_call — otherwise the body
-       * lands twice and a prompt-cache marker can pin to the duplicated
-       * synthetic prefix. Names NOT primed this turn still reconstruct from
-       * history, preserving sticky manual re-priming across turns.
-       */
       /** A compaction summarizes what was already said. No user turn was
        *  submitted, so it primes no skills into the transcript it is about
        *  to summarize and runs no memory pass over it. */
       const isCompactionTurn = this.isCompactionTurn();
-      const manualSkillPrimes = isCompactionTurn
-        ? undefined
-        : this.options.agent?.manualSkillPrimes;
-      const alwaysApplySkillPrimes = isCompactionTurn
-        ? undefined
-        : this.options.agent?.alwaysApplySkillPrimes;
-      const freshSkillPrimeNames = collectFreshSkillPrimeNames({
-        manualSkillPrimes,
-        alwaysApplySkillPrimes,
-      });
       const useLegacyContent = this.options.agent?.useLegacyContent === true;
       const reachableAgents = collectReachableAgents([
         this.options.agent,
@@ -4190,7 +4164,6 @@ class AgentClient extends BaseClient {
       const messageFormatOptions = {
         ...getGoogleHistoryFormatOptions(reachableAgents),
         ...(needsReasoningContentFormat ? { preserveReasoningContent: true } : {}),
-        ...(freshSkillPrimeNames.size > 0 ? { skipSkillBodyNames: freshSkillPrimeNames } : {}),
         ...(useLegacyContent ? { legacyContent: true } : {}),
       };
       const semanticIntentToolNames = new Set();
@@ -4206,8 +4179,6 @@ class AgentClient extends BaseClient {
       for (const toolName of semanticIntentBlockedToolNames) {
         semanticIntentToolNames.delete(toolName);
       }
-      const hasMessageFormatOptions =
-        needsReasoningContentFormat || freshSkillPrimeNames.size > 0 || useLegacyContent;
       const formatOptions = {
         ...messageFormatOptions,
         ...getReasoningReplayFormatOptions(this.options.req?.config, this.options.agent),
@@ -4222,24 +4193,41 @@ class AgentClient extends BaseClient {
        *  `buildMessages` drops them from each prompt copy before counting it,
        *  so the formatter's summary scan cannot take a failed round's prefix as
        *  the history boundary and every count describes what is sent. */
-      let {
-        messages: initialMessages,
-        indexTokenCountMap,
+      const transcript = formatTranscript({
+        rows: payload,
+        primary: this.options.agent,
+        others: this.agentConfigs?.values(),
+        hostTools:
+          this.options.subagentTasks == null ? undefined : [Constants.CHECK_BACKGROUND_TASK],
+        skillAgents: reachableAgents,
+        addSkills: !isCompactionTurn,
+        format: ({ tools, fresh }) => {
+          const formatted = formatAgentMessages(
+            payload,
+            this.indexTokenCountMap,
+            tools,
+            skillPrimeResult?.skills,
+            fresh.size > 0 ? { ...formatOptions, skipSkillBodyNames: fresh } : formatOptions,
+          );
+          restoreGoogleThoughtSignatures(
+            formatted.messages,
+            this.modelBoundStoredMessages ?? [],
+            reachableAgents,
+          );
+          return formatted;
+        },
+        onSkillPrimed: this.options.onSkillPrimed,
+        logger,
+        label: 'AgentClient',
+      });
+      const { tools: toolSet, fresh: freshSkillPrimeNames, primed } = transcript;
+      const {
         summary: initialSummary,
         boundaryTokenAdjustment,
         compactionSemanticIndexSnapshot,
-      } = formatAgentMessages(
-        payload,
-        this.indexTokenCountMap,
-        toolSet,
-        skillPrimeResult?.skills,
-        formatOptions,
-      );
-      restoreGoogleThoughtSignatures(
-        initialMessages,
-        this.modelBoundStoredMessages ?? [],
-        reachableAgents,
-      );
+      } = transcript.formatted;
+      let { messages: initialMessages } = transcript.formatted;
+      let { indexTokenCountMap } = transcript;
       if (this.eventActorContinuation !== 'warm') {
         this.eventActorSummary = initialSummary;
       }
@@ -4255,47 +4243,12 @@ class AgentClient extends BaseClient {
         );
       }
 
-      /**
-       * Skill priming — both manual ($ popover) and always-apply (frontmatter).
-       *
-       * Splice + index-shift logic lives in `injectSkillPrimes`
-       * (packages/api/src/agents/skills.ts) so the delicate position math
-       * can be unit-tested in TS without standing up AgentClient. The
-       * resolver enforces a combined ceiling (manual-first, always-apply
-       * truncated first when over cap) before reaching here; the splice
-       * re-applies the cap as defense-in-depth. Runs for both single-
-       * agent and multi-agent runs; how primes interact with handoff /
-       * added-convo agents' per-agent state is an agents-SDK concern,
-       * not this layer's to gate.
-       *
-       * `manualSkillPrimes` / `alwaysApplySkillPrimes` are resolved above
-       * (used to build `freshSkillPrimeNames` for dedupe against historical
-       * skill reconstruction).
-       */
-      if (
-        (manualSkillPrimes && manualSkillPrimes.length > 0) ||
-        (alwaysApplySkillPrimes && alwaysApplySkillPrimes.length > 0)
-      ) {
-        const primeResult = injectSkillPrimes({
-          onSkillPrimed: this.options.onSkillPrimed,
-          initialMessages,
-          indexTokenCountMap,
-          manualSkillPrimes,
-          alwaysApplySkillPrimes,
-          agents: reachableAgents,
-        });
-        indexTokenCountMap = primeResult.indexTokenCountMap;
-        if (primeResult.inserted > 0) {
-          logger.debug(
-            `[AgentClient] Primed ${primeResult.inserted} skill(s) at message index ${primeResult.insertIdx} ` +
-              `(${manualSkillPrimes?.length ?? 0} manual, ${alwaysApplySkillPrimes?.length ?? 0} always-apply)`,
-          );
-        }
-        if (primeResult.alwaysApplyDropped > 0) {
-          logger.warn(
-            `[AgentClient] Dropped ${primeResult.alwaysApplyDropped} always-apply prime(s) to stay within MAX_PRIMED_SKILLS_PER_TURN.`,
-          );
-        }
+      if (primed?.inserted > 0) {
+        const { manualSkillPrimes, alwaysApplySkillPrimes } = this.options.agent;
+        logger.debug(
+          `[AgentClient] Primed ${primed.inserted} skill(s) at message index ${primed.insertIdx} ` +
+            `(${manualSkillPrimes?.length ?? 0} manual, ${alwaysApplySkillPrimes?.length ?? 0} always-apply)`,
+        );
       }
 
       assertModelBoundContent({
@@ -4303,7 +4256,7 @@ class AgentClient extends BaseClient {
         filters: appConfig?.filters,
         legacyPii: appConfig?.messageFilter?.pii,
         agents: reachableAgents,
-        skills: [...(manualSkillPrimes ?? []), ...(alwaysApplySkillPrimes ?? [])],
+        skills: transcript.skills,
         memories: this.modelBoundMemoryContexts,
         files: this.modelBoundFileContexts,
       });
@@ -4340,7 +4293,9 @@ class AgentClient extends BaseClient {
               undefined,
               toolSet,
               skillPrimeResult?.skills,
-              hasMessageFormatOptions ? messageFormatOptions : undefined,
+              needsReasoningContentFormat || useLegacyContent || freshSkillPrimeNames.size > 0
+                ? { ...messageFormatOptions, skipSkillBodyNames: freshSkillPrimeNames }
+                : undefined,
             ).messages
           : memorySourceMessages;
 
