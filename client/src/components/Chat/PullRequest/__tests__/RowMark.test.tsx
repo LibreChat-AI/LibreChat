@@ -619,4 +619,41 @@ describe('PullRequestRowMark', () => {
       pullRequest: pr,
     });
   });
+
+  it('anchors the hovercard to the icon rect rather than the full row width when hovered from the row', async () => {
+    mockGetMany.mockResolvedValue(answer('convo-1', pr));
+    renderMark({}, true);
+    const mark = await screen.findByTestId('convo-pull-request');
+    const row = screen.getByTestId('row');
+    const markRectSpy = jest.spyOn(mark, 'getBoundingClientRect').mockReturnValue({
+      x: 1120,
+      y: 200,
+      left: 1120,
+      top: 200,
+      right: 1136,
+      bottom: 216,
+      width: 16,
+      height: 16,
+      toJSON: () => ({}),
+    } as DOMRect);
+    const rowRectSpy = jest.spyOn(row, 'getBoundingClientRect').mockReturnValue({
+      x: 80,
+      y: 192,
+      left: 80,
+      top: 192,
+      right: 1200,
+      bottom: 236,
+      width: 1120,
+      height: 44,
+      toJSON: () => ({}),
+    } as DOMRect);
+    try {
+      movePointerOver(screen.getByTestId('row-title'));
+      await screen.findByTestId('pull-request-card');
+      expect(markRectSpy).toHaveBeenCalled();
+    } finally {
+      markRectSpy.mockRestore();
+      rowRectSpy.mockRestore();
+    }
+  });
 });
