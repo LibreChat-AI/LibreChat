@@ -139,6 +139,8 @@ export const registry: SettingEntry[] = [
     section: 'appearance',
     labelKey: 'com_nav_week_start',
     keywords: ['week', 'calendar', 'sunday', 'monday'],
+    /* Hidden: default Sunday; not locked via interface. */
+    show: () => false,
     Component: WeekStartSelector,
   },
   // General · Layout
@@ -148,6 +150,8 @@ export const registry: SettingEntry[] = [
     section: 'layout',
     labelKey: 'com_nav_sidebar_content',
     keywords: ['sidebar', 'workspace', 'pages', 'navigation', 'panels'],
+    /* Hidden: default workspace mode; not locked via interface.sidebarPresentation. */
+    show: () => false,
     Component: SidebarContent,
   },
   {
@@ -156,6 +160,8 @@ export const registry: SettingEntry[] = [
     section: 'layout',
     labelKey: 'com_nav_sidebar_labels',
     keywords: ['sidebar', 'navigation', 'icons', 'labels', 'compact'],
+    /* Hidden: default labels on; not locked via interface.sidebarLabels. */
+    show: () => false,
     Component: SidebarLabels,
   },
   {
@@ -163,6 +169,7 @@ export const registry: SettingEntry[] = [
     tab: GENERAL,
     section: 'layout',
     labelKey: 'com_nav_maximize_chat_space',
+    show: () => false,
     Component: toggleControl({
       stateAtom: store.maximizeChatSpace,
       localizationKey: 'com_nav_maximize_chat_space',
@@ -174,6 +181,7 @@ export const registry: SettingEntry[] = [
     tab: GENERAL,
     section: 'layout',
     labelKey: 'com_nav_center_chat_input',
+    show: () => false,
     Component: toggleControl({
       stateAtom: store.centerFormOnLanding,
       localizationKey: 'com_nav_center_chat_input',
@@ -186,7 +194,8 @@ export const registry: SettingEntry[] = [
     section: 'layout',
     labelKey: 'com_nav_show_lia',
     keywords: ['mascot', 'lia', 'fun', 'animation', 'welcome'],
-    show: (ctx) => ctx.mascotAllowed,
+    /* Hidden: Bayan on by default when interface.mascot allows it. */
+    show: () => false,
     Component: toggleControl({
       stateAtom: showLiaAtom,
       localizationKey: 'com_nav_show_lia',
@@ -200,6 +209,7 @@ export const registry: SettingEntry[] = [
     tab: GENERAL,
     section: 'layout',
     labelKey: 'com_nav_scroll_button',
+    show: () => false,
     Component: toggleControl({
       stateAtom: store.showScrollButton,
       localizationKey: 'com_nav_scroll_button',

@@ -73,7 +73,7 @@ export interface StepSpec extends Channels {
 export type Duration = number | readonly [number, number] | 'move';
 export type Step = readonly [Duration, StepSpec];
 
-/** Translation key for something Lia does, shown when hovering her. */
+/** Translation key for something Lia does, shown when hovering him. */
 export type LabelKey = `com_ui_lia_${string}`;
 
 export type Category = 'life' | 'emote' | 'say' | 'gesture' | 'dance' | 'travel' | 'react';
@@ -83,7 +83,7 @@ export interface ActionDef {
   label: LabelKey;
   cat: Category;
   steps: readonly Step[];
-  /** Relative weight within its category when Lia chooses for herself. */
+  /** Relative weight within its category when Lia chooses for himself. */
   weight: number;
   tags: readonly ('sleepy' | 'energetic' | 'rest')[];
   /** Played only in response to something, never chosen at random. */

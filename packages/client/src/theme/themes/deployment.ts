@@ -5,10 +5,12 @@ import {
 } from 'librechat-data-provider';
 import type { BundledThemeName, ThemeDefinition } from 'librechat-data-provider';
 import { clickHouseTheme } from './clickhouse';
+import { snbTheme } from './snb';
 
 export const bundledThemes: Readonly<Record<BundledThemeName, ThemeDefinition>> = {
   librechat: libreChatTheme,
   clickhouse: clickHouseTheme,
+  snb: snbTheme,
 };
 
 /** Reads deployment theme data without applying it or touching browser storage. */

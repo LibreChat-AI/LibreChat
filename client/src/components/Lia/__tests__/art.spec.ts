@@ -6,20 +6,21 @@ import {
   POSES,
   GRID_W,
   GRID_H,
+  HEAD_ROWS,
+  SHOULDERS,
   drawArm,
   drawBody,
   drawFeet,
   drawScreen,
   BUILTIN_SCREENS,
 } from '../engine/body';
-import { drawFace, EXPRESSIONS, SCREEN_W, SCREEN_H } from '../engine/face';
+import { drawFace, FACES, EXPRESSIONS, SCREEN_W, SCREEN_H } from '../engine/face';
+import { edges } from '../engine/pixels';
 
 const BASE: FaceState = {
   face: 'neutral',
-  elapsed: 2000,
   dx: 0,
   dy: 0,
-  feather: true,
   t: 1000,
   blink: false,
 };
@@ -34,7 +35,6 @@ function paint(draw: (c: CanvasRenderingContext2D) => void) {
     rects.push({ key: `${String(c.fillStyle)}:${x},${y},${w},${h}`, x, y, w, h });
     fill(x, y, w, h);
   };
-  /* The face's glow blob is the one thing drawn as an image, from a cache painted with fillRect. */
   const image = c.drawImage.bind(c) as (...args: unknown[]) => void;
   c.drawImage = ((...args: unknown[]) => {
     const source = args[0] as { width: number; height: number };
@@ -69,28 +69,40 @@ const signature = (face: string, extra: Partial<FaceState> = {}) =>
 const GAZES = [-1, 0, 1].flatMap((dx) => [-1, 0, 1].map((dy) => [dx, dy] as const));
 
 describe("Lia's pixel art", () => {
-  it('gives every expression its own face', () => {
-    const faces = EXPRESSIONS.map((e) => signature(e.key));
-    expect(new Set(faces).size).toBe(EXPRESSIONS.length);
-  });
-
-  it('keeps every face inside the screen, even when looking around', () => {
-    const outside: string[] = [];
+  it('draws seven distinct faces and shows one of them for every expression', () => {
+    const faces = FACES.map((name) => {
+      const e = EXPRESSIONS.find((x) => x.face === name);
+      expect(e).toBeDefined();
+      return signature(e?.key ?? '');
+    });
+    expect(new Set(faces).size).toBe(FACES.length);
     for (const e of EXPRESSIONS) {
-      for (const [dx, dy] of GAZES) {
-        const rects = paint((c) => drawFace(c, { ...BASE, face: e.key, dx, dy }));
-        outside.push(...escaping(rects, SCREEN_W, SCREEN_H));
-      }
+      expect(signature(e.key)).toBe(faces[FACES.indexOf(e.face)]);
     }
-    expect(outside).toEqual([]);
   });
 
-  it('keeps every face inside the screen while its entrance plays', () => {
+  it('keeps every face inside the screen and off its rounded corners, even when looking around', () => {
+    const corners = [
+      [0, 0],
+      [SCREEN_W - 1, 0],
+      [0, SCREEN_H - 1],
+      [SCREEN_W - 1, SCREEN_H - 1],
+    ];
     const outside: string[] = [];
-    for (const e of EXPRESSIONS) {
-      for (let elapsed = 0; elapsed <= 600; elapsed += 15) {
-        const rects = paint((c) => drawFace(c, { ...BASE, face: e.key, elapsed }));
-        outside.push(...escaping(rects, SCREEN_W, SCREEN_H, false));
+    for (const name of FACES) {
+      const face = EXPRESSIONS.find((e) => e.face === name)?.key ?? '';
+      for (const [dx, dy] of GAZES) {
+        for (const t of [0, 300, 600, 900]) {
+          const rects = paint((c) => drawFace(c, { ...BASE, face, dx, dy, t }));
+          outside.push(...escaping(rects, SCREEN_W, SCREEN_H));
+          outside.push(
+            ...rects
+              .filter((r) =>
+                corners.some(([x, y]) => x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h),
+              )
+              .map((r) => r.key),
+          );
+        }
       }
     }
     expect(outside).toEqual([]);
@@ -101,8 +113,8 @@ describe("Lia's pixel art", () => {
     expect(signature('happy', { blink: true })).toBe(signature('happy'));
   });
 
-  it('drops the sunglasses in over the first moments of the expression', () => {
-    expect(signature('cool', { elapsed: 0 })).not.toBe(signature('cool', { elapsed: 2000 }));
+  it('animates the thinking dots', () => {
+    expect(signature('thinking', { t: 0 })).not.toBe(signature('thinking', { t: 900 }));
   });
 
   it('keeps the body, feet and every arm pose inside the canvas', () => {
@@ -125,12 +137,21 @@ describe("Lia's pixel art", () => {
       for (const fn of Object.values(ARMS)) {
         for (const t of [0, 120, 250, 500, 1000]) {
           const pose = fn(t, 0.5);
-          drawArm(c, 11, 35, pose.l);
-          drawArm(c, 52, 35, pose.r);
+          drawArm(c, SHOULDERS.l[0], SHOULDERS.l[1], pose.l);
+          drawArm(c, SHOULDERS.r[0], SHOULDERS.r[1], pose.r);
         }
       }
     });
     expect(escaping(rects, GRID_W, GRID_H)).toEqual([]);
+  });
+
+  it('rests an arm at its side when the pose leaves that hand free', () => {
+    let hand: readonly number[] = [];
+    const rects = paint((c) => {
+      hand = drawArm(c, SHOULDERS.l[0], SHOULDERS.l[1]);
+    });
+    expect(rects.length).toBeGreaterThan(0);
+    expect(hand[1]).toBeGreaterThan(SHOULDERS.l[1]);
   });
 
   it('draws every built-in screen as its own picture, distinct from the face', () => {
@@ -180,17 +201,31 @@ describe("Lia's pixel art", () => {
     expect(draw('boot', 1).endsWith(draw('face', 0))).toBe(true);
   });
 
+  it('rims the art with exactly the empty pixels that touch it', () => {
+    const data = new Uint8ClampedArray(4 * 3 * 4);
+    data[(1 * 4 + 1) * 4 + 3] = 255;
+    data[(1 * 4 + 2) * 4 + 3] = 255;
+    expect(edges(data, 4, 3)).toEqual([
+      [1, 0],
+      [2, 0],
+      [0, 1],
+      [3, 1],
+      [1, 2],
+      [2, 2],
+    ]);
+  });
+
   it('ends the hide pose where the hidden and emerge poses take over', () => {
     expect(POSES.hide(1000, 1).oy).toBe(POSES.hidden(0, 0).oy);
     expect(POSES.emerge(0, 0).oy).toBe(POSES.hidden(0, 0).oy);
   });
 
-  it('describes every pose as a small offset', () => {
+  it('describes every pose as a small offset, sinking at most his height to hide', () => {
     for (const fn of Object.values(POSES)) {
       for (const p of [0, 0.5, 1]) {
         const v = fn(p * 1000, p);
         expect(Math.abs(v.ox ?? 0)).toBeLessThanOrEqual(4);
-        expect(Math.abs(v.oy ?? 0)).toBeLessThanOrEqual(40);
+        expect(Math.abs(v.oy ?? 0)).toBeLessThanOrEqual(HEAD_ROWS + 3);
       }
     }
   });

@@ -30,7 +30,7 @@ let configMethods: ConfigMethods;
 
 /** Env names the generic config API may reference in these tests, as an operator would list them. */
 const ENV_ALLOWLIST = [
-  'OCR_API_KEY TTS_API_KEY SERPER_API_KEY MCP_KEY KEENABLE_API_KEY',
+  'OCR_API_KEY TTS_API_KEY SERPER_API_KEY MCP_KEY KEENABLE_API_KEY MEM0_API_KEY',
   'SEARXNG_INSTANCE_URL SEARXNG_API_KEY OTHER_SERVICE_URL',
 ].join(' ');
 
@@ -166,6 +166,14 @@ const SECRET_FIELD_CASES: SecretFieldCase[] = [
     siblingPath: 'webSearch.rerankerType',
     siblingValue: 'cohere',
   },
+  {
+    path: 'memory.mem0.apiKey',
+    previewPath: 'memory.mem0.apiKeyPreview',
+    section: 'memory',
+    object: { mem0: { apiKey: SECRET, apiUrl: 'https://mem0.example.com' } },
+    siblingPath: 'memory.disabled',
+    siblingValue: false,
+  },
 ];
 
 /** Fields whose values conventionally hold `${ENV_VAR}` placeholder references. */
@@ -174,6 +182,7 @@ const PLACEHOLDER_CASES = [
   { path: 'speech.tts.openai.apiKey', placeholder: '${TTS_API_KEY}' },
   { path: 'webSearch.serperApiKey', placeholder: '${SERPER_API_KEY}' },
   { path: 'webSearch.keenableApiKey', placeholder: '${KEENABLE_API_KEY}' },
+  { path: 'memory.mem0.apiKey', placeholder: '${MEM0_API_KEY}' },
 ];
 
 function mockReq(overrides: Record<string, unknown> = {}): ServerRequest {

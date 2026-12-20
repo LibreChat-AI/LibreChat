@@ -58,7 +58,7 @@
   "com_agents_mcp_description_placeholder": "Giải thích tác dụng của nó trong một vài từ",
   "com_agents_mcp_icon_size": "Kích thước tối thiểu 128 x 128 px",
   "com_agents_mcp_name_placeholder": "Công cụ tùy chỉnh",
-  "com_agents_mcp_trust_subtext": "Các kết nối tùy chỉnh LibreChat chưa xác minh",
+  "com_agents_mcp_trust_subtext": "Các kết nối tùy chỉnh AhliGPT chưa xác minh",
   "com_agents_name_placeholder": "Tùy chọn: Tên của agent",
   "com_agents_no_access": "Bạn không có quyền chỉnh sửa agent này.",
   "com_agents_not_available": "Agent không có sẵn",

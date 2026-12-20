@@ -4,7 +4,7 @@ export type SidebarPresentation = 'panel' | 'workspace';
 
 export const sidebarPresentationAtom = createStorageAtom<SidebarPresentation>(
   'sidebarPresentation',
-  'panel',
+  'workspace',
 );
 
 /** The deployment's enforced presentation from the HTML shell, before `/api/config` resolves. */

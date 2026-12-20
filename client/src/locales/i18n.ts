@@ -108,8 +108,37 @@ function getNavigatorLanguage() {
   return navigator.language || navigator.languages?.[0] || 'en';
 }
 
+function toLocales(languages?: readonly string[] | null): SupportedLocale[] | null {
+  if (!languages?.length) {
+    return null;
+  }
+  return [...new Set(languages.map(resolveLocale))];
+}
+
+/** The deployment's `interface.languages`, or null when every bundled locale is allowed. */
+let allowedLocales = toLocales(
+  typeof window === 'undefined' ? null : window.__LIBRECHAT_CONFIG__?.languages,
+);
+
+/** Adopts the deployment's language list; an empty or missing list keeps the current one. */
+export function setAllowedLocales(languages?: readonly string[] | null) {
+  const next = toLocales(languages);
+  if (next) {
+    allowedLocales = next;
+  }
+}
+
+export function getAllowedLocales(): readonly SupportedLocale[] | null {
+  return allowedLocales;
+}
+
+/** A requested language (or `auto`) to the locale the app shows, held to the allowed list. */
 export function normalizeLocale(locale?: string | null): SupportedLocale {
-  return resolveLocale(locale === 'auto' ? getNavigatorLanguage() : locale);
+  const resolved = resolveLocale(locale === 'auto' ? getNavigatorLanguage() : locale);
+  if (!allowedLocales || allowedLocales.includes(resolved)) {
+    return resolved;
+  }
+  return allowedLocales[0];
 }
 
 export function detectInitialLanguage() {

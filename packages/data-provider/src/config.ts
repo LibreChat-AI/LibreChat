@@ -4249,6 +4249,9 @@ export const interfaceSchema = z
      *  page (`true`), directly under the composer (`composer`), or not at all (`false`). A
      *  configured `customFooter` still renders when this is false. */
     landingFooter: z.union([z.boolean(), z.literal('composer')]).optional(),
+    /** The UI languages users may choose, as locale codes (`en-US`, `ar-EG`). Unset offers every
+     *  bundled language. Auto detect and a stored choice outside the list use its first entry. */
+    languages: z.array(z.string().min(1)).min(1).optional(),
     /** Who a response names above its content: every author (`always`), or only an author other
      *  than the agent, model spec or model the header's model selector already shows
      *  (`whenDifferent`), which drops the avatar and name row from that author's responses. */
@@ -5342,6 +5345,24 @@ export const transactionsSchema = z.object({
 
 export const DEFAULT_MEMORY_MAX_INPUT_TOKENS = 12000;
 
+/**
+ * Self-hosted Mem0 OSS. Omitted, LibreChat keeps its Mongo memory store.
+ * Chat searches Mem0 only when `autoRetrieve` is true, and stores a finished
+ * turn only when `autoExtract` is true.
+ */
+const mem0Schema = z.object({
+  apiUrl: z.string().url().optional(),
+  apiKey: z.string().optional(),
+  apiKeyPreview: apiKeyPreviewSchema,
+  autoExtract: z.boolean().optional().default(false),
+  autoRetrieve: z.boolean().optional().default(false),
+  timeoutMs: z.number().int().min(100).max(30_000).optional().default(3_000),
+  retries: z.number().int().min(0).max(2).optional().default(1),
+  maxRetrievedMemories: z.number().int().min(1).max(50).optional().default(10),
+  maxContextTokens: z.number().int().min(1).max(100_000).optional().default(2_000),
+  scoreThreshold: z.number().min(0).max(1).optional(),
+});
+
 export const memorySchema = z.object({
   disabled: z.boolean().optional(),
   validKeys: z.array(z.string()).optional(),
@@ -5350,6 +5371,9 @@ export const memorySchema = z.object({
   maxInputTokens: z.number().int().positive().optional().default(DEFAULT_MEMORY_MAX_INPUT_TOKENS),
   personalize: z.boolean().default(true),
   messageWindowSize: z.number().optional().default(5),
+  /** `mongo` and omission both keep the built-in store. */
+  provider: z.enum(['mongo', 'mem0']).optional(),
+  mem0: mem0Schema.optional(),
   agent: z
     .union([
       z.object({

@@ -10,7 +10,7 @@ import { useLocalize } from '~/hooks';
 import { SAY } from './speech';
 
 const SCALE = 2;
-/** Lia's half width plus a margin, so she never stands past the end of the composer. */
+/** Lia's half width plus a margin, so he never stands past the end of the composer. */
 const EDGE = 22 * SCALE;
 /** Below this stage width there is no room beside the greeting, so Lia stays away. */
 const MIN_WIDTH = 360;
@@ -105,7 +105,7 @@ export default function Stage({
     if (leaving) {
       engineRef.current?.play('r-send', 4);
     } else if (wasLeaving) {
-      /* Back on the welcome screen before the farewell ended: drop it, she hides at its end. */
+      /* Back on the welcome screen before the farewell ended: drop it, he hides at its end. */
       engineRef.current?.play('intro', 4);
     }
   }, [leaving]);
@@ -144,9 +144,9 @@ export default function Stage({
     let placed: LiaEngine | null = null;
     /* Where Lia's canvas may reach, so the bubble can stay inside the same room. */
     let room: readonly [number, number] = [0, Infinity];
-    /* Set when the user drops her below the composer's middle, so she stays on the floor. */
+    /* Set when the user drops him below the composer's middle, so he stays on the floor. */
     let floorFirst = false;
-    /* The bubble belongs to Lia: whenever she has nowhere to stand, it goes with her. */
+    /* The bubble belongs to Lia: whenever he has nowhere to stand, it goes with him. */
     const setVisible = (visible: boolean) => {
       const value = visible ? 'visible' : 'hidden';
       canvas.style.visibility = value;
@@ -171,8 +171,8 @@ export default function Stage({
       const right = box.right - origin.left;
       /* While leaving, the conversation replaces the welcome content and Lia rides the composer down. */
       const obstacles = leavingRef.current ? [] : measureObstacles(band);
-      /* Where she can stand with her feet at `y`, clear of the content beside or above her.
-       * Any gap that fits her body will do: in a narrow one she stands still. */
+      /* Where he can stand with his feet at `y`, clear of the content beside or above him.
+       * Any gap that fits his body will do: in a narrow one he stands still. */
       const standAt = (y: number, x0: number, x1: number, extra: [number, number][]) =>
         freeSpan(
           x0,
@@ -185,7 +185,7 @@ export default function Stage({
           0,
         );
       /* On top of the composer beside the greeting, or on the floor beside the composer, level
-       * with its bottom edge: the top first, unless she was last dropped on the floor. */
+       * with its bottom edge: the top first, unless he was last dropped on the floor. */
       const onTop = () => standAt(top, left + EDGE, right - EDGE, []);
       const onFloor = () =>
         standAt(
@@ -219,14 +219,14 @@ export default function Stage({
       onBubble: setBubble,
       onAction: setActivity,
       onFrame: (head) => {
-        /* The head point is the top of her body, centered. */
+        /* The head point is the top of his body, centered. */
         hit.style.transform = `translate(${Math.round(head.x - BODY_W / 2)}px, ${Math.round(head.y)}px)`;
         const bubbleEl = bubbleRef.current;
         if (!bubbleEl) {
           return;
         }
         /* The bubble sits to Lia's right, flips left when that side has no room, and never
-         * leaves the stage or the span she stands in. */
+         * leaves the stage or the span he stands in. */
         const width = bubbleWidthRef.current;
         const [left, right] = room;
         let x = head.x + 10 * SCALE;
@@ -255,7 +255,7 @@ export default function Stage({
       ) {
         return false;
       }
-      /* Wall time for the cooldowns; the engine keeps its own clock, paused while she has no room. */
+      /* Wall time for the cooldowns; the engine keeps its own clock, paused while he has no room. */
       if (!engine.play(id, 2)) {
         return false;
       }
@@ -432,10 +432,12 @@ export default function Stage({
     };
 
     let dark = document.documentElement.classList.contains('dark');
+    engine.dark = dark;
     const themeObserver = new MutationObserver(() => {
       const next = document.documentElement.classList.contains('dark');
       if (next !== dark) {
         dark = next;
+        engine.dark = next;
         engine.play(next ? 'r-dark' : 'r-light', 3);
       }
     });
@@ -453,9 +455,9 @@ export default function Stage({
       }
     };
 
-    /* Dragging her around: a press that moves past a few pixels picks her up, and letting go
-     * drops her on the composer or the floor beside it, whichever is nearer. A press that does
-     * not move stays a click, which pets her. */
+    /* Dragging him around: a press that moves past a few pixels picks him up, and letting go
+     * drops him on the composer or the floor beside it, whichever is nearer. A press that does
+     * not move stays a click, which pets him. */
     let grab: { id: number; x: number; y: number; dx: number; dy: number } | null = null;
     let dragging = false;
     let dragged = false;
@@ -515,7 +517,7 @@ export default function Stage({
       }
       engine.pet();
     };
-    /* The keyboard's drag: each arrow press picks Lia up and sets her down a step along. */
+    /* The keyboard's drag: each arrow press picks Lia up and sets him down a step along. */
     const onStep = (e: KeyboardEvent) => {
       if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') {
         return;
@@ -605,7 +607,7 @@ export default function Stage({
           transformOrigin: `${32 * SCALE}px ${(FOOT_Y - 1) * SCALE}px`,
         }}
       />
-      {/* Lia herself: click or Enter to pet her, drag or the arrow keys to move her. */}
+      {/* Lia himself: click or Enter to pet him, drag or the arrow keys to move him. */}
       <Button
         ref={hitRef}
         type="button"

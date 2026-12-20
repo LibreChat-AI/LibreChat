@@ -5,6 +5,7 @@ export * from './balance';
 export * from './config';
 export * from './clientLimits';
 export * from './footer';
+export * from './pageSource';
 export * from './theme';
 export * from './themes';
 export * from './langchain';

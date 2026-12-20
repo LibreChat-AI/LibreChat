@@ -310,7 +310,7 @@ interface:
   #   iconUrl: https://example.com/icon.png
   # Deployment theme applied to every user, in both light and dark mode (default: unset).
   # It is not saved to the browser, outranks REACT_APP_THEME_* colors and stored themes,
-  # and yields to the high-contrast modes. Either a bundled theme name (librechat, clickhouse):
+  # and yields to the high-contrast modes. Either a bundled theme name (librechat, clickhouse, snb):
   # theme: clickhouse
   # or an inline definition. Colors are space-separated RGB triplets keyed by rgb-* token:
   # theme:
@@ -2158,6 +2158,18 @@ endpoints:
 #   # (optional) Enable personalization features (defaults to true if memory is configured)
 #   # When false, users will not see the Personalization tab in settings
 #   personalize: true
+#   # Optional self-hosted Mem0 OSS server. Omit `provider` to keep Mongo memories.
+#   # Chat searches Mem0 when `autoRetrieve` is true and stores a finished turn when `autoExtract` is true.
+#   # Both stay off until set. The Memories screen still reads Mongo.
+#   # provider: mem0
+#   # mem0:
+#   #   apiUrl: '${MEM0_API_URL}'
+#   #   apiKey: '${MEM0_API_KEY}'
+#   #   autoExtract: false
+#   #   autoRetrieve: false
+#   #   timeoutMs: 3000
+#   #   maxRetrievedMemories: 10
+#   #   maxContextTokens: 2000
 #   # (optional) Memory agent configuration for automatic memory updates from chat messages.
 #   # If omitted, users can still create, edit, delete, and reference memories manually.
 #   agent:

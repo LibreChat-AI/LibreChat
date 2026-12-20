@@ -4,7 +4,7 @@ import path from 'path';
 import { constants } from 'zlib';
 import { defineConfig } from 'vite';
 import { Features } from 'lightningcss';
-import { THEME_BOOT_FILE } from 'librechat-data-provider';
+import { THEME_BOOT_FILE, rewritePageSource } from 'librechat-data-provider';
 import { createRequire } from 'module';
 import { VitePWA } from 'vite-plugin-pwa';
 import { nodePolyfills } from 'vite-plugin-node-polyfills';
@@ -97,6 +97,7 @@ export default defineConfig(({ command }) => ({
     },
     themeCacheVersion(),
     bootLoadingLabels(),
+    pageSourceRebrand(),
     lazyChunkGuard(),
     copyPublicAssets(),
     VitePWA({
@@ -164,8 +165,8 @@ export default defineConfig(({ command }) => ({
       },
       includeAssets: [],
       manifest: {
-        name: 'LibreChat',
-        short_name: 'LibreChat',
+        name: 'AhliGPT',
+        short_name: 'AhliGPT',
         display: 'standalone',
         background_color: '#000000',
         theme_color: '#009688',
@@ -561,6 +562,36 @@ export default defineConfig(({ command }) => ({
     },
   },
 }));
+
+/**
+ * Rewrites LibreChat page-source tokens in the client bundle so View Source / Elements
+ * show the deployment brand. HTML shell injects use the same map at serve time.
+ */
+export function pageSourceRebrand(): Plugin {
+  const rewriteable = /\.(?:[cm]?[jt]sx?|html)$/;
+  return {
+    name: 'page-source-rebrand',
+    enforce: 'post',
+    transform(code, id) {
+      if (id.includes('node_modules') || !rewriteable.test(id.split('?', 1)[0])) {
+        return null;
+      }
+      const next = rewritePageSource(code);
+      return next === code ? null : next;
+    },
+    generateBundle(_options, bundle) {
+      for (const output of Object.values(bundle)) {
+        if (output.type === 'chunk') {
+          output.code = rewritePageSource(output.code);
+          continue;
+        }
+        if (output.type === 'asset' && typeof output.source === 'string') {
+          output.source = rewritePageSource(output.source);
+        }
+      }
+    },
+  };
+}
 
 /**
  * Writes the deployment-theme cache version into the boot script's check, the same value

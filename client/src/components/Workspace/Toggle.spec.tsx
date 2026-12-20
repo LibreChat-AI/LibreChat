@@ -47,7 +47,7 @@ describe('workspace navigation toggle', () => {
   });
 
   it('toggles icon and labeled navigation from the rail control', () => {
-    const store = mount();
+    const store = mount('icons');
     const open = screen.getByTestId('open-sidebar-button');
     expect(open).toHaveAttribute('aria-label', 'com_nav_open_sidebar');
     expect(open).toHaveAttribute('aria-expanded', 'false');

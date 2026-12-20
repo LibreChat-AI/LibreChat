@@ -383,6 +383,8 @@ declare global {
       /** The deployment's `interface.landingFooter`, so the welcome screen does
        *  not paint a footer the config is about to remove or move. */
       landingFooter?: boolean | 'composer';
+      /** The deployment's `interface.languages`, so the first render uses an allowed language. */
+      languages?: string[];
       /** The deployment's enforced `interface.sidebarPresentation`, so the
        *  first frame matches the configured layout before `/api/config` answers. */
       sidebarPresentation?: 'panel' | 'workspace';

@@ -20,7 +20,7 @@ const passport = require('passport');
 const compression = require('compression');
 const cookieParser = require('cookie-parser');
 const { logger, runAsSystem, createRoleChangeSource } = require('@librechat/data-schemas');
-const { CacheKeys } = require('librechat-data-provider');
+const { CacheKeys, rewritePageSource } = require('librechat-data-provider');
 const getLogStores = require('~/cache/getLogStores');
 const mongoSanitize = require('express-mongo-sanitize');
 const {
@@ -41,6 +41,7 @@ const {
   maybeInjectQueryDevtoolsBootstrap,
   injectConfiguredFooterBootstrap,
   injectSidebarBootstrap,
+  injectLanguageBootstrap,
   injectBrand,
   injectColorModeHandoff,
   readBundledThemeBoot,
@@ -631,6 +632,7 @@ if (cluster.isMaster) {
     });
 
     indexHTML = injectSidebarBootstrap(indexHTML, appConfig?.interfaceConfig);
+    indexHTML = injectLanguageBootstrap(indexHTML, appConfig?.interfaceConfig?.languages);
     indexHTML = injectBrand(indexHTML, appConfig?.interfaceConfig?.logo);
 
     indexHTML = injectColorModeHandoff(indexHTML, appConfig?.interfaceConfig?.colorModeFromUrl);
@@ -661,6 +663,10 @@ if (cluster.isMaster) {
         res.set(csp.headerName, csp.headerValue);
         updatedIndexHtml = applyCspNonce(updatedIndexHtml, csp.nonce);
       }
+
+      /* Same map as the Vite page-source-rebrand plugin: shell injects stay
+         LibreChat in source; served HTML matches the rewritten client bundle. */
+      updatedIndexHtml = rewritePageSource(updatedIndexHtml);
 
       res.type('html');
       res.send(updatedIndexHtml);

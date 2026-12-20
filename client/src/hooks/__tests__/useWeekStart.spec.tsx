@@ -17,6 +17,7 @@ function Probe() {
     <>
       <output data-testid="weekStartsOn">{String(weekStartsOn)}</output>
       <button onClick={() => setPreference('monday')}>{'force monday'}</button>
+      <button onClick={() => setPreference('system')}>{'force system'}</button>
     </>
   );
 }
@@ -24,12 +25,17 @@ function Probe() {
 /** A fresh Jotai store per render. The module-level default store (and the
  *  localStorage behind `atomWithStorage`) outlives a test, so a preference one test
  *  writes leaks into the next and the locale branch under test never runs. */
-const renderProbe = () =>
-  render(
-    <Provider store={createStore()}>
+const renderProbe = (preference?: 'system' | 'sunday' | 'monday') => {
+  const store = createStore();
+  if (preference != null) {
+    store.set(weekStartAtom, preference);
+  }
+  return render(
+    <Provider store={store}>
       <Probe />
     </Provider>,
   );
+};
 
 describe('useWeekStart', () => {
   afterEach(() => {
@@ -40,19 +46,19 @@ describe('useWeekStart', () => {
   it('reacts to the weekStart atom changing', async () => {
     mockSystemLocale.mockReturnValue('en-US');
     renderProbe();
-    // en-US defaults to Sunday-first under the 'system' preference
+    // Product default is Sunday-first
     expect(screen.getByTestId('weekStartsOn')).toHaveTextContent('0');
 
     await act(async () => {
-      screen.getByRole('button').click();
+      screen.getByRole('button', { name: 'force monday' }).click();
     });
     expect(screen.getByTestId('weekStartsOn')).toHaveTextContent('1');
   });
 
-  it('reads the regional runtime locale, not the normalized translation locale', () => {
+  it('reads the regional runtime locale, not the normalized translation locale', async () => {
     // `i18n.language` would be 'en' here and would report Sunday-first; en-GB is not.
     mockSystemLocale.mockReturnValue('en-GB');
-    renderProbe();
+    renderProbe('system');
     expect(screen.getByTestId('weekStartsOn')).toHaveTextContent('1');
   });
 });

@@ -64,7 +64,7 @@ function OwnedLink({
   api,
   accountLabel,
   agentLabel,
-  appTitle = 'LibreChat',
+  appTitle = 'AhliGPT',
   principalKey,
   ticket: suppliedTicket,
   onTicketResult,

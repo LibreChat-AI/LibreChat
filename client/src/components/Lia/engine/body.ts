@@ -1,19 +1,21 @@
 import type { FaceState } from './face';
 import type { Ctx } from './pixels';
-import { drawFace, drawBlob, SCREEN_W, SCREEN_H, FEATHER_ROWS, FEATHER_PAL } from './face';
-import { C, rect, line, sprite, hash, toggle, easeOut } from './pixels';
+import { C, rect, line, clamp, sprite, hash, toggle, easeOut } from './pixels';
+import { drawFace, fillScreen, SCREEN_W, SCREEN_H } from './face';
 
-/* Lia's canvas is a 64 x 58 grid. The monitor's top-left corner sits at (BX, BY), which leaves
+/* Lia's canvas is a 64 x 58 grid. His sprite's top-left corner sits at (BX, BY), which leaves
  * room around it for arms and raised hands; feet touch the ground on row FOOT_Y. */
 export const GRID_W = 64;
 export const GRID_H = 58;
-export const BX = 12;
-export const BY = 20;
-export const SX = BX + 4;
-export const SY = BY + 4;
+export const BX = 13;
+export const BY = 7;
+export const SX = BX + 8;
+export const SY = BY + 13;
 export const FOOT_Y = 57;
-/** Rows from the feet up to the top edge of the monitor. */
+/** Rows from the feet up to the top of the shemagh. */
 export const HEAD_ROWS = FOOT_Y - BY;
+/** Where each arm leaves the body, just under the shemagh. */
+export const SHOULDERS = { l: [22, 41], r: [42, 41] } as const;
 
 export type FeetMode =
   | 'stand'
@@ -26,43 +28,80 @@ export type FeetMode =
   | 'tiptoe'
   | 'hidden';
 
+/* Bayan without face or arms: shemagh (r/w check), agal (a, h), screen (k) in its white bezel,
+ * and the white body with a green collar (g). */
+const SPRITE = [
+  '..............oooooooooo..............',
+  '............ooorwrwrwrwooo............',
+  '..........oorwrwrwrwrwrwrwoo..........',
+  '.........owrwrwrwrwrwrwrwrwro.........',
+  '........aaaaaaaaaaaaaaaaaaaaaa........',
+  '.......ahhhhhhhhhhhhhhhhhhhhhha.......',
+  '......aaaaaaaaaaaaaaaaaaaaaaaaaa......',
+  '......aaaaaaaaaaaaaaaaaaaaaaaaaa......',
+  '......aaaaaaaaaaaaaaaaaaaaaaaaaa......',
+  '....orwrwrwrwrwrwrwrwrwrwrwrwrwrwo....',
+  '....owrwoooooooooooooooooooooorwro....',
+  '...owrwowwwwwwwwwwwwwwwwwwwwwworwro...',
+  '...orwowwwwwwwwwwwwwwwwwwwwwwwworwo...',
+  '..orwoswwkkkkkkkkkkkkkkkkkkkkwwsorwo..',
+  '..owroswkkkkkkkkkkkkkkkkkkkkkkwsowro..',
+  '.owrwoswkkkkkkkkkkkkkkkkkkkkkkwsorwro.',
+  '.orwroswkkkkkkkkkkkkkkkkkkkkkkwsowrwo.',
+  '.owrwoswkkkkkkkkkkkkkkkkkkkkkkwsorwro.',
+  '.orwroswkkkkkkkkkkkkkkkkkkkkkkwsowrwo.',
+  '.owrwoswkkkkkkkkkkkkkkkkkkkkkkwsorwro.',
+  '.orwroswkkkkkkkkkkkkkkkkkkkkkkwsowrwo.',
+  '.owrwoswkkkkkkkkkkkkkkkkkkkkkkwsorwro.',
+  '.orwroswkkkkkkkkkkkkkkkkkkkkkkwsowrwo.',
+  '.owrwoswkkkkkkkkkkkkkkkkkkkkkkwsorwro.',
+  'owrwroswkkkkkkkkkkkkkkkkkkkkkkwsowrwro',
+  'orwrwoswkkkkkkkkkkkkkkkkkkkkkkwsorwrwo',
+  'owrwroswkkkkkkkkkkkkkkkkkkkkkkwsowrwro',
+  'orwrwoswwkkkkkkkkkkkkkkkkkkkkwwsorwrwo',
+  'owrwrwoswwwwwwwwwwwwwwwwwwwwwwsorwrwro',
+  'orwrwrwossssssssssssssssssssssorwrwrwo',
+  'owrwrwrwoooooooooooooooooooooorwrwrwro',
+  'orwrwrwrwossssssggggggssssssorwrwrwrwo',
+  '.orwrwrwrossssssssssssssssssowrwrwrwo.',
+  '..orwrwrwoswwwwwwwwwwwwwwwwsorwrwrwo..',
+  '...orwrwroswwwwwwwwwwwwwwwwsowrwrwo...',
+  '....orwrwoswwwwwwwwwwwwwwwwsorwrwo....',
+  '......owroswwwwwwwwwwwwwwwwsowro......',
+  '.......oooswwwwwwwwwwwwwwwwsooo.......',
+  '.........oswwwwwwwwwwwwwwwwso.........',
+  '.........oswwwwwwwwwwwwwwwwso.........',
+  '.........osswwwwwwwwwwwwwwsso.........',
+  '..........osswwwwwwwwwwwwsso..........',
+  '..........ossssswwwwwwssssso..........',
+  '...........oossssssssssssoo...........',
+  '.............oossssssssoo.............',
+  '...............oooooooo...............',
+];
+const PAL = {
+  o: C.O,
+  w: C.W,
+  s: C.SHADE,
+  r: C.RED,
+  a: C.AGAL,
+  h: C.AGAL_HI,
+  k: C.SCREEN,
+  g: C.GREEN,
+};
+
 export function drawBody(c: Ctx, led: string) {
-  const x = BX;
-  const y = BY;
-  rect(c, x, y + 1, 40, 28, C.O);
-  rect(c, x + 1, y, 38, 30, C.O);
-  rect(c, x + 1, y + 1, 38, 28, C.BODY);
-  rect(c, x + 2, y + 1, 36, 1, C.HI);
-  rect(c, x + 1, y + 2, 1, 25, C.HI);
-  rect(c, x + 38, y + 3, 1, 25, C.LO);
-  rect(c, x + 2, y + 28, 36, 1, C.LO);
-  for (const [a, b] of [
-    [1, 1],
-    [38, 1],
-    [1, 28],
-    [38, 28],
-  ]) {
-    rect(c, x + a, y + b, 1, 1, C.O);
-  }
-  rect(c, x + 3, y + 3, 34, 23, C.O);
-  for (const a of [6, 8, 10]) {
-    rect(c, x + a, y + 27, 1, 1, C.LO);
-  }
-  rect(c, x + 31, y + 27, 3, 1, led);
-  rect(c, x + 15, y + 30, 10, 2, C.O);
-  rect(c, x + 16, y + 30, 8, 2, C.LO);
-  rect(c, x + 10, y + 32, 20, 3, C.O);
-  rect(c, x + 11, y + 32, 18, 2, C.BODY);
-  rect(c, x + 11, y + 32, 18, 1, C.HI);
+  sprite(c, SPRITE, BX, BY, PAL);
+  rect(c, 31, BY + 9, 2, 2, led);
 }
 
 const STEP_MS = { walk: 150, run: 80, march: 220 } as const;
+const FOOT = ['oooooooo', 'owwwwwwo', 'osssssso', 'oooooooo'];
 
 export function drawFeet(c: Ctx, mode: FeetMode, t: number) {
   if (mode === 'hidden') {
     return;
   }
-  const fy = BY + 35;
+  const fy = FOOT_Y - 4;
   let l = 0;
   let r = 0;
   let lx = 0;
@@ -90,15 +129,14 @@ export function drawFeet(c: Ctx, mode: FeetMode, t: number) {
     l = -1;
     r = -1;
   }
-  const foot = (x: number, dy: number) => {
-    rect(c, x, fy + dy, 4, 2, C.O);
-    rect(c, x + 1, fy + dy, 2, 1, C.LO);
-  };
-  foot(BX + 12 + lx, l);
-  foot(BX + 24 + rx, r);
+  sprite(c, FOOT, 23 + lx, fy + l, PAL);
+  sprite(c, FOOT, 33 + rx, fy + r, PAL);
 }
 
-/** A hand at [x, y], optionally bent at an elbow, relative to the monitor's top-left corner. */
+/**
+ * A hand at [x, y], optionally bent at an elbow. Poses are written in a 40-wide frame with the
+ * shoulders at (-1, 15) and (40, 15); `drawArm` maps them onto the body.
+ */
 export type Hand =
   | readonly [number, number]
   | readonly [number, number, number, number]
@@ -188,23 +226,44 @@ export const ARMS: Readonly<Record<string, ArmFn>> = {
     ][Math.floor(t / 450) % 5],
 };
 
+/* Maps a pose point onto the body: points between the old shoulders squeeze onto the narrower
+ * torso, points beyond them keep reaching out, and hands raised above the old frame swing out
+ * beside the shemagh instead of across the screen. */
+function place(x: number, y: number): [number, number] {
+  const off = x - 19.5;
+  const side = off < 0 ? -1 : 1;
+  const d = Math.abs(off);
+  const reach = d <= 20.5 ? d * (10 / 20.5) : 10 + (d - 20.5) * 1.6;
+  const raised = clamp((5 - y) / 5, 0, 1);
+  const out = reach + (Math.max(reach, 22) - reach) * raised;
+  return [Math.round(32 + side * out), Math.round(SHOULDERS.l[1] + (y - 15) * 0.8)];
+}
+
+/** Draws one arm from its shoulder; without a hand it hangs at rest beside the body. */
 export function drawArm(c: Ctx, shoulderX: number, shoulderY: number, hand?: Hand) {
-  if (!hand) {
-    return null;
+  const side = shoulderX < 32 ? -1 : 1;
+  const [hx, hy] = hand ? place(hand[0], hand[1]) : [shoulderX + side * 2, shoulderY + 10];
+  const joints: Array<readonly [number, number]> = [[shoulderX, shoulderY]];
+  if (hand && hand.length !== 2) {
+    joints.push(place(hand[2], hand[3]));
   }
-  const hx = BX + hand[0];
-  const hy = BY + hand[1];
-  if (hand.length >= 4) {
-    const ex = BX + (hand[2] as number);
-    const ey = BY + (hand[3] as number);
-    line(c, shoulderX, shoulderY, ex, ey, C.O);
-    line(c, ex, ey, hx, hy, C.O);
-  } else {
-    line(c, shoulderX, shoulderY, hx, hy, C.O);
+  joints.push([hx, hy]);
+  for (const color of [C.O, C.W]) {
+    for (let i = 1; i < joints.length; i++) {
+      const [ax, ay] = joints[i - 1];
+      const [bx, by] = joints[i];
+      line(c, ax, ay, bx, by, color, color === C.O ? 4 : 2);
+    }
   }
-  rect(c, hx - 1, hy - 1, 2, 2, C.O);
-  if (hand[4] === 'thumb') {
-    rect(c, hx - 1, hy - 3, 1, 2, C.O);
+  rect(c, shoulderX - 2, shoulderY - 2, 4, 4, C.O);
+  rect(c, shoulderX - 1, shoulderY - 1, 2, 2, C.GREEN);
+  rect(c, hx - 3, hy - 2, 6, 4, C.O);
+  rect(c, hx - 2, hy - 3, 4, 6, C.O);
+  rect(c, hx - 2, hy - 2, 4, 4, C.W);
+  rect(c, hx - 2, hy + 1, 4, 1, C.SHADE);
+  if (hand?.[4] === 'thumb') {
+    rect(c, hx - 2, hy - 6, 3, 4, C.O);
+    rect(c, hx - 1, hy - 5, 1, 3, C.W);
   }
   return [hx, hy] as const;
 }
@@ -218,6 +277,9 @@ export interface PoseOffset {
   sy?: number;
 }
 type PoseFn = (t: number, p: number) => PoseOffset;
+
+/** How far Lia sinks to hide: his whole height plus a margin. */
+const SINK = HEAD_ROWS + 3;
 
 export const POSES: Readonly<Record<string, PoseFn>> = {
   tilt: () => ({ rot: -8 }),
@@ -262,9 +324,9 @@ export const POSES: Readonly<Record<string, PoseFn>> = {
     rot: Math.round(Math.sin(t / 120) * 2) * 3,
   }),
   tiptoe: () => ({ oy: -1 }),
-  hide: (_t, p) => ({ oy: Math.round(Math.min(1, p * 2) * 40) }),
-  hidden: () => ({ oy: 40 }),
-  emerge: (_t, p) => ({ oy: Math.round((1 - easeOut(p)) * 40) }),
+  hide: (_t, p) => ({ oy: Math.round(Math.min(1, p * 2) * SINK) }),
+  hidden: () => ({ oy: SINK }),
+  emerge: (_t, p) => ({ oy: Math.round((1 - easeOut(p)) * SINK) }),
   stomp: (t) => (toggle(t, 250) ? { oy: -2 } : {}),
   nod: (t) => (toggle(t, 200) ? { sy: 0.94, oy: 1 } : {}),
   stretchUp: (_t, p) => ({
@@ -290,57 +352,57 @@ const HEART = [
   '...###...',
   '....#....',
 ];
+const SPARK = ['.#.', '###', '.#.'];
 
 /** Screens that are part of Lia's own behavior (booting, sending, crashing). */
 const BUILTIN: Readonly<Record<string, (c: Ctx, t: number, p: number, fs: FaceState) => void>> = {
-  off: (c) => rect(c, 0, 0, SCREEN_W, SCREEN_H, C.BLACK),
+  off: (c) => fillScreen(c, C.O),
   boot: (c, t, p, fs) => {
-    rect(c, 0, 0, SCREEN_W, SCREEN_H, C.BLACK);
+    fillScreen(c, C.O);
+    const mid = SCREEN_H >> 1;
     if (p < 0.12) {
       if (toggle(t, 80)) {
-        rect(c, 16, 10, 1, 1, C.W);
+        rect(c, SCREEN_W >> 1, mid, 1, 1, C.MINT);
       }
     } else if (p < 0.3) {
-      const w = Math.round(((p - 0.12) / 0.18) * 16);
-      rect(c, 16 - w, 10, w * 2, 1, C.W);
+      const w = Math.round(((p - 0.12) / 0.18) * 10);
+      rect(c, (SCREEN_W >> 1) - w, mid, w * 2, 1, C.MINT);
     } else if (p < 0.42) {
-      const h = Math.round(((p - 0.3) / 0.12) * 10);
-      rect(c, 0, 10 - h, SCREEN_W, h * 2 + 1, '#cfeeff');
+      const h = Math.round(((p - 0.3) / 0.12) * mid);
+      rect(c, 1, mid - h, SCREEN_W - 2, h * 2 + 1, C.MINT);
     } else {
       const level = Math.min(1, (p - 0.42) / 0.4);
       if (level >= 0.99) {
         drawFace(c, fs);
       } else {
-        rect(c, 0, 0, SCREEN_W, SCREEN_H, C.SCREEN);
-        drawBlob(c, level);
+        fillScreen(c, C.SCREEN);
+        rect(c, 1, Math.round(level * (SCREEN_H - 1)), SCREEN_W - 2, 1, C.MINT);
       }
     }
   },
   file: (c) => {
-    rect(c, 0, 0, SCREEN_W, SCREEN_H, C.SCREEN);
-    drawBlob(c, 0.35);
-    rect(c, 10, 2, 12, 17, C.O);
-    rect(c, 11, 3, 10, 15, C.W);
-    rect(c, 18, 3, 3, 3, '#cfe0ea');
-    rect(c, 18, 5, 3, 1, C.O);
-    rect(c, 18, 3, 1, 3, C.O);
-    rect(c, 13, 8, 6, 1, C.GLOW);
-    rect(c, 13, 10, 6, 1, C.GLOW);
-    rect(c, 13, 12, 4, 1, C.GLOW);
-    rect(c, 13, 15, 1, 1, C.EYE);
-    rect(c, 18, 15, 1, 1, C.EYE);
-    rect(c, 15, 16, 2, 1, C.EYE);
+    fillScreen(c, C.SCREEN);
+    rect(c, 7, 1, 8, 13, C.W);
+    rect(c, 12, 1, 3, 3, C.SHADE);
+    rect(c, 12, 3, 3, 1, C.O);
+    rect(c, 12, 1, 1, 3, C.O);
+    rect(c, 9, 5, 4, 1, C.GREEN);
+    rect(c, 9, 7, 4, 1, C.GREEN);
+    rect(c, 9, 9, 3, 1, C.GREEN);
+    rect(c, 9, 11, 1, 1, C.O);
+    rect(c, 12, 11, 1, 1, C.O);
+    rect(c, 10, 12, 2, 1, C.O);
   },
   loading: (c, _t, p) => {
-    rect(c, 0, 0, SCREEN_W, SCREEN_H, C.SCREEN);
-    rect(c, 4, 8, 24, 7, C.BLOB);
-    rect(c, 5, 9, 22, 5, C.SCREEN);
-    for (let i = 0; i < Math.min(7, Math.floor(p * 8)); i++) {
-      rect(c, 6 + i * 3, 10, 2, 3, C.GLOW);
+    fillScreen(c, C.SCREEN);
+    rect(c, 3, 5, 16, 5, C.MINT);
+    rect(c, 4, 6, 14, 3, C.SCREEN);
+    for (let i = 0; i < Math.min(4, Math.floor(p * 5)); i++) {
+      rect(c, 5 + i * 3, 7, 2, 1, C.MINT);
     }
   },
   heart: (c, t) => {
-    rect(c, 0, 0, SCREEN_W, SCREEN_H, C.SCREEN);
+    fillScreen(c, C.SCREEN);
     if (toggle(t, 280) === 0) {
       for (const [ox, oy] of [
         [-1, 0],
@@ -348,28 +410,27 @@ const BUILTIN: Readonly<Record<string, (c: Ctx, t: number, p: number, fs: FaceSt
         [0, -1],
         [0, 1],
       ]) {
-        sprite(c, HEART, 12 + ox, 6 + oy, { '#': C.HEART_HI });
+        sprite(c, HEART, 6 + ox, 3 + oy, { '#': C.GREEN });
       }
     }
-    sprite(c, HEART, 12, 6, { '#': C.HEART });
-    rect(c, 13, 7, 1, 1, C.W);
+    sprite(c, HEART, 6, 3, { '#': C.MINT });
+    rect(c, 7, 4, 1, 1, C.W);
   },
   bsod: (c, t) => {
-    rect(c, 0, 0, SCREEN_W, SCREEN_H, C.BSOD);
-    rect(c, 4, 4, 2, 2, C.W);
-    rect(c, 4, 8, 2, 2, C.W);
-    rect(c, 10, 3, 2, 1, C.W);
-    rect(c, 9, 4, 1, 6, C.W);
-    rect(c, 10, 10, 2, 1, C.W);
-    rect(c, 4, 14, 20, 1, '#bcd0ff');
-    rect(c, 4, 16, 14, 1, '#bcd0ff');
-    rect(c, 4, 18, Math.min(22, 4 + (Math.floor(t / 120) % 19)), 1, C.W);
+    fillScreen(c, C.GREEN);
+    rect(c, 3, 3, 2, 2, C.W);
+    rect(c, 3, 7, 2, 2, C.W);
+    rect(c, 8, 2, 2, 1, C.W);
+    rect(c, 7, 3, 1, 6, C.W);
+    rect(c, 8, 9, 2, 1, C.W);
+    rect(c, 3, 11, 14, 1, C.SHADE);
+    rect(c, 3, 13, Math.min(16, 3 + (Math.floor(t / 120) % 14)), 1, C.W);
   },
   glitch: (c, t, _p, fs) => {
     drawFace(c, { ...fs, face: 'startled' });
     const step = Math.floor(t / 70);
     for (let i = 0; i < 4; i++) {
-      const y = Math.floor(hash(step * 7 + i) * 19);
+      const y = Math.floor(hash(step * 7 + i) * (SCREEN_H - 2));
       const dx = Math.floor(hash(step * 13 + i) * 7) - 3;
       /* Shorten the strip by its shift so it never spills onto the bezel. */
       const w = SCREEN_W - Math.abs(dx);
@@ -378,26 +439,26 @@ const BUILTIN: Readonly<Record<string, (c: Ctx, t: number, p: number, fs: FaceSt
     for (let i = 0; i < 12; i++) {
       rect(
         c,
-        Math.floor(hash(step * 31 + i) * SCREEN_W),
+        1 + Math.floor(hash(step * 31 + i) * (SCREEN_W - 2)),
         Math.floor(hash(step * 17 + i * 5) * SCREEN_H),
         1,
         1,
-        i % 2 ? '#ff4fd8' : '#4ff0ff',
+        i % 2 ? C.RED : C.MINT,
       );
     }
   },
   saver: (c, t) => {
-    rect(c, 0, 0, SCREEN_W, SCREEN_H, C.BLACK);
+    fillScreen(c, C.O);
     const tri = (v: number) => {
       const f = v % 2;
       return f < 1 ? f : 2 - f;
     };
     sprite(
       c,
-      FEATHER_ROWS,
-      Math.round(tri(t / 1700) * 24),
-      Math.round(tri(t / 1150) * 14),
-      FEATHER_PAL,
+      SPARK,
+      1 + Math.round(tri(t / 1700) * (SCREEN_W - 5)),
+      1 + Math.round(tri(t / 1150) * (SCREEN_H - 5)),
+      { '#': C.MINT },
     );
   },
 };

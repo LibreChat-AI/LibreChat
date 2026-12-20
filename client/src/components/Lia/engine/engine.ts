@@ -14,8 +14,6 @@ import type {
 } from './types';
 import type { FeetMode, PoseOffset } from './body';
 import {
-  BX,
-  BY,
   SX,
   SY,
   ARMS,
@@ -24,6 +22,7 @@ import {
   GRID_H,
   FOOT_Y,
   HEAD_ROWS,
+  SHOULDERS,
   drawArm,
   drawBody,
   drawFeet,
@@ -31,7 +30,7 @@ import {
 } from './body';
 import { SCREEN_W, SCREEN_H, EXPRESSION_BY_KEY } from './face';
 import { ACTIONS, ACTION_BY_ID, PET_COUNT } from './catalog';
-import { C, rect, clamp, toggle } from './pixels';
+import { C, rect, clamp, edges, toggle } from './pixels';
 
 /** What the engine needs from the page around it. */
 export interface LiaHost {
@@ -72,7 +71,7 @@ const STYLES: Readonly<Record<MoveStyle, MoveStyleSpec>> = {
   teleport: { speed: 0, feet: 'stand' },
 };
 
-/** How strongly each kind of activity is preferred when Lia picks for herself. */
+/** How strongly each kind of activity is preferred when Lia picks for himself. */
 const CATEGORY_WEIGHT: Readonly<Partial<Record<Category, number>>> = {
   life: 30,
   emote: 10,
@@ -122,8 +121,10 @@ interface Move {
 export class LiaEngine {
   /** Screen pixels per grid pixel. */
   scale = 2;
-  /** Whether Lia chooses activities on her own. */
+  /** Whether Lia chooses activities on his own. */
   life = true;
+  /** Whether the page is dark: a light rim then keeps his dark outline from vanishing. */
+  dark = false;
   pointer: Point | null = null;
   caret: Point | null = null;
   readonly mood = { energy: 0.85, joy: 0.6 };
@@ -132,7 +133,7 @@ export class LiaEngine {
   private gx = 0;
   private gy = 0;
   private placed = false;
-  /** Where the user holds her by, as her feet's position, while she is being dragged. */
+  /** Where the user holds him by, as his feet's position, while he is being dragged. */
   private held: Point | null = null;
   private move: Move | null = null;
   private landAt = -1e9;
@@ -142,7 +143,6 @@ export class LiaEngine {
   private nextLifeAt = 0;
   private recent: string[] = [];
   private screen = { name: 'face', start: 0, dur: 1000 };
-  private expression = { name: 'neutral', start: 0 };
   private blinkUntil = 0;
   private nextBlink = 0;
   private lastDraw = 0;
@@ -167,7 +167,7 @@ export class LiaEngine {
   ) {
     canvas.width = GRID_W;
     canvas.height = GRID_H;
-    this.ctx = canvas.getContext('2d');
+    this.ctx = canvas.getContext('2d', { willReadFrequently: true });
     this.lastUser = now;
     this.lastFrame = now;
   }
@@ -218,7 +218,7 @@ export class LiaEngine {
     return { x: this.gx, y: this.gy };
   }
 
-  /** Lia is picked up and carried with her feet at `feet`; call again as the pointer moves. */
+  /** Lia is picked up and carried with his feet at `feet`; call again as the pointer moves. */
   hold(feet: Point, now = this.clock()) {
     if (!this.held) {
       this.noteActivity(true, now);
@@ -315,7 +315,7 @@ export class LiaEngine {
   /** Clicking Lia: a pet, then dizziness, then a crash for the persistent. */
   pet(now = this.clock()) {
     if (this.run?.def.id === 'nap') {
-      /* A click on a napping Lia wakes her; the wake-up is the whole reaction. */
+      /* A click on a napping Lia wakes him; the wake-up is the whole reaction. */
       this.noteActivity(true, now);
       return;
     }
@@ -336,7 +336,7 @@ export class LiaEngine {
     }
   }
 
-  /** Lia's time: wall time minus the time she spent without a layout. */
+  /** Lia's time: wall time minus the time he spent without a layout. */
   clock(wall = performance.now()) {
     return wall - this.hidden;
   }
@@ -346,7 +346,7 @@ export class LiaEngine {
     this.lastFrame = wall;
     const platform = this.host.platform();
     if (!platform) {
-      /* Her clock stops, so steps, screens, glances and walks resume where they left off. */
+      /* His clock stops, so steps, screens, glances and walks resume where they left off. */
       this.hidden += elapsed;
       return;
     }
@@ -359,7 +359,7 @@ export class LiaEngine {
     this.render(now);
   }
 
-  /** Picks the next activity Lia does on her own, or null when nothing fits right now. */
+  /** Picks the next activity Lia does on his own, or null when nothing fits right now. */
   chooseLife(now = this.clock(), random = Math.random): string | null {
     const attention = this.attention(now);
     if (attention === 'busy') {
@@ -453,7 +453,7 @@ export class LiaEngine {
     }
   }
 
-  /** Puts Lia on her first platform; a move resolved before her first frame starts from here. */
+  /** Puts Lia on his first platform; a move resolved before his first frame starts from here. */
   private place(platform: Platform) {
     if (!this.placed) {
       this.gx = platform.x0 + (platform.x1 - platform.x0) * 0.75;
@@ -657,9 +657,6 @@ export class LiaEngine {
     const ch: Channels = this.run?.ch ?? { s: 'face', a: 'none', ft: 'stand' };
     const moodFace = this.moodFace();
     const face = overlay?.f ?? ch.f ?? moodFace;
-    if (face !== this.expression.name) {
-      this.expression = { name: face, start: now };
-    }
     const screen = ch.s ?? 'face';
     if (screen !== this.screen.name) {
       const dur = this.run && this.run.stepDur > 0 ? this.run.stepDur : 1000;
@@ -673,9 +670,9 @@ export class LiaEngine {
     }
 
     c.clearRect(0, 0, GRID_W, GRID_H);
-    let led: string = Math.floor(now / 1400) % 3 !== 2 ? C.LED : C.LO;
+    let led: string = Math.floor(now / 1400) % 3 !== 2 ? C.LED : C.O;
     if (screen === 'bsod') {
-      led = C.VEIN;
+      led = C.RED;
     }
     drawBody(c, led);
     c.save();
@@ -686,10 +683,8 @@ export class LiaEngine {
     const screenT = this.reducedMotion ? 900 : now - this.screen.start;
     drawScreen(c, screen, screenT, clamp((now - this.screen.start) / this.screen.dur, 0, 1), {
       face: EXPRESSION_BY_KEY.has(face) ? face : 'neutral',
-      elapsed: now - this.expression.start,
       dx: look.dx,
       dy: look.dy,
-      feather: true,
       t,
       blink: !this.reducedMotion && now < this.blinkUntil,
     });
@@ -705,8 +700,13 @@ export class LiaEngine {
         ? clamp((now - this.run.stepStart) / this.run.stepDur, 0, 1)
         : 0;
     const arms = (ARMS[armName] ?? ARMS.none)(armT, progress);
-    drawArm(c, BX - 1, BY + 15, arms.l);
-    drawArm(c, BX + 40, BY + 15, arms.r);
+    drawArm(c, SHOULDERS.l[0], SHOULDERS.l[1], arms.l);
+    drawArm(c, SHOULDERS.r[0], SHOULDERS.r[1], arms.r);
+    if (this.dark) {
+      for (const [x, y] of edges(c.getImageData(0, 0, GRID_W, GRID_H).data, GRID_W, GRID_H)) {
+        rect(c, x, y, 1, 1, C.SHADE);
+      }
+    }
 
     const bubble = ch.b ?? null;
     if (bubble !== this.bubble) {

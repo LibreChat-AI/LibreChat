@@ -4604,4 +4604,45 @@ describe('speech.stt.openai language and extraParams schema', () => {
       expect(result.data.speech?.stt?.azureOpenAI).not.toHaveProperty('extraParams');
     }
   });
+
+  it('keeps an existing memory config on the Mongo provider', () => {
+    const result = configSchema.safeParse({
+      version: '1.0',
+      memory: { personalize: true, tokenLimit: 1000 },
+    });
+
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.memory?.provider).toBeUndefined();
+      expect(result.data.memory?.mem0).toBeUndefined();
+    }
+  });
+
+  it('accepts a Mem0 block with extraction and retrieval off by default', () => {
+    const result = configSchema.safeParse({
+      version: '1.0',
+      memory: { provider: 'mem0', mem0: { apiUrl: 'https://mem0.internal' } },
+    });
+
+    expect(result.success).toBe(true);
+    if (result.success) {
+      expect(result.data.memory?.mem0).toMatchObject({
+        apiUrl: 'https://mem0.internal',
+        autoExtract: false,
+        autoRetrieve: false,
+        timeoutMs: 3000,
+        maxRetrievedMemories: 10,
+        maxContextTokens: 2000,
+      });
+    }
+  });
+
+  it('rejects a Mem0 URL that is not a URL', () => {
+    const result = configSchema.safeParse({
+      version: '1.0',
+      memory: { provider: 'mem0', mem0: { apiUrl: 'mem0.internal' } },
+    });
+
+    expect(result.success).toBe(false);
+  });
 });

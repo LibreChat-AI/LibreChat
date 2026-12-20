@@ -11201,6 +11201,156 @@ describe('AgentClient - titleConvo', () => {
         expect.any(Object),
       );
     });
+
+    it('retrieves Mem0 for the signed-in user and does not run the Mongo memory agent', async () => {
+      mockReq.config.memory = {
+        provider: 'mem0',
+        agent: { enabled: true, id: 'agent-123' },
+        mem0: {
+          apiUrl: 'https://mem0.example.com',
+          apiKey: 'test-key',
+          autoRetrieve: true,
+          autoExtract: true,
+        },
+      };
+      mockCheckAccess.mockResolvedValue(true);
+      const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(
+        new Response(
+          JSON.stringify({
+            results: [{ id: 'mem-1', memory: 'Prefers concise answers', user_id: 'user-123' }],
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } },
+        ),
+      );
+      client = new AgentClient(mockOptions);
+      client.memoryQuery = 'how should you answer me';
+
+      await expect(client.useMemory()).resolves.toEqual({
+        withKeys: 'Prefers concise answers',
+        withoutKeys: 'Prefers concise answers',
+      });
+      expect(mockGetFormattedMemories).not.toHaveBeenCalled();
+      expect(mockCreateMemoryProcessor).not.toHaveBeenCalled();
+      expect(client.processMemory).toBeUndefined();
+      expect(client.mem0Extract).toEqual(expect.objectContaining({ userId: 'user-123' }));
+      expect(JSON.parse(fetchSpy.mock.calls[0][1].body).filters).toEqual({ user_id: 'user-123' });
+      fetchSpy.mockRestore();
+    });
+
+    it('searches an agent partition only for an agent-scoped memory', async () => {
+      mockAgent.memory_scope = 'agent';
+      mockReq.config.memory = {
+        provider: 'mem0',
+        mem0: { apiUrl: 'https://mem0.example.com', autoRetrieve: true },
+      };
+      mockCheckAccess.mockResolvedValue(true);
+      const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(
+        new Response(JSON.stringify({ results: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+      );
+      client = new AgentClient(mockOptions);
+      client.memoryQuery = 'project preference';
+
+      await expect(client.useMemory()).resolves.toEqual({ withKeys: '', withoutKeys: '' });
+      expect(JSON.parse(fetchSpy.mock.calls[0][1].body).filters).toEqual({
+        user_id: 'user-123',
+        agent_id: 'agent-123',
+      });
+      expect(mockGetFormattedMemories).not.toHaveBeenCalled();
+      fetchSpy.mockRestore();
+    });
+
+    it('does not call Mem0 or Mongo while retrieval and extraction are off', async () => {
+      mockReq.config.memory = {
+        provider: 'mem0',
+        agent: { enabled: true, id: 'agent-123' },
+        mem0: { apiUrl: 'https://mem0.example.com', autoRetrieve: false, autoExtract: false },
+      };
+      mockCheckAccess.mockResolvedValue(true);
+      const fetchSpy = jest.spyOn(global, 'fetch');
+      client = new AgentClient(mockOptions);
+
+      await expect(client.useMemory()).resolves.toBeUndefined();
+      expect(fetchSpy).not.toHaveBeenCalled();
+      expect(mockGetFormattedMemories).not.toHaveBeenCalled();
+      expect(mockCreateMemoryProcessor).not.toHaveBeenCalled();
+      expect(client.mem0Extract).toBeUndefined();
+      fetchSpy.mockRestore();
+    });
+
+    it('does not read a temporary turn into Mem0', async () => {
+      mockReq.body = { isTemporary: true };
+      mockReq.config.memory = {
+        provider: 'mem0',
+        mem0: {
+          apiUrl: 'https://mem0.example.com',
+          autoRetrieve: true,
+          autoExtract: true,
+        },
+      };
+      mockCheckAccess.mockResolvedValue(true);
+      const fetchSpy = jest.spyOn(global, 'fetch').mockResolvedValue(
+        new Response(JSON.stringify({ results: [] }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        }),
+      );
+      client = new AgentClient(mockOptions);
+      client.memoryQuery = 'temporary preference';
+
+      await client.useMemory();
+      expect(fetchSpy).toHaveBeenCalled();
+      expect(client.mem0Extract).toBeUndefined();
+      fetchSpy.mockRestore();
+    });
+
+    it('does not fall back to Mongo when Mem0 is selected but cannot be called', async () => {
+      mockReq.config.memory = {
+        provider: 'mem0',
+        mem0: { apiUrl: 'not a url', autoRetrieve: true, autoExtract: true },
+      };
+      mockCheckAccess.mockResolvedValue(true);
+      client = new AgentClient(mockOptions);
+
+      await expect(client.useMemory()).resolves.toBeUndefined();
+      expect(mockGetFormattedMemories).not.toHaveBeenCalled();
+      expect(mockCreateMemoryProcessor).not.toHaveBeenCalled();
+      expect(client.mem0Extract).toBeUndefined();
+    });
+
+    it('extracts a finished turn and skips an aborted or failed one', async () => {
+      client = new AgentClient(mockOptions);
+      const add = jest.fn(async () => ({ ok: true, value: [] }));
+      client.memoryQuery = 'I prefer short answers';
+      client.contentParts = [{ type: ContentTypes.TEXT, text: 'I will keep them short.' }];
+      client.mem0Extract = { provider: { add }, userId: 'user-123' };
+      client.scheduleMem0Extraction({ aborted: false });
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(add).toHaveBeenCalledWith(
+        expect.objectContaining({
+          userId: 'user-123',
+          messages: [
+            { role: 'user', content: 'I prefer short answers' },
+            { role: 'assistant', content: 'I will keep them short.' },
+          ],
+        }),
+      );
+
+      add.mockClear();
+      client.mem0Extract = { provider: { add }, userId: 'user-123' };
+      client.contentParts = [{ type: ContentTypes.ERROR, error: 'failed' }];
+      client.scheduleMem0Extraction({ aborted: false });
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(add).not.toHaveBeenCalled();
+
+      client.mem0Extract = { provider: { add }, userId: 'user-123' };
+      client.contentParts = [{ type: ContentTypes.TEXT, text: 'partial' }];
+      client.scheduleMem0Extraction({ aborted: true });
+      await new Promise((resolve) => setImmediate(resolve));
+      expect(add).not.toHaveBeenCalled();
+    });
   });
 });
 

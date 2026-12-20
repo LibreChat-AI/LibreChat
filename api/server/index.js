@@ -18,7 +18,7 @@ const {
   createRoleChangeSource,
   createGenerationFenceStorage,
 } = require('@librechat/data-schemas');
-const { CacheKeys } = require('librechat-data-provider');
+const { CacheKeys, rewritePageSource } = require('librechat-data-provider');
 const getLogStores = require('~/cache/getLogStores');
 const {
   isEnabled,
@@ -55,6 +55,7 @@ const {
   maybeInjectQueryDevtoolsBootstrap,
   injectConfiguredFooterBootstrap,
   injectSidebarBootstrap,
+  injectLanguageBootstrap,
   injectBrand,
   injectColorModeHandoff,
   readBundledThemeBoot,
@@ -411,6 +412,7 @@ const startServer = async () => {
   });
 
   indexHTML = injectSidebarBootstrap(indexHTML, appConfig?.interfaceConfig);
+  indexHTML = injectLanguageBootstrap(indexHTML, appConfig?.interfaceConfig?.languages);
   indexHTML = injectBrand(indexHTML, appConfig?.interfaceConfig?.logo);
 
   indexHTML = injectColorModeHandoff(indexHTML, appConfig.interfaceConfig?.colorModeFromUrl);
@@ -441,6 +443,10 @@ const startServer = async () => {
       res.set(csp.headerName, csp.headerValue);
       updatedIndexHtml = applyCspNonce(updatedIndexHtml, csp.nonce);
     }
+
+    /* Same map as the Vite page-source-rebrand plugin: shell injects stay
+       LibreChat in source; served HTML matches the rewritten client bundle. */
+    updatedIndexHtml = rewritePageSource(updatedIndexHtml);
 
     res.type('html');
     res.send(updatedIndexHtml);

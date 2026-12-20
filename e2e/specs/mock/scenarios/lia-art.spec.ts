@@ -13,33 +13,34 @@ type Lia = { face: typeof Face; body: typeof Body };
 const openEngine = (page: Page) => openLiaEngine(page, ['face', 'body']);
 
 test.describe("Lia's pixel art", () => {
-  test('every expression draws its own face @scenario:lia-art-distinct-faces', async ({ page }) => {
+  test('every expression draws one of seven distinct faces @scenario:lia-art-distinct-faces', async ({
+    page,
+  }) => {
     await openEngine(page);
-    const { count, distinct } = await page.evaluate(() => {
+    const { faces, mixed, distinct } = await page.evaluate(() => {
       const { face } = (window as unknown as { lia: Lia }).lia;
-      const images = face.EXPRESSIONS.map((e) => {
+      const images = new Map<string, Set<string>>();
+      for (const e of face.EXPRESSIONS) {
         const canvas = document.createElement('canvas');
         canvas.width = face.SCREEN_W;
         canvas.height = face.SCREEN_H;
         const c = canvas.getContext('2d') as CanvasRenderingContext2D;
-        face.drawFace(c, {
-          face: e.key,
-          elapsed: 2000,
-          dx: 0,
-          dy: 0,
-          feather: true,
-          t: 1000,
-          blink: false,
-        });
-        return canvas.toDataURL();
-      });
-      return { count: images.length, distinct: new Set(images).size };
+        face.drawFace(c, { face: e.key, dx: 0, dy: 0, t: 1000, blink: false });
+        images.set(e.face, (images.get(e.face) ?? new Set()).add(canvas.toDataURL()));
+      }
+      const all = [...images.values()];
+      return {
+        faces: all.length,
+        mixed: all.filter((set) => set.size !== 1).length,
+        distinct: new Set(all.flatMap((set) => [...set])).size,
+      };
     });
-    expect(count).toBeGreaterThan(50);
-    expect(distinct).toBe(count);
+    expect(faces).toBe(7);
+    expect(mixed).toBe(0);
+    expect(distinct).toBe(7);
   });
 
-  test('Lia paints only inside her canvas and her screen @scenario:lia-art-stays-in-bounds', async ({
+  test('Lia paints only inside his canvas and his screen @scenario:lia-art-stays-in-bounds', async ({
     page,
   }) => {
     await openEngine(page);
@@ -74,18 +75,9 @@ test.describe("Lia's pixel art", () => {
       for (const e of face.EXPRESSIONS) {
         /* Every direction Lia can look, including the diagonals. */
         for (const [dx, dy] of [-1, 0, 1].flatMap((x) => [-1, 0, 1].map((y) => [x, y]))) {
-          /* From the first frame of the entrance (sunglasses dropping in) to long after. */
-          for (const elapsed of [0, 30, 200, 2000]) {
-            check(`face ${e.key} at ${elapsed}ms`, face.SCREEN_W, face.SCREEN_H, (c) =>
-              face.drawFace(c, {
-                face: e.key,
-                elapsed,
-                dx,
-                dy,
-                feather: true,
-                t: 1000,
-                blink: false,
-              }),
+          for (const t of [0, 300, 600, 900]) {
+            check(`face ${e.key} at ${t}ms`, face.SCREEN_W, face.SCREEN_H, (c) =>
+              face.drawFace(c, { face: e.key, dx, dy, t, blink: false }),
             );
           }
         }
@@ -109,12 +101,12 @@ test.describe("Lia's pixel art", () => {
         for (const fn of Object.values(body.ARMS)) {
           for (const t of [0, 120, 250, 500, 1000]) {
             const pose = fn(t, 0.5);
-            body.drawArm(c, 11, 35, pose.l);
-            body.drawArm(c, 52, 35, pose.r);
+            body.drawArm(c, body.SHOULDERS.l[0], body.SHOULDERS.l[1], pose.l);
+            body.drawArm(c, body.SHOULDERS.r[0], body.SHOULDERS.r[1], pose.r);
           }
         }
       });
-      /* Screens draw over the monitor in place, so compare against the bare body: every pixel a
+      /* Screens draw over the screen in place, so compare against the bare body: every pixel a
        * screen changes must lie on the screen. The glitch screen copies strips of the canvas. */
       const grid = () => {
         const canvas = document.createElement('canvas');
@@ -125,15 +117,7 @@ test.describe("Lia's pixel art", () => {
         return c;
       };
       const bare = grid().getImageData(0, 0, body.GRID_W, body.GRID_H).data;
-      const state = {
-        face: 'neutral',
-        elapsed: 2000,
-        dx: 0,
-        dy: 0,
-        feather: true,
-        t: 1000,
-        blink: false,
-      };
+      const state = { face: 'neutral', dx: 0, dy: 0, t: 1000, blink: false };
       for (const name of body.BUILTIN_SCREENS) {
         for (let t = 0; t < 3000; t += 70) {
           const c = grid();

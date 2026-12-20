@@ -9,7 +9,7 @@ export interface BootstrapInjection {
   /** Attribute marking this injection's script, so serving one shell through
    *  two injectors — or the same one twice — does not stack it. */
   sentinel: string;
-  values: Record<string, boolean | number | string>;
+  values: Record<string, boolean | number | string | string[]>;
 }
 
 /**

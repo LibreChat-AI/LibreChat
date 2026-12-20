@@ -69,7 +69,7 @@ describe('LiaEngine', () => {
     expect(engine.position).toEqual({ x: PLATFORM.x1, y: PLATFORM.y });
   });
 
-  it('ignores a release when she is not held', () => {
+  it('ignores a release when he is not held', () => {
     const { engine } = setup();
     run(engine, 0, 500);
     const before = engine.position;

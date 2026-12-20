@@ -1,6 +1,5 @@
 import { ThemeSelector } from '@librechat/client';
 import { TStartupConfig } from 'librechat-data-provider';
-import type { CSSProperties } from 'react';
 import { ErrorMessage } from '~/components/Auth/ErrorMessage';
 import { hasPublishedPolicies } from '~/utils/policies';
 import { TranslationKeys, useLocalize } from '~/hooks';
@@ -12,22 +11,6 @@ import LegalConsent from './LegalConsent';
 import { Banner } from '../Banners';
 import Footer from './Footer';
 import { cn } from '~/utils';
-
-/** Rem height each screen settles at with the default theme and no providers, passkeys or policy
- *  links. The card is placed from this and the viewport, never from its live height:
- *  `justify-center` moves it whenever that height changes (the form mounting once `/api/config`
- *  resolves, an error mounting below it), which shifted the heading by up to 260px. Screens match
- *  in order, and sign-in is the default. */
-const SETTLED: ReadonlyArray<readonly [string, number]> = [
-  ['2fa/setup', 27.5],
-  ['login/2fa', 18.5],
-  ['register', 36],
-  ['forgot-password', 15],
-  ['reset-password', 18.75],
-];
-const DEFAULT_REM = 22.5;
-/** The logo slot (`mt-6` and `h-10`) and the footer margins (`m-4`) around the card. */
-const CHROME_REM = 6;
 
 function AuthLayout({
   children,
@@ -74,8 +57,6 @@ function AuthLayout({
    *  reader never meets both and never meets neither. */
   const statesConsent = registrationStatesConsent || statesConsentBelowProviders;
   const isTwoFactorSetup = pathname === '/login/2fa/setup';
-  const settled = SETTLED.find(([screen]) => pathname.includes(screen))?.[1] ?? DEFAULT_REM;
-  const offset = `max(2rem, calc((100svh - ${CHROME_REM + settled}rem) / 2))`;
   const renderRouteError = () => {
     if (error === 'com_auth_error_invalid_reset_token') {
       return (
@@ -99,42 +80,51 @@ function AuthLayout({
   return (
     <div className="bg-surface-primary relative flex min-h-screen flex-col">
       <Banner />
-      <BlinkAnimation active={isInitialLoading}>
-        <div className="mt-6 flex h-10 w-full items-center justify-center bg-cover px-4">
-          <Logo className="h-full w-full" titleFallback />
-        </div>
-      </BlinkAnimation>
-      <div className="absolute inset-s-0 bottom-0 md:m-4">
+      <div className="absolute inset-s-0 bottom-0 z-10 md:m-4">
         <ThemeSelector />
       </div>
 
-      <main
-        className="flex grow flex-col items-center justify-start pt-(--auth-top) pb-16"
-        style={{ '--auth-top': offset } as CSSProperties}
-      >
-        <div
-          className={cn(
-            'bg-surface-primary overflow-hidden px-6 py-4 sm:rounded-lg',
-            isTwoFactorSetup ? 'w-11/12 max-w-lg' : 'w-authPageWidth max-w-full sm:max-w-md',
-          )}
-        >
-          {hasStartupConfigError ? (
-            <ErrorMessage className="mt-0">{localize('com_auth_error_login_server')}</ErrorMessage>
-          ) : (
-            header && (
-              <h1 className="text-text-primary mb-4 text-center text-3xl font-semibold select-none">
-                {header}
-              </h1>
-            )
-          )}
-          {children}
-          {!hasStartupConfigError && renderRouteError()}
-          {showsSocialLogin && (
-            <SocialLoginRender startupConfig={startupConfig} showPasskey={isLogin} />
-          )}
-          {statesConsentBelowProviders && <LegalConsent startupConfig={startupConfig} />}
+      {/**
+       * Logo and form share one centered cluster. On wide screens they sit in a
+       * row with a fixed gap so they stay near each other instead of stretching
+       * to opposite edges of the viewport.
+       */}
+      <div className="flex flex-1 flex-col items-center justify-center px-4 py-16">
+        <div className="flex w-full max-w-3xl flex-col items-center gap-8 md:flex-row md:items-center md:justify-center md:gap-12">
+          <BlinkAnimation active={isInitialLoading}>
+            <div className="border-text-fixed flex h-[266px] w-[266px] shrink-0 items-center justify-center rounded-3xl border bg-white p-6.25">
+              <Logo className="h-full w-auto max-w-full" titleFallback />
+            </div>
+          </BlinkAnimation>
+
+          <main className="flex w-full min-w-0 justify-center md:w-auto">
+            <div
+              className={cn(
+                'bg-surface-primary overflow-hidden px-6 py-4 sm:rounded-lg',
+                isTwoFactorSetup ? 'w-11/12 max-w-lg' : 'w-authPageWidth max-w-full sm:max-w-md',
+              )}
+            >
+              {hasStartupConfigError ? (
+                <ErrorMessage className="mt-0">
+                  {localize('com_auth_error_login_server')}
+                </ErrorMessage>
+              ) : (
+                header && (
+                  <h1 className="text-text-primary mb-4 text-center text-3xl font-semibold select-none">
+                    {header}
+                  </h1>
+                )
+              )}
+              {children}
+              {!hasStartupConfigError && renderRouteError()}
+              {showsSocialLogin && (
+                <SocialLoginRender startupConfig={startupConfig} showPasskey={isLogin} />
+              )}
+              {statesConsentBelowProviders && <LegalConsent startupConfig={startupConfig} />}
+            </div>
+          </main>
         </div>
-      </main>
+      </div>
       {!statesConsent && <Footer startupConfig={startupConfig} />}
     </div>
   );

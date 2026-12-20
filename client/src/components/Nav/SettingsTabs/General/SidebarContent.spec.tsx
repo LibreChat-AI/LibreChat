@@ -22,14 +22,14 @@ it('persists the browser preference through keyboard interaction', async () => {
     </Provider>,
   );
   const control = screen.getByRole('switch', { name: 'com_nav_sidebar_content' });
-  expect(control).not.toBeChecked();
+  expect(control).toBeChecked();
   expect(screen.queryByRole('button')).not.toBeInTheDocument();
   await user.tab();
   expect(control).toHaveFocus();
   await user.keyboard(' ');
-  expect(control).toBeChecked();
-  expect(store.get(sidebarPresentationAtom)).toBe('workspace');
-  expect(JSON.parse(localStorage.getItem('sidebarPresentation') ?? 'null')).toBe('workspace');
+  expect(control).not.toBeChecked();
+  expect(store.get(sidebarPresentationAtom)).toBe('panel');
+  expect(JSON.parse(localStorage.getItem('sidebarPresentation') ?? 'null')).toBe('panel');
 });
 it.each(['panel', 'workspace'] as const)(
   'locks the YAML value %s over browser preferences',

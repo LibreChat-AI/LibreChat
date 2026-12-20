@@ -153,6 +153,10 @@ const {
   getRequestMemories,
   getMemoryAgentId,
   createMemoryProcessor,
+  extractMem0Turn,
+  latestUserText,
+  resolveMem0Turn,
+  retrieveMem0Context,
   selectMemoryWindow,
   agentHasInlineMemoryTools,
   loadAgent: loadAgentFn,
@@ -2373,6 +2377,7 @@ class AgentClient extends BaseClient {
       mapMethod: createMultiAgentMapper(this.options.agent, this.agentConfigs),
       mapCondition: (message) => message.addedConvo === true,
     });
+    this.memoryQuery = latestUserText(orderedMessages);
     /**
      * Answers the user gave to earlier `ask_user_question` calls. Read from the
      * rows before `messages` is narrowed to `orderedMessages`; when those rows
@@ -2863,6 +2868,9 @@ class AgentClient extends BaseClient {
       if (agentPartition === loadedMemoryAgentId) {
         return memories;
       }
+      if (this.mem0Turn?.active) {
+        return this.retrieveMem0Partition(agentPartition);
+      }
       try {
         return await getRequestMemories({
           req: this.options.req,
@@ -2977,7 +2985,9 @@ class AgentClient extends BaseClient {
       if (agentId === this.options.agent.id || memoryAgentEnabled || agentHasMemory) {
         const partitionMemories = await getAgentPartitionMemories(agent);
         const canonicalMemories =
-          partitionMemories != null ? await getCanonicalAgentMemories(agent) : undefined;
+          this.mem0Turn?.active || partitionMemories == null
+            ? undefined
+            : await getCanonicalAgentMemories(agent);
         if (canonicalMemories != null) {
           for (const memory of canonicalMemories) {
             modelBoundMemoryContexts.add(memory);
@@ -2993,7 +3003,11 @@ class AgentClient extends BaseClient {
         }
         const agentMemoryContext = formatMemoryContext(
           agentHasMemory ? partitionMemories?.withKeys : partitionMemories?.withoutKeys,
-          { announceEmpty: agentHasMemory || memoryAgentEnabled },
+          {
+            announceEmpty: this.mem0Turn?.active
+              ? agentHasMemory
+              : agentHasMemory || memoryAgentEnabled,
+          },
         );
         if (agentMemoryContext) {
           agentRunContextParts.push(agentMemoryContext);
@@ -3189,6 +3203,32 @@ class AgentClient extends BaseClient {
   }
 
   /**
+   * @param {string | undefined} agentId
+   * @returns {Promise<{ withKeys: string, withoutKeys: string } | undefined>}
+   */
+  async retrieveMem0Partition(agentId) {
+    const turn = this.mem0Turn;
+    if (!turn?.retrieve || turn.provider == null) {
+      return undefined;
+    }
+    const mem0 = this.options.req.config?.memory?.mem0;
+    const text = await retrieveMem0Context({
+      provider: turn.provider,
+      userId: this.options.req.user.id + '',
+      agentId,
+      query: this.memoryQuery ?? '',
+      limit: mem0?.maxRetrievedMemories,
+      threshold: mem0?.scoreThreshold,
+      maxContextTokens: mem0?.maxContextTokens,
+      countTokens,
+    });
+    if (text == null) {
+      return undefined;
+    }
+    return { withKeys: text, withoutKeys: text };
+  }
+
+  /**
    * @returns {Promise<{ withKeys?: string; withoutKeys?: string } | undefined>}
    */
   async useMemory() {
@@ -3219,6 +3259,19 @@ class AgentClient extends BaseClient {
     /** Memory partition of the primary agent; undefined = shared personal pool */
     const memoryAgentId = getMemoryAgentId(this.options.agent);
     this.processMemory = undefined;
+    const mem0 = resolveMem0Turn(memoryConfig, {
+      temporary: isTemporaryTurn(this.options.req),
+    });
+    if (mem0.active) {
+      // shortcut: set_memory and delete_memory still write Mongo while this path reads Mem0;
+      // reroute those tools with the Memories API.
+      this.mem0Turn = mem0;
+      this.mem0Extract =
+        mem0.extract && mem0.provider
+          ? { provider: mem0.provider, userId, agentId: memoryAgentId, filters: appConfig.filters }
+          : undefined;
+      return this.retrieveMem0Partition(memoryAgentId);
+    }
 
     if (!isMemoryAgentEnabled(memoryConfig)) {
       try {
@@ -3431,12 +3484,17 @@ class AgentClient extends BaseClient {
         if (scopes.has(scope)) {
           return;
         }
-        const snapshot = await getRequestMemories({
-          req: this.options.req,
-          userId,
-          agentId,
-          getFormattedMemories: db.getFormattedMemories,
-        });
+        const snapshot = this.mem0Turn?.active
+          ? await this.retrieveMem0Partition(agentId)
+          : await getRequestMemories({
+              req: this.options.req,
+              userId,
+              agentId,
+              getFormattedMemories: db.getFormattedMemories,
+            });
+        if (!snapshot) {
+          return;
+        }
         scopes.set(scope, snapshot);
       }),
     );
@@ -3554,6 +3612,45 @@ class AgentClient extends BaseClient {
     } catch (error) {
       logger.error('Memory Agent failed to process memory', getSafeErrorMetadata(error));
     }
+  }
+
+  /**
+   * Stores the finished turn after the response is already complete.
+   * A paused approval keeps the extract so the same client can write it on resume.
+   * @param {AbortSignal} [signal]
+   */
+  scheduleMem0Extraction(signal) {
+    const extract = this.mem0Extract;
+    const paused =
+      typeof this.run?.getInterrupt === 'function' && this.run.getInterrupt()?.payload != null;
+    if (!extract || signal?.aborted === true || this.isCompactionTurn() || paused) {
+      return;
+    }
+    if (this.contentParts?.some((part) => part?.type === ContentTypes.ERROR)) {
+      return;
+    }
+    const assistantText = (this.contentParts ?? [])
+      .filter((part) => part?.type === ContentTypes.TEXT && typeof part.text === 'string')
+      .map((part) => part.text)
+      .join('\n');
+    const userText = this.memoryQuery ?? '';
+    this.mem0Extract = undefined;
+    // shortcut: not awaited, so a process exit before the request finishes drops this write.
+    void (async () => {
+      try {
+        await requirePrivateTextAdmission(this.options.req, signal);
+        await extractMem0Turn({
+          provider: extract.provider,
+          userId: extract.userId,
+          agentId: extract.agentId,
+          userText,
+          assistantText,
+          filters: extract.filters,
+        });
+      } catch (error) {
+        logger.warn('[mem0] skipped extract', getSafeErrorMetadata(error));
+      }
+    })();
   }
 
   /** @type {sendCompletion} */
@@ -4454,6 +4551,7 @@ class AgentClient extends BaseClient {
     const balanceConfig = getBalanceConfig(appConfig);
     const transactionsConfig = getTransactionsConfig(appConfig);
     let completionContent;
+    let memoryTurnCompleted = false;
     try {
       if (!abortController) {
         abortController = new AbortController();
@@ -5179,6 +5277,7 @@ class AgentClient extends BaseClient {
         run,
       });
       completionContent = contentBeforeReshape;
+      memoryTurnCompleted = true;
     } catch (err) {
       if (
         err?.code === 'SCHEDULED_HITL_REQUIRES_SHARED_STORE' ||
@@ -5293,6 +5392,9 @@ class AgentClient extends BaseClient {
       }
 
       try {
+        if (memoryTurnCompleted) {
+          this.scheduleMem0Extraction(abortController?.signal);
+        }
         const attachments = await this.awaitMemoryWithTimeout(memoryPromise);
         if (attachments && attachments.length > 0) {
           this.artifactPromises.push(...attachments);
@@ -5404,6 +5506,7 @@ class AgentClient extends BaseClient {
     });
     const balanceConfig = getBalanceConfig(appConfig);
     const transactionsConfig = getTransactionsConfig(appConfig);
+    let memoryTurnCompleted = false;
     try {
       if (!abortController) {
         abortController = new AbortController();
@@ -5956,6 +6059,7 @@ class AgentClient extends BaseClient {
       this.metadata = settleOutputTruncation(this.truncationSink, this.contentParts, {
         continued: this.options.req?.body?.isContinued === true,
       });
+      memoryTurnCompleted = true;
     } catch (err) {
       if (isAgentAttachmentLimitError(err) || isAttachmentObjectNotFoundError(err)) {
         logger.warn(
@@ -6027,6 +6131,9 @@ class AgentClient extends BaseClient {
       }
 
       try {
+        if (memoryTurnCompleted) {
+          this.scheduleMem0Extraction(abortController?.signal);
+        }
         await this.recordCollectedUsage({
           context: resolveRunUsageContext(abortController?.signal?.aborted === true),
           balance: balanceConfig,

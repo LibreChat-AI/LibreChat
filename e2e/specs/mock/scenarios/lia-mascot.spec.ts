@@ -3,7 +3,7 @@ import { NEW_CHAT_PATH, sendMessage } from '../helpers';
 import { expect, test } from '../fixtures';
 
 /**
- * Lia, the welcome screen mascot: off until the user opts in from Settings, standing on the
+ * Bayan, the welcome screen mascot: on by default (Settings toggle hidden), standing on the
  * composer clear of the greeting, waving the first message off, and absent from conversations.
  */
 test.describe.configure({ timeout: 120_000 });
@@ -31,9 +31,10 @@ async function open(page: Page, { optedIn }: { optedIn: boolean }) {
     }
     window.Date = MorningDate as DateConstructor;
   }, MORNING.getTime());
-  if (optedIn) {
-    await page.addInitScript(() => localStorage.setItem('showLia', 'true'));
-  }
+  await page.addInitScript(
+    (show) => localStorage.setItem('showLia', JSON.stringify(show)),
+    optedIn,
+  );
   await page.goto(NEW_CHAT_PATH, { timeout: 15000 });
   await expect(page.getByRole('textbox', { name: 'Message input' })).toBeVisible({
     timeout: 15000,
@@ -94,33 +95,26 @@ async function bodyBox(page: Page) {
     throw new Error('Lia has no box');
   }
   const scale = box.width / 64;
-  return { x: box.x + 12 * scale, y: box.y + 20 * scale, width: 40 * scale, height: 37 * scale };
+  return { x: box.x + 13 * scale, y: box.y + 7 * scale, width: 38 * scale, height: 50 * scale };
 }
 
 test.describe('Lia mascot', () => {
-  test('nobody sees Lia until they opt in @scenario:lia-off-by-default', async ({ page }) => {
+  test('Bayan shows on the welcome screen by default @scenario:lia-on-by-default', async ({
+    page,
+  }) => {
     await page.goto(NEW_CHAT_PATH, { timeout: 15000 });
     await expect(page.getByRole('textbox', { name: 'Message input' })).toBeVisible({
       timeout: 15000,
     });
-    await page.waitForTimeout(1500);
-    await expect(lia(page)).toHaveCount(0);
+    await expect(lia(page)).toBeVisible({ timeout: 10000 });
   });
 
-  test('turning Lia on in Settings shows her and remembers it @scenario:lia-opt-in-from-settings', async ({
-    page,
-  }) => {
-    await open(page, { optedIn: false });
+  test('the Bayan Settings toggle stays hidden @scenario:lia-setting-hidden', async ({ page }) => {
+    await open(page, { optedIn: true });
     await openSettings(page);
-    const toggle = page.getByTestId('showLia');
-    await toggle.scrollIntoViewIfNeeded();
-    await toggle.click();
-    await expect(toggle).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByTestId('keepScreenAwake')).toBeAttached();
+    await expect(page.getByTestId('showLia')).toHaveCount(0);
     await closeSettings(page);
-    await expect(lia(page)).toBeVisible({ timeout: 10000 });
-
-    await page.reload();
-    await expect(lia(page)).toBeVisible({ timeout: 15000 });
   });
 
   test('Lia stands on the composer without covering the greeting @scenario:lia-clear-of-greeting', async ({
@@ -153,16 +147,16 @@ test.describe('Lia mascot', () => {
     expect(body.y + body.height).toBeLessThanOrEqual((composer?.y ?? 0) + 4);
   });
 
-  test('hovering Lia says what she is doing @scenario:lia-hover-label', async ({ page }) => {
+  test('hovering Lia says what he is doing @scenario:lia-hover-label', async ({ page }) => {
     await open(page, { optedIn: true });
     await expect(lia(page)).toBeVisible({ timeout: 10000 });
     await page.waitForTimeout(3500);
     const body = page.getByTestId('lia-body');
     await body.hover();
-    await expect(body).toHaveAttribute('title', /^Lia: \S/, { timeout: 5000 });
+    await expect(body).toHaveAttribute('title', /^Bayan: \S/, { timeout: 5000 });
   });
 
-  test('what Lia says stays inside her stage @scenario:lia-bubble-in-stage', async ({ page }) => {
+  test('what Lia says stays inside his stage @scenario:lia-bubble-in-stage', async ({ page }) => {
     await open(page, { optedIn: true });
     await expect(lia(page)).toBeVisible({ timeout: 10000 });
     await page.waitForTimeout(3500);
@@ -175,7 +169,7 @@ test.describe('Lia mascot', () => {
       const { x, width } = (canvas.parentElement as HTMLElement).getBoundingClientRect();
       return { x, width };
     });
-    /* Sampled while she waves, since the bubble follows her across frames. */
+    /* Sampled while he waves, since the bubble follows him across frames. */
     for (let i = 0; i < 5; i++) {
       const box = await bubble.boundingBox();
       if (!box) {
@@ -205,16 +199,16 @@ test.describe('Lia mascot', () => {
     await expect(lia(page)).toHaveCount(0);
   });
 
-  test('a new chat opened during the farewell brings Lia back instead of hiding her @scenario:lia-farewell-cancelled-by-new-chat', async ({
+  test('a new chat opened during the farewell brings Lia back instead of hiding him @scenario:lia-farewell-cancelled-by-new-chat', async ({
     page,
   }) => {
     await open(page, { optedIn: true });
     await expect(lia(page)).toBeVisible({ timeout: 10000 });
     await page.waitForTimeout(3500);
-    const control = page.getByRole('button', { name: /^Lia: / });
+    const control = page.getByRole('button', { name: /^Bayan: / });
     await sendMessage(page, 'Hello Lia');
-    await expect(control).toHaveAccessibleName('Lia: Waves your message off');
-    /* Back on the welcome screen inside the farewell, which would hide her for five seconds; the
+    await expect(control).toHaveAccessibleName('Bayan: Waves your message off');
+    /* Back on the welcome screen inside the farewell, which would hide him for five seconds; the
      * header button stands in for the sidebar's link only while the sidebar is closed. */
     const header = page.getByTestId('header-new-chat-button');
     await (
@@ -223,14 +217,14 @@ test.describe('Lia mascot', () => {
         : page.getByRole('link', { name: 'New chat', exact: true })
     ).click();
     await expect(page).toHaveURL(/\/c\/new/);
-    /* Unfixed, the farewell would keep her name on it for most of its 6.8 s. */
-    await expect(control).toHaveAccessibleName('Lia: Boots up', { timeout: 3000 });
+    /* Unfixed, the farewell would keep his name on it for most of its 6.8 s. */
+    await expect(control).toHaveAccessibleName('Bayan: Boots up', { timeout: 3000 });
     await page.waitForTimeout(2500);
-    await expect(control).not.toHaveAccessibleName('Lia: Waves your message off');
+    await expect(control).not.toHaveAccessibleName('Bayan: Waves your message off');
     await expect(lia(page)).toBeVisible();
   });
 
-  test('a deployment that turns the mascot off hides Lia and her setting @scenario:lia-respects-deployment-opt-out', async ({
+  test('a deployment that turns the mascot off hides Lia and his setting @scenario:lia-respects-deployment-opt-out', async ({
     page,
   }) => {
     await page.route(
@@ -249,7 +243,7 @@ test.describe('Lia mascot', () => {
     await expect(lia(page)).toHaveCount(0);
 
     await openSettings(page);
-    await expect(page.getByTestId('centerFormOnLanding')).toBeAttached();
+    await expect(page.getByTestId('keepScreenAwake')).toBeAttached();
     await expect(page.getByTestId('showLia')).toHaveCount(0);
   });
 
@@ -265,7 +259,7 @@ test.describe('Lia mascot', () => {
       throw new Error('The composer has no box');
     }
     const from = { x: start.x + start.width / 2, y: start.y + start.height / 2 };
-    /* Toward the other end of the composer from where she stands. */
+    /* Toward the other end of the composer from where he stands. */
     const target =
       from.x > composer.x + composer.width / 2
         ? composer.x + composer.width * 0.15
@@ -279,7 +273,7 @@ test.describe('Lia mascot', () => {
     await page.mouse.move(from.x, from.y);
     await page.mouse.down();
     await page.mouse.move(lift.x, lift.y, { steps: 10 });
-    /* While held she follows the pointer, off the composer. */
+    /* While held he follows the pointer, off the composer. */
     await expect.poll(async () => Math.abs((await centerX()) - lift.x)).toBeLessThan(start.width);
     expect((await bodyBox(page)).y).toBeLessThan(start.y - 20);
 
@@ -291,13 +285,13 @@ test.describe('Lia mascot', () => {
     expect(end.y + end.height).toBeLessThanOrEqual(composer.y + 4);
   });
 
-  test('a keyboard user can pet Lia and move her along the composer @scenario:lia-keyboard-control', async ({
+  test('a keyboard user can pet Lia and move him along the composer @scenario:lia-keyboard-control', async ({
     page,
   }) => {
     await open(page, { optedIn: true });
     await expect(lia(page)).toBeVisible({ timeout: 10000 });
     await page.waitForTimeout(3500);
-    const control = page.getByRole('button', { name: /^Lia: / });
+    const control = page.getByRole('button', { name: /^Bayan: / });
     await expect(control).toHaveAccessibleDescription(/arrow keys/);
     await control.focus();
     await expect(control).toBeFocused();
@@ -306,14 +300,14 @@ test.describe('Lia mascot', () => {
     if (!composer) {
       throw new Error('The composer has no box');
     }
-    /* She stops at the end of the free span she stands in, and where the greeting cuts it short
-     * depends on the fonts, so walk her both ways and measure the ground she covered. */
+    /* He stops at the end of the free span he stands in, and where the greeting cuts it short
+     * depends on the fonts, so walk him both ways and measure the ground he covered. */
     const xs = [(await bodyBox(page)).x];
     for (const key of ['ArrowLeft', 'ArrowRight', 'ArrowRight'] as const) {
       for (let i = 0; i < 3; i++) {
         await page.keyboard.press(key);
       }
-      await expect(control).toHaveAccessibleName('Lia: Lands with a thumbs up');
+      await expect(control).toHaveAccessibleName('Bayan: Lands with a thumbs up');
       /* The landing outranks a pet, so let it finish (1.6 s) before the next key. */
       await page.waitForTimeout(2000);
       const box = await bodyBox(page);
@@ -323,10 +317,10 @@ test.describe('Lia mascot', () => {
     expect(Math.max(...xs) - Math.min(...xs)).toBeGreaterThan(40);
 
     await page.keyboard.press('Enter');
-    await expect(control).toHaveAccessibleName('Lia: Gets petted');
+    await expect(control).toHaveAccessibleName('Bayan: Gets petted');
   });
 
-  test('with reduced motion Lia stays where she stands @scenario:lia-reduced-motion-stays-put', async ({
+  test('with reduced motion Lia stays where he stands @scenario:lia-reduced-motion-stays-put', async ({
     page,
   }) => {
     await page.emulateMedia({ reducedMotion: 'reduce' });

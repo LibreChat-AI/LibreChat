@@ -31,6 +31,7 @@ import { resolveConfigOverrides } from '~/app/overrides';
 import { uploadMistralOCR } from '~/files/mistral/crud';
 import { getCustomEndpointConfig } from '~/app/config';
 import { prepareOpenAISTTRequest } from '~/files/stt';
+import { resolveMem0ApiKey } from '~/memory/mem0';
 import { loadWebSearchAuth } from '~/web';
 
 /** Encryption reads `CREDS_KEY` when data-schemas loads, before any spec code runs. */
@@ -343,6 +344,10 @@ const RUNTIME_READERS: Readonly<Record<string, RuntimeReader>> = {
   'webSearch.cohereApiKey': webSearchReader('cohereApiKey', {
     rerankerType: RerankerTypes.COHERE,
   }),
+  'memory.mem0.apiKey': {
+    module: 'packages/api/src/memory/mem0.ts',
+    probe: async (stored) => resolveMem0ApiKey(stored),
+  },
   'endpoints.azureOpenAI.groups[].apiKey': azureGroupsReader,
   'endpoints.custom[].apiKey': {
     module: 'packages/api/src/app/config.ts',

@@ -1,46 +1,24 @@
 /**
  * Lia's palette. These are brand art colors drawn into a canvas, like the pixels of a logo,
- * so they are fixed values rather than theme roles: Lia looks the same in every theme.
+ * so they are fixed values rather than theme roles: Lia looks the same in every theme, apart from
+ * the light rim the engine adds on dark pages.
  */
 export const C = {
-  O: '#0f2a33',
-  BODY: '#3b9ea3',
-  HI: '#74d0cf',
-  LO: '#2a7378',
-  SCREEN: '#1f4f7c',
-  DEEP: '#173d61',
-  GLOW: '#8fcbe8',
-  BLOB: '#f3f6e4',
-  EYE: '#0b1218',
+  O: '#0b1e17',
   W: '#ffffff',
-  FEATHER: '#6cc4f0',
-  FEATHER_HI: '#c8ecff',
-  LED: '#f2a33a',
-  PINK: '#ff7a93',
-  HEART: '#ff5d7e',
-  HEART_HI: '#ffc2cf',
-  STAR: '#e9a21a',
-  BSOD: '#2a56c6',
-  BLACK: '#071018',
-  TEAR: '#7fd0ff',
-  MONEY: '#2f9e44',
-  VEIN: '#e5484d',
+  SHADE: '#e8ebe8',
+  RED: '#c4272d',
+  AGAL: '#111111',
+  AGAL_HI: '#454545',
+  SCREEN: '#0d1914',
+  MINT: '#5ee0a0',
+  GREEN: '#005430',
+  LED: '#b7903b',
 } as const;
 
 export type Ctx = CanvasRenderingContext2D;
 export type Palette = Readonly<Record<string, string>>;
 export type Rows = readonly string[];
-
-const BAYER = [
-  [0, 8, 2, 10],
-  [12, 4, 14, 6],
-  [3, 11, 1, 9],
-  [15, 7, 13, 5],
-];
-
-/** Ordered dithering: whether pixel (x, y) is lit at a coverage `level` from 0 to 1. */
-export const dither = (x: number, y: number, level: number) =>
-  (BAYER[y & 3][x & 3] + 0.5) / 16 < level;
 
 export function rect(c: Ctx, x: number, y: number, w: number, h: number, color: string) {
   c.fillStyle = color;
@@ -61,8 +39,17 @@ export function sprite(c: Ctx, rows: Rows, x0: number, y0: number, pal: Palette,
   }
 }
 
-/** A one-pixel Bresenham line. */
-export function line(c: Ctx, ax: number, ay: number, bx: number, by: number, color: string) {
+/** A Bresenham line drawn with a square brush `size` pixels wide. */
+export function line(
+  c: Ctx,
+  ax: number,
+  ay: number,
+  bx: number,
+  by: number,
+  color: string,
+  size = 1,
+) {
+  const r = size >> 1;
   let x0 = Math.round(ax);
   let y0 = Math.round(ay);
   const x1 = Math.round(bx);
@@ -73,7 +60,7 @@ export function line(c: Ctx, ax: number, ay: number, bx: number, by: number, col
   const sy = y0 < y1 ? 1 : -1;
   let err = dx + dy;
   for (let i = 0; i < 400; i++) {
-    rect(c, x0, y0, 1, 1, color);
+    rect(c, x0 - r, y0 - r, size, size, color);
     if (x0 === x1 && y0 === y1) {
       return;
     }
@@ -87,6 +74,24 @@ export function line(c: Ctx, ax: number, ay: number, bx: number, by: number, col
       y0 += sy;
     }
   }
+}
+
+/** The empty pixels that touch a painted one, read from a w x h canvas's RGBA data. */
+export function edges(data: Uint8ClampedArray, w: number, h: number) {
+  const solid = (x: number, y: number) =>
+    x >= 0 && y >= 0 && x < w && y < h && data[(y * w + x) * 4 + 3] > 0;
+  const out: Array<[number, number]> = [];
+  for (let y = 0; y < h; y++) {
+    for (let x = 0; x < w; x++) {
+      if (
+        !solid(x, y) &&
+        (solid(x - 1, y) || solid(x + 1, y) || solid(x, y - 1) || solid(x, y + 1))
+      ) {
+        out.push([x, y]);
+      }
+    }
+  }
+  return out;
 }
 
 /** Deterministic pseudo-random value in [0, 1) for an integer seed. */

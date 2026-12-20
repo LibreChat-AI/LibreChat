@@ -147,6 +147,7 @@ jest.mock('openid-client', () => {
       expires_in: 3600,
     }),
     customFetch: Symbol('customFetch'),
+    allowInsecureRequests: jest.fn(),
   };
 });
 
@@ -384,6 +385,26 @@ describe('setupOpenId', () => {
           dispatcher,
         },
       );
+    });
+
+    it('allows plain HTTP discovery for a loopback issuer', async () => {
+      process.env.OPENID_ISSUER = 'http://127.0.0.1:8080/realms/librechat';
+      const openidClient = require('openid-client');
+
+      await setupOpenId();
+
+      const [, , , , options] = openidClient.discovery.mock.calls.at(-1);
+      expect(options.execute).toEqual([openidClient.allowInsecureRequests]);
+    });
+
+    it('keeps plain HTTP discovery restricted for a remote issuer', async () => {
+      process.env.OPENID_ISSUER = 'http://idp.example.com/realms/librechat';
+      const openidClient = require('openid-client');
+
+      await setupOpenId();
+
+      const [, , , , options] = openidClient.discovery.mock.calls.at(-1);
+      expect(options.execute).toBeUndefined();
     });
   });
 

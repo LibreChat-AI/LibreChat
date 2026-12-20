@@ -3,6 +3,7 @@ import { useRecoilValue } from 'recoil';
 import { resolveLocalizedString } from 'librechat-data-provider';
 import type { LocalizedString } from 'librechat-data-provider';
 import { resolveLocale } from '~/locales/resolve';
+import { normalizeLocale } from '~/locales/i18n';
 import store from '~/store';
 
 type LocalizedValue = LocalizedString | null | undefined;
@@ -18,6 +19,10 @@ export function resolveClientLocales(rawLang: string): string[] {
       ? (typeof navigator !== 'undefined' ? navigator.language || navigator.languages?.[0] : '') ||
         'en'
       : rawLang;
+  const shown = normalizeLocale(requested);
+  if (shown !== resolveLocale(requested)) {
+    return [shown];
+  }
   const hyphenated = requested.replace(/_/g, '-');
   const normalized = resolveLocale(requested);
   const candidates = [requested, hyphenated];

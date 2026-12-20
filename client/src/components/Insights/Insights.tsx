@@ -140,7 +140,7 @@ export default function Insights() {
   }, [applyLink, search, setSearch, workspace]);
 
   /** The page names the tab; beside the chat, the conversation keeps its own title. */
-  const title = `${localize('com_insights_title')} | LibreChat`;
+  const title = `${localize('com_insights_title')} | AhliGPT`;
   useEffect(() => {
     if (workspace) {
       setDocumentTitle(title, true);

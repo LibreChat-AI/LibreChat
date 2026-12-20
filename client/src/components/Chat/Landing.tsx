@@ -1,8 +1,8 @@
 import { useMemo, useCallback, useState, useEffect, useRef } from 'react';
 import { HatGlasses } from 'lucide-react';
 import { easings } from '@react-spring/web';
+import { SplitText, useRemScale } from '@librechat/client';
 import { EModelEndpoint, resolveLocalizedString } from 'librechat-data-provider';
-import { BirthdayIcon, TooltipAnchor, SplitText, useRemScale } from '@librechat/client';
 import AgentContact, { resolveAgentContact } from '~/components/Agents/AgentContact';
 import Description, { isHtmlDescription } from '~/components/ui/Description';
 import { useGetEndpointsQuery, useGetStartupConfig } from '~/data-provider';
@@ -196,7 +196,7 @@ export default function Landing({ centerFormOnLanding }: { centerFormOnLanding: 
                   />
                 )}
               </div>
-              {startupConfig?.showBirthdayIcon && (
+              {/* {startupConfig?.showBirthdayIcon && (
                 <TooltipAnchor
                   className="absolute inset-e-2 bottom-[1.6875rem]"
                   description={localize('com_ui_happy_birthday')}
@@ -204,7 +204,7 @@ export default function Landing({ centerFormOnLanding }: { centerFormOnLanding: 
                 >
                   <BirthdayIcon />
                 </TooltipAnchor>
-              )}
+              )} */}
             </div>
           )}
           {name ? (

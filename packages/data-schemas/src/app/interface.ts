@@ -97,6 +97,7 @@ export async function loadDefaultInterface({
     customWelcome: interfaceConfig?.customWelcome ?? defaults.customWelcome,
     landingHeading: interfaceConfig?.landingHeading ?? defaults.landingHeading,
     landingFooter: interfaceConfig?.landingFooter ?? defaults.landingFooter,
+    languages: interfaceConfig?.languages,
     messageAuthor: interfaceConfig?.messageAuthor ?? defaults.messageAuthor,
     conversationIcons: interfaceConfig?.conversationIcons ?? defaults.conversationIcons,
     autoSubmitFromUrl: interfaceConfig?.autoSubmitFromUrl ?? defaults.autoSubmitFromUrl,

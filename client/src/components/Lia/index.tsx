@@ -47,7 +47,7 @@ export default function Lia({ bandRef, landing, submission }: LiaProps) {
   /* Leaving the welcome screen by sending a message gets a farewell; navigating away does not. */
   if (landing !== prevLanding) {
     setPrevLanding(landing);
-    /* Only once she has been on screen: a send that beats her chunk ends without a farewell. */
+    /* Only once he has been on screen: a send that beats his chunk ends without a farewell. */
     setLeaving(stageLoaded && !landing && submission != null && submission !== seen);
   }
 

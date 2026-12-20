@@ -5,7 +5,7 @@ export type SidebarLabelsPreference = 'default' | 'icons' | 'labels';
 /** A browser preference, used only when the deployment leaves the layout configurable. */
 export const sidebarLabelsAtom = createStorageAtom<SidebarLabelsPreference>(
   'sidebarLabels',
-  'default',
+  'labels',
 );
 
 /** The deployment's enforced label setting from the HTML shell, before `/api/config` resolves. */
@@ -32,5 +32,6 @@ export function resolveSidebarLabels(
   if (typeof configured === 'boolean') {
     return configured;
   }
-  return preference === 'labels';
+  /* 'default' and 'labels' both show labels; only an explicit 'icons' choice hides them. */
+  return preference !== 'icons';
 }

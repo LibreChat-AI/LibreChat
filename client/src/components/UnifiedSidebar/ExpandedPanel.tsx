@@ -287,7 +287,7 @@ function ExpandedPanel({
           className="pointer-events-none absolute inset-y-0 start-2 end-12 flex items-center gap-2"
         >
           <Logo alt="" className="size-9 shrink-0 p-1" />
-          <span className="text-text-primary min-w-0 flex-1 truncate text-base font-semibold">
+          <span className="text-text-primary mt-2 min-w-0 flex-1 truncate text-base font-semibold">
             {config?.appTitle || DEFAULT_APP_TITLE}
           </span>
         </div>

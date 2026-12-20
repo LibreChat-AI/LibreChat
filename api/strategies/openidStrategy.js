@@ -949,6 +949,18 @@ const setupOpenIdAdmin = (openidConfig) => {
 };
 
 /**
+ * openid-client rejects plain HTTP unless this is set. Limit that to a loopback IdP.
+ * @param {URL} issuer
+ */
+function allowsInsecureIssuer(issuer) {
+  if (issuer.protocol !== 'http:') {
+    return false;
+  }
+  const host = issuer.hostname;
+  return host === 'localhost' || host === '127.0.0.1' || host === '::1';
+}
+
+/**
  * Sets up the OpenID strategy for authentication.
  * This function configures the OpenID client, handles proxy settings,
  * and defines the OpenID strategy for Passport.js.
@@ -981,15 +993,25 @@ async function setupOpenId() {
       clientMetadata.token_endpoint_auth_method = 'none';
     }
 
+    const issuer = new URL(process.env.OPENID_ISSUER);
+    /** @type {client.DiscoveryRequestOptions} */
+    const discoveryOptions = {
+      [client.customFetch]: customFetch,
+    };
+    if (allowsInsecureIssuer(issuer)) {
+      logger.warn(
+        '[openidStrategy] Allowing plain HTTP for a loopback OpenID issuer. Use HTTPS outside local development.',
+      );
+      discoveryOptions.execute = [client.allowInsecureRequests];
+    }
+
     /** @type {Configuration} */
     openidConfig = await client.discovery(
-      new URL(process.env.OPENID_ISSUER),
+      issuer,
       process.env.OPENID_CLIENT_ID,
       clientMetadata,
       undefined,
-      {
-        [client.customFetch]: customFetch,
-      },
+      discoveryOptions,
     );
 
     logger.info(`[openidStrategy] OpenID authentication configuration`, {

@@ -52,7 +52,7 @@ describe('Lia', () => {
   });
 
   /* Runs before any other test lets the stage chunk load; the load is remembered per module. */
-  it('gives no farewell to a send made before her chunk arrived', async () => {
+  it('gives no farewell to a send made before his chunk arrived', async () => {
     const { update } = renderLia({ enabled: true });
     expect(screen.queryByTestId('lia-stage')).toBeNull();
     update({ landing: false, submission: send() });
@@ -110,7 +110,7 @@ describe('Lia', () => {
     expect(screen.queryByTestId('lia-stage')).toBeNull();
   });
 
-  it('persists the opt-in in local storage', () => {
+  it('persists the preference in local storage', () => {
     const store = createStore();
     store.set(showLiaAtom, true);
     expect(JSON.parse(localStorage.getItem('showLia') ?? 'null')).toBe(true);

@@ -32,7 +32,7 @@ describe('sidebar labels switch', () => {
   });
 
   it('uses the browser choice only when the deployment leaves the setting unset', () => {
-    expect(resolveSidebarLabels('default')).toBe(false);
+    expect(resolveSidebarLabels('default')).toBe(true);
     expect(resolveSidebarLabels('labels')).toBe(true);
     expect(resolveSidebarLabels('icons')).toBe(false);
   });
@@ -46,7 +46,7 @@ describe('sidebar labels switch', () => {
       </Provider>,
     );
     const control = screen.getByRole('switch', { name: 'com_nav_sidebar_labels' });
-    expect(control).not.toBeChecked();
+    expect(control).toBeChecked();
     expect(control).not.toHaveAttribute('aria-describedby');
     expect(screen.queryByRole('combobox')).not.toBeInTheDocument();
     expect(localStorage.getItem('sidebarLabels')).toBeNull();
@@ -54,13 +54,13 @@ describe('sidebar labels switch', () => {
     await user.tab();
     expect(control).toHaveFocus();
     await user.keyboard(' ');
-    expect(control).toBeChecked();
-    expect(store.get(sidebarLabelsAtom)).toBe('labels');
-    expect(JSON.parse(localStorage.getItem('sidebarLabels') ?? 'null')).toBe('labels');
-    await user.click(screen.getByText('com_nav_sidebar_labels'));
     expect(control).not.toBeChecked();
     expect(store.get(sidebarLabelsAtom)).toBe('icons');
     expect(JSON.parse(localStorage.getItem('sidebarLabels') ?? 'null')).toBe('icons');
+    await user.click(screen.getByText('com_nav_sidebar_labels'));
+    expect(control).toBeChecked();
+    expect(store.get(sidebarLabelsAtom)).toBe('labels');
+    expect(JSON.parse(localStorage.getItem('sidebarLabels') ?? 'null')).toBe('labels');
   });
 
   it.each([true, false])(
