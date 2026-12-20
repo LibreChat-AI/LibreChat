@@ -3884,6 +3884,7 @@ class AgentClient extends BaseClient {
         // reload/cross-replica resume can't reconstruct the ephemeral config client-side,
         // so the server restores it and rebuilds the same graph (and the fingerprint matches).
         resumeContext,
+        heldCredits: readChatTurnState(this.options.req).heldCredits,
         codeExecutionBinding,
         toolApprovalAliases: collectAllowAlwaysAliases(interruptPayload, getRunMCPToolAliases(run)),
       },

@@ -465,6 +465,7 @@ describe('background Responses execution handoff', () => {
       db: createMethods(mongoose),
       keyRuns: createKeyRunRecorder(createMethods(mongoose)),
       loadToolDefinitions: loadTools,
+      balance: { takeDecision: async () => undefined },
     } as unknown as RemoteAgentWiring);
     let admitted: object | undefined;
     const { app } = fixture((req, res, next) =>
@@ -1776,7 +1777,10 @@ describe('background Responses execution handoff', () => {
       });
       // Exercise the compiled host and its actual foreground fallback over committed history.
       const readHost = compiled.createBackgroundResponsesHost({
-        balance: { isExhausted: async () => false },
+        balance: {
+          holdDecision: async () => ({ ok: true, release: async () => undefined }),
+          releaseDecision: async () => undefined,
+        },
         isQueueReady: () => false,
         storage,
         jobs: GenerationJobManager,

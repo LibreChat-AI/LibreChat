@@ -1563,6 +1563,7 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       getMultiplier: () => 1,
       reserveBalance,
       renewBalanceReservation: jest.fn(),
+      takeBalanceReservation: jest.fn(),
       releaseBalanceReservation: jest.fn(),
       logViolation: jest.fn(),
     });
@@ -1573,8 +1574,9 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       balance.admitResume({
         jobs: mockGenerationJobManager,
         getProtocol: negotiateExistingGenerationProtocol,
+        resume: (req, res, next) =>
+          ResumeAgentController(req, res, next, mockInitializeClient, mockAddTitle),
       }),
-      (req, res, next) => ResumeAgentController(req, res, next, mockInitializeClient, mockAddTitle),
     );
 
     const res = await request(app).post('/resume').send(approveBody());

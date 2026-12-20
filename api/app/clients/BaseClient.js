@@ -3,7 +3,6 @@ const fetch = require('node-fetch');
 const { logger } = require('@librechat/data-schemas');
 const {
   countTokens,
-  checkBalance,
   getBalanceConfig,
   buildMessageFiles,
   sanitizeFileForTransmit,
@@ -72,7 +71,7 @@ const {
   resolveUseResponsesApi,
 } = require('librechat-data-provider');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
-const { logViolation } = require('~/cache');
+const runBalance = require('~/server/services/Agents/balance');
 const db = require('~/models');
 
 const mergeUserSubmittedPaths = (...pathLists) => [
@@ -1004,33 +1003,19 @@ class BaseClient {
     const transactionsConfig = getTransactionsConfig(appConfig);
     let completionResult;
     try {
-      if (
-        balanceConfig?.enabled &&
-        supportsBalanceCheck[this.options.endpointType ?? this.options.endpoint]
-      ) {
-        const balanceAdmission = checkBalance(
-          {
+      if (supportsBalanceCheck[this.options.endpointType ?? this.options.endpoint]) {
+        await balanceReservations.track(
+          runBalance.admitTurn({
             req: this.options.req,
             res: this.options.res,
-            txData: {
-              user: this.user,
-              tokenType: 'prompt',
-              amount: promptTokens,
-              endpoint: this.options.endpoint,
-              model: this.modelOptions?.model ?? this.model,
-              endpointTokenConfig: this.options.endpointTokenConfig,
-            },
-          },
-          {
-            logViolation,
-            getMultiplier: db.getMultiplier,
-            reserveBalance: db.reserveBalance,
-            renewBalanceReservation: db.renewBalanceReservation,
-            releaseBalanceReservation: db.releaseBalanceReservation,
-            balanceConfig,
-          },
+            user: this.user,
+            appConfig,
+            tokens: promptTokens,
+            endpoint: this.options.endpoint,
+            model: this.modelOptions?.model ?? this.model,
+            endpointTokenConfig: this.options.endpointTokenConfig,
+          }),
         );
-        await balanceReservations.track(balanceAdmission);
       }
 
       completionResult = await this.sendCompletion(payload, opts);

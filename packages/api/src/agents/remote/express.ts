@@ -118,7 +118,7 @@ export interface RemoteAgentWiring extends AppDeps, AppInitialization {
   /** The proxy that model calls go through. Its host is never told to a caller. */
   proxy?: string;
   keyRuns: Pick<KeyRunRecorder, 'open'>;
-  balance: Pick<AgentRunBalance, 'admit'>;
+  balance: Pick<AgentRunBalance, 'admit' | 'takeDecision'>;
   prepareGrant: AgentKeyMCPGrantHost['prepare'];
   skillLearningDeps?: ResponseRuntimeOptions['skillLearningDeps'];
   canCreateSkill(params: Pick<Http, 'req'>): Promise<boolean>;
@@ -243,7 +243,10 @@ function bindServices(
     },
 
     openRecord: (run) => wiring.keyRuns.open(req, run),
-    balance: { admit: (params) => wiring.balance.admit({ ...params, req, res }) },
+    balance: {
+      admit: (params) => wiring.balance.admit({ ...params, req, res }),
+      takeDecision: () => wiring.balance.takeDecision(req),
+    },
 
     prepareGrant: (params) => wiring.prepareGrant({ ...params, req, res }),
     isGranted: () => helpers.isGranted(req),

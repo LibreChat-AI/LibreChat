@@ -1,24 +1,35 @@
+import { logger } from '@librechat/data-schemas';
 import { ViolationTypes } from 'librechat-data-provider';
-import type { AppConfig } from '@librechat/data-schemas';
+import type { AppConfig, StoredResponseRecord } from '@librechat/data-schemas';
+import type { Agents } from 'librechat-data-provider';
 import type { NextFunction, Response } from 'express';
-import type { BalanceReservation, CheckBalanceDeps } from '~/middleware/checkBalance';
+import type {
+  HeldBalance,
+  CheckBalanceDeps,
+  BalanceReservation,
+  TakeOverBalanceDeps,
+} from '~/middleware/checkBalance';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import type { GenerationJob } from '~/types/stream';
 import type { ServerRequest } from '~/types/http';
-import { getBackgroundResponseWorkerRecord } from './responses/worker';
+import {
+  getBackgroundResponseWorkerAdmission,
+  getBackgroundResponseWorkerRecord,
+} from './responses/worker';
+import { checkBalance, takeOverBalance, withBalanceReservations } from '~/middleware/checkBalance';
 import { isPendingActionStale } from '~/stream/interfaces/IJobStore';
-import { checkBalance } from '~/middleware/checkBalance';
 import { createErrorResponse } from './openai/service';
 import { readResumeJob } from '~/schedules/resume';
+import { updateChatTurnState } from './chat/state';
 import { getBalanceConfig } from '~/app/config';
 import { AgentRunBalanceError } from './errors';
 import { countTokens } from '~/utils/tokenizer';
 
-export type AgentRunBalanceDeps = Omit<CheckBalanceDeps, 'balanceConfig'>;
+export type AgentRunBalanceDeps = Omit<CheckBalanceDeps & TakeOverBalanceDeps, 'balanceConfig'>;
 
 interface Owner {
-  /** Reach `logViolation` when a run is refused. */
-  req: unknown;
+  /** Reaches `logViolation` when a run is refused, and keeps what the run holds. */
+  req: object;
   res: unknown;
   /** The run's owner, whose balance pays for it. */
   user: string;
@@ -38,13 +49,38 @@ export interface AgentRunBalanceParams extends Owner {
   prompt: unknown;
 }
 
+/** A web chat turn, which has counted its whole prompt: instructions, history and files. */
+export interface AgentTurnBalanceParams extends Owner {
+  tokens: number;
+  model?: string;
+  endpoint?: string;
+  endpointTokenConfig?: unknown;
+}
+
 /** The same admission as a run asks for it: whose request it is, its host knows. */
 export type AgentRunAdmission = Omit<AgentRunBalanceParams, 'req' | 'res'>;
+
+export interface DecisionHoldParams extends Owner {
+  /** The paused response that the decision resumes. */
+  record: StoredResponseRecord;
+  intentId: string;
+}
+
+/** Whether a decision may be saved, and what frees its hold when it is not. */
+export type DecisionHold = { ok: true; release: () => Promise<void> } | { ok: false };
+
+type ResumeHandler = (
+  req: ServerRequest,
+  res: Response,
+  next: NextFunction,
+) => void | Promise<void>;
 
 export interface ResumeAdmissionDeps {
   jobs: Pick<GenerationJobManagerClass, 'getJob'>;
   /** The generation protocol an answer about this job is given in. */
   getProtocol: (req: ServerRequest, job: GenerationJob) => number;
+  /** The resume host. Settles only once the resumed run has, its usage recorded. */
+  resume: ResumeHandler;
 }
 
 export interface AgentRunBalance {
@@ -55,8 +91,11 @@ export interface AgentRunBalance {
    * `AgentRunBalanceError` when the balance cannot cover the prompt, before any model call.
    */
   admit: (params: AgentRunBalanceParams) => Promise<BalanceReservation | undefined>;
-  /** Whether balances are on and nothing is left after any due refill. Holds nothing. */
-  isExhausted: (owner: Owner) => Promise<boolean>;
+  /**
+   * Holds the prompt cost of a web chat turn the same way, from the tokens it has counted. A
+   * refusal keeps the amounts `checkBalance` reports, which the chat page shows.
+   */
+  admitTurn: (params: AgentTurnBalanceParams) => Promise<BalanceReservation | undefined>;
   /**
    * Refuses a background response up front when its owner's balance is exhausted, so the caller
    * gets a 429 instead of a queued response that can only fail. The worker that later executes
@@ -64,14 +103,22 @@ export interface AgentRunBalance {
    */
   admitBackground: (req: ServerRequest, res: Response, next: NextFunction) => Promise<void>;
   /**
-   * Refuses to resume a paused run when its owner's balance is exhausted, whatever the decision:
-   * a rejection calls the model as well. Place it before the resume host, which claims the
-   * approval: a refused one stays pending and can be decided again. Only a live pause of this
-   * user is refused here; every other request is the host's to answer. Holds nothing.
+   * Runs the resume host while holding what the paused turn held, whatever the decision: a
+   * rejection calls the model as well. When the balance cannot cover it, the host does not run,
+   * and it is the host that claims the approval: a refused one stays pending and can be decided
+   * again. Only a live pause of this user is held for; every other request is the host's to
+   * answer.
    */
-  admitResume: (
-    deps: ResumeAdmissionDeps,
-  ) => (req: ServerRequest, res: Response, next: NextFunction) => Promise<void>;
+  admitResume: (deps: ResumeAdmissionDeps) => ResumeHandler;
+  /**
+   * Holds what the paused background response held, before its decision is saved. The hold goes
+   * by the decision's `intentId` and waits for the worker that resumes the response.
+   */
+  holdDecision: (params: DecisionHoldParams) => Promise<DecisionHold>;
+  /** Takes over, for the worker of a resumed response, what `holdDecision` holds for it. */
+  takeDecision: (req: ServerRequest) => Promise<BalanceReservation | undefined>;
+  /** Frees what `holdDecision` holds for a response that ends without its worker. Never throws. */
+  releaseDecision: (record: StoredResponseRecord) => Promise<void>;
 }
 
 /** Bounds the walk over caller-supplied content; deeper structure is not prompt text. */
@@ -136,37 +183,56 @@ function isPausedFor(req: ServerRequest, job: GenerationJob): boolean {
   );
 }
 
+/** What the response held when it paused. Absent when balances were off then. */
+function pausedCredits({ review }: StoredResponseRecord): number | undefined {
+  if (!review?.pendingActionJSON) return undefined;
+  const action: Agents.PendingAction | null = JSON.parse(review.pendingActionJSON);
+  return action?.heldCredits;
+}
+
+const nothingHeld = async (): Promise<void> => undefined;
+
 export function createAgentRunBalance(deps: AgentRunBalanceDeps): AgentRunBalance {
   const reserve = async (
     owner: Owner,
     txData: { model?: string; endpoint?: string; endpointTokenConfig?: unknown; amount: number },
     pricing: Pick<CheckBalanceDeps, 'getMultiplier'>,
-  ): Promise<BalanceReservation | undefined> => {
+    handoverId?: string,
+  ): Promise<HeldBalance | undefined> => {
     const balanceConfig = getBalanceConfig(owner.appConfig);
     if (!balanceConfig?.enabled) return undefined;
-    try {
-      return await checkBalance(
-        {
-          req: owner.req,
-          res: owner.res,
-          txData: { ...txData, user: owner.user, tokenType: 'prompt' },
-        },
-        { ...deps, ...pricing, balanceConfig },
-      );
-    } catch (error) {
-      if (isRefusal(error)) throw new AgentRunBalanceError();
-      throw error;
-    }
+    return checkBalance(
+      {
+        req: owner.req,
+        res: owner.res,
+        txData: { ...txData, user: owner.user, tokenType: 'prompt' },
+        handoverId,
+      },
+      { ...deps, ...pricing, balanceConfig },
+    );
   };
+
+  /** Holds the cost of a turn, and keeps the amount for the pause the turn may end in. */
+  const reserveTurn = async (
+    owner: Owner,
+    txData: Parameters<typeof reserve>[1],
+  ): Promise<HeldBalance | undefined> => {
+    const held = await reserve(owner, txData, deps);
+    if (held) updateChatTurnState(owner.req, { heldCredits: held.credits });
+    return held;
+  };
+
+  /** Holds credits, not tokens. One is refused only when nothing is left after any due refill. */
+  const reserveCredits = (owner: Owner, credits = 1, handoverId?: string) =>
+    reserve(owner, { amount: credits }, { getMultiplier: () => 1 }, handoverId);
 
   const isExhausted = async (owner: Owner): Promise<boolean> => {
     try {
-      // One credit at unit price: refused only when nothing is left after any due refill.
-      const probe = await reserve(owner, { amount: 1 }, { getMultiplier: () => 1 });
+      const probe = await reserveCredits(owner);
       await probe?.release();
       return false;
     } catch (error) {
-      if (error instanceof AgentRunBalanceError) return true;
+      if (isRefusal(error)) return true;
       throw error;
     }
   };
@@ -179,20 +245,20 @@ export function createAgentRunBalance(deps: AgentRunBalanceDeps): AgentRunBalanc
         (typeof agent.model_parameters?.model === 'string'
           ? agent.model_parameters.model
           : undefined);
-      return reserve(
-        owner,
-        {
-          model,
-          endpoint: agent.endpoint ?? undefined,
-          endpointTokenConfig: agent.endpointTokenConfig,
-          // At least one token: a free estimate (an image-only prompt) must not pass an
-          // empty balance, which a reservation of zero would.
-          amount: Math.max(1, await estimatePromptTokens(agent.instructions, prompt)),
-        },
-        deps,
-      );
+      // At least one token: a free estimate (an image-only prompt) must not pass an
+      // empty balance, which a reservation of zero would.
+      const amount = Math.max(1, await estimatePromptTokens(agent.instructions, prompt));
+      const { endpointTokenConfig } = agent;
+      const endpoint = agent.endpoint ?? undefined;
+      try {
+        return await reserveTurn(owner, { model, endpoint, endpointTokenConfig, amount });
+      } catch (error) {
+        if (isRefusal(error)) throw new AgentRunBalanceError();
+        throw error;
+      }
     },
-    isExhausted,
+    admitTurn: ({ tokens, model, endpoint, endpointTokenConfig, ...owner }) =>
+      reserveTurn(owner, { model, endpoint, endpointTokenConfig, amount: tokens }),
     admitBackground: async (req, res, next) => {
       const body: unknown = req.body;
       const background =
@@ -210,22 +276,79 @@ export function createAgentRunBalance(deps: AgentRunBalanceDeps): AgentRunBalanc
       res.status(429).json(insufficientQuota);
     },
     admitResume:
-      ({ jobs, getProtocol }) =>
+      ({ jobs, getProtocol, resume }) =>
       async (req, res, next) => {
         const user = req.user?.id;
         const conversationId: unknown = req.body?.conversationId;
-        if (!user || typeof conversationId !== 'string' || !conversationId) return next();
-        if (!getBalanceConfig(req.config)?.enabled) return next();
+        if (
+          !user ||
+          typeof conversationId !== 'string' ||
+          !conversationId ||
+          !getBalanceConfig(req.config)?.enabled
+        )
+          return resume(req, res, next);
+        let job: GenerationJob | undefined;
         try {
-          const job = await readResumeJob(req, conversationId, jobs);
-          if (!job || !isPausedFor(req, job)) return next();
-          if (!(await isExhausted({ req, res, user, appConfig: req.config }))) return next();
-          const generationProtocolVersion = getProtocol(req, job);
-          res.set('x-librechat-generation-protocol', String(generationProtocolVersion));
-          res.status(429).json({ code: ViolationTypes.TOKEN_BALANCE, generationProtocolVersion });
+          job = await readResumeJob(req, conversationId, jobs);
         } catch (error) {
-          next(error);
+          return next(error);
         }
+        if (!job || !isPausedFor(req, job)) return resume(req, res, next);
+        const paused = job;
+        const credits = paused.metadata.pendingAction?.heldCredits;
+        await withBalanceReservations(async (holds) => {
+          try {
+            await holds.track(reserveCredits({ req, res, user, appConfig: req.config }, credits));
+          } catch (error) {
+            if (!isRefusal(error)) return next(error);
+            const generationProtocolVersion = getProtocol(req, paused);
+            res.set('x-librechat-generation-protocol', String(generationProtocolVersion));
+            res.status(429).json({ code: ViolationTypes.TOKEN_BALANCE, generationProtocolVersion });
+            return;
+          }
+          updateChatTurnState(req, { heldCredits: credits });
+          await resume(req, res, next);
+        });
       },
+    holdDecision: async ({ record, intentId, ...owner }) => {
+      const credits = pausedCredits(record);
+      try {
+        const held = await reserveCredits(owner, credits, credits ? intentId : undefined);
+        if (credits) return { ok: true, release: held?.release ?? nothingHeld };
+        // Nothing to hand over: the worker estimates the cost and holds it, as a new run does.
+        await held?.release();
+        return { ok: true, release: nothingHeld };
+      } catch (error) {
+        if (isRefusal(error)) return { ok: false };
+        throw error;
+      }
+    },
+    takeDecision: async (req) => {
+      const balanceConfig = getBalanceConfig(req.config);
+      const admission = getBackgroundResponseWorkerAdmission(req);
+      if (!balanceConfig?.enabled || !admission?.resume) return undefined;
+      const credits = pausedCredits(admission.record);
+      if (!credits) return undefined;
+      const held = await takeOverBalance(
+        { user: admission.record.userId, handoverId: admission.resume.intentId, credits },
+        { ...deps, balanceConfig },
+      );
+      if (held) updateChatTurnState(req, { heldCredits: credits });
+      return held;
+    },
+    releaseDecision: async (record) => {
+      try {
+        const credits = pausedCredits(record);
+        if (!credits || !record.resume) return;
+        const { userId: user, resume } = record;
+        await deps.releaseBalanceReservation({
+          user,
+          reservationId: resume.intentId,
+          amount: credits,
+        });
+      } catch (error) {
+        logger.error('[Balance] Failed to release the hold of a response decision', { error });
+      }
+    },
   };
 }

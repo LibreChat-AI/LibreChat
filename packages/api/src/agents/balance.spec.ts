@@ -4,12 +4,14 @@ import mongoose from 'mongoose';
 import { EventEmitter } from 'events';
 import { FileSources } from 'librechat-data-provider';
 import { MongoMemoryServer } from 'mongodb-memory-server';
-import { createMethods, createModels } from '@librechat/data-schemas';
-import type { AppConfig, IBalance, IUser } from '@librechat/data-schemas';
+import { createMethods, createModels, createResponseStorage } from '@librechat/data-schemas';
+import type { IUser, IBalance, AppConfig, StoredResponseRecord } from '@librechat/data-schemas';
 import type { AgentRunBalanceDeps } from './balance';
 import type { GenerationJob } from '~/types/stream';
 import { createAgentRunBalance } from './balance';
+import { readChatTurnState } from './chat/state';
 import { AgentRunBalanceError } from './errors';
+import * as worker from './responses/worker';
 
 jest.mock('@librechat/data-schemas', () => ({
   ...jest.requireActual('@librechat/data-schemas'),
@@ -50,6 +52,7 @@ function setup() {
     getMultiplier: methods.getMultiplier,
     reserveBalance: methods.reserveBalance,
     renewBalanceReservation: methods.renewBalanceReservation,
+    takeBalanceReservation: methods.takeBalanceReservation,
     releaseBalanceReservation: methods.releaseBalanceReservation,
     logViolation,
   });
@@ -181,24 +184,41 @@ describe('createAgentRunBalance against a real balance store', () => {
     await expect(
       balance.admit({ req: {}, res: {}, user, appConfig, agent, prompt: chat }),
     ).resolves.toBeUndefined();
-    await expect(balance.isExhausted({ req: {}, res: {}, user, appConfig })).resolves.toBe(false);
 
     expect(await reserved(user)).toBe(0);
     expect(logViolation).not.toHaveBeenCalled();
   });
 
-  it('reports an exhausted balance without holding any credit', async () => {
+  it('holds what a web chat turn counted, at the price of its model, until released', async () => {
     const { balance } = setup();
-    const empty = await owner(0);
-    const funded = await owner(10);
+    const user = await owner(100_000);
+    const turn = { model: 'gpt-4o-mini', endpoint: 'openAI', tokens: 1000 };
+    const price = methods.getMultiplier({ ...turn, tokenType: 'prompt' });
 
-    expect(await balance.isExhausted({ req: {}, res: {}, user: empty, appConfig: enabled })).toBe(
-      true,
-    );
-    expect(await balance.isExhausted({ req: {}, res: {}, user: funded, appConfig: enabled })).toBe(
-      false,
-    );
-    expect(await reserved(funded)).toBe(0);
+    const hold = await balance.admitTurn({ req: {}, res: {}, user, appConfig: enabled, ...turn });
+    expect(await reserved(user)).toBe(Math.ceil(1000 * price));
+    await hold?.release();
+    expect(await reserved(user)).toBe(0);
+    await expect(
+      balance.admitTurn({ req: {}, res: {}, user, appConfig: disabled, ...turn }),
+    ).resolves.toBeUndefined();
+  });
+
+  it('keeps the amounts of a refused web chat turn, which the chat page shows', async () => {
+    const { balance } = setup();
+    const user = await owner(10);
+
+    const refused: unknown = await balance
+      .admitTurn({ req: {}, res: {}, user, appConfig: enabled, model: 'gpt-4o-mini', tokens: 1000 })
+      .catch((error: unknown) => error);
+
+    expect(refused).toBeInstanceOf(Error);
+    expect(refused).not.toBeInstanceOf(AgentRunBalanceError);
+    expect(JSON.parse(refused instanceof Error ? refused.message : '')).toMatchObject({
+      type: 'token_balance',
+      balance: 10,
+      promptTokens: 1000,
+    });
   });
 });
 
@@ -337,18 +357,23 @@ describe('admitResume', () => {
     const user = await account(tokenCredits, tenantId);
     const id = user.id;
     const getJob = jest.fn(async (): Promise<GenerationJob | undefined> => paused(id));
-    const resumed = jest.fn();
-    const check = balance.admitResume({ jobs: { getJob }, getProtocol: () => 2 });
+    const resumed = jest.fn<void | Promise<void>, []>();
+    const check = balance.admitResume({
+      jobs: { getJob },
+      getProtocol: () => 2,
+      resume: async (_req, res) => {
+        await resumed();
+        res.json({ status: 'resuming' });
+      },
+    });
     const server = express();
     server.use(express.json());
     server.post(
       '/resume',
       (req, res, next) =>
-        void check(Object.assign(req, { user, config: config(balanceConfig) }), res, next),
-      (_req, res) => {
-        resumed();
-        res.json({ status: 'resuming' });
-      },
+        void Promise.resolve(
+          check(Object.assign(req, { user, config: config(balanceConfig) }), res, next),
+        ).catch(next),
     );
     const post = (body: object) => request(server).post('/resume').send(body);
     return { id, post, getJob, resumed, logViolation };
@@ -371,6 +396,70 @@ describe('admitResume', () => {
     await Balance.updateOne({ user: id }, { tokenCredits: 100 });
     await post({ ...decision, ...body }).expect(200);
     expect(resumed).toHaveBeenCalledTimes(1);
+    expect(await reserved(id)).toBe(0);
+  });
+
+  /** A pause of a turn that held this much. */
+  const costing = (id: string, heldCredits: number, actionId = 'action'): GenerationJob => {
+    const job = paused(id);
+    const { pendingAction } = job.metadata;
+    if (pendingAction) Object.assign(pendingAction, { heldCredits, actionId });
+    return job;
+  };
+
+  it('holds what the paused turn held until the resumed run ends', async () => {
+    const { id, post, getJob, resumed } = await app(1000);
+    getJob.mockResolvedValue(costing(id, 600));
+    let held = 0;
+    resumed.mockImplementation(async () => {
+      held = await reserved(id);
+    });
+
+    await post(decision).expect(200);
+
+    expect(held).toBe(600);
+    expect(await reserved(id)).toBe(0);
+  });
+
+  it('refuses a resume that costs more than is left, and takes it after a top-up', async () => {
+    const { id, post, getJob, resumed } = await app(500);
+    getJob.mockResolvedValue(costing(id, 600));
+
+    const refused = await post(decision);
+
+    expect(refused.status).toBe(429);
+    expect(refused.body).toEqual({ code: 'token_balance', generationProtocolVersion: 2 });
+    expect(resumed).not.toHaveBeenCalled();
+    await Balance.updateOne({ user: id }, { tokenCredits: 600 });
+    await post(decision).expect(200);
+    expect(resumed).toHaveBeenCalledTimes(1);
+  });
+
+  it('lets one of two resumes through when the balance covers one', async () => {
+    const { id, post, getJob, resumed } = await app(1000);
+    getJob.mockResolvedValue(costing(id, 600));
+    let refuse: () => void = () => undefined;
+    const refused = new Promise<void>((resolve) => (refuse = resolve));
+    resumed.mockImplementation(() => refused);
+
+    const both = [post(decision), post(decision)].map(async (sent) => {
+      const { status } = await sent;
+      if (status === 429) refuse();
+      return status;
+    });
+
+    expect((await Promise.all(both)).sort()).toEqual([200, 429]);
+    expect(resumed).toHaveBeenCalledTimes(1);
+    expect(await reserved(id)).toBe(0);
+  });
+
+  it('frees the hold when the resumed run fails', async () => {
+    const { id, post, getJob, resumed } = await app(1000);
+    getJob.mockResolvedValue(costing(id, 600));
+    resumed.mockRejectedValue(new Error('provider down'));
+
+    await post(decision).expect(500);
+
     expect(await reserved(id)).toBe(0);
   });
 
@@ -408,5 +497,133 @@ describe('admitResume', () => {
     await post(decision).expect(500);
 
     expect(resumed).not.toHaveBeenCalled();
+  });
+});
+
+describe('a decision on a background response', () => {
+  const record = (user: string, heldCredits?: number): StoredResponseRecord => ({
+    userId: user,
+    responseId: 'resp',
+    agentId: 'agent',
+    conversationId: 'conversation',
+    sourceKeyId: 'key',
+    requestKey: 'request',
+    requestJSON: '{}',
+    fingerprint: '',
+    parentMessageId: 'message',
+    status: 'in_progress',
+    revision: 1,
+    createdAt: new Date(),
+    updatedAt: new Date(),
+    generationCreatedAt: 1000,
+    review: {
+      actionId: 'action',
+      providerExecutionId: 'before',
+      expiresAt: Date.now() + 60_000,
+      partialResponseJSON: '{}',
+      pendingActionJSON: JSON.stringify({ actionId: 'action', heldCredits }),
+    },
+    resume: {
+      intentId: 'intent',
+      actionId: 'action',
+      state: 'admitted',
+      reservedAt: 1000,
+      previousProviderExecutionId: 'before',
+      providerExecutionId: 'after',
+      fingerprint: '',
+      decisionJSON: '{}',
+      resolutionJSON: '{}',
+    },
+  });
+  const hold = (
+    { balance }: ReturnType<typeof setup>,
+    user: string,
+    intentId = 'intent',
+    heldCredits: number | undefined = 600,
+  ) =>
+    balance.holdDecision({
+      req: {},
+      res: {},
+      user,
+      appConfig: enabled,
+      record: record(user, heldCredits),
+      intentId,
+    });
+
+  it('saves one of two decisions when the balance covers one, until it is released', async () => {
+    const s = setup();
+    const user = await owner(1000);
+
+    const both = await Promise.all([hold(s, user, 'one'), hold(s, user, 'two')]);
+
+    expect(both.map(({ ok }) => ok).sort()).toEqual([false, true]);
+    expect(await reserved(user)).toBe(600);
+    for (const held of both) if (held.ok) await held.release();
+    expect(await reserved(user)).toBe(0);
+    expect(await hold(s, user)).toMatchObject({ ok: true });
+  });
+
+  it('frees what a decision holds when the response is stopped before its worker came', async () => {
+    const s = setup();
+    const user = await owner(1000);
+    await hold(s, user);
+
+    await s.balance.releaseDecision(record(user, 600));
+
+    expect(await reserved(user)).toBe(0);
+  });
+
+  it('passes the hold on to the one worker that resumes the response', async () => {
+    const s = setup();
+    const user = await owner(1000);
+    await hold(s, user);
+    jest.spyOn(worker, 'getBackgroundResponseWorkerAdmission').mockReturnValue({
+      record: record(user, 600),
+      storage: createResponseStorage(mongoose),
+      interactive: true,
+      resume: {
+        intentId: 'intent',
+        generationCreatedAt: 1000,
+        providerExecutionId: 'after',
+        checkpointNamespace: 'namespace',
+      },
+    });
+    const req = Object.assign(Object.create(express.request), { config: config(enabled.balance) });
+
+    const taken = await s.balance.takeDecision(req);
+
+    expect(await reserved(user)).toBe(600);
+    // For the pause this run may end in.
+    expect(readChatTurnState(req).heldCredits).toBe(600);
+    // Delivered twice: the second worker has to ask for itself.
+    expect(await s.balance.takeDecision(req)).toBeUndefined();
+    // A Stop that comes now leaves the hold to the worker.
+    await s.balance.releaseDecision(record(user, 600));
+    expect(await reserved(user)).toBe(600);
+    await taken?.release();
+    expect(await reserved(user)).toBe(0);
+  });
+
+  it('holds nothing when balances are off, or when the pause does not say how much', async () => {
+    const s = setup();
+    const user = await owner(1000);
+    const off = { req: {}, res: {}, user, appConfig: disabled, intentId: 'intent' };
+
+    expect(await s.balance.holdDecision({ ...off, record: record(user, 600) })).toMatchObject({
+      ok: true,
+    });
+    expect(
+      await s.balance.holdDecision({ ...off, appConfig: enabled, record: record(user) }),
+    ).toMatchObject({ ok: true });
+    expect(await reserved(user)).toBe(0);
+    const empty = await owner(0);
+    expect(
+      await s.balance.holdDecision({
+        ...off,
+        user: empty,
+        appConfig: enabled,
+        record: record(empty),
+      }),
+    ).toEqual({ ok: false });
   });
 });
