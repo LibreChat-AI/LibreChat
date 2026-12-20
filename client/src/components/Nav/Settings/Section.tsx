@@ -1,3 +1,4 @@
+import { labelVariants } from '@librechat/client';
 import type { ReactNode, Ref } from 'react';
 import { cn } from '~/utils';
 
@@ -16,7 +17,8 @@ export default function Section({ heading, icon, bare, children, sectionRef }: S
     <section ref={sectionRef} className="mb-6 hidden has-[[data-settings-row]:not(:empty)]:block">
       <h3
         className={cn(
-          'text-text-secondary mb-1 flex items-center gap-1.5 text-xs font-medium tracking-wide uppercase',
+          labelVariants({ variant: 'section' }),
+          'mb-1 flex items-center gap-1.5',
           bare && 'sr-only',
         )}
       >
