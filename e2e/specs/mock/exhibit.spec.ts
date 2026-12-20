@@ -706,6 +706,8 @@ test('the address of an artifact leads through the sign-in to the version it nam
     await expect(copy.getByRole('button', { name: 'Ask for a change' })).toBeVisible();
     await expect(visitor).not.toHaveURL(new RegExp(artifact.artifactId));
     await copy.getByRole('button', { name: `Options for Copy of ${title}` }).press('Enter');
+    /** The menu is visible before it focuses its first item, which would take the key instead. */
+    await expect(visitor.getByRole('menuitem').first()).toBeFocused();
     await visitor.getByRole('menuitem', { name: 'Edit details' }).press('Enter');
     await expect(
       visitor.getByRole('dialog').getByRole('link', { name: `Copied from ${title}` }),
@@ -789,7 +791,8 @@ test('a person finds, renames, archives and deletes artifacts with the keyboard'
     const choose = async (name: string, action: string) => {
       await options(name).press('Enter');
       const item = page.getByRole('menuitem', { name: action });
-      await expect(page.getByRole('menu')).toBeVisible();
+      /** The menu is visible before it focuses its first item, which would take the key instead. */
+      await expect(page.getByRole('menuitem').first()).toBeFocused();
       await item.press('Enter');
     };
     await choose(title, 'Edit details');

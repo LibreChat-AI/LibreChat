@@ -7329,6 +7329,21 @@ describe('Conversation Operations', () => {
           sourceKeyId: 'key-a',
         }),
       ).resolves.toBeNull();
+      const owned = { user: 'binding-user', tenantId: 'tenant-a', conversationId };
+      await expect(methods.getOwnedAgentEventBinding(owned)).resolves.toMatchObject({
+        conversationId,
+        binding: { bindingId, sourceKeyId: 'key-a', actorId: 'player-a' },
+      });
+      for (const refused of [
+        { user: 'other-user' },
+        { tenantId: 'tenant-b' },
+        { tenantId: undefined },
+        { conversationId: 'parent' },
+      ]) {
+        await expect(
+          methods.getOwnedAgentEventBinding({ ...owned, ...refused }),
+        ).resolves.toBeNull();
+      }
       await Conversation.updateOne({ conversationId }, { expiredAt: new Date(0) });
       await expect(
         methods.getAgentEventBinding({
@@ -7338,6 +7353,7 @@ describe('Conversation Operations', () => {
           sourceKeyId: 'key-a',
         }),
       ).resolves.toBeNull();
+      await expect(methods.getOwnedAgentEventBinding(owned)).resolves.toBeNull();
       expect(await methods.getConvo('binding-user', conversationId)).not.toHaveProperty(
         'agentEventBinding',
       );

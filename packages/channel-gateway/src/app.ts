@@ -1,6 +1,11 @@
 import { z } from 'zod';
 import { createHash } from 'node:crypto';
-import { CHANNEL_SIGN_IN_REQUIRED, sanitizeSlackActorHandle } from 'librechat-data-provider';
+import {
+  sanitizeSlackActorHandle,
+  CHANNEL_SIGN_IN_REQUIRED,
+  CHANNEL_SUMMARIZE_EVENT_PREFIX,
+  CHANNEL_SUMMARIZE_OWN_EVENT_PREFIX,
+} from 'librechat-data-provider';
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import type { ChannelBundle, Logger } from './types';
 import type { GatewayRuntimeConfig } from './config';
@@ -598,7 +603,7 @@ export class GatewayApp {
         error instanceof ServiceError &&
         error.status === 409 &&
         error.code === 'event_conflict' &&
-        admission.eventId.startsWith('slack-shortcut-summarize:')
+        admission.eventId.startsWith(CHANNEL_SUMMARIZE_EVENT_PREFIX)
       ) {
         this.log.info('slack_shortcut_summarize_already_admitted');
         return;
@@ -644,8 +649,25 @@ export class GatewayApp {
     }
     if (callback.callback_id !== SHORTCUT_CALLBACK_IDS.SUMMARIZE)
       throw new Error('Unsupported Slack message shortcut');
+    const notice = async (text: string) => {
+      try {
+        await this.slack.ephemeral(
+          bundle.credentials.botToken,
+          { channel: channelId, user: callback.user.id, text },
+          signal,
+        );
+      } catch {
+        this.log.warn('slack_shortcut_notice_failed');
+      }
+    };
+    const { threadContext } = bundle.channel;
+    if (threadContext === 'off') {
+      await notice('Reading threads is turned off for this agent, so it can’t summarize this one.');
+      return;
+    }
+    const ownOnly = threadContext === 'own';
     const eventId =
-      'slack-shortcut-summarize:' +
+      (ownOnly ? CHANNEL_SUMMARIZE_OWN_EVENT_PREFIX : CHANNEL_SUMMARIZE_EVENT_PREFIX) +
       createHash('sha256')
         .update(
           [
@@ -676,6 +698,7 @@ export class GatewayApp {
           botUserId: bundle.channel.slack.botUserId,
           botName: bundle.agent.name,
           requesterUserId: callback.user.id,
+          ownOnly,
           ...(latest ? { latest } : {}),
         },
         signal,
@@ -684,27 +707,22 @@ export class GatewayApp {
         fetched.ok && fetched.messages.length
           ? { transcript: formatThreadTranscript(fetched.messages, fetched.truncated) }
           : {
-              fallbackText: callback.message?.text,
+              fallbackText:
+                ownOnly && callback.message?.user !== callback.user.id
+                  ? undefined
+                  : callback.message?.text,
               historyFailure: fetched.ok ? undefined : fetched.reason,
             },
       );
       if (!prompt) {
-        try {
-          await this.slack.ephemeral(
-            bundle.credentials.botToken,
-            {
-              channel: channelId,
-              user: callback.user.id,
-              text:
-                !fetched.ok && fetched.reason === 'missing_scope'
-                  ? 'Cannot read channel thread history because channel history scopes are not enabled for this Slack app.'
-                  : 'No readable message text was found in this thread. Invite the app to this channel or select a message with text.',
-            },
-            signal,
-          );
-        } catch {
-          this.log.warn('slack_shortcut_notice_failed');
-        }
+        let text =
+          'No readable message text was found in this thread. Invite the app to this channel or select a message with text.';
+        if (!fetched.ok && fetched.reason === 'missing_scope')
+          text =
+            'Cannot read channel thread history because channel history scopes are not enabled for this Slack app.';
+        else if (fetched.ok && ownOnly)
+          text = 'This agent reads only your own messages, and you have none in this thread.';
+        await notice(text);
         return;
       }
       this.cacheShortcutPrompt(eventId, prompt);

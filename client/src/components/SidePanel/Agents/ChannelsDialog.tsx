@@ -1,6 +1,7 @@
 import { useId, useMemo, useState } from 'react';
 import { Search } from 'lucide-react';
 import {
+  EmptyState,
   Button,
   DiscordIcon,
   FilterInput,
@@ -106,14 +107,8 @@ export default function ChannelsDialog({
           </div>
           <div className="min-h-0 overflow-y-auto">
             {options.length === 0 ? (
-              <div
-                role="status"
-                className="flex flex-col items-center justify-center py-12 text-center"
-              >
-                <Search className="text-text-tertiary size-8 opacity-40" aria-hidden="true" />
-                <p className="text-text-secondary mt-3 text-sm">
-                  {localize('com_ui_channels_catalog_empty')}
-                </p>
+              <div role="status">
+                <EmptyState icon={Search} title={localize('com_ui_channels_catalog_empty')} />
               </div>
             ) : (
               <ul

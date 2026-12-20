@@ -88,5 +88,11 @@ describe('tool-approval hook registry', () => {
       expect(resolvedToolApprovalHooksCanMatch(hooks, [])).toBe(false);
       expect(resolvedToolApprovalHooksCanMatch(hooks, ['read_file'])).toBe(true);
     });
+
+    test('treats an invalid matcher regex as matching any nonempty tool surface', () => {
+      const hooks = [{ hook: denyHook, matcher: '[' }];
+      expect(resolvedToolApprovalHooksCanMatch(hooks, [])).toBe(false);
+      expect(resolvedToolApprovalHooksCanMatch(hooks, ['read_file'])).toBe(true);
+    });
   });
 });

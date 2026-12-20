@@ -94,7 +94,7 @@ export default function List({
       className="flex min-h-full grow flex-col"
       aria-label={localize('com_ui_prompt_groups')}
     >
-      <div>{renderContent()}</div>
+      {renderContent()}
     </section>
   );
 }

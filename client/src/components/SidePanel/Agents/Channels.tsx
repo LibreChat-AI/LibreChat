@@ -16,12 +16,13 @@ import {
   SlackIcon,
   TooltipAnchor,
 } from '@librechat/client';
-import type { AgentChannel } from 'librechat-data-provider';
+import type { AgentChannel, ChannelThreadContext } from 'librechat-data-provider';
 import type { SetupStep } from './ChannelSetup';
 import type { TranslationKeys } from '~/hooks';
 import { useWorkspace as usePagePresentation } from '~/components/Workspace/presentation';
 import { useDiscordApplicationsQuery } from '~/components/Channels/discord/queries';
 import { useSlackWorkspaces } from '~/components/Channels/useSlackWorkspaces';
+import { ThreadContextField, ThreadContextSetting } from './ThreadContext';
 import ChannelSetup, { ManifestView, SetupActions } from './ChannelSetup';
 import { useOpenEventConnections } from '~/components/Events/state';
 import ChannelStatus, { statusColors } from './ChannelStatus';
@@ -390,6 +391,14 @@ function Channel({
                     </div>
                   </div>
                 )}
+                {(channel.status === 'active' || channel.status === 'disabled') && (
+                  <ThreadContextSetting
+                    channel={channel}
+                    userId={userId}
+                    tenantId={tenantId}
+                    disabled={busy}
+                  />
+                )}
                 <div className="empty:hidden">
                   <ManifestView
                     id={id}
@@ -548,6 +557,7 @@ function OwnedChannels({
   const [dialog, setDialog] = useState<string | null>(null);
   const [newWorkspaceConnection, setNewWorkspaceConnection] = useState<string | null>(null);
   const [credentialMode, setCredentialMode] = useState<AgentChannel['credentialMode']>('per_user');
+  const [threadContext, setThreadContext] = useState<ChannelThreadContext>('everyone');
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [workspaceId, setWorkspaceId] = useState('');
   const workspaces = useSlackWorkspaces(
@@ -625,9 +635,9 @@ function OwnedChannels({
       if (useWorkspace) {
         if (!availableWorkspaces.some((workspace) => workspace.workspaceId === workspaceId))
           throw new Error('Workspace unavailable');
-        return dataService.createWorkspaceAgentChannel(agentId, workspaceId);
+        return dataService.createWorkspaceAgentChannel(agentId, workspaceId, threadContext);
       }
-      return dataService.createAgentChannel(agentId, credentialMode);
+      return dataService.createAgentChannel(agentId, credentialMode, threadContext);
     },
     onSuccess: async (channel) => {
       queryClient.setQueryData<AgentChannel[]>(
@@ -784,6 +794,7 @@ function OwnedChannels({
           create.reset();
           setCredentialMode('per_user');
           setWorkspaceId('');
+          setThreadContext('everyone');
           setDialog('add');
         }}
       />
@@ -925,6 +936,13 @@ function OwnedChannels({
                       }
                       disabled={create.isLoading}
                       aria-labelledby={`${id}-mode`}
+                    />
+                  )}
+                  {workspaces.isSuccess && (
+                    <ThreadContextField
+                      value={threadContext}
+                      onChange={setThreadContext}
+                      disabled={create.isLoading}
                     />
                   )}
                   {create.isError && (

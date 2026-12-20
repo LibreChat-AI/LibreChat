@@ -8,6 +8,7 @@ import type {
   ChannelRunRecord,
   ChannelRunStorage,
 } from '@librechat/data-schemas';
+import type { ChannelThreadContext } from 'librechat-data-provider';
 import type { Response } from '~/agents/responses/types';
 import { createChannelResponseCredentials } from './credentials';
 import { createChannelResponseProjection } from './responses';
@@ -84,7 +85,11 @@ describe('channel config telemetryFooter default', () => {
 });
 
 describe('channel run retry and conversationUrl', () => {
-  function setup(stored: ChannelRunRecord | null, publicBaseUrl?: string) {
+  function setup(
+    stored: ChannelRunRecord | null,
+    publicBaseUrl?: string,
+    threadContext?: ChannelThreadContext,
+  ) {
     const admit = jest.fn(async (input) => ({
       run: { ...failedRun(), runId: 'run-retried-2', admission: input.admission, state: 'queued' },
       duplicate: false,
@@ -103,7 +108,7 @@ describe('channel run retry and conversationUrl', () => {
     const handlers = createChannelRunHandlers({
       storage,
       guard: (handler) => (req, res, next) => {
-        Promise.resolve(handler(req, res, channel, config)).catch(next);
+        Promise.resolve(handler(req, res, { ...channel, threadContext }, config)).catch(next);
       },
       resolvePrincipal: async (_ch, reqActor) =>
         reqActor.externalUserId === actor.externalUserId ? principal : null,
@@ -129,6 +134,28 @@ describe('channel run retry and conversationUrl', () => {
       .send({ owner: 'worker-1' })
       .expect(200);
     expect(resNoBase.body.run.conversationUrl).toBeUndefined();
+  });
+
+  it.each([
+    ['everyone', 'slack-shortcut-summarize:1', 'slack-shortcut-summarize:retry:run-failed-1'],
+    ['own', 'slack-shortcut-summarize:own:1', 'slack-shortcut-summarize:own:retry:run-failed-1'],
+    ['own', 'slack-shortcut-summarize:1', null],
+    ['off', 'slack-shortcut-summarize:own:1', null],
+    ['off', 'Ev-mention', 'retry:run-failed-1'],
+  ] as const)('with %s, tries %s again as %s', async (threadContext, eventId, retried) => {
+    const run = failedRun();
+    const { app, admit } = setup(
+      { ...run, admission: { ...run.admission, eventId } },
+      undefined,
+      threadContext,
+    );
+    await request(app)
+      .post('/runs/run-failed-1/retry')
+      .send({ actor, revision: 'rev-1', externalChannelId: 'C1' })
+      .expect(retried ? 201 : 409);
+    expect(admit.mock.calls.map(([input]) => input.admission.eventId)).toEqual(
+      retried ? [retried] : [],
+    );
   });
 
   it('re-admits a transiently failed run once per failed runId and rejects non-retryable or foreign requests', async () => {
@@ -262,7 +289,9 @@ describe('channel run prepareResponse context and assistant metadata cue', () =>
     viewedUserId?: string;
     hasAssistantRecord?: boolean;
     lastViewedChannelId?: string;
+    threadContext?: AgentChannelRecord['threadContext'];
   }) {
+    const { threadContext } = options;
     let current = structuredClone(options.run);
     const prepareExecution = jest.fn(async (_tenantId, _fence, _now, context) => {
       if (!current.execution) {
@@ -314,7 +343,7 @@ describe('channel run prepareResponse context and assistant metadata cue', () =>
     const handlers = createChannelRunHandlers({
       storage,
       guard: (handler) => (req, res, next) => {
-        Promise.resolve(handler(req, res, channel, config)).catch(next);
+        Promise.resolve(handler(req, res, { ...channel, threadContext }, config)).catch(next);
       },
       resolvePrincipal: async (_ch, reqActor) =>
         reqActor.externalUserId === actor.externalUserId ? principal : null,
@@ -362,6 +391,31 @@ describe('channel run prepareResponse context and assistant metadata cue', () =>
       .send({ fence, threadContext: 'x'.repeat(20_000) })
       .expect(400);
   });
+
+  it.each([
+    ['everyone', undefined, true],
+    ['own', true, true],
+    ['own', undefined, false],
+    ['off', true, false],
+  ] as const)(
+    'with %s and a gateway that states %s, thread text reaches the run: %s',
+    async (threadContext, ownThreadText, kept) => {
+      const run = failedRun({
+        runId: 'run-ctx-1',
+        state: 'queued',
+        execution: undefined,
+        snapshot: undefined,
+      });
+      const { app } = setupPrepare({ run, threadContext });
+      const { body } = await request(app)
+        .post('/runs/run-ctx-1/response/prepare')
+        .send({ fence, threadContext: 'From the thread', ownThreadText })
+        .expect(200);
+      expect(body.request.input).toBe(
+        kept ? 'From the thread\n\nSummarize Q4 results' : 'Summarize Q4 results',
+      );
+    },
+  );
 
   it('adds only a same-user non-content SlackAssistantContext metadata cue on DM threads', async () => {
     const dmRun = failedRun({

@@ -3071,6 +3071,27 @@ describe('ToolService - Action Capability Gating', () => {
       );
     });
 
+    it.each([
+      ['not in the registry', new Map([['note_mcp_alpha', { name: 'note_mcp_alpha' }]])],
+      ['requested without a registry', undefined],
+    ])('looks up no server for an MCP tool that is %s', async (_label, toolRegistry) => {
+      const capabilities = [AgentCapabilities.tools];
+      mockGetEndpointsConfig.mockResolvedValue(createEndpointsConfig(capabilities));
+
+      const result = await loadToolsForExecution({
+        req: createMockReq(capabilities),
+        res: {},
+        agent: { id: 'agent_123', tools: ['note_mcp_beta'] },
+        toolNames: ['note_mcp_beta'],
+        toolRegistry,
+        actionsEnabled: false,
+      });
+
+      expect(result.loadedTools).toEqual([]);
+      expect([...result.mcpRefused]).toEqual(['note_mcp_beta']);
+      expect(mockLoadToolsUtil).not.toHaveBeenCalled();
+    });
+
     it('does not load code execution tools that were not registered for the agent', async () => {
       const capabilities = [
         AgentCapabilities.tools,
@@ -3767,6 +3788,7 @@ describe('ToolService - Action Capability Gating', () => {
             code_environment_id: 'personal-machine',
           },
           toolNames: [AgentConstants.SKILL_TOOL, 'lookup_mcp_example'],
+          toolRegistry: new Map([['lookup_mcp_example', { name: 'lookup_mcp_example' }]]),
         });
 
         expect(result.configurable.codeExecutionContext).toMatchObject({

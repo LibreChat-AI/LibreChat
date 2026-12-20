@@ -39,6 +39,7 @@ const {
   lacksExpectedMCPTools,
   createMCPSignInConnect,
   splitMCPSignInTools,
+  splitUnselectedMCPTools,
   shouldAwaitOAuthSignIn,
   assertModelBoundContent,
   reportLocatorTraversalFailure,
@@ -1789,7 +1790,8 @@ async function loadToolsForExecution({
   provisionContexts,
 }) {
   const appConfig = req.config;
-  const { toolNames, mcpSignIns } = splitMCPSignInTools(requestedToolNames, toolRegistry);
+  const selection = splitUnselectedMCPTools(requestedToolNames, toolRegistry);
+  const { toolNames, mcpSignIns } = splitMCPSignInTools(selection.toolNames, toolRegistry);
   const allLoadedTools = [];
   const runtimeRequestBody = requestBody ?? req.body;
   const mcpRequestScopedConnections = requestScopedConnections ?? getMCPRequestContext(req, res);
@@ -2192,6 +2194,7 @@ async function loadToolsForExecution({
   return {
     configurable,
     mcpSignIns,
+    mcpRefused: selection.mcpRefused,
     loadedTools: allLoadedTools,
   };
 }

@@ -40,10 +40,12 @@ import type { BaseMessage, ToolMessage } from '@librechat/agents/langchain/messa
 import type { DynamicStructuredTool } from '@librechat/agents/langchain/tools';
 import type { Response as ServerResponse } from 'express';
 import type { TurnConversationRequest } from '~/conversations/save';
+import type { TurnToolApproval } from '~/agents/hitl/unattended';
 import type { LangfuseTraceContext } from '~/langfuse/identity';
 import type { TurnCaller } from '~/agents/scope';
 import type { RunLLMConfig } from '~/types';
 import { resolveConfigHeaders, createSafeUser, getSafeErrorMetadata, writeGuarded } from '~/utils';
+import { buildUnattendedApprovalHooks, canRunUnattended } from '~/agents/hitl/unattended';
 import { contentFilterModelBoundBlockResponse } from '~/middleware/contentFilter';
 import { extractMemoryContent } from '~/protection/adapters/submissions';
 import { assertModelBoundContent } from '~/middleware/modelBoundContent';
@@ -950,6 +952,7 @@ export async function processMemory({
   appConfig,
   isTemporary,
   traceContext,
+  approval = { policy: appConfig?.endpoints?.[EModelEndpoint.agents]?.toolApproval },
 }: {
   res: ServerResponse;
   setMemory: MemoryMethods['setMemory'];
@@ -985,6 +988,8 @@ export async function processMemory({
   appConfig?: AppConfig;
   isTemporary?: boolean;
   traceContext?: LangfuseTraceContext;
+  /** The chat turn's tool-approval rules; defaults to the endpoint policy. */
+  approval?: TurnToolApproval;
 }): Promise<(TAttachment | null)[] | undefined> {
   try {
     signal?.throwIfAborted();
@@ -1008,21 +1013,39 @@ export async function processMemory({
       memories,
     });
 
-    const memoryTool = createMemoryTool({
-      userId,
-      agentId,
-      tokenLimit,
-      setMemory,
-      validKeys,
-      totalTokens,
-      tokenCountsByKey,
-      filters,
-    });
-    const deleteMemoryTool = createDeleteMemoryTool({
-      userId,
-      agentId,
-      validKeys,
-      deleteMemory,
+    /** Nobody can be asked here, so a change that needs approval is left to the chat agent. */
+    const tools = [
+      createMemoryTool({
+        userId,
+        agentId,
+        tokenLimit,
+        setMemory,
+        validKeys,
+        totalTokens,
+        tokenCountsByKey,
+        filters,
+      }),
+      createDeleteMemoryTool({
+        userId,
+        agentId,
+        validKeys,
+        deleteMemory,
+      }),
+    ].filter(({ name }) => canRunUnattended(approval.policy, name));
+    if (tools.length === 0) {
+      logger.debug('[MemoryAgent] Skipped: tool approval covers every memory tool');
+      return [];
+    }
+    const hooks = buildUnattendedApprovalHooks({
+      approval,
+      context: {
+        userId: user?.id ?? String(userId),
+        conversationId,
+        tenantId: tenantId ?? user?.tenantId,
+        appConfig,
+      },
+      agentId: primaryAgent?.id,
+      toolNames: tools.map(({ name }) => name),
     });
 
     const currentMemoryTokens = totalTokens;
@@ -1183,12 +1206,13 @@ ${memory ?? 'No existing memories'}`;
       graphConfig: {
         type: 'standard',
         llmConfig: finalLLMConfig,
-        tools: [memoryTool, deleteMemoryTool],
+        tools,
         instructions: graphInstructions,
         additional_instructions: graphAdditionalInstructions,
         toolEnd: true,
       },
       customHandlers,
+      hooks,
       returnContent: true,
       langfuse: {
         ...buildLangfuseConfig({
@@ -1296,6 +1320,7 @@ export async function createMemoryProcessor({
         inspectionMessages?: BaseMessage[],
         privateTextTokens?: ReadonlySet<string>,
         signal?: AbortSignal,
+        approval?: TurnToolApproval,
       ) => Promise<(TAttachment | null)[] | undefined>,
     ]
 > {
@@ -1336,6 +1361,7 @@ export async function createMemoryProcessor({
       inspectionMessages?: BaseMessage[],
       privateTextTokens?: ReadonlySet<string>,
       signal?: AbortSignal,
+      approval?: TurnToolApproval,
     ): Promise<(TAttachment | null)[] | undefined> {
       try {
         return await processMemory({
@@ -1367,6 +1393,7 @@ export async function createMemoryProcessor({
           appConfig,
           isTemporary,
           traceContext,
+          approval,
         });
       } catch (error) {
         logger.error('Memory Agent failed to process memory', getSafeErrorMetadata(error));

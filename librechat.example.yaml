@@ -1596,6 +1596,9 @@ endpoints:
   #     allow: ["mcp:trusted-server:read_*"]
   #     deny: ["mcp:*:delete_*"] # Deny rules always take precedence
   #     ask: ["mcp:*:*"]
+  #     # Automatic memory has nobody to ask, so it never makes a change these rules or a hook
+  #     # would ask about. To keep it working when every tool asks, allow its tools:
+  #     # allow: ["set_memory", "delete_memory"]
   #     reason: "Review {tool} before it runs."
   #     allowAlways: false # Offer "Always allow" to stop prompting for a tool for the rest of a conversation
   #   # (optional) Persist Agent runs paused for approval or Ask User. MongoDB is the durable default.
@@ -2503,6 +2506,11 @@ endpoints:
 
 # audit:
 #   failClosed: true # Override AUDIT_LOG_FAIL_CLOSED for audited routes. Omit to preserve route defaults.
+#   # Record who approved, rejected, edited or answered a tool call that waited for approval (default: false).
+#   # Entries hold the person, the tool's name and ids, never arguments, results or written text.
+#   # If an entry cannot be written, the decision stands and the failure is logged. With `failClosed: true`
+#   # set here, the decision is refused instead, and the approval stays open.
+#   toolDecisions: true
 
 # ACL writes retry only conflicts on an individual document.
 # permissions:

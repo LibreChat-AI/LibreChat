@@ -215,6 +215,8 @@ export async function fetchThreadMessages(
     botUserId?: string;
     botName?: string;
     requesterUserId?: string;
+    /** Keep only what the requester wrote; without a requester, nothing. */
+    ownOnly?: boolean;
     limit?: number;
     maxMessageChars?: number;
     maxTotalChars?: number;
@@ -236,6 +238,8 @@ export async function fetchThreadMessages(
   }
   const keepMessage = (msg: SlackThreadReply): boolean => {
     if (excluded.has(msg.ts)) return false;
+    if (input.ownOnly && (msg.bot_id || !msg.user || msg.user !== input.requesterUserId))
+      return false;
     if (afterTsUs != null) {
       const msgTsUs = parseSlackTsUs(msg.ts);
       if (msgTsUs != null && msgTsUs <= afterTsUs) return false;

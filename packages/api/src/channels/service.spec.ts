@@ -217,6 +217,30 @@ it('requires disabled state and exact revision to change credential mode', async
     .expect(409);
 });
 
+it('sets whose thread messages an agent reads without ending account links', async () => {
+  const created = await request(app)
+    .post('/ui/agent-test/channels')
+    .send({ type: 'slack', credentialMode: 'per_user', threadContext: 'own' })
+    .expect(201);
+  expect(created.body.threadContext).toBe('own');
+  expect(await db.getAgentChannel(await createChannel())).not.toHaveProperty('threadContext');
+
+  const path = `/ui/agent-test/channels/${created.body.channelId}`;
+  const active = await activation(created.body.channelId).expect(200);
+  await request(app).patch(path).send({ threadContext: 'some' }).expect(400);
+  const changed = await request(app).patch(path).send({ threadContext: 'off' }).expect(200);
+  expect(changed.body).toMatchObject({
+    threadContext: 'off',
+    status: 'active',
+    revision: active.body.revision,
+  });
+  const bundle = await request(app)
+    .get(`/service/slack/${tenantId}/${created.body.channelId}`)
+    .set('Authorization', `Bearer ${serviceToken}`)
+    .expect(200);
+  expect(bundle.body.channel.threadContext).toBe('off');
+});
+
 it('isolates durable thread mappings and denies disabled channels', async () => {
   const id = await createChannel();
   await activation(id).expect(200);

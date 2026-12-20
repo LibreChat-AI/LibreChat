@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { nanoid } from 'nanoid';
 import { getTenantId } from '@librechat/data-schemas';
-import { tenantIdSchema } from 'librechat-data-provider';
+import { tenantIdSchema, CHANNEL_THREAD_CONTEXTS } from 'librechat-data-provider';
 import type {
   AgentChannelMethods,
   AgentChannelRecord,
@@ -23,7 +23,9 @@ const externalChannelId = z
   .string()
   .regex(/^[CDG][A-Z0-9]+$/)
   .max(128);
-const createInput = z.object({ workspaceId: id }).strict();
+const createInput = z
+  .object({ workspaceId: id, threadContext: z.enum(CHANNEL_THREAD_CONTEXTS).optional() })
+  .strict();
 const routeInput = z
   .object({
     externalChannelId: externalChannelId.optional(),
@@ -146,6 +148,7 @@ export function createSlackWorkspaceBindingHandlers(deps: {
         type: 'slack',
         status: 'pending_install',
         credentialMode: 'per_user',
+        threadContext: input.data.threadContext,
         revision: nanoid(),
       });
       res.status(201).json(publicChannel(channel));

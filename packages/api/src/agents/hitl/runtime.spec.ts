@@ -1,6 +1,15 @@
-import { HookRegistry, executeHooks } from '@librechat/agents';
+import { logger } from '@librechat/data-schemas';
+import { AIMessage } from '@langchain/core/messages';
+import { tool } from '@librechat/agents/langchain/tools';
+import { ToolNode, HookRegistry, executeHooks } from '@librechat/agents';
+import {
+  registerToolApprovalHook,
+  clearToolApprovalHooks,
+  DEFAULT_HOOK_TIMEOUT_MS,
+  HOOK_TIMEOUT_GRACE_MS,
+  HOOK_FAILURE_REASON,
+} from './hooks';
 import { buildHITLRunWiring, buildToolApprovalExecutionConfig } from './runtime';
-import { registerToolApprovalHook, clearToolApprovalHooks } from './hooks';
 import { createAttachedCodeEnvironmentPolicyHook } from './byom';
 import { resolveToolApprovalPolicy } from './policy';
 
@@ -212,6 +221,172 @@ describe('buildHITLRunWiring host-hook composition', () => {
     expect(hook).toHaveBeenCalledTimes(1);
     // Baseline policy + host matcher; plugins registered later remain last.
     expect(wiring?.hooks.getMatchers('PreToolUse')).toHaveLength(2);
+  });
+});
+
+describe('buildHITLRunWiring host-hook failures', () => {
+  beforeEach(() => {
+    jest.spyOn(logger, 'error').mockImplementation(() => logger);
+  });
+
+  afterEach(() => {
+    clearToolApprovalHooks();
+    jest.restoreAllMocks();
+  });
+
+  const run = (wiring: ReturnType<typeof buildHITLRunWiring>, toolName = 'write_file') =>
+    wiring?.hooks
+      .getMatchers('PreToolUse')[1]
+      .hooks[0]({ toolName } as never, new AbortController().signal);
+
+  test('an invalid matcher logs and asks instead of abstaining', async () => {
+    registerToolApprovalHook(() => async () => ({ decision: 'allow' }), { matcher: '[' });
+    expect(await run(buildHITLRunWiring({ enabled: true }))).toEqual({
+      decision: 'ask',
+      reason: HOOK_FAILURE_REASON,
+    });
+    expect(logger.error).toHaveBeenCalled();
+  });
+
+  test('a throwing hook asks with a generic reason through executeHooks', async () => {
+    registerToolApprovalHook(() => async () => {
+      throw new Error('classifier secret down');
+    });
+    const wiring = buildHITLRunWiring({ enabled: true, mode: 'bypass' })!;
+    const result = await executeHooks({
+      registry: wiring.hooks,
+      input: {
+        hook_event_name: 'PreToolUse',
+        toolName: 'write_file',
+        toolInput: {},
+        toolCallId: 'call-1',
+      } as never,
+    });
+    expect(result.decision).toBe('ask');
+    expect(result.reason).toBe(HOOK_FAILURE_REASON);
+    expect(result.hasHookFailures).toBeUndefined();
+    expect(JSON.stringify((logger.error as jest.Mock).mock.calls)).not.toContain(
+      'classifier secret down',
+    );
+  });
+
+  test('a hook past its timeoutMs aborts, asks, and suppresses late rejections', async () => {
+    let seenSignal: AbortSignal | undefined;
+    let rejectLate: ((err: Error) => void) | undefined;
+    const hook = (_input: unknown, signal: AbortSignal) => {
+      seenSignal = signal;
+      return new Promise<never>((_resolve, reject) => {
+        rejectLate = reject;
+      });
+    };
+    const wiring = buildHITLRunWiring(
+      { enabled: true, mode: 'bypass' },
+      {},
+      [],
+      [{ hook, timeoutMs: 100 }],
+    )!;
+    const result = await executeHooks({
+      registry: wiring.hooks,
+      input: {
+        hook_event_name: 'PreToolUse',
+        toolName: 'write_file',
+        toolInput: {},
+        toolCallId: 'call-2',
+      } as never,
+    });
+    expect(result.decision).toBe('ask');
+    expect(result.reason).toBe(HOOK_FAILURE_REASON);
+    expect(seenSignal?.aborted).toBe(true);
+    rejectLate?.(new Error('late secret payload'));
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(JSON.stringify((logger.error as jest.Mock).mock.calls)).not.toContain(
+      'late secret payload',
+    );
+  });
+
+  test('a hook returning a non-object or invalid decision payload fails closed to ask', async () => {
+    const wiring = buildHITLRunWiring(
+      { enabled: true },
+      {},
+      [],
+      [
+        { hook: (() => undefined) as never },
+        { hook: (async () => ({ decision: 'approve' })) as never },
+      ],
+    )!;
+    expect(await run(wiring)).toEqual({
+      decision: 'ask',
+      reason: HOOK_FAILURE_REASON,
+    });
+    expect(
+      await wiring.hooks
+        .getMatchers('PreToolUse')[2]
+        .hooks[0]({ toolName: 'write_file' } as never, new AbortController().signal),
+    ).toEqual({
+      decision: 'ask',
+      reason: HOOK_FAILURE_REASON,
+    });
+  });
+
+  test('sets SDK matcher timeout above the hook ceiling so custom and default timeouts never race', () => {
+    const wiring = buildHITLRunWiring(
+      { enabled: true },
+      {},
+      [],
+      [{ hook: async () => ({}) }, { hook: async () => ({}), timeoutMs: 60_000 }],
+    )!;
+    const matchers = wiring.hooks.getMatchers('PreToolUse');
+    expect(matchers[1].timeout).toBe(DEFAULT_HOOK_TIMEOUT_MS + HOOK_TIMEOUT_GRACE_MS);
+    expect(matchers[2].timeout).toBe(60_000 + HOOK_TIMEOUT_GRACE_MS);
+  });
+
+  test.each([150.5, 1, 0, -1, NaN, Infinity, 2 ** 31, 2 ** 32, 1e12])(
+    'a hook registered in code with timeoutMs %s still guards a running tool',
+    async (timeoutMs) => {
+      const execute = jest.fn(async () => 'written');
+      registerToolApprovalHook(
+        () => async () => {
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          return { decision: 'deny', reason: 'blocked by policy' };
+        },
+        { timeoutMs },
+      );
+      const wiring = buildHITLRunWiring({ enabled: true, allow: ['write_file'] })!;
+      const node = new ToolNode({
+        tools: [
+          tool(execute, {
+            name: 'write_file',
+            description: 'Writes files',
+            schema: { type: 'object', properties: {} },
+          }),
+        ],
+        hookRegistry: wiring.hooks,
+        humanInTheLoop: wiring.humanInTheLoop,
+      });
+      const call = { id: 'call-1', name: 'write_file', args: {} };
+
+      const result = await node.invoke({
+        messages: [new AIMessage({ content: '', tool_calls: [call] })],
+      });
+
+      expect(execute).not.toHaveBeenCalled();
+      expect(JSON.stringify(result)).toContain('blocked by policy');
+    },
+  );
+
+  test('a factory that throws asks for the tools it guards and ignores non-matching tools', async () => {
+    registerToolApprovalHook(
+      () => {
+        throw new Error('init failed');
+      },
+      { matcher: '^write_' },
+    );
+    const wiring = buildHITLRunWiring({ enabled: true });
+    expect(await run(wiring, 'write_file')).toEqual({
+      decision: 'ask',
+      reason: HOOK_FAILURE_REASON,
+    });
+    expect(await run(wiring, 'read_file')).toEqual({});
   });
 });
 

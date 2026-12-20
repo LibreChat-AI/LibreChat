@@ -273,7 +273,7 @@ export function createResponseResumeValidation(deps: ResponseResumeValidationDep
       decision,
       resolution: mapped.resolution,
     });
-    return provenance ? { ok: true, provenance } : { ok: false };
+    return provenance ? { ok: true, provenance, toolDecisions: decision.decisions } : { ok: false };
   };
   return { validateDecision, validateResume };
 }
@@ -292,7 +292,15 @@ export interface ResponseResumeAdmissionDependencies {
   validate: (
     record: StoredResponseRecord,
     job: GenerationJob,
-  ) => Promise<{ ok: true; provenance: ResumeProvenance } | { ok: false }>;
+  ) => Promise<
+    | {
+        ok: true;
+        provenance: ResumeProvenance;
+        /** The decisions this resume runs, for the job's approval records and the audit log. */
+        toolDecisions?: readonly Agents.ToolApprovalResolution[];
+      }
+    | { ok: false }
+  >;
   now?: () => number;
 }
 
@@ -367,6 +375,7 @@ export function createResponseResumeAdmission(deps: ResponseResumeAdmissionDepen
           intent.actionId,
           {
             ...validation.provenance,
+            toolDecisions: validation.toolDecisions,
             providerExecutionId: intent.providerExecutionId,
             providerDrained: true,
           },
