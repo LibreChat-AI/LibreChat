@@ -192,7 +192,9 @@ export const createArtifact = (
     if (source || !files) {
       return formatFailure({
         code: 'invalid_request',
-        message: 'Pass either files or copy_of, not both.',
+        message: source
+          ? 'Pass either files or copy_of, not both.'
+          : 'Pass files, or copy_of to copy an artifact.',
       });
     }
     const refusal =
