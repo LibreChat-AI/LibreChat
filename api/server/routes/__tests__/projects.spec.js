@@ -33,6 +33,8 @@ const mockConfigMiddleware = jest.fn((req, _res, next) => {
   next();
 });
 
+const mockCheckBan = jest.fn((_req, _res, next) => next());
+
 const mockGetRoleByName = jest.fn(async () => ({ name: 'USER', permissions: {} }));
 
 jest.mock('@librechat/api', () => ({
@@ -50,12 +52,17 @@ jest.mock('~/models', () => ({
   assignConversationToProject: jest.fn(),
   addChatProjectFile: jest.fn(),
   removeChatProjectFile: jest.fn(),
+  releaseLostChats: jest.fn(),
+  listSharedChatProjects: jest.fn(),
+  countChatProjectShares: jest.fn(),
+  getUserNames: jest.fn(),
   getProjectFiles: jest.fn(),
   getAvailableProjectFiles: jest.fn(),
 }));
 jest.mock('~/server/middleware/roles/capabilities', () => ({ hasCapability: jest.fn() }));
 jest.mock('~/server/services/Files/strategies', () => ({ getStrategyFunctions: jest.fn() }));
 jest.mock('~/server/middleware', () => ({
+  checkBan: mockCheckBan,
   requireJwtAuth: mockRequireJwtAuth,
   configMiddleware: mockConfigMiddleware,
 }));
@@ -67,7 +74,7 @@ app.use(express.json());
 app.use('/api/projects', projectsRouter);
 
 const routeCases = [
-  { name: 'list projects', method: 'get', path: '/api/projects', resolvesConfig: false },
+  { name: 'list projects', method: 'get', path: '/api/projects', resolvesConfig: true },
   { name: 'create projects', method: 'post', path: '/api/projects', resolvesConfig: true },
   {
     name: 'assign conversations',
@@ -184,6 +191,18 @@ describe('Projects route permissions', () => {
     expect(response.status).toBe(403);
     expect(mockHandler).not.toHaveBeenCalled();
     expect(mockGetRoleByName).toHaveBeenCalledWith('USER');
+  });
+
+  it.each(routeCases)('$name refuses a banned account first', async ({ method, path }) => {
+    mockCheckBan.mockImplementationOnce((_req, res) => res.status(403).json({ message: 'banned' }));
+
+    const response = await request(app)[method](path);
+
+    expect(response.status).toBe(403);
+    expect(response.body).toEqual({ message: 'banned' });
+    expect(mockCheckBan.mock.lastCall[0].user.id).toBe('project-user');
+    expect(mockGetRoleByName).not.toHaveBeenCalled();
+    expect(mockHandler).not.toHaveBeenCalled();
   });
 
   it.each(routeCases)('$name without PROJECTS.CREATE', async ({ method, path, name }) => {

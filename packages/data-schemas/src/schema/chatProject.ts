@@ -25,6 +25,12 @@ const chatProjectSchema: Schema<IChatProjectDocument> = new Schema<IChatProjectD
       default: '',
       maxlength: MAX_CHAT_PROJECT_INSTRUCTIONS_LENGTH_CEILING,
     },
+    instructionsBy: {
+      type: String,
+    },
+    instructionsAt: {
+      type: Date,
+    },
     contextRevision: {
       type: Number,
       default: 0,

@@ -13,6 +13,7 @@ const mockProjects = [
   { _id: 'p2', name: 'Guardrails' },
 ];
 const mockListed = { current: mockProjects };
+const mockShared: { current: { _id: string; name: string; owner: string }[] } = { current: [] };
 
 jest.mock('~/data-provider', () => {
   const { useInfiniteQuery } = jest.requireActual('@tanstack/react-query');
@@ -23,7 +24,9 @@ jest.mock('~/data-provider', () => {
       .useUpdateProjectMutation,
     useActiveJobs: () => ({ data: undefined }),
     useProjectsInfiniteQuery: () => ({
-      data: { pages: [{ projects: mockListed.current, nextCursor: null }] },
+      data: {
+        pages: [{ projects: mockListed.current, shared: mockShared.current, nextCursor: null }],
+      },
       isLoading: false,
     }),
     /** The real observer, so the spec sees what a disabled query actually reports. */
@@ -303,6 +306,55 @@ describe('sidebar project editing', () => {
     await waitFor(() =>
       expect(screen.getAllByRole('button', { name: 'com_ui_more_options' })[0]).toHaveFocus(),
     );
+  });
+});
+
+describe('projects others share', () => {
+  const rows = () =>
+    screen
+      .getAllByRole('button')
+      .filter((button) => button.hasAttribute('aria-expanded') && button.closest('li') != null)
+      .flatMap((button) => button.getAttribute('aria-label') ?? [])
+      .filter((name) => name !== 'com_ui_more_options');
+  const open = (row: number) =>
+    fireEvent.click(screen.getAllByRole('button', { name: 'com_ui_more_options' })[row]);
+
+  afterEach(() => {
+    mockListed.current = mockProjects;
+    mockShared.current = [];
+  });
+
+  it('get rows of their own after the own ones, however many of those there are', () => {
+    mockListed.current = Array.from({ length: 9 }, (_, index) => ({
+      _id: `own-${index}`,
+      name: `Own ${index}`,
+    }));
+    mockShared.current = Array.from({ length: 6 }, (_, index) => ({
+      _id: `team-${index}`,
+      name: `Team ${index}`,
+      owner: 'Olga',
+    }));
+    renderSection();
+    expect(rows()).toEqual(
+      ['Own', 'Team'].flatMap((name) => [0, 1, 2, 3, 4].map((index) => `${name} ${index}`)),
+    );
+  });
+
+  it('say that they are shared, and offer nothing that is the owner’s to do', () => {
+    mockListed.current = mockProjects.slice(0, 1);
+    mockShared.current = [
+      { _id: 'team', name: 'Team plan', owner: 'Olga' },
+      { _id: 'nameless', name: 'Nameless', owner: '' },
+    ];
+    renderSection();
+    const row = (name: string) => screen.getByRole('button', { name });
+    expect(row('Home')).not.toHaveAccessibleDescription();
+    expect(row('Team plan')).toHaveAccessibleDescription('com_ui_project_shared_by');
+    expect(row('Nameless')).toHaveAccessibleDescription('com_ui_project_shared_with_you');
+
+    open(1);
+    expect(screen.getAllByRole('menuitem').length).toBeGreaterThan(0);
+    expect(screen.queryByRole('menuitem', { name: 'com_ui_delete' })).not.toBeInTheDocument();
   });
 });
 

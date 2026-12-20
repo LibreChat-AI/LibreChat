@@ -22,6 +22,15 @@ import type { MessagesEditing } from './MessagesViewContext';
 import type { TranslationKeys } from '~/hooks';
 import type { Artifact } from '~/common';
 import {
+  useShareContext,
+  useMessageContext,
+  useFileMapContext,
+  useMessagesOperations,
+  useMessagesConversation,
+  useOptionalMessagesOperations,
+  useOptionalMessagesConversation,
+} from '~/Providers';
+import {
   getAppErrorSlots,
   getAppContentParts,
   getAppMarkdownSlots,
@@ -39,14 +48,6 @@ import {
   ExhibitSlotContext,
   ReaderPanelContext,
 } from '~/components/Exhibit/state';
-import {
-  useShareContext,
-  useMessageContext,
-  useFileMapContext,
-  useMessagesOperations,
-  useMessagesConversation,
-  useOptionalMessagesOperations,
-} from '~/Providers';
 import {
   useAppErrorEnvironment,
   useAppAgentBuilderAccess,
@@ -208,10 +209,12 @@ function useAppToolCallChrome(): ToolCallChrome {
   );
 }
 
-/** Fetches a file the signed-in user owns that a reply links to, as a URL the browser can save. */
+/** Fetches a file that a reply links to, the signed-in user's own or one of the chat's project, as a
+ *  URL the browser can save. */
 function useAppFileDownload(fileId: string): () => Promise<string | undefined> {
   const user = useRecoilValue(store.user);
-  const { refetch } = useFileDownload(user?.id ?? '', fileId, { direct: false });
+  const projectId = useOptionalMessagesConversation().conversation?.chatProjectId;
+  const { refetch } = useFileDownload(user?.id ?? '', fileId, { direct: false, projectId });
   return useCallback(async () => (await refetch()).data, [refetch]);
 }
 

@@ -60,6 +60,14 @@ import type {
   DiscordGuildSummary,
 } from './types/discord';
 import type {
+  TIntegrationList,
+  IntegrationAccount,
+  IntegrationFeature,
+  IntegrationProvider,
+  TIntegrationDisconnect,
+  TIntegrationConnectStart,
+} from './types/integrations';
+import type {
   TInsightsParams,
   TInsightsResponse,
   TInsightsAccessResponse,
@@ -1712,6 +1720,13 @@ export function getProjectFiles(projectId: string): Promise<t.TChatProjectFile[]
   return request.get(endpoints.projectFiles(projectId));
 }
 
+/** A project's file, whoever added it, for anybody who can open the project. */
+export function getProjectFile(projectId: string, fileId: string): Promise<AxiosResponse> {
+  return request.getResponse(`${endpoints.projectFile(projectId, fileId)}?download=true`, {
+    responseType: 'blob',
+  });
+}
+
 export function getAvailableProjectFiles(
   projectId: string,
   params: q.ProjectAvailableFilesParams = {},
@@ -2015,6 +2030,28 @@ export function connectPullRequestAccount(): Promise<t.TPullRequestConnectStart>
 
 export function disconnectPullRequestAccount(): Promise<void> {
   return request.delete(endpoints.pullRequestDisconnect());
+}
+
+export function getIntegrations(): Promise<TIntegrationList> {
+  return request.get(endpoints.integrations());
+}
+
+export function connectIntegration(
+  provider: IntegrationProvider,
+  params: { features: readonly IntegrationFeature[]; account?: string; privateRepos?: boolean },
+): Promise<TIntegrationConnectStart> {
+  return request.get(endpoints.integrationConnect(provider, params));
+}
+
+export function setIntegrationDefault(
+  id: string,
+  feature: IntegrationFeature,
+): Promise<IntegrationAccount> {
+  return request.put(endpoints.integrationDefault(id), { feature });
+}
+
+export function disconnectIntegration(id: string): Promise<TIntegrationDisconnect> {
+  return request.delete(endpoints.integrationAccount(id));
 }
 
 export function getPrompt(id: string): Promise<{ prompt: t.TPrompt }> {

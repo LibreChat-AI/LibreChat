@@ -17,9 +17,9 @@ import {
 } from '@librechat/client';
 import type { ValidSource, ImageResult } from 'librechat-data-provider';
 import { FaviconImage, getCleanDomain } from '~/components/Web/SourceHovercard';
+import { useOptionalMessagesConversation, useSearchContext } from '~/Providers';
 import SourcesErrorBoundary from './SourcesErrorBoundary';
 import { useFileDownload } from '~/data-provider';
-import { useSearchContext } from '~/Providers';
 import { cn, triggerDownload } from '~/utils';
 import { useLocalize } from '~/hooks';
 import store from '~/store';
@@ -214,8 +214,10 @@ const FileItem = React.memo(function FileItem({
   const user = useRecoilValue(store.user);
   const { showToast } = useToastContext();
 
+  const projectId = useOptionalMessagesConversation().conversation?.chatProjectId;
   const { refetch: downloadFile } = useFileDownload(user?.id ?? '', file.file_id, {
     source: file.source,
+    projectId,
   });
 
   // Extract error message logic to avoid duplication

@@ -3,6 +3,13 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import type { TChatProjectFile } from 'librechat-data-provider';
 import ProjectFileDialog from '../ProjectFileDialog';
 
+jest.mock('~/components/Chat/Messages/Content/FilePreviewDialog', () => ({
+  ...jest.requireActual('~/components/Chat/Messages/Content/FilePreviewDialog'),
+  __esModule: true,
+  default: (props: { open: boolean; fileId?: string; projectId?: string | null }) =>
+    props.open ? <div data-testid="preview">{`${props.projectId}/${props.fileId}`}</div> : null,
+}));
+
 const sampleFile: TChatProjectFile = {
   file_id: 'file-1',
   filename: 'Launch brief.pdf',
@@ -19,6 +26,7 @@ describe('ProjectFileDialog', () => {
 
     render(
       <ProjectFileDialog
+        projectId="project-1"
         open={true}
         onOpenChange={onOpenChange}
         file={sampleFile}
@@ -45,12 +53,31 @@ describe('ProjectFileDialog', () => {
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 
+  it('opens a file through the project, and offers a viewer no removal', () => {
+    render(
+      <ProjectFileDialog
+        projectId="project-1"
+        open={true}
+        onOpenChange={jest.fn()}
+        file={{ ...sampleFile, addedBy: 'Edgar' }}
+        isRemoving={false}
+      />,
+    );
+
+    const dialog = screen.getByRole('dialog', { name: 'Launch brief.pdf' });
+    expect(dialog).toHaveTextContent('Edgar');
+    expect(within(dialog).queryByRole('button', { name: 'Remove' })).not.toBeInTheDocument();
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Open file' }));
+    expect(screen.getByTestId('preview')).toHaveTextContent('project-1/file-1');
+  });
+
   it('omits absent size and added date and stays open when removal fails', async () => {
     const onOpenChange = jest.fn();
     const onRemove = jest.fn().mockResolvedValue(false);
 
     render(
       <ProjectFileDialog
+        projectId="project-1"
         open={true}
         onOpenChange={onOpenChange}
         file={{ file_id: 'file-2', availability: 'unavailable' }}
@@ -82,6 +109,7 @@ describe('ProjectFileDialog', () => {
           <button ref={rowRef} data-testid="row" />
           <button ref={addRef} data-testid="add" />
           <ProjectFileDialog
+            projectId="project-1"
             open={open}
             onOpenChange={setOpen}
             file={sampleFile}

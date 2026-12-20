@@ -68,6 +68,16 @@ function renderDialog(initialPath = '/workspace/projects/proj-1') {
 }
 
 describe('ProjectDeleteDialog', () => {
+  it('says what it means for the people it is shared with, as a sentence of its own', async () => {
+    jest.spyOn(axios, 'get').mockResolvedValue({
+      data: { principals: [{ id: 'me' }, { id: 'olga' }], public: false },
+    });
+    renderDialog();
+    const sentence = await screen.findByText(/The people it is shared with lose the project/);
+    expect(sentence).not.toHaveTextContent('Its 2 chats stay');
+    expect(screen.getByRole('alertdialog')).toHaveTextContent('Its 2 chats stay');
+  });
+
   beforeEach(() => {
     jest.clearAllMocks();
   });

@@ -23,6 +23,7 @@ export interface IntegrationAccountRecord
   credential: IntegrationCredentialRef;
   checkedAt?: Date;
   slot?: number;
+  disconnecting?: boolean;
   createdAt?: Date;
   updatedAt?: Date;
 }
@@ -52,6 +53,7 @@ export function createIntegrationAccountModel(
       id: { type: String, required: true },
       tenantId: String,
       user: { type: String, required: true },
+      disconnecting: Boolean,
       provider: { type: String, enum: integrationProviders, required: true },
       host: { type: String, required: true },
       account: {

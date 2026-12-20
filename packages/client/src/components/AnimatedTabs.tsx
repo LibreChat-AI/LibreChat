@@ -26,7 +26,7 @@ export interface AnimatedTabsProps {
   onSelectedIdChange?: (id: string) => void;
   tone?: 'default' | 'muted';
   /** `page` draws a full page's underline tabs: spaced labels in body weight, quiet until
-   *  hovered or chosen. */
+   *  hovered or chosen. A row wider than the page scrolls instead of widening it. */
   variant?: 'default' | 'page';
   /** One panel every tab shows, such as a list the tabs filter, in place of each tab's own
    *  `content`. It stays mounted across tab changes, so it does not slide. */
@@ -233,7 +233,7 @@ function AnimatedTabList({
       aria-label="Tabs"
       className={cn(
         'animated-tab-list flex',
-        variant === 'page' ? 'shrink-0 gap-6' : 'py-1',
+        variant === 'page' ? 'hide-scrollbar max-w-full shrink-0 gap-6 overflow-x-auto' : 'py-1',
         tabListClassName,
       )}
       {...tabListProps}
