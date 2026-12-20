@@ -15,7 +15,7 @@ const {
 
 /** Only sign-in and the deployment config are replaced; every check and every write is real. */
 jest.mock('~/server/middleware/requireJwtAuth', () => (req, _res, next) => {
-  req.user = { id: req.headers['x-user'], role: 'USER' };
+  req.user = { id: req.headers['x-user'], role: 'USER', tenantId: req.headers['x-tenant'] };
   next();
 });
 jest.mock('~/server/middleware/checkBan', () => (_req, _res, next) => next());
@@ -160,6 +160,49 @@ describe('sharing a chat project', () => {
       expect((await read(owner, id)).status).toBe(404);
       expect((await change(owner, { updated: [to(viewer)] }, id)).status).toBe(404);
     }
+  });
+
+  it('refuses the owner from another tenant like a stranger', async () => {
+    const project = { name: 'Elsewhere', user: owner, tenantId: 'tenant-a' };
+    const id = (await mongoose.models.ChatProject.create(project))._id.toString();
+    const from = (tenant) => [
+      read(owner, id).set('x-tenant', tenant),
+      change(owner, { updated: [to(viewer)] }, id).set('x-tenant', tenant),
+      change(owner, { removed: [{ type: USER, id: viewer }] }, id).set('x-tenant', tenant),
+    ];
+    for (const answer of from('tenant-b')) {
+      expect((await answer).status).toBe(404);
+    }
+    expect(await mongoose.models.AclEntry.countDocuments({ resourceId: id })).toBe(0);
+    expect((await read(owner, id)).status).toBe(404);
+    expect((await from('tenant-a')[0]).status).toBe(200);
+  });
+
+  it.each([
+    ['may no longer share', { [Permissions.SHARE]: false, [Permissions.SHARE_GROUPS]: false }, 200],
+    ['may no longer use projects', { [Permissions.USE]: false }, 403],
+  ])('lets an owner whose role %s take access back, not give it', async (_label, off, reading) => {
+    await change(owner, {
+      updated: [to(viewer), to(editor, PROJECT_EDITOR)],
+      public: true,
+      publicAccessRoleId: PROJECT_VIEWER,
+    });
+    await chat(viewer, 'of-viewer');
+    await allow({ ...off, [Permissions.SHARE_PUBLIC]: false });
+    const remove = { removed: [{ type: USER, id: viewer }] };
+    const count = () => mongoose.models.AclEntry.countDocuments({});
+    const everyone = { public: true, publicAccessRoleId: PROJECT_VIEWER };
+
+    expect((await change(owner, { updated: [to(manager)] })).status).toBe(403);
+    expect((await change(owner, { updated: [to(manager)], ...remove })).status).toBe(403);
+    expect((await change(owner, { ...everyone, ...remove })).status).toBe(403);
+    expect(await count()).toBe(3);
+
+    expect((await change(viewer, remove)).status).toBe(403);
+    expect((await change(owner, { ...remove, public: false })).status).toBe(200);
+    expect(await count()).toBe(1);
+    await eventually([]);
+    expect((await read(owner)).status).toBe(reading);
   });
 
   it('asks the role for each kind of sharing', async () => {

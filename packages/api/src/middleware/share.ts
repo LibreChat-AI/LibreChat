@@ -143,6 +143,12 @@ const publicByCapability: ReadonlySet<ResourceType> = new Set([ResourceType.EVEN
  */
 const sharedByAcl: ReadonlySet<ResourceType> = new Set([ResourceType.EVENT_CONNECTION]);
 
+/** Resource types whose grants can be revoked whatever the role may still share. */
+const revocableWithoutRole: ReadonlySet<ResourceType> = new Set([
+  ResourceType.LISTING,
+  ResourceType.PROJECT,
+]);
+
 /**
  * Whether a role may make this update on a resource type with sharing scopes: each granted
  * principal needs its own scope (people for users, groups for groups and roles), public grants
@@ -178,8 +184,8 @@ function formatError(error: unknown): string {
  * read as truthy, the way the permissions controller reads it, so a string cannot slip a PUBLIC
  * grant past this check.
  */
-function grantsAccess(req: ShareRequest): boolean {
-  const { public: isPublic, updated } = req.body ?? {};
+export function grantsAccess(body?: { public?: unknown; updated?: unknown } | null): boolean {
+  const { public: isPublic, updated } = body ?? {};
   return Boolean(isPublic) || (Array.isArray(updated) && updated.length > 0);
 }
 
@@ -227,7 +233,7 @@ export function createSharePolicyMiddleware({
     if (touchesOwner(updates, true) || touchesOwner(removals, false)) {
       return badRequest(res, 'The listing owner permissions cannot be changed');
     }
-    if (!grantsAccess(req)) {
+    if (!grantsAccess(req.body)) {
       return false;
     }
     const publicRoles = [
@@ -282,7 +288,7 @@ export function createSharePolicyMiddleware({
       });
       return null;
     }
-    if (listing.state !== 'published' && grantsAccess(req)) {
+    if (listing.state !== 'published' && grantsAccess(req.body)) {
       res.status(409).json({
         error: 'Conflict',
         code: ListingErrorCodes.NOT_PUBLISHED,
@@ -436,8 +442,11 @@ export function createSharePolicyMiddleware({
         return next();
       }
 
-      /** Revoking a listing's grants needs no role permission: the route already required SHARE on it. */
-      if (context.resourceType === ResourceType.LISTING && !grantsAccess(req)) {
+      /**
+       * Revoking these grants needs no role permission: the route already required SHARE on the
+       * resource, and whoever shared it can take that back after the role lost the right to share.
+       */
+      if (revocableWithoutRole.has(context.resourceType) && !grantsAccess(req.body)) {
         return next();
       }
 
