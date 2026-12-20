@@ -83,7 +83,7 @@ const draw = () =>
     </MemoryRouter>,
   );
 
-const row = () => screen.getByRole('button', { name: /Garden plan/ });
+const row = () => screen.getByRole('button', { name: /Garden plan.*Version 2/ });
 
 beforeEach(() => {
   jest.clearAllMocks();
@@ -138,7 +138,7 @@ it('gets a new address when the old one ends, and sends nothing back', async () 
   await act(async () => {
     expect(await mockFrame?.onRenew()).toContain('token-2');
   });
-  expect(screen.getByTestId('frame')).toHaveTextContent('token-2');
+  await waitFor(() => expect(screen.getByTestId('frame')).toHaveTextContent('token-2'));
   mockFrame?.onFindings({ status: 'ok', errors: [], failedRequests: [], violations: [] }, 'one');
   expect(report).not.toHaveBeenCalled();
 });

@@ -350,7 +350,9 @@ describe('an artifact that was shared with the chat', () => {
   ])('opens at its version, and has nothing to unfold: %s', (name, line) => {
     draw([included(name, 2)]);
     expect(screen.getByText(line)).toBeInTheDocument();
-    expect(screen.getAllByRole('button')).toEqual(links());
+    /** A row without anything to unfold is a button that does nothing. */
+    const buttons = screen.getAllByRole('button').filter((one) => !one.hasAttribute('disabled'));
+    expect(buttons).toEqual(links());
     fireEvent.click(links()[0]);
     expect(panel.open).toHaveBeenCalledWith({ ...artifact, version: 2 });
     expect(panel.offer).not.toHaveBeenCalled();
