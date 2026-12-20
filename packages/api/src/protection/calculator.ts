@@ -212,6 +212,8 @@ export type ToolBatchLoader = (
   configurable?: Record<string, unknown>;
   /** The batch's MCP sign-in tools, which the host runs itself instead of loading. */
   mcpSignIns?: ReadonlyMap<string, MCPSignInRunner>;
+  /** The batch's MCP tools that the executing agent was not given. */
+  mcpRefused?: ReadonlySet<string>;
 }>;
 
 type Blocked = (call: ToolCallRequest, req: ServerRequest | undefined, content?: string) => boolean;
