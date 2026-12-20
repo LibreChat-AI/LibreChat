@@ -18,6 +18,7 @@ import {
 } from '@librechat/client';
 import type { EventSetupAccess, EventSource, EventSourceSecret } from 'librechat-data-provider';
 import type { RefObject } from 'react';
+import SharedLinkCopyButton from '~/components/Conversations/ConvoOptions/SharedLinkCopyButton';
 import { useEventSources, useEventSourceMutations } from '~/data-provider/Events';
 import { setupErrorLabel } from '~/components/Events/errors';
 import { useCopyToClipboard, useLocalize } from '~/hooks';
@@ -248,6 +249,7 @@ function Field({
   focusOnCreate?: boolean;
 }) {
   const id = useId();
+  const localize = useLocalize();
   const input = useRef<HTMLInputElement>(null);
   // Creation replaces the form inside the same open dialog, so Radix does not autofocus again.
   useEffect(() => {
@@ -258,16 +260,13 @@ function Field({
       <Label htmlFor={id} className="text-sm font-medium">
         {label}
       </Label>
-      <div className="flex items-center gap-2">
-        <Input
-          id={id}
-          ref={input}
-          readOnly
-          value={value}
-          onFocus={(event) => event.target.select()}
-        />
-        <Copy value={value} label={label} />
-      </div>
+      <SharedLinkCopyButton
+        id={id}
+        inputRef={input}
+        sharedLink={value}
+        copyLabel={label}
+        copiedMessage={localize('com_ui_copied')}
+      />
     </div>
   );
 }
