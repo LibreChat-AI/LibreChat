@@ -183,6 +183,11 @@ const ConvoLink: React.FC<ConvoLinkProps> = ({
       : 'from-surface-primary-alt group-hover:from-surface-hover';
   }
 
+  let spacingClass = tile ? 'gap-3 px-3' : 'gap-2 px-2';
+  if (reserveStatusGutter) {
+    spacingClass = tile ? 'gap-3 ps-3.5 pe-3' : 'gap-2 ps-3.5 pe-2';
+  }
+
   return (
     <TooltipAnchor
       description={displayTitle}
@@ -200,8 +205,7 @@ const ConvoLink: React.FC<ConvoLinkProps> = ({
           className={cn(
             'focus-visible:ring-text-primary relative flex w-full min-w-0 grow cursor-pointer self-stretch overflow-hidden text-start outline-hidden focus-visible:ring-2 focus-visible:ring-inset',
             'items-center rounded-lg',
-            tile ? 'gap-3 px-3' : 'gap-2 px-2',
-            reserveStatusGutter && (tile ? 'ps-5 pe-3' : 'ps-5 pe-2'),
+            spacingClass,
             !tile && (isActiveConvo || isPopoverActive) ? 'bg-surface-nav-selected' : '',
           )}
           aria-current={isActiveConvo ? 'page' : undefined}

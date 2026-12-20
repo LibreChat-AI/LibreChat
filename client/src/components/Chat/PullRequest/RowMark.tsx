@@ -4,6 +4,7 @@ import type { RefObject } from 'react';
 import type React from 'react';
 import { useRowPullRequestQuery } from '~/data-provider/PullRequest';
 import { useWorkspace } from '~/components/Workspace/presentation';
+import useDocumentDirection from '~/hooks/useDocumentDirection';
 import { TONE_DOT_CLASS, presentPullRequest } from './status';
 import { summarizePullRequest } from './summary';
 import useRowHover from './useRowHover';
@@ -44,8 +45,15 @@ function PullRequestRowMark({
 }) {
   const localize = useLocalize();
   const workspace = useWorkspace();
+  const rtl = useDocumentDirection() === 'rtl';
+  let placement: Ariakit.HovercardStoreProps['placement'] = rtl ? 'left-start' : 'right-start';
+  let flip = rtl ? 'right-start bottom-start top-start' : 'left-start bottom-end top-end';
+  if (workspace) {
+    placement = rtl ? 'right-start' : 'left-start';
+    flip = rtl ? 'bottom-start top-start left-start' : 'bottom-end top-end right-start';
+  }
   const store = Ariakit.useHovercardStore({
-    placement: 'right-start',
+    placement,
     showTimeout: 100,
     hideTimeout: 150,
   });
@@ -119,7 +127,10 @@ function PullRequestRowMark({
         refreshFailed={isError}
         onRetry={() => void refetch()}
         finalFocus={finalFocus}
-        getAnchorRect={() => markRef.current?.getBoundingClientRect() ?? null}
+        flip={flip}
+        getAnchorRect={
+          workspace ? () => markRef.current?.getBoundingClientRect() ?? null : undefined
+        }
       />
     </Ariakit.HovercardProvider>
   );

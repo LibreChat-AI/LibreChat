@@ -526,17 +526,17 @@ function Conversation({
           )}
           {!showIcon && isGenerating && (
             <Spinner
-              size={16}
+              size={12}
               strokeWidth={3.3}
               bgOpacity={0.14}
-              className="pointer-events-none absolute inset-s-0.5 top-1/2 size-4 -translate-y-1/2"
+              className="pointer-events-none absolute inset-s-0.5 top-1/2 size-3 -translate-y-1/2"
             />
           )}
           {!showIcon && isUnseen && !isGenerating && (
             /* `ConvoLink`'s aria-label carries the text equivalent of the dot. */
             <span
               aria-hidden="true"
-              className="bg-status-info pointer-events-none absolute inset-s-1.5 top-1/2 size-2 -translate-y-1/2 rounded-full"
+              className="bg-status-info pointer-events-none absolute inset-s-1 top-1/2 size-2 -translate-y-1/2 rounded-full"
             />
           )}
         </ConvoLink>

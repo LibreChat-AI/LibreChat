@@ -4,6 +4,7 @@ import userEvent from '@testing-library/user-event';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { render, screen, waitFor, fireEvent, act } from '@testing-library/react';
 import type { TConversationPullRequest } from 'librechat-data-provider';
+import { WorkspaceContext } from '~/components/Workspace/presentation';
 import PullRequestRowMark from '../RowMark';
 
 const mockGetMany = jest.fn();
@@ -68,6 +69,7 @@ const movePointerOver = (element: HTMLElement) => {
 const renderMark = (
   props: Partial<React.ComponentProps<typeof PullRequestRowMark>> = {},
   withRow = false,
+  workspace = false,
 ) => {
   const rowRef = React.createRef<HTMLDivElement>();
   const rowClick = jest.fn();
@@ -75,16 +77,18 @@ const renderMark = (
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   const view = render(
     <QueryClientProvider client={client}>
-      <div data-testid="row" ref={rowRef} onClick={rowClick} onKeyDown={rowKey}>
-        <span data-testid="row-title">{String(1)}</span>
-        <PullRequestRowMark
-          conversationId="convo-1"
-          labelId="pr-label"
-          selected={false}
-          rowRef={withRow ? rowRef : undefined}
-          {...props}
-        />
-      </div>
+      <WorkspaceContext.Provider value={workspace}>
+        <div data-testid="row" ref={rowRef} onClick={rowClick} onKeyDown={rowKey}>
+          <span data-testid="row-title">{String(1)}</span>
+          <PullRequestRowMark
+            conversationId="convo-1"
+            labelId="pr-label"
+            selected={false}
+            rowRef={withRow ? rowRef : undefined}
+            {...props}
+          />
+        </div>
+      </WorkspaceContext.Provider>
     </QueryClientProvider>,
   );
   return { ...view, rowClick, rowKey, client };
@@ -620,12 +624,12 @@ describe('PullRequestRowMark', () => {
     });
   });
 
-  it('anchors the hovercard to the icon rect rather than the full row width when hovered from the row', async () => {
+  it('anchors the hovercard to the icon rect in workspace rows and keeps row anchoring in sidebar rows', async () => {
     mockGetMany.mockResolvedValue(answer('convo-1', pr));
-    renderMark({}, true);
-    const mark = await screen.findByTestId('convo-pull-request');
-    const row = screen.getByTestId('row');
-    const markRectSpy = jest.spyOn(mark, 'getBoundingClientRect').mockReturnValue({
+    const { unmount } = renderMark({}, true, true);
+    const wsMark = await screen.findByTestId('convo-pull-request');
+    const wsRow = screen.getByTestId('row');
+    const wsMarkRectSpy = jest.spyOn(wsMark, 'getBoundingClientRect').mockReturnValue({
       x: 1120,
       y: 200,
       left: 1120,
@@ -636,7 +640,7 @@ describe('PullRequestRowMark', () => {
       height: 16,
       toJSON: () => ({}),
     } as DOMRect);
-    const rowRectSpy = jest.spyOn(row, 'getBoundingClientRect').mockReturnValue({
+    const wsRowRectSpy = jest.spyOn(wsRow, 'getBoundingClientRect').mockReturnValue({
       x: 80,
       y: 192,
       left: 80,
@@ -650,10 +654,26 @@ describe('PullRequestRowMark', () => {
     try {
       movePointerOver(screen.getByTestId('row-title'));
       await screen.findByTestId('pull-request-card');
-      expect(markRectSpy).toHaveBeenCalled();
+      expect(wsMarkRectSpy).toHaveBeenCalled();
     } finally {
-      markRectSpy.mockRestore();
-      rowRectSpy.mockRestore();
+      wsMarkRectSpy.mockRestore();
+      wsRowRectSpy.mockRestore();
+      unmount();
+    }
+
+    renderMark({}, true, false);
+    const sbMark = await screen.findByTestId('convo-pull-request');
+    const sbRow = screen.getByTestId('row');
+    const sbMarkRectSpy = jest.spyOn(sbMark, 'getBoundingClientRect');
+    const sbRowRectSpy = jest.spyOn(sbRow, 'getBoundingClientRect');
+    try {
+      movePointerOver(screen.getByTestId('row-title'));
+      await screen.findByTestId('pull-request-card');
+      expect(sbRowRectSpy).toHaveBeenCalled();
+      expect(sbMarkRectSpy).not.toHaveBeenCalled();
+    } finally {
+      sbMarkRectSpy.mockRestore();
+      sbRowRectSpy.mockRestore();
     }
   });
 });
