@@ -102,6 +102,7 @@ jest.mock('~/server/middleware', () => ({
   checkBan: mockPass,
   moderateText: mockPass,
   validateConvoAccess: mockPass,
+  validateChatConvoAccess: mockPass,
   buildEndpointOption: mockPass,
   canAccessAgentFromBody: () => mockPass,
   requireTermsAcceptance: mockPass,

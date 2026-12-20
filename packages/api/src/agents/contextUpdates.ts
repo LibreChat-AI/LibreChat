@@ -1,4 +1,5 @@
 import { Tools, isUsableSummaryPart } from 'librechat-data-provider';
+import type { IContextEntry } from '@librechat/data-schemas';
 import type { ReusedUserMessage } from '~/messages/history';
 import type { PromptCacheConfig } from './promptCache';
 import { getPromptTime, isStableContextEnabled } from './promptCache';
@@ -172,9 +173,16 @@ export function selectReusedUserMessage(
   return { id };
 }
 
+/** The context changes a turn's user message announced, set on the request by the turn context. */
+export interface TurnContextUpdates {
+  messageId: string;
+  entries: IContextEntry[];
+}
+
 type TurnTimestampRequest = {
   turnStartedAt?: number;
   config?: PromptCacheConfig & PromptTimestampConfig;
+  turnContextUpdates?: TurnContextUpdates;
 };
 
 /**
@@ -216,13 +224,23 @@ export function inputForStream<T extends { model?: string | null; isCreatedByUse
 export function getTurnSaveMetadata(
   req: TurnTimestampRequest | null | undefined,
   context: string,
-  message?: { isCreatedByUser?: boolean },
-): { context: string; createdAtOnInsert?: Date } {
-  const createdAtOnInsert =
-    message == null || message.isCreatedByUser === true
-      ? getTurnUserMessageCreatedAt(req)
+  message?: { isCreatedByUser?: boolean; messageId?: string | null },
+): { context: string; createdAtOnInsert?: Date; contextUpdates?: IContextEntry[] } {
+  if (message != null && message.isCreatedByUser !== true) {
+    return { context };
+  }
+  const createdAtOnInsert = getTurnUserMessageCreatedAt(req);
+  const updates = req?.turnContextUpdates;
+  /** Only the user message the turn context announced the changes on stores them. */
+  const contextUpdates =
+    updates != null && (message?.messageId == null || message.messageId === updates.messageId)
+      ? updates.entries
       : undefined;
-  return createdAtOnInsert == null ? { context } : { context, createdAtOnInsert };
+  return {
+    context,
+    ...(createdAtOnInsert != null && { createdAtOnInsert }),
+    ...(contextUpdates != null && { contextUpdates }),
+  };
 }
 
 /** Epoch milliseconds of a stored or request time, or `undefined` when it is missing or invalid. */
@@ -308,10 +326,26 @@ export function formatRunDateContext(clock?: PromptClock): string | undefined {
   }
 }
 
+/** The turn context's part of the history pass (see `turnContext`). */
+export interface HistoryLedger {
+  segment: SummarySegment;
+  /** Lines of a visible user message's update; called once per message, in order. */
+  lines: (message: ContextUpdateMessage, i: number) => string[] | undefined;
+  /** Side-effect-free preview of update lines for token-budget estimation before folding. */
+  previewLines?: (message: ContextUpdateMessage, i: number) => string[] | undefined;
+  /** The message whose update is rendered after the history pass, once retrieval is done. */
+  deferredIndex?: number;
+  /** Context retrieved for the deferred message (RAG), set before its update is rendered. */
+  setRetrievedContext?: (rag: string | undefined) => void;
+  /** Per-message token counts, set before deferred updates render so pruned history is restated. */
+  setTokenCounts?: (counts: Record<number, number>) => void;
+}
+
 export interface HistoryContextInput {
   req: PromptClock & { config?: PromptCacheConfig & PromptTimestampConfig };
   messages: readonly ContextUpdateMessage[];
   agents: Iterable<{ dynamicToolContextMap?: Record<string, unknown> } | null | undefined>;
+  ledger?: HistoryLedger;
 }
 
 /**
@@ -333,39 +367,43 @@ export function createHistoryContextNote({
   req,
   messages,
   agents,
+  ledger,
 }: HistoryContextInput):
   | ((message: ContextUpdateMessage, i: number) => string | undefined)
   | undefined {
   const trackDateChanges = isStableContextEnabled(req.config) && hasConversationDateContext(agents);
   const includeTimestamps = isPromptMessageTimestampsEnabled(req.config);
-  if (!trackDateChanges && !includeTimestamps) {
+  if (!trackDateChanges && !includeTimestamps && ledger == null) {
     return;
   }
 
-  const localTime = createLocalTime(req.body?.timezone);
+  const localTime =
+    trackDateChanges || includeTimestamps ? createLocalTime(req.body?.timezone) : undefined;
   const anchor = trackDateChanges ? toTime(getPromptTime(req.config, req)) : undefined;
-  let lastSeenDay = anchor != null ? localTime(anchor).day : undefined;
+  let lastSeenDay = anchor != null ? localTime?.(anchor).day : undefined;
   const lastIndex = messages.length - 1;
-  const boundary = findSummaryBoundaryIndex(messages);
+  const boundary = ledger?.segment.visibleFrom ?? findSummaryBoundaryIndex(messages);
   return (message, i) => {
     if (i < boundary || message.isCreatedByUser !== true) {
       return;
     }
     const sentAt = toTime(message.createdAt ?? (i === lastIndex ? req.turnStartedAt : undefined));
-    if (sentAt == null) {
-      return;
-    }
-
-    const local = localTime(sentAt);
     const lines: string[] = [];
-    if (trackDateChanges) {
-      if (lastSeenDay != null && local.day !== lastSeenDay) {
-        lines.push(`Current date changed to: ${local.date}`);
+    if (sentAt != null && localTime != null) {
+      const local = localTime(sentAt);
+      if (trackDateChanges) {
+        if (lastSeenDay != null && local.day !== lastSeenDay) {
+          lines.push(`Current date changed to: ${local.date}`);
+        }
+        lastSeenDay = local.day;
       }
-      lastSeenDay = local.day;
+      if (includeTimestamps) {
+        lines.push(`Message sent: ${local.datetime}`);
+      }
     }
-    if (includeTimestamps) {
-      lines.push(`Message sent: ${local.datetime}`);
+    const ledgerLines = ledger?.lines(message, i);
+    if (ledgerLines != null) {
+      lines.push(...ledgerLines);
     }
     return lines.length > 0 ? formatContextUpdate(lines) : undefined;
   };

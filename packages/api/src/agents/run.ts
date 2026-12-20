@@ -185,6 +185,7 @@ import { createSdkAgentRun, resolveSdkAgentBinding, SdkAgentRuntimeError } from 
 import { interruptToolHandler, supportsRunInterruption } from '~/agents/steering/tools';
 import { getBuiltInBaseURL, hasFixedAzureOrigin } from '~/endpoints/openai/initialize';
 import { ARTIFACT_WRITE_TOOL_NAMES, INSPECT_ARTIFACT } from '~/exhibit/tools/names';
+import { formatRunDateContext, hasConversationDateContext } from './contextUpdates';
 import { getLLMConfig as getAnthropicLLMConfig } from '~/endpoints/anthropic/llm';
 import { assembleSystemPrompt, sdkCachesConversationBlock } from './systemParts';
 import { hasModelBoundContentProtection } from '../middleware/modelBoundContent';
@@ -213,7 +214,6 @@ import { isEnabled, isUserProvided } from '~/utils/common';
 import { canSkillLearningPause } from '~/skills/learning';
 import { createRunPolicy } from '~/agents/authority/run';
 import { limitToolSurfaceForModel } from '~/tools/clamp';
-import { formatRunDateContext } from './contextUpdates';
 import { buildLangfuseConfig } from '~/langfuse/config';
 import { getCustomEndpointConfig } from '~/app/config';
 import { isStableContextEnabled } from './promptCache';
@@ -559,6 +559,8 @@ type RunAgent = Omit<Agent, 'tools'> & {
   dynamicToolContextMap?: Record<string, unknown>;
   /** Text of each contributed system prompt part, by key (see `systemParts`). */
   contextParts?: Readonly<Record<string, string>>;
+  /** Set by `applyTurnContext`: the turn context delivers the runtime context. */
+  runtimeInLedger?: boolean;
   /**
    * The author's `additional_instructions`, captured before the host appended
    * this run's memory, file and tool context to the same field. Stable, so it
@@ -3183,7 +3185,13 @@ export async function createRun({
     enqueueSubagentChildren(agent, pendingCodeFileAgents, visitedCodeFileAgents, false, false);
   }
   for (const agent of codeFileAgents.values()) {
-    prepareQueuedCodeFileContext(agent, codeFileAgents.values(), user?.id);
+    /** The turn context already announced the paths planned at initialization in the message. */
+    prepareQueuedCodeFileContext(
+      agent,
+      codeFileAgents.values(),
+      user?.id,
+      agent.runtimeInLedger === true,
+    );
   }
 
   /**
@@ -3406,13 +3414,15 @@ export async function createRun({
     }
 
     /**
-     * With `stableContext` and a provider that caches the conversation block, the block is passed
-     * even when empty: the SDK keeps a compaction summary right after it only when it is set.
+     * With `stableContext` and a provider that caches the conversation block, only the per-turn
+     * parts (memory, RAG, this turn's queued files) stay dynamic; the rest of the conversation's
+     * context is a cached block right after the instructions, followed by a compaction summary.
+     * The block is passed even when empty: the SDK keeps the summary there only when it is set.
      * Subagent runs are isolated and keep the split.
      */
     const conversationBlock =
       stableContext && !isSubagent && sdkCachesConversationBlock(provider, llmConfig);
-    const assembled = assembleSystemPrompt(agent, { stableContext });
+    const assembled = assembleSystemPrompt(agent, { stableContext, conversationBlock });
     const conversationInstructions = assembled.conversation_instructions;
     let systemContent = assembled.instructions;
     if (!isSubagent && grantExecution?.instructions != null) {
@@ -3422,7 +3432,8 @@ export async function createRun({
     }
 
     let additionalInstructions = assembled.additional_instructions;
-    if (conversationInstructions !== '') {
+    /** The turn context carries the dated runtime context in its own block. */
+    if (stableContext && hasConversationDateContext([agent])) {
       runDate ??= formatRunDateContext(promptClock) ?? '';
       if (runDate !== '') {
         additionalInstructions = additionalInstructions

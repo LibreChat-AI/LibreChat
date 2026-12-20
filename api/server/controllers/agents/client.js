@@ -176,6 +176,8 @@ const {
   createHistoryPrompt,
   hydrateMissingIndexTokenCounts,
   formatTranscript,
+  resolveTurnContext,
+  applyTurnContextToAgents,
   buildAgentEventActorSkillMessages,
   isSkillPrimeMessage,
   collectFileIds,
@@ -2291,8 +2293,9 @@ class AgentClient extends BaseClient {
      * settle while request attachments are still being prepared. Awaiting the
      * original promise later still propagates either error.
      */
+    const sharedMemoryPromise = this.getSharedMemoryContext();
     const earlySharedContextPromise = Promise.all([
-      this.getSharedMemoryContext(),
+      sharedMemoryPromise,
       prefetchMCPConfig(agentsById.values(), resolveMCPConfig),
     ]);
     void earlySharedContextPromise.catch(() => {});
@@ -2465,6 +2468,23 @@ class AgentClient extends BaseClient {
     const tokenCountMap = {};
     let promptTokenTotal = 0;
     const encoding = this.getEncoding();
+    const turnContextPromise = resolveTurnContext(
+      {
+        req: this.options.req,
+        agent: this.options.agent,
+        agents: this.agentConfigs?.values(),
+        messages: orderedMessages,
+        opts,
+        reusedUserMessage: this.reusedUserMessage,
+        memories: sharedMemoryPromise,
+        conversationId: this.conversationId,
+        continuation: this.eventActorContinuation,
+        deferCurrent: this.contextHandlers != null,
+        maxContextTokens: this.maxContextTokens,
+        db,
+      },
+      this,
+    );
     const history = createHistoryPrompt({
       req: this.options.req,
       messages: orderedMessages,
@@ -2671,11 +2691,18 @@ class AgentClient extends BaseClient {
      * user message above; only side-channel context belongs here.
      * Memory context is handled separately and applied per-agent based on config.
      */
-    const [augmentedPrompt, [memories], agentScopedContext] = await Promise.all([
+    const [augmentedPrompt, [memories], agentScopedContext, turnContext] = await Promise.all([
       this.contextHandlers?.createContext(),
       earlySharedContextPromise,
       agentScopedContextPromise,
+      turnContextPromise,
     ]);
+    promptTokens += history.complete(
+      payload,
+      indexTokenCountMap,
+      augmentedPrompt,
+      turnContext?.ledger,
+    );
 
     this.retainedAnswers = await retainedAnswersPromise;
     promptTokens = getAgentPromptTokenEstimate(
@@ -2765,6 +2792,7 @@ class AgentClient extends BaseClient {
       resolveMCPConfig,
       mcpManager: getMCPManager(),
       shared: this.augmentedPrompt,
+      turnContext,
     });
     await Promise.all(
       allAgents.map(async ({ agent, agentId }) => {
@@ -2777,6 +2805,10 @@ class AgentClient extends BaseClient {
         }
       }),
     );
+    applyTurnContextToAgents(turnContext, {
+      memories: modelBoundMemoryContexts,
+      files: modelBoundFileContexts,
+    });
     this.modelBoundMemoryContexts = [...modelBoundMemoryContexts];
     this.modelBoundFileContexts = [...modelBoundFileContexts];
     assertModelBoundContent({
@@ -3586,6 +3618,7 @@ class AgentClient extends BaseClient {
       ...(staged.discoveredTools.length > 0 ? { discoveredTools: staged.discoveredTools } : {}),
       authoredSkills: staged.authoredSkills,
       invokedSkills: staged.invokedSkills,
+      turnContextPin: staged.turnContextPin,
       ...(staged.activityPhaseSnapshot == null
         ? {}
         : { activityPhaseSnapshot: staged.activityPhaseSnapshot }),
@@ -3893,6 +3926,7 @@ class AgentClient extends BaseClient {
         this.options.eventHandlers?.[GraphEvents.ON_TOOL_EXECUTE],
       ),
       invokedSkills: this.invokedSkillNames,
+      turnContextPin: this.turnContextPin,
       activityPhaseSnapshot: this.activityPhaseWiring?.snapshot?.(),
       compactionSemanticIndex: createCompactionSemanticIndexProjection(
         this.compactionSemanticIndexSnapshot,
@@ -4836,6 +4870,7 @@ class AgentClient extends BaseClient {
    * @param {Array} [params.seedContent] - content aggregated before the pause
    * @param {Array<import('@librechat/agents').RunStep>} [params.runSteps] - run steps emitted before the pause
    * @param {string[]} [params.invokedSkills] - skills the branch had invoked before the paused turn
+   * @param {import('@librechat/api').TurnContextPin} [params.turnContextPin] - the paused turn's context anchor
    * @param {import('@librechat/api').ActivityPhaseSnapshot} [params.activityPhaseSnapshot]
    * @param {import('@librechat/data-schemas').ICompactionSemanticIndexProjection} [params.compactionSemanticIndex]
    * @param {Array} [params.storedMessages] - persisted user messages restored for the resume
@@ -4855,6 +4890,7 @@ class AgentClient extends BaseClient {
     discoveredToolNames,
     authoredSkills,
     invokedSkills,
+    turnContextPin,
     activityPhaseSnapshot,
     compactionSemanticIndex,
     followsCodeApprovalMode = false,
@@ -4865,6 +4901,7 @@ class AgentClient extends BaseClient {
     );
     /** Carried into a re-pause, so a later resume still primes the branch's earlier skills. */
     this.invokedSkillNames = invokedSkills;
+    this.turnContextPin = turnContextPin;
     /** The seeded state is on the job before the run is rebuilt, so a Stop
      * during rebuild still persists it onto the stopped response. */
     await this.publishRunContextMeta?.();
@@ -5045,10 +5082,16 @@ class AgentClient extends BaseClient {
         req,
         resolveMCPConfig,
         primary: this.options.agent,
+        conversationId: this.conversationId,
+        turnContextPin,
+        conversationAgents: graphAgents,
         mcpManager: getMCPManager(),
         getRoleByName: db.getRoleByName,
         getUserMemories: db.getUserMemories,
         getFormattedMemories: db.getFormattedMemories,
+        getConvoContextAnchor: db.getConvoContextAnchor,
+        getMessages: db.getMessages,
+        target: this,
       });
       const [resumeScopedContext] = await Promise.all([
         buildAgentScopedContext({

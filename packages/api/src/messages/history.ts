@@ -1,5 +1,6 @@
 import { Constants } from 'librechat-data-provider';
 import { PlaygroundHistoryBusy } from '@librechat/data-schemas';
+import type { IContextEntry } from '@librechat/data-schemas';
 import type { TMessage } from 'librechat-data-provider';
 import type { Response } from 'express';
 import { getSafeErrorMetadata } from '../utils/errors';
@@ -19,6 +20,9 @@ const HISTORY_SELECT = '+privateTextTokens +trigger +providerItems';
  * the whole-conversation one until about a tenth of the rows are off the branch.
  */
 const MIN_SKIPPED_SHARE = 0.1;
+
+/** The turn context's fields: a user message's announced changes, a summary message's anchor. */
+const TURN_CONTEXT_SELECT = ' +contextUpdates +contextAnchor';
 
 /** One message reduced to the fields the branch walks read. */
 export interface BranchLinkRow {
@@ -82,11 +86,14 @@ type StoredRow = {
   id?: string;
   isCreatedByUser?: boolean;
   createdAt?: Date | string | null;
+  contextUpdates?: readonly IContextEntry[] | null;
 };
 
 export interface ReusedUserMessage {
   id: string;
   createdAt?: Date | string;
+  /** The changes the turn context announced with the stored message. */
+  contextUpdates?: readonly IContextEntry[];
 }
 
 /** Reuse the index needed by the history walk rather than searching the rows again. */
@@ -151,13 +158,15 @@ export function orderHistory({
 }
 
 function restoreCreatedAt(reused: ReusedUserMessage, row: StoredRow | undefined): void {
-  const createdAt = row?.createdAt;
-  if (
-    row?.isCreatedByUser === true &&
-    createdAt != null &&
-    Number.isFinite(new Date(createdAt).getTime())
-  ) {
+  if (row?.isCreatedByUser !== true) {
+    return;
+  }
+  const createdAt = row.createdAt;
+  if (createdAt != null && Number.isFinite(new Date(createdAt).getTime())) {
     reused.createdAt = createdAt;
+  }
+  if (row.contextUpdates != null) {
+    reused.contextUpdates = row.contextUpdates;
   }
 }
 
@@ -241,6 +250,7 @@ export async function loadHistoryRows<T extends StoredRow>({
   parentMessageId,
   request,
   reusedUserMessage,
+  turnContext = false,
 }: {
   getMessages: (
     filter: HistoryFilter,
@@ -252,6 +262,8 @@ export async function loadHistoryRows<T extends StoredRow>({
   parentMessageId?: string | null;
   request?: HistoryRequest | null;
   reusedUserMessage?: ReusedUserMessage;
+  /** Reads the turn context fields too (`promptCache.stableContext`). */
+  turnContext?: boolean;
 }): Promise<T[]> {
   const user = fallback ?? request?.user?.id;
   const branch = request?.historyBranch;
@@ -262,7 +274,9 @@ export async function loadHistoryRows<T extends StoredRow>({
     if (reusedUserMessage != null && user) {
       const rows = await getMessages(
         { conversationId, user, messageId: { $in: [reusedUserMessage.id] } },
-        'messageId isCreatedByUser createdAt',
+        turnContext
+          ? 'messageId isCreatedByUser createdAt contextUpdates'
+          : 'messageId isCreatedByUser createdAt',
       );
       restoreCreatedAt(reusedUserMessage, rows?.[0]);
     }
@@ -270,10 +284,9 @@ export async function loadHistoryRows<T extends StoredRow>({
   }
   const options = requestHistoryOptions(request);
   const filter = { conversationId, user };
+  const select = turnContext ? HISTORY_SELECT + TURN_CONTEXT_SELECT : HISTORY_SELECT;
   const read = async (query: HistoryFilter): Promise<T[]> =>
-    (await (options
-      ? getMessages(query, HISTORY_SELECT, options)
-      : getMessages(query, HISTORY_SELECT))) ?? [];
+    (await (options ? getMessages(query, select, options) : getMessages(query, select))) ?? [];
   if (
     branch != null &&
     request != null &&

@@ -51,6 +51,7 @@ import { createAgentTokenConfigResolver } from '~/agents/usage';
 import { resolveRunConversation } from '~/agents/conversation';
 import { grantExecution } from '~/agents/authority/execution';
 import { mergeDeploymentSkillIds } from '~/skills/deployment';
+import { withContextAnchorRead } from '~/agents/turnContext';
 import { admitResolvedAgent } from '~/conversations/handoff';
 import { createSubagentCodeRouting } from '~/code/targets';
 import { AgentNotFoundError } from '~/agents/errors';
@@ -120,9 +121,11 @@ export type AddedAgentRun = RunAccess &
 /** The database methods setup calls itself. */
 export type ChatRunMethods = Pick<
   ConversationMethods,
-  'readScheduleRetryCodeEnvironmentDecision' | 'readAdmittedConvoCodeEnvironmentDecision'
+  | 'getConvo'
+  | 'readScheduleRetryCodeEnvironmentDecision'
+  | 'readAdmittedConvoCodeEnvironmentDecision'
 > &
-  Pick<ResolveChatProjectContextDeps, 'getConvo' | 'getProjectFiles'> &
+  Pick<ResolveChatProjectContextDeps, 'getProjectFiles'> &
   Pick<LoadSkillStatesParams, 'getUserById'> &
   ProjectsAccessDeps &
   ProjectGrantDeps &
@@ -269,7 +272,8 @@ export async function prepareChatRun(run: ChatRun, deps: ChatRunDeps): Promise<P
   const requestConversationPromise = resolveRunConversation({
     request: scope,
     conversationId,
-    loadConversation: (conversationId) => db.getConvo(user.id, conversationId),
+    loadConversation: (conversationId) =>
+      db.getConvo(user.id, conversationId, withContextAnchorRead(appConfig)),
   });
 
   const enabledCapabilities = new Set<string>(agentsConfig?.capabilities);
