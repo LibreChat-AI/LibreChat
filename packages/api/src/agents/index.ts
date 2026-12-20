@@ -4,6 +4,7 @@ export * from './authorizeTools';
 export * from './attachments';
 export * from './attachable';
 export * from './chain';
+export * from './chat/context';
 export * from './chat/memories';
 export * from './chat/origin';
 export * from './chat/state';

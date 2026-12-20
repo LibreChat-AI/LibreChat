@@ -158,6 +158,7 @@ const {
   createAgentEventActorSummary,
   normalizeAgentEventActorSummary,
   createMemoryReader,
+  createResumeContext,
   getRequestMemories,
   getMemoryAgentId,
   createMemoryProcessor,
@@ -2968,12 +2969,9 @@ class AgentClient extends BaseClient {
   }
 
   /**
-   * @param {object} [options]
-   * @param {boolean} [options.extract] - `false` only loads the memories, for a run that goes on
-   *   after a pause: the memory agent has read its messages already.
    * @returns {Promise<{ withKeys?: string; withoutKeys?: string } | undefined>}
    */
-  async useMemory({ extract = true } = {}) {
+  async useMemory() {
     const user = this.options.req.user;
     if (!allowsAssistantSideEffects(this.options.req.config, user.personalization?.memories)) {
       return;
@@ -3002,7 +3000,7 @@ class AgentClient extends BaseClient {
     const memoryAgentId = getMemoryAgentId(this.options.agent);
     this.processMemory = undefined;
 
-    if (!extract || !isMemoryAgentEnabled(memoryConfig)) {
+    if (!isMemoryAgentEnabled(memoryConfig)) {
       try {
         const { withKeys, withoutKeys } = await getRequestMemories({
           req: this.options.req,
@@ -5209,13 +5207,20 @@ class AgentClient extends BaseClient {
             },
           ]),
       );
-      const resumeMcpManager = getMCPManager();
       const req = this.options.req;
       /** Read by the lazy resolver below, which can outlive `disposeClient` (see buildMessages). */
       const scope = captureAgentTurnScope(this.options);
       const resolveMCPConfig = createMCPConfigResolver(() => resolveConfigServers(req));
-      const [memories, resumeScopedContext] = await Promise.all([
-        appConfig?.memory ? this.useMemory({ extract: false }) : undefined,
+      const applyResumeContext = createResumeContext({
+        req,
+        resolveMCPConfig,
+        primary: this.options.agent,
+        mcpManager: getMCPManager(),
+        getRoleByName: db.getRoleByName,
+        getUserMemories: db.getUserMemories,
+        getFormattedMemories: db.getFormattedMemories,
+      });
+      const [resumeScopedContext] = await Promise.all([
         buildAgentScopedContext({
           agentIds: agents.map((agent) => agent?.id).filter(Boolean),
           attachmentsByAgentId: this.options.agentContextAttachmentsByAgentId,
@@ -5230,13 +5235,6 @@ class AgentClient extends BaseClient {
         }),
         prefetchMCPConfig(agents, resolveMCPConfig),
       ]);
-      const readMemories = createMemoryReader({
-        req,
-        memories,
-        primary: this.options.agent,
-        getUserMemories: db.getUserMemories,
-        getFormattedMemories: db.getFormattedMemories,
-      });
       const resumeScopedAttachmentMap = buildAgentScopedAttachmentMap({
         agentIds: agents.map((agent) => agent?.id).filter(Boolean),
         attachmentsByAgentId: this.options.agentContextAttachmentsByAgentId,
@@ -5267,31 +5265,7 @@ class AgentClient extends BaseClient {
       await Promise.all(
         agents
           .filter((agent) => agent?.id)
-          .map(async (agent) => {
-            agent.instructions = agent.instructions?.trim() || undefined;
-            agent.additional_instructions = agent.additional_instructions?.trim() || undefined;
-            const scopedContext = resumeScopedContext.get(agent.id);
-            const agentMemories = await readMemories(agent);
-            await applyContextToAgent({
-              agent,
-              agentId: agent.id,
-              logger,
-              mcpManager: resumeMcpManager,
-              resolveMCPConfig,
-              user: this.options.req.user,
-              sharedRunContext: [agentMemories.context, scopedContext].filter(Boolean).join('\n\n'),
-              ephemeralAgent:
-                agent === this.options.agent ? this.options.req.body.ephemeralAgent : undefined,
-            });
-            assertModelBoundContent({
-              onTraversalFailure: reportLocatorTraversalFailure,
-              filters: this.options.req.config?.filters,
-              legacyPii: this.options.req.config?.messageFilter?.pii,
-              agents: [agent],
-              memories: agentMemories.contents,
-              files: scopedContext ? [scopedContext] : [],
-            });
-          }),
+          .map((agent) => applyResumeContext(agent, resumeScopedContext.get(agent.id))),
       );
       const wrappedResumeLazyDescriptors = new WeakSet();
       const validatedResumeAgents = new WeakSet(agents.filter((agent) => agent != null));
@@ -5371,29 +5345,7 @@ class AgentClient extends BaseClient {
                 scope,
               );
               for (const agent of unvalidatedAgents) {
-                agent.instructions = agent.instructions?.trim() || undefined;
-                agent.additional_instructions = agent.additional_instructions?.trim() || undefined;
-                const scopedContext = lateScopedContext.get(agent.id);
-                const agentMemories = await readMemories(agent);
-                await applyContextToAgent({
-                  agent,
-                  agentId: agent.id,
-                  logger,
-                  mcpManager: resumeMcpManager,
-                  resolveMCPConfig,
-                  user: req.user,
-                  sharedRunContext: [agentMemories.context, scopedContext]
-                    .filter(Boolean)
-                    .join('\n\n'),
-                });
-                assertModelBoundContent({
-                  onTraversalFailure: reportLocatorTraversalFailure,
-                  filters: req.config?.filters,
-                  legacyPii: req.config?.messageFilter?.pii,
-                  agents: [agent],
-                  memories: agentMemories.contents,
-                  files: scopedContext ? [scopedContext] : [],
-                });
+                await applyResumeContext(agent, lateScopedContext.get(agent.id));
                 validatedResumeAgents.add(agent);
               }
               wrapResumeLazyAttachmentValidation(resolvedAgents);
