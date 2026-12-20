@@ -1596,6 +1596,9 @@ endpoints:
   #     allow: ["mcp:trusted-server:read_*"]
   #     deny: ["mcp:*:delete_*"] # Deny rules always take precedence
   #     ask: ["mcp:*:*"]
+  #     # Automatic memory has nobody to ask, so it never makes a change these rules or a hook
+  #     # would ask about. To keep it working when every tool asks, allow its tools:
+  #     # allow: ["set_memory", "delete_memory"]
   #     reason: "Review {tool} before it runs."
   #     allowAlways: false # Offer "Always allow" to stop prompting for a tool for the rest of a conversation
   #   # (optional) Persist Agent runs paused for approval or Ask User. MongoDB is the durable default.
