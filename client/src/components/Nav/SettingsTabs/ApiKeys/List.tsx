@@ -1,16 +1,15 @@
-import { Plus, KeyRound } from 'lucide-react';
-import { Button, EmptyState, Spinner } from '@librechat/client';
+import { KeyRound } from 'lucide-react';
+import { EmptyState, Spinner } from '@librechat/client';
 import { useGetAgentApiKeysQuery } from 'librechat-data-provider/react-query';
 import { ErrorCard } from '~/components/ui';
 import { useLocalize } from '~/hooks';
 import Item from './Item';
 
 type ListProps = {
-  onCreate: () => void;
   headingId?: string;
 };
 
-export default function List({ onCreate, headingId }: ListProps) {
+export default function List({ headingId }: ListProps) {
   const localize = useLocalize();
   const { data, isLoading, isError, isFetching, refetch } = useGetAgentApiKeysQuery();
 
@@ -48,16 +47,6 @@ export default function List({ onCreate, headingId }: ListProps) {
         icon={KeyRound}
         title={localize('com_ui_api_keys_empty_title')}
         description={localize('com_ui_api_keys_empty_text')}
-        action={
-          <Button
-            size="sm"
-            className="h-auto min-h-9 max-w-full text-center whitespace-normal"
-            onClick={onCreate}
-          >
-            <Plus className="size-theme-icon shrink-0" aria-hidden="true" />
-            <span className="py-1.5">{localize('com_ui_create_api_key')}</span>
-          </Button>
-        }
       />
     );
   }

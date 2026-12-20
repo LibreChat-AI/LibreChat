@@ -92,7 +92,8 @@ test('manages Discord links: pages, unlinks one by keyboard, and the count drops
     await expect(dialog.getByRole('button', { name: /^Disconnect all active links/ })).toHaveCount(
       0,
     );
-    await dialog.getByRole('button', { name: 'Clear', exact: true }).click();
+    await expect(dialog.getByText('No results found')).toBeVisible();
+    await search.clear();
     await expect(search).toBeFocused();
     await expect(dialog.getByText('Discord channel', { exact: true })).toBeVisible();
     await expect(dialog.getByText('#support', { exact: true })).toBeVisible();
