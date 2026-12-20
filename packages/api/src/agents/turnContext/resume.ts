@@ -52,7 +52,7 @@ export function prepareResumedTurnContext({
   db,
   canUseMemories,
 }: {
-  req: ResumeRequest;
+  req: TurnContextRequest;
   agent: TurnContextAgent | null | undefined;
   conversationId?: string;
   pin?: TurnContextPin | null;
@@ -76,7 +76,7 @@ async function readPinnedContext({
   userId,
   canUseMemories,
 }: {
-  req: ResumeRequest;
+  req: TurnContextRequest;
   agent: TurnContextAgent;
   conversationId?: string;
   pin: TurnContextPin;

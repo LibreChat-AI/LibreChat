@@ -1,15 +1,19 @@
 import { logger } from '@librechat/data-schemas';
 import { Permissions, PermissionTypes } from 'librechat-data-provider';
 import type { AllMethods, FormattedMemoriesResult } from '@librechat/data-schemas';
-import type { ResumedTurnContext } from '../turnContext/resume';
+import type { TurnContext, TurnContextHolder } from '../turnContext/prepare';
+import type { ResumedTurnContext, ResumeDb } from '../turnContext/resume';
 import type { RunInstructions } from '../instructions/run';
+import type { TurnContextPin } from '../turnContext/pin';
 import type { AgentWithTools } from '../context';
 import type { AgentMemories } from './memories';
 import type { TurnCaller } from '../scope';
 import { agentHasInlineMemoryTools, getMemoryAgentId, getRequestMemories } from '../memory';
 import { applyTurnContext, applyTurnMemoryToAgent } from '../turnContext/anchor';
+import { scopeRunContext as scopeTurnRunContext } from '../turnContext/prepare';
 import { assertModelBoundContent } from '~/middleware/modelBoundContent';
 import { allowsAssistantSideEffects } from '~/protection/assistant';
+import { prepareResumedTurnContext } from '../turnContext/resume';
 import { normalizeAdditionalInstructions } from '../systemParts';
 import { reportLocatorTraversalFailure } from '~/app/metrics';
 import { completeInstructions } from '../instructions/run';
@@ -24,14 +28,20 @@ type MemoryDeps = Pick<AllMethods, 'getRoleByName' | 'getUserMemories' | 'getFor
 
 interface ResumeContextInput
   extends MemoryDeps,
+    Partial<ResumeDb>,
     Pick<RunInstructions, 'mcpManager' | 'resolveMCPConfig'> {
   req: TurnCaller;
   /** The run's first agent. */
   primary: AgentWithTools;
-  /** Pinned turn context of a paused `stableContext` turn, when present. */
+  /** Pinned turn context of a paused `stableContext` turn, when pre-resolved by caller. */
   resumedTurnContext?: Promise<ResumedTurnContext | undefined>;
+  /** Conversation id and pause pin used to prepare the resumed turn context when not pre-resolved. */
+  conversationId?: string;
+  turnContextPin?: TurnContextPin | null;
   /** Top-level graph agents reading the conversation (primary + handoff targets, not isolated subagents). */
-  conversationAgents?: ReadonlySet<object>;
+  conversationAgents?: Iterable<object>;
+  /** Client target whose `pendingContextAnchor` tracks the resumed segment anchor. */
+  target?: Pick<TurnContextHolder, 'pendingContextAnchor'>;
 }
 
 /** Whether the caller is currently permitted and configured to use memories on resume. */
@@ -77,15 +87,28 @@ export interface ChatContext {
 
 export function createChatContext({
   req,
+  turnContext,
+  scopeRunContext,
   ...instructions
-}: { req: TurnCaller } & Pick<
+}: { req: TurnCaller; turnContext?: TurnContext } & Pick<
   RunInstructions,
   'shared' | 'readMemories' | 'scopeRunContext' | 'mcpManager' | 'resolveMCPConfig'
 >): ChatContext {
+  const scoped =
+    scopeRunContext ??
+    (turnContext == null
+      ? undefined
+      : (agent: AgentWithTools, runContext: Parameters<typeof scopeTurnRunContext>[2]) =>
+          scopeTurnRunContext(turnContext, agent, runContext));
   const complete: ChatContext['complete'] = (agent, files) => {
     agent.instructions = agent.instructions?.trim() || undefined;
     normalizeAdditionalInstructions(agent);
-    return completeInstructions(agent, files, { ...instructions, logger, user: req.user });
+    return completeInstructions(agent, files, {
+      ...instructions,
+      scopeRunContext: scoped,
+      logger,
+      user: req.user,
+    });
   };
   return {
     complete,
@@ -108,8 +131,35 @@ export function createChatContext({
  * before it. Memories start loading right away.
  */
 export function createResumeContext(input: ResumeContextInput): ChatContext['admit'] {
-  const { req, primary, mcpManager, resolveMCPConfig, resumedTurnContext, conversationAgents } =
-    input;
+  const {
+    req,
+    primary,
+    mcpManager,
+    resolveMCPConfig,
+    conversationId,
+    turnContextPin,
+    conversationAgents,
+    getConvoContextAnchor,
+    getMessages,
+    getRoleByName,
+    target,
+  } = input;
+  const resumedTurnContext =
+    input.resumedTurnContext ??
+    prepareResumedTurnContext({
+      req,
+      agent: primary,
+      conversationId,
+      pin: turnContextPin,
+      db: { getConvoContextAnchor, getMessages },
+      canUseMemories: () => canUseResumeMemories({ req, getRoleByName }),
+    });
+  let convoAgents: ReadonlySet<object> | undefined;
+  if (conversationAgents instanceof Set) {
+    convoAgents = conversationAgents;
+  } else if (conversationAgents != null) {
+    convoAgents = new Set(conversationAgents);
+  }
   const memoryAgentEnabled = isMemoryAgentEnabled(req.config?.memory);
   const startReading = () => {
     const pending = loadMemories(input).then((memories) =>
@@ -123,7 +173,7 @@ export function createResumeContext(input: ResumeContextInput): ChatContext['adm
   const getReader = () => (reading ??= startReading());
   const sharesPrimaryMemory = (agent: AgentWithTools) =>
     agent !== primary &&
-    (conversationAgents?.has(agent) ?? false) &&
+    (convoAgents?.has(agent) ?? false) &&
     (memoryAgentEnabled || agentHasInlineMemoryTools(agent)) &&
     getMemoryAgentId(agent) === getMemoryAgentId(primary) &&
     agentHasInlineMemoryTools(agent) === agentHasInlineMemoryTools(primary);
@@ -136,6 +186,9 @@ export function createResumeContext(input: ResumeContextInput): ChatContext['adm
 
   return async (agent, files) => {
     const resumed = resumedTurnContext == null ? undefined : await resumedTurnContext;
+    if (agent === primary && target != null) {
+      target.pendingContextAnchor = resumed?.pending;
+    }
     if (resumed != null && (agent === primary || sharesPrimaryMemory(agent))) {
       agent.instructions = agent.instructions?.trim() || undefined;
       normalizeAdditionalInstructions(agent);

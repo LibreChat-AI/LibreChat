@@ -162,7 +162,6 @@ const {
   createMemoryReader,
   collectLoadedAgents,
   createResumeContext,
-  canUseResumeMemories,
   getRequestMemories,
   getMemoryAgentId,
   createMemoryProcessor,
@@ -177,10 +176,8 @@ const {
   createHistoryPrompt,
   hydrateMissingIndexTokenCounts,
   formatTranscript,
-  prepareTurnContext,
-  scopeRunContext,
+  resolveTurnContext,
   applyTurnContextToAgents,
-  prepareResumedTurnContext,
   buildAgentEventActorSkillMessages,
   isSkillPrimeMessage,
   collectFileIds,
@@ -2471,26 +2468,25 @@ class AgentClient extends BaseClient {
     const tokenCountMap = {};
     let promptTokenTotal = 0;
     const encoding = this.getEncoding();
-    const turnContextSource = prepareTurnContext({
-      req: this.options.req,
-      agent: this.options.agent,
-      agents: this.agentConfigs?.values(),
-      messages: orderedMessages,
-      opts,
-      reusedUserMessage: this.reusedUserMessage,
-      memories: sharedMemoryPromise,
-      conversationId: this.conversationId,
-      continuation: this.eventActorContinuation,
-      deferCurrent: this.contextHandlers != null,
-      db,
-    });
-    const turnContext = turnContextSource ? await turnContextSource : undefined;
-    this.pendingContextAnchor = turnContext?.pending;
-    this.turnContextPin = turnContext?.pin;
+    const turnContextPromise = resolveTurnContext(
+      {
+        req: this.options.req,
+        agent: this.options.agent,
+        agents: this.agentConfigs?.values(),
+        messages: orderedMessages,
+        opts,
+        reusedUserMessage: this.reusedUserMessage,
+        memories: sharedMemoryPromise,
+        conversationId: this.conversationId,
+        continuation: this.eventActorContinuation,
+        deferCurrent: this.contextHandlers != null,
+        db,
+      },
+      this,
+    );
     const history = createHistoryPrompt({
       req: this.options.req,
       messages: orderedMessages,
-      ledger: turnContext?.ledger,
       agents: agentsById.values(),
       encoding,
       countTokens: countFormattedMessageTokens,
@@ -2694,12 +2690,18 @@ class AgentClient extends BaseClient {
      * user message above; only side-channel context belongs here.
      * Memory context is handled separately and applied per-agent based on config.
      */
-    const [augmentedPrompt, [memories], agentScopedContext] = await Promise.all([
+    const [augmentedPrompt, [memories], agentScopedContext, turnContext] = await Promise.all([
       this.contextHandlers?.createContext(),
       earlySharedContextPromise,
       agentScopedContextPromise,
+      turnContextPromise,
     ]);
-    promptTokens += history.complete(payload, indexTokenCountMap, augmentedPrompt);
+    promptTokens += history.complete(
+      payload,
+      indexTokenCountMap,
+      augmentedPrompt,
+      turnContext?.ledger,
+    );
 
     this.retainedAnswers = await retainedAnswersPromise;
     promptTokens = getAgentPromptTokenEstimate(
@@ -2789,10 +2791,7 @@ class AgentClient extends BaseClient {
       resolveMCPConfig,
       mcpManager: getMCPManager(),
       shared: this.augmentedPrompt,
-      scopeRunContext:
-        turnContext == null
-          ? undefined
-          : (agent, runContext) => scopeRunContext(turnContext, agent, runContext),
+      turnContext,
     });
     await Promise.all(
       allAgents.map(async ({ agent, agentId }) => {
@@ -5078,24 +5077,20 @@ class AgentClient extends BaseClient {
       /** Read by the lazy resolver below, which can outlive `disposeClient` (see buildMessages). */
       const scope = captureAgentTurnScope(this.options);
       const resolveMCPConfig = createMCPConfigResolver(() => resolveConfigServers(req));
-      const resumedTurnContext = prepareResumedTurnContext({
-        req,
-        agent: this.options.agent,
-        conversationId: this.conversationId,
-        pin: turnContextPin,
-        db,
-        canUseMemories: () => canUseResumeMemories({ req, getRoleByName: db.getRoleByName }),
-      });
       const applyResumeContext = createResumeContext({
         req,
         resolveMCPConfig,
         primary: this.options.agent,
-        resumedTurnContext,
-        conversationAgents: new Set(graphAgents),
+        conversationId: this.conversationId,
+        turnContextPin,
+        conversationAgents: graphAgents,
         mcpManager: getMCPManager(),
         getRoleByName: db.getRoleByName,
         getUserMemories: db.getUserMemories,
         getFormattedMemories: db.getFormattedMemories,
+        getConvoContextAnchor: db.getConvoContextAnchor,
+        getMessages: db.getMessages,
+        target: this,
       });
       const [resumeScopedContext] = await Promise.all([
         buildAgentScopedContext({
@@ -5144,9 +5139,6 @@ class AgentClient extends BaseClient {
           .filter((agent) => agent?.id)
           .map((agent) => applyResumeContext(agent, resumeScopedContext.get(agent.id))),
       );
-      /** The resumed run continues the paused turn: same anchor, not the live state. */
-      this.pendingContextAnchor =
-        resumedTurnContext == null ? undefined : (await resumedTurnContext)?.pending;
       prepareLateChatAgents(this, agents, {
         scope,
         admit: applyResumeContext,

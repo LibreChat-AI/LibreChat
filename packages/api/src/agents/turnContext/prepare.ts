@@ -110,6 +110,34 @@ export function prepareTurnContext(
   return planTurn({ ...params, agent });
 }
 
+/** State fields written on the client when a turn context is resolved. */
+export interface TurnContextHolder {
+  pendingContextAnchor?: PendingContextAnchor;
+  turnContextPin?: TurnContextPin;
+}
+
+/**
+ * Resolves the turn context and records its pending anchor and pause pin on `target`,
+ * clearing both when no turn context is active.
+ */
+export function resolveTurnContext(
+  params: TurnContextParams,
+  target?: TurnContextHolder,
+): Promise<TurnContext | undefined> {
+  const source = prepareTurnContext(params);
+  const resolved = (async () => {
+    const turnContext = source ? await source : undefined;
+    if (target != null) {
+      target.pendingContextAnchor = turnContext?.pending;
+      target.turnContextPin = turnContext?.pin;
+    }
+    return turnContext;
+  })();
+  /** Safe to start ahead of `Promise.all`: the awaited promise still propagates any error. */
+  void resolved.catch(() => {});
+  return resolved;
+}
+
 async function planTurn({
   req,
   agent,
@@ -178,7 +206,7 @@ async function planTurn({
           i,
         );
         const entries = i === currentIndex ? plan.currentEntries : undefined;
-        if (sends && entries != null && entries.length > 0 && current?.messageId) {
+        if (sends && entries != null && current?.messageId) {
           req.turnContextUpdates = { messageId: current.messageId, entries };
         }
         return lines;

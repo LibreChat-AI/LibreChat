@@ -70,6 +70,38 @@ describe('prepareTurnContext', () => {
     expect(prepared?.pin).toEqual({ messageId: null, withheld: ['memory'] });
   });
 
+  it('persists an empty update list on sends with no changes so regeneration replays the original turn', async () => {
+    const req = request();
+    const firstTurn = [{ messageId: 'u1', isCreatedByUser: true }];
+    const opened = await run(req, {}, firstTurn, {
+      db: { getConvoContextAnchor: jest.fn().mockResolvedValue(null) },
+    });
+    renderAll(opened, firstTurn);
+    expect(req.turnContextUpdates).toEqual({ messageId: 'u1', entries: [] });
+
+    /** Live context changes before regenerating u1: the persisted `[]` distinguishes
+     *  a ledgered turn with no changes from a legacy turn without ledger metadata. */
+    const regenReq = request();
+    const edited = {
+      ...agent(),
+      dynamicToolContextMap: { web_search: '# Updated `web_search` Runtime Context' },
+    };
+    const regenerated = await prepareTurnContext({
+      req: regenReq,
+      agent: edited,
+      messages: firstTurn,
+      opts: { isRegenerate: true },
+      reusedUserMessage: { id: 'u1', contextUpdates: [] },
+      conversationId: 'c1',
+      memories: Promise.resolve(undefined),
+      db: { getConvoContextAnchor: jest.fn().mockResolvedValue(opened?.plan.anchor ?? null) },
+    });
+    const texts = renderAll(regenerated, firstTurn);
+    expect(texts).toEqual([undefined]);
+    expect(regenReq.turnContextUpdates).toBeUndefined();
+    expect(regenerated?.plan.currentEntries).toBeUndefined();
+  });
+
   it('renders the stored updates of the message a regeneration repeats and writes nothing', async () => {
     const stored = [{ key: 'project', value: 'Regenerated project.' }];
     const req = request();

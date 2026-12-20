@@ -9598,8 +9598,11 @@ describe('AgentClient - titleConvo', () => {
           await client.buildMessages(first, 'msg-1', {});
           const { anchor } = client.pendingContextAnchor;
           const sentInstructions = mockAgent.additional_instructions;
+          expect(mockReq.turnContextUpdates).toEqual({ messageId: 'msg-1', entries: [] });
+          delete mockReq.turnContextUpdates;
           models().getConvoContextAnchor.mockResolvedValue(anchor);
           api().contributeContext(mockAgent, 'project', 'Edited project.');
+          client.reusedUserMessage = { id: 'msg-1', contextUpdates: [] };
 
           const regenerated = await client.buildMessages(
             first,
@@ -9609,9 +9612,7 @@ describe('AgentClient - titleConvo', () => {
           );
 
           expect(mockAgent.additional_instructions).toBe(sentInstructions);
-          expect(promptText(regenerated.prompt[0])).toBe(
-            '<context_update>\nProject guidance (replaces any earlier version):\nEdited project.\n</context_update>\n\nFirst question',
-          );
+          expect(promptText(regenerated.prompt[0])).toBe('First question');
           expect(client.pendingContextAnchor).toBeUndefined();
           expect(mockReq.turnContextUpdates).toBeUndefined();
         });
@@ -9653,7 +9654,7 @@ describe('AgentClient - titleConvo', () => {
           });
           expect(mockAgent.additional_instructions).toContain(artifactsPrompt);
           expect(JSON.stringify(result.prompt)).not.toContain('<context_update>');
-          expect(mockReq.turnContextUpdates).toBeUndefined();
+          expect(mockReq.turnContextUpdates).toEqual({ messageId: 'msg-3', entries: [] });
         });
 
         it('announces changed memory as a snapshot, keeping it out of the system prompt and the memory copy', async () => {

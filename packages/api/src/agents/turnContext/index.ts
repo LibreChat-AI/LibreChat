@@ -1,8 +1,9 @@
-export type { TurnContext, TurnContextDb } from './prepare';
+export type { TurnContext, TurnContextDb, TurnContextHolder } from './prepare';
 export type { TurnContextPin } from './pin';
 export {
   scopeRunContext,
   prepareTurnContext,
+  resolveTurnContext,
   withContextAnchorRead,
   withContextAnchorSelect,
   applyTurnContextToAgents,

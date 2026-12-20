@@ -1,5 +1,6 @@
 import { EImageOutputType, FileSources } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
+import type { TurnContextHolder } from '../turnContext/prepare';
 import type { MCPManager } from '~/mcp/MCPManager';
 import { createResumeContext } from './context';
 
@@ -155,5 +156,41 @@ describe('createResumeContext', () => {
     });
 
     await expect(apply(primary)).rejects.toMatchObject({ name: 'ContentFilterError' });
+  });
+
+  it('resolves turnContextPin and tracks pendingContextAnchor on target', async () => {
+    const anchor = [{ key: 'project', value: 'Pinned project.' }];
+    const primary: { id: string; instructions: string; additional_instructions?: string } = {
+      id: 'first',
+      instructions: 'Be brief.',
+    };
+    const target: Pick<TurnContextHolder, 'pendingContextAnchor'> = {};
+    const apply = createResumeContext({
+      req: {
+        user,
+        config: {
+          ...remembering,
+          endpoints: { agents: { promptCache: { stableContext: true } } },
+        },
+      },
+      primary,
+      conversationId: 'c1',
+      turnContextPin: { messageId: null, withheld: ['memory'], anchor },
+      conversationAgents: [primary],
+      target,
+      mcpManager: {} as MCPManager,
+      getRoleByName: jest.fn().mockResolvedValue({ permissions: { MEMORIES: { USE: true } } }),
+      getFormattedMemories: jest.fn(),
+      getUserMemories: jest.fn(async () => []),
+    });
+
+    await apply(primary);
+
+    expect(primary.additional_instructions).toContain('Pinned project.');
+    expect(target.pendingContextAnchor).toEqual({
+      messageId: null,
+      conversationId: 'c1',
+      anchor,
+    });
   });
 });
