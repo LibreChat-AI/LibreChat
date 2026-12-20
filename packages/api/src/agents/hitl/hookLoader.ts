@@ -3,6 +3,8 @@ import { existsSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { logger } from '@librechat/data-schemas';
 import type { TToolApprovalHookConfig } from 'librechat-data-provider';
+import type { AppConfig } from '@librechat/data-schemas';
+import type { CustomConfigLoadMode } from '~/app/loader';
 import type { ToolApprovalHookFactory } from './hooks';
 import { registerToolApprovalHook, failClosedHook } from './hooks';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -29,6 +31,29 @@ export interface LoadToolApprovalHooksOptions {
  */
 let loadedUnregisters: Array<() => void> = [];
 
+/** Imported hooks that are not in force yet. */
+interface ToolApprovalHookBatch {
+  entries: Array<{
+    factory: ToolApprovalHookFactory;
+    options: { matcher?: string; timeoutMs?: number };
+  }>;
+  /** How many entries are the configured hook rather than its stand-in guard. */
+  loaded: number;
+}
+
+/** Batches imported for a reloaded config that has not been published yet. */
+const stagedBatches = new WeakMap<AppConfig, ToolApprovalHookBatch>();
+
+/** Swap the previous batch for this one in one step, WITHOUT clearing code-registered hooks. */
+function applyBatch({ entries }: ToolApprovalHookBatch): void {
+  for (const off of loadedUnregisters) {
+    off();
+  }
+  loadedUnregisters = entries.map(({ factory, options }) =>
+    registerToolApprovalHook(factory, options),
+  );
+}
+
 /**
  * Turn a config `module` string into an importable specifier. Explicit paths (absolute, or
  * `./`-relative) resolve against `basePath` and become a `file://` URL so `import()` accepts
@@ -54,9 +79,9 @@ function resolveModuleSpecifier(spec: string, basePath: string): string {
 
 /**
  * Load + register the programmatic tool-approval hooks declared under
- * `endpoints.agents.toolApproval.hooks`. Call once at startup (and again on a config reload —
- * each call first unregisters the previous batch, so it is idempotent across reloads and
- * never double-registers).
+ * `endpoints.agents.toolApproval.hooks`. Call once at startup; a config reload goes through
+ * {@link stageToolApprovalHooks}. Each call replaces the previous batch once every entry is
+ * ready, so it never double-registers, and a rejected call leaves the previous batch in force.
  *
  * A bad entry (invalid matcher, unimportable module, non-function export, builder that throws
  * or returns a non-function) follows its `onLoadError` policy: `fail_closed` (default)
@@ -71,20 +96,51 @@ export async function loadToolApprovalHooks(
   hooks: TToolApprovalHookConfig[] | undefined,
   options: LoadToolApprovalHooksOptions = {},
 ): Promise<number> {
+  const batch = await importToolApprovalHooks(hooks, options);
+  applyBatch(batch);
+  return batch.loaded;
+}
+
+/**
+ * Import the hooks of a reloaded `librechat.yaml` without putting them in force, so the previous
+ * hooks keep guarding until {@link applyStagedToolApprovalHooks} runs with the config's
+ * publication. A `crash` entry that fails rejects, which refuses the reload. Startup loads its
+ * hooks itself once plugins are ready, so nothing is staged for it.
+ */
+export async function stageToolApprovalHooks(
+  appConfig: AppConfig,
+  { mode, ...options }: LoadToolApprovalHooksOptions & { mode?: CustomConfigLoadMode },
+): Promise<void> {
+  if (mode !== 'reload') {
+    return;
+  }
+  const policy = appConfig.endpoints?.agents?.toolApproval;
+  const hooks = policy?.enabled ? policy.hooks : undefined;
+  stagedBatches.set(appConfig, await importToolApprovalHooks(hooks, options));
+}
+
+/** Put the hooks staged for this config in force; does nothing when none were staged. */
+export function applyStagedToolApprovalHooks(appConfig: AppConfig): void {
+  const batch = stagedBatches.get(appConfig);
+  if (batch) {
+    stagedBatches.delete(appConfig);
+    applyBatch(batch);
+  }
+}
+
+/** Import and build every entry, applying each one's `onLoadError` policy; registers nothing. */
+async function importToolApprovalHooks(
+  hooks: TToolApprovalHookConfig[] | undefined,
+  options: LoadToolApprovalHooksOptions,
+): Promise<ToolApprovalHookBatch> {
   const basePath = options.basePath ?? process.cwd();
   const importModule = options.importModule ?? ((specifier: string) => import(specifier));
 
-  // Drop the previous batch (reload safety) WITHOUT clearing code-registered hooks.
-  for (const off of loadedUnregisters) {
-    off();
-  }
-  loadedUnregisters = [];
-
+  const batch: ToolApprovalHookBatch = { entries: [], loaded: 0 };
   if (!Array.isArray(hooks) || hooks.length === 0) {
-    return 0;
+    return batch;
   }
 
-  let registered = 0;
   for (const entry of hooks) {
     const policy = entry.onLoadError ?? 'fail_closed';
     let matcher = entry.matcher;
@@ -109,12 +165,10 @@ export async function loadToolApprovalHooks(
       } else {
         logger.error(`[toolApprovalHooks] ${message}; requiring approval for its tools`);
       }
-      loadedUnregisters.push(
-        registerToolApprovalHook(() => failClosedHook, {
-          matcher,
-          timeoutMs: entry.timeoutMs,
-        }),
-      );
+      batch.entries.push({
+        factory: () => failClosedHook,
+        options: { matcher, timeoutMs: entry.timeoutMs },
+      });
     };
     try {
       // Validate the matcher regex up front: the SDK compiles it with `new RegExp` at
@@ -158,10 +212,11 @@ export async function loadToolApprovalHooks(
         continue;
       }
 
-      loadedUnregisters.push(
-        registerToolApprovalHook(factory, { matcher, timeoutMs: entry.timeoutMs }),
-      );
-      registered++;
+      batch.entries.push({
+        factory,
+        options: { matcher, timeoutMs: entry.timeoutMs },
+      });
+      batch.loaded++;
       logger.info(
         `[toolApprovalHooks] Registered tool-approval hook from "${entry.module}"` +
           (entry.matcher ? ` (matcher: ${entry.matcher})` : ''),
@@ -174,5 +229,5 @@ export async function loadToolApprovalHooks(
     }
   }
 
-  return registered;
+  return batch;
 }

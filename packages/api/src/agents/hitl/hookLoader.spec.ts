@@ -1,10 +1,16 @@
 import { logger } from '@librechat/data-schemas';
+import type { TToolApprovalHookConfig } from 'librechat-data-provider';
+import type { AppConfig } from '@librechat/data-schemas';
 import {
   getRegisteredToolApprovalHookCount,
   buildToolApprovalHooks,
   clearToolApprovalHooks,
 } from './hooks';
-import { loadToolApprovalHooks } from './hookLoader';
+import {
+  applyStagedToolApprovalHooks,
+  stageToolApprovalHooks,
+  loadToolApprovalHooks,
+} from './hookLoader';
 
 /** A conforming hook module: (options) => (context) => (input) => decision. */
 const goodModule = (options?: Record<string, unknown>) => () => async () => ({
@@ -192,6 +198,64 @@ describe('loadToolApprovalHooks', () => {
           importModule,
         }),
       ).rejects.toThrow('Invalid matcher');
+    });
+  });
+
+  describe('config reload', () => {
+    const reloaded = (hooks: TToolApprovalHookConfig[], enabled = true) =>
+      ({ endpoints: { agents: { toolApproval: { enabled, hooks } } } }) as AppConfig;
+    const matchers = () => buildToolApprovalHooks({}).map(({ matcher }) => matcher);
+
+    beforeEach(async () => {
+      await loadToolApprovalHooks([{ module: './old.js', matcher: 'old' }], {
+        importModule: async () => ({ default: goodModule }),
+      });
+    });
+
+    test('keeps the previous hooks in force until the reloaded config is published', async () => {
+      const appConfig = reloaded([{ module: './new.js', matcher: 'new' }]);
+      let finish: (mod: unknown) => void = () => undefined;
+      const importModule = () => new Promise<unknown>((resolve) => (finish = resolve));
+
+      const staging = stageToolApprovalHooks(appConfig, { mode: 'reload', importModule });
+      expect(matchers()).toEqual(['old']);
+      finish({ default: goodModule });
+      await staging;
+      expect(matchers()).toEqual(['old']);
+
+      applyStagedToolApprovalHooks(appConfig);
+      expect(matchers()).toEqual(['new']);
+    });
+
+    test('keeps the previous hooks when a crash entry refuses the reload', async () => {
+      const appConfig = reloaded([{ module: './new.js', onLoadError: 'crash' }]);
+      const importModule = async () => Promise.reject(new Error('boom'));
+
+      await expect(
+        stageToolApprovalHooks(appConfig, { mode: 'reload', importModule }),
+      ).rejects.toThrow('boom');
+      applyStagedToolApprovalHooks(appConfig);
+      expect(matchers()).toEqual(['old']);
+    });
+
+    test('drops the hooks when the reload turns tool approval off', async () => {
+      const importModule = jest.fn(async () => ({ default: goodModule }));
+      const appConfig = reloaded([{ module: './new.js' }], false);
+
+      await stageToolApprovalHooks(appConfig, { mode: 'reload', importModule });
+      applyStagedToolApprovalHooks(appConfig);
+      expect(matchers()).toEqual([]);
+      expect(importModule).not.toHaveBeenCalled();
+    });
+
+    test('stages nothing at startup, which loads its hooks itself', async () => {
+      const importModule = jest.fn(async () => ({ default: goodModule }));
+      const appConfig = reloaded([{ module: './new.js' }]);
+
+      await stageToolApprovalHooks(appConfig, { mode: 'startup', importModule });
+      applyStagedToolApprovalHooks(appConfig);
+      expect(matchers()).toEqual(['old']);
+      expect(importModule).not.toHaveBeenCalled();
     });
   });
 
