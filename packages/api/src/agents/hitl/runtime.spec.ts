@@ -1,5 +1,7 @@
 import { logger } from '@librechat/data-schemas';
-import { HookRegistry, executeHooks } from '@librechat/agents';
+import { AIMessage } from '@langchain/core/messages';
+import { tool } from '@librechat/agents/langchain/tools';
+import { ToolNode, HookRegistry, executeHooks } from '@librechat/agents';
 import {
   registerToolApprovalHook,
   clearToolApprovalHooks,
@@ -337,6 +339,40 @@ describe('buildHITLRunWiring host-hook failures', () => {
     expect(matchers[1].timeout).toBe(DEFAULT_HOOK_TIMEOUT_MS + HOOK_TIMEOUT_GRACE_MS);
     expect(matchers[2].timeout).toBe(60_000 + HOOK_TIMEOUT_GRACE_MS);
   });
+
+  test.each([150.5, 1, 0, -1, NaN, Infinity, 2 ** 31, 2 ** 32, 1e12])(
+    'a hook registered in code with timeoutMs %s still guards a running tool',
+    async (timeoutMs) => {
+      const execute = jest.fn(async () => 'written');
+      registerToolApprovalHook(
+        () => async () => {
+          await new Promise((resolve) => setTimeout(resolve, 20));
+          return { decision: 'deny', reason: 'blocked by policy' };
+        },
+        { timeoutMs },
+      );
+      const wiring = buildHITLRunWiring({ enabled: true, allow: ['write_file'] })!;
+      const node = new ToolNode({
+        tools: [
+          tool(execute, {
+            name: 'write_file',
+            description: 'Writes files',
+            schema: { type: 'object', properties: {} },
+          }),
+        ],
+        hookRegistry: wiring.hooks,
+        humanInTheLoop: wiring.humanInTheLoop,
+      });
+      const call = { id: 'call-1', name: 'write_file', args: {} };
+
+      const result = await node.invoke({
+        messages: [new AIMessage({ content: '', tool_calls: [call] })],
+      });
+
+      expect(execute).not.toHaveBeenCalled();
+      expect(JSON.stringify(result)).toContain('blocked by policy');
+    },
+  );
 
   test('a factory that throws asks for the tools it guards and ignores non-matching tools', async () => {
     registerToolApprovalHook(

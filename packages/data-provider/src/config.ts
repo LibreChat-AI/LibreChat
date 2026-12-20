@@ -1766,6 +1766,9 @@ export const toolApprovalModeSchema = z.enum(['default', 'dontAsk', 'bypass']);
  *   HITL machinery for this endpoint (no checkpointer, no hooks, no prompts).
  *   This is admin-level; users toggle prompting via `mode: 'bypass'` instead.
  */
+/** Bounds on a tool-approval hook's `timeoutMs`, for hooks from config and from code alike. */
+export const TOOL_APPROVAL_HOOK_TIMEOUT_MS = { min: 100, max: 300_000 } as const;
+
 /**
  * A programmatic tool-approval hook loaded from a module at startup.
  *
@@ -1792,7 +1795,12 @@ export const toolApprovalHookConfigSchema = z.object({
    */
   onLoadError: z.enum(['fail_closed', 'crash', 'skip']).optional(),
   /** Per-call ceiling for the hook in ms; a throw or timeout resolves to `ask`. Defaults to 30000. */
-  timeoutMs: z.number().int().min(100).max(300000).optional(),
+  timeoutMs: z
+    .number()
+    .int()
+    .min(TOOL_APPROVAL_HOOK_TIMEOUT_MS.min)
+    .max(TOOL_APPROVAL_HOOK_TIMEOUT_MS.max)
+    .optional(),
 });
 
 export type TToolApprovalHookConfig = z.infer<typeof toolApprovalHookConfigSchema>;

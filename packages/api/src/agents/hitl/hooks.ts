@@ -1,5 +1,8 @@
 import { logger } from '@librechat/data-schemas';
-import { HOOK_FAILURE_APPROVAL_REASON } from 'librechat-data-provider';
+import {
+  HOOK_FAILURE_APPROVAL_REASON,
+  TOOL_APPROVAL_HOOK_TIMEOUT_MS,
+} from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { HookCallback } from '@librechat/agents';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -78,11 +81,17 @@ export const HOOK_FAILURE_REASON: string = HOOK_FAILURE_APPROVAL_REASON;
 
 const VALID_TOOL_DECISIONS = new Set<string>(['allow', 'ask', 'deny']);
 
-/** Normalize an optional hook timeout to a positive finite millisecond ceiling. */
+/**
+ * Normalize an optional hook timeout to a whole number of ms within the bounds `librechat.yaml`
+ * enforces. A hook registered in code skips that validation, and a delay Node's timers refuse
+ * makes the SDK fail before the hook runs, which would leave the tool unguarded.
+ */
 export function resolveHookTimeoutMs(timeoutMs?: number): number {
-  return typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0
-    ? timeoutMs
-    : DEFAULT_HOOK_TIMEOUT_MS;
+  if (typeof timeoutMs !== 'number' || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    return DEFAULT_HOOK_TIMEOUT_MS;
+  }
+  const { min, max } = TOOL_APPROVAL_HOOK_TIMEOUT_MS;
+  return Math.min(Math.max(Math.trunc(timeoutMs), min), max);
 }
 
 /** A hook that asks for approval, standing in for one that failed to load or run. */
@@ -173,6 +182,7 @@ const registeredHooks: RegisteredHook[] = [];
  *
  * @param factory Builds the per-run hook from its context; return `undefined` to opt out.
  * @param options.timeoutMs Per-call ceiling; a hook that throws or exceeds it resolves to `ask`.
+ *   Held to the bounds `librechat.yaml` enforces (see {@link resolveHookTimeoutMs}).
  * @param options.matcher Optional regex string matched against the tool name — omit to run for
  *   every tool. Patterns are compiled with `new RegExp` by the SDK without a sandbox, so only
  *   register trusted / length-bounded patterns.
