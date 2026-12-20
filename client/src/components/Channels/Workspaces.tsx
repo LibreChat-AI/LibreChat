@@ -21,6 +21,7 @@ import { watchOAuthSettlements } from '~/data-provider/PullRequest/signIn';
 import { ScrollSentinel, ErrorCard } from '~/components/ui';
 import { useSlackWorkspaces } from './useSlackWorkspaces';
 import { channelErrorLabel } from '~/utils/channelErrors';
+import SettingsRow from '~/components/Nav/Settings/Row';
 import { useAuthContext, useLocalize } from '~/hooks';
 import ProviderIcon from './links/ProviderIcon';
 import LinkAccount from './links/LinkAccount';
@@ -565,19 +566,14 @@ function OwnedWorkspaces({ principalKey, showLink }: { principalKey: string; sho
   );
   return (
     <section aria-labelledby={`${id}-title`}>
-      <div className="flex items-center gap-3">
-        <ProviderIcon provider="slack" />
-        <div className="min-w-0 flex-1">
-          <h3
-            ref={headingRef}
-            tabIndex={-1}
-            id={`${id}-title`}
-            className="text-text-primary text-sm font-medium"
-          >
-            {localize('com_ui_slack_workspaces_title')}
-          </h3>
-          <p className="text-text-secondary mt-0.5 text-xs">{description}</p>
-        </div>
+      <SettingsRow
+        heading="h3"
+        headingRef={headingRef}
+        id={`${id}-title`}
+        icon={<ProviderIcon provider="slack" />}
+        label={localize('com_ui_slack_workspaces_title')}
+        description={description}
+      >
         <Button
           ref={manageRef}
           variant="outline"
@@ -586,7 +582,7 @@ function OwnedWorkspaces({ principalKey, showLink }: { principalKey: string; sho
         >
           {localize(count > 0 || !first?.configured ? 'com_ui_manage' : 'com_ui_slack_setup')}
         </Button>
-      </div>
+      </SettingsRow>
       {status.isError && (
         <ErrorCard
           message={localize('com_ui_slack_workspaces_error')}

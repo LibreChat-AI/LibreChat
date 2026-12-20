@@ -5,6 +5,7 @@ import {
   Chip,
   Input,
   Label,
+  labelVariants,
   OGDialogFooter,
   SecretInput,
   Spinner,
@@ -13,6 +14,7 @@ import {
   useToastContext,
 } from '@librechat/client';
 import type { TLangfuseConnectionStatus } from 'librechat-data-provider';
+import type { ReactNode } from 'react';
 import type { TranslationKeys } from '~/hooks';
 import {
   useGetStartupConfig,
@@ -22,10 +24,12 @@ import {
   useUpdateLangfusePromptSyncMutation,
   useSyncLangfusePromptsMutation,
 } from '~/data-provider';
-import { CompactStatusDot } from '~/components/MCP/MCPServerStatusIcon';
+import { getMCPStatusColor } from '~/components/MCP/mcpServerUtils';
+import ConnectionTile from '~/components/Channels/ConnectionTile';
 import LangfusePromptsDialog from './LangfusePromptsDialog';
 import Row from '~/components/Nav/Settings/Row';
 import { getPromptErrorMessage } from '~/utils';
+import { ErrorCard } from '~/components/ui';
 import { useLocalize } from '~/hooks';
 
 type ConnectionTestState = 'idle' | 'unverified' | 'checking' | 'connected' | 'failed';
@@ -86,26 +90,25 @@ const states = {
   checking: 'connecting',
 } as const;
 
-export function LangfuseDot({
+export function LangfuseTile({
   state,
   announce = false,
 }: {
-  state: ConnectionTestState;
+  state?: ConnectionTestState;
   announce?: boolean;
 }) {
   const localize = useLocalize();
   return (
-    <span
-      className="flex"
-      role={announce ? 'img' : undefined}
-      aria-hidden={!announce}
-      aria-label={announce ? localize(getConnectionStatusLabelKey(state)) : undefined}
+    <ConnectionTile
+      color={state && getMCPStatusColor({ connectionState: states[state], requiresOAuth: false })}
+      label={announce && state ? localize(getConnectionStatusLabelKey(state)) : undefined}
     >
-      <CompactStatusDot
-        serverStatus={{ connectionState: states[state], requiresOAuth: false }}
-        isInitializing={state === 'checking'}
+      <span
+        aria-hidden="true"
+        data-langfuse-mark
+        className="inline-block size-7 shrink-0 bg-current"
       />
-    </span>
+    </ConnectionTile>
   );
 }
 
@@ -120,7 +123,9 @@ function getDisplayPublicKey(publicKey: string): string {
 
 export default function LangfuseConnection({
   onCheck,
+  renderHeader,
 }: {
+  renderHeader?: (state: ConnectionTestState) => ReactNode;
   onCheck?: (check: ConnectionCheck | undefined) => void;
 }) {
   const localize = useLocalize();
@@ -379,49 +384,58 @@ export default function LangfuseConnection({
 
   if ((isConnectionLoading || status != null) && connectionStatus == null) {
     return (
-      <div data-testid="langfuse-connection-loading" role="status" className="space-y-4">
-        {[0, 1, 2, 3, 4].map((row) =>
-          row === 0 || row === 4 ? (
-            <div key={row} className="flex min-h-11 items-center justify-between">
-              <Skeleton className="h-4 w-24 rounded" />
-              <Skeleton className="h-8 w-32 rounded-lg" />
-            </div>
-          ) : (
-            <div key={row} className="space-y-2">
-              <Skeleton className="h-5 w-24 rounded" />
-              <Skeleton className="h-10 w-full rounded-lg" />
-            </div>
-          ),
-        )}
-        <span className="sr-only">{localize('com_ui_loading')}</span>
-      </div>
+      <>
+        {renderHeader?.('checking')}
+        <div data-testid="langfuse-connection-loading" role="status" className="space-y-4">
+          {[0, 1, 2, 3, 4].map((row) =>
+            row === 0 || row === 4 ? (
+              <div key={row} className="flex min-h-11 items-center justify-between">
+                <Skeleton className="h-4 w-24 rounded" />
+                <Skeleton className="h-8 w-32 rounded-lg" />
+              </div>
+            ) : (
+              <div key={row} className="space-y-2">
+                <Skeleton className="h-5 w-24 rounded" />
+                <Skeleton className="h-10 w-full rounded-lg" />
+              </div>
+            ),
+          )}
+          <span className="sr-only">{localize('com_ui_loading')}</span>
+        </div>
+      </>
     );
   }
 
   if (isConnectionError && connectionStatus == null) {
     return (
-      <div className="flex flex-col items-center gap-3 px-6 py-10 text-center">
-        <p className="text-text-secondary text-sm">{localize('com_ui_langfuse_load_error')}</p>
-        <Button
-          variant="outline"
-          size="sm"
-          onClick={() => refetchConnection()}
-          disabled={isConnectionFetching}
-          aria-busy={isConnectionFetching}
-        >
-          <span className="inline-grid place-items-center">
-            <span className={isConnectionFetching ? 'opacity-0' : undefined}>
-              {localize('com_ui_retry')}
-            </span>
-            {isConnectionFetching && <Spinner className="absolute size-4" aria-hidden="true" />}
-          </span>
-        </Button>
-      </div>
+      <>
+        {renderHeader?.('failed')}
+        <ErrorCard
+          message={localize('com_ui_langfuse_load_error')}
+          actions={
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => refetchConnection()}
+              disabled={isConnectionFetching}
+              aria-busy={isConnectionFetching}
+            >
+              <span className="inline-grid place-items-center">
+                <span className={isConnectionFetching ? 'opacity-0' : undefined}>
+                  {localize('com_ui_retry')}
+                </span>
+                {isConnectionFetching && <Spinner className="absolute size-4" aria-hidden="true" />}
+              </span>
+            </Button>
+          }
+        />
+      </>
     );
   }
 
   return (
     <>
+      {renderHeader?.(connectionTestState)}
       {connectionAvailable && (
         <section className="space-y-4">
           <Row label={localize('com_ui_langfuse_tracing')} className="px-0" id="langfuse-tracing">
@@ -535,7 +549,6 @@ export default function LangfuseConnection({
             <Chip
               data-testid="langfuse-connection-status"
               tone={statusTone(connectionTestState)}
-              leading={<LangfuseDot state={connectionTestState} />}
               aria-live="polite"
             >
               {localize(getConnectionStatusLabelKey(connectionTestState))}
@@ -546,7 +559,7 @@ export default function LangfuseConnection({
 
       {connectionStatus?.promptSync?.available === true && (
         <section>
-          <h3 className="text-text-secondary mb-1 text-xs font-medium uppercase">
+          <h3 className={labelVariants({ variant: 'section', className: 'mb-1' })}>
             {localize('com_ui_prompts')}
           </h3>
           <Row

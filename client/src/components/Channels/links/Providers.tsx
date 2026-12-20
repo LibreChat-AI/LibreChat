@@ -4,6 +4,7 @@ import type { ChannelProviderSummary, ChannelLinkProvider } from 'librechat-data
 import type { ReactNode } from 'react';
 import type { useLinksSummary } from './queries';
 import type { TranslationKeys } from '~/hooks';
+import SettingsRow from '~/components/Nav/Settings/Row';
 import { ErrorCard } from '~/components/ui';
 import ProviderIcon from './ProviderIcon';
 import { useLocalize } from '~/hooks';
@@ -44,27 +45,27 @@ function Provider({
   const text = copy[summary.provider];
   const name = localize(text.name);
   return (
-    <li className="flex flex-wrap items-center gap-3 py-2">
-      <ProviderIcon provider={summary.provider} />
-      <div className="min-w-0 flex-1">
-        <h3 className="text-text-primary text-sm font-medium">{name}</h3>
-        <p className="text-text-secondary mt-0.5 text-xs">
-          {localize(text.count, { count: summary.activeCount })}
-        </p>
-      </div>
-      {summary.attentionCount > 0 ? (
-        <Chip tone="warning">{localize(text.attention, { count: summary.attentionCount })}</Chip>
-      ) : (
-        <Status kind={summary.status} />
-      )}
-      <Button
-        ref={manageRef}
-        variant="outline"
-        aria-label={localize('com_ui_channel_links_manage', { 0: name })}
-        onClick={() => setOpen(true)}
+    <li className="py-2">
+      <SettingsRow
+        heading="h3"
+        icon={<ProviderIcon provider={summary.provider} />}
+        label={name}
+        description={localize(text.count, { count: summary.activeCount })}
       >
-        {localize('com_ui_manage')}
-      </Button>
+        {summary.attentionCount > 0 ? (
+          <Chip tone="warning">{localize(text.attention, { count: summary.attentionCount })}</Chip>
+        ) : (
+          <Status kind={summary.status} />
+        )}
+        <Button
+          ref={manageRef}
+          variant="outline"
+          aria-label={localize('com_ui_channel_links_manage', { 0: name })}
+          onClick={() => setOpen(true)}
+        >
+          {localize('com_ui_manage')}
+        </Button>
+      </SettingsRow>
       <Manage
         principalKey={principalKey}
         summary={summary}

@@ -21,6 +21,7 @@ import { useEventSources, useEventSourceMutations } from '~/data-provider/Events
 import { setupErrorLabel } from '~/components/Events/errors';
 import { useCopyToClipboard, useLocalize } from '~/hooks';
 import Share, { Owner } from '~/components/Events/Share';
+import { ErrorCard } from '~/components/ui';
 import Confirm from './Confirm';
 import { cn } from '~/utils';
 
@@ -97,7 +98,7 @@ export default function Webhooks({
               <FilterInput
                 inputId={`${id}-search`}
                 label={localize('com_ui_search')}
-                surface="filled"
+                surface="transparent"
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
               />
@@ -110,18 +111,14 @@ export default function Webhooks({
               </div>
             )}
             {list.isError && (
-              <div className="flex flex-col items-start gap-2">
-                <Alert variant="error">{localize('com_ui_events_sources_error')}</Alert>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={list.isFetching}
-                  onClick={() => void list.refetch()}
-                >
-                  {localize('com_ui_retry')}
-                </Button>
-              </div>
+              <ErrorCard
+                message={localize('com_ui_events_sources_error')}
+                action={{
+                  label: localize('com_ui_retry'),
+                  disabled: list.isFetching,
+                  onClick: () => void list.refetch(),
+                }}
+              />
             )}
             {list.data != null && sources.length === 0 && (
               <p className="text-text-secondary py-6 text-center text-sm">

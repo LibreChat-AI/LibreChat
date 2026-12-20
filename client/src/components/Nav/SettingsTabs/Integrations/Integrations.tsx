@@ -1,8 +1,7 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { useAtom } from 'jotai';
-import { Info, Webhook } from 'lucide-react';
+import { Webhook } from 'lucide-react';
 import {
-  Alert,
   Button,
   Chip,
   GithubIcon,
@@ -11,7 +10,9 @@ import {
   OGDialogHeader,
   OGDialogTitle,
   Skeleton,
-  TooltipAnchor,
+  ESide,
+  InfoHoverCard,
+  labelVariants,
 } from '@librechat/client';
 import type { ComponentType, ReactNode } from 'react';
 import type { IntegrationDialog } from '~/components/Events/state';
@@ -29,7 +30,7 @@ import {
 } from '~/data-provider';
 import ConnectedAccounts, { PROVIDERS } from '~/components/Nav/Settings/ConnectedAccounts';
 import { useAuthContext, useClockFormat, useGetAgentsConfig, useLocalize } from '~/hooks';
-import LangfuseConnection, { LangfuseDot, getListStatus } from './LangfuseConnection';
+import LangfuseConnection, { LangfuseTile, getListStatus } from './LangfuseConnection';
 import { useDiscordApplications } from '~/components/Channels/discord/queries';
 import { useSlackWorkspaces } from '~/components/Channels/useSlackWorkspaces';
 import { eventConnectionsDialogAtom } from '~/components/Events/state';
@@ -39,7 +40,9 @@ import LinkAccount from '~/components/Channels/links/LinkAccount';
 import Providers from '~/components/Channels/links/Providers';
 import { ProviderIcon } from '~/components/Events/Provider';
 import Workspaces from '~/components/Channels/Workspaces';
+import SettingsRow from '~/components/Nav/Settings/Row';
 import Letters from '~/components/Events/Letters';
+import { ErrorCard } from '~/components/ui';
 import { setups } from './setups';
 import Webhooks from './Webhooks';
 import Detail from './Detail';
@@ -60,27 +63,12 @@ interface Entry {
   key: Key;
   name: string;
   icon: ReactNode;
-  indicator?: ReactNode;
   detail?: string;
   connected: boolean;
   /** A warning beside the action: something connected that does not work as it is. */
   attention?: string;
   /** A row that brings its own markup and dialog. */
   row?: ReactNode;
-}
-
-function LangfuseIcon({ title = false }: { title?: boolean }) {
-  return (
-    <span
-      aria-hidden="true"
-      data-langfuse-mark
-      className={
-        title
-          ? 'me-2 inline-block size-[1em] shrink-0 bg-current'
-          : 'inline-block size-7 shrink-0 bg-current'
-      }
-    />
-  );
 }
 
 const markClass = 'size-5';
@@ -108,6 +96,8 @@ export default function Integrations() {
     isInitialLoading: loadingLangfuse,
     isError: failedLangfuse,
   } = useGetLangfuseConnectionQuery(showLangfuse);
+  const showConnection =
+    startupConfig?.langfuseConnectionAccess === true && langfuse?.connectionAvailable !== false;
   const [check, setCheck] = useState<ConnectionCheck>();
   const eventsOn =
     startupConfig?.agentEventsEnabled === true &&
@@ -225,9 +215,7 @@ export default function Integrations() {
     entries.push({
       key: 'langfuse',
       name: localize('com_ui_settings_section_langfuse'),
-      icon: <LangfuseIcon />,
-      indicator: startupConfig?.langfuseConnectionAccess &&
-        langfuse?.connectionAvailable !== false && <LangfuseDot state={state} announce />,
+      icon: <LangfuseTile state={showConnection ? state : undefined} announce />,
       detail:
         startupConfig?.langfuseConnectionAccess && langfuse?.configured
           ? localize(
@@ -331,25 +319,25 @@ export default function Integrations() {
     }
     const titleId = `${id}-${entry.key}`;
     return (
-      <div key={entry.key} className="flex items-center gap-3">
-        <span
-          className="border-border-light bg-surface-secondary text-text-primary flex size-10 shrink-0 items-center justify-center rounded-lg border"
-          aria-hidden="true"
-        >
-          {entry.icon}
-        </span>
-        <div className="min-w-0 flex-1">
-          <h4
-            id={titleId}
-            className="text-text-primary flex items-center gap-1.5 text-sm font-medium"
-          >
-            {entry.name}
-            {entry.indicator}
-          </h4>
-          {entry.detail != null && (
-            <p className="text-text-secondary mt-0.5 truncate text-xs">{entry.detail}</p>
-          )}
-        </div>
+      <SettingsRow
+        key={entry.key}
+        id={titleId}
+        heading="h4"
+        label={entry.name}
+        description={entry.detail}
+        icon={
+          entry.key === 'langfuse' ? (
+            entry.icon
+          ) : (
+            <span
+              className="border-border-light bg-surface-secondary text-text-primary flex size-10 shrink-0 items-center justify-center rounded-lg border"
+              aria-hidden="true"
+            >
+              {entry.icon}
+            </span>
+          )
+        }
+      >
         {entry.attention != null && <Chip tone="warning">{entry.attention}</Chip>}
         <Button
           ref={(node) => triggers.current.set(entry.key, node)}
@@ -366,7 +354,7 @@ export default function Integrations() {
               : 'com_ui_pr_account_connect',
           )}
         </Button>
-      </div>
+      </SettingsRow>
     );
   };
 
@@ -380,10 +368,7 @@ export default function Integrations() {
       : [
           <h3
             key={`heading-${key}`}
-            className={cn(
-              'text-text-secondary px-1 text-xs font-medium tracking-wide uppercase',
-              after && 'mt-3',
-            )}
+            className={cn(labelVariants({ variant: 'section' }), 'px-1', after && 'mt-3')}
           >
             {label}
           </h3>,
@@ -400,25 +385,17 @@ export default function Integrations() {
   /** A failed read hides what it would list, so it says so and offers to read again. */
   const linkStatus = !hasSlackLinks && !hasDiscordLinks && accounts;
   const failed = (access.isError || (canList && list.isError)) && (
-    <div className="flex flex-col items-start gap-2">
-      <Alert variant="error">{localize('com_ui_events_connections_error')}</Alert>
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        disabled={access.isFetching || list.isFetching}
-        onClick={() => {
-          if (access.isError) {
-            void access.refetch();
-          }
-          if (canList && list.isError) {
-            void list.refetch();
-          }
-        }}
-      >
-        {localize('com_ui_retry')}
-      </Button>
-    </div>
+    <ErrorCard
+      message={localize('com_ui_events_connections_error')}
+      action={{
+        label: localize('com_ui_retry'),
+        disabled: access.isFetching || list.isFetching,
+        onClick: () => {
+          if (access.isError) void access.refetch();
+          if (canList && list.isError) void list.refetch();
+        },
+      }}
+    />
   );
 
   /** Failed deliveries stay reachable even when no provider is listed. */
@@ -489,31 +466,24 @@ export default function Integrations() {
             className="w-11/12 max-w-xl"
             aria-describedby={undefined}
           >
-            <OGDialogHeader>
-              <div className="flex items-center gap-2 pe-10">
-                <OGDialogTitle className="flex items-center">
-                  <LangfuseIcon title />
-                  {localize('com_ui_settings_section_langfuse')}
-                </OGDialogTitle>
-                {startupConfig?.langfuseConnectionAccess === true &&
-                  langfuse?.connectionAvailable !== false && (
-                    <TooltipAnchor
-                      description={localize('com_ui_langfuse_beta_info')}
-                      render={
-                        <Button
-                          type="button"
-                          variant="quiet"
-                          size="icon-xs"
-                          aria-label={localize('com_ui_langfuse_beta_info')}
-                        >
-                          <Info className="size-4" aria-hidden="true" />
-                        </Button>
-                      }
-                    />
-                  )}
-              </div>
-            </OGDialogHeader>
-            <LangfuseConnection onCheck={setCheck} />
+            <LangfuseConnection
+              onCheck={setCheck}
+              renderHeader={(state) => (
+                <OGDialogHeader>
+                  <div className="flex items-center gap-2 pe-10">
+                    <LangfuseTile state={showConnection ? state : undefined} />
+                    <OGDialogTitle>{localize('com_ui_settings_section_langfuse')}</OGDialogTitle>
+                    {showConnection && (
+                      <InfoHoverCard
+                        side={ESide.Bottom}
+                        icon="info"
+                        text={localize('com_ui_langfuse_beta_info')}
+                      />
+                    )}
+                  </div>
+                </OGDialogHeader>
+              )}
+            />
           </OGDialogContent>
         </OGDialog>
       )}

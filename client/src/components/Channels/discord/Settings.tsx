@@ -14,6 +14,7 @@ import {
   InfoHoverCard,
   OGDialog,
   OGDialogTemplate,
+  OGDialogFooter,
   Label,
   labelVariants,
 } from '@librechat/client';
@@ -26,6 +27,7 @@ import type { ReactNode, RefObject } from 'react';
 import type { Tone } from './Icon';
 import SharedLinkCopyButton from '~/components/Conversations/ConvoOptions/SharedLinkCopyButton';
 import { useGetAgentsConfig, useLocalize } from '~/hooks';
+import SettingsRow from '~/components/Nav/Settings/Row';
 import Icon, { appImage, serverImage } from './Icon';
 import { useDiscordApplications } from './queries';
 import ErrorCard from '~/components/ui/ErrorCard';
@@ -455,7 +457,7 @@ function Management({
             }}
           />
           {query.isSuccess && (
-            <div className="flex flex-wrap items-center justify-end gap-2">
+            <OGDialogFooter className="items-center">
               <Button
                 type="button"
                 variant="outline"
@@ -467,7 +469,7 @@ function Management({
               <Button type="submit" form={formId} variant="submit" disabled={saving || !dirty}>
                 {localize('com_ui_save')}
               </Button>
-            </div>
+            </OGDialogFooter>
           )}
         </div>
       </Layer>
@@ -784,7 +786,7 @@ function Management({
           </Button>
         )}
         {enabled && (
-          <div className="flex flex-wrap items-center justify-end gap-2">
+          <OGDialogFooter className="items-center">
             <Button
               id="discord-add-app"
               type="button"
@@ -794,30 +796,29 @@ function Management({
             >
               {localize('com_ui_discord_add_app')}
             </Button>
-          </div>
+          </OGDialogFooter>
         )}
       </div>
     );
   }
   return (
-    <section
-      className="flex items-center gap-3 py-1"
-      aria-label={localize('com_ui_discord_applications')}
-    >
-      <ProviderIcon provider="discord" />
-      <div className="min-w-0 flex-1">
-        <h3 className="text-text-primary text-sm font-medium">{localize('com_ui_discord_name')}</h3>
-        <p className="text-text-secondary mt-0.5 text-xs">{summary}</p>
-      </div>
-      <Button
-        ref={manage}
-        type="button"
-        variant="outline"
-        aria-label={localize('com_ui_discord_manage_apps')}
-        onClick={() => close(true)}
+    <section className="py-1" aria-label={localize('com_ui_discord_applications')}>
+      <SettingsRow
+        heading="h3"
+        icon={<ProviderIcon provider="discord" />}
+        label={localize('com_ui_discord_name')}
+        description={summary}
       >
-        {localize('com_ui_manage')}
-      </Button>
+        <Button
+          ref={manage}
+          type="button"
+          variant="outline"
+          aria-label={localize('com_ui_discord_manage_apps')}
+          onClick={() => close(true)}
+        >
+          {localize('com_ui_manage')}
+        </Button>
+      </SettingsRow>
       <OGDialog open={phase === 'open'} onOpenChange={close}>
         <OGDialogTemplate
           ref={list}

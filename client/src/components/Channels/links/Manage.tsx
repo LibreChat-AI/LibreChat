@@ -10,6 +10,8 @@ import {
   OGDialog,
   OGDialogTitle,
   OGDialogHeader,
+  OGDialogFooter,
+  labelVariants,
   OGDialogContent,
 } from '@librechat/client';
 import type {
@@ -242,7 +244,7 @@ export default function Manage({
           </OGDialogTitle>
         </OGDialogHeader>
         <div className="flex max-h-[60vh] flex-col gap-3 overflow-y-auto">
-          <h3 className="text-text-secondary text-xs font-medium uppercase">
+          <h3 className={labelVariants({ variant: 'section' })}>
             {localize('com_ui_integrations_accounts')}
           </h3>
           {(items.length > FILTER_THRESHOLD || filterOpen) && (
@@ -264,7 +266,7 @@ export default function Manage({
               ref={filterRef}
               disabled={busy}
               inputId={`${id}-filter`}
-              surface="dialog"
+              surface="transparent"
               label={localize('com_ui_channel_links_filter')}
               value={filter}
               onChange={(event) => {
@@ -382,7 +384,7 @@ export default function Manage({
           {children}
         </div>
         {error != null && <Alert variant="error">{localize(failureLabel(error))}</Alert>}
-        <div className="flex flex-wrap items-center justify-end gap-2 pt-2 empty:hidden">
+        <OGDialogFooter className="items-center pt-2 empty:hidden">
           {bulk ? (
             <div
               role="group"
@@ -436,7 +438,7 @@ export default function Manage({
               </Button>
             )
           )}
-        </div>
+        </OGDialogFooter>
       </OGDialogContent>
     </OGDialog>
   );

@@ -1,10 +1,14 @@
-import { Label, InfoHoverCard, ESide } from '@librechat/client';
-import type { ReactNode } from 'react';
+import { Label, InfoHoverCard, ESide, labelVariants } from '@librechat/client';
+import type { ReactNode, Ref } from 'react';
 import { cn } from '~/utils';
 
 interface RowProps {
   /** The setting's name, shown on the left. */
   label: ReactNode;
+  /** Provider rows name a group of actions with a heading rather than a form label. */
+  heading?: 'h3' | 'h4';
+  headingRef?: Ref<HTMLHeadingElement>;
+  icon?: ReactNode;
   /** Id of the label element, for the control's `aria-labelledby`. */
   id?: string;
   /** Id of the control the label names, so clicking the label reaches it. */
@@ -26,6 +30,9 @@ interface RowProps {
 /** One Settings row: label on the left, control on the right. */
 export default function Row({
   label,
+  heading: Heading,
+  headingRef,
+  icon,
   id,
   htmlFor,
   info,
@@ -41,15 +48,27 @@ export default function Row({
       className={cn(
         'flex min-h-11 flex-wrap items-center justify-between gap-x-4 gap-y-2 rounded-lg px-2 py-1.5',
         slider != null && '@container',
+        icon != null && 'min-h-0 gap-x-3 p-0',
         className,
       )}
     >
-      {/* The label never narrows past 8rem: a control that does not fit beside it wraps below */}
-      <div className="min-w-32 flex-1">
+      {icon}
+      <div className={icon != null ? 'min-w-0 flex-1' : 'min-w-32 flex-1'}>
         <div className="flex items-center gap-1.5">
-          <Label variant="row" id={id} htmlFor={htmlFor} className="w-auto min-w-0 break-words">
-            {label}
-          </Label>
+          {Heading ? (
+            <Heading
+              id={id}
+              ref={headingRef}
+              tabIndex={headingRef ? -1 : undefined}
+              className={labelVariants({ variant: 'row' })}
+            >
+              {label}
+            </Heading>
+          ) : (
+            <Label variant="row" id={id} htmlFor={htmlFor} className="w-auto min-w-0 break-words">
+              {label}
+            </Label>
+          )}
           {badge}
           {info != null && <InfoHoverCard side={ESide.Bottom} icon="info" text={info} />}
         </div>

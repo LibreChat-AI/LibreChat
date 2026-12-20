@@ -2,6 +2,7 @@ import { useRef, useEffect } from 'react';
 import { Button } from '@librechat/client';
 import type { ChannelProviderLink } from 'librechat-data-provider';
 import Confirm from '~/components/Nav/SettingsTabs/Integrations/Confirm';
+import Initials from '~/components/Nav/Settings/Initials';
 import { useLocalize } from '~/hooks';
 import Status from './Status';
 
@@ -48,12 +49,7 @@ export default function Row({
     when = localize('com_ui_channel_links_expires', { 0: date(link.expiresAtMs) });
   return (
     <li className="flex flex-wrap items-center gap-2">
-      <span
-        aria-hidden="true"
-        className="bg-surface-tertiary text-text-secondary text-2xs flex size-6 shrink-0 items-center justify-center rounded-full font-medium uppercase"
-      >
-        {(link.actorHandle || label).replace(/^[@#]/, '').slice(0, 2)}
-      </span>
+      <Initials name={link.actorHandle || label} />
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <span className="text-text-primary text-sm font-medium [overflow-wrap:anywhere]">
           {label}
