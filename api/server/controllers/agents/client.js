@@ -75,6 +75,7 @@ const {
   hasDurableAgentInterruptCheckpoint,
   isHITLEnabled,
   resolveToolApprovalPolicy,
+  resolveTurnToolApproval,
   resolveChatSkillLearning,
   buildToolApprovalHooks,
   buildToolApprovalExecutionConfig,
@@ -4570,11 +4571,16 @@ class AgentClient extends BaseClient {
 
         if (this.processMemory && !isCompactionTurn) {
           memoryPromise = runSessionAssistantSideEffect(sessionSpend, appConfig, () =>
-            this.runMemory(memoryMessages, {
-              policy: effectiveToolApprovalPolicy,
-              hooks: resolvedToolApprovalHooks,
-              plugins: getPluginHookSource(),
-            }),
+            this.runMemory(
+              memoryMessages,
+              resolveTurnToolApproval({
+                policy: effectiveToolApprovalPolicy,
+                hooks: resolvedToolApprovalHooks,
+                plugins: getPluginHookSource(),
+                agents: topLevelAgents,
+                grant: runGrant,
+              }),
+            ),
           );
         }
 

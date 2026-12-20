@@ -22,7 +22,9 @@ import {
 } from './memory';
 import { buildHITLRunWiring, buildToolApprovalExecutionConfig } from './hitl/runtime';
 import { registerToolApprovalHook, clearToolApprovalHooks } from './hitl/hooks';
+import { executionFixture } from './authority/execution.helper';
 import { loadToolApprovalHooks } from './hitl/hookLoader';
+import { resolveTurnToolApproval } from './unattended';
 
 type Methods = ReturnType<typeof createMethods>;
 type Call = { name: string; args: Record<string, string> };
@@ -114,14 +116,18 @@ const configWith = (toolApproval?: TToolApprovalPolicy) =>
   ({ endpoints: { agents: { toolApproval } } }) as AppConfig;
 
 /** The automatic memory review that the chat controller starts beside a turn. */
-async function review(toolApproval?: TToolApprovalPolicy, approval?: TurnToolApproval) {
+async function review(
+  toolApproval?: TToolApprovalPolicy,
+  approval?: TurnToolApproval,
+  agentId = 'chat-agent',
+) {
   const [, process] = await createMemoryProcessor({
     res: { headersSent: false } as Response,
     userId,
     messageId: 'response-message',
     conversationId: 'conversation',
     memoryMethods: methods,
-    primaryAgent: { id: 'chat-agent' },
+    primaryAgent: { id: agentId },
     appConfig: configWith(toolApproval),
     config: {
       llmConfig: {
@@ -316,6 +322,105 @@ describe('automatic memory review on its own', () => {
     await review(bypass);
     expect(await stored()).toEqual(BLUE);
   }, 30000);
+
+  describe.each([
+    ['delete_memory', REMOVE],
+    ['set_memory', CHANGE],
+  ])('when a hook for %s fails', (name, call) => {
+    beforeEach(() => {
+      proposed = call;
+    });
+
+    it.each([
+      [
+        'throws',
+        () => {
+          throw new Error('hook failed');
+        },
+      ],
+      ['rejects', () => Promise.reject(new Error('hook failed'))],
+    ] as [string, ToolApprovalHook][])(
+      'leaves memory alone if a registered hook %s',
+      async (_case, hook) => {
+        registerToolApprovalHook(() => hook);
+        await review(bypass);
+        expect(await stored()).toEqual(BLUE);
+      },
+      30000,
+    );
+
+    it.each([
+      ['never answers', () => new Promise<never>(() => undefined)],
+      [
+        'abstains once it is told to stop',
+        (_input, signal) =>
+          new Promise((resolve) => signal.addEventListener('abort', () => resolve({}))),
+      ],
+    ] as [string, ToolApprovalHook][])(
+      'leaves memory alone if a hook runs out of time and %s',
+      async (_case, hook) => {
+        const plugins: PluginHookSource = {
+          hasHooks: () => true,
+          register: ({ registry }) => {
+            registry.register('PreToolUse', { pattern: `^${name}$`, timeout: 50, hooks: [hook] });
+            return 1;
+          },
+        };
+        await review(undefined, { plugins });
+        expect(await stored()).toEqual(BLUE);
+      },
+      30000,
+    );
+  });
+
+  describe('for the agents and the grant of the turn', () => {
+    const agentsWith = (approval_mode: 'ask' | 'allow') => [
+      { id: 'chat-agent', tool_options: { delete_memory: { approval_mode } } },
+    ];
+
+    it('obeys the approval mode saved on the agent while approval is on', async () => {
+      const agents = agentsWith('ask');
+      await review(bypass, resolveTurnToolApproval({ policy: bypass, hooks: [], agents }));
+      expect(await stored()).toEqual(BLUE);
+
+      await review(undefined, resolveTurnToolApproval({ agents }));
+      expect(await stored()).toEqual([]);
+    }, 30000);
+
+    it('changes memory when the agent allows the tool', async () => {
+      const agents = agentsWith('allow');
+      await review(bypass, resolveTurnToolApproval({ policy: bypass, hooks: [], agents }));
+      expect(await stored()).toEqual([]);
+    }, 30000);
+
+    /** A scheduled run under a grant that covers the agents' tools. */
+    const underGrant = async (choice: Parameters<typeof executionFixture>[3]) => {
+      const { execution } = await executionFixture('invoke', undefined, undefined, choice);
+      return review(
+        undefined,
+        resolveTurnToolApproval({ agents: [{ id: 'root' }], grant: execution }),
+        'root',
+      );
+    };
+
+    it('leaves memory alone when the owner did not allow memory for the run', async () => {
+      await underGrant({ tools: ['memory', 'web_search'], allowTools: ['web_search'] });
+      expect(await stored()).toEqual(BLUE);
+    }, 30000);
+
+    it.each([
+      ['allowed memory', { tools: ['memory'], allowTools: ['memory'] }],
+      ['allowed the whole agent', { everything: true }],
+      ['limited MCP tools only', { coversTools: false }],
+    ])(
+      'changes memory when the owner %s',
+      async (_case, choice) => {
+        await underGrant(choice);
+        expect(await stored()).toEqual([]);
+      },
+      30000,
+    );
+  });
 
   it('follows the policy the turn resolved over the endpoint policy', async () => {
     /** An attached machine switches on an endpoint policy that leaves `enabled` unset. */

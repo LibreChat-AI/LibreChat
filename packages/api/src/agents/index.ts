@@ -158,6 +158,7 @@ export * from './load';
 export { createPrimaryAgentAccess } from './authorized';
 export * from './sender';
 export * from './hitl';
+export * from './unattended';
 export * from './hooks';
 export * from './steering';
 export * from './triggers';
