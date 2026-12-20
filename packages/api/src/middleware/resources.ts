@@ -17,8 +17,9 @@ export type CanAccessResource = (options: {
 }) => RequestHandler;
 
 /**
- * The resource types whose permissions the generic permission routes read and change. Projects are
- * not served: this check lets a capability holder through, and theirs must not reach the members.
+ * The resource types the app's generic resource check decides. A type left out here, such as a
+ * project, is served only with a guard of its own: the generic check lets a capability holder
+ * through, and managing projects must not reach their members.
  */
 const PERMISSION_ROUTE_TYPES: ReadonlySet<ResourceType> = new Set([
   ResourceType.AGENT,
@@ -42,9 +43,15 @@ export function createResourcePermissionAccess(deps: {
   canAccessResource: CanAccessResource;
   /** Resolvers for the types a route names by something other than their ACL id. */
   idResolvers?: Partial<Record<ResourceType, ResourceIdResolver>>;
+  /** Checks for types that decide sharing themselves, run in place of `canAccessResource`. */
+  guards?: Partial<Record<ResourceType, RequestHandler>>;
 }): (requiredPermission: number) => RequestHandler {
   return (requiredPermission) => (req: Request, res: Response, next: NextFunction) => {
     const resourceType = req.params.resourceType as ResourceType;
+    const guard = deps.guards?.[resourceType];
+    if (guard) {
+      return guard(req, res, next);
+    }
     if (!PERMISSION_ROUTE_TYPES.has(resourceType)) {
       res.status(400).json({
         error: 'Bad Request',

@@ -53,6 +53,7 @@ jest.mock('~/models', () => ({
   getProjectFiles: jest.fn(),
   getAvailableProjectFiles: jest.fn(),
 }));
+jest.mock('~/server/middleware/roles/capabilities', () => ({ hasCapability: jest.fn() }));
 jest.mock('~/server/services/Files/strategies', () => ({ getStrategyFunctions: jest.fn() }));
 jest.mock('~/server/middleware', () => ({
   requireJwtAuth: mockRequireJwtAuth,
@@ -120,7 +121,7 @@ const routeCases = [
     name: 'delete projects',
     method: 'delete',
     path: '/api/projects/project-id',
-    resolvesConfig: false,
+    resolvesConfig: true,
   },
 ];
 

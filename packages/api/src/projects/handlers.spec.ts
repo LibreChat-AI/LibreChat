@@ -57,6 +57,83 @@ function setup(overrides: Partial<Parameters<typeof createProjectHandlers>[0]> =
   return { handlers: createProjectHandlers(deps), deps };
 }
 
+describe('deleting a project', () => {
+  const stats = { deletedCount: 1, modifiedCount: 4 };
+  const granted = (owner: boolean, permissions: number) => ({
+    getChatProjectGrant: jest.fn().mockResolvedValue({
+      project: { _id: projectId, user: owner ? 'user-1' : 'user-2', name: 'Secret plan' },
+      owner,
+      permissions,
+    }),
+    deleteChatProject: jest.fn().mockResolvedValue(stats),
+    recordAuditEntry: jest.fn().mockResolvedValue({}),
+  });
+  const outcomes = (record: jest.Mock) => record.mock.calls.map(([entry]) => entry.outcome);
+
+  async function remove(overrides: Parameters<typeof setup>[0]) {
+    const { handlers, deps } = setup(overrides);
+    const { res, result } = response();
+    const user = { id: 'user-1', role: 'USER' };
+    await handlers.deleteProject({ params: { projectId }, headers: {}, user } as never, res);
+    return { deps, result };
+  }
+
+  it('lets the owner, and puts it on record without the name', async () => {
+    const granting = granted(true, 15);
+    const { result } = await remove(granting);
+    expect(result).toEqual({ statusCode: 200, body: stats });
+    expect(granting.deleteChatProject).toHaveBeenCalledWith('user-1', projectId);
+    expect(outcomes(granting.recordAuditEntry)).toEqual(['success']);
+    expect(granting.recordAuditEntry.mock.calls[0][0]).toMatchObject({
+      action: 'project.deleted',
+      actor: { id: 'user-1' },
+      target: { type: 'project', id: projectId },
+      metadata: { owner: 'user-1' },
+    });
+    expect(JSON.stringify(granting.recordAuditEntry.mock.calls)).not.toContain('Secret plan');
+  });
+
+  it('lets whoever manages projects, on record first and without the count of chats', async () => {
+    const granting = granted(false, 0);
+    const { result } = await remove({ ...granting, hasCapability: async () => true });
+    expect(result).toEqual({ statusCode: 200, body: { deletedCount: 1, modifiedCount: 0 } });
+    expect(granting.deleteChatProject).toHaveBeenCalledWith('user-2', projectId);
+    expect(outcomes(granting.recordAuditEntry)).toEqual(['pending', 'success']);
+  });
+
+  it('leaves the project of somebody else alone when that cannot be put on record', async () => {
+    const granting = granted(false, 0);
+    granting.recordAuditEntry.mockRejectedValue(new Error('down'));
+    const { result } = await remove({ ...granting, hasCapability: async () => true });
+    expect(result.statusCode).toBe(500);
+    expect(granting.deleteChatProject).not.toHaveBeenCalled();
+  });
+
+  it('does not keep an owner from deleting when the record is down', async () => {
+    const granting = granted(true, 15);
+    granting.recordAuditEntry.mockRejectedValue(new Error('down'));
+    expect((await remove(granting)).result.statusCode).toBe(200);
+  });
+
+  it.each([
+    ['an editor', 3, 403],
+    ['a stranger', 0, 404],
+  ])('refuses %s', async (_label, permissions, status) => {
+    const granting = granted(false, permissions);
+    const { result } = await remove({ ...granting, hasCapability: async () => false });
+    expect(result.statusCode).toBe(status);
+    expect(granting.deleteChatProject).not.toHaveBeenCalled();
+    expect(granting.recordAuditEntry).not.toHaveBeenCalled();
+  });
+
+  it('records a failure when the deletion fails', async () => {
+    const granting = granted(true, 15);
+    granting.deleteChatProject.mockRejectedValue(new Error('down'));
+    expect((await remove(granting)).result.statusCode).toBe(500);
+    expect(outcomes(granting.recordAuditEntry)).toEqual(['failure']);
+  });
+});
+
 describe('ChatProject handlers', () => {
   it.each([
     ['Project files are turned off', 403, 'CHAT_PROJECT_FILES_OFF'],
