@@ -52,7 +52,7 @@ async function loadMemories({
 }
 
 /** Completes the instructions of the agents of a chat run. */
-interface ChatContext {
+export interface ChatContext {
   /** Returns the memories that the content filter still has to check. */
   complete: (agent: AgentWithTools, files?: string) => Promise<AgentMemories['contents']>;
   /** Also refuses the run when the content filter does not allow them. */

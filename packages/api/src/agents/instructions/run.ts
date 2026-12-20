@@ -46,7 +46,7 @@ interface AgentTree<T> {
   lazySubagentConfigs?: readonly LateAgent<T>[];
 }
 
-interface LateAgent<T> extends AgentTree<T> {
+export interface LateAgent<T> extends AgentTree<T> {
   /** Loads the agent once the model calls it. */
   resolve?: (context: SubagentResolveContext) => Promise<T>;
 }

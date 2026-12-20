@@ -158,7 +158,7 @@ const {
   createAgentEventActorSummary,
   normalizeAgentEventActorSummary,
   createChatContext,
-  prepareLateAgents,
+  prepareLateChatAgents,
   createMemoryReader,
   collectLoadedAgents,
   createResumeContext,
@@ -197,9 +197,7 @@ const {
   buildTurnScopedAttachmentMap,
   assertTurnScopeLimits,
   captureAgentTurnScope,
-  getTurnScopeEndpoint,
   resolveScopedTurnAttachments,
-  buildAgentContextAttachmentsByAgentId,
   buildSkillPrimeContentParts,
   buildInitialToolSessions,
   hasUrlContextTool,
@@ -500,52 +498,6 @@ class AgentClient extends BaseClient {
     assertTurnScopeLimits({
       scope,
       attachments: [...sharedAttachments, ...scopedAttachmentInjections],
-    });
-  }
-
-  /**
-   * Counts the files of subagents that are only loaded in the middle of a run towards the turn's
-   * limits, and returns the text of those files by agent ID.
-   */
-  async loadLateAgentFiles(agents, { scope, sharedFiles, scopedFiles, telemetryFiles }) {
-    const liveSharedFiles = this.turnSharedAttachmentFiles ?? sharedFiles;
-    const sharedRunAttachmentIds = collectFileIds(liveSharedFiles);
-    const attachmentsByAgentId = buildAgentContextAttachmentsByAgentId(agents);
-    const scopedAttachmentMap = buildTurnScopedAttachmentMap({
-      scope,
-      agents,
-      attachmentsByAgentId,
-      sharedRunAttachmentIds,
-    });
-    const lateFiles = [...scopedAttachmentMap.values()].flat();
-    scopedFiles.push(...lateFiles);
-    telemetryFiles.push(...lateFiles);
-    AgentClient.prototype.assertTurnAttachmentLimits.call(
-      this,
-      [...liveSharedFiles, ...(this.turnAggregateOnlyAttachmentFiles ?? [])],
-      scopedFiles,
-      scope,
-    );
-    const endpointsByAgentId = new Map(
-      agents.map((agent) => [agent.id, { endpoint: agent.endpoint }]),
-    );
-    for (const [agentId, attachments] of scopedAttachmentMap) {
-      this.turnScopedAttachmentsByAgentId.set(agentId, attachments);
-    }
-    for (const [agentId, agentEndpoint] of endpointsByAgentId) {
-      this.turnAttachmentEndpointsByAgentId.set(agentId, agentEndpoint);
-    }
-    return buildAgentScopedContext({
-      agentIds: agents.map((agent) => agent.id).filter(Boolean),
-      attachmentsByAgentId,
-      sharedRunAttachmentIds,
-      sharedAttachments: liveSharedFiles,
-      historicalFileIds: this.turnHistoricalAttachmentIds,
-      req: scope.req,
-      endpoint: getTurnScopeEndpoint(scope),
-      endpointType: scope.endpointType,
-      endpointsByAgentId,
-      tokenCountFn: (text) => countTokens(text),
     });
   }
 
@@ -2837,18 +2789,15 @@ class AgentClient extends BaseClient {
       files: this.modelBoundFileContexts,
     });
 
-    prepareLateAgents([this.options.agent, ...(this.agentConfigs?.values() ?? [])], {
-      prepared: allAgents.map(({ agent }) => agent),
+    prepareLateChatAgents(this, [this.options.agent, ...(this.agentConfigs?.values() ?? [])], {
+      scope,
+      admit: chatContext.admit,
       collect: collectLoadedAgents,
-      prepare: async (agents) => {
-        const files = await this.loadLateAgentFiles(agents, {
-          scope,
-          sharedFiles: sharedAttachmentFiles,
-          scopedFiles: attachmentContextInjections,
-          telemetryFiles: attachmentTelemetryFiles,
-        });
-        await Promise.all(agents.map((agent) => chatContext.admit(agent, files.get(agent.id))));
-      },
+      prepared: allAgents.map(({ agent }) => agent),
+      sharedFiles: sharedAttachmentFiles,
+      scopedFiles: attachmentContextInjections,
+      telemetryFiles: attachmentTelemetryFiles,
+      buildScopedContext: buildAgentScopedContext,
     });
 
     logAgentMemorySnapshot('after_context_assembly', this.attachmentMemoryContext);
@@ -5192,20 +5141,15 @@ class AgentClient extends BaseClient {
           .filter((agent) => agent?.id)
           .map((agent) => applyResumeContext(agent, resumeScopedContext.get(agent.id))),
       );
-      prepareLateAgents(agents, {
-        prepared: agents,
+      prepareLateChatAgents(this, agents, {
+        scope,
+        admit: applyResumeContext,
         collect: collectReachableAgents,
-        prepare: async (lateAgents) => {
-          const files = await AgentClient.prototype.loadLateAgentFiles.call(this, lateAgents, {
-            scope,
-            sharedFiles: resumeSharedFiles,
-            scopedFiles: resumeScopedAttachments,
-            telemetryFiles: resumeAttachmentTelemetryFiles,
-          });
-          await Promise.all(
-            lateAgents.map((agent) => applyResumeContext(agent, files.get(agent.id))),
-          );
-        },
+        prepared: agents,
+        sharedFiles: resumeSharedFiles,
+        scopedFiles: resumeScopedAttachments,
+        telemetryFiles: resumeAttachmentTelemetryFiles,
+        buildScopedContext: buildAgentScopedContext,
       });
       const modelBoundCallback = AgentClient.prototype.createModelBoundChatModelCallback.call(this);
       const attachmentMemoryCallback = createAgentMemoryCallback(this.attachmentMemoryContext);
