@@ -63,7 +63,7 @@ function ReviewDot() {
   return waiting ? (
     <>
       <span
-        className="bg-text-primary absolute inset-e-0.5 top-0.5 size-1.5 rounded-full"
+        className="bg-text-primary absolute top-0 right-0 size-1.5 translate-x-1/2 -translate-y-1/2 rounded-full"
         aria-hidden="true"
       />
       <span className="sr-only">{localize('com_marketplace_review_waiting')}</span>
