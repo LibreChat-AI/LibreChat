@@ -12,6 +12,7 @@ import { createResponseRetention } from './responseScope';
 import { runAfterTransaction } from '~/utils/postCommit';
 import { releaseRetentionTags } from './retentionTags';
 import { decrementTagCounts } from './conversationTag';
+import { expireProjectChat } from './projectChatRows';
 import { fixedScheduleClaim } from './fixedSchedule';
 import { deletionJournal } from './deletionJournal';
 import logger from '~/config/winston';
@@ -173,6 +174,7 @@ export function createConversationRetention(
         { $set: { expiredAt } },
         options,
       );
+      await expireProjectChat(mongoose, { author: userId, conversationId, expiredAt }, session);
       if (stored.isTemporary !== true) {
         await convertToTemporary(userId, stored._id, expiredAt, { recoverable: true });
       } else if (stored.expiredAt == null) {

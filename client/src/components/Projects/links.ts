@@ -9,6 +9,10 @@ export function projectPath(id: string): string {
   return `${PROJECTS_PATH}/${encodeURIComponent(id)}`;
 }
 
+/** A chat shared with a project, read only. */
+export const projectChatPath = (projectId: string, chatId: string): string =>
+  `${projectPath(projectId)}/chats/${encodeURIComponent(chatId)}`;
+
 /** The project a pathname shows, or `null` on any other page. */
 export function projectIdFromPath(pathname: string): string | null {
   const match = PROJECT_ROUTE.exec(pathname);

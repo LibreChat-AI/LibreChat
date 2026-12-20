@@ -256,6 +256,8 @@ export {
   MAX_LISTING_JOB_ATTEMPTS,
   COUNTED_INSTALL_STATES,
   parseAvailableProjectFilesCursor,
+  parseProjectChatCursor,
+  projectChatRoot,
   MAX_AVAILABLE_PROJECT_FILES_LIMIT,
   DEFAULT_AVAILABLE_PROJECT_FILES_LIMIT,
   createMCPAuthorityBootRevision,

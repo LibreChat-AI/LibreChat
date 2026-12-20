@@ -547,6 +547,62 @@ export type TSharedMessagesResponse = Omit<TSharedLink, 'messages'> & {
   hasConfiguredSender?: boolean;
 };
 
+/** A chat shared with its project, as its author sees it. */
+export type TProjectChat = {
+  chatId: string;
+  projectId: string;
+  title: string;
+  /** Whether its files went along. */
+  files: boolean;
+  createdAt: string;
+  updatedAt: string;
+  /** The chat left the project because its author can no longer open it. */
+  detached?: boolean;
+};
+
+export type TProjectChatStatus = {
+  projectId: string | null;
+  temporary: boolean;
+  /** What sharing now would include. */
+  messages: number;
+  files: number;
+  tools: string[];
+  /** The deployment lets files go along. */
+  canIncludeFiles: boolean;
+  /** `newer` counts the messages since then. */
+  shared: (TProjectChat & { newer: number }) | null;
+};
+
+export type TProjectChatListItem = Pick<
+  TProjectChat,
+  'chatId' | 'title' | 'createdAt' | 'updatedAt'
+> & {
+  /** The author's name, empty when it cannot be read. */
+  author: string;
+  mine: boolean;
+};
+
+export type TProjectChatListResponse = {
+  chats: TProjectChatListItem[];
+  nextCursor: string | null;
+};
+
+export type TProjectChatMessagesResponse = TSharedMessagesResponse &
+  Pick<TProjectChatListItem, 'author' | 'mine'>;
+
+export type TShareProjectChatRequest = {
+  projectId: string;
+  conversationId: string;
+  /** The end of the branch to share; without it the whole chat is. */
+  targetMessageId?: string;
+  files?: boolean;
+};
+
+export type TStopProjectChatRequest = Pick<TProjectChat, 'projectId' | 'chatId'>;
+
+export type TContinueProjectChatRequest = TStopProjectChatRequest &
+  Pick<TForkSharedConvoRequest, 'targetMessageIndex' | 'shareRevision'>;
+
 export type TCreateShareLinkRequest = Pick<TConversation, 'conversationId'>;
 
 export type TUpdateShareLinkRequest = Pick<TSharedLink, 'shareId' | 'targetMessageId'>;
@@ -635,6 +691,8 @@ export type TForkConvoResponse = {
 
 export type TForkSharedConvoRequest = {
   shareId: string;
+  /** Continues a chat shared with this project, where `shareId` is the shared chat's id. */
+  projectId?: string;
   /** Index of the viewer's active message within the shared payload; reduces the
    *  fork to that branch. An index is used because shared ids are re-anonymized
    *  per request and `createdAt` can collide, while the payload order is stable. */

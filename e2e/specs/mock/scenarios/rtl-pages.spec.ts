@@ -136,7 +136,7 @@ test('a shared link mirrors its artifacts pane under RTL and its separator follo
 
   await page.getByRole('button', { name: 'Chat options' }).click();
   await page.getByTestId('share-conversation-menu-item').click();
-  await expect(page.getByRole('dialog', { name: 'Share link to chat' })).toBeVisible();
+  await expect(page.getByRole('dialog', { name: 'Share chat' })).toBeVisible();
   await page.getByRole('button', { name: 'Create a shared link' }).click();
   const sharedLinkInput = page.getByTestId('shared-link-url');
   await expect(sharedLinkInput).toHaveValue(/\/share\//);

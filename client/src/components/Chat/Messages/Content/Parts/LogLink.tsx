@@ -52,7 +52,8 @@ export const useAttachmentLink = ({
   const localize = useLocalize();
   const { useToast } = useMessagePartsHost();
   const showToast = useToast();
-  const { shareId } = useShareContext();
+  const { shareId, projectId } = useShareContext();
+  const sharedRoot = projectId ? '/api/projects/' : '/api/share/';
 
   const useLocalDownload = isLocallyStoredSource(source) && !!file_id && !!user;
   const { refetch: downloadFromApi } = useFileDownload(user, file_id, { source });
@@ -77,8 +78,8 @@ export const useAttachmentLink = ({
       // route; download it through the share-scoped path (authorized by share
       // permission, not owner ACL). Non-snapshotted files fall through so the
       // original href / code-output path still works when snapshots are disabled.
-      if (shareId && file_id && href.startsWith('/api/share/')) {
-        triggerDownload(sharedFileDownload(shareId, file_id), downloadFilename);
+      if (shareId && file_id && href.startsWith(sharedRoot)) {
+        triggerDownload(sharedFileDownload(shareId, file_id, projectId), downloadFilename);
         return true;
       }
 

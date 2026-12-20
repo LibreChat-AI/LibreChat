@@ -142,6 +142,17 @@ export const useGetStartupConfig = (
   );
 };
 
+/** The settings a shared chat is read with: what its link tells anybody, or for one shared with a
+ *  project what the signed-in member has anyway. */
+export const useSharedViewConfig = (
+  { shareId, projectId }: { shareId?: string; projectId?: string },
+  enabled = true,
+): QueryObserverResult<t.TSharedLinkStartupConfig | t.TStartupConfig> => {
+  const link = useGetSharedStartupConfig(shareId, { enabled: enabled && !projectId });
+  const own = useGetStartupConfig({ enabled: enabled && Boolean(projectId) });
+  return projectId ? own : link;
+};
+
 export const useGetSharedStartupConfig = (
   shareId?: string,
   config?: UseQueryOptions<t.TSharedLinkStartupConfig>,

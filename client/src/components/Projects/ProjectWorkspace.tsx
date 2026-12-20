@@ -40,6 +40,7 @@ import { useLocalize, useNewConvo } from '~/hooks';
 import ProjectResources from './ProjectResources';
 import { clearMessagesCache, cn } from '~/utils';
 import ProjectChatList from './ProjectChatList';
+import SharedChats from './SharedChats';
 import { PROJECTS_PATH } from './links';
 import { ProjectIcon } from './icon';
 import store from '~/store';
@@ -475,6 +476,7 @@ export default function ProjectWorkspace() {
           className="order-2 flex min-h-[24rem] min-w-0 flex-1 flex-col lg:order-1 lg:min-h-0"
           aria-labelledby="project-chats-heading"
         >
+          <SharedChats key={project._id} project={project} />
           <div className="mb-3 flex items-center justify-between gap-3">
             <h2 id="project-chats-heading" className="flex items-baseline gap-2">
               <span className={labelVariants({ variant: 'section' })}>

@@ -58,6 +58,7 @@ jest.mock('~/components/Sharing', () => ({
 jest.mock('../ProjectSettingsDialog', () => () => null);
 jest.mock('../ProjectInstructionsDialog', () => () => null);
 jest.mock('../ProjectResources', () => () => null);
+jest.mock('../SharedChats', () => () => null);
 jest.mock('../ProjectChatOptions', () => () => null);
 jest.mock('~/components/Conversations/ConversationEndpointIcon', () => () => null);
 

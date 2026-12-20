@@ -51,7 +51,7 @@ test('a shared link can undock its artifacts pane @scenario:a-shared-link-can-un
 
   await page.getByRole('button', { name: 'Chat options' }).click();
   await page.getByTestId('share-conversation-menu-item').click();
-  const shareDialog = page.getByRole('dialog', { name: 'Share link to chat' });
+  const shareDialog = page.getByRole('dialog', { name: 'Share chat' });
   await expect(shareDialog).toBeVisible();
 
   const [shareResponse] = await Promise.all([

@@ -60,6 +60,7 @@ import { createConversationRetention } from './retention';
 import { hideTrashedMessageFiles } from './messageFiles';
 import { CLIENT_MESSAGE_SELECT } from './messageSelect';
 import { tenantStorage } from '~/config/tenantContext';
+import { dropSharedMessage } from './projectChatRows';
 import { fixedScheduleClaim } from './fixedSchedule';
 import { referencedFileIds } from './fileReferences';
 import { missingDefaults } from '~/utils/defaults';
@@ -5355,6 +5356,7 @@ export function createMessageMethods(
         throw new Error('Shared link changed during deletion');
       }
     }
+    await dropSharedMessage(mongoose, user, conversationId, row._id);
     const fileIds = stored ? [...sharedFileIds([stored])] : [];
     if (fileIds.length) {
       const refs = await Message.find({

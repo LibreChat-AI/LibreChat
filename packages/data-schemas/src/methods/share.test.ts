@@ -1718,7 +1718,7 @@ describe('Share Methods', () => {
       const params = {
         newConvoId: 'convo_anon',
         newMessageId: 'msg_anon',
-        shareId: 'share_ref',
+        root: '/api/share/share_ref',
         snapshotIds: new Set<string>(),
         includeFiles: true,
       };
@@ -1946,7 +1946,7 @@ describe('Share Methods', () => {
       const params = {
         newConvoId: 'convo_anon',
         newMessageId: 'msg_anon',
-        shareId: 'share_ref',
+        root: '/api/share/share_ref',
         snapshotIds: new Set<string>(),
         includeFiles: true,
       };
