@@ -1255,6 +1255,16 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         } satisfies ChannelResponsePreparation);
         return;
       }
+      // Already closed without a Response, but its reply was not planned yet.
+      if (
+        !run.cancellationRequested &&
+        !run.execution.responseId &&
+        run.state === 'delivering' &&
+        run.snapshot?.failureCode
+      ) {
+        res.json({ settled: await presentRun(channel, run) } satisfies ChannelResponsePreparation);
+        return;
+      }
       const { refused } = parsed.data;
       const ending = run.cancellationRequested || refused != null;
       let unstarted = ending && !run.execution.apiKeyId;

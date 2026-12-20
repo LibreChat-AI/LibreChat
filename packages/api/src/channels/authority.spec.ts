@@ -509,6 +509,9 @@ it(
     await post('runs/claim').send({ owner: 'worker' }).expect(204);
 
     const ended = await post(prepare).send({ fence, refused: 'access_denied' }).expect(200);
+    // A gateway that restarted before it planned the reply no longer knows the refusal.
+    const again = await post(prepare).send({ fence }).expect(200);
+    expect(again.body.settled.snapshot).toEqual(ended.body.settled.snapshot);
     expect(ended.body.settled).toMatchObject({
       state: 'delivering',
       cancellationRequested: false,
