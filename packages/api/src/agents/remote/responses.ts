@@ -69,6 +69,7 @@ import { bindStoredClientResults, loadForegroundResponseHistory } from '../respo
 import { createRemoteRun, createRemoteToolOptions, createRemoteUsageSettlement } from './run';
 import { isFunctionTool, createClientToolHandoff } from '../responses/clientTools';
 import { createToolExecuteHandler, createOwnedToolEndHandler } from '../handlers';
+import { applyRemoteAgentContext, prepareRemoteResponsePrompt } from './prompt';
 import { createResponseAccountingSnapshot } from '../responses/accounting';
 import { getMessageFilterPii, createApiModelCallbacks } from '../policy';
 import { contentFilterBlockResponse } from '~/middleware/contentFilter';
@@ -89,7 +90,6 @@ import { waitForAgentExecutionWrites } from './lifecycle';
 import { announceReply } from '~/conversations/announce';
 import { CHILD_THREAD_READ_ONLY_ERROR } from '../guard';
 import { createResponseTurn } from '../responses/turn';
-import { prepareRemoteResponsePrompt } from './prompt';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getTransactionsConfig } from '~/app/config';
 import { admitRemoteAgentRun } from './admission';
@@ -580,40 +580,29 @@ export async function runRemoteResponse(
         skillSessions: earlierSkills.initialSessions,
       });
 
-      const agentScopedContext = await services.buildScopedContext({
-        agentIds: modelBoundAgents.map(({ id }) => id),
-        attachmentsByAgentId: helpers.buildAgentContextAttachmentsByAgentId(modelBoundAgents),
-        endpoint: primaryConfig.endpoint,
-        endpointsByAgentId: new Map(
-          modelBoundAgents.map((runAgent) => [runAgent.id, { endpoint: runAgent.endpoint }]),
-        ),
-      });
-
       const mcpManager = deps.getMCPManager();
       const configServers: OpenAIRunContextParams['configServers'] =
         await services.getConfigServers();
 
-      await Promise.all(
-        modelBoundAgents.map(async (runAgent) => {
-          const memoryContext = await services.buildMemory({
-            agent: runAgent,
-            userId: principal.userId,
-            memoryAvailable,
-            getUserMemories: deps.db.getUserMemories,
-            getFormattedMemories: deps.db.getFormattedMemories,
-          });
-          return helpers.applyContextToAgent({
-            agent: runAgent,
-            agentId: runAgent.id,
-            logger,
-            mcpManager,
-            configServers,
-            user: services.user,
-            sharedRunContext: [memoryContext, agentScopedContext.get(runAgent.id)]
-              .filter(Boolean)
-              .join('\n\n'),
-          });
-        }),
+      await services.applyContext(
+        applyRemoteAgentContext,
+        {
+          runAgents: modelBoundAgents,
+          userId: principal.userId,
+          memoryAvailable,
+          getUserMemories: deps.db.getUserMemories,
+          getFormattedMemories: deps.db.getFormattedMemories,
+          mcpManager,
+          configServers,
+          user: services.user,
+          logger,
+        },
+        {
+          buildAgentContextAttachmentsByAgentId: helpers.buildAgentContextAttachmentsByAgentId,
+          buildAgentScopedContext: services.buildScopedContext,
+          buildInlineMemoryContext: services.buildMemory,
+          applyContextToAgent: helpers.applyContextToAgent,
+        },
       );
 
       // Determine if streaming is enabled (check both request and agent config)

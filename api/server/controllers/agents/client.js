@@ -22,7 +22,6 @@ const {
   getProviderConfig,
   resolveTitleConfig,
   createCachedTokenCounter,
-  applyContextToAgent,
   prefetchMCPConfig,
   createMCPConfigResolver,
   isMemoryAgentEnabled,
@@ -158,7 +157,10 @@ const {
   getLatestEventActorSummary,
   createAgentEventActorSummary,
   normalizeAgentEventActorSummary,
+  createChatContext,
+  prepareLateAgents,
   createMemoryReader,
+  collectLoadedAgents,
   createResumeContext,
   getRequestMemories,
   getMemoryAgentId,
@@ -498,6 +500,52 @@ class AgentClient extends BaseClient {
     assertTurnScopeLimits({
       scope,
       attachments: [...sharedAttachments, ...scopedAttachmentInjections],
+    });
+  }
+
+  /**
+   * Counts the files of subagents that are only loaded in the middle of a run towards the turn's
+   * limits, and returns the text of those files by agent ID.
+   */
+  async loadLateAgentFiles(agents, { scope, sharedFiles, scopedFiles, telemetryFiles }) {
+    const liveSharedFiles = this.turnSharedAttachmentFiles ?? sharedFiles;
+    const sharedRunAttachmentIds = collectFileIds(liveSharedFiles);
+    const attachmentsByAgentId = buildAgentContextAttachmentsByAgentId(agents);
+    const scopedAttachmentMap = buildTurnScopedAttachmentMap({
+      scope,
+      agents,
+      attachmentsByAgentId,
+      sharedRunAttachmentIds,
+    });
+    const lateFiles = [...scopedAttachmentMap.values()].flat();
+    scopedFiles.push(...lateFiles);
+    telemetryFiles.push(...lateFiles);
+    AgentClient.prototype.assertTurnAttachmentLimits.call(
+      this,
+      [...liveSharedFiles, ...(this.turnAggregateOnlyAttachmentFiles ?? [])],
+      scopedFiles,
+      scope,
+    );
+    const endpointsByAgentId = new Map(
+      agents.map((agent) => [agent.id, { endpoint: agent.endpoint }]),
+    );
+    for (const [agentId, attachments] of scopedAttachmentMap) {
+      this.turnScopedAttachmentsByAgentId.set(agentId, attachments);
+    }
+    for (const [agentId, agentEndpoint] of endpointsByAgentId) {
+      this.turnAttachmentEndpointsByAgentId.set(agentId, agentEndpoint);
+    }
+    return buildAgentScopedContext({
+      agentIds: agents.map((agent) => agent.id).filter(Boolean),
+      attachmentsByAgentId,
+      sharedRunAttachmentIds,
+      sharedAttachments: liveSharedFiles,
+      historicalFileIds: this.turnHistoricalAttachmentIds,
+      req: scope.req,
+      endpoint: getTurnScopeEndpoint(scope),
+      endpointType: scope.endpointType,
+      endpointsByAgentId,
+      tokenCountFn: (text) => countTokens(text),
     });
   }
 
@@ -2672,7 +2720,6 @@ class AgentClient extends BaseClient {
      * user message above; only side-channel context belongs here.
      * Memory context is handled separately and applied per-agent based on config.
      */
-    const sharedRunContextParts = [];
     const [augmentedPrompt, [memories], agentScopedContext] = await Promise.all([
       this.contextHandlers?.createContext(),
       earlySharedContextPromise,
@@ -2689,7 +2736,6 @@ class AgentClient extends BaseClient {
     this.augmentedPrompt = augmentedPrompt;
     if (this.augmentedPrompt) {
       modelBoundFileContexts.add(this.augmentedPrompt);
-      sharedRunContextParts.push(this.augmentedPrompt);
     }
 
     const readMemories = createMemoryReader({
@@ -2700,7 +2746,6 @@ class AgentClient extends BaseClient {
       getFormattedMemories: db.getFormattedMemories,
     });
 
-    const sharedRunContext = sharedRunContextParts.join('\n\n');
     const configuredContextAttachments = this.options.agentContextAttachmentsByAgentId;
     const contextAttachments =
       configuredContextAttachments instanceof Map
@@ -2763,63 +2808,23 @@ class AgentClient extends BaseClient {
      * NOTE: This intentionally mutates agent objects in place. The agentConfigs Map
      * holds references to config objects that will be passed to the graph runtime.
      */
-    const ephemeralAgent = this.options.req.body.ephemeralAgent;
-    const mcpManager = getMCPManager();
-
-    const prepareRuntimeAgent = async (
-      { agent, agentId },
-      scopedContext,
-      assertLateBoundContent = false,
-    ) => {
-      normalizeInstructions(agent);
-      const agentRunContextParts = [sharedRunContext];
-      const agentMemories = await readMemories(agent);
-      for (const memory of agentMemories.contents) {
-        modelBoundMemoryContexts.add(memory);
-      }
-      agentRunContextParts.push(agentMemories.context);
-      if (scopedContext) {
-        modelBoundFileContexts.add(scopedContext);
-        agentRunContextParts.push(scopedContext);
-      }
-
-      await applyContextToAgent({
-        agent,
-        agentId,
-        logger,
-        mcpManager,
-        resolveMCPConfig,
-        user: req.user,
-        sharedRunContext: agentRunContextParts.filter(Boolean).join('\n\n'),
-        ephemeralAgent: agentId === scope.agent.id ? ephemeralAgent : undefined,
-      });
-      if (assertLateBoundContent) {
-        assertModelBoundContent({
-          onTraversalFailure: reportLocatorTraversalFailure,
-          filters: req.config?.filters,
-          legacyPii: req.config?.messageFilter?.pii,
-          agents: [agent],
-          memories: agentMemories.contents,
-          files: scopedContext ? [scopedContext] : [],
-        });
-      }
-      return agent;
-    };
-
-    const runtimeAgentPreparations = new WeakMap();
-    const prepareRuntimeAgentOnce = (agent, scopedContext) => {
-      const existing = runtimeAgentPreparations.get(agent);
-      if (existing) {
-        return existing;
-      }
-      const pending = prepareRuntimeAgent({ agent, agentId: agent.id }, scopedContext);
-      runtimeAgentPreparations.set(agent, pending);
-      return pending;
-    };
+    const chatContext = createChatContext({
+      req,
+      readMemories,
+      resolveMCPConfig,
+      mcpManager: getMCPManager(),
+      shared: this.augmentedPrompt,
+    });
     await Promise.all(
-      allAgents.map(({ agent, agentId }) =>
-        prepareRuntimeAgentOnce(agent, agentScopedContext.get(agentId)),
-      ),
+      allAgents.map(async ({ agent, agentId }) => {
+        const files = agentScopedContext.get(agentId);
+        if (files) {
+          modelBoundFileContexts.add(files);
+        }
+        for (const memory of await chatContext.complete(agent, files)) {
+          modelBoundMemoryContexts.add(memory);
+        }
+      }),
     );
     this.modelBoundMemoryContexts = [...modelBoundMemoryContexts];
     this.modelBoundFileContexts = [...modelBoundFileContexts];
@@ -2832,110 +2837,19 @@ class AgentClient extends BaseClient {
       files: this.modelBoundFileContexts,
     });
 
-    const wrappedLazyDescriptors = new WeakSet();
-    const wrapLazyResolvers = (configs) => {
-      const pending = [...configs];
-      const visitedConfigs = new WeakSet();
-      for (let index = 0; index < pending.length; index++) {
-        const config = pending[index];
-        if (!config || visitedConfigs.has(config)) {
-          continue;
-        }
-        visitedConfigs.add(config);
-        pending.push(...(config.subagentAgentConfigs ?? []));
-        for (const graph of config.subagentGraphConfigs ?? []) {
-          pending.push(...graph.memberConfigs);
-        }
-        for (const descriptor of config.lazySubagentConfigs ?? []) {
-          pending.push(descriptor);
-          if (wrappedLazyDescriptors.has(descriptor)) {
-            continue;
-          }
-          wrappedLazyDescriptors.add(descriptor);
-          const resolve = descriptor.resolve;
-          descriptor.resolve = async (context) => {
-            const resolved = await resolve(context);
-            const resolvedAgents = [];
-            const resolvedPending = [resolved];
-            const resolvedIds = new Set();
-            for (let resolvedIndex = 0; resolvedIndex < resolvedPending.length; resolvedIndex++) {
-              const resolvedAgent = resolvedPending[resolvedIndex];
-              if (!resolvedAgent?.id || resolvedIds.has(resolvedAgent.id)) {
-                continue;
-              }
-              resolvedIds.add(resolvedAgent.id);
-              resolvedAgents.push(resolvedAgent);
-              resolvedPending.push(...(resolvedAgent.subagentAgentConfigs ?? []));
-              for (const graph of resolvedAgent.subagentGraphConfigs ?? []) {
-                resolvedPending.push(...graph.memberConfigs);
-              }
-            }
-            const unpreparedAgents = resolvedAgents.filter(
-              (agent) => !runtimeAgentPreparations.has(agent),
-            );
-            if (unpreparedAgents.length > 0) {
-              const liveSharedAttachmentFiles =
-                this.turnSharedAttachmentFiles ?? sharedAttachmentFiles;
-              const liveSharedAttachmentIds = collectFileIds(liveSharedAttachmentFiles);
-              const lateAttachmentsByAgentId =
-                buildAgentContextAttachmentsByAgentId(unpreparedAgents);
-              const lateScopedAttachmentMap = this.getFilteredScopedAttachmentMap(
-                liveSharedAttachmentIds,
-                lateAttachmentsByAgentId,
-                unpreparedAgents,
-                scope,
-              );
-              const lateAttachmentInjections = [...lateScopedAttachmentMap.values()].flat();
-              attachmentContextInjections.push(...lateAttachmentInjections);
-              attachmentTelemetryFiles.push(...lateAttachmentInjections);
-              this.assertTurnAttachmentLimits(
-                [...liveSharedAttachmentFiles, ...(this.turnAggregateOnlyAttachmentFiles ?? [])],
-                attachmentContextInjections,
-                scope,
-              );
-              const lateEndpointsByAgentId = new Map(
-                unpreparedAgents.map((agent) => [agent.id, { endpoint: agent.endpoint }]),
-              );
-              for (const [agentId, attachments] of lateScopedAttachmentMap) {
-                this.turnScopedAttachmentsByAgentId.set(agentId, attachments);
-              }
-              for (const [agentId, agentEndpoint] of lateEndpointsByAgentId) {
-                this.turnAttachmentEndpointsByAgentId.set(agentId, agentEndpoint);
-              }
-              const pending = buildAgentScopedContext({
-                agentIds: unpreparedAgents.map((agent) => agent.id),
-                attachmentsByAgentId: lateAttachmentsByAgentId,
-                sharedRunAttachmentIds: liveSharedAttachmentIds,
-                sharedAttachments: liveSharedAttachmentFiles,
-                historicalFileIds: this.turnHistoricalAttachmentIds,
-                req,
-                endpoint: getTurnScopeEndpoint(scope),
-                endpointType: scope.endpointType,
-                endpointsByAgentId: lateEndpointsByAgentId,
-                tokenCountFn: (text) => countTokens(text),
-              }).then((lateScopedContext) =>
-                Promise.all(
-                  unpreparedAgents.map((agent) =>
-                    prepareRuntimeAgent(
-                      { agent, agentId: agent.id },
-                      lateScopedContext.get(agent.id),
-                      true,
-                    ),
-                  ),
-                ),
-              );
-              for (const agent of unpreparedAgents) {
-                runtimeAgentPreparations.set(agent, pending);
-              }
-            }
-            await Promise.all(resolvedAgents.map((agent) => runtimeAgentPreparations.get(agent)));
-            wrapLazyResolvers(resolvedAgents);
-            return resolved;
-          };
-        }
-      }
-    };
-    wrapLazyResolvers([this.options.agent, ...(this.agentConfigs?.values() ?? [])]);
+    prepareLateAgents([this.options.agent, ...(this.agentConfigs?.values() ?? [])], {
+      prepared: allAgents.map(({ agent }) => agent),
+      collect: collectLoadedAgents,
+      prepare: async (agents) => {
+        const files = await this.loadLateAgentFiles(agents, {
+          scope,
+          sharedFiles: sharedAttachmentFiles,
+          scopedFiles: attachmentContextInjections,
+          telemetryFiles: attachmentTelemetryFiles,
+        });
+        await Promise.all(agents.map((agent) => chatContext.admit(agent, files.get(agent.id))));
+      },
+    });
 
     logAgentMemorySnapshot('after_context_assembly', this.attachmentMemoryContext);
     return result;
@@ -5278,94 +5192,21 @@ class AgentClient extends BaseClient {
           .filter((agent) => agent?.id)
           .map((agent) => applyResumeContext(agent, resumeScopedContext.get(agent.id))),
       );
-      const wrappedResumeLazyDescriptors = new WeakSet();
-      const validatedResumeAgents = new WeakSet(agents.filter((agent) => agent != null));
-      const wrapResumeLazyAttachmentValidation = (configs) => {
-        const pending = [...configs];
-        const visitedConfigs = new WeakSet();
-        for (let index = 0; index < pending.length; index++) {
-          const config = pending[index];
-          if (!config || visitedConfigs.has(config)) {
-            continue;
-          }
-          visitedConfigs.add(config);
-          pending.push(...(config.subagentAgentConfigs ?? []));
-          for (const graph of config.subagentGraphConfigs ?? []) {
-            pending.push(...graph.memberConfigs);
-          }
-          for (const descriptor of config.lazySubagentConfigs ?? []) {
-            pending.push(descriptor);
-            if (
-              wrappedResumeLazyDescriptors.has(descriptor) ||
-              typeof descriptor?.resolve !== 'function'
-            ) {
-              continue;
-            }
-            wrappedResumeLazyDescriptors.add(descriptor);
-            const resolve = descriptor.resolve;
-            descriptor.resolve = async (context) => {
-              const resolved = await resolve(context);
-              const resolvedAgents = collectReachableAgents([resolved]);
-              const unvalidatedAgents = resolvedAgents.filter(
-                (agent) => agent != null && !validatedResumeAgents.has(agent),
-              );
-              if (unvalidatedAgents.length === 0) {
-                wrapResumeLazyAttachmentValidation(resolvedAgents);
-                return resolved;
-              }
-              const liveResumeSharedFiles = this.turnSharedAttachmentFiles ?? resumeSharedFiles;
-              const liveResumeSharedFileIds = collectFileIds(liveResumeSharedFiles);
-              const lateAttachmentsByAgentId =
-                buildAgentContextAttachmentsByAgentId(unvalidatedAgents);
-              const lateEndpointsByAgentId = new Map(
-                unvalidatedAgents
-                  .filter((agent) => agent?.id)
-                  .map((agent) => [agent.id, { endpoint: agent.endpoint }]),
-              );
-              const lateScopedAttachmentMap = buildTurnScopedAttachmentMap({
-                scope,
-                agents: unvalidatedAgents,
-                attachmentsByAgentId: lateAttachmentsByAgentId,
-                sharedRunAttachmentIds: liveResumeSharedFileIds,
-              });
-              for (const [agentId, attachments] of lateScopedAttachmentMap) {
-                this.turnScopedAttachmentsByAgentId.set(agentId, attachments);
-              }
-              for (const [agentId, agentEndpoint] of lateEndpointsByAgentId) {
-                this.turnAttachmentEndpointsByAgentId.set(agentId, agentEndpoint);
-              }
-              const lateScopedContext = await buildAgentScopedContext({
-                agentIds: unvalidatedAgents.map((agent) => agent?.id).filter(Boolean),
-                attachmentsByAgentId: lateAttachmentsByAgentId,
-                sharedRunAttachmentIds: liveResumeSharedFileIds,
-                sharedAttachments: liveResumeSharedFiles,
-                historicalFileIds: this.turnHistoricalAttachmentIds,
-                req,
-                endpoint: getTurnScopeEndpoint(scope),
-                endpointType: scope.endpointType,
-                endpointsByAgentId: lateEndpointsByAgentId,
-                tokenCountFn: (text) => countTokens(text),
-              });
-              const lateScopedAttachments = [...lateScopedAttachmentMap.values()].flat();
-              resumeScopedAttachments.push(...lateScopedAttachments);
-              resumeAttachmentTelemetryFiles.push(...lateScopedAttachments);
-              AgentClient.prototype.assertTurnAttachmentLimits.call(
-                this,
-                liveResumeSharedFiles,
-                resumeScopedAttachments,
-                scope,
-              );
-              for (const agent of unvalidatedAgents) {
-                await applyResumeContext(agent, lateScopedContext.get(agent.id));
-                validatedResumeAgents.add(agent);
-              }
-              wrapResumeLazyAttachmentValidation(resolvedAgents);
-              return resolved;
-            };
-          }
-        }
-      };
-      wrapResumeLazyAttachmentValidation(agents);
+      prepareLateAgents(agents, {
+        prepared: agents,
+        collect: collectReachableAgents,
+        prepare: async (lateAgents) => {
+          const files = await AgentClient.prototype.loadLateAgentFiles.call(this, lateAgents, {
+            scope,
+            sharedFiles: resumeSharedFiles,
+            scopedFiles: resumeScopedAttachments,
+            telemetryFiles: resumeAttachmentTelemetryFiles,
+          });
+          await Promise.all(
+            lateAgents.map((agent) => applyResumeContext(agent, files.get(agent.id))),
+          );
+        },
+      });
       const modelBoundCallback = AgentClient.prototype.createModelBoundChatModelCallback.call(this);
       const attachmentMemoryCallback = createAgentMemoryCallback(this.attachmentMemoryContext);
 

@@ -11,6 +11,7 @@ import type { InjectSkillPrimesParams, SkillInstructionLocationAgent } from '../
 import type { LocatorTraversalReporter } from '~/protection/diagnostics';
 import type { MCPLookupUser, ParsedServerConfig } from '~/mcp/types';
 import type { InternalMessage } from '../responses/service';
+import type { RunInstructions } from '../instructions/run';
 import type { InputItem } from '../responses/types';
 import type { ChatMessage } from '../openai/types';
 import type { MCPManager } from '~/mcp/MCPManager';
@@ -38,7 +39,7 @@ import { formatResponseMessages as defaultFormatResponseMessages } from '../resp
 import { stripUnresolvedToolCallParts as defaultStripUnresolvedToolCallParts } from '../truncation';
 import { stripUnusableSummaryParts as defaultStripUnusableSummaryParts } from '../compaction';
 import { buildInlineMemoryContext as defaultBuildInlineMemoryContext } from '../memory';
-import { applyContextToAgent as defaultApplyContextToAgent } from '../context';
+import { collectLoadedAgents, completeInstructions } from '../instructions/run';
 import { fitRemotePages, resolveRemoteInputFiles } from './documents';
 import { buildRunToolSet as defaultBuildRunToolSet } from '../tools';
 import { hasResponseReasoning } from '../responses/reasoning';
@@ -87,7 +88,7 @@ export interface OpenAIRunContextDeps {
   buildAgentContextAttachmentsByAgentId?: typeof defaultBuildAgentContextAttachmentsByAgentId;
   buildAgentScopedContext?: typeof defaultBuildAgentScopedContext;
   buildInlineMemoryContext?: typeof defaultBuildInlineMemoryContext;
-  applyContextToAgent?: typeof defaultApplyContextToAgent;
+  applyContextToAgent?: RunInstructions['applyContext'];
 }
 
 export interface PrepareOpenAIRunPromptParams {
@@ -114,25 +115,6 @@ export interface PreparedOpenAIRunPrompt {
   applyContext: (params: OpenAIRunContextParams, deps?: OpenAIRunContextDeps) => Promise<void>;
 }
 
-function collectPromptAgents(runAgents: readonly RemotePromptAgent[]): RemotePromptAgent[] {
-  const byId = new Map<string, RemotePromptAgent>();
-  const pending = [...runAgents];
-  for (let index = 0; index < pending.length; index++) {
-    const runAgent = pending[index];
-    if (!runAgent?.id || byId.has(runAgent.id)) {
-      continue;
-    }
-    byId.set(runAgent.id, runAgent);
-    for (const subagent of runAgent.subagentAgentConfigs?.values?.() ?? []) {
-      pending.push(subagent);
-    }
-    for (const graph of runAgent.subagentGraphConfigs ?? []) {
-      pending.push(...graph.memberConfigs);
-    }
-  }
-  return [...byId.values()];
-}
-
 /** Attach only this agent's files, memory, and dynamic tool context before it runs. */
 export async function applyRemoteAgentContext(
   contextParams: OpenAIRunContextParams,
@@ -145,9 +127,8 @@ export async function applyRemoteAgentContext(
     contextDeps.buildAgentScopedContext ?? defaultBuildAgentScopedContext;
   const buildInlineMemoryContext =
     contextDeps.buildInlineMemoryContext ?? defaultBuildInlineMemoryContext;
-  const applyContextToAgent = contextDeps.applyContextToAgent ?? defaultApplyContextToAgent;
 
-  const contextAgents = collectPromptAgents(contextParams.runAgents);
+  const contextAgents = collectLoadedAgents(contextParams.runAgents);
   const attachmentsByAgentId = buildAgentContextAttachmentsByAgentId(
     contextAgents as unknown as AttachmentAgents,
   ) as AgentContextAttachmentsByAgentId<IMongoFile>;
@@ -163,27 +144,31 @@ export async function applyRemoteAgentContext(
   });
 
   await Promise.all(
-    contextAgents.map(async (runAgent) => {
-      const memoryContext = await buildInlineMemoryContext({
-        agent: runAgent as unknown as InlineMemoryAgentParam,
-        req: contextParams.req,
-        userId: contextParams.userId,
-        memoryAvailable: contextParams.memoryAvailable,
-        getUserMemories: contextParams.getUserMemories,
-        getFormattedMemories: contextParams.getFormattedMemories,
-      });
-      return applyContextToAgent({
-        agent: runAgent as unknown as AgentWithTools,
-        agentId: runAgent.id,
-        logger: contextParams.logger,
-        mcpManager: contextParams.mcpManager,
-        configServers: contextParams.configServers,
-        user: contextParams.user,
-        sharedRunContext: [memoryContext, agentScopedContext.get(runAgent.id)]
-          .filter(Boolean)
-          .join('\n\n'),
-      });
-    }),
+    contextAgents.map((runAgent) =>
+      completeInstructions(
+        runAgent as unknown as AgentWithTools,
+        agentScopedContext.get(runAgent.id),
+        {
+          applyContext: contextDeps.applyContextToAgent,
+          user: contextParams.user,
+          logger: contextParams.logger,
+          mcpManager: contextParams.mcpManager,
+          configServers: contextParams.configServers,
+          /** The content filter has checked them by the time they are returned. */
+          readMemories: async () => ({
+            contents: [],
+            context: await buildInlineMemoryContext({
+              agent: runAgent as unknown as InlineMemoryAgentParam,
+              req: contextParams.req,
+              userId: contextParams.userId,
+              memoryAvailable: contextParams.memoryAvailable,
+              getUserMemories: contextParams.getUserMemories,
+              getFormattedMemories: contextParams.getFormattedMemories,
+            }),
+          }),
+        },
+      ),
+    ),
   );
 }
 
@@ -237,7 +222,7 @@ export function prepareOpenAIRunPrompt(
       indexTokenCountMap,
       manualSkillPrimes,
       alwaysApplySkillPrimes,
-      agents: collectPromptAgents([primaryConfig, ...handoffList]),
+      agents: collectLoadedAgents([primaryConfig, ...handoffList]),
     });
     indexTokenCountMap = primeResult.indexTokenCountMap;
     if (primeResult.alwaysApplyDropped > 0) {
