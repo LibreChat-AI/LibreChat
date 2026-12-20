@@ -226,6 +226,7 @@ function UnifiedSidebar({
         // Synthetic or JSDOM pointer events may not have an active pointer id to capture.
       }
 
+      aside.dataset.sidebarResizing = '';
       const previousSelection = document.body.style.userSelect;
       document.body.style.userSelect = 'none';
       const panel = navRef.current;
@@ -306,6 +307,7 @@ function UnifiedSidebar({
           pendingClientX = null;
         }
         document.body.style.userSelect = previousSelection;
+        delete aside.dataset.sidebarResizing;
         aside.style.removeProperty('--sidebar-drag-width');
         resizeCleanupRef.current = null;
         if (!commit) {
@@ -476,19 +478,13 @@ function UnifiedSidebar({
               destination like the panels themselves, not a row of whichever
               list happens to be showing, so it stays put while they change and
               does not scroll away with the chats. */}
-          <div data-sidebar-motion="on" className="shrink-0 px-3 pt-2 empty:hidden">
+          <div data-icon-motion-scope="sidebar" className="shrink-0 px-3 pt-2 empty:hidden">
             <AgentMarketplaceButton layout="row" onNavigate={handleCollapse} />
           </div>
-          <nav
-            id="chat-history-nav"
-            /* The page links here are navigation and keep their motion; a panel's own
-               actions stay still. */
-            data-icon-motion={presentation === 'workspace' ? undefined : 'off'}
-            className="bg-surface-sidebar min-h-0 flex-1 overflow-hidden"
-          >
+          <nav id="chat-history-nav" className="bg-surface-sidebar min-h-0 flex-1 overflow-hidden">
             {presentation === 'workspace' ? (
               <div
-                data-sidebar-motion="on"
+                data-icon-motion-scope="sidebar"
                 className="flex h-full flex-col gap-1 overflow-y-auto p-3"
               >
                 {links.map((link) => {
@@ -505,7 +501,7 @@ function UnifiedSidebar({
                         handleCollapse();
                       }}
                     >
-                      <SidebarIcon icon={link.icon} active={isActive} className="size-5 shrink-0" />
+                      <SidebarIcon icon={link.icon} className="size-5 shrink-0" />
                       <span>{localize(link.title)}</span>
                     </Button>
                   );

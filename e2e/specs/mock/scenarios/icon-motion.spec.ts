@@ -145,7 +145,7 @@ async function openVisibleSidebar(page: Page) {
   };
 }
 
-/** Opens the account menu, the surface the WAAPI controller still animates. */
+/** Opens the account menu, another surface using the same controller. */
 async function openAccountMenu(page: Page, account: Locator) {
   await account.click();
   const settings = page.getByTestId('nav-settings');
@@ -448,7 +448,7 @@ test.describe('IconMotion rendering cost, keyboard, and touch behavior', () => {
 });
 
 test.describe('Sidebar icon motion', () => {
-  test('moves glyph parts on hover without layout shift, stays still with reduced motion, and plays activation only on a change @scenario:icon-motion-sidebar-css', async ({
+  test('reverses on hover exit without layout shift and respects reduced motion @scenario:icon-motion-sidebar-css', async ({
     page,
   }) => {
     await openVisibleSidebar(page);
@@ -465,12 +465,9 @@ test.describe('Sidebar icon motion', () => {
     await chats.hover();
     await expect.poll(transformOf).not.toBe('none');
     expect(await chats.boundingBox()).toEqual(box);
-    const props = await chats.evaluate((host) =>
-      host
-        .getAnimations({ subtree: true })
-        .map((animation) => (animation as CSSTransition).transitionProperty),
-    );
-    expect(props.every((prop) => prop === 'transform' || prop === 'opacity')).toBe(true);
+    const gestures = await svgAnimationsOf(chats);
+    expect(gestures.length).toBeGreaterThan(0);
+    expect(gestures.every(({ props }) => props.every((prop) => prop === 'transform'))).toBe(true);
     await page.mouse.move(900, 450);
     await expect.poll(transformOf).toMatch(rest);
 
@@ -481,39 +478,5 @@ test.describe('Sidebar icon motion', () => {
     expect(await transformOf()).toMatch(rest);
     await page.mouse.move(900, 450);
     await page.emulateMedia({ reducedMotion: 'no-preference' });
-
-    // 3) Becoming the current section plays the one-shot once; mounting current never does.
-    const prompts = page.getByTestId('nav-panel-prompts');
-    const seen = await prompts.evaluate(async (button) => {
-      const svg = button.querySelector('svg');
-      const values: Array<string | null> = [];
-      const observer = new MutationObserver(() =>
-        values.push(svg?.getAttribute('data-sidebar-icon-pulse') ?? null),
-      );
-      if (svg) {
-        observer.observe(svg, { attributeFilter: ['data-sidebar-icon-pulse'] });
-      }
-      (button as HTMLElement).click();
-      await new Promise((resolve) => setTimeout(resolve, 600));
-      observer.disconnect();
-      return { values, final: svg?.getAttribute('data-sidebar-icon-pulse') ?? null };
-    });
-    expect(seen.values).toContain('active');
-    expect(seen.final).toBeNull();
-
-    await page.addInitScript(() => {
-      const pulses: string[] = [];
-      (window as unknown as { __pulses: string[] }).__pulses = pulses;
-      new MutationObserver((records) => {
-        for (const record of records) {
-          pulses.push((record.target as Element).getAttribute('class') ?? '');
-        }
-      }).observe(document, { subtree: true, attributeFilter: ['data-sidebar-icon-pulse'] });
-    });
-    await openVisibleSidebar(page);
-    await page.waitForTimeout(600);
-    expect(
-      await page.evaluate(() => (window as unknown as { __pulses: string[] }).__pulses),
-    ).toEqual([]);
   });
 });

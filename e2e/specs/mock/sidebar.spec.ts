@@ -127,6 +127,8 @@ test.describe('sidebar chat list', () => {
     await expect(aside).toHaveCSS('width', `${saved}px`);
 
     await aside.getByTestId('close-sidebar-button').click();
+    // The separator moves with the shell. Read its hit target once collapse settles.
+    await expect(aside).toHaveCSS('width', '52px');
     await grab();
     await drag(410, 410);
     await page.keyboard.press('Escape');

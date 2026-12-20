@@ -94,6 +94,7 @@ function Switcher({
        * stacking context, while this lands on `document.body` outside it.
        */
       portal={true}
+      data-icon-motion-scope="sidebar"
       menuId={menuId}
       focusLoop={true}
       unmountOnHide={true}

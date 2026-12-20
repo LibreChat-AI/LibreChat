@@ -1,6 +1,6 @@
-/* Reserve the final chat width once. Clip the opaque panel and fade only its contents
- * so the chat cannot show through labels while the two surfaces overlap. */
-[data-sidebar-panel-fade] {
+/* Keep the chat edge and the panel reveal on the same timeline. The panel retains
+ * its open width so its contents never rewrap during a toggle. */
+[data-sidebar-shell] {
   /* Sampled from a 300ms spring with 0.1 bounce, clamped at the first full reveal. */
   --sidebar-reveal: linear(
     0,
@@ -28,6 +28,10 @@
     1 73.33%,
     1
   );
+  transition: width var(--sidebar-navigation-duration) var(--sidebar-reveal);
+}
+
+[data-sidebar-panel-fade] {
   width: var(--sidebar-drag-width, var(--sidebar-panel-width));
   clip-path: inset(0);
   transition: clip-path var(--sidebar-navigation-duration) var(--sidebar-reveal);
@@ -55,7 +59,7 @@
 
 [data-sidebar-labels] {
   overflow: hidden;
-  transition: width var(--sidebar-navigation-duration) var(--sidebar-navigation-easing);
+  transition: width var(--sidebar-navigation-duration) var(--sidebar-reveal);
 }
 
 [data-sidebar-labels] [data-testid^='nav-panel-'],
@@ -183,6 +187,9 @@
   transform: translate3d(100%, 0, 0);
 }
 
+[data-sidebar-shell][data-sidebar-transition='none'],
+[data-sidebar-shell][data-sidebar-resizing],
+[data-sidebar-shell][data-sidebar-resizing] [data-sidebar-panel-fade],
 [data-sidebar-panel-fade][data-sidebar-transition='none'] > div,
 [data-sidebar-panel-fade][data-sidebar-transition='none'],
 [data-sidebar-labels][data-sidebar-transition='none'],
@@ -195,6 +202,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
+  [data-sidebar-shell],
   [data-sidebar-panel-fade] > div,
   [data-sidebar-panel-fade],
   [data-sidebar-labels],

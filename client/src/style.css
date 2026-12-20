@@ -3,8 +3,6 @@
  * package and @shadcn/lint's token checking. Imported from source rather than from the built
  * package so a lint or CI run needs no prior build. */
 @import '../../packages/client/src/theme/tokens.css';
-/* Shared fast compositor-only sidebar icon motion language. */
-@import '../../packages/client/src/components/IconMotion/sidebar.css';
 /* The chat components' own hand-written rules, which ship with the package as
  * `@librechat/chat/style.css`. Imported from source for the same reason as the tokens. */
 @import '../../packages/chat/src/style.css';

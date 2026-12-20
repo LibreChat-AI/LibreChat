@@ -39,7 +39,6 @@ const SearchBar = forwardRef((props: SearchBarProps, ref: React.Ref<HTMLDivEleme
    */
   const [text, setText] = useState(() => search.query ?? '');
   const inputRef = useRef<HTMLInputElement>(null);
-  const [focused, setFocused] = useState(false);
   const [showClearIcon, setShowClearIcon] = useState(() => (search.query ?? '').length > 0);
   const focusSearchAriaKey = useShortcutAriaKey('focusSearch');
   const shortcutDisplay = useShortcutDisplay('focusSearch');
@@ -183,8 +182,8 @@ const SearchBar = forwardRef((props: SearchBarProps, ref: React.Ref<HTMLDivEleme
 
   return (
     <div
-      data-sidebar-motion="on"
-      data-sidebar-icon-host="focusable"
+      data-icon-motion-scope="sidebar"
+      data-sidebar-icon-trigger=""
       ref={ref}
       /** A field, resting on a fill of its own: the sidebar and the content beside
        *  it share one surface now, so a transparent box with nothing in it read as
@@ -195,7 +194,7 @@ const SearchBar = forwardRef((props: SearchBarProps, ref: React.Ref<HTMLDivEleme
       className="group bg-surface-search text-text-primary theme-field-fill:border theme-field-fill:border-border-control flex h-9 min-w-0 flex-1 cursor-text items-center gap-2 rounded-lg ps-2.5 pe-1"
     >
       <span className="text-text-secondary flex shrink-0" aria-hidden="true">
-        <SidebarIcon icon={SectionIcons.search} active={focused} className="size-4" />
+        <SidebarIcon icon={SectionIcons.search} className="size-4" />
       </span>
       <input
         type="text"
@@ -210,11 +209,9 @@ const SearchBar = forwardRef((props: SearchBarProps, ref: React.Ref<HTMLDivEleme
         placeholder={localize('com_nav_search_placeholder')}
         onKeyUp={handleKeyUp}
         onFocus={() => {
-          setFocused(true);
           setSearchState((prev) => ({ ...prev, isSearching: true }));
         }}
         onBlur={() => {
-          setFocused(false);
           setSearchState((prev) => ({ ...prev, isSearching: false }));
         }}
         autoComplete="off"
