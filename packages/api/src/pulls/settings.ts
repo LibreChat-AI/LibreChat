@@ -11,14 +11,23 @@ export type PullRequestSettings = Partial<NonNullable<TAgentsEndpoint['pullReque
   integrations?: AppConfig['integrations'];
 };
 
+export function supportsIntegrationPulls(
+  settings: PullRequestSettings | undefined,
+  host: string,
+): boolean {
+  return (
+    settings?.enabled !== false &&
+    resolvePullRequestProvider(settings?.provider) === 'github' &&
+    host === resolvePullRequestHost(settings?.host)
+  );
+}
+
 export function pullRequestIntegration(
   settings: PullRequestSettings,
   env: Env,
 ): GitHubIntegration | null {
-  if (settings.enabled === false || resolvePullRequestProvider(settings.provider) !== 'github')
-    return null;
   const gh = resolveGitHubIntegration(settings.integrations, env);
-  return gh?.features.pulls && gh.host === resolvePullRequestHost(settings.host) ? gh : null;
+  return gh?.features.pulls && supportsIntegrationPulls(settings, gh.host) ? gh : null;
 }
 
 /**

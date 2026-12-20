@@ -125,7 +125,7 @@ async function signIn(
   });
   const url = new URL(started!.url);
   const claims = svc.verifyState(url.searchParams.get('state')!)!;
-  return { url, account: await svc.complete(claims, code, config) };
+  return { url, flowId: started!.flowId, account: await svc.complete(claims, code, config) };
 }
 
 function pullRequest(github: ReturnType<typeof fakeGitHub>) {
@@ -164,9 +164,12 @@ describe('integration service', () => {
       expect(second.url.searchParams.get('scope')).toBe('admin:repo_hook admin:org_hook');
       expect(second.url.searchParams.get('login')).toBe('alice');
 
+      // A pulls-only popup settles on the same account before the events watcher reads it.
+      await signIn(svc, user, 'alice', ['pulls'], gh, first.account.id);
       const [listed] = await svc.list(user, gh);
       expect(listed).toMatchObject({
         id: first.account.id,
+        flowId: second.flowId,
         status: 'active',
         features: { pulls: true, events: true, tools: false },
         defaults: { pulls: true, events: true },
@@ -233,6 +236,7 @@ describe('integration service', () => {
 
       const [linked] = await svc.list(user, gh);
       expect(linked).toMatchObject({
+        linked: true,
         account: { id: '3', login: 'carol' },
         client: 'oauth_app',
         scopes: ['repo'],

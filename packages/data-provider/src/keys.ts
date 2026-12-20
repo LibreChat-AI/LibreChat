@@ -196,6 +196,7 @@ export enum QueryKeys {
   fileExclusion = 'fileExclusion',
   conversationPullRequest = 'conversationPullRequest',
   pullRequestConnection = 'pullRequestConnection',
+  integrations = 'integrations',
   backgroundSignIn = 'backgroundSignIn',
   codeEnvironments = 'codeEnvironments',
   codeSetupAttempt = 'codeSetupAttempt',
@@ -361,6 +362,9 @@ export enum MutationKeys {
   moveConversationCodeEnvironment = 'moveConversationCodeEnvironment',
   convoSeen = 'convoSeen',
   convoUnread = 'convoUnread',
+  connectIntegration = 'connectIntegration',
+  setIntegrationDefault = 'setIntegrationDefault',
+  disconnectIntegration = 'disconnectIntegration',
   connectPullRequestAccount = 'connectPullRequestAccount',
   disconnectPullRequestAccount = 'disconnectPullRequestAccount',
 }

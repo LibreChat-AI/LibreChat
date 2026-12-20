@@ -416,7 +416,7 @@ export function useEventConnectionUsage(id: string, enabled = true) {
 }
 
 /** Everything a change to a connection can make stale. */
-function refreshConnections(queryClient: QueryClient) {
+export function refreshConnections(queryClient: QueryClient) {
   void queryClient.invalidateQueries([QueryKeys.agentEventSetupConnections]);
   void queryClient.invalidateQueries([QueryKeys.agentEventSources]);
   // The picker in the Events panel, and what each subscription and watch can still do.
