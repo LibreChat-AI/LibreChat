@@ -956,6 +956,7 @@ describe('editing the text', () => {
           { code: 'syntax', message: 'Expected </p>', path: 'index.html', line: 2, column: 3 },
           { code: 'missing_file', message: 'No such file', path: 'gone.ts' },
           { code: 'too_large', message: 'The result is too large' },
+          { code: 'failed', message: 'Far away', path: 'index.html', line: 2 ** 32 + 1 },
         ],
       }),
     );
@@ -970,8 +971,9 @@ describe('editing the text', () => {
       'index.html, line 2 · Expected </p>',
       'gone.ts · No such file',
       'The result is too large',
+      'index.html, line 4294967297 · Far away',
     ]);
-    expect(within(alert).getAllByRole('button')).toHaveLength(1);
+    expect(within(alert).getAllByRole('button')).toHaveLength(2);
     const marks = () => Array.from(document.querySelectorAll('mark'), (one) => one.textContent);
     expect(marks()).toEqual(['2\n']);
 

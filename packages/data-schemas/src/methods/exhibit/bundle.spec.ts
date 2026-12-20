@@ -293,6 +293,27 @@ describe('when a build runs', () => {
     expect(build).not.toHaveBeenCalled();
     expect(await ArtifactVersion.countDocuments()).toBe(2);
   });
+
+  it('is not needed again for a creation that had stored its version', async () => {
+    const made = await create({ callKey: 'call' });
+    const { artifactId } = made.artifact;
+    /** As if the server had stopped right before the version went live. */
+    await Artifact.updateOne({ artifactId }, { $set: { currentVersion: 0 } });
+    const gone: BuildArtifact = async () => ({ ok: false, error: { code: 'build_unavailable' } });
+
+    const again = await create({ callKey: 'call', build: gone });
+    expect(again.artifact).toMatchObject({ artifactId, currentVersion: 1 });
+    expect(await shown(again)).toBe('App.tsx=one;lib/data.ts=data');
+    expect(await ArtifactVersion.countDocuments()).toBe(1);
+
+    /** The same call of somebody else finds nothing of it. */
+    const other = await tryCreate({
+      callKey: 'call',
+      author: new mongoose.Types.ObjectId(),
+      build: gone,
+    });
+    expect(other).toEqual({ ok: false, error: { code: 'not_found' } });
+  });
 });
 
 describe('the collector', () => {

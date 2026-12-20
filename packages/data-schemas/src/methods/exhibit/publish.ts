@@ -632,13 +632,16 @@ export function createExhibitPublishMethods(
       return complete;
     }
     await input.screen?.();
-    const manifest = await withBundle(complete.value, input.build, limits);
+    const artifactId = callKey === undefined ? `artifact_${nanoid()}` : idOfCall(callKey);
+    /** An earlier attempt that stored its version also built it. Only going live is left then. */
+    const earlier =
+      input.build && callKey !== undefined ? await findCall(artifactId, callKey) : null;
+    const manifest = await withBundle(complete.value, earlier ? undefined : input.build, limits);
     if (!manifest.ok) {
       return manifest;
     }
 
     const Artifact: Model<IArtifact> = mongoose.models.Artifact;
-    const artifactId = callKey === undefined ? `artifact_${nanoid()}` : idOfCall(callKey);
     const fields = {
       artifactId,
       author,
@@ -673,17 +676,21 @@ export function createExhibitPublishMethods(
       }
     }
 
-    let artifact: LeanArtifact | null;
-    let version: LeanArtifactVersion | null = null;
-    try {
-      artifact = (await Artifact.create(fields)).toObject();
-    } catch (error) {
-      if (!isDuplicate(error)) {
-        throw error;
+    let artifact: LeanArtifact | null = null;
+    let version = earlier;
+    if (!earlier) {
+      try {
+        artifact = (await Artifact.create(fields)).toObject();
+      } catch (error) {
+        if (!isDuplicate(error)) {
+          throw error;
+        }
       }
+    }
+    if (!artifact) {
       [artifact, version] = await Promise.all([
         resume({ artifactId, author, deletingAt: { $exists: false } }, fields.checkAt),
-        findCall(artifactId, callKey),
+        earlier ?? findCall(artifactId, callKey),
       ]);
     }
     if (!artifact) {

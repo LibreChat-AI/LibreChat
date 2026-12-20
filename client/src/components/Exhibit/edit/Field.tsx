@@ -46,7 +46,10 @@ export default function Field({
 }: {
   path: string;
   text: string;
-  /** Lines that have an error, in ascending order. The errors themselves are named elsewhere. */
+  /**
+   * Lines that have an error, in ascending order. The errors themselves are named elsewhere, and
+   * lines that the text has not are left out: the numbers come from the build.
+   */
   marked?: number[];
   cursor?: Cursor;
   onChange: (text: string) => void;
@@ -63,7 +66,7 @@ export default function Field({
     return found;
   }, [text]);
   /** One text for all lines between two marked ones, since a file can have thousands. */
-  const lines = marked?.join(',') ?? '';
+  const lines = marked?.filter((line) => line <= count).join(',') ?? '';
   const numbers = useMemo(() => {
     const until = (from: number, to: number) =>
       Array.from({ length: to - from }, (_, index) => `${from + index}\n`).join('');
