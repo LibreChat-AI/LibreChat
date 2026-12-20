@@ -21,8 +21,8 @@ import type {
 } from 'librechat-data-provider';
 import type { ChannelLaneScope, ChannelRunEnrollment } from './channelProtocol';
 import type { ChannelRunRecord, ChannelLaneRecord } from '~/models/channelRun';
+import type { ResponseOwner, StoredResponseRecord } from '~/models/response';
 import type { SlackThreadRouteRecord } from '~/models/slackRoute';
-import type { StoredResponseRecord } from '~/models/response';
 import type { IMessage } from '~/types';
 import {
   digest,
@@ -42,11 +42,12 @@ import {
 } from './channelProtocol';
 import { hasChannelAuthority, initializeChannelScope, isChannelScopeClosed } from './channelScope';
 import { eraseLateConnections, eraseLateFeedback, lateModels } from './channelLate';
+import { responseOwnerFilter, isResponseScopeClosed } from './responseScope';
 import { assertChannelOwner, isChannelOwnerClosed } from './channelOwner';
 import { createSlackThreadRouteModel } from '~/models/slackRoute';
 import { createChannelIndexGate } from './channelIndexes';
+import { withoutChannelText } from './channelRunErasure';
 import { CONTENTION_ATTEMPTS } from '~/utils/contention';
-import { responseOwnerFilter } from './responseScope';
 import { getTenantId } from '~/config/tenantContext';
 
 export type {
@@ -275,6 +276,9 @@ const decided = [
   'cancellationRequested',
   'errorCode',
 ] as const;
+
+/** The parent of the first message in a conversation. */
+const NO_PARENT = '00000000-0000-0000-0000-000000000000';
 
 /** The most times one run may ask Slack to start its streamed message. */
 const PREVIEW_ATTEMPTS = 3;
@@ -515,18 +519,70 @@ export function createChannelRunStorage(
    * shows, and a reply in the conversation. The reply can be missing, for example after a deletion. */
   async function leftReply({ execution, snapshot, principal, tenantId }: ChannelRunRecord) {
     if (!execution?.responseId || !snapshot?.text) return false;
-    const { tenantId: tenant, userId } = responseOwnerFilter(ownerOf(tenantId, principal.userId));
-    const reply = await mongoose
+    const { responseId: messageId, conversationId } = execution;
+    return hasReply(ownerOf(tenantId, principal.userId), {
+      messageId,
+      conversationId,
+      finish_reason: 'cancelled',
+    });
+  }
+  async function hasReply(
+    owner: ResponseOwner,
+    reply: Pick<IMessage, 'messageId' | 'conversationId' | 'finish_reason'>,
+  ): Promise<boolean> {
+    const { tenantId, userId: user } = responseOwnerFilter(owner);
+    const found = await mongoose
       .model<IMessage>('Message')
+      .exists({ ...reply, user, tenantId })
+      .read('primary');
+    return found != null;
+  }
+  /**
+   * Where a run goes on: after the last answer of its thread, or in a new conversation once that
+   * answer is gone. Its owner can delete it at any time, and a run that asks to continue from a
+   * missing answer is refused on every attempt.
+   */
+  async function continueFrom(
+    { tenantId, principal }: ChannelRunRecord,
+    last: { conversationId?: string; messageId?: string },
+  ): Promise<
+    Pick<NonNullable<ChannelRunRecord['execution']>, 'conversationId' | 'parentMessageId'>
+  > {
+    const { conversationId, messageId } = last;
+    if (conversationId && messageId && messageId !== NO_PARENT) {
+      const owner = ownerOf(tenantId, principal.userId);
+      const [closed, kept] = await Promise.all([
+        isResponseScopeClosed(mongoose, owner, conversationId),
+        hasReply(owner, { conversationId, messageId }),
+      ]);
+      if (kept && !closed) return { conversationId, parentMessageId: messageId };
+    }
+    return { conversationId: randomUUID(), parentMessageId: NO_PARENT };
+  }
+  /** Whether a response of the run was stored, also one that the run doesn't know of yet. */
+  async function hasResponse({ tenantId, principal, runId }: ChannelRunRecord): Promise<boolean> {
+    const response = await mongoose
+      .model<StoredResponseRecord>('StoredResponse')
       .exists({
-        messageId: execution.responseId,
-        user: userId,
-        tenantId: tenant,
-        conversationId: execution.conversationId,
-        finish_reason: 'cancelled',
+        ...responseOwnerFilter(ownerOf(tenantId, principal.userId)),
+        requestKey: `channel:${runId}`,
       })
       .read('primary');
-    return reply != null;
+    return response != null;
+  }
+  /**
+   * Takes the text out of a run that ended after its conversation was deleted. Asked once the end
+   * is stored: a deletion that closes the conversation later finds the ended run by itself.
+   */
+  async function forgetIfDeleted(run: ChannelRunRecord): Promise<ChannelRunRecord> {
+    const { tenantId, runId, execution, principal } = run;
+    const owner = ownerOf(tenantId, principal.userId);
+    if (!execution || !(await isResponseScopeClosed(mongoose, owner, execution.conversationId)))
+      return run;
+    const kept = await runs()
+      .findOneAndUpdate({ tenantId, runId }, withoutChannelText, { returnDocument: 'after' })
+      .lean();
+    return kept ?? run;
   }
   const keyExists = async (keyId: string): Promise<boolean> =>
     (await mongoose.model('AgentApiKey').exists({ _id: keyId }).read('primary')) != null;
@@ -563,9 +619,7 @@ export function createChannelRunStorage(
       stream?: boolean;
     } = JSON.parse(response.requestJSON);
     const previous =
-      run.execution.parentMessageId === '00000000-0000-0000-0000-000000000000'
-        ? undefined
-        : run.execution.parentMessageId;
+      run.execution.parentMessageId === NO_PARENT ? undefined : run.execution.parentMessageId;
     const expectedInput = buildChannelResponseInput(run);
     const expectedPrevious =
       run.execution.responseId == null ? previous : request.previous_response_id;
@@ -706,7 +760,7 @@ export function createChannelRunStorage(
           .lean();
         if (!existing) return null;
         if (
-          digest(existing.admission) !== payloadHash ||
+          existing.payloadHash !== payloadHash ||
           existing.agentId !== input.agentId ||
           digest(existing.principal) !== digest(input.principal)
         )
@@ -932,7 +986,14 @@ export function createChannelRunStorage(
     },
     async prepareExecution(tenantId, fence, now, context) {
       return mutate(tenantId, fence, now, async (run) => {
-        if (run.execution) return {};
+        const { execution } = run;
+        if (execution) {
+          const { responseId, conversationId, parentMessageId: messageId } = execution;
+          if (responseId || run.cancellationRequested || messageId === NO_PARENT) return {};
+          const next = await continueFrom(run, { conversationId, messageId });
+          if (next.parentMessageId === messageId || (await hasResponse(run))) return {};
+          return { execution: { ...execution, ...next } };
+        }
         if (run.state !== 'queued') throw new ChannelRunConflict('invalid_transition');
         const lane = await lanes()
           .findOne({ tenantId, laneId: run.laneId, activeRunId: run.runId })
@@ -955,8 +1016,10 @@ export function createChannelRunStorage(
           state: 'executing',
           execution: {
             requestId: run.runId,
-            conversationId: lane.conversationId ?? randomUUID(),
-            parentMessageId: lane.responseId ?? '00000000-0000-0000-0000-000000000000',
+            ...(await continueFrom(run, {
+              conversationId: lane.conversationId,
+              messageId: lane.responseId,
+            })),
             ...(context?.threadContext ? { threadContext: context.threadContext } : {}),
             ...(viewedChannelId !== undefined ? { viewedChannelId } : {}),
           },
@@ -1439,7 +1502,7 @@ export function createChannelRunStorage(
           );
           if (existing.execution) delete existing.execution.encryptedApiKey;
           delete existing.leaseOwner;
-          return existing;
+          return forgetIfDeleted(existing);
         }
         const run = await owned(tenantId, fence, now);
         const { laneId, runId, execution } = run;
@@ -1486,7 +1549,7 @@ export function createChannelRunStorage(
             { returnDocument: 'after' },
           )
           .lean();
-        if (result) return result;
+        if (result) return forgetIfDeleted(result);
       }
       throw new Error('Channel run is contended');
     },
@@ -1505,11 +1568,15 @@ export function createChannelRunStorage(
         if (removed.deletedCount !== 1) throw new ChannelRunConflict('stale_fence');
         return;
       }
-      const result = await runs().updateOne(filter, {
-        $set: { state: 'cancelled', leaseExpiresAt: 0 },
-        $unset: terminalUnset,
-      });
-      if (result.modifiedCount !== 1) throw new ChannelRunConflict('stale_fence');
+      const ended = await runs()
+        .findOneAndUpdate(
+          filter,
+          { $set: { state: 'cancelled', leaseExpiresAt: 0 }, $unset: terminalUnset },
+          { returnDocument: 'after' },
+        )
+        .lean();
+      if (!ended) throw new ChannelRunConflict('stale_fence');
+      await forgetIfDeleted(ended);
     },
     async readActiveThread(scope, before) {
       const { tenantId, channelId } = scope;
