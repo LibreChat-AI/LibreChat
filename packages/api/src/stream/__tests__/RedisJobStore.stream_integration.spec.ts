@@ -4158,6 +4158,62 @@ describe('RedisJobStore Integration Tests', () => {
       }
     });
 
+    test('should extend the steering and generation keys of a silent running job', async () => {
+      if (!ioredisClient) {
+        return;
+      }
+
+      const { RedisJobStore } = await import('../implementations/RedisJobStore');
+      const store = new RedisJobStore(ioredisClient, { runningTtl: 120 });
+      await store.initialize();
+
+      const streamId = `touch-keys-${Date.now()}`;
+      const steer = (clientSteerId: string) =>
+        store.enqueueSteerWithReceipt(
+          streamId,
+          {
+            steerId: `server-${clientSteerId}`,
+            clientSteerId,
+            text: 'Look here',
+            userId: 'user-1',
+            createdAt: Date.now(),
+          },
+          {
+            clientSteerId,
+            fingerprint: clientSteerId,
+            userId: 'user-1',
+            generationCreatedAt: job.createdAt,
+          },
+          false,
+          job.createdAt,
+        );
+      const job = await store.createJob(streamId, 'user-1', streamId);
+      try {
+        await steer('first');
+        await store.drainSteers(streamId, job.createdAt);
+        await steer('second');
+
+        const keys = [
+          'steers',
+          'steers-claimed',
+          'steer-receipts',
+          'steer-receipt-order',
+          'generation-epoch',
+        ].map((name) => `stream:{${streamId}}:${name}`);
+        for (const key of keys) {
+          expect([key, await ioredisClient.expire(key, 5)]).toEqual([key, 1]);
+        }
+
+        await expect(store.touchJob(streamId, job.createdAt)).resolves.toBe(true);
+
+        for (const key of keys) {
+          expect([key, (await ioredisClient.ttl(key)) > 300]).toEqual([key, true]);
+        }
+      } finally {
+        await store.destroy();
+      }
+    });
+
     test('should refuse another generation and a finished job', async () => {
       if (!ioredisClient) {
         return;

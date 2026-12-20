@@ -1,4 +1,4 @@
-import { useAtom } from 'jotai';
+import { useAtomValue } from 'jotai';
 import { EarthIcon } from 'lucide-react';
 import { ResourceType } from 'librechat-data-provider';
 import { EmptyState, SectionIcons } from '@librechat/client';
@@ -7,8 +7,8 @@ import type { TPromptGroup } from 'librechat-data-provider';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import { promptsCategoryAtom } from '~/components/Prompts/store';
 import { TileGrid, Tile } from '~/components/Workspace/Tile';
-import { NoMatches, VirtualGrid } from '~/components/ui';
 import { usePromptGroupsContext } from '~/Providers';
+import { VirtualGrid } from '~/components/ui';
 import { promptHref } from '../utils/links';
 import ChatGroupItem from './ChatGroupItem';
 import { useLocalize } from '~/hooks';
@@ -22,8 +22,8 @@ export default function List({
 }) {
   const localize = useLocalize();
   const workspace = useWorkspace();
-  const { name, setName } = usePromptGroupsContext() ?? {};
-  const [category, setCategory] = useAtom(promptsCategoryAtom);
+  const { name } = usePromptGroupsContext() ?? {};
+  const category = useAtomValue(promptsCategoryAtom);
   const filtered = (name ?? '') !== '' || (category ?? '') !== '';
   const { data: permissionsMap } = useGetAllEffectivePermissionsQuery(ResourceType.PROMPTGROUP, {
     enabled: groups.length > 0,
@@ -32,14 +32,10 @@ export default function List({
   const renderContent = () => {
     if (groups.length === 0 && filtered) {
       return (
-        <NoMatches
+        <EmptyState
           icon={SectionIcons.prompts}
-          message={localize('com_ui_no_prompts_match')}
-          onClear={() => {
-            setName?.('');
-            setCategory('');
-          }}
-          clearLabel={localize('com_ui_clear_filters')}
+          title={localize('com_ui_no_results_found')}
+          description={localize('com_ui_no_prompts_match')}
         />
       );
     }
@@ -49,7 +45,6 @@ export default function List({
           icon={SectionIcons.prompts}
           title={localize('com_ui_no_prompts_title')}
           description={localize('com_ui_add_first_prompt')}
-          className="my-2"
         />
       );
     }
@@ -95,7 +90,10 @@ export default function List({
   };
 
   return (
-    <section className="grow" aria-label={localize('com_ui_prompt_groups')}>
+    <section
+      className="flex min-h-full grow flex-col"
+      aria-label={localize('com_ui_prompt_groups')}
+    >
       <div>{renderContent()}</div>
     </section>
   );
