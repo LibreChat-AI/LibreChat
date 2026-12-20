@@ -32,7 +32,7 @@ describe('splitProviderItems', () => {
     const split = splitProviderItems(content);
     expect(split?.providerItems).toEqual({
       'think:0': { hash: thinkReplayHash('plan'), replay },
-      call_1: items,
+      'tool:2:call_1': items,
     });
     expect(split?.content).toEqual([
       { type: 'think', think: 'plan' },
@@ -71,5 +71,26 @@ describe('splitProviderItems', () => {
     ]);
     expect(overCombined?.providerItems).toBeUndefined();
     expect(JSON.stringify(overCombined?.content)).not.toContain('providerItems');
+  });
+
+  it('disambiguates repeated tool_call ids across agents or steps by content index', () => {
+    const first = { origin: 'origin-a', items: [{ id: 'rs_a' }] };
+    const second = { origin: 'origin-b', items: [{ id: 'rs_b' }] };
+    const split = splitProviderItems([
+      {
+        type: 'tool_call',
+        agentId: 'a1',
+        tool_call: { id: 'call_0', stepId: 's1', providerItems: first },
+      },
+      {
+        type: 'tool_call',
+        agentId: 'a2',
+        tool_call: { id: 'call_0', stepId: 's2', providerItems: second },
+      },
+    ]);
+    expect(split?.providerItems).toEqual({
+      'tool:0:call_0': first,
+      'tool:1:call_0': second,
+    });
   });
 });

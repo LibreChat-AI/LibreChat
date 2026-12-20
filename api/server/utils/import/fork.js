@@ -4,7 +4,7 @@ const {
   saveCopiedMessage,
   createNativeCopyPreflight,
   createNativeFork,
-  withoutTraceRefs,
+  withoutForkPrivateFields,
   isTemporaryRecord,
   resolveSharedForkSelection,
   createSharedForkAgentAccess,
@@ -56,15 +56,11 @@ function cloneMessagesWithTimestamps(
   const fileScope = forkFileScope(excludeFiles);
   for (const { source, messageId, parentMessageId, createdAt } of entries) {
     const clonedMessage = {
-      ...fileScope.message(withoutTraceRefs(source)),
+      ...fileScope.message(withoutForkPrivateFields(source)),
       messageId,
       parentMessageId,
       createdAt,
     };
-    delete clonedMessage.privateText;
-    delete clonedMessage.privacyRevision;
-    delete clonedMessage.privateTextTokens;
-    delete clonedMessage.providerItems;
     if (detachSubagentRuntime) {
       delete clonedMessage.subagentTask;
       delete clonedMessage.subagentTranscript;

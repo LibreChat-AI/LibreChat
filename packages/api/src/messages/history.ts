@@ -111,6 +111,7 @@ export function indexHistoryRows<T extends StoredRow>(
 export function orderHistory({
   messages,
   parentMessageId,
+  prepareRow,
   mapMethod,
   mapCondition,
   checkpointFor,
@@ -119,6 +120,7 @@ export function orderHistory({
 }: {
   messages?: readonly TMessage[] | null;
   parentMessageId?: string | null;
+  prepareRow?: ((row: TMessage) => TMessage) | null;
   mapMethod?: ((row: TMessage) => TMessage) | null;
   mapCondition?: ((row: TMessage) => boolean) | null;
   checkpointFor?: (row: TMessage) => TMessage | null;
@@ -135,8 +137,9 @@ export function orderHistory({
     if (!row) break;
     visited.add(id);
     if (!omit?.(row)) {
-      const checkpoint = checkpointFor?.(row);
-      const resolved = checkpoint ?? row;
+      const prepared = prepareRow != null ? prepareRow(row) : row;
+      const checkpoint = checkpointFor?.(prepared);
+      const resolved = checkpoint ?? prepared;
       ordered.push(
         mapMethod != null && (mapCondition?.(resolved) ?? true) ? mapMethod(resolved) : resolved,
       );

@@ -1,4 +1,4 @@
-import { thinkReplayHash } from '@librechat/data-schemas';
+import { thinkReplayHash, splitProviderItems } from '@librechat/data-schemas';
 import { Tools, Constants, MAX_FILE_TEXT_PREVIEW_LENGTH } from 'librechat-data-provider';
 import type { TFile, TMessage, TAttachment } from 'librechat-data-provider';
 import {
@@ -15,8 +15,10 @@ import {
   omitProviderItemsFromEvent,
   omitReasoningReplayFromDelta,
   withoutServerRecords,
+  withoutForkPrivateFields,
 } from './message';
-import { attachProviderItems } from './providerItems';
+import { attachProviderItems, createHistoryRowMapping } from './providerItems';
+import { orderHistory } from '~/messages/history';
 import { sendEvent } from './events';
 
 /** Cast to string for type compatibility with ThreadMessage */
@@ -1135,5 +1137,66 @@ describe('provider items and signed reasoning wire/history helpers', () => {
       });
       expect(() => jest.requireActual('./message')).not.toThrow();
     });
+  });
+
+  it('preserves disambiguated tool items and restores replay before checkpoint slicing and multi-agent filtering', () => {
+    const a = { origin: 'a', items: [{ id: 'rs_a' }] };
+    const b = { origin: 'b', items: [{ id: 'rs_b' }] };
+    const split = splitProviderItems([
+      { type: 'tool_call', tool_call: { id: 'call_0', providerItems: a } },
+      { type: 'tool_call', tool_call: { id: 'call_0', providerItems: b } },
+    ]);
+    const restored = attachProviderItems({
+      content: split?.content,
+      providerItems: split?.providerItems,
+    });
+    expect(
+      (restored.content as Array<{ tool_call: { providerItems?: unknown } }>)[0].tool_call
+        .providerItems,
+    ).toEqual(a);
+    expect(
+      (restored.content as Array<{ tool_call: { providerItems?: unknown } }>)[1].tool_call
+        .providerItems,
+    ).toEqual(b);
+
+    const row = {
+      messageId: 'm1',
+      parentMessageId: NO_PARENT,
+      addedConvo: true,
+      content: [
+        { type: 'text', text: 'pre-summary' },
+        { type: 'summary', text: 'compacted' },
+        { type: 'text', text: 'secondary-agent', agentId: 'secondary', groupId: 1 },
+        { type: 'think', think: 'post-summary', agentId: 'primary', groupId: 1 },
+      ],
+      providerItems: { 'think:3': { hash: thinkReplayHash('post-summary'), replay } },
+    } as unknown as TMessage;
+    const ordered = orderHistory({
+      messages: [row],
+      parentMessageId: 'm1',
+      checkpointFor: (m) => ({ ...m, content: (m.content as unknown[]).slice(1) }) as TMessage,
+      ...createHistoryRowMapping(
+        (m) =>
+          ({
+            ...m,
+            content: (m.content as Array<{ agentId?: string }>).filter(
+              (p) => p.agentId !== 'secondary',
+            ),
+          }) as TMessage,
+      ),
+    });
+    expect((ordered[0].content as Array<{ provider_replay?: unknown }>)[1].provider_replay).toEqual(
+      replay,
+    );
+
+    const forkClean = withoutForkPrivateFields({
+      messageId: 'f1',
+      privateText: 'secret',
+      providerItems: { 'think:0': { hash: 'h', replay } },
+      content: [{ type: 'think', think: 'plan', provider_replay: replay }],
+    });
+    expect(forkClean).not.toHaveProperty('providerItems');
+    expect(forkClean).not.toHaveProperty('privateText');
+    expect(forkClean.content).toEqual([{ type: 'think', think: 'plan' }]);
   });
 });

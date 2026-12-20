@@ -10,6 +10,14 @@ type ContentPart = {
 /** Key of the signed reasoning of the `think` part at a content index. */
 export const THINK_REPLAY_KEY_PREFIX = 'think:';
 
+/** Key prefix of tool-call provider items at a content index (`tool:<index>:<callId>`). */
+export const TOOL_CALL_ITEMS_KEY_PREFIX = 'tool:';
+
+/** Builds the disambiguated storage key for a tool-call part's provider items. */
+export function toolCallProviderItemKey(index: number, id: string): string {
+  return `${TOOL_CALL_ITEMS_KEY_PREFIX}${index}:${id}`;
+}
+
 const PROVIDER_ITEMS_PATH = 'providerItems.';
 const UNSAFE_MAP_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
@@ -91,7 +99,7 @@ export function splitProviderItems(
     }
     const { providerItems: items, ...rest } = toolCall;
     if (isSafeToolCallKey(rest.id)) {
-      providerItems[rest.id] = items;
+      providerItems[toolCallProviderItemKey(index, rest.id)] = items;
     }
     stripped ??= [...content];
     stripped[index] = { ...part, tool_call: rest };

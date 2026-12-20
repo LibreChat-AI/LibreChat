@@ -1,4 +1,8 @@
-import { thinkReplayHash, THINK_REPLAY_KEY_PREFIX } from '@librechat/data-schemas';
+import {
+  thinkReplayHash,
+  toolCallProviderItemKey,
+  THINK_REPLAY_KEY_PREFIX,
+} from '@librechat/data-schemas';
 import type { ReplayCarrierPart } from './message';
 import { THINK_REPLAY_FIELD } from './message';
 
@@ -15,6 +19,19 @@ export function attachProviderItems<
   const { providerItems, content } = message;
   if (providerItems == null || !Array.isArray(content)) {
     return message;
+  }
+  const idCounts = new Map<string, number>();
+  for (const part of content as ReplayCarrierPart[]) {
+    const id =
+      part != null &&
+      typeof part === 'object' &&
+      part.tool_call != null &&
+      typeof part.tool_call === 'object'
+        ? part.tool_call.id
+        : undefined;
+    if (typeof id === 'string' && id !== '') {
+      idCounts.set(id, (idCounts.get(id) ?? 0) + 1);
+    }
   }
   const attached = content.map((part: ReplayCarrierPart, index) => {
     if (part == null || typeof part !== 'object') {
@@ -34,12 +51,18 @@ export function attachProviderItems<
     if (toolCall == null || typeof toolCall !== 'object') {
       return part;
     }
-    const id = toolCall.id as string | undefined;
-    return id != null &&
-      Object.prototype.hasOwnProperty.call(providerItems, id) &&
-      providerItems[id] != null
-      ? { ...part, tool_call: { ...toolCall, providerItems: providerItems[id] } }
-      : part;
+    const id = toolCall.id;
+    if (typeof id !== 'string' || id === '') {
+      return part;
+    }
+    const keyed = toolCallProviderItemKey(index, id);
+    let items: unknown;
+    if (Object.prototype.hasOwnProperty.call(providerItems, keyed)) {
+      items = providerItems[keyed];
+    } else if (idCounts.get(id) === 1 && Object.prototype.hasOwnProperty.call(providerItems, id)) {
+      items = providerItems[id];
+    }
+    return items != null ? { ...part, tool_call: { ...toolCall, providerItems: items } } : part;
   });
   return { ...message, content: attached };
 }
@@ -51,22 +74,18 @@ type HistoryRow = {
 };
 
 /**
- * Per-row mapping of the history branch walk (`getMessagesForConversation`): a row of an added
- * conversation goes through the multi-agent mapper, then stored provider items go back on their
- * tool calls and think parts, in the same walk.
+ * Per-row mapping of the history branch walk (`getMessagesForConversation`): stored provider
+ * items are reattached to original content indices before checkpoint slicing (`prepareRow`)
+ * and before multi-agent filtering (`mapMethod`), so neither shifts replay indices.
  */
 export function createHistoryRowMapping<T>(mapAgents: (message: T) => T): {
+  prepareRow: (message: T) => T;
   mapCondition: (message: T) => boolean;
   mapMethod: (message: T) => T;
 } {
   return {
-    mapCondition: (message) => {
-      const row = message as HistoryRow;
-      return row.addedConvo === true || row.providerItems != null;
-    },
-    mapMethod: (message) =>
-      attachProviderItems(
-        ((message as HistoryRow).addedConvo === true ? mapAgents(message) : message) as HistoryRow,
-      ) as T,
+    prepareRow: (message) => attachProviderItems(message as HistoryRow) as T,
+    mapCondition: (message) => (message as HistoryRow).addedConvo === true,
+    mapMethod: mapAgents,
   };
 }

@@ -447,3 +447,28 @@ export function withoutServerRecords<T extends object>(
     ServerRecords
   > & { langfuseSampled: false };
 }
+
+type ForkPrivateFields = 'privateText' | 'privacyRevision' | 'privateTextTokens' | 'providerItems';
+
+/**
+ * Removes server-private provenance, trace refs, and provider items from a cloned message
+ * before saving a conversation fork.
+ */
+export function withoutForkPrivateFields<T extends object>(
+  message: T,
+): Omit<T, ForkPrivateFields> & { langfuseSampled: false } {
+  const {
+    privateText: _privateText,
+    privacyRevision: _privacyRevision,
+    privateTextTokens: _privateTextTokens,
+    providerItems: _providerItems,
+    ...rest
+  } = message as T & Partial<Record<ForkPrivateFields, unknown>> & { content?: unknown };
+  if (Array.isArray(rest.content)) {
+    rest.content = stripProviderItems(rest.content);
+  }
+  return withoutTraceRefs(rest as Parameters<typeof withoutTraceRefs>[0]) as Omit<
+    T,
+    ForkPrivateFields
+  > & { langfuseSampled: false };
+}

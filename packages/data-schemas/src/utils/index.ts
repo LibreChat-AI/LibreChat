@@ -13,7 +13,9 @@ export * from './eviction';
 export {
   splitProviderItems,
   thinkReplayHash,
+  toolCallProviderItemKey,
   THINK_REPLAY_KEY_PREFIX,
+  TOOL_CALL_ITEMS_KEY_PREFIX,
   MAX_THINK_REPLAY_CHARS,
 } from './providerItems';
 export type { ThinkReplayItem } from './providerItems';

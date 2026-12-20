@@ -3952,7 +3952,7 @@ describe('Message Operations', () => {
 
       const stored = await readStored();
       expect(stored?.providerItems).toEqual({
-        call_1: providerItems,
+        'tool:1:call_1': providerItems,
         'think:0': { hash: thinkReplayHash('plan'), replay },
       });
       expect(JSON.stringify(stored?.content)).not.toContain('opaque');
@@ -3985,7 +3985,7 @@ describe('Message Operations', () => {
       } as never);
       expect((await readStored())?.providerItems).toEqual({
         ...stored?.providerItems,
-        call_2: next,
+        'tool:2:call_2': next,
       });
 
       const halfCap = 'x'.repeat(Math.floor(MAX_PROVIDER_ITEMS_CHARS * 0.6));
