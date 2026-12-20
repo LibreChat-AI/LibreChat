@@ -1,5 +1,6 @@
 import { useCallback, useId, useRef, useMemo, useState, useEffect } from 'react';
 import axios from 'axios';
+import { MessageSquare } from 'lucide-react';
 import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
 import {
   useQueries,
@@ -9,6 +10,7 @@ import {
   useInfiniteQuery,
 } from '@tanstack/react-query';
 import {
+  EmptyState,
   Alert,
   Button,
   InfoHoverCard,
@@ -722,16 +724,11 @@ function Management({
       <div className="flex flex-col gap-6">
         {conflict && <Alert variant="error">{localize('com_ui_discord_review_current')}</Alert>}
         {applications.length === 0 && !query.hasNextPage && (
-          <div className="flex flex-col gap-1">
-            <p className="text-text-primary text-sm font-medium">
-              {localize('com_ui_discord_empty')}
-            </p>
-            {enabled && (
-              <p className="text-text-secondary text-sm text-pretty">
-                {localize('com_ui_discord_step_app_help')}
-              </p>
-            )}
-          </div>
+          <EmptyState
+            icon={MessageSquare}
+            title={localize('com_ui_discord_empty')}
+            description={enabled ? localize('com_ui_discord_step_app_help') : undefined}
+          />
         )}
         {applications.length > 0 && (
           <ul aria-label={localize('com_ui_discord_applications')} className="flex flex-col gap-4">

@@ -149,6 +149,7 @@ jest.mock('@librechat/client', () => {
     ({ children, asChild, ...rest }: any) =>
       React.createElement(asChild ? React.Fragment : tag, asChild ? null : rest, children);
   return {
+    EmptyState: jest.requireActual('@librechat/client').EmptyState,
     TooltipAnchor: ({ render }: any) => render,
     Button: ({ children, onClick, asChild, ...rest }: any) =>
       asChild

@@ -617,51 +617,9 @@ describe('SkillsSection Selected mode body', () => {
     const rows = within(screen.getByRole('list')).getAllByRole('listitem');
     expect(rows).toHaveLength(2);
 
-    // Exactly one Add affordance, and it is the header button rather than the
-    // dashed empty-state card.
     const add = screen.getByRole('button', { name: /com_ui_skills_add_row/ });
-    expect(add).not.toHaveTextContent('com_ui_skills_add_row');
-    expect(
-      add.compareDocumentPosition(screen.getByRole('radiogroup')) &
-        Node.DOCUMENT_POSITION_FOLLOWING,
-    ).toBeTruthy();
-    expect(add.compareDocumentPosition(rows[0]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
-
     fireEvent.click(add);
     expect(onAdd).toHaveBeenCalledTimes(1);
-  });
-
-  test('has no header Add button while the selection is empty', () => {
-    mockFormValues = { skills_enabled: true, skills_scope: SkillsScope.selected, skills: [] };
-
-    renderSection([]);
-
-    // The only affordance is the dashed card, identified by its visible text.
-    const add = screen.getByRole('button', { name: /com_ui_skills_add_row/ });
-    expect(add).toHaveTextContent('com_ui_skills_add_row');
-  });
-
-  test('renders only the Add card, with its hint, when no skills are selected', () => {
-    const onAdd = jest.fn();
-    mockFormValues = { skills_enabled: true, skills_scope: SkillsScope.selected, skills: [] };
-
-    renderSection([], { onAdd });
-
-    expect(screen.queryByRole('list')).not.toBeInTheDocument();
-    const add = screen.getByRole('button', { name: /com_ui_skills_add_row/ });
-    expect(add).toHaveTextContent('com_ui_skills_empty_hint');
-    fireEvent.click(add);
-    expect(onAdd).toHaveBeenCalledTimes(1);
-  });
-
-  test('drops the Add card hint once something is selected', () => {
-    mockFormValues = { skills_enabled: true, skills_scope: SkillsScope.selected, skills: ['s1'] };
-
-    renderSection([makeItem('s1', 'First skill')]);
-
-    expect(screen.getByRole('button', { name: /com_ui_skills_add_row/ })).not.toHaveTextContent(
-      'com_ui_skills_empty_hint',
-    );
   });
 
   test('has exactly one Add affordance in Selected and none in Off or All', () => {

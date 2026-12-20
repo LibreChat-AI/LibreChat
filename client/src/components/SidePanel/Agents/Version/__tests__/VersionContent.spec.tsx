@@ -33,6 +33,7 @@ jest.mock('~/hooks', () => ({
 }));
 
 jest.mock('@librechat/client', () => ({
+  ...jest.requireActual('@librechat/client'),
   Spinner: () => <div data-testid="spinner" />,
 }));
 

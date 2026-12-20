@@ -1,8 +1,9 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { useAtom } from 'jotai';
-import { Webhook } from 'lucide-react';
+import { Plug, Webhook } from 'lucide-react';
 import {
   Button,
+  EmptyState,
   Chip,
   GithubIcon,
   OGDialog,
@@ -432,9 +433,7 @@ export default function Integrations() {
               ))}
             </div>
           ) : (
-            <p className="text-text-secondary py-8 text-center text-sm">
-              {localize('com_ui_integrations_empty')}
-            </p>
+            <EmptyState icon={Plug} title={localize('com_ui_integrations_empty')} />
           ))}
         {deliveries}
       </div>
