@@ -31,6 +31,12 @@ export interface ChannelAuthorityDependencies {
   identityStorage: ChannelIdentityStorage;
   /** Optional run storage enabling server-side first-prompt auto-replay on link confirmation. */
   runStorage?: Pick<ChannelRunStorage, 'admit'>;
+  /** Throws when the linked user must sign in before a run may act for them, as at admission. */
+  requireSignIn?: (
+    channel: AgentChannelRecord,
+    externalUserId: string,
+    userId: string,
+  ) => Promise<void>;
   findUser: (userId: string) => Promise<IUser | null>;
   getRole: (role: string) => Promise<IRole | null>;
   isPrincipalActive: (userId: string) => Promise<boolean>;
@@ -206,6 +212,8 @@ export function createChannelAuthority(deps: ChannelAuthorityDependencies): Chan
           ) {
             return false;
           }
+          /** A throw leaves the link confirmed and the question unasked, so nobody hears it runs. */
+          await deps.requireSignIn?.(channel, prompt.actor.externalUserId, principal.userId);
           await deps.runStorage!.admit(
             {
               tenantId: channel.tenantId ?? '_',

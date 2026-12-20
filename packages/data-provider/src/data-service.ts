@@ -1993,6 +1993,18 @@ export function getPullRequestConnection(): Promise<t.TPullRequestConnection> {
   return request.get(endpoints.pullRequestConnection());
 }
 
+export function getBackgroundSignIn(): Promise<t.TBackgroundSignInStatus> {
+  return request.get(endpoints.backgroundSignIn());
+}
+
+export function startBackgroundSignIn(returnTo: string): Promise<{ url: string }> {
+  return request.post(endpoints.backgroundSignIn(), { returnTo });
+}
+
+export function removeBackgroundSignIn(): Promise<void> {
+  return request.delete(endpoints.backgroundSignIn());
+}
+
 export function connectPullRequestAccount(): Promise<t.TPullRequestConnectStart> {
   return request.get(endpoints.pullRequestConnect());
 }
@@ -2232,6 +2244,10 @@ export function listArtifacts(params?: ex.TArtifactListParams): Promise<ex.TArti
 
 export function createArtifact(payload: ex.TCreateArtifact): Promise<ex.TArtifactDetail> {
   return request.post(endpoints.artifacts(), payload);
+}
+
+export function copyArtifact(id: string, payload: ex.TCopyArtifact): Promise<ex.TArtifactDetail> {
+  return request.post(endpoints.artifactCopy(id), payload);
 }
 
 export function getArtifact(id: string): Promise<ex.TArtifactView> {

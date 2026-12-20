@@ -54,6 +54,15 @@ describe('createRunLoop', () => {
     expect(calls).toEqual([counted, `settled ${outcome}`]);
   });
 
+  it('does not wait for what a caller does to settle', async () => {
+    const { graph, createRun } = setup();
+    const { execute } = await createRunLoop(graph, { createRun });
+    const settle = jest.fn(() => new Promise<void>(() => undefined));
+
+    await expect(execute(async () => undefined, settle)).resolves.toBeUndefined();
+    expect(settle).toHaveBeenCalledTimes(1);
+  });
+
   it('fails when no graph could be built', async () => {
     const { graph } = setup();
     const createRun = jest.fn(async () => null as unknown as RunLoop['run']);

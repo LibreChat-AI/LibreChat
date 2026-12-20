@@ -521,9 +521,13 @@ export function createChannelIdentityService(deps: ChannelIdentityDependencies) 
         },
       };
     },
+    /** `describe` says more about a Slack account nobody linked yet, given where it asked. */
     async preview(
       principal: ChannelLinkPrincipal,
       secret: string,
+      describe?: (
+        origin: ChannelExternalIdentity,
+      ) => Promise<Pick<ChannelLinkView, 'actorName' | 'emailMatches'>>,
     ): Promise<ChannelIdentityResult<ChannelLinkView>> {
       const record = await ticket(principal, secret);
       if (!record || record.state === 'revoked') return failure('invalid_ticket');
@@ -539,7 +543,8 @@ export function createChannelIdentityService(deps: ChannelIdentityDependencies) 
         record.identity.teamId,
       ]);
       const workspaceName = names.get(record.identity.teamId);
-      return { ok: true, value: view(record, now(), { workspaceName }) };
+      const details = record.state === 'pending' ? await describe?.(originIdentity(record)) : {};
+      return { ok: true, value: { ...view(record, now(), { workspaceName }), ...details } };
     },
     async accept(
       principal: ChannelLinkPrincipal,

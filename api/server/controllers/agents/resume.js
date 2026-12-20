@@ -1561,6 +1561,7 @@ const ResumeAgentController = async (req, res, next, initializeClient, addTitle)
           providerExecutionId,
           providerDrained: true,
           ...(resolvedAskUserQuestion && { resolvedAskUserQuestions }),
+          toolDecisions: req.body.decisions,
           ...(userSubmittedPaths.length > 0 && { userSubmittedPaths }),
           ...(userSubmittedMessageFieldPaths.length > 0 && { userSubmittedMessageFieldPaths }),
         },

@@ -299,6 +299,10 @@ export interface ScheduleEngineDeps {
    * unchecked.
    */
   isTermsBlocked: (user: ScheduleUserContext) => Promise<boolean>;
+  /** Told when the owner no longer may use schedules, before theirs is turned off. */
+  onAccessLost?: (user: ScheduleUserContext) => Promise<void>;
+  /** Whether the owner must sign in again before a run may act for them. Throws on an outage. */
+  isSignInRequired?: (user: ScheduleUserContext) => Promise<boolean>;
   /**
    * Runs `claim` against the lowest free GLOBAL capacity slot, retrying the next slot
    * when the unique partial index rejects a collision. Enforces fireConcurrency in the
@@ -363,6 +367,7 @@ export interface FireResult {
     | 'permission_revoked'
     | 'project_deleted'
     | 'project_required'
+    | 'sign_in_required'
     | 'rate_limited'
     | 'workspace_enable_required'
     | 'disabled';

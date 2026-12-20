@@ -1600,7 +1600,7 @@ it('persists cancellation as language-neutral status without presentation copy',
     const run = (await storage.claim(tenantId, 'channel', 'worker', 101, 1000))!;
     await storage.prepareExecution(tenantId, fence(run), 102);
     await storage.requestCancel(event(), run.runId);
-    const result = await storage.finishUnstartedResponseCancellation(tenantId, fence(run), 103);
+    const result = await storage.finishUnstartedResponse(tenantId, fence(run), 103);
     expect(result.snapshot).toMatchObject({ status: 'cancelled', text: '' });
   }));
 

@@ -18,6 +18,11 @@ export const CHANNEL_INBOUND_MAX_TEXT_FALLBACK_CHARS = 32_000;
  */
 export const CHANNEL_RUN_MAX_JSON_BYTES = 128 * 1024 * 1024;
 
+/** A run was refused until its user signs in again; the response's `url` is where they can. */
+export const CHANNEL_SIGN_IN_REQUIRED = 'channel_sign_in_required';
+/** The page that lets runs act for a user who is away. */
+export const BACKGROUND_SIGN_IN_PATH = '/background-sign-in';
+
 /** Verified transport identities are supplied by the gateway, never by Agent output. */
 export interface SlackChannelRunActor {
   provider?: never;
@@ -107,7 +112,22 @@ export interface ChannelResponseInputItem {
 
 export type ChannelResponseInput = string | ChannelResponseInputItem[];
 
+/** Why a run was refused for good before it started; `start_refused` stands for every other reason. */
+export const CHANNEL_RUN_REFUSALS = [
+  'access_denied',
+  'model_not_found',
+  'response_not_found',
+  'insufficient_quota',
+  'terms_not_accepted',
+  'content_policy_violation',
+  'TWO_FACTOR_ENROLLMENT_REQUIRED',
+  'background_sign_in_required',
+  'start_refused',
+] as const;
+export type ChannelRunRefusal = (typeof CHANNEL_RUN_REFUSALS)[number];
+
 export type ChannelRunFailureCode =
+  | ChannelRunRefusal
   | 'inbound_files_missing_scope'
   | 'inbound_files_vision_disabled'
   | 'inbound_files_disabled'
@@ -332,7 +352,7 @@ export interface ChannelRunLeaseRenewal {
 export interface ChannelRunLease extends ChannelRunLeaseRenewal {
   run: ChannelRunView;
 }
-/** Credentials are absent when cancellation settles before execution starts. */
+/** Credentials are absent when a cancelled or refused run settles before execution starts. */
 export interface ChannelResponseGrant {
   settled?: never;
   apiKey: string;
@@ -346,4 +366,7 @@ export interface ChannelResponseGrant {
     previous_response_id?: string;
   };
 }
-export type ChannelResponsePreparation = ChannelResponseGrant | { settled: ChannelRunView };
+export type ChannelResponsePreparation =
+  | ChannelResponseGrant
+  /** With `signInUrl`, it ended because the user must sign in again. */
+  | { settled: ChannelRunView; signInUrl?: string };

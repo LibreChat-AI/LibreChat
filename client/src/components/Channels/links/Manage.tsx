@@ -27,6 +27,7 @@ import {
   useLinksSummary,
   useProviderLinks,
 } from './queries';
+import { useBackgroundSignInQuery } from '~/data-provider/BackgroundSignIn';
 import { ErrorCard } from '~/components/ui';
 import ProviderIcon from './ProviderIcon';
 import { useLocalize } from '~/hooks';
@@ -111,6 +112,10 @@ export default function Manage({
   const items = useMemo(() => links.data?.pages.flatMap((page) => page.items) ?? [], [links.data]);
   const names = useAgentNames(items, provider);
   const slack = provider === 'slack';
+  const signIn = useBackgroundSignInQuery(open);
+  const consequence = signIn.data?.connected
+    ? localize('com_ui_channel_links_background_sign_in')
+    : undefined;
   const more = () =>
     void links
       .fetchNextPage()
@@ -321,6 +326,7 @@ export default function Manage({
                   scope={scope(link) || undefined}
                   confirming={confirm === link.linkId}
                   busy={locked}
+                  consequence={consequence}
                   register={(node) => {
                     if (node) buttons.current.set(link.linkId, node);
                     else buttons.current.delete(link.linkId);
@@ -394,6 +400,14 @@ export default function Manage({
               <span className="text-text-primary text-sm" aria-hidden="true">
                 {bulkLabel}
               </span>
+              {consequence && (
+                <p
+                  id={`${id}-consequence`}
+                  className="text-text-secondary order-first w-full text-xs text-pretty"
+                >
+                  {consequence}
+                </p>
+              )}
               <Button variant="outline" size="sm" disabled={busy} onClick={() => setBulk(false)}>
                 {localize('com_ui_cancel')}
               </Button>
@@ -401,6 +415,7 @@ export default function Manage({
                 ref={bulkConfirmRef}
                 variant="destructive"
                 size="sm"
+                aria-describedby={consequence ? `${id}-consequence` : undefined}
                 disabled={stale}
                 onClick={() =>
                   revokeAll.mutate(summary.activeCount, {

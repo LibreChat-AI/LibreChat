@@ -41,6 +41,7 @@ router.post('/', checkCreate, limitWrites, handlers.create);
 router.get('/:id', handlers.get);
 router.patch('/:id', limitWrites, handlers.update);
 router.delete('/:id', handlers.remove);
+router.post('/:id/copy', checkCreate, limitWrites, handlers.copy);
 router.get('/:id/link', linkHandlers.get);
 router.put('/:id/link', limitLinks, linkHandlers.save);
 router.delete('/:id/link', linkHandlers.withdraw);

@@ -33,11 +33,12 @@ import type {
   ChannelDeliveryPlan,
   ChannelRunLive,
 } from 'librechat-data-provider';
-import type { IUser, ChannelRunRecord } from '@librechat/data-schemas';
+import type { IUser, AgentChannelRecord, ChannelRunRecord } from '@librechat/data-schemas';
 import type { ChannelResponseCredentialDependencies } from './credentials';
 import type { BackgroundResponsesHost } from '~/agents/responses/host';
 import type { ApiKeyAuthRequest } from '~/apiKeys/middleware';
 import { createChannelAuthority, channelExternalIdentity } from './authority';
+import { BackgroundSignInRequiredError } from '~/auth/background/errors';
 import { createChannelResponseCredentials } from './credentials';
 import { createRequireApiKeyAuth } from '~/apiKeys/middleware';
 import { createChannelArtifactService } from './artifacts';
@@ -59,6 +60,9 @@ let retirement: 'stopped' | 'pending';
 let artifactRead: () => Promise<void>;
 let nextSnapshot: ChannelRunSnapshot;
 let nextLive: ChannelRunLive | undefined;
+const requireSignIn = jest.fn(
+  async (_channel: AgentChannelRecord, _externalUserId: string, _userId: string) => undefined,
+);
 let summarize: jest.Mock<Promise<ChannelRunSummary>, [ChannelRunRecord, ChannelRunSnapshot]>;
 let responseCredential: jest.Mock<Promise<string>, [ChannelRunRecord]>;
 let retireCredential: jest.Mock<Promise<void>, [ChannelRunRecord]>;
@@ -215,6 +219,7 @@ beforeEach(async () => {
     guard: handlers.service,
     resolvePrincipal: authority.resolvePrincipal,
     summarize: (run, snapshot) => summarize(run, snapshot),
+    requireSignIn: (...run) => requireSignIn(...run),
     publicBaseUrl: 'http://127.0.0.1:3088/base',
     advance: async (run) => {
       if (advanceError) throw advanceError;
@@ -284,6 +289,74 @@ beforeEach(async () => {
   app.post('/service/:channelId/runs/:runId/begin', runs.begin);
   app.post('/service/:channelId/runs/:runId/artifacts/:artifactId', runs.artifact);
 });
+
+it(
+  'refuses a run before it is stored while its user must sign in, and admits the repeat',
+  scoped(async () => {
+    await link('U1', users[0]);
+    requireSignIn.mockRejectedValueOnce(new BackgroundSignInRequiredError('expired'));
+    const refused = await post('runs').send(event()).expect(403);
+    expect(refused.body).toEqual({
+      error: 'channel_sign_in_required',
+      url: 'http://127.0.0.1:3088/base/background-sign-in',
+    });
+    expect(requireSignIn).toHaveBeenCalledWith(
+      expect.objectContaining({ channelId: 'channel', credentialMode: 'per_user' }),
+      'U1',
+      String(users[0]._id),
+    );
+    expect((await post('runs/claim').send({ owner: 'worker' })).status).toBe(204);
+
+    requireSignIn.mockRejectedValueOnce(new Error('store unavailable'));
+    expect((await post('runs').send(event())).status).toBeGreaterThanOrEqual(500);
+    await post('runs').send(event()).expect(201);
+  }),
+);
+
+it(
+  'ends a message whose user lost the sign-in before it ran, and says where to sign in',
+  scoped(async () => {
+    await link('U1', users[0]);
+    const admitted = await post('runs').send(event()).expect(201);
+    const { body: lease } = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+    requireSignIn.mockRejectedValueOnce(new BackgroundSignInRequiredError('expired'));
+    const { body } = await post(`runs/${admitted.body.runId}/response/prepare`)
+      .send({ fence: lease.fence })
+      .expect(200);
+
+    expect(body).not.toHaveProperty('apiKey');
+    expect(body).toMatchObject({
+      signInUrl: 'http://127.0.0.1:3088/base/background-sign-in',
+      settled: {
+        state: 'delivering',
+        cancellationRequested: true,
+        snapshot: { status: 'cancelled' },
+      },
+    });
+  }),
+);
+
+it(
+  'ends a start refused for want of a sign-in, and says where to sign in',
+  scoped(async () => {
+    await link('U1', users[0]);
+    const credentials = responseCredentials();
+    responseCredential.mockImplementation(credentials.provision);
+    retireCredential.mockImplementation(credentials.retire);
+    const admitted = await post('runs').send(event()).expect(201);
+    const { body: lease } = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+    const prepare = `runs/${admitted.body.runId}/response/prepare`;
+    await post(prepare).send({ fence: lease.fence }).expect(200);
+    const refused = 'background_sign_in_required';
+    const { body } = await post(prepare).send({ fence: lease.fence, refused }).expect(200);
+
+    expect(body).not.toHaveProperty('apiKey');
+    expect(body).toMatchObject({
+      signInUrl: 'http://127.0.0.1:3088/base/background-sign-in',
+      settled: { state: 'delivering', snapshot: { status: 'failed', failureCode: refused } },
+    });
+  }),
+);
 
 function event(actor = 'U1', eventId = `Ev-${actor}`): ChannelRunAdmission {
   return {
@@ -488,6 +561,110 @@ it(
     });
     expect(await db.listAgentApiKeys(users[0].id)).toHaveLength(0);
     expect(await credentials.authorizeSource(binding, apiKeyId!, owner, 'agent')).toBe(false);
+  }),
+);
+
+it(
+  'ends a refused start as failed, frees its thread and lets nothing start later',
+  scoped(async () => {
+    await link('U1', users[0]);
+    const credentials = responseCredentials();
+    responseCredential.mockImplementation(credentials.provision);
+    retireCredential.mockImplementation(credentials.retire);
+    const admitted = await post('runs').send(event()).expect(201);
+    const next = await post('runs').send(event('U1', 'Ev-next')).expect(201);
+    const { body } = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+    const { fence } = body;
+    const run = `runs/${admitted.body.runId}`;
+    const prepare = `${run}/response/prepare`;
+    await post(prepare).send({ fence }).expect(200);
+    await post(prepare).send({ fence, refused: 'private detail' }).expect(400);
+    await post('runs/claim').send({ owner: 'worker' }).expect(204);
+
+    const ended = await post(prepare).send({ fence, refused: 'access_denied' }).expect(200);
+    // A gateway that restarted before it planned the reply no longer knows the refusal.
+    const again = await post(prepare).send({ fence }).expect(200);
+    expect(again.body.settled.snapshot).toEqual(ended.body.settled.snapshot);
+    expect(ended.body.settled).toMatchObject({
+      state: 'delivering',
+      cancellationRequested: false,
+      snapshot: { status: 'failed', text: '', failureCode: 'access_denied' },
+    });
+    expect(await db.listAgentApiKeys(users[0].id)).toHaveLength(0);
+
+    const at = Date.now();
+    const part = { operationId: 'reply', kind: 'message' as const, required: true, text: 'No.' };
+    const plan = { revision: 'r1', rendererVersion: 'v1', parts: [part] };
+    await storage.savePlan(tenantId, fence, plan, at);
+    await storage.beginDelivery(tenantId, fence, 'reply', at);
+    await storage.settleDelivery(
+      tenantId,
+      fence,
+      { operationId: 'reply', outcome: 'confirmed', attempts: 1, externalMessageKey: 'C1:2' },
+      at,
+    );
+    expect((await storage.commitDelivery(tenantId, fence, at)).state).toBe('failed');
+    const following = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+    expect(following.body.run.runId).toBe(next.body.runId);
+  }),
+);
+
+it(
+  'ends a refused start that was stopped meanwhile as cancelled',
+  scoped(async () => {
+    await link('U1', users[0]);
+    const credentials = responseCredentials();
+    responseCredential.mockImplementation(credentials.provision);
+    retireCredential.mockImplementation(credentials.retire);
+    const admitted = await post('runs').send(event()).expect(201);
+    const { body } = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+    const run = `runs/${admitted.body.runId}`;
+    await post(`${run}/response/prepare`).send({ fence: body.fence }).expect(200);
+    await post(`${run}/cancel`).send({ actor: event().actor, revision: 'revision-1' }).expect(202);
+    const ended = await post(`${run}/response/prepare`)
+      .send({ fence: body.fence, refused: 'access_denied' })
+      .expect(200);
+    expect(ended.body.settled.snapshot).toMatchObject({ status: 'cancelled', text: '' });
+    expect(ended.body.settled.snapshot.failureCode).toBeUndefined();
+  }),
+);
+
+it(
+  'keeps a refused start whose earlier try had stored a response',
+  scoped(async () => {
+    await link('U1', users[0]);
+    const credentials = responseCredentials();
+    responseCredential.mockImplementation(credentials.provision);
+    retireCredential.mockImplementation(credentials.retire);
+    const admitted = await post('runs').send(event()).expect(201);
+    const { runId } = admitted.body;
+    const { body } = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+    const prepare = `runs/${runId}/response/prepare`;
+    await post(prepare).send({ fence: body.fence }).expect(200);
+    const { execution } = (await storage.read(tenantId, 'channel', runId))!;
+    const responseId = `resp_${runId}`;
+    await createResponseStorage(mongoose).reserve({
+      tenantId,
+      userId: users[0].id,
+      responseId,
+      requestKey: `channel:${runId}`,
+      sourceKeyId: execution!.apiKeyId,
+      fingerprint: 'earlier-try',
+      agentId: 'agent',
+      requestJSON: JSON.stringify({
+        model: 'agent',
+        input: event().input,
+        background: true,
+        store: true,
+      }),
+      conversationId: execution!.conversationId,
+      parentMessageId: execution!.parentMessageId,
+    });
+    const kept = await post(prepare)
+      .send({ fence: body.fence, refused: 'access_denied' })
+      .expect(200);
+    expect(kept.body).toMatchObject({ responseId, requestKey: `channel:${runId}` });
+    expect(retireCredential).not.toHaveBeenCalled();
   }),
 );
 
@@ -1897,3 +2074,88 @@ it.each([0, 1])('keeps Stop retries bound across relinking to account %i', (targ
     ).toBe(false);
   })(),
 );
+
+describe('after the chat of a thread was deleted', () => {
+  /** A message that the gateway claimed and started, up to its stored response. */
+  async function start(eventId: string) {
+    await post('runs').send(event('U1', eventId)).expect(201);
+    const { body } = await post('runs/claim').send({ owner: eventId }).expect(200);
+    await post(`runs/${body.fence.runId}/response/prepare`).send({ fence: body.fence }).expect(200);
+    const run = await storage.read(tenantId, 'channel', body.fence.runId);
+    if (!run) throw new Error('The run is gone');
+    const bound = await bindFixtureResponse(run, `resp_${run.runId}`);
+    const conversationId = bound.execution?.conversationId;
+    await models.Conversation.create({ conversationId, user: users[0].id, endpoint: 'agents' });
+    return { fence: body.fence, conversationId, responseId: `resp_${run.runId}` };
+  }
+  const prepare = async (eventId: string) => {
+    await post('runs').send(event('U1', eventId)).expect(201);
+    const { body } = await post('runs/claim').send({ owner: eventId }).expect(200);
+    return post(`runs/${body.fence.runId}/response/prepare`).send({ fence: body.fence });
+  };
+
+  it(
+    'asks for an answer without the one that is gone',
+    scoped(async () => {
+      await link('U1', users[0]);
+      const { fence, conversationId, responseId } = await start('first');
+      const part = { operationId: 'm', kind: 'message' as const, required: true, text: 'answer' };
+      const at = Date.now();
+      await storage.saveSnapshot(
+        tenantId,
+        fence,
+        { status: 'completed', text: 'answer', responseId, elapsedMs: 1 },
+        at,
+      );
+      await storage.savePlan(
+        tenantId,
+        fence,
+        { revision: 'p', rendererVersion: 'test', parts: [part] },
+        at,
+      );
+      await storage.beginDelivery(tenantId, fence, 'm', at);
+      await storage.settleDelivery(
+        tenantId,
+        fence,
+        { operationId: 'm', attempts: 1, outcome: 'confirmed', externalMessageKey: 'C1:reply' },
+        at,
+      );
+      await post(`runs/${fence.runId}/commit`).send({ fence }).expect(200);
+      await db.deleteConvos(users[0].id, { conversationId });
+
+      const next = await prepare('second');
+
+      expect(next.status).toBe(200);
+      expect(next.body.request).toEqual({
+        model: 'agent',
+        input: event().input,
+        background: true,
+        store: true,
+      });
+    }),
+  );
+
+  it(
+    'lets the gateway say that the answer it was waiting for was stopped',
+    scoped(async () => {
+      await link('U1', users[0]);
+      const { fence, conversationId } = await start('first');
+
+      await db.deleteConvos(users[0].id, { conversationId });
+
+      await post(`runs/${fence.runId}/advance`).send({ fence }).expect(409);
+      const { body } = await post('runs/claim').send({ owner: 'again' }).expect(200);
+      expect(body.fence.runId).toBe(fence.runId);
+      const prepared = await post(`runs/${fence.runId}/response/prepare`)
+        .send({ fence: body.fence })
+        .expect(200);
+      // Exactly what the gateway accepts as proof that nothing runs any more.
+      expect(prepared.body.settled).toMatchObject({
+        state: 'delivering',
+        cancellationRequested: true,
+        snapshot: { status: 'cancelled', text: '' },
+      });
+      expect(prepared.body.settled.snapshot).not.toHaveProperty('responseId');
+    }),
+  );
+});

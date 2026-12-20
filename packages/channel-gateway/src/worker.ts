@@ -16,7 +16,7 @@ import type {
   ChannelRunView,
   ChannelRunFence,
 } from 'librechat-data-provider';
-import type { ChannelBundle, Lease, Logger, ResponseGrant } from './types';
+import type { Lease, Logger, ChannelBundle, ResponseGrant, ResponsePreparation } from './types';
 import type { SlackStreamChunk } from './slack';
 import type { GatewayConfig } from './config';
 import {
@@ -39,8 +39,9 @@ import {
   supportedRenderer,
 } from './render';
 import { approvalCardMessage, simpleToolApproval } from './review';
+import { ServiceError, lastingRefusal } from './transport';
 import { SlackClient, SlackWriteError } from './slack';
-import { ServiceError } from './transport';
+import { IdentityFlow } from './identity';
 import { ChannelClient } from './client';
 
 const progressRenderer = 'slack-progress-v1';
@@ -297,6 +298,28 @@ function statusBlocks(
   return [section, { type: 'actions', elements }];
 }
 
+function assertGrant(grant: ResponseGrant, run: ChannelRunView, bundle: ChannelBundle): void {
+  if (
+    !grant.apiKey.startsWith('sk-bound-') ||
+    grant.requestKey !== `channel:${run.runId}` ||
+    grant.request.model !== bundle.agent.id ||
+    !matchesResponseInput(grant.request.input, run.admission) ||
+    !grant.request.background ||
+    !grant.request.store
+  )
+    throw new Error('Invalid Responses grant');
+}
+
+/** A run may end before it started only because it was stopped, refused or had no readable input. */
+function assertUnstarted(run: ChannelRunView): void {
+  const { snapshot } = run;
+  const ended =
+    (run.cancellationRequested && snapshot?.status === 'cancelled') ||
+    (snapshot?.status === 'failed' && snapshot.failureCode);
+  if (run.state !== 'delivering' || !ended || snapshot?.responseId)
+    throw new Error('Invalid unstarted run proof');
+}
+
 function assertView(run: ChannelRunView, fence: ChannelRunFence, channelId: string): void {
   if (run.runId !== fence.runId || run.channelId !== channelId || !run.revision)
     throw new Error('Durable identity changed');
@@ -508,6 +531,36 @@ export class ChannelWorker {
     if (failure) throw failure;
   }
 
+  /**
+   * Starts the response. A start that is refused for good ends the run instead, unless an earlier
+   * try had stored a response after all. Any other failure leaves the run claimed, so it is tried
+   * again when its lease ends.
+   */
+  private async start(
+    grant: ResponseGrant,
+    run: ChannelRunView,
+    fence: ChannelRunFence,
+    bundle: ChannelBundle,
+    signal: AbortSignal,
+    check: () => void,
+  ): Promise<ResponsePreparation> {
+    try {
+      const response = await this.client.response(grant, 'create', signal);
+      return { ...grant, responseId: response.id };
+    } catch (error) {
+      const refused = lastingRefusal(error);
+      if (refused) {
+        // An older LibreChat does not take the refusal.
+        const ended = await this.client.prepare(fence, signal, { refused }).catch(() => null);
+        if (ended?.settled || ended?.responseId) return ended;
+      }
+      const limited = error instanceof ServiceError && error.status === 429;
+      const text = limited ? waitingTexts.get(error.code) : undefined;
+      if (text) await this.writeStatus(run, bundle, text, signal, check);
+      throw error;
+    }
+  }
+
   private async execute(
     initial: ChannelRunView,
     fence: ChannelRunFence,
@@ -600,63 +653,38 @@ export class ChannelWorker {
         run = await this.stageInboundFiles(run, fence, bundle, signal, check);
       }
       const threadContext = await this.hydrateThreadContext(initial, bundle, signal);
-      const prepared = await this.client.prepare(
+      let prepared = await this.client.prepare(
         fence,
         signal,
         threadContext ? { threadContext } : undefined,
       );
-      if (prepared.settled) {
-        assertView(prepared.settled, fence, this.config.CHANNEL_ID);
-        const validCancel =
-          prepared.settled.cancellationRequested &&
-          prepared.settled.snapshot?.status === 'cancelled';
-        const validUnreadableFiles =
-          !prepared.settled.admission.input.trim() &&
-          (prepared.settled.admission.files?.length ?? 0) > 0 &&
-          prepared.settled.snapshot?.status === 'failed';
-        if (
-          prepared.settled.state !== 'delivering' ||
-          (!validCancel && !validUnreadableFiles) ||
-          prepared.settled.snapshot?.responseId
-        )
-          throw new Error('Invalid unstarted settlement proof');
-        run = prepared.settled;
-        settledUnstarted = true;
-      } else {
-        if (
-          !prepared.apiKey.startsWith('sk-bound-') ||
-          prepared.requestKey !== `channel:${run.runId}` ||
-          prepared.request.model !== bundle.agent.id ||
-          !matchesResponseInput(prepared.request.input, run.admission) ||
-          !prepared.request.background ||
-          !prepared.request.store
-        )
-          throw new Error('Invalid Responses grant');
+      if (!prepared.settled) {
+        assertGrant(prepared, run, bundle);
         if (!prepared.responseId) {
           if (run.cancellationRequested)
             throw new Error('Unstarted cancellation awaits reconciliation');
           check();
-          const response = await this.client
-            .response(prepared, 'create', signal)
-            .catch(async (error: unknown) => {
-              // The run stays claimed, so it is tried again when its lease ends.
-              const limited = error instanceof ServiceError && error.status === 429;
-              const text = limited ? waitingTexts.get(error.code) : undefined;
-              if (text) await this.writeStatus(run, bundle, text, signal, check);
-              throw error;
-            });
-          prepared.responseId = response.id;
-          run = await this.client.mutate(
-            fence,
-            'response/bind',
-            { responseId: response.id },
-            signal,
-          );
-          // An earlier try, perhaps of another process, may have left a waiting text.
-          if (fence.epoch > 1) await this.writeStatus(run, bundle, workingText, signal, check);
+          prepared = await this.start(prepared, run, fence, bundle, signal, check);
+          if (!prepared.settled) {
+            assertGrant(prepared, run, bundle);
+            run = await this.client.mutate(
+              fence,
+              'response/bind',
+              { responseId: prepared.responseId },
+              signal,
+            );
+            // An earlier try, perhaps of another process, may have left a waiting text.
+            if (fence.epoch > 1) await this.writeStatus(run, bundle, workingText, signal, check);
+          }
         }
-        grant = prepared;
       }
+      if (prepared.settled) {
+        assertView(prepared.settled, fence, this.config.CHANNEL_ID);
+        assertUnstarted(prepared.settled);
+        run = prepared.settled;
+        settledUnstarted = true;
+        if (prepared.signInUrl) await this.promptSignIn(run, prepared.signInUrl, bundle, signal);
+      } else grant = prepared;
     }
     for (let polls = 0; !run.plan; polls++) {
       check();
@@ -1618,6 +1646,27 @@ export class ChannelWorker {
     }
     receipt.externalFileId = allocation.fileId;
     return settle('confirmed');
+  }
+
+  /** Best effort: the run is settled already, and their next message asks them again. */
+  private async promptSignIn(
+    run: ChannelRunView,
+    url: string,
+    bundle: ChannelBundle,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const { externalChannelId, actor } = run.admission;
+    try {
+      await new IdentityFlow(this.client, this.slack).promptSignIn(
+        externalChannelId,
+        actor.externalUserId,
+        url,
+        bundle,
+        signal,
+      );
+    } catch {
+      this.log.warn('sign_in_prompt_unavailable');
+    }
   }
 
   /**

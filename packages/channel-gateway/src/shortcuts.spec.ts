@@ -1,4 +1,8 @@
-import { channelConfigSchema, channelGatewayWirePolicySchema } from 'librechat-data-provider';
+import {
+  channelConfigSchema,
+  CHANNEL_SIGN_IN_REQUIRED,
+  channelGatewayWirePolicySchema,
+} from 'librechat-data-provider';
 import type { ChannelRunAdmission } from 'librechat-data-provider';
 import {
   SHORTCUT_ASK_ACTION_ID,
@@ -354,6 +358,55 @@ describe('Slack Ask LibreChat and Summarize thread message shortcuts', () => {
     expect(admitted[0].actor.appId).toBe('A1');
     expect(admitted[0].input).toContain('What does warning 42 mean?');
     expect(admitted[0].input).toContain('Deploy finished with warning 42');
+  });
+
+  it('asks the person who used a shortcut to sign in, and nobody else', async () => {
+    const bundle = makeBundle();
+    const config = resolveGatewayConfig(
+      loadConfig({
+        CHANNEL_ID: 'ch-1',
+        CHANNEL_TENANT_ID: 'org-a',
+        CHANNEL_SERVICE_TOKEN: 'test-service-token-32-characters-minimum',
+        SLACK_TRANSPORT: 'webhook',
+      }),
+      bundle.gateway,
+    );
+    const url = 'https://chat.example/background-sign-in';
+    const client = {
+      admit: jest.fn(async () => {
+        throw new ServiceError(403, CHANNEL_SIGN_IN_REQUIRED, url);
+      }),
+    } as unknown as ChannelClient;
+    const ephemeral = jest.fn<Promise<void>, unknown[]>(async () => {});
+    const slack = {
+      ephemeral,
+      listThreadReplies: jest.fn(async () => ({
+        messages: [{ ts: '1.001', user: 'U2', text: 'Should we ship Friday?' }],
+        hasMore: false,
+      })),
+      getUserInfo: jest.fn(async () => ({ ok: false as const, reason: 'missing_scope' })),
+    } as unknown as SlackClient;
+    const log = { info: jest.fn(), warn: jest.fn(), error: jest.fn() };
+    const app = new GatewayApp(config, client, slack, log);
+
+    await app.dispatch(
+      {
+        type: 'message_action',
+        callback_id: SHORTCUT_CALLBACK_IDS.SUMMARIZE,
+        action_ts: '2.001',
+        team: { id: 'T1' },
+        user: { id: 'U1' },
+        channel: { id: 'C1' },
+        message: { ts: '1.002', thread_ts: '1.001', text: 'Yes, after QA signs off.' },
+      },
+      true,
+      undefined,
+      bundle,
+    );
+
+    const prompts = ephemeral.mock.calls.filter((call) => JSON.stringify(call).includes(url));
+    expect(prompts).toHaveLength(1);
+    expect(prompts[0][1]).toMatchObject({ channel: 'C1', user: 'U1' });
   });
 
   it('summarizes fetched thread replies stably across redelivery and degrades cleanly on missing_scope', async () => {

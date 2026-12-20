@@ -18,7 +18,6 @@ import {
 import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
 import { GenericGrantAccessDialog } from '~/components/Sharing';
 import useLocalize from '~/hooks/useLocalize';
-import PublicLink from './public/Section';
 import useFindings from './useFindings';
 import Options from './library/Options';
 import { changingAtom } from './state';
@@ -29,6 +28,8 @@ import Versions from './Versions';
 import Outdated from './Outdated';
 import Problems from './Problems';
 import CopyLink from './CopyLink';
+import MakeCopy from './MakeCopy';
+import Sharing from './Sharing';
 import Drawing from './Drawing';
 import Viewer from './Viewer';
 import Code from './Code';
@@ -270,6 +271,9 @@ export default function Panel({
                 />
               )}
               <CopyLink url={url} />
+              {onClose && !can(PermissionBits.EDIT) && (
+                <MakeCopy artifact={known} version={shown ?? known.currentVersion} />
+              )}
               {shown !== undefined && (
                 <Versions artifactId={artifactId} version={shown} onShow={show} />
               )}
@@ -280,9 +284,7 @@ export default function Panel({
                   resourceName={known.title}
                   resourceType={ResourceType.ARTIFACT}
                   onGrantAccess={refresh}
-                  extra={
-                    <PublicLink artifactId={artifactId} shown={shown ?? known.currentVersion} />
-                  }
+                  extra={<Sharing artifactId={artifactId} shown={shown ?? known.currentVersion} />}
                 />
               )}
               {!onClose && <Options artifact={known} shown={shown} />}

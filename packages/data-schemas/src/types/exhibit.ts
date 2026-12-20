@@ -14,6 +14,12 @@ export type ArtifactKind = 'html' | 'react' | 'document' | 'diagram';
  */
 export type ArtifactAudience = 'owner' | 'users' | 'groups' | 'everyone' | 'link';
 
+/** The version that an artifact was copied from. It may be gone, or closed to whoever has the copy. */
+export interface ArtifactSource {
+  artifactId: string;
+  number: number;
+}
+
 export interface IArtifact {
   /** Public id. Version and blob rows reference it so they can be read in parallel with the row. */
   artifactId: string;
@@ -29,6 +35,8 @@ export interface IArtifact {
   /** Guards title and description edits; publishing is guarded by `currentVersion`. */
   revision: number;
   archivedAt?: Date;
+  /** Only for its author: others may not know that the source exists. */
+  copiedFrom?: ArtifactSource;
   /**
    * When the sweep looks whether anyone has access, set by the call that creates the artifact and
    * gone once it looked. Nobody has when that call ended before it recorded the owner.
@@ -310,13 +318,30 @@ export interface ArtifactFileInput {
   content: ArtifactContent;
 }
 
+/**
+ * A file whose content is stored elsewhere and loaded when its turn to be written comes, so that
+ * the files of a large artifact are never all in memory. Size and hash are trusted.
+ */
+export interface ArtifactFileSource {
+  path: string;
+  size: number;
+  sha256: string;
+  load: () => Promise<ArtifactContent>;
+}
+
 export interface CreateArtifactInput {
   author: string | Types.ObjectId;
   title: string;
   description?: string;
   kind: ArtifactKind;
-  files: ArtifactFileInput[];
+  files: (ArtifactFileInput | ArtifactFileSource)[];
   entry?: string;
+  copiedFrom?: ArtifactSource;
+  /**
+   * Looks at content that is still to be loaded. Runs once the input is known to fit the limits,
+   * before anything is written. What it throws ends the call.
+   */
+  screen?: () => Promise<void>;
   /**
    * Names one call, for callers that may repeat it. A repetition has the same input and returns
    * what the first one made, or finishes it. The key decides the artifact's id.

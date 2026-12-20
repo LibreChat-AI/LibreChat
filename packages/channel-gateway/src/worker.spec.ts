@@ -5,6 +5,7 @@ import type {
   ChannelDeliveryPlan,
   ChannelDeliveryReceipt,
   ChannelRunActivity,
+  ChannelRunRefusal,
   ChannelRunView,
 } from 'librechat-data-provider';
 import type { ChannelBundle, Lease, Logger, ResponseGrant, ResponsePreparation } from './types';
@@ -24,6 +25,7 @@ const slackOK = (body: object = {}) => json({ ok: true, ...body });
 
 interface MutationBody {
   owner?: string;
+  refused?: ChannelRunRefusal;
   fence?: Lease['fence'];
   responseId?: string;
   revision?: number;
@@ -1070,6 +1072,27 @@ describe('durable Channels worker', () => {
     ).toContain('This request was cancelled');
   });
 
+  test('a run that ended for want of a sign-in asks that user privately', async () => {
+    const f = fixture();
+    f.bundle.gateway.nativeSessions = true;
+    f.hooks.prepare = () => ({
+      settled: {
+        ...f.state,
+        state: 'delivering',
+        cancellationRequested: true,
+        snapshot: { text: '', status: 'cancelled', elapsedMs: 0 },
+      },
+      signInUrl: 'https://chat.example.test/background-sign-in',
+    });
+    f.state.cancellationRequested = true;
+    await f.execute();
+
+    const prompt = f.slackRequests.find(({ method }) => method === 'chat.postEphemeral');
+    expect(prompt?.body.get('user')).toBe('U1');
+    expect(prompt?.body.get('blocks')).toContain('https://chat.example.test/background-sign-in');
+    expect(f.paths().some((path) => /agents\/v1/.test(path))).toBe(false);
+  });
+
   test('unproved cancellation without a Response cursor is held instead of creating new work', async () => {
     const f = fixture();
     f.bundle.gateway.nativeSessions = true;
@@ -1399,6 +1422,102 @@ describe('several runs at once', () => {
     expect(updates()[1]).toBe(':hourglass_flowing_sand: Working…');
     expect(c.texts(1)).toEqual(answered);
     expect(warnings).toEqual([['channel_service_rate_limited']]);
+  });
+
+  describe('a start that LibreChat refuses', () => {
+    const refusedBy = (f: ReturnType<typeof fixture>, status: number, body: object) => {
+      f.hooks.response = async () => json(body, status);
+      f.hooks.prepare = () => {
+        const refusal = f.requests.at(-1)?.body.refused;
+        if (!refusal) return f.grant;
+        f.state.state = 'delivering';
+        f.state.snapshot = { status: 'failed', text: '', elapsedMs: 1, failureCode: refusal };
+        return { settled: structuredClone(f.state) };
+      };
+      return () =>
+        f.requests.filter((r) => r.path.endsWith('/response/prepare')).map((r) => r.body.refused);
+    };
+
+    test.each([
+      [403, { error: { code: 'access_denied', message: 'No access' } }, "don't have access"],
+      [403, { error: { code: 'terms_not_accepted' } }, 'accept the terms'],
+      [403, { error: { code: 'TWO_FACTOR_ENROLLMENT_REQUIRED' } }, 'two-factor'],
+      [404, { error: { code: 'model_not_found' } }, 'no longer exists'],
+      [404, { error: { code: 'response_not_found' } }, 'Start a new thread'],
+      [429, { error: { code: 'insufficient_quota' } }, 'balance'],
+      [400, { error: { code: 'content_policy_violation' } }, 'moderation'],
+      [403, { message: 'private detail' }, 'This request could not be started.'],
+      [400, { error: { code: 'private_code', message: 'private detail' } }, 'could not be started'],
+    ])('for good (%i %j) ends with one reply that says so', async (status, body, reason) => {
+      const c = crowd(1);
+      const refusals = refusedBy(c.runs[0], status, body);
+      await c.work(16);
+      expect(refusals()).toEqual([undefined, expect.any(String)]);
+      expect(c.texts(1)).toEqual([
+        ':hourglass_flowing_sand: Working…',
+        expect.stringContaining(reason),
+      ]);
+      expect(JSON.stringify([c.texts(1), refusals()])).not.toContain('private');
+      expect(c.log.warn).not.toHaveBeenCalled();
+    });
+
+    test.each([
+      [403, { error: { code: 'api_key_authority_changed' } }],
+      [404, 'Not Found'],
+      [409, { error: { code: 'idempotency_conflict' } }],
+      [429, { error: { code: 'concurrent_runs_exceeded' } }],
+      [503, { error: { code: 'access_denied' } }],
+    ])('for now (%i %j) is tried again later', async (status, body) => {
+      const c = crowd(1);
+      const refusals = refusedBy(c.runs[0], status, Object(body));
+      await c.work(16, () => jest.mocked(c.log.warn).mock.calls.length > 0);
+      expect(refusals()).toEqual([undefined]);
+      expect(c.texts(1)).toEqual([':hourglass_flowing_sand: Working…']);
+    });
+
+    test('for want of a sign-in ends once and asks that user privately', async () => {
+      const c = crowd(1);
+      const [f] = c.runs;
+      const url = 'https://chat.example.test/background-sign-in';
+      const refusals = refusedBy(f, 401, { error: { code: 'background_sign_in_required' } });
+      const prepare = f.hooks.prepare;
+      f.hooks.prepare = () => {
+        const prepared = prepare?.() ?? f.grant;
+        return prepared.settled ? { ...prepared, signInUrl: url } : prepared;
+      };
+      await c.work(16);
+      expect(refusals()).toEqual([undefined, 'background_sign_in_required']);
+      expect(c.texts(1)).toEqual([
+        ':hourglass_flowing_sand: Working…',
+        expect.stringContaining('It needs your sign-in'),
+      ]);
+      expect(JSON.stringify(c.texts(1))).not.toContain(url);
+      const asked = c.slackRequests.filter(({ method }) => method === 'chat.postEphemeral');
+      expect(asked.map(({ body }) => body.get('user'))).toEqual(['U1']);
+      expect(asked[0].body.get('blocks')).toContain(url);
+    });
+
+    test('goes on with an answer that an earlier start had stored', async () => {
+      const c = crowd(1);
+      const [f] = c.runs;
+      refusedBy(f, 403, { error: { code: 'access_denied' } });
+      f.hooks.prepare = () => {
+        if (!f.requests.at(-1)?.body.refused) return f.grant;
+        delete f.hooks.response;
+        return { ...f.grant, responseId: 'resp_test' };
+      };
+      await c.work(16);
+      expect(c.texts(1)).toEqual(answered);
+    });
+
+    test('is tried again when LibreChat does not know refusals yet', async () => {
+      const c = crowd(1);
+      const [f] = c.runs;
+      refusedBy(f, 403, { error: { code: 'access_denied' } });
+      f.hooks.prepare = () => f.grant;
+      await c.work(16, () => jest.mocked(c.log.warn).mock.calls.length > 0);
+      expect(c.texts(1)).toEqual([':hourglass_flowing_sand: Working…']);
+    });
   });
 
   test('a restarted gateway takes back the waiting text of the one before it', async () => {
