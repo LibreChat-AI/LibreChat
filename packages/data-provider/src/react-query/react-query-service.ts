@@ -7,6 +7,7 @@ import type {
   UseMutationResult,
   QueryObserverResult,
 } from '@tanstack/react-query';
+import type { z } from 'zod';
 import type { MCPReinitializeResponse } from '../types/mcpServers';
 import { Constants, initialModelsConfig } from '../config';
 import * as permissions from '../accessPermissions';
@@ -375,8 +376,22 @@ export const useUpdateFeedbackMutation = (
     (payload: t.TUpdateFeedbackRequest) =>
       dataService.updateFeedback(conversationId, messageId, payload),
     {
-      onSuccess: () => {
-        queryClient.invalidateQueries([QueryKeys.messages, messageId]);
+      onSuccess: ({ conversationId, messageId, feedback }) => {
+        queryClient.setQueryData<z.input<typeof s.tMessageSchema>[]>(
+          [QueryKeys.messages, conversationId],
+          (messages) => {
+            if (!messages) {
+              return undefined;
+            }
+            const index = messages.findIndex((message) => message.messageId === messageId);
+            if (index < 0) {
+              return undefined;
+            }
+            const updated = messages.slice();
+            updated[index] = { ...messages[index], feedback: feedback ?? undefined };
+            return updated;
+          },
+        );
       },
     },
   );

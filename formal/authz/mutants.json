@@ -18,7 +18,7 @@
       "id": "fallback-lookup",
       "property": "context_irrelevant",
       "file": "packages/api/src/shared-links/access.ts",
-      "find": "if (!rawShare && viewerTenantId) {",
+      "find": "if (!share && viewerTenantId) {",
       "replace": "if (false) {",
       "test": "sharedLink"
     },
@@ -26,15 +26,15 @@
       "id": "cross-tenant-role",
       "property": "cross_tenant_role_irrelevant",
       "file": "packages/api/src/shared-links/access.ts",
-      "find": "role: rawShare.tenantId === user.tenantId ? user.role : null,",
-      "replace": "role: user.role,",
+      "find": "role: found.tenantId === reader.tenantId ? reader.role : null,",
+      "replace": "role: reader.role,",
       "test": "sharedLink"
     },
     {
       "id": "role-principal",
       "property": "private_grant_admits_viewer",
       "file": "packages/api/src/shared-links/access.ts",
-      "find": "role: rawShare.tenantId === user.tenantId ? user.role : null,",
+      "find": "role: found.tenantId === reader.tenantId ? reader.role : null,",
       "replace": "role: null,",
       "test": "sharedLink"
     },
@@ -42,40 +42,40 @@
       "id": "public-sign-in",
       "property": "allow_without_anonymous_flag_is_authenticated",
       "file": "packages/api/src/shared-links/access.ts",
-      "find": "        if (!user) {\n          res.status(401)",
-      "replace": "        if (false) {\n          res.status(401)",
+      "find": "return reader || isEnabled(",
+      "replace": "return true || isEnabled(",
       "test": "sharedLink"
     },
     {
       "id": "private-sign-in",
       "property": "anonymous_private_is_unauthenticated",
       "file": "packages/api/src/shared-links/access.ts",
-      "find": "\n      if (!user) {\n        res.status(401)",
-      "replace": "\n      if (false) {\n        res.status(401)",
+      "find": "if (!reader || !userId) {",
+      "replace": "if (false) {",
       "test": "sharedLink"
     },
     {
       "id": "anonymous-flag",
       "property": "anonymous_allow_requires_public_flag",
       "file": "packages/api/src/shared-links/access.ts",
-      "find": "if (isEnabled(process.env.ALLOW_SHARED_LINKS_PUBLIC)) {",
-      "replace": "if (true) {",
+      "find": "isEnabled(process.env.ALLOW_SHARED_LINKS_PUBLIC)",
+      "replace": "true",
       "test": "sharedLink"
     },
     {
       "id": "private-deny",
       "property": "private_allow_has_grant",
       "file": "packages/api/src/shared-links/access.ts",
-      "find": "if (!hasAccess) {",
-      "replace": "if (false) {",
+      "find": "return hasAccess ? {",
+      "replace": "return true ? {",
       "test": "sharedLink"
     },
     {
       "id": "run-with-tenant",
       "property": "share_ignores_foreign_rows",
       "file": "packages/api/src/shared-links/access.ts",
-      "find": "return tenantStorage.run({ tenantId: rawShare.tenantId }, fn);",
-      "replace": "return fn();",
+      "find": "tenantId ? tenantStorage.run({ tenantId }, fn) : runAsSystem(fn);",
+      "replace": "tenantId ? fn() : runAsSystem(fn);",
       "test": "sharedLink"
     },
     {

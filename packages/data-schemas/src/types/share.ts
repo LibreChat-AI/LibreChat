@@ -1,3 +1,4 @@
+import type { ArtifactVersionRef } from 'librechat-data-provider';
 import type { Types } from 'mongoose';
 import type { IMessage } from './message';
 
@@ -65,6 +66,11 @@ export interface ISharedLink {
   snapshotFiles?: boolean;
   /** Per-share file snapshot referenced by the share-scoped file routes. */
   fileSnapshots?: SharedFileSnapshot[];
+  /**
+   * The artifact versions that were shared with the chat. Absent when the choice was not made. Each
+   * use asks again whether the person who made the link may share the artifact.
+   */
+  artifacts?: ArtifactVersionRef[];
   /** The key the link was created for, cleared once it no longer holds it; never selected. */
   claim?: string;
 }
@@ -164,6 +170,8 @@ export interface GetShareLinkResult {
   shareId: string | null;
   targetMessageId?: string;
   snapshotFiles?: boolean;
+  /** Whether artifacts were to be shared with the chat. */
+  includeArtifacts?: boolean;
   success: boolean;
 }
 

@@ -1,5 +1,6 @@
 import { useLayoutEffect, useMemo, useRef } from 'react';
 import { Search } from 'lucide-react';
+import { EmptyState } from '@librechat/client';
 import type { SettingsContextValue, SettingsTab, SettingEntry, SectionId } from './types';
 import { filterSettings } from './search';
 import { useLocalize } from '~/hooks';
@@ -50,12 +51,10 @@ export default function Content({
     return (
       <div aria-label={localize('com_ui_settings_results_aria')} aria-live="polite">
         {results.length === 0 ? (
-          <div className="text-text-primary flex flex-col items-center gap-2 px-2 pt-12 text-center text-sm">
-            <Search className="text-text-secondary h-5 w-5" aria-hidden="true" />
-            <p className="break-words">
-              {localize('com_ui_settings_no_results', { 0: query.trim() })}
-            </p>
-          </div>
+          <EmptyState
+            icon={Search}
+            title={localize('com_ui_settings_no_results', { 0: query.trim() })}
+          />
         ) : (
           <div className="text-text-primary text-sm">
             {results.map(({ entry, label }) => {

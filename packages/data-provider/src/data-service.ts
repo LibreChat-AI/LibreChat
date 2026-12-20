@@ -200,8 +200,13 @@ export async function submitResponseReviewDecision(
 export function createAgentChannel(
   agentId: string,
   credentialMode: AgentChannel['credentialMode'] = 'shared',
+  threadContext?: AgentChannel['threadContext'],
 ): Promise<AgentChannel> {
-  return request.post(endpoints.agentChannels(agentId), { type: 'slack', credentialMode });
+  return request.post(endpoints.agentChannels(agentId), {
+    type: 'slack',
+    credentialMode,
+    threadContext,
+  });
 }
 
 export function getAgentChannelManifest(
@@ -239,6 +244,14 @@ export function changeAgentChannelMode(
   return request.patch(endpoints.agentChannels(agentId, channelId), { credentialMode, revision });
 }
 
+export function setAgentChannelThreadContext(
+  agentId: string,
+  channelId: string,
+  threadContext: NonNullable<AgentChannel['threadContext']>,
+): Promise<AgentChannel> {
+  return request.patch(endpoints.agentChannels(agentId, channelId), { threadContext });
+}
+
 export function deleteAgentChannel(agentId: string, channelId: string): Promise<void> {
   return request.delete(endpoints.agentChannels(agentId, channelId));
 }
@@ -246,8 +259,12 @@ export function deleteAgentChannel(agentId: string, channelId: string): Promise<
 export function createWorkspaceAgentChannel(
   agentId: string,
   workspaceId: string,
+  threadContext?: AgentChannel['threadContext'],
 ): Promise<AgentChannel> {
-  return request.post(`${endpoints.agentChannels(agentId)}/workspace-connections`, { workspaceId });
+  return request.post(`${endpoints.agentChannels(agentId)}/workspace-connections`, {
+    workspaceId,
+    threadContext,
+  });
 }
 
 export function getAgentChannelWorkspaceRoutes(
@@ -776,23 +793,17 @@ export function getSharedLink(
 export function createSharedLink(
   conversationId: string,
   targetMessageId?: string,
-  snapshotFiles?: boolean,
+  choices?: t.TSharedLinkChoices,
 ): Promise<t.TSharedLinkResponse> {
-  return request.post(endpoints.createSharedLink(conversationId), {
-    targetMessageId,
-    snapshotFiles,
-  });
+  return request.post(endpoints.createSharedLink(conversationId), { targetMessageId, ...choices });
 }
 
 export function updateSharedLink(
   shareId: string,
   targetMessageId?: string,
-  snapshotFiles?: boolean,
+  choices?: t.TSharedLinkChoices,
 ): Promise<t.TSharedLinkResponse> {
-  return request.patch(endpoints.updateSharedLink(shareId), {
-    targetMessageId,
-    snapshotFiles,
-  });
+  return request.patch(endpoints.updateSharedLink(shareId), { targetMessageId, ...choices });
 }
 
 export function deleteSharedLink(shareId: string): Promise<m.TDeleteSharedLinkResponse> {
@@ -2286,6 +2297,21 @@ export function withdrawArtifactLink(id: string): Promise<{ withdrawn: boolean }
 /** Without sign-in. */
 export function getPublicArtifact(linkId: string): Promise<ex.TPublicArtifact> {
   return request.get(endpoints.publicArtifact(linkId));
+}
+
+export function getChatArtifacts(
+  conversationId: string,
+  targetMessageId?: string,
+): Promise<ex.TChatArtifacts> {
+  return request.get(endpoints.chatArtifacts(conversationId, targetMessageId));
+}
+
+export function getSharedArtifact(
+  shareId: string,
+  artifactId: string,
+  version: number,
+): Promise<ex.TPublicArtifact> {
+  return request.get(endpoints.sharedArtifact(shareId, artifactId, version));
 }
 
 export function listArtifactVersions(

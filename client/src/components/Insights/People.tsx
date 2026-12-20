@@ -1,5 +1,7 @@
 import { useMemo, useState } from 'react';
 import {
+  SectionIcons,
+  EmptyState,
   Avatar,
   stripedBar,
   Radio,
@@ -14,9 +16,9 @@ import type { TUser, TInsightsUser, TInsightsResponse } from 'librechat-data-pro
 import { compact, exact, percent } from './format';
 import { formatDateWithFormatter } from './dates';
 import { useLocalize } from '~/hooks';
-import Card, { Quiet } from './Card';
 import Truncated from './Truncated';
 import { cn } from '~/utils';
+import Card from './Card';
 
 type View = 'top' | 'quiet';
 
@@ -73,7 +75,10 @@ export default function People({
       }
     >
       {rows.length === 0 ? (
-        <Quiet>{localize(quiet ? 'com_insights_no_churn' : 'com_insights_empty_period')}</Quiet>
+        <EmptyState
+          icon={SectionIcons.insights}
+          title={localize(quiet ? 'com_insights_no_churn' : 'com_insights_empty_period')}
+        />
       ) : (
         <div className="-mx-4 -mb-4 overflow-x-auto @xl/insights:-mx-5 @xl/insights:-mb-5">
           <Table unwrapped className="table-fixed">

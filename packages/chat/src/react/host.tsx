@@ -378,8 +378,8 @@ export interface MessagePartsHost {
   ) => [string | null, Dispatch<SetStateAction<string | null>>];
   /**
    * A hook: the panel that shows artifacts of the library, or `null` where none can be opened,
-   * such as a share link. Its functions are stable across renders. Without it a published artifact
-   * is named in the reply and cannot be opened.
+   * such as a page that only prints a chat. Its functions are stable across renders. Without it
+   * a published artifact is named in the reply and cannot be opened.
    */
   useExhibitPanel?: () => ExhibitPanel | null;
   /** Whether a steer in a conversation is being escalated to an interrupt. */

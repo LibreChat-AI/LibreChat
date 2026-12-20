@@ -598,6 +598,7 @@ describe('the address a visitor loads an artifact from', () => {
       db: methods,
       store: { read },
       openPublicLink: open,
+      openChatArtifact: async () => null,
       loadConfig: async () => config,
       isBanned: async (id) => banned.has(id),
       logger: { error: jest.fn() },

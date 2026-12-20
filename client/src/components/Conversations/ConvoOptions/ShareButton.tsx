@@ -18,6 +18,7 @@ import {
 } from '@librechat/client';
 import { useGetLatestMessage, useLatestMessageId } from '~/hooks/Messages/useLatestMessage';
 import { useGetStartupConfig, fetchConversationMessages } from '~/data-provider';
+import IncludeArtifacts from '~/components/Exhibit/shared/Include';
 import SharedLinkCopyButton from './SharedLinkCopyButton';
 import SharedLinkButton from './SharedLinkButton';
 import { buildShareLinkUrl } from '~/utils';
@@ -46,12 +47,14 @@ export default function ShareButton({
   const localize = useLocalize();
   const { data: startupConfig } = useGetStartupConfig();
   const canSnapshotFiles = startupConfig?.sharedLinksSnapshotFilesEnabled === true;
+  const hasArtifacts = startupConfig?.exhibitsEnabled === true;
   const sharedLinksConfig = startupConfig?.interface?.sharedLinks;
   const qrCodeEnabled = typeof sharedLinksConfig !== 'object' || sharedLinksConfig.qrCode !== false;
   const queryClient = useQueryClient();
   const [showQR, setShowQR] = useState(true);
   const [sharedLink, setSharedLink] = useState('');
   const [snapshotFiles, setSnapshotFiles] = useState(true);
+  const [includeArtifacts, setIncludeArtifacts] = useState(false);
   const shareFilesSwitchRef = React.useRef<HTMLButtonElement>(null);
   const activeConversationId = useRecoilValue(store.conversationIdByIndex(0));
   const activeLatestMessageId = useLatestMessageId(0);
@@ -104,6 +107,11 @@ export default function ShareButton({
     );
   }, [conversationId, share?.success, share?.snapshotFiles]);
 
+  // Off for a new link. An existing one shows what it was saved with.
+  useEffect(() => {
+    setIncludeArtifacts(share?.success === true && share.includeArtifacts === true);
+  }, [conversationId, share?.success, share?.includeArtifacts]);
+
   const button =
     isLoading === true ? null : (
       <SharedLinkButton
@@ -117,6 +125,7 @@ export default function ShareButton({
         sharedLink={sharedLink}
         setSharedLink={setSharedLink}
         snapshotFiles={canSnapshotFiles ? snapshotFiles : undefined}
+        includeArtifacts={hasArtifacts ? includeArtifacts : undefined}
       />
     );
 
@@ -187,6 +196,16 @@ export default function ShareButton({
                   aria-labelledby="share-files-label"
                 />
               </div>
+            )}
+
+            {hasArtifacts && (
+              <IncludeArtifacts
+                conversationId={conversationId}
+                targetMessageId={latestMessageId ?? undefined}
+                isLinked={shareId !== ''}
+                checked={includeArtifacts}
+                onChange={setIncludeArtifacts}
+              />
             )}
 
             {qrCodeEnabled && showQR && shareId && (

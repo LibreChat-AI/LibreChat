@@ -5,10 +5,13 @@ import {
   Constants,
   ContentTypes,
   FileSources,
+  artifactShownBy,
   isConfiguredSender,
   lockArtifactResult,
   holdsArtifactContent,
+  includeArtifactResult,
 } from 'librechat-data-provider';
+import type { ArtifactVersionRef } from 'librechat-data-provider';
 import type { AnyKeys, QueryFilter, Model } from 'mongoose';
 import type { SchemaWithMeiliMethods } from '~/models/plugins/mongoMeili';
 import type * as t from '~/types';
@@ -208,7 +211,21 @@ export interface GetSharedMessagesOptions {
    * persisted. This keeps a policy-rejected read side-effect free.
    */
   readonly preflight?: SharedMessagesPreflight;
+  /**
+   * Whether the reader can open the artifacts that were shared with the link. Only asked when there
+   * are any. Left out, every artifact is locked, as in a copy that is continued from the link.
+   */
+  readonly showArtifacts?: () => Promise<boolean>;
 }
+
+/** Of the versions that a chat shows, the ones that its owner may share with it. */
+export type ChooseSharedArtifacts = (shown: ArtifactVersionRef[]) => Promise<ArtifactVersionRef[]>;
+
+/** Not a setting: it bounds the link's record, and a longer chat keeps its newest artifacts. */
+const MAX_SHARED_ARTIFACTS = 50;
+
+const artifactKey = ({ artifactId, version }: ArtifactVersionRef): string =>
+  `${artifactId}:${version}`;
 
 function memoizedAnonymizeId(prefix: string) {
   const memo = new Map<string, string>();
@@ -679,25 +696,59 @@ function pickFields(source: Record<string, unknown>): Record<string, unknown> {
  * Sharing a chat does not share the artifacts in it: the person may not even be allowed to. So the
  * call is put together anew from the fields above and the artifact's title, kind and version, and a
  * field that is added to it later stays out until it is listed. The empty arguments are there for
- * a copy of the chat, because providers refuse a call without any.
+ * a copy of the chat, because providers refuse a call without any. A version in `included` was
+ * shared with the link: its call also keeps the artifact's id, with which it is opened.
  */
-function lockArtifactCall(
+function toPublicArtifactCall(
   part: Record<string, unknown>,
   call: Record<string, unknown>,
+  included?: ReadonlySet<string>,
 ): Record<string, unknown> {
-  return {
-    ...pickFields(part),
-    tool_call: { ...pickFields(call), args: '{}', output: lockArtifactResult(call.output) },
-  };
+  const shown = included && artifactShownBy(call.name, call.output);
+  const output =
+    shown && included.has(artifactKey(shown))
+      ? includeArtifactResult(shown)
+      : lockArtifactResult(call.output);
+  return { ...pickFields(part), tool_call: { ...pickFields(call), args: '{}', output } };
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === 'object' && value !== null;
+
+/** Adds the artifact versions that these parts show, in order, those of subagents too. */
+function collectArtifacts(content: unknown, found: Map<string, ArtifactVersionRef>): void {
+  const parts: unknown[] = Array.isArray(content) ? content : [];
+  for (const part of parts) {
+    const call = isRecord(part) ? part.tool_call : undefined;
+    if (!isRecord(call)) {
+      continue;
+    }
+    const shown = artifactShownBy(call.name, call.output);
+    if (shown) {
+      const { artifactId, version } = shown;
+      const key = artifactKey(shown);
+      found.delete(key);
+      found.set(key, { artifactId, version });
+    }
+    collectArtifacts(call.subagent_content, found);
+  }
+}
+
+function shownArtifacts(messages: readonly t.IMessage[]): ArtifactVersionRef[] {
+  const found = new Map<string, ArtifactVersionRef>();
+  for (const { content } of messages) {
+    collectArtifacts(content, found);
+  }
+  return [...found.values()].slice(-MAX_SHARED_ARTIFACTS);
 }
 
 /**
  * Calls as everyone with the link may see them. A skill call's `skillId` names a record in the
  * author's library, which a shared view never opens, so a link (and a copy continued from it)
- * carries only the output the call recorded. Artifacts are locked (see `lockArtifactCall`).
+ * carries only the output the call recorded. For artifacts see `toPublicArtifactCall`.
  * Subagent transcripts nest calls of their own. Returns the same array when nothing changes.
  */
-function toPublicCalls(content: unknown[]): unknown[] {
+function toPublicCalls(content: unknown[], included?: ReadonlySet<string>): unknown[] {
   let result: unknown[] | null = null;
   for (let i = 0; i < content.length; i++) {
     const part = content[i] as Record<string, unknown> | null | undefined;
@@ -713,10 +764,10 @@ function toPublicCalls(content: unknown[]): unknown[] {
     } = call as Record<string, unknown>;
     if (holdsArtifactContent(rest.name)) {
       result ??= [...content];
-      result[i] = lockArtifactCall(part, rest);
+      result[i] = toPublicArtifactCall(part, rest, included);
       continue;
     }
-    const nested = Array.isArray(transcript) ? toPublicCalls(transcript) : transcript;
+    const nested = Array.isArray(transcript) ? toPublicCalls(transcript, included) : transcript;
     if (skillId === undefined && skillLearning === undefined && nested === transcript) {
       continue;
     }
@@ -748,6 +799,7 @@ export function anonymizeSharedContent(
     deliveryPathById?: ReadonlyMap<string, t.SharedFileSnapshot['llmDeliveryPath']>;
     includeFiles: boolean;
     sanitizeUIResourceMarkers?: boolean;
+    includedArtifacts?: ReadonlySet<string>;
   },
 ): unknown[] | undefined {
   if (!Array.isArray(content)) {
@@ -757,6 +809,7 @@ export function anonymizeSharedContent(
   let result: unknown[] | null = null;
   const sanitized = toPublicCalls(
     sanitizeUIResourceContent(content, params.sanitizeUIResourceMarkers === true) as unknown[],
+    params.includedArtifacts,
   );
   if (sanitized !== content) {
     result = sanitized;
@@ -821,6 +874,7 @@ function anonymizeMessages(
   includeFiles: boolean,
   anonymizeMessageId: (id: string) => string,
   anonymizeAssistantId: (id: string) => string,
+  includedArtifacts?: ReadonlySet<string>,
 ): { messages: t.SharedMessage[]; hasConfiguredSender: boolean } {
   if (!Array.isArray(messages)) {
     return { messages: [], hasConfiguredSender: false };
@@ -892,6 +946,7 @@ function anonymizeMessages(
         deliveryPathById,
         includeFiles,
         sanitizeUIResourceMarkers: message.isCreatedByUser !== true,
+        includedArtifacts,
       }),
       ...(message.iconURL && { iconURL: message.iconURL }),
       ...(model && { model }),
@@ -1114,6 +1169,8 @@ export interface SharedLinkAccessRecord {
   tenantId?: string;
   isPublic?: boolean;
   expiredAt?: Date;
+  /** The artifact versions that were shared with the link, where the lookup reads them. */
+  artifacts?: ArtifactVersionRef[];
 }
 
 /** Factory function that takes mongoose instance and returns the methods */
@@ -1144,6 +1201,7 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
     expiredAt?: Date,
     snapshotFiles?: boolean,
     preflight?: SharedLinkContentPreflight,
+    chooseArtifacts?: ChooseSharedArtifacts,
   ) => Promise<t.CreateShareResult>;
   updateSharedLink: (
     user: string,
@@ -1153,7 +1211,14 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
     snapshotFiles?: boolean,
     preflight?: SharedLinkContentPreflight,
     beforePublish?: () => void | Promise<void>,
+    chooseArtifacts?: ChooseSharedArtifacts,
   ) => Promise<t.UpdateShareResult>;
+  /** The artifact versions that a person's own chat shows, up to a message of it. */
+  getShownArtifacts: (
+    user: string,
+    conversationId: string,
+    targetMessageId?: string,
+  ) => Promise<ArtifactVersionRef[]>;
   deleteSharedLink: (user: string, shareId: string) => Promise<t.DeleteShareResult | null>;
   getSharedMessages: (
     shareId: string,
@@ -1264,6 +1329,7 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
       shareId: share.shareId,
       tenantId: share.tenantId,
       expiredAt: share.expiredAt,
+      ...(share.artifacts && { artifacts: share.artifacts }),
       ...('isPublic' in share
         ? { isPublic: (share as t.ISharedLink & { isPublic?: boolean }).isPublic }
         : {}),
@@ -1284,7 +1350,7 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
     const SharedLink = mongoose.models.SharedLink as Model<t.ISharedLink>;
     return accessRecord(
       await SharedLink.findOne({ shareId, ...activeExpirationFilter<t.ISharedLink>() })
-        .select('_id conversationId user shareId tenantId expiredAt isPublic')
+        .select('_id conversationId user shareId tenantId expiredAt isPublic artifacts')
         .lean(),
     );
   }
@@ -1439,6 +1505,7 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
             ),
           )
         : new Map<string, t.SharedFileSnapshot['llmDeliveryPath']>();
+      const isShowing = share.artifacts?.length ? await options?.showArtifacts?.() : false;
       /** The share view has no conversation in scope, so whether this link may reveal a
        *  model travels in the payload — read off the very messages being returned. */
       const { messages, hasConfiguredSender } = anonymizeMessages(
@@ -1451,6 +1518,7 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
         includeFiles,
         anonymizeMessageId,
         anonymizeAssistantId,
+        isShowing && share.artifacts ? new Set(share.artifacts.map(artifactKey)) : undefined,
       );
       const result: t.SharedMessagesResult = {
         shareId: resolvedShareId,
@@ -1687,6 +1755,7 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
     expiredAt?: Date,
     snapshotFiles: boolean = true,
     preflight?: SharedLinkContentPreflight,
+    chooseArtifacts?: ChooseSharedArtifacts,
   ): Promise<t.CreateShareResult> {
     if (!user || !conversationId) {
       throw new ShareServiceError('Missing required parameters', 'INVALID_PARAMS');
@@ -1775,6 +1844,7 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
         holdScope(user),
         { expiredAt },
       );
+      const artifacts = await chooseArtifacts?.(shownArtifacts(messagesToShare));
 
       const key = { conversationId, user, targetMessageId };
       await requireClaimIndex(SharedLink);
@@ -1795,6 +1865,7 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
           ...(targetMessageId && { targetMessageId }),
           ...(expiredAt && { expiredAt }),
           ...(snapshotFiles && { fileSnapshots }),
+          ...(artifacts && { artifacts }),
         },
         key,
       );
@@ -1861,12 +1932,13 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
         user,
         ...activeExpirationFilter<t.ISharedLink>(),
       })
-        .select('shareId targetMessageId snapshotFiles _id')
+        .select('shareId targetMessageId snapshotFiles artifacts _id')
         .sort({ updatedAt: -1 })
         .lean()) as {
         shareId?: string;
         targetMessageId?: string;
         snapshotFiles?: boolean;
+        artifacts?: ArtifactVersionRef[];
         _id?: import('mongoose').Types.ObjectId;
       } | null;
 
@@ -1879,6 +1951,7 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
         shareId: share.shareId || null,
         targetMessageId: share.targetMessageId,
         snapshotFiles: share.snapshotFiles,
+        includeArtifacts: share.artifacts !== undefined,
         success: true,
       };
     } catch (error) {
@@ -1902,6 +1975,7 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
     snapshotFiles: boolean = true,
     preflight?: SharedLinkContentPreflight,
     beforePublish?: () => void | Promise<void>,
+    chooseArtifacts?: ChooseSharedArtifacts,
   ): Promise<t.UpdateShareResult> {
     if (!user || !shareId) {
       throw new ShareServiceError('Missing required parameters', 'INVALID_PARAMS');
@@ -1978,6 +2052,7 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
         holdScope(user),
         { expiredAt: expiredAt === undefined ? share.expiredAt : expiredAt },
       );
+      const artifacts = await chooseArtifacts?.(shownArtifacts(messagesToShare));
       // Clear any prior snapshot when snapshotting is off so a disabled-feature
       // update can't keep serving stale file ids that the update dropped.
       const unset = {
@@ -1986,6 +2061,7 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
         playgroundSnapshot: 1,
         ...(expiredAt === null ? { expiredAt: 1 } : {}),
         ...(snapshotFiles ? {} : { fileSnapshots: 1 }),
+        ...(artifacts ? {} : { artifacts: 1 }),
         ...(spec ? {} : { spec: 1 }),
       };
       const update = {
@@ -1998,6 +2074,7 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
           ...(resolvedTargetMessageId && { targetMessageId: resolvedTargetMessageId }),
           ...(hasNewExpiration && { expiredAt }),
           ...(snapshotFiles && { fileSnapshots }),
+          ...(artifacts && { artifacts }),
         },
         ...(Object.keys(unset).length > 0 ? { $unset: unset } : {}),
       };
@@ -2058,6 +2135,21 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
         error instanceof ShareServiceError ? error.code : 'SHARE_UPDATE_ERROR',
       );
     }
+  }
+
+  async function getShownArtifacts(
+    user: string,
+    conversationId: string,
+    targetMessageId?: string,
+  ): Promise<ArtifactVersionRef[]> {
+    const Message = mongoose.models.Message as Model<t.IMessage>;
+    const messages = await Message.find({ conversationId, user })
+      .select('messageId parentMessageId content.tool_call createdAt')
+      .sort({ createdAt: 1 })
+      .lean<t.IMessage[]>();
+    return shownArtifacts(
+      targetMessageId ? getMessagesUpToTarget(messages, targetMessageId) : messages,
+    );
   }
 
   /**
@@ -2192,6 +2284,7 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
     getSharedLinks,
     createSharedLink,
     updateSharedLink,
+    getShownArtifacts,
     deleteSharedLink,
     getSharedMessages,
     getSharedForkSnapshot,

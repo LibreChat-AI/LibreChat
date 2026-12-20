@@ -3,6 +3,7 @@ import { v4 } from 'uuid';
 import * as Ariakit from '@ariakit/react';
 import { useTranslation } from 'react-i18next';
 import {
+  Folder,
   File as FileGlyph,
   FileImage,
   FilePlus2,
@@ -14,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  EmptyState,
   Alert,
   cn,
   Button,
@@ -653,7 +655,7 @@ export default function ProjectResources({ project, canEdit = true }: ProjectRes
             {announcement}
           </div>
           {!uploading.length && !projectFiles?.length ? (
-            <p className="text-text-secondary text-sm">{localize('com_ui_none_yet')}</p>
+            <EmptyState icon={Folder} title={localize('com_ui_none_yet')} />
           ) : (
             <div
               className="flex min-w-0 flex-col gap-1"

@@ -46,7 +46,7 @@ const settingsIn = (config: AppConfig | undefined): PublicLinkSettings =>
   exhibitsConfigSchema.shape.publicLinks.parse(config?.[EXHIBITS_CONFIG_KEY]?.publicLinks);
 
 /** Whether public links work at all for whoever this configuration applies to. */
-const arePublicLinksOn = (config: AppConfig | undefined, env: NodeJS.ProcessEnv): boolean =>
+export const arePublicLinksOn = (config: AppConfig | undefined, env: NodeJS.ProcessEnv): boolean =>
   config?.[EXHIBITS_CONFIG_KEY]?.enabled === true &&
   settingsIn(config).enabled &&
   isSharedLinksEnabled(env);
@@ -127,6 +127,31 @@ async function mayMakePublic(
   return granted?.[Permissions.USE] === true && granted[Permissions.SHARE_PUBLIC] === true;
 }
 
+/** Finds the person a link rests on, with their rights as they are now. */
+export type FindPublisher = (id: string, tenantId?: string) => Promise<CapabilityUser | null>;
+
+export const createFindPublisher =
+  ({
+    db,
+    isBanned,
+  }: {
+    db: Pick<AllMethods, 'getUserById'>;
+    isBanned: PublicAccessDeps['isBanned'];
+  }): FindPublisher =>
+  async (id, tenantId) => {
+    const [user, banned] = await Promise.all([db.getUserById(id, PUBLISHER_FIELDS), isBanned(id)]);
+    if (
+      banned ||
+      !user ||
+      user.agentTriggerDeletionStartedAt != null ||
+      (user.tenantId ?? undefined) !== tenantId
+    ) {
+      return null;
+    }
+    const { role = SystemRoles.USER, idOnTheSource = null } = user;
+    return { id, role, tenantId, idOnTheSource };
+  };
+
 /** Holds up to `maxCount` values for `maxAge` milliseconds each. The oldest goes first. */
 function createMemory<T>({ maxAge, maxCount }: { maxAge: number; maxCount: number }) {
   const entries = new Map<string, { since: number; value: T }>();
@@ -160,25 +185,11 @@ export function createPublicAccess({
   isBanned,
   getAppConfig,
 }: PublicAccessDeps): OpenPublicLink {
+  const findPublisher = createFindPublisher({ db, isBanned });
   const answers = createMemory<PublicArtifact>(ANSWERS);
   const refusals = createMemory<true>(REFUSALS);
   /** Lookups that have not ended, so that the many requests of one page share theirs. */
   const running = new Map<string, Promise<PublicArtifact | null>>();
-
-  /** The person the link rests on, with their rights as they are now. */
-  async function loadPublisher(id: string, tenantId?: string): Promise<CapabilityUser | null> {
-    const [user, banned] = await Promise.all([db.getUserById(id, PUBLISHER_FIELDS), isBanned(id)]);
-    if (
-      banned ||
-      !user ||
-      user.agentTriggerDeletionStartedAt != null ||
-      (user.tenantId ?? undefined) !== tenantId
-    ) {
-      return null;
-    }
-    const { role = SystemRoles.USER, idOnTheSource = null } = user;
-    return { id, role, tenantId, idOnTheSource };
-  }
 
   /** Runs in the tenant of the link. */
   async function resolve(
@@ -186,7 +197,7 @@ export function createPublicAccess({
     tenantId?: string,
   ): Promise<PublicArtifact | null> {
     const [publisher, artifact] = await Promise.all([
-      loadPublisher(publishedBy.toString(), tenantId),
+      findPublisher(publishedBy.toString(), tenantId),
       db.getArtifact(artifactId),
     ]);
     if (!publisher || !artifact || artifact.archivedAt) {

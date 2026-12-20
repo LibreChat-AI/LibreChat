@@ -4,7 +4,11 @@
 import React from 'react';
 import { Provider, createStore, useAtomValue } from 'jotai';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
-import { SCHEDULE_APPROVAL_REASON, SUBSCRIPTION_APPROVAL_REASON } from 'librechat-data-provider';
+import {
+  SCHEDULE_APPROVAL_REASON,
+  HOOK_FAILURE_APPROVAL_REASON,
+  SUBSCRIPTION_APPROVAL_REASON,
+} from 'librechat-data-provider';
 import type { Agents } from 'librechat-data-provider';
 import type { ApprovalResumeHost } from '../../../react/approval';
 import type { ShortcutBinding } from '../../../core/shortcuts';
@@ -126,6 +130,18 @@ describe('ToolApproval', () => {
       ),
     ).toBeInTheDocument();
     expect(screen.queryByText(SUBSCRIPTION_APPROVAL_REASON)).not.toBeInTheDocument();
+    cleanup();
+    renderCards(
+      <ToolApproval
+        approval={{ ...approval(), description: HOOK_FAILURE_APPROVAL_REASON }}
+        toolCallId="call-1"
+        args={{}}
+      />,
+    );
+    expect(
+      screen.getByText('Approval policy hook failed; manual approval is required.'),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(HOOK_FAILURE_APPROVAL_REASON)).not.toBeInTheDocument();
     cleanup();
     renderCards(
       <ToolApproval

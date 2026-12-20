@@ -105,6 +105,22 @@ larger artifact has to be built up over several versions. `librechat.example.yam
 - What a page reports about itself is kept for the person who opened it. Others, and their agents,
   never see it.
 
+## Shared chats
+
+A shared chat names its artifacts and gives away nothing else of them. Whoever shares the chat can
+turn on **Include artifacts** in the dialog. Everyone the chat is shared with can then open each
+artifact at the version the chat shows, with all files of that version, and cannot change it.
+
+- Included are the artifacts that this person may share, up to 50, the newest first. The others
+  stay closed, and the dialog says how many. The right to share is needed for as long as the chat
+  shows the artifact: `interface.artifacts.share` for a chat shared with named people, and
+  `interface.artifacts.public` for one shared with everyone.
+- Readers without an account also need `exhibits.publicLinks.enabled`.
+- An artifact closes within 30 seconds when the chat is no longer shared, when the link is updated
+  without artifacts, or when the artifact is archived or deleted.
+- A later version is not shared by itself. Update the link to share what the chat shows then.
+- Whoever continues a shared chat gets a copy of the chat without its artifacts.
+
 ## Public links
 
 With `exhibits.publicLinks.enabled`, `ALLOW_SHARED_LINKS` and a role that may share with everyone

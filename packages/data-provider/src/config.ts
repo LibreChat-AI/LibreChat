@@ -1769,6 +1769,9 @@ export const toolApprovalModeSchema = z.enum(['default', 'dontAsk', 'bypass']);
  *   HITL machinery for this endpoint (no checkpointer, no hooks, no prompts).
  *   This is admin-level; users toggle prompting via `mode: 'bypass'` instead.
  */
+/** Bounds on a tool-approval hook's `timeoutMs`, for hooks from config and from code alike. */
+export const TOOL_APPROVAL_HOOK_TIMEOUT_MS = { min: 100, max: 300_000 } as const;
+
 /**
  * A programmatic tool-approval hook loaded from a module at startup.
  *
@@ -1788,6 +1791,19 @@ export const toolApprovalHookConfigSchema = z.object({
   matcher: z.string().optional(),
   /** Static options forwarded to the module's builder; the hook's own per-call config. */
   options: z.record(z.string(), z.unknown()).optional(),
+  /**
+   * What a hook that fails to load (bad regex, unimportable module, bad export, builder throw)
+   * does to the tools it guards. `fail_closed` (default) registers a guard that asks for approval
+   * (headless runs deny); `crash` aborts startup; `skip` logs and leaves the tools unguarded.
+   */
+  onLoadError: z.enum(['fail_closed', 'crash', 'skip']).optional(),
+  /** Per-call ceiling for the hook in ms; a throw or timeout resolves to `ask`. Defaults to 30000. */
+  timeoutMs: z
+    .number()
+    .int()
+    .min(TOOL_APPROVAL_HOOK_TIMEOUT_MS.min)
+    .max(TOOL_APPROVAL_HOOK_TIMEOUT_MS.max)
+    .optional(),
 });
 
 export type TToolApprovalHookConfig = z.infer<typeof toolApprovalHookConfigSchema>;
@@ -6724,7 +6740,13 @@ export const configSchema = z.object({
       ),
     })
     .default(defaultTwoFactorLifetimes),
-  audit: z.object({ failClosed: z.boolean().optional() }).optional(),
+  audit: z
+    .object({
+      failClosed: z.boolean().optional(),
+      /** Records who approved, rejected, edited or answered a tool call. Off by default. */
+      toolDecisions: z.boolean().optional(),
+    })
+    .optional(),
   permissions: z
     .object({
       maxWriteAttempts: permissionWriteAttemptsSchema,

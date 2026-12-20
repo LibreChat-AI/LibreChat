@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { ChevronLeft, ChevronRight } from 'lucide-react';
-import { Button, useMediaQuery } from '@librechat/client';
+import { Tags, ChevronLeft, ChevronRight } from 'lucide-react';
+import { EmptyState, Button, useMediaQuery } from '@librechat/client';
 import type t from 'librechat-data-provider';
 import { useLocalize, TranslationKeys } from '~/hooks';
 import { SmartLoader } from './SmartLoader';
@@ -243,11 +243,7 @@ const CategoryTabs: React.FC<CategoryTabsProps> = ({
 
   // Early return if no categories available
   if (!isLoading && (!categories || categories.length === 0)) {
-    return (
-      <div className="text-text-secondary flex min-h-8 items-center justify-center text-center">
-        {localize('com_ui_no_categories')}
-      </div>
-    );
+    return <EmptyState icon={Tags} title={localize('com_ui_no_categories')} />;
   }
 
   const fadeEdge = isSmallScreen ? resolveEdgeFade(scrollState) : undefined;

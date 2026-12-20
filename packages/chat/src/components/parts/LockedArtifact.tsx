@@ -1,18 +1,19 @@
 import { Shapes } from 'lucide-react';
 import { useLocalize } from '@librechat/client';
-import { parseLockedOutcome } from 'librechat-data-provider';
+import { parseArtifactResult, parseLockedOutcome } from 'librechat-data-provider';
 import type { PartMetadata } from 'librechat-data-provider';
 import type { ArtifactLineKey } from '../../core/parts/exhibit';
 import { artifactLine, isArtifactWriter, parseLocked } from '../../core/parts/exhibit';
 import { getToolDisplayLabel } from '../../core/parts/toolLabels';
+import { CallLink, LockedLink } from './ArtifactLink';
 import useToolCallState from './useToolCallState';
-import { LockedLink } from './ArtifactLink';
 import { TOOL_ROW_CLASSES } from './rows';
 import ProgressText from './ProgressText';
 
 /**
- * A call to an artifact tool, seen by someone who has the chat and not the artifact. It says what
- * was done and has nothing to unfold, because its arguments and its result stayed on the server.
+ * A call to an artifact tool in a shared chat. It says what was done and has nothing to unfold,
+ * because its arguments and its result stayed on the server. Its artifact opens only if it was
+ * shared with the chat.
  */
 export default function LockedArtifact({
   name,
@@ -31,7 +32,8 @@ export default function LockedArtifact({
   hideLink?: boolean;
 }): React.JSX.Element {
   const localize = useLocalize();
-  const artifact = parseLocked(output);
+  const artifact = parseArtifactResult(output);
+  const locked = parseLocked(output);
   const line: { key: ArtifactLineKey; title?: string } | undefined =
     artifact && isArtifactWriter(name) ? artifactLine(name, undefined, output) : undefined;
   const outcome = parseLockedOutcome(output);
@@ -69,7 +71,8 @@ export default function LockedArtifact({
           isExpanded={false}
         />
       </div>
-      {artifact && !hideLink && <LockedLink {...artifact} />}
+      {locked && !hideLink && <LockedLink {...locked} />}
+      {!locked && !hideLink && <CallLink output={output} isSubmitting={false} />}
     </>
   );
 }

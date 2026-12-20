@@ -4,8 +4,8 @@ import { useRecoilValue } from 'recoil';
 import * as Ariakit from '@ariakit/react';
 import { useTranslation } from 'react-i18next';
 import { useQueryClient } from '@tanstack/react-query';
-import { ArrowUpDown, Check, Pencil, Plus, Settings } from 'lucide-react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
+import { ScrollText, ArrowUpDown, Check, Pencil, Plus, Settings } from 'lucide-react';
 import { Constants, QueryKeys, ResourceType, projectFilesEnabled } from 'librechat-data-provider';
 import {
   Button,
@@ -578,7 +578,7 @@ export default function ProjectWorkspace() {
                     {project.instructions}
                   </p>
                 ) : (
-                  <p className="text-text-secondary text-sm">{localize('com_ui_none_yet')}</p>
+                  <EmptyState icon={ScrollText} title={localize('com_ui_none_yet')} />
                 )}
                 {project.instructionsEditor && instructionsDate && (
                   <p className="text-text-tertiary text-xs">
