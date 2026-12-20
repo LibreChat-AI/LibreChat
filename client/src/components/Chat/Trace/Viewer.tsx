@@ -5,6 +5,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { QueryKeys, resolveTraceViewerConfig } from 'librechat-data-provider';
 import { Button, Spinner, EmptyState, FilterInput, buttonVariants } from '@librechat/client';
 import {
+  SearchX,
   X,
   Clock,
   Layers,
@@ -521,9 +522,9 @@ export default function Viewer({
         <div className="relative flex min-h-0 flex-1">
           <div className="flex min-h-0 min-w-0 flex-1 flex-col">
             {rows.length === 0 ? (
-              <p role="status" className="text-text-secondary p-4 text-sm">
-                {localize('com_ui_trace_no_matches')}
-              </p>
+              <div role="status">
+                <EmptyState icon={SearchX} title={localize('com_ui_trace_no_matches')} />
+              </div>
             ) : (
               <Ledger
                 rows={rows}

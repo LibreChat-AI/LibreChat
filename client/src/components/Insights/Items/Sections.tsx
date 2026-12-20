@@ -1,7 +1,14 @@
 import { useMemo } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import { QueryKeys, dataService } from 'librechat-data-provider';
-import { BarList, InfoHoverCard, RetryableError, Skeleton } from '@librechat/client';
+import {
+  SectionIcons,
+  EmptyState,
+  BarList,
+  InfoHoverCard,
+  RetryableError,
+  Skeleton,
+} from '@librechat/client';
 import type {
   UsageKind,
   UsageSection,
@@ -15,9 +22,9 @@ import { useAuthContext, useLocalize } from '~/hooks';
 import { periodDays, usageEnd } from '../state';
 import { definitions, Metric } from './Item';
 import Daily, { chartPeriod } from './Daily';
-import Card, { Quiet } from '../Card';
 import Comparison from './Comparison';
 import { exact } from '../format';
+import Card from '../Card';
 
 const labels: Record<UsageKind, TranslationKeys> = {
   skill: 'com_ui_skills',
@@ -54,7 +61,8 @@ export default function Sections({ range, period, locale, fallback }: Props) {
   );
   const status = query.error?.response?.status;
   if (!user?.id || status === 401 || status === 403 || status === 404) return fallback;
-  if (expired) return <Quiet>{localize('com_ui_usage_expired')}</Quiet>;
+  if (expired)
+    return <EmptyState icon={SectionIcons.insights} title={localize('com_ui_usage_expired')} />;
   if (query.isError || (query.isLoading && query.errorUpdatedAt > 0)) {
     return (
       <RetryableError
@@ -87,7 +95,7 @@ export default function Sections({ range, period, locale, fallback }: Props) {
             }
           >
             {!uses ? (
-              <Quiet>{localize('com_ui_item_empty')}</Quiet>
+              <EmptyState icon={SectionIcons.insights} title={localize('com_ui_item_empty')} />
             ) : (
               <>
                 <dl className="grid grid-cols-2 gap-2">

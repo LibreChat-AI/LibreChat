@@ -1,10 +1,10 @@
 import { useMemo, useState } from 'react';
-import { BarChart, BarLegend, Dropdown, Radio } from '@librechat/client';
+import { SectionIcons, EmptyState, BarChart, BarLegend, Dropdown, Radio } from '@librechat/client';
 import type { TInsightsPoint, TInsightsResponse } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
 import { bucketLabel, compact, exact } from './format';
 import { useLocalize } from '~/hooks';
-import Card, { Quiet } from './Card';
+import Card from './Card';
 
 type Metric = 'messages' | 'conversations' | 'users' | 'totalTokens';
 
@@ -96,7 +96,7 @@ export default function Activity({ data, locale }: { data: TInsightsResponse; lo
       }
     >
       {empty ? (
-        <Quiet>{localize('com_insights_empty_period')}</Quiet>
+        <EmptyState icon={SectionIcons.insights} title={localize('com_insights_empty_period')} />
       ) : (
         <BarChart
           striped

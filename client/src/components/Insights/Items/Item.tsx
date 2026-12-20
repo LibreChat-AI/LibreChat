@@ -4,15 +4,22 @@ import { CalendarDays } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useQuery } from '@tanstack/react-query';
 import { QueryKeys, dataService } from 'librechat-data-provider';
-import { Dropdown, InfoHoverCard, RetryableError, Skeleton } from '@librechat/client';
+import {
+  SectionIcons,
+  EmptyState,
+  Dropdown,
+  InfoHoverCard,
+  RetryableError,
+  Skeleton,
+} from '@librechat/client';
 import type { UsageDays, UsageKind, UsageDetail, UsagePeriod } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
 import { useAuthContext, useLocalize } from '~/hooks';
 import { useGetStartupConfig } from '~/data-provider';
 import { formatRecentChatDate } from '../dates';
 import Daily, { chartPeriod } from './Daily';
-import Card, { Quiet } from '../Card';
 import { exact } from '../format';
+import Card from '../Card';
 
 export const definitions: Record<UsageKind, TranslationKeys> = {
   skill: 'com_ui_item_skill_help',
@@ -51,7 +58,9 @@ function Report({ kind, itemId, initialPeriod }: Props) {
   );
   const status = query.error?.response?.status;
   if (!user?.id || status === 401 || status === 403 || status === 404) {
-    return initialPeriod ? <Quiet>{localize('com_ui_usage_unavailable')}</Quiet> : null;
+    return initialPeriod ? (
+      <EmptyState icon={SectionIcons.insights} title={localize('com_ui_usage_unavailable')} />
+    ) : null;
   }
   // A retry without cached data returns to loading. Keep the countdown
   // mounted until success so a persistent failure exhausts the retry budget.
@@ -111,7 +120,7 @@ function Details({ data, period }: { data: UsageDetail; period: UsagePeriod }) {
   return (
     <>
       {data.uses === 0 ? (
-        <Quiet>{localize('com_ui_item_empty')}</Quiet>
+        <EmptyState icon={SectionIcons.insights} title={localize('com_ui_item_empty')} />
       ) : (
         <>
           <dl className="grid grid-cols-3 gap-2">
@@ -125,7 +134,7 @@ function Details({ data, period }: { data: UsageDetail; period: UsagePeriod }) {
             )}
           </dl>
           {data.limited ? (
-            <Quiet>{localize('com_ui_item_limited')}</Quiet>
+            <EmptyState icon={SectionIcons.insights} title={localize('com_ui_item_limited')} />
           ) : (
             <Daily daily={data.daily} {...chartPeriod(period)} locale={locale} />
           )}
