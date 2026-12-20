@@ -3753,6 +3753,8 @@ describe('web.ts', () => {
       const searxngSearchOptions = { language: 'en', ...destination };
       const tavilySearchOptions = { maxResults: 3, ...destination };
       const keenableSearchOptions = { site: 'librechat.ai', ...destination };
+      const kagiSearchOptions = { limit: 5, timeout: 10000, ...destination };
+      const kagiScraperOptions = { timeout: 12000, ...destination };
 
       const { authResult } = await loadWebSearchAuth({
         userId,
@@ -3764,6 +3766,8 @@ describe('web.ts', () => {
           searxngSearchOptions,
           tavilySearchOptions,
           keenableSearchOptions,
+          kagiSearchOptions,
+          kagiScraperOptions,
         }),
         loadAuthValues: authValuesFor(),
       });
@@ -3777,6 +3781,8 @@ describe('web.ts', () => {
       expect(authResult.searxngSearchOptions).toEqual({ language: 'en' });
       expect(authResult.tavilySearchOptions).toEqual({ maxResults: 3 });
       expect(authResult.keenableSearchOptions).toEqual({ site: 'librechat.ai' });
+      expect(authResult.kagiSearchOptions).toEqual({ limit: 5, timeout: 10000 });
+      expect(authResult.kagiScraperOptions).toEqual({ timeout: 12000 });
       expect(JSON.stringify(authResult)).not.toContain(configUrl);
       expect(JSON.stringify(authResult)).not.toContain('option-block-key');
     });
@@ -4402,7 +4408,7 @@ describe('web.ts', () => {
       expect(result.authenticated).toBe(false);
       expect(result.authResult.searchProvider).toBe(SearchProviders.SEARXNG);
       expect(result.gaps).toEqual(
-        ['firecrawlApiKey', 'serperApiKey', 'tavilyApiKey'].map((field) => ({
+        ['firecrawlApiKey', 'serperApiKey', 'tavilyApiKey', 'kagiApiKey'].map((field) => ({
           category: SearchCategories.SCRAPERS,
           service: field.replace('ApiKey', ''),
           field,
