@@ -382,6 +382,24 @@ function describeSchema(tool: ToolSchema): string[] {
 const sameSchema = (a: ToolSchema, b: ToolSchema) =>
   a.description === b.description && JSON.stringify(a.parameters) === JSON.stringify(b.parameters);
 
+/** All tool names bound across every anchored tool group in a segment anchor. */
+export function collectAnchoredToolNames(anchor: readonly IContextEntry[]): Set<string> {
+  const names = new Set<string>();
+  for (const { key, value } of anchor) {
+    if (!isToolGroupKey(key)) {
+      continue;
+    }
+    const group = readGroupValue(value);
+    if (group == null) {
+      continue;
+    }
+    for (const tool of group.tools) {
+      names.add(tool.name);
+    }
+  }
+  return names;
+}
+
 /**
  * Announces what changed in a group the model already knows. The `tools` parameter keeps
  * the schemas of the anchor, so a changed schema is stated here, in the message: calls follow
@@ -391,13 +409,19 @@ function renderGroupChange(
   label: string,
   previous: ToolGroupValue,
   current: ToolGroupValue,
-  anchored: boolean | string | null = true,
+  anchored: boolean | string | ReadonlySet<string> | null = true,
 ) {
   const before = new Map(previous.tools.map((tool) => [tool.name, tool]));
   const now = new Map(current.tools.map((tool) => [tool.name, tool]));
-  const anchoredGroup = typeof anchored === 'string' ? readGroupValue(anchored) : undefined;
-  const anchoredNames =
-    anchoredGroup != null ? new Set(anchoredGroup.tools.map((tool) => tool.name)) : undefined;
+  let anchoredNames: ReadonlySet<string> | undefined;
+  if (anchored instanceof Set) {
+    anchoredNames = anchored;
+  } else if (typeof anchored === 'string') {
+    const anchoredGroup = readGroupValue(anchored);
+    if (anchoredGroup != null) {
+      anchoredNames = new Set(anchoredGroup.tools.map((tool) => tool.name));
+    }
+  }
   const isToolDirect = (name: string) =>
     anchoredNames != null ? anchoredNames.has(name) : anchored !== false;
 
@@ -466,7 +490,7 @@ export function renderToolGroupUpdate(
   _agent: ToolPlanAgent,
   wasKnown = false,
   lastSeen: string | null = null,
-  anchored: boolean | string | null = true,
+  anchored: boolean | string | ReadonlySet<string> | null = true,
 ): string {
   const label = describeGroup(key);
   if (value == null) {
@@ -514,6 +538,8 @@ export interface ToolPlan {
   mcpServers: ReadonlySet<string>;
   /** Instructions of the anchored built-in capabilities, by capability. */
   toolContext: Record<string, string>;
+  /** Built-in toolContextMap keys owned by the plan (anchored or live bindable built-ins). */
+  ownedToolContextKeys: ReadonlySet<string>;
 }
 
 /**
@@ -550,10 +576,16 @@ export function planTools({
   const instructions: Record<string, string> = {};
   const plannedMcpServers = new Set<string>();
   const toolContext: Record<string, string> = {};
+  const ownedToolContextKeys = new Set<string>();
   const mcpPrefix = groupKey(GroupKinds.mcp, '');
-  for (const key of live.keys()) {
+  for (const [key, liveGroup] of live.entries()) {
     if (isMcpKey(key)) {
       plannedMcpServers.add(key.slice(mcpPrefix.length));
+    } else if (isBuiltinKey(key)) {
+      ownedToolContextKeys.add(builtinName(key));
+      for (const tool of liveGroup.definitions) {
+        ownedToolContextKeys.add(tool.name);
+      }
     }
   }
   for (const { key, value } of anchor) {
@@ -567,8 +599,14 @@ export function planTools({
       if (group.instructions) {
         instructions[serverKey] = group.instructions;
       }
-    } else if (group.instructions && isBuiltinKey(key)) {
-      toolContext[builtinName(key)] = group.instructions;
+    } else if (isBuiltinKey(key)) {
+      ownedToolContextKeys.add(builtinName(key));
+      for (const tool of group.tools) {
+        ownedToolContextKeys.add(tool.name);
+      }
+      if (group.instructions) {
+        toolContext[builtinName(key)] = group.instructions;
+      }
     }
     const liveGroup = live.get(key);
     const reason =
@@ -641,6 +679,7 @@ export function planTools({
     mcpInstructions: formatMCPServerInstructions(instructions),
     mcpServers: plannedMcpServers,
     toolContext,
+    ownedToolContextKeys,
   };
 }
 
@@ -815,9 +854,9 @@ export function applyToolPlan(agent: ToolPlanAgent, plan: ToolPlan): void {
     agent.toolRegistry = new LayeredToolRegistry(base, overrides);
   }
   agent.toolDispatch = plan.dispatch || undefined;
-  /** Built-in instructions come from the anchor, like the tools they describe. */
+  /** Built-in instructions owned by the plan come from the anchor; pre-deferred built-ins keep theirs. */
   const ungrouped = Object.entries(agent.toolContextMap ?? {}).filter(
-    ([name]) => getToolGroupKey({ name }, agent.codeEnvAvailable) == null,
+    ([name]) => !plan.ownedToolContextKeys.has(name),
   );
   agent.toolContextMap = { ...Object.fromEntries(ungrouped), ...plan.toolContext };
 }

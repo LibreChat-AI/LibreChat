@@ -5,6 +5,7 @@ import type { PlanToolDefinition, ToolPlanAgent } from './tools';
 import {
   applyToolPlan,
   bindToolPlan,
+  collectAnchoredToolNames,
   collectToolGroups,
   findToolResets,
   getToolDispatch,
@@ -409,5 +410,83 @@ describe('turnContext tool groups', () => {
     expect(update).toContain(brandNewC.name);
     expect(update.indexOf(anchoredA.name)).toBeLessThan(update.indexOf('New tools.'));
     expect(update.indexOf(brandNewC.name)).toBeGreaterThan(update.indexOf('New tools.'));
+  });
+
+  it('preserves toolContextMap instructions for configured deferred built-ins not owned by the plan', async () => {
+    const deferredWebSearch: LCTool = {
+      name: 'web_search',
+      description: 'Search the web',
+      defer_loading: true,
+      parameters: { type: 'object', properties: { q: { type: 'string' } } },
+    };
+    const alphaTool = mcpTool('search', 'alpha');
+    const agent: ToolPlanAgent = {
+      toolDefinitions: [deferredWebSearch, alphaTool],
+      toolRegistry: new Map([
+        [deferredWebSearch.name, deferredWebSearch],
+        [alphaTool.name, alphaTool],
+      ]),
+      toolContextMap: {
+        web_search: 'Use web_search and cite sources.',
+      },
+    };
+    const groups = await collectToolGroups({ agent });
+    const anchor: IContextEntry[] = [...groups.groups.entries()].map(([key, { value }]) => ({
+      key,
+      value,
+    }));
+    const plan = planTools({ agent, anchor, toolGroups: groups, dispatch: true });
+    applyToolPlan(agent, plan);
+
+    expect(agent.toolContextMap?.web_search).toBe('Use web_search and cite sources.');
+  });
+
+  it('uses global anchor membership when a tool moves between built-in groups (code -> skills)', async () => {
+    const executeCode: LCTool = {
+      name: 'execute_code',
+      description: 'Run code',
+      parameters: { type: 'object', properties: {} },
+    };
+    const readFile: LCTool = {
+      name: 'read_file',
+      description: 'Read a file',
+      parameters: { type: 'object', properties: { path: { type: 'string' } } },
+    };
+    const skillTool: LCTool = {
+      name: 'skill',
+      description: 'Run skill',
+      parameters: { type: 'object', properties: {} },
+    };
+
+    const gWithCode = await collectToolGroups({
+      agent: { toolDefinitions: [executeCode, readFile, skillTool], codeEnvAvailable: true },
+    });
+    const anchor: IContextEntry[] = [...gWithCode.groups.entries()].map(([key, { value }]) => ({
+      key,
+      value,
+    }));
+    const globalAnchored = collectAnchoredToolNames(anchor);
+    expect(globalAnchored.has('read_file')).toBe(true);
+
+    const gSkillsPrev = await collectToolGroups({
+      agent: { toolDefinitions: [skillTool], codeEnvAvailable: false },
+    });
+    const gSkillsAfterCodeOff = await collectToolGroups({
+      agent: { toolDefinitions: [readFile, skillTool], codeEnvAvailable: false },
+    });
+
+    const update = renderToolGroupUpdate(
+      'tool:builtin:skills',
+      gSkillsAfterCodeOff.groups.get('tool:builtin:skills')!.value,
+      gSkillsPrev.groups.get('tool:builtin:skills')!.value,
+      {},
+      true,
+      gSkillsPrev.groups.get('tool:builtin:skills')!.value,
+      globalAnchored,
+    );
+    expect(update).toContain('Restored tools.');
+    expect(update).toContain('call them directly');
+    expect(update).toContain('read_file');
+    expect(update).not.toContain('call_tool');
   });
 });
