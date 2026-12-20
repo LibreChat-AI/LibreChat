@@ -298,7 +298,7 @@ describe('LangfuseConnection', () => {
     render(<LangfuseConnection />);
 
     await waitFor(() =>
-      expect(screen.getByText('com_ui_langfuse_test_invalid_credentials')).toBeInTheDocument(),
+      expect(screen.getByText('com_ui_langfuse_status_failed')).toBeInTheDocument(),
     );
     expect(
       screen.getByRole('button', { name: 'com_ui_langfuse_status_failed_hover' }),

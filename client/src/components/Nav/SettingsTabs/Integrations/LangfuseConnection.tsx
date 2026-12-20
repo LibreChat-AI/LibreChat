@@ -60,10 +60,10 @@ function getConnectionStatusLabelKey(state: ConnectionTestState): TranslationKey
 
 function getConnectionTestErrorLabelKey(
   errorCode?: TLangfuseConnectionTestErrorCode,
-): TranslationKeys {
+): TranslationKeys | undefined {
   switch (errorCode) {
     case 'invalid_credentials':
-      return 'com_ui_langfuse_test_invalid_credentials';
+      return undefined;
     case 'access_denied':
       return 'com_ui_langfuse_test_access_denied';
     case 'rate_limited':
@@ -231,9 +231,10 @@ export default function LangfuseConnection() {
             return;
           }
           setConnectionTestState(result.success ? 'connected' : 'failed');
-          setConnectionTestMessage(
-            result.success ? '' : localize(getConnectionTestErrorLabelKey(result.errorCode)),
-          );
+          const message = result.success
+            ? undefined
+            : getConnectionTestErrorLabelKey(result.errorCode);
+          setConnectionTestMessage(message ? localize(message) : '');
         },
         onError: () => {
           if (requestId !== connectionTestRequestRef.current) {
@@ -308,9 +309,10 @@ export default function LangfuseConnection() {
             return;
           }
           setConnectionTestState(result.success ? 'connected' : 'failed');
-          setConnectionTestMessage(
-            result.success ? '' : localize(getConnectionTestErrorLabelKey(result.errorCode)),
-          );
+          const message = result.success
+            ? undefined
+            : getConnectionTestErrorLabelKey(result.errorCode);
+          setConnectionTestMessage(message ? localize(message) : '');
         },
         onError: () => {
           if (requestId !== connectionTestRequestRef.current) {
@@ -438,10 +440,7 @@ export default function LangfuseConnection() {
   return (
     <div className="flex flex-col gap-4">
       {connectionAvailable && (
-        <section>
-          <h3 className="text-text-secondary mb-1 text-xs font-medium uppercase">
-            {localize('com_ui_events_connection')}
-          </h3>
+        <section className="pt-5">
           <Row
             label={localize('com_ui_langfuse_tracing')}
             info={localize('com_ui_langfuse_beta_info')}
@@ -556,7 +555,7 @@ export default function LangfuseConnection() {
           <Row
             label={localize('com_ui_channels_status_label')}
             description={
-              connectionTestState === 'failed' ? (
+              connectionTestState === 'failed' && connectionTestMessage ? (
                 <span role="alert">{connectionTestMessage}</span>
               ) : undefined
             }

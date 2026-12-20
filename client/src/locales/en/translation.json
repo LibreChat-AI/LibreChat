@@ -2996,7 +2996,6 @@
   "com_ui_langfuse_status_not_verified": "Not verified",
   "com_ui_langfuse_test_access_denied": "Langfuse denied access. Check the API key type and project status.",
   "com_ui_langfuse_test_error": "Could not connect to Langfuse",
-  "com_ui_langfuse_test_invalid_credentials": "Langfuse rejected these keys. Check the destination and keys",
   "com_ui_langfuse_test_missing_secret": "A secret key is required to test the connection",
   "com_ui_langfuse_test_rate_limited": "Langfuse is rate limiting verification. Try again later.",
   "com_ui_langfuse_test_server_error": "Langfuse is returning server errors. This may be a Langfuse incident.",

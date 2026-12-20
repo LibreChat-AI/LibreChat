@@ -59,7 +59,7 @@ test('search opens Langfuse and retries a failed connection @scenario:settings-l
   await settings.getByRole('textbox', { name: 'Search settings' }).fill('tracing');
   await settings.getByTestId('integration-langfuse').click();
   const dialog = page.getByRole('dialog', { name: 'Langfuse' });
-  await expect(dialog.getByRole('alert')).toContainText('Langfuse rejected these keys');
+  await expect(dialog.getByTestId('langfuse-connection-status')).toHaveText('Failed');
   await dialog.getByRole('button', { name: 'Test', exact: true }).click();
   await expect(dialog.getByTestId('langfuse-connection-status')).toHaveText('Connected');
 });

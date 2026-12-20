@@ -457,7 +457,7 @@ export default function Integrations() {
               event.preventDefault();
               langfuseRef.current?.focus();
             }}
-            className="w-11/12 max-w-lg"
+            className="w-11/12 max-w-2xl"
             aria-describedby={undefined}
           >
             <OGDialogHeader className="flex-row items-center gap-3 pe-10">

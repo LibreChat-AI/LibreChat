@@ -208,7 +208,7 @@ function Row({
 }) {
   const localize = useLocalize();
   return (
-    <li className="hover:bg-surface-hover flex items-center gap-2 rounded-lg pe-2 transition-colors motion-reduce:transition-none">
+    <li className="flex items-center gap-2 rounded-lg pe-2">
       <Button
         type="button"
         variant="ghost"
