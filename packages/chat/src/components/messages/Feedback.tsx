@@ -32,8 +32,13 @@ import type { NamedExoticComponent } from 'react';
 
 import Flyout from './Flyout';
 
+export type FeedbackHandler = (input: {
+  feedback: TFeedback | undefined;
+  onError?: () => void;
+}) => void;
+
 interface FeedbackProps {
-  handleFeedback: ({ feedback }: { feedback: TFeedback | undefined }) => void;
+  handleFeedback: FeedbackHandler;
   feedback?: TFeedback;
   /** Accepted for the toolbar's sake; the rows draw the same on every message. */
   isLast?: boolean;
@@ -181,6 +186,7 @@ function Feedback({ handleFeedback, feedback: initialFeedback }: FeedbackProps) 
   const triggerRef = useRef<HTMLButtonElement>(null);
   const previousRating = useRef<TFeedback['rating'] | undefined>(initialFeedback?.rating);
   const [openDialog, setOpenDialog] = useState(false);
+  const [draft, setDraft] = useState<string>();
   const [feedback, setFeedback] = useState<TFeedback | undefined>(() =>
     resolveTag(initialFeedback),
   );
@@ -192,13 +198,20 @@ function Feedback({ handleFeedback, feedback: initialFeedback }: FeedbackProps) 
   const propagateMinimal = useCallback(
     (fb: TFeedback | undefined) => {
       setFeedback(fb);
-      handleFeedback({ feedback: fb });
+      handleFeedback({
+        feedback: fb,
+        onError: () => {
+          setOpenDialog(false);
+          setFeedback(resolveTag(initialFeedback));
+        },
+      });
     },
-    [handleFeedback],
+    [handleFeedback, initialFeedback],
   );
 
   const handleButtonFeedback = useCallback(
     (fb: TFeedback | undefined) => {
+      setDraft(undefined);
       if (fb?.tag?.key === 'other') setOpenDialog(true);
       else {
         setOpenDialog(false);
@@ -211,20 +224,21 @@ function Feedback({ handleFeedback, feedback: initialFeedback }: FeedbackProps) 
     [feedback?.rating, propagateMinimal],
   );
 
-  const handleOtherOpen = useCallback(() => setOpenDialog(true), []);
+  const handleOtherOpen = useCallback(() => {
+    setDraft(undefined);
+    setOpenDialog(true);
+  }, []);
 
-  const handleTextChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-    setFeedback((prev) => (prev ? { ...prev, text: e.target.value } : undefined));
-  };
-
+  /** The tag save can return while the user is already typing a note. */
+  const text = draft ?? feedback?.text ?? '';
   const handleDialogSave = useCallback(() => {
-    if (feedback?.tag?.key === 'other' && !feedback?.text?.trim()) {
+    if (!feedback || !text.trim()) {
       return;
     }
-    propagateMinimal(feedback);
+    propagateMinimal({ ...feedback, text });
     setOpenDialog(false);
     requestAnimationFrame(() => triggerRef.current?.focus());
-  }, [feedback, propagateMinimal]);
+  }, [feedback, text, propagateMinimal]);
 
   const clearRating = useCallback(() => handleButtonFeedback(undefined), [handleButtonFeedback]);
 
@@ -285,8 +299,8 @@ function Feedback({ handleFeedback, feedback: initialFeedback }: FeedbackProps) 
           )}
           <Textarea
             variant="note"
-            value={feedback?.text || ''}
-            onChange={handleTextChange}
+            value={text}
+            onChange={(event) => setDraft(event.target.value)}
             rows={4}
             aria-label={localize('com_ui_feedback_add_details')}
             placeholder={localize('com_ui_feedback_add_details')}
@@ -296,7 +310,11 @@ function Feedback({ handleFeedback, feedback: initialFeedback }: FeedbackProps) 
             <Button variant="outline" onClick={clearRating}>
               {localize('com_ui_feedback_remove_rating')}
             </Button>
-            <Button variant="submit" onClick={handleDialogSave} disabled={!feedback?.text?.trim()}>
+            <Button
+              variant="submit"
+              onClick={handleDialogSave}
+              disabled={!feedback || !text.trim()}
+            >
               {localize('com_ui_save')}
             </Button>
           </div>
