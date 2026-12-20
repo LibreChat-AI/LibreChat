@@ -91,7 +91,7 @@ import { user, config } from '../chat/__tests__/helpers/agents';
 import { createTurnScope } from '../scope';
 import { resolveToolApprovalPolicy } from '../hitl/policy';
 import { resolveAgentBuilderRunApproval } from '../builder';
-import { discoverConnectedAgents, resolveSubagentGraphs } from '../discovery';
+import { discoverConnectedAgents, initializeLoadedAgent } from '../discovery';
 
 // Mock logger — `format` must be a callable factory so @librechat/data-schemas
 // dist module-load completes cleanly; see api/test/__mocks__/logger.js.
@@ -778,29 +778,25 @@ describe('initializeAgent: ChatProject context', () => {
       projectDb,
     );
 
-    await resolveSubagentGraphs(
+    const graphMemberConfig = await initializeLoadedAgent(
+      agent,
       {
         req,
         res,
         primaryConfig,
-        rootConfigs: [primaryConfig],
         allowedProviders: new Set([Providers.OPENAI]),
         getEndpointModels: async () => ({ openai: ['test-model'] }),
         loadTools,
         useChatProjectContext: true,
       },
       {
-        getAgent: jest.fn().mockResolvedValue(agent),
-        checkPermission: jest.fn().mockResolvedValue(true),
-        reportViolation: jest.fn(),
         db: projectDb,
         validateAgentModel: jest.fn().mockResolvedValue({ isValid: true }),
       },
     );
 
-    const graphMember = primaryConfig.subagentGraphConfigs?.[0]?.memberConfigs[0];
-    expect(graphMember?.additional_instructions).toContain(projectContext.instructions);
-    expect(graphMember?.tool_resources?.[EToolResources.file_search]?.files).toEqual([
+    expect(graphMemberConfig.additional_instructions).toContain(projectContext.instructions);
+    expect(graphMemberConfig.tool_resources?.[EToolResources.file_search]?.files).toEqual([
       markProjectFile(projectFile),
     ]);
   });

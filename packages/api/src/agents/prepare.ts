@@ -102,7 +102,7 @@ export interface AgentRunHost<TAdmitted, TTurn extends RunTurn = RunTurn>
 export type ConnectedAgentsParams = Omit<
   DiscoverConnectedAgentsParams,
   'req' | 'res' | 'resourceType' | 'getEndpointModels'
->;
+> & { signal: AbortSignal };
 
 export interface PreparedAgentRun<TTurn extends RunTurn = RunTurn>
   extends Pick<

@@ -15,7 +15,12 @@ import type {
 } from '@librechat/agents';
 import type { BaseMessage } from '@librechat/agents/langchain/messages';
 import type { ChannelRunActivity } from 'librechat-data-provider';
-import type { RemoteAgentDeps, RemoteAgentServices, RemoteRunFiles } from './ports';
+import type {
+  RemoteRunFiles,
+  RemoteAgentDeps,
+  RemoteToolContext,
+  RemoteAgentServices,
+} from './ports';
 import type { ToolExecuteOptions, ToolEndCallback } from '../handlers';
 import type { ResponseExecutionRuntime } from '../responses/runtime';
 import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
@@ -35,6 +40,7 @@ import { countFormattedMessageTokens, createCachedTokenCounter } from '../client
 import { getBalanceConfig, getTransactionsConfig } from '~/app/config';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { resolveRecursionLimit } from '../config';
+import { createBatchLoader } from '../batch';
 import { createSafeUser } from '~/utils/env';
 import { createRunLoop } from '../loop';
 import { createRun } from '../run';
@@ -98,43 +104,23 @@ export function createRemoteToolOptions(
     backgroundCompletionResultMaxChars: background?.completionResultMaxChars,
     runFiles: runFiles?.session,
     provisionFiles: runFiles?.wrapProvision(provisionFiles) ?? provisionFiles,
-    loadTools: async (
-      toolNames,
-      agentId,
-      _configurable,
-      callerCapabilityProjection,
-      runSignal,
-      childExecution,
-    ) => {
-      const ctx = getContext(agentId, childExecution);
-      const result = await services.loadTools({
-        ...job,
-        unattended: executionContext.unattended,
-        agentResourceType: ResourceType.REMOTE_AGENT,
-        conversationId,
-        requestBody,
-        toolNames,
-        agent: ctx.agent ?? agent,
-        signal: runSignal,
-        toolRegistry: ctx.toolRegistry,
-        callerCapabilityProjection,
-        backgroundToolNames: ctx.backgroundToolNames,
-        intentToolNames: ctx.intentToolNames,
-        mcpAvailableTools: ctx.mcpAvailableTools,
-        requestScopedConnections: ctx.requestScopedConnections,
-        userMCPAuthMap: ctx.userMCPAuthMap,
-        tool_resources: ctx.tool_resources,
-        provisionContext: ctx,
-        provisionContexts: agentToolContexts,
-        actionsEnabled: ctx.actionsEnabled,
-        accessibleMcpServerNames: ctx.accessibleMcpServerNames,
-        runFileCodeExecutionContext: runFiles?.getCodeExecutionContext(
-          agentId ?? primaryConfig.id,
-          childExecution,
-        ),
-      });
-      return services.enrichTools({ result, ctx });
-    },
+    loadTools: createBatchLoader<RemoteToolContext>({
+      getContext,
+      contexts: agentToolContexts,
+      getFileSession: (agentId, childExecution) =>
+        runFiles?.getCodeExecutionContext(agentId ?? primaryConfig.id, childExecution),
+      load: (batch) =>
+        services.loadTools({
+          ...job,
+          ...batch,
+          requestBody,
+          conversationId,
+          agent: batch.agent ?? agent,
+          unattended: executionContext.unattended,
+          agentResourceType: ResourceType.REMOTE_AGENT,
+        }),
+      enrich: services.enrichTools,
+    }),
     toolEndCallback: runFiles?.wrapToolEnd(toolEndCallback) ?? toolEndCallback,
     ...deps.getSkillToolDeps(),
   };

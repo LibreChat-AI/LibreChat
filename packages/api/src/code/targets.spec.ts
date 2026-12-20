@@ -539,6 +539,7 @@ describe('subagent code routing', () => {
       getEndpointModels: async () => ({ openAI: ['gpt-4o'] }),
       connected: {
         primaryConfig: root,
+        signal: new AbortController().signal,
         requestBody: { codeWorkspaces: requested, codeEnvironmentMode } as never,
         conversationId: 'convo-1',
         allowedProviders: new Set<string>(),
@@ -586,7 +587,6 @@ describe('subagent code routing', () => {
     const getAgent = async ({ id }: { id?: string }) => (id === 'leaf' ? leaf : child);
     const discovery = await resolveRemoteSubagents<string>(params, {
       getAppConfig,
-      getAgent,
       getVersionedAgent: getAgent,
       getEffectivePermissions,
       db: {} as never,

@@ -54,7 +54,6 @@ it('offers no handoff agent or subagent tools in the background', async () => {
   } as unknown as RemoteSubagentsParams<object>;
   const deps = {
     db: {},
-    getAgent,
     getVersionedAgent: getAgent,
     initializeAgent,
     getAppConfig: jest.fn(),
@@ -84,7 +83,8 @@ it('offers no handoff agent or subagent tools in the background', async () => {
       discoverConnectedAgents: (
         given: ConnectedAgentsParams,
         onAgentInitialized: OnAgentInitializedCallback,
-      ) => discoverRemoteHandoffs({ ...params, ...given }, { ...deps, onAgentInitialized }),
+      ) =>
+        discoverRemoteHandoffs({ ...params, ...given }, { ...deps, getAgent, onAgentInitialized }),
       onAgent: jest.fn(),
     } as unknown as AgentRunHost<Agent>,
   );
@@ -109,7 +109,7 @@ it.each([
   ['an agent it may not hand over to', true, 1],
   ['no other agent', false, 0],
 ])('resolves the code routing of a main agent that names %s', async (_, hasHandoffs, calls) => {
-  const resolveSubagentGraphs = jest.fn(async () => undefined);
+  const setUpSubagents = jest.fn(async () => undefined);
   const capabilities = ['subagents'];
   const primaryConfig = { ...shared, id: 'root', edges: [] };
   const params = {
@@ -122,9 +122,8 @@ it.each([
     connected: { primaryConfig },
   } as unknown as RemoteSubagentsParams<object>;
   const run = await resolveRemoteSubagents(params, {} as RemoteSubagentsDeps<object>, {
-    resolveSubagentGraphs,
-    createRemoteSubagentHooks: jest.fn(),
+    setUpSubagents,
   });
-  expect(resolveSubagentGraphs).toHaveBeenCalledTimes(calls);
+  expect(setUpSubagents).toHaveBeenCalledTimes(calls);
   expect(run.getRoutedToolContext !== undefined).toBe(hasHandoffs);
 });

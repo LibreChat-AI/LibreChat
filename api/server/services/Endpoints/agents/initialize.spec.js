@@ -3748,7 +3748,7 @@ describe('initializeClient — subagent loading', () => {
           expect(config.subagentGraphConfigs).toEqual([]);
           expect(initialized).toEqual([[SUBAGENT_ID, SKYNET]]);
           expect(logger.error).toHaveBeenCalledWith(
-            `[initializeClient] Error initializing graph member ${member.id}:`,
+            `[setUpSubagents] Error loading subagent ${member.id}:`,
             expect.objectContaining({
               message: `Graph member ${member.id} has no usable code workspace in this run (worker_unavailable).`,
             }),
@@ -4261,7 +4261,7 @@ describe('initializeClient — subagent loading', () => {
 
     expect(agentClientArgs.agent.lazySubagentConfigs).toEqual([]);
     expect(logger.error).toHaveBeenCalledWith(
-      expect.stringContaining(`Error loading subagent metadata ${SUBAGENT_ID}`),
+      expect.stringContaining(`Error loading subagent ${SUBAGENT_ID}`),
       expect.any(Error),
     );
   });
@@ -4762,13 +4762,13 @@ describe('initializeClient — subagent loading', () => {
       childId,
     ]);
     expect(logger.error).toHaveBeenCalledWith(
-      `[initializeClient] Error initializing graph member ${memberId}:`,
+      `[setUpSubagents] Error loading subagent ${memberId}:`,
       expect.objectContaining({
         message: `Subagent ${memberId} changed before it could be initialized.`,
       }),
     );
     expect(logger.warn).toHaveBeenCalledWith(
-      '[initializeClient] Skipping incomplete graph subagent',
+      '[setUpSubagents] Skipping incomplete graph subagent',
       expect.objectContaining({
         parentAgentId: childId,
         graphType: 'pinned_team',
@@ -5034,7 +5034,7 @@ describe('initializeClient — subagent loading', () => {
     expect(agentClientArgs.agent.subagentGraphConfigs).toEqual([]);
     expect(agentClientArgs.agentConfigs.has(existingId)).toBe(false);
     expect(logger.warn).toHaveBeenCalledWith(
-      '[initializeClient] Skipping incomplete graph subagent',
+      '[setUpSubagents] Skipping incomplete graph subagent',
       expect.objectContaining({ graphType: 'incomplete_team', resolvedMemberCount: 1 }),
     );
   });
@@ -5087,7 +5087,7 @@ describe('initializeClient — subagent loading', () => {
 
     expect(mockInitializeAgent).toHaveBeenCalledTimes(1 + retainedMemberIds.length);
     expect(logger.warn).toHaveBeenCalledWith(
-      '[initializeClient] Subagent graph node limit exceeded',
+      '[setUpSubagents] Subagent graph node limit exceeded',
       expect.objectContaining({
         loadedSubagentCount: retainedMemberIds.length + 1,
         stagedSubagentCount: overflowMemberIds.length + 1,
@@ -5123,7 +5123,7 @@ describe('initializeClient — subagent loading', () => {
       }),
     ).rejects.toThrow(`maximum depth of ${MAX_SUBAGENT_DEPTH}`);
     expect(logger.warn).toHaveBeenCalledWith(
-      '[initializeClient] Subagent graph depth limit exceeded',
+      '[setUpSubagents] Subagent graph depth limit exceeded',
       expect.objectContaining({
         agentId: ids[MAX_SUBAGENT_DEPTH - 1],
         primaryAgentId: PRIMARY_ID,
@@ -5206,7 +5206,7 @@ describe('initializeClient — subagent loading', () => {
       }),
     ).rejects.toThrow(`maximum of ${MAX_SUBAGENT_GRAPH_NODES} unique agents`);
     expect(logger.warn).toHaveBeenCalledWith(
-      '[initializeClient] Subagent graph node limit exceeded',
+      '[setUpSubagents] Subagent graph node limit exceeded',
       expect.objectContaining({
         primaryAgentId: PRIMARY_ID,
         loadedSubagentCount: MAX_SUBAGENT_GRAPH_NODES,
@@ -5267,7 +5267,7 @@ describe('initializeClient — subagent loading', () => {
     expect(mockInitializeAgent).toHaveBeenCalledTimes(1);
     const stagedLimitWarning = logger.warn.mock.calls.find(
       ([message, metadata]) =>
-        message === '[initializeClient] Subagent graph node limit exceeded' &&
+        message === '[setUpSubagents] Subagent graph node limit exceeded' &&
         Number.isInteger(metadata?.stagedSubagentCount),
     );
     expect(stagedLimitWarning).toBeDefined();
@@ -5305,7 +5305,7 @@ describe('initializeClient — subagent loading', () => {
       }),
     ).rejects.toThrow(`maximum of ${MAX_SUBAGENT_RUN_CONFIGS} expanded entries`);
     expect(logger.warn).toHaveBeenCalledWith(
-      '[initializeClient] Subagent run configuration limit exceeded',
+      '[setUpSubagents] Subagent run configuration limit exceeded',
       expect.objectContaining({
         expandedConfigCount: MAX_SUBAGENT_RUN_CONFIGS + 1,
         maxSubagentRunConfigs: MAX_SUBAGENT_RUN_CONFIGS,
