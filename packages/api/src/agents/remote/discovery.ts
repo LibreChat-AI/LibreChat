@@ -1,72 +1,61 @@
-import {
-  AgentCapabilities,
-  ResourceType,
-  hasPermissions,
-  hasSubagentCapability,
-} from 'librechat-data-provider';
+import { ResourceType, hasPermissions, hasSubagentCapability } from 'librechat-data-provider';
 import type { SubagentExecutionContext } from '@librechat/agents';
 import type { Agent } from 'librechat-data-provider';
 import type {
-  DiscoverConnectedAgentsParams,
+  ResolveSubagentGraphsParams,
   DiscoverConnectedAgentsDeps,
+  DiscoverConnectedAgentsParams,
   DiscoverConnectedAgentsResult,
 } from '../discovery';
 import type { GetRemoteAgentPermissionsDeps } from '~/apiKeys/service';
 import type { SubagentCodeRouting } from '~/code/targets';
 import type { InitializedAgent } from '../initialize';
+import type { PreparedAgentRun } from '../prepare';
 import {
-  discoverConnectedAgents,
-  resolveSubagentGraphs,
-  createRemoteSubagentCodeRouting,
   hasSubagentTargets,
+  resolveSubagentGraphs,
+  discoverConnectedAgents,
+  createRemoteSubagentCodeRouting,
 } from '../discovery';
 import { getRemoteAgentPermissions } from '~/apiKeys/service';
 import { createRemoteSubagentHooks } from './subagents';
-import { resolveAgentScopedSkillIds } from '../skills';
+import { canAuthorSkillFiles } from '../skills';
 
 type HookParams = Parameters<typeof createRemoteSubagentHooks>[0];
-type SkillAccess = Omit<HookParams['skillAccess'], 'canAuthorSkillFiles'>;
-type DiscoveryParams = Pick<
-  DiscoverConnectedAgentsParams,
-  | 'req'
-  | 'res'
-  | 'signal'
-  | 'primaryConfig'
-  | 'endpointOption'
-  | 'allowedProviders'
-  | 'getEndpointModels'
-  | 'loadTools'
-  | 'conversationId'
-  | 'parentMessageId'
-  | 'requestBody'
-  | 'codeEnvAvailable'
-  | 'fileSearchAvailable'
-  | 'resolveWebSearchGrant'
-  | 'resolveLinkedInstructions'
-  | 'recordLinkedPromptUsage'
-  | 'memoryAvailable'
->;
-export type RemoteDiscoveryParams = DiscoveryParams &
-  Pick<HookParams, 'getRunContext' | 'getClientToolNames' | 'onMCPLoad'> & {
-    agent: Agent;
-    skillAccess: SkillAccess;
-    skillCreateAllowed: boolean;
-  };
-export type RemoteDiscoveryDeps<TContext> = Pick<
+type Http = Pick<DiscoverConnectedAgentsParams, 'req' | 'res'>;
+
+export type RemoteHandoffParams = Omit<DiscoverConnectedAgentsParams, 'resourceType'>;
+export type RemoteHandoffDeps = Pick<
   DiscoverConnectedAgentsDeps,
-  'getAgent' | 'db' | 'initializeAgent'
+  'getAgent' | 'db' | 'initializeAgent' | 'onAgentInitialized'
 > &
+  GetRemoteAgentPermissionsDeps;
+
+export type RemoteSubagentsParams<TContext = unknown> = Http &
+  Pick<RemoteHandoffParams, 'getEndpointModels'> &
+  Pick<
+    PreparedAgentRun,
+    | 'access'
+    | 'connected'
+    | 'hasHandoffs'
+    | 'agentConfigs'
+    | 'primaryConfig'
+    | 'skippedAgentIds'
+    | 'userMCPAuthMap'
+  > &
+  Pick<HookParams, 'getRunContext' | 'getClientToolNames' | 'onMCPLoad'> &
+  Pick<
+    HookParams['skillAccess'],
+    'listSkillsByAccess' | 'listAlwaysApplySkills' | 'getAccessibleMcpServerNames'
+  > & {
+    /** The tool contexts of the main agent and its handoffs. */
+    agentToolContexts: Map<string, TContext>;
+  };
+export type RemoteSubagentsDeps<TContext> = Omit<RemoteHandoffDeps, 'onAgentInitialized'> &
   Required<
     Pick<DiscoverConnectedAgentsDeps, 'getVersionedAgent' | 'loadToolsForSignal' | 'getAppConfig'>
-  > &
-  GetRemoteAgentPermissionsDeps & {
+  > & {
     buildAgentToolContext(params: { agent: Agent; config: InitializedAgent }): TContext;
-    canAuthorSkillFiles(
-      params: Parameters<NonNullable<HookParams['skillAccess']['canAuthorSkillFiles']>>[0] &
-        Pick<SkillAccess, 'ephemeralSkillsToggle' | 'skillsCapabilityEnabled'> & {
-          skillCreateAllowed: boolean;
-        },
-    ): boolean;
   };
 
 export interface RemoteRunAgents<TContext> {
@@ -81,110 +70,122 @@ export interface RemoteRunAgents<TContext> {
   ): TContext;
 }
 
-interface RemoteDiscoveryServices {
+interface HandoffServices {
   discoverConnectedAgents: typeof discoverConnectedAgents;
+}
+
+interface SubagentServices {
   resolveSubagentGraphs: typeof resolveSubagentGraphs;
   createRemoteSubagentHooks: typeof createRemoteSubagentHooks;
 }
 
-/** Discover a remote run's handoffs and isolated children under the same access and workspace rules. */
-export async function discoverRemoteRunAgents<TContext>(
+/** A remote run reaches only the agents that are shared with its caller for remote use. */
+function createPermissionCheck(
+  { req }: Http,
+  { getEffectivePermissions }: GetRemoteAgentPermissionsDeps,
+): DiscoverConnectedAgentsDeps['checkPermission'] {
+  return async ({ userId, role, resourceId, requiredPermission }) => {
+    if (resourceId == null) return false;
+    const permissions = await getRemoteAgentPermissions(
+      { getEffectivePermissions },
+      userId,
+      role,
+      resourceId,
+      req.user?.idOnTheSource,
+    );
+    return hasPermissions(permissions, requiredPermission);
+  };
+}
+
+/** Sets up the agents that a remote run's main agent can hand over to. */
+export function discoverRemoteHandoffs(
+  params: RemoteHandoffParams,
+  { getEffectivePermissions, ...deps }: RemoteHandoffDeps,
+  services: HandoffServices = { discoverConnectedAgents },
+): Promise<DiscoverConnectedAgentsResult> {
+  return services.discoverConnectedAgents(
+    { ...params, resourceType: ResourceType.REMOTE_AGENT },
+    { ...deps, checkPermission: createPermissionCheck(params, { getEffectivePermissions }) },
+  );
+}
+
+/** Resolves a remote run's isolated children under the access and workspace rules of its agents. */
+export async function resolveRemoteSubagents<TContext>(
   {
-    agent,
-    skillAccess,
-    skillCreateAllowed,
+    req,
+    res,
+    access,
+    connected,
+    hasHandoffs,
+    agentConfigs,
+    primaryConfig,
+    skippedAgentIds,
+    userMCPAuthMap,
+    agentToolContexts,
+    getEndpointModels,
+    listSkillsByAccess,
+    listAlwaysApplySkills,
+    getAccessibleMcpServerNames,
     getRunContext,
     getClientToolNames,
     onMCPLoad,
-    ...params
-  }: RemoteDiscoveryParams,
+  }: RemoteSubagentsParams<TContext>,
   {
-    buildAgentToolContext,
-    canAuthorSkillFiles,
     getAppConfig,
+    buildAgentToolContext,
     getEffectivePermissions,
     ...deps
-  }: RemoteDiscoveryDeps<TContext>,
-  services: RemoteDiscoveryServices = {
-    discoverConnectedAgents,
-    resolveSubagentGraphs,
-    createRemoteSubagentHooks,
-  },
+  }: RemoteSubagentsDeps<TContext>,
+  services: SubagentServices = { resolveSubagentGraphs, createRemoteSubagentHooks },
 ): Promise<RemoteRunAgents<TContext>> {
-  const { primaryConfig, req } = params;
-  const endpoint = req.config?.endpoints?.agents;
-  const capabilities = endpoint?.capabilities ?? [];
-  const subagentsEnabled = hasSubagentCapability(capabilities);
-  const primaryToolContext = buildAgentToolContext({ agent, config: primaryConfig });
-  const agentToolContexts = new Map([[primaryConfig.id, primaryToolContext]]);
-  let handoffs: DiscoverConnectedAgentsResult | undefined;
-  let userMCPAuthMap: DiscoverConnectedAgentsResult['userMCPAuthMap'];
-  const hasHandoffs = !!primaryConfig.edges?.length;
-  const routing =
-    subagentsEnabled && (hasHandoffs || hasSubagentTargets(primaryConfig.subagents))
-      ? createRemoteSubagentCodeRouting<TContext>(params, getAppConfig)
-      : undefined;
-  if (hasHandoffs || routing) {
-    const {
-      accessibleSkillIds,
-      editableSkillIds,
-      skillsCapabilityEnabled,
-      ephemeralSkillsToggle,
-      skillStates,
-      defaultActiveOnShare,
-    } = skillAccess;
-    const authorSkills: NonNullable<HookParams['skillAccess']['canAuthorSkillFiles']> = (child) =>
-      canAuthorSkillFiles({
-        ...child,
-        skillCreateAllowed,
-        skillsCapabilityEnabled,
-        ephemeralSkillsToggle,
-      });
-    const scope = (child: Agent, ids: typeof accessibleSkillIds) =>
-      resolveAgentScopedSkillIds({
-        agent: child,
-        accessibleSkillIds: ids,
-        skillsCapabilityEnabled,
-        ephemeralSkillsToggle,
-      });
-    const discovery: DiscoverConnectedAgentsParams = {
-      ...params,
-      requestFiles: [],
-      useChatProjectContext: true,
-      resourceType: ResourceType.REMOTE_AGENT,
-      skillStates,
-      defaultActiveOnShare,
-      computeAccessibleSkillIds: (child) => scope(child, accessibleSkillIds),
-      computeSkillAuthoringAvailable: (child) =>
-        authorSkills({ agent: child, scopedEditableSkillIds: scope(child, editableSkillIds) }),
-      backgroundToolsAvailable: false,
-      toolIntentsAvailable: capabilities.includes(AgentCapabilities.tool_intents),
-      statefulSessionsAvailable: capabilities.includes(AgentCapabilities.stateful_code_sessions),
-      allowedStatefulCodeEnvironments: endpoint?.statefulCodeSessions?.allowedEnvironments,
-    };
-    const discoveryDeps: DiscoverConnectedAgentsDeps = {
+  const runAgents = [primaryConfig, ...agentConfigs.values()];
+  const primaryToolContext = agentToolContexts.get(primaryConfig.id);
+  if (!primaryToolContext) throw new Error('The main agent of the run was not set up.');
+  const params: ResolveSubagentGraphsParams = {
+    ...connected,
+    req,
+    res,
+    skippedAgentIds,
+    getEndpointModels,
+    rootConfigs: runAgents,
+    resourceType: ResourceType.REMOTE_AGENT,
+  };
+  const enabled =
+    hasSubagentCapability(req.config?.endpoints?.agents?.capabilities ?? []) &&
+    (hasHandoffs || hasSubagentTargets(primaryConfig.subagents));
+  const routing = enabled
+    ? createRemoteSubagentCodeRouting<TContext>(params, getAppConfig)
+    : undefined;
+  let mcpAuth = userMCPAuthMap;
+  if (routing) {
+    const { skillCreateAllowed, skillsCapabilityEnabled, ephemeralSkillsToggle } = access;
+    mcpAuth = await services.resolveSubagentGraphs(params, {
       ...deps,
-      async checkPermission({ userId, role, resourceId, requiredPermission }) {
-        if (resourceId == null) return false;
-        const permissions = await getRemoteAgentPermissions(
-          { getEffectivePermissions },
-          userId,
-          role,
-          resourceId,
-          req.user?.idOnTheSource,
-        );
-        return hasPermissions(permissions, requiredPermission);
-      },
+      getAppConfig,
+      codeRouting: routing,
+      checkPermission: createPermissionCheck({ req }, { getEffectivePermissions }),
       ...services.createRemoteSubagentHooks({
         req,
-        skillAccess: { ...skillAccess, canAuthorSkillFiles: authorSkills },
+        skillAccess: {
+          ...access,
+          listSkillsByAccess,
+          listAlwaysApplySkills,
+          getAccessibleMcpServerNames,
+          canAuthorSkillFiles: (child) =>
+            canAuthorSkillFiles({
+              ...child,
+              skillCreateAllowed,
+              skillsCapabilityEnabled,
+              ephemeralSkillsToggle,
+            }),
+        },
         getRunContext,
         getClientToolNames,
         onMCPLoad,
       }),
       onAgentInitialized(agentId, child, config, routed) {
         const toolContext = buildAgentToolContext({ agent: child, config });
-        if (routed && routing) {
+        if (routed) {
           routing.attach(agentToolContexts, {
             ...routed,
             agentId,
@@ -195,38 +196,18 @@ export async function discoverRemoteRunAgents<TContext>(
           agentToolContexts.set(agentId, toolContext);
         }
       },
-    };
-    if (hasHandoffs) {
-      handoffs = await services.discoverConnectedAgents(discovery, discoveryDeps);
-      userMCPAuthMap = handoffs.userMCPAuthMap;
-    }
-    if (routing) {
-      userMCPAuthMap = await services.resolveSubagentGraphs(
-        {
-          ...discovery,
-          rootConfigs: [primaryConfig, ...(handoffs?.agentConfigs.values() ?? [])],
-          skippedAgentIds: handoffs?.skippedAgentIds,
-        },
-        { ...discoveryDeps, codeRouting: routing, getAppConfig },
-      );
-    }
+    });
   }
-  primaryConfig.edges = handoffs?.edges ?? [];
-  const handoffAgentConfigs = handoffs?.agentConfigs ?? new Map<string, InitializedAgent>();
-  const getToolContext = (
-    agentId: string | undefined,
-    execution?: SubagentExecutionContext | null,
-  ) =>
-    routing?.getToolContext(agentId, execution) ??
-    (agentId === undefined ? undefined : agentToolContexts.get(agentId)) ??
-    agentToolContexts.get(primaryConfig.id) ??
-    primaryToolContext;
   return {
+    runAgents,
     agentToolContexts,
-    handoffAgentConfigs,
-    runAgents: [primaryConfig, ...handoffAgentConfigs.values()],
-    userMCPAuthMap: userMCPAuthMap ?? primaryConfig.userMCPAuthMap,
+    handoffAgentConfigs: agentConfigs,
+    userMCPAuthMap: mcpAuth ?? primaryConfig.userMCPAuthMap,
     getRoutedToolContext: routing?.getToolContext,
-    getToolContext,
+    getToolContext: (agentId, execution) =>
+      routing?.getToolContext(agentId, execution) ??
+      (agentId === undefined ? undefined : agentToolContexts.get(agentId)) ??
+      agentToolContexts.get(primaryConfig.id) ??
+      primaryToolContext,
   };
 }

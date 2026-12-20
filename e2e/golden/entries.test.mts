@@ -1,6 +1,6 @@
 import type { Case, Seen } from './harness.mts';
 import { golden as record, setup } from './harness.mts';
-import { ask, Remote } from './remote.mts';
+import { ask, Remote, ROUTES } from './remote.mts';
 import type { Reply } from './client.mts';
 import type { Json } from './json.mts';
 import { Gate } from './timeline.mts';
@@ -140,5 +140,157 @@ for (const [entry, begin] of Object.entries(entries())) {
     });
     run.script('main', { text: ['Done'] });
     return put(agent, 'Delegate');
+  });
+}
+
+type Put = (body: { agent: string; question: string; extra?: Json }) => Promise<Seen>;
+
+/** Accepts a background response and reads it when it is over. */
+async function behind(body: Json, headers?: Record<string, string>): Promise<Seen> {
+  const { key } = harness.owner;
+  const path = '/api/agents/v1/responses';
+  const accepted = await harness.client.send(path, { token: key, body, headers });
+  return { accepted, read: await remote.poll(text(accepted.body, 'id')) };
+}
+
+/** Every way into a run whose agent is set up before its first model call. */
+const SETUPS: Record<string, Put> = {
+  chat: async ({ agent, question, extra }) =>
+    (await chat.run(chat.turn(agent, question, extra))).seen,
+  completions: async ({ agent, question, extra }) => ({
+    answer: await remote.post('completions', ask('completions', agent, question, extra)),
+  }),
+  responses: async ({ agent, question, extra }) => ({
+    answer: await remote.post('responses', ask('responses', agent, question, extra)),
+  }),
+  background: ({ agent, question, extra }) =>
+    behind(ask('responses', agent, question, { background: true, ...extra })),
+  /** As the Slack gateway puts a message: stored, as a list, and with a key for a repeated call. */
+  slack: ({ agent, question, extra }) =>
+    behind(
+      {
+        model: agent,
+        input: [
+          { type: 'message', role: 'user', content: [{ type: 'input_text', text: question }] },
+        ],
+        store: true,
+        stream: false,
+        background: true,
+        ...extra,
+      },
+      { 'Idempotency-Key': `golden:${agent}` },
+    ),
+};
+
+for (const [entry, put] of Object.entries(SETUPS)) {
+  const golden = (name: string, run: (current: Case) => Promise<Seen>) =>
+    record(harness, `setup/${name}-${entry}`, run, { done: () => chat.idle() });
+
+  async function skill(label: string, body: string): Promise<{ id: string; name: string }> {
+    const name = `golden-${label}-${entry}`;
+    const made = await harness.client.expect('/api/skills', {
+      token: harness.owner.token,
+      body: { name, description: `About ${label}`, body },
+    });
+    return { id: text(made, '_id'), name };
+  }
+
+  /* One agent with a bit of everything that is loaded for it, and a handoff to another such one. */
+  golden('full', async (run) => {
+    const always = await skill('always', '---\nalways-apply: true\n---\n\nAlways greet twice.');
+    const picked = await skill('picked', 'Speak of the weather.');
+    const other = await skill('other', 'Say goodbye twice.');
+    const prompt = await harness.client.expect('/api/prompts', {
+      token: harness.owner.token,
+      body: {
+        prompt: { prompt: 'Answer in rhyme.', type: 'text' },
+        group: { name: `Golden setup ${entry}` },
+      },
+    });
+    const child = await run.agent('child', {
+      model: 'child',
+      description: 'Looks things up',
+      instructions: 'Look it up.',
+      tools: ['echo_mcp_plain'],
+      skills_enabled: true,
+      skills: [other.id],
+    });
+    const agent = await run.agent('main', {
+      tools: ['echo_mcp_bound', 'ask_user_question'],
+      skills_enabled: true,
+      skills: [always.id, picked.id],
+      instructionsPrompt: {
+        source: 'native',
+        groupId: text(prompt, 'prompt', 'groupId'),
+        selection: { type: 'production' },
+      },
+    });
+    await run.change(agent, { edges: [{ from: agent, to: child, edgeType: 'handoff' }] });
+    run.script(
+      'main',
+      { tools: [{ name: 'echo_mcp_bound', args: { value: 'one' } }] },
+      { tools: [{ name: `lc_transfer_to_${child}`, args: {} }] },
+    );
+    run.script(
+      'child',
+      { tools: [{ name: 'echo_mcp_plain', args: { value: 'two' } }] },
+      { text: ['It said two'] },
+    );
+    return put({ agent, question: 'Hand it over', extra: { manualSkills: [picked.name] } });
+  });
+
+  /* A handoff that gets none of its tools refuses the whole run, before the first model call. */
+  golden('handoff-without-its-server', async (run) => {
+    const child = await run.agent('child', { model: 'child', tools: ['echo_mcp_gone'] });
+    const agent = await run.agent('main');
+    await run.change(agent, { edges: [{ from: agent, to: child, edgeType: 'handoff' }] });
+    return put({ agent, question: 'Hand it over' });
+  });
+}
+
+/** Lets another account see an agent in the app, or also use it through the API. */
+async function share(agent: string, user: string, types: Record<string, string>): Promise<void> {
+  const stored = await harness.store.db.collection('agents').findOne({ id: agent });
+  for (const [type, accessRoleId] of Object.entries(types)) {
+    await harness.client.expect(`/api/permissions/${type}/${String(stored?._id)}`, {
+      method: 'PUT',
+      token: harness.owner.token,
+      body: { updated: [{ type: 'user', id: user, accessRoleId }], removed: [] },
+    });
+  }
+}
+
+for (const route of ROUTES) {
+  /* The caller sees the second agent in the app only, so a run through the API goes on without it. */
+  record(harness, `entries/handoff-not-for-the-api-${route}`, async (run) => {
+    const guest = await harness.register(`guest-${route}`);
+    run.names.name(guest.id, 'guest');
+    const child = await run.agent('child', { model: 'child', tools: ['echo_mcp_plain'] });
+    const agent = await run.agent('main', { tools: ['echo_mcp_plain'] });
+    await run.change(agent, { edges: [{ from: agent, to: child, edgeType: 'handoff' }] });
+    await share(child, guest.id, { agent: 'agent_viewer' });
+    await share(agent, guest.id, { agent: 'agent_viewer', remoteAgent: 'remoteAgent_viewer' });
+    run.script(
+      'main',
+      { tools: [{ name: `lc_transfer_to_${child}`, args: {} }] },
+      { tools: [{ name: 'echo_mcp_plain', args: { value: 'one' } }] },
+      { text: ['I did it myself'] },
+    );
+    return { answer: await remote.post(route, ask(route, agent, 'Hand it over'), guest.key) };
+  });
+
+  /* Its own agent and the deployment allow background calls; a run through the API offers none. */
+  record(harness, `entries/handoff-with-a-background-tool-${route}`, async (run) => {
+    const child = await run.agent('child', {
+      model: 'child',
+      tools: ['echo_mcp_plain'],
+      tool_options: { echo_mcp_plain: { run_in_background: true } },
+    });
+    const agent = await run.agent('main');
+    await run.change(agent, { edges: [{ from: agent, to: child, edgeType: 'handoff' }] });
+    const args = { value: 'one', run_in_background: true };
+    run.script('main', { tools: [{ name: `lc_transfer_to_${child}`, args: {} }] });
+    run.script('child', { tools: [{ name: 'echo_mcp_plain', args }] }, { text: ['It said one'] });
+    return { answer: await remote.post(route, ask(route, agent, 'Hand it over')) };
   });
 }

@@ -231,26 +231,13 @@ jest.mock('@librechat/api', () => ({
       .requireActual('@librechat/api')
       .createRemoteUsageSettlement(...args, require('@librechat/api')),
   setUpRemoteAgentRun: (...args) =>
-    jest.requireActual('@librechat/api').setUpRemoteAgentRun(...args, {
-      ...require('@librechat/api'),
-      canAuthorSkillFiles: mockCanAuthorSkillFiles,
-      isFatalAgentInitializationError: require('~/server/services/ToolService')
-        .isFatalAgentInitializationError,
-    }),
+    jest.requireActual('@librechat/api').setUpRemoteAgentRun(...args, require('@librechat/api')),
   createPrivateTextCipher: (...args) =>
     jest.requireActual('@librechat/api').createPrivateTextCipher(...args),
-  discoverRemoteRunAgents: (params, deps) => {
-    const {
-      discoverConnectedAgents,
-      resolveSubagentGraphs,
-      createRemoteSubagentHooks,
-    } = require('@librechat/api');
-    return jest.requireActual('@librechat/api').discoverRemoteRunAgents(params, deps, {
-      discoverConnectedAgents,
-      resolveSubagentGraphs,
-      createRemoteSubagentHooks,
-    });
-  },
+  discoverRemoteHandoffs: (...args) =>
+    jest.requireActual('@librechat/api').discoverRemoteHandoffs(...args, require('@librechat/api')),
+  resolveRemoteSubagents: (...args) =>
+    jest.requireActual('@librechat/api').resolveRemoteSubagents(...args, require('@librechat/api')),
   createRemoteSubagentHooks: (params) =>
     jest.requireActual('@librechat/api').createRemoteSubagentHooks(params, {
       buildAgentContextAttachmentsByAgentId: (...args) =>
@@ -1410,9 +1397,6 @@ describe('createResponse controller', () => {
       'AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE',
       toolError,
     );
-    expect(
-      require('~/server/services/ToolService').isFatalAgentInitializationError,
-    ).toHaveBeenCalledWith(toolError, { signal: loadAgentTools.mock.calls.at(-1)[0].signal });
   });
 
   /** As a run's tool load does when the warehouse server needs its owner to sign in again. */
