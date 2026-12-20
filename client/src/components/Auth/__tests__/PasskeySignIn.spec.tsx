@@ -62,7 +62,7 @@ describe('PasskeySignIn', () => {
     expect(container.querySelector('[data-testid="passkey"]')).toBeNull();
   });
 
-  it('uses logical gap-3 and start-aligned label, shows busy spinner during ceremony, and completes sign-in', async () => {
+  it('uses a logical gap and a truncating label, shows busy spinner during ceremony, and completes sign-in', async () => {
     let rejectManual: (error: Error) => void = () => undefined;
     const pendingCeremony = new Promise((_resolve, reject) => {
       rejectManual = reject;
@@ -74,7 +74,7 @@ describe('PasskeySignIn', () => {
     const button = screen.getByTestId('passkey');
     expect(button).toBeEnabled();
     expect(button).toHaveAttribute('aria-busy', 'false');
-    expect(button.className).toContain('gap-3');
+    expect(button.className).toMatch(/\bgap-\d/);
     expect(button.className).not.toContain('space-x-3');
 
     const iconWrapper = button.firstElementChild as HTMLElement;
@@ -82,11 +82,9 @@ describe('PasskeySignIn', () => {
     expect(iconWrapper.querySelector('svg')).not.toBeNull();
     expect(iconWrapper.querySelector('.spinner')).toBeNull();
 
-    const label = button.querySelector('p');
-    expect(label).not.toBeNull();
-    expect(label?.textContent).toBeTruthy();
-    expect(label?.className).toContain('min-w-0');
-    expect(label?.className).toContain('text-start');
+    const label = button.lastElementChild as HTMLElement;
+    expect(label.textContent).toBeTruthy();
+    expect(label.className).toContain('truncate');
 
     // Trigger real usePasskeySignIn ceremony -> button becomes busy, disabled, and swaps icon for Spinner.
     fireEvent.click(button);

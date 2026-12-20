@@ -781,7 +781,7 @@ test('owns the retry popup before awaiting retirement and closes it on unmount',
   expect(connect).toHaveBeenCalledTimes(1);
 });
 
-test('COOP-severed popup reporting closed after navigation does not cancel the pending install', async () => {
+test('a closed popup asks before cancelling, and Cancel retires the install', async () => {
   const user = userEvent.setup();
   response.workspaces = [];
   await page();
@@ -790,16 +790,17 @@ test('COOP-severed popup reporting closed after navigation does not cancel the p
   );
   await waitFor(() => expect(popup.location.href).not.toBe(''));
   popup.closed = true;
-  await new Promise((resolve) => setTimeout(resolve, 50));
-  expect(cancel).not.toHaveBeenCalled();
-  expect(screen.getByText('com_ui_slack_workspaces_waiting')).toBeInTheDocument();
-  act(() => {
-    channels[0]?.onmessage?.({
-      data: { outcome: 'succeeded', flowId: 'this-flow' },
-    } as MessageEvent);
-  });
-  await waitFor(() =>
-    expect(screen.queryByText('com_ui_slack_workspaces_waiting')).not.toBeInTheDocument(),
+  const dialog = await screen.findByRole(
+    'dialog',
+    { name: 'com_ui_slack_popup_closed' },
+    { timeout: 3000 },
   );
   expect(cancel).not.toHaveBeenCalled();
+  await user.click(within(dialog).getByRole('button', { name: 'com_ui_cancel' }));
+  await waitFor(() => expect(cancel).toHaveBeenCalledWith('this-flow'));
+  await waitFor(() =>
+    expect(
+      screen.queryByRole('dialog', { name: /com_ui_slack_popup_closed|com_ui_slack_connecting/ }),
+    ).not.toBeInTheDocument(),
+  );
 });

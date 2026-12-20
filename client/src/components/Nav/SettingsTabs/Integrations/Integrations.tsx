@@ -1,31 +1,55 @@
 import { useEffect, useId, useRef, useState } from 'react';
 import { useAtom } from 'jotai';
 import { Webhook } from 'lucide-react';
-import { Alert, Button, Chip, GithubIcon } from '@librechat/client';
+import {
+  Button,
+  Chip,
+  GithubIcon,
+  OGDialog,
+  OGDialogContent,
+  OGDialogHeader,
+  OGDialogTitle,
+  Skeleton,
+  ESide,
+  InfoHoverCard,
+  labelVariants,
+} from '@librechat/client';
 import type { ComponentType, ReactNode } from 'react';
 import type { IntegrationDialog } from '~/components/Events/state';
+import type { ConnectionCheck } from './LangfuseConnection';
 import {
   useEventSources,
   useEventDeadLetters,
   useEventSetupAccess,
   useEventSetupConnections,
 } from '~/data-provider/Events';
+import {
+  useGetLangfuseConnectionQuery,
+  useGetStartupConfig,
+  usePullRequestConnectionQuery,
+} from '~/data-provider';
 import ConnectedAccounts, { PROVIDERS } from '~/components/Nav/Settings/ConnectedAccounts';
 import { useAuthContext, useClockFormat, useGetAgentsConfig, useLocalize } from '~/hooks';
-import { useGetStartupConfig, usePullRequestConnectionQuery } from '~/data-provider';
+import LangfuseConnection, { LangfuseTile, getListStatus } from './LangfuseConnection';
 import { useDiscordApplications } from '~/components/Channels/discord/queries';
 import { useSlackWorkspaces } from '~/components/Channels/useSlackWorkspaces';
 import { useBackgroundSignInQuery } from '~/data-provider/BackgroundSignIn';
 import BackgroundSignIn from '~/components/Nav/Settings/BackgroundSignIn';
 import { eventConnectionsDialogAtom } from '~/components/Events/state';
+import { useLinksSummary } from '~/components/Channels/links/queries';
 import DiscordSettings from '~/components/Channels/discord/Settings';
+import LinkAccount from '~/components/Channels/links/LinkAccount';
+import Providers from '~/components/Channels/links/Providers';
 import { ProviderIcon } from '~/components/Events/Provider';
 import Workspaces from '~/components/Channels/Workspaces';
+import SettingsRow from '~/components/Nav/Settings/Row';
 import Letters from '~/components/Events/Letters';
+import { ErrorCard } from '~/components/ui';
 import { setups } from './setups';
 import Webhooks from './Webhooks';
 import Detail from './Detail';
 import { cn } from '~/utils';
+import './langfuse.css';
 
 type Key =
   | IntegrationDialog
@@ -34,7 +58,9 @@ type Key =
   | 'slack'
   | 'discord'
   | 'account'
-  | 'backgroundSignIn';
+  | 'backgroundSignIn'
+  | 'langfuse'
+  | 'links';
 
 interface Entry {
   key: Key;
@@ -65,6 +91,17 @@ export default function Integrations() {
   const { user } = useAuthContext();
   const { data: startupConfig } = useGetStartupConfig();
   const { agentsConfig, endpointsConfig } = useGetAgentsConfig();
+  const showLangfuse =
+    startupConfig?.langfuseConnectionAccess === true ||
+    startupConfig?.langfusePromptSyncAccess === true;
+  const {
+    data: langfuse,
+    isInitialLoading: loadingLangfuse,
+    isError: failedLangfuse,
+  } = useGetLangfuseConnectionQuery(showLangfuse);
+  const showConnection =
+    startupConfig?.langfuseConnectionAccess === true && langfuse?.connectionAvailable !== false;
+  const [check, setCheck] = useState<ConnectionCheck>();
   const eventsOn =
     startupConfig?.agentEventsEnabled === true &&
     startupConfig.automationsUnavailable !== 'clustered';
@@ -82,11 +119,13 @@ export default function Integrations() {
   const letters = useEventDeadLetters({ limit: 10, offset: 0 }, access.data?.read === true);
   const pull = usePullRequestConnectionQuery();
   const principalKey = user ? JSON.stringify([user.tenantId ?? '_', user.id]) : '';
+  const links = useLinksSummary(principalKey);
   const slack = useSlackWorkspaces(principalKey, user != null);
   const discord = useDiscordApplications();
   const signIn = useBackgroundSignInQuery(user?.provider === 'openid');
   const [request, setRequest] = useAtom(eventConnectionsDialogAtom);
   const [open, setOpen] = useState<Key | null>(null);
+  const langfuseRef = useRef<HTMLDivElement>(null);
   const triggers = useRef(new Map<Key, HTMLButtonElement | null>());
 
   const connections = list.data?.connections ?? [];
@@ -171,7 +210,11 @@ export default function Integrations() {
   const slackFirst = slack.data?.pages[0];
   const workspaces = slack.data?.pages.flatMap((page) => page.workspaces) ?? [];
   /** A failed read stays listed: the Slack row shows the error and its own Retry. */
-  if (user != null && (slack.isError || slackFirst?.configured === true || workspaces.length > 0)) {
+  const showSlack =
+    user != null && (slack.isError || slackFirst?.configured === true || workspaces.length > 0);
+  const hasSlackLinks = links.data?.providers.some((row) => row.provider === 'slack');
+  const hasDiscordLinks = links.data?.providers.some((row) => row.provider === 'discord');
+  if (showSlack && !links.isInitialLoading && !hasSlackLinks) {
     entries.push({
       key: 'slack',
       name: localize('com_ui_slack_workspaces_title'),
@@ -180,10 +223,57 @@ export default function Integrations() {
       row: <Workspaces />,
     });
   }
+  if (showLangfuse) {
+    const state = getListStatus(langfuse, check, loadingLangfuse, failedLangfuse);
+    entries.push({
+      key: 'langfuse',
+      name: localize('com_ui_settings_section_langfuse'),
+      icon: <LangfuseTile state={showConnection ? state : undefined} announce />,
+      detail:
+        startupConfig?.langfuseConnectionAccess && langfuse?.configured
+          ? localize(
+              langfuse.enabled ? 'com_ui_langfuse_tracing_on' : 'com_ui_langfuse_tracing_off',
+              { 0: langfuse.destination ?? '' },
+            )
+          : undefined,
+      connected:
+        (startupConfig?.langfuseConnectionAccess === true && langfuse?.configured === true) ||
+        langfuse?.promptSync?.enabled === true,
+    });
+  }
   const discordEnabled =
     agentsConfig?.channels?.enabled === true && agentsConfig.channels.discord?.enabled === true;
   /** A failed read stays listed too: the Discord row shows the error and its own Retry. */
-  if (discord.available && (discordEnabled || discord.mayHaveApplications)) {
+  const showDiscord = discord.available && (discordEnabled || discord.mayHaveApplications);
+  const accounts = user != null && (
+    <Providers
+      key={principalKey}
+      principalKey={principalKey}
+      summary={links}
+      slack={
+        <>
+          {slackFirst?.configured && <LinkAccount provider="slack" />}
+          {showSlack && <Workspaces showLink={false} />}
+        </>
+      }
+      discord={
+        <>
+          {discordEnabled && <LinkAccount provider="discord" />}
+          {showDiscord && <DiscordSettings showLink={false} />}
+        </>
+      }
+    />
+  );
+  if (hasSlackLinks || hasDiscordLinks) {
+    entries.push({
+      key: 'links',
+      name: localize('com_ui_channel_link_personal'),
+      icon: null,
+      connected: true,
+      row: accounts,
+    });
+  }
+  if (showDiscord && !links.isInitialLoading && !hasDiscordLinks) {
     entries.push({
       key: 'discord',
       name: localize('com_ui_discord_name'),
@@ -207,6 +297,8 @@ export default function Integrations() {
   }
 
   const loading =
+    loadingLangfuse ||
+    (user != null && links.isLoading) ||
     startupConfig == null ||
     endpointsConfig == null ||
     access.isInitialLoading ||
@@ -240,21 +332,25 @@ export default function Integrations() {
     }
     const titleId = `${id}-${entry.key}`;
     return (
-      <div key={entry.key} className="flex items-center gap-3">
-        <span
-          className="border-border-light bg-surface-secondary text-text-primary flex size-10 shrink-0 items-center justify-center rounded-lg border"
-          aria-hidden="true"
-        >
-          {entry.icon}
-        </span>
-        <div className="min-w-0 flex-1">
-          <h4 id={titleId} className="text-text-primary text-sm font-medium">
-            {entry.name}
-          </h4>
-          {entry.detail != null && (
-            <p className="text-text-secondary mt-0.5 truncate text-xs">{entry.detail}</p>
-          )}
-        </div>
+      <SettingsRow
+        key={entry.key}
+        id={titleId}
+        heading="h4"
+        label={entry.name}
+        description={entry.detail}
+        icon={
+          entry.key === 'langfuse' ? (
+            entry.icon
+          ) : (
+            <span
+              className="border-border-light bg-surface-secondary text-text-primary flex size-10 shrink-0 items-center justify-center rounded-lg border"
+              aria-hidden="true"
+            >
+              {entry.icon}
+            </span>
+          )
+        }
+      >
         {entry.attention != null && <Chip tone="warning">{entry.attention}</Chip>}
         <Button
           ref={(node) => triggers.current.set(entry.key, node)}
@@ -271,7 +367,7 @@ export default function Integrations() {
               : 'com_ui_pr_account_connect',
           )}
         </Button>
-      </div>
+      </SettingsRow>
     );
   };
 
@@ -285,10 +381,7 @@ export default function Integrations() {
       : [
           <h3
             key={`heading-${key}`}
-            className={cn(
-              'text-text-secondary px-1 text-xs font-medium tracking-wide uppercase',
-              after && 'mt-3',
-            )}
+            className={cn(labelVariants({ variant: 'section' }), 'px-1', after && 'mt-3')}
           >
             {label}
           </h3>,
@@ -303,26 +396,19 @@ export default function Integrations() {
   };
 
   /** A failed read hides what it would list, so it says so and offers to read again. */
+  const linkStatus = !hasSlackLinks && !hasDiscordLinks && accounts;
   const failed = (access.isError || (canList && list.isError)) && (
-    <div className="flex flex-col items-start gap-2">
-      <Alert variant="error">{localize('com_ui_events_connections_error')}</Alert>
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        disabled={access.isFetching || list.isFetching}
-        onClick={() => {
-          if (access.isError) {
-            void access.refetch();
-          }
-          if (canList && list.isError) {
-            void list.refetch();
-          }
-        }}
-      >
-        {localize('com_ui_retry')}
-      </Button>
-    </div>
+    <ErrorCard
+      message={localize('com_ui_events_connections_error')}
+      action={{
+        label: localize('com_ui_retry'),
+        disabled: access.isFetching || list.isFetching,
+        onClick: () => {
+          if (access.isError) void access.refetch();
+          if (canList && list.isError) void list.refetch();
+        },
+      }}
+    />
   );
 
   /** Failed deliveries stay reachable even when no provider is listed. */
@@ -336,11 +422,20 @@ export default function Integrations() {
   if (entries.length === 0) {
     return (
       <div className="flex flex-col gap-4">
-        {failed || (
-          <p className="text-text-secondary py-8 text-center text-sm">
-            {localize(loading ? 'com_ui_loading' : 'com_ui_integrations_empty')}
-          </p>
-        )}
+        {linkStatus}
+        {failed ||
+          (loading ? (
+            <div role="status" className="space-y-2">
+              <span className="sr-only">{localize('com_ui_loading')}</span>
+              {[0, 1, 2].map((row) => (
+                <Skeleton key={row} className="h-11 w-full rounded-lg" />
+              ))}
+            </div>
+          ) : (
+            <p className="text-text-secondary py-8 text-center text-sm">
+              {localize('com_ui_integrations_empty')}
+            </p>
+          ))}
         {deliveries}
       </div>
     );
@@ -348,6 +443,7 @@ export default function Integrations() {
 
   return (
     <div className="flex flex-col gap-4">
+      {linkStatus}
       {failed}
       {[
         ...group('connected', localize('com_ui_integrations_connected'), connected),
@@ -371,6 +467,38 @@ export default function Integrations() {
             triggerRef={triggerRef}
           />
         ) : null,
+      )}
+      {showLangfuse && (
+        <OGDialog open={open === 'langfuse'} onOpenChange={close} triggerRef={triggerRef}>
+          <OGDialogContent
+            ref={langfuseRef}
+            onOpenAutoFocus={(event) => {
+              event.preventDefault();
+              langfuseRef.current?.focus();
+            }}
+            className="w-11/12 max-w-xl"
+            aria-describedby={undefined}
+          >
+            <LangfuseConnection
+              onCheck={setCheck}
+              renderHeader={(state) => (
+                <OGDialogHeader>
+                  <div className="flex items-center gap-2 pe-10">
+                    <LangfuseTile state={showConnection ? state : undefined} />
+                    <OGDialogTitle>{localize('com_ui_settings_section_langfuse')}</OGDialogTitle>
+                    {showConnection && (
+                      <InfoHoverCard
+                        side={ESide.Bottom}
+                        icon="info"
+                        text={localize('com_ui_langfuse_beta_info')}
+                      />
+                    )}
+                  </div>
+                </OGDialogHeader>
+              )}
+            />
+          </OGDialogContent>
+        </OGDialog>
       )}
       {canList && access.data != null && (
         <Webhooks

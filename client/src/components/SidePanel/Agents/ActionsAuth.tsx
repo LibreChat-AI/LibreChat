@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useId, useState } from 'react';
 import { useFormContext } from 'react-hook-form';
 import { ChevronRight, KeyRound, ShieldCheck, ShieldOff } from 'lucide-react';
 import {
@@ -52,6 +52,7 @@ const AUTH_METHODS: AuthMethod[] = [
 
 export default function ActionsAuth({ disableOAuth }: { disableOAuth?: boolean }) {
   const localize = useLocalize();
+  const authHeadingId = useId();
   const [openAuthDialog, setOpenAuthDialog] = useState(false);
   const { watch, setValue, trigger } = useFormContext();
   const type = watch('type');
@@ -73,12 +74,13 @@ export default function ActionsAuth({ disableOAuth }: { disableOAuth?: boolean }
   return (
     <OGDialog open={openAuthDialog} onOpenChange={setOpenAuthDialog}>
       <div className="mb-4">
-        <label className="text-text-primary mb-1.5 block font-medium">
+        <h3 id={authHeadingId} className="text-text-primary mb-1.5 block font-medium">
           {localize('com_ui_authentication')}
-        </label>
+        </h3>
         <OGDialogTrigger asChild>
           <button
             type="button"
+            aria-describedby={authHeadingId}
             className="group border-border-light hover:bg-surface-secondary focus-visible:ring-text-primary rounded-theme-control flex w-full items-center gap-3 border bg-transparent px-3 py-2.5 text-start transition-colors focus:outline-hidden focus-visible:ring-2"
           >
             <current.icon className="text-text-secondary size-5 shrink-0" aria-hidden={true} />
@@ -177,9 +179,9 @@ function SegmentedField({
   const localize = useLocalize();
   return (
     <div className="space-y-1.5">
-      <label id={id} className="text-text-secondary block text-xs font-medium">
+      <span id={id} className="text-text-secondary block text-xs font-medium">
         {label}
-      </label>
+      </span>
       <Radio
         options={options.map((option) => ({
           value: option.value,

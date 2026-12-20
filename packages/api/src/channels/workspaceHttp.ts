@@ -7,6 +7,7 @@ import type { Request, Response, RequestHandler } from 'express';
 import type { SlackWorkspaceService, SlackWorkspacePrincipal } from './workspaces';
 import { SLACK_WORKSPACE_CALLBACK_PATH, missingSlackScopes, slackPublicURL } from './workspaces';
 import { setOAuthCsrfCookie, validateOAuthCsrf, validateOAuthSession } from '~/oauth/csrf';
+import { buildSlackWorkspaceManifest } from './manifest';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getOAuthCallbackUrl } from '~/oauth/url';
 
@@ -25,6 +26,14 @@ const connectBody = z
   .object({ workspaceId: identifier.optional(), appId: appId.optional() })
   .strict();
 const pageQuery = z.object({ cursor: identifier.optional() }).strict();
+
+interface SlackWebhookSetup {
+  redirectUri: string;
+  eventsBaseUrl: string;
+  interactionsBaseUrl: string;
+  commandsBaseUrl?: string;
+  manifest?: SlackWorkspaceManifest;
+}
 
 export interface SlackWorkspaceHandlers {
   apps: RequestHandler;
@@ -52,6 +61,30 @@ function missing(
   return missingScopes.length ? { missingScopes } : {};
 }
 
+/** The manifest for a registered app, whose Slack-assigned ID lets the webhook URLs be filled in. */
+function appManifest(
+  settings: { configured: boolean; nativeSessions: boolean; setup?: SlackWebhookSetup },
+  tenantId: string | undefined,
+  appId: string,
+): SlackWorkspaceManifest | undefined {
+  const { setup } = settings;
+  if (!settings.configured || !setup) return undefined;
+  try {
+    return buildSlackWorkspaceManifest({
+      redirectUri: setup.redirectUri,
+      nativeSessions: settings.nativeSessions,
+      tenantId: tenantId || '_',
+      appId,
+      eventsBaseUrl: setup.eventsBaseUrl,
+      interactionsBaseUrl: setup.interactionsBaseUrl,
+      commandsBaseUrl: setup.commandsBaseUrl,
+    });
+  } catch {
+    /* A deployment URL that is not public HTTPS yet leaves the app without a manifest. */
+    return undefined;
+  }
+}
+
 /** Browser routes additionally require JWT auth and same-origin protection on writes. */
 export function createSlackWorkspaceHandlers(deps: {
   service: SlackWorkspaceService;
@@ -62,12 +95,7 @@ export function createSlackWorkspaceHandlers(deps: {
     nativeSessions: boolean;
     pageSize: number;
     maxBotManagers: number;
-    setup?: {
-      redirectUri: string;
-      eventsBaseUrl: string;
-      interactionsBaseUrl: string;
-      manifest?: SlackWorkspaceManifest;
-    };
+    setup?: SlackWebhookSetup;
   }>;
   canManage: (principal: SlackWorkspacePrincipal) => Promise<boolean>;
   clientBaseUrl: string;
@@ -204,10 +232,20 @@ export function createSlackWorkspaceHandlers(deps: {
         return;
       }
       const [settings, canManage] = await Promise.all([deps.settings(), deps.canManage(principal)]);
-      const apps = canManage
+      const stored = canManage
         ? await deps.storage.apps(page.data.cursor, settings.pageSize)
         : { apps: [] };
-      res.json({ configured: settings.configured, canManage, setup: settings.setup, ...apps });
+      const apps = stored.apps.map((app) => {
+        const manifest = appManifest(settings, principal.tenantId, app.appId);
+        return manifest ? { ...app, manifest } : app;
+      });
+      res.json({
+        configured: settings.configured,
+        canManage,
+        setup: settings.setup,
+        ...stored,
+        apps,
+      });
     }),
     configureApp: browser(async (req, res, principal) => {
       const input = configureBody.safeParse(req.body);

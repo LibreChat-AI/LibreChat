@@ -89,10 +89,10 @@ test.describe('workspace full page tabs', () => {
       await expect(page.getByRole('tab', { name: 'All' })).toHaveAttribute('aria-selected', 'true');
       await expect(page.getByRole('tab', { name: 'Mine' })).toBeVisible();
 
-      await page.getByRole('button', { name: 'New project', exact: true }).click();
-      await expect(page.getByRole('dialog', { name: 'New project' })).toBeVisible();
+      await page.getByRole('button', { name: 'New Project', exact: true }).click();
+      await expect(page.getByRole('dialog', { name: 'New Project' })).toBeVisible();
       await page.keyboard.press('Escape');
-      await expect(page.getByRole('dialog', { name: 'New project' })).toHaveCount(0);
+      await expect(page.getByRole('dialog', { name: 'New Project' })).toHaveCount(0);
 
       await page.getByRole('link', { name }).click();
       await expect(page).toHaveURL(new RegExp(`/workspace/projects/${ids[0]}$`));

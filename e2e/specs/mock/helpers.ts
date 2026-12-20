@@ -46,7 +46,7 @@ export function isAgentGenerationStart(response: Response) {
 }
 
 export const modelSelectorTrigger = (page: Page) =>
-  page.getByRole('button', { name: 'Select a model' }).first();
+  page.getByRole('button', { name: 'Select a model', exact: true }).first();
 
 export const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 

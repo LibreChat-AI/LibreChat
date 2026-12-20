@@ -24,6 +24,7 @@ import {
   watchPullRequestSignIn,
   pullRequestSignInSession,
 } from '~/data-provider';
+import { CompactStatusDot } from '~/components/MCP/MCPServerStatusIcon';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
 
@@ -240,7 +241,15 @@ export default function ConnectedAccounts({ compact = false }: { compact?: boole
   let action = <Skeleton className="h-8 w-24 rounded-lg" aria-hidden="true" />;
 
   const statusError = (
-    <Chip tone="error" leading={<StatusDot className="bg-status-error" />}>
+    <Chip
+      tone="error"
+      leading={
+        <CompactStatusDot
+          isInitializing={false}
+          serverStatus={{ connectionState: 'error', requiresOAuth: false }}
+        />
+      }
+    >
       {localize('com_ui_pr_account_status_error')}
     </Chip>
   );
@@ -267,11 +276,27 @@ export default function ConnectedAccounts({ compact = false }: { compact?: boole
     );
   } else if (status.data?.connected === true) {
     statusContent = unused ? (
-      <Chip tone="neutral" leading={<StatusDot className="bg-status-neutral" />}>
+      <Chip
+        tone="neutral"
+        leading={
+          <CompactStatusDot
+            isInitializing={false}
+            serverStatus={{ connectionState: 'disconnected', requiresOAuth: false }}
+          />
+        }
+      >
         {localize('com_ui_pr_account_not_in_use')}
       </Chip>
     ) : (
-      <Chip tone="success" leading={<StatusDot className="bg-status-success" />}>
+      <Chip
+        tone="success"
+        leading={
+          <CompactStatusDot
+            isInitializing={false}
+            serverStatus={{ connectionState: 'connected', requiresOAuth: false }}
+          />
+        }
+      >
         {localize('com_ui_pr_account_connected')}
       </Chip>
     );
@@ -421,8 +446,4 @@ export default function ConnectedAccounts({ compact = false }: { compact?: boole
       />
     </OGDialog>
   );
-}
-
-function StatusDot({ className }: { className: string }) {
-  return <span className={cn('size-1.5 shrink-0 rounded-full', className)} aria-hidden="true" />;
 }

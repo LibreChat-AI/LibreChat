@@ -1,6 +1,5 @@
 import { useRef, useState } from 'react';
 import {
-  Label,
   Button,
   OGDialog,
   OGDialogTitle,
@@ -11,6 +10,7 @@ import {
 } from '@librechat/client';
 import { useGetEndpointsQuery, useGetStartupConfig } from '~/data-provider';
 import useProviderKeys from './useProviderKeys';
+import Row from '~/components/Nav/Settings/Row';
 import ProviderKeyRow from './ProviderKeyRow';
 import { useLocalize } from '~/hooks';
 
@@ -28,10 +28,7 @@ export default function ProviderKeys() {
   };
 
   return (
-    <div className="flex items-center justify-between">
-      <Label variant="row" id="provider-api-keys-label">
-        {localize('com_ui_settings_label_provider_api_keys')}
-      </Label>
+    <Row id="provider-api-keys-label" label={localize('com_ui_settings_label_provider_api_keys')}>
       <OGDialog open={open} onOpenChange={setOpen}>
         <OGDialogTrigger asChild>
           <Button variant="outline" aria-labelledby="provider-api-keys-label">
@@ -66,6 +63,6 @@ export default function ProviderKeys() {
           </div>
         </OGDialogContent>
       </OGDialog>
-    </div>
+    </Row>
   );
 }

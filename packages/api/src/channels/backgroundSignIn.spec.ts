@@ -151,6 +151,8 @@ beforeEach(async () => {
     enrollmentRequired: () => false,
     getAgentPermissions: async () => PermissionBits.VIEW,
     publicBaseUrl: 'https://chat.example.test',
+    runStorage: storage,
+    requireSignIn: (...run) => host.requireInChannel(...run),
   });
   host = createBackgroundSignInHost({
     methods: db,
@@ -299,6 +301,41 @@ const withToken = { token: 'stored-token', bound: true, last: 'stored-token' };
 const without = { token: null, bound: false, last: null };
 const share = () =>
   scope(() => db.updateAgentChannel('channel', String(owner._id), { credentialMode: 'shared' }));
+
+it('runs the question held during linking only for somebody who has signed in', () =>
+  scope(async () => {
+    const link = async (externalUserId: string) => {
+      const channel = (await db.getAgentChannelMetadata('channel'))!;
+      const identity = channelExternalIdentity(channel, externalUserId);
+      const principal = { userId: String(owner._id), tenantId, accountLabel: 'Owner' };
+      const pendingPrompt = {
+        channelId: 'channel',
+        agentId: 'agent',
+        channelRevision: 'channel-revision',
+        actor: { teamId: 'T1', appId: 'A1', externalUserId },
+        eventId: `Ev-${externalUserId}`,
+        input: 'Read my mail',
+        externalChannelId: 'C1',
+        externalThreadKey: 'C1:1.1',
+        externalMessageKey: 'C1:1.1',
+      };
+      const issued = value(await authority.identity.issue(identity, { pendingPrompt }));
+      const secret = new URL(issued.url).hash.slice(1);
+      const preview = value(await authority.identity.preview(principal, secret));
+      const accepted = value(await authority.identity.accept(principal, secret, preview.revision));
+      return value(await authority.identity.confirm(identity, accepted.linkId, accepted.revision));
+    };
+    expect((await link('U2')).replayed).not.toBe(true);
+    const channel = (await db.getAgentChannelMetadata('channel'))!;
+    const actor = { teamId: 'T1', appId: 'A1', externalUserId: 'U2' };
+    expect(await authority.resolvePrincipal(channel, actor)).not.toBeNull();
+    expect(await mongoose.models.ChannelRun.countDocuments({})).toBe(0);
+
+    await storeSignIn();
+    expect((await link('U3')).replayed).toBe(true);
+    const runs = await mongoose.models.ChannelRun.find({}).lean<ChannelRunRecord[]>();
+    expect(runs.map((run) => run.admission.eventId)).toEqual(['Ev-U3']);
+  }));
 
 it('never gives the sign-in of a shared channel’s owner to a message of somebody else', () =>
   scope(async () => {

@@ -211,26 +211,94 @@ describe('Slack message normalization', () => {
       expect(() => parseEnvelope(stop(overrides, event), bundle)).toThrow('mismatch'),
     );
   });
-  test('a message sent with a file carries its text and tells the agent about the file', () => {
-    const files = [{ id: 'F1', name: 'growth.csv' }];
-    const direct = { type: 'message', channel_type: 'im', subtype: 'file_share', files };
+  test('extracts bounded Slack-hosted file refs on text and file-only messages and flags external-only files', () => {
+    const hosted = [
+      {
+        id: 'F1',
+        name: '../reports/growth.csv',
+        mimetype: 'text/csv',
+        size: 512,
+        mode: 'hosted',
+        url_private_download: 'https://files.slack.com/files-pri/T1-F1/download/growth.csv',
+      },
+      {
+        id: 'F2',
+        title: 'snippet.py',
+        filetype: 'python',
+        size: 120,
+        mode: 'snippet',
+        url_private: 'https://files.slack.com/files-pri/T1-F2/snippet.py',
+      },
+      {
+        id: 'F3',
+        name: 'drive.gdoc',
+        mode: 'external',
+        url_private: 'https://files.slack.com/files-pri/T1-F3/drive.gdoc',
+      },
+      {
+        id: 'F4',
+        name: 'evil.png',
+        mimetype: 'image/png',
+        url_private_download: 'https://evil.example/evil.png',
+      },
+    ];
+    const direct = { type: 'message', channel_type: 'im', subtype: 'file_share', files: hosted };
     const asked = { ...direct, text: 'Which month was best?' };
     expect(normalize(asked)).toMatchObject({
       kind: 'message',
-      attachments: true,
       admission: {
-        input: expect.stringMatching(/^Which month was best\?\n\n\[.*cannot open.*pasted.*\]$/),
+        input: 'Which month was best?',
+        unreadableFiles: 2,
+        files: [
+          {
+            externalFileId: 'F1',
+            filename: 'growth.csv',
+            mediaType: 'text/csv',
+            bytes: 512,
+            downloadUrl: 'https://files.slack.com/files-pri/T1-F1/download/growth.csv',
+            mode: 'hosted',
+          },
+          {
+            externalFileId: 'F2',
+            filename: 'snippet.py',
+            mediaType: 'text/x-python',
+            bytes: 120,
+            downloadUrl: 'https://files.slack.com/files-pri/T1-F2/snippet.py',
+            mode: 'snippet',
+          },
+        ],
       },
     });
-    expect(normalize({ ...asked, files: [] })).toMatchObject({
-      admission: { input: 'Which month was best?' },
-    });
     expect(normalize({ ...direct, text: '' })).toMatchObject({
-      attachments: true,
+      kind: 'message',
+      admission: {
+        input: '',
+        files: expect.arrayContaining([expect.objectContaining({ externalFileId: 'F1' })]),
+      },
+    });
+    // Capped at 4 files with overflowFiles recorded.
+    const sixFiles = Array.from({ length: 6 }, (_, i) => ({
+      id: `F${i + 1}`,
+      name: `img-${i + 1}.png`,
+      mimetype: 'image/png',
+      size: 100,
+      url_private_download: `https://files.slack.com/files-pri/T1-F${i + 1}/img.png`,
+    }));
+    expect(normalize({ ...direct, text: '', files: sixFiles })).toMatchObject({
+      admission: { files: expect.any(Array), overflowFiles: 2 },
+    });
+    expect(
+      (normalize({ ...direct, text: '', files: sixFiles }) as { admission: { files?: unknown[] } })
+        .admission.files,
+    ).toHaveLength(4);
+    // External-only files produce unreadableFiles without admitting bad URLs.
+    expect(
+      normalize({ ...direct, text: '', files: [{ id: 'F_EXT', mode: 'external' }] }),
+    ).toMatchObject({
+      unreadableFiles: true,
       admission: { input: '' },
     });
-    expect(normalize({ files })).toMatchObject({ attachments: true });
-    expect(normalize({ files: [] })).not.toHaveProperty('attachments');
+    expect(normalize({ ...asked, files: [] })).not.toHaveProperty('unreadableFiles');
     expect(normalize({ ...direct, channel_type: 'channel' })).toBeNull();
   });
   test.each(['team_id', 'api_app_id'])('rejects another %s before normalization', (field) =>
@@ -280,6 +348,68 @@ describe('Slack message normalization', () => {
         reaction: 'thumbsup',
         item: { type: 'file', file: 'F1' },
         event_ts: '1793000000.1',
+      }),
+    ).toBeNull();
+  });
+  test('normalizes assistant thread started and context changed events including Enterprise Grid org team resolution', () => {
+    const orgEnvelope = parseEnvelope(
+      {
+        type: 'event_callback',
+        event_id: 'E-assist-1',
+        team_id: 'E999',
+        api_app_id: 'A1',
+        authorizations: [{ enterprise_id: 'E999', team_id: 'T1' }],
+        event: {
+          type: 'assistant_thread_started',
+          event_ts: '1793000001.000500',
+          assistant_thread: {
+            user_id: 'U1',
+            channel_id: 'D1',
+            thread_ts: '1793000001.000100',
+            context: { channel_id: 'C100', team_id: 'T1', enterprise_id: 'E999' },
+          },
+        },
+      },
+      bundle,
+    );
+    expect(normalizeEvent(orgEnvelope, bundle)).toEqual({
+      kind: 'assistant_thread',
+      action: 'started',
+      actor: { teamId: 'T1', appId: 'A1', externalUserId: 'U1' },
+      externalChannelId: 'D1',
+      externalThreadKey: 'D1:1793000001.000100',
+      threadTs: '1793000001.000100',
+      eventAtUs: 1793000001000500,
+      context: { channelId: 'C100', teamId: 'T1' },
+    });
+    expect(
+      normalize({
+        type: 'assistant_thread_context_changed',
+        event_ts: '1793000002.000100',
+        assistant_thread: {
+          user_id: 'U1',
+          channel_id: 'D1',
+          thread_ts: '1793000001.000100',
+          context: {},
+        },
+      }),
+    ).toEqual({
+      kind: 'assistant_thread',
+      action: 'context_changed',
+      actor: { teamId: 'T1', appId: 'A1', externalUserId: 'U1' },
+      externalChannelId: 'D1',
+      externalThreadKey: 'D1:1793000001.000100',
+      threadTs: '1793000001.000100',
+      eventAtUs: 1793000002000100,
+    });
+    expect(
+      normalize({
+        type: 'assistant_thread_started',
+        assistant_thread: {
+          user_id: 'B1',
+          channel_id: 'D1',
+          thread_ts: '1793000001.000100',
+        },
       }),
     ).toBeNull();
   });

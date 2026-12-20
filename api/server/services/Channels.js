@@ -13,9 +13,12 @@ const {
   getSafeErrorMetadata,
   createChannelArtifactReader,
   createChannelArtifactService,
+  createChannelInboundFileService,
   createChannelCleanupRuntime,
   createChannelSummaryService,
   createChannelSummaryTraceResolver,
+  createSlackAssistantHandlers,
+  createSlackChannelHomeHandlers,
   GenerationJobManager,
 } = require('@librechat/api');
 const {
@@ -23,19 +26,16 @@ const {
   createResponseStorage,
   createChannelFeedbackStorage,
   createChannelSummaryStorage,
+  createSlackAssistantContextStorage,
+  createSlackHomeStorage,
 } = require('@librechat/data-schemas');
 const mongoose = require('mongoose');
 const { getHeldCapabilities } = require('~/server/middleware/roles/capabilities');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const backgroundSignIn = require('./BackgroundSignIn');
+const readSlackProfile = require('./SlackProfile');
 const db = require('~/models');
-const {
-  storage,
-  authority,
-  responseCredentials,
-  policy,
-  readSlackProfile,
-} = require('./ChannelAuthority');
+const { storage, authority, responseCredentials, policy } = require('./ChannelAuthority');
 const {
   readBackgroundResponse,
   cancelBackgroundResponse,
@@ -92,11 +92,22 @@ const summary = createChannelSummaryService({
     getMessages: db.getMessages,
   }),
 });
+const assistantContext = createSlackAssistantContextStorage(mongoose);
+const inboundFiles = createChannelInboundFileService({
+  getConfig: policy.runConfig,
+  getAgent: (id) => db.getAgent({ id }),
+  getStrategyFunctions,
+  createFile: db.createFile,
+  deleteFile: db.deleteFile,
+  findFileById: db.findFileById,
+});
 const runs = createChannelRunHandlers({
   interactive: { readInteractiveReview, submitInteractiveReview },
   responseCredential: responseCredentials.provision,
   retireCredential: responseCredentials.retire,
   artifacts,
+  inboundFiles,
+  assistantContext,
   storage,
   guard: handlers.service,
   publicBaseUrl: process.env.DOMAIN_CLIENT || 'http://localhost:3080',
@@ -106,6 +117,20 @@ const runs = createChannelRunHandlers({
   advance: execution.advance,
   summarize: summary.summarize,
   retireForAuthorityLoss: execution.retireForAuthorityLoss,
+});
+const assistant = createSlackAssistantHandlers({
+  guard: handlers.service,
+  context: assistantContext,
+  resolvePrincipal: authority.resolvePrincipal,
+  getAgent: (id) => db.getAgent({ id }),
+});
+const home = createSlackChannelHomeHandlers({
+  guard: handlers.service,
+  home: createSlackHomeStorage(mongoose),
+  resolvePrincipal: authority.resolvePrincipal,
+  getAgent: (id) => db.getAgent({ id }),
+  getNativeSessions: async () => (await getChannelConfig()).nativeSessions,
+  publicBaseUrl: process.env.DOMAIN_CLIENT || 'http://localhost:3080',
 });
 const cleanup = createChannelCleanupRuntime({
   storage,
@@ -159,6 +184,8 @@ module.exports = {
   authorizeChannelResponseKeySource: responseCredentials.authorizeSource,
   ...handlers,
   runs,
+  assistant,
+  home,
   identityHandlers,
   linkHandlers,
   feedbackHandlers: feedback.handlers,

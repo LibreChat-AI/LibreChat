@@ -4,7 +4,10 @@ const {
   createBackgroundSignInHost,
   createOpenIDBackgroundProvider,
 } = require('@librechat/api');
+const { createChannelRunStorage } = require('@librechat/data-schemas');
+const mongoose = require('mongoose');
 const flights = require('~/server/services/OpenIDRefreshFlight');
+const readSlackProfile = require('./SlackProfile');
 const methods = require('~/models');
 
 const redirectUri = `${process.env.DOMAIN_SERVER || 'http://localhost:3080'}${
@@ -15,10 +18,10 @@ module.exports = createBackgroundSignInHost({
   methods,
   flights,
   flowSecret: process.env.CREDS_KEY,
-  // All loaded on first use: these modules load services that load this one.
+  // Loaded on first use, like the strategy below: these modules load services that load this one.
   getAppConfig: (options) => require('~/server/services/Config').getAppConfig(options),
-  readChannelRun: (...scope) => require('./ChannelAuthority').storage.read(...scope),
-  readSlackProfile: (...actor) => require('./ChannelAuthority').readSlackProfile(...actor),
+  readChannelRun: createChannelRunStorage(mongoose).read,
+  readSlackProfile,
   redirectUri,
   clientUrl: process.env.DOMAIN_CLIENT || 'http://localhost:3080',
   provider: createOpenIDBackgroundProvider({

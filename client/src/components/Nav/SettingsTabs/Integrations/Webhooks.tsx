@@ -10,6 +10,7 @@ import {
   Label,
   Button,
   Spinner,
+  Skeleton,
   OGDialog,
   FilterInput,
   OGDialogTemplate,
@@ -20,6 +21,7 @@ import { useEventSources, useEventSourceMutations } from '~/data-provider/Events
 import { setupErrorLabel } from '~/components/Events/errors';
 import { useCopyToClipboard, useLocalize } from '~/hooks';
 import Share, { Owner } from '~/components/Events/Share';
+import { ErrorCard } from '~/components/ui';
 import Confirm from './Confirm';
 import { cn } from '~/utils';
 
@@ -96,29 +98,27 @@ export default function Webhooks({
               <FilterInput
                 inputId={`${id}-search`}
                 label={localize('com_ui_search')}
-                surface="filled"
+                surface="transparent"
                 value={query}
                 onChange={(event) => setQuery(event.target.value)}
               />
             )}
             {list.isLoading && (
-              <p role="status" className="text-text-secondary text-sm">
-                {localize('com_ui_events_sources_loading')}
-              </p>
+              <div role="status" className="space-y-2">
+                <span className="sr-only">{localize('com_ui_events_sources_loading')}</span>
+                <Skeleton className="h-9 w-full rounded-lg" />
+                <Skeleton className="h-11 w-full rounded-lg" />
+              </div>
             )}
             {list.isError && (
-              <div className="flex flex-col items-start gap-2">
-                <Alert variant="error">{localize('com_ui_events_sources_error')}</Alert>
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  disabled={list.isFetching}
-                  onClick={() => void list.refetch()}
-                >
-                  {localize('com_ui_retry')}
-                </Button>
-              </div>
+              <ErrorCard
+                message={localize('com_ui_events_sources_error')}
+                action={{
+                  label: localize('com_ui_retry'),
+                  disabled: list.isFetching,
+                  onClick: () => void list.refetch(),
+                }}
+              />
             )}
             {list.data != null && sources.length === 0 && (
               <p className="text-text-secondary py-6 text-center text-sm">
@@ -208,7 +208,7 @@ function Row({
 }) {
   const localize = useLocalize();
   return (
-    <li className="hover:bg-surface-hover flex items-center gap-2 rounded-lg pe-2 transition-colors motion-reduce:transition-none">
+    <li className="flex items-center gap-2 rounded-lg pe-2">
       <Button
         type="button"
         variant="ghost"
@@ -360,10 +360,17 @@ function Endpoint({
               type="submit"
               form={`${id}-form`}
               variant="submit"
+              aria-busy={create.isLoading && sentHere}
               disabled={name.trim() === '' || create.isLoading}
             >
-              {create.isLoading && sentHere && <Spinner className="size-4" aria-hidden="true" />}
-              {localize('com_ui_add')}
+              <span className="inline-grid place-items-center">
+                <span className={create.isLoading && sentHere ? 'opacity-0' : undefined}>
+                  {localize('com_ui_add')}
+                </span>
+                {create.isLoading && sentHere && (
+                  <Spinner className="absolute size-4" aria-hidden="true" />
+                )}
+              </span>
             </Button>
           }
         />

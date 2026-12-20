@@ -33,6 +33,7 @@ const {
   applyCspNonce,
   createCspPolicy,
   shellCacheHeaders,
+  shellOpenerHeaders,
   escapeHtmlAttribute,
   ErrorController,
   memoryDiagnostics,
@@ -450,9 +451,11 @@ const startServer = async () => {
 
   const cspPolicy = createCspPolicy();
   const shellCache = shellCacheHeaders(cspPolicy != null);
+  const shellOpener = shellOpenerHeaders(process.env);
 
   const sendIndexHtml = (req, res) => {
     res.set(shellCache);
+    res.set(shellOpener);
     res.vary(QUERY_DEVTOOLS_HEADER);
 
     const lang = req.cookies.lang || req.headers['accept-language']?.split(',')[0] || 'en-US';
@@ -588,6 +591,7 @@ const startServer = async () => {
   app.use('/api/convos', routes.convos);
   app.use('/api/pull-requests', preAuthTenantMiddleware, routes.pullRequests);
   app.use('/api/background-sign-in', preAuthTenantMiddleware, routes.backgroundSignIn);
+  app.use('/api/integrations', preAuthTenantMiddleware, routes.integrations);
   app.use('/api/traces', routes.traces);
   app.use('/api/presets', routes.presets);
   app.use('/api/projects', routes.projects);

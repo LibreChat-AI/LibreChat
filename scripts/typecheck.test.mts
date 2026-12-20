@@ -1,6 +1,6 @@
 /**
  * Runs scripts/typecheck.mts as contributors do, with no Bun on PATH so it falls back to
- * tsc, against a stand-in `typescript/bin/tsc` that crashes, reports type errors or passes.
+ * tsc, against a stand-in `@typescript/native/bin/tsc` that crashes, reports type errors or passes.
  *
  *   node --test scripts/typecheck.test.mts
  */
@@ -50,9 +50,12 @@ interface Run {
 function fixture(t: test.TestContext): (mode: string) => Run {
   const dir = mkdtempSync(join(tmpdir(), 'typecheck-test-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const tsc = join(dir, 'node_modules/typescript/bin');
+  const tsc = join(dir, 'node_modules/@typescript/native/bin');
   mkdirSync(tsc, { recursive: true });
-  writeFileSync(join(dir, 'node_modules/typescript/package.json'), '{"name":"typescript"}\n');
+  writeFileSync(
+    join(dir, 'node_modules/@typescript/native/package.json'),
+    '{"name":"typescript"}\n',
+  );
   writeFileSync(join(tsc, 'tsc'), FAKE_TSC);
   // An empty PATH holds no `bun`, so the script falls back to tsc as it does without Bun.
   const path = join(dir, 'bin');

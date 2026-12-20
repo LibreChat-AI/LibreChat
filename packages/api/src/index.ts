@@ -14,6 +14,7 @@ export * from './admin';
 export * from './cdn';
 export * from './code';
 export * from './pulls';
+export * from './integrations';
 /* Auth */
 export * from './auth';
 /** Not part of './auth', which the modules it uses import. */
@@ -211,6 +212,8 @@ export * from './channels/workspaceRuntime';
 export * from './channels/workspaceBindings';
 export { applySlackWorkspaceEnvironment } from './channels/deployment';
 export * from './channels/slackDispatch';
+export * from './channels/assistant';
+export * from './channels/home';
 export * from './channels/applicationPolicy';
 export * from './channels/applicationAuthority';
 export * from './channels/slackProfile';
@@ -231,6 +234,7 @@ export * from './channels/feedbackWorker';
 export * from './channels/feedbackRuntime';
 export * from './channels/artifacts';
 export * from './channels/artifactStorage';
+export * from './channels/inboundFiles';
 export * from './channels/cleanup';
 export * from './channels/summary';
 export * from './tracking/request';

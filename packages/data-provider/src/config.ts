@@ -42,6 +42,7 @@ import {
   DEFAULT_BALANCE_RESERVATION_TTL_MS,
   parseRefillAnchor,
 } from './balance';
+import { INTEGRATION_SCOPES_MAX, INTEGRATION_SCOPE_MAX_LENGTH } from './types/integrations';
 import { skillLearningModes, SKILL_BODY_MAX_LENGTH } from './types/skills';
 import { runGrantResourceBindingSchema } from './types/runGrant';
 import { connectionKinds } from './types/connections';
@@ -121,6 +122,8 @@ export const defaultSocialLogins = ['google', 'facebook', 'openid', 'github', 'd
 export const TWO_FACTOR_ENROLLMENT_REQUIRED_CODE = 'TWO_FACTOR_ENROLLMENT_REQUIRED' as const;
 /** A password reset changed the password but could not retire every earlier credential. */
 export const CREDENTIAL_RETIREMENT_INCOMPLETE_CODE = 'CREDENTIAL_RETIREMENT_INCOMPLETE' as const;
+/** A password reset refused the link itself (invalid or expired), as opposed to failing on its way. */
+export const INVALID_RESET_TOKEN_CODE = 'INVALID_RESET_TOKEN' as const;
 
 /** A write was refused because the deployment requires terms acceptance the user has not given. */
 export const TERMS_NOT_ACCEPTED_CODE = 'terms_not_accepted' as const;
@@ -247,6 +250,7 @@ export const DEPLOYMENT_ONLY_CONFIG_PATHS: Readonly<Record<string, DeploymentOnl
   'endpoints.agents.subagentActivity': 'startup',
   'endpoints.agents.eventDriven': 'startup',
   'endpoints.agents.events': 'operator',
+  integrations: 'operator',
   'endpoints.agents.channels.slackApp': 'operator',
   'endpoints.agents.channels.discord': 'operator',
   'endpoints.agents.backgroundTasks.shutdownInterruptGraceMs': 'startup',
@@ -1415,7 +1419,7 @@ export const channelGatewayPolicySchema = z.object({
 export type ChannelGatewayPolicy = z.infer<typeof channelGatewayPolicySchema>;
 export const DEFAULT_CHANNEL_GATEWAY_POLICY: ChannelGatewayPolicy = {
   transport: 'socket_mode',
-  nativeSessions: false,
+  nativeSessions: true,
   lifecycleReactions: false,
   signatureToleranceSeconds: 300,
   socketReconnectDelayMs: SOCKET_RECONNECT_DELAY_DEFAULT_MS,
@@ -1597,6 +1601,8 @@ export type DiscordChannelConfig = z.infer<typeof discordChannelConfigSchema>;
 export const channelPreviewConfigSchema = z
   .object({
     mode: z.enum(['auto', 'off']).default('auto'),
+    /** How live tool calls appear in Slack native streams: inline timeline cards, grouped plan, or off. */
+    taskDisplayMode: z.enum(['timeline', 'plan', 'off']).default('timeline'),
     /** Least time between two writes of the text so far for one run. */
     intervalMs: z.number().int().min(250).max(10_000).default(1000),
     /** Streamed writes and status updates one gateway process may make in a minute, per workspace. */
@@ -6095,6 +6101,85 @@ export const credentialsConfigSchema = z
 
 export type TCredentialsConfig = z.infer<typeof credentialsConfigSchema>;
 
+const integrationScopeListSchema = z
+  .array(
+    z
+      .string()
+      .trim()
+      .min(1)
+      .max(INTEGRATION_SCOPE_MAX_LENGTH)
+      .regex(/^[A-Za-z0-9_:.-]+$/, 'must be a valid scope or permission name without whitespace'),
+  )
+  .max(INTEGRATION_SCOPES_MAX)
+  .transform((scopes) => Array.from(new Set(scopes)));
+
+const integrationOAuthClientSchema = z
+  .object({ clientId: agentEventReferenceSchema, clientSecret: agentEventReferenceSchema })
+  .strict();
+
+const optBool = z.boolean().optional();
+const optScopes = integrationScopeListSchema.optional();
+const integrationTimingSchema = {
+  flowTimeoutMinutes: z.number().int().min(1).max(60).optional(),
+  requestTimeoutSeconds: z.number().int().min(1).max(60).optional(),
+  retentionDays: z.number().int().min(1).max(3650).optional(),
+};
+
+const pullsOnlyProviderSchema = (withHost: boolean) =>
+  z
+    .object({
+      enabled: optBool,
+      ...(withHost ? { host: pullRequestHostSchema.optional() } : {}),
+      oauth: integrationOAuthClientSchema.optional(),
+      features: z.object({ pulls: optBool }).strict().optional(),
+      scopes: z.object({ pulls: optScopes }).strict().optional(),
+      ...integrationTimingSchema,
+    })
+    .strict();
+
+/** Operator config for unified provider integrations (librechat.yaml only). */
+export const integrationsConfigSchema = z
+  .object({
+    maxAccountsPerProvider: z.number().int().min(1).max(20).optional(),
+    revokeOnDisconnect: optBool,
+    ...integrationTimingSchema,
+    github: z
+      .object({
+        enabled: optBool,
+        host: pullRequestHostSchema.optional(),
+        oauthApp: integrationOAuthClientSchema.optional(),
+        app: integrationOAuthClientSchema.optional(),
+        features: z.object({ pulls: optBool, events: optBool, tools: optBool }).strict().optional(),
+        scopes: z
+          .object({
+            pulls: optScopes,
+            pullsPrivate: optScopes,
+            events: optScopes,
+            tools: optScopes,
+          })
+          .strict()
+          .optional(),
+        ...integrationTimingSchema,
+      })
+      .strict()
+      .optional(),
+    linear: z
+      .object({
+        enabled: optBool,
+        oauth: integrationOAuthClientSchema.optional(),
+        features: z.object({ tools: optBool }).strict().optional(),
+        scopes: z.object({ tools: optScopes, toolsWrite: optScopes }).strict().optional(),
+        ...integrationTimingSchema,
+      })
+      .strict()
+      .optional(),
+    gitlab: pullsOnlyProviderSchema(true).optional(),
+    bitbucket: pullsOnlyProviderSchema(false).optional(),
+  })
+  .strict();
+
+export type TIntegrationsConfig = z.infer<typeof integrationsConfigSchema>;
+
 /** Text one span may have scanned for a protected trace before the rest of it is replaced. */
 export const DEFAULT_PROTECTED_TRACE_MAX_SPAN_CHARACTERS = 1_048_576;
 
@@ -6658,6 +6743,7 @@ export const configSchema = z.object({
   langfuse: langfuseConfigSchema.optional(),
   /** Marketplace v2. Tenant base only; `enabled` is set by librechat.yaml alone. */
   marketplace: marketplaceConfigSchema.optional(),
+  integrations: integrationsConfigSchema.optional(),
   credentials: credentialsConfigSchema.optional(),
   memory: memorySchema.optional(),
   summarization: summarizationConfigSchema.optional(),
@@ -7211,6 +7297,7 @@ export const defaultModels = {
     // Gemini 4 Models
     'gemini-4-carbon',
     'gemini-4-neon',
+    'gemini-helium',
     'gemini-4-hydrogen',
     'gemini-4-argon',
     // Gemini 3.8 Models

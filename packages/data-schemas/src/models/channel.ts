@@ -40,6 +40,10 @@ export function createAgentChannelModel(
   schema.index({ channelId: 1 }, { unique: true });
   schema.index({ tenantId: 1, agentId: 1 });
   schema.index({ tenantId: 1, createdBy: 1 });
+  schema.index(
+    { tenantId: 1, workspaceId: 1, status: 1 },
+    { partialFilterExpression: { workspaceId: { $type: 'string' } } },
+  );
   schema.index({ status: 1, _id: 1 });
   schema.index({ unchecked: 1 }, { sparse: true });
   applyTenantIsolation(schema);

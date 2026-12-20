@@ -1,8 +1,7 @@
 import { memo, useCallback, useLayoutEffect, useMemo, useRef } from 'react';
 import { atom, useStore } from 'jotai';
-import { MessagesSquare } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { EmptyState, Spinner } from '@librechat/client';
+import { EmptyState, SectionIcons, Spinner } from '@librechat/client';
 import type { TConversation } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import type { ChatTab, ChatSort } from '~/components/Conversations/chatFilters';
@@ -224,13 +223,13 @@ function ChatList({
   } else if (!hasRows && query !== '') {
     body = (
       <NoMatches
-        icon={MessagesSquare}
+        icon={SectionIcons.chats}
         message={localize('com_ui_no_chats_match')}
         onClear={onClearSearch}
       />
     );
   } else if (!hasRows) {
-    body = <EmptyState icon={MessagesSquare} description={localize(EMPTY[tab])} />;
+    body = <EmptyState icon={SectionIcons.chats} description={localize(EMPTY[tab])} />;
   } else {
     body = (
       <>
