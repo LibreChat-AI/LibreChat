@@ -125,7 +125,7 @@ async function signIn(
   });
   const url = new URL(started!.url);
   const claims = svc.verifyState(url.searchParams.get('state')!)!;
-  return { url, account: await svc.complete(claims, code, config) };
+  return { url, flowId: started!.flowId, account: await svc.complete(claims, code, config) };
 }
 
 function pullRequest(github: ReturnType<typeof fakeGitHub>) {
@@ -167,6 +167,7 @@ describe('integration service', () => {
       const [listed] = await svc.list(user, gh);
       expect(listed).toMatchObject({
         id: first.account.id,
+        flowId: second.flowId,
         status: 'active',
         features: { pulls: true, events: true, tools: false },
         defaults: { pulls: true, events: true },

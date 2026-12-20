@@ -114,6 +114,8 @@ export interface IntegrationProviderInfo {
 
 /** An account as its owner sees it: the stored record plus what each feature that is on lacks. */
 export interface IntegrationAccountView extends IntegrationAccount {
+  /** The popup that granted this account, so concurrent sign-ins settle independently. */
+  flowId?: string;
   missing: Partial<Record<IntegrationFeature, string[]>>;
 }
 

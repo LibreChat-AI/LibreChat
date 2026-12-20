@@ -81,6 +81,13 @@ import type {
   ChannelLinkRevoked,
 } from './types/providerLinks';
 import type {
+  TIntegrationList,
+  IntegrationFeature,
+  IntegrationProvider,
+  TIntegrationDisconnect,
+  TIntegrationConnectStart,
+} from './types/integrations';
+import type {
   ResponseReviewView,
   ResponseCancelReceipt,
   ResponseReviewDecision,
@@ -2022,6 +2029,21 @@ export function connectPullRequestAccount(): Promise<t.TPullRequestConnectStart>
 
 export function disconnectPullRequestAccount(): Promise<void> {
   return request.delete(endpoints.pullRequestDisconnect());
+}
+
+export function getIntegrations(): Promise<TIntegrationList> {
+  return request.get(endpoints.integrations());
+}
+
+export function connectIntegration(
+  provider: IntegrationProvider,
+  params: { features: readonly IntegrationFeature[]; account?: string },
+): Promise<TIntegrationConnectStart> {
+  return request.get(endpoints.integrationConnect(provider, params));
+}
+
+export function disconnectIntegration(id: string): Promise<TIntegrationDisconnect> {
+  return request.delete(endpoints.integrationAccount(id));
 }
 
 export function getPrompt(id: string): Promise<{ prompt: t.TPrompt }> {

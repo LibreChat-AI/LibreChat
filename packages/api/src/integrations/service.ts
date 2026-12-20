@@ -686,14 +686,20 @@ export function createIntegrationService({
       const rows = linked ? await accounts.list(userId) : all;
       /** A token past its retention is gone even though the account still reads active. */
       const at = new Date(now());
-      const gone = new Set(
-        await Promise.all(
-          held
-            .filter((h) => h.credential.type !== PULL_REQUEST_OAUTH_TYPE)
-            .map(async ({ account }) =>
-              (await accounts.readToken(userId, account.id, at)) == null ? account.id : null,
-            ),
-        ),
+      const gone = new Set<string>();
+      const flows = new Map<string, string>();
+      await Promise.all(
+        held.map(async ({ account, credential }) => {
+          if (credential.type === PULL_REQUEST_OAUTH_TYPE) return;
+          const row = await accounts.readToken(userId, account.id, at);
+          if (row == null) {
+            gone.add(account.id);
+            return;
+          }
+          const grant = pullRequestGrants.parse(row.token);
+          if (!pullRequestGrants.isRefused(grant) && grant.flowId != null)
+            flows.set(account.id, grant.flowId);
+        }),
       );
       return rows.map((account) => {
         const cred = credentials.get(account.id);
@@ -701,7 +707,8 @@ export function createIntegrationService({
           return viewAccount(account, gh, { status: 'expired', reason: 'revoked' });
         }
         if (legacy === undefined || cred?.type !== PULL_REQUEST_OAUTH_TYPE) {
-          return viewAccount(account, gh);
+          const flowId = flows.get(account.id);
+          return { ...viewAccount(account, gh), ...(flowId != null && { flowId }) };
         }
         if (legacy == null)
           return viewAccount(account, gh, { status: 'expired', reason: 'revoked' });

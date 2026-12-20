@@ -311,6 +311,23 @@ export const pullRequestDisconnect = () => pullRequestOAuthRoot;
 
 export const backgroundSignIn = () => `${BASE_URL}/api/background-sign-in`;
 
+const integrationsRoot = `${BASE_URL}/api/integrations`;
+
+export const integrations = () => integrationsRoot;
+
+/** Starts a sign-in for `features`; `account` re-consents an account already connected. */
+export const integrationConnect = (
+  provider: string,
+  params: { features: readonly string[]; account?: string },
+) => {
+  const query = new URLSearchParams({ features: params.features.join(',') });
+  if (params.account != null) query.set('account', params.account);
+  return `${integrationsRoot}/${encodeURIComponent(provider)}/connect?${query.toString()}`;
+};
+
+export const integrationAccount = (id: string) =>
+  `${integrationsRoot}/accounts/${encodeURIComponent(id)}`;
+
 export const genTitle = (conversationId: string) =>
   `${conversationsRoot}/gen_title/${encodeURIComponent(conversationId)}`;
 
