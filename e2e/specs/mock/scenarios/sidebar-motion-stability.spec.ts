@@ -135,7 +135,7 @@ test.describe('desktop sidebar and conversation row motion stability', () => {
     serviceWorkers: 'block',
   });
 
-  test('desktop sidebar toggle tweens shell width, keyboard toggle stays instant, and imperative drag persists width @scenario:desktop-sidebar-toggle-drag-stability', async ({
+  test('desktop sidebar toggle clips panel contents, keyboard toggle stays instant, and imperative drag persists width @scenario:desktop-sidebar-toggle-drag-stability', async ({
     page,
   }) => {
     const convoId = randomUUID();
@@ -154,7 +154,7 @@ test.describe('desktop sidebar and conversation row motion stability', () => {
       await expect(page.locator('.message-render').first()).toBeVisible({ timeout: 30_000 });
       await openSidebar(page);
 
-      // Wait for startup config hydration to enable desktop shell width transitions
+      // Wait for startup config hydration to enable desktop transitions
       const shell = page.locator('aside[data-sidebar-shell]');
       await expect(shell).not.toHaveAttribute('data-sidebar-transition', 'none');
 
@@ -205,15 +205,14 @@ test.describe('desktop sidebar and conversation row motion stability', () => {
           return recorded;
         }, selector);
 
-      // A click toggle tweens the <aside> width on the drawer's timing. Observe `transitionrun`
-      // inside the page before clicking so driver/trace latency cannot outlive the 300ms tween.
-      await startTransitionCapture('[data-sidebar-shell]');
+      // Capture the click in the page so trace latency cannot outlive the animation.
+      const surfaces = '[data-sidebar-shell], nav[data-sidebar-panel-fade]';
+      await startTransitionCapture(surfaces);
       await page.locator('aside [data-testid="close-sidebar-button"]').click();
       await expect(page.locator('aside [data-testid="open-sidebar-button"]')).toBeVisible();
-      const clickCloseWidthAnims = (await finishTransitionCapture('[data-sidebar-shell]')).filter(
-        (prop) => prop === 'width' || prop === 'min-width' || prop === 'max-width',
-      );
-      expect(clickCloseWidthAnims).toContain('width');
+      const transitions = await finishTransitionCapture(surfaces);
+      expect(transitions).toContain('clip-path');
+      expect(transitions.filter((prop) => prop.endsWith('width'))).toEqual([]);
 
       await page.locator('aside [data-testid="open-sidebar-button"]').click();
       await expect(page.locator('aside [data-testid="close-sidebar-button"]')).toBeVisible();
@@ -253,7 +252,7 @@ test.describe('desktop sidebar and conversation row motion stability', () => {
       for (let step = 1; step <= 10; step++) {
         await page.mouse.move(startX + step * 10, y);
       }
-      // A drag follows the pointer, so the width tween is off while it runs
+      // A drag follows the pointer without a width transition.
       await expect(page.locator('aside[data-sidebar-shell]')).toHaveCSS(
         'transition-duration',
         '0s',
