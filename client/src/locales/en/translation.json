@@ -4251,6 +4251,7 @@
   "com_ui_share_artifacts_closed_one": "{{count}} stays closed: you cannot share it, or it is archived or deleted.",
   "com_ui_share_artifacts_closed_other": "{{count}} stay closed: you cannot share them, or they are archived or deleted.",
   "com_ui_share_artifacts_description": "Everyone who can open this link can also view these artifacts, with all their files, at the versions this conversation shows. Otherwise they only see the titles.",
+  "com_ui_share_artifacts_update_confirm": "They can also view the artifacts of this conversation that you can share.",
   "com_ui_share_artifacts_update_note": "Choose your setting, then select Update link.",
   "com_ui_share_create_message": "Your name and any messages you add after sharing stay private.",
   "com_ui_share_delete_error": "There was an error deleting the shared link",

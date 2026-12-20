@@ -124,11 +124,20 @@ describe('SharedLinkButton', () => {
     );
 
     renderActions({ includeArtifacts: false });
+    expect(screen.queryByText(/com_ui_share_artifacts_update_confirm/)).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole('button', { name: 'com_ui_update_shared_link' }));
     const dialog = await screen.findByRole('dialog');
     fireEvent.click(within(dialog).getByRole('button', { name: 'com_ui_update_shared_link' }));
     await waitFor(() =>
       expect(mockUpdate).toHaveBeenCalledWith(expect.objectContaining({ includeArtifacts: false })),
+    );
+  });
+
+  it('says before an update that artifacts are shared too', async () => {
+    renderActions({ includeArtifacts: true });
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_update_shared_link' }));
+    expect(await screen.findByRole('dialog')).toHaveTextContent(
+      'com_ui_share_artifacts_update_confirm',
     );
   });
 

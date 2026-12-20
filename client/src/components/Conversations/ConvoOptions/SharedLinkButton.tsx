@@ -414,6 +414,8 @@ export default function SharedLinkButton({
               <OGDialogTitle>{localize('com_ui_update_shared_link_confirm_title')}</OGDialogTitle>
               <OGDialogDescription>
                 {localize('com_ui_update_shared_link_confirm_description')}
+                {includeArtifacts === true &&
+                  ` ${localize('com_ui_share_artifacts_update_confirm')}`}
               </OGDialogDescription>
             </OGDialogHeader>
             <div className="flex justify-end gap-2 pt-4">
