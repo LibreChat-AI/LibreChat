@@ -1198,4 +1198,40 @@ describe('turnContext tool groups integration (#19022)', () => {
     expect(prompt[4].content).toContain(beta.name);
     expect(prompt[4].content).toContain('call_tool');
   });
+
+  it('preserves live tools when regenerating a legacy anchored turn with no tool groups', async () => {
+    jest.spyOn(toolGroupTools, 'hasSdkToolDispatcher').mockReturnValue(true);
+    const alpha = mcpDef('search', 'alpha');
+    const liveAgent: Record<string, unknown> = {
+      id: 'ephemeral',
+      provider: 'anthropic',
+      instructions: 'Base.',
+      toolDefinitions: [alpha],
+      toolRegistry: new Map([[alpha.name, alpha]]),
+    };
+    const msgs = [{ messageId: 'u1', isCreatedByUser: true }];
+    const regenerated = await prepareTurnContext({
+      req: request({ resolvedConversation: { contextAnchor: ANCHOR } }),
+      agent: liveAgent as never,
+      messages: msgs,
+      opts: { isRegenerate: true },
+      reusedUserMessage: { id: 'u1', contextUpdates: [] },
+      memories: Promise.resolve(undefined),
+      readers: {
+        getServerInstructions: async () => ({ alpha: 'Alpha rules.' }),
+        getHiddenServers: async () => new Set(),
+      },
+      conversationId: 'c_legacy_regen',
+      db: {},
+    });
+    expect(regenerated).toBeDefined();
+    regenerated!.ledger.lines(msgs[0], 0);
+    expect(regenerated!.tools()).toBeUndefined();
+    applyTurnContextToAgents(regenerated);
+    expect(
+      (liveAgent.toolDefinitions as Array<{ name: string; defer_loading?: boolean }>)[0]
+        .defer_loading,
+    ).toBeUndefined();
+    expect(liveAgent.toolDispatch).toBeUndefined();
+  });
 });

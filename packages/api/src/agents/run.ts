@@ -2344,7 +2344,11 @@ function finalizePromptCacheKey(input: AgentInputs, handoffEdges?: readonly unkn
 function finalizeAgentInput(input: AgentInputs, handoffEdges?: readonly unknown[]): void {
   finalizePromptCacheKey(input, handoffEdges);
   const { toolDefinitions, toolRegistry } = input;
-  if (!toolDefinitions || !toolRegistry) {
+  if (
+    !toolDefinitions ||
+    !toolRegistry ||
+    (input as { toolDispatch?: unknown }).toolDispatch != null
+  ) {
     return;
   }
   const index = toolDefinitions.findIndex((tool) => tool.name === Constants.TOOL_SEARCH);

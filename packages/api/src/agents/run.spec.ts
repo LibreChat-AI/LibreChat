@@ -649,4 +649,30 @@ describe('createRun instructions with prompt caching', () => {
       input.additional_instructions.indexOf(VOLATILE),
     );
   });
+
+  it('keeps anchored tool_search description free of live deferred tool catalogs when toolDispatch is active', async () => {
+    const searchTool = {
+      name: 'tool_search',
+      description: 'Search tools.',
+      parameters: { type: 'object' as const, properties: {} },
+    };
+    const deferredTool = {
+      name: 'late_mcp_tool',
+      description: 'Added mid-segment',
+      defer_loading: true,
+      parameters: { type: 'object' as const, properties: {} },
+    };
+    const input = await agentInput(Providers.ANTHROPIC, true, {
+      toolDispatch: true,
+      toolDefinitions: [searchTool, deferredTool],
+      toolRegistry: new Map([
+        [searchTool.name, searchTool],
+        [deferredTool.name, deferredTool],
+      ]),
+    });
+    const boundSearch = input.toolDefinitions?.find(
+      (d: { name: string }) => d.name === 'tool_search',
+    );
+    expect(boundSearch?.description).toBe('Search tools.');
+  });
 });

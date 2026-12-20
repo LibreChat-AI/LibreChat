@@ -366,7 +366,7 @@ export function planTurnContext({
     planTools: () => {
       cachedToolPlan ??= {
         plan:
-          snapshot.toolGroups != null && (plan.dispatch || snapshot.toolGroups.groups.size > 0)
+          snapshot.toolGroups != null && plan.dispatch
             ? planTools({
                 agent: snapshot.agent,
                 anchor,
