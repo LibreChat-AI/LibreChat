@@ -46,7 +46,7 @@ const renderToolCall = (
     ...props,
     toolCall: displayCall,
     toolCallId: 'id' in toolCall && typeof toolCall.id === 'string' ? toolCall.id : undefined,
-    info: renderers.toolInfo ? ownEntry(renderers.toolInfo, toolCall.name) : undefined,
+    info: renderers.toolInfo ? ownEntry(renderers.toolInfo, displayCall.name) : undefined,
     matchInfo: renderers.matchToolInfo,
   };
   const render = toolCall.clientToolCall
