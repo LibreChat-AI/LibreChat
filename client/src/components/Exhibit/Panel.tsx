@@ -271,7 +271,14 @@ export default function Panel({
                 />
               )}
               <CopyLink url={url} />
-              {onClose && <MakeCopy artifact={known} version={shown ?? known.currentVersion} />}
+              {onClose && (
+                <MakeCopy
+                  artifact={known}
+                  version={shown ?? known.currentVersion}
+                  /** With the other buttons of an editor there would be no room for the title. */
+                  className={can(PermissionBits.EDIT) ? '@max-md/exhibit:hidden' : undefined}
+                />
+              )}
               {shown !== undefined && (
                 <Versions artifactId={artifactId} version={shown} onShow={show} />
               )}

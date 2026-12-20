@@ -1,11 +1,19 @@
 import { CopyPlus } from 'lucide-react';
-import { Button, Spinner, TooltipAnchor } from '@librechat/client';
+import { cn, Button, Spinner, TooltipAnchor } from '@librechat/client';
 import type { TArtifact } from 'librechat-data-provider';
 import useLocalize from '~/hooks/useLocalize';
 import useMakeCopy from './useMakeCopy';
 
 /** In the panel beside a chat. The page has it in its menu. */
-export default function MakeCopy({ artifact, version }: { artifact: TArtifact; version: number }) {
+export default function MakeCopy({
+  artifact,
+  version,
+  className,
+}: {
+  artifact: TArtifact;
+  version: number;
+  className?: string;
+}) {
   const localize = useLocalize();
   const { make, canCopy, isCopying } = useMakeCopy(artifact, version);
   if (!canCopy) {
@@ -22,7 +30,7 @@ export default function MakeCopy({ artifact, version }: { artifact: TArtifact; v
           size="icon"
           type="button"
           variant="ghost"
-          className="size-9"
+          className={cn('size-9', className)}
           aria-label={label}
           aria-busy={isCopying}
           disabled={isCopying}
