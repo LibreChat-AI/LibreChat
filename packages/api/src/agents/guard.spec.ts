@@ -59,6 +59,7 @@ function createApp(
   getEventBinding?: AllMethods['getAgentEventBinding'],
   isHumanResumeAllowed?: () => Promise<boolean>,
   preResolved?: { conversation: IConversation | null },
+  getOwnedEventBinding?: AllMethods['getOwnedAgentEventBinding'],
 ) {
   const app = express();
   app.use(express.json());
@@ -75,6 +76,7 @@ function createApp(
     getConvo,
     store,
     getEventBinding,
+    getOwnedEventBinding,
     isHumanResumeAllowed,
   });
   const handler = (req: express.Request, res: express.Response) => {
@@ -238,46 +240,79 @@ describe('subagent child-thread write policy', () => {
     });
   });
 
-  it('allows only an exact pending human resume for a bound child', async () => {
-    const store = makeStore();
-    const reservedThreadId = createSubagentThreadId('scope', 'bound-child');
-    const boundChild = {
+  describe('when the owner decides on the paused run of a bound child', () => {
+    const conversationId = createSubagentThreadId('scope', 'bound-child');
+    const binding = {
+      bindingId: `evtbind_${'b'.repeat(48)}`,
+      sourceKeyId: 'source-key',
+      actorId: 'player',
+    };
+    /** As `getConvo` returns it: without the binding. */
+    const child = {
       ...childConversation(),
-      conversationId: reservedThreadId,
+      conversationId,
       tenantId: 'tenant-1',
       isTemporary: true,
-      agentEventBinding: {
-        bindingId: `evtbind_${'b'.repeat(48)}`,
-        sourceKeyId: 'source-key',
-        actorId: 'player',
-      },
-    } as unknown as IConversation;
-    const isHumanResumeAllowed = jest.fn(async () => true);
-    const app = createApp(
-      jest.fn(async (_user, conversationId) =>
-        conversationId === 'parent-conversation'
-          ? ({ conversationId, agent_id: 'parent-agent', tenantId: 'tenant-1' } as IConversation)
-          : boundChild,
-      ),
-      store,
-      undefined,
-      isHumanResumeAllowed,
-    );
-
-    const response = await request(app)
-      .post('/resume')
-      .send({ conversationId: reservedThreadId, actionId: 'action-1' });
-
-    expect(response.status).toBe(200);
-    expect(response.body).toMatchObject({
-      resolvedConversationId: reservedThreadId,
-      parentConversationId: 'parent-conversation',
-      retention: { isTemporary: true },
-    });
-    expect(isHumanResumeAllowed).toHaveBeenCalledWith({
-      userId: 'user-1',
+    };
+    const parent = {
+      conversationId: 'parent-conversation',
+      agent_id: 'parent-agent',
       tenantId: 'tenant-1',
-      conversationId: reservedThreadId,
+    };
+
+    function decide({
+      path = '/resume',
+      owned = child as IConversation | null,
+      bound = true,
+      paused = true,
+    } = {}) {
+      const getConvo = jest.fn(async (_user, id) =>
+        id === parent.conversationId ? (parent as IConversation) : owned && { ...owned },
+      );
+      const getOwnedEventBinding = jest.fn(async () =>
+        bound
+          ? { conversationId, agentId: 'child-agent', binding, lineage: child.subagentThread! }
+          : null,
+      );
+      const isHumanResumeAllowed = jest.fn(async () => paused);
+      const app = createApp(
+        getConvo as AllMethods['getConvo'],
+        makeStore(),
+        undefined,
+        isHumanResumeAllowed,
+        undefined,
+        getOwnedEventBinding as AllMethods['getOwnedAgentEventBinding'],
+      );
+      const response = request(app).post(path).send({ conversationId, actionId: 'action-1' });
+      return { response, getOwnedEventBinding, isHumanResumeAllowed };
+    }
+
+    it('lets the decision through, with the binding it looked up', async () => {
+      const { response, getOwnedEventBinding, isHumanResumeAllowed } = decide();
+      const { status, body } = await response;
+
+      expect(status).toBe(200);
+      expect(body).toMatchObject({
+        resolvedConversationId: conversationId,
+        parentConversationId: 'parent-conversation',
+        bindingId: binding.bindingId,
+        retention: { isTemporary: true },
+      });
+      const target = { tenantId: 'tenant-1', conversationId };
+      expect(isHumanResumeAllowed).toHaveBeenCalledWith({ ...target, userId: 'user-1' });
+      expect(getOwnedEventBinding).toHaveBeenCalledWith({ ...target, user: 'user-1' });
+    });
+
+    it.each([
+      ['a person who does not own the child', { owned: null }],
+      ['a child of another tenant', { owned: { ...child, tenantId: 'tenant-2' } as IConversation }],
+      ['a child that no event is bound to', { bound: false }],
+      ['a run that does not wait for this person', { paused: false }],
+      ['a new message instead of a decision', { path: '/chat' }],
+    ])('refuses %s', async (_label, input) => {
+      const { status, body } = await decide(input).response;
+      expect(status).toBe(409);
+      expect(body).toEqual({ error: CHILD_THREAD_READ_ONLY_ERROR });
     });
   });
 
@@ -312,6 +347,8 @@ describe('subagent child-thread write policy', () => {
       store,
       getEventBinding as AllMethods['getAgentEventBinding'],
       isHumanResumeAllowed,
+      undefined,
+      getEventBinding as AllMethods['getOwnedAgentEventBinding'],
     );
 
     const trigger = await request(testApp)
@@ -356,6 +393,8 @@ describe('subagent child-thread write policy', () => {
       makeStore(),
       getEventBinding as AllMethods['getAgentEventBinding'],
       async () => true,
+      undefined,
+      getEventBinding as AllMethods['getOwnedAgentEventBinding'],
     );
 
     const trigger = await request(testApp)
