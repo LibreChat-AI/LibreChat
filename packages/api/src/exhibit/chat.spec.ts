@@ -26,9 +26,9 @@ import type { ArtifactVersionRef } from 'librechat-data-provider';
 import type { GetAppConfigOptions } from '~/app/service';
 import type { ChatArtifacts } from './chat';
 import { createChatArtifacts, createChatArtifactHandlers } from './chat';
+import { createArtifactAccess, createArtifactFilter } from './access';
 import { createSharedLinkRules } from '~/shared-links/access';
 import { createArtifactMount } from './origin/mount';
-import { createArtifactAccess } from './access';
 import { createViewLinks } from './origin';
 
 const HOST = 'artifacts.example.net';
@@ -123,6 +123,7 @@ beforeEach(async () => {
   publicLinks = { enabled: true };
   process.env.ALLOW_SHARED_LINKS_PUBLIC = 'true';
   delete env.ALLOW_SHARED_LINKS;
+  delete env.TENANT_ISOLATION_STRICT;
   banned.clear();
   managers.clear();
   jest.restoreAllMocks();
@@ -135,6 +136,7 @@ beforeEach(async () => {
     check,
     isBanned,
     getAppConfig,
+    filter: createArtifactFilter({ db }),
     rules: createSharedLinkRules({ mongoose }),
   });
 });
@@ -224,6 +226,21 @@ async function share(to: IUser | 'everyone' = 'everyone', tenantId?: string): Pr
   return { owner, made, shareId, linkId };
 }
 
+/** A chat whose one message made these. */
+const show = (owner: IUser, shown: ArtifactVersionRef[]) =>
+  models().Message.create({
+    messageId: 'message_1',
+    conversationId: 'conversation_1',
+    user: owner.id,
+    content: shown.map(({ artifactId: artifact_id, version }) => ({
+      type: 'tool_call',
+      tool_call: {
+        name: 'create_artifact',
+        output: JSON.stringify({ artifact_id, version, kind: 'html', title: 'T' }),
+      },
+    })),
+  });
+
 /** A server with a memory of its own: what answers the chat, and what serves the artifact. */
 async function start() {
   const config = configNow();
@@ -310,6 +327,49 @@ describe('an artifact that was shared with a chat', () => {
     expect(access).toEqual({ ok: false, error: { code: 'not_found' } });
   });
 
+  /** Past the guard that keeps every other update from doing this. */
+  const move = ({ _id }: IUser, tenantId: string) =>
+    models().User.collection.updateOne({ _id }, { $set: { tenantId } });
+
+  it('is closed when the person who shared belongs to another tenant than the chat', async () => {
+    const shared = await tenantStorage.run({ tenantId: 'a' }, async () => {
+      await seed();
+      return share('everyone', 'a');
+    });
+    expect(await after(() => move(shared.owner, 'b'), shared)).toEqual(closed);
+  });
+
+  it('looks nothing up without a tenant where tenants are strict', async () => {
+    const shared = await share();
+    const { ask, load, failed } = await start();
+    const { url } = (await ask(shared)).body;
+    env.TENANT_ISOLATION_STRICT = 'true';
+    const lookups = (['getUserById', 'getArtifacts', 'getRoleByName'] as const).map((name) =>
+      jest.spyOn(db, name),
+    );
+    const reader = await join('reader');
+    for (const answer of [await ask(shared), await ask(shared, reader), await load(url)]) {
+      expect(answer.status).toBe(404);
+    }
+    expect(await chats.mayShow({ id: shared.owner.id }, { isSignedIn: true })).toBe(false);
+    for (const lookup of lookups) {
+      expect(lookup).not.toHaveBeenCalled();
+    }
+    expect(failed).not.toHaveBeenCalled();
+  });
+
+  it('opens where tenants are strict, for a chat and a reader that have one', async () => {
+    env.TENANT_ISOLATION_STRICT = 'true';
+    const shared = await tenantStorage.run({ tenantId: 'a' }, async () => {
+      await seed();
+      return share('everyone', 'a');
+    });
+    const { ask } = await start();
+    expect((await ask(shared)).status).toBe(200);
+    expect((await ask(shared, await join('reader', 'b'))).status).toBe(200);
+    expect((await ask(shared, await join('stranger'))).status).toBe(404);
+  });
+
   /** Each of these alone closes an artifact for which everything else is in order. */
   type Reason = [string, (shared: Shared) => unknown];
   const reasons: Reason[] = [
@@ -337,6 +397,7 @@ describe('an artifact that was shared with a chat', () => {
     ],
     ['the person who shared is banned', ({ owner }) => banned.add(owner.id)],
     ['that person is gone', ({ owner }) => models().User.deleteOne({ _id: owner._id })],
+    ['that person belongs to a tenant now, and the chat does not', ({ owner }) => move(owner, 'b')],
     [
       'the account of that person is being deleted',
       ({ owner }) =>
@@ -506,22 +567,89 @@ describe('choosing what a chat shares', () => {
     expect(await choose()).toEqual([]);
   });
 
+  it('chooses again when a link for named people has become one for everyone', async () => {
+    const reader = await join('reader');
+    const { owner, made, linkId } = await share(reader);
+    const { artifactId, version } = made;
+    await show(owner, [{ artifactId, version }]);
+    await setRole({ [Permissions.SHARE_PUBLIC]: false });
+    const linkNow = () => models().SharedLink.findById(linkId).lean();
+    const update = async () => {
+      const { shareId } = await linkNow();
+      const choose = chats.choose(sharer(owner), linkId);
+      await db.updateSharedLink(
+        owner.id,
+        shareId,
+        undefined,
+        undefined,
+        true,
+        undefined,
+        undefined,
+        choose,
+      );
+      const { artifacts, ...link } = await linkNow();
+      return { made, shareId: link.shareId, artifacts };
+    };
+    const { ask } = await start();
+    const forPeople = await update();
+    expect(forPeople.artifacts).toEqual([{ artifactId, version }]);
+    expect((await ask(forPeople, reader)).status).toBe(200);
+
+    await grant('everyone', ResourceType.SHARED_LINK, linkId, AccessRoleIds.SHARED_LINK_VIEWER);
+    /** Closed at once, for the people from before too, and gone from the list at the next update. */
+    expect((await ask(forPeople, reader)).status).toBe(404);
+    expect((await ask(forPeople)).status).toBe(404);
+    expect((await update()).artifacts ?? []).toEqual([]);
+
+    await setRole({});
+    const forEveryone = await update();
+    expect(forEveryone.artifacts).toEqual([{ artifactId, version }]);
+    expect((await ask(forEveryone)).status).toBe(200);
+  });
+
+  it('reads as often for fifty artifacts as for one', async () => {
+    const owner = await join('owner');
+    const made: Made[] = [];
+    for (let count = 0; count < 50; count++) {
+      made.push(await make(owner));
+    }
+    const readsOf = async (run: () => Promise<unknown>): Promise<string[]> => {
+      const reads: string[] = [];
+      mongoose.set('debug', (collection: string, method: string) => {
+        if (method.startsWith('find')) {
+          reads.push(`${collection}.${method}`);
+        }
+      });
+      await run().finally(() => mongoose.set('debug', false));
+      return reads.sort();
+    };
+    const choose = chats.choose(sharer(owner));
+    const one = await readsOf(() => choose(made.slice(0, 1)));
+    expect(await readsOf(() => choose(made))).toEqual(one);
+    const once = ['aclentries.find', 'artifacts.find', 'groups.find'];
+    /** The role is asked for both links and artifacts. It comes from a cache in the application. */
+    expect(one).toEqual([...once, 'roles.findOne', 'roles.findOne']);
+
+    await show(owner, made);
+    const offer = () => chats.offer(sharer(owner), 'conversation_1');
+    expect(await offer()).toEqual({ shown: 50, allowed: 50 });
+    expect(await readsOf(offer)).toEqual([
+      ...once,
+      'messages.find',
+      'roles.findOne',
+      'roles.findOne',
+      'sharedlinks.findOne',
+    ]);
+  });
+
   it('tells the owner of a chat how many there are, and nobody else', async () => {
     const owner = await join('owner');
     const { artifactId } = await make(owner);
-    const call = (artifact_id: string, version: number) => ({
-      type: 'tool_call',
-      tool_call: {
-        name: 'create_artifact',
-        output: JSON.stringify({ artifact_id, version, kind: 'html', title: 'T' }),
-      },
-    });
-    await models().Message.create({
-      messageId: 'message_1',
-      conversationId: 'conversation_1',
-      user: owner.id,
-      content: [call(artifactId, 1), call(artifactId, 2), call('artifact_gone', 1)],
-    });
+    await show(owner, [
+      { artifactId, version: 1 },
+      { artifactId, version: 2 },
+      { artifactId: 'artifact_gone', version: 1 },
+    ]);
     const offer = (user: IUser) => chats.offer(sharer(user), 'conversation_1');
     expect(await offer(owner)).toEqual({ shown: 2, allowed: 1 });
     expect(await offer(await join('stranger'))).toEqual({ shown: 0, allowed: 0 });

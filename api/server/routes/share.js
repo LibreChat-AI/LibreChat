@@ -488,7 +488,12 @@ router.get('/link/:conversationId', requireJwtAuth, async (req, res) => {
   }
 });
 
-router.get('/link/:conversationId/artifacts', requireJwtAuth, chatArtifactHandlers.offer);
+router.get(
+  '/link/:conversationId/artifacts',
+  requireJwtAuth,
+  checkSharedLinksAccess,
+  chatArtifactHandlers.offer,
+);
 
 router.post(
   '/:conversationId',

@@ -25,8 +25,22 @@ function isAutoMigrateEnabled(): boolean {
   return val === undefined || isEnabled(val);
 }
 
-/** Who asks. Either id form will do, as a signed-in request and a user record differ in it. */
-type SharedLinkReader = Pick<IUser, 'role' | 'tenantId'> & { id?: string; _id?: IUser['_id'] };
+/** Who asks. */
+export interface SharedLinkReader {
+  id: string;
+  role?: string;
+  tenantId?: string;
+}
+
+/** A signed-in request and a user record differ in where they have the id. */
+export function readerOf({
+  id,
+  _id,
+  role,
+  tenantId,
+}: Partial<SharedLinkReader> & { _id?: { toString(): string } }): SharedLinkReader {
+  return { id: id ?? _id?.toString() ?? '', role, tenantId };
+}
 
 export type SharedLinkAccess =
   | {
@@ -93,13 +107,12 @@ export function createSharedLinkRules(deps: SharedLinkAccessDeps): SharedLinkRul
           : refuse(401, 'Authentication required');
       }
 
-      const userId = reader?.id ?? reader?._id?.toString();
-      if (!reader || !userId) {
+      if (!reader?.id) {
         return refuse(401, 'Authentication required');
       }
 
       const hasAccess = await aclService.checkPermission({
-        userId,
+        userId: reader.id,
         // Trust the viewer's role only for a same-tenant view, comparing the share
         // tenant to the user's own tenantId (the ALS context is absent on cookie-auth
         // file requests). null suppresses the ROLE principal for cross-tenant views.
@@ -129,7 +142,8 @@ export function createSharedLinkAccessMiddleware(deps: SharedLinkAccessDeps) {
       return;
     }
 
-    const access = await open(shareId, req.user as IUser | undefined);
+    const user = req.user as IUser | undefined;
+    const access = await open(shareId, user && readerOf(user));
     if (!access.ok) {
       const { status, message } = access.error;
       if (message) {
