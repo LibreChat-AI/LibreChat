@@ -386,6 +386,7 @@ async function forkSharedConversation({
     const { endpoint, model, preset } = await resolveSharedForkSelection({
       modelSpecs: appConfig?.modelSpecs,
       spec,
+      projectId,
       getDefaultEndpoint: () => resolveImportDefaultEndpoint({ requestUserId, userRole }),
       getDefaultModel: (endpoint) =>
         resolveImportDefaultModel({ endpoint, requestUserId, userRole }),
@@ -408,12 +409,7 @@ async function forkSharedConversation({
 
     cloneMessagesWithTimestamps(messagesToClone, importBatchBuilder, { nativeCopy: true });
 
-    const result = importBatchBuilder.finishConversation(
-      share.title,
-      new Date(),
-      { ...preset, ...(projectId && { chatProjectId: projectId }) },
-      model,
-    );
+    const result = importBatchBuilder.finishConversation(share.title, new Date(), preset, model);
     await importBatchBuilder.saveBatch();
     logger.debug('Shared conversation forked', {
       userId: requestUserId,

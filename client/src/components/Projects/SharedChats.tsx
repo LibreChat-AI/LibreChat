@@ -96,12 +96,12 @@ export default function SharedChats({ project }: { project: TChatProject }) {
   const query = useProjectChatsQuery(project._id);
   const retry = useRefresh(query, project._id);
   const [stopping, setStopping] = useState<TProjectChatListItem | null>(null);
-  const { chats, isLoading, hasNextPage, isFetchingNextPage, fetchNextPage } = query;
+  const { chats, isPending, hasNextPage, isFetchingNextPage, fetchNextPage } = query;
 
   const { canDelete: isOwner } = projectRights(project);
   const hasMembers = project.owner != null || (project.sharedWith ?? 0) > 0;
   const isEmpty = chats.length === 0;
-  if (isEmpty && !retry.failed && !(hasMembers && (isLoading || canShareChats))) {
+  if (isEmpty && !retry.failed && !(hasMembers && (isPending || canShareChats))) {
     return null;
   }
 
@@ -110,12 +110,12 @@ export default function SharedChats({ project }: { project: TChatProject }) {
       <h2 id={`${id}-heading`} className={labelVariants({ variant: 'section' })}>
         {localize('com_ui_project_chats_shared')}
       </h2>
-      {isEmpty && isLoading && !retry.failed && (
+      {isEmpty && isPending && !retry.failed && (
         <div role="status" aria-label={localize('com_ui_loading')} className="py-2">
           <Skeleton className="h-3.5 w-56 rounded" />
         </div>
       )}
-      {isEmpty && !isLoading && !retry.failed && (
+      {isEmpty && !isPending && !retry.failed && (
         <p className="text-text-secondary text-sm">{localize('com_ui_project_chats_empty')}</p>
       )}
       {!isEmpty && (

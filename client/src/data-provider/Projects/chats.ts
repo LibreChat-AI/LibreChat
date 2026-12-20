@@ -1,4 +1,4 @@
-import { useMemo } from 'react';
+import { useEffect, useMemo } from 'react';
 import { dataService, QueryKeys } from 'librechat-data-provider';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type {
@@ -35,11 +35,14 @@ export const useProjectChatStatusQuery = (
   );
 };
 
-/** The chats members share with a project, newest first, each once. */
+/** The chats members share with a project, newest first, each once. A page can be empty although
+ *  more follow, when its chats are gone and their rows are not; those are passed over. */
 export const useProjectChatsQuery = (
   projectId: string,
 ): UseInfiniteQueryResult<TProjectChatListResponse, unknown> & {
   chats: TProjectChatListItem[];
+  /** No chat yet, but there may still be one. */
+  isPending: boolean;
 } => {
   const { canUse } = useProjectsAccess();
   const query = useInfiniteQuery<TProjectChatListResponse>({
@@ -50,6 +53,14 @@ export const useProjectChatsQuery = (
     enabled: canUse && projectId !== '',
   });
   const pages = query.data?.pages;
+  const { hasNextPage, isFetching, isError, fetchNextPage } = query;
+  const isSkipping = hasNextPage === true && pages?.[pages.length - 1]?.chats.length === 0;
+  useEffect(() => {
+    if (isSkipping && !isFetching && !isError) {
+      void fetchNextPage();
+    }
+    /** `pages` too: a quick answer never shows as fetching in between. */
+  }, [pages, isSkipping, isFetching, isError, fetchNextPage]);
   const chats = useMemo(() => {
     const listed = new Map<string, TProjectChatListItem>();
     for (const page of pages ?? []) {
@@ -59,7 +70,7 @@ export const useProjectChatsQuery = (
     }
     return [...listed.values()];
   }, [pages]);
-  return { ...query, chats };
+  return { ...query, chats, isPending: query.isLoading || (isSkipping && chats.length === 0) };
 };
 
 /** One shared chat as a member reads it. It is asked for on every visit: the author may have

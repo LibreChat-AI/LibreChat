@@ -275,6 +275,20 @@ describe('SharedChats', () => {
     }
   });
 
+  it('passes over pages whose chats are all gone, without calling the list empty', async () => {
+    api.listProjectChats.mockResolvedValueOnce({ chats: [], nextCursor: 'a' });
+    api.listProjectChats.mockResolvedValueOnce({ chats: [], nextCursor: 'b' });
+    let answer: (page: Awaited<ReturnType<typeof dataService.listProjectChats>>) => void = () => {};
+    api.listProjectChats.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    show(<SharedChats project={viewer} />);
+    await waitFor(() => expect(api.listProjectChats).toHaveBeenCalledTimes(3));
+    expect(screen.getByRole('status')).toBeInTheDocument();
+    expect(screen.queryByText('com_ui_project_chats_empty')).not.toBeInTheDocument();
+    answer({ chats: [item], nextCursor: null });
+    expect(await screen.findByRole('link', { name: /Plan/ })).toBeInTheDocument();
+    expect(api.listProjectChats).toHaveBeenCalledTimes(3);
+  });
+
   it('loads more, and shows a failure with a retry', async () => {
     api.listProjectChats.mockRejectedValueOnce(new Error('down'));
     api.listProjectChats.mockResolvedValueOnce({ chats: [item], nextCursor: 'next' });
