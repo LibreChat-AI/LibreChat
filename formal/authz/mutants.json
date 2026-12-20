@@ -146,8 +146,8 @@
       "id": "share-expiry",
       "property": "view_allow_requires_active_share",
       "file": "packages/data-schemas/src/methods/share.ts",
-      "find": "await SharedLink.findOne({ shareId, ...activeExpirationFilter<t.ISharedLink>() })",
-      "replace": "await SharedLink.findOne({ shareId })",
+      "find": "await SharedLink.findOne({\n        shareId,\n        projectId: null,\n        ...activeExpirationFilter<t.ISharedLink>(),\n      })",
+      "replace": "await SharedLink.findOne({ shareId, projectId: null })",
       "test": "sharedLink",
       "build": "npm run build:data-schemas"
     },

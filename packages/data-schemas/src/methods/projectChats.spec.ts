@@ -260,6 +260,34 @@ describe('history edited after sharing', () => {
     expect(await methods.getProjectChatFile(projectId, chat.chatId, 'f-2')).toBeNull();
   });
 
+  it('has a new revision once a shown message is deleted, and not for a later one', async () => {
+    await addMessage('m-3', 'm-2');
+    const chat = await share();
+    await addMessage('m-4', 'm-3');
+    const before = await read(chat);
+
+    await methods.deleteMessage({ user: author, conversationId, messageId: 'm-4' });
+    expect((await read(chat))?.updatedAt).toEqual(before?.updatedAt);
+
+    await methods.deleteMessage({ user: author, conversationId, messageId: 'm-2' });
+    const after = await read(chat);
+    expect(after?.messages).toHaveLength(2);
+    expect(after?.updatedAt).not.toEqual(before?.updatedAt);
+  });
+
+  it('is never read without the message under the old revision', async () => {
+    const chat = await share();
+    const before = await read(chat);
+    const drop = jest.spyOn(messages(), 'deleteMany').mockRejectedValueOnce(new Error('down'));
+    await expect(
+      methods.deleteMessage({ user: author, conversationId, messageId: 'm-2' }),
+    ).rejects.toThrow('down');
+    drop.mockRestore();
+    const after = await read(chat);
+    expect(after?.messages).toHaveLength(1);
+    expect(after?.updatedAt).not.toEqual(before?.updatedAt);
+  });
+
   it('joins the rest also when only the message is gone', async () => {
     await addMessage('m-3', 'm-2');
     const chat = await share();

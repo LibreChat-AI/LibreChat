@@ -47,6 +47,22 @@ export async function detachProjectChats(
   );
 }
 
+/**
+ * Takes a message out of what is shared, before it is deleted. The new revision comes with it: a
+ * member who has the chat open picks the branch to continue by its place in the list.
+ */
+export async function dropSharedMessage(
+  mongoose: typeof import('mongoose'),
+  author: string,
+  conversationId: string,
+  message: NonNullable<ISharedLink['messages']>[number],
+): Promise<void> {
+  await rows(mongoose)?.updateOne(
+    { _id: projectChatId(author, conversationId), messages: message },
+    { $pull: { messages: message }, $inc: { __v: 1 } },
+  );
+}
+
 /** The shared chat ends when the chat does. */
 export async function expireProjectChat(
   mongoose: typeof import('mongoose'),

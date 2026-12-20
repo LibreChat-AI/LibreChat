@@ -60,7 +60,7 @@ function StopDialog({
           </OGDialogTitle>
           <OGDialogDescription>
             {localize(
-              chat.mine ? 'com_ui_project_chat_stop_own' : 'com_ui_project_chat_stop_other',
+              chat.mine ? 'com_ui_project_chat_stop_mine' : 'com_ui_project_chat_stop_theirs',
             )}
           </OGDialogDescription>
         </OGDialogHeader>

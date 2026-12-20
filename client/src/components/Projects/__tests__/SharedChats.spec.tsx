@@ -252,7 +252,7 @@ describe('SharedChats', () => {
       await screen.findByRole('button', { name: 'com_ui_project_chat_stop_name Plan' }),
     );
     const dialog = screen.getByRole('alertdialog');
-    expect(dialog).toHaveTextContent('com_ui_project_chat_stop_other');
+    expect(dialog).toHaveTextContent('com_ui_project_chat_stop_theirs');
     expect(api.stopProjectChat).not.toHaveBeenCalled();
     api.listProjectChats.mockResolvedValue({ chats: [], nextCursor: null });
     await userEvent.click(within(dialog).getByRole('button', { name: 'com_ui_project_chat_stop' }));
