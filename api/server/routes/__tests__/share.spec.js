@@ -1924,6 +1924,20 @@ describe('share-scoped file routes', () => {
     expect(backfillSharedLinkFiles).toHaveBeenCalledWith('share-123', 'file-1');
   });
 
+  it.each(['', '/preview'])(
+    'returns a generic 500 when legacy file backfill fails (%s)',
+    async (suffix) => {
+      getSharedLinkFile.mockResolvedValue({ file: null, hasSnapshots: false });
+      backfillSharedLinkFiles.mockRejectedValueOnce(new Error('database connection unavailable'));
+
+      const response = await request(buildApp()).get('/api/share/share-123/files/file-1' + suffix);
+
+      expect(response.status).toBe(500);
+      expect(response.body).toEqual({ message: 'Error resolving shared file' });
+      expect(mockGetStrategyFunctions).not.toHaveBeenCalled();
+    },
+  );
+
   it('404s cleanly when the snapshotted file is no longer available', async () => {
     getSharedLinkFile.mockResolvedValue({
       file: { file_id: 'file-1', source: 'local', filepath: '/uploads/owner/gone.pdf' },

@@ -2139,44 +2139,36 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
     shareId: string,
     fileId?: string,
   ): Promise<t.SharedFileSnapshot | t.SharedFileSnapshot[] | null> {
-    try {
-      const SharedLink = mongoose.models.SharedLink as Model<t.ISharedLink>;
-      const share = await loadSettledShare(SharedLink, () =>
-        SharedLink.findOne({
-          shareId,
-          ...activeExpirationFilter<t.ISharedLink>(),
-        })
-          .populate({ path: 'messages', select: '-_id -__v -user' })
-          .lean<Omit<t.ISharedLink, 'messages'> & { messages: t.IMessage[] }>(),
-      );
-
-      if (!share) {
-        return null;
-      }
-
-      let messages: t.IMessage[] = applySharedParents(share.messages ?? [], share.publicParents);
-      if (share.targetMessageId && !share.fixedMessageSet) {
-        messages = getMessagesUpToTarget(messages, share.targetMessageId);
-      }
-
-      const fileSnapshots = await persistBackfilledSnapshots(
-        SharedLink,
-        { shareId },
-        share.__v,
-        await buildFileSnapshots(mongoose, messages, share.user),
-      );
-
-      if (fileId) {
-        return fileSnapshots.find((snapshot) => snapshot.file_id === fileId) ?? null;
-      }
-      return fileSnapshots;
-    } catch (error) {
-      logger.error('[backfillSharedLinkFiles] Error backfilling file snapshots', {
-        error: error instanceof Error ? error.message : 'Unknown error',
+    const SharedLink = mongoose.models.SharedLink as Model<t.ISharedLink>;
+    const share = await loadSettledShare(SharedLink, () =>
+      SharedLink.findOne({
         shareId,
-      });
+        ...activeExpirationFilter<t.ISharedLink>(),
+      })
+        .populate({ path: 'messages', select: '-_id -__v -user' })
+        .lean<Omit<t.ISharedLink, 'messages'> & { messages: t.IMessage[] }>(),
+    );
+
+    if (!share) {
       return null;
     }
+
+    let messages: t.IMessage[] = applySharedParents(share.messages ?? [], share.publicParents);
+    if (share.targetMessageId && !share.fixedMessageSet) {
+      messages = getMessagesUpToTarget(messages, share.targetMessageId);
+    }
+
+    const fileSnapshots = await persistBackfilledSnapshots(
+      SharedLink,
+      { shareId },
+      share.__v,
+      await buildFileSnapshots(mongoose, messages, share.user),
+    );
+
+    if (fileId) {
+      return fileSnapshots.find((snapshot) => snapshot.file_id === fileId) ?? null;
+    }
+    return fileSnapshots;
   }
 
   // Return all methods
