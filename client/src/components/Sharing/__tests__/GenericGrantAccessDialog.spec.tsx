@@ -346,6 +346,24 @@ describe('GenericGrantAccessDialog - permissions load failure', () => {
     });
   });
 
+  it('lets nobody change or save anything before the members are there', () => {
+    mockUseResourcePermissionState.mockReturnValue(
+      baseState({ isLoadingPermissions: true, isPublic: true }),
+    );
+    renderDialog();
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_share_var' }));
+    expect(screen.queryByTestId('public-toggle')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'com_ui_save' })).toBeDisabled();
+  });
+
+  it('lets a change to everyone’s access be saved once they are', () => {
+    mockUseResourcePermissionState.mockReturnValue(baseState({ isPublic: true }));
+    renderDialog();
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_share_var' }));
+    expect(screen.getByTestId('public-toggle')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'com_ui_save' })).toBeEnabled();
+  });
+
   it('discards the draft through the shared close path', () => {
     const setIsPublic = jest.fn();
     const setPublicRole = jest.fn();

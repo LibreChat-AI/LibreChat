@@ -494,7 +494,7 @@ export default function GenericGrantAccessDialog({
                 )}
               </>
             ))}
-          {(canSharePublic || (hasRevocable && currentIsPublic)) && (
+          {!isLoadingPermissions && (canSharePublic || (hasRevocable && currentIsPublic)) && (
             <PublicSharingToggle
               isPublic={isPublic}
               publicRole={publicRole}
@@ -535,6 +535,7 @@ export default function GenericGrantAccessDialog({
             variant="submit"
             onClick={handleSave}
             disabled={
+              isLoadingPermissions ||
               updatePermissionsMutation.isLoading ||
               !submitButtonActive ||
               (hasChanges && !hasAtLeastOneOwner)
