@@ -901,4 +901,106 @@ describe('turnContext tool groups integration (#19022)', () => {
     expect(ctx!.tools()).toBeUndefined();
     expect(scopeRunContext(ctx, agent as never, {}).mcpServers).toBeUndefined();
   });
+
+  it('hydrates full MCP access when agent.accessibleMcpServerNames only lists YAML servers, and reannounces schemas after window pruning', async () => {
+    jest.spyOn(toolGroupTools, 'hasSdkToolDispatcher').mockReturnValue(true);
+    const dbServer = mcpDef('query', 'db_srv');
+    const lateServer = mcpDef('fetch', 'late_srv');
+
+    const agent1: Record<string, unknown> = {
+      id: 'ephemeral',
+      instructions: 'Base.',
+      toolDefinitions: [dbServer],
+      toolRegistry: new Map([[dbServer.name, dbServer]]),
+    };
+    const m1 = { messageId: 'u1', isCreatedByUser: true, createdAt: '2026-03-09T10:00:00Z' };
+    const ctx1 = await prepareTurnContext({
+      req: request(),
+      agent: agent1 as never,
+      messages: [m1],
+      memories: Promise.resolve(undefined),
+      readers: {
+        getServerInstructions: async (servers): Promise<Record<string, string>> =>
+          servers.includes('db_srv') ? { db_srv: 'DB server rules.' } : {},
+        getHiddenServers: async () => new Set(),
+      },
+      conversationId: 'c_prune',
+      db: {},
+    });
+    const conversationAnchor = ctx1!.plan.anchor;
+
+    // Turn 2: db_srv switched off while agent.accessibleMcpServerNames only has a YAML-only subset;
+    // late_srv is enabled mid-segment and announced with full schema.
+    const getAccessibleServers = jest.fn(async () => new Set(['yaml_only', 'db_srv', 'late_srv']));
+    const agent2: Record<string, unknown> = {
+      id: 'ephemeral',
+      instructions: 'Base.',
+      toolDefinitions: [lateServer],
+      toolRegistry: new Map([[lateServer.name, lateServer]]),
+      accessibleMcpServerNames: ['yaml_only'],
+    };
+    const m2 = { messageId: 'u2', isCreatedByUser: true, createdAt: '2026-03-09T10:01:00Z' };
+    const ctx2 = await prepareTurnContext({
+      req: request({ resolvedConversation: { contextAnchor: conversationAnchor } }),
+      agent: agent2 as never,
+      messages: [m1, { messageId: 'a1', isCreatedByUser: false }, m2],
+      memories: Promise.resolve(undefined),
+      readers: {
+        getServerInstructions: async (servers): Promise<Record<string, string>> =>
+          servers.includes('late_srv') ? { late_srv: 'Late server rules.' } : {},
+        getHiddenServers: async () => new Set(),
+        getAccessibleServers,
+      },
+      conversationId: 'c_prune',
+      db: {},
+    });
+    ctx2!.ledger.lines(m1, 0);
+    const turn2Lines = ctx2!.ledger.lines(m2, 2);
+
+    // Must hydrate full registry access (including db_srv) and keep segment stable without mcp_hidden reset.
+    expect(getAccessibleServers).toHaveBeenCalledTimes(1);
+    expect(ctx2!.metadata).toBeUndefined();
+    expect(turn2Lines?.join('\n')).toContain('call_tool');
+    expect(turn2Lines?.join('\n')).toContain(lateServer.name);
+
+    // Turn 3: Turn 2's announcement is pruned out of the retained context window (setRetainedFrom(4)).
+    // Turn 3 must re-emit the full tool schema and call_tool instructions, not just "available again".
+    const agent3: Record<string, unknown> = {
+      id: 'ephemeral',
+      instructions: 'Base.',
+      toolDefinitions: [lateServer],
+      toolRegistry: new Map([[lateServer.name, lateServer]]),
+    };
+    const m3 = { messageId: 'u3', isCreatedByUser: true, createdAt: '2026-03-09T10:02:00Z' };
+    const m2Stored = { ...m2, contextUpdates: ctx2!.plan.currentEntries };
+    const ctx3 = await prepareTurnContext({
+      req: request({ resolvedConversation: { contextAnchor: conversationAnchor } }),
+      agent: agent3 as never,
+      messages: [
+        m1,
+        { messageId: 'a1', isCreatedByUser: false },
+        m2Stored,
+        { messageId: 'a2', isCreatedByUser: false },
+        m3,
+      ],
+      memories: Promise.resolve(undefined),
+      readers: {
+        getServerInstructions: async (servers): Promise<Record<string, string>> =>
+          servers.includes('late_srv') ? { late_srv: 'Late server rules.' } : {},
+        getHiddenServers: async () => new Set(),
+        getAccessibleServers,
+      },
+      conversationId: 'c_prune',
+      db: {},
+    });
+    ctx3!.plan.setRetainedFrom(4);
+    ctx3!.ledger.lines(m1, 0);
+    ctx3!.ledger.lines(m2Stored as never, 2);
+    const turn3Lines = ctx3!.ledger.lines(m3, 4);
+    const joined = turn3Lines?.join('\n') ?? '';
+    expect(joined).toContain('call_tool');
+    expect(joined).toContain(lateServer.name);
+    expect(joined).toContain('Late server rules.');
+    expect(joined).not.toContain('available again');
+  });
 });

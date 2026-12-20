@@ -305,22 +305,6 @@ const { getMCPServerTools } = require('~/server/services/Config');
 const { getAccessibleMCPServers } = require('~/server/services/MCP');
 const BaseClient = require('~/app/clients/BaseClient');
 const { getMCPManager, getMCPServersRegistry } = require('~/config');
-
-const getOptionalMCPManager = () => {
-  try {
-    return getMCPManager();
-  } catch {
-    return undefined;
-  }
-};
-
-const getOptionalMCPRegistry = () => {
-  try {
-    return getMCPServersRegistry();
-  } catch {
-    return undefined;
-  }
-};
 const db = require('~/models');
 
 const loadAgent = (params) =>
@@ -2495,8 +2479,8 @@ class AgentClient extends BaseClient {
         memories: sharedMemoryPromise,
         resolveMCPConfig,
         readers: {
-          mcpManager: getOptionalMCPManager(),
-          mcpRegistry: getOptionalMCPRegistry(),
+          getMCPManager,
+          getMCPRegistry: getMCPServersRegistry,
         },
         conversationId: this.conversationId,
         continuation: this.eventActorContinuation,
@@ -5110,7 +5094,7 @@ class AgentClient extends BaseClient {
         turnContextPin,
         conversationAgents: graphAgents,
         mcpManager: getMCPManager(),
-        mcpRegistry: getOptionalMCPRegistry(),
+        getMCPRegistry: getMCPServersRegistry,
         getRoleByName: db.getRoleByName,
         getUserMemories: db.getUserMemories,
         getFormattedMemories: db.getFormattedMemories,

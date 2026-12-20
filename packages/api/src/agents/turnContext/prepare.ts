@@ -18,8 +18,13 @@ import {
   getHiddenMCPServerNames,
   getMCPServerInstructions,
 } from '~/mcp/instructions';
+import {
+  collectToolGroups,
+  hasMissingAnchoredMCPGroup,
+  hasSdkToolDispatcher,
+  TOOL_GROUP_PREFIX,
+} from './tools';
 import { applyTurnContext, applyTurnMemoryToAgent, readConversationAnchor } from './anchor';
-import { collectToolGroups, hasSdkToolDispatcher, TOOL_GROUP_PREFIX } from './tools';
 import { hasProviderPromptCache, isStableContextEnabled } from '../promptCache';
 import { agentHasInlineMemoryTools, getMemoryAgentId } from '../memory';
 import { findSegment, planTurnContext } from './ledger';
@@ -70,9 +75,25 @@ export type AccessibleServersReader = (
 export interface ToolGroupReaders {
   mcpManager?: MCPInstructionsSource;
   mcpRegistry?: MCPAccessSource;
+  getMCPManager?: () => MCPInstructionsSource;
+  getMCPRegistry?: () => MCPAccessSource;
   getServerInstructions?: ServerInstructionsReader;
   getHiddenServers?: HiddenServersReader;
   getAccessibleServers?: AccessibleServersReader;
+}
+
+function resolveOptional<T>(value: T | undefined, getter: (() => T) | undefined): T | undefined {
+  if (value != null) {
+    return value;
+  }
+  if (getter == null) {
+    return undefined;
+  }
+  try {
+    return getter();
+  } catch {
+    return undefined;
+  }
 }
 
 type RunAgent = TurnContextAgent &
@@ -117,7 +138,14 @@ let warnedAboutSdk = false;
 export async function sampleToolGroups(
   agent: TurnContextAgent & Pick<MCPInstructionsOptions, 'requestScopedConnections'>,
   resolveMCPConfig: ResolveMCPConfig | undefined,
-  { mcpManager, mcpRegistry, getServerInstructions, getHiddenServers }: ToolGroupReaders,
+  {
+    mcpManager,
+    mcpRegistry,
+    getMCPManager,
+    getMCPRegistry,
+    getServerInstructions,
+    getHiddenServers,
+  }: ToolGroupReaders,
   user?: MCPLookupUser | null,
 ): Promise<LiveToolGroups | undefined> {
   if (!hasSdkToolDispatcher()) {
@@ -129,6 +157,8 @@ export async function sampleToolGroups(
     }
     return undefined;
   }
+  const resolvedManager = resolveOptional(mcpManager, getMCPManager);
+  const resolvedRegistry = resolveOptional(mcpRegistry, getMCPRegistry);
   const { requestScopedConnections } = agent;
   const options =
     requestScopedConnections != null ? { requestScopedConnections, agentId: agent.id } : undefined;
@@ -137,15 +167,21 @@ export async function sampleToolGroups(
     getHidden: () =>
       getHiddenServers != null
         ? getHiddenServers(user)
-        : getHiddenMCPServerNames(mcpRegistry, user),
+        : getHiddenMCPServerNames(resolvedRegistry, user),
     getInstructions: async (servers) => {
       try {
         const configServers = await resolveMCPConfig?.();
         if (getServerInstructions != null) {
           return await getServerInstructions(servers, configServers, user, options);
         }
-        if (mcpManager != null) {
-          return await getMCPServerInstructions(mcpManager, servers, configServers, user, options);
+        if (resolvedManager != null) {
+          return await getMCPServerInstructions(
+            resolvedManager,
+            servers,
+            configServers,
+            user,
+            options,
+          );
         }
         return {};
       } catch (error) {
@@ -157,37 +193,32 @@ export async function sampleToolGroups(
 }
 
 /**
- * Lazily hydrates `toolGroups.accessible` only when an anchored MCP server is missing from
- * `toolGroups.groups` and not already in `toolGroups.hidden` (and `accessibleMcpServerNames` was
- * not already resolved at initialization). Distinguishes a user-switched-off server (stays bound
- * as disabled) from a removed or ACL-revoked server (re-anchors and drops schemas/instructions)
- * with zero extra reads on steady-state turns.
+ * Lazily hydrates `toolGroups.accessible` and `toolGroups.accessibleRaw` only when an anchored
+ * MCP server is missing from live groups and not already in `hidden`. Distinguishes a
+ * user-switched-off server (stays bound as disabled) from a removed or ACL-revoked server
+ * (re-anchors and drops schemas/instructions) with zero extra reads on steady-state turns.
  */
 export async function hydrateMissingMCPAccess(
   anchor: readonly ContextEntry[] | null | undefined,
   toolGroups: LiveToolGroups | undefined,
   resolveMCPConfig: ResolveMCPConfig | undefined,
-  { mcpRegistry, getAccessibleServers }: ToolGroupReaders,
+  { mcpRegistry, getMCPRegistry, getAccessibleServers }: ToolGroupReaders,
   user?: MCPLookupUser | null,
 ): Promise<void> {
   if (toolGroups == null || toolGroups.accessible != null || anchor == null) {
     return;
   }
-  const hasMissingAnchoredMcp = anchor.some(
-    ({ key }) =>
-      key.startsWith(MCP_GROUP_PREFIX) &&
-      !toolGroups.groups.has(key) &&
-      !toolGroups.hidden.has(key),
-  );
-  if (!hasMissingAnchoredMcp) {
+  if (!hasMissingAnchoredMCPGroup(anchor, toolGroups)) {
     return;
   }
   const configServers = await resolveMCPConfig?.();
+  const resolvedRegistry = resolveOptional(mcpRegistry, getMCPRegistry);
   const accessible =
     getAccessibleServers != null
       ? await getAccessibleServers(user, configServers)
-      : await getAccessibleMCPServerNames(mcpRegistry, user, configServers);
+      : await getAccessibleMCPServerNames(resolvedRegistry, user, configServers);
   if (accessible != null) {
+    toolGroups.accessibleRaw = new Set(accessible);
     toolGroups.accessible = new Set(
       [...accessible].map((name) => `${MCP_GROUP_PREFIX}${normalizeServerName(name)}`),
     );

@@ -160,6 +160,8 @@ interface Fold {
   retainedKnown: Map<string, string>;
   /** The last value each key had at some point of the segment, kept after it is switched off. */
   lastSeen: Map<string, string>;
+  /** The last value each key had in the anchor or retained window; pruned announcements drop out. */
+  retainedLastSeen: Map<string, string>;
   withheld: ReadonlySet<string>;
   snapshot: SendSnapshot;
   memoryTexts: string[];
@@ -205,8 +207,9 @@ function renderEntry(
   if (!inSegment) {
     return undefined;
   }
-  const wasKnown = fold.lastSeen.has(key);
-  const lastSeen = fold.lastSeen.get(key) ?? null;
+  const knowledge = retained || isCurrent ? fold.retainedLastSeen : fold.lastSeen;
+  const wasKnown = knowledge.has(key);
+  const lastSeen = knowledge.get(key) ?? null;
   let previous: string | null;
   let state: string | null;
   if (retained || isCurrent) {
@@ -217,6 +220,9 @@ function renderEntry(
   }
   if (state != null) {
     fold.lastSeen.set(key, state);
+    if (retained || isCurrent) {
+      fold.retainedLastSeen.set(key, state);
+    }
   }
   if (state === previous) {
     return undefined;
@@ -316,6 +322,7 @@ export function planTurnContext({
     known,
     retainedKnown,
     lastSeen: new Map(known),
+    retainedLastSeen: new Map(known),
     withheld,
     snapshot,
     memoryTexts: rendered.memoryTexts,
