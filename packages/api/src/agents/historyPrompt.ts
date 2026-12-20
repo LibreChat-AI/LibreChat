@@ -174,7 +174,35 @@ export function createHistoryPrompt({
         return 0;
       }
       activeLedger?.setRetrievedContext?.(rag);
-      activeLedger?.setTokenCounts?.(counts);
+      if (activeLedger?.setTokenCounts != null) {
+        const estimatedCounts: Record<number, number> = { ...counts };
+        if (activeLedger.previewLines != null) {
+          const previewNote = createHistoryContextNote({
+            req,
+            messages,
+            agents,
+            ledger: { segment: activeLedger.segment, lines: activeLedger.previewLines },
+          });
+          if (previewNote != null) {
+            for (const i of deferredIndices) {
+              const message = prompt[i];
+              if (message == null) {
+                continue;
+              }
+              const context = previewNote(messages[i], i);
+              if (context == null) {
+                continue;
+              }
+              const before = countTokens(message, encoding);
+              const updated = { ...message };
+              prependContextText(updated, context, '\n\n');
+              const added = positiveCount(countTokens(updated, encoding) - before);
+              estimatedCounts[i] = (estimatedCounts[i] ?? 0) + added;
+            }
+          }
+        }
+        activeLedger.setTokenCounts(estimatedCounts);
+      }
       let total = 0;
       for (const i of deferredIndices) {
         const message = prompt[i];

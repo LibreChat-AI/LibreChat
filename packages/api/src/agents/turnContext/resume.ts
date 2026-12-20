@@ -9,6 +9,7 @@ import { assertModelBoundContent } from '../../middleware/modelBoundContent';
 import { isStableContextEnabled } from '../promptCache';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { ContextPartKeys } from '../systemParts';
+import { getMessageFilterPii } from '../policy';
 
 type FilterConfig = Parameters<typeof assertModelBoundContent>[0];
 
@@ -16,7 +17,11 @@ type FilterConfig = Parameters<typeof assertModelBoundContent>[0];
 export interface ResumeRequest extends TurnContextRequest {
   config?: TurnContextRequest['config'] & {
     filters?: FilterConfig['filters'];
-    messageFilter?: { pii?: FilterConfig['legacyPii'] };
+    messageFilter?: Parameters<typeof getMessageFilterPii>[0] extends
+      | { messageFilter?: infer M }
+      | undefined
+      ? M
+      : { pii?: FilterConfig['legacyPii'] };
   };
 }
 
@@ -56,7 +61,30 @@ export interface ResumedTurnContext {
   block: string;
   memoryBlock: string;
   memoryTexts: string[];
+  keepLiveMemory?: boolean;
   pending?: PendingContextAnchor;
+}
+
+function getPinnedMemoryUpdates(pin: TurnContextPin): string[] {
+  return (pin.memoryUpdates ?? []).filter(
+    (entry): entry is string => typeof entry === 'string' && entry.length > 0,
+  );
+}
+
+function assertPinnedMemoryUpdatesAllowed(
+  req: ResumeRequest,
+  memoryUpdates: string[],
+  onTraversalFailure?: LocatorTraversalReporter,
+): void {
+  if (memoryUpdates.length === 0) {
+    return;
+  }
+  assertModelBoundContent({
+    onTraversalFailure,
+    filters: req.config?.filters,
+    legacyPii: getMessageFilterPii(req.config as Parameters<typeof getMessageFilterPii>[0]),
+    memories: memoryUpdates,
+  });
 }
 
 /**
@@ -73,31 +101,50 @@ export function prepareResumedTurnContext({
   pin,
   db,
   canUseMemories,
+  onTraversalFailure,
 }: {
-  req: TurnContextRequest;
+  req: ResumeRequest;
   agent: TurnContextAgent | null | undefined;
   conversationId?: string;
   pin?: TurnContextPin | null;
   db: ResumeDb;
   /** Rechecks current memory eligibility (config, personalization, role) before rendering pinned memory. */
   canUseMemories?: () => Promise<boolean>;
+  onTraversalFailure?: LocatorTraversalReporter;
 }): Promise<ResumedTurnContext | undefined> | undefined {
   const userId = req.user?.id;
   if (agent == null || pin == null || !userId) {
     return undefined;
   }
+  const memoryUpdates = getPinnedMemoryUpdates(pin);
+  const hasMemoryUpdates = pin.hasMemoryUpdates === true || memoryUpdates.length > 0;
   if (!isStableContextEnabled(req.config)) {
-    if (canUseMemories == null || pin.hasMemoryUpdates !== true) {
+    if (!hasMemoryUpdates) {
       return undefined;
     }
-    return checkResumeMemoryAccess(canUseMemories).then((allowed) => {
-      if (!allowed) {
-        throw new ResumeMemoryAccessError();
+    return (async () => {
+      if (canUseMemories != null) {
+        const allowed = await checkResumeMemoryAccess(canUseMemories);
+        if (!allowed) {
+          throw new ResumeMemoryAccessError();
+        }
       }
+      assertPinnedMemoryUpdatesAllowed(req, memoryUpdates, onTraversalFailure);
       return undefined;
-    });
+    })();
   }
-  return readPinnedContext({ req, agent, conversationId, pin, db, userId, canUseMemories });
+  return readPinnedContext({
+    req,
+    agent,
+    conversationId,
+    pin,
+    db,
+    userId,
+    canUseMemories,
+    memoryUpdates,
+    hasMemoryUpdates,
+    onTraversalFailure,
+  });
 }
 
 async function readPinnedContext({
@@ -108,22 +155,29 @@ async function readPinnedContext({
   db,
   userId,
   canUseMemories,
+  memoryUpdates,
+  hasMemoryUpdates,
+  onTraversalFailure,
 }: {
-  req: TurnContextRequest;
+  req: ResumeRequest;
   agent: TurnContextAgent;
   conversationId?: string;
   pin: TurnContextPin;
   db: ResumeDb;
   userId: string;
   canUseMemories?: () => Promise<boolean>;
+  memoryUpdates: string[];
+  hasMemoryUpdates: boolean;
+  onTraversalFailure?: LocatorTraversalReporter;
 }): Promise<ResumedTurnContext | undefined> {
   let memoryAllowed: boolean | undefined;
-  if (canUseMemories != null && pin.hasMemoryUpdates === true) {
+  if (canUseMemories != null && hasMemoryUpdates) {
     memoryAllowed = await checkResumeMemoryAccess(canUseMemories);
     if (!memoryAllowed) {
       throw new ResumeMemoryAccessError();
     }
   }
+  assertPinnedMemoryUpdatesAllowed(req, memoryUpdates, onTraversalFailure);
   let anchor: readonly ContextEntry[] | null | undefined = pin.anchor;
   try {
     if (anchor == null && pin.messageId == null) {
@@ -163,7 +217,8 @@ async function readPinnedContext({
     agent,
     block,
     memoryBlock,
-    memoryTexts,
+    memoryTexts: [...memoryTexts, ...memoryUpdates],
+    ...(pin.keepLiveMemory === true && { keepLiveMemory: true }),
     pending:
       pin.anchor != null && conversationId
         ? { messageId: pin.messageId, conversationId, anchor: entries }
@@ -188,7 +243,7 @@ export function applyResumedTurnContext(
   assertModelBoundContent({
     onTraversalFailure,
     filters: req.config?.filters,
-    legacyPii: req.config?.messageFilter?.pii,
+    legacyPii: getMessageFilterPii(req.config as Parameters<typeof getMessageFilterPii>[0]),
     agents: [resumed.agent],
     memories: resumed.memoryTexts,
   });

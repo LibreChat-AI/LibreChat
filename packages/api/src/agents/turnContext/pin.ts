@@ -9,4 +9,8 @@ export interface TurnContextPin {
   withheld: string[];
   /** True when any checkpointed message in the paused turn carried memory updates. */
   hasMemoryUpdates?: boolean;
+  /** Rendered memory update lines carried in checkpointed history, for resume PII inspection. */
+  memoryUpdates?: string[];
+  /** True when memory stays live per agent instead of entering the shared transcript ledger. */
+  keepLiveMemory?: boolean;
 }

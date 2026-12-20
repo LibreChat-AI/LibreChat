@@ -56,6 +56,8 @@ export interface TurnContext {
   primary: RunAgent;
   /** Agents whose run reads the conversation: the sent message carries their retrieved context. */
   conversationAgents: ReadonlySet<object>;
+  /** True when memory stays live per agent instead of entering the shared transcript ledger. */
+  keepLiveMemory: boolean;
   /** A handoff target on the primary agent's memory reads the anchored memory, not a live copy. */
   sharesMemory: (agent: RunAgent) => boolean;
 }
@@ -219,6 +221,20 @@ async function planTurn({
     opts?.isCompaction !== true &&
     repeated == null;
   const sends = plansCurrent && !regenerates;
+  const memoryAgentEnabled = isMemoryAgentEnabled(req.config?.memory);
+  const peerAgents = [...agents].filter((other) => other !== agent);
+  const matchesPrimaryMemory = (other: RunAgent) =>
+    (memoryAgentEnabled || agentHasInlineMemoryTools(other)) &&
+    getMemoryAgentId(other) === getMemoryAgentId(agent) &&
+    agentHasInlineMemoryTools(other) === agentHasInlineMemoryTools(agent);
+  /**
+   * Every top-level agent in the graph sees the shared user-message transcript.
+   * Keep memory out of the shared ledger whenever a peer uses a different memory
+   * partition or visibility so one partition's updates never leak into another's
+   * history; each agent then keeps its own live memory in its system prompt.
+   */
+  const keepLiveMemory = peerAgents.some((other) => !matchesPrimaryMemory(other));
+
   const segment = findSummarySegment(messages);
   const currentIndex = plansCurrent ? lastIndex : undefined;
   const plan = planTurnContext({
@@ -226,17 +242,21 @@ async function planTurn({
     segment,
     conversationAnchor,
     currentIndex,
-    snapshot: createSendSnapshot({ agent, req, memories }),
+    snapshot: createSendSnapshot({
+      agent,
+      req,
+      memories: keepLiveMemory ? undefined : memories,
+    }),
   });
 
-  const memoryAgentEnabled = isMemoryAgentEnabled(req.config?.memory);
-  const conversationAgents = new Set<object>([agent, ...agents]);
+  const conversationAgents = new Set<object>([agent, ...peerAgents]);
   const carrierId = segment.carrier >= 0 ? messages[segment.carrier].messageId : undefined;
   const windowBudget = maxContextTokens ?? agent.maxContextTokens;
   const pin: TurnContextPin = {
     messageId: carrierId ?? null,
     withheld: [...plan.withheld],
     ...(plan.opened && { anchor: plan.anchor }),
+    ...(keepLiveMemory && { keepLiveMemory: true }),
   };
   return {
     plan,
@@ -244,6 +264,11 @@ async function planTurn({
       segment,
       deferredIndex: deferCurrent ? currentIndex : undefined,
       setRetrievedContext: plan.setRetrievedContext,
+      previewLines: (message, i) =>
+        plan.previewLines(
+          i === lastIndex && repeated != null ? { ...message, contextUpdates: repeated } : message,
+          i,
+        ),
       setTokenCounts: (counts) => {
         if (
           typeof windowBudget !== 'number' ||
@@ -273,6 +298,7 @@ async function planTurn({
         );
         if (plan.hasMemoryUpdates) {
           pin.hasMemoryUpdates = true;
+          pin.memoryUpdates = [...plan.memoryUpdateTexts];
         }
         const entries = i === currentIndex ? plan.currentEntries : undefined;
         if (sends && entries != null && current?.messageId) {
@@ -288,12 +314,12 @@ async function planTurn({
     pin,
     primary: agent,
     conversationAgents,
+    keepLiveMemory,
     sharesMemory: (other) =>
+      !keepLiveMemory &&
       other !== agent &&
       conversationAgents.has(other) &&
-      (memoryAgentEnabled || agentHasInlineMemoryTools(other)) &&
-      getMemoryAgentId(other) === getMemoryAgentId(agent) &&
-      agentHasInlineMemoryTools(other) === agentHasInlineMemoryTools(agent),
+      matchesPrimaryMemory(other),
   };
 }
 
@@ -330,7 +356,10 @@ export function applyTurnContextToAgents(
     return;
   }
   const { plan } = turnContext;
-  applyTurnContext(turnContext.primary, plan);
+  applyTurnContext(turnContext.primary, {
+    block: plan.block,
+    keepLiveMemory: turnContext.keepLiveMemory,
+  });
   plan.memoryTexts.forEach((text) => sinks.memories?.add(text));
   plan.ragTexts.forEach((text) => sinks.files?.add(text));
   for (const agent of turnContext.conversationAgents) {

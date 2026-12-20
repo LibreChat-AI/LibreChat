@@ -331,6 +331,8 @@ export interface HistoryLedger {
   segment: SummarySegment;
   /** Lines of a visible user message's update; called once per message, in order. */
   lines: (message: ContextUpdateMessage, i: number) => string[] | undefined;
+  /** Side-effect-free preview of update lines for token-budget estimation before folding. */
+  previewLines?: (message: ContextUpdateMessage, i: number) => string[] | undefined;
   /** The message whose update is rendered after the history pass, once retrieval is done. */
   deferredIndex?: number;
   /** Context retrieved for the deferred message (RAG), set before its update is rendered. */

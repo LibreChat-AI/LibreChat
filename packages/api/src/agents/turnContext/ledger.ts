@@ -23,6 +23,8 @@ export interface TurnPlan {
   withheld: Set<string>;
   /** Memory texts the request carries, for content inspection; grows as `lines` renders. */
   memoryTexts: string[];
+  /** Rendered memory update lines carried in history messages, for pause/resume PII inspection. */
+  memoryUpdateTexts: string[];
   /** Retrieved file context the request carries, for content inspection; grows as `lines` renders. */
   ragTexts: string[];
   /** True once `lines` has rendered a memory update on any message in the segment. */
@@ -32,6 +34,8 @@ export interface TurnPlan {
    * `segment.visibleFrom`, in order: each line depends on what the earlier ones announced.
    */
   lines: (message: TurnContextMessage, i: number) => string[] | undefined;
+  /** Side-effect-free preview of update lines for token-budget estimation before folding. */
+  previewLines: (message: TurnContextMessage, i: number) => string[] | undefined;
   /** Context retrieved for the message sent this turn (RAG); set before rendering it. */
   setRetrievedContext: (rag: string | undefined) => void;
   /** First message index expected to survive SDK window pruning; updates before it are not assumed known. */
@@ -87,6 +91,7 @@ interface Fold {
   withheld: ReadonlySet<string>;
   snapshot: SendSnapshot;
   memoryTexts: string[];
+  memoryUpdateTexts: string[];
   ragTexts: string[];
   hasMemoryUpdates: boolean;
 }
@@ -145,6 +150,7 @@ function renderEntry(
   const line = source.renderUpdate(key, value, previous, fold.snapshot.agent);
   if (key === ContextPartKeys.memory && value != null) {
     fold.memoryTexts.push(line);
+    fold.memoryUpdateTexts.push(line);
     fold.hasMemoryUpdates = true;
   }
   return line;
@@ -216,6 +222,7 @@ export function planTurnContext({
     withheld,
     snapshot,
     memoryTexts: rendered.memoryTexts,
+    memoryUpdateTexts: [],
     ragTexts: [],
     hasMemoryUpdates: false,
   };
@@ -227,6 +234,7 @@ export function planTurnContext({
     anchorTarget,
     segment,
     withheld,
+    memoryUpdateTexts: fold.memoryUpdateTexts,
     ragTexts: fold.ragTexts,
     hasMemoryUpdates: false,
     setRetrievedContext: (rag) => {
@@ -239,6 +247,49 @@ export function planTurnContext({
     },
     setRetainedFrom: (index) => {
       windowStart = Math.max(segment.visibleFrom, index);
+    },
+    previewLines: (message, i) => {
+      if (i === currentIndex) {
+        const lines: string[] = [];
+        for (const [key, value] of live) {
+          const source = findContextSource(key);
+          if (source?.kind !== 'message') {
+            continue;
+          }
+          const line = source.renderUpdate(key, value, null, snapshot.agent);
+          if (line) {
+            lines.push(line);
+          }
+        }
+        return lines.length > 0 ? lines : undefined;
+      }
+      const entries = readEntries(message.contextUpdates).sort((a, b) =>
+        compareContextKeys(a.key, b.key),
+      );
+      const lines: string[] = [];
+      for (const { key, value } of entries) {
+        const source = findContextSource(key);
+        if (source == null) {
+          continue;
+        }
+        if (source.kind === 'message') {
+          if (value != null) {
+            const line = source.renderUpdate(key, value, null, snapshot.agent);
+            if (line) {
+              lines.push(line);
+            }
+          }
+          continue;
+        }
+        if (i <= carrier || withheld.has(key)) {
+          continue;
+        }
+        const line = source.renderUpdate(key, value, null, snapshot.agent);
+        if (line) {
+          lines.push(line);
+        }
+      }
+      return lines.length > 0 ? lines : undefined;
     },
     lines: (message, i) => {
       const isCurrent = i === currentIndex;

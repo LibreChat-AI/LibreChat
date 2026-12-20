@@ -153,6 +153,7 @@ export function createResumeContext(input: ResumeContextInput): ChatContext['adm
       pin: turnContextPin,
       db: { getConvoContextAnchor, getMessages },
       canUseMemories: () => canUseResumeMemories({ req, getRoleByName }),
+      onTraversalFailure: reportLocatorTraversalFailure,
     });
   /** Awaited when applying to the primary agent; avoid unhandled rejections before then. */
   void resumedTurnContext?.catch(() => {});
@@ -191,9 +192,18 @@ export function createResumeContext(input: ResumeContextInput): ChatContext['adm
     if (agent === primary && target != null) {
       target.pendingContextAnchor = resumed?.pending;
     }
-    if (resumed != null && (agent === primary || sharesPrimaryMemory(agent))) {
+    if (
+      resumed != null &&
+      (agent === primary || (resumed.keepLiveMemory !== true && sharesPrimaryMemory(agent)))
+    ) {
       agent.instructions = agent.instructions?.trim() || undefined;
       normalizeAdditionalInstructions(agent);
+      const liveMemory =
+        agent === primary && resumed.keepLiveMemory === true
+          ? await (
+              await getReader()
+            )(agent)
+          : undefined;
       await applyContextToAgent({
         agent,
         logger,
@@ -201,7 +211,10 @@ export function createResumeContext(input: ResumeContextInput): ChatContext['adm
         resolveMCPConfig,
         user: req.user,
         agentId: agent.id,
-        runContext: { agentFiles: files },
+        runContext: {
+          agentFiles: files,
+          ...(liveMemory?.context ? { memory: liveMemory.context } : {}),
+        },
       });
       if (agent === primary) {
         applyTurnContext(agent, resumed);
@@ -213,7 +226,7 @@ export function createResumeContext(input: ResumeContextInput): ChatContext['adm
         filters: req.config?.filters,
         legacyPii: getMessageFilterPii(req.config),
         agents: [agent],
-        memories: resumed.memoryTexts,
+        memories: [...resumed.memoryTexts, ...(liveMemory?.contents ?? [])],
         files: files ? [files] : [],
       });
       return;

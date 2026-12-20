@@ -1,3 +1,4 @@
+import { MemoryScope } from 'librechat-data-provider';
 import type { TurnContextDb, TurnContextRequest } from './prepare';
 import type { ContextEntry } from './registry';
 import {
@@ -5,6 +6,7 @@ import {
   prepareTurnContext,
   withContextAnchorSelect,
   withContextAnchorRead,
+  applyTurnContextToAgents,
   storePendingContextAnchor,
 } from './prepare';
 import {
@@ -13,6 +15,7 @@ import {
   prepareResumedTurnContext,
 } from './resume';
 import { ContextPartKeys, contributeContext } from '../systemParts';
+import { createHistoryPrompt } from '../historyPrompt';
 import { readConversationAnchor } from './anchor';
 
 const ON = { endpoints: { agents: { promptCache: { stableContext: true } } } };
@@ -445,6 +448,189 @@ describe('prepareResumedTurnContext', () => {
         canUseMemories: jest.fn().mockResolvedValue(false),
       }),
     ).rejects.toBeInstanceOf(ResumeMemoryAccessError);
+  });
+
+  it('inspects checkpointed memory updates against the resume memory PII policy even when the anchor is clean', async () => {
+    const pii = {
+      starterPatterns: [],
+      customPatterns: [{ id: 'secret', label: 'secret', regex: 'secret-delta' }],
+    };
+    const memoryAnchor: ContextEntry[] = [
+      ...ANCHOR,
+      { key: 'memory', value: 'Existing memory:\n- harmless' },
+    ];
+    const req = request({
+      config: {
+        ...ON,
+        memory: { agent: { enabled: true, provider: 'openAI', model: 'gpt-4' } },
+      },
+    });
+    const prepared = await prepareTurnContext({
+      req,
+      agent: agent(),
+      messages: [
+        { messageId: 'u1', isCreatedByUser: true },
+        { messageId: 'a1', isCreatedByUser: false },
+        { messageId: 'u2', isCreatedByUser: true },
+      ],
+      conversationId: 'c1',
+      memories: Promise.resolve({ withoutKeys: 'harmless\nsecret-delta' }),
+      db: { getConvoContextAnchor: jest.fn().mockResolvedValue(memoryAnchor) },
+    });
+    prepared?.ledger.lines({ messageId: 'u1', isCreatedByUser: true }, 0);
+    prepared?.ledger.lines({ messageId: 'u2', isCreatedByUser: true }, 2);
+
+    expect(prepared?.pin.hasMemoryUpdates).toBe(true);
+    expect(prepared?.pin.memoryUpdates?.join('\n')).toContain('secret-delta');
+
+    const stricterReq = {
+      ...request(),
+      config: { ...ON, filters: { memories: { pii } } },
+    };
+    await expect(
+      prepareResumedTurnContext({
+        req: stricterReq,
+        agent: agent(),
+        conversationId: 'c1',
+        pin: prepared?.pin,
+        db: { getConvoContextAnchor: jest.fn().mockResolvedValue(memoryAnchor) },
+        canUseMemories: jest.fn().mockResolvedValue(true),
+      }),
+    ).rejects.toMatchObject({ name: 'ContentFilterError' });
+
+    /** Still enforced when the anchor is gone or stableContext was disabled while paused. */
+    await expect(
+      prepareResumedTurnContext({
+        req: { ...request(), config: { filters: { memories: { pii } } } },
+        agent: agent(),
+        conversationId: 'c1',
+        pin: prepared?.pin,
+        db: {},
+        canUseMemories: jest.fn().mockResolvedValue(true),
+      }),
+    ).rejects.toMatchObject({ name: 'ContentFilterError' });
+  });
+
+  it('keeps memory out of shared transcript updates when a peer agent uses another memory partition', async () => {
+    const primary = {
+      id: 'agent-a',
+      provider: 'openAI',
+      memory_scope: MemoryScope.agent,
+      contextParts: {
+        [ContextPartKeys.project]: 'Anchored project.',
+        [ContextPartKeys.memory]: 'Primary live partition A.',
+      },
+    };
+    const peer = {
+      id: 'agent-b',
+      provider: 'openAI',
+      memory_scope: MemoryScope.agent,
+      contextParts: { [ContextPartKeys.memory]: 'Peer live partition B.' },
+    };
+    const memoryAnchor: ContextEntry[] = [
+      ...ANCHOR,
+      { key: 'memory', value: 'Anchored partition A.' },
+    ];
+    const msgs = [
+      {
+        messageId: 'u1',
+        isCreatedByUser: true,
+        contextUpdates: [{ key: 'memory', value: '+Old partition A memory.' }],
+      },
+      { messageId: 'a1', isCreatedByUser: false },
+      { messageId: 'u2', isCreatedByUser: true },
+    ];
+    const req = request({
+      config: {
+        ...ON,
+        memory: { agent: { enabled: true, provider: 'openAI', model: 'gpt-4' } },
+      },
+    });
+    const prepared = await prepareTurnContext({
+      req,
+      agent: primary,
+      agents: [peer],
+      messages: msgs,
+      conversationId: 'c1',
+      memories: Promise.resolve({ withoutKeys: 'New partition A memory.' }),
+      db: { getConvoContextAnchor: jest.fn().mockResolvedValue(memoryAnchor) },
+    });
+
+    expect(prepared?.keepLiveMemory).toBe(true);
+    expect(prepared?.sharesMemory(peer)).toBe(false);
+    expect(prepared?.pin.keepLiveMemory).toBe(true);
+    expect(renderAll(prepared, msgs)).toEqual([undefined, undefined, undefined]);
+    expect(req.turnContextUpdates?.entries.some((e) => e.key === ContextPartKeys.memory)).toBe(
+      false,
+    );
+
+    applyTurnContextToAgents(prepared);
+    expect(primary.contextParts[ContextPartKeys.memory]).toBe('Primary live partition A.');
+    expect(peer.contextParts[ContextPartKeys.memory]).toBe('Peer live partition B.');
+  });
+
+  it('counts deferred stored RAG updates before computing retained history so pruned updates are restated', async () => {
+    const memoryAnchor: ContextEntry[] = [
+      ...ANCHOR,
+      { key: 'memory', value: 'Existing memory:\n- initial' },
+    ];
+    const largeRag = 'R'.repeat(600);
+    const msgs = [
+      { messageId: 'u0', isCreatedByUser: true, text: 'hi' },
+      { messageId: 'a0', isCreatedByUser: false, text: 'ok' },
+      {
+        messageId: 'u1',
+        isCreatedByUser: true,
+        text: 'save',
+        contextUpdates: [{ key: 'memory', value: '+Remember Mars' }],
+      },
+      { messageId: 'a1', isCreatedByUser: false, text: 'saved' },
+      {
+        messageId: 'u2',
+        isCreatedByUser: true,
+        text: 'search',
+        contextUpdates: [{ key: 'rag', value: largeRag }],
+      },
+      { messageId: 'a2', isCreatedByUser: false, text: 'done' },
+      { messageId: 'u3', isCreatedByUser: true, text: 'recall' },
+    ];
+    const req = request({
+      config: {
+        ...ON,
+        memory: { agent: { enabled: true, provider: 'openAI', model: 'gpt-4' } },
+      },
+    });
+    const prepared = await prepareTurnContext({
+      req,
+      agent: { provider: 'openAI' },
+      messages: msgs,
+      conversationId: 'c1',
+      maxContextTokens: 120,
+      memories: Promise.resolve({ withoutKeys: 'initial\nRemember Mars' }),
+      db: { getConvoContextAnchor: jest.fn().mockResolvedValue(memoryAnchor) },
+    });
+
+    const countTokens = (message: { content: string | unknown[] }) =>
+      typeof message.content === 'string' ? Math.ceil(message.content.length / 8) : 0;
+    const historyPrompt = createHistoryPrompt({
+      req: { config: req.config },
+      messages: msgs,
+      agents: [],
+      encoding: 'o200k_base' as never,
+      countTokens: countTokens as never,
+    });
+    const prompt: Array<{ role: string; content: string }> = [];
+    const counts: Record<number, number> = {};
+    msgs.forEach((row, i) => {
+      const formatted = historyPrompt.format(row, i);
+      prompt.push(formatted.message as { role: string; content: string });
+      counts[i] = formatted.prompt;
+    });
+
+    /** Without counting u2's deferred 600-char RAG update, all base messages fit under 120 tokens.
+     *  Counting u2's RAG update before computing retention pushes u1 out of the window so u3 restates it. */
+    historyPrompt.complete(prompt, counts, undefined, prepared?.ledger);
+    expect(prompt[6].content).toContain('Remember Mars');
   });
 
   it('propagates operational database errors when reading a pinned resume anchor instead of continuing live', async () => {

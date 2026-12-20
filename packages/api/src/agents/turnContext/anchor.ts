@@ -147,8 +147,14 @@ export function renderAnchor(
  * live parts, so it stays byte-identical until the next compaction; the live
  * changes reach the model as updates in the history.
  */
-export function applyTurnContext(agent: TurnContextAgent, plan: { block: string }): void {
-  setConversationContext(agent, LEDGER_PART_KEYS, plan.block);
+export function applyTurnContext(
+  agent: TurnContextAgent,
+  plan: { block: string; keepLiveMemory?: boolean },
+): void {
+  const keys = plan.keepLiveMemory
+    ? LEDGER_PART_KEYS.filter((key) => key !== ContextPartKeys.memory)
+    : LEDGER_PART_KEYS;
+  setConversationContext(agent, keys, plan.block);
 }
 
 /**
