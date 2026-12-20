@@ -59,8 +59,6 @@ function Sidebar({
         {!workspace && (
           <nav
             ref={navRef}
-            /* Motion belongs to the navigation beside this; a panel's own actions stay still. */
-            data-icon-motion="off"
             data-sidebar-panel-fade={expanded ? 'open' : 'closed'}
             data-sidebar-transition={animateLayout ? undefined : 'none'}
             className="border-border-light bg-surface-sidebar min-h-0 shrink-0 overflow-hidden border-e data-[sidebar-panel-fade=closed]:pointer-events-none data-[sidebar-panel-fade=closed]:z-10"

@@ -57,7 +57,7 @@ export default function AgentMarketplaceButton({
   };
   const content = (
     <>
-      <SidebarIcon icon={SectionIcons.marketplace} active={current} className="h-5 w-5 shrink-0" />
+      <SidebarIcon icon={SectionIcons.marketplace} className="h-5 w-5 shrink-0" />
       {layout === 'row' ? (
         <span className="text-text-primary min-w-0 truncate text-sm font-medium">{label}</span>
       ) : (

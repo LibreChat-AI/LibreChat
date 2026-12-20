@@ -53,7 +53,7 @@ function Header({
 
   return (
     <div
-      data-sidebar-motion="on"
+      data-icon-motion-scope="sidebar"
       className="border-border-light flex h-14 shrink-0 items-center gap-2 border-b px-2"
     >
       <Button

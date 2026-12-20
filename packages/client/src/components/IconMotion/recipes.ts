@@ -9,8 +9,38 @@ export interface Part {
 }
 const p = (index: number): string => `:scope > :nth-child(${index})`;
 
-// The account and Help menus' glyphs. Status glyphs, model-provider artwork and chevrons stay static.
+// Hold the hover pose so leaving reverses from the current playhead, even after a long hover.
+const move = (selector: string, transform: string, origin?: string): Part => ({
+  selector,
+  origin,
+  duration: 480,
+  frames: [{ transform: 'none' }, { transform }],
+});
+
 export const recipes: Readonly<Record<string, readonly Part[]>> = {
+  'panel-left-open': [move(p(3), 'translateX(2px)')],
+  'panel-left-close': [move(p(3), 'translateX(-2px)')],
+  'square-pen': [move(p(2), 'translate(-2px, 2px) rotate(-8deg)', '9px 15px')],
+  search: [move(':scope > *', 'translate(1px, -1px) scale(1.08)', '11px 11px')],
+  'messages-square': [move(p(1), 'translate(2px, 2px)'), move(p(2), 'translate(-1px, -1px)')],
+  bot: [move(p(1), 'rotate(24deg)', '12px 8px'), move(`${p(5)}, ${p(6)}`, 'translateX(1.5px)')],
+  'book-open': [move(':scope > path', 'scaleX(0.82)', '12px 12px')],
+  blocks: [move(p(2), 'translate(-1px, 1px) rotate(25deg)', '18px 6px')],
+  cable: [move(':scope > path', 'rotate(12deg)', '12px 12px')],
+  store: [move(p(5), 'scaleY(0.62)', '12px 7px')],
+  'chart-no-axes-column': [1.35, 0.65, 1.8].map((scale, index) =>
+    move(p(index + 1), `scaleY(${scale})`, '12px 20px'),
+  ),
+  'folder-plus': [move(`${p(1)}, ${p(2)}`, 'rotate(60deg)', '12px 13px')],
+  folders: [move(p(1), 'translate(-2px, 2px)')],
+  shapes: [move(p(1), 'rotate(30deg)', '12px 7px'), move(p(2), 'rotate(-20deg)', '6.5px 17.5px')],
+  workflow: [move(p(1), 'rotate(30deg)', '7px 7px'), move(p(3), 'rotate(-30deg)', '17px 17px')],
+  bookmark: [move(p(1), 'translateY(-2px)')],
+  'sliders-horizontal': [
+    move(`${p(7)}, ${p(9)}`, 'translateX(-3px)'),
+    move(p(8), 'translateX(3px)'),
+  ],
+  'arrow-right-to-line': [move(`${p(1)}, ${p(2)}`, 'translateX(2px)')],
   'circle-question-mark': [
     {
       selector: p(2),

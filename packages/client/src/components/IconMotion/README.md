@@ -1,21 +1,12 @@
 # Action icon motion
 
-Two layers, one per surface:
+The sidebar rail, search field, drawer navigation and account and Help menus share the
+application's IconMotion controller. Mark each navigation surface and portaled menu with
+`data-icon-motion-scope`. Other uses of SectionIcons stay static outside these scopes.
+Sidebar gestures hold their final pose until pointer exit, then reverse from the current
+playhead. Selection changes and keyboard focus do not start a gesture.
 
-- **Sidebar** (`sidebar.css`, `useIconActivate`): the desktop rail, the search field and the
-  mobile drawer's header, Marketplace row and page list declare `data-sidebar-motion="on"`.
-  Their icons render through the app's `SidebarIcon`, which marks them `data-sidebar-icon`.
-  Hover (fine pointer) and `:focus-visible` move parts of the glyph over 160 ms in and 140 ms
-  out with `cubic-bezier(0.22, 1, 0.36, 1)`, on `transform` and `opacity` only. When a section
-  becomes the current one after mount, `useIconActivate` sets `data-sidebar-icon-pulse` for a
-  single out-and-back of at most 200 ms; mounting already current never plays it. Reduced motion
-  keeps every glyph still. The same glyphs shown anywhere else (empty states, headers, menus)
-  stay static.
-- **Menus** (`IconMotion`, `recipes.ts`): a WAAPI controller mounted once at the application
-  boundary. Icons are static by default; only the account and Help menu popups declare
-  `data-icon-motion-scope`, and `data-icon-motion="off"` vetoes motion inside a scope.
-
-The rest of this file describes the menu controller. Its recipe registry is an explicit list of
+The controller's recipe registry is an explicit list of
 moving SVG parts whose selectors refer to the installed Lucide 0.528 artwork; check them when
 updating Lucide. Unknown graphics get no fallback animation. State feedback such as Copy to Check
 is not hover motion: `MorphIcon` morphs it on every surface, and reduced motion swaps it instantly.

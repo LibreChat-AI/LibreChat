@@ -82,7 +82,6 @@ jest.mock('~/hooks', () => ({
 jest.mock('@librechat/client', () => ({
   /* The section headers compose through the shared variant recipe. */
   buttonVariants: () => '',
-  useIconActivate: () => ({ pulsing: false, onAnimationEnd: () => undefined }),
   Button: ({ children, ...props }: React.ComponentProps<'button'>) => (
     <button {...props}>{children}</button>
   ),

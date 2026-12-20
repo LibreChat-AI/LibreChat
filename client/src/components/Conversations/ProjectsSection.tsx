@@ -468,6 +468,7 @@ const ProjectItem = memo(
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => setExpanded((prev) => !prev)}
             aria-expanded={expanded}
+            data-icon-motion-scope="sidebar"
             aria-label={project.name}
             className="focus-visible:ring-text-primary flex w-full max-w-full min-w-0 flex-1 items-center gap-2 rounded-lg py-1.5 ps-1.5 pe-16 text-start outline-hidden focus-visible:ring-2 focus-visible:ring-inset"
           >
@@ -780,6 +781,7 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
           type="button"
           variant="section-action"
           size="sm"
+          data-icon-motion-scope="sidebar"
           onClick={() => setIsCreateOpen(true)}
           className="flex w-full justify-start"
         >
@@ -851,6 +853,7 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
             <button
               type="button"
               aria-label={localize('com_ui_all_projects')}
+              data-icon-motion-scope="sidebar"
               className={iconButtonClassName}
               onClick={openProjects}
             >
