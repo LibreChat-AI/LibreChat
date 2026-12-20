@@ -666,7 +666,7 @@ export default function DialogImage({
                 <Button
                   ref={closeButtonRef}
                   onClick={() => onOpenChange(false)}
-                  variant="media"
+                  variant="floating"
                   size="bare"
                   className="h-10 w-10"
                   aria-label={localize('com_ui_close')}
@@ -691,7 +691,7 @@ export default function DialogImage({
                 render={
                   <Button
                     onClick={resetZoom}
-                    variant="media"
+                    variant="floating"
                     size="bare"
                     className="h-10 w-10"
                     aria-label={localize('com_ui_reset_zoom')}
@@ -707,7 +707,7 @@ export default function DialogImage({
               render={
                 <Button
                   onClick={() => downloadImage()}
-                  variant="media"
+                  variant="floating"
                   size="bare"
                   className="h-10 w-10"
                   aria-label={localize('com_ui_download')}
@@ -723,7 +723,7 @@ export default function DialogImage({
                 render={
                   <Button
                     onClick={() => setIsPromptOpen(!isPromptOpen)}
-                    variant="media"
+                    variant="floating"
                     size="bare"
                     className="h-10 w-10"
                     aria-label={imageDetailsLabel}

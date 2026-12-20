@@ -197,7 +197,7 @@ const ImagePreview = ({
             <Button
               ref={closeButtonRef}
               onClick={() => handleOpenChange(false)}
-              variant="media"
+              variant="floating"
               size="icon"
               className="absolute inset-e-4 top-4 z-20"
               aria-label={localize('com_ui_close')}
