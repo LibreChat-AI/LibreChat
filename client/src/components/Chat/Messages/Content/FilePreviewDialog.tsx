@@ -321,10 +321,10 @@ export default function FilePreviewDialog({
   return (
     <OGDialog open={open} onOpenChange={onOpenChange} triggerRef={triggerRef}>
       <OGDialogContent
-        className="flex w-full max-w-4xl flex-col !overflow-hidden p-0"
+        className="flex w-full max-w-4xl flex-col !overflow-hidden"
         showCloseButton={true}
       >
-        <div className="shrink-0 px-6 pe-12 pt-6">
+        <div className="shrink-0 pe-6">
           <OGDialogTitle className="truncate text-base">{fileName}</OGDialogTitle>
           <div className="mt-0.5 flex items-center gap-3">
             <OGDialogDescription className="min-w-0 truncate">
@@ -358,7 +358,7 @@ export default function FilePreviewDialog({
           )}
         </div>
 
-        <div className="relative min-h-0 flex-1 overflow-y-auto px-6 pt-4 pb-6">
+        <div className="relative min-h-0 flex-1 overflow-y-auto pt-4">
           {isLoading && (
             <div className="bg-surface-secondary text-text-secondary flex h-60 items-center justify-center rounded-lg">
               <Shimmer className="text-sm">{localize('com_ui_loading')}</Shimmer>

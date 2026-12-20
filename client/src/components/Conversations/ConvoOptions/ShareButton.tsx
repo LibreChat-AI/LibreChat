@@ -150,7 +150,7 @@ export default function ShareButton({
       {children}
       <OGDialogContent
         ref={setDialog}
-        className="flex max-h-[90vh] w-11/12 max-w-md flex-col gap-0 overflow-hidden p-0 shadow-2xl"
+        className="flex max-h-[90vh] w-11/12 max-w-md flex-col gap-0 overflow-hidden"
         onOpenAutoFocus={(event) => {
           /** The project part is still loading, so the first control is a help button further
            *  down, which would open its text over the dialog. */
@@ -165,7 +165,7 @@ export default function ShareButton({
           }
         }}
       >
-        <OGDialogHeader className="shrink-0 px-6 pe-14 pt-6 pb-0 text-start">
+        <OGDialogHeader className="shrink-0 pe-8 text-start">
           <div className="flex items-center gap-2">
             <OGDialogTitle className="text-xl font-semibold tracking-tight">{title}</OGDialogTitle>
             {!hasProjects && <InfoHoverCard side={ESide.Bottom} text={description} />}
@@ -176,13 +176,13 @@ export default function ShareButton({
         </OGDialogHeader>
 
         {isLoading === true ? (
-          <div className="flex min-h-72 items-center justify-center px-6 pb-6">
+          <div className="flex min-h-72 items-center justify-center">
             <Spinner className="size-6" />
           </div>
         ) : (
           <div
             id="share-conversation-dialog"
-            className="min-h-0 flex-1 space-y-5 overflow-y-auto px-6 pt-6 pb-6"
+            className="min-h-0 flex-1 space-y-5 overflow-y-auto pt-6"
           >
             <ShareChat
               portal={dialog}

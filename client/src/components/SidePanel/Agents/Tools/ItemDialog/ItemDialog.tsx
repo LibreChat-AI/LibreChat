@@ -38,7 +38,7 @@ export default function ItemDialog({ item, agentId, onClose }: Props) {
         focusOutline="hidden"
         onOpenAutoFocus={handleOpenAutoFocus}
         className={cn(
-          'w-11/12 gap-0 p-0 md:max-h-[85dvh]',
+          'w-11/12 gap-0 md:max-h-[85dvh]',
           isOrchestration ? 'overflow-visible' : 'overflow-hidden',
           isAction && 'max-w-5xl',
           !isAction && (item?.id === 'subagent_graphs' ? 'max-w-3xl' : 'max-w-[35rem]'),
@@ -46,11 +46,11 @@ export default function ItemDialog({ item, agentId, onClose }: Props) {
         data-testid="item-dialog"
       >
         {item && (
-          <div className="flex max-h-[85dvh] min-w-0 flex-col">
+          <div className="flex max-h-[calc(85dvh-3rem)] min-w-0 flex-col">
             <ItemDialogHeader item={item} />
             <div
               className={cn(
-                'px-6 pt-2 pb-6',
+                'pt-2',
                 isAction
                   ? 'flex min-h-0 flex-1 flex-col overflow-hidden'
                   : 'flex-1 overflow-y-auto',

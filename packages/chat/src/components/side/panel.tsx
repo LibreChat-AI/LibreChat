@@ -1,7 +1,14 @@
 import { memo, useRef, useEffect, useCallback } from 'react';
 import { ArrowUpRight, X } from 'lucide-react';
 import { useAtom, useStore, useSetAtom, useAtomValue } from 'jotai';
-import { cn, Button, Composer, useLocalize, useFocusTrap } from '@librechat/client';
+import {
+  DIALOG_FRAME_CLASSES,
+  cn,
+  Button,
+  Composer,
+  useLocalize,
+  useFocusTrap,
+} from '@librechat/client';
 import type { KeyboardEvent as ReactKeyboardEvent, ReactElement, ReactNode } from 'react';
 import type { ComposerStopProps, ComposerKeyVerdict } from '@librechat/client';
 import type { Agents, TMessage } from 'librechat-data-provider';
@@ -545,7 +552,10 @@ export default function SideChatPanel({
       data-side-chat={conversationId}
       /* Its own pane to the keyboard: a shortcut pressed here acts on this conversation. */
       data-chat-pane={SIDE_CHAT_PANE}
-      className="bg-surface-primary-alt text-text-primary relative flex h-full w-full flex-col overflow-hidden"
+      className={cn(
+        'text-text-primary relative flex h-full w-full flex-col overflow-hidden',
+        isSheet ? DIALOG_FRAME_CLASSES : 'bg-surface-primary-alt',
+      )}
     >
       <PanelHeader title={title} onOpenAsMain={pressOpenAsMain} onClose={pressClose} />
       {/* The gutter a list beside a chat needs; see `FollowedChildThread`. A size container, as
