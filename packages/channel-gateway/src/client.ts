@@ -10,6 +10,7 @@ import type {
   ChannelRunAdmission,
   ChannelRunView,
   ChannelRunFence,
+  ChannelRunRefusal,
   ChannelLinkView,
   ChannelLinkTicket,
   ChannelIdentityResult,
@@ -351,16 +352,18 @@ export class ChannelClient extends ServiceClient {
     this.assertRun(result.run, fence.runId);
     return result;
   }
+  /** With `refused`, asks to end a run whose start was refused for good. */
   async prepare(
     fence: ChannelRunFence,
     signal?: AbortSignal,
-    options?: { threadContext?: string },
+    options?: { threadContext?: string; refused?: ChannelRunRefusal },
   ): Promise<ResponsePreparation> {
     const result = await this.runs<ResponsePreparation>(
       `/${encodeURIComponent(fence.runId)}/response/prepare`,
       {
         fence,
         ...(options?.threadContext ? { threadContext: options.threadContext } : {}),
+        ...(options?.refused ? { refused: options.refused } : {}),
       },
       signal,
     );

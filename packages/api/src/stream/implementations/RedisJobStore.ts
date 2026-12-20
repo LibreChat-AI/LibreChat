@@ -85,6 +85,7 @@ import { RecoveredSteerPayloadMismatchError } from '~/stream/SteerRecovery';
 import { recordPayload, isMemoryTelemetryActive } from '~/telemetry/memory';
 import { readLoggedAttachment } from '~/stream/internal/attachments';
 import { SCHEDULE_MCP_FAILURE_PATCH_LUA } from '../scheduleFailure';
+import { parseResolvedToolApprovals } from '~/agents/hitl/resume';
 import { createCheckpointNamespace } from '~/stream/checkpoints';
 import { createToolTimingTracker } from '~/agents/toolTiming';
 import { parseRunTrigger } from '~/agents/authority/trigger';
@@ -2162,6 +2163,8 @@ export interface RedisJobStoreOptions {
 
 interface LocalCacheEntry<T> {
   createdAt?: number;
+  /** The action this server paused the run for, while the entry dates from before that pause. */
+  pausedAction?: string;
   value: T;
 }
 
@@ -2331,6 +2334,28 @@ export class RedisJobStore implements IJobStoreV2 {
       return;
     }
     cache.delete(streamId);
+  }
+
+  private markPaused(streamId: string, actionId: string, expectedCreatedAt?: number): void {
+    for (const cache of [this.localGraphCache, this.localContentParts]) {
+      const entry = cache.get(streamId);
+      if (entry && (expectedCreatedAt == null || entry.createdAt === expectedCreatedAt)) {
+        entry.pausedAction = actionId;
+      }
+    }
+  }
+
+  /**
+   * Any server can go on with a paused run, and only the shared log has what it adds. So a copy
+   * from before a pause holds only as long as the run still waits for that pause's action.
+   */
+  private dropOutdatedCopies(streamId: string, job: SerializableJobData): void {
+    for (const cache of [this.localGraphCache, this.localContentParts]) {
+      const action = cache.get(streamId)?.pausedAction;
+      if (action != null && action !== job.pendingAction?.actionId) {
+        cache.delete(streamId);
+      }
+    }
   }
 
   private clearLocalState(streamId: string, expectedCreatedAt?: number): void {
@@ -2735,6 +2760,7 @@ export class RedisJobStore implements IJobStoreV2 {
     if (!job) {
       return null;
     }
+    this.dropOutdatedCopies(streamId, job);
     if (
       job.preserveForScheduleReconcile === true &&
       data.__scheduleMembershipEpoch !== data.createdAt
@@ -3589,6 +3615,9 @@ export class RedisJobStore implements IJobStoreV2 {
     }
     if (returnDrainedSteers ? typeof result !== 'string' : result !== 1) {
       return null;
+    }
+    if (to === 'requires_action' && patch?.pendingAction != null) {
+      this.markPaused(streamId, patch.pendingAction.actionId, expectCreatedAt);
     }
 
     if (reconcileEpoch != null) {
@@ -5142,15 +5171,18 @@ export class RedisJobStore implements IJobStoreV2 {
       // eslint-disable-next-line @typescript-eslint/no-explicit-any
       aggregateContent({ event: event.event as any, data: event.data as any });
 
-      // The SDK aggregator rebuilds tool calls from known fields only, so the
-      // server-stamped executor is copied back from the stored completion.
+      // The SDK aggregator rebuilds tool calls from known fields only, so the step
+      // and the server-stamped executor are copied back from the stored completion.
       if (event.event === 'on_run_step_completed') {
         const completed = (event.data as { result?: Agents.ToolEndEvent }).result;
         const executor = completed?.tool_call?.executor;
         const index = completed?.id != null ? replayedStepIndices.get(completed.id) : undefined;
         const part = index != null ? contentParts[index] : undefined;
-        if (executor != null && part?.type === ContentTypes.TOOL_CALL && part.tool_call) {
-          part.tool_call.executor = executor;
+        if (part?.type === ContentTypes.TOOL_CALL && part.tool_call) {
+          part.tool_call.stepId = completed?.id;
+          if (executor != null) {
+            part.tool_call.executor = executor;
+          }
         }
       }
     }
@@ -6429,6 +6461,7 @@ export class RedisJobStore implements IJobStoreV2 {
       tokenUsage: data.tokenUsage || undefined,
       pendingAction: this.parsePendingAction(data.pendingAction),
       resolvedAskUserQuestions: this.parseResolvedAskUserQuestions(data.resolvedAskUserQuestions),
+      resolvedToolApprovals: parseResolvedToolApprovals(data.resolvedToolApprovals),
       pendingActionId: data.pendingActionId || undefined,
       lastActiveAt: data.lastActiveAt ? parseInt(data.lastActiveAt, 10) : undefined,
       /** `markActivityLabels` persists this, so it has to be read back:

@@ -29,6 +29,7 @@ jest.mock('copy-to-clipboard', () => ({
 jest.mock('librechat-data-provider', () => {
   const actual = jest.requireActual('librechat-data-provider');
   const replaced = {
+    copyArtifact: jest.fn(),
     getArtifact: jest.fn(),
     getArtifactFile: jest.fn(),
     getArtifactVersion: jest.fn(),
@@ -52,6 +53,8 @@ jest.mock('~/components/Sharing', () => ({
     <button type="button">{`Share ${resourceDbId}`}</button>
   ),
 }));
+let mockMayCreate: boolean;
+jest.mock('~/hooks/Roles/useHasAccess', () => ({ __esModule: true, default: () => mockMayCreate }));
 const mockToast = jest.fn();
 jest.mock('@librechat/client', () => ({
   ...jest.requireActual('@librechat/client'),
@@ -94,6 +97,7 @@ function failure(status: number, code?: TArtifactErrorCode): AxiosError {
 const view = jest.mocked(dataService.getArtifactAddress);
 const list = jest.mocked(dataService.listArtifactVersions);
 const publish = jest.mocked(dataService.publishArtifact);
+const copied = jest.mocked(dataService.copyArtifact);
 const get = jest.mocked(dataService.getArtifact);
 const report = jest.mocked(dataService.reportArtifact);
 const onClose = jest.fn();
@@ -141,6 +145,7 @@ const button = (name: string | RegExp) => screen.queryByRole('button', { name })
 beforeEach(() => {
   jest.clearAllMocks();
   permissions = ALL;
+  mockMayCreate = false;
   newest = 3;
   view.mockImplementation(async (_id, number) => ({
     artifact: artifact(),
@@ -168,6 +173,31 @@ it('shows the title it was given, then the artifact with its own title', async (
   expect(screen.getByRole('heading')).toHaveTextContent('Garden report');
   expect(button('Show the newest version')).toBeNull();
   expect(list).not.toHaveBeenCalled();
+});
+
+it('offers a copy of the version on screen to a person who may only view it', async () => {
+  mockMayCreate = true;
+  const { unmount } = open(2);
+  await frame(2);
+  expect(button('Make a copy')).toBeNull();
+  unmount();
+
+  permissions = PermissionBits.VIEW;
+  copied.mockResolvedValue({
+    artifact: { ...artifact(), title: 'Copy of Garden report' },
+    version: version(1),
+  });
+  open(2);
+  await frame(2);
+  await userEvent.click(screen.getByRole('button', { name: 'Make a copy' }));
+  expect(copied.mock.calls).toEqual([
+    ['one', { version: 2, title: 'Copy of Garden report', key: expect.any(String) }],
+  ]);
+  expect(mockToast).toHaveBeenCalledWith({
+    status: 'success',
+    message: 'Copy of Garden report is now in your artifacts.',
+  });
+  expect(screen.getByText('https://view.example/2')).toBeInTheDocument();
 });
 
 it('shows what it was previewed from until it has an address', async () => {

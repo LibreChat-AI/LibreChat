@@ -13,6 +13,7 @@ import {
   parseCreate,
   parseNumber,
   parseUpdate,
+  parseCopy,
   parseList,
 } from './input';
 import { getContentFilterError } from '~/middleware/contentFilter';
@@ -61,6 +62,8 @@ export interface ArtifactHandlers {
   requireEnabled: (req: ArtifactRequest, res: Response, next: NextFunction) => void;
   list: Handler;
   create: Handler;
+  /** Makes an artifact of the caller's own from one version of this one. */
+  copy: Handler;
   get: Handler;
   update: Handler;
   archive: Handler;
@@ -201,6 +204,7 @@ export function createArtifactHandlers({
       (caller, _id, input) => service.create(caller, input),
       201,
     ),
+    copy: handleInput('Copy', (req) => parseCopy(req.body), service.copy, 201),
     get: handle('Get', async (req, res, caller) => {
       send(res, await service.get(caller, param(req, 'id')));
     }),

@@ -15,6 +15,8 @@ import Gate from '../Gate';
 jest.mock('librechat-data-provider', () => {
   const actual = jest.requireActual('librechat-data-provider');
   const replaced = {
+    getArtifact: jest.fn(),
+    copyArtifact: jest.fn(),
     listArtifacts: jest.fn(),
     updateArtifact: jest.fn(),
     deleteArtifact: jest.fn(),
@@ -42,6 +44,8 @@ jest.mock('~/hooks/Sharing/useShareScopes', () => ({
   __esModule: true,
   default: () => ({ canShare: mockCanShare }),
 }));
+let mockMayCreate: boolean;
+jest.mock('~/hooks/Roles/useHasAccess', () => ({ __esModule: true, default: () => mockMayCreate }));
 let mockAccess: { loaded: boolean; canUse: boolean; publicLinks: boolean };
 jest.mock('../access', () => ({ __esModule: true, default: () => mockAccess }));
 jest.mock('~/components/Workspace/Shell', () => ({
@@ -60,6 +64,8 @@ jest.mock('copy-to-clipboard', () => ({
 }));
 
 const listed = jest.mocked(dataService.listArtifacts);
+const loaded = jest.mocked(dataService.getArtifact);
+const copied = jest.mocked(dataService.copyArtifact);
 const updated = jest.mocked(dataService.updateArtifact);
 const deleted = jest.mocked(dataService.deleteArtifact);
 const archived = jest.mocked(dataService.archiveArtifact);
@@ -125,8 +131,10 @@ const asked = (): TArtifactListParams | undefined => listed.mock.lastCall?.[0];
 beforeEach(() => {
   jest.clearAllMocks();
   mockCanShare = true;
+  mockMayCreate = false;
   mockAccess = { loaded: true, canUse: true, publicLinks: false };
   listed.mockResolvedValue({ data: [entry('Garden')], nextCursor: null });
+  loaded.mockResolvedValue({ artifact: entry('Garden'), version: null });
 });
 
 it('lists what the person made, and opens it at its own address', async () => {
@@ -272,6 +280,99 @@ it('lets a manager withdraw a public link they may not see, where links are offe
     message: 'The public link of Managed was withdrawn.',
   });
   expect(screen.queryByText(/share\/artifact/)).not.toBeInTheDocument();
+});
+
+describe('copies', () => {
+  const version = {
+    number: 1,
+    files: [],
+    fileCount: 1,
+    totalSize: 9,
+    entry: 'index.html',
+    createdBy: { user: 'me' },
+    createdAt: '2026-12-01T09:00:00.000Z',
+  };
+  beforeEach(() => {
+    mockMayCreate = true;
+    const data = [entry('Plan', { permissions: VIEW }), entry('Managed', { permissions: 0 })];
+    listed.mockResolvedValue({ data, nextCursor: null });
+    copied.mockResolvedValue({ artifact: entry('new', { title: 'Copy of Plan' }), version });
+  });
+
+  it('makes one of the newest version for a person who may only view it, and opens it', async () => {
+    open('/workspace/artifacts?tab=shared');
+    expect(await screen.findByRole('link', { name: 'Managed' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Options for Managed' })).not.toBeInTheDocument();
+    await choose('Plan', 'Make a copy');
+    await waitFor(() => expect(address).toBe('/a/new'));
+    expect(copied.mock.calls).toEqual([
+      ['Plan', { version: 2, title: 'Copy of Plan', key: expect.any(String) }],
+    ]);
+    expect(mockToast).toHaveBeenCalledWith({
+      status: 'success',
+      message: 'Copy of Plan is now in your artifacts.',
+    });
+  });
+
+  it('keeps the title when the longer one would not fit', async () => {
+    const title = 'x'.repeat(195);
+    listed.mockResolvedValue({ data: [entry(title)], nextCursor: null });
+    open();
+    await choose(title, 'Make a copy');
+    await waitFor(() =>
+      expect(copied).toHaveBeenCalledWith(title, expect.objectContaining({ title })),
+    );
+  });
+
+  it('asks for the same copy again only when the server gave no answer', async () => {
+    copied
+      .mockRejectedValueOnce(new AxiosError('offline'))
+      .mockRejectedValueOnce(refusal(403, { error: { code: 'artifact_limit' } }))
+      .mockRejectedValueOnce(refusal(500, { error: { code: 'server_error' } }));
+    open();
+    const messages = [
+      'The copy could not be made. Try again.',
+      'You have as many artifacts as you may have. Delete one to make room.',
+      'The copy could not be made. Try again.',
+    ];
+    for (const [index, message] of messages.entries()) {
+      await choose('Plan', 'Make a copy');
+      await waitFor(() => expect(mockToast).toHaveBeenCalledTimes(index + 1));
+      expect(mockToast).toHaveBeenLastCalledWith({ status: 'error', message });
+      await waitFor(() => expect(screen.queryAllByRole('menuitem')).toHaveLength(0));
+    }
+    expect(address).toBe('/workspace/artifacts');
+    const [offline, full, failed] = copied.mock.calls.map(([, payload]) => payload.key);
+    expect(full).toBe(offline);
+    expect(failed).not.toBe(full);
+  });
+
+  it('is not offered to a role that may not create', async () => {
+    mockMayCreate = false;
+    open();
+    await userEvent.click(await screen.findByRole('button', { name: 'Options for Plan' }));
+    expect(await screen.findByRole('menuitem', { name: 'Copy link' })).toBeInTheDocument();
+    expect(screen.queryByRole('menuitem', { name: 'Make a copy' })).not.toBeInTheDocument();
+  });
+
+  it('says in the details what it was copied from, as long as that can be seen', async () => {
+    const own = entry('Garden');
+    listed.mockResolvedValue({ data: [own], nextCursor: null });
+    loaded.mockResolvedValueOnce({
+      artifact: own,
+      version,
+      source: { artifactId: 'first', title: 'Meadow' },
+    });
+    open();
+    await choose('Garden', 'Edit details');
+    const dialog = await screen.findByRole('dialog');
+    const link = await within(dialog).findByRole('link', { name: 'Copied from Meadow' });
+    expect(link).toHaveAttribute('href', '/a/first');
+    await userEvent.keyboard('{Escape}');
+    await choose('Garden', 'Edit details');
+    await waitFor(() => expect(loaded).toHaveBeenCalledTimes(2));
+    expect(screen.queryByText(/Copied from/)).not.toBeInTheDocument();
+  });
 });
 
 it('does not offer sharing to a role that cannot share', async () => {

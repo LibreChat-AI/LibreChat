@@ -113,7 +113,7 @@ import { synthesizeActivityLabelGapEvents } from '~/agents/activityLabels/wiring
 import { synthesizeReasoningLabelGapEvents } from '~/agents/reasoningLabels';
 import { InMemoryEventTransport } from './implementations/InMemoryEventTransport';
 import { InMemoryJobStore } from './implementations/InMemoryJobStore';
-import { attachAskUserQuestionAnswers, normalizeResumeRunStepIndices } from '~/agents/hitl/resume';
+import { attachResolvedDecisions, normalizeResumeRunStepIndices } from '~/agents/hitl/resume';
 import { ASK_USER_QUESTION_TOOL_NAME } from '~/agents/hitl/askUserQuestionTool';
 import {
   readChunkEmission,
@@ -7555,10 +7555,7 @@ class GenerationJobManagerClass {
         const content = this.jobStore.copyHostContent?.(streamId, runtime.createdAt);
         if (content != null) {
           deltaFrontier = new Map([[this.emitterId, frontier]]);
-          resumeState.aggregatedContent = attachAskUserQuestionAnswers(
-            content,
-            liveJob.resolvedAskUserQuestions ?? [],
-          );
+          resumeState.aggregatedContent = attachResolvedDecisions(content, liveJob);
           resumeState.runSteps = this.withBufferedRunSteps(
             streamId,
             runtime.createdAt,
@@ -7645,10 +7642,7 @@ class GenerationJobManagerClass {
          */
         if (freshRunSteps != null && freshContent?.frontier != null) {
           deltaFrontier = freshContent.frontier;
-          resumeState.aggregatedContent = attachAskUserQuestionAnswers(
-            freshContent.content,
-            liveJob.resolvedAskUserQuestions ?? [],
-          );
+          resumeState.aggregatedContent = attachResolvedDecisions(freshContent.content, liveJob);
           resumeState.runSteps = this.withBufferedRunSteps(
             streamId,
             runtime.createdAt,
@@ -10547,13 +10541,10 @@ class GenerationJobManagerClass {
     ) {
       return null;
     }
-    /** Redis reconstruction has no completion event for ask_user_question.
-     * Apply the answer stamps from the generation-fenced job read so reload,
+    /** Redis reconstruction has no completion event for ask_user_question or an approval.
+     * Apply their stamps from the generation-fenced job read so reload,
      * status, resume, and abort all expose the same authoritative content. */
-    const aggregatedContent = attachAskUserQuestionAnswers(
-      reconstructedContent,
-      verifiedJob.resolvedAskUserQuestions ?? [],
-    );
+    const aggregatedContent = attachResolvedDecisions(reconstructedContent, verifiedJob);
 
     logger.debug(`[GenerationJobManager] getResumeState:`, {
       streamId,

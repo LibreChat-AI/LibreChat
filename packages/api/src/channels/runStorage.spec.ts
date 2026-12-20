@@ -296,14 +296,10 @@ describe('Responses execution binding', () => {
         ).toBeUndefined();
       }),
   );
-  it('requires cancellation, matching tenant and the current sender epoch inside recovery', () =>
+  it('requires matching tenant and the current sender epoch inside recovery', () =>
     scope(async () => {
       const run = await issued(false);
       await savedResponse(run, { sourceKeyId: 'issued' });
-      await expect(storage.recoverResponse(tenantId, fence(run), 103)).rejects.toMatchObject({
-        code: 'invalid_transition',
-      });
-      await storage.requestCancel(run, run.runId);
       await expect(storage.recoverResponse('other-tenant', fence(run), 103)).rejects.toMatchObject({
         code: 'invalid_transition',
       });
@@ -462,11 +458,7 @@ describe('Responses execution binding', () => {
     scope(async () => {
       const run = await prepared();
       await storage.requestCancel(run, run.runId);
-      const cancelled = await storage.finishUnstartedResponseCancellation(
-        tenantId,
-        fence(run),
-        102,
-      );
+      const cancelled = await storage.finishUnstartedResponse(tenantId, fence(run), 102);
       expect(cancelled.state).toBe('delivering');
       expect(cancelled.snapshot).toMatchObject({ status: 'cancelled' });
       expect(cancelled.execution?.apiKeyId).toBeUndefined();
@@ -508,7 +500,7 @@ describe('Responses execution binding', () => {
         );
       }
       if (gone) await mongoose.models.AgentApiKey.deleteOne({ _id: key._id });
-      const finish = storage.finishUnstartedResponseCancellation(tenantId, fence(run), 103);
+      const finish = storage.finishUnstartedResponse(tenantId, fence(run), 103);
       if (!gone || stored) {
         await expect(finish).rejects.toMatchObject({ code: 'invalid_transition' });
         expect((await storage.read(tenantId, 'channel', run.runId))?.execution?.apiKeyId).toBe(
@@ -1116,6 +1108,12 @@ it('retains ambiguous remote writes and never reopens them for an automatic repo
 it('commits all confirmed reply mappings and cursor atomically, then releases FIFO', () =>
   scope(async () => {
     const run = await ready();
+    await mongoose.models.Message.create({
+      messageId: 'response-1',
+      conversationId: run.execution?.conversationId,
+      user: run.principal.userId,
+      text: 'first second',
+    });
     await storage.admit(enrollment('Ev2'), 104);
     await expect(storage.beginDelivery(tenantId, fence(run), 'part-2', 104)).rejects.toMatchObject({
       code: 'delivery_incomplete',

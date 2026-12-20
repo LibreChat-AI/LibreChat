@@ -30,7 +30,8 @@ export const createArtifactSchema = z
     kind: z.enum(['html', 'document', 'diagram']),
     description: z.string().max(2_000).optional(),
     entry: path.optional(),
-    files,
+    files: files.optional(),
+    copy_of: z.object({ artifact_id: id, version: number }).strict().optional(),
   })
   .strict();
 
@@ -86,6 +87,8 @@ export const CREATE_ARTIFACT_DESCRIPTION: string = `Create an artifact: a titled
 kind: "html" for a page (entry index.html), "document" for Markdown, "diagram" for one Mermaid (.mmd) or SVG file. React is not supported; write plain HTML, CSS and JavaScript.
 
 Pages run in a sandbox with no network access. Scripts, styles, fonts, images and data from other sites will not load: put them inline or include them as files and use relative paths. Call artifact_guide for theme colors and layout advice.
+
+To continue from an artifact that the person can view but not change, or to keep the original as it is, pass copy_of with its id and version in place of files. The copy belongs to the person, and you can update it. Its kind, description and entry are those of the source, whatever you pass.
 
 JavaScript, JSON and SVG are checked first. If one does not parse, nothing is saved and the error gives file, line and column. The check does not run the page: do not claim that it works.`;
 

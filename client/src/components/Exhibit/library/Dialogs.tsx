@@ -4,7 +4,7 @@ import type { RefObject } from 'react';
 import type { Dialog } from './Menu';
 import { useRefreshSharedArtifact } from '~/data-provider/Exhibits';
 import { GenericGrantAccessDialog } from '~/components/Sharing';
-import PublicLink from '../public/Section';
+import Sharing from '../Sharing';
 import Details from './Details';
 import Remove from './Remove';
 import Unlink from './Unlink';
@@ -43,9 +43,7 @@ export default function Dialogs({
       resourceType={ResourceType.ARTIFACT}
       onOpenChange={(open) => !open && onClose()}
       onGrantAccess={refresh}
-      extra={
-        <PublicLink artifactId={artifact.artifactId} shown={shown ?? artifact.currentVersion} />
-      }
+      extra={<Sharing artifactId={artifact.artifactId} shown={shown ?? artifact.currentVersion} />}
     />
   );
 }

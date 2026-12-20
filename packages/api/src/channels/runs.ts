@@ -8,6 +8,7 @@ import {
   responseReviewDecisionSchema,
   BACKGROUND_SIGN_IN_PATH,
   CHANNEL_SIGN_IN_REQUIRED,
+  CHANNEL_RUN_REFUSALS,
   CHANNEL_INBOUND_MAX_FILES,
   CHANNEL_INBOUND_MAX_FILE_BYTES,
   CHANNEL_DELIVERY_PARTS_HARD_MAX,
@@ -177,6 +178,7 @@ const prepareResponseBody = z
   .object({
     fence: fenceSchema,
     threadContext: z.string().min(1).max(CHANNEL_THREAD_CONTEXT_MAX_CHARS).optional(),
+    refused: z.enum(CHANNEL_RUN_REFUSALS).optional(),
   })
   .strict();
 /** Fixed wire safety bound, not a provider's rendering limit. Content remains opaque to Agents. */
@@ -537,6 +539,7 @@ export async function hasChannelRunAuthority(
 
 export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelRunHandlers {
   const now = deps.now ?? Date.now;
+  const signInPage = `${(deps.publicBaseUrl ?? 'http://localhost:3080').replace(/\/+$/, '')}${BACKGROUND_SIGN_IN_PATH}`;
   /** Where the linked user signs in when a run may not act for them yet. Throws on an outage. */
   const missingSignIn = async (
     channel: AgentChannelRecord,
@@ -548,8 +551,7 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
       return null;
     } catch (error) {
       if (!(error instanceof BackgroundSignInRequiredError)) throw error;
-      const base = (deps.publicBaseUrl ?? 'http://localhost:3080').replace(/\/+$/, '');
-      return `${base}${BACKGROUND_SIGN_IN_PATH}`;
+      return signInPage;
     }
   };
   const getLeaseMs = deps.getLeaseMs ?? (async () => deps.leaseMs ?? 60_000);
@@ -1286,8 +1288,20 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         } satisfies ChannelResponsePreparation);
         return;
       }
-      let unstarted = run.cancellationRequested && !run.execution.apiKeyId;
-      if (run.cancellationRequested && run.execution.apiKeyId && !run.execution.responseId) {
+      // Already closed without a Response, but its reply was not planned yet.
+      if (
+        !run.cancellationRequested &&
+        !run.execution.responseId &&
+        run.state === 'delivering' &&
+        run.snapshot?.failureCode
+      ) {
+        res.json({ settled: await presentRun(channel, run) } satisfies ChannelResponsePreparation);
+        return;
+      }
+      const { refused } = parsed.data;
+      const ending = run.cancellationRequested || refused != null;
+      let unstarted = ending && !run.execution.apiKeyId;
+      if (ending && run.execution.apiKeyId && !run.execution.responseId) {
         const recovered = await deps.storage.recoverResponse(
           channel.tenantId ?? '_',
           binding.fence,
@@ -1300,13 +1314,17 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         }
       }
       if (unstarted) {
-        const settled = await deps.storage.finishUnstartedResponseCancellation(
+        const settled = await deps.storage.finishUnstartedResponse(
           channel.tenantId ?? '_',
           binding.fence,
           now(),
+          refused,
         );
         res.json({
           settled: await presentRun(channel, settled),
+          ...(settled.snapshot?.failureCode === 'background_sign_in_required' && {
+            signInUrl: signInPage,
+          }),
         } satisfies ChannelResponsePreparation);
         return;
       }
@@ -1319,7 +1337,7 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
           res.status(409).json({ error: 'run_not_cancellable' });
           return;
         }
-        const settled = await deps.storage.finishUnstartedResponseCancellation(
+        const settled = await deps.storage.finishUnstartedResponse(
           channel.tenantId ?? '_',
           binding.fence,
           now(),

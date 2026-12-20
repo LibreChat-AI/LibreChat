@@ -1,4 +1,9 @@
-import { CHANNEL_RUN_MAX_JSON_BYTES, CHANNEL_SIGN_IN_REQUIRED } from 'librechat-data-provider';
+import {
+  CHANNEL_RUN_REFUSALS,
+  CHANNEL_SIGN_IN_REQUIRED,
+  CHANNEL_RUN_MAX_JSON_BYTES,
+} from 'librechat-data-provider';
+import type { ChannelRunRefusal } from 'librechat-data-provider';
 
 export class ServiceError extends Error {
   constructor(
@@ -43,8 +48,21 @@ export async function boundedBody(response: Response, limit: number): Promise<Bu
   }
 }
 
+/**
+ * Why LibreChat will not start this run, however often it is asked; nothing when a later try may
+ * succeed. Outages, conflicts and limits pass, and the next claim settles a run that lost its key.
+ */
+export function lastingRefusal(error: unknown): ChannelRunRefusal | undefined {
+  if (!(error instanceof ServiceError) || error.status >= 500) return;
+  const known = CHANNEL_RUN_REFUSALS.find((code) => code === error.code);
+  if (known) return known;
+  if (error.code !== keyChanged && [400, 402, 403].includes(error.status)) return 'start_refused';
+}
+
+const keyChanged = 'api_key_authority_changed';
 /** Refusals a caller may act on; any other code stays hidden. */
 const namedLimits = new Set(['token_balance', 'concurrent_runs_exceeded', 'rate_limit_exceeded']);
+const namedRefusals = new Set<string>([keyChanged, ...CHANNEL_RUN_REFUSALS]);
 
 export class ServiceClient {
   private readonly base: string;
@@ -115,7 +133,8 @@ export class ServiceClient {
         if (
           (response.status === 403 && name === 'channel_link_required') ||
           (response.status === 409 && name === 'trace_unavailable') ||
-          (response.status === 429 && namedLimits.has(name))
+          (response.status === 429 && namedLimits.has(name)) ||
+          (response.status < 500 && namedRefusals.has(name))
         )
           code = name;
         if (
