@@ -3,6 +3,13 @@ import { AIMessage } from '@langchain/core/messages';
 import { tool } from '@librechat/agents/langchain/tools';
 import { ToolNode, HookRegistry, executeHooks } from '@librechat/agents';
 import {
+  START,
+  StateGraph,
+  MemorySaver,
+  isInterrupted,
+  MessagesAnnotation,
+} from '@langchain/langgraph';
+import {
   registerToolApprovalHook,
   clearToolApprovalHooks,
   DEFAULT_HOOK_TIMEOUT_MS,
@@ -373,6 +380,41 @@ describe('buildHITLRunWiring host-hook failures', () => {
       expect(JSON.stringify(result)).toContain('blocked by policy');
     },
   );
+
+  test('asks before an allowed tool when the SDK cannot evaluate its hooks', async () => {
+    const execute = jest.fn(async () => 'written');
+    const wiring = buildHITLRunWiring({ enabled: true, allow: ['write_file'] })!;
+    /** Node's timers refuse a fractional delay, so the SDK's hook runner itself rejects. */
+    wiring.hooks.register('PreToolUse', { timeout: 150.5, hooks: [async () => ({})] });
+    const node = new ToolNode({
+      tools: [
+        tool(execute, {
+          name: 'write_file',
+          description: 'Writes files',
+          schema: { type: 'object', properties: {} },
+        }),
+      ],
+      hookRegistry: wiring.hooks,
+      humanInTheLoop: wiring.humanInTheLoop,
+    });
+    const call = { id: 'call-1', name: 'write_file', args: {} };
+    const graph = new StateGraph(MessagesAnnotation)
+      .addNode('agent', () => ({
+        messages: [new AIMessage({ content: '', tool_calls: [call] })],
+      }))
+      .addNode('tools', node)
+      .addEdge(START, 'agent')
+      .addEdge('agent', 'tools')
+      .compile({ checkpointer: new MemorySaver() });
+
+    const result = await graph.invoke(
+      { messages: [] },
+      { configurable: { thread_id: 'hooks-cannot-be-evaluated' } },
+    );
+
+    expect(isInterrupted(result)).toBe(true);
+    expect(execute).not.toHaveBeenCalled();
+  });
 
   test('a factory that throws asks for the tools it guards and ignores non-matching tools', async () => {
     registerToolApprovalHook(
