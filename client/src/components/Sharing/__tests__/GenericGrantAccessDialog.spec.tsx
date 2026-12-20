@@ -272,6 +272,51 @@ describe('GenericGrantAccessDialog - permissions load failure', () => {
     expect(screen.queryByTestId('unified-people-search')).not.toBeInTheDocument();
   });
 
+  describe('a project whose owner may no longer share', () => {
+    const owner = { type: 'user', id: 'me', name: 'Me', accessRoleId: 'owner' };
+    const dustin = { type: 'user', id: 'u-2', name: 'Dustin Healy', accessRoleId: 'viewer' };
+    const open = (shares: object[], isPublic = false, resourceType = ResourceType.PROJECT) => {
+      mockUseAuthContext.mockReturnValue({ user: { id: 'me', role: 'USER' } });
+      mockUseShareScopes.mockReturnValue({
+        ...allScopes(),
+        types: [],
+        everyone: false,
+        canGrant: () => false,
+      });
+      mockUseResourcePermissionState.mockReturnValue(
+        baseState({
+          permissionsData: { principals: shares, public: isPublic },
+          currentShares: shares,
+          currentIsPublic: isPublic,
+          isPublic,
+        }),
+      );
+      render(<GenericGrantAccessDialog resourceDbId="p-1" resourceType={resourceType} />);
+      const trigger = screen.queryByRole('button', { name: 'com_ui_share_var' });
+      if (trigger) {
+        fireEvent.click(trigger);
+      }
+      return trigger != null;
+    };
+
+    it('still lists the members to remove, without a way to add any', () => {
+      expect(open([owner, dustin])).toBe(true);
+      expect(screen.getByText('Dustin Healy')).toBeInTheDocument();
+      expect(screen.queryByTestId('unified-people-search')).not.toBeInTheDocument();
+      expect(screen.queryByTestId('public-toggle')).not.toBeInTheDocument();
+    });
+
+    it('still offers to turn off access for everyone', () => {
+      expect(open([owner], true)).toBe(true);
+      expect(screen.getByTestId('public-toggle')).toBeInTheDocument();
+    });
+
+    it('stays away without members, and for other resources', () => {
+      expect(open([owner])).toBe(false);
+      expect(open([owner, dustin], true, ResourceType.SKILL)).toBe(false);
+    });
+  });
+
   it('discards the draft through the shared close path', () => {
     const setIsPublic = jest.fn();
     const setPublicRole = jest.fn();

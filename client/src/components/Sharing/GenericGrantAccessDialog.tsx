@@ -98,9 +98,6 @@ export default function GenericGrantAccessDialog({
   const typeFilter = canEditAgentInsights ? null : scopes.filter;
   const canSearch = canEditAgentInsights || scopes.types.length > 0;
 
-  /** Nothing grantable at all keeps the dialog closed, as before: it would have nothing to do. */
-  const canUseShareDialog = canSearch || canSharePublic;
-
   const {
     config,
     permissionsData,
@@ -117,6 +114,14 @@ export default function GenericGrantAccessDialog({
     publicRole,
     setPublicRole,
   } = useResourcePermissionState(resourceType, resourceDbId, isModalOpen);
+
+  /** An owner can take a project back from everybody even when their role may not share it now. */
+  const hasRevocable =
+    resourceType === ResourceType.PROJECT &&
+    (currentIsPublic ||
+      currentShares.some((share) => share.accessRoleId !== config?.defaultOwnerRoleId));
+  /** Nothing to grant or to take back keeps the dialog closed: it would have nothing to do. */
+  const canUseShareDialog = canSearch || canSharePublic || hasRevocable;
 
   /** State for unified list of all shares (existing + newly added) */
   const [allShares, setAllShares] = useState<TPrincipal[]>([]);
@@ -476,7 +481,7 @@ export default function GenericGrantAccessDialog({
                 )}
               </>
             ))}
-          {canSharePublic && (
+          {(canSharePublic || (hasRevocable && currentIsPublic)) && (
             <PublicSharingToggle
               isPublic={isPublic}
               publicRole={publicRole}
