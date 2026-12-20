@@ -10,7 +10,7 @@ const mockUseNavScrolling = jest.fn((_options?: object) => ({
 }));
 const mockUseSkillsInfiniteQuery = jest.fn((_params?: object) => ({
   data: {
-    pages: [{ skills: [], has_more: true, after: 'cursor-2' }],
+    pages: [{ skills: [{ _id: 'writing' }], has_more: true, after: 'cursor-2' }],
   },
   isFetchingNextPage: false,
   fetchNextPage: mockFetchNextPage,
@@ -49,7 +49,7 @@ jest.mock('~/components/ui', () => {
   const { default: ListLoading } = jest.requireActual<typeof import('~/components/ui/ListLoading')>(
     '~/components/ui/ListLoading',
   );
-  return { PanelContent, Collapse, ListLoading };
+  return { PanelContent, Collapse, ListLoading, VirtualGrid: PanelContent };
 });
 
 jest.mock('../FilterSkills', () => ({

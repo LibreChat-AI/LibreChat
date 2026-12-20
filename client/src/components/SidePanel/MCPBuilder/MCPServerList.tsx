@@ -3,16 +3,15 @@ import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import type { MCPServerStatusIconProps } from '~/components/MCP/MCPServerStatusIcon';
 import type { MCPServerDefinition } from '~/hooks';
 import { useWorkspace } from '~/components/Workspace/presentation';
-import { NoMatches, VirtualGrid } from '~/components/ui';
 import { TileGrid } from '~/components/Workspace/Tile';
 import { useLocalize, useHasAccess } from '~/hooks';
+import { VirtualGrid } from '~/components/ui';
 import MCPServerCard from './MCPServerCard';
 
 interface MCPServerListProps {
   servers: MCPServerDefinition[];
   getServerStatusIconProps: (serverName: string) => MCPServerStatusIconProps;
   isFiltered?: boolean;
-  onClearFilter?: () => void;
   /** Opens a server's own page; given only in the full-page workspace. */
   onOpen?: (serverName: string) => void;
 }
@@ -24,7 +23,6 @@ export default function MCPServerList({
   servers,
   getServerStatusIconProps,
   isFiltered = false,
-  onClearFilter,
   onOpen,
 }: MCPServerListProps) {
   const localize = useLocalize();
@@ -37,10 +35,10 @@ export default function MCPServerList({
   if (servers.length === 0) {
     if (isFiltered) {
       return (
-        <NoMatches
+        <EmptyState
           icon={SectionIcons.mcp}
-          message={localize('com_ui_no_mcp_servers_match')}
-          onClear={onClearFilter}
+          title={localize('com_ui_no_results_found')}
+          description={localize('com_ui_no_mcp_servers_match')}
         />
       );
     }

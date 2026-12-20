@@ -396,11 +396,7 @@ export default function Detail() {
       <div className="mx-auto flex min-h-full w-full max-w-3xl flex-col px-4 py-4 md:px-6">
         <Back />
         <div className="flex flex-1 items-center justify-center">
-          <EmptyState
-            icon={SearchX}
-            title={localize('com_marketplace_error_not_found')}
-            className="min-h-64"
-          />
+          <EmptyState icon={SearchX} title={localize('com_marketplace_error_not_found')} />
         </div>
       </div>
     );

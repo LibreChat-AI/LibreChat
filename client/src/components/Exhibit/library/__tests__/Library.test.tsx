@@ -178,8 +178,8 @@ it('searches once after typing, keeps the search in the address and can clear it
   expect(asked()).toEqual({ scope: 'mine', archived: false, query: 'rose' });
   expect(address).toBe('/workspace/artifacts?q=rose');
   listed.mockResolvedValue({ data: [entry('Garden')], nextCursor: null });
-  const [clear] = screen.getAllByRole('button', { name: 'Clear search' }).slice(-1);
-  await userEvent.click(clear);
+  const clear = screen.getByRole('textbox', { name: 'Search artifacts' });
+  await userEvent.clear(clear);
   expect(await screen.findByRole('link', { name: 'Garden' })).toBeInTheDocument();
   expect(address).toBe('/workspace/artifacts');
   expect(screen.getByRole('textbox', { name: 'Search artifacts' })).toHaveValue('');
