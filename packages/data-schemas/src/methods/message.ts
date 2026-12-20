@@ -34,6 +34,11 @@ import type { FixedScheduleWrites } from './fixedSchedule';
 import type { GenerationTarget } from './generationFence';
 import type { FileReferences } from './fileReferences';
 import {
+  splitProviderItems,
+  deleteProviderItemsFields,
+  mergeProviderItemsWithinBudget,
+} from '~/utils/providerItems';
+import {
   getGenerationWrites,
   clearGenerationFences,
   createGenerationFenceStorage,
@@ -450,6 +455,8 @@ async function findOneAndMergeMessageProvenance(
     timestamps?: boolean;
     materializing?: boolean;
     privateMessagePaths?: string;
+    incomingProviderItems?: Record<string, unknown>;
+    unsetProviderItems?: boolean;
     onWrite?: (inserted: boolean, id: unknown) => void;
     claimWrite?: () => Promise<void>;
   },
@@ -459,6 +466,7 @@ async function findOneAndMergeMessageProvenance(
     safeUpdate,
     'isUserSubmitted',
   );
+  const hasIncomingProviderItems = options.incomingProviderItems != null;
 
   /** A small optimistic loop keeps the merge atomic while using only classic update operators. */
   for (let attempt = 0; attempt < MAX_PROVENANCE_CAS_ATTEMPTS; attempt += 1) {
@@ -471,6 +479,7 @@ async function findOneAndMergeMessageProvenance(
               isUserSubmitted: 1,
               userSubmittedPaths: 1,
               userSubmittedMessageFieldPaths: 1,
+              ...(hasIncomingProviderItems && { providerItems: 1, __v: 1 }),
               _id: 0,
             },
       )
@@ -479,6 +488,7 @@ async function findOneAndMergeMessageProvenance(
             _id?: Types.ObjectId;
             attachments?: unknown[];
             content?: unknown[];
+            providerItems?: Record<string, unknown>;
             __v?: number;
           })
         | null
@@ -495,9 +505,16 @@ async function findOneAndMergeMessageProvenance(
       typeof safeUpdate.isUserSubmitted === 'boolean' ? safeUpdate.isUserSubmitted : undefined,
       preservesStoredIsUserSubmitted,
     );
+    const mergedProviderItems = hasIncomingProviderItems
+      ? mergeProviderItemsWithinBudget(current?.providerItems, options.incomingProviderItems!)
+      : undefined;
+    const unsetProviderItems =
+      options.unsetProviderItems === true ||
+      (hasIncomingProviderItems && mergedProviderItems == null);
     const filter = {
       ...identity,
       ...(current == null ? getMissingProvenanceFilter() : getProvenanceSnapshotFilter(current)),
+      ...(hasIncomingProviderItems && current != null && { __v: current.__v ?? null }),
       ...(options.prepareAppUpdate &&
         (current != null
           ? {
@@ -506,9 +523,14 @@ async function findOneAndMergeMessageProvenance(
             }
           : { _id: new Message.base.Types.ObjectId() })),
     };
+    const nextUpdate = {
+      ...safeUpdate,
+      ...provenance,
+      ...(mergedProviderItems != null && { providerItems: mergedProviderItems }),
+    };
     const admittedUpdate = options.prepareAppUpdate
-      ? await options.prepareAppUpdate(current, { ...safeUpdate, ...provenance })
-      : { ...safeUpdate, ...provenance };
+      ? await options.prepareAppUpdate(current, nextUpdate)
+      : nextUpdate;
 
     try {
       if (options.claimWrite) await options.claimWrite();
@@ -524,10 +546,14 @@ async function findOneAndMergeMessageProvenance(
                 ...(options.createdAtOnInsert != null && { createdAt: options.createdAtOnInsert }),
               },
             }),
-          ...((options.unsetContextMeta || options.unsetPrivateText || options.unsetExpiry) && {
+          ...((options.unsetContextMeta ||
+            options.unsetPrivateText ||
+            options.unsetExpiry ||
+            unsetProviderItems) && {
             $unset: {
               ...(options.unsetExpiry && { expiredAt: 1 }),
               ...(options.unsetContextMeta && { contextMeta: 1 }),
+              ...(unsetProviderItems && { providerItems: 1 }),
               ...(options.unsetPrivateText && {
                 privateText: 1,
                 privacyRevision: 1,
@@ -1342,6 +1368,8 @@ export function createMessageMethods(
       createdAtOnInsert?: Date;
       unsetPrivateText?: boolean;
       unsetExpiry?: boolean;
+      incomingProviderItems?: Record<string, unknown>;
+      unsetProviderItems?: boolean;
       timestamps?: boolean;
       materializing?: boolean;
       onWrite?: (inserted: boolean, id: unknown) => void;
@@ -1362,6 +1390,8 @@ export function createMessageMethods(
     if (
       !hasBoundAppSnapshots(update.attachments) &&
       !hasBoundAppSnapshots(existingApps?.attachments) &&
+      options.incomingProviderItems == null &&
+      options.unsetProviderItems !== true &&
       paths.length === 0 &&
       fields.length === 0
     ) {
@@ -1517,6 +1547,8 @@ export function createMessageMethods(
         user: userId,
         messageId: params.newMessageId || params.messageId,
       };
+      /** Written only from the provider items `saveMessage` splits off a response's content. */
+      deleteProviderItemsFields(update);
       delete update.artifactRevisions;
       delete update.checkpointReservation;
       delete update.playgroundEdge;
@@ -1548,6 +1580,19 @@ export function createMessageMethods(
       }
       delete update.isTemporary;
       delete update.expiredAt;
+      let incomingProviderItems: Record<string, unknown> | undefined;
+      let unsetProviderItems = false;
+      const split = splitProviderItems(update.content);
+      if (split != null) {
+        update.content = split.content;
+        if (params.isCreatedByUser !== true && params.isUserSubmitted !== true) {
+          if (split.providerItems != null) {
+            incomingProviderItems = split.providerItems;
+          } else if (split.overflowed === true) {
+            unsetProviderItems = true;
+          }
+        }
+      }
       let retentionOnInsert: { expiredAt: Date; isTemporary: false } | undefined;
 
       const forcedTemporary = isForcedTemporaryRetention(interfaceConfig?.retentionMode);
@@ -1741,6 +1786,7 @@ export function createMessageMethods(
           {
             $setOnInsert: {
               ...update,
+              ...(incomingProviderItems != null && { providerItems: incomingProviderItems }),
               ...(snapshot && stampModelOutputOnInsert && { isUserSubmitted: false }),
               ...(userSubmittedPaths.length > 0 && { userSubmittedPaths }),
               ...(userSubmittedMessageFieldPaths.length > 0 && { userSubmittedMessageFieldPaths }),
@@ -1799,6 +1845,8 @@ export function createMessageMethods(
             retentionOnInsert: target || reservation ? undefined : retentionOnInsert,
             // Fresh placeholders receive createdAt in $set above.
             createdAtOnInsert: target || fresh ? undefined : createdAtOnInsert,
+            incomingProviderItems,
+            unsetProviderItems,
             unsetPrivateText:
               metadata?.privateText == null && Object.prototype.hasOwnProperty.call(update, 'text'),
           },
@@ -1981,6 +2029,11 @@ export function createMessageMethods(
         }
         const normalizedMessage = sanitizeMessageUpdate(message);
         delete normalizedMessage.playgroundOrigin;
+        deleteProviderItemsFields(normalizedMessage);
+        const splitBulkContent = splitProviderItems(normalizedMessage.content);
+        if (splitBulkContent != null) {
+          normalizedMessage.content = splitBulkContent.content;
+        }
         delete normalizedMessage.snapshotOwner;
         delete normalizedMessage.responseFileReplay;
         stripChatReceipt(normalizedMessage);
@@ -3190,6 +3243,11 @@ export function createMessageMethods(
     const claim = fixedScheduleClaim(deps);
     try {
       const { messageId, ...update } = message;
+      deleteProviderItemsFields(update);
+      const splitUpdateContent = splitProviderItems(update.content);
+      if (splitUpdateContent != null) {
+        update.content = splitUpdateContent.content;
+      }
       stripChatReceipt(update);
       delete update.checkpointReservation;
       delete update.playgroundEdge;

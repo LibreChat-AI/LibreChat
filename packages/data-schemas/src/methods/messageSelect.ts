@@ -15,6 +15,7 @@ export const CLIENT_MESSAGE_SELECT: string = [
   '-privateText',
   '-responseFileReplay',
   '-privateTextTokens',
+  '-providerItems',
   '-contextMeta',
   '-langfuseCentralTraceExportEnabled',
   '-langfuseSampled',

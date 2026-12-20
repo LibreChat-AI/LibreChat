@@ -7,9 +7,10 @@ import { getSafeErrorMetadata } from '../utils/errors';
 /**
  * Fields the history read selects beyond the default projection. `trigger` is read so a model
  * is given, on every turn, what the event that started a subscription's turn was about
- * (`appendEvent`); nothing else of it reaches a model.
+ * (`appendEvent`); nothing else of it reaches a model. `providerItems` are the provider output
+ * items of the stored tool rounds, replayed to the model as it sent them.
  */
-const HISTORY_SELECT = '+privateTextTokens +trigger';
+const HISTORY_SELECT = '+privateTextTokens +trigger +providerItems';
 
 /**
  * Share of a conversation's rows a branch-only read must skip to be worth issuing. The narrowed
@@ -110,6 +111,7 @@ export function indexHistoryRows<T extends StoredRow>(
 export function orderHistory({
   messages,
   parentMessageId,
+  prepareRow,
   mapMethod,
   mapCondition,
   checkpointFor,
@@ -118,6 +120,7 @@ export function orderHistory({
 }: {
   messages?: readonly TMessage[] | null;
   parentMessageId?: string | null;
+  prepareRow?: ((row: TMessage) => TMessage) | null;
   mapMethod?: ((row: TMessage) => TMessage) | null;
   mapCondition?: ((row: TMessage) => boolean) | null;
   checkpointFor?: (row: TMessage) => TMessage | null;
@@ -134,8 +137,9 @@ export function orderHistory({
     if (!row) break;
     visited.add(id);
     if (!omit?.(row)) {
-      const checkpoint = checkpointFor?.(row);
-      const resolved = checkpoint ?? row;
+      const prepared = prepareRow != null ? prepareRow(row) : row;
+      const checkpoint = checkpointFor?.(prepared);
+      const resolved = checkpoint ?? prepared;
       ordered.push(
         mapMethod != null && (mapCondition?.(resolved) ?? true) ? mapMethod(resolved) : resolved,
       );
