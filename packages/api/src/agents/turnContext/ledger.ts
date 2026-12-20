@@ -25,6 +25,8 @@ export interface TurnPlan {
   memoryTexts: string[];
   /** Retrieved file context the request carries, for content inspection; grows as `lines` renders. */
   ragTexts: string[];
+  /** True once `lines` has rendered a memory update on any message in the segment. */
+  hasMemoryUpdates: boolean;
   /**
    * The update lines of a visible user message. Call once per user message from
    * `segment.visibleFrom`, in order: each line depends on what the earlier ones announced.
@@ -32,6 +34,8 @@ export interface TurnPlan {
   lines: (message: TurnContextMessage, i: number) => string[] | undefined;
   /** Context retrieved for the message sent this turn (RAG); set before rendering it. */
   setRetrievedContext: (rag: string | undefined) => void;
+  /** First message index expected to survive SDK window pruning; updates before it are not assumed known. */
+  setRetainedFrom: (index: number) => void;
   /** Entries the message sent this turn announced, once rendered; undefined when none is sent. */
   currentEntries?: ContextEntry[];
 }
@@ -79,10 +83,28 @@ function previousAnchor(
 
 interface Fold {
   known: Map<string, string>;
+  retainedKnown: Map<string, string>;
   withheld: ReadonlySet<string>;
   snapshot: SendSnapshot;
   memoryTexts: string[];
   ragTexts: string[];
+  hasMemoryUpdates: boolean;
+}
+
+function applyToKnown(
+  map: Map<string, string>,
+  source: ContextSource,
+  key: string,
+  value: string | null,
+): { previous: string | null; state: string | null } {
+  const previous = map.get(key) ?? null;
+  const state = value != null && source.apply != null ? source.apply(previous, value) : value;
+  if (state == null) {
+    map.delete(key);
+  } else {
+    map.set(key, state);
+  }
+  return { previous, state };
 }
 
 function renderEntry(
@@ -90,6 +112,8 @@ function renderEntry(
   source: ContextSource,
   { key, value }: ContextEntry,
   inSegment: boolean,
+  retained: boolean,
+  isCurrent: boolean,
 ): string | undefined {
   if (source.kind === 'message') {
     if (value == null) {
@@ -104,15 +128,19 @@ function renderEntry(
   if (!inSegment) {
     return undefined;
   }
-  const previous = fold.known.get(key) ?? null;
-  const state = value != null && source.apply != null ? source.apply(previous, value) : value;
+  let previous: string | null;
+  let state: string | null;
+  if (isCurrent) {
+    ({ previous, state } = applyToKnown(fold.retainedKnown, source, key, value));
+    applyToKnown(fold.known, source, key, value);
+  } else {
+    ({ previous, state } = applyToKnown(fold.known, source, key, value));
+    if (retained) {
+      applyToKnown(fold.retainedKnown, source, key, value);
+    }
+  }
   if (state === previous) {
     return undefined;
-  }
-  if (state == null) {
-    fold.known.delete(key);
-  } else {
-    fold.known.set(key, state);
   }
   if (fold.withheld.has(key)) {
     return undefined;
@@ -120,6 +148,7 @@ function renderEntry(
   const line = source.renderUpdate(key, value, previous, fold.snapshot.agent);
   if (key === ContextPartKeys.memory && value != null) {
     fold.memoryTexts.push(line);
+    fold.hasMemoryUpdates = true;
   }
   return line;
 }
@@ -146,12 +175,15 @@ export function planTurnContext({
   conversationAnchor,
   snapshot,
   currentIndex,
+  retainedFrom,
 }: {
   messages: readonly TurnContextMessage[];
   segment?: SummarySegment;
   conversationAnchor?: readonly ContextEntry[] | null;
   snapshot: SendSnapshot;
   currentIndex?: number;
+  /** First message index expected to survive SDK pruning into the model's context window. */
+  retainedFrom?: number;
 }): TurnPlan & RenderedAnchor {
   const { carrier } = segment;
   const stored = carrier >= 0 ? messages[carrier].contextAnchor : conversationAnchor;
@@ -177,14 +209,18 @@ export function planTurnContext({
       known.set(key, value);
     }
   }
+  const retainedKnown = new Map<string, string>(known);
+  let windowStart = Math.max(segment.visibleFrom, retainedFrom ?? segment.visibleFrom);
   const withheld = getWithheldKeys(live, known.keys());
   const rendered = renderAnchor(anchor, withheld, snapshot.agent);
   const fold: Fold = {
     known,
+    retainedKnown,
     withheld,
     snapshot,
     memoryTexts: rendered.memoryTexts,
     ragTexts: [],
+    hasMemoryUpdates: false,
   };
 
   const plan: TurnPlan & RenderedAnchor = {
@@ -195,6 +231,7 @@ export function planTurnContext({
     segment,
     withheld,
     ragTexts: fold.ragTexts,
+    hasMemoryUpdates: false,
     setRetrievedContext: (rag) => {
       const text = rag?.trim();
       if (text) {
@@ -203,10 +240,14 @@ export function planTurnContext({
         live.delete(ContextPartKeys.rag);
       }
     },
+    setRetainedFrom: (index) => {
+      windowStart = Math.max(segment.visibleFrom, index);
+    },
     lines: (message, i) => {
+      const isCurrent = i === currentIndex;
       let entries: ContextEntry[];
-      if (i === currentIndex) {
-        entries = diffLive(known, live, withheld);
+      if (isCurrent) {
+        entries = diffLive(retainedKnown, live, withheld);
         plan.currentEntries = entries;
       } else {
         entries = readEntries(message.contextUpdates).sort((a, b) =>
@@ -220,11 +261,14 @@ export function planTurnContext({
           findContextSource(entry.key) as ContextSource,
           entry,
           i > carrier,
+          i >= windowStart,
+          isCurrent,
         );
         if (line) {
           lines.push(line);
         }
       }
+      plan.hasMemoryUpdates = fold.hasMemoryUpdates;
       return lines.length > 0 ? lines : undefined;
     },
   };

@@ -9,4 +9,8 @@ export {
   applyTurnContextToAgents,
   storePendingContextAnchor,
 } from './prepare';
-export { applyResumedTurnContext, prepareResumedTurnContext } from './resume';
+export {
+  ResumeMemoryAccessError,
+  applyResumedTurnContext,
+  prepareResumedTurnContext,
+} from './resume';

@@ -174,6 +174,7 @@ export function createHistoryPrompt({
         return 0;
       }
       activeLedger?.setRetrievedContext?.(rag);
+      activeLedger?.setTokenCounts?.(counts);
       let total = 0;
       for (const i of deferredIndices) {
         const message = prompt[i];

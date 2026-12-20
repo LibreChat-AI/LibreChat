@@ -28,6 +28,28 @@ export interface ResumeDb extends Pick<TurnContextDb, 'getConvoContextAnchor'> {
   ) => Promise<Pick<TurnContextMessage, 'contextAnchor'>[] | null | undefined>;
 }
 
+/** Thrown when resuming a paused turn whose checkpointed history contains memory updates after memory access was revoked. */
+export class ResumeMemoryAccessError extends Error {
+  readonly code = 'RESUME_MEMORY_ACCESS_REVOKED';
+
+  constructor() {
+    super('Memory access was revoked while this run was paused and cannot be resumed safely.');
+    this.name = 'ResumeMemoryAccessError';
+  }
+}
+
+async function checkResumeMemoryAccess(canUseMemories: () => Promise<boolean>): Promise<boolean> {
+  try {
+    return await canUseMemories();
+  } catch (error) {
+    logger.warn(
+      '[turnContext] Failed to verify memory authorization on resume; withholding memory',
+      getSafeErrorMetadata(error),
+    );
+    return false;
+  }
+}
+
 /** The pinned context of a paused turn, read back for its resumed run. */
 export interface ResumedTurnContext {
   agent: TurnContextAgent;
@@ -84,6 +106,13 @@ async function readPinnedContext({
   userId: string;
   canUseMemories?: () => Promise<boolean>;
 }): Promise<ResumedTurnContext | undefined> {
+  let memoryAllowed: boolean | undefined;
+  if (canUseMemories != null && pin.hasMemoryUpdates === true) {
+    memoryAllowed = await checkResumeMemoryAccess(canUseMemories);
+    if (!memoryAllowed) {
+      throw new ResumeMemoryAccessError();
+    }
+  }
   try {
     let anchor: readonly ContextEntry[] | null | undefined = pin.anchor;
     if (anchor == null && pin.messageId == null) {
@@ -106,16 +135,8 @@ async function readPinnedContext({
       !withheld.has(ContextPartKeys.memory) &&
       entries.some(({ key, value }) => key === ContextPartKeys.memory && value != null)
     ) {
-      let allowed = false;
-      try {
-        allowed = await canUseMemories();
-      } catch (error) {
-        logger.warn(
-          '[turnContext] Failed to verify memory authorization on resume; withholding memory',
-          getSafeErrorMetadata(error),
-        );
-      }
-      if (!allowed) {
+      memoryAllowed ??= await checkResumeMemoryAccess(canUseMemories);
+      if (!memoryAllowed) {
         withheld.add(ContextPartKeys.memory);
       }
     }

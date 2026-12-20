@@ -2480,6 +2480,7 @@ class AgentClient extends BaseClient {
         conversationId: this.conversationId,
         continuation: this.eventActorContinuation,
         deferCurrent: this.contextHandlers != null,
+        maxContextTokens: this.maxContextTokens,
         db,
       },
       this,

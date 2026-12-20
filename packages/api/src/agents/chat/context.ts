@@ -154,6 +154,8 @@ export function createResumeContext(input: ResumeContextInput): ChatContext['adm
       db: { getConvoContextAnchor, getMessages },
       canUseMemories: () => canUseResumeMemories({ req, getRoleByName }),
     });
+  /** Awaited when applying to the primary agent; avoid unhandled rejections before then. */
+  void resumedTurnContext?.catch(() => {});
   let convoAgents: ReadonlySet<object> | undefined;
   if (conversationAgents instanceof Set) {
     convoAgents = conversationAgents;

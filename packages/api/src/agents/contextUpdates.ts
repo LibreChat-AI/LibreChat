@@ -335,6 +335,8 @@ export interface HistoryLedger {
   deferredIndex?: number;
   /** Context retrieved for the deferred message (RAG), set before its update is rendered. */
   setRetrievedContext?: (rag: string | undefined) => void;
+  /** Per-message token counts, set before deferred updates render so pruned history is restated. */
+  setTokenCounts?: (counts: Record<number, number>) => void;
 }
 
 export interface HistoryContextInput {

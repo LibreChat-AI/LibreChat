@@ -20,7 +20,10 @@ import { planTurnContext } from './ledger';
 /** The request fields the turn context reads and writes. */
 export interface TurnContextRequest extends SnapshotRequest {
   user?: { id?: string } | null;
-  config?: SnapshotRequest['config'] & PromptCacheConfig;
+  config?: SnapshotRequest['config'] &
+    PromptCacheConfig & {
+      summarization?: { reserveRatio?: number } | null;
+    };
   /** The conversation as the ingress read it, with its anchor when `stableContext` is on. */
   resolvedConversation?: { contextAnchor?: readonly ContextEntry[] | null } | null;
   /** Set here for the user message this turn sends, stored with it by the save. */
@@ -32,7 +35,11 @@ export type { PendingContextAnchor } from './store';
 export { storePendingContextAnchor } from './store';
 
 type MemoryContext = { withKeys?: string; withoutKeys?: string } | null | undefined;
-type RunAgent = TurnContextAgent & { memory_scope?: MemoryScope };
+type RunAgent = TurnContextAgent & {
+  memory_scope?: MemoryScope;
+  instructions?: string | null;
+  maxContextTokens?: number;
+};
 
 /** The database methods the turn context uses. */
 export interface TurnContextDb extends AnchorStoreDb {
@@ -85,7 +92,44 @@ interface TurnContextParams {
   /** A warm event actor continues from its checkpoint, not from the rendered history. */
   continuation?: string | null;
   deferCurrent?: boolean;
+  /** Context window budget used to estimate which historical updates survive SDK pruning. */
+  maxContextTokens?: number;
   db: Pick<TurnContextDb, 'getConvoContextAnchor'>;
+}
+
+const DEFAULT_RESERVE_RATIO = 0.05;
+const REPLY_PRIMER_TOKENS = 3;
+
+function computeRetainedFrom({
+  messagesLength,
+  visibleFrom,
+  counts,
+  maxContextTokens,
+  reserveRatio = DEFAULT_RESERVE_RATIO,
+  instructionTokens,
+}: {
+  messagesLength: number;
+  visibleFrom: number;
+  counts: Record<number, number>;
+  maxContextTokens: number;
+  reserveRatio?: number;
+  instructionTokens: number;
+}): number {
+  const reserve =
+    reserveRatio > 0 && reserveRatio < 1 ? Math.round(maxContextTokens * reserveRatio) : 0;
+  const budget = maxContextTokens - reserve - instructionTokens - REPLY_PRIMER_TOKENS;
+  if (budget <= 0) {
+    return Math.max(visibleFrom, messagesLength - 1);
+  }
+  let used = 0;
+  for (let i = messagesLength - 1; i >= visibleFrom; i--) {
+    const tokens = counts[i] ?? 0;
+    if (used + tokens > budget) {
+      return Math.min(messagesLength - 1, i + 1);
+    }
+    used += tokens;
+  }
+  return visibleFrom;
 }
 
 /**
@@ -148,6 +192,7 @@ async function planTurn({
   memories: memoriesPromise,
   conversationId,
   deferCurrent = false,
+  maxContextTokens,
   db,
 }: TurnContextParams & { agent: RunAgent }): Promise<TurnContext | undefined> {
   const [conversationAnchor, memories] = await Promise.all([
@@ -194,17 +239,48 @@ async function planTurn({
   const memoryAgentEnabled = isMemoryAgentEnabled(req.config?.memory);
   const conversationAgents = new Set<object>([agent, ...agents]);
   const carrierId = segment.carrier >= 0 ? messages[segment.carrier].messageId : undefined;
+  const windowBudget = maxContextTokens ?? agent.maxContextTokens;
+  const pin: TurnContextPin = {
+    messageId: carrierId ?? null,
+    withheld: [...plan.withheld],
+    ...(plan.opened && { anchor: plan.anchor }),
+  };
   return {
     plan,
     ledger: {
       segment,
       deferredIndex: deferCurrent ? currentIndex : undefined,
       setRetrievedContext: plan.setRetrievedContext,
+      setTokenCounts: (counts) => {
+        if (
+          typeof windowBudget !== 'number' ||
+          !Number.isFinite(windowBudget) ||
+          windowBudget <= 0
+        ) {
+          return;
+        }
+        const reserveRatio = req.config?.summarization?.reserveRatio ?? DEFAULT_RESERVE_RATIO;
+        const instructionChars = (agent.instructions?.length ?? 0) + plan.block.length;
+        const instructionTokens = Math.ceil(instructionChars / 4);
+        plan.setRetainedFrom(
+          computeRetainedFrom({
+            messagesLength: messages.length,
+            visibleFrom: segment.visibleFrom,
+            counts,
+            maxContextTokens: windowBudget,
+            reserveRatio,
+            instructionTokens,
+          }),
+        );
+      },
       lines: (message, i) => {
         const lines = plan.lines(
           i === lastIndex && repeated != null ? { ...message, contextUpdates: repeated } : message,
           i,
         );
+        if (plan.hasMemoryUpdates) {
+          pin.hasMemoryUpdates = true;
+        }
         const entries = i === currentIndex ? plan.currentEntries : undefined;
         if (sends && entries != null && current?.messageId) {
           req.turnContextUpdates = { messageId: current.messageId, entries };
@@ -216,11 +292,7 @@ async function planTurn({
       plan.anchorTarget != null && conversationId
         ? { ...plan.anchorTarget, conversationId, anchor: plan.anchor }
         : undefined,
-    pin: {
-      messageId: carrierId ?? null,
-      withheld: [...plan.withheld],
-      ...(plan.opened && { anchor: plan.anchor }),
-    },
+    pin,
     primary: agent,
     conversationAgents,
     sharesMemory: (other) =>

@@ -7,7 +7,12 @@ import {
   withContextAnchorRead,
   storePendingContextAnchor,
 } from './prepare';
-import { applyResumedTurnContext, prepareResumedTurnContext } from './resume';
+import {
+  ResumeMemoryAccessError,
+  applyResumedTurnContext,
+  prepareResumedTurnContext,
+} from './resume';
+import { ContextPartKeys, contributeContext } from '../systemParts';
 import { readConversationAnchor } from './anchor';
 
 const ON = { endpoints: { agents: { promptCache: { stableContext: true } } } };
@@ -140,6 +145,75 @@ describe('prepareTurnContext', () => {
     expect(prepared?.ledger.lines(messages[2], 2)).toContain('Passage 7919');
     expect(req.turnContextUpdates?.entries).toContainEqual({ key: 'rag', value: 'Passage 7919' });
     expect(prepared?.plan.ragTexts).toEqual(['Passage 7919']);
+  });
+
+  it('re-emits effective context on the current turn when earlier update messages are pruned from the window', async () => {
+    const updatedProject = 'Updated project.';
+    const turnAgent: { provider: string; additional_instructions?: string } = {
+      provider: 'openAI',
+    };
+    contributeContext(turnAgent, ContextPartKeys.project, updatedProject);
+
+    const messages = [
+      { messageId: 'u1', isCreatedByUser: true, contextUpdates: [] },
+      { messageId: 'a1', isCreatedByUser: false },
+      {
+        messageId: 'u2',
+        isCreatedByUser: true,
+        contextUpdates: [{ key: ContextPartKeys.project, value: updatedProject }],
+      },
+      { messageId: 'a2', isCreatedByUser: false },
+      { messageId: 'u3', isCreatedByUser: true },
+    ];
+    /** Large window: u2 stays retained, so u3 emits no duplicate project update. */
+    const unprunedReq = request();
+    const unpruned = await prepareTurnContext({
+      req: unprunedReq,
+      agent: turnAgent,
+      messages,
+      conversationId: 'c1',
+      memories: Promise.resolve(undefined),
+      maxContextTokens: 10000,
+      db: { getConvoContextAnchor: jest.fn().mockResolvedValue(ANCHOR) },
+    });
+    unpruned?.ledger.setTokenCounts?.({ 0: 10, 1: 10, 2: 20, 3: 500, 4: 10 });
+    const unprunedLines = renderAll(unpruned, messages);
+    expect(unprunedLines[4]).toBeUndefined();
+    expect(unprunedReq.turnContextUpdates).toEqual({ messageId: 'u3', entries: [] });
+
+    /** Tight window: a2 pushes u2 outside the retained budget, so u3 restates Updated project. */
+    const prunedReq = request();
+    const pruned = await prepareTurnContext({
+      req: prunedReq,
+      agent: turnAgent,
+      messages,
+      conversationId: 'c1',
+      memories: Promise.resolve(undefined),
+      maxContextTokens: 400,
+      db: { getConvoContextAnchor: jest.fn().mockResolvedValue(ANCHOR) },
+    });
+    pruned?.ledger.setTokenCounts?.({ 0: 10, 1: 10, 2: 20, 3: 500, 4: 10 });
+    const prunedLines = renderAll(pruned, messages);
+    expect(prunedLines[4]).toContain(updatedProject);
+    expect(prunedReq.turnContextUpdates).toEqual({
+      messageId: 'u3',
+      entries: [{ key: ContextPartKeys.project, value: updatedProject }],
+    });
+  });
+
+  it('marks pin.hasMemoryUpdates when a turn renders memory updates in message history', async () => {
+    const req = request();
+    const messages = history();
+    const prepared = await prepareTurnContext({
+      req,
+      agent: agent(),
+      messages,
+      conversationId: 'c1',
+      memories: Promise.resolve({ withoutKeys: 'tea: yes' }),
+      db: { getConvoContextAnchor: jest.fn().mockResolvedValue(ANCHOR) },
+    });
+    renderAll(prepared, messages);
+    expect(prepared?.pin.hasMemoryUpdates).toBe(true);
   });
 
   it('prepares nothing, synchronously and reading no anchor, without stableContext or for a warm actor', () => {
@@ -309,6 +383,30 @@ describe('prepareResumedTurnContext', () => {
     });
     expect(errored?.block).toBe('Anchored project.');
     expect(errored?.memoryTexts).toEqual([]);
+  });
+
+  it('refuses resume when checkpointed history carries memory updates and access was revoked, even without anchored memory', async () => {
+    await expect(
+      prepareResumedTurnContext({
+        req: request(),
+        agent: agent(),
+        conversationId: 'c1',
+        pin: { messageId: null, withheld: [], anchor: ANCHOR, hasMemoryUpdates: true },
+        db: {},
+        canUseMemories: jest.fn().mockResolvedValue(false),
+      }),
+    ).rejects.toBeInstanceOf(ResumeMemoryAccessError);
+
+    await expect(
+      prepareResumedTurnContext({
+        req: request(),
+        agent: agent(),
+        conversationId: 'c1',
+        pin: { messageId: null, withheld: [], hasMemoryUpdates: true },
+        db: {},
+        canUseMemories: jest.fn().mockRejectedValue(new Error('role lookup failed')),
+      }),
+    ).rejects.toBeInstanceOf(ResumeMemoryAccessError);
   });
 
   it('applies the anchor to the agent and returns what is still to store', async () => {
