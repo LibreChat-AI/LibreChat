@@ -993,6 +993,8 @@ interface RuntimeJobState {
   attachmentsComplete: boolean;
   /** Set once this replica has registered the run's content. */
   contentRegistered?: boolean;
+  /** The latest review pause this replica published for this runtime. */
+  localPausedActionId?: string;
   /** Ordered, non-blocking durable subscriber lifecycle writes. */
   subscriberStateWrite?: Promise<unknown>;
   /** Whether this runtime's local subscriber group is represented durably. */
@@ -1470,7 +1472,13 @@ class GenerationJobManagerClass {
           },
           epoch,
         )) ?? false,
-      onPaused: (streamId, createdAt) => this.releaseJobOwnership(streamId, createdAt),
+      onPaused: (streamId, createdAt, actionId) => {
+        this.releaseJobOwnership(streamId, createdAt);
+        const runtime = this.runtimeState.get(streamId);
+        if (runtime?.createdAt === createdAt) {
+          runtime.localPausedActionId = actionId;
+        }
+      },
       onResumed: async (streamId, createdAt, fenced) => {
         this.acquireResumedJobOwnership(streamId, createdAt);
         const runtime = this.runtimeState.get(streamId);
@@ -7550,7 +7558,14 @@ class GenerationJobManagerClass {
        * content is exact at the count. The copy, the count and the run steps are all local,
        * so the sync frame waits on no further read.
        */
-      if (this._isRedis && resumeState != null && pendingOverflow == null && liveOverflow == null) {
+      const remotePause = this.isRemotePause(liveJob);
+      if (
+        this._isRedis &&
+        !remotePause &&
+        resumeState != null &&
+        pendingOverflow == null &&
+        liveOverflow == null
+      ) {
         const frontier = this.emissionOrdinal;
         const content = this.jobStore.copyHostContent?.(streamId, runtime.createdAt);
         if (content != null) {
@@ -7597,7 +7612,9 @@ class GenerationJobManagerClass {
       let freshContent: Awaited<ReturnType<IJobStore['getContentParts']>> | undefined;
       const readFreshContent = async (): Promise<unknown[] | undefined> => {
         if (freshContent === undefined) {
-          freshContent = await this.jobStore.getContentParts(streamId, liveJob?.createdAt);
+          freshContent = await (remotePause
+            ? this.jobStore.getContentParts(streamId, liveJob.createdAt, { durableOnly: true })
+            : this.jobStore.getContentParts(streamId, liveJob.createdAt));
         }
         return freshContent?.content;
       };
@@ -7627,7 +7644,11 @@ class GenerationJobManagerClass {
         const [content, freshRunSteps] = await Promise.all([
           readFreshContent(),
           this._isRedis && deltaFrontier == null
-            ? this.jobStore.getRunSteps(streamId, liveJob.createdAt)
+            ? this.jobStore.getRunSteps(
+                streamId,
+                liveJob.createdAt,
+                remotePause ? { durableOnly: true } : undefined,
+              )
             : undefined,
         ]);
         if (options?.signal?.aborted || this.detachSubscriptionDuringShutdown(subscription)) {
@@ -7648,6 +7669,7 @@ class GenerationJobManagerClass {
             runtime.createdAt,
             freshRunSteps,
             freshContent.content,
+            remotePause,
           );
         }
         const freshUnresolved = omitAlreadyAppliedSteers(
@@ -10326,13 +10348,28 @@ class GenerationJobManagerClass {
     this.clearPreemptIds(runtime, runtime.createdAt, steerIds);
   }
 
+  /** The generation id survives a resume on another replica. Only the exact pause's
+   * publisher can use its local snapshot; any earlier segment of the same job is stale. */
+  private isRemotePause(job: SerializableJobData): boolean {
+    if (!this._isRedis || job.status !== 'requires_action') return false;
+    const runtime = this.runtimeState.get(job.streamId);
+    const action = job.pendingAction?.actionId;
+    return (
+      action == null ||
+      runtime?.createdAt !== job.createdAt ||
+      runtime.localPausedActionId !== action
+    );
+  }
+
   /** Stored run steps under the ones this replica has seen since, indexed against `content`. */
   private withBufferedRunSteps(
     streamId: string,
     createdAt: number,
     runSteps: Agents.RunStep[],
     content: Agents.MessageContentComplex[],
+    durableOnly = false,
   ): Agents.RunStep[] {
+    if (durableOnly) return normalizeResumeRunStepIndices(runSteps, content);
     const bufferState = this.runStepBuffers?.get(streamId);
     const bufferedRunSteps = bufferState?.createdAt === createdAt ? bufferState.steps : [];
     const runStepsById = new Map(runSteps.map((runStep) => [runStep.id, runStep]));
@@ -10418,14 +10455,20 @@ class GenerationJobManagerClass {
 
     options?.onCreatedSnapshot?.(jobData.createdEventEmitted === true);
 
+    const remotePause = this.isRemotePause(jobData);
+
     /** Independent reads (streamId-only): parallel to collapse 3 Redis round trips into 1.
      *  Safe despite readCachedGraph's cache-drop side effect — each call catches its own
      *  unusable-graph throw and falls back to reconstruction, so ordering cannot change the result. */
     const [result, runSteps, queuedSteers, claimedSteers] = await Promise.all([
       this.jobStore.getContentParts(streamId, jobData.createdAt, {
-        durableOnly: options?.durableOnly === true || unresolvedOverflowValidation,
+        durableOnly: options?.durableOnly === true || unresolvedOverflowValidation || remotePause,
       }),
-      this.jobStore.getRunSteps(streamId, jobData.createdAt),
+      this.jobStore.getRunSteps(
+        streamId,
+        jobData.createdAt,
+        remotePause ? { durableOnly: true } : undefined,
+      ),
       this.jobStore.peekSteers(streamId, jobData.createdAt),
       this.jobStore.peekClaimedSteers(streamId, jobData.createdAt),
     ]);
@@ -10483,6 +10526,7 @@ class GenerationJobManagerClass {
       jobData.createdAt,
       runSteps,
       reconstructedContent,
+      remotePause,
     );
     let titleEvent: t.ResumeState['titleEvent'];
     if (jobData.titleEvent) {

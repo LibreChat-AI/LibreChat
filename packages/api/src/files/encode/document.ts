@@ -378,7 +378,8 @@ export function formatToolResultDocument(block: DocumentBlock, filename?: string
   if (block.type !== 'document' || block.source.type !== 'base64') {
     return block;
   }
-  return formatSharedDocumentBlock(block.source.media_type, block.source.data, filename);
+  const shared = formatSharedDocumentBlock(block.source.media_type, block.source.data, filename);
+  return pdfPages in block ? Object.assign(shared, { [pdfPages]: block[pdfPages] }) : shared;
 }
 
 /**

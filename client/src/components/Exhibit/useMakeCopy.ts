@@ -4,12 +4,26 @@ import axios from 'axios';
 import { useToastContext } from '@librechat/client';
 import { PermissionBits, Permissions, PermissionTypes } from 'librechat-data-provider';
 import type { TArtifact } from 'librechat-data-provider';
-import { artifactError, useCopyArtifactMutation } from '~/data-provider/Exhibits';
+import type { TranslationKeys } from '~/hooks';
+import {
+  artifactError,
+  isArtifactBlocked,
+  useCopyArtifactMutation,
+} from '~/data-provider/Exhibits';
 import useHasAccess from '~/hooks/Roles/useHasAccess';
 import useLocalize from '~/hooks/useLocalize';
 
 /** As on the server. */
 const MAX_TITLE = 200;
+
+function messageOf(error: unknown): TranslationKeys {
+  if (isArtifactBlocked(error)) {
+    return 'com_ui_exhibit_copy_blocked';
+  }
+  return artifactError(error)?.code === 'artifact_limit'
+    ? 'com_ui_exhibit_copy_limit'
+    : 'com_ui_exhibit_copy_error';
+}
 
 /** Makes an artifact of the person's own from one version of this one, and says how it went. */
 export default function useMakeCopy(artifact: TArtifact, version: number) {
@@ -49,11 +63,7 @@ export default function useMakeCopy(artifact: TArtifact, version: number) {
       if (!axios.isAxiosError(error) || error.response) {
         key.current = null;
       }
-      const isFull = artifactError(error)?.code === 'artifact_limit';
-      showToast({
-        status: 'error',
-        message: localize(isFull ? 'com_ui_exhibit_copy_limit' : 'com_ui_exhibit_copy_error'),
-      });
+      showToast({ status: 'error', message: localize(messageOf(error)) });
       return undefined;
     }
   };

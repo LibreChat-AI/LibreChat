@@ -2591,6 +2591,7 @@
   "com_ui_exhibit_copied": "{{0}} is now in your artifacts.",
   "com_ui_exhibit_copied_from": "Copied from {{0}}",
   "com_ui_exhibit_copy": "Make a copy",
+  "com_ui_exhibit_copy_blocked": "This deployment's content rules do not allow this copy.",
   "com_ui_exhibit_copy_error": "The copy could not be made. Try again.",
   "com_ui_exhibit_copy_limit": "You have as many artifacts as you may have. Delete one to make room.",
   "com_ui_exhibit_copy_title": "Copy of {{0}}",
