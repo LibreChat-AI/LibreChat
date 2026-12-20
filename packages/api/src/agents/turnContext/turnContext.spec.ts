@@ -2,10 +2,11 @@ import { ArtifactModes, ContentTypes, EModelEndpoint } from 'librechat-data-prov
 import type { ContextEntry, SendSnapshot, TurnContextAgent } from './registry';
 import type { TurnContextMessage } from './anchor';
 import type { TurnPlan } from './ledger';
-import { contributeContext, ContextPartKeys } from '../systemParts';
+import { assembleSystemPrompt, contributeContext, ContextPartKeys } from '../systemParts';
 import { formatContextUpdate } from '../contextUpdates';
 import { generateArtifactsPrompt } from '~/prompts';
 import { formatMemoryContext } from '../memory';
+import { applyTurnContext } from './anchor';
 import { planTurnContext } from './ledger';
 
 const START = '2026-03-09T20:00:00.000Z';
@@ -402,6 +403,44 @@ describe('planTurnContext', () => {
       expect(turn3.texts[2]).toBe(last(turn2.texts));
       expect(last(turn3.texts)).toBe('<context_update>\nPassage 104729\n</context_update>');
       expect(turn3.plan.block).toBe(turn2.plan.block);
+    });
+  });
+});
+
+describe('applyTurnContext', () => {
+  function initialized(): TurnContextAgent {
+    const agent = buildAgent({
+      project: 'Project',
+      artifacts: true,
+      memory: 'Memory',
+      webSearch: true,
+      queued: 'queued.csv',
+    });
+    agent.instructions = 'Base.';
+    agent.toolContextMap = { web_search: 'Search instructions.' };
+    contributeContext(agent, ContextPartKeys.agentFiles, 'Agent files.');
+    contributeContext(agent, ContextPartKeys.rag, 'Retrieved passage.');
+    return agent;
+  }
+
+  it('renders the system prompt from the anchor block, without any per-turn part', () => {
+    const agent = initialized();
+    applyTurnContext(agent, { block: 'Anchored block.' });
+    expect(agent.additional_instructions).toBe('Own guidance.\n\nAgent files.\n\nAnchored block.');
+    expect(assembleSystemPrompt(agent)).toEqual({
+      instructions: 'Search instructions.\nBase.',
+      conversation_instructions: '',
+      additional_instructions: 'Own guidance.\n\nAgent files.\n\nAnchored block.',
+    });
+  });
+
+  it('leaves nothing for the SDK to move when the provider moves the dynamic part', () => {
+    const agent = initialized();
+    applyTurnContext(agent, { block: 'Anchored block.' });
+    expect(assembleSystemPrompt(agent, { stableContext: true, conversationBlock: true })).toEqual({
+      instructions: 'Search instructions.\nBase.',
+      conversation_instructions: 'Own guidance.\n\nAgent files.\n\nAnchored block.',
+      additional_instructions: '',
     });
   });
 });

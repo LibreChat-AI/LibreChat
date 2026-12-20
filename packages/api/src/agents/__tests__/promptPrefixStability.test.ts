@@ -2,18 +2,20 @@
  * Catches a change that moves bytes inside a cached prefix across the turns of a conversation:
  * tools, system prompt and history of each turn must start with the previous turn's request.
  * Each turn runs through the real `createRun`, the history helpers of `AgentClient.buildMessages`
- * (`createHistoryContextNote`) and the provider clients (OpenAI, a vLLM custom
- * endpoint, Anthropic, Google); the request is captured before the network.
+ * (`planTurnContext`, `createHistoryContextNote`) and the provider clients (OpenAI, a vLLM custom
+ * endpoint, Anthropic, OpenRouter, Bedrock, Google); the request is captured before the network.
  * `promptCache.stableContext` is on unless a test says otherwise. Cache markers are stripped
  * before comparing: they move to the newest messages by design.
  */
 import { tool } from '@langchain/core/tools';
 import { replaceSpecialVars } from 'librechat-data-provider';
 import { formatAgentMessages, formatMessage, Providers } from '@librechat/agents';
-import type { ContextUpdateMessage } from '../contextUpdates';
+import type { TurnContextMessage } from '../turnContext/anchor';
+import type { ContextEntry } from '../turnContext/registry';
 import { createHistoryContextNote, AGENT_TEMPORAL_INSTRUCTIONS_KEY } from '../contextUpdates';
 import { buildWebSearchContext, buildWebSearchDynamicContext } from '~/tools/toolkits/web';
 import { ContextPartKeys, contributeContext } from '../systemParts';
+import { planTurnContext } from '../turnContext/ledger';
 import { prependContextText } from '../client';
 import { createRun } from '../run';
 
@@ -54,14 +56,18 @@ const appConfigFor = (stableContext: boolean, includeTimestamps = false) => ({
   },
 });
 
-/** Plays the turns up to `turn` through the history pass. */
+/**
+ * Plays the turns up to `turn` through the history pass. With `stableContext` the turn context
+ * ledger renders with the date notes, storing each turn's entries.
+ */
 function buildHistory(
   conversation: Conversation,
   turn: number,
   includeTimestamps: boolean,
   stableContext: boolean,
 ) {
-  const rows: Array<Record<string, unknown> & ContextUpdateMessage> = [];
+  const rows: Array<Record<string, unknown> & TurnContextMessage> = [];
+  let anchor: ContextEntry[] | undefined;
   let updates: Array<string | undefined> = [];
   for (let i = 0; i < turn; i++) {
     rows.push({
@@ -71,6 +77,14 @@ function buildHistory(
       text: `Question ${i + 1}`,
       createdAt: conversation.turnStarts[i],
     });
+    const plan = stableContext
+      ? planTurnContext({
+          messages: rows,
+          conversationAnchor: anchor,
+          currentIndex: rows.length - 1,
+          snapshot: { agent: {} },
+        })
+      : undefined;
     const note = createHistoryContextNote({
       req: {
         conversationCreatedAt: conversation.startedAt,
@@ -80,8 +94,13 @@ function buildHistory(
       },
       messages: rows,
       agents: [{ dynamicToolContextMap: { web_search: 'stated' } }],
+      ledger: plan,
     });
     updates = rows.map((message, index) => note?.(message, index));
+    if (plan != null) {
+      rows[rows.length - 1].contextUpdates = plan.currentEntries;
+      anchor ??= plan.anchor;
+    }
     if (i < turn - 1) {
       rows.push({
         messageId: `a${i + 1}`,
@@ -111,7 +130,32 @@ type Captured = { system: unknown; tools: unknown; messages: unknown[] };
 
 const RUNTIME_CONTEXT_MARKER = 'Conversation Date & Time:';
 const STATIC_ADDITIONAL = 'Answer in the language of the user.';
+const QUEUED_CONTEXT = 'report.csv';
 
+/** Code-env state of a turn whose upload is queued; `createRun` derives the queued file context from it. */
+const queuedFileState = (queued: boolean) => ({
+  fileConsumers: { executeCode: true, fileSearch: false },
+  provisionState: {
+    codeEnvFiles: queued
+      ? [
+          {
+            file_id: 'report',
+            filename: QUEUED_CONTEXT,
+            filepath: '/uploads/report.csv',
+            type: 'text/csv',
+            user: 'user-1',
+            object: 'file',
+            bytes: 10,
+            embedded: false,
+            usage: 0,
+          },
+        ]
+      : [],
+    vectorDBFiles: [],
+    aliveFileIds: new Set(),
+    agentScopedFileIds: new Set(),
+  },
+});
 const memoryFor = (turn: number) =>
   `Memory after turn ${turn}: prefers metric units, note ${turn * 104729}.`;
 const ragFor = (turn: number) => `Retrieved context for question ${turn}: passage ${turn * 7919}.`;
@@ -121,6 +165,8 @@ interface AgentVariant {
   rag?: boolean;
   /** Adds memory context, which the memory agent rewrites between turns. */
   memory?: boolean;
+  /** Turn after which an upload leaves one-turn queued file context (gone on the next turn). */
+  queuedAtTurn?: number;
   /** Contributes memory and RAG context as per-turn parts, as `AgentClient` does. */
   declareVolatile?: boolean;
   /** Dates the runtime context by the turn start instead of the conversation start. */
@@ -185,6 +231,7 @@ async function captureTurn(
     endpoint: providerCase.endpoint ?? providerCase.provider,
     instructions: 'You are a careful support assistant.',
     ...tail,
+    ...(variant.queuedAtTurn ? queuedFileState(variant.queuedAtTurn === turn) : {}),
     toolContextMap: { web_search: buildWebSearchContext() },
     dynamicToolContextMap: {
       web_search: buildWebSearchDynamicContext(now),
@@ -284,6 +331,48 @@ const PROVIDERS: ProviderCase[] = [
     modelParameters: { model: 'claude-sonnet-4-5', apiKey: 'test-key', maxRetries: 0 },
   },
   {
+    name: 'anthropic with promptCache',
+    provider: Providers.ANTHROPIC,
+    modelParameters: {
+      model: 'claude-sonnet-4-5',
+      apiKey: 'test-key',
+      maxRetries: 0,
+      promptCache: true,
+    },
+  },
+  {
+    name: 'custom endpoint on the Anthropic protocol with promptCache',
+    provider: Providers.ANTHROPIC,
+    endpoint: 'gateway',
+    modelParameters: {
+      model: 'claude-sonnet-4-5',
+      apiKey: 'test-key',
+      maxRetries: 0,
+      promptCache: true,
+    },
+  },
+  {
+    name: 'openrouter with promptCache',
+    provider: Providers.OPENROUTER,
+    modelParameters: {
+      model: 'anthropic/claude-sonnet-4.5',
+      apiKey: 'test-key',
+      maxRetries: 0,
+      promptCache: true,
+    },
+  },
+  {
+    name: 'bedrock with promptCache',
+    provider: Providers.BEDROCK,
+    modelParameters: {
+      model: 'anthropic.claude-sonnet-4-5-20250929-v1:0',
+      region: 'us-east-1',
+      credentials: { accessKeyId: 'test', secretAccessKey: 'test' },
+      maxRetries: 0,
+      promptCache: true,
+    },
+  },
+  {
     name: 'google',
     provider: Providers.GOOGLE,
     modelParameters: { model: 'gemini-2.5-flash', apiKey: 'test-key', maxRetries: 0 },
@@ -375,6 +464,17 @@ describe('prompt prefix stability', () => {
   });
 });
 
+const MOVES_TAIL = PROVIDERS.filter(
+  ({ name }) =>
+    name.includes('anthropic with') ||
+    name.includes('openrouter with') ||
+    name.includes('Anthropic protocol'),
+);
+/** Bedrock gets the conversation block like the providers that move the tail; where the
+ *  per-turn part then goes depends on the SDK release (agents#781 moves it behind the history),
+ *  so no test pins it. */
+const MERGES_ONLY = PROVIDERS.filter(({ provider }) => provider === Providers.BEDROCK);
+
 async function playConversation(providerCase: ProviderCase, variant: AgentVariant) {
   const turns: Captured[] = [];
   for (let turn = 1; turn <= CONVERSATION_A.turnStarts.length; turn++) {
@@ -386,10 +486,13 @@ async function playConversation(providerCase: ProviderCase, variant: AgentVarian
 /** Texts that change from turn to turn without a user action. */
 const perTurn = (index: number) => [memoryFor(index + 1), ragFor(index + 1)];
 
+const roleOf = (message: unknown) => (message as { role?: string }).role;
+
 describe('per-turn context in additional_instructions', () => {
   describe.each(PROVIDERS.map((providerCase) => [providerCase.name, providerCase] as const))(
     '%s',
     (_name, providerCase) => {
+      const movesTail = MOVES_TAIL.includes(providerCase);
       let turns: Captured[];
 
       beforeAll(async () => {
@@ -409,13 +512,74 @@ describe('per-turn context in additional_instructions', () => {
         });
       });
 
-      it('keeps the memory and RAG context in the system prompt', () => {
+      if (MERGES_ONLY.includes(providerCase)) {
+        return;
+      }
+      if (!movesTail) {
+        it('keeps the memory and RAG context in the system prompt', () => {
+          turns.forEach((turn, index) => {
+            for (const text of perTurn(index)) {
+              expect(JSON.stringify(turn.system)).toContain(text);
+              expect(JSON.stringify(turn.messages)).not.toContain(text);
+            }
+          });
+        });
+        return;
+      }
+
+      const carrierIndexes = (turn: Captured, index: number) =>
+        turn.messages.flatMap((message, position) =>
+          perTurn(index).every((text) => JSON.stringify(message).includes(text)) ? [position] : [],
+        );
+
+      it('keeps the system prompt byte-identical, without the memory and RAG context', () => {
         turns.forEach((turn, index) => {
+          expect(serialize(turn.system)).toBe(serialize(turns[0].system));
+          expect(JSON.stringify(turn.system)).toContain(RUNTIME_CONTEXT_MARKER);
           for (const text of perTurn(index)) {
-            expect(JSON.stringify(turn.system)).toContain(text);
-            expect(JSON.stringify(turn.messages)).not.toContain(text);
+            expect(JSON.stringify(turn.system)).not.toContain(text);
           }
         });
+      });
+
+      it('moves only the memory and RAG context, in one message next to the newest user message', () => {
+        turns.forEach((turn, index) => {
+          /** The SDK places the tail after the only message of a one-message OpenRouter request. */
+          const alone = index === 0 && providerCase.provider === Providers.OPENROUTER;
+          const expected = alone ? turn.messages.length - 1 : turn.messages.length - 2;
+          expect(carrierIndexes(turn, index)).toEqual([expected]);
+          expect(JSON.stringify(turn.messages)).not.toContain(STATIC_ADDITIONAL);
+          expect(roleOf(turn.messages[turn.messages.length - 1])).toBe('user');
+        });
+      });
+
+      it('reuses everything before the moved tail on the next turn', () => {
+        for (let i = 1; i < turns.length; i++) {
+          const previous = turns[i - 1].messages;
+          const reusable = previous.slice(0, carrierIndexes(turns[i - 1], i - 1)[0]);
+          if (i >= 2) {
+            expect(reusable.length).toBeGreaterThan(0);
+          }
+          expect(serialize(turns[i].messages.slice(0, reusable.length))).toBe(serialize(reusable));
+          for (const text of perTurn(i - 1)) {
+            expect(JSON.stringify(turns[i].messages)).not.toContain(text);
+          }
+        }
+      });
+    },
+  );
+
+  describe.each(MOVES_TAIL.map((providerCase) => [providerCase.name, providerCase] as const))(
+    '%s: one-turn queued file context',
+    (_name, providerCase) => {
+      it('keeps system byte-identical when queued files appear on one turn and are gone on the next', async () => {
+        const turns = await playConversation(providerCase, { queuedAtTurn: 2 });
+        expect(serialize(turns[1].system)).toBe(serialize(turns[0].system));
+        expect(serialize(turns[2].system)).toBe(serialize(turns[0].system));
+        expect(JSON.stringify(turns[1].system)).not.toContain(QUEUED_CONTEXT);
+        expect(JSON.stringify(turns[1].messages)).toContain(QUEUED_CONTEXT);
+        expect(JSON.stringify(turns[0].messages)).not.toContain(QUEUED_CONTEXT);
+        expect(JSON.stringify(turns[2].messages)).not.toContain(QUEUED_CONTEXT);
       });
     },
   );

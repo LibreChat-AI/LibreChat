@@ -76,4 +76,84 @@ describe('createResumeContext', () => {
     const { agent, apply } = setup({ config: { ...remembering, filters: { memories: { pii } } } });
     await expect(apply(agent)).rejects.toMatchObject({ name: 'ContentFilterError' });
   });
+
+  it('uses the pinned turn context for primary and memory-sharing handoff targets without loading live memories', async () => {
+    const getFormattedMemories = jest.fn(async () => ({
+      withKeys: 'note: live-secret',
+      withoutKeys: 'live-secret',
+    }));
+    const primary: { id: string; instructions: string; additional_instructions?: string } = {
+      id: 'first',
+      instructions: 'Be brief.',
+    };
+    const handoff: { id: string; instructions: string; additional_instructions?: string } = {
+      id: 'second',
+      instructions: 'Helper.',
+    };
+    const apply = createResumeContext({
+      req: {
+        user,
+        config: {
+          ...remembering,
+          memory: { agent: { enabled: true, provider: 'openAI', model: 'gpt-4' } },
+        },
+      },
+      primary,
+      conversationAgents: new Set([primary, handoff]),
+      resumedTurnContext: Promise.resolve({
+        agent: primary,
+        block: 'Anchored project.\n\nAnchored memory.',
+        memoryBlock: 'Anchored memory.',
+        memoryTexts: ['Anchored memory.'],
+      }),
+      mcpManager: {} as MCPManager,
+      getRoleByName: jest.fn().mockResolvedValue({ permissions: { MEMORIES: { USE: true } } }),
+      getFormattedMemories,
+      getUserMemories: jest.fn(async () => []),
+    });
+
+    await apply(primary, 'Primary file');
+    await apply(handoff, 'Handoff file');
+
+    expect(primary.additional_instructions).toBe(
+      'Primary file\n\nAnchored project.\n\nAnchored memory.',
+    );
+    expect(handoff.additional_instructions).toBe('Handoff file\n\nAnchored memory.');
+    expect(getFormattedMemories).not.toHaveBeenCalled();
+
+    /** An isolated subagent (not in conversationAgents) does not receive `<context_update>`
+     *  messages, so it keeps live memories on resume rather than the segment's anchor. */
+    const subagent: { id: string; instructions: string; additional_instructions?: string } = {
+      id: 'isolated-child',
+      instructions: 'Child.',
+    };
+    await apply(subagent);
+    expect(subagent.additional_instructions).toContain('live-secret');
+    expect(getFormattedMemories).toHaveBeenCalledTimes(1);
+  });
+
+  it('enforces memory PII filters against pinned resume memory', async () => {
+    const pii = {
+      starterPatterns: [],
+      customPatterns: [{ id: 'secret', label: 'secret', regex: 'anchored-pii' }],
+    };
+    const primary = { id: 'first', instructions: 'Be brief.' };
+    const apply = createResumeContext({
+      req: { user, config: { ...remembering, filters: { memories: { pii } } } },
+      primary,
+      conversationAgents: new Set([primary]),
+      resumedTurnContext: Promise.resolve({
+        agent: primary,
+        block: 'anchored-pii',
+        memoryBlock: 'anchored-pii',
+        memoryTexts: ['anchored-pii'],
+      }),
+      mcpManager: {} as MCPManager,
+      getRoleByName: jest.fn().mockResolvedValue({ permissions: { MEMORIES: { USE: true } } }),
+      getFormattedMemories: jest.fn(),
+      getUserMemories: jest.fn(async () => []),
+    });
+
+    await expect(apply(primary)).rejects.toMatchObject({ name: 'ContentFilterError' });
+  });
 });

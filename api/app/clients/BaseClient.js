@@ -48,6 +48,7 @@ const {
   skillMessageFields,
   isTemporaryTurn,
   loadHistoryRows,
+  isStableContextEnabled,
   orderHistory,
   selectReusedUserMessage,
   stampMessageTrigger,
@@ -478,6 +479,7 @@ class BaseClient {
     );
     this.currentMessages = (await this.loadHistory(conversationId, head, reusedUserMessage)) ?? [];
     this.conversationId = conversationId;
+    this.reusedUserMessage = reusedUserMessage;
 
     if (isEdited && !isContinued) {
       responseMessageId = opts.preallocatedResponseMessageId ?? crypto.randomUUID();
@@ -1272,6 +1274,7 @@ class BaseClient {
       parentMessageId,
       request: this.options?.req,
       reusedUserMessage,
+      turnContext: isStableContextEnabled(this.options?.req?.config),
     });
     /** A client that reads beyond the walk below (which stops at a checkpoint
      *  summary) receives every row of the branch here, back to its root; the rest keep nothing. */
@@ -1420,11 +1423,13 @@ class BaseClient {
       return { message: savedMessage };
     }
 
-    const { conversation, initialized } = await saveTurnConversation(db, {
+    const { conversation, initialized, pendingContextAnchor } = await saveTurnConversation(db, {
       ...conversationFields,
       ctx: reqCtx,
       initialized: this.fetchedConvo === true,
       savedMessageId: savedMessage?._id,
+      pendingContextAnchor: this.pendingContextAnchor,
+      anchorUserId: typeof user === 'string' ? user : undefined,
       reply: persistedReply
         ? {
             messageId: savedMessage.messageId,
@@ -1437,6 +1442,7 @@ class BaseClient {
     if (initialized) {
       this.fetchedConvo = true;
     }
+    this.pendingContextAnchor = pendingContextAnchor;
 
     return { message: savedMessage, conversation };
   }

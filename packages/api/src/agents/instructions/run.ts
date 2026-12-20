@@ -1,6 +1,6 @@
 import type { SubagentResolveContext } from '@librechat/agents';
+import type { AgentRunContext, AgentWithTools } from '../context';
 import type { AgentMemories } from '../chat/memories';
-import type { AgentWithTools } from '../context';
 import { applyContextToAgent } from '../context';
 
 type ApplyContext = typeof applyContextToAgent;
@@ -15,6 +15,8 @@ export interface RunInstructions
   readMemories: (agent: AgentWithTools) => Promise<AgentMemories>;
   /** Text that every agent of the run gets. */
   shared?: string;
+  /** Optional turn-context scoping for each agent's run context before it is applied. */
+  scopeRunContext?: (agent: AgentWithTools, runContext: AgentRunContext) => AgentRunContext;
   applyContext?: ApplyContext;
 }
 
@@ -26,14 +28,21 @@ export interface RunInstructions
 export async function completeInstructions(
   agent: AgentWithTools,
   files: string | undefined,
-  { shared, readMemories, applyContext = applyContextToAgent, ...options }: RunInstructions,
+  {
+    shared,
+    readMemories,
+    scopeRunContext,
+    applyContext = applyContextToAgent,
+    ...options
+  }: RunInstructions,
 ): Promise<AgentMemories['contents']> {
   const { context, contents } = await readMemories(agent);
+  const baseRunContext: AgentRunContext = { rag: shared, memory: context, agentFiles: files };
   await applyContext({
     ...options,
     agent,
     agentId: agent.id,
-    runContext: { rag: shared, memory: context, agentFiles: files },
+    runContext: scopeRunContext ? scopeRunContext(agent, baseRunContext) : baseRunContext,
   });
   return contents;
 }

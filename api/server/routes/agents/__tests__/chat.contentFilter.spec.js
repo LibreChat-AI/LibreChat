@@ -44,6 +44,7 @@ jest.mock('~/server/services/BackgroundSignIn', () => ({
 jest.mock('~/server/middleware', () => ({
   moderateText: (_req, _res, next) => next(),
   validateConvoAccess: (_req, _res, next) => next(),
+  validateChatConvoAccess: (_req, _res, next) => next(),
   buildEndpointOption: (_req, _res, next) => next(),
   canAccessAgentFromBody: jest.fn(() => (_req, _res, next) => next()),
 }));
