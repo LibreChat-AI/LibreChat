@@ -92,7 +92,7 @@ test.describe('Agent Builder search input accessible labels', () => {
     await page.keyboard.press('Escape');
     await expect(categoryDialog).toBeHidden();
 
-    // 3. Model selector ("Search models..."): in the side panel, clicking Model
+    // 3. Model selector ("Search models"): in the side panel, clicking Model
     // navigates into Model Parameters where the ModelSelect combobox button lives.
     const modelTrigger = form.locator('#provider');
     await modelTrigger.scrollIntoViewIfNeeded();
@@ -101,23 +101,16 @@ test.describe('Agent Builder search input accessible labels', () => {
     if (await modelPanelHeading.isVisible()) {
       await form.locator('#provider').click();
     }
-    const modelSearch = page.getByLabel('Search models...', { exact: true });
+    const modelSearch = page.getByLabel('Search models', { exact: true });
     await expect(modelSearch).toBeVisible();
     const modelDialog = modelSearch.locator('xpath=ancestor::*[@role="dialog"][1]');
     const modelDialogId = await modelDialog.getAttribute('id');
     expect(modelDialogId).toBeTruthy();
 
-    await assertSearchInputLabeled(
-      page,
-      `[id="${modelDialogId}"]`,
-      modelSearch,
-      'Search models...',
-    );
+    await assertSearchInputLabeled(page, `[id="${modelDialogId}"]`, modelSearch, 'Search models');
     await modelSearch.fill('mock');
     await expect(modelSearch).toHaveValue('mock');
-    await expect(
-      page.getByRole('combobox', { name: 'Search models...', exact: true }),
-    ).toBeVisible();
+    await expect(page.getByRole('combobox', { name: 'Search models', exact: true })).toBeVisible();
     await page.keyboard.press('Escape');
   });
 
