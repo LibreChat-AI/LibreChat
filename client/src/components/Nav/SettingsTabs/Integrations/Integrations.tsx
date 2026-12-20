@@ -10,6 +10,7 @@ import {
   OGDialogContent,
   OGDialogHeader,
   OGDialogTitle,
+  Skeleton,
 } from '@librechat/client';
 import type { ComponentType, ReactNode } from 'react';
 import type { IntegrationDialog } from '~/components/Events/state';
@@ -65,12 +66,16 @@ interface Entry {
   row?: ReactNode;
 }
 
-function LangfuseIcon() {
+function LangfuseIcon({ title = false }: { title?: boolean }) {
   return (
     <span
       aria-hidden="true"
       data-langfuse-mark
-      className="inline-block size-5 shrink-0 bg-current"
+      className={
+        title
+          ? 'me-2 inline-block size-[1em] shrink-0 bg-current'
+          : 'inline-block size-5 shrink-0 bg-current'
+      }
     />
   );
 }
@@ -95,7 +100,8 @@ export default function Integrations() {
   const showLangfuse =
     startupConfig?.langfuseConnectionAccess === true ||
     startupConfig?.langfusePromptSyncAccess === true;
-  const { data: langfuse } = useGetLangfuseConnectionQuery(showLangfuse);
+  const { data: langfuse, isInitialLoading: loadingLangfuse } =
+    useGetLangfuseConnectionQuery(showLangfuse);
   const eventsOn =
     startupConfig?.agentEventsEnabled === true &&
     startupConfig.automationsUnavailable !== 'clustered';
@@ -280,6 +286,7 @@ export default function Integrations() {
   }
 
   const loading =
+    loadingLangfuse ||
     (user != null && links.isLoading) ||
     startupConfig == null ||
     endpointsConfig == null ||
@@ -412,11 +419,19 @@ export default function Integrations() {
     return (
       <div className="flex flex-col gap-4">
         {linkStatus}
-        {failed || (
-          <p className="text-text-secondary py-8 text-center text-sm">
-            {localize(loading ? 'com_ui_loading' : 'com_ui_integrations_empty')}
-          </p>
-        )}
+        {!failed &&
+          (loading ? (
+            <div role="status" className="space-y-2">
+              <span className="sr-only">{localize('com_ui_loading')}</span>
+              {[0, 1, 2].map((row) => (
+                <Skeleton key={row} className="h-11 w-full rounded-lg" />
+              ))}
+            </div>
+          ) : (
+            <p className="text-text-secondary py-8 text-center text-sm">
+              {localize('com_ui_integrations_empty')}
+            </p>
+          ))}
         {deliveries}
       </div>
     );
@@ -461,10 +476,10 @@ export default function Integrations() {
             aria-describedby={undefined}
           >
             <OGDialogHeader className="flex-row items-center gap-3 pe-10">
-              <span className="border-border-light text-text-primary flex size-8 shrink-0 items-center justify-center rounded-lg border">
-                <LangfuseIcon />
-              </span>
-              <OGDialogTitle>{localize('com_ui_settings_section_langfuse')}</OGDialogTitle>
+              <OGDialogTitle className="flex items-center">
+                <LangfuseIcon title />
+                {localize('com_ui_settings_section_langfuse')}
+              </OGDialogTitle>
             </OGDialogHeader>
             <div className="max-h-[65vh] overflow-y-auto">
               <LangfuseConnection />

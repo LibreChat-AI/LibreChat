@@ -10,6 +10,7 @@ import {
   Label,
   Button,
   Spinner,
+  Skeleton,
   OGDialog,
   FilterInput,
   OGDialogTemplate,
@@ -102,9 +103,11 @@ export default function Webhooks({
               />
             )}
             {list.isLoading && (
-              <p role="status" className="text-text-secondary text-sm">
-                {localize('com_ui_events_sources_loading')}
-              </p>
+              <div role="status" className="space-y-2">
+                <span className="sr-only">{localize('com_ui_events_sources_loading')}</span>
+                <Skeleton className="h-9 w-full rounded-lg" />
+                <Skeleton className="h-11 w-full rounded-lg" />
+              </div>
             )}
             {list.isError && (
               <div className="flex flex-col items-start gap-2">
@@ -360,10 +363,17 @@ function Endpoint({
               type="submit"
               form={`${id}-form`}
               variant="submit"
+              aria-busy={create.isLoading && sentHere}
               disabled={name.trim() === '' || create.isLoading}
             >
-              {create.isLoading && sentHere && <Spinner className="size-4" aria-hidden="true" />}
-              {localize('com_ui_add')}
+              <span className="inline-grid place-items-center">
+                <span className={create.isLoading && sentHere ? 'opacity-0' : undefined}>
+                  {localize('com_ui_add')}
+                </span>
+                {create.isLoading && sentHere && (
+                  <Spinner className="absolute size-4" aria-hidden="true" />
+                )}
+              </span>
             </Button>
           }
         />

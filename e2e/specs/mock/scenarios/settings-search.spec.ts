@@ -60,6 +60,8 @@ test('search opens Langfuse and retries a failed connection @scenario:settings-l
   await settings.getByTestId('integration-langfuse').click();
   const dialog = page.getByRole('dialog', { name: 'Langfuse' });
   await expect(dialog.getByTestId('langfuse-connection-status')).toHaveText('Failed');
-  await dialog.getByRole('button', { name: 'Test', exact: true }).click();
+  await dialog.getByRole('button', { name: /Edit Secret key/i }).click();
+  await dialog.getByLabel('Secret key', { exact: true }).fill('sk-lf-example');
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
   await expect(dialog.getByTestId('langfuse-connection-status')).toHaveText('Connected');
 });

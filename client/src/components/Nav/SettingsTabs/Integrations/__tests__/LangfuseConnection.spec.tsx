@@ -327,7 +327,11 @@ describe('LangfuseConnection', () => {
     });
   });
 
-  it('shows the display secret key immediately after saving a new connection', async () => {
+  it('checks the saved connection and keeps its masked secret when verification fails', async () => {
+    let finish: ((result: { success: boolean }) => void) | undefined;
+    mockTest.mockImplementation((_payload, options) => {
+      finish = options.onSuccess;
+    });
     mockUpdate.mockImplementation((_payload, options) => {
       options?.onSuccess?.({
         configured: true,
@@ -353,7 +357,15 @@ describe('LangfuseConnection', () => {
 
     await userEvent.click(screen.getByText('com_ui_save'));
 
-    expect(mockTest).not.toHaveBeenCalled();
+    const badge = screen.getByTestId('langfuse-connection-status');
+    expect(badge).toHaveTextContent('com_ui_langfuse_status_checking');
+    expect(mockTest).toHaveBeenCalledWith(
+      { destination: 'us', publicKey: 'pk-lf-1' },
+      expect.anything(),
+    );
+    act(() => finish?.({ success: false }));
+    expect(badge).toHaveTextContent('com_ui_langfuse_status_failed');
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(screen.queryByLabelText('com_ui_langfuse_secret_key')).not.toBeInTheDocument();
     expect(screen.getByDisplayValue('sk-lf-...cret')).toBeInTheDocument();
   });
@@ -381,7 +393,7 @@ describe('LangfuseConnection', () => {
     expect(mockTest).not.toHaveBeenCalled();
     expect(screen.getByLabelText(/com_ui_langfuse_secret_key/)).toBeVisible();
     expect(screen.getByText('com_ui_langfuse_status_not_verified')).toBeInTheDocument();
-    expect(screen.getByText('com_ui_save')).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'com_ui_save' })).toBeDisabled();
 
     fireEvent.change(screen.getByLabelText(/com_ui_langfuse_secret_key/), {
       target: { value: 'sk-lf-replacement' },
