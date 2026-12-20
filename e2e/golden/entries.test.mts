@@ -142,3 +142,108 @@ for (const [entry, begin] of Object.entries(entries())) {
     return put(agent, 'Delegate');
   });
 }
+
+type Put = (body: { agent: string; question: string; extra?: Json }) => Promise<Seen>;
+
+/** Accepts a background response and reads it when it is over. */
+async function behind(body: Json, headers?: Record<string, string>): Promise<Seen> {
+  const { key } = harness.owner;
+  const path = '/api/agents/v1/responses';
+  const accepted = await harness.client.send(path, { token: key, body, headers });
+  return { accepted, read: await remote.poll(text(accepted.body, 'id')) };
+}
+
+/** Every way into a run whose agent is set up before its first model call. */
+const SETUPS: Record<string, Put> = {
+  chat: async ({ agent, question, extra }) =>
+    (await chat.run(chat.turn(agent, question, extra))).seen,
+  completions: async ({ agent, question, extra }) => ({
+    answer: await remote.post('completions', ask('completions', agent, question, extra)),
+  }),
+  responses: async ({ agent, question, extra }) => ({
+    answer: await remote.post('responses', ask('responses', agent, question, extra)),
+  }),
+  background: ({ agent, question, extra }) =>
+    behind(ask('responses', agent, question, { background: true, ...extra })),
+  /** As the Slack gateway puts a message: stored, as a list, and with a key for a repeated call. */
+  slack: ({ agent, question, extra }) =>
+    behind(
+      {
+        model: agent,
+        input: [
+          { type: 'message', role: 'user', content: [{ type: 'input_text', text: question }] },
+        ],
+        store: true,
+        stream: false,
+        background: true,
+        ...extra,
+      },
+      { 'Idempotency-Key': `golden:${agent}` },
+    ),
+};
+
+for (const [entry, put] of Object.entries(SETUPS)) {
+  const golden = (name: string, run: (current: Case) => Promise<Seen>) =>
+    record(harness, `setup/${name}-${entry}`, run, { done: () => chat.idle() });
+
+  async function skill(label: string, body: string): Promise<{ id: string; name: string }> {
+    const name = `golden-${label}-${entry}`;
+    const made = await harness.client.expect('/api/skills', {
+      token: harness.owner.token,
+      body: { name, description: `About ${label}`, body },
+    });
+    return { id: text(made, '_id'), name };
+  }
+
+  /* One agent with a bit of everything that is loaded for it, and a handoff to another such one. */
+  golden('full', async (run) => {
+    const always = await skill('always', '---\nalways-apply: true\n---\n\nAlways greet twice.');
+    const picked = await skill('picked', 'Speak of the weather.');
+    const other = await skill('other', 'Say goodbye twice.');
+    const prompt = await harness.client.expect('/api/prompts', {
+      token: harness.owner.token,
+      body: {
+        prompt: { prompt: 'Answer in rhyme.', type: 'text' },
+        group: { name: `Golden setup ${entry}` },
+      },
+    });
+    const child = await run.agent('child', {
+      model: 'child',
+      description: 'Looks things up',
+      instructions: 'Look it up.',
+      tools: ['echo_mcp_plain'],
+      skills_enabled: true,
+      skills: [other.id],
+    });
+    const agent = await run.agent('main', {
+      tools: ['echo_mcp_bound', 'ask_user_question'],
+      skills_enabled: true,
+      skills: [always.id, picked.id],
+      instructionsPrompt: {
+        source: 'native',
+        groupId: text(prompt, 'prompt', 'groupId'),
+        selection: { type: 'production' },
+      },
+    });
+    await run.change(agent, { edges: [{ from: agent, to: child, edgeType: 'handoff' }] });
+    run.script(
+      'main',
+      { tools: [{ name: 'echo_mcp_bound', args: { value: 'one' } }] },
+      { tools: [{ name: `lc_transfer_to_${child}`, args: {} }] },
+    );
+    run.script(
+      'child',
+      { tools: [{ name: 'echo_mcp_plain', args: { value: 'two' } }] },
+      { text: ['It said two'] },
+    );
+    return put({ agent, question: 'Hand it over', extra: { manualSkills: [picked.name] } });
+  });
+
+  /* A handoff that gets none of its tools refuses the whole run, before the first model call. */
+  golden('handoff-without-its-server', async (run) => {
+    const child = await run.agent('child', { model: 'child', tools: ['echo_mcp_gone'] });
+    const agent = await run.agent('main');
+    await run.change(agent, { edges: [{ from: agent, to: child, edgeType: 'handoff' }] });
+    return put({ agent, question: 'Hand it over' });
+  });
+}

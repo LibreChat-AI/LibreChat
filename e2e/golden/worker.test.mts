@@ -109,3 +109,16 @@ golden(harness, 'worker/memory-after-approval', async (run) => {
     return { resumed, ...received(stream) };
   });
 });
+
+/* A run that breaks two rules: which of them the caller is told about. */
+for (const route of ROUTES) {
+  golden(harness, `worker/blocked-memory-${route}-server-gone`, async (run) => {
+    const agent = await run.agent('main', {
+      tools: ['memory', 'echo_mcp_gone', 'echo_mcp_plain'],
+    });
+    const strict = await remote.key({ mcpStrict: true });
+    return remembering(`They like ${BLOCKED} paint`, async () => ({
+      answer: await remote.post(route, ask(route, agent, 'Hi'), strict),
+    }));
+  });
+}
