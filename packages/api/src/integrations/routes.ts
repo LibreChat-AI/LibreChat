@@ -218,15 +218,36 @@ export function createIntegrationHandlers(deps: {
   };
 }
 
-/** Mounted under `/api/integrations` (callback URL `/api/integrations/oauth/callback`); without
- *  `JWT_SECRET` no route is registered. */
-export function createIntegrationRouter(deps: {
+type ServiceDeps = {
   accounts: IntegrationAccounts;
   store: Pick<
     PullRequestOAuthStore,
     'findToken' | 'deleteTokens' | 'isAgentTriggerPrincipalActive'
   >;
   fetchFn: PullRequestFetch;
+  env: Env;
+};
+
+/** The deployment's integration service, or null without `JWT_SECRET` (it signs the state). */
+export function createIntegrationServiceFromEnv(deps: ServiceDeps): IntegrationService | null {
+  const secret = deps.env.JWT_SECRET;
+  if (!secret) return null;
+  return createIntegrationService({
+    accounts: deps.accounts,
+    store: deps.store,
+    fetchFn: deps.fetchFn,
+    secret,
+    redirectUri: getOAuthCallbackUrl(
+      deps.env.DOMAIN_SERVER || 'http://localhost:3080',
+      INTEGRATION_OAUTH_CALLBACK_PATH,
+    ),
+  });
+}
+
+/** Mounted under `/api/integrations` (callback URL `/api/integrations/oauth/callback`); without
+ *  a service (no `JWT_SECRET`) no route is registered. */
+export function createIntegrationRouter(deps: {
+  service: IntegrationService | null;
   env: Env;
   getAppConfig: (options: GetAppConfigOptions) => Promise<AppConfig>;
   getUserById: (
@@ -238,18 +259,8 @@ export function createIntegrationRouter(deps: {
   callbackLimiter: RequestHandler;
 }): Router {
   const router = express.Router();
-  const secret = deps.env.JWT_SECRET;
-  if (!secret) return router;
-  const service = createIntegrationService({
-    accounts: deps.accounts,
-    store: deps.store,
-    fetchFn: deps.fetchFn,
-    secret,
-    redirectUri: getOAuthCallbackUrl(
-      deps.env.DOMAIN_SERVER || 'http://localhost:3080',
-      INTEGRATION_OAUTH_CALLBACK_PATH,
-    ),
-  });
+  const { service } = deps;
+  if (service == null) return router;
   const handlers = createIntegrationHandlers({
     service,
     getAppConfig: deps.getAppConfig,

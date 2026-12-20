@@ -608,6 +608,55 @@ export function createIntegrationService({
       return token(userId, id, gh);
     },
 
+    /** The token of the account that serves `feature` by default; `not_connected` without one. */
+    async tokenFor(
+      userId: string,
+      feature: IntegrationFeature,
+      gh: GitHubIntegration,
+    ): Promise<IntegrationTokenResult> {
+      if (!gh.features[feature]) return fail('not_connected');
+      const account = await accounts.getDefault(userId, 'github', gh.host, feature);
+      return account == null ? fail('not_connected') : token(userId, account.id, gh);
+    },
+
+    /** A refused access token can still be renewed. Only end a grant that cannot refresh. */
+    async reject(
+      userId: string,
+      id: string,
+      gh: GitHubIntegration,
+      refusedToken: string,
+    ): Promise<void> {
+      const held = await accounts.credential(userId, id);
+      if (held == null) return;
+      // A retention write may race the refusal. Never replace a newer token or a refresh claim.
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const row = await accounts.readToken(userId, id, new Date(now()));
+        if (row == null) return;
+        const record = pullRequestGrants.parse(row.token);
+        if (pullRequestGrants.isRefused(record) || record.accessToken !== refusedToken) return;
+        if (record.refreshToken != null) {
+          if (!isLive(record, REFRESH_SKEW_MS)) return;
+          const { v: _v, ...grant } = record;
+          if ((await write(userId, id, { ...grant, accessExpiresAt: 0 }, gh, row.raw)) != null)
+            return;
+          continue;
+        }
+        const { clientId, lineage, generation } = record;
+        const refused = { refused: true as const, clientId, lineage };
+        const ended = await write(
+          userId,
+          id,
+          generation != null ? { ...refused, generation } : refused,
+          gh,
+          row.raw,
+        );
+        if (ended == null) continue;
+        await mark(userId, held, 'expired', 'unauthorized');
+        return;
+      }
+      throw new Error('The rejected grant could not be updated');
+    },
+
     /** The owner's accounts, after linking an existing pull request grant. */
     async list(userId: string, gh: GitHubIntegration | null): Promise<IntegrationAccountView[]> {
       const all = await accounts.list(userId);

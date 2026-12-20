@@ -200,6 +200,13 @@ describe('integration service', () => {
         token: 'refresh-0-access-1',
       });
 
+      // An access-token refusal should trigger rotation without ending the connection.
+      await svc.reject(user, account.id, app, 'refresh-0-access-1');
+      expect(await replica.token(user, account.id, app)).toMatchObject({
+        token: 'refresh-1-access-2',
+      });
+      expect(await accounts.get(user, account.id)).toMatchObject({ status: 'active' });
+
       const later = service(github, () => Date.now() + 9 * 60 * 60 * 1000);
       github.refuse();
       expect(await later.token(user, account.id, app)).toEqual({

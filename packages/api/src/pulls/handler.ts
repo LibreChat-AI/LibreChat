@@ -15,6 +15,7 @@ import type { PullRequestErrorCode, PullRequestLookup } from './types';
 import type { PullRequestSettings } from './settings';
 import type { ServerRequest } from '~/types';
 import {
+  pullRequestIntegration,
   resolvePullRequestHost,
   resolvePullRequestOAuth,
   resolvePullRequestToken,
@@ -285,11 +286,12 @@ export async function readPullRequestSettings(
     getAppConfig({ ...options, baseOnly: true }),
   ]);
   const settings = agentsPullRequests(resolved);
-  if (settings == null) return undefined;
-  const { host: _host, provider: _provider, oauth: _oauth, ...rest } = settings;
+  if (settings == null && base.integrations?.github == null) return undefined;
+  const { host: _host, provider: _provider, oauth: _oauth, ...rest } = settings ?? {};
   const operator = agentsPullRequests(base);
   return {
     ...rest,
+    integrations: base.integrations,
     ...(operator?.provider != null ? { provider: operator.provider } : {}),
     ...(operator?.host != null ? { host: operator.host } : {}),
     ...(operator?.oauth != null ? { oauth: operator.oauth } : {}),
@@ -405,7 +407,11 @@ export function createConversationPullRequestHandler(deps: {
         return;
       }
       /** Users can connect their own account and this one has not: nothing to look up with. */
-      if (credential == null && resolvePullRequestOAuth(settings, deps.env) != null) {
+      if (
+        credential == null &&
+        (pullRequestIntegration(settings, deps.env) != null ||
+          resolvePullRequestOAuth(settings, deps.env) != null)
+      ) {
         res.status(200).json(NONE);
         return;
       }
@@ -534,7 +540,8 @@ export function createConversationPullRequestsHandler(deps: {
       if (
         credential == null &&
         !userTokenFailed &&
-        resolvePullRequestOAuth(settings, deps.env) != null
+        (pullRequestIntegration(settings, deps.env) != null ||
+          resolvePullRequestOAuth(settings, deps.env) != null)
       ) {
         res.status(200).json(none());
         return;
