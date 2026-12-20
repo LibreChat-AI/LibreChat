@@ -1654,6 +1654,13 @@ describe('getCacheMultiplier', () => {
 });
 
 describe('Google Model Tests', () => {
+  it('bills Gemini Helium input, output and cached input at standard rates', () => {
+    const model = 'google/gemini-helium';
+    expect(getMultiplier({ model, tokenType: 'prompt' })).toBe(1.5);
+    expect(getMultiplier({ model, tokenType: 'completion' })).toBe(7.5);
+    expect(getCacheMultiplier({ model, cacheType: 'read' })).toBe(0.075);
+  });
+
   const googleModels = [
     'gemini-3',
     'gemini-3.1-pro-preview',

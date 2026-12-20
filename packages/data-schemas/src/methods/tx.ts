@@ -281,6 +281,7 @@ export const tokenValues: Record<string, { prompt: number; completion: number }>
     'gemini-4-argon': { prompt: 4, completion: 20 },
     'gemini-4-carbon': { prompt: 4, completion: 20 },
     'gemini-4-hydrogen': getGeminiHydrogenRates(),
+    'gemini-helium': getGeminiHydrogenRates(),
     'gemini-4-neon': { prompt: 3, completion: 15 },
     'gemini-pro-vision': { prompt: 0.5, completion: 1.5 },
     grok: { prompt: 2.0, completion: 10.0 },
@@ -549,6 +550,7 @@ export const cacheTokenValues: Record<string, CacheRates> = {
   // Gemini 4 Carbon supports implicit caching only.
   'gemini-4-carbon': { write: 4, read: 0.2 },
   'gemini-4-hydrogen': { write: 1.5, read: getGeminiHydrogenRates().read },
+  'gemini-helium': { write: 1.5, read: getGeminiHydrogenRates().read },
   // Gemini 4 Neon supports implicit caching only.
   'gemini-4-neon': { write: 3, read: 0.15 },
 };

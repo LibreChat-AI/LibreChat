@@ -7,6 +7,18 @@ import {
   findMatchingPattern,
 } from './tokens';
 
+it('resolves the full Gemini Helium context window', () => {
+  expect(getModelMaxTokens('gemini-helium', EModelEndpoint.google)).toBe(1_048_576);
+});
+
+it('matches prefixed Helium ahead of generic Gemini without changing neighboring models', () => {
+  expect(matchModelName('models/gemini-helium-preview', EModelEndpoint.google)).toBe(
+    'gemini-helium',
+  );
+  expect(matchModelName('models/gemini-4-neon', EModelEndpoint.google)).toBe('gemini-4-neon');
+  expect(matchModelName('gemini-pro', EModelEndpoint.google)).toBe('gemini');
+});
+
 describe('Bedrock OpenAI context windows', () => {
   const models = [
     'gpt-6-sol',

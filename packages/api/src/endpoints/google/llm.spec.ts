@@ -2,7 +2,12 @@ import { Providers } from '@librechat/agents';
 import { AuthKeys, ThinkingLevel } from 'librechat-data-provider';
 import type { GoogleClientOptions } from '@librechat/agents';
 import type * as t from '~/types';
-import { getGoogleConfig, getSafetySettings, knownGoogleParams } from './llm';
+import {
+  getGoogleConfig,
+  getGoogleInputTokenLimit,
+  getSafetySettings,
+  knownGoogleParams,
+} from './llm';
 
 describe('getGoogleConfig', () => {
   const originalEnv = process.env;
@@ -128,6 +133,32 @@ describe('getGoogleConfig', () => {
         private_key: 'test-private-key',
       },
     };
+
+    it('preserves Helium thinking levels and reserves the default foreground output', () => {
+      const model = 'gemini-helium';
+      const google = getGoogleConfig(credentials, {
+        modelOptions: { model, thinkingLevel: ThinkingLevel.minimal },
+      });
+      expect(google.llmConfig).toMatchObject({
+        maxOutputTokens: 65536,
+        thinkingConfig: { thinkingLevel: 'MINIMAL' },
+      });
+      expect(getGoogleInputTokenLimit(model)).toBe(1048576 - 65536);
+      const vertex = getGoogleConfig(vertexCredentials, {
+        modelOptions: { model, thinkingLevel: ThinkingLevel.xhigh },
+      });
+      expect(vertex.llmConfig).toMatchObject({
+        location: 'global',
+        thinkingConfig: { thinkingLevel: 'XHIGH' },
+      });
+    });
+
+    it('rejects unsupported Helium locations without routing outside the configured geography', () => {
+      process.env.GOOGLE_LOC = 'europe-west1';
+      expect(() =>
+        getGoogleConfig(vertexCredentials, { modelOptions: { model: 'gemini-helium' } }),
+      ).toThrow('Gemini Helium on Vertex AI requires a global or US location.');
+    });
 
     it('defaults current Gemini models to 65535 when unset', () => {
       const result = getGoogleConfig(credentials, {
