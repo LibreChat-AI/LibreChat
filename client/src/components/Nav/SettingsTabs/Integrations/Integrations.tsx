@@ -540,6 +540,7 @@ export default function Integrations() {
       )}
       {canList && access.data != null && (
         <Webhooks
+          viewerId={user?.id}
           open={open === 'webhook'}
           access={access.data}
           onOpenChange={close}

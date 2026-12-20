@@ -35,11 +35,13 @@ const ROTATE_HOLD_MS = 1000;
  */
 export default function Webhooks({
   open,
+  viewerId,
   access,
   onOpenChange,
   triggerRef,
 }: {
   open: boolean;
+  viewerId?: string;
   access: EventSetupAccess;
   onOpenChange: (open: boolean) => void;
   triggerRef: RefObject<HTMLButtonElement | null>;
@@ -157,6 +159,7 @@ export default function Webhooks({
           open={editing}
           triggerRef={opener}
           source={source}
+          viewerId={viewerId}
           canManage={access.manage}
           mutations={mutations}
           secret={source != null ? secrets[source.id] : undefined}
@@ -235,15 +238,34 @@ function Copy({ value, label }: { value: string; label: string }) {
 }
 
 /** A read-only value with a way to copy it. */
-function Field({ label, value }: { label: string; value: string }) {
+function Field({
+  label,
+  value,
+  focusOnCreate,
+}: {
+  label: string;
+  value: string;
+  focusOnCreate?: boolean;
+}) {
   const id = useId();
+  const input = useRef<HTMLInputElement>(null);
+  // Creation replaces the form inside the same open dialog, so Radix does not autofocus again.
+  useEffect(() => {
+    if (focusOnCreate) input.current?.focus();
+  }, [focusOnCreate]);
   return (
     <div className="flex flex-col gap-1.5">
       <Label htmlFor={id} className="text-sm font-medium">
         {label}
       </Label>
       <div className="flex items-center gap-2">
-        <Input id={id} readOnly value={value} onFocus={(event) => event.target.select()} />
+        <Input
+          id={id}
+          ref={input}
+          readOnly
+          value={value}
+          onFocus={(event) => event.target.select()}
+        />
         <Copy value={value} label={label} />
       </div>
     </div>
@@ -258,6 +280,7 @@ function Endpoint({
   open,
   triggerRef,
   source,
+  viewerId,
   canManage,
   mutations,
   secret,
@@ -269,6 +292,7 @@ function Endpoint({
   open: boolean;
   triggerRef: RefObject<HTMLButtonElement | null>;
   source?: EventSource;
+  viewerId?: string;
   canManage: boolean;
   mutations: ReturnType<typeof useEventSourceMutations>;
   /** This endpoint's secret, while it has not been shown and closed yet. */
@@ -386,8 +410,14 @@ function Endpoint({
         showCloseButton={true}
         main={
           <div className="flex flex-col gap-4">
-            <Owner access={source.access} />
-            <Field label={localize('com_ui_events_source_url')} value={source.url} />
+            {viewerId != null && source.access?.owner?.id !== viewerId && (
+              <Owner access={source.access} />
+            )}
+            <Field
+              label={localize('com_ui_events_source_url')}
+              value={source.url}
+              focusOnCreate={open && sentHere}
+            />
             {secret != null && (
               <>
                 <Field label={localize('com_ui_events_source_secret')} value={secret} />
