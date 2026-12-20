@@ -10,6 +10,7 @@ import {
   OGDialog,
   OGDialogTitle,
   OGDialogHeader,
+  OGDialogFooter,
   OGDialogContent,
   OGDialogTemplate,
   OGDialogTrigger,
@@ -461,7 +462,7 @@ export function CodeEnvironmentsManager() {
             </OGDialogHeader>
             <EnvironmentPermissions environment={managed} />
             {managed.canDelete && (
-              <div className="flex justify-end pt-2">
+              <OGDialogFooter className="pt-2">
                 <OGDialog
                   open={isRemoveOpen}
                   onOpenChange={(nextOpen) => handleRemoveOpenChange(managed.id, nextOpen)}
@@ -522,7 +523,7 @@ export function CodeEnvironmentsManager() {
                     }
                   />
                 </OGDialog>
-              </div>
+              </OGDialogFooter>
             )}
           </OGDialogContent>
         )}
