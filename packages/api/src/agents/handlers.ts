@@ -200,6 +200,7 @@ import { unknownArgumentsMessage } from '~/code/arguments';
 import { createSkillContentDigest } from './compatibility';
 import { isMissingSandboxPathError } from '~/files/code';
 import { observeToolExecution } from '~/telemetry/tools';
+import { MCP_TOOL_NOT_SELECTED } from '~/mcp/selection';
 import { applyHostTextEdits } from './files/processing';
 import { deleteSkillWithRetry } from '~/skills/cleanup';
 import { checkBackgroundTask } from './backgroundWait';
@@ -6226,6 +6227,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
             const {
               loadedTools,
               mcpSignIns,
+              mcpRefused,
               configurable: toolConfigurable,
             } = await loadTools(
               toolNames,
@@ -8111,11 +8113,12 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                   const tool = toolMap.get(tc.name);
 
                   if (!tool) {
+                    const reason = mcpRefused?.has(tc.name) ? ` (${MCP_TOOL_NOT_SELECTED})` : '';
                     const missingToolResult: ToolExecuteResult = {
                       toolCallId: tc.id,
                       status: 'error' as const,
                       content: '',
-                      errorMessage: `Tool ${tc.name} not found`,
+                      errorMessage: `Tool ${tc.name} not found${reason}`,
                     };
                     const filteredMissingTool = filteredToolOutputResult(
                       tc,
@@ -8126,7 +8129,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
                       return filteredMissingTool;
                     }
                     logger.warn(
-                      `[ON_TOOL_EXECUTE] Tool "${tc.name}" not found. Available: ${[...toolMap.keys()].map((k) => `"${k}"`).join(', ')}`,
+                      `[ON_TOOL_EXECUTE] Tool "${tc.name}" not found${reason}. Available: ${[...toolMap.keys()].map((k) => `"${k}"`).join(', ')}`,
                     );
                     return missingToolResult;
                   }

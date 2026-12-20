@@ -1,7 +1,8 @@
 import { useContext, useState, useMemo } from 'react';
-import { Workflow, Plus, Pencil, X } from 'lucide-react';
 import { useFormContext, useWatch } from 'react-hook-form';
+import { Network, Workflow, Plus, Pencil, X } from 'lucide-react';
 import {
+  EmptyState,
   Button,
   Input,
   Label,
@@ -244,7 +245,7 @@ export default function Graphs({ currentAgentId }: { currentAgentId: string }) {
       {draft === null && (
         <>
           {graphs.length === 0 && (
-            <p className="text-text-secondary text-sm">{localize('com_ui_agent_graphs_empty')}</p>
+            <EmptyState icon={Network} title={localize('com_ui_agent_graphs_empty')} />
           )}
           <ul className="flex flex-col gap-2">
             {graphs.map((team, index) => (

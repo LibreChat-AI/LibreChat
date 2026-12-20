@@ -67,6 +67,7 @@ jest.mock('~/hooks', () => ({
 }));
 
 jest.mock('@librechat/client', () => ({
+  EmptyState: jest.requireActual('@librechat/client').EmptyState,
   Alert: ({ children, variant: _variant }: { children: React.ReactNode; variant?: string }) => (
     <div role="alert">{children}</div>
   ),

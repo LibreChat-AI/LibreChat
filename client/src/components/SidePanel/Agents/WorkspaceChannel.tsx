@@ -25,6 +25,7 @@ import {
 import type { AgentChannel, SlackWorkspaceRouteTarget } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
 import { channelErrorLabel } from '~/utils/channelErrors';
+import { ThreadContextSetting } from './ThreadContext';
 import { useLocalize, useDebounce } from '~/hooks';
 import { ErrorCard } from '~/components/ui';
 import ChannelStatus from './ChannelStatus';
@@ -381,6 +382,14 @@ export default function WorkspaceChannel({
                 </Button>
               )}
           </section>
+        )}
+        {!editing && ownsChannel && available && (
+          <ThreadContextSetting
+            channel={channel}
+            userId={userId}
+            tenantId={tenantId}
+            disabled={busy}
+          />
         )}
         {editing && mayRoute && (
           <section className="space-y-3" aria-labelledby={`${id}-target`}>

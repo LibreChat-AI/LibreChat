@@ -25,6 +25,7 @@ export type AgentChannelMetadata = Pick<
   | 'type'
   | 'status'
   | 'credentialMode'
+  | 'threadContext'
   | 'revision'
   | 'workspaceId'
   | 'slack'
@@ -286,6 +287,7 @@ export function createAgentChannelMethods(
           type: 1,
           status: 1,
           credentialMode: 1,
+          threadContext: 1,
           revision: 1,
           workspaceId: 1,
           'slack.teamId': 1,

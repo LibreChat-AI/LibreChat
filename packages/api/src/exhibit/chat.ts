@@ -15,22 +15,19 @@ import type {
   ChooseSharedArtifacts,
 } from '@librechat/data-schemas';
 import type { Response } from 'express';
+import type { CheckArtifactAccess, FilterArtifactAccess } from './access';
 import type { CapabilityUser } from '~/middleware/capabilities';
 import type { SharedLinkRules } from '~/shared-links/access';
 import type { GetAppConfigOptions } from '~/app/service';
 import type { ChatGrant, ViewLinks } from './origin';
-import type { CheckArtifactAccess } from './access';
 import type { ViewerDeps } from './origin/viewer';
 import type { ServerRequest } from '~/types/http';
 import { createViewerAccess, credentialsOf } from './origin/viewer';
 import { arePublicLinksOn, createFindPublisher } from './public';
 import { isSharedLinksEnabled } from '~/shared-links/config';
-import { createConcurrencyLimiter } from '~/utils/promise';
 import { resolveStrictAppConfig } from '~/app/service';
 import { getSafeErrorMetadata } from '~/utils/errors';
-
-/** Artifacts checked at the same time when a link is made. At most 50 are, each with a few reads. */
-const CHECKS_AT_ONCE = 5;
+import { readerOf } from '~/shared-links/access';
 
 /** What someone who may read a shared chat sees of an artifact in it. */
 export interface ChatArtifact {
@@ -46,8 +43,9 @@ export type OpenChatArtifact = (
 
 export interface ChatArtifactDeps {
   db: ViewerDeps['db'] &
-    Pick<AllMethods, 'getArtifact' | 'getSharedLink' | 'getArtifactVersion' | 'getShownArtifacts'>;
+    Pick<AllMethods, 'getArtifacts' | 'getSharedLink' | 'getArtifactVersion' | 'getShownArtifacts'>;
   check: CheckArtifactAccess;
+  filter: FilterArtifactAccess;
   rules: SharedLinkRules;
   /** The check that sign-in uses. It knows the account only, not the network address. */
   isBanned: (userId: string) => Promise<boolean>;
@@ -87,11 +85,19 @@ export function createChatArtifacts({
   env,
   check,
   rules,
+  filter,
   isBanned,
   getAppConfig,
 }: ChatArtifactDeps): ChatArtifacts {
   const viewers = createViewerAccess({ db, check, isBanned, getAppConfig });
   const findPublisher = createFindPublisher({ db, isBanned });
+
+  /**
+   * Without a tenant, a query runs unfiltered, as it does everywhere in an installation without
+   * tenants. In strict mode it must not run at all, and what it was for is then refused.
+   */
+  const canLookUp = (tenantId: string | undefined): boolean =>
+    Boolean(tenantId) || env.TENANT_ISOLATION_STRICT !== 'true';
 
   /** The role needs what it takes to share the artifact itself with the same people. */
   async function mayShare({ role }: CapabilityUser, isPublic: boolean): Promise<boolean> {
@@ -100,17 +106,15 @@ export function createChatArtifacts({
     return granted?.[Permissions.USE] === true && granted[needed] === true;
   }
 
-  /** The artifact, if this person may share it. */
+  /** The ones of these artifacts that this person may share. */
   async function findShareable(
     sharer: CapabilityUser,
-    artifactId: string,
-  ): Promise<LeanArtifact | null> {
-    const artifact = await db.getArtifact(artifactId);
-    if (!artifact || artifact.archivedAt) {
-      return null;
-    }
-    const access = await check(sharer, artifact._id.toString(), 'share');
-    return access.ok ? artifact : null;
+    artifactIds: string[],
+  ): Promise<LeanArtifact[]> {
+    const artifacts = (await db.getArtifacts(artifactIds)).filter(({ archivedAt }) => !archivedAt);
+    const idOf = ({ _id }: LeanArtifact): string => _id.toString();
+    const allowed = await filter(sharer, artifacts.map(idOf), 'share');
+    return artifacts.filter((artifact) => allowed.has(idOf(artifact)));
   }
 
   /** Whether a link is for everyone. A new one is, if the role allows that. */
@@ -135,10 +139,9 @@ export function createChatArtifacts({
       if (!isOn(config) || !roleAllows) {
         return [];
       }
-      const limit = createConcurrencyLimiter(CHECKS_AT_ONCE);
       const ids = Array.from(new Set(shown.map(({ artifactId }) => artifactId)));
-      const found = await Promise.all(ids.map((id) => limit(() => findShareable(sharer, id))));
-      const allowed = new Set(found.map((artifact) => artifact?.artifactId));
+      const found = await findShareable(sharer, ids);
+      const allowed = new Set(found.map(({ artifactId }) => artifactId));
       return shown.filter(({ artifactId }) => allowed.has(artifactId));
     };
 
@@ -149,7 +152,8 @@ export function createChatArtifacts({
     { id, tenantId }: { id?: string; tenantId?: string },
     { isSignedIn }: { isSignedIn: boolean },
   ): Promise<boolean> {
-    const sharer = id === undefined ? null : await findPublisher(id, tenantId);
+    const sharer =
+      id === undefined || !canLookUp(tenantId) ? null : await findPublisher(id, tenantId);
     return (
       sharer !== null && isOpenTo(await resolveStrictAppConfig(getAppConfig, sharer), isSignedIn)
     );
@@ -188,10 +192,10 @@ export function createChatArtifacts({
     if (!sharer) {
       return null;
     }
-    const [config, roleAllows, artifact] = await Promise.all([
+    const [config, roleAllows, [artifact]] = await Promise.all([
       resolveStrictAppConfig(getAppConfig, sharer),
       mayShare(sharer, reader.isPublic),
-      findShareable(sharer, artifactId),
+      findShareable(sharer, [artifactId]),
     ]);
     if (!isOpenTo(config, reader.isSignedIn) || !roleAllows || !artifact) {
       return null;
@@ -206,7 +210,7 @@ export function createChatArtifacts({
     mayShow,
 
     async open({ shareId, artifactId, version, reader }) {
-      if (!isSharedLinksEnabled(env)) {
+      if (!isSharedLinksEnabled(env) || (reader && !canLookUp(reader.tenantId))) {
         return null;
       }
       const viewer =
@@ -215,7 +219,7 @@ export function createChatArtifacts({
       if (viewer === null) {
         return null;
       }
-      const access = await rules.open(shareId, viewer);
+      const access = await rules.open(shareId, viewer && readerOf(viewer));
       if (!access.ok) {
         return null;
       }
@@ -223,7 +227,7 @@ export function createChatArtifacts({
       const isIncluded = artifacts?.some(
         (one) => one.artifactId === artifactId && one.version === version,
       );
-      if (!isIncluded || !sharerId) {
+      if (!isIncluded || !sharerId || !canLookUp(tenantId)) {
         return null;
       }
       return tenantStorage.run({ tenantId }, async () =>

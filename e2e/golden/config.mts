@@ -36,7 +36,7 @@ export const COUNTED = {
 /** The whole server configuration. Written as JSON, which is also YAML. */
 export function createConfig(
   urls: { provider: string; mcp: string },
-  { approvalSeconds, limited, filtered, delegated, exhibits, shown, counted, code }: Setup,
+  { approvalSeconds, audited, limited, filtered, delegated, exhibits, shown, counted, code }: Setup,
 ): Record<string, unknown> {
   const { host } = new URL(urls.mcp);
   const server = (path: string, headers?: Record<string, string>) => ({
@@ -50,6 +50,7 @@ export function createConfig(
     version: '1.3.11',
     cache: true,
     ...(counted && COUNTED.config),
+    ...(audited && { audit: { toolDecisions: true } }),
     sessionHandoff: true,
     ...(exhibits && {
       exhibits: {

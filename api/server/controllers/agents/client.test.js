@@ -3096,6 +3096,104 @@ describe('AgentClient - startup telemetry', () => {
     expect(mockCreateRun.mock.calls.at(-1)?.[0]?.resolvedToolApprovalHooks).toEqual([]);
   });
 
+  describe('the approval automatic memory gets', () => {
+    const toolApproval = { enabled: true, mode: 'bypass', ask: ['delete_memory'] };
+    const plugins = { hasHooks: () => false, register: () => 0 };
+    const previousSource = getPluginHookSource();
+    let unregister;
+
+    beforeEach(() => {
+      mockIsHITLEnabled.mockReturnValue(true);
+      unregister = registerToolApprovalHook(() => async () => ({ decision: 'ask' }));
+      setPluginHookSource(plugins);
+    });
+
+    afterEach(() => {
+      unregister();
+      setPluginHookSource(previousSource);
+    });
+
+    const start = (name, facts, body = {}) => {
+      const run = {
+        Graph: null,
+        resume: jest.fn().mockResolvedValue(),
+        processStream: jest.fn().mockResolvedValue(),
+        getCalibrationRatio: jest.fn(() => 0),
+        getInterrupt: jest.fn(() => undefined),
+      };
+      mockCreateRun.mockResolvedValueOnce(run);
+      const client = new AgentClient({
+        req: {
+          user: { id: 'user-123' },
+          body,
+          config: { endpoints: { [EModelEndpoint.agents]: { toolApproval } } },
+          ...asTurn({ ...facts, streamId: name }),
+        },
+        res: {},
+        agent: {
+          id: 'agent-123',
+          endpoint: EModelEndpoint.openAI,
+          provider: EModelEndpoint.openAI,
+          model_parameters: { model: 'gpt-4' },
+          hide_sequential_outputs: false,
+          tools: [],
+          tool_options: { set_memory: { approval_mode: 'ask' } },
+        },
+        endpointTokenConfig: {},
+        eventHandlers: {},
+        contentParts: [],
+        collectedUsage: [],
+        artifactPromises: [],
+      });
+      client.conversationId = name;
+      client.checkpointNamespace = `${name}-generation`;
+      client.responseMessageId = `${name}-response`;
+      client.parentMessageId = `${name}-parent`;
+      client.recordCollectedUsage = jest.fn().mockResolvedValue();
+      const processMemory = jest.fn().mockResolvedValue([]);
+      client.processMemory = processMemory;
+      return { client, processMemory, run };
+    };
+    const call = {
+      hook_event_name: 'PreToolUse',
+      runId: 'run',
+      executingAgentId: 'agent-123',
+      toolName: 'set_memory',
+      toolInput: {},
+      toolUseId: 'call',
+    };
+
+    it.each([
+      ['a new message', {}, {}],
+      ['an edited answer', {}, { isContinued: true, editedContent: { index: 0, text: 'x' } }],
+      ['a regenerated answer', {}, { isRegenerate: true }],
+      ['a scheduled run', { scheduled: true }, {}],
+      ['an event or a background completion', { triggered: true, eventBinding: {} }, {}],
+    ])('is that of the chat run for %s', async (_case, facts, body) => {
+      const { client, processMemory } = start('memory-approval', facts, body);
+      await client.sendCompletion([]);
+
+      expect(processMemory).toHaveBeenCalledTimes(1);
+      const approval = processMemory.mock.calls[0][4];
+      expect(approval.policy).toEqual(toolApproval);
+      expect(approval.hooks).toHaveLength(1);
+      expect(approval.hooks).toBe(mockCreateRun.mock.calls.at(-1)[0].resolvedToolApprovalHooks);
+      expect(approval.plugins).toBe(plugins);
+      expect(await approval.modes(call)).toEqual({ decision: 'ask' });
+    });
+
+    it('is not needed after an approval: a resumed run starts no automatic memory', async () => {
+      const { client, processMemory, run } = start('memory-resume', {});
+      await client.resumeCompletion({
+        resumeValue: { decisions: [] },
+        streamId: 'memory-resume',
+        checkpointNamespace: 'memory-resume-generation',
+      });
+      expect(run.resume).toHaveBeenCalledTimes(1);
+      expect(processMemory).not.toHaveBeenCalled();
+    });
+  });
+
   it('admits deployment PreToolUse hooks as pause-capable for scheduled runs', async () => {
     mockIsHITLEnabled.mockReturnValue(true);
     const previousSource = getPluginHookSource();

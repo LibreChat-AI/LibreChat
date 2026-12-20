@@ -1,8 +1,9 @@
 import { golden, setup } from './harness.mts';
-import { ask, ENTRIES, Remote, ROUTES } from './remote.mts';
+import { ask, ENTRIES, received, Remote, ROUTES } from './remote.mts';
 import { BLOCKED, UNWANTED } from './config.mts';
 import { workerCases } from './worker.mts';
 import { Chat } from './chat.mts';
+import { at, text } from './json.mts';
 
 /**
  * What a run is refused for once it has started: by the worker of a background response, which is
@@ -37,7 +38,9 @@ async function remembering<T>(value: string, work: () => Promise<T>): Promise<T>
   await harness.client.expect('/api/memories', { token, body: { key, value: 'Paint' } });
   try {
     const entries = harness.store.db.collection('memoryentries');
-    const { matchedCount } = await entries.updateOne({ key }, { $set: { value } });
+    /* A model is told the day a memory was saved. */
+    const updated_at = new Date('2026-01-01');
+    const { matchedCount } = await entries.updateOne({ key }, { $set: { value, updated_at } });
     if (matchedCount === 0) throw new Error('The memory was not stored');
     return await work();
   } finally {
@@ -81,3 +84,28 @@ golden(
   },
   { done: () => chat.idle() },
 );
+
+/* The model is told what it knows about the person after a pause as well. */
+golden(harness, 'worker/memory-after-approval', async (run) => {
+  const agent = await run.agent('main', { tools: ['memory', 'guarded_mcp_plain'] });
+  run.script(
+    'main',
+    { tools: [{ name: 'guarded_mcp_plain', args: { value: 'one' } }] },
+    { text: ['Done'] },
+  );
+  return remembering('They like green paint', async () => {
+    const started = await chat.start(chat.turn(agent, 'Use the tool'));
+    const stream = await chat.follow(started);
+    const pending = at((await chat.paused(started)).body, 'pendingAction');
+    const resumed = await chat.resume({
+      endpoint: 'agents',
+      agent_id: agent,
+      conversationId: started.conversation,
+      generationCreatedAt: started.createdAt,
+      actionId: text(pending, 'actionId'),
+      decisions: [{ tool_call_id: 'call_golden_101_1', decision: 'approve' }],
+    });
+    await stream.ended;
+    return { resumed, ...received(stream) };
+  });
+});

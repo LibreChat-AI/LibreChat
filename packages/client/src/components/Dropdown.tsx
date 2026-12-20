@@ -9,6 +9,7 @@ import { fieldControl, fieldInvalid } from './Field';
 import useHeldEscape from '~/hooks/useHeldEscape';
 import { cn, disabledFillClasses } from '~/utils';
 import { focusOutlineRole } from './Focus';
+import EmptyState from './EmptyState';
 import './Dropdown.css';
 
 type DropdownShape = 'default' | 'theme' | 'round';
@@ -338,9 +339,9 @@ const Dropdown: React.FC<DropdownProps> = ({
                 </Combobox.ComboboxItem>
               ))}
             </Combobox.ComboboxList>
-            {matches.length === 0 && (
-              <div className="text-text-secondary px-2 py-6 text-center text-sm" aria-hidden="true">
-                {searchEmptyText}
+            {matches.length === 0 && searchEmptyText && (
+              <div aria-hidden="true">
+                <EmptyState icon={Search} title={searchEmptyText} />
               </div>
             )}
             <div role="status" aria-live="polite" className="sr-only">

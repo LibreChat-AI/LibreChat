@@ -1297,6 +1297,18 @@ describe('share routes', () => {
     expect(mockSharedLinksAccess).toHaveBeenCalled();
   });
 
+  it('counts the artifacts of a chat only for people who may share it', async () => {
+    mockSharedLinksAccess.mockImplementationOnce((_req, res) =>
+      res.status(403).json({ message: 'Forbidden' }),
+    );
+    const refused = await request(buildApp()).get('/api/share/link/convo-123/artifacts');
+    expect(refused.status).toBe(403);
+    expect(refused.body).toEqual({ message: 'Forbidden' });
+
+    const counted = await request(buildApp()).get('/api/share/link/convo-123/artifacts');
+    expect(counted.body).toEqual({ shown: 2, allowed: 1 });
+  });
+
   it('gates updates on the CREATE permission so revoking it stops link updates', async () => {
     mockSharedLinksAccess.mockImplementationOnce((_req, res) =>
       res.status(403).json({ message: 'Forbidden' }),

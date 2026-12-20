@@ -200,8 +200,13 @@ export async function submitResponseReviewDecision(
 export function createAgentChannel(
   agentId: string,
   credentialMode: AgentChannel['credentialMode'] = 'shared',
+  threadContext?: AgentChannel['threadContext'],
 ): Promise<AgentChannel> {
-  return request.post(endpoints.agentChannels(agentId), { type: 'slack', credentialMode });
+  return request.post(endpoints.agentChannels(agentId), {
+    type: 'slack',
+    credentialMode,
+    threadContext,
+  });
 }
 
 export function getAgentChannelManifest(
@@ -239,6 +244,14 @@ export function changeAgentChannelMode(
   return request.patch(endpoints.agentChannels(agentId, channelId), { credentialMode, revision });
 }
 
+export function setAgentChannelThreadContext(
+  agentId: string,
+  channelId: string,
+  threadContext: NonNullable<AgentChannel['threadContext']>,
+): Promise<AgentChannel> {
+  return request.patch(endpoints.agentChannels(agentId, channelId), { threadContext });
+}
+
 export function deleteAgentChannel(agentId: string, channelId: string): Promise<void> {
   return request.delete(endpoints.agentChannels(agentId, channelId));
 }
@@ -246,8 +259,12 @@ export function deleteAgentChannel(agentId: string, channelId: string): Promise<
 export function createWorkspaceAgentChannel(
   agentId: string,
   workspaceId: string,
+  threadContext?: AgentChannel['threadContext'],
 ): Promise<AgentChannel> {
-  return request.post(`${endpoints.agentChannels(agentId)}/workspace-connections`, { workspaceId });
+  return request.post(`${endpoints.agentChannels(agentId)}/workspace-connections`, {
+    workspaceId,
+    threadContext,
+  });
 }
 
 export function getAgentChannelWorkspaceRoutes(

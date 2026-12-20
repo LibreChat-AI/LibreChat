@@ -2,6 +2,7 @@ const {
   createArtifactMount,
   createArtifactStore,
   createArtifactAccess,
+  createArtifactFilter,
   createArtifactService,
   createArtifactBuilder,
   createArtifactSweeper,
@@ -94,6 +95,7 @@ const linkHandlers = createLinkHandlers({
 const chatArtifacts = createChatArtifacts({
   db,
   check,
+  filter: createArtifactFilter({ db }),
   isBanned,
   getAppConfig,
   env: process.env,

@@ -109,6 +109,7 @@ jest.mock('../ItemDialog/ItemDialog', () => ({
 }));
 
 jest.mock('@librechat/client', () => ({
+  EmptyState: jest.requireActual('@librechat/client').EmptyState,
   useToastContext: () => ({ showToast: jest.fn() }),
   Button: ({
     children,

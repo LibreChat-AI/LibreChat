@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
-import { Button, Radio } from '@librechat/client';
 import { ChevronRight, Plus, X } from 'lucide-react';
 import { useFormContext, useWatch } from 'react-hook-form';
+import { SectionIcons, EmptyState, Button, Radio } from '@librechat/client';
 import { SkillsScope, resolveAgentSkillsScope } from 'librechat-data-provider';
 import type { TSkillSummary } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks/useLocalize';
@@ -218,9 +218,7 @@ export default function SkillsSection({ items, onInfo, onRemove, onAdd }: Props)
     void refetchStates?.();
   }, [refetch, refetchStates]);
 
-  /** Once something is selected the list carries its own affordance in the
-   *  header, so the dashed card is only the empty state. */
-  const showAddInHeader = mode === SkillsScope.selected && items.length > 0;
+  const showAddInHeader = mode === SkillsScope.selected;
 
   return (
     <div className={workspace ? 'flex w-full flex-col pb-2' : 'mb-3 flex w-full flex-col'}>
@@ -405,20 +403,12 @@ export default function SkillsSection({ items, onInfo, onRemove, onAdd }: Props)
                   ))}
                 </ul>
               )}
-              {/** Same dashed card `dev` and `main` use for "No skills yet". Only
-               *   the empty state: once rows exist, Add lives in the header. */}
               {items.length === 0 && (
-                <button
-                  type="button"
-                  onClick={onAdd}
-                  className="border-border-medium text-text-secondary hover:border-border-heavy hover:bg-surface-secondary hover:text-text-primary focus-visible:ring-ring-primary flex w-full flex-col items-center gap-1 rounded-xl border border-dashed px-2 py-4 transition-colors focus:outline-hidden focus-visible:ring-2"
-                >
-                  <Plus className="h-4 w-4" aria-hidden="true" />
-                  <span className="text-xs">{localize('com_ui_skills_add_row')}</span>
-                  <span className="text-text-secondary text-2xs">
-                    {localize('com_ui_skills_empty_hint')}
-                  </span>
-                </button>
+                <EmptyState
+                  icon={SectionIcons.skills}
+                  title={localize('com_ui_skills_empty')}
+                  description={localize('com_ui_skills_empty_hint')}
+                />
               )}
             </div>
           )}

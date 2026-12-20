@@ -1,9 +1,9 @@
 import { useMemo } from 'react';
-import { Heatmap } from '@librechat/client';
+import { SectionIcons, EmptyState, Heatmap } from '@librechat/client';
 import type { TInsightsResponse } from 'librechat-data-provider';
 import { useLocalize } from '~/hooks';
-import Card, { Quiet } from './Card';
 import { exact } from './format';
+import Card from './Card';
 
 /** When in the week people send messages, in the viewer's time zone. */
 export default function Rhythm({
@@ -36,7 +36,7 @@ export default function Rhythm({
   return (
     <Card title={localize('com_insights_rhythm')}>
       {empty ? (
-        <Quiet>{localize('com_insights_empty_period')}</Quiet>
+        <EmptyState icon={SectionIcons.insights} title={localize('com_insights_empty_period')} />
       ) : (
         <Heatmap
           values={data.heatmap}
