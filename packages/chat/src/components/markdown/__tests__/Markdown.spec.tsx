@@ -81,6 +81,13 @@ describe('Markdown', () => {
     },
   );
 
+  it('removes spacing immediately after a break but preserves nonbreaking spaces', () => {
+    const { container } = draw('Plan <br> Review<br/>\tDone<br>&nbsp;Indented');
+    expect(container.querySelector('p')?.innerHTML).toBe(
+      'Plan <br>Review<br>Done<br>&nbsp;Indented',
+    );
+  });
+
   it('keeps escaped tags, inline code and other HTML literal beside a real break', () => {
     const html = '<br class="x"><br onclick="alert(1)"></br><img src=x><script>x</script>';
     const { container } = draw(`a<br>b \\<br> &lt;br&gt; \`<br>\` ${html}`);
@@ -90,10 +97,11 @@ describe('Markdown', () => {
     expect(container.textContent).toBe(`ab <br> <br> <br> ${html}`);
   });
 
-  it('leaves mixed HTML blocks intact', () => {
-    const { container } = draw('<br>\n<div>hello</div>');
+  it.each(['<div>hello</div>', 'next line'])('leaves a mixed block ending in %s intact', (line) => {
+    const content = `<br>\n${line}`;
+    const { container } = draw(content);
     expect(container.querySelector('br, div')).toBeNull();
-    expect(container.textContent).toBe('<br>\n<div>hello</div>');
+    expect(container.textContent).toBe(content);
   });
 
   it('draws breaks alongside the fade spans of a streaming reply', () => {

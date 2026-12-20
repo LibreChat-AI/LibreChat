@@ -2,10 +2,9 @@
  * @jest-environment jsdom
  */
 import React from 'react';
-import { render, screen, waitFor } from '@testing-library/react';
+import { render, screen } from '@testing-library/react';
 import type { MessagePartsHost } from '../../../react/host';
 import { createMessagePartsHost } from '../../../__fixtures__/partsHost';
-import { getLoadedRehypeModules } from '../../../react/parts/rehype';
 import { MessagePartsHostProvider } from '../../../react/host';
 import { initEnglish } from '../../../__fixtures__/i18n';
 import MarkdownErrorBoundary from '../Boundary';
@@ -42,25 +41,24 @@ describe('MarkdownLite', () => {
     expect(container).toHaveTextContent('about ∼50% of ∼200 rows');
   });
 
-  it('hands its fences to the host as executable, unless the card turns execution off', async () => {
+  it('renders bare line breaks without doubling a following newline', () => {
+    const { container } = render(under({}, <MarkdownLite content={'line1<br />\nline2'} />));
+    expect(container.querySelector('p')?.innerHTML).toBe('line1<br>line2');
+  });
+
+  it('hands its fences to the host as executable, unless the card turns execution off', () => {
     const renderCodeBlock = jest.fn(() => <div data-testid="block" />);
-    const text = 'first<br>second\n\n```python\nprint(1)\n```\n';
-    const { container, rerender } = render(
+    const text = '```python\nprint(1)\n```\n';
+    const { rerender, unmount } = render(
       under({ renderCodeBlock }, <MarkdownLite content={text} />),
     );
-    await waitFor(() => expect(getLoadedRehypeModules()?.rehypeHighlight).toBeDefined());
-    expect(container.querySelector('p')?.innerHTML).toBe('first<br>second');
     expect(renderCodeBlock).toHaveBeenLastCalledWith(expect.objectContaining({ executable: true }));
 
     rerender(under({ renderCodeBlock }, <MarkdownLite content={text} codeExecution={false} />));
     expect(renderCodeBlock).toHaveBeenLastCalledWith(
       expect.objectContaining({ executable: false }),
     );
-  });
-
-  it('renders bare line breaks without doubling a following newline', () => {
-    const { container } = render(under({}, <MarkdownLite content={'line1<br />\nline2'} />));
-    expect(container.querySelector('p')?.innerHTML).toBe('line1<br>line2');
+    unmount();
   });
 
   it('draws nothing for empty content', () => {
@@ -88,18 +86,30 @@ describe('MarkdownErrorBoundary', () => {
     render(
       under(
         { onBoundaryError },
-        <MarkdownErrorBoundary content="**still**<br>readable">
+        <MarkdownErrorBoundary content="**still** readable">
           <Throws fail={true} />
         </MarkdownErrorBoundary>,
       ),
     );
     expect(screen.queryByTestId('rich')).not.toBeInTheDocument();
     expect(screen.getByText('still').tagName).toBe('STRONG');
-    expect(screen.getByText('still').nextElementSibling?.tagName).toBe('BR');
     expect(onBoundaryError).toHaveBeenCalledWith(
       'markdown',
       expect.objectContaining({ message: 'a plugin threw' }),
     );
+  });
+
+  it('recovers without running the break plugin again', () => {
+    const { container } = render(
+      under(
+        {},
+        <MarkdownErrorBoundary content="first<br>second">
+          <Throws fail={true} />
+        </MarkdownErrorBoundary>,
+      ),
+    );
+    expect(container.querySelector('br')).toBeNull();
+    expect(container).toHaveTextContent('first<br>second');
   });
 
   it('needs no host callback to recover', () => {
