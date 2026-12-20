@@ -1304,6 +1304,8 @@ export const AUDIT_ACTIONS = [
   'acl.granted',
   'acl.revoked',
   'acl.public_changed',
+  /** A chat project deleted with its grants; target `{ type: 'project', id }`. */
+  'project.deleted',
   'mcp_server.created',
   'mcp_server.updated',
   'mcp_server.deleted',
@@ -1398,6 +1400,7 @@ export const AUDIT_ACTION_CATEGORY: Record<AuditAction, AuditCategory> = {
   'acl.granted': 'acl',
   'acl.revoked': 'acl',
   'acl.public_changed': 'acl',
+  'project.deleted': 'acl',
   'mcp_server.created': 'mcp',
   'mcp_server.updated': 'mcp',
   'mcp_server.deleted': 'mcp',

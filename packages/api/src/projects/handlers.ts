@@ -1,5 +1,6 @@
 import {
   PermissionBits,
+  ResourceType,
   MAX_CHAT_PROJECT_DESCRIPTION_LENGTH,
   MAX_CHAT_PROJECT_INSTRUCTIONS_LENGTH,
 } from 'librechat-data-provider';
@@ -29,11 +30,17 @@ import type {
 } from '@librechat/data-schemas';
 import type { TFile } from 'librechat-data-provider';
 import type { Request, Response } from 'express';
-import type { AccessibleProject, ProjectGrantDeps } from './access';
+import type { AdminAuditEvent, RecordAuditEntry } from '~/admin/audit';
+import type { AccessibleProject, ProjectAccessDeps } from './access';
 import type { GetProjectFiles } from './resources';
+import type { ServerRequest } from '~/types/http';
 import type { ServeFile } from '~/files/serve';
 import { toRuntimeFile, findChatProjectFile, listChatProjectFileViews } from './resources';
+import { createAdminAuditEmitter, isAuditFailClosed } from '~/admin/audit';
+import { assertModelBoundContent } from '~/middleware/modelBoundContent';
 import { checkProjectAccess, withoutOwnerActivity } from './access';
+import { isContentFilterError } from '~/middleware/contentFilter';
+import { reportLocatorTraversalFailure } from '~/app/metrics';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { normalizeLimit, queryString } from '~/utils';
 
@@ -77,6 +84,9 @@ interface ProjectRequest extends Request {
   config?: AppConfig;
 }
 
+/** A request whose caller goes on record. */
+type AuditedProjectRequest = ProjectRequest & ServerRequest;
+
 type ProjectHandlerDependencies = Pick<
   ChatProjectMethods,
   | 'listChatProjects'
@@ -87,7 +97,8 @@ type ProjectHandlerDependencies = Pick<
   | 'addChatProjectFile'
   | 'removeChatProjectFile'
 > &
-  ProjectGrantDeps & {
+  ProjectAccessDeps & {
+    recordAuditEntry?: RecordAuditEntry;
     isRagEnabled?: () => boolean;
     getProjectFiles: GetProjectFiles;
     serveFile: ServeFile;
@@ -96,9 +107,10 @@ type ProjectHandlerDependencies = Pick<
     ) => Promise<AvailableProjectFilesResult>;
   };
 
-const getUserId = (req: ProjectRequest): string => req.user?.id ?? req.user?._id?.toString() ?? '';
+const getUserId = (req: { user?: Partial<ProjectUser> }): string =>
+  req.user?.id ?? req.user?._id?.toString() ?? '';
 
-const getViewer = (req: ProjectRequest): ChatProjectViewer => ({
+const getViewer = (req: { user?: Partial<ProjectUser> }): ChatProjectViewer => ({
   id: getUserId(req),
   role: req.user?.role,
   tenantId: req.user?.tenantId,
@@ -202,19 +214,39 @@ const createProjectInput = (
   };
 };
 
+/** Ids only: a project's name can say as much as its content. */
+const deletionOf = (
+  project: AccessibleProject,
+  outcome: 'pending' | 'success' | 'failure',
+): AdminAuditEvent => ({
+  action: 'project.deleted',
+  outcome,
+  severity: 'warning',
+  target: { type: ResourceType.PROJECT, id: String(project._id) },
+  metadata: { owner: project.user },
+});
+
 export function createProjectHandlers(deps: ProjectHandlerDependencies): {
   listProjects: (req: ProjectRequest, res: Response) => Promise<Response>;
   createProject: (req: ProjectRequest, res: Response) => Promise<Response>;
   assignConversationToProject: (req: ProjectRequest, res: Response) => Promise<Response>;
   getProject: (req: ProjectRequest, res: Response) => Promise<Response>;
   updateProject: (req: ProjectRequest, res: Response) => Promise<Response>;
-  deleteProject: (req: ProjectRequest, res: Response) => Promise<Response>;
+  deleteProject: (req: AuditedProjectRequest, res: Response) => Promise<Response>;
   listProjectFiles: (req: ProjectRequest, res: Response) => Promise<Response>;
   openProjectFile: (req: ProjectRequest, res: Response) => Promise<Response | void>;
   listAvailableProjectFiles: (req: ProjectRequest, res: Response) => Promise<Response>;
   addProjectFile: (req: ProjectRequest, res: Response) => Promise<Response>;
   removeProjectFile: (req: ProjectRequest, res: Response) => Promise<Response>;
 } {
+  const { recordAuditEntry } = deps;
+  const audit = createAdminAuditEmitter({ recordAuditEntry, logPrefix: '[projects]' });
+  const announce = createAdminAuditEmitter({
+    recordAuditEntry,
+    failClosed: isAuditFailClosed(),
+    logPrefix: '[projects]',
+  });
+
   async function listProjects(req: ProjectRequest, res: Response): Promise<Response> {
     try {
       const result = await deps.listChatProjects(getUserId(req), {
@@ -425,11 +457,20 @@ export function createProjectHandlers(deps: ProjectHandlerDependencies): {
       if (file == null) {
         return res.status(404).json({ error: PROJECT_FILE_UNAVAILABLE });
       }
+      /** Members open files they did not add, so these pass the same policy as shared links. */
+      assertModelBoundContent({
+        files: [file],
+        filters: req.config?.filters,
+        onTraversalFailure: reportLocatorTraversalFailure,
+      });
       return await deps.serveFile(req, res, file, {
         disposition: queryString(req.query.download) === 'true' ? 'attachment' : 'inline',
         text: file.text,
       });
     } catch (error) {
+      if (isContentFilterError(error)) {
+        return res.status(error.statusCode).json(error.body);
+      }
       logger.error('[projects] Error opening project file', getSafeErrorMetadata(error));
       if (res.headersSent) {
         res.destroy();
@@ -560,19 +601,33 @@ export function createProjectHandlers(deps: ProjectHandlerDependencies): {
     }
   }
 
-  async function deleteProject(req: ProjectRequest, res: Response): Promise<Response> {
+  async function deleteProject(req: AuditedProjectRequest, res: Response): Promise<Response> {
     const { projectId } = req.params;
     if (!isValidObjectIdString(projectId)) {
       return res.status(404).json({ error: PROJECT_NOT_FOUND });
     }
 
+    let record: ((outcome: 'success' | 'failure') => Promise<void>) | undefined;
     try {
-      const result = await deps.deleteChatProject(getUserId(req), projectId);
+      const access = await checkProjectAccess(getViewer(req), projectId, 'delete', deps);
+      if (!access.ok) {
+        return refuse(res, access.error.code);
+      }
+      const { owner, project } = access;
+      record = (outcome) => audit(req, deletionOf(project, outcome));
+      /** Deleting somebody else's project is refused when it cannot be put on record first. */
+      if (!owner) {
+        await announce(req, deletionOf(project, 'pending'));
+      }
+      const result = await deps.deleteChatProject(project.user, projectId);
+      await record(result.deletedCount ? 'success' : 'failure');
       if (!result.deletedCount) {
         return res.status(404).json({ error: PROJECT_NOT_FOUND });
       }
-      return res.status(200).json(result);
+      /** How many chats the owner had in it is not a manager's to know. */
+      return res.status(200).json(owner ? result : { ...result, modifiedCount: 0 });
     } catch (error) {
+      await record?.('failure');
       logger.error('[projects] Error deleting project', error);
       return res.status(500).json({ error: 'Error deleting project' });
     }

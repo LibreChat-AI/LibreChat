@@ -41,6 +41,7 @@ import {
 import { approvalCardMessage, simpleToolApproval } from './review';
 import { ServiceError, lastingRefusal } from './transport';
 import { SlackClient, SlackWriteError } from './slack';
+import { IdentityFlow } from './identity';
 import { ChannelClient } from './client';
 
 const progressRenderer = 'slack-progress-v1';
@@ -684,6 +685,7 @@ export class ChannelWorker {
         assertUnstarted(prepared.settled);
         run = prepared.settled;
         settledUnstarted = true;
+        if (prepared.signInUrl) await this.promptSignIn(run, prepared.signInUrl, bundle, signal);
       } else grant = prepared;
     }
     for (let polls = 0; !run.plan; polls++) {
@@ -1646,6 +1648,27 @@ export class ChannelWorker {
     }
     receipt.externalFileId = allocation.fileId;
     return settle('confirmed');
+  }
+
+  /** Best effort: the run is settled already, and their next message asks them again. */
+  private async promptSignIn(
+    run: ChannelRunView,
+    url: string,
+    bundle: ChannelBundle,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const { externalChannelId, actor } = run.admission;
+    try {
+      await new IdentityFlow(this.client, this.slack).promptSignIn(
+        externalChannelId,
+        actor.externalUserId,
+        url,
+        bundle,
+        signal,
+      );
+    } catch {
+      this.log.warn('sign_in_prompt_unavailable');
+    }
   }
 
   /**

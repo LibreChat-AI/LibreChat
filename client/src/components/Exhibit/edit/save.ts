@@ -1,10 +1,10 @@
 import { useCallback, useState } from 'react';
-import axios from 'axios';
-import { ErrorTypes, dataService } from 'librechat-data-provider';
+import { dataService } from 'librechat-data-provider';
 import type { TArtifactFileInput, TPublishArtifact } from 'librechat-data-provider';
 import {
   artifactError,
   isArtifactGone,
+  isArtifactBlocked,
   usePublishArtifactMutation,
 } from '~/data-provider/Exhibits';
 import { toStored, touchedBy } from './text';
@@ -70,10 +70,7 @@ export function useSave(
       if (found?.code === 'file_too_large' || found?.code === 'version_too_large') {
         return { kind: 'version_large' };
       }
-      if (
-        axios.isAxiosError<{ error?: string }>(error) &&
-        error.response?.data?.error === ErrorTypes.CONTENT_FILTER_BLOCK
-      ) {
+      if (isArtifactBlocked(error)) {
         return { kind: 'blocked' };
       }
       return isArtifactGone(error) ? { kind: 'gone' } : { kind: 'failed' };

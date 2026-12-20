@@ -6,6 +6,8 @@ import {
   sameChannelRunActor,
   channelActorMatchesChannel,
   responseReviewDecisionSchema,
+  BACKGROUND_SIGN_IN_PATH,
+  CHANNEL_SIGN_IN_REQUIRED,
   CHANNEL_RUN_REFUSALS,
   CHANNEL_INBOUND_MAX_FILES,
   CHANNEL_INBOUND_MAX_FILE_BYTES,
@@ -42,6 +44,7 @@ import type { ChannelInboundFileService } from './inboundFiles';
 import type { ChannelResponseProjection } from './responses';
 import type { ChannelServiceGuard } from './types';
 import { allowsEvent, allowsThreadText, retryEventId } from './threadText';
+import { BackgroundSignInRequiredError } from '~/auth/background/errors';
 import { ChannelExecutionError } from './execution';
 import { ChannelArtifactError } from './artifacts';
 
@@ -66,6 +69,16 @@ export interface ChannelRunDependencies {
     actor: ChannelRunAdmission['actor'],
     options?: { slide?: boolean },
   ) => Promise<ChannelRunPrincipal | null>;
+  /**
+   * Throws `BackgroundSignInRequiredError` when the linked user must sign in before a run may act
+   * for them, so the run is refused here instead of failing after it started. Asks nothing of a
+   * run that would not carry the sign-in, as in a shared channel.
+   */
+  requireSignIn?: (
+    channel: AgentChannelRecord,
+    externalUserId: string,
+    userId: string,
+  ) => Promise<void>;
   /** The response's state, and the answer so far, which the view carries but storage never sees. */
   advance: (run: ChannelRunRecord) => Promise<ChannelResponseProjection>;
   retireForAuthorityLoss: (run: ChannelRunRecord) => Promise<'stopped' | 'pending'>;
@@ -529,6 +542,21 @@ export async function hasChannelRunAuthority(
 
 export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelRunHandlers {
   const now = deps.now ?? Date.now;
+  const signInPage = `${(deps.publicBaseUrl ?? 'http://localhost:3080').replace(/\/+$/, '')}${BACKGROUND_SIGN_IN_PATH}`;
+  /** Where the linked user signs in when a run may not act for them yet. Throws on an outage. */
+  const missingSignIn = async (
+    channel: AgentChannelRecord,
+    { externalUserId }: ChannelRunAdmission['actor'],
+    userId: string,
+  ): Promise<string | null> => {
+    try {
+      await deps.requireSignIn?.(channel, externalUserId, userId);
+      return null;
+    } catch (error) {
+      if (!(error instanceof BackgroundSignInRequiredError)) throw error;
+      return signInPage;
+    }
+  };
   const getLeaseMs = deps.getLeaseMs ?? (async () => deps.leaseMs ?? 60_000);
   async function hasAuthority(channel: AgentChannelRecord, run: ChannelRunRecord) {
     return hasChannelRunAuthority(channel, run, deps.resolvePrincipal);
@@ -866,6 +894,11 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
       const principal = await deps.resolvePrincipal(channel, admission.actor, { slide: true });
       if (!principal) {
         res.status(403).json({ error: 'channel_link_required' });
+        return;
+      }
+      const signInUrl = await missingSignIn(channel, admission.actor, principal.userId);
+      if (signInUrl) {
+        res.status(403).json({ error: CHANNEL_SIGN_IN_REQUIRED, url: signInUrl });
         return;
       }
       const result = await deps.storage.admit(
@@ -1300,6 +1333,29 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         );
         res.json({
           settled: await presentRun(channel, settled),
+          ...(settled.snapshot?.failureCode === 'background_sign_in_required' && {
+            signInUrl: signInPage,
+          }),
+        } satisfies ChannelResponsePreparation);
+        return;
+      }
+      /** It ended after the message was admitted. Nothing has run, so the message ends here. */
+      const signInUrl = run.execution?.apiKeyId
+        ? null
+        : await missingSignIn(channel, run.admission.actor, run.principal.userId);
+      if (signInUrl) {
+        if (!(await deps.storage.requestCancel(run, run.runId))) {
+          res.status(409).json({ error: 'run_not_cancellable' });
+          return;
+        }
+        const settled = await deps.storage.finishUnstartedResponse(
+          channel.tenantId ?? '_',
+          binding.fence,
+          now(),
+        );
+        res.json({
+          settled: await presentRun(channel, settled),
+          signInUrl,
         } satisfies ChannelResponsePreparation);
         return;
       }

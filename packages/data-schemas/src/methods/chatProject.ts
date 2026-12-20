@@ -1,6 +1,7 @@
 import {
   mbToBytes,
   FileContext,
+  ResourceType,
   projectFilesEnabled,
   convertStringsToRegex,
   MAX_CHAT_PROJECT_FILES,
@@ -12,11 +13,13 @@ import type { QueryFilter, Model, SortOrder, Types } from 'mongoose';
 import type { TChatProjectsConfig } from 'librechat-data-provider';
 import type { IChatProject, IChatProjectDocument, IConversation, IMongoFile } from '~/types';
 import type { ChatProjectAccessMethods } from './chatProjectAccess';
+import type { AclEntryMethods } from './aclEntry';
 import { matchProjectFiles, projectFileRefs } from '~/utils/projectFiles';
 import { createChatProjectAccessMethods } from './chatProjectAccess';
 import { buildRetentionVisibilityFilter } from '~/utils/retention';
 import { isValidObjectIdString } from '~/utils/objectId';
 import { createIndexesWithRetry } from '~/utils/retry';
+import { createAclEntryMethods } from './aclEntry';
 import { escapeRegExp } from '~/utils/string';
 import { holdFiles } from './fileHolds';
 import logger from '~/config/winston';
@@ -51,6 +54,7 @@ export type ListChatProjectsResult = {
 
 export type DeleteChatProjectResult = {
   deletedCount: number;
+  /** The owner's own chats that left the project. Members' chats are never counted for anybody. */
   modifiedCount: number;
 };
 
@@ -79,8 +83,14 @@ export interface ChatProjectMethods {
     input: UpdateChatProjectInput,
     limits?: Partial<ChatProjectLimits>,
   ): Promise<IChatProject | null>;
+  /** Deletes `user`'s project with its grants. Everybody's chats stay, outside the project. */
   deleteChatProject(user: string, projectId: string): Promise<DeleteChatProjectResult>;
+  /** `deleteChatProject` for every project of `user`, as account deletion needs it. */
   deleteUserChatProjects(user: string): Promise<number>;
+  /** Everybody who has a chat in the project, its owner included. */
+  getChatProjectUsers(projectId: string): Promise<string[]>;
+  /** Moves `user`'s chats out of a project they lost. Whether they did is the caller's to check. */
+  releaseChatProject(user: string, projectId: string): Promise<number>;
   /** Adds a file from `adder`'s own library (the owner's by default) to `user`'s project. Whether
    *  the adder may is the caller's to check. */
   addChatProjectFile(
@@ -436,6 +446,7 @@ export function createChatProjectMethods(
   access: Pick<ChatProjectAccessMethods, 'filterFilingProjects'> = createChatProjectAccessMethods(
     mongoose,
   ),
+  acl: Pick<AclEntryMethods, 'deleteAclEntries'> = createAclEntryMethods(mongoose),
 ): ChatProjectMethods {
   let slotIndex: Promise<void> | null = null;
   /** The cap is only atomic with the slot index in place, and `MONGO_AUTO_INDEX=false` never
@@ -876,30 +887,77 @@ export function createChatProjectMethods(
     }
 
     const ChatProject = mongoose.models.ChatProject as Model<IChatProjectDocument>;
-    const Conversation = mongoose.models.Conversation as Model<IConversation>;
-    const projectFilter = { _id: new mongoose.Types.ObjectId(projectId), user };
-    const project = await ChatProject.findOne(projectFilter).select('_id').lean<IChatProject>();
-    if (!project) {
-      return { deletedCount: 0, modifiedCount: 0 };
-    }
-
-    const conversationResult = await Conversation.updateMany(
-      { user, chatProjectId: projectId },
-      { $unset: { chatProjectId: '' } },
-    );
-    const deleteResult = await ChatProject.deleteOne(projectFilter);
-
-    return {
-      deletedCount: deleteResult.deletedCount ?? 0,
-      modifiedCount: conversationResult.modifiedCount ?? 0,
-    };
+    const project = await ChatProject.findOne({
+      _id: new mongoose.Types.ObjectId(projectId),
+      user,
+    })
+      .select('_id')
+      .lean<Pick<IChatProject, '_id'>>();
+    return project
+      ? dropProjects(user, [String(project._id)])
+      : { deletedCount: 0, modifiedCount: 0 };
   }
 
-  /** Account erasure: the user's conversations are deleted first, so no chat keeps a pointer. */
   async function deleteUserChatProjects(user: string): Promise<number> {
     const ChatProject = mongoose.models.ChatProject as Model<IChatProjectDocument>;
-    const result = await ChatProject.deleteMany({ user });
-    return result.deletedCount ?? 0;
+    const projects = await ChatProject.find({ user })
+      .select('_id')
+      .lean<Pick<IChatProject, '_id'>[]>();
+    const ids = projects.map((project) => String(project._id));
+    return ids.length > 0 ? (await dropProjects(user, ids)).deletedCount : 0;
+  }
+
+  /**
+   * The grants go first, which ends everybody else's access, and the projects last, so a run that
+   * stops halfway finds them again when it is repeated. Clearing once more afterwards catches a
+   * share or a chat that landed in between; what that misses opens nothing.
+   */
+  async function dropProjects(
+    user: string,
+    projectIds: string[],
+  ): Promise<DeleteChatProjectResult> {
+    const ChatProject = mongoose.models.ChatProject as Model<IChatProjectDocument>;
+    const Conversation = mongoose.models.Conversation as Model<IConversation>;
+    const _id = { $in: projectIds.map((id) => new mongoose.Types.ObjectId(id)) };
+    const chatProjectId = { $in: projectIds };
+    const clear = async (): Promise<number> => {
+      await acl.deleteAclEntries({ resourceType: ResourceType.PROJECT, resourceId: _id });
+      const own = await Conversation.updateMany(
+        { user, chatProjectId },
+        { $unset: { chatProjectId: '' } },
+      );
+      /** Members did nothing here, so their chats keep their place in the list. */
+      await Conversation.updateMany(
+        { chatProjectId },
+        { $unset: { chatProjectId: '' } },
+        { timestamps: false },
+      );
+      return own.modifiedCount ?? 0;
+    };
+
+    const modifiedCount = await clear();
+    const { deletedCount } = await ChatProject.deleteMany({ _id, user });
+    const late = await clear().catch((error) => {
+      logger.warn('[chatProject] Failed to clear up after a deleted project', error);
+      return 0;
+    });
+    return { deletedCount: deletedCount ?? 0, modifiedCount: modifiedCount + late };
+  }
+
+  async function getChatProjectUsers(projectId: string): Promise<string[]> {
+    const Conversation = mongoose.models.Conversation as Model<IConversation>;
+    const users = await Conversation.distinct('user', { chatProjectId: projectId });
+    return users.filter((user): user is string => typeof user === 'string');
+  }
+
+  async function releaseChatProject(user: string, projectId: string): Promise<number> {
+    const Conversation = mongoose.models.Conversation as Model<IConversation>;
+    const result = await Conversation.updateMany(
+      { user, chatProjectId: projectId },
+      { $unset: { chatProjectId: '' } },
+      { timestamps: false },
+    );
+    return result.modifiedCount ?? 0;
   }
 
   async function assignConversationToProject(
@@ -957,6 +1015,8 @@ export function createChatProjectMethods(
     updateChatProject,
     deleteChatProject,
     deleteUserChatProjects,
+    getChatProjectUsers,
+    releaseChatProject,
     addChatProjectFile,
     removeChatProjectFile,
     assignConversationToProject,

@@ -720,7 +720,7 @@ export function createMethods(
     ...playground,
     ...conversationMethods,
     ...createConversationMetadataMethods(mongoose),
-    ...createChatProjectMethods(mongoose, projectAccess),
+    ...createChatProjectMethods(mongoose, projectAccess, aclEntryMethods),
     ...projectAccess,
     /* Tier 3 */
     ...txMethods,

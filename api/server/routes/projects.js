@@ -8,6 +8,7 @@ const {
 } = require('@librechat/api');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { cleanFileName, getContentDisposition } = require('~/server/utils/files');
+const { hasCapability } = require('~/server/middleware/roles/capabilities');
 const { configMiddleware, requireJwtAuth } = require('~/server/middleware');
 const db = require('~/models');
 
@@ -17,6 +18,8 @@ const handlers = createProjectHandlers({
   listChatProjects: db.listChatProjects,
   createChatProject: db.createChatProject,
   getChatProjectGrant: db.getChatProjectGrant,
+  hasCapability,
+  recordAuditEntry: db.recordAuditEntry,
   updateChatProject: db.updateChatProject,
   deleteChatProject: db.deleteChatProject,
   assignConversationToProject: db.assignConversationToProject,
@@ -41,6 +44,6 @@ router.get('/:projectId/files/:fileId', configMiddleware, handlers.openProjectFi
 router.delete('/:projectId/files/:fileId', handlers.removeProjectFile);
 router.get('/:projectId', handlers.getProject);
 router.patch('/:projectId', configMiddleware, handlers.updateProject);
-router.delete('/:projectId', handlers.deleteProject);
+router.delete('/:projectId', configMiddleware, handlers.deleteProject);
 
 module.exports = router;

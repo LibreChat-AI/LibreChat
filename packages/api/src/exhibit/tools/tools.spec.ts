@@ -283,6 +283,63 @@ describe('create_artifact', () => {
   });
 });
 
+describe('copy_of', () => {
+  it('copies an artifact that the person may only view, which the agent can then change', async () => {
+    const { artifact_id, row } = await setup();
+    const reader = newUser();
+    await grant(PrincipalType.USER, reader, row, AccessRoleIds.ARTIFACT_VIEWER);
+    const copy_of = { artifact_id, version: 1 };
+    const input = { title: 'My sales', files: undefined, copy_of };
+    const copy = await create(as(reader, 'copy'), input);
+    expect(copy).toMatchObject({
+      version: 1,
+      kind: 'html',
+      title: 'My sales',
+      shared_with: 'owner',
+      files: [{ path: 'index.html', size: PAGE.length }],
+    });
+    expect(copy.artifact_id).not.toBe(artifact_id);
+    expect(checks).toHaveBeenCalledTimes(1);
+    expect(await create(as(reader, 'copy'), input)).toEqual({ ...copy, replayed: true });
+    const changed = await update(as(reader), {
+      artifact_id: copy.artifact_id,
+      base_version: 1,
+      edits: [edit('total = 1', 'total = 2')],
+    });
+    expect(changed).toMatchObject({ version: 2 });
+    expect((await read(as(reader), { artifact_id })).text).toContain('total = 1');
+  });
+
+  it('takes the kind from the source, whatever the call says', async () => {
+    const user = newUser();
+    const files = [{ path: 'notes.md', content: '# Notes' }];
+    const { artifact_id } = await create(as(user), { kind: 'document', files });
+    const copy_of = { artifact_id, version: 1 };
+    const copy = await create(as(user), { files: undefined, copy_of });
+    expect(copy).toMatchObject({ kind: 'document', entry: 'notes.md' });
+  });
+
+  it('refuses a stranger, a version that is gone, and a call with both or neither', async () => {
+    const { user, artifact_id } = await setup();
+    const copy_of = { artifact_id, version: 1 };
+    const invalid = (message: string) => ({ code: 'invalid_request', message });
+    const cases: [string, object, object][] = [
+      [newUser(), { files: undefined, copy_of }, { code: 'not_found' }],
+      [
+        user,
+        { files: undefined, copy_of: { artifact_id, version: 9 } },
+        { code: 'version_not_found' },
+      ],
+      [user, { copy_of }, invalid('Pass either files or copy_of, not both.')],
+      [user, { files: undefined }, invalid('Pass files, or copy_of to copy an artifact.')],
+    ];
+    for (const [id, input, error] of cases) {
+      expect(await create(as(id), input)).toMatchObject({ saved: false, error });
+    }
+    expect(await versions()).toBe(1);
+  });
+});
+
 describe('update_artifact', () => {
   it('applies edits, replaces, adds and removes files in one version', async () => {
     const { user, artifact_id } = await setup();

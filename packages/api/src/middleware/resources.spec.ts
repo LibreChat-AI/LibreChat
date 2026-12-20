@@ -54,6 +54,21 @@ describe('createResourcePermissionAccess', () => {
     );
   });
 
+  it('leaves a type with a guard of its own to that guard alone', () => {
+    const guard = jest.fn();
+    const guarded = createResourcePermissionAccess({
+      canAccessResource,
+      guards: { [ResourceType.PROJECT]: guard },
+    })(PermissionBits.SHARE);
+    const next: NextFunction = jest.fn();
+    const req = request(ResourceType.PROJECT);
+    const res = response();
+    guarded(req, res, next);
+    expect(guard).toHaveBeenCalledWith(req, res, next);
+    expect(canAccessResource).not.toHaveBeenCalled();
+    expect(next).not.toHaveBeenCalled();
+  });
+
   it.each([ResourceType.SLACK_BOT, ResourceType.PROJECT, 'unknown'])(
     'answers 400 for %s',
     (resourceType) => {

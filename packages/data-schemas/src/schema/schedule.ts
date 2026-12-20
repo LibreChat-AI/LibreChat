@@ -150,6 +150,7 @@ const scheduleSchema: Schema<IScheduleDocument> = new Schema(
         'insufficient_balance',
         'project_deleted',
         'project_required',
+        'sign_in_required',
       ],
     },
     nextRunAt: {
