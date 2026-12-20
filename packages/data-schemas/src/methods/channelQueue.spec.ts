@@ -91,6 +91,11 @@ async function work(claimed: ChannelRunRecord): Promise<void> {
     await createStoredResponseModel(mongoose).collection.replaceOne({ responseId }, row, {
       upsert: true,
     });
+    await mongoose.models.Message.updateOne(
+      { messageId: responseId, user: run.principal.userId },
+      { $set: { conversationId: run.execution?.conversationId, text: 'answer' } },
+      { upsert: true },
+    );
     run = await storage.bindResponse(tenantId, held, responseId, clock);
   }
   if (!run.snapshot)

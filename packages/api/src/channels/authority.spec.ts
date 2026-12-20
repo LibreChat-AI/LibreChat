@@ -1897,3 +1897,88 @@ it.each([0, 1])('keeps Stop retries bound across relinking to account %i', (targ
     ).toBe(false);
   })(),
 );
+
+describe('after the chat of a thread was deleted', () => {
+  /** A message that the gateway claimed and started, up to its stored response. */
+  async function start(eventId: string) {
+    await post('runs').send(event('U1', eventId)).expect(201);
+    const { body } = await post('runs/claim').send({ owner: eventId }).expect(200);
+    await post(`runs/${body.fence.runId}/response/prepare`).send({ fence: body.fence }).expect(200);
+    const run = await storage.read(tenantId, 'channel', body.fence.runId);
+    if (!run) throw new Error('The run is gone');
+    const bound = await bindFixtureResponse(run, `resp_${run.runId}`);
+    const conversationId = bound.execution?.conversationId;
+    await models.Conversation.create({ conversationId, user: users[0].id, endpoint: 'agents' });
+    return { fence: body.fence, conversationId, responseId: `resp_${run.runId}` };
+  }
+  const prepare = async (eventId: string) => {
+    await post('runs').send(event('U1', eventId)).expect(201);
+    const { body } = await post('runs/claim').send({ owner: eventId }).expect(200);
+    return post(`runs/${body.fence.runId}/response/prepare`).send({ fence: body.fence });
+  };
+
+  it(
+    'asks for an answer without the one that is gone',
+    scoped(async () => {
+      await link('U1', users[0]);
+      const { fence, conversationId, responseId } = await start('first');
+      const part = { operationId: 'm', kind: 'message' as const, required: true, text: 'answer' };
+      const at = Date.now();
+      await storage.saveSnapshot(
+        tenantId,
+        fence,
+        { status: 'completed', text: 'answer', responseId, elapsedMs: 1 },
+        at,
+      );
+      await storage.savePlan(
+        tenantId,
+        fence,
+        { revision: 'p', rendererVersion: 'test', parts: [part] },
+        at,
+      );
+      await storage.beginDelivery(tenantId, fence, 'm', at);
+      await storage.settleDelivery(
+        tenantId,
+        fence,
+        { operationId: 'm', attempts: 1, outcome: 'confirmed', externalMessageKey: 'C1:reply' },
+        at,
+      );
+      await post(`runs/${fence.runId}/commit`).send({ fence }).expect(200);
+      await db.deleteConvos(users[0].id, { conversationId });
+
+      const next = await prepare('second');
+
+      expect(next.status).toBe(200);
+      expect(next.body.request).toEqual({
+        model: 'agent',
+        input: event().input,
+        background: true,
+        store: true,
+      });
+    }),
+  );
+
+  it(
+    'lets the gateway say that the answer it was waiting for was stopped',
+    scoped(async () => {
+      await link('U1', users[0]);
+      const { fence, conversationId } = await start('first');
+
+      await db.deleteConvos(users[0].id, { conversationId });
+
+      await post(`runs/${fence.runId}/advance`).send({ fence }).expect(409);
+      const { body } = await post('runs/claim').send({ owner: 'again' }).expect(200);
+      expect(body.fence.runId).toBe(fence.runId);
+      const prepared = await post(`runs/${fence.runId}/response/prepare`)
+        .send({ fence: body.fence })
+        .expect(200);
+      // Exactly what the gateway accepts as proof that nothing runs any more.
+      expect(prepared.body.settled).toMatchObject({
+        state: 'delivering',
+        cancellationRequested: true,
+        snapshot: { status: 'cancelled', text: '' },
+      });
+      expect(prepared.body.settled.snapshot).not.toHaveProperty('responseId');
+    }),
+  );
+});
