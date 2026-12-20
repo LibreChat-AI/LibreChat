@@ -78,6 +78,28 @@ Changes to `origin` and `sweep` take effect after a restart.
   person, so that it can repair errors. If nobody has the artifact open, it is told that nothing is
   known. `exhibits.tools.displayWaitMs: 0` turns the wait off.
 
+## React artifacts
+
+With `exhibits.react.enabled`, agents can also write an artifact as React components. When it is
+saved, its files are built into one page in the sandbox of the Code API, which has no access to the
+network. The result is kept with the version, so opening an artifact never builds anything.
+
+1. Update the Code API to a release whose sandbox has the `artifact-build` program, and set
+   `LIBRECHAT_CODE_BASEURL`.
+2. Update every LibreChat server. An older one cannot show what a newer one has built.
+3. Set `exhibits.react.enabled: true`.
+
+- Only the packages that come with the sandbox can be imported. The agent is told which ones.
+- Files that do not build are not saved. The agent gets the errors, and a person who edits the text
+  is led to the line of each one.
+- A build counts against the code execution limits of the person. `exhibits.react.timeoutMs` ends
+  one that takes too long.
+- The code view shows the files that were written. Everyone else, such as a visitor with a public
+  link or a reader of a shared chat, gets the finished page and not its source code.
+- Builds always run in the deployment's own Code API, also for agents that work on a machine of
+  yours.
+- Turned off, artifacts that were built before still open, and can be renamed, restored and copied.
+
 ## Limits
 
 | Setting                 | Default |                                                                   |
@@ -109,7 +131,8 @@ larger artifact has to be built up over several versions. `librechat.example.yam
 
 A shared chat names its artifacts and gives away nothing else of them. Whoever shares the chat can
 turn on **Include artifacts** in the dialog. Everyone the chat is shared with can then open each
-artifact at the version the chat shows, with all files of that version, and cannot change it.
+artifact at the version the chat shows, with all files of that version, and cannot change it. Of a
+[React artifact](#react-artifacts) they get the finished page without its source code.
 
 - Included are the artifacts that this person may share, up to 50, the newest first. The others
   stay closed, and the dialog says how many. The right to share is needed for as long as the chat
@@ -125,7 +148,8 @@ artifact at the version the chat shows, with all files of that version, and cann
 
 With `exhibits.publicLinks.enabled`, `ALLOW_SHARED_LINKS` and a role that may share with everyone
 (`interface.artifacts.public`), whoever may share an artifact can make a link in its share dialog.
-Anyone with the address sees one version of the artifact, with all its files, without an account.
+Anyone with the address sees one version of the artifact, with all its files, without an account. Of
+a [React artifact](#react-artifacts) that is the finished page without its source code.
 Update every server before turning it on.
 
 - A link shows the version it was made for, or always the newest one. With "always the newest",
@@ -150,4 +174,5 @@ Update every server before turning it on.
 | The panel stays empty, and the browser console names `frame-ancestors` | `origin.frameAncestors` lacks the address LibreChat is opened at                                                  |
 | The panel stays empty, and the browser console names `frame-src`       | `CSP_FRAME_SRC_EXTRA` lacks the address of the artifacts                                                          |
 | `The artifact pages are missing` in the log                            | The client was not built: `npm run frontend`                                                                      |
+| `build_unavailable`, or "cannot be built at the moment"                | The log has lines that start with `[exhibit]`. `LIBRECHAT_CODE_BASEURL`, the release of the Code API's sandbox    |
 | Agents always hear "pending"                                           | With several servers, chat streams have to be shared through Redis                                                |
