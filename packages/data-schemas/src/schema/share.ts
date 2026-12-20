@@ -25,6 +25,9 @@ export interface ISharedLink extends Document {
   fileSnapshots?: SharedFileSnapshot[];
   artifacts?: ArtifactVersionRef[];
   claim?: string;
+  projectId?: string;
+  author?: string;
+  detached?: boolean;
 }
 
 /**
@@ -125,6 +128,10 @@ const shareSchema: Schema<ISharedLink> = new Schema(
       type: String,
       select: false,
     },
+    /** Set on a chat that is shared with a chat project, see `methods/projectChats.ts`. */
+    projectId: { type: String },
+    author: { type: String },
+    detached: { type: Boolean },
   },
   { timestamps: true },
 );
@@ -136,6 +143,15 @@ shareSchema.index({ conversationId: 1, user: 1, targetMessageId: 1, tenantId: 1 
  * lookup could not use it and would scan every link in the deployment. */
 shareSchema.index({ user: 1, conversationId: 1 });
 shareSchema.index({ updatedAt: -1 });
+/** Chats shared with a project. Links have neither field, so the indexes hold none of them. */
+shareSchema.index(
+  { projectId: 1, createdAt: -1, _id: -1 },
+  { partialFilterExpression: { projectId: { $exists: true } } },
+);
+shareSchema.index(
+  { author: 1, projectId: 1 },
+  { partialFilterExpression: { author: { $exists: true } } },
+);
 /**
  * One claimed link per key: a second create for the key fails its insert instead of racing. Links
  * made before the claim existed carry none. `createSharedLink` builds it too, for

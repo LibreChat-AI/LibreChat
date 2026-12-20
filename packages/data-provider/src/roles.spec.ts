@@ -235,6 +235,18 @@ describe('hasProjectsPermission', () => {
     );
   });
 
+  it('gives sharing chats only to a role that has it', () => {
+    const may = (PROJECTS?: Record<string, boolean>) =>
+      hasProjectsPermission(stored(PROJECTS), Permissions.SHARE_CHATS);
+    expect([may(), may({ USE: true }), may({ USE: true, SHARE_CHATS: false })]).toEqual([
+      false,
+      false,
+      false,
+    ]);
+    expect(may({ USE: true, SHARE_CHATS: true })).toBe(true);
+    expect(may({ USE: false, SHARE_CHATS: true })).toBe(false);
+  });
+
   it('refuses CREATE without USE', () => {
     expect(hasProjectsPermission(stored({ USE: false, CREATE: true }), Permissions.CREATE)).toBe(
       false,
@@ -251,6 +263,7 @@ describe('hasProjectsPermission', () => {
       [Permissions.SHARE]: sharing,
       [Permissions.SHARE_GROUPS]: sharing,
       [Permissions.SHARE_PUBLIC]: sharing,
+      [Permissions.SHARE_CHATS]: sharing,
     });
   });
 });

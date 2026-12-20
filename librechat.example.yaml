@@ -436,6 +436,9 @@ interface:
     # share: false
     # shareGroups: false
     # public: false
+    # Whether members may show chats of their own, read only, to everybody who can open the
+    # project. Nothing is shared until the author shares it.
+    # shareChats: false
   bookmarks: true
   multiConvo: true
   # Allow the artifacts pane to be moved into its own browser window

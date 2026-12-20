@@ -1051,6 +1051,25 @@ describe('forkSharedConversation', () => {
     expect(bulkSaveMessages).toHaveBeenCalled();
   });
 
+  test('reads a chat shared with a project from there and files the copy in it', async () => {
+    const loadSnapshot = jest.fn().mockResolvedValue({ share: mockShare });
+
+    await forkSharedConversation({
+      shareId: 'chat-1',
+      projectId: 'project-1',
+      requestUserId: 'user1',
+      loadSnapshot,
+      snapshotFiles: false,
+    });
+
+    expect(getSharedForkSnapshot).not.toHaveBeenCalled();
+    expect(loadSnapshot).toHaveBeenCalledWith(expect.objectContaining({ snapshotFiles: false }));
+    const [[conversations]] = bulkSaveConvos.mock.calls;
+    expect(conversations).toEqual([
+      expect.objectContaining({ user: 'user1', chatProjectId: 'project-1' }),
+    ]);
+  });
+
   test('should clone shared messages into a conversation owned by the requesting user', async () => {
     const result = await forkSharedConversation({
       shareId: 'share123',

@@ -33,12 +33,27 @@ const mockConfigMiddleware = jest.fn((req, _res, next) => {
   next();
 });
 
+const mockLimiter = jest.fn((_req, _res, next) => next());
 const mockCheckBan = jest.fn((_req, _res, next) => next());
 
-const mockGetRoleByName = jest.fn(async () => ({ name: 'USER', permissions: {} }));
+const mockGetRoleByName = jest.fn(async () => ({
+  name: 'USER',
+  permissions: { PROJECTS: { SHARE_CHATS: true } },
+}));
 
 jest.mock('@librechat/api', () => ({
   createFileResponder: jest.fn(),
+  createProjectChatHandlers: () => ({
+    getStatus: mockHandler,
+    listChats: mockHandler,
+    shareChat: mockHandler,
+    openChat: mockHandler,
+    stopChat: mockHandler,
+    continueChat: mockHandler,
+    openFile: mockHandler,
+    downloadFile: mockHandler,
+    previewFile: mockHandler,
+  }),
   createProjectHandlers: mockCreateProjectHandlers,
   requireProjectsPermission: jest.requireActual('@librechat/api').requireProjectsPermission,
 }));
@@ -67,6 +82,13 @@ jest.mock('~/server/middleware', () => ({
   configMiddleware: mockConfigMiddleware,
 }));
 
+jest.mock('~/server/middleware/limiters', () => ({
+  createForkLimiters: () => ({ forkIpLimiter: mockLimiter, forkUserLimiter: mockLimiter }),
+  createShareLimiters: () => ({ shareIpLimiter: mockLimiter, shareUserLimiter: mockLimiter }),
+}));
+jest.mock('~/server/utils/import/fork', () => ({ forkSharedConversation: jest.fn() }));
+jest.mock('~/server/services/Config/app', () => ({ getAppConfig: jest.fn() }));
+
 const projectsRouter = require('../projects');
 
 const app = express();
@@ -81,6 +103,60 @@ const routeCases = [
     method: 'put',
     path: '/api/projects/conversations/conversation-id',
     resolvesConfig: false,
+  },
+  {
+    name: 'read how a chat is shared',
+    method: 'get',
+    path: '/api/projects/conversations/conversation-id/share',
+    resolvesConfig: true,
+  },
+  {
+    name: 'list shared chats',
+    method: 'get',
+    path: '/api/projects/project-id/chats',
+    resolvesConfig: false,
+  },
+  {
+    name: 'share a chat',
+    method: 'put',
+    path: '/api/projects/project-id/chats',
+    resolvesConfig: true,
+  },
+  {
+    name: 'open a shared chat',
+    method: 'get',
+    path: '/api/projects/project-id/chats/chat-id',
+    resolvesConfig: true,
+  },
+  {
+    name: 'stop sharing a chat',
+    method: 'delete',
+    path: '/api/projects/project-id/chats/chat-id',
+    resolvesConfig: false,
+  },
+  {
+    name: 'continue a shared chat',
+    method: 'post',
+    path: '/api/projects/project-id/chats/chat-id/continue',
+    resolvesConfig: true,
+  },
+  {
+    name: 'open a file of a shared chat',
+    method: 'get',
+    path: '/api/projects/project-id/chats/chat-id/files/file-id',
+    resolvesConfig: true,
+  },
+  {
+    name: 'download a file of a shared chat',
+    method: 'get',
+    path: '/api/projects/project-id/chats/chat-id/files/file-id/download',
+    resolvesConfig: true,
+  },
+  {
+    name: 'preview a file of a shared chat',
+    method: 'get',
+    path: '/api/projects/project-id/chats/chat-id/files/file-id/preview',
+    resolvesConfig: true,
   },
   {
     name: 'list available project files',
@@ -206,13 +282,28 @@ describe('Projects route permissions', () => {
   });
 
   it.each(routeCases)('$name without PROJECTS.CREATE', async ({ method, path, name }) => {
-    mockGetRoleByName.mockResolvedValue(projectsRole({ USE: true, CREATE: false }));
+    mockGetRoleByName.mockResolvedValue(
+      projectsRole({ USE: true, CREATE: false, SHARE_CHATS: true }),
+    );
 
     const response = await request(app)[method](path);
 
     const isCreate = name === 'create projects';
     expect(response.status).toBe(isCreate ? 403 : 200);
     expect(mockHandler).toHaveBeenCalledTimes(isCreate ? 0 : 1);
+  });
+
+  it.each([
+    ['refuses sharing a chat', undefined, 403],
+    ['refuses sharing a chat', false, 403],
+    ['allows sharing a chat', true, 200],
+  ])('%s when SHARE_CHATS is %s', async (_name, allowed, status) => {
+    mockGetRoleByName.mockResolvedValue(projectsRole({ USE: true, SHARE_CHATS: allowed }));
+    expect((await request(app).put('/api/projects/project-id/chats')).status).toBe(status);
+    for (const path of ['project-id/chats/chat-id', 'project-id/chats/chat-id/files/file-id']) {
+      expect((await request(app).get(`/api/projects/${path}`)).status).toBe(200);
+    }
+    expect((await request(app).delete('/api/projects/project-id/chats/chat-id')).status).toBe(200);
   });
 
   it('keeps projects for a role stored before the PROJECTS permission existed', async () => {

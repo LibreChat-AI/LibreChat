@@ -2,12 +2,13 @@ import { logger, SystemCapabilities } from '@librechat/data-schemas';
 import { Permissions, PermissionBits, hasProjectsPermission } from 'librechat-data-provider';
 import type { NextFunction, Request as ServerRequest, Response as ServerResponse } from 'express';
 import type { IChatProject, ChatProjectViewer, ChatProjectGrant } from '@librechat/data-schemas';
+import type { ProjectsAction } from 'librechat-data-provider';
 import type { HasCapabilityFn } from '~/middleware/capabilities';
 import type { ChatProjectTenantSource } from './context';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getChatProjectTenantId } from './context';
 
-export type ProjectsPermission = Permissions.USE | Permissions.CREATE;
+export type ProjectsPermission = ProjectsAction;
 
 export interface ProjectsUser {
   id?: string;

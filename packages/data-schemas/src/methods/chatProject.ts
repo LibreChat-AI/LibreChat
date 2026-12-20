@@ -14,6 +14,7 @@ import type { TChatProjectsConfig } from 'librechat-data-provider';
 import type { IChatProject, IChatProjectDocument, IConversation, IMongoFile } from '~/types';
 import type { ChatProjectAccessMethods } from './chatProjectAccess';
 import type { AclEntryMethods } from './aclEntry';
+import { detachProjectChats, unshareProjectChat, unshareProjects } from './projectChatRows';
 import { matchProjectFiles, projectFileRefs } from '~/utils/projectFiles';
 import { createChatProjectAccessMethods } from './chatProjectAccess';
 import { buildRetentionVisibilityFilter } from '~/utils/retention';
@@ -944,6 +945,7 @@ export function createChatProjectMethods(
     const chatProjectId = { $in: projectIds };
     const clear = async (): Promise<number> => {
       await acl.deleteAclEntries({ resourceType: ResourceType.PROJECT, resourceId: _id });
+      await unshareProjects(mongoose, projectIds);
       const own = await Conversation.updateMany(
         { user, chatProjectId },
         { $unset: { chatProjectId: '' } },
@@ -991,6 +993,7 @@ export function createChatProjectMethods(
     if (lost.length === 0) {
       return 0;
     }
+    await detachProjectChats(mongoose, user, lost);
     const result = await Conversation.updateMany(
       { user, chatProjectId: { $in: lost } },
       { $unset: { chatProjectId: '' } },
@@ -1019,6 +1022,9 @@ export function createChatProjectMethods(
     }
 
     const previousProjectId = conversation.chatProjectId ?? null;
+    if (previousProjectId !== normalizedProjectId) {
+      await unshareProjectChat(mongoose, user, conversationId);
+    }
     const update =
       normalizedProjectId == null
         ? { $unset: { chatProjectId: '' } }

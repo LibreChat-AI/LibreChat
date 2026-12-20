@@ -4660,7 +4660,8 @@ export const interfaceSchema = z
      *  filed under a project run without its instructions and files. `create: false` keeps
      *  existing projects usable but refuses new ones. `share`, `shareGroups` and `public` say
      *  who an owner may share a project with: people, groups and roles, and everyone who can
-     *  sign in. All three are off for USER unless set. */
+     *  sign in. `shareChats` says whether members may show chats of their own to everybody who
+     *  can open the project. All four are off for USER unless set. */
     projects: z
       .union([
         z.boolean(),
@@ -4670,6 +4671,7 @@ export const interfaceSchema = z
           share: z.boolean().optional(),
           shareGroups: z.boolean().optional(),
           public: z.boolean().optional(),
+          shareChats: z.boolean().optional(),
         }),
       ])
       .optional(),
@@ -5004,6 +5006,7 @@ export const interfaceSchema = z
       create: true,
       share: false,
       public: false,
+      shareChats: false,
     },
     agents: {
       use: true,

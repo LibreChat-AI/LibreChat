@@ -3,6 +3,7 @@ const { Permissions } = require('librechat-data-provider');
 const {
   createFileResponder,
   createProjectHandlers,
+  createProjectChatHandlers,
   isRagEnabled,
   requireProjectsPermission,
 } = require('@librechat/api');
@@ -10,9 +11,17 @@ const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { cleanFileName, getContentDisposition } = require('~/server/utils/files');
 const { hasCapability } = require('~/server/middleware/roles/capabilities');
 const { checkBan, configMiddleware, requireJwtAuth } = require('~/server/middleware');
+const { createForkLimiters, createShareLimiters } = require('~/server/middleware/limiters');
+const { forkSharedConversation } = require('~/server/utils/import/fork');
+const { getAppConfig } = require('~/server/services/Config/app');
 const db = require('~/models');
 
 const router = express.Router();
+const serveFile = createFileResponder({
+  cleanFileName,
+  getStrategyFunctions,
+  getContentDisposition,
+});
 const handlers = createProjectHandlers({
   isRagEnabled: () => isRagEnabled(process.env.RAG_API_URL),
   listChatProjects: db.listChatProjects,
@@ -30,11 +39,30 @@ const handlers = createProjectHandlers({
   addChatProjectFile: db.addChatProjectFile,
   removeChatProjectFile: db.removeChatProjectFile,
   getProjectFiles: db.getProjectFiles,
-  serveFile: createFileResponder({ cleanFileName, getStrategyFunctions, getContentDisposition }),
+  serveFile,
   getAvailableProjectFiles: db.getAvailableProjectFiles,
 });
 const checkProjectsUse = requireProjectsPermission(Permissions.USE, db);
 const checkProjectsCreate = requireProjectsPermission(Permissions.CREATE, db);
+const checkShareChats = requireProjectsPermission(Permissions.SHARE_CHATS, db);
+const chats = createProjectChatHandlers({
+  serveFile,
+  getAppConfig,
+  getFiles: db.getFiles,
+  getUserNames: db.getUserNames,
+  continueChat: forkSharedConversation,
+  getChatProjectGrant: db.getChatProjectGrant,
+  shareProjectChat: db.shareProjectChat,
+  getProjectChat: db.getProjectChat,
+  getProjectChatStatus: db.getProjectChatStatus,
+  getProjectChatFile: db.getProjectChatFile,
+  getProjectChatSnapshot: db.getProjectChatSnapshot,
+  listProjectChats: db.listProjectChats,
+  stopProjectChat: db.stopProjectChat,
+  findShareConversationRetention: db.findShareConversationRetention,
+});
+const { forkIpLimiter, forkUserLimiter } = createForkLimiters();
+const { shareIpLimiter, shareUserLimiter } = createShareLimiters();
 
 router.use(requireJwtAuth);
 router.use(checkBan);
@@ -42,6 +70,31 @@ router.use(checkProjectsUse);
 router.get('/', configMiddleware, handlers.listProjects);
 router.post('/', checkProjectsCreate, configMiddleware, handlers.createProject);
 router.put('/conversations/:conversationId', handlers.assignConversationToProject);
+router.get('/conversations/:conversationId/share', configMiddleware, chats.getStatus);
+router.get('/:projectId/chats', chats.listChats);
+router.put('/:projectId/chats', checkShareChats, configMiddleware, chats.shareChat);
+router.get(
+  '/:projectId/chats/:chatId',
+  shareIpLimiter,
+  shareUserLimiter,
+  configMiddleware,
+  chats.openChat,
+);
+router.delete('/:projectId/chats/:chatId', chats.stopChat);
+router.post(
+  '/:projectId/chats/:chatId/continue',
+  forkIpLimiter,
+  forkUserLimiter,
+  configMiddleware,
+  chats.continueChat,
+);
+router.get('/:projectId/chats/:chatId/files/:fileId/preview', configMiddleware, chats.previewFile);
+router.get(
+  '/:projectId/chats/:chatId/files/:fileId/download',
+  configMiddleware,
+  chats.downloadFile,
+);
+router.get('/:projectId/chats/:chatId/files/:fileId', configMiddleware, chats.openFile);
 router.get('/:projectId/files/available', handlers.listAvailableProjectFiles);
 router.get('/:projectId/files', handlers.listProjectFiles);
 router.post('/:projectId/files', configMiddleware, handlers.addProjectFile);
