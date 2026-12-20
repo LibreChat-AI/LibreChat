@@ -27,6 +27,7 @@ import type {
 import type { Context, Dispatch, ReactElement, ReactNode, SetStateAction } from 'react';
 import type { MessageAction, MessageActions, RowActions } from '../pane/actions';
 import type { Disclosure } from '../../react/parts/disclosure';
+import type { FeedbackHandler } from '../messages/Feedback';
 import type { ClipboardSource } from '../../core/clipboard';
 import type { ThreadRow } from '../../core/thread';
 import type { TurnResult } from '../pane/send';
@@ -258,7 +259,7 @@ function Actions({
       rate:
         updateFeedback && rates
           ? (message, value) =>
-              void updateFeedback(
+              updateFeedback(
                 { conversationId: message.conversationId ?? owner, messageId: message.messageId },
                 { feedback: value ? toMinimalFeedback(value) : undefined },
               )
@@ -273,8 +274,9 @@ function Actions({
                     rating: feedback?.rating ?? null,
                     hasText: Boolean(feedback?.text?.trim()),
                   });
+                  return true;
                 })
-                .catch(() => undefined)
+                .catch(() => false)
           : undefined,
       ratings,
       note,
@@ -573,8 +575,10 @@ const Row = memo(function Row({
   const proceed = actions?.continue;
   const onContinue = useCallback(() => proceed?.(messageId), [proceed, messageId]);
   const rate = actions?.rate;
-  const onFeedback = useCallback(
-    ({ feedback }: { feedback: TFeedback | undefined }) => rate?.(message, feedback),
+  const onFeedback = useCallback<FeedbackHandler>(
+    ({ feedback, onSettled }) => {
+      void rate?.(message, feedback).then(onSettled);
+    },
     [rate, message],
   );
 

@@ -133,13 +133,14 @@ export default function useMessageActions(props: TMessageActions): MessageAction
   );
 
   const handleFeedback = useCallback<FeedbackHandler>(
-    ({ feedback: newFeedback, onError }) => {
+    ({ feedback: newFeedback, onSettled }) => {
       const payload: TUpdateFeedbackRequest = {
         feedback: newFeedback ? toMinimalFeedback(newFeedback) : undefined,
       };
 
       writeFeedback(payload, {
         onSuccess: (data) => {
+          onSettled?.(true);
           if (!data.feedback) {
             setFeedback(undefined);
           } else {
@@ -152,7 +153,7 @@ export default function useMessageActions(props: TMessageActions): MessageAction
           }
         },
         onError: (error) => {
-          onError?.();
+          onSettled?.(false);
           console.error('Failed to update feedback:', error);
         },
       });

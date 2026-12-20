@@ -1,4 +1,4 @@
-import React, { memo, useRef, useState, useCallback, useEffect } from 'react';
+import React, { memo, useRef, useState, useCallback } from 'react';
 import * as Ariakit from '@ariakit/react';
 import { getTagByKey, getTagsForRating } from 'librechat-data-provider';
 import {
@@ -34,7 +34,7 @@ import Flyout from './Flyout';
 
 export type FeedbackHandler = (input: {
   feedback: TFeedback | undefined;
-  onError?: () => void;
+  onSettled?: (saved: boolean) => void;
 }) => void;
 
 interface FeedbackProps {
@@ -190,17 +190,20 @@ function Feedback({ handleFeedback, feedback: initialFeedback }: FeedbackProps) 
   const [pending, setPending] = useState<{ feedback: TFeedback | undefined }>();
   const feedback = pending ? pending.feedback : resolveTag(initialFeedback);
 
-  useEffect(() => {
-    setPending(undefined);
-  }, [initialFeedback]);
-
+  const latest = useRef(0);
   const propagateMinimal = useCallback(
     (fb: TFeedback | undefined) => {
+      const write = ++latest.current;
       setPending({ feedback: fb });
       handleFeedback({
         feedback: fb,
-        onError: () => {
-          setOpenDialog(false);
+        onSettled: (saved) => {
+          if (write !== latest.current) {
+            return;
+          }
+          if (!saved) {
+            setOpenDialog(false);
+          }
           setPending(undefined);
         },
       });
