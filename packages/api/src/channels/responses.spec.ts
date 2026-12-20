@@ -372,6 +372,28 @@ it('preserves pending retirement when an expired generation has no drain proof',
     expect(jobs.abortJob).not.toHaveBeenCalled();
   }));
 
+it.each([
+  ['stopped', false],
+  ['pending', true],
+] as const)(
+  'calls a run without a response %s while its key can start one: %s',
+  (outcome, usable) =>
+    scoped(async () => {
+      run.cancellationRequested = true;
+      run.errorCode = 'channel_authority_changed';
+      run.leaseOwner = 'cleanup';
+      run.execution = { ...run.execution!, protocol: 'responses', apiKeyId: 'key' };
+      delete run.execution.responseId;
+      const retire = createChannelResponseRetirement({
+        storage,
+        recovery: { recoverResponse: async () => null },
+        isCredentialCurrent: async () => usable,
+        retireResponse: jest.fn(),
+      });
+      await expect(retire(run)).resolves.toBe(outcome);
+    }),
+);
+
 it('does not treat a cleanup metadata outage as successful retirement', () =>
   scoped(async () => {
     run.cancellationRequested = true;

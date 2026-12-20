@@ -103,6 +103,19 @@ export interface ChannelRunSummary {
 }
 
 /** This is a safe projection, not the Agent transcript or private reasoning. */
+/** Why a run was refused for good before it started; `refused` stands for every other reason. */
+export const CHANNEL_RUN_REFUSALS = [
+  'access_denied',
+  'model_not_found',
+  'response_not_found',
+  'insufficient_quota',
+  'terms_not_accepted',
+  'content_policy_violation',
+  'TWO_FACTOR_ENROLLMENT_REQUIRED',
+  'refused',
+] as const;
+export type ChannelRunRefusal = (typeof CHANNEL_RUN_REFUSALS)[number];
+
 export interface ChannelRunSnapshot {
   recovery?: 'execution_state_unavailable';
   responseId?: string;
@@ -110,6 +123,8 @@ export interface ChannelRunSnapshot {
   status: 'running' | 'requires_action' | 'completed' | 'failed' | 'cancelled';
   /** True when a failed run hit a transient error and may be retried by its actor. */
   retryable?: boolean;
+  /** Set on a failed run that never started. */
+  refusal?: ChannelRunRefusal;
   elapsedMs: number;
   usage?: ChannelRunUsage;
   accounting?: ResponseAccounting;
@@ -229,7 +244,7 @@ export interface ChannelRunLeaseRenewal {
 export interface ChannelRunLease extends ChannelRunLeaseRenewal {
   run: ChannelRunView;
 }
-/** Credentials are absent when cancellation settles before execution starts. */
+/** Credentials are absent when a cancelled or refused run settles before execution starts. */
 export interface ChannelResponseGrant {
   settled?: never;
   apiKey: string;

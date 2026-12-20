@@ -10,6 +10,7 @@ import type {
   ChannelRunView,
   ChannelRunUsage,
   ChannelRunSummary,
+  ChannelRunRefusal,
   ChannelDeliveryPart,
   ChannelDeliveryPlan,
   ResponseAccounting,
@@ -1022,6 +1023,18 @@ function appendRetry(parts: RenderedMessage[], run: ChannelRunView): void {
   });
 }
 
+const notStarted = 'This request could not be started.';
+const refusalTexts: Record<ChannelRunRefusal, string> = {
+  access_denied: `${notStarted} You don't have access to this agent in LibreChat. Ask its owner or your administrator for access.`,
+  model_not_found: `${notStarted} This agent no longer exists in LibreChat.`,
+  response_not_found: `${notStarted} The conversation of this thread is no longer in LibreChat. Start a new thread.`,
+  insufficient_quota: `${notStarted} Your LibreChat balance is used up. Try again when it has been topped up.`,
+  terms_not_accepted: `${notStarted} Open LibreChat, accept the terms of service, and ask again.`,
+  content_policy_violation: `${notStarted} The moderation check refused it.`,
+  TWO_FACTOR_ENROLLMENT_REQUIRED: `${notStarted} Set up two-factor authentication in LibreChat, and ask again.`,
+  refused: `${notStarted} Open LibreChat to check your account, or ask your administrator.`,
+};
+
 export interface SlackPlanOptions {
   telemetryFooter?: boolean;
   appTitle?: string;
@@ -1052,7 +1065,9 @@ export function makeSlackPlan(
   if (stopped) {
     answer = kept;
   } else if (snapshot.status === 'failed') {
-    answer = 'Something went wrong while generating a reply. Please try again.';
+    answer = snapshot.refusal
+      ? refusalTexts[snapshot.refusal]
+      : 'Something went wrong while generating a reply. Please try again.';
   } else if (snapshot.status === 'cancelled') {
     answer = 'This request was cancelled.';
   }

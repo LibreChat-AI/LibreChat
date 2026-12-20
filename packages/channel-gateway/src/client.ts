@@ -10,6 +10,7 @@ import type {
   ChannelRunAdmission,
   ChannelRunView,
   ChannelRunFence,
+  ChannelRunRefusal,
   ChannelLinkView,
   ChannelLinkTicket,
   ChannelIdentityResult,
@@ -211,10 +212,15 @@ export class ChannelClient extends ServiceClient {
   yield(fence: ChannelRunFence, signal?: AbortSignal): Promise<null> {
     return this.runs(`/${encodeURIComponent(fence.runId)}/yield`, { fence }, signal, null);
   }
-  async prepare(fence: ChannelRunFence, signal?: AbortSignal): Promise<ResponsePreparation> {
+  /** With `refused`, asks to end a run whose start was refused for good. */
+  async prepare(
+    fence: ChannelRunFence,
+    signal?: AbortSignal,
+    refused?: ChannelRunRefusal,
+  ): Promise<ResponsePreparation> {
     const result = await this.runs<ResponsePreparation>(
       `/${encodeURIComponent(fence.runId)}/response/prepare`,
-      { fence },
+      { fence, refused },
       signal,
     );
     if (!result || typeof result !== 'object') throw new Error('Invalid Response preparation');

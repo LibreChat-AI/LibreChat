@@ -7,6 +7,7 @@ import {
 import type {
   ChannelStorageConfig,
   ChannelRunFence,
+  ChannelRunRefusal,
   ChannelRunSnapshot,
   ChannelDeliveryPlan,
   ChannelDeliveryReceipt,
@@ -98,7 +99,7 @@ export interface ChannelRunStorage {
     responseId: string,
     now: number,
   ): Promise<ChannelRunRecord>;
-  /** Stop-only reconciliation. Absence is not proof that response creation has retired. */
+  /** Binds a Response that was stored unnoticed. Absence is not proof that none can follow. */
   recoverResponse(
     tenantId: string,
     fence: ChannelRunFence,
@@ -111,14 +112,15 @@ export interface ChannelRunStorage {
     now: number,
   ): Promise<ChannelRunRecord>;
   /**
-   * Ends a cancelled run that never started. A run that was given a key counts as never started
+   * Ends a cancelled or refused run that never started; Stop wins over a refusal. A run that was given a key counts as never started
    * once that key is deleted and no Response is stored: every Response is authorized by its key
    * again before it executes, so one stored later cannot run.
    */
-  finishUnstartedResponseCancellation(
+  finishUnstartedResponse(
     tenantId: string,
     fence: ChannelRunFence,
     now: number,
+    refusal?: ChannelRunRefusal,
   ): Promise<ChannelRunRecord>;
   saveSnapshot(
     tenantId: string,
@@ -840,11 +842,11 @@ export function createChannelRunStorage(
         };
       });
     },
-    async finishUnstartedResponseCancellation(tenantId, fence, now) {
+    async finishUnstartedResponse(tenantId, fence, now, refusal) {
       return mutate(tenantId, fence, now, async (run) => {
         const execution = run.execution;
         if (
-          !run.cancellationRequested ||
+          (!run.cancellationRequested && !refusal) ||
           !execution ||
           execution.responseId ||
           execution.generationCreatedAt != null ||
@@ -861,7 +863,9 @@ export function createChannelRunStorage(
           state: 'delivering' as const,
           execution: { ...unstarted, protocol: 'responses' as const },
           snapshot: {
-            status: 'cancelled' as const,
+            ...(run.cancellationRequested
+              ? { status: 'cancelled' as const }
+              : { status: 'failed' as const, refusal }),
             text: '',
             elapsedMs: Math.max(0, now - run.receivedAt),
           },
@@ -902,7 +906,6 @@ export function createChannelRunStorage(
       if ((getTenantId() ?? '_') !== tenantId) throw new ChannelRunConflict('invalid_transition');
       return revise(tenantId, fence, now, async (run) => {
         if (
-          !run.cancellationRequested ||
           run.execution?.protocol !== 'responses' ||
           !run.execution.apiKeyId ||
           run.execution.deliveryKey != null ||

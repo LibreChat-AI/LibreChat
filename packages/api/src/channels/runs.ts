@@ -5,6 +5,7 @@ import {
   sameChannelRunActor,
   channelActorMatchesChannel,
   responseReviewDecisionSchema,
+  CHANNEL_RUN_REFUSALS,
   CHANNEL_DELIVERY_PARTS_HARD_MAX,
   CHANNEL_DELIVERY_TEXT_MAX_CHARS,
   CHANNEL_DELIVERY_PRESENTATION_MAX_BYTES,
@@ -84,6 +85,7 @@ const admissionSchema = z
   })
   .strict();
 const fenceBody = z.object({ fence: fenceSchema }).strict();
+const prepareBody = fenceBody.extend({ refused: z.enum(CHANNEL_RUN_REFUSALS).optional() });
 /** Fixed wire safety bound, not a provider's rendering limit. Content remains opaque to Agents. */
 const presentationSchema = z
   .object({
@@ -723,16 +725,18 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
       res.status(204).end();
     }),
     prepareResponse: guarded(async (req, res, channel) => {
-      const parsed = fenceBody.safeParse(req.body);
+      const parsed = prepareBody.safeParse(req.body);
       const binding = await bound(req, res, channel, parsed.success ? parsed.data.fence : null);
       if (!binding) return;
+      const refusal = parsed.data?.refused;
       let run = await deps.storage.prepareExecution(channel.tenantId ?? '_', binding.fence, now());
       if (!run.execution || run.execution.deliveryKey || run.execution.enqueueAttemptedAt) {
         res.status(409).json({ error: 'execution_protocol_conflict' });
         return;
       }
-      let unstarted = run.cancellationRequested && !run.execution.apiKeyId;
-      if (run.cancellationRequested && run.execution.apiKeyId && !run.execution.responseId) {
+      const ending = run.cancellationRequested || refusal != null;
+      let unstarted = ending && !run.execution.apiKeyId;
+      if (ending && run.execution.apiKeyId && !run.execution.responseId) {
         const recovered = await deps.storage.recoverResponse(
           channel.tenantId ?? '_',
           binding.fence,
@@ -745,10 +749,11 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         }
       }
       if (unstarted) {
-        const settled = await deps.storage.finishUnstartedResponseCancellation(
+        const settled = await deps.storage.finishUnstartedResponse(
           channel.tenantId ?? '_',
           binding.fence,
           now(),
+          refusal,
         );
         res.json({
           settled: await presentRun(channel, settled),
