@@ -107,12 +107,13 @@ export function createSharedLinkRules(deps: SharedLinkAccessDeps): SharedLinkRul
           : refuse(401, 'Authentication required');
       }
 
-      if (!reader?.id) {
+      const userId = reader?.id;
+      if (!reader || !userId) {
         return refuse(401, 'Authentication required');
       }
 
       const hasAccess = await aclService.checkPermission({
-        userId: reader.id,
+        userId,
         // Trust the viewer's role only for a same-tenant view, comparing the share
         // tenant to the user's own tenantId (the ALS context is absent on cookie-auth
         // file requests). null suppresses the ROLE principal for cross-tenant views.
