@@ -525,6 +525,7 @@ export function createMethods(
     getUserPrincipals: (...args) => userGroupMethods.getUserPrincipals(...args),
     getEffectivePermissionsForResources: (...args) =>
       aclEntryMethods.getEffectivePermissionsForResources(...args),
+    findAccessibleResources: (...args) => aclEntryMethods.findAccessibleResources(...args),
   });
 
   const conversationMethods = createConversationMethods(mongoose, {

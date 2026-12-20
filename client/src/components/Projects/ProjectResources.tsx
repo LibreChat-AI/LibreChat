@@ -69,7 +69,9 @@ import { formatProjectCount } from './format';
 import { formatFileSize } from '~/utils';
 
 type ProjectResourcesProps = {
-  project: { _id: string; fileCount?: number };
+  project: { _id: string; fileCount?: number; owner?: string };
+  /** Whether the person may add and remove files; everybody here may open them. */
+  canEdit?: boolean;
 };
 
 type UploadState = {
@@ -188,7 +190,7 @@ const FilesSkeleton = () => (
   </div>
 );
 
-export default function ProjectResources({ project }: ProjectResourcesProps) {
+export default function ProjectResources({ project, canEdit = true }: ProjectResourcesProps) {
   const localize = useLocalize();
   const { i18n } = useTranslation();
   const locale = i18n?.language || undefined;
@@ -568,50 +570,57 @@ export default function ProjectResources({ project }: ProjectResourcesProps) {
             </span>
           )}
         </div>
-        <FileUpload ref={inputRef} accept={fileAccept} handleFileChange={handleUploadChange}>
-          <DropdownPopup
-            portal={true}
-            focusLoop={true}
-            unmountOnHide={true}
-            menuId={fileMenuId}
-            isOpen={isFileMenuOpen}
-            setIsOpen={setIsFileMenuOpen}
-            trigger={
-              <Ariakit.MenuButton
-                ref={addButtonRef}
-                aria-label={localize('com_ui_project_add_files')}
-                disabled={!hasFileCapacity || uploadFile.isLoading || addFile.isLoading}
-                className="aria-expanded:bg-surface-hover"
-                render={<Button type="button" variant="ghost" size="sm" />}
-              >
-                <Plus className="size-3.5" aria-hidden="true" />
-                {localize('com_ui_add')}
-              </Ariakit.MenuButton>
-            }
-            items={[
-              ...(canUploadFromDevice
-                ? [
-                    {
-                      label: localize('com_ui_project_upload_file'),
-                      icon: <Upload className="text-text-secondary size-4" aria-hidden="true" />,
-                      onClick: () => inputRef.current?.click(),
-                    },
-                  ]
-                : []),
-              {
-                label: localize('com_ui_project_choose_file'),
-                icon: <Link2 className="text-text-secondary size-4" aria-hidden="true" />,
-                onClick: () => setIsPickerOpen(true),
-                hideOnClick: false,
-                ref: pickerMenuRef,
-                render: (props) => <button {...props} />,
-              },
-            ]}
-          />
-        </FileUpload>
+        {canEdit && (
+          <FileUpload ref={inputRef} accept={fileAccept} handleFileChange={handleUploadChange}>
+            <DropdownPopup
+              portal={true}
+              focusLoop={true}
+              unmountOnHide={true}
+              menuId={fileMenuId}
+              isOpen={isFileMenuOpen}
+              setIsOpen={setIsFileMenuOpen}
+              trigger={
+                <Ariakit.MenuButton
+                  ref={addButtonRef}
+                  aria-label={localize('com_ui_project_add_files')}
+                  disabled={!hasFileCapacity || uploadFile.isLoading || addFile.isLoading}
+                  className="aria-expanded:bg-surface-hover"
+                  render={<Button type="button" variant="ghost" size="sm" />}
+                >
+                  <Plus className="size-3.5" aria-hidden="true" />
+                  {localize('com_ui_add')}
+                </Ariakit.MenuButton>
+              }
+              items={[
+                ...(canUploadFromDevice
+                  ? [
+                      {
+                        label: localize('com_ui_project_upload_file'),
+                        icon: <Upload className="text-text-secondary size-4" aria-hidden="true" />,
+                        onClick: () => inputRef.current?.click(),
+                      },
+                    ]
+                  : []),
+                {
+                  label: localize('com_ui_project_choose_file'),
+                  icon: <Link2 className="text-text-secondary size-4" aria-hidden="true" />,
+                  onClick: () => setIsPickerOpen(true),
+                  hideOnClick: false,
+                  ref: pickerMenuRef,
+                  render: (props) => <button {...props} />,
+                },
+              ]}
+            />
+          </FileUpload>
+        )}
       </div>
 
-      {!hasFileCapacity && (
+      {canEdit && project.owner != null && (
+        <p className="text-text-secondary text-xs" role="note">
+          {localize('com_ui_project_file_stays')}
+        </p>
+      )}
+      {canEdit && !hasFileCapacity && (
         <p className="text-text-secondary text-xs" role="note">
           {localize('com_ui_project_file_limit', { count: projectFileLimit })}
         </p>
@@ -738,7 +747,10 @@ export default function ProjectResources({ project }: ProjectResourcesProps) {
                 const typeLabel = getDisplayType(localize, file.type, file.filename);
                 const sizeLabel =
                   typeof file.bytes === 'number' ? formatFileSize(file.bytes) : null;
-                const meta = [typeLabel, sizeLabel].filter(Boolean).join(' · ');
+                const adder = file.addedBy
+                  ? localize('com_ui_project_file_added_by', { name: file.addedBy })
+                  : null;
+                const meta = [typeLabel, sizeLabel, adder].filter(Boolean).join(' · ');
                 return (
                   <div
                     key={file.file_id}
@@ -803,8 +815,9 @@ export default function ProjectResources({ project }: ProjectResourcesProps) {
             setSelectedFile(null);
           }
         }}
+        projectId={project._id}
         file={activeFile}
-        onRemove={remove}
+        onRemove={canEdit ? remove : undefined}
         isRemoving={removeFile.isLoading}
         triggerRef={fileTriggerRef}
         fallbackTriggerRef={focusFallback}

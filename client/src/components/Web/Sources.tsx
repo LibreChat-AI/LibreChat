@@ -214,8 +214,10 @@ const FileItem = React.memo(function FileItem({
   const user = useRecoilValue(store.user);
   const { showToast } = useToastContext();
 
+  const projectId = useRecoilValue(store.conversationProjectIdByIndex(0));
   const { refetch: downloadFile } = useFileDownload(user?.id ?? '', file.file_id, {
     source: file.source,
+    projectId,
   });
 
   // Extract error message logic to avoid duplication

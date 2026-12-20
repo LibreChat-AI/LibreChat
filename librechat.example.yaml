@@ -428,6 +428,11 @@ interface:
   projects:
     use: true
     create: true
+    # Who an owner may share a project with. Members see its instructions and files; chats stay
+    # private. Off by default, see the sharing scopes below.
+    # share: false
+    # shareGroups: false
+    # public: false
   bookmarks: true
   multiConvo: true
   # Allow the artifacts pane to be moved into its own browser window
@@ -446,7 +451,7 @@ interface:
   # Set false when the deployment settles consent itself, e.g. internal use. Default: true.
   # analyticsConsent: true
   # Sharing has three scopes, each turned on per resource (agents, prompts, mcpServers,
-  # remoteAgents, skills): `share` (specific people), `shareGroups` (groups and roles;
+  # remoteAgents, skills, projects): `share` (specific people), `shareGroups` (groups and roles;
   # follows `share` when left out) and `public` (everyone in the org). A scope needs the
   # matching peoplePicker lookup (users; groups and roles), which the admin UI turns on with it.
   agents:

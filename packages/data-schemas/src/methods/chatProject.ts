@@ -35,6 +35,8 @@ export type CreateChatProjectInput = {
 
 export type UpdateChatProjectInput = Partial<CreateChatProjectInput> & {
   contextRevision?: number;
+  /** Who makes the change; kept with the instructions, which steer everybody's chats. */
+  editor?: string;
 };
 
 export const CHAT_PROJECT_CONFLICT = 'Project revision conflict';
@@ -643,7 +645,15 @@ export function createChatProjectMethods(
           ...filter,
           instructions: instructions === '' ? { $nin: ['', null] } : { $ne: instructions },
         },
-        { $set: { ...update, instructions }, $inc: { contextRevision: 1 } },
+        {
+          $set: {
+            ...update,
+            instructions,
+            instructionsBy: input.editor ?? user,
+            instructionsAt: new Date(),
+          },
+          $inc: { contextRevision: 1 },
+        },
         { returnDocument: 'after', runValidators: true },
       ).lean<IChatProject>();
       if (changed) {

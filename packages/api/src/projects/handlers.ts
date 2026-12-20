@@ -19,6 +19,7 @@ import type {
   AvailableProjectFileRecord,
   AvailableProjectFilesOptions,
   AvailableProjectFilesResult,
+  ChatProjectAccessMethods,
   ChatProjectMethods,
   ChatProjectViewer,
   IChatProject,
@@ -96,9 +97,13 @@ type ProjectHandlerDependencies = Pick<
   | 'assignConversationToProject'
   | 'addChatProjectFile'
   | 'removeChatProjectFile'
+  | 'releaseChatProject'
 > &
+  Pick<ChatProjectAccessMethods, 'listSharedChatProjects'> &
   ProjectAccessDeps & {
     recordAuditEntry?: RecordAuditEntry;
+    /** Display names by user id; somebody who is gone is left out. */
+    getUserNames: (ids: string[]) => Promise<Map<string, string>>;
     isRagEnabled?: () => boolean;
     getProjectFiles: GetProjectFiles;
     serveFile: ServeFile;
@@ -122,9 +127,14 @@ const refuse = (res: Response, code: 'not_found' | 'forbidden'): Response =>
     ? res.status(403).json({ error: PROJECT_FORBIDDEN })
     : res.status(404).json({ error: PROJECT_NOT_FOUND });
 
-/** What a write answers with: everybody but the owner without the owner's chat statistics. */
-const toAnswer = (project: IChatProject, owner: boolean): AccessibleProject =>
-  owner ? project : withoutOwnerActivity(project);
+/** A project as its caller's screens need it. */
+type ProjectAnswer = Omit<AccessibleProject, 'contributed' | 'instructionsBy'> & {
+  permissions: number;
+  /** The owner's name, for everybody else. */
+  owner?: string;
+  /** Who last changed the instructions, unless the owner asks and did it themselves. */
+  instructionsEditor?: string;
+};
 
 const normalizeString = (value: string | null | undefined): string =>
   typeof value === 'string' ? value.trim() : '';
@@ -247,16 +257,61 @@ export function createProjectHandlers(deps: ProjectHandlerDependencies): {
     logPrefix: '[projects]',
   });
 
-  async function listProjects(req: ProjectRequest, res: Response): Promise<Response> {
+  /** A name is an extra: an answer without it is better than none, above all after a write. */
+  async function namesOf(ids: string[]): Promise<Map<string, string>> {
+    if (ids.length === 0) {
+      return new Map();
+    }
     try {
-      const result = await deps.listChatProjects(getUserId(req), {
-        cursor: queryString(req.query.cursor),
-        limit: normalizeLimit(req.query.limit),
-        sortBy: normalizeSortBy(req.query.sortBy),
-        sortDirection: normalizeSortDirection(req.query.sortDirection),
-        search: queryString(req.query.search),
-      });
-      return res.status(200).json(result);
+      return await deps.getUserNames(ids);
+    } catch (error) {
+      logger.warn('[projects] Names not available', getSafeErrorMetadata(error));
+      return new Map();
+    }
+  }
+
+  async function toAnswer(
+    project: AccessibleProject,
+    { owner, permissions }: { owner: boolean; permissions: number },
+  ): Promise<ProjectAnswer> {
+    const { contributed: _contributed, instructionsBy, ...rest } = project;
+    const editor = owner && instructionsBy === project.user ? undefined : instructionsBy;
+    const names = await namesOf([...(owner ? [] : [project.user]), ...(editor ? [editor] : [])]);
+    const ownerName = names.get(project.user);
+    const editorName = editor ? names.get(editor) : undefined;
+    return {
+      ...rest,
+      permissions,
+      ...(!owner && ownerName && { owner: ownerName }),
+      ...(editorName && { instructionsEditor: editorName }),
+    };
+  }
+
+  const answerWrite = (project: IChatProject, access: { owner: boolean; permissions: number }) =>
+    toAnswer(access.owner ? project : withoutOwnerActivity(project), access);
+
+  /** The projects others share with the caller come with the first page, all at once. */
+  async function listShared(req: ProjectRequest) {
+    const search = queryString(req.query.search);
+    const projects = await deps.listSharedChatProjects(getViewer(req), search);
+    const names = await namesOf(projects.map((project) => project.user));
+    return projects.map((project) => ({ ...project, owner: names.get(project.user) ?? '' }));
+  }
+
+  async function listProjects(req: ProjectRequest, res: Response): Promise<Response> {
+    const cursor = queryString(req.query.cursor);
+    try {
+      const [result, shared] = await Promise.all([
+        deps.listChatProjects(getUserId(req), {
+          cursor,
+          limit: normalizeLimit(req.query.limit),
+          sortBy: normalizeSortBy(req.query.sortBy),
+          sortDirection: normalizeSortDirection(req.query.sortDirection),
+          search: queryString(req.query.search),
+        }),
+        cursor ? undefined : listShared(req),
+      ]);
+      return res.status(200).json(shared ? { ...result, shared } : result);
     } catch (error) {
       logger.error('[projects] Error listing projects', error);
       return res.status(500).json({ error: 'Error listing projects' });
@@ -328,9 +383,15 @@ export function createProjectHandlers(deps: ProjectHandlerDependencies): {
     try {
       const access = await checkProjectAccess(getViewer(req), projectId, 'content', deps);
       if (!access.ok) {
+        /** Access can end without anybody removing them, such as with a group they left. */
+        if (access.error.code === 'not_found') {
+          await deps.releaseChatProject(getUserId(req), projectId).catch((error) => {
+            logger.warn('[projects] Chats stay in a lost project', getSafeErrorMetadata(error));
+          });
+        }
         return refuse(res, access.error.code);
       }
-      return res.status(200).json(access.project);
+      return res.status(200).json(await toAnswer(access.project, access));
     } catch (error) {
       logger.error('[projects] Error getting project', error);
       return res.status(500).json({ error: 'Error getting project' });
@@ -388,7 +449,7 @@ export function createProjectHandlers(deps: ProjectHandlerDependencies): {
       const project = await deps.updateChatProject(
         access.project.user,
         projectId,
-        input,
+        { ...input, editor: getUserId(req) },
         req.config?.projects,
       );
       if (!project) {
@@ -397,7 +458,7 @@ export function createProjectHandlers(deps: ProjectHandlerDependencies): {
       if ((access.permissions & PermissionBits.VIEW) === 0) {
         return res.status(204).end();
       }
-      return res.status(200).json(toAnswer(project, access.owner));
+      return res.status(200).json(await answerWrite(project, access));
     } catch (error) {
       if (error instanceof Error && error.message === CHAT_PROJECT_CONFLICT) {
         return res.status(409).json({
@@ -420,12 +481,23 @@ export function createProjectHandlers(deps: ProjectHandlerDependencies): {
       if (!access.ok) {
         return refuse(res, access.error.code);
       }
-      const files = await listChatProjectFileViews({
-        files: projectFileRefs(access.project),
-        tenantId: access.project.tenantId,
-        getProjectFiles: deps.getProjectFiles,
-      });
-      return res.status(200).json(files);
+      const refs = projectFileRefs(access.project);
+      const adders = new Map(refs.map(({ file_id, user }) => [file_id, user]));
+      adders.forEach((user, file, all) => user === getUserId(req) && all.delete(file));
+      const [files, names] = await Promise.all([
+        listChatProjectFileViews({
+          files: refs,
+          tenantId: access.project.tenantId,
+          getProjectFiles: deps.getProjectFiles,
+        }),
+        namesOf([...new Set(adders.values())]),
+      ]);
+      return res.status(200).json(
+        files.map((file) => {
+          const addedBy = names.get(adders.get(file.file_id) ?? '');
+          return addedBy ? { ...file, addedBy } : file;
+        }),
+      );
     } catch (error) {
       logger.error('[projects] Error listing project files', error);
       return res.status(500).json({ error: 'Error listing project files' });
@@ -552,7 +624,7 @@ export function createProjectHandlers(deps: ProjectHandlerDependencies): {
       if (!project) {
         return res.status(404).json({ error: PROJECT_NOT_FOUND });
       }
-      return res.status(200).json(toAnswer(project, access.owner));
+      return res.status(200).json(await answerWrite(project, access));
     } catch (error) {
       if (error instanceof Error && error.message === PROJECT_FILE_UNAVAILABLE) {
         return res.status(400).json({ error: PROJECT_FILE_UNAVAILABLE });
@@ -594,7 +666,7 @@ export function createProjectHandlers(deps: ProjectHandlerDependencies): {
       if (!project) {
         return res.status(404).json({ error: PROJECT_NOT_FOUND });
       }
-      return res.status(200).json(toAnswer(project, access.owner));
+      return res.status(200).json(await answerWrite(project, access));
     } catch (error) {
       logger.error('[projects] Error removing project file', error);
       return res.status(500).json({ error: 'Error removing project file' });

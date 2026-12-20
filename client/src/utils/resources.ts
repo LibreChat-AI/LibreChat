@@ -91,6 +91,16 @@ export const RESOURCE_CONFIGS: Partial<Record<ResourceType, ResourceConfig>> = {
       `Manage permissions for ${name && name !== '' ? name : 'library artifact'}`,
     getCopyUrlMessage: () => 'Artifact URL copied',
   },
+  [ResourceType.PROJECT]: {
+    resourceType: ResourceType.PROJECT,
+    defaultViewerRoleId: AccessRoleIds.PROJECT_VIEWER,
+    defaultEditorRoleId: AccessRoleIds.PROJECT_EDITOR,
+    defaultOwnerRoleId: AccessRoleIds.PROJECT_OWNER,
+    getResourceName: (name, localize) => name || localize?.('com_ui_project') || '',
+    getShareMessage: (name, localize) => name || localize?.('com_ui_project') || '',
+    getManageMessage: (name, localize) => name || localize?.('com_ui_project') || '',
+    getCopyUrlMessage: () => '',
+  },
   [ResourceType.LISTING]: {
     resourceType: ResourceType.LISTING,
     defaultViewerRoleId: AccessRoleIds.LISTING_VIEWER,

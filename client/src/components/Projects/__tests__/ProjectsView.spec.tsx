@@ -181,22 +181,6 @@ describe('ProjectsView', () => {
     expect(screen.queryByText(/Invalid Date/)).not.toBeInTheDocument();
   });
 
-  it('leaves projects another user owns out of the Mine tab', async () => {
-    handleProjectsRequest = async () => ({
-      projects: [makeProject(1, { user: 'user-1' }), makeProject(2, { user: 'someone-else' })],
-      nextCursor: null,
-    });
-
-    renderView();
-
-    expect(await screen.findByText('Project 2')).toBeInTheDocument();
-    fireEvent.click(screen.getByRole('tab', { name: 'com_ui_mine' }));
-
-    await waitFor(() => expect(screen.queryByText('Project 2')).not.toBeInTheDocument());
-    expect(screen.getByText('Project 1')).toBeInTheDocument();
-    expect(projectRequests).toHaveLength(1);
-  });
-
   it('renders an error alert with a spinning, 1 s-held Retry button on HTTP 500 and recovers on Retry', async () => {
     let failInitial = true;
     handleProjectsRequest = async () => {
@@ -375,6 +359,51 @@ describe('ProjectsView', () => {
     expect(mockNavigate).toHaveBeenCalledWith('/workspace/projects/p-9');
     act(() => {
       getDefaultStore().set(leaveGuardAtom, null);
+    });
+  });
+
+  describe('projects others share', () => {
+    const shared = makeProject(7, { name: 'Team plan', user: 'user-2', owner: 'Olga' });
+    const tab = (name: string) => screen.getByRole('tab', { name });
+
+    beforeEach(() => {
+      handleProjectsRequest = async () => ({
+        projects: [makeProject(1)],
+        shared: [shared],
+        nextCursor: null,
+      });
+    });
+
+    it('follow the own ones with the name of their owner, and have a tab', async () => {
+      renderView();
+      expect(await screen.findByText('Team plan')).toBeInTheDocument();
+      expect(screen.getByText('Olga')).toBeInTheDocument();
+      expect(screen.getByText('Project 1')).toBeInTheDocument();
+
+      fireEvent.click(tab('com_ui_project_shared_with_you'));
+      expect(screen.getByText('Team plan')).toBeInTheDocument();
+      expect(screen.queryByText('Project 1')).not.toBeInTheDocument();
+
+      fireEvent.click(tab('com_ui_mine'));
+      expect(screen.getByText('Project 1')).toBeInTheDocument();
+      expect(screen.queryByText('Team plan')).not.toBeInTheDocument();
+    });
+
+    it('have a heading of their own in the side panel', async () => {
+      renderView(undefined, false);
+      expect(await screen.findByText('Team plan')).toBeInTheDocument();
+      expect(
+        screen.getByRole('heading', { name: 'com_ui_project_shared_with_you' }),
+      ).toBeInTheDocument();
+    });
+
+    it('are said to be none without an offer to create one', async () => {
+      handleProjectsRequest = async () => ({ projects: [makeProject(1)], nextCursor: null });
+      renderView();
+      expect(await screen.findByText('Project 1')).toBeInTheDocument();
+      fireEvent.click(tab('com_ui_project_shared_with_you'));
+      expect(emptyState()).toHaveTextContent('com_ui_project_none_shared');
+      expect(within(emptyState()).queryByRole('button')).not.toBeInTheDocument();
     });
   });
 

@@ -1,10 +1,13 @@
 import React from 'react';
-import { render, screen, fireEvent } from '@testing-library/react';
+import { RecoilRoot } from 'recoil';
+import { render as renderInDom, screen, fireEvent } from '@testing-library/react';
 import '@testing-library/jest-dom';
 import type { SearchResultData } from 'librechat-data-provider';
 import { Citation, CompositeCitation, HighlightedText } from '~/components/Web/Citation';
 import { CitationContext } from '~/components/Web/Context';
 import { SearchContext } from '~/Providers';
+
+const render = (ui: React.ReactElement) => renderInDom(ui, { wrapper: RecoilRoot });
 
 jest.mock('~/hooks', () => ({
   useLocalize:

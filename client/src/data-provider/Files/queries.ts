@@ -9,6 +9,7 @@ import {
   registerDownloadFilename,
   unregisterDownloadFilename,
 } from '~/utils';
+import { getResponseStatus } from '~/utils/errors';
 import { isEphemeralAgent } from '~/common';
 import store from '~/store';
 
@@ -125,6 +126,8 @@ type FileDownloadOptions = {
   source?: string | null;
   direct?: boolean;
   purpose?: 'download' | 'preview';
+  /** The project the file may belong to when it is not the person's own. */
+  projectId?: string | null;
 };
 
 export const isDirectDownloadSource = (source?: string | null): boolean =>
@@ -137,6 +140,22 @@ export const revokeDownloadURL = (url?: string | null): void => {
   unregisterDownloadFilename(url);
   window.URL.revokeObjectURL(url);
 };
+
+/**
+ * A project chat also cites files that other members added. The person's own route refuses those,
+ * and the project opens them while it lets the person in.
+ */
+async function fetchFile(userId: string, fileId: string, projectId?: string | null) {
+  try {
+    return await dataService.getFileDownload(userId, fileId);
+  } catch (error) {
+    const status = getResponseStatus(error);
+    if (!projectId || (status !== 403 && status !== 404)) {
+      throw error;
+    }
+    return dataService.getProjectFile(projectId, fileId);
+  }
+}
 
 export const useFileDownload = (
   userId?: string,
@@ -151,6 +170,7 @@ export const useFileDownload = (
       options.source ?? '',
       options.direct ?? true,
       options.purpose ?? 'download',
+      ...(options.projectId ? [options.projectId] : []),
     ],
     async () => {
       if (!userId || !file_id) {
@@ -168,7 +188,7 @@ export const useFileDownload = (
         }
       }
 
-      const response = await dataService.getFileDownload(userId, file_id);
+      const response = await fetchFile(userId, file_id, options.projectId);
       const blob = response.data;
       const downloadURL = window.URL.createObjectURL(blob);
       try {
@@ -229,16 +249,24 @@ export const useFilePreviewBlob = (
   userId?: string,
   fileId?: string,
   shareId?: string,
+  projectId?: string | null,
 ): QueryObserverResult<Blob> =>
   useQuery(
-    [QueryKeys.fileDownload, 'previewBlob', shareId ? 'share' : 'owner', shareId ?? userId, fileId],
+    [
+      QueryKeys.fileDownload,
+      'previewBlob',
+      shareId ? 'share' : 'owner',
+      shareId ?? userId,
+      fileId,
+      projectId,
+    ],
     async () => {
       if (!fileId || (!shareId && !userId)) {
         throw new Error('Preview identity unavailable');
       }
       const response = shareId
         ? await dataService.getSharedFileDownload(shareId, fileId)
-        : await dataService.getFileDownload(userId!, fileId);
+        : await fetchFile(userId ?? '', fileId, projectId);
       return response.data;
     },
     { enabled: false, retry: false, cacheTime: 0 },

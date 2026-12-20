@@ -125,11 +125,13 @@ export interface ProjectAccessDeps extends ProjectGrantDeps {
   hasCapability?: HasCapabilityFn;
 }
 
-/** What anyone but the owner gets: no count, time or id of the owner's chats. */
+/** What anyone but the owner gets: no count, time or id of the owner's chats. A chat of the owner
+ *  also moves `updatedAt`. */
 export function withoutOwnerActivity({
   conversationCount: _count,
   lastConversationAt: _at,
   lastConversationId: _id,
+  updatedAt: _updated,
   slot: _slot,
   ...project
 }: IChatProject): AccessibleProject {

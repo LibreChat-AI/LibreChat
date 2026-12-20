@@ -1701,6 +1701,13 @@ export function getProjectFiles(projectId: string): Promise<t.TChatProjectFile[]
   return request.get(endpoints.projectFiles(projectId));
 }
 
+/** A project's file, whoever added it, for anybody who can open the project. */
+export function getProjectFile(projectId: string, fileId: string): Promise<AxiosResponse> {
+  return request.getResponse(`${endpoints.projectFile(projectId, fileId)}?download=true`, {
+    responseType: 'blob',
+  });
+}
+
 export function getAvailableProjectFiles(
   projectId: string,
   params: q.ProjectAvailableFilesParams = {},

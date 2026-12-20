@@ -269,6 +269,66 @@ describe('filterFilingProjects', () => {
   });
 });
 
+describe('listSharedChatProjects', () => {
+  const names = async (search?: string, who = viewer) =>
+    (await methods.listSharedChatProjects(who, search)).map(({ name }) => name);
+
+  it('lists what others share, by name and whichever way it was shared', async () => {
+    const group = await Group.create({ name: 'Team', source: 'local', memberIds: [member] });
+    const [direct, team, everyone, own, editOnly] = await Promise.all([
+      project({ name: 'Charlie' }),
+      project({ name: 'Alpha' }),
+      project({ name: 'Bravo' }),
+      project({ name: 'Own', user: member }),
+      project({ name: 'Edit only' }),
+      project({ name: 'Private' }),
+    ]);
+    await share(direct, EDITOR);
+    await share(team, VIEW, { principalType: PrincipalType.GROUP, principalId: group._id });
+    await share(everyone, VIEW, { principalType: PrincipalType.PUBLIC });
+    await share(own, VIEW);
+    await share(editOnly, PermissionBits.EDIT);
+    expect(await names()).toEqual(['Alpha', 'Bravo', 'Charlie']);
+  });
+
+  it('finds by name or description, and takes a search literally', async () => {
+    const ids = await Promise.all([
+      project({ name: 'Launch' }),
+      project({ name: 'Other', description: 'for the launch' }),
+      project({ name: 'Third' }),
+    ]);
+    await Promise.all(ids.map((id) => share(id, VIEW)));
+    expect(await names('LAUNCH')).toEqual(['Launch', 'Other']);
+    expect(await names('.*')).toEqual([]);
+  });
+
+  it('stays inside the tenant', async () => {
+    const [tenantless, inTenant] = await Promise.all([
+      project({ name: 'Tenantless' }),
+      project({ name: 'In tenant', tenantId: 'tenant-a' }),
+    ]);
+    await share(tenantless, VIEW);
+    await share(inTenant, VIEW);
+    expect(await names()).toEqual(['Tenantless']);
+    const tenanted = { ...viewer, tenantId: 'tenant-a' };
+    expect(await names(undefined, tenanted)).toEqual(['In tenant']);
+  });
+
+  it('gives neither the content nor the activity of the owner', async () => {
+    const id = await project({ name: 'Plan', instructions: 'secret', conversationCount: 4 });
+    await share(id, EDITOR);
+    const [listed] = await methods.listSharedChatProjects(viewer);
+    expect(Object.keys(listed).sort()).toEqual(['_id', 'createdAt', 'description', 'name', 'user']);
+  });
+
+  it('does not take an outage for an empty list', async () => {
+    jest.spyOn(AclEntry, 'find').mockImplementation(() => {
+      throw new Error('grants down');
+    });
+    await expect(methods.listSharedChatProjects(viewer)).rejects.toThrow('grants down');
+  });
+});
+
 describe('filing a chat in a project of another owner', () => {
   const stats = { conversationCount: 4, lastConversationId: 'owners-chat' };
   const save = (chatProjectId: string, context = {}) =>

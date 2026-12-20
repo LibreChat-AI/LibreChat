@@ -15,7 +15,7 @@ import * as Ariakit from '@ariakit/react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Constants, QueryKeys } from 'librechat-data-provider';
 import { useNavigate, useLocation, useSearchParams } from 'react-router-dom';
-import { ChevronDown, Ellipsis, FolderPlus, Pencil, Trash2 } from 'lucide-react';
+import { ChevronDown, Ellipsis, FolderPlus, Pencil, Trash2, Users } from 'lucide-react';
 import {
   Button,
   Skeleton,
@@ -42,6 +42,7 @@ import {
 } from '~/data-provider';
 import { PROJECTS_PATH, projectIdFromPath, projectPath } from '~/components/Projects/links';
 import { useLocalize, useLocalStorage, useNewConvo, useProjectsAccess } from '~/hooks';
+import { isSharedProject, listedProjects } from '~/data-provider/Projects/lists';
 import ProjectSettingsDialog from '~/components/Projects/ProjectSettingsDialog';
 import ProjectCreateDialog from '~/components/Projects/ProjectCreateDialog';
 import ProjectDeleteDialog from '~/components/Projects/ProjectDeleteDialog';
@@ -295,6 +296,7 @@ const ProjectItem = memo(
     const run = useSetAtom(runPlaygroundAction);
     const conversationId = useRecoilValue(store.conversationIdByIndex(0));
     const menuId = useId();
+    const sharedId = useId();
     const [expanded, setExpanded] = useState(defaultExpanded);
     const [isMenuOpen, setIsMenuOpen] = useState(false);
     const closeMenu = useCallback(() => setIsMenuOpen(false), []);
@@ -411,14 +413,21 @@ const ProjectItem = memo(
       ],
     );
 
-    const menuItems = useMemo<MenuItemProps[]>(
-      () => [
+    const shared = isSharedProject(project);
+    const menuItems = useMemo(() => {
+      const items: MenuItemProps[] = [
         {
           id: `${menuId}-open`,
           label: localize('com_ui_open'),
           icon: <ProjectIcon className="text-text-secondary size-4" aria-hidden="true" />,
           onClick: openProject,
         },
+      ];
+      /** What an editor may change is on the project's page. */
+      if (shared) {
+        return items;
+      }
+      items.push(
         {
           id: `${menuId}-rename`,
           label: localize('com_ui_edit'),
@@ -437,9 +446,9 @@ const ProjectItem = memo(
           ref: deleteMenuRef,
           render: (props) => <button {...props} />,
         },
-      ],
-      [closeMenu, localize, menuId, onDelete, onEdit, openProject, project],
-    );
+      );
+      return items;
+    }, [closeMenu, localize, menuId, onDelete, onEdit, openProject, project, shared]);
 
     return (
       <li className="max-w-full min-w-0 list-none" ref={projectRowRef}>
@@ -470,12 +479,24 @@ const ProjectItem = memo(
             aria-expanded={expanded}
             data-icon-motion-scope="sidebar"
             aria-label={project.name}
+            aria-describedby={shared ? sharedId : undefined}
             className="focus-visible:ring-text-primary flex w-full max-w-full min-w-0 flex-1 items-center gap-2 rounded-lg py-1.5 ps-1.5 pe-16 text-start outline-hidden focus-visible:ring-2 focus-visible:ring-inset"
           >
             <span className="text-text-secondary size-4 shrink-0" aria-hidden="true">
               <SidebarIcon icon={ProjectIcon} className="size-4" />
             </span>
             <span className="max-w-full min-w-0 truncate wrap-anywhere">{project.name}</span>
+            {shared && (
+              <span
+                className="text-text-tertiary shrink-0"
+                title={localize('com_ui_project_shared_by', { name: project.owner })}
+              >
+                <Users className="size-3.5" aria-hidden="true" />
+                <span id={sharedId} className="sr-only">
+                  {localize('com_ui_project_shared_by', { name: project.owner })}
+                </span>
+              </span>
+            )}
           </button>
           <div
             /* The 4px between the two controls, and from the row's trailing edge,
@@ -565,6 +586,7 @@ const ProjectItem = memo(
   (prevProps, nextProps) =>
     prevProps.project._id === nextProps.project._id &&
     prevProps.project.name === nextProps.project.name &&
+    prevProps.project.owner === nextProps.project.owner &&
     prevProps.project.description === nextProps.project.description &&
     prevProps.project.conversationCount === nextProps.project.conversationCount &&
     prevProps.project.updatedAt === nextProps.project.updatedAt &&
@@ -606,31 +628,17 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
     { enabled: isAuthenticated, staleTime: 30000, cacheTime: 300000 },
   );
 
-  const projects = useMemo(() => {
-    const pages = data?.pages;
-    if (!pages?.length) {
-      return [];
-    }
-    const seen = new Set<string>();
-    const list: TChatProject[] = [];
-    for (const page of pages) {
-      for (const project of page.projects) {
-        if (!seen.has(project._id)) {
-          seen.add(project._id);
-          list.push(project);
-        }
-      }
-    }
-    return list;
-  }, [data?.pages]);
+  const projects = useMemo(() => listedProjects(data), [data]);
 
   /** Bounds rendered sidebar rows even when a large payload or multi-page cache lands,
-   *  while keeping the active project visible if it is in the loaded list. */
+   *  while keeping the active project visible if it is in the loaded list. Shared projects get
+   *  rows of their own, or a person with enough projects would never see one. */
   const visibleProjects = useMemo(() => {
-    if (projects.length <= SIDEBAR_PROJECTS_LIMIT) {
-      return projects;
-    }
-    const head = projects.slice(0, SIDEBAR_PROJECTS_LIMIT);
+    const own = projects.filter((project) => !isSharedProject(project));
+    const head = [
+      ...own.slice(0, SIDEBAR_PROJECTS_LIMIT),
+      ...projects.filter(isSharedProject).slice(0, SIDEBAR_PROJECTS_LIMIT),
+    ];
     if (
       highlightedProjectId == null ||
       head.some((project) => project._id === highlightedProjectId)

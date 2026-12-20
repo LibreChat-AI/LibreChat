@@ -15,7 +15,9 @@ import {
 } from '@librechat/client';
 import type { TChatProjectFile } from 'librechat-data-provider';
 import type { RefObject } from 'react';
-import { getDisplayType } from '~/components/Chat/Messages/Content/FilePreviewDialog';
+import FilePreviewDialog, {
+  getDisplayType,
+} from '~/components/Chat/Messages/Content/FilePreviewDialog';
 import { formatProjectAddedDate } from './format';
 import { restoreDialogFocus } from './focus';
 import { formatFileSize } from '~/utils';
@@ -24,8 +26,10 @@ import { useLocalize } from '~/hooks';
 type ProjectFileDialogProps = {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  projectId: string;
   file: TChatProjectFile | null;
-  onRemove: (fileId: string) => Promise<boolean>;
+  /** Left out for people who only view the project. */
+  onRemove?: (fileId: string) => Promise<boolean>;
   isRemoving: boolean;
   triggerRef?: RefObject<HTMLElement | null>;
   fallbackTriggerRef?: RefObject<HTMLElement | null>;
@@ -35,6 +39,7 @@ type ProjectFileDialogProps = {
 export default function ProjectFileDialog({
   open,
   onOpenChange,
+  projectId,
   file,
   onRemove,
   isRemoving,
@@ -45,6 +50,8 @@ export default function ProjectFileDialog({
   const { i18n } = useTranslation();
   const locale = i18n?.language || undefined;
   const [isConfirmOpen, setIsConfirmOpen] = useState(false);
+  const [isPreviewOpen, setIsPreviewOpen] = useState(false);
+  const openButtonRef = useRef<HTMLButtonElement>(null);
   const removeButtonRef = useRef<HTMLButtonElement>(null);
   const confirmRef = useRef<HTMLButtonElement>(null);
   const mountedRef = useRef(true);
@@ -64,6 +71,7 @@ export default function ProjectFileDialog({
       goneRef.current = false;
     } else {
       setIsConfirmOpen(false);
+      setIsPreviewOpen(false);
       removedRef.current = false;
     }
   }, [open]);
@@ -113,7 +121,7 @@ export default function ProjectFileDialog({
   };
 
   const handleConfirmRemove = async () => {
-    if (isRemoving) {
+    if (isRemoving || !onRemove) {
       return;
     }
     restoreFocusRef.current = false;
@@ -180,6 +188,14 @@ export default function ProjectFileDialog({
               </dd>
             </div>
           )}
+          {file.addedBy && (
+            <div className="flex items-center justify-between gap-4">
+              <dt className="text-text-secondary">{localize('com_ui_project_file_adder')}</dt>
+              <dd dir="auto" className="text-text-primary truncate text-end">
+                {file.addedBy}
+              </dd>
+            </div>
+          )}
           <div className="flex items-center justify-between gap-4">
             <dt className="text-text-secondary">{localize('com_ui_project_file_status_label')}</dt>
             <dd>
@@ -190,20 +206,45 @@ export default function ProjectFileDialog({
           </div>
         </dl>
 
-        <div className="flex items-center justify-between gap-4 pt-2">
-          <span className="text-text-primary text-sm">
-            {localize('com_ui_remove_from_project')}
-          </span>
-          <Button
-            ref={removeButtonRef}
-            type="button"
-            variant="outline"
-            disabled={isRemoving}
-            onClick={() => setIsConfirmOpen(true)}
-          >
-            {removeLabel}
-          </Button>
-        </div>
+        {isReady && (
+          <>
+            <Button
+              ref={openButtonRef}
+              type="button"
+              variant="outline"
+              onClick={() => setIsPreviewOpen(true)}
+            >
+              {localize('com_ui_project_file_open')}
+            </Button>
+            <FilePreviewDialog
+              open={isPreviewOpen}
+              onOpenChange={setIsPreviewOpen}
+              fileName={displayName}
+              fileId={file.file_id}
+              fileType={file.type}
+              fileSize={file.bytes}
+              projectId={projectId}
+              triggerRef={openButtonRef}
+            />
+          </>
+        )}
+
+        {onRemove && (
+          <div className="flex items-center justify-between gap-4 pt-2">
+            <span className="text-text-primary text-sm">
+              {localize('com_ui_remove_from_project')}
+            </span>
+            <Button
+              ref={removeButtonRef}
+              type="button"
+              variant="outline"
+              disabled={isRemoving}
+              onClick={() => setIsConfirmOpen(true)}
+            >
+              {removeLabel}
+            </Button>
+          </div>
+        )}
 
         <OGDialog
           open={isConfirmOpen}

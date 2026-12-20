@@ -727,6 +727,19 @@ describe('persistent Project context', () => {
     expect((await methods.listChatProjects(owner)).projects[0].hasInstructions).toBe(false);
   });
 
+  it('remembers who last changed the instructions, and only them', async () => {
+    const project = await methods.createChatProject(owner, { name: 'Guide' });
+    const id = String(project._id);
+    const editor = new mongoose.Types.ObjectId().toString();
+    const edited = await methods.updateChatProject(owner, id, { instructions: 'New', editor });
+    expect(edited?.instructionsBy?.toString()).toBe(editor);
+    expect(edited?.instructionsAt).toBeInstanceOf(Date);
+
+    const renamed = await methods.updateChatProject(owner, id, { name: 'Renamed', editor: owner });
+    expect(renamed?.instructionsBy?.toString()).toBe(editor);
+    expect(renamed?.instructionsAt).toEqual(edited?.instructionsAt);
+  });
+
   it('preserves newer instructions and revisions when a metadata fallback follows a lost conditional update', async () => {
     const project = await methods.createChatProject(owner, {
       name: 'Original metadata',

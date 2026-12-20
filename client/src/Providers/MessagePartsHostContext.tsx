@@ -206,10 +206,12 @@ function useAppToolCallChrome(): ToolCallChrome {
   );
 }
 
-/** Fetches a file the signed-in user owns that a reply links to, as a URL the browser can save. */
+/** Fetches a file that a reply links to, the signed-in user's own or one of the chat's project, as a
+ *  URL the browser can save. */
 function useAppFileDownload(fileId: string): () => Promise<string | undefined> {
   const user = useRecoilValue(store.user);
-  const { refetch } = useFileDownload(user?.id ?? '', fileId, { direct: false });
+  const projectId = useRecoilValue(store.conversationProjectIdByIndex(0));
+  const { refetch } = useFileDownload(user?.id ?? '', fileId, { direct: false, projectId });
   return useCallback(async () => (await refetch()).data, [refetch]);
 }
 

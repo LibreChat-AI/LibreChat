@@ -39,6 +39,11 @@ export const ProjectListRow = memo(function ProjectListRow({
           >
             {project.name}
           </span>
+          {project.owner ? (
+            <span dir="auto" className="text-text-secondary max-w-[40%] shrink-0 truncate text-xs">
+              {project.owner}
+            </span>
+          ) : null}
           {activity ? (
             <time
               dateTime={activity.raw}
@@ -55,9 +60,9 @@ export const ProjectListRow = memo(function ProjectListRow({
 
 type ProjectRowProps = {
   project: TChatProject;
-  /** Compact formatted count displayed in the trailing slot, e.g. "14". */
+  /** What the trailing slot shows: a compact chat count, e.g. "14", or who shares the project. */
   compactCount: string;
-  /** Full localized chat count for assistive technology, e.g. "14 chats". */
+  /** The same in full for assistive technology, e.g. "14 chats". */
   count: string;
   active: boolean;
 };
@@ -110,7 +115,10 @@ function ProjectRow({ project, compactCount, count, active }: ProjectRowProps) {
           >
             {project.name}
           </span>
-          <span className="text-text-tertiary shrink-0 text-xs tabular-nums" aria-hidden="true">
+          <span
+            className="text-text-tertiary max-w-[40%] shrink-0 truncate text-xs tabular-nums"
+            aria-hidden="true"
+          >
             {compactCount}
           </span>
           <span id={countId} className="sr-only">
