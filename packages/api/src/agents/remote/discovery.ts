@@ -35,7 +35,13 @@ export type RemoteSubagentsParams<TContext = unknown> = Http &
   Pick<RemoteHandoffParams, 'getEndpointModels'> &
   Pick<
     PreparedAgentRun,
-    'access' | 'connected' | 'agentConfigs' | 'primaryConfig' | 'skippedAgentIds' | 'userMCPAuthMap'
+    | 'access'
+    | 'connected'
+    | 'hasHandoffs'
+    | 'agentConfigs'
+    | 'primaryConfig'
+    | 'skippedAgentIds'
+    | 'userMCPAuthMap'
   > &
   Pick<HookParams, 'getRunContext' | 'getClientToolNames' | 'onMCPLoad'> &
   Pick<
@@ -110,6 +116,7 @@ export async function resolveRemoteSubagents<TContext>(
     res,
     access,
     connected,
+    hasHandoffs,
     agentConfigs,
     primaryConfig,
     skippedAgentIds,
@@ -145,7 +152,7 @@ export async function resolveRemoteSubagents<TContext>(
   };
   const enabled =
     hasSubagentCapability(req.config?.endpoints?.agents?.capabilities ?? []) &&
-    (agentConfigs.size > 0 || hasSubagentTargets(primaryConfig.subagents));
+    (hasHandoffs || hasSubagentTargets(primaryConfig.subagents));
   const routing = enabled
     ? createRemoteSubagentCodeRouting<TContext>(params, getAppConfig)
     : undefined;

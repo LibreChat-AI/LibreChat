@@ -532,6 +532,7 @@ describe('subagent code routing', () => {
       } as never,
       res: {} as never,
       primaryConfig: root,
+      hasHandoffs: false,
       agentConfigs: new Map(),
       skippedAgentIds: new Set<string>(),
       agentToolContexts: new Map([[root.id, 'primary']]),

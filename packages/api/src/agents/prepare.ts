@@ -113,6 +113,8 @@ export interface PreparedAgentRun<TTurn extends RunTurn = RunTurn>
   access: RunAccess;
   connected: ConnectedAgentsParams;
   primaryConfig: GraphSubagentHostConfig;
+  /** Whether the main agent names agents to hand over to, also when its caller may use none. */
+  hasHandoffs: boolean;
 }
 
 /** An agent's tool loader. It throws only what the run must stop for, and logs the rest. */
@@ -278,8 +280,18 @@ export async function prepareAgentRun<TAdmitted, TTurn extends RunTurn>(
     computeAccessibleSkillIds: (agent) => scopeSkills(agent, access.accessibleSkillIds, access),
     computeSkillAuthoringAvailable: (agent) => canAuthor(agent, access),
   };
+  const hasHandoffs = !!primaryConfig.edges?.length;
   const { edges, agentConfigs, skippedAgentIds, userMCPAuthMap } =
     await host.discoverConnectedAgents(connected, host.onAgent);
   primaryConfig.edges = edges;
-  return { turn, access, connected, agentConfigs, primaryConfig, userMCPAuthMap, skippedAgentIds };
+  return {
+    turn,
+    access,
+    connected,
+    hasHandoffs,
+    agentConfigs,
+    primaryConfig,
+    userMCPAuthMap,
+    skippedAgentIds,
+  };
 }

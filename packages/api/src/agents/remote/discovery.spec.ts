@@ -104,3 +104,27 @@ it('offers no handoff agent or subagent tools in the background', async () => {
     expect(given).toMatchObject({ backgroundToolsAvailable: false, toolIntentsAvailable: true });
   }
 });
+
+it.each([
+  ['an agent it may not hand over to', true, 1],
+  ['no other agent', false, 0],
+])('resolves the code routing of a main agent that names %s', async (_, hasHandoffs, calls) => {
+  const resolveSubagentGraphs = jest.fn(async () => undefined);
+  const capabilities = ['subagents'];
+  const primaryConfig = { ...shared, id: 'root', edges: [] };
+  const params = {
+    hasHandoffs,
+    agentConfigs: new Map(),
+    primaryConfig,
+    agentToolContexts: new Map([['root', {}]]),
+    req: { user: { id: 'user-1' }, config: { endpoints: { agents: { capabilities } } } },
+    access: {},
+    connected: { primaryConfig },
+  } as unknown as RemoteSubagentsParams<object>;
+  const run = await resolveRemoteSubagents(params, {} as RemoteSubagentsDeps<object>, {
+    resolveSubagentGraphs,
+    createRemoteSubagentHooks: jest.fn(),
+  });
+  expect(resolveSubagentGraphs).toHaveBeenCalledTimes(calls);
+  expect(run.getRoutedToolContext !== undefined).toBe(hasHandoffs);
+});
