@@ -1,4 +1,5 @@
-import { Chip } from '@librechat/client';
+import { ShieldCheck } from 'lucide-react';
+import { EmptyState, Chip } from '@librechat/client';
 import type { ListingCapability } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
 import type { CapabilityRow } from './meta';
@@ -24,7 +25,7 @@ export default function Capabilities({
   const localize = useLocalize();
   const rows = describeCapabilities(capabilities);
   if (rows.length === 0) {
-    return <p className="text-text-secondary text-sm">{localize('com_marketplace_cap_none')}</p>;
+    return <EmptyState icon={ShieldCheck} title={localize('com_marketplace_cap_none')} />;
   }
   return (
     <div className="flex flex-col gap-3">

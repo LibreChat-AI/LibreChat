@@ -4,6 +4,8 @@ import { useQuery } from '@tanstack/react-query';
 import { ArrowDown, ArrowUp } from 'lucide-react';
 import { QueryKeys, dataService, usageKinds } from 'librechat-data-provider';
 import {
+  SectionIcons,
+  EmptyState,
   Alert,
   Button,
   Dropdown,
@@ -21,8 +23,8 @@ import type { UsagePage, UsageItem, UsagePeriod, UsageKind } from 'librechat-dat
 import type { TranslationKeys } from '~/hooks';
 import { useAuthContext, useLocalize } from '~/hooks';
 import { formatRecentChatDate } from '../dates';
-import Card, { Quiet } from '../Card';
 import { exact } from '../format';
+import Card from '../Card';
 import Item from './Item';
 
 const typeNames: Record<UsageKind, TranslationKeys> = {
@@ -109,7 +111,9 @@ export default function Comparison({ period, locale }: Props) {
         </div>
       )}
       {query.isLoading && <Skeleton className="h-48 rounded-lg" />}
-      {query.isSuccess && rows.length === 0 && <Quiet>{localize('com_ui_item_empty')}</Quiet>}
+      {query.isSuccess && rows.length === 0 && (
+        <EmptyState icon={SectionIcons.insights} title={localize('com_ui_item_empty')} />
+      )}
       {query.isSuccess && rows.length > 0 && (
         <div className="-mx-4 -mb-4 overflow-x-auto @xl/insights:-mx-5 @xl/insights:-mb-5">
           <Table unwrapped className="table-fixed">

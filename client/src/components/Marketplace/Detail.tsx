@@ -1,8 +1,8 @@
 import { useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
-import { Flag, SearchX, ArrowLeft } from 'lucide-react';
 import { ListingErrorCodes } from 'librechat-data-provider';
 import { Link, useParams, useLocation } from 'react-router-dom';
+import { History, Flag, SearchX, ArrowLeft } from 'lucide-react';
 import { ResourceType, PermissionBits } from 'librechat-data-provider';
 import {
   Chip,
@@ -270,7 +270,7 @@ function Body({ detail }: { detail: TListingDetail }) {
             </p>
           )}
           {version == null && (
-            <p className="text-text-secondary text-sm">{localize('com_marketplace_no_version')}</p>
+            <EmptyState icon={History} title={localize('com_marketplace_no_version')} />
           )}
         </div>
       </Section>
