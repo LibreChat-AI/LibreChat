@@ -184,4 +184,36 @@ describe('turnContext tool groups', () => {
     expect(getToolGroupKey(mcpTool('search', 'alpha'))).toBe('tool:mcp:alpha');
     expect(getToolGroupKey(mcpTool('search', 'beta'))).toBe('tool:mcp:beta');
   });
+
+  it('keeps an anchored tool reachable and requests a segment reset when defer_loading is enabled', async () => {
+    const alphaTool = mcpTool('search', 'alpha');
+    const firstGroups = await collectToolGroups({
+      agent: { toolDefinitions: [alphaTool] },
+      getInstructions: async () => ({ alpha: 'Alpha rules' }),
+    });
+    const anchor: IContextEntry[] = [...firstGroups.groups.entries()].map(([key, { value }]) => ({
+      key,
+      value,
+    }));
+
+    const deferredAgent: ToolPlanAgent = {
+      toolDefinitions: [{ ...alphaTool, defer_loading: true }],
+      toolRegistry: new Map([[alphaTool.name, { ...alphaTool, defer_loading: true }]]),
+      accessibleMcpServerNames: ['alpha'],
+    };
+    const deferredGroups = await collectToolGroups({ agent: deferredAgent });
+    expect(findToolResets(anchor, deferredGroups)).toEqual(['tools']);
+
+    const plan = planTools({
+      agent: deferredAgent,
+      anchor,
+      toolGroups: deferredGroups,
+      dispatch: true,
+    });
+    applyToolPlan(deferredAgent, plan);
+    const boundAlpha = deferredAgent.toolDefinitions?.find((t) => t.name === alphaTool.name);
+    expect(boundAlpha?.disabled).toBeUndefined();
+    expect(boundAlpha?.defer_loading).toBe(false);
+    expect(deferredAgent.toolRegistry?.get(alphaTool.name)?.defer_loading).toBe(false);
+  });
 });

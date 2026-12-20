@@ -76,6 +76,12 @@ export interface LiveToolGroups {
    * the prompt and re-anchor the segment.
    */
   accessible?: ReadonlySet<string>;
+  /**
+   * Loaded tool names currently configured with `defer_loading: true`. Used to detect when an
+   * anchored tool switches to deferred discovery so the segment can re-anchor cleanly instead of
+   * treating the tool as switched off.
+   */
+  deferredTools?: Set<string>;
 }
 
 /** The fields of an initialized agent the tool plan reads and writes. */
@@ -225,7 +231,11 @@ export async function collectToolGroups({
 }): Promise<LiveToolGroups> {
   const members = new Map<string, PlanToolDefinition[]>();
   const rawServers = new Map<string, string>();
+  const deferredTools = new Set<string>();
   for (const definition of loadedDefinitions(agent)) {
+    if (definition.defer_loading === true) {
+      deferredTools.add(definition.name);
+    }
     const key = getToolGroupKey(definition, agent.codeEnvAvailable);
     if (key == null || !isBindable(definition)) {
       continue;
@@ -278,7 +288,13 @@ export async function collectToolGroups({
   /** Raw names, as the registry keeps them, in the form the group keys use. */
   const hidden = toMcpGroupKeys(hiddenRaw);
   const accessible = accessibleRaw != null ? toMcpGroupKeys(accessibleRaw) : undefined;
-  return { groups, unavailable, hidden, ...(accessible != null && { accessible }) };
+  return {
+    groups,
+    unavailable,
+    hidden,
+    ...(accessible != null && { accessible }),
+    ...(deferredTools.size > 0 && { deferredTools }),
+  };
 }
 
 function readGroupValue(value: string | null | undefined): ToolGroupValue | undefined {
@@ -438,6 +454,12 @@ export function planTools({
   const registry = agent.liveTools?.toolRegistry ?? agent.toolRegistry;
   /** By name across groups: a file tool moves between the code and skills groups with the code environment. */
   const liveByName = byToolName(live);
+  const loadedByName = new Map(
+    loadedDefinitions(agent).map((definition): [string, PlanToolDefinition] => [
+      definition.name,
+      definition,
+    ]),
+  );
   const bound: PlanToolDefinition[] = [];
   const registryEntries: PlanToolDefinition[] = [];
   const instructions: Record<string, string> = {};
@@ -459,6 +481,26 @@ export function planTools({
         : 'unavailable';
     for (const tool of group.tools) {
       const liveTool = liveByName.get(tool.name);
+      const loadedDeferred = liveTool == null ? loadedByName.get(tool.name) : undefined;
+      const isDeferredDirect =
+        loadedDeferred != null &&
+        loadedDeferred.defer_loading === true &&
+        (loadedDeferred.allowed_callers == null ||
+          loadedDeferred.allowed_callers.includes('direct'));
+      if (isDeferredDirect) {
+        bound.push({
+          ...loadedDeferred,
+          name: tool.name,
+          description: tool.description,
+          parameters: tool.parameters,
+          defer_loading: false,
+        });
+        registryEntries.push({
+          ...(registry?.get(tool.name) ?? loadedDeferred),
+          defer_loading: false,
+        });
+        continue;
+      }
       const definition: PlanToolDefinition = {
         ...liveTool,
         name: tool.name,
@@ -573,6 +615,9 @@ export function findToolResets(
       reasons.add('mcp_hidden');
     }
     for (const tool of group.tools) {
+      if (toolGroups.deferredTools?.has(tool.name) === true) {
+        reasons.add('tools');
+      }
       const liveTool = liveByName.get(tool.name);
       if (
         liveTool != null &&
