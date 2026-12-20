@@ -6,6 +6,10 @@ import {
   InputOTPSeparator,
   InputOTPGroup,
   InputOTPSlot,
+  Alert,
+  Chip,
+  labelVariants,
+  OGDialogHeader,
   OGDialogContent,
   OGDialogTitle,
   OGDialogTrigger,
@@ -103,20 +107,20 @@ const BackupCodesItem: React.FC = () => {
       </Row>
 
       <OGDialogContent className="w-11/12 max-w-lg">
-        <OGDialogTitle className="mb-6 text-2xl font-semibold">
-          {localize('com_ui_backup_codes')}
-        </OGDialogTitle>
+        <OGDialogHeader>
+          <OGDialogTitle>{localize('com_ui_backup_codes')}</OGDialogTitle>
+        </OGDialogHeader>
 
-        <div className="mt-4">
+        <div>
           {Array.isArray(user?.backupCodes) && user?.backupCodes.length > 0 ? (
             <>
-              <div className="border-status-warning-border bg-status-warning-subtle mb-6 rounded-lg border p-4">
-                <p className="text-text-secondary text-sm">
-                  {localize('com_ui_backup_codes_security_info')}
-                </p>
-              </div>
+              <Alert variant="warning" role="note" className="mb-6">
+                {localize('com_ui_backup_codes_security_info')}
+              </Alert>
 
-              <h3 className="mb-4 text-lg font-medium">{localize('com_ui_backup_codes_status')}</h3>
+              <h3 className={labelVariants({ variant: 'section', className: 'mb-4' })}>
+                {localize('com_ui_backup_codes_status')}
+              </h3>
 
               <div
                 key={regenerationCount}
@@ -163,15 +167,9 @@ const BackupCodesItem: React.FC = () => {
                           focusable={false}
                           className={isUsed ? 'cursor-pointer' : 'cursor-default'}
                           render={
-                            <span
-                              className={`rounded-full px-3 py-1 text-sm font-medium ${
-                                isUsed
-                                  ? 'bg-status-error-subtle text-status-error'
-                                  : 'bg-status-success-subtle text-status-success'
-                              }`}
-                            >
+                            <Chip tone={isUsed ? 'error' : 'success'}>
                               {isUsed ? localize('com_ui_used') : localize('com_ui_not_used')}
-                            </span>
+                            </Chip>
                           }
                         />
                       </div>
