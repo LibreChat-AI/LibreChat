@@ -81,6 +81,18 @@ describe('resolveEndpointProviderId', () => {
     expect(resolveEndpointProviderId({ name: 'Local GPU', baseURL })).toBeUndefined();
   });
 
+  it('brands a CLōD custom endpoint from its host or name', () => {
+    expect(
+      resolveEndpointProviderId({ name: 'My Gateway', baseURL: 'https://api.clod.io/v1' }),
+    ).toBe(ProviderId.clod);
+    expect(
+      resolveEndpointProviderId({ name: 'CLōD', baseURL: 'https://proxy.example.com/v1' }),
+    ).toBe(ProviderId.clod);
+    expect(
+      resolveEndpointProviderId({ name: 'Team Gateway', baseURL: 'https://proxy.example.com/v1' }),
+    ).toBeUndefined();
+  });
+
   it('returns undefined for a self-hosted gateway with no signal', () => {
     expect(
       resolveEndpointProviderId({

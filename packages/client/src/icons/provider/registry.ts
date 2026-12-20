@@ -94,6 +94,7 @@ export const providerIcons: Record<ProviderId, ProviderIconDef> = {
   [ProviderId.moonshot]: { art: component(MoonshotIcon), label: 'Moonshot', mono: true },
   [ProviderId.anyscale]: { art: mark('anyscale'), label: 'Anyscale', mono: true },
   [ProviderId.apipie]: { art: mark('apipie'), label: 'APIpie', mono: true },
+  [ProviderId.clod]: { art: mark('clod'), label: 'CLōD', mono: true },
   [ProviderId.cohere]: { art: mark('cohere'), label: 'Cohere', mono: true },
   [ProviderId.deepseek]: { art: mark('deepseek'), label: 'DeepSeek', mono: true },
   [ProviderId.fireworks]: { art: mark('fireworks'), label: 'Fireworks', mono: true },

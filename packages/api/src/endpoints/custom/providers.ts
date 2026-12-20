@@ -12,6 +12,7 @@ export const providerHosts: ReadonlyArray<readonly [string, ProviderId]> = [
   ['api.x.ai', ProviderId.xai],
   ['api.moonshot.cn', ProviderId.moonshot],
   ['api.moonshot.ai', ProviderId.moonshot],
+  ['api.clod.io', ProviderId.clod],
   ['api.cohere.com', ProviderId.cohere],
   ['api.cohere.ai', ProviderId.cohere],
   ['api.fireworks.ai', ProviderId.fireworks],
