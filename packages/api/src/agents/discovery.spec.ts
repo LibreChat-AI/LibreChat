@@ -35,7 +35,12 @@ jest.mock('./validation', () => ({
   validateAgentModel: (...args: unknown[]) => mockValidateAgentModel(...args),
 }));
 
-import { discoverConnectedAgents, resolveSubagentGraphs } from './discovery';
+import {
+  resolveSubagentGraphs,
+  discoverConnectedAgents,
+  createRemoteSubagentCodeRouting,
+} from './discovery';
+import { config } from './chat/__tests__/helpers/agents';
 import { getResumeAgentSnapshot } from './hitl/inspection';
 
 const makeReq = (userId = 'u1', role = 'USER'): ServerRequest =>
@@ -2438,6 +2443,121 @@ describe('resolveSubagentGraphs', () => {
 
     expect(getAgent).toHaveBeenCalledTimes(firstMemberIds.length);
     expect(primaryConfig.subagentGraphConfigs).toEqual([]);
+  });
+
+  const savedTeam = (ids: string[]) => ({
+    type: 'team',
+    name: 'Team',
+    description: 'Work',
+    agent_ids: ids,
+    edges: [],
+    entry_agent_id: ids[0],
+    result_agent_id: ids[ids.length - 1],
+  });
+  const numbered = (count: number) => Array.from({ length: count }, (_, index) => `m${index}`);
+
+  it('checks the name and description of each child before it is listed', async () => {
+    const root: GraphSubagentHostConfig = {
+      ...makeConfig('root'),
+      subagents: { enabled: true, agent_ids: ['child'] },
+    };
+    const refusal = new Error('The description is not allowed');
+    const checkDescriptorContent = jest.fn(() => {
+      throw refusal;
+    });
+    await expect(
+      resolveSubagentGraphs(directParams(root), {
+        getAgent: async ({ id }) => ({ ...makeAgent(id), description: 'Secret' }),
+        checkPermission: async () => true,
+        checkDescriptorContent,
+        db: {} as never,
+      }),
+    ).rejects.toBe(refusal);
+    expect(checkDescriptorContent).toHaveBeenCalledWith(
+      expect.objectContaining({ description: 'Secret' }),
+    );
+  });
+
+  it('lists a child without the team that has too many agents', async () => {
+    const root: GraphSubagentHostConfig = {
+      ...makeConfig('root'),
+      subagents: { enabled: true, agent_ids: ['child'] },
+    };
+    await resolveSubagentGraphs(directParams(root), {
+      getAgent: async ({ id }) => ({
+        ...makeAgent(id),
+        ...(id === 'child' && {
+          subagents: { enabled: true, graphs: [savedTeam(numbered(MAX_SUBAGENT_GRAPH_NODES))] },
+        }),
+      }),
+      checkPermission: async () => true,
+      db: {} as never,
+    });
+    const [child] = root.lazySubagentConfigs!;
+    expect(child.subagentGraphMemberMetadata).toEqual([]);
+    expect((await child.resolve(select())).subagentGraphConfigs).toEqual([]);
+  });
+
+  it('does not count a handoff agent that is also a child towards the limit', async () => {
+    const root: GraphSubagentHostConfig = {
+      ...makeConfig('root'),
+      subagents: {
+        enabled: true,
+        allowSelf: false,
+        agent_ids: ['handoff', ...numbered(MAX_SUBAGENT_GRAPH_NODES)],
+      },
+    };
+    await resolveSubagentGraphs(
+      { ...directParams(root), rootConfigs: [root, makeConfig('handoff')] },
+      {
+        getAgent: async ({ id }) => makeAgent(id),
+        checkPermission: async () => true,
+        db: {} as never,
+      },
+    );
+    expect(root.lazySubagentConfigs).toHaveLength(MAX_SUBAGENT_GRAPH_NODES);
+    expect(root.subagentAgentConfigs).toHaveLength(1);
+  });
+
+  it('sets up the team of a child again for each call, and places only those members', async () => {
+    const root: GraphSubagentHostConfig = {
+      ...makeConfig('root'),
+      subagents: {
+        enabled: true,
+        allowSelf: false,
+        agent_ids: ['child'],
+        graphs: [savedTeam(['own'])],
+      },
+    };
+    const params = directParams(root);
+    const codeRouting = createRemoteSubagentCodeRouting(params, async () => config);
+    const place = jest.spyOn(codeRouting, 'place');
+    await resolveSubagentGraphs(params, {
+      getAgent: async ({ id }) => ({
+        ...makeAgent(id),
+        ...(id === 'child' && { subagents: { enabled: true, graphs: [savedTeam(['member'])] } }),
+      }),
+      checkPermission: async () => true,
+      codeRouting,
+      db: {} as never,
+    });
+    const initialized = () => mockInitializeAgent.mock.calls.map(([{ agent }]) => agent.id);
+    expect(initialized()).toEqual(['own']);
+    expect(place).not.toHaveBeenCalled();
+
+    const [child] = root.lazySubagentConfigs!;
+    expect(child).not.toHaveProperty('learningAclId');
+    for (const executionId of ['first', 'second']) {
+      const context = { ...select(), executionId };
+      await child.settle!(context, () => child.resolve(context));
+    }
+    expect(initialized()).toEqual(['own', 'child', 'member', 'child', 'member']);
+    expect(place.mock.calls.map(([{ agent }]) => agent.id)).toEqual([
+      'child',
+      'member',
+      'child',
+      'member',
+    ]);
   });
 });
 
