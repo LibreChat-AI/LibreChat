@@ -1,8 +1,9 @@
 import { HookRegistry } from '@librechat/agents';
 import type { TToolApprovalPolicy } from 'librechat-data-provider';
+import type { PreToolUseHookInput } from '@librechat/agents';
 import type { ResolvedToolApprovalHook, ToolApprovalHookContext } from './hooks';
+import type { PluginHookSource } from '~/agents/hooks/source';
 import { isToolApprovalPauseCapable, isToolBlockedByApprovalPolicy } from './policy';
-import { getPluginHookSource } from '~/agents/hooks/source';
 import { buildHITLRunWiring } from './runtime';
 
 /** The tool-approval rules a chat turn resolved, for a side run the turn starts. */
@@ -10,6 +11,8 @@ export interface TurnToolApproval {
   policy?: TToolApprovalPolicy;
   /** Resolved against the turn's context; omit to resolve the registered hooks here. */
   hooks?: readonly ResolvedToolApprovalHook[];
+  /** Deployment plugin hooks, which apply whatever the policy says. */
+  plugins?: PluginHookSource;
 }
 
 /**
@@ -44,7 +47,7 @@ export function buildUnattendedApprovalHooks({
 }): HookRegistry | undefined {
   const rules =
     buildHITLRunWiring(approval.policy, context, [], approval.hooks)?.hooks ?? new HookRegistry();
-  const plugins = getPluginHookSource();
+  const { plugins } = approval;
   if (plugins?.hasToolApprovalHooks?.(toolNames) ?? plugins?.hasHooks()) {
     plugins?.register({
       registry: rules,
@@ -63,14 +66,25 @@ export function buildUnattendedApprovalHooks({
   if (matchers.length === 0) {
     return undefined;
   }
+  /** One copy per call: the plugin runtime recognizes a repeated handler by its input object. */
+  const inputs = new WeakMap<PreToolUseHookInput, PreToolUseHookInput>();
+  const asTurnAgent = (input: PreToolUseHookInput): PreToolUseHookInput => {
+    if (agentId == null) {
+      return input;
+    }
+    const known = inputs.get(input);
+    if (known) {
+      return known;
+    }
+    const adjusted = { ...input, agentId, executingAgentId: agentId };
+    inputs.set(input, adjusted);
+    return adjusted;
+  };
   const registry = new HookRegistry();
   for (const matcher of matchers) {
     registry.register('PreToolUse', {
       ...matcher,
-      hooks: matcher.hooks.map(
-        (hook) => (input, signal) =>
-          hook(agentId == null ? input : { ...input, agentId, executingAgentId: agentId }, signal),
-      ),
+      hooks: matcher.hooks.map((hook) => (input, signal) => hook(asTurnAgent(input), signal)),
     });
   }
   return registry;

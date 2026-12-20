@@ -4573,6 +4573,7 @@ class AgentClient extends BaseClient {
             this.runMemory(memoryMessages, {
               policy: effectiveToolApprovalPolicy,
               hooks: resolvedToolApprovalHooks,
+              plugins: getPluginHookSource(),
             }),
           );
         }

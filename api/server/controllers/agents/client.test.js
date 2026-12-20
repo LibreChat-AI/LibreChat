@@ -3135,6 +3135,9 @@ describe('AgentClient - startup telemetry', () => {
     client.recordCollectedUsage = jest.fn().mockResolvedValue();
     client.processMemory = jest.fn().mockResolvedValue([]);
     const processMemory = client.processMemory;
+    const previousSource = getPluginHookSource();
+    const plugins = { hasHooks: () => false, register: () => 0 };
+    setPluginHookSource(plugins);
 
     try {
       await client.chatCompletion({ payload: [] });
@@ -3143,8 +3146,10 @@ describe('AgentClient - startup telemetry', () => {
       expect(approval.policy).toEqual(toolApproval);
       expect(approval.hooks).toHaveLength(1);
       expect(approval.hooks).toBe(mockCreateRun.mock.calls.at(-1)[0].resolvedToolApprovalHooks);
+      expect(approval.plugins).toBe(plugins);
     } finally {
       unregister();
+      setPluginHookSource(previousSource);
     }
   });
 

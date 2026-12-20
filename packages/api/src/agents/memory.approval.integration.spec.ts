@@ -11,6 +11,8 @@ import type { AddressInfo } from 'node:net';
 import type { Server } from 'node:http';
 import type { Response } from 'express';
 import type { TurnToolApproval } from './hitl/unattended';
+import type { PluginHookSource } from './hooks/source';
+import type { ToolApprovalHook } from './hitl/hooks';
 import {
   createMemoryTool,
   createMemoryProcessor,
@@ -21,7 +23,6 @@ import {
 import { buildHITLRunWiring, buildToolApprovalExecutionConfig } from './hitl/runtime';
 import { registerToolApprovalHook, clearToolApprovalHooks } from './hitl/hooks';
 import { loadToolApprovalHooks } from './hitl/hookLoader';
-import { setPluginHookSource } from './hooks/source';
 
 type Methods = ReturnType<typeof createMethods>;
 type Call = { name: string; args: Record<string, string> };
@@ -102,7 +103,6 @@ beforeEach(async () => {
 afterEach(async () => {
   await loadToolApprovalHooks([]);
   clearToolApprovalHooks();
-  setPluginHookSource(undefined);
 });
 
 const stored = async () =>
@@ -326,24 +326,30 @@ describe('automatic memory review on its own', () => {
 
   it('obeys a plugin tool hook without firing the plugin session hooks', async () => {
     const started = jest.fn(() => ({}));
-    setPluginHookSource({
+    const seen: unknown[] = [];
+    const deny: ToolApprovalHook = (input) => {
+      seen.push(input);
+      return { decision: 'deny' };
+    };
+    const plugins: PluginHookSource = {
       hasHooks: () => true,
       hasToolApprovalHooks: (names) => names?.includes('delete_memory') === true,
       register: ({ registry }) => {
         registry.register('RunStart', { hooks: [started] });
-        registry.register('PreToolUse', {
-          pattern: '^delete_memory$',
-          hooks: [() => ({ decision: 'deny' })],
-        });
-        return 2;
+        registry.register('PreToolUse', { pattern: '^delete_memory$', hooks: [deny] });
+        registry.register('PreToolUse', { pattern: '^delete_', hooks: [deny] });
+        return 3;
       },
-    });
-    await review();
+    };
+    await review(undefined, { plugins });
     expect(await stored()).toEqual(BLUE);
     expect(started).not.toHaveBeenCalled();
+    /** The plugin runtime skips a handler declared twice only if both see one input object. */
+    expect(seen).toHaveLength(2);
+    expect(seen[1]).toBe(seen[0]);
 
     proposed = CHANGE;
-    await review();
+    await review(undefined, { plugins });
     expect(await stored()).toEqual(GREEN);
   }, 30000);
 });
