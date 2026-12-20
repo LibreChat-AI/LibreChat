@@ -1,0 +1,187 @@
+import { Constants } from 'librechat-data-provider';
+import type { IContextEntry } from '@librechat/data-schemas';
+import type { LCTool } from '@librechat/agents';
+import {
+  applyToolPlan,
+  bindToolPlan,
+  collectToolGroups,
+  findToolResets,
+  getToolDispatch,
+  getToolGroupKey,
+  planTools,
+  renderToolGroupUpdate,
+  type ToolPlanAgent,
+} from './tools';
+
+const mcpTool = (name: string, server: string, description = name): LCTool => ({
+  name: `${name}${Constants.mcp_delimiter}${server}`,
+  serverName: server,
+  description,
+  parameters: { type: 'object', properties: { q: { type: 'string' } } },
+});
+
+describe('turnContext tool groups', () => {
+  it('collects groups in deterministic order (builtins, MCP sorted by name, actions/agent)', async () => {
+    const agent: ToolPlanAgent = {
+      toolDefinitions: [
+        mcpTool('z_search', 'zeta'),
+        mcpTool('a_search', 'alpha'),
+        { name: 'web_search', description: 'web' },
+      ],
+      selectedToolNames: [`missing${Constants.mcp_delimiter}offline`],
+    };
+    const collected = await collectToolGroups({
+      agent,
+      getInstructions: async (servers) => {
+        expect(servers).toEqual(['alpha', 'zeta']);
+        return { alpha: 'Alpha rules' };
+      },
+      getHidden: async () => ['secret'],
+    });
+
+    expect([...collected.groups.keys()]).toEqual([
+      'tool:builtin:web_search',
+      'tool:mcp:alpha',
+      'tool:mcp:zeta',
+    ]);
+    expect(collected.unavailable.has('tool:mcp:offline')).toBe(true);
+    expect(collected.hidden.has('tool:mcp:secret')).toBe(true);
+  });
+
+  it('pins disabled anchored tools, defers newly enabled tools, and enforces live access in getToolDispatch', async () => {
+    const alphaTool = mcpTool('search', 'alpha');
+    const betaTool = mcpTool('fetch', 'beta');
+    const firstAgent: ToolPlanAgent = { toolDefinitions: [alphaTool] };
+    const firstGroups = await collectToolGroups({
+      agent: firstAgent,
+      getInstructions: async () => ({ alpha: 'Alpha rules' }),
+    });
+    const anchor: IContextEntry[] = [...firstGroups.groups.entries()].map(([key, { value }]) => ({
+      key,
+      value,
+    }));
+
+    // Turn 2: alpha switched off, beta switched on
+    const turn2Agent: ToolPlanAgent = {
+      toolDefinitions: [betaTool],
+      accessibleMcpServerNames: ['alpha', 'beta'],
+    };
+    const turn2Groups = await collectToolGroups({ agent: turn2Agent });
+    const plan2 = planTools({
+      agent: turn2Agent,
+      anchor,
+      toolGroups: turn2Groups,
+      dispatch: true,
+    });
+
+    applyToolPlan(turn2Agent, plan2);
+    expect(turn2Agent.toolDefinitions?.find((t) => t.name === alphaTool.name)?.disabled).toEqual({
+      reason: 'switched off',
+    });
+    expect(turn2Agent.toolDefinitions?.find((t) => t.name === betaTool.name)?.defer_loading).toBe(
+      true,
+    );
+    expect(plan2.mcpInstructions).toContain('Alpha rules');
+    expect(getToolDispatch(turn2Agent)?.canDispatch?.(betaTool.name)).toBe(true);
+    expect(getToolDispatch(turn2Agent)?.canDispatch?.(alphaTool.name)).toBe(false);
+
+    // Turn 3: user loses access to beta (no longer loaded); dispatcher rejects beta
+    const turn3Agent: ToolPlanAgent = {
+      toolDefinitions: [],
+      accessibleMcpServerNames: ['alpha'],
+    };
+    const turn3Groups = await collectToolGroups({ agent: turn3Agent });
+    const plan3 = planTools({
+      agent: turn3Agent,
+      anchor,
+      toolGroups: turn3Groups,
+      dispatch: true,
+    });
+    applyToolPlan(turn3Agent, plan3);
+    expect(getToolDispatch(turn3Agent)?.canDispatch?.(betaTool.name)).toBe(false);
+  });
+
+  it('drops schemas and instructions and declares a reset when an anchored MCP server is hidden or removed', async () => {
+    const alphaTool = mcpTool('search', 'alpha');
+    const firstGroups = await collectToolGroups({
+      agent: { toolDefinitions: [alphaTool] },
+      getInstructions: async () => ({ alpha: 'Secret alpha instructions' }),
+    });
+    const anchor: IContextEntry[] = [...firstGroups.groups.entries()].map(([key, { value }]) => ({
+      key,
+      value,
+    }));
+
+    // Profile-hidden server
+    const hiddenGroups = await collectToolGroups({
+      agent: { toolDefinitions: [] },
+      getHidden: async () => ['alpha'],
+    });
+    expect(findToolResets(anchor, hiddenGroups)).toEqual(['mcp_hidden']);
+    const hiddenPlan = planTools({
+      agent: { toolDefinitions: [] },
+      anchor,
+      toolGroups: hiddenGroups,
+      dispatch: true,
+    });
+    expect(hiddenPlan.toolDefinitions).toEqual([]);
+    expect(hiddenPlan.mcpInstructions).toBe('');
+
+    // Removed / ACL-revoked server (not in accessible set)
+    const removedGroups = await collectToolGroups({
+      agent: { toolDefinitions: [] },
+      getAccessible: async () => ['other_server'],
+    });
+    expect(findToolResets(anchor, removedGroups)).toEqual(['mcp_hidden']);
+    const removedPlan = planTools({
+      agent: { toolDefinitions: [] },
+      anchor,
+      toolGroups: removedGroups,
+      dispatch: true,
+    });
+    expect(removedPlan.toolDefinitions).toEqual([]);
+    expect(removedPlan.mcpInstructions).toBe('');
+
+    // User-sourced server sharing a hidden YAML server name stays live
+    const userOwnedGroups = await collectToolGroups({
+      agent: { toolDefinitions: [alphaTool] },
+      getHidden: async () => ['alpha'],
+    });
+    expect(findToolResets(anchor, userOwnedGroups)).toEqual([]);
+  });
+
+  it('announces newly enabled and switched-off tool groups via renderToolGroupUpdate', async () => {
+    const betaTool = mcpTool('fetch', 'beta', 'Fetch a URL');
+    const groups = await collectToolGroups({
+      agent: { toolDefinitions: [betaTool] },
+      getInstructions: async () => ({ beta: 'Use fetch carefully' }),
+    });
+    const value = groups.groups.get('tool:mcp:beta')!.value;
+
+    const added = renderToolGroupUpdate('tool:mcp:beta', value, null, {});
+    expect(added).toContain('call_tool');
+    expect(added).toContain('Use fetch carefully');
+    expect(added).toContain(betaTool.name);
+
+    const disabled = renderToolGroupUpdate('tool:mcp:beta', null, value, {});
+    expect(disabled).toContain('switched off');
+  });
+
+  it('bindToolPlan exposes live getters for toolRegistry and toolDispatch after applyToolPlan', () => {
+    const agent: ToolPlanAgent = {
+      toolDefinitions: [{ name: 'late', defer_loading: true }],
+      toolRegistry: new Map([['late', { name: 'late', defer_loading: true }]]),
+    };
+    const context = bindToolPlan({ agentId: 'a1' }, agent);
+    expect(context.toolDispatch).toBeUndefined();
+
+    agent.toolDispatch = true;
+    expect(context.toolDispatch?.canDispatch?.('late')).toBe(true);
+    expect(context.toolRegistry?.has('late')).toBe(true);
+  });
+
+  it('maps colliding base tool names on two MCP servers to distinct groups', () => {
+    expect(getToolGroupKey(mcpTool('search', 'alpha'))).toBe('tool:mcp:alpha');
+    expect(getToolGroupKey(mcpTool('search', 'beta'))).toBe('tool:mcp:beta');
+  });
+});
