@@ -1,3 +1,4 @@
+import { thinkReplayHash } from '@librechat/data-schemas';
 import { Tools, Constants, MAX_FILE_TEXT_PREVIEW_LENGTH } from 'librechat-data-provider';
 import type { TFile, TMessage, TAttachment } from 'librechat-data-provider';
 import {
@@ -10,8 +11,13 @@ import {
   getPreliminaryResponseMessageId,
   isValidMessageId,
   MAX_MESSAGE_ID_LENGTH,
+  stripProviderItems,
+  omitProviderItemsFromEvent,
+  omitReasoningReplayFromDelta,
   withoutServerRecords,
 } from './message';
+import { attachProviderItems } from './providerItems';
+import { sendEvent } from './events';
 
 /** Cast to string for type compatibility with ThreadMessage */
 const NO_PARENT = Constants.NO_PARENT as string;
@@ -1038,6 +1044,96 @@ describe('withoutServerRecords', () => {
     expect(withoutServerRecords({ messageId: 'plain' })).toEqual({
       messageId: 'plain',
       langfuseSampled: false,
+    });
+  });
+
+  it('drops top-level providerItems, tool_call.providerItems, and think.provider_replay', () => {
+    const items = { origin: 'digest', items: [{ id: 'rs_1', encrypted_content: 'opaque' }] };
+    const replay = {
+      anthropic: { model: 'claude-test', blocks: [{ type: 'thinking', signature: 'SIG_1' }] },
+    };
+    const posted = {
+      messageId: 'posted',
+      content: [
+        { type: 'think', think: 'plan', provider_replay: replay },
+        { type: 'tool_call', tool_call: { id: 'call_1', name: 'lookup', providerItems: items } },
+      ],
+      providerItems: { call_1: items },
+    };
+    expect(withoutServerRecords(posted)).toEqual({
+      messageId: 'posted',
+      content: [
+        { type: 'think', think: 'plan' },
+        { type: 'tool_call', tool_call: { id: 'call_1', name: 'lookup' } },
+      ],
+      langfuseSampled: false,
+    });
+    expect(posted.content[0]).toHaveProperty('provider_replay');
+  });
+});
+
+describe('provider items and signed reasoning wire/history helpers', () => {
+  const items = { origin: 'digest', items: [{ id: 'rs_1', encrypted_content: 'opaque' }] };
+  const replay = {
+    anthropic: { model: 'claude-test', blocks: [{ type: 'thinking', signature: 'SIG_1' }] },
+  };
+
+  it('strips provider items from events and deltas, reattaches hash-matched items, and isolates ./message', () => {
+    const write = jest.fn();
+    sendEvent(
+      { write } as never,
+      {
+        final: true,
+        responseMessage: {
+          providerItems: { call_1: items },
+          content: [
+            { type: 'think', think: 'plan', provider_replay: replay },
+            { type: 'tool_call', tool_call: { id: 'call_1', providerItems: items } },
+          ],
+        },
+      } as never,
+    );
+    expect(write.mock.calls[0][0]).toContain('call_1');
+    expect(write.mock.calls[0][0]).not.toMatch(/opaque|SIG_1|providerItems/);
+    expect(
+      omitReasoningReplayFromDelta({
+        id: 's1',
+        delta: { content: [{ type: 'think', think: 'plan', provider_replay: replay }] },
+      }).delta.content[0],
+    ).toEqual({ type: 'think', think: 'plan' });
+    const unaffected = { data: { output: { providerItems: 'user-field' } } };
+    expect(omitProviderItemsFromEvent(unaffected)).toBe(unaffected);
+
+    const row = {
+      content: [
+        { type: 'think', think: 'plan' },
+        { type: 'think', think: 'edited' },
+        { type: 'tool_call', tool_call: { id: 'toString' } },
+        { type: 'tool_call', tool_call: { id: 'call_1' } },
+      ],
+      providerItems: {
+        'think:0': { hash: thinkReplayHash('plan'), replay },
+        'think:1': { hash: thinkReplayHash('original'), replay },
+        call_1: items,
+      },
+    };
+    const attached = attachProviderItems(row);
+    expect(attached.content[0]).toEqual({ type: 'think', think: 'plan', provider_replay: replay });
+    expect(attached.content[1]).toEqual({ type: 'think', think: 'edited' });
+    expect(attached.content[2]).toEqual({ type: 'tool_call', tool_call: { id: 'toString' } });
+    expect(attached.content[3]).toEqual({
+      type: 'tool_call',
+      tool_call: { id: 'call_1', providerItems: items },
+    });
+    expect(stripProviderItems(attached.content)).toEqual(row.content);
+    const scalarParts = ['legacy', { type: 'tool_call', tool_call: 'legacy output' }];
+    expect(stripProviderItems(scalarParts)).toBe(scalarParts);
+
+    jest.isolateModules(() => {
+      jest.doMock('@librechat/data-schemas', () => {
+        throw new Error('@librechat/data-schemas loaded with ./message');
+      });
+      expect(() => jest.requireActual('./message')).not.toThrow();
     });
   });
 });

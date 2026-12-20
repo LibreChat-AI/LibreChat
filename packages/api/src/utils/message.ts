@@ -206,13 +206,20 @@ export function stripProviderItems<T>(content: T): T {
   }
   let stripped: unknown[] | undefined;
   content.forEach((part: ReplayCarrierPart, index) => {
-    if (part?.type === 'think' && THINK_REPLAY_FIELD in part) {
+    if (part == null || typeof part !== 'object') {
+      return;
+    }
+    if (part.type === 'think' && THINK_REPLAY_FIELD in part) {
       const { [THINK_REPLAY_FIELD]: _replay, ...rest } = part;
       stripped ??= [...content];
       stripped[index] = rest;
       return;
     }
-    if (part?.tool_call == null || !(PROVIDER_ITEMS_FIELD in part.tool_call)) {
+    if (
+      part.tool_call == null ||
+      typeof part.tool_call !== 'object' ||
+      !(PROVIDER_ITEMS_FIELD in part.tool_call)
+    ) {
       return;
     }
     const { [PROVIDER_ITEMS_FIELD]: _items, ...toolCall } = part.tool_call;
@@ -233,14 +240,23 @@ export function omitReasoningReplayFromDelta<T>(data: T): T {
   return stripped === parts ? data : ({ ...data, delta: { ...delta, content: stripped } } as T);
 }
 
-type ContentCarrier = { content?: unknown; aggregatedContent?: unknown };
+type ContentCarrier = {
+  content?: unknown;
+  aggregatedContent?: unknown;
+  providerItems?: unknown;
+};
 
 function withoutProviderItems<T extends ContentCarrier>(
   carrier: T,
   key: 'content' | 'aggregatedContent',
 ): T {
   const stripped = stripProviderItems(carrier[key]);
-  return stripped === carrier[key] ? carrier : { ...carrier, [key]: stripped };
+  const hasTopLevel = PROVIDER_ITEMS_FIELD in carrier;
+  if (stripped === carrier[key] && !hasTopLevel) {
+    return carrier;
+  }
+  const { [PROVIDER_ITEMS_FIELD]: _items, ...rest } = carrier;
+  return (stripped === carrier[key] ? rest : { ...rest, [key]: stripped }) as T;
 }
 
 /** A job's resume state as a client reads it: its content without provider items. */

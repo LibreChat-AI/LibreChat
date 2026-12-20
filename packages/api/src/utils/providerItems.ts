@@ -17,18 +17,28 @@ export function attachProviderItems<
     return message;
   }
   const attached = content.map((part: ReplayCarrierPart, index) => {
-    if (part?.type === 'think') {
-      const item = providerItems[`${THINK_REPLAY_KEY_PREFIX}${index}`] as
-        | { hash?: unknown; replay?: unknown }
-        | undefined;
+    if (part == null || typeof part !== 'object') {
+      return part;
+    }
+    if (part.type === 'think') {
+      const thinkKey = `${THINK_REPLAY_KEY_PREFIX}${index}`;
+      const item = Object.prototype.hasOwnProperty.call(providerItems, thinkKey)
+        ? (providerItems[thinkKey] as { hash?: unknown; replay?: unknown } | undefined)
+        : undefined;
       /** A reasoning text edited after the response was saved no longer matches its blocks. */
       return item?.replay != null && item.hash === thinkReplayHash(part.think)
         ? { ...part, [THINK_REPLAY_FIELD]: item.replay }
         : part;
     }
-    const id = part?.tool_call?.id as string | undefined;
-    return id != null && providerItems[id] != null
-      ? { ...part, tool_call: { ...part?.tool_call, providerItems: providerItems[id] } }
+    const toolCall = part.tool_call;
+    if (toolCall == null || typeof toolCall !== 'object') {
+      return part;
+    }
+    const id = toolCall.id as string | undefined;
+    return id != null &&
+      Object.prototype.hasOwnProperty.call(providerItems, id) &&
+      providerItems[id] != null
+      ? { ...part, tool_call: { ...toolCall, providerItems: providerItems[id] } }
       : part;
   });
   return { ...message, content: attached };

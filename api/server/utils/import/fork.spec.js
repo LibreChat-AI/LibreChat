@@ -2376,4 +2376,23 @@ describe('native copy protected token admission', () => {
       duplicateConversation({ conversationId: 'source', userId: 'owner', filters }),
     ).rejects.toMatchObject({ code: 'content_filter_block' });
   });
+
+  it('drops server-private providerItems when cloning messages for a fork', () => {
+    const builder = createImportBatchBuilder('owner');
+    builder.startConversation();
+    cloneMessagesWithTimestamps(
+      [
+        {
+          messageId: 'msg-1',
+          parentMessageId: Constants.NO_PARENT,
+          text: 'Answer',
+          isCreatedByUser: false,
+          providerItems: { 'think:0': { hash: 'h', replay: { secret: 'SIG_FORK' } } },
+        },
+      ],
+      builder,
+    );
+    expect(builder.messages[0]).not.toHaveProperty('providerItems');
+    expect(JSON.stringify(builder.messages[0])).not.toContain('SIG_FORK');
+  });
 });

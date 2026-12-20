@@ -15,7 +15,7 @@ export function replaysSignedReasoning(
 ): boolean {
   const signs =
     provider === Providers.ANTHROPIC ||
-    (provider === Providers.BEDROCK && model?.includes('claude') === true);
+    (provider === Providers.BEDROCK && model?.toLowerCase().includes('claude') === true);
   return signs && isStableContextEnabled(config);
 }
 

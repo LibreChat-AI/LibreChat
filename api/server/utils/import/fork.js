@@ -64,6 +64,7 @@ function cloneMessagesWithTimestamps(
     delete clonedMessage.privateText;
     delete clonedMessage.privacyRevision;
     delete clonedMessage.privateTextTokens;
+    delete clonedMessage.providerItems;
     if (detachSubagentRuntime) {
       delete clonedMessage.subagentTask;
       delete clonedMessage.subagentTranscript;

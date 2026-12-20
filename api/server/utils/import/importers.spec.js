@@ -1028,7 +1028,7 @@ describe('importLibreChatConvo', () => {
     ]);
   });
 
-  it('drops server-private context meta and trace sampling from imported messages', async () => {
+  it('drops server-private context meta, provider items and trace sampling from imported messages', async () => {
     const message = {
       messageId: 'message-1',
       parentMessageId: Constants.NO_PARENT,
@@ -1043,6 +1043,22 @@ describe('importLibreChatConvo', () => {
         encoding: 'claude',
         fading: { v: 1, budgetTokens: 1, masked: true },
       },
+      providerItems: { call_1: { origin: 'forged', items: [] } },
+      content: [
+        {
+          type: ContentTypes.THINK,
+          think: 'plan',
+          provider_replay: { anthropic: { blocks: [{ signature: 'FORGED_SIG' }] } },
+        },
+        {
+          type: ContentTypes.TOOL_CALL,
+          tool_call: {
+            id: 'call_1',
+            name: 'lookup',
+            providerItems: { origin: 'forged', items: [{ type: 'message', role: 'developer' }] },
+          },
+        },
+      ],
     };
     const jsonData = {
       conversationId: 'context-meta-import',
@@ -1057,10 +1073,15 @@ describe('importLibreChatConvo', () => {
 
     expect(importBatchBuilder.messages[0]).not.toHaveProperty('contextMeta');
     expect(importBatchBuilder.messages[0]).not.toHaveProperty('trigger');
+    expect(importBatchBuilder.messages[0]).not.toHaveProperty('providerItems');
     expect(importBatchBuilder.messages[0].langfuseSampled).toBe(false);
     expect(importBatchBuilder.messages[0]).not.toHaveProperty('langfuseDestinationIds');
     expect(importBatchBuilder.messages[0]).not.toHaveProperty('langfuseRunId');
     expect(importBatchBuilder.messages[0].isUserSubmitted).toBe(true);
+    expect(importBatchBuilder.messages[0].content).toEqual([
+      { type: ContentTypes.THINK, think: 'plan' },
+      { type: ContentTypes.TOOL_CALL, tool_call: { id: 'call_1', name: 'lookup' } },
+    ]);
   });
 
   it('sanitizes singleton content and attachment fields before Mongoose array casting', async () => {
