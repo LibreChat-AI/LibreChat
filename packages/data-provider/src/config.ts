@@ -135,6 +135,9 @@ export const TERMS_NOT_ACCEPTED_CODE = 'terms_not_accepted' as const;
 export const TWO_FACTOR_FEDERATED_LOGIN_BLOCKED_CODE =
   'TWO_FACTOR_FEDERATED_LOGIN_BLOCKED' as const;
 
+/** A password login was refused because email login is disabled (`ALLOW_EMAIL_LOGIN=false`). */
+export const EMAIL_LOGIN_DISABLED_CODE = 'EMAIL_LOGIN_DISABLED' as const;
+
 export const AUTH_SESSION_CHECK_UNAVAILABLE = 'AUTH_SESSION_CHECK_UNAVAILABLE' as const;
 
 const TWO_FACTOR_POLICY_PROVIDERS = new Set(['local', 'ldap']);
