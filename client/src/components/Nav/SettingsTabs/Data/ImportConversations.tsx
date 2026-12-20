@@ -114,13 +114,15 @@ function ImportConversations() {
         onClick={handleImportClick}
         onKeyDown={handleKeyDown}
         disabled={isImportDisabled}
+        aria-busy={isUploading}
         aria-label={localize('com_ui_import')}
         aria-labelledby="import-conversation-label"
       >
         {isUploading ? (
           <>
-            <Spinner className="me-1 w-4" />
-            <span>{localize('com_ui_importing')}</span>
+            <Spinner className="me-1 size-4" />
+            <span className="sr-only">{localize('com_ui_importing')}</span>
+            <span aria-hidden="true">{localize('com_ui_import')}</span>
           </>
         ) : (
           <>

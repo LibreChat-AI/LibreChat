@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { Dropdown, useToastContext } from '@librechat/client';
+import { Dropdown, Spinner, useToastContext } from '@librechat/client';
 import {
   STATEFUL_CODE_ENVIRONMENTS,
   resolveAllowedStatefulCodeEnvironments,
@@ -64,6 +64,11 @@ export default function StatefulWorkspaceDefault() {
   return (
     <Row
       id="default-stateful-workspace-label"
+      badge={
+        <span className="size-4 shrink-0">
+          {mutation.isLoading && <Spinner className="size-4" />}
+        </span>
+      }
       label={localize('com_ui_default_stateful_workspace')}
       info={localize('com_ui_default_stateful_workspace_description')}
     >

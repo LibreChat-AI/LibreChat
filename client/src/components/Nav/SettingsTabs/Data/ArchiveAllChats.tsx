@@ -156,7 +156,12 @@ export const ArchiveAllChats = () => {
                 className="border-none font-normal"
                 onClick={archiveAllChats}
               >
-                {isArchivePending ? <Spinner /> : localize('com_ui_archive')}
+                <span className="inline-grid place-items-center">
+                  <span className={isArchivePending ? 'opacity-0' : undefined}>
+                    {localize('com_ui_archive')}
+                  </span>
+                  {isArchivePending && <Spinner className="absolute size-4" aria-hidden="true" />}
+                </span>
               </Button>
             </OGDialogClose>
           }

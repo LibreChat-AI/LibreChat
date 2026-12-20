@@ -42,7 +42,12 @@ function EnvironmentStatus({ environmentId }: { environmentId: string }) {
   const localize = useLocalize();
   const query = useCodeEnvironmentStatusQuery(environmentId);
   if (query.isLoading) {
-    return <Chip tone="neutral">{localize('com_ui_code_environment_status_checking')}</Chip>;
+    return (
+      <Chip tone="neutral">
+        <Spinner className="size-3" />
+        {localize('com_ui_code_environment_status_checking')}
+      </Chip>
+    );
   }
   if (query.isError || query.data == null) {
     return <Chip tone="warning">{localize('com_ui_code_environment_status_unavailable')}</Chip>;
