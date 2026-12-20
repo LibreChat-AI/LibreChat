@@ -21,7 +21,6 @@ const {
   prepareTitleClientOptions,
   getProviderConfig,
   resolveTitleConfig,
-  formatMemoryContext,
   createCachedTokenCounter,
   applyContextToAgent,
   prefetchMCPConfig,
@@ -158,6 +157,7 @@ const {
   getLatestEventActorSummary,
   createAgentEventActorSummary,
   normalizeAgentEventActorSummary,
+  createMemoryReader,
   getRequestMemories,
   getMemoryAgentId,
   createMemoryProcessor,
@@ -284,7 +284,6 @@ const {
   EModelEndpoint,
   PermissionTypes,
   AgentCapabilities,
-  hasActivePiiPatterns,
   isAgentsEndpoint,
   isEphemeralAgentId,
   removeNullishValues,
@@ -2691,60 +2690,15 @@ class AgentClient extends BaseClient {
       sharedRunContextParts.push(this.augmentedPrompt);
     }
 
-    /** Memory context (user preferences/memories). Keyed context (with memory
-     *  keys + token metadata) is reserved for agents that can call
-     *  `delete_memory`; everyone else gets the unkeyed values only. */
-    /** Partition the loaded memories belong to (the primary agent's). */
-    const loadedMemoryAgentId = getMemoryAgentId(this.options.agent);
-    /** Resolves formatted memories for an agent's own partition. A defined
-     *  `memories` means the run-level gates (permission, opt-out, config)
-     *  passed; agents on other partitions fetch through the request-scoped
-     *  cache so repeated partitions share one query. */
-    const getAgentPartitionMemories = async (agent) => {
-      if (!memories) {
-        return undefined;
-      }
-      const agentPartition = getMemoryAgentId(agent);
-      if (agentPartition === loadedMemoryAgentId) {
-        return memories;
-      }
-      try {
-        return await getRequestMemories({
-          req,
-          userId: req.user.id + '',
-          agentId: agentPartition,
-          getFormattedMemories: db.getFormattedMemories,
-        });
-      } catch (error) {
-        logger.error('[AgentClient] Error loading partition memories', getSafeErrorMetadata(error));
-        return undefined;
-      }
-    };
-    const canonicalMemoryCache = new Map();
-    const getCanonicalAgentMemories = async (agent) => {
-      if (!hasActivePiiPatterns(req.config?.filters?.memories?.pii)) {
-        return undefined;
-      }
-      if (typeof db.getUserMemories !== 'function') {
-        throw new Error('Canonical memory inspection is unavailable');
-      }
-      const agentId = getMemoryAgentId(agent);
-      const cacheKey = agentId ?? '__shared__';
-      if (!canonicalMemoryCache.has(cacheKey)) {
-        canonicalMemoryCache.set(
-          cacheKey,
-          db.getUserMemories({
-            userId: req.user.id + '',
-            agentId,
-          }),
-        );
-      }
-      return canonicalMemoryCache.get(cacheKey);
-    };
+    const readMemories = createMemoryReader({
+      req,
+      memories,
+      primary: this.options.agent,
+      getUserMemories: db.getUserMemories,
+      getFormattedMemories: db.getFormattedMemories,
+    });
 
     const sharedRunContext = sharedRunContextParts.join('\n\n');
-    const memoryAgentEnabled = isMemoryAgentEnabled(this.options.req.config?.memory);
-
     const configuredContextAttachments = this.options.agentContextAttachmentsByAgentId;
     const contextAttachments =
       configuredContextAttachments instanceof Map
@@ -2817,33 +2771,11 @@ class AgentClient extends BaseClient {
     ) => {
       normalizeInstructions(agent);
       const agentRunContextParts = [sharedRunContext];
-      const agentMemoryContexts = [];
-      const agentHasMemory = agentHasInlineMemoryTools(agent);
-      if (agentId === scope.agent.id || memoryAgentEnabled || agentHasMemory) {
-        const partitionMemories = await getAgentPartitionMemories(agent);
-        const canonicalMemories =
-          partitionMemories != null ? await getCanonicalAgentMemories(agent) : undefined;
-        if (canonicalMemories != null) {
-          for (const memory of canonicalMemories) {
-            modelBoundMemoryContexts.add(memory);
-            agentMemoryContexts.push(memory);
-          }
-        }
-        if (partitionMemories?.withoutKeys) {
-          /** Inspect the exact formatted value text that will be model-bound as
-           *  well as canonical rows. This also covers custom embedders, read
-           *  failures, and an unexpectedly empty canonical result. */
-          modelBoundMemoryContexts.add(partitionMemories.withoutKeys);
-          agentMemoryContexts.push(partitionMemories.withoutKeys);
-        }
-        const agentMemoryContext = formatMemoryContext(
-          agentHasMemory ? partitionMemories?.withKeys : partitionMemories?.withoutKeys,
-          { announceEmpty: agentHasMemory || memoryAgentEnabled },
-        );
-        if (agentMemoryContext) {
-          agentRunContextParts.push(agentMemoryContext);
-        }
+      const agentMemories = await readMemories(agent);
+      for (const memory of agentMemories.contents) {
+        modelBoundMemoryContexts.add(memory);
       }
+      agentRunContextParts.push(agentMemories.context);
       if (scopedContext) {
         modelBoundFileContexts.add(scopedContext);
         agentRunContextParts.push(scopedContext);
@@ -2865,7 +2797,7 @@ class AgentClient extends BaseClient {
           filters: req.config?.filters,
           legacyPii: req.config?.messageFilter?.pii,
           agents: [agent],
-          memories: agentMemoryContexts,
+          memories: agentMemories.contents,
           files: scopedContext ? [scopedContext] : [],
         });
       }
@@ -3036,9 +2968,12 @@ class AgentClient extends BaseClient {
   }
 
   /**
+   * @param {object} [options]
+   * @param {boolean} [options.extract] - `false` only loads the memories, for a run that goes on
+   *   after a pause: the memory agent has read its messages already.
    * @returns {Promise<{ withKeys?: string; withoutKeys?: string } | undefined>}
    */
-  async useMemory() {
+  async useMemory({ extract = true } = {}) {
     const user = this.options.req.user;
     if (!allowsAssistantSideEffects(this.options.req.config, user.personalization?.memories)) {
       return;
@@ -3067,7 +3002,7 @@ class AgentClient extends BaseClient {
     const memoryAgentId = getMemoryAgentId(this.options.agent);
     this.processMemory = undefined;
 
-    if (!isMemoryAgentEnabled(memoryConfig)) {
+    if (!extract || !isMemoryAgentEnabled(memoryConfig)) {
       try {
         const { withKeys, withoutKeys } = await getRequestMemories({
           req: this.options.req,
@@ -5279,7 +5214,8 @@ class AgentClient extends BaseClient {
       /** Read by the lazy resolver below, which can outlive `disposeClient` (see buildMessages). */
       const scope = captureAgentTurnScope(this.options);
       const resolveMCPConfig = createMCPConfigResolver(() => resolveConfigServers(req));
-      const [resumeScopedContext] = await Promise.all([
+      const [memories, resumeScopedContext] = await Promise.all([
+        appConfig?.memory ? this.useMemory({ extract: false }) : undefined,
         buildAgentScopedContext({
           agentIds: agents.map((agent) => agent?.id).filter(Boolean),
           attachmentsByAgentId: this.options.agentContextAttachmentsByAgentId,
@@ -5294,6 +5230,13 @@ class AgentClient extends BaseClient {
         }),
         prefetchMCPConfig(agents, resolveMCPConfig),
       ]);
+      const readMemories = createMemoryReader({
+        req,
+        memories,
+        primary: this.options.agent,
+        getUserMemories: db.getUserMemories,
+        getFormattedMemories: db.getFormattedMemories,
+      });
       const resumeScopedAttachmentMap = buildAgentScopedAttachmentMap({
         agentIds: agents.map((agent) => agent?.id).filter(Boolean),
         attachmentsByAgentId: this.options.agentContextAttachmentsByAgentId,
@@ -5328,6 +5271,7 @@ class AgentClient extends BaseClient {
             agent.instructions = agent.instructions?.trim() || undefined;
             agent.additional_instructions = agent.additional_instructions?.trim() || undefined;
             const scopedContext = resumeScopedContext.get(agent.id);
+            const agentMemories = await readMemories(agent);
             await applyContextToAgent({
               agent,
               agentId: agent.id,
@@ -5335,7 +5279,7 @@ class AgentClient extends BaseClient {
               mcpManager: resumeMcpManager,
               resolveMCPConfig,
               user: this.options.req.user,
-              sharedRunContext: scopedContext ?? '',
+              sharedRunContext: [agentMemories.context, scopedContext].filter(Boolean).join('\n\n'),
               ephemeralAgent:
                 agent === this.options.agent ? this.options.req.body.ephemeralAgent : undefined,
             });
@@ -5344,6 +5288,7 @@ class AgentClient extends BaseClient {
               filters: this.options.req.config?.filters,
               legacyPii: this.options.req.config?.messageFilter?.pii,
               agents: [agent],
+              memories: agentMemories.contents,
               files: scopedContext ? [scopedContext] : [],
             });
           }),
@@ -5429,6 +5374,7 @@ class AgentClient extends BaseClient {
                 agent.instructions = agent.instructions?.trim() || undefined;
                 agent.additional_instructions = agent.additional_instructions?.trim() || undefined;
                 const scopedContext = lateScopedContext.get(agent.id);
+                const agentMemories = await readMemories(agent);
                 await applyContextToAgent({
                   agent,
                   agentId: agent.id,
@@ -5436,13 +5382,16 @@ class AgentClient extends BaseClient {
                   mcpManager: resumeMcpManager,
                   resolveMCPConfig,
                   user: req.user,
-                  sharedRunContext: scopedContext ?? '',
+                  sharedRunContext: [agentMemories.context, scopedContext]
+                    .filter(Boolean)
+                    .join('\n\n'),
                 });
                 assertModelBoundContent({
                   onTraversalFailure: reportLocatorTraversalFailure,
                   filters: req.config?.filters,
                   legacyPii: req.config?.messageFilter?.pii,
                   agents: [agent],
+                  memories: agentMemories.contents,
                   files: scopedContext ? [scopedContext] : [],
                 });
                 validatedResumeAgents.add(agent);
