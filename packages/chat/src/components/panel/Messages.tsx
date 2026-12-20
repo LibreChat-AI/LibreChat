@@ -27,6 +27,7 @@ import type {
 import type { Context, Dispatch, ReactElement, ReactNode, SetStateAction } from 'react';
 import type { MessageAction, MessageActions, RowActions } from '../pane/actions';
 import type { Disclosure } from '../../react/parts/disclosure';
+import type { FeedbackHandler } from '../messages/Feedback';
 import type { ClipboardSource } from '../../core/clipboard';
 import type { ThreadRow } from '../../core/thread';
 import type { TurnResult } from '../pane/send';
@@ -164,6 +165,7 @@ function Actions({
   const ui = useChatInterface(backend, ratable);
   const rates = ratable && ui !== undefined && ui?.feedback !== false;
   const [ratings, setRatings] = useState(noRatings);
+  const writes = useRef(new Map<string, Promise<void>>());
   const [unsent] = useState(createUnsent);
   const latest = useRef(messages);
   latest.current = messages;
@@ -257,24 +259,39 @@ function Actions({
          menu reopens on it; a failed write leaves the row on what it had. */
       rate:
         updateFeedback && rates
-          ? (message, value) =>
-              void updateFeedback(
-                { conversationId: message.conversationId ?? owner, messageId: message.messageId },
-                { feedback: value ? toMinimalFeedback(value) : undefined },
-              )
-                .then(({ feedback }) => {
-                  const stored = feedback && {
-                    rating: feedback.rating,
-                    tag: getTagByKey(feedback.tag ?? undefined),
-                    text: feedback.text,
-                  };
-                  setRatings((held) => new Map(held).set(message.messageId, { feedback: stored }));
-                  note(message, 'feedback', {
-                    rating: feedback?.rating ?? null,
-                    hasText: Boolean(feedback?.text?.trim()),
-                  });
-                })
-                .catch(() => undefined)
+          ? async (message, value) => {
+              const { messageId } = message;
+              const save = async () => {
+                const { feedback } = await updateFeedback(
+                  { conversationId: message.conversationId ?? owner, messageId },
+                  { feedback: value ? toMinimalFeedback(value) : undefined },
+                );
+                const stored = feedback && {
+                  rating: feedback.rating,
+                  tag: getTagByKey(feedback.tag ?? undefined),
+                  text: feedback.text,
+                };
+                setRatings((held) => new Map(held).set(messageId, { feedback: stored }));
+                note(message, 'feedback', {
+                  rating: feedback?.rating ?? null,
+                  hasText: Boolean(feedback?.text?.trim()),
+                });
+              };
+              /** Switching branches can unmount a row before its rating has settled. */
+              const previous = writes.current.get(messageId);
+              const pending = previous ? previous.then(save, save) : save();
+              writes.current.set(messageId, pending);
+              try {
+                await pending;
+                return true;
+              } catch {
+                return false;
+              } finally {
+                if (writes.current.get(messageId) === pending) {
+                  writes.current.delete(messageId);
+                }
+              }
+            }
           : undefined,
       ratings,
       note,
@@ -573,8 +590,10 @@ const Row = memo(function Row({
   const proceed = actions?.continue;
   const onContinue = useCallback(() => proceed?.(messageId), [proceed, messageId]);
   const rate = actions?.rate;
-  const onFeedback = useCallback(
-    ({ feedback }: { feedback: TFeedback | undefined }) => rate?.(message, feedback),
+  const onFeedback = useCallback<FeedbackHandler>(
+    ({ feedback, onSettled }) => {
+      void rate?.(message, feedback).then(onSettled);
+    },
     [rate, message],
   );
 

@@ -32,8 +32,13 @@ import type { NamedExoticComponent } from 'react';
 
 import Flyout from './Flyout';
 
+export type FeedbackHandler = (input: {
+  feedback: TFeedback | undefined;
+  onSettled?: (saved: boolean) => void;
+}) => void;
+
 interface FeedbackProps {
-  handleFeedback: ({ feedback }: { feedback: TFeedback | undefined }) => void;
+  handleFeedback: FeedbackHandler;
   feedback?: TFeedback;
   /** Accepted for the toolbar's sake; the rows draw the same on every message. */
   isLast?: boolean;
@@ -181,24 +186,50 @@ function Feedback({ handleFeedback, feedback: initialFeedback }: FeedbackProps) 
   const triggerRef = useRef<HTMLButtonElement>(null);
   const previousRating = useRef<TFeedback['rating'] | undefined>(initialFeedback?.rating);
   const [openDialog, setOpenDialog] = useState(false);
-  const [feedback, setFeedback] = useState<TFeedback | undefined>(() =>
-    resolveTag(initialFeedback),
-  );
+  const [draft, setDraft] = useState<string>();
+  const [pending, setPending] = useState<{ feedback: TFeedback | undefined; saved: boolean }>();
+  const stored = resolveTag(initialFeedback);
+  const feedback = pending ? pending.feedback : stored;
 
+  /** The mutation can finish before the cache reaches this row. Keep its focused
+   *  button mounted until the saved choice is visible through props. */
   useEffect(() => {
-    setFeedback(resolveTag(initialFeedback));
-  }, [initialFeedback]);
+    if (
+      pending?.saved &&
+      pending.feedback?.rating === stored?.rating &&
+      pending.feedback?.tag?.key === stored?.tag?.key &&
+      pending.feedback?.text === stored?.text
+    ) {
+      setPending(undefined);
+    }
+  }, [pending, stored]);
 
+  const latest = useRef(0);
   const propagateMinimal = useCallback(
     (fb: TFeedback | undefined) => {
-      setFeedback(fb);
-      handleFeedback({ feedback: fb });
+      const write = ++latest.current;
+      setPending({ feedback: fb, saved: false });
+      handleFeedback({
+        feedback: fb,
+        onSettled: (saved) => {
+          if (write !== latest.current) {
+            return;
+          }
+          if (saved) {
+            setPending({ feedback: fb, saved });
+            return;
+          }
+          setOpenDialog(false);
+          setPending(undefined);
+        },
+      });
     },
     [handleFeedback],
   );
 
   const handleButtonFeedback = useCallback(
     (fb: TFeedback | undefined) => {
+      setDraft(undefined);
       if (fb?.tag?.key === 'other') setOpenDialog(true);
       else {
         setOpenDialog(false);
@@ -211,20 +242,21 @@ function Feedback({ handleFeedback, feedback: initialFeedback }: FeedbackProps) 
     [feedback?.rating, propagateMinimal],
   );
 
-  const handleOtherOpen = useCallback(() => setOpenDialog(true), []);
+  const handleOtherOpen = useCallback(() => {
+    setDraft(undefined);
+    setOpenDialog(true);
+  }, []);
 
-  const handleTextChange = (e: React.ChangeEvent<HTMLTextAreaElement>) => {
-    setFeedback((prev) => (prev ? { ...prev, text: e.target.value } : undefined));
-  };
-
+  /** The tag save can return while the user is already typing a note. */
+  const text = draft ?? feedback?.text ?? '';
   const handleDialogSave = useCallback(() => {
-    if (feedback?.tag?.key === 'other' && !feedback?.text?.trim()) {
+    if (!feedback || !text.trim()) {
       return;
     }
-    propagateMinimal(feedback);
+    propagateMinimal({ ...feedback, text });
     setOpenDialog(false);
     requestAnimationFrame(() => triggerRef.current?.focus());
-  }, [feedback, propagateMinimal]);
+  }, [feedback, text, propagateMinimal]);
 
   const clearRating = useCallback(() => handleButtonFeedback(undefined), [handleButtonFeedback]);
 
@@ -285,8 +317,8 @@ function Feedback({ handleFeedback, feedback: initialFeedback }: FeedbackProps) 
           )}
           <Textarea
             variant="note"
-            value={feedback?.text || ''}
-            onChange={handleTextChange}
+            value={text}
+            onChange={(event) => setDraft(event.target.value)}
             rows={4}
             aria-label={localize('com_ui_feedback_add_details')}
             placeholder={localize('com_ui_feedback_add_details')}
@@ -296,7 +328,11 @@ function Feedback({ handleFeedback, feedback: initialFeedback }: FeedbackProps) 
             <Button variant="outline" onClick={clearRating}>
               {localize('com_ui_feedback_remove_rating')}
             </Button>
-            <Button variant="submit" onClick={handleDialogSave} disabled={!feedback?.text?.trim()}>
+            <Button
+              variant="submit"
+              onClick={handleDialogSave}
+              disabled={!feedback || !text.trim()}
+            >
               {localize('com_ui_save')}
             </Button>
           </div>

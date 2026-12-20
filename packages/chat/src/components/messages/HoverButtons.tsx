@@ -18,6 +18,7 @@ import {
 import type { TConversation, TMessage, TFeedback } from 'librechat-data-provider';
 import type { NamedExoticComponent, ReactNode } from 'react';
 import type { MessageUsageProps } from '../../react/messages/host';
+import type { FeedbackHandler } from './Feedback';
 import {
   MessageAudioSlot,
   MessageUsageSlot,
@@ -50,7 +51,7 @@ type THoverButtons = {
   getLatestMessageId?: () => string | undefined;
   isLast: boolean;
   index: number;
-  handleFeedback?: ({ feedback }: { feedback: TFeedback | undefined }) => void;
+  handleFeedback?: FeedbackHandler;
   /** The rating a surface holds since its last successful write, cleared ones included, drawn in
    *  place of the message's stored one. */
   rating?: { feedback: TFeedback | undefined };

@@ -43,9 +43,9 @@ describe('Feedback', () => {
     const panel = await screen.findByRole('menu', { name: row });
     fireEvent.click(await within(panel).findByRole('menuitem', { name: tag }));
 
-    expect(handleFeedback).toHaveBeenCalledWith({
-      feedback: { rating, tag: expect.objectContaining({ key }) },
-    });
+    expect(handleFeedback).toHaveBeenCalledWith(
+      expect.objectContaining({ feedback: { rating, tag: expect.objectContaining({ key }) } }),
+    );
   });
 
   it('checks the stored reason of a rating loaded with its tag as a bare key', async () => {
@@ -108,7 +108,9 @@ describe('Feedback', () => {
 
     await user.click(rated);
     await user.click(await screen.findByRole('menuitem', { name: 'Remove rating' }));
-    expect(handleFeedback).toHaveBeenLastCalledWith({ feedback: undefined });
+    expect(handleFeedback).toHaveBeenLastCalledWith(
+      expect.objectContaining({ feedback: undefined }),
+    );
     await waitFor(() => expect(screen.getByRole('menuitem', { name: 'Love this' })).toHaveFocus());
   });
 
@@ -129,6 +131,8 @@ describe('Feedback', () => {
 
     const dialog = await screen.findByRole('dialog', { name: 'Feedback' });
     fireEvent.click(within(dialog).getByRole('button', { name: 'Remove rating' }));
-    expect(handleFeedback).toHaveBeenLastCalledWith({ feedback: undefined });
+    expect(handleFeedback).toHaveBeenLastCalledWith(
+      expect.objectContaining({ feedback: undefined }),
+    );
   });
 });

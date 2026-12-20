@@ -114,7 +114,7 @@ test.describe('fork and feedback actions', () => {
     }
   });
 
-  test('Escape returns focus to the negative rating that opened the feedback dialog', async ({
+  test('Escape returns focus to the negative rating @scenario:feedback-dialog-focus', async ({
     page,
   }) => {
     const reply = await replyInNewChat(page, uniqueLabel('actions-negative-feedback'));
@@ -147,7 +147,7 @@ test.describe('fork and feedback actions', () => {
     await expect(cleared).toBeFocused();
   });
 
-  test('a positive rating is saved and survives a reload @scenario:feedback-rating-persists', async ({
+  test('a positive rating survives menu reopen and reload @scenario:feedback-rating-persists', async ({
     page,
   }) => {
     const reply = await replyInNewChat(page, uniqueLabel('actions-feedback'));
@@ -165,6 +165,11 @@ test.describe('fork and feedback actions', () => {
     ]);
     expect(response.ok()).toBeTruthy();
 
+    await expect(page.getByRole('menuitem', { name: 'Love this Selected' })).toBeVisible();
+
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('menuitem', { name: 'Love this Selected' })).toBeHidden();
+    await row.getByRole('button', { name: 'More options' }).click();
     await expect(page.getByRole('menuitem', { name: 'Love this Selected' })).toBeVisible();
 
     await page.reload();
