@@ -27,6 +27,7 @@ const {
   entraIdPrincipalFeatureEnabled,
   searchEntraIdPrincipals,
 } = require('~/server/services/GraphApiService');
+const projectSharing = require('~/server/services/Projects/sharing');
 const db = require('~/models');
 const { invalidateCodeEnvironmentConfigCache } = require('~/server/services/Config');
 
@@ -169,6 +170,8 @@ const updateResourcePermissions = async (req, res) => {
       });
     }
 
+    await projectSharing.withdraw({ resourceType, resourceId, revoked: results.revoked });
+
     const isAgentResource =
       resourceType === ResourceType.AGENT || resourceType === ResourceType.REMOTE_AGENT;
     const revokedUserIds = results.revoked
@@ -302,6 +305,11 @@ const getResourcePermissions = async (req, res) => {
       backfillRemoteAgentPermissions(enricherDeps, resourceId, enrichResult.entriesToBackfill);
     }
 
+    principals = await projectSharing.withOwner(
+      { resourceType, resourceId, viewer: req.user },
+      principals,
+    );
+
     // Return response in format expected by frontend
     const response = {
       resourceType,
@@ -362,12 +370,19 @@ const getUserEffectivePermissions = async (req, res) => {
 
     const { id: userId } = req.user;
 
-    const permissionBits = await getEffectivePermissions({
-      userId,
-      role: req.user.role,
+    const project = await projectSharing.permissions({
       resourceType,
       resourceId,
+      viewer: req.user,
     });
+    const permissionBits =
+      project?.bits ??
+      (await getEffectivePermissions({
+        userId,
+        role: req.user.role,
+        resourceType,
+        resourceId,
+      }));
 
     res.status(200).json({
       permissionBits: maskAgentInsightsBit({

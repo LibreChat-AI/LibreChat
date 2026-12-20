@@ -331,6 +331,24 @@ describe('opening a project file', () => {
     });
   });
 
+  it('holds a file to the content policy that shared links follow', async () => {
+    await upload(editor, 'secret', { text: 'the code word is tangerine' });
+    await upload(editor, 'plain', { text: 'nothing to see' });
+    const projectId = await sharedProject({
+      file_ids: ['secret', 'plain'],
+      contributed: ['secret', 'plain'].map((file_id) => ({ file_id, user: editor })),
+    });
+    const customPatterns = [{ id: 'word', label: 'Word', regex: 'tangerine' }];
+    const config = { filters: { files: { pii: { starterPatterns: [], customPatterns } } } };
+
+    const refused = await open(viewer, projectId, 'secret', { config });
+    expect(refused.statusCode).toBe(400);
+    expect(refused.text).toBe('');
+    expect(JSON.stringify(refused.body)).not.toContain('tangerine');
+    expect(stored).not.toHaveBeenCalled();
+    expect((await open(viewer, projectId, 'plain', { config })).statusCode).toBe(200);
+  });
+
   it('answers 500, not 404, when a lookup fails', async () => {
     await upload(owner, 'of-owner');
     const projectId = await sharedProject({ file_ids: ['of-owner'] });
