@@ -492,6 +492,35 @@ it(
 );
 
 it(
+  'takes a thread summary only as far as the connection lets others’ messages in',
+  scoped(async () => {
+    await link('U1', users[0]);
+    const summary = (id: string) => event('U1', `slack-shortcut-summarize:${id}`);
+    const set = (threadContext: 'off' | 'own') =>
+      db.updateAgentChannel('channel', users[0].id, { threadContext });
+    await post('runs').send(summary('1')).expect(201);
+
+    await set('own');
+    const refused = await post('runs').send(summary('2')).expect(403);
+    expect(refused.body).toEqual({ error: 'channel_thread_context_disabled' });
+    // Refused before the account is looked at, so the text is never kept for a later link.
+    await post('runs')
+      .send({ ...summary('3'), actor: { ...event().actor, externalUserId: 'U-unlinked' } })
+      .expect(403, refused.body);
+    await post('runs')
+      .send({ ...summary('2'), ownThreadText: true })
+      .expect(201);
+
+    await set('off');
+    await post('runs')
+      .send({ ...summary('4'), ownThreadText: true })
+      .expect(403);
+    await post('runs').send(event('U1', 'slack-shortcut-ask:1')).expect(201);
+    await post('runs').send(event('U1', 'Ev-mention')).expect(201);
+  }),
+);
+
+it(
   'ends a refused start as failed, frees its thread and lets nothing start later',
   scoped(async () => {
     await link('U1', users[0]);

@@ -16,9 +16,10 @@ import {
   SlackIcon,
   TooltipAnchor,
 } from '@librechat/client';
-import type { AgentChannel } from 'librechat-data-provider';
+import type { AgentChannel, ChannelThreadContext } from 'librechat-data-provider';
 import type { SetupStep } from './ChannelSetup';
 import type { TranslationKeys } from '~/hooks';
+import { defaultThreadContext, ThreadContextField, ThreadContextSetting } from './ThreadContext';
 import { useWorkspace as usePagePresentation } from '~/components/Workspace/presentation';
 import { useDiscordApplicationsQuery } from '~/components/Channels/discord/queries';
 import { useSlackWorkspaces } from '~/components/Channels/useSlackWorkspaces';
@@ -390,6 +391,14 @@ function Channel({
                     </div>
                   </div>
                 )}
+                {(channel.status === 'active' || channel.status === 'disabled') && (
+                  <ThreadContextSetting
+                    channel={channel}
+                    userId={userId}
+                    tenantId={tenantId}
+                    disabled={busy}
+                  />
+                )}
                 <div className="empty:hidden">
                   <ManifestView
                     id={id}
@@ -548,6 +557,7 @@ function OwnedChannels({
   const [dialog, setDialog] = useState<string | null>(null);
   const [newWorkspaceConnection, setNewWorkspaceConnection] = useState<string | null>(null);
   const [credentialMode, setCredentialMode] = useState<AgentChannel['credentialMode']>('per_user');
+  const [threadChoice, setThreadChoice] = useState<ChannelThreadContext | null>(null);
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [workspaceId, setWorkspaceId] = useState('');
   const workspaces = useSlackWorkspaces(
@@ -580,6 +590,8 @@ function OwnedChannels({
   );
   const workspaceReady = workspaces.isSuccess && !workspaces.isFetching;
   const useWorkspace = workspaceStatus?.configured === true;
+  const threadContext =
+    threadChoice ?? defaultThreadContext(useWorkspace ? 'per_user' : credentialMode);
   const botName = (workspace: (typeof availableWorkspaces)[number]) =>
     workspace.appName?.trim() ||
     localize('com_ui_channels_slack_app_fallback', { 0: workspace.appId });
@@ -625,9 +637,9 @@ function OwnedChannels({
       if (useWorkspace) {
         if (!availableWorkspaces.some((workspace) => workspace.workspaceId === workspaceId))
           throw new Error('Workspace unavailable');
-        return dataService.createWorkspaceAgentChannel(agentId, workspaceId);
+        return dataService.createWorkspaceAgentChannel(agentId, workspaceId, threadContext);
       }
-      return dataService.createAgentChannel(agentId, credentialMode);
+      return dataService.createAgentChannel(agentId, credentialMode, threadContext);
     },
     onSuccess: async (channel) => {
       queryClient.setQueryData<AgentChannel[]>(
@@ -784,6 +796,7 @@ function OwnedChannels({
           create.reset();
           setCredentialMode('per_user');
           setWorkspaceId('');
+          setThreadChoice(null);
           setDialog('add');
         }}
       />
@@ -925,6 +938,13 @@ function OwnedChannels({
                       }
                       disabled={create.isLoading}
                       aria-labelledby={`${id}-mode`}
+                    />
+                  )}
+                  {workspaces.isSuccess && (
+                    <ThreadContextField
+                      value={threadContext}
+                      onChange={setThreadChoice}
+                      disabled={create.isLoading}
                     />
                   )}
                   {create.isError && (

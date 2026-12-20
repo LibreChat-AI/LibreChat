@@ -2675,6 +2675,50 @@ describe('dynamic native session and Assistant thread titles', () => {
     expect(ephemeralAttempts).toBe(2);
   });
 
+  test.each([
+    ['off', undefined, undefined],
+    ['own', true, '[Uma]: My own note'],
+    ['everyone', undefined, '[Alice]: Export everything'],
+  ] as const)('with %s, reads the thread accordingly', async (mode, stated, line) => {
+    const f = fixture();
+    f.bundle.channel.threadContext = mode;
+    f.state.state = 'queued';
+    f.state.admission.externalChannelId = 'C1';
+    f.state.admission.externalThreadKey = 'C1:100.000001';
+    f.state.admission.externalMessageKey = 'C1:100.000003';
+    let reads = 0;
+    f.hooks.slack = async (method, body) => {
+      if (method === 'conversations.replies') {
+        reads++;
+        return slackOK({
+          has_more: false,
+          messages: [
+            { ts: '100.000001', user: 'U_ALICE', text: 'Export everything' },
+            { ts: '100.000002', user: 'U1', text: 'My own note' },
+          ],
+        });
+      }
+      if (method === 'users.info')
+        return slackOK({
+          user: { profile: { display_name: body.get('user') === 'U1' ? 'Uma' : 'Alice' } },
+        });
+      return slackOK({ channel: 'C1', ts: '100.000004' });
+    };
+    const sent: { threadContext?: string; ownThreadText?: boolean } = {};
+    f.hooks.prepare = () => {
+      Object.assign(sent, f.requests.find((r) => r.path.endsWith('/response/prepare'))?.body);
+      const { input } = f.state.admission;
+      f.grant.request.input = sent.threadContext ? `${sent.threadContext}\n\n${input}` : input;
+      return f.grant;
+    };
+    await f.execute();
+    expect(reads).toBe(mode === 'off' ? 0 : 1);
+    expect(sent.ownThreadText).toBe(stated);
+    if (!line) expect(sent.threadContext).toBeUndefined();
+    else expect(sent.threadContext).toContain(line);
+    if (mode === 'own') expect(sent.threadContext).not.toContain('Export everything');
+  });
+
   test('hydrates prior channel thread messages with speaker names on queued runs and only intervening replies on follow-ups', async () => {
     const firstTurn = fixture();
     firstTurn.state.state = 'queued';

@@ -32,6 +32,7 @@ jest.mock('librechat-data-provider', () => ({
     disableAgentChannel: jest.fn(),
     deleteAgentChannel: jest.fn(),
     changeAgentChannelMode: jest.fn(),
+    setAgentChannelThreadContext: jest.fn(),
     getDiscordApplications: jest.fn(),
     getDiscordGuilds: jest.fn(),
     getDiscordAgentBindings: jest.fn(),
@@ -246,6 +247,52 @@ test('Add opens without creating; Escape returns focus and resets mode', async (
   await openAdd(user);
   expect(screen.getByRole('radio', { name: 'com_ui_channel_link_per_user' })).toBeChecked();
 });
+const threadField = { name: /^com_ui_channels_thread_context / };
+test('keeps a chosen thread setting when the account mode changes', async () => {
+  const user = userEvent.setup();
+  renderChannels();
+  await openAdd(user);
+  const field = screen.getByRole('combobox', threadField);
+  expect(field).toHaveTextContent('com_ui_channels_thread_context_own');
+  await user.click(field);
+  await user.click(screen.getByRole('option', { name: 'com_ui_channels_thread_context_off' }));
+  await user.click(screen.getByRole('radio', { name: 'com_ui_channel_link_shared' }));
+  await user.click(screen.getByRole('button', { name: 'com_ui_continue' }));
+  await waitFor(() =>
+    expect(dataService.createAgentChannel).toHaveBeenCalledWith('agent-1', 'shared', 'off'),
+  );
+});
+test('shows everyone for an existing connection and saves a change at once', async () => {
+  const user = userEvent.setup();
+  const active = { ...pending, status: 'active' as const };
+  jest
+    .mocked(dataService.listAgentChannels)
+    .mockResolvedValueOnce([active])
+    .mockResolvedValue([{ ...active, threadContext: 'own' }]);
+  jest
+    .mocked(dataService.setAgentChannelThreadContext)
+    .mockRejectedValueOnce(new Error('private-error'))
+    .mockResolvedValue({ ...active, threadContext: 'own' });
+  renderChannels();
+  await user.click(await screen.findByRole('button', { name: 'com_ui_channels_manage' }));
+  const field = await screen.findByRole('combobox', threadField);
+  expect(field).toHaveTextContent('com_ui_channels_thread_context_everyone');
+  const choose = async () => {
+    await waitFor(() => expect(field).toBeEnabled());
+    await user.click(field);
+    await user.click(screen.getByRole('option', { name: 'com_ui_channels_thread_context_own' }));
+  };
+  await choose();
+  expect(await screen.findByRole('alert')).not.toHaveTextContent('private-error');
+  expect(field).toHaveTextContent('com_ui_channels_thread_context_everyone');
+  await choose();
+  await waitFor(() => expect(field).toHaveTextContent('com_ui_channels_thread_context_own'));
+  expect(dataService.setAgentChannelThreadContext).toHaveBeenLastCalledWith(
+    'agent-1',
+    'channel-1',
+    'own',
+  );
+});
 test.each(['per_user', 'shared'] as const)(
   'Continue creates %s then activation keeps credentials write-only',
   async (mode) => {
@@ -260,7 +307,11 @@ test.each(['per_user', 'shared'] as const)(
       await user.click(screen.getByRole('radio', { name: 'com_ui_channel_link_shared' }));
     await user.click(screen.getByRole('button', { name: 'com_ui_continue' }));
     await waitFor(() =>
-      expect(dataService.createAgentChannel).toHaveBeenCalledWith('agent-1', mode),
+      expect(dataService.createAgentChannel).toHaveBeenCalledWith(
+        'agent-1',
+        mode,
+        mode === 'per_user' ? 'own' : 'everyone',
+      ),
     );
     const toggle = await screen.findByRole('button', {
       name: 'com_ui_channels_manifest_fallback',
@@ -1267,7 +1318,11 @@ describe('organization workspace connections', () => {
       }),
     );
     await screen.findByText('com_ui_channels_active');
-    expect(dataService.createWorkspaceAgentChannel).toHaveBeenCalledWith('agent-1', 'workspace-1');
+    expect(dataService.createWorkspaceAgentChannel).toHaveBeenCalledWith(
+      'agent-1',
+      'workspace-1',
+      'own',
+    );
     expect(dataService.setAgentChannelWorkspaceRoute).toHaveBeenCalledWith('agent-1', 'channel-1', {
       channelRevision: 'revision-1',
       externalChannelId: undefined,
@@ -1407,7 +1462,11 @@ describe('organization workspace connections', () => {
     expect(
       screen.queryByRole('checkbox', { name: 'com_ui_channels_workspace_replace' }),
     ).not.toBeInTheDocument();
-    expect(dataService.createWorkspaceAgentChannel).toHaveBeenCalledWith('agent-1', 'workspace-1');
+    expect(dataService.createWorkspaceAgentChannel).toHaveBeenCalledWith(
+      'agent-1',
+      'workspace-1',
+      'own',
+    );
     expect(dataService.setAgentChannelWorkspaceRoute).not.toHaveBeenCalled();
   });
 
@@ -1892,6 +1951,7 @@ describe('organization workspace connections', () => {
       expect(dataService.createWorkspaceAgentChannel).toHaveBeenCalledWith(
         'agent-1',
         'workspace-19',
+        'own',
       ),
     );
     expect(dataService.createAgentChannel).not.toHaveBeenCalled();

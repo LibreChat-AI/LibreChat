@@ -6,6 +6,8 @@ export const CHANNEL_DELIVERY_PRESENTATION_MAX_BYTES = 64_000;
 export const CHANNEL_PREVIEW_MAX_CHARS = 12_000;
 /** Hard upper bound on hydrated Slack thread context attached when preparing a run's response. */
 export const CHANNEL_THREAD_CONTEXT_MAX_CHARS = 16_000;
+/** Starts the event ID of a run that holds the text of a whole thread as its input. */
+export const CHANNEL_SUMMARIZE_EVENT_PREFIX = 'slack-shortcut-summarize:';
 /** Hard ceilings for inbound Slack attachments per turn (further tightened by fileConfig). */
 export const CHANNEL_INBOUND_MAX_FILES = 4;
 export const CHANNEL_INBOUND_MAX_FILE_BYTES = 10 * 1024 * 1024;

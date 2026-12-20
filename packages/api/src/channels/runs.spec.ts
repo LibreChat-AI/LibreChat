@@ -262,7 +262,9 @@ describe('channel run prepareResponse context and assistant metadata cue', () =>
     viewedUserId?: string;
     hasAssistantRecord?: boolean;
     lastViewedChannelId?: string;
+    threadContext?: AgentChannelRecord['threadContext'];
   }) {
+    const { threadContext } = options;
     let current = structuredClone(options.run);
     const prepareExecution = jest.fn(async (_tenantId, _fence, _now, context) => {
       if (!current.execution) {
@@ -314,7 +316,7 @@ describe('channel run prepareResponse context and assistant metadata cue', () =>
     const handlers = createChannelRunHandlers({
       storage,
       guard: (handler) => (req, res, next) => {
-        Promise.resolve(handler(req, res, channel, config)).catch(next);
+        Promise.resolve(handler(req, res, { ...channel, threadContext }, config)).catch(next);
       },
       resolvePrincipal: async (_ch, reqActor) =>
         reqActor.externalUserId === actor.externalUserId ? principal : null,
@@ -362,6 +364,31 @@ describe('channel run prepareResponse context and assistant metadata cue', () =>
       .send({ fence, threadContext: 'x'.repeat(20_000) })
       .expect(400);
   });
+
+  it.each([
+    ['everyone', undefined, true],
+    ['own', true, true],
+    ['own', undefined, false],
+    ['off', true, false],
+  ] as const)(
+    'with %s and a gateway that states %s, thread text reaches the run: %s',
+    async (threadContext, ownThreadText, kept) => {
+      const run = failedRun({
+        runId: 'run-ctx-1',
+        state: 'queued',
+        execution: undefined,
+        snapshot: undefined,
+      });
+      const { app } = setupPrepare({ run, threadContext });
+      const { body } = await request(app)
+        .post('/runs/run-ctx-1/response/prepare')
+        .send({ fence, threadContext: 'From the thread', ownThreadText })
+        .expect(200);
+      expect(body.request.input).toBe(
+        kept ? 'From the thread\n\nSummarize Q4 results' : 'Summarize Q4 results',
+      );
+    },
+  );
 
   it('adds only a same-user non-content SlackAssistantContext metadata cue on DM threads', async () => {
     const dmRun = failedRun({

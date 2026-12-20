@@ -7,6 +7,7 @@ import {
   channelActorMatchesChannel,
   responseReviewDecisionSchema,
   CHANNEL_RUN_REFUSALS,
+  CHANNEL_SUMMARIZE_EVENT_PREFIX,
   CHANNEL_INBOUND_MAX_FILES,
   CHANNEL_INBOUND_MAX_FILE_BYTES,
   CHANNEL_DELIVERY_PARTS_HARD_MAX,
@@ -123,6 +124,7 @@ const inboundFileRefSchema = z
   })
   .strict();
 
+const ownThreadText = z.literal(true).optional();
 const admissionSchema = z
   .object({
     eventId: id,
@@ -139,6 +141,7 @@ const admissionSchema = z
       .optional(),
     overflowFiles: z.number().int().positive().max(100).optional(),
     unreadableFiles: z.number().int().positive().max(100).optional(),
+    ownThreadText,
   })
   .strict()
   .refine((data) => data.input.length > 0 || (data.files?.length ?? 0) > 0);
@@ -165,6 +168,7 @@ const prepareResponseBody = z
   .object({
     fence: fenceSchema,
     threadContext: z.string().min(1).max(CHANNEL_THREAD_CONTEXT_MAX_CHARS).optional(),
+    ownThreadText,
     refused: z.enum(CHANNEL_RUN_REFUSALS).optional(),
   })
   .strict();
@@ -384,6 +388,15 @@ function sanitizeInlineLabel(value: string): string {
 
 function sanitizeSkippedFilename(raw: string): string {
   return sanitizeInlineLabel(basename(raw.replace(/\\/g, '/'))) || 'attachment';
+}
+
+/**
+ * Whether the text of a thread may reach a run. LibreChat can't tell whose messages it holds, so
+ * for `own` the gateway has to state that it kept only the asker's; an older gateway doesn't.
+ */
+function allowsThreadText({ threadContext }: AgentChannelRecord, own?: boolean): boolean {
+  if (threadContext === 'off') return false;
+  return threadContext !== 'own' || own === true;
 }
 
 function unreadableFilesFailureCode(run: ChannelRunRecord): ChannelRunFailureCode {
@@ -842,7 +855,7 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
         res.status(400).json({ error: 'invalid_channel_event' });
         return;
       }
-      const admission = parsed.data;
+      const { ownThreadText: own, ...admission } = parsed.data;
       if (
         admission.files?.some(
           (item) => !validInboundDownloadUrl(item.downloadUrl, deps.allowLoopbackFileUrls === true),
@@ -853,6 +866,13 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
       }
       if (!channelActorMatchesChannel(channel, admission.actor)) {
         res.status(403).json({ error: 'channel_actor_mismatch' });
+        return;
+      }
+      if (
+        admission.eventId.startsWith(CHANNEL_SUMMARIZE_EVENT_PREFIX) &&
+        !allowsThreadText(channel, own)
+      ) {
+        res.status(403).json({ error: 'channel_thread_context_disabled' });
         return;
       }
       const principal = await deps.resolvePrincipal(channel, admission.actor, { slide: true });
@@ -1219,10 +1239,13 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
           // Optional split-view metadata must not block a user run.
         }
       }
+      const threadContext = allowsThreadText(channel, parsed.data.ownThreadText)
+        ? parsed.data.threadContext
+        : undefined;
       const executionContext =
-        parsed.data.threadContext || viewedChannelId !== undefined
+        threadContext || viewedChannelId !== undefined
           ? {
-              ...(parsed.data.threadContext ? { threadContext: parsed.data.threadContext } : {}),
+              ...(threadContext ? { threadContext } : {}),
               ...(viewedChannelId !== undefined ? { viewedChannelId } : {}),
             }
           : undefined;
