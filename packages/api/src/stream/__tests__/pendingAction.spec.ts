@@ -183,18 +183,19 @@ describe('ApprovalLifecycle via GenerationJobManager.approvals (in-memory)', () 
       const action = buildAction(streamId);
       const approval = {
         actionId: action.actionId,
-        allowed_decisions: ['approve' as const, 'reject' as const],
-        decision: 'approve' as const,
+        allowed_decisions: ['approve', 'reject', 'edit'],
+        decision: 'reject',
+        reason: 'not now',
       };
       expect(await manager.approvals.pause(streamId, action)).toBe(true);
       expect(
         await manager.approvals.resolve(streamId, action.actionId, {
-          resolvedToolApprovals: [{ toolCallId: 'call-1', approval }],
+          toolDecisions: [{ tool_call_id: 'call_abc', decision: 'reject', reason: 'not now' }],
         }),
       ).toBe(true);
       expect(await manager.approvals.pause(streamId, buildAction(streamId))).toBe(true);
 
-      const call = { id: 'call-1', name: 'search', args: '{}', output: 'found' };
+      const call = { id: 'call_abc', name: 'shell', args: '{}', output: 'done' };
       manager.setContentParts(streamId, [{ type: 'tool_call', tool_call: call }]);
       const state = await manager.getResumeState(streamId);
       expect(state?.aggregatedContent).toEqual([

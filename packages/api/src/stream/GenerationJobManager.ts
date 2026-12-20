@@ -3669,7 +3669,6 @@ class GenerationJobManagerClass {
         // facade can render the prompt for a `requires_action` job.
         pendingAction: jobData.pendingAction,
         resolvedAskUserQuestions: jobData.resolvedAskUserQuestions,
-        resolvedToolApprovals: jobData.resolvedToolApprovals,
       },
       readyPromise: runtime.readyPromise,
       resolveReady: runtime.resolveReady,
