@@ -1,0 +1,90 @@
+import type { ContextEntry, TurnContextAgent } from './registry';
+import { renderAnchorText, findContextSource, compareContextKeys } from './registry';
+import { ContextPartKeys } from '../systemParts';
+
+/** The fields of a history row the turn context reads. */
+export interface TurnContextMessage {
+  messageId?: string | null;
+  isCreatedByUser?: boolean;
+  content?: unknown;
+  /** Changes announced with this user message. */
+  contextUpdates?: readonly ContextEntry[] | null;
+  /** Anchor of the segment that starts after this message's summary. */
+  contextAnchor?: readonly ContextEntry[] | null;
+}
+
+const isStateKey = (key: string) => findContextSource(key)?.kind === 'state';
+
+const toEntry =
+  (live: ReadonlyMap<string, string>) =>
+  (key: string): ContextEntry => ({ key, value: live.get(key) as string });
+
+/** The anchor of a conversation's first segment: the live state, in registry order. */
+export function createAnchor(live: ReadonlyMap<string, string>): ContextEntry[] {
+  return [...live.keys()].filter(isStateKey).sort(compareContextKeys).map(toEntry(live));
+}
+
+/**
+ * The anchor of a segment opened by a compaction: the live state, keeping the
+ * previous anchor's order so the system prompt changes as late as possible.
+ * Keys switched off since are dropped, new keys are appended in registry order.
+ */
+export function reanchor(
+  previous: readonly ContextEntry[] | null | undefined,
+  live: ReadonlyMap<string, string>,
+): ContextEntry[] {
+  const kept = (previous ?? [])
+    .map(({ key }) => key)
+    .filter((key) => live.has(key) && isStateKey(key));
+  const keptKeys = new Set(kept);
+  const added = [...live.keys()]
+    .filter((key) => isStateKey(key) && !keptKeys.has(key))
+    .sort(compareContextKeys);
+  return [...kept, ...added].map(toEntry(live));
+}
+
+/** Drops entries no registered source owns, e.g. written by a newer version. */
+export function readEntries(entries: readonly ContextEntry[] | null | undefined): ContextEntry[] {
+  return (entries ?? []).filter(
+    (entry) =>
+      typeof entry?.key === 'string' &&
+      (entry.value === null || typeof entry.value === 'string') &&
+      findContextSource(entry.key) != null,
+  );
+}
+
+/** The system prompt text of a segment's anchor. */
+export interface RenderedAnchor {
+  block: string;
+  /** Text of the anchored memory; empty when the segment has none or it is withheld. */
+  memoryBlock: string;
+  /** The anchored memory, for content inspection. */
+  memoryTexts: string[];
+}
+
+/** Renders an anchor for the system prompt, leaving out the withheld keys. */
+export function renderAnchor(
+  anchor: readonly ContextEntry[],
+  withheld: ReadonlySet<string>,
+  agent: TurnContextAgent,
+): RenderedAnchor {
+  const blocks: string[] = [];
+  let memory: string | undefined;
+  for (const { key, value } of anchor) {
+    if (value == null || withheld.has(key)) {
+      continue;
+    }
+    if (key === ContextPartKeys.memory) {
+      memory = value;
+    }
+    const text = renderAnchorText(key, value, agent);
+    if (text !== '') {
+      blocks.push(text);
+    }
+  }
+  return {
+    block: blocks.join('\n\n'),
+    memoryBlock: memory != null ? renderAnchorText(ContextPartKeys.memory, memory, agent) : '',
+    memoryTexts: memory != null ? [memory] : [],
+  };
+}
