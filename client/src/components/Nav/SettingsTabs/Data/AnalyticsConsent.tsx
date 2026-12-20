@@ -2,6 +2,7 @@ import { useId } from 'react';
 import { useAtom } from 'jotai';
 import { Switch } from '@librechat/client';
 import { analyticsConsentAtom } from '~/store/analytics';
+import Row from '~/components/Nav/Settings/Row';
 import { useLocalize } from '~/hooks';
 
 /** Changes the answer given to the analytics consent banner. Shown only when the
@@ -16,21 +17,23 @@ export default function AnalyticsConsentToggle() {
   const descriptionId = `${id}-description`;
 
   return (
-    <div className="flex items-center justify-between">
-      <div>
-        <div id={labelId}>{localize('com_ui_analytics_consent_setting')}</div>
-        <div id={descriptionId} className="text-text-secondary mt-1 text-xs">
-          {localize('com_ui_analytics_consent_setting_description')}
-        </div>
-      </div>
+    <Row
+      id={labelId}
+      htmlFor={id}
+      label={localize('com_ui_analytics_consent_setting')}
+      info={localize('com_ui_analytics_consent_setting_description')}
+    >
+      <span id={descriptionId} className="sr-only">
+        {localize('com_ui_analytics_consent_setting_description')}
+      </span>
       <Switch
+        id={id}
         checked={consent === 'granted'}
         onCheckedChange={(checked: boolean) => setConsent(checked ? 'granted' : 'denied')}
-        className="ms-4"
         aria-labelledby={labelId}
         aria-describedby={descriptionId}
         data-testid="analytics-consent-switch"
       />
-    </div>
+    </Row>
   );
 }

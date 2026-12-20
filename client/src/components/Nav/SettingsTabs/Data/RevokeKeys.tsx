@@ -10,6 +10,7 @@ import {
   Spinner,
   useToastContext,
 } from '@librechat/client';
+import Row from '~/components/Nav/Settings/Row';
 import { useLocalize } from '~/hooks';
 
 export const RevokeKeys = ({
@@ -85,15 +86,11 @@ export const RevokeKeys = ({
   const revokeLabel = localize('com_ui_revoke');
 
   return (
-    <div className="flex items-center justify-between">
-      <Label variant="row" id="revoke-info-label">
-        {localize('com_ui_revoke_info')}
-      </Label>
-
+    <Row id="revoke-info-label" label={localize('com_ui_revoke_info')}>
       <OGDialog open={open} onOpenChange={handleOpenChange}>
         <OGDialogTrigger asChild>
           <Button
-            variant="destructive-soft"
+            variant="outline"
             disabled={disabled || isLoading}
             aria-labelledby="revoke-info-label"
           >
@@ -144,6 +141,6 @@ export const RevokeKeys = ({
           }
         />
       </OGDialog>
-    </div>
+    </Row>
   );
 };
