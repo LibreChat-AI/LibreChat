@@ -1,6 +1,16 @@
 import { z } from 'zod';
-import { channelLinkMessage, isSlackReplyURL } from 'librechat-data-provider';
-import type { ChannelLinkView, ChannelLinkTicket } from 'librechat-data-provider';
+import {
+  channelLinkMessage,
+  isSlackConversationId,
+  isSlackReplyURL,
+  sanitizeSlackActorHandle,
+  workspaceIdentityChannelId,
+} from 'librechat-data-provider';
+import type {
+  ChannelLinkView,
+  ChannelLinkTicket,
+  ChannelRunAdmission,
+} from 'librechat-data-provider';
 import type { SlackClient, SlackBlocks } from './slack';
 import type { ChannelClient } from './client';
 import type { ChannelBundle } from './types';
@@ -55,16 +65,29 @@ export function validActorView(
 ): view is ChannelLinkView {
   if (!view) return false;
   const identity = view.identity;
+  if (
+    identity?.tenantId !== tenantId ||
+    identity.teamId !== bundle.channel.slack.teamId ||
+    identity.externalUserId !== actorId ||
+    !view.linkId ||
+    !view.revision ||
+    view.expiresAtMs <= now
+  )
+    return false;
+  if (view.scope === 'workspace') {
+    return (
+      identity.appId === bundle.channel.slack.appId &&
+      identity.channelId ===
+        workspaceIdentityChannelId(bundle.channel.slack.teamId, bundle.channel.slack.appId)
+    );
+  }
+  if (view.state === 'active') {
+    return !identity.appId || identity.appId === bundle.channel.slack.appId;
+  }
   return (
-    identity?.tenantId === tenantId &&
     identity.channelId === bundle.channel.channelId &&
-    identity.teamId === bundle.channel.slack.teamId &&
-    identity.externalUserId === actorId &&
     identity.agentId === bundle.agent.id &&
-    identity.channelRevision === bundle.channel.revision &&
-    !!view.linkId &&
-    !!view.revision &&
-    view.expiresAtMs > now
+    identity.channelRevision === bundle.channel.revision
   );
 }
 
@@ -83,6 +106,7 @@ export class IdentityFlow {
     value: string,
     responseUrl: string | undefined,
     signal?: AbortSignal,
+    fallbackHandle?: string,
   ): Promise<void> {
     if (!responseUrl) return;
     if (!isSlackReplyURL(responseUrl)) throw new TypeError('Invalid Slack reply');
@@ -90,7 +114,13 @@ export class IdentityFlow {
       .object({ linkId: z.string().min(1).max(256), attempt: z.string().regex(/^[a-f0-9]{64}$/) })
       .strict()
       .parse(JSON.parse(value));
-    await this.client.identity(actorId, '/reply', { ...reference, responseUrl }, signal);
+    const actorHandle = sanitizeSlackActorHandle(fallbackHandle);
+    await this.client.identity(
+      actorId,
+      '/reply',
+      { ...reference, responseUrl, ...(actorHandle ? { actorHandle } : {}) },
+      signal,
+    );
   }
 
   private async replace(
@@ -190,6 +220,11 @@ export class IdentityFlow {
     actorId: string,
     bundle: ChannelBundle,
     signal?: AbortSignal,
+    options?: {
+      pendingPrompt?: ChannelRunAdmission;
+      attachments?: true;
+      fallbackHandle?: string;
+    },
   ): Promise<void> {
     return this.withAvailability(channelId, actorId, bundle, signal, async () => {
       const current = await this.client.identity<ChannelLinkView | null>(
@@ -226,14 +261,51 @@ export class IdentityFlow {
           signal,
         );
       }
-      const issued = await this.client.identity<ChannelLinkTicket>(actorId, '/ticket', {}, signal);
+      const userInfo = await this.slack.getUserInfo(bundle.credentials.botToken, actorId, signal);
+      const actorHandle =
+        (userInfo.ok
+          ? (sanitizeSlackActorHandle(userInfo.user.handle) ??
+            sanitizeSlackActorHandle(userInfo.user.displayName))
+          : undefined) ?? sanitizeSlackActorHandle(options?.fallbackHandle);
+      const originExternalChannelId = isSlackConversationId(channelId) ? channelId : undefined;
+      const ticketPayload: Record<string, unknown> = {
+        ...(actorHandle ? { actorHandle } : {}),
+        ...(originExternalChannelId ? { originExternalChannelId } : {}),
+        ...(options?.pendingPrompt
+          ? {
+              pendingPrompt: {
+                eventId: options.pendingPrompt.eventId,
+                externalChannelId: options.pendingPrompt.externalChannelId,
+                externalThreadKey: options.pendingPrompt.externalThreadKey,
+                externalMessageKey: options.pendingPrompt.externalMessageKey,
+                actor: options.pendingPrompt.actor,
+                input: options.pendingPrompt.input,
+                ...(options.attachments ? { attachments: true as const } : {}),
+              },
+            }
+          : {}),
+      };
+      const issued = await this.client.identity<ChannelLinkTicket>(
+        actorId,
+        '/ticket',
+        ticketPayload,
+        signal,
+      );
       if (!issued.ok) return this.unavailable(channelId, actorId, bundle, signal);
       const ticket = issued.value;
       if (!safeIdentityTicket(ticket)) throw new Error('Invalid private account-link ticket');
+      let promptText = 'Connect your LibreChat account to use this bot.';
+      if (options?.pendingPrompt && options.attachments) {
+        promptText =
+          'Connect your LibreChat account to use this bot. Your message text will run automatically once you confirm (attached Slack files are not read).';
+      } else if (options?.pendingPrompt) {
+        promptText =
+          'Connect your LibreChat account to use this bot. Your message will run automatically once you confirm.';
+      }
       await this.notify(
         channelId,
         actorId,
-        'Connect your LibreChat account to use this bot.',
+        promptText,
         bundle,
         {
           label: 'Link account',
@@ -253,9 +325,11 @@ export class IdentityFlow {
     bundle: ChannelBundle,
     signal?: AbortSignal,
     responseUrl?: string,
+    fallbackHandle?: string,
   ): Promise<void> {
     if (value.length > 1024) throw new Error('Invalid account confirmation reference');
     const confirmation = confirmationSchema.parse(JSON.parse(value));
+    const actorHandle = sanitizeSlackActorHandle(fallbackHandle);
     return this.withAvailability(channelId, actorId, bundle, signal, async () => {
       const current = await this.client.identity<ChannelLinkView | null>(
         actorId,
@@ -300,7 +374,7 @@ export class IdentityFlow {
       const result = await this.client.identity<ChannelLinkView>(
         actorId,
         '/confirm',
-        confirmation,
+        { ...confirmation, ...(actorHandle ? { actorHandle } : {}) },
         signal,
       );
       if (!result.ok) return this.unavailable(channelId, actorId, bundle, signal);

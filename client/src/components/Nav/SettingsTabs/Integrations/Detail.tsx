@@ -8,6 +8,8 @@ import {
   Button,
   OGDialog,
   InfoHoverCard,
+  labelVariants,
+  ESide,
   OGDialogTitle,
   OGDialogHeader,
   OGDialogContent,
@@ -27,6 +29,7 @@ import { settingsOpenAtom } from '~/components/Nav/Settings';
 import { ProviderIcon } from '~/components/Events/Provider';
 import { setupErrorText } from '~/components/Events/errors';
 import Tokens, { Hooks } from '~/components/Events/Tokens';
+import Initials from '~/components/Nav/Settings/Initials';
 import { leave } from '~/components/Events/pending';
 import Share from '~/components/Events/Share';
 import { useLocalize } from '~/hooks';
@@ -35,8 +38,7 @@ import Confirm from './Confirm';
 
 type Provider = PullRequestProvider | 'linear';
 
-const headingClass =
-  'text-text-secondary flex items-center gap-1.5 text-xs font-medium tracking-wide uppercase';
+const headingClass = labelVariants({ variant: 'section', className: 'flex items-center gap-1.5' });
 
 /**
  * One provider's dialog: the caller's own accounts (the pull request sign-in and GitHub token
@@ -220,7 +222,11 @@ export default function Detail({
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <h3 className={headingClass}>
                   {localize('com_ui_integrations_all_users')}
-                  <InfoHoverCard text={localize('com_ui_integrations_all_users_info')} />
+                  <InfoHoverCard
+                    icon="info"
+                    side={ESide.Bottom}
+                    text={localize('com_ui_integrations_all_users_info')}
+                  />
                 </h3>
                 {installable && (
                   <Button
@@ -310,12 +316,7 @@ function Item({
   const label = <span className="text-text-primary truncate text-sm font-normal">{name}</span>;
   return (
     <li data-testid="event-connection" className="flex min-h-9 items-center gap-3">
-      <span
-        className="bg-surface-tertiary text-text-secondary text-2xs flex size-6 shrink-0 items-center justify-center rounded-full font-medium uppercase"
-        aria-hidden="true"
-      >
-        {name.replace(/^@/, '').slice(0, 2)}
-      </span>
+      <Initials name={name} />
       {opens ? (
         <Button
           ref={triggerRef}

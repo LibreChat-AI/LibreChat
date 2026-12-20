@@ -1,8 +1,15 @@
 import { useMemo, useRef, useState } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
+import { Search, Sparkles, ClipboardCheck } from 'lucide-react';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
-import { Search, Sparkles, LayoutGrid, ClipboardCheck } from 'lucide-react';
-import { Radio, Button, Skeleton, EmptyState, InfoHoverCard } from '@librechat/client';
+import {
+  Radio,
+  Button,
+  Skeleton,
+  EmptyState,
+  SectionIcons,
+  InfoHoverCard,
+} from '@librechat/client';
 import {
   QueryKeys,
   Permissions,
@@ -170,17 +177,9 @@ export default function Marketplace() {
       rail.length > 0 ? null : (
         <div className="flex min-h-64 flex-1 items-center justify-center">
           {filtered ? (
-            <EmptyState
-              icon={Search}
-              title={localize('com_marketplace_empty_filtered')}
-              action={
-                <Button variant="outline" onClick={() => setParams(new URLSearchParams())}>
-                  {localize('com_marketplace_clear_all')}
-                </Button>
-              }
-            />
+            <EmptyState icon={Search} title={localize('com_marketplace_empty_filtered')} />
           ) : (
-            <EmptyState icon={LayoutGrid} title={localize('com_marketplace_empty')} />
+            <EmptyState icon={SectionIcons.marketplace} title={localize('com_marketplace_empty')} />
           )}
         </div>
       );

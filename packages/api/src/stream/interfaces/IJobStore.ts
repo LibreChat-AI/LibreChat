@@ -2,8 +2,10 @@ import type {
   Agents,
   TFile,
   TPendingSteer,
+  ChatCreatedTurn,
   TMessageTrigger,
   ChannelRunActivity,
+  ChannelRunLiveTask,
   UserSubmittedMessageFieldPath,
 } from 'librechat-data-provider';
 import type {
@@ -159,6 +161,7 @@ export interface SerializableJobData {
   preview?: string;
   previewLength?: number;
   previewActivity?: ChannelRunActivity;
+  previewTasks?: ChannelRunLiveTask[];
   completedAt?: number;
   conversationId?: string;
   error?: string;
@@ -320,6 +323,8 @@ export interface SerializableJobData {
 
   /** Whether the user-message created event has been emitted */
   createdEventEmitted?: boolean;
+  /** The turn's shape as that event stated it, for a reader the event is rebuilt for. */
+  createdTurn?: ChatCreatedTurn;
 
   /** Sender name for UI display */
   sender?: string;
@@ -601,6 +606,7 @@ export type JobMetadataPatch = Partial<
     | 'preview'
     | 'previewLength'
     | 'previewActivity'
+    | 'previewTasks'
     | 'agentEventDeliveryKey'
     | 'agentEventInvocationKey'
     | 'agentEventInvocationGenerationCreatedAt'

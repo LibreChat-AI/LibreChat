@@ -198,6 +198,60 @@ it(
   }),
 );
 
+it.each([['while the answer is written'], ['after the answer was sent']])(
+  'removes the thread and the files that came with a question, %s',
+  scoped(async () => {
+    const asked = message('one');
+    const file = {
+      externalFileId: 'F1',
+      filename: 'salaries.csv',
+      mediaType: 'text/csv',
+      bytes: 9,
+    };
+    const files = [{ ...file, downloadUrl: 'https://files.slack.com/salaries.csv' }];
+    await storage.admit({ ...asked, admission: { ...asked.admission, files } }, clock);
+    const run = await claim();
+    await storage.recordInboundFile(
+      tenantId,
+      fence(run),
+      { kind: 'ingested', file: { ...file, kind: 'text', inlineText: 'ann,100' } },
+      clock,
+    );
+    const { execution } = await storage.prepareExecution(tenantId, fence(run), clock, {
+      threadContext: 'Ann: the numbers are attached',
+      viewedChannelId: 'C2',
+    });
+    await mongoose.models.Conversation.create({
+      tenantId,
+      user: userId,
+      endpoint: 'agents',
+      conversationId: execution?.conversationId,
+    });
+    const left = async () => {
+      const stored = JSON.stringify(await read(run));
+      return ['salaries', 'ann,100', 'Ann:', '"C2"'].filter((text) => stored.includes(text));
+    };
+    expect(await left()).toHaveLength(4);
+    const stored = { text: ANSWER };
+    if (expect.getState().currentTestName?.includes('was sent')) {
+      await mongoose.models.ChannelRun.updateOne(
+        { runId: run.runId },
+        { $set: { state: 'delivered', snapshot: stored } },
+      );
+    } else {
+      await mongoose.models.ChannelRun.updateOne(
+        { runId: run.runId },
+        { $set: { 'execution.responseId': 'resp_one', snapshot: stored } },
+      );
+    }
+
+    await remove(await read(run));
+
+    expect(await left()).toEqual([]);
+    expect(await texts(run)).toEqual([]);
+  }),
+);
+
 it(
   'starts a new conversation for the next message after the chat was deleted',
   scoped(async () => {

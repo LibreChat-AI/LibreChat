@@ -34,7 +34,7 @@ module.exports = {
         'theme-field-lg': 'max(var(--theme-field-height-lg, 3rem), var(--lc-field-floor, 0px))',
         /** The sign-in form's floating-label field, held at the same floor, and submit button. */
         'theme-auth-field':
-          'max(var(--theme-auth-field-height, 2.75rem), var(--lc-field-floor, 0px))',
+          'max(var(--theme-auth-field-height, 3.25rem), var(--lc-field-floor, 0px))',
         'theme-auth-button': 'var(--theme-auth-button-height, 3rem)',
         'theme-auth-action': 'var(--theme-auth-action-height, 2.5rem)',
         /** WCAG 2.5.8's 24px target minimum, fixed so a theme can draw controls larger, never
@@ -95,7 +95,7 @@ module.exports = {
          *  target and never over the stock 2.25rem the field's end padding reserves: the password
          *  field's reveal and copy buttons. */
         'theme-auth-field-action':
-          'clamp(24px, calc(var(--theme-auth-field-height, 2.75rem) - 0.5rem), 2.25rem)',
+          'clamp(24px, calc(var(--theme-auth-field-height, 3.25rem) - 0.5rem), 2.25rem)',
         /** A theme-sized control's inline padding and gap, falling back to the shared spacing it
          *  read before, for a stylesheet that predates the roles. */
         'theme-button-x': 'var(--theme-button-padding-x, 1rem)',
@@ -196,7 +196,7 @@ module.exports = {
         'theme-menu-panel': 'var(--theme-menu-panel-radius, 0.75rem)',
         'theme-compact-panel': 'var(--theme-compact-panel-radius, 0.5rem)',
         'theme-composer-action': 'var(--theme-composer-action-radius, 9999px)',
-        'theme-auth-control': 'var(--theme-auth-control-radius, 1rem)',
+        'theme-auth-control': 'var(--theme-auth-control-radius, 0.75rem)',
         'theme-auth-action': 'var(--theme-auth-action-radius, 0.5rem)',
         'theme-surface-lg': 'var(--theme-large-surface-radius, 1.5rem)',
         'theme-tab': 'var(--theme-tab-radius, 0.185rem)',

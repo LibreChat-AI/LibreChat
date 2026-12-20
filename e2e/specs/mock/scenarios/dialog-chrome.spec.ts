@@ -53,7 +53,7 @@ async function confirmArchiveDialog(page: Page): Promise<Locator> {
   await expect(settings.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible({
     timeout: 15000,
   });
-  await settings.getByRole('tab', { name: 'Data & Privacy' }).click();
+  await settings.getByRole('tab', { name: 'Data controls' }).click();
   await settings.getByRole('button', { name: 'Archive all chats' }).click();
   const dialog = page.getByRole('dialog', { name: 'Confirm Archive' });
   await expect(dialog).toBeVisible();

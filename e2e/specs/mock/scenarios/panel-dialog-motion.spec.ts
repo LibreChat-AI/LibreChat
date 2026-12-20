@@ -18,12 +18,18 @@ const running = (page: Page, selector: string) =>
     selector,
   );
 
-/** Records every CSS animation that starts from now on, so a short exit is not missed between polls. */
+/** Record animation starts and sidebar transitions so short effects cannot fall between polls. */
 const recordStarts = (page: Page) =>
   page.evaluate(() => {
     const names: string[] = [];
     (window as unknown as { __starts: string[] }).__starts = names;
     document.addEventListener('animationstart', (event) => names.push(event.animationName), true);
+    document.addEventListener('transitionrun', (event) => {
+      const panel = document.querySelector('[data-sidebar-panel-fade="closed"]');
+      if (panel && (event.target === panel || event.target === panel.firstElementChild)) {
+        names.push(event.propertyName);
+      }
+    });
   });
 const started = (page: Page) =>
   page.evaluate(() => (window as unknown as { __starts?: string[] }).__starts ?? []);
@@ -128,14 +134,8 @@ test.describe('panel and dialog motion', () => {
 
     await page.locator('aside [data-testid="close-sidebar-button"]').click();
     await expect
-      .poll(() =>
-        page.evaluate(() =>
-          document
-            .getAnimations()
-            .map((animation) => (animation as CSSTransition).transitionProperty),
-        ),
-      )
-      .toContain('width');
+      .poll(() => started(page))
+      .toEqual(expect.arrayContaining(['clip-path', 'opacity']));
   });
 
   test('a dialog the parent unmounts while open still plays its exit @scenario:a-dialog-the-parent-unmounts-while-open-still-plays-its-exit', async ({

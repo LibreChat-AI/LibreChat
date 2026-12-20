@@ -2,14 +2,25 @@ import type { ResponseOwner } from '~/models/response';
 import { createChannelRunModel } from '~/models/channelRun';
 import { activeStates } from './channelProtocol';
 
+/** What a run was asked besides its message: the thread it was asked in and the files sent along. */
+const context = {
+  inboundFiles: 1,
+  'admission.files': 1,
+  'execution.threadContext': 1,
+  'execution.viewedChannelId': 1,
+} as const;
+
 /**
  * Takes the question and the answer out of a finished run. The record itself stays: it is what
  * recognizes a message that the provider delivers a second time.
  */
-export const withoutChannelText = {
+export const withoutChannelText: {
+  $set: Record<string, string>;
+  $unset: Record<string, 1>;
+} = {
   $set: { 'admission.input': '' },
-  $unset: { snapshot: 1, progress: 1, plan: 1 },
-} as const;
+  $unset: { ...context, snapshot: 1, progress: 1, plan: 1 },
+};
 
 /**
  * Removes what channel runs keep of deleted conversations. Call only after the response scopes of
@@ -40,6 +51,7 @@ export async function eraseChannelRunText(
     {
       $set: { 'admission.input': '', cancellationRequested: true, leaseExpiresAt: 0 },
       $unset: {
+        ...context,
         snapshot: 1,
         leaseOwner: 1,
         'execution.apiKeyId': 1,

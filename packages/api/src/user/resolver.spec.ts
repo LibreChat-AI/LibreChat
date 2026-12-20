@@ -115,6 +115,7 @@ describe('createErasureResolver', () => {
         deleteUserInstalls: jest.fn(record('installs')),
         deleteUserToolFavorites: jest.fn(record('favorites')),
         cancelUserToolFavoriteDeletion: jest.fn(record('cancelFavorites')),
+        deleteUserIntegrationAccounts: jest.fn(record('integrations')),
         findMCPServerOAuthTokenUserIds: jest.fn(record('tokens')),
         findMCPServerViewerEntries: jest.fn(record('viewers')),
         findMCPServerViewerUserIds: jest.fn(record('viewerUsers')),
@@ -135,6 +136,7 @@ describe('createErasureResolver', () => {
       await erasure.deleteUserInstalls?.('user-1');
       await erasure.deleteUserToolFavorites('user-1', 'attempt');
       await erasure.cancelUserToolFavoriteDeletion?.('user-1', 'attempt');
+      await erasure.deleteUserIntegrationAccounts?.('user-1');
       await erasure.findMCPServerOAuthTokenUserIds?.('srv');
       await erasure.findMCPServerViewerEntries?.('srv-id');
       await erasure.findMCPServerViewerUserIds?.([]);
@@ -148,7 +150,7 @@ describe('createErasureResolver', () => {
     });
 
     expect(seen).toMatchObject({ listings: 'tenant-1', installs: 'tenant-1' });
-    expect(Object.keys(seen)).toHaveLength(14);
+    expect(Object.keys(seen)).toHaveLength(15);
     expect(Object.values(seen).every((tenant) => tenant === 'tenant-1')).toBe(true);
   });
 

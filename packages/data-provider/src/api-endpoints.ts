@@ -772,6 +772,7 @@ export const artifactFile = (id: string, number: number, path: string) =>
   `${artifactVersion(id, number)}/files/${path.split('/').map(encodeURIComponent).join('/')}`;
 
 export const insights = () => `${BASE_URL}/api/insights`;
+export const usage = () => `${insights()}/usage`;
 export const insightsAccess = () => `${insights()}/access`;
 export const insightsConversations = () => `${insights()}/conversations`;
 

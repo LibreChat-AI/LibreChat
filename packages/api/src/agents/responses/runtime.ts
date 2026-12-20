@@ -979,10 +979,10 @@ export function createResponseExecutionRuntime(
       return createAnswerPreview({
         intervalMs: settings.data.intervalMs,
         prefix: prior ? responseOutputText(prior) : '',
-        write: async (preview, previewLength, previewActivity) => {
+        write: async (preview, previewLength, previewActivity, previewTasks) => {
           await jobs.updateMetadata?.(
             responseId,
-            { preview, previewLength, previewActivity },
+            { preview, previewLength, previewActivity, previewTasks },
             execution.createdAt,
           );
         },

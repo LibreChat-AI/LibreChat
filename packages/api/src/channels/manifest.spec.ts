@@ -11,24 +11,38 @@ it.each(transports)('installs the DM capabilities consumed by the %s gateway', (
     gatewayUrl: 'https://gateway.example',
   });
   expect(manifest.oauth_config.scopes.bot).toContain('im:history');
+  expect(manifest.oauth_config.scopes.bot).toContain('commands');
   expect(manifest.settings.event_subscriptions.bot_events).toContain('message.im');
+  expect(manifest.settings.event_subscriptions.bot_events).toContain('app_home_opened');
   expect(manifest.features.app_home).toEqual({
+    home_tab_enabled: true,
     messages_tab_enabled: true,
     messages_tab_read_only_enabled: false,
   });
+  expect(manifest.features.slash_commands).toEqual([
+    {
+      command: '/agent',
+      description: 'Switch or view your active LibreChat agent',
+      usage_hint: '[agent name | reset]',
+      ...(transport === 'webhook'
+        ? { url: 'https://gateway.example/slack/commands/tenant-a/channel-a' }
+        : {}),
+    },
+  ]);
 });
 
 it.each(transports)(
-  'makes the bot an agent with its scope and native Stop only with native sessions (%s)',
+  'enables agent view, scope, native Stop, and assistant thread events by default, and omits them when disabled (%s)',
   (transport) => {
     const input = { ...binding, transport, gatewayUrl: 'https://gateway.example' };
     const plain = buildSlackChannelManifest({ ...input, nativeSessions: false });
     expect(plain.features).not.toHaveProperty('agent_view');
     expect(plain.oauth_config.scopes.bot).not.toContain('assistant:write');
     expect(plain.settings.event_subscriptions.bot_events).not.toContain('agent_session_stopped');
-    expect(buildSlackChannelManifest(input)).toEqual(plain);
+    expect(plain.settings.event_subscriptions.bot_events).not.toContain('assistant_thread_started');
 
     const sessions = buildSlackChannelManifest({ ...input, nativeSessions: true });
+    expect(buildSlackChannelManifest(input)).toEqual(sessions);
     expect(sessions.features.agent_view).toEqual({ agent_description: 'Test Agent' });
     expect(sessions.oauth_config.scopes.bot).toEqual([
       ...plain.oauth_config.scopes.bot,
@@ -37,6 +51,8 @@ it.each(transports)(
     expect(sessions.settings.event_subscriptions.bot_events).toEqual([
       ...plain.settings.event_subscriptions.bot_events,
       'agent_session_stopped',
+      'assistant_thread_started',
+      'assistant_thread_context_changed',
     ]);
   },
 );
@@ -73,18 +89,47 @@ it('declares only bot capabilities used by channels, without public ingress in S
   expect(manifest.settings.socket_mode_enabled).toBe(true);
   expect(manifest.settings.interactivity).toEqual({ is_enabled: true });
   expect(manifest.settings.event_subscriptions).toEqual({
-    bot_events: ['app_mention', 'message.im', 'reaction_added', 'reaction_removed'],
+    bot_events: [
+      'app_home_opened',
+      'app_mention',
+      'message.im',
+      'reaction_added',
+      'reaction_removed',
+      'agent_session_stopped',
+      'assistant_thread_started',
+      'assistant_thread_context_changed',
+    ],
   });
   expect(manifest.oauth_config.scopes.bot).toEqual([
     'app_mentions:read',
     'chat:write',
+    'commands',
     'reactions:read',
     'reactions:write',
+    'files:read',
     'files:write',
     'im:write',
     'im:history',
+    'channels:history',
+    'groups:history',
+    'users:read',
+    'assistant:write',
   ]);
-  expect(JSON.stringify(manifest)).not.toMatch(/users:read|channels:history|user_scope/);
+  expect(manifest.features.shortcuts).toEqual([
+    {
+      name: 'Ask LibreChat',
+      type: 'message',
+      callback_id: 'librechat_ask',
+      description: 'Ask your LibreChat agent about this message',
+    },
+    {
+      name: 'Summarize thread',
+      type: 'message',
+      callback_id: 'librechat_summarize_thread',
+      description: 'Summarize this Slack thread with your LibreChat agent',
+    },
+  ]);
+  expect(JSON.stringify(manifest)).not.toMatch(/users:read\.email|user_scope/);
 });
 
 it('binds both signed HTTP routes to the same exact configured channel', () => {
@@ -123,7 +168,12 @@ describe('buildSlackWorkspaceManifest', () => {
       display_information: { name: 'LibreChat' },
       features: {
         bot_user: { display_name: 'librechat' },
-        app_home: { messages_tab_enabled: true, messages_tab_read_only_enabled: false },
+        agent_view: { agent_description: 'LibreChat' },
+        app_home: {
+          home_tab_enabled: true,
+          messages_tab_enabled: true,
+          messages_tab_read_only_enabled: false,
+        },
       },
       oauth_config: {
         redirect_urls: [redirectUri],
@@ -131,11 +181,17 @@ describe('buildSlackWorkspaceManifest', () => {
           bot: [
             'app_mentions:read',
             'chat:write',
+            'commands',
             'reactions:read',
             'reactions:write',
+            'files:read',
             'files:write',
             'im:write',
             'im:history',
+            'channels:history',
+            'groups:history',
+            'users:read',
+            'assistant:write',
           ],
         },
       },
@@ -148,13 +204,20 @@ describe('buildSlackWorkspaceManifest', () => {
   });
 
   it('includes agent_view and assistant:write only when nativeSessions is enabled', () => {
-    const manifest = buildSlackWorkspaceManifest({
+    const enabled = buildSlackWorkspaceManifest({
       name: 'Support Bot',
       redirectUri,
       nativeSessions: true,
     });
-    expect(manifest.features.agent_view).toEqual({ agent_description: 'Support Bot' });
-    expect(manifest.oauth_config.scopes.bot).toContain('assistant:write');
+    expect(enabled.features.agent_view).toEqual({ agent_description: 'Support Bot' });
+    expect(enabled.oauth_config.scopes.bot).toContain('assistant:write');
+    const disabled = buildSlackWorkspaceManifest({
+      name: 'Support Bot',
+      redirectUri,
+      nativeSessions: false,
+    });
+    expect(disabled.features.agent_view).toBeUndefined();
+    expect(disabled.oauth_config.scopes.bot).not.toContain('assistant:write');
   });
 
   it('includes tenant/app webhook URLs and lifecycle events when appId is supplied', () => {
@@ -164,15 +227,41 @@ describe('buildSlackWorkspaceManifest', () => {
       appId: 'A123',
       eventsBaseUrl: 'https://gateway.example/slack/events/',
       interactionsBaseUrl: 'https://gateway.example/slack/interactions/',
+      commandsBaseUrl: 'https://gateway.example/slack/commands/',
       nativeSessions: true,
     });
+    expect(manifest.features.slash_commands).toEqual([
+      {
+        command: '/agent',
+        description: 'Switch or view your active LibreChat agent',
+        usage_hint: '[agent name | reset]',
+        url: 'https://gateway.example/slack/commands/org-a/A123',
+      },
+    ]);
+    expect(manifest.features.shortcuts).toEqual([
+      {
+        name: 'Ask LibreChat',
+        type: 'message',
+        callback_id: 'librechat_ask',
+        description: 'Ask your LibreChat agent about this message',
+      },
+      {
+        name: 'Summarize thread',
+        type: 'message',
+        callback_id: 'librechat_summarize_thread',
+        description: 'Summarize this Slack thread with your LibreChat agent',
+      },
+    ]);
     expect(manifest.settings.event_subscriptions).toEqual({
       bot_events: [
+        'app_home_opened',
         'app_mention',
         'message.im',
         'reaction_added',
         'reaction_removed',
         'agent_session_stopped',
+        'assistant_thread_started',
+        'assistant_thread_context_changed',
         'app_uninstalled',
         'tokens_revoked',
       ],

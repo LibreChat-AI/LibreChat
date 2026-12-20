@@ -60,6 +60,7 @@ jest.mock('~/hooks/Prompts/usePromptGroupPermissions', () => ({
 jest.mock('~/hooks/Nav/useDrawerViewport', () => ({ __esModule: true, default: () => false }));
 jest.mock('~/components/Chat/Menus/OpenSidebar', () => ({ __esModule: true, default: () => null }));
 jest.mock('~/data-provider', () => ({
+  useGetStartupConfig: () => ({ data: undefined }),
   useGetPromptGroup: () => ({
     data: mockGroup,
     isLoading: false,

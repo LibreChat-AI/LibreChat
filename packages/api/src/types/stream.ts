@@ -1,14 +1,15 @@
 import type {
+  Agents,
+  CodeApprovalMode,
+  ChannelRunActivity,
+  ChannelRunLiveTask,
+  UserSubmittedMessageFieldPath,
+} from 'librechat-data-provider';
+import type {
   IAgentEventActorContextMeta,
   AgentQueuedTurnEphemeralRun,
   ICompactionSemanticIndexProjection,
 } from '@librechat/data-schemas';
-import type {
-  Agents,
-  CodeApprovalMode,
-  ChannelRunActivity,
-  UserSubmittedMessageFieldPath,
-} from 'librechat-data-provider';
 import type { ScheduleMCPOutcome, ScheduledMCPIdentity } from 'librechat-data-provider';
 import type { EventEmitter } from 'events';
 import type {
@@ -47,6 +48,8 @@ export interface GenerationJobMetadata {
   previewLength?: number;
   /** What the run is doing, for a channel that says so before there is text to show. */
   previewActivity?: ChannelRunActivity;
+  /** Safe live tool-step names and states for native task_update/plan_update stream chunks. */
+  previewTasks?: ChannelRunLiveTask[];
   /** Immutable generation protocol. Missing on legacy records means v1. */
   sessionBudgetExecutionId?: string;
   sessionMessageCapable?: true;

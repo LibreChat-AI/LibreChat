@@ -43,7 +43,7 @@ const renderDialog = () =>
 
 const submit = (name: string) => {
   fireEvent.change(screen.getByLabelText('com_ui_name'), { target: { value: name } });
-  fireEvent.click(screen.getByRole('button', { name: 'com_ui_create' }));
+  fireEvent.click(screen.getByRole('button', { name: 'com_ui_save' }));
 };
 
 describe('ProjectCreateDialog', () => {
@@ -53,9 +53,19 @@ describe('ProjectCreateDialog', () => {
     mockShowToast.mockReset();
   });
 
-  it('offers a description by default', () => {
+  it('creates a project with a name and optional description', async () => {
     renderDialog();
-    expect(screen.getByRole('textbox', { name: /com_ui_description/ })).toBeVisible();
+    fireEvent.change(screen.getByLabelText('com_ui_description'), {
+      target: { value: 'Research notes' },
+    });
+    submit('Alpha');
+
+    await waitFor(() =>
+      expect(mockMutateAsync).toHaveBeenCalledWith({
+        name: 'Alpha',
+        description: 'Research notes',
+      }),
+    );
   });
 
   it('hides the description and sends none when descriptions are turned off', async () => {

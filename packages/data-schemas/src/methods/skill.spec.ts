@@ -23,6 +23,7 @@ import {
   deriveStructuredFrontmatterFields,
 } from './skill';
 import { createSkillLifecycleMethods } from './skillLifecycle';
+import { runAsSystem } from '~/config/tenantContext';
 import { createAclEntryMethods } from './aclEntry';
 import { createMethods } from './index';
 
@@ -2800,5 +2801,26 @@ describe('deleteUserSkills', () => {
     expect(await Skill.findById(mine._id).lean()).toBeNull();
     const agentAfter = (await Agent.findById(agent._id).lean()) as { skills?: string[] } | null;
     expect(agentAfter?.skills).toEqual(['keep-me']);
+  });
+});
+
+it('purges tenant skill activity in system cleanup and after a crash following deletion', async () => {
+  const skill = await Skill.create({ ...makeSkillInput({ name: 'swept' }), tenantId: 'one' });
+  const itemId = String(skill._id);
+  const usage = { kind: 'skill' as const, itemId, userId: 'test', secret: 'test', tenantId: 'one' };
+  const rows = mongoose.models.ItemUsage;
+  await runAsSystem(async () => {
+    const journal = await createSkillLifecycleMethods(mongoose).beginSkillDeletion(itemId);
+    expect(journal?.tenantId).toBe('one');
+    await methods.recordItemUsage({ ...usage, tenantId: 'other' });
+    for (const deleted of [true, false]) {
+      await methods.recordItemUsage(usage);
+      expect(await methods.finalizeSkillDeletion(itemId)).toMatchObject({
+        deleted,
+        cleanupComplete: true,
+      });
+      expect(await rows.countDocuments({ itemId, tenantId: 'one' })).toBe(0);
+      expect(await rows.countDocuments({ itemId, tenantId: 'other' })).toBe(1);
+    }
   });
 });

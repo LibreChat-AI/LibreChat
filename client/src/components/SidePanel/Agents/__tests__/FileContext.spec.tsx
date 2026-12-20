@@ -90,7 +90,9 @@ describe('FileContext', () => {
         <FileContext agent_id="agent-1" />
       </Wrapper>,
     );
-    expect(screen.getByText('com_agents_file_context_label')).toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', { name: 'com_agents_file_context_label' }),
+    ).toBeInTheDocument();
   });
 
   it('returns null when file config is disabled', () => {
@@ -155,6 +157,8 @@ describe('FileContext', () => {
         <FileContext agent_id="agent-1" />
       </Wrapper>,
     );
-    expect(screen.getByText('com_agents_file_context_label')).toBeInTheDocument();
+    expect(
+      screen.getByRole('heading', { name: 'com_agents_file_context_label' }),
+    ).toBeInTheDocument();
   });
 });

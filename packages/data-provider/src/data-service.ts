@@ -100,6 +100,14 @@ import type {
   TPublishListingResponse,
 } from './marketplace';
 import type {
+  UsageComparison,
+  UsageSection,
+  UsagePeriod,
+  UsageDetail,
+  UsagePage,
+  UsageKind,
+} from './types/usage';
+import type {
   DeadLetterDismissed,
   DeadLetterRequeued,
   DeadLetterParams,
@@ -495,7 +503,12 @@ export function revokeChannelProviderLinks(
   });
 }
 
-function insightsQuery(params: TInsightsConversationsParams): string {
+function insightsQuery(
+  params:
+    | TInsightsConversationsParams
+    | UsageComparison
+    | (UsagePeriod & { kind: UsageKind; itemId: string }),
+): string {
   const query = new URLSearchParams();
   for (const [key, value] of Object.entries(params)) {
     if (Array.isArray(value)) {
@@ -506,6 +519,22 @@ function insightsQuery(params: TInsightsConversationsParams): string {
   }
   const suffix = query.toString();
   return suffix ? `?${suffix}` : '';
+}
+
+export function getItemUsage(
+  kind: UsageKind,
+  itemId: string,
+  period: UsagePeriod,
+): Promise<UsageDetail> {
+  return request.get(`${endpoints.usage()}/item${insightsQuery({ kind, itemId, ...period })}`);
+}
+
+export function getUsageComparison(params: UsageComparison): Promise<UsagePage> {
+  return request.get(`${endpoints.usage()}/comparison${insightsQuery(params)}`);
+}
+
+export function getUsageSections(period: UsagePeriod): Promise<UsageSection[]> {
+  return request.get(`${endpoints.usage()}/sections${insightsQuery(period)}`);
 }
 
 export function getInsights(params: TInsightsParams = {}): Promise<TInsightsResponse> {

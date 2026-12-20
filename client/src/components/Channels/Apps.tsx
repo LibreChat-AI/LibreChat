@@ -13,6 +13,7 @@ import {
   AlertDialogTitle,
   Chip,
   SecretInput,
+  FilterInput,
   labelVariants,
   Button,
   Input,
@@ -197,9 +198,12 @@ export default function Apps({
         {localize('com_ui_slack_apps_title')}
       </h3>
       <div className="flex items-center gap-3">
-        <Input
-          aria-label={localize('com_ui_slack_search')}
-          placeholder={localize('com_ui_slack_search')}
+        <FilterInput
+          inputId={`${id}-search`}
+          surface="transparent"
+          size="default"
+          containerClassName="min-w-0 flex-1"
+          label={localize('com_ui_slack_search')}
           value={search}
           onChange={(event) => setSearch(event.target.value)}
         />

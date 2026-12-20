@@ -250,6 +250,7 @@ export const AppService = async (params?: {
     includedTools,
     filters,
     langfuse,
+    integrations: config.integrations,
     messageFilter,
     summarization,
     availableTools,

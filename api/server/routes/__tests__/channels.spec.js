@@ -33,6 +33,8 @@ jest.mock('~/server/services/Channels', () => {
     'renew',
     'yieldLease',
     'advance',
+    'uploadInboundFile',
+    'skipInboundFile',
     'prepareResponse',
     'bindResponse',
     'cancel',
@@ -68,6 +70,8 @@ jest.mock('~/server/services/Channels', () => {
       ].map((name) => [name, handler(name)]),
     ),
     runs: Object.fromEntries(names.map((name) => [name, handler(name)])),
+    assistant: { thread: handler('assistant.thread') },
+    home: { home: handler('home.home') },
     identityHandlers: Object.fromEntries(
       ['inspectActor', 'issue', 'confirm', 'reply', 'preview', 'accept', 'list', 'revoke'].map(
         (name) => [name, handler(`identity.${name}`)],
@@ -126,6 +130,8 @@ it.each([
   ['post', '/run/renew', 'renew'],
   ['post', '/run/yield', 'yieldLease'],
   ['post', '/run/advance', 'advance'],
+  ['post', '/run/files', 'uploadInboundFile'],
+  ['post', '/run/files/skip', 'skipInboundFile'],
   ['post', '/run/response/prepare', 'prepareResponse'],
   ['post', '/run/response/bind', 'bindResponse'],
   ['post', '/run/cancel', 'cancel'],

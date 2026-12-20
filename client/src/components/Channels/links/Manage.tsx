@@ -10,6 +10,8 @@ import {
   OGDialog,
   OGDialogTitle,
   OGDialogHeader,
+  OGDialogFooter,
+  labelVariants,
   OGDialogContent,
 } from '@librechat/client';
 import type {
@@ -17,7 +19,7 @@ import type {
   ChannelProviderLink,
   ChannelLinkProvider,
 } from 'librechat-data-provider';
-import type { RefObject } from 'react';
+import type { ReactNode, RefObject } from 'react';
 import {
   useRevokeAll,
   failureLabel,
@@ -35,6 +37,7 @@ import Row from './Row';
 export const FILTER_THRESHOLD = 5;
 
 interface ManageProps {
+  children?: ReactNode;
   principalKey: string;
   summary: ChannelProviderSummary;
   open: boolean;
@@ -44,7 +47,14 @@ interface ManageProps {
 
 /** Slack rows name their agent; a name that cannot be read keeps the id, so rows stay distinct. */
 function useAgentNames(links: ChannelProviderLink[], provider: ChannelLinkProvider) {
-  const ids = provider === 'slack' ? [...new Set(links.flatMap((link) => link.agentId ?? []))] : [];
+  const ids =
+    provider === 'slack'
+      ? [
+          ...new Set(
+            links.flatMap((link) => (link.scopeType === 'workspace' ? [] : (link.agentId ?? []))),
+          ),
+        ]
+      : [];
   const results = useQueries({
     queries: ids.map((id) => ({
       queryKey: [QueryKeys.agent, id],
@@ -57,6 +67,7 @@ function useAgentNames(links: ChannelProviderLink[], provider: ChannelLinkProvid
 }
 
 export default function Manage({
+  children,
   principalKey,
   summary,
   open,
@@ -113,7 +124,12 @@ export default function Manage({
   );
 
   const label = (link: ChannelProviderLink) => {
-    if (slack) return names.get(link.agentId ?? '') ?? link.agentId ?? '';
+    if (slack) {
+      if (link.scopeType === 'workspace') {
+        return link.workspaceName || localize('com_ui_channels_slack');
+      }
+      return names.get(link.agentId ?? '') ?? link.agentId ?? '';
+    }
     return link.channelName
       ? '#' + link.channelName.replace(/^#/, '')
       : localize('com_ui_discord_channel');
@@ -121,6 +137,9 @@ export default function Manage({
   const scope = (link: ChannelProviderLink) => {
     if (slack) {
       const { workspaceName: workspace, actorHandle: actor } = link;
+      if (link.scopeType === 'workspace') {
+        return actor ? '@' + actor.replace(/^@/, '') : undefined;
+      }
       if (workspace && actor)
         return localize('com_ui_channel_links_slack_user_in', { 0: workspace, 1: actor });
       return workspace ?? (actor && localize('com_ui_channel_links_slack_user', { 0: actor }));
@@ -225,6 +244,9 @@ export default function Manage({
           </OGDialogTitle>
         </OGDialogHeader>
         <div className="flex max-h-[60vh] flex-col gap-3 overflow-y-auto">
+          <h3 className={labelVariants({ variant: 'section' })}>
+            {localize('com_ui_integrations_accounts')}
+          </h3>
           {(items.length > FILTER_THRESHOLD || filterOpen) && (
             <Button
               variant="outline"
@@ -244,7 +266,7 @@ export default function Manage({
               ref={filterRef}
               disabled={busy}
               inputId={`${id}-filter`}
-              surface="dialog"
+              surface="transparent"
               label={localize('com_ui_channel_links_filter')}
               value={filter}
               onChange={(event) => {
@@ -292,6 +314,9 @@ export default function Manage({
                 <Row
                   key={link.linkId}
                   link={link}
+                  provider={localize(
+                    slack ? 'com_ui_slack_workspaces_title' : 'com_ui_discord_name',
+                  )}
                   label={label(link)}
                   scope={scope(link) || undefined}
                   confirming={confirm === link.linkId}
@@ -356,9 +381,10 @@ export default function Manage({
               {localize('com_ui_load_more')}
             </Button>
           )}
+          {children}
         </div>
         {error != null && <Alert variant="error">{localize(failureLabel(error))}</Alert>}
-        <div className="flex flex-wrap items-center justify-end gap-2 pt-2 empty:hidden">
+        <OGDialogFooter className="items-center pt-2 empty:hidden">
           {bulk ? (
             <div
               role="group"
@@ -399,7 +425,7 @@ export default function Manage({
             (summary.activeCount > 1 || !items.some((link) => link.state === 'active')) && (
               <Button
                 ref={bulkRef}
-                variant="destructive-soft"
+                variant="outline"
                 disabled={stale}
                 onClick={() => {
                   revoke.reset();
@@ -412,7 +438,7 @@ export default function Manage({
               </Button>
             )
           )}
-        </div>
+        </OGDialogFooter>
       </OGDialogContent>
     </OGDialog>
   );
