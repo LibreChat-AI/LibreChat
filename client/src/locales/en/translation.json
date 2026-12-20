@@ -3870,6 +3870,8 @@
   "com_ui_project_role_viewer_desc": "Can open the project and start their own chats in it",
   "com_ui_project_share_notice": "Members see the instructions and files. Chats stay private.",
   "com_ui_project_shared_by": "Shared by {{name}}",
+  "com_ui_project_shared_cut": "Only the first {{0}} projects shared with you are listed. Search to find the others.",
+  "com_ui_project_shared_role": "{{shared}} · {{role}}",
   "com_ui_project_shared_with_you": "Shared with you",
   "com_ui_project_rename_error": "Failed to rename project",
   "com_ui_project_settings": "Project settings",

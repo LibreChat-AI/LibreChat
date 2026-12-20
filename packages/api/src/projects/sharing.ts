@@ -20,8 +20,7 @@ interface SharedResource {
 export interface ProjectSharingDeps
   extends ProjectGrantDeps,
     ProjectsAccessDeps,
-    Pick<ChatProjectMethods, 'getChatProjectUsers' | 'releaseChatProject'> {
-  filterFilingProjects: (userId: string, projectIds: string[]) => Promise<Set<string>>;
+    Pick<ChatProjectMethods, 'getChatProjectUsers' | 'releaseLostChats'> {
   getUserById: (
     userId: string,
     fields: string,
@@ -184,14 +183,6 @@ export function createProjectSharing(deps: ProjectSharingDeps): ProjectSharing {
     return access.ok ? access.permissions : 0;
   }
 
-  /** Losing one grant is not losing access: the person may hold another, or be the owner. */
-  async function release(userId: string, projectId: string): Promise<void> {
-    const open = await deps.filterFilingProjects(userId, [projectId]);
-    if (!open.has(projectId)) {
-      await deps.releaseChatProject(userId, projectId);
-    }
-  }
-
   async function withdraw({
     resourceType,
     resourceId,
@@ -201,8 +192,11 @@ export function createProjectSharing(deps: ProjectSharingDeps): ProjectSharing {
       return;
     }
     const projectId = resourceId.toLowerCase();
+    /** Losing one grant is not losing access, so each person's is read again before. */
     const releaseAll = (users: string[]) =>
-      mapWithConcurrency(users, WITHDRAW_CONCURRENCY, (user) => release(user, projectId));
+      mapWithConcurrency(users, WITHDRAW_CONCURRENCY, (user) =>
+        deps.releaseLostChats(user, { projectId }),
+      );
     /** The grants are already gone and nobody can open the project, so this never fails the request. */
     const warn = (error: unknown) =>
       logger.warn(

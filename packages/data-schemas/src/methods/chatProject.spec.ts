@@ -665,15 +665,78 @@ describe('a shared project that goes away', () => {
     expect(await methods.deleteUserChatProjects(owner)).toBe(0);
   });
 
-  it('names who has chats in it, and lets go of one person at a time', async () => {
+  it('names who has chats in it', async () => {
     const projectId = await shared('Team');
     await file(owner, 'own', projectId);
     await file(member, 'theirs', projectId);
     await file(member, 'theirs-too', projectId);
     expect((await methods.getChatProjectUsers(projectId)).sort()).toEqual([owner, member].sort());
+  });
 
-    expect(await methods.releaseChatProject(member, projectId)).toBe(2);
-    expect(await methods.getChatProjectUsers(projectId)).toEqual([owner]);
+  describe('chats that stayed behind in a lost project', () => {
+    beforeEach(() =>
+      mongoose.models.User.create({
+        _id: member,
+        email: 'member@test.dev',
+        provider: 'local',
+        role: 'USER',
+      }),
+    );
+    afterEach(() => mongoose.models.User.deleteMany({}));
+
+    it('lets go of those, and only those', async () => {
+      const own = String((await methods.createChatProject(member, { name: 'Own' }))._id);
+      const open = await shared('Open');
+      const lost = String((await methods.createChatProject(owner, { name: 'Lost' }))._id);
+      const gone = new mongoose.Types.ObjectId().toString();
+      for (const [id, projectId] of Object.entries({ own, open, lost, gone })) {
+        await file(member, id, projectId);
+      }
+      await file(owner, 'owners', lost);
+      const before = await Conversation.findOne({ conversationId: 'lost' }).lean<IConversation>();
+
+      expect(await methods.releaseLostChats(member)).toBe(2);
+
+      expect(await pointerOf('own')).toBe(own);
+      expect(await pointerOf('open')).toBe(open);
+      expect(await pointerOf('lost')).toBeUndefined();
+      expect(await pointerOf('gone')).toBeUndefined();
+      expect(await pointerOf('owners')).toBe(lost);
+      const after = await Conversation.findOne({ conversationId: 'lost' }).lean<IConversation>();
+      expect(after?.updatedAt).toEqual(before?.updatedAt);
+      expect(await methods.releaseLostChats(member)).toBe(0);
+    });
+
+    it('checks nothing when every project is known to be open', async () => {
+      const projectId = await shared('Open');
+      await file(member, 'theirs', projectId);
+      const find = jest.spyOn(ChatProject, 'find');
+      expect(await methods.releaseLostChats(member, { open: [projectId] })).toBe(0);
+      expect(find).not.toHaveBeenCalled();
+      find.mockRestore();
+    });
+
+    it('lets go of one project when it is named, and only once it is lost', async () => {
+      const [projectId, other] = [await shared('Team'), new mongoose.Types.ObjectId().toString()];
+      await file(member, 'theirs', projectId);
+      await file(member, 'other', other);
+      expect(await methods.releaseLostChats(member, { projectId })).toBe(0);
+
+      await mongoose.models.AclEntry.deleteMany({});
+      expect(await methods.releaseLostChats(member, { projectId })).toBe(1);
+      expect(await pointerOf('theirs')).toBeUndefined();
+      expect(await pointerOf('other')).toBe(other);
+    });
+
+    it('moves nothing when the check fails', async () => {
+      await file(member, 'lost', new mongoose.Types.ObjectId().toString());
+      const find = jest.spyOn(ChatProject, 'find').mockImplementationOnce(() => {
+        throw new Error('down');
+      });
+      await expect(methods.releaseLostChats(member)).rejects.toThrow('down');
+      find.mockRestore();
+      expect(await pointerOf('lost')).toBeDefined();
+    });
   });
 });
 

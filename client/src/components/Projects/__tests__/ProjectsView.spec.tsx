@@ -32,8 +32,11 @@ jest.mock('~/hooks', () => ({
   useAuthContext: () => ({ user: { id: 'user-1' } }),
   useLocalize:
     () =>
-    (key: string, options?: { count?: number | string; replace?: Record<string, string> }) => {
-      const value = options?.replace?.count ?? options?.count;
+    (
+      key: string,
+      options?: { 0?: string; count?: number | string; replace?: Record<string, string> },
+    ) => {
+      const value = options?.replace?.count ?? options?.count ?? options?.[0];
       return value !== undefined ? `${key}:${value}` : key;
     },
 }));
@@ -371,6 +374,7 @@ describe('ProjectsView', () => {
       renderView();
       expect(await screen.findByText('Team plan')).toBeInTheDocument();
       expect(screen.getByText('Olga')).toBeInTheDocument();
+      expect(screen.queryByText(/com_ui_project_shared_cut/)).not.toBeInTheDocument();
       expect(screen.getByText('Project 1')).toBeInTheDocument();
 
       fireEvent.click(tab('com_ui_project_shared_with_you'));
@@ -380,6 +384,68 @@ describe('ProjectsView', () => {
       fireEvent.click(tab('com_ui_mine'));
       expect(screen.getByText('Project 1')).toBeInTheDocument();
       expect(screen.queryByText('Team plan')).not.toBeInTheDocument();
+    });
+
+    it('are there from the first page, and the next page comes in above them', async () => {
+      handleProjectsRequest = async (url) =>
+        url.searchParams.get('cursor')
+          ? { projects: [makeProject(2)], nextCursor: null }
+          : { projects: [makeProject(1)], shared: [shared], nextCursor: 'page-2' };
+      let release!: () => void;
+      const second = new Promise<void>((resolve) => (release = resolve));
+      const answer = handleProjectsRequest;
+      handleProjectsRequest = async (url) => {
+        if (url.searchParams.get('cursor')) {
+          await second;
+        }
+        return answer(url);
+      };
+      const rows = () => screen.getAllByRole('listitem').map((row) => row.textContent);
+
+      renderView();
+      expect(await screen.findByText('Team plan')).toBeInTheDocument();
+      expect(rows()).toEqual([
+        expect.stringContaining('Project 1'),
+        expect.stringContaining('Team plan'),
+      ]);
+      release();
+      expect(await screen.findByText('Project 2')).toBeInTheDocument();
+      expect(rows()).toEqual([
+        expect.stringContaining('Project 1'),
+        expect.stringContaining('Project 2'),
+        expect.stringContaining('Team plan'),
+      ]);
+    });
+
+    it('say so when the server left some out, where shared projects are listed', async () => {
+      const note = 'com_ui_project_shared_cut:1';
+      handleProjectsRequest = async () => ({
+        projects: [makeProject(1)],
+        shared: [shared],
+        moreShared: true,
+        nextCursor: null,
+      });
+      renderView();
+      expect(await screen.findByText(note)).toBeInTheDocument();
+      fireEvent.click(tab('com_ui_project_shared_with_you'));
+      expect(screen.getByText(note)).toBeInTheDocument();
+      fireEvent.click(tab('com_ui_mine'));
+      expect(screen.queryByText(note)).not.toBeInTheDocument();
+    });
+
+    it('say who shares them in the side panel, as far as that is known', async () => {
+      handleProjectsRequest = async () => ({
+        projects: [],
+        shared: [shared, makeProject(8, { name: 'Nameless', owner: '' })],
+        nextCursor: null,
+      });
+      renderView(undefined, false);
+      expect(await screen.findByRole('link', { name: 'Team plan' })).toHaveAccessibleDescription(
+        'com_ui_project_shared_by',
+      );
+      expect(screen.getByRole('link', { name: 'Nameless' })).toHaveAccessibleDescription(
+        'com_ui_project_shared_with_you',
+      );
     });
 
     it('have a heading of their own in the side panel', async () => {

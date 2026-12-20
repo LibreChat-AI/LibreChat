@@ -8,6 +8,7 @@ import {
 } from 'librechat-data-provider';
 import type { IAclEntry, IChatProject, IConversation, IGroup, IUser } from '~/types';
 import type { AllMethods } from '~/methods';
+import { tenantStorage } from '~/config/tenantContext';
 import { createMethods } from '~/methods';
 import { createModels } from '~/models';
 
@@ -95,6 +96,7 @@ async function share(
     principalType: PrincipalType.USER,
     principalId: new mongoose.Types.ObjectId(member),
   },
+  fields: Partial<IAclEntry> = {},
 ): Promise<void> {
   const models: Partial<Record<PrincipalType, PrincipalModel>> = {
     [PrincipalType.USER]: PrincipalModel.USER,
@@ -107,6 +109,7 @@ async function share(
     resourceType: ResourceType.PROJECT,
     resourceId: new mongoose.Types.ObjectId(resourceId),
     permBits,
+    ...fields,
   });
 }
 
@@ -271,7 +274,7 @@ describe('filterFilingProjects', () => {
 
 describe('listSharedChatProjects', () => {
   const names = async (search?: string, who = viewer) =>
-    (await methods.listSharedChatProjects(who, { search })).map(({ name }) => name);
+    (await methods.listSharedChatProjects(who, { search })).projects.map(({ name }) => name);
 
   it('lists what others share, by name and whichever way it was shared', async () => {
     const group = await Group.create({ name: 'Team', source: 'local', memberIds: [member] });
@@ -306,9 +309,23 @@ describe('listSharedChatProjects', () => {
     const ids = await Promise.all(['C', 'A', 'B'].map((name) => project({ name })));
     await Promise.all(ids.map((id) => share(id, VIEW)));
     const some = await methods.listSharedChatProjects(viewer, { limit: 2 });
-    expect(some.map(({ name }) => name)).toEqual(['A', 'B']);
+    expect(some.projects.map(({ name }) => name)).toEqual(['A', 'B']);
+    expect(some.hasMore).toBe(true);
+    const all = await methods.listSharedChatProjects(viewer, { limit: 3 });
+    expect(all.projects).toHaveLength(3);
+    expect(all.hasMore).toBe(false);
     const found = await methods.listSharedChatProjects(viewer, { limit: 2, search: 'c' });
-    expect(found.map(({ name }) => name)).toEqual(['C']);
+    expect(found.projects.map(({ name }) => name)).toEqual(['C']);
+    expect(found.hasMore).toBe(false);
+  });
+
+  it('leaves out a project whose only grant has run out', async () => {
+    const [over, running] = await Promise.all(['Over', 'Running'].map((name) => project({ name })));
+    await share(over, VIEW, undefined, { expiredAt: new Date(Date.now() - 1000) });
+    await share(running, VIEW, undefined, { expiredAt: new Date(Date.now() + 60_000) });
+    expect(await names()).toEqual(['Running']);
+    expect(await methods.countChatProjectShares(over)).toBe(0);
+    expect(await methods.countChatProjectShares(running)).toBe(1);
   });
 
   it('stays inside the tenant', async () => {
@@ -326,7 +343,7 @@ describe('listSharedChatProjects', () => {
   it('gives neither the content nor the activity of the owner', async () => {
     const id = await project({ name: 'Plan', instructions: 'secret', conversationCount: 4 });
     await share(id, EDITOR);
-    const [listed] = await methods.listSharedChatProjects(viewer);
+    const [listed] = (await methods.listSharedChatProjects(viewer)).projects;
     expect(Object.keys(listed).sort()).toEqual(['_id', 'createdAt', 'description', 'name', 'user']);
   });
 
@@ -335,6 +352,53 @@ describe('listSharedChatProjects', () => {
       throw new Error('grants down');
     });
     await expect(methods.listSharedChatProjects(viewer)).rejects.toThrow('grants down');
+  });
+});
+
+describe('findLostProjects', () => {
+  const gone = new mongoose.Types.ObjectId().toString();
+  const lost = (ids: string[]) => methods.findLostProjects(member, ids);
+
+  it('names what is gone and what nobody shares with the user any more', async () => {
+    const [own, open, closed] = await Promise.all([
+      project({ user: member }),
+      project(),
+      project(),
+      project(),
+    ]);
+    await share(open, VIEW);
+    await share(closed, VIEW, undefined, { expiredAt: new Date(Date.now() - 1000) });
+    expect(await lost([own, open, closed, gone, 'no-id'])).toEqual([closed, gone, 'no-id']);
+    expect(await lost([])).toEqual([]);
+  });
+
+  it('never names a project of another tenant, nor anything for a request of another one', async () => {
+    const inTenant = await project({ tenantId: 'tenant-a' });
+    expect(await lost([inTenant])).toEqual([]);
+
+    const tenantless = await project();
+    expect(await lost([tenantless])).toEqual([tenantless]);
+    await User.updateOne({ _id: member }, { tenantId: 'tenant-b' });
+    for (const tenantId of ['tenant-a', 'tenant-b']) {
+      const found = await tenantStorage.run({ tenantId }, async () => lost([inTenant, tenantless]));
+      expect(found).toEqual([]);
+    }
+  });
+
+  it('names nothing for a user who is not there', async () => {
+    await User.deleteMany({});
+    expect(await lost([gone])).toEqual([]);
+  });
+
+  it('throws when the grants cannot be read', async () => {
+    const id = await project();
+    jest.spyOn(AclEntry, 'find').mockImplementation(() => {
+      throw new Error('grants down');
+    });
+    jest.spyOn(AclEntry, 'aggregate').mockImplementation(() => {
+      throw new Error('grants down');
+    });
+    await expect(lost([id])).rejects.toThrow('grants down');
   });
 });
 

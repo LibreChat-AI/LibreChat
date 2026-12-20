@@ -52,6 +52,7 @@ export default function GenericGrantAccessDialog({
   open,
   onOpenChange,
   triggerRef,
+  sharedWith,
 }: {
   resourceDbId?: string | null;
   resourceId?: string | null;
@@ -79,6 +80,9 @@ export default function GenericGrantAccessDialog({
   onOpenChange?: (open: boolean) => void;
   /** Where focus returns when a controlled dialog closes. */
   triggerRef?: React.RefObject<HTMLElement | null>;
+  /** How many it is shared with besides its owner, where the caller knows. The list of them is then
+   *  loaded when the dialog opens, and not for the button. */
+  sharedWith?: number;
 }) {
   const localize = useLocalize();
   const { user } = useAuthContext();
@@ -113,12 +117,20 @@ export default function GenericGrantAccessDialog({
     setIsPublic,
     publicRole,
     setPublicRole,
-  } = useResourcePermissionState(resourceType, resourceDbId, isModalOpen);
+  } = useResourcePermissionState(
+    resourceType,
+    resourceDbId,
+    isModalOpen,
+    sharedWith == null || isModalOpen,
+  );
+  /** Until the list is there, the count stands in for it. */
+  const knownShares = permissionsData == null ? sharedWith : undefined;
 
   /** An owner can take a project back from everybody even when their role may not share it now. */
   const hasRevocable =
     resourceType === ResourceType.PROJECT &&
     (currentIsPublic ||
+      (knownShares ?? 0) > 0 ||
       currentShares.some((share) => share.accessRoleId !== config?.defaultOwnerRoleId));
   /** Nothing to grant or to take back keeps the dialog closed: it would have nothing to do. */
   const canUseShareDialog = canSearch || canSharePublic || hasRevocable;
@@ -283,7 +295,8 @@ export default function GenericGrantAccessDialog({
   };
 
   // Validation and calculated values
-  const totalCurrentShares = currentShares.length + (currentIsPublic ? 1 : 0);
+  const totalCurrentShares =
+    knownShares != null ? knownShares + 1 : currentShares.length + (currentIsPublic ? 1 : 0);
 
   // Check if there's at least one owner (user, group, or public with owner role)
   const hasAtLeastOneOwner =
@@ -481,7 +494,7 @@ export default function GenericGrantAccessDialog({
                 )}
               </>
             ))}
-          {(canSharePublic || (hasRevocable && currentIsPublic)) && (
+          {!isLoadingPermissions && (canSharePublic || (hasRevocable && currentIsPublic)) && (
             <PublicSharingToggle
               isPublic={isPublic}
               publicRole={publicRole}
@@ -522,6 +535,7 @@ export default function GenericGrantAccessDialog({
             variant="submit"
             onClick={handleSave}
             disabled={
+              isLoadingPermissions ||
               updatePermissionsMutation.isLoading ||
               !submitButtonActive ||
               (hasChanges && !hasAtLeastOneOwner)

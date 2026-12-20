@@ -23,7 +23,12 @@ import {
   useGetStartupConfig,
   useProjectQuery,
 } from '~/data-provider';
-import { formatProjectAddedDate, formatProjectCount, getProjectErrorStatus } from './format';
+import {
+  formatProjectAddedDate,
+  formatProjectCount,
+  formatSharedBy,
+  getProjectErrorStatus,
+} from './format';
 import { runPlaygroundAction } from '~/components/Chat/Playground/state';
 import { WorkspaceActions } from '~/components/Workspace/presentation';
 import ProjectInstructionsDialog from './ProjectInstructionsDialog';
@@ -367,6 +372,8 @@ export default function ProjectWorkspace() {
             resourceDbId={project._id}
             resourceName={project.name}
             resourceType={ResourceType.PROJECT}
+            sharedWith={project.sharedWith}
+            onGrantAccess={() => queryClient.invalidateQueries([QueryKeys.project, project._id])}
             notice={
               <p className="text-text-secondary text-sm">
                 {localize('com_ui_project_share_notice')}
@@ -428,9 +435,10 @@ export default function ProjectWorkspace() {
           </h2>
           {project.owner != null && (
             <p dir="auto" className="text-text-secondary mt-0.5 text-xs">
-              {localize('com_ui_project_shared_by', { name: project.owner })}
-              {' · '}
-              {localize(canEdit ? 'com_ui_role_editor' : 'com_ui_role_viewer')}
+              {localize('com_ui_project_shared_role', {
+                shared: formatSharedBy(localize, project.owner),
+                role: localize(canEdit ? 'com_ui_role_editor' : 'com_ui_role_viewer'),
+              })}
             </p>
           )}
           {hasDescription &&

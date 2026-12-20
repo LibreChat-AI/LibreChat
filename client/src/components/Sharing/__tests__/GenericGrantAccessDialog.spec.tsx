@@ -48,7 +48,7 @@ const baseState = (overrides: Record<string, unknown> = {}) => ({
 jest.mock('~/hooks', () => ({
   useAuthContext: () => mockUseAuthContext(),
   useLocalize: () => mockLocalize,
-  useResourcePermissionState: () => mockUseResourcePermissionState(),
+  useResourcePermissionState: (...args: unknown[]) => mockUseResourcePermissionState(...args),
   useShareScopes: () => mockUseShareScopes(),
   useCopyToClipboard: () => jest.fn(),
 }));
@@ -315,6 +315,53 @@ describe('GenericGrantAccessDialog - permissions load failure', () => {
       expect(open([owner])).toBe(false);
       expect(open([owner, dustin], true, ResourceType.SKILL)).toBe(false);
     });
+
+    it('goes by the count it is given, and loads the members once it opens', () => {
+      const withCount = (sharedWith: number) => {
+        open([]);
+        mockUseResourcePermissionState
+          .mockReset()
+          .mockReturnValue(baseState({ permissionsData: undefined, isLoadingPermissions: true }));
+        return render(
+          <GenericGrantAccessDialog
+            compact
+            resourceDbId="p-1"
+            resourceType={ResourceType.PROJECT}
+            sharedWith={sharedWith}
+          />,
+        );
+      };
+      const loads = () => mockUseResourcePermissionState.mock.lastCall[3];
+
+      withCount(0).unmount();
+      expect(screen.queryByRole('button')).not.toBeInTheDocument();
+
+      withCount(2);
+      const trigger = screen.getByRole('button', { name: 'com_ui_share_var' });
+      expect(trigger).toHaveTextContent('3');
+      expect(loads()).toBe(false);
+      fireEvent.click(trigger);
+      expect(loads()).toBe(true);
+      expect(screen.getByRole('dialog')).toBeInTheDocument();
+    });
+  });
+
+  it('lets nobody change or save anything before the members are there', () => {
+    mockUseResourcePermissionState.mockReturnValue(
+      baseState({ isLoadingPermissions: true, isPublic: true }),
+    );
+    renderDialog();
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_share_var' }));
+    expect(screen.queryByTestId('public-toggle')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'com_ui_save' })).toBeDisabled();
+  });
+
+  it('lets a change to everyone’s access be saved once they are', () => {
+    mockUseResourcePermissionState.mockReturnValue(baseState({ isPublic: true }));
+    renderDialog();
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_share_var' }));
+    expect(screen.getByTestId('public-toggle')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'com_ui_save' })).toBeEnabled();
   });
 
   it('discards the draft through the shared close path', () => {
