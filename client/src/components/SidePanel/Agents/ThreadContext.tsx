@@ -18,13 +18,6 @@ const labels: Record<ChannelThreadContext, TranslationKeys> = {
   everyone: 'com_ui_channels_thread_context_everyone',
 };
 
-/**
- * What a new connection starts with. A `per_user` run has the asking person's access, so other
- * people's messages stay out of it unless the owner lets them in.
- */
-export const defaultThreadContext = (mode: AgentChannel['credentialMode']): ChannelThreadContext =>
-  mode === 'per_user' ? 'own' : 'everyone';
-
 /** Chooses whose messages of a Slack thread the agent reads besides the one that mentions it. */
 export function ThreadContextField({
   value,

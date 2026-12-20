@@ -396,7 +396,7 @@ for (const theme of ['light', 'dark'] as const) {
       if (url.pathname.endsWith('/workspace-connections')) {
         expect(request.postDataJSON()).toEqual({
           workspaceId: workspace.workspaceId,
-          threadContext: 'own',
+          threadContext: 'everyone',
         });
         channels = [
           {

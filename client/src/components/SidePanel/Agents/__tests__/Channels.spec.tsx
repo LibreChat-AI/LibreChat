@@ -248,12 +248,13 @@ test('Add opens without creating; Escape returns focus and resets mode', async (
   expect(screen.getByRole('radio', { name: 'com_ui_channel_link_per_user' })).toBeChecked();
 });
 const threadField = { name: /^com_ui_channels_thread_context / };
-test('keeps a chosen thread setting when the account mode changes', async () => {
+test('starts with everyone and keeps a chosen thread setting when the mode changes', async () => {
   const user = userEvent.setup();
   renderChannels();
   await openAdd(user);
   const field = screen.getByRole('combobox', threadField);
-  expect(field).toHaveTextContent('com_ui_channels_thread_context_own');
+  expect(field).toHaveTextContent('com_ui_channels_thread_context_everyone');
+  expect(field).toHaveAccessibleDescription('com_ui_channels_thread_context_everyone_help');
   await user.click(field);
   await user.click(screen.getByRole('option', { name: 'com_ui_channels_thread_context_off' }));
   await user.click(screen.getByRole('radio', { name: 'com_ui_channel_link_shared' }));
@@ -307,11 +308,7 @@ test.each(['per_user', 'shared'] as const)(
       await user.click(screen.getByRole('radio', { name: 'com_ui_channel_link_shared' }));
     await user.click(screen.getByRole('button', { name: 'com_ui_continue' }));
     await waitFor(() =>
-      expect(dataService.createAgentChannel).toHaveBeenCalledWith(
-        'agent-1',
-        mode,
-        mode === 'per_user' ? 'own' : 'everyone',
-      ),
+      expect(dataService.createAgentChannel).toHaveBeenCalledWith('agent-1', mode, 'everyone'),
     );
     const toggle = await screen.findByRole('button', {
       name: 'com_ui_channels_manifest_fallback',
@@ -1321,7 +1318,7 @@ describe('organization workspace connections', () => {
     expect(dataService.createWorkspaceAgentChannel).toHaveBeenCalledWith(
       'agent-1',
       'workspace-1',
-      'own',
+      'everyone',
     );
     expect(dataService.setAgentChannelWorkspaceRoute).toHaveBeenCalledWith('agent-1', 'channel-1', {
       channelRevision: 'revision-1',
@@ -1465,7 +1462,7 @@ describe('organization workspace connections', () => {
     expect(dataService.createWorkspaceAgentChannel).toHaveBeenCalledWith(
       'agent-1',
       'workspace-1',
-      'own',
+      'everyone',
     );
     expect(dataService.setAgentChannelWorkspaceRoute).not.toHaveBeenCalled();
   });
@@ -1951,7 +1948,7 @@ describe('organization workspace connections', () => {
       expect(dataService.createWorkspaceAgentChannel).toHaveBeenCalledWith(
         'agent-1',
         'workspace-19',
-        'own',
+        'everyone',
       ),
     );
     expect(dataService.createAgentChannel).not.toHaveBeenCalled();

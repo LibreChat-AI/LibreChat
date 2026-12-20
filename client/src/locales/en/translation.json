@@ -535,7 +535,7 @@
   "com_ui_channels_per_user_help": "Each person uses their own account and permissions.",
   "com_ui_channels_thread_context": "Slack thread messages the agent reads",
   "com_ui_channels_thread_context_everyone": "From everyone in the thread",
-  "com_ui_channels_thread_context_everyone_help": "When someone mentions the agent in a thread, it also reads what others wrote there. Their messages can influence what it does with that person's access.",
+  "com_ui_channels_thread_context_everyone_help": "Other people's messages in the thread are given to the agent too. With per-user accounts, it runs with the access of the person asking.",
   "com_ui_channels_thread_context_help": "When someone mentions the agent in a thread, messages from other people in that thread are left out.",
   "com_ui_channels_thread_context_off": "None, only the message itself",
   "com_ui_channels_thread_context_own": "Only from the person asking",

@@ -19,10 +19,10 @@ import {
 import type { AgentChannel, ChannelThreadContext } from 'librechat-data-provider';
 import type { SetupStep } from './ChannelSetup';
 import type { TranslationKeys } from '~/hooks';
-import { defaultThreadContext, ThreadContextField, ThreadContextSetting } from './ThreadContext';
 import { useWorkspace as usePagePresentation } from '~/components/Workspace/presentation';
 import { useDiscordApplicationsQuery } from '~/components/Channels/discord/queries';
 import { useSlackWorkspaces } from '~/components/Channels/useSlackWorkspaces';
+import { ThreadContextField, ThreadContextSetting } from './ThreadContext';
 import ChannelSetup, { ManifestView, SetupActions } from './ChannelSetup';
 import { useOpenEventConnections } from '~/components/Events/state';
 import ChannelStatus, { statusColors } from './ChannelStatus';
@@ -557,7 +557,7 @@ function OwnedChannels({
   const [dialog, setDialog] = useState<string | null>(null);
   const [newWorkspaceConnection, setNewWorkspaceConnection] = useState<string | null>(null);
   const [credentialMode, setCredentialMode] = useState<AgentChannel['credentialMode']>('per_user');
-  const [threadChoice, setThreadChoice] = useState<ChannelThreadContext | null>(null);
+  const [threadContext, setThreadContext] = useState<ChannelThreadContext>('everyone');
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [workspaceId, setWorkspaceId] = useState('');
   const workspaces = useSlackWorkspaces(
@@ -590,8 +590,6 @@ function OwnedChannels({
   );
   const workspaceReady = workspaces.isSuccess && !workspaces.isFetching;
   const useWorkspace = workspaceStatus?.configured === true;
-  const threadContext =
-    threadChoice ?? defaultThreadContext(useWorkspace ? 'per_user' : credentialMode);
   const botName = (workspace: (typeof availableWorkspaces)[number]) =>
     workspace.appName?.trim() ||
     localize('com_ui_channels_slack_app_fallback', { 0: workspace.appId });
@@ -796,7 +794,7 @@ function OwnedChannels({
           create.reset();
           setCredentialMode('per_user');
           setWorkspaceId('');
-          setThreadChoice(null);
+          setThreadContext('everyone');
           setDialog('add');
         }}
       />
@@ -943,7 +941,7 @@ function OwnedChannels({
                   {workspaces.isSuccess && (
                     <ThreadContextField
                       value={threadContext}
-                      onChange={setThreadChoice}
+                      onChange={setThreadContext}
                       disabled={create.isLoading}
                     />
                   )}
