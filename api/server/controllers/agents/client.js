@@ -4,7 +4,6 @@ require('events').EventEmitter.defaultMaxListeners = 100;
 const { logger, MAX_AGENT_EVENT_ACTOR_ENCODING_LENGTH } = require('@librechat/data-schemas');
 const { getBufferString, HumanMessage } = require('@librechat/agents/langchain/messages');
 const {
-  createRun,
   isEnabled,
   settleOutputTruncation,
   checkAccess,
@@ -4119,7 +4118,7 @@ class AgentClient extends BaseClient {
     await this.publishRunContextMeta?.();
     /** @type {Partial<GraphRunnableConfig>} */
     let config;
-    /** @type {ReturnType<createRun>} */
+    /** @type {import('@librechat/api').RunLoop['run']} */
     let run;
     /** @type {Promise<(TAttachment | null)[] | undefined>} */
     let memoryPromise;
@@ -5108,7 +5107,7 @@ class AgentClient extends BaseClient {
     await this.publishRunContextMeta?.();
     /** @type {Partial<GraphRunnableConfig>} */
     let config;
-    /** @type {ReturnType<createRun>} */
+    /** @type {import('@librechat/api').RunLoop['run']} */
     let run;
     const appConfig = this.options.req.config;
     const terminalRunError = createTerminalRunErrorObserver({
@@ -5501,7 +5500,7 @@ class AgentClient extends BaseClient {
       const activityHandlers =
         activityPhase?.handlers(offsetHandlers) ??
         (activityLabel ? createAssistantPhaseStampingHandlers(offsetHandlers) : offsetHandlers);
-      run = await createRun({
+      const loop = await createRunLoop({
         sdkModelHost: this.options.req?.app?.locals?.sdkModelHost,
         sdkFiles: this.options.sdkFiles,
         sdkResumeState: { content: seedContent, steps: runSteps },
@@ -5609,9 +5608,7 @@ class AgentClient extends BaseClient {
         sessionSendApproval,
       });
 
-      if (!run) {
-        throw new Error('Failed to create run for resume');
-      }
+      run = loop.run;
 
       hydrateResumeRunSteps(runSteps, this.stepMap, run.Graph, seedContent);
 
@@ -5646,11 +5643,13 @@ class AgentClient extends BaseClient {
       }
       await this.publishRunContextMeta?.();
       try {
-        await run.resume(
-          resumeValue,
-          config,
-          { callbacks: { [Callback.TOOL_ERROR]: logToolError } },
-          commandOptions,
+        await loop.execute((built) =>
+          built.resume(
+            resumeValue,
+            config,
+            { callbacks: { [Callback.TOOL_ERROR]: logToolError } },
+            commandOptions,
+          ),
         );
       } finally {
         reasoningLabel?.complete();
