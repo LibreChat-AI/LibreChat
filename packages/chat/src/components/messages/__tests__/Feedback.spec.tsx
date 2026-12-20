@@ -2,6 +2,7 @@
  * @jest-environment jsdom
  */
 import * as Ariakit from '@ariakit/react';
+import userEvent from '@testing-library/user-event';
 import { fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import type { TFeedback } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
@@ -76,7 +77,7 @@ describe('Feedback', () => {
     expect(await screen.findByRole('dialog', { name: 'Feedback' })).toBeVisible();
   });
 
-  it('returns focus to the rating it came from when a rating given here is cleared', async () => {
+  it('returns focus after dismissing the rated panel and after removing the rating', async () => {
     render(
       <InMenu>
         <Feedback handleFeedback={handleFeedback} />
@@ -86,10 +87,27 @@ describe('Feedback', () => {
     fireEvent.click(screen.getByRole('menuitem', { name: 'Love this' }));
     const panel = await screen.findByRole('menu', { name: 'Love this' });
     fireEvent.click(await within(panel).findByRole('menuitem', { name: 'Accurate and Reliable' }));
-    const rated = await screen.findByRole('menuitemcheckbox', { name: 'Love this' });
+    const rated = await screen.findByRole('menuitem', { name: /^Love this selected$/i });
     await waitFor(() => expect(rated).toHaveFocus());
 
-    fireEvent.click(rated);
+    /** Ariakit only restores focus to visible triggers. jsdom has no layout. */
+    jest
+      .spyOn(rated, 'getClientRects')
+      .mockReturnValue(Object.assign([new DOMRect(0, 0, 10, 10)], { item: () => null }));
+    const user = userEvent.setup();
+    await user.keyboard('{ArrowRight}');
+    const remove = await screen.findByRole('menuitem', { name: 'Remove rating' });
+    await waitFor(() =>
+      expect(screen.getByRole('menu', { name: 'Love this' }).contains(document.activeElement)).toBe(
+        true,
+      ),
+    );
+    await user.keyboard('{Escape}');
+    await waitFor(() => expect(remove).not.toBeInTheDocument());
+    await waitFor(() => expect(rated).toHaveFocus());
+
+    await user.click(rated);
+    await user.click(await screen.findByRole('menuitem', { name: 'Remove rating' }));
     expect(handleFeedback).toHaveBeenLastCalledWith({ feedback: undefined });
     await waitFor(() => expect(screen.getByRole('menuitem', { name: 'Love this' })).toHaveFocus());
   });

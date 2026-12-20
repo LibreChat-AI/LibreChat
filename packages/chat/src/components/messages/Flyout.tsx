@@ -69,6 +69,12 @@ export default function Flyout({
       <Ariakit.Menu
         portal
         unmountOnHide
+        hideOnEscape={() => {
+          /** Keep the selected rating available for another choice after dismissing its panel. */
+          if (!selected) return true;
+          store.hide();
+          return false;
+        }}
         gutter={(narrow ? 4 : 11) * scale}
         aria-label={label}
         style={{ zIndex }}

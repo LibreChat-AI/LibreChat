@@ -12,6 +12,7 @@ import {
   Search,
   Check,
   PenLine,
+  X,
 } from 'lucide-react';
 import {
   cn,
@@ -89,25 +90,27 @@ function FeedbackOptionButton({
   );
 }
 
-/** The last row of a rated panel: opens the dialog for a note on the rating. */
-function AddDetailsButton({ onClick }: { onClick: () => void }) {
+function RatingAction({ remove = false, onClick }: { remove?: boolean; onClick: () => void }) {
   const localize = useLocalize();
   const menu = Ariakit.useMenuContext();
-  const label = localize('com_ui_feedback_add_details');
+  const label = localize(remove ? 'com_ui_feedback_remove_rating' : 'com_ui_feedback_add_details');
+  const Icon = remove ? X : PenLine;
   return (
     <Ariakit.MenuItem
       hideOnClick={false}
       className={cn(
-        'text-text-primary focus:bg-surface-hover mt-1.5 h-auto w-full justify-start text-start',
+        'text-text-primary focus:bg-surface-hover h-auto w-full justify-start text-start',
+        !remove && 'mt-1.5',
         dropdownItemSpacing,
       )}
       render={<Button variant="ghost" aria-label={label} />}
-      onClick={() => {
+      onClick={(event) => {
+        event.preventDefault();
         menu?.hide();
         onClick();
       }}
     >
-      <PenLine size="1.1875rem" aria-hidden="true" />
+      <Icon size="1.1875rem" aria-hidden="true" />
       <span>{label}</span>
     </Ariakit.MenuItem>
   );
@@ -223,13 +226,7 @@ function Feedback({ handleFeedback, feedback: initialFeedback }: FeedbackProps) 
     requestAnimationFrame(() => triggerRef.current?.focus());
   }, [feedback, propagateMinimal]);
 
-  const handleDialogClear = useCallback(() => {
-    previousRating.current = feedback?.rating;
-    setFeedback(undefined);
-    handleFeedback({ feedback: undefined });
-    setOpenDialog(false);
-    requestAnimationFrame(() => triggerRef.current?.focus());
-  }, [feedback?.rating, handleFeedback]);
+  const clearRating = useCallback(() => handleButtonFeedback(undefined), [handleButtonFeedback]);
 
   /** A rated reply keeps one row, its rating's, whose panel changes the tag or adds a note. */
   const renderRatedRow = () => {
@@ -254,7 +251,8 @@ function Feedback({ handleFeedback, feedback: initialFeedback }: FeedbackProps) 
             }}
           />
         ))}
-        <AddDetailsButton onClick={() => setOpenDialog(true)} />
+        <RatingAction onClick={handleOtherOpen} />
+        <RatingAction remove onClick={clearRating} />
       </Flyout>
     );
   };
@@ -295,7 +293,7 @@ function Feedback({ handleFeedback, feedback: initialFeedback }: FeedbackProps) 
             maxLength={500}
           />
           <div className="flex items-center justify-between gap-2">
-            <Button variant="outline" onClick={handleDialogClear}>
+            <Button variant="outline" onClick={clearRating}>
               {localize('com_ui_feedback_remove_rating')}
             </Button>
             <Button variant="submit" onClick={handleDialogSave} disabled={!feedback?.text?.trim()}>
