@@ -1,6 +1,10 @@
 const mongoose = require('mongoose');
 const { createIntegrationAccounts } = require('@librechat/data-schemas');
-const { createProxyAwareFetch, createIntegrationServiceFromEnv } = require('@librechat/api');
+const {
+  createProxyAwareFetch,
+  createIntegrationEventTokens,
+  createIntegrationServiceFromEnv,
+} = require('@librechat/api');
 const db = require('~/models');
 
 // One integration service per process, shared by its routes and the features that read its
@@ -13,4 +17,8 @@ const service = createIntegrationServiceFromEnv({
   env: process.env,
 });
 
-module.exports = { service };
+const getAppConfig = (options) => require('~/server/services/Config/app').getAppConfig(options);
+/** The tokens GitHub event connections backed by an integration account ask GitHub with. */
+const events = createIntegrationEventTokens({ service, getAppConfig, env: process.env });
+
+module.exports = { service, events };

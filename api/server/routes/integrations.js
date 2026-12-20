@@ -14,4 +14,7 @@ module.exports = createIntegrationRouter({
   requireJwtAuth,
   markNavigation: markOAuthNavigation,
   callbackLimiter: loginLimiter,
+  // Lazy: the events services load the permission service, needed only on a disconnect.
+  onDisconnect: (userId, accountId) =>
+    require('~/server/services/Events/tokens').release(userId, accountId),
 });

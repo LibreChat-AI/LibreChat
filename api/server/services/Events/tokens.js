@@ -14,6 +14,8 @@ const {
   createTokenReconciler,
 } = require('@librechat/api');
 
+const { events: integrations } = require('~/server/services/Integrations');
+
 const getAppConfig = (options) => require('~/server/services/Config/app').getAppConfig(options);
 const connections = createConnections(mongoose);
 const tokens = createTokenStore({
@@ -21,6 +23,7 @@ const tokens = createTokenStore({
   subscriptions: createSubscriptions(mongoose),
   watches: createWatches(mongoose),
   forget: (connection) => require('./sharing').forget(connection),
+  integration: integrations.forConnection,
   env: process.env,
 });
 const providers = createProviders({ fetch: createProxyAwareFetch(), tokens });
@@ -40,6 +43,7 @@ const reconciler = createTokenReconciler({
 
 const handlers = createTokenHandlers({
   connections,
+  integrationToken: integrations.token,
   getAppConfig,
   env: process.env,
   providers,
@@ -63,6 +67,7 @@ module.exports = {
   create: handlers.create,
   remove: handlers.remove,
   withdraw: handlers.withdraw,
+  release: handlers.release,
   upkeep,
   reconciler,
 };
