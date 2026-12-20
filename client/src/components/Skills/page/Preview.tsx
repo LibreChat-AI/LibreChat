@@ -1,4 +1,6 @@
 import { Fragment, useMemo } from 'react';
+import { ScrollText } from 'lucide-react';
+import { EmptyState } from '@librechat/client';
 import SkillMarkdownRenderer from '~/components/Skills/display/SkillMarkdownRenderer';
 import { parseFrontmatter } from '~/components/Skills/utils';
 import { useLocalize } from '~/hooks';
@@ -21,9 +23,7 @@ export default function Preview({
   const localize = useLocalize();
   const parsed = useMemo(() => parseFrontmatter(content, skipKeys), [content, skipKeys]);
   if (content.trim() === '') {
-    return (
-      <p className="text-text-secondary text-sm">{localize('com_ui_skill_instructions_empty')}</p>
-    );
+    return <EmptyState icon={ScrollText} title={localize('com_ui_skill_instructions_empty')} />;
   }
   return (
     <>

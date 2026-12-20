@@ -6712,7 +6712,13 @@ export const configSchema = z.object({
       ),
     })
     .default(defaultTwoFactorLifetimes),
-  audit: z.object({ failClosed: z.boolean().optional() }).optional(),
+  audit: z
+    .object({
+      failClosed: z.boolean().optional(),
+      /** Records who approved, rejected, edited or answered a tool call. Off by default. */
+      toolDecisions: z.boolean().optional(),
+    })
+    .optional(),
   permissions: z
     .object({
       maxWriteAttempts: permissionWriteAttemptsSchema,

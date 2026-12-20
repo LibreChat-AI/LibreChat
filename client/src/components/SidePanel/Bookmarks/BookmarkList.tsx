@@ -1,7 +1,9 @@
+import { Bookmark } from 'lucide-react';
+import { EmptyState } from '@librechat/client';
 import type { TConversationTag } from 'librechat-data-provider';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import { TileGrid } from '~/components/Workspace/Tile';
-import BookmarkEmptyState from './BookmarkEmptyState';
+
 import { VirtualGrid } from '~/components/ui';
 import BookmarkTile from './BookmarkTile';
 import BookmarkCard from './BookmarkCard';
@@ -13,7 +15,6 @@ interface BookmarkListProps {
   rows: TConversationTag[];
   moveRow: (dragIndex: number, hoverIndex: number) => void;
   isFiltered?: boolean;
-  onClearFilter?: () => void;
 }
 
 export default function BookmarkList({
@@ -21,13 +22,28 @@ export default function BookmarkList({
   rows,
   moveRow,
   isFiltered = false,
-  onClearFilter,
 }: BookmarkListProps) {
   const localize = useLocalize();
   const workspace = useWorkspace();
 
   if (bookmarks.length === 0) {
-    return <BookmarkEmptyState isFiltered={isFiltered} onClearFilter={onClearFilter} />;
+    if (isFiltered) {
+      return (
+        <EmptyState
+          icon={Bookmark}
+          title={localize('com_ui_no_results_found')}
+          description={localize('com_ui_no_bookmarks_match')}
+        />
+      );
+    }
+
+    return (
+      <EmptyState
+        icon={Bookmark}
+        title={localize('com_ui_no_bookmarks_title')}
+        description={localize('com_ui_add_first_bookmark')}
+      />
+    );
   }
 
   if (workspace) {

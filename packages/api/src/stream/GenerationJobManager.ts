@@ -58,6 +58,7 @@ import type { RedisFinalizationRecovery } from './redisOutage';
 import type { AgentStartupTelemetry } from '~/agents/startup';
 import type { RecoveredSteerPayload } from './SteerRecovery';
 import type { SteerContentView } from './SteeringLifecycle';
+import type { DecisionAuditor } from '~/agents/hitl/audit';
 import type { GenerationJobStore } from '~/app/metrics';
 import type * as t from '~/types';
 import {
@@ -1277,6 +1278,7 @@ class GenerationJobManagerClass {
     conversationClaims?: ConversationClaims;
     retireCompaction?: (job: SerializableJobData) => Promise<void>;
     recordFixedDrain?: (job: SerializableJobData, paused?: true) => Promise<void | boolean>;
+    auditDecision?: DecisionAuditor;
   }): void {
     const attempts = streamRuntimeReconcileAttemptsSchema.parse(
       services.maxRuntimeReconcileAttempts,
@@ -1336,7 +1338,7 @@ class GenerationJobManagerClass {
     this.setCompactionRetirement(services.retireCompaction);
     this.recordFixedDrain = services.recordFixedDrain;
     this.bindStaleGenerationHandler();
-    this._approvals = this.createApprovalLifecycle(this.jobStore);
+    this._approvals = this.createApprovalLifecycle(this.jobStore, services.auditDecision);
     this._steering = new SteeringLifecycle(this.jobStore);
     this.eventTransport = services.eventTransport;
     this._isRedis = services.isRedis ?? false;
@@ -1459,8 +1461,12 @@ class GenerationJobManagerClass {
     setGenerationJobsInFlight(store, this.ownedJobs.size);
   }
 
-  private createApprovalLifecycle(store: IJobStoreV2): ApprovalLifecycle {
+  private createApprovalLifecycle(
+    store: IJobStoreV2,
+    auditDecision?: DecisionAuditor,
+  ): ApprovalLifecycle {
     return new ApprovalLifecycle(store, {
+      auditDecision,
       hasProviderDrain: (streamId, createdAt, provider) =>
         this.hasProviderDrainReceipt(streamId, createdAt, provider),
       revokePausedWrites: async (job, epoch) =>

@@ -1365,6 +1365,14 @@ export const AUDIT_ACTIONS = [
   'artifact_link.updated',
   'artifact_link.replaced',
   'artifact_link.withdrawn',
+  /**
+   * A person's decision on a tool call that waited for approval, when `audit.toolDecisions` is on;
+   * target `{ type: 'tool_call', id, name }`. No entry holds arguments, results or written text.
+   */
+  'tool_call.approved',
+  'tool_call.rejected',
+  'tool_call.edited',
+  'tool_call.responded',
   /** Reads of the audit log itself and retention purges. */
   'audit.read',
   'audit.exported',
@@ -1437,6 +1445,10 @@ export const AUDIT_ACTION_CATEGORY: Record<AuditAction, AuditCategory> = {
   'artifact_link.updated': 'acl',
   'artifact_link.replaced': 'acl',
   'artifact_link.withdrawn': 'acl',
+  'tool_call.approved': 'approval',
+  'tool_call.rejected': 'approval',
+  'tool_call.edited': 'approval',
+  'tool_call.responded': 'approval',
   'audit.read': 'audit',
   'audit.exported': 'audit',
   'audit.purged': 'audit',

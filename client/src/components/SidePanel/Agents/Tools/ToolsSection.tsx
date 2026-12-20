@@ -1,7 +1,7 @@
 import { useId, useState, useMemo, useCallback } from 'react';
-import { Plus } from 'lucide-react';
+import { Wrench, Plus } from 'lucide-react';
 import { useFormContext, useWatch } from 'react-hook-form';
-import { OGDialog, OGDialogTemplate, useToastContext } from '@librechat/client';
+import { EmptyState, OGDialog, OGDialogTemplate, useToastContext } from '@librechat/client';
 import {
   PermissionTypes,
   Permissions,
@@ -414,15 +414,7 @@ function SelectedSection({
         </button>
       </div>
       {items.length === 0 ? (
-        <button
-          type="button"
-          onClick={onAdd}
-          className="border-border-medium text-text-secondary hover:border-border-heavy hover:bg-surface-secondary hover:text-text-primary focus-visible:ring-ring-primary flex w-full flex-col items-center gap-1 rounded-xl border border-dashed px-2 py-4 transition-colors focus:outline-hidden focus-visible:ring-2"
-        >
-          <Plus className="h-4 w-4" aria-hidden="true" />
-          <span className="text-xs">{emptyLabel}</span>
-          <span className="text-text-secondary text-2xs">{emptyHint}</span>
-        </button>
+        <EmptyState icon={Wrench} title={emptyLabel} description={emptyHint} />
       ) : (
         <ul className="flex flex-col gap-1.5">
           {items.map((item) => (

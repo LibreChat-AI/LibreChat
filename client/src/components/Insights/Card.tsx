@@ -59,12 +59,3 @@ export default function Card({
     </section>
   );
 }
-
-/** What a card shows when the period holds nothing for it. */
-export function Quiet({ children }: { children: ReactNode }) {
-  return (
-    <p className="text-text-secondary flex min-h-28 flex-1 items-center justify-center text-center text-sm">
-      {children}
-    </p>
-  );
-}

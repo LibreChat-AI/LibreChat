@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Plus } from 'lucide-react';
 import { MAX_PASSKEYS_PER_USER } from 'librechat-data-provider';
 import {
+  EmptyState,
   Button,
   Label,
   OGDialog,
@@ -231,12 +232,7 @@ function Passkeys() {
             </div>
           )}
           {!isLoading && !isError && passkeys.length === 0 && (
-            <div className="border-border-light flex flex-col items-center gap-2 rounded-xl border border-dashed p-8 text-center">
-              <span className="text-text-tertiary">
-                <PasskeyIcon className="h-6 w-6" />
-              </span>
-              <p className="text-text-secondary text-sm">{localize('com_ui_passkey_empty')}</p>
-            </div>
+            <EmptyState icon={PasskeyIcon} title={localize('com_ui_passkey_empty')} />
           )}
           {!isLoading && passkeys.length > 0 && (
             <ul className="space-y-1.5">

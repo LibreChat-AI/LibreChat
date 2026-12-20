@@ -163,7 +163,6 @@ export default function Chats() {
           isError={listing.isError}
           suspended={suspended}
           query={query}
-          onClearSearch={() => setSearch('')}
           scrollKey={scrollKey}
           onLoadMore={loadMore}
           onRetry={retry}

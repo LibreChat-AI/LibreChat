@@ -3,18 +3,8 @@ import { useAtom } from 'jotai';
 import { useTranslation } from 'react-i18next';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
+import { Clock, History, Pencil, Plug, ShieldCheck, Webhook, Workflow, X } from 'lucide-react';
 import { Alert, Button, EmptyState, FilterInput, Skeleton, TooltipAnchor } from '@librechat/client';
-import {
-  Clock,
-  History,
-  Pencil,
-  Plug,
-  Plus,
-  ShieldCheck,
-  Webhook,
-  Workflow,
-  X,
-} from 'lucide-react';
 import type { ConnectionProvider, Subscription } from 'librechat-data-provider';
 import type { LucideIcon } from 'lucide-react';
 import type { AutomationsPanelTarget } from './state';
@@ -28,11 +18,11 @@ import {
   useEventSetupAccess,
 } from '~/data-provider/Events';
 import { useAuthContext, useClockFormat, useHasAccess, useLocalize, useWeekStart } from '~/hooks';
-import { NoMatches, PanelContent, PanelFooter, PanelHeader } from '~/components/ui';
 import { automationsAgentFilterAtom, automationsTargetAtom } from './state';
 import { schedulesEnabled } from '~/components/SidePanel/Schedules/enabled';
 import { eventItem, filterItems, groupItems, scheduleItem } from './items';
 import { ACTIVITY_PATH, activityHref } from '~/components/Workspace/paths';
+import { PanelContent, PanelFooter, PanelHeader } from '~/components/ui';
 import EventGrant from '~/components/SidePanel/Agents/Events/EventGrant';
 import { useGetStartupConfig, useSchedulesQuery } from '~/data-provider';
 import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
@@ -425,12 +415,6 @@ function AvailableAutomations({
     },
   ].filter((section) => section.list.length > 0);
 
-  const hasFilters = trimmedQuery !== '' || (agentFilter != null && agentFilter !== '');
-  const clearFilters = () => {
-    setSearch('');
-    clearAgentFilter();
-  };
-
   const headerAction = (
     <div className="flex items-center gap-2">
       {workspace && (
@@ -474,26 +458,13 @@ function AvailableAutomations({
     </div>
   );
 
-  const emptyAction =
-    canCreateSchedules && !atScheduleLimit ? (
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        onClick={() => handlePickCreate('schedule')}
-      >
-        <Plus className="size-4" aria-hidden="true" />
-        {localize('com_ui_automations_new')}
-      </Button>
-    ) : undefined;
-
   const renderList = () => {
     if (shown.length === 0) {
       return (
-        <NoMatches
+        <EmptyState
           icon={Workflow}
-          message={localize('com_ui_automations_none_match')}
-          onClear={hasFilters ? clearFilters : undefined}
+          title={localize('com_ui_no_results_found')}
+          description={localize('com_ui_automations_none_match')}
         />
       );
     }
@@ -611,7 +582,6 @@ function AvailableAutomations({
           icon={Workflow}
           title={localize('com_ui_automations_empty_title')}
           description={localize('com_ui_automations_empty_description')}
-          action={emptyAction}
         />
       );
     }

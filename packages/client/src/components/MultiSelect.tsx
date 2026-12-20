@@ -11,6 +11,7 @@ import {
   SelectProvider,
   useSelectStore,
 } from '@ariakit/react';
+import EmptyState from './EmptyState';
 import './AnimatePopover.css';
 import { JSX } from 'react/jsx-runtime';
 import useHeldEscape from '~/hooks/useHeldEscape';
@@ -258,8 +259,8 @@ export default function MultiSelect<T extends string>({
             })}
           </SelectList>
           {visibleItems.length === 0 && searchEmptyText && (
-            <div role="status" className="text-text-secondary px-4 py-3 text-sm">
-              {searchEmptyText}
+            <div role="status">
+              <EmptyState icon={Search} title={searchEmptyText} />
             </div>
           )}
         </SelectPopover>

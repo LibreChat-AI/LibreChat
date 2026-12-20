@@ -4,6 +4,7 @@ import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import { BookmarkFilledIcon, BookmarkIcon } from '@radix-ui/react-icons';
 import { alternateName, PermissionTypes, Permissions } from 'librechat-data-provider';
 import {
+  EmptyState,
   TooltipAnchor,
   useMenuEscape,
   buttonVariants,
@@ -11,6 +12,8 @@ import {
   usePopoverZIndex,
 } from '@librechat/client';
 import {
+  SearchX,
+  Bookmark,
   Archive,
   ArrowDownAZ,
   ArrowUpDown,
@@ -207,6 +210,7 @@ const PropertyRow = ({
         portal={true}
         gutter={4}
         shift={-8}
+        overlap={true}
         unmountOnHide={true}
         initialFocus={initialFocus}
         onFocus={handleFocus}
@@ -260,7 +264,7 @@ const BookmarkChoices = memo(() => {
         disabled={true}
         className={cn(itemClassName, 'text-text-secondary cursor-default')}
       >
-        <span className="truncate text-xs">{localize('com_ui_no_bookmarks_title')}</span>
+        <EmptyState icon={Bookmark} title={localize('com_ui_no_bookmarks_title')} />
       </Ariakit.MenuItem>
     );
   }
@@ -812,7 +816,7 @@ const FilterFacets = ({
               disabled={true}
               className={cn(itemClassName, 'text-text-secondary cursor-default')}
             >
-              <span className="truncate text-xs">{localize('com_ui_no_results_found')}</span>
+              <EmptyState icon={SearchX} title={localize('com_ui_no_results_found')} />
             </Ariakit.MenuItem>
           )}
         </>
@@ -1032,9 +1036,6 @@ const ChatFilterMenu = ({
             onClick={resetAll}
             data-testid="chat-filter-reset-all"
             className={cn(
-              /** The size and radius of the chip the empty state offers, so the two
-               *  ways out of a filter are the same control in two places. It stays a
-               *  MenuItem: a button here would leave the menu's arrow keys behind. */
               buttonVariants({ variant: 'ghost', size: 'xs' }),
               'text-text-secondary cursor-pointer font-medium outline-hidden',
               'aria-disabled:hover:text-text-secondary aria-disabled:opacity-50',

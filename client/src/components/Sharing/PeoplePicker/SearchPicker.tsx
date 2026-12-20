@@ -2,7 +2,14 @@ import * as React from 'react';
 import { Search } from 'lucide-react';
 import debounce from 'lodash/debounce';
 import * as Ariakit from '@ariakit/react';
-import { Input, Spinner, Skeleton, useHeldEscape, useNestedPopoverStyle } from '@librechat/client';
+import {
+  EmptyState,
+  Input,
+  Spinner,
+  Skeleton,
+  useHeldEscape,
+  useNestedPopoverStyle,
+} from '@librechat/client';
 import { useLocalize } from '~/hooks';
 import { cn } from '~/utils';
 
@@ -203,20 +210,11 @@ export function SearchPicker<TOption extends { key: string; value: string }>({
 
           if (localQuery.trim().length >= minQueryLengthForNoResults) {
             return (
-              <div
-                className={cn(
-                  'flex items-center justify-center px-4 py-8 text-center',
-                  'text-text-secondary text-sm',
-                )}
-              >
-                <div className="flex flex-col items-center gap-2">
-                  <Search className="text-text-tertiary h-8 w-8 opacity-50" />
-                  <div className="font-medium">{localize('com_ui_no_results_found')}</div>
-                  <div className="text-text-tertiary text-xs">
-                    {localize('com_ui_try_adjusting_search')}
-                  </div>
-                </div>
-              </div>
+              <EmptyState
+                icon={Search}
+                title={localize('com_ui_no_results_found')}
+                description={localize('com_ui_try_adjusting_search')}
+              />
             );
           }
 

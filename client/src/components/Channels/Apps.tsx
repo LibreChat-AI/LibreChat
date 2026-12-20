@@ -1,8 +1,9 @@
 import { useId, useRef, useState } from 'react';
-import { ExternalLink, Plus } from 'lucide-react';
+import { MessageSquare, ExternalLink, Plus } from 'lucide-react';
 import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
 import { useInfiniteQuery, useMutation, useQueryClient } from '@tanstack/react-query';
 import {
+  EmptyState,
   Alert,
   AlertDialog,
   AlertDialogCancel,
@@ -536,10 +537,10 @@ export default function Apps({
         />
       </OGDialog>
       {!apps.isInitialLoading && !appIds.length && (
-        <p className="text-text-secondary text-sm">{localize('com_ui_slack_apps_empty')}</p>
+        <EmptyState icon={MessageSquare} title={localize('com_ui_slack_apps_empty')} />
       )}
       {query && appIds.length > 0 && !appIds.some(matches) && (
-        <p className="text-text-secondary text-sm">{localize('com_ui_slack_search_empty')}</p>
+        <EmptyState icon={MessageSquare} title={localize('com_ui_slack_search_empty')} />
       )}
       <ul
         aria-label={localize('com_ui_slack_apps_title')}
