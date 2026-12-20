@@ -5255,9 +5255,15 @@ export class RedisJobStore implements IJobStoreV2 {
    * @param streamId - The stream identifier
    * @returns Run steps array
    */
-  async getRunSteps(streamId: string, expectedCreatedAt?: number): Promise<Agents.RunStep[]> {
+  async getRunSteps(
+    streamId: string,
+    expectedCreatedAt?: number,
+    options?: { durableOnly?: boolean },
+  ): Promise<Agents.RunStep[]> {
     // 1. Try local graph cache first (fast path for same-instance reconnect)
-    const graphEntry = this.getLocalEntry(this.localGraphCache, streamId, expectedCreatedAt);
+    const graphEntry = options?.durableOnly
+      ? undefined
+      : this.getLocalEntry(this.localGraphCache, streamId, expectedCreatedAt);
     if (graphEntry) {
       const graph = graphEntry.value.deref();
       if (graph) {

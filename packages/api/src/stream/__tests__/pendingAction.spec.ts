@@ -1676,7 +1676,7 @@ describe('ApprovalLifecycle ownership callbacks', () => {
     expect(await lifecycle.pause(streamId, action)).toBe(true);
     expect(await lifecycle.pause(streamId, action)).toBe(false);
     expect(callbacks.onPaused).toHaveBeenCalledTimes(1);
-    expect(callbacks.onPaused).toHaveBeenCalledWith(streamId, job.createdAt);
+    expect(callbacks.onPaused).toHaveBeenCalledWith(streamId, job.createdAt, action.actionId);
 
     expect(await lifecycle.resolve(streamId, action.actionId)).toBe(true);
     expect(await lifecycle.resolve(streamId, action.actionId)).toBe(false);
