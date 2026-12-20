@@ -289,7 +289,13 @@ export default function Panel({
                   resourceName={known.title}
                   resourceType={ResourceType.ARTIFACT}
                   onGrantAccess={refresh}
-                  extra={<Sharing artifactId={artifactId} shown={shown ?? known.currentVersion} />}
+                  extra={
+                    <Sharing
+                      artifactId={artifactId}
+                      kind={known.kind}
+                      shown={shown ?? known.currentVersion}
+                    />
+                  }
                 />
               )}
               {!onClose && <Options artifact={known} shown={shown} />}

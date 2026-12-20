@@ -43,7 +43,13 @@ export default function Dialogs({
       resourceType={ResourceType.ARTIFACT}
       onOpenChange={(open) => !open && onClose()}
       onGrantAccess={refresh}
-      extra={<Sharing artifactId={artifact.artifactId} shown={shown ?? artifact.currentVersion} />}
+      extra={
+        <Sharing
+          artifactId={artifact.artifactId}
+          kind={artifact.kind}
+          shown={shown ?? artifact.currentVersion}
+        />
+      }
     />
   );
 }

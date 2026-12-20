@@ -1,4 +1,4 @@
-import { useId, useMemo, useRef, useState } from 'react';
+import { useEffect, useId, useMemo, useRef, useState } from 'react';
 import type { KeyboardEvent } from 'react';
 import useLocalize from '~/hooks/useLocalize';
 
@@ -12,6 +12,26 @@ function insert(field: HTMLTextAreaElement, text: string): string {
   return field.value;
 }
 
+/** Where to put the cursor, counted from 1. Another object asks for it again. */
+export interface Cursor {
+  line: number;
+  column?: number;
+}
+
+/** The place of the cursor in the text. A line or column that the text has not ends where it does. */
+function offsetOf(text: string, { line, column = 1 }: Cursor): number {
+  let start = 0;
+  for (let at = 1; at < line; at++) {
+    const end = text.indexOf('\n', start);
+    if (end === -1) {
+      return text.length;
+    }
+    start = end + 1;
+  }
+  const end = text.indexOf('\n', start);
+  return Math.min(start + column - 1, end === -1 ? text.length : end);
+}
+
 /**
  * A plain text field with a fixed-width font, line numbers and tabs. Nothing is loaded for it, so
  * it works on phones and with screen readers. Tab types a tab; after Escape it moves on, as the
@@ -20,23 +40,65 @@ function insert(field: HTMLTextAreaElement, text: string): string {
 export default function Field({
   path,
   text,
+  marked,
+  cursor,
   onChange,
 }: {
   path: string;
   text: string;
+  /** Lines that have an error, in ascending order. The errors themselves are named elsewhere. */
+  marked?: number[];
+  cursor?: Cursor;
   onChange: (text: string) => void;
 }) {
   const localize = useLocalize();
   const hintId = useId();
   const field = useRef<HTMLTextAreaElement>(null);
   const [isLeaving, setLeaving] = useState(false);
-  const [count, numbers] = useMemo((): [number, string] => {
+  const count = useMemo(() => {
     let found = 1;
     for (let at = text.indexOf('\n'); at !== -1; at = text.indexOf('\n', at + 1)) {
       found++;
     }
-    return [found, Array.from({ length: found }, (_, index) => index + 1).join('\n')];
+    return found;
   }, [text]);
+  /** One text for all lines between two marked ones, since a file can have thousands. */
+  const lines = marked?.join(',') ?? '';
+  const numbers = useMemo(() => {
+    const until = (from: number, to: number) =>
+      Array.from({ length: to - from }, (_, index) => `${from + index}\n`).join('');
+    let from = 1;
+    const parts = (lines ? lines.split(',').map(Number) : []).flatMap((line) => {
+      const before = until(from, line);
+      from = line + 1;
+      return [
+        before,
+        <mark
+          key={line}
+          data-line={line}
+          className="text-text-destructive bg-transparent font-bold"
+        >
+          {`${line}\n`}
+        </mark>,
+      ];
+    });
+    return [...parts, until(from, count + 1)];
+  }, [count, lines]);
+
+  const latest = useRef(text);
+  latest.current = text;
+  const gutter = useRef<HTMLPreElement>(null);
+  useEffect(() => {
+    if (!cursor || !field.current) {
+      return;
+    }
+    const at = offsetOf(latest.current, cursor);
+    field.current.focus({ preventScroll: true });
+    field.current.setSelectionRange(at, at);
+    gutter.current
+      ?.querySelector(`[data-line="${cursor.line}"]`)
+      ?.scrollIntoView({ block: 'center' });
+  }, [cursor]);
 
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.key === 'Escape' && !isLeaving) {
@@ -68,6 +130,7 @@ export default function Field({
       className="bg-surface-code-body focus-within:ring-focus-control flex min-h-0 flex-1 overflow-auto font-mono text-xs focus-within:ring-2 focus-within:ring-inset"
     >
       <pre
+        ref={gutter}
         aria-hidden="true"
         className="text-text-secondary sticky left-0 shrink-0 bg-inherit py-4 ps-3 pe-2 text-end leading-5 select-none"
       >
