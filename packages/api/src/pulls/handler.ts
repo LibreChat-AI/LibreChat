@@ -276,15 +276,29 @@ const agentsPullRequests = (config: AppConfig): PullRequestSettings | undefined 
  * administrators; letting one choose any of them would let it send a token to a server of its
  * choosing.
  */
-export async function readPullRequestSettings(
+export async function readPullRequestConfig(
   getAppConfig: (options: GetAppConfigOptions) => Promise<AppConfig>,
   user: AppConfigUserLike | null | undefined,
-): Promise<PullRequestSettings | undefined> {
+): Promise<{ base: AppConfig; settings: PullRequestSettings | undefined }> {
   const options = { ...getAppConfigOptionsFromUser(user), skipRuntimeAugmentation: true };
   const [resolved, base] = await Promise.all([
     getAppConfig({ ...options, failClosed: true }),
     getAppConfig({ ...options, baseOnly: true }),
   ]);
+  return { base, settings: resolvePullRequestSettings(resolved, base) };
+}
+
+export async function readPullRequestSettings(
+  getAppConfig: (options: GetAppConfigOptions) => Promise<AppConfig>,
+  user: AppConfigUserLike | null | undefined,
+): Promise<PullRequestSettings | undefined> {
+  return (await readPullRequestConfig(getAppConfig, user)).settings;
+}
+
+function resolvePullRequestSettings(
+  resolved: AppConfig,
+  base: AppConfig,
+): PullRequestSettings | undefined {
   const settings = agentsPullRequests(resolved);
   if (settings == null && base.integrations?.github == null) return undefined;
   const { host: _host, provider: _provider, oauth: _oauth, ...rest } = settings ?? {};
