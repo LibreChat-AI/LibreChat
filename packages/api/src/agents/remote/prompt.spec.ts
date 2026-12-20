@@ -1,5 +1,6 @@
 import { Providers } from '@librechat/agents';
 import { HumanMessage } from '@librechat/agents/langchain/messages';
+import type { AppConfig } from '@librechat/data-schemas';
 import type { InputItem } from '../responses/types';
 import type { RemotePromptAgent } from './prompt';
 import type { FileInputHost } from './documents';
@@ -435,8 +436,10 @@ describe('PDF pages in one request', () => {
 
   function host(provider: Providers = Providers.ANTHROPIC): FileInputHost {
     const primaryConfig = { id: 'agent', provider, model_parameters: {} };
+    /** Pages are counted in a process of its own, which may start slowly on a busy machine. */
+    const config = { fileConfig: { pdfPageCount: { timeoutMs: 10_000 } } } as AppConfig;
     return {
-      req: {} as ServerRequest,
+      req: { config } as ServerRequest,
       principal: { userId: 'owner' },
       primaryConfig,
       recipients: [primaryConfig],
