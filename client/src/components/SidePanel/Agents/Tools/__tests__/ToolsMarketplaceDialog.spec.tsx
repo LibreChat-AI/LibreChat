@@ -283,7 +283,7 @@ describe('ToolsMarketplaceDialog', () => {
       });
 
       render(<ToolsMarketplaceDialog open onOpenChange={jest.fn()} agentId="a1" />);
-      fireEvent.click(screen.getByRole('button', { name: new RegExp(`^${name}\\b(?!_)`) }));
+      fireEvent.click(screen.getByRole('button', { name: `com_ui_add_item ${name}` }));
 
       expect(form).toEqual(expected);
       mockSetValue.mockReset();
