@@ -1776,7 +1776,9 @@ describe('Share Methods', () => {
           );
         const view = async (shareId: string, showArtifacts?: boolean) =>
           JSON.stringify(
-            await shareMethods.getSharedMessages(shareId, undefined, { showArtifacts }),
+            await shareMethods.getSharedMessages(shareId, undefined, {
+              ...(showArtifacts !== undefined && { showArtifacts: async () => showArtifacts }),
+            }),
           );
 
         test('can be opened, and name nothing else of the result', async () => {
@@ -1786,7 +1788,7 @@ describe('Share Methods', () => {
           expect(choose).toHaveBeenCalledWith([{ artifactId: 'artifact_other', version: 2 }, ref]);
 
           const shared = await shareMethods.getSharedMessages(shareId, undefined, {
-            showArtifacts: true,
+            showArtifacts: async () => true,
           });
           const parts = shared?.messages[0]?.content as ReturnType<typeof call>[];
           const [created, read, listed, inspected] = parts.map(({ tool_call }) => tool_call);

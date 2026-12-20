@@ -68,8 +68,14 @@ export interface ChatArtifacts {
     conversationId: string,
     targetMessageId?: string,
   ) => Promise<TChatArtifacts>;
-  /** Whether a reader of shared chats can open artifacts in them at all. Costs no lookup. */
-  mayShow: (config: AppConfig | undefined, isSignedIn: boolean) => boolean;
+  /**
+   * Whether a reader can open artifacts of this person's shared chats at all. The settings of the
+   * sharer decide, as in `open`: artifacts can be on for their role only. Runs in their tenant.
+   */
+  mayShow: (
+    sharer: { id?: string; tenantId?: string },
+    reader: { isSignedIn: boolean },
+  ) => Promise<boolean>;
   open: OpenChatArtifact;
 }
 
@@ -136,6 +142,19 @@ export function createChatArtifacts({
       return shown.filter(({ artifactId }) => allowed.has(artifactId));
     };
 
+  const isOpenTo = (config: AppConfig | undefined, isSignedIn: boolean): boolean =>
+    isOn(config) && (isSignedIn || arePublicLinksOn(config, env));
+
+  async function mayShow(
+    { id, tenantId }: { id?: string; tenantId?: string },
+    { isSignedIn }: { isSignedIn: boolean },
+  ): Promise<boolean> {
+    const sharer = id === undefined ? null : await findPublisher(id, tenantId);
+    return (
+      sharer !== null && isOpenTo(await resolveStrictAppConfig(getAppConfig, sharer), isSignedIn)
+    );
+  }
+
   const count = (refs: ArtifactVersionRef[]): number =>
     new Set(refs.map(({ artifactId }) => artifactId)).size;
 
@@ -174,8 +193,7 @@ export function createChatArtifacts({
       mayShare(sharer, reader.isPublic),
       findShareable(sharer, artifactId),
     ]);
-    const isAllowed = isOn(config) && (reader.isSignedIn || arePublicLinksOn(config, env));
-    if (!isAllowed || !roleAllows || !artifact) {
+    if (!isOpenTo(config, reader.isSignedIn) || !roleAllows || !artifact) {
       return null;
     }
     const exists = await db.getArtifactVersion(artifact, version);
@@ -185,7 +203,7 @@ export function createChatArtifacts({
   return {
     offer,
     choose,
-    mayShow: (config, isSignedIn) => isOn(config) && (isSignedIn || arePublicLinksOn(config, env)),
+    mayShow,
 
     async open({ shareId, artifactId, version, reader }) {
       if (!isSharedLinksEnabled(env)) {

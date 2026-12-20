@@ -226,7 +226,11 @@ if (allowSharedLinks) {
           // file inclusion; only a global env kill switch can force it off here.
           snapshotFiles: !isFileSnapshotKillSwitchActive(),
           preflight: contentPreflight,
-          showArtifacts: chatArtifacts.mayShow(req.config, req.user != null),
+          showArtifacts: () =>
+            chatArtifacts.mayShow(
+              { id: req.shareOwnerId, tenantId: req.shareTenantId },
+              { isSignedIn: req.user != null },
+            ),
         });
         const langfuseSessionPromise = getSharedLangfuseSessionUrl({
           viewer: req.user,

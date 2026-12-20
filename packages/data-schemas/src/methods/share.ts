@@ -212,10 +212,10 @@ export interface GetSharedMessagesOptions {
    */
   readonly preflight?: SharedMessagesPreflight;
   /**
-   * Lets the reader open the artifacts that were shared with the link. Left out, every artifact is
-   * locked, as in a copy that is continued from the link.
+   * Whether the reader can open the artifacts that were shared with the link. Only asked when there
+   * are any. Left out, every artifact is locked, as in a copy that is continued from the link.
    */
-  readonly showArtifacts?: boolean;
+  readonly showArtifacts?: () => Promise<boolean>;
 }
 
 /** Of the versions that a chat shows, the ones that its owner may share with it. */
@@ -1505,6 +1505,7 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
             ),
           )
         : new Map<string, t.SharedFileSnapshot['llmDeliveryPath']>();
+      const isShowing = share.artifacts?.length ? await options?.showArtifacts?.() : false;
       /** The share view has no conversation in scope, so whether this link may reveal a
        *  model travels in the payload — read off the very messages being returned. */
       const { messages, hasConfiguredSender } = anonymizeMessages(
@@ -1517,9 +1518,7 @@ export function createShareMethods(mongoose: typeof import('mongoose')): {
         includeFiles,
         anonymizeMessageId,
         anonymizeAssistantId,
-        options?.showArtifacts && share.artifacts
-          ? new Set(share.artifacts.map(artifactKey))
-          : undefined,
+        isShowing && share.artifacts ? new Set(share.artifacts.map(artifactKey)) : undefined,
       );
       const result: t.SharedMessagesResult = {
         shareId: resolvedShareId,

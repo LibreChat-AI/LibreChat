@@ -281,23 +281,24 @@ function SharedView() {
         value={{ isSharedConvo: true, shareId, hasConfiguredSender: data?.hasConfiguredSender }}
       >
         <AppChatSurface>
-          <div className="bg-presentation relative flex h-screen w-full overflow-hidden">
-            <main className="bg-presentation relative flex w-full grow overflow-hidden">
-              <ArtifactReader
-                key={shareId}
-                shareId={shareId ?? ''}
-                app={config?.appTitle || DEFAULT_APP_TITLE}
-              >
+          {/* Around the dialog as well, since what a subagent made can be opened from there. */}
+          <ArtifactReader
+            key={shareId}
+            shareId={shareId ?? ''}
+            app={config?.appTitle || DEFAULT_APP_TITLE}
+          >
+            <div className="bg-presentation relative flex h-screen w-full overflow-hidden">
+              <main className="bg-presentation relative flex w-full grow overflow-hidden">
                 {artifactsContainer}
-              </ArtifactReader>
-            </main>
-          </div>
-          <SharedSubagentActivityDialog
-            shareId={shareId}
-            messages={data?.messages}
-            selected={subagentSelection}
-            setSelected={setSubagentSelection}
-          />
+              </main>
+            </div>
+            <SharedSubagentActivityDialog
+              shareId={shareId}
+              messages={data?.messages}
+              selected={subagentSelection}
+              setSelected={setSubagentSelection}
+            />
+          </ArtifactReader>
         </AppChatSurface>
       </ShareContext.Provider>
     </CodeHighlightThrottleContext.Provider>

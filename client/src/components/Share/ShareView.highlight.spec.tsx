@@ -4,6 +4,7 @@ import { MemoryRouter } from 'react-router-dom';
 import { act, render, screen } from '@testing-library/react';
 import type { TSharedLinkStartupConfig } from 'librechat-data-provider';
 import { CodeHighlightThrottleContext } from '~/components/Chat/Messages/Content/Parts/useLazyHighlight';
+import { ReaderPanelContext } from '~/components/Exhibit/state';
 import ShareView from './ShareView';
 
 let mockConfig: TSharedLinkStartupConfig | undefined;
@@ -48,13 +49,24 @@ jest.mock('librechat-data-provider/react-query', () => ({
 function MockCadence({ name }: { name: string }) {
   return <output data-testid={name}>{useContext(CodeHighlightThrottleContext)}</output>;
 }
+/** Whether a row of an artifact drawn here has a window to open it in. */
+function MockPanel() {
+  return (
+    <output data-testid="subagent-panel">{String(useContext(ReaderPanelContext) !== null)}</output>
+  );
+}
 jest.mock('./MessagesView', () => ({
   __esModule: true,
   default: () => <MockCadence name="message-cadence" />,
 }));
 jest.mock('@librechat/chat/components', () => ({
   ...jest.requireActual('@librechat/chat/components'),
-  SharedSubagentActivityDialog: () => <MockCadence name="subagent-cadence" />,
+  SharedSubagentActivityDialog: () => (
+    <>
+      <MockCadence name="subagent-cadence" />
+      <MockPanel />
+    </>
+  ),
 }));
 jest.mock('./ShareArtifacts', () => ({
   ShareArtifactsContainer: ({ mainContent }: { mainContent: React.ReactNode }) => mainContent,
@@ -72,6 +84,11 @@ const frame = () => (
     </MemoryRouter>
   </RecoilRoot>
 );
+
+it('lets an artifact be opened from what a subagent did', () => {
+  render(frame());
+  expect(screen.getByTestId('subagent-panel')).toHaveTextContent('true');
+});
 
 describe('shared code highlighting configuration', () => {
   it.each([0, 100, 60000])(
