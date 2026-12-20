@@ -94,6 +94,7 @@ function Switcher({
        * stacking context, while this lands on `document.body` outside it.
        */
       portal={true}
+      data-icon-motion-scope="sidebar"
       menuId={menuId}
       focusLoop={true}
       unmountOnHide={true}
@@ -124,7 +125,7 @@ function Switcher({
             {localize(activeLink.title)}
           </span>
           <span className="text-text-secondary flex shrink-0" aria-hidden="true">
-            <SidebarIcon icon={ChevronDown} className="size-4" />
+            <SidebarIcon icon={ChevronDown} className="size-4" enabled={false} />
           </span>
         </Ariakit.MenuButton>
       }

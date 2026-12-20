@@ -11,6 +11,7 @@ on:
       - 'package-lock.json'
       - '.bun-version'
       - 'config/circular-deps.mjs'
+      - 'config/jest.swc.cjs'
       - '.github/workflows/backend-review.yml'
       - '.github/actions/package-builds/**'
       # The guard spec list, its reader and their test, then every path a backend guard spec
@@ -36,6 +37,7 @@ on:
       - 'package-lock.json'
       - '.bun-version'
       - 'config/circular-deps.mjs'
+      - 'config/jest.swc.cjs'
       - '.github/workflows/backend-review.yml'
       - '.github/actions/package-builds/**'
       # The guard spec list, its reader and their test, then every path a backend guard spec

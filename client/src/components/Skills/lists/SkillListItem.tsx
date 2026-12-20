@@ -1,8 +1,8 @@
 import { memo, useState, useMemo, useCallback, useRef } from 'react';
 import { FixedSizeTree } from 'react-vtree';
-import { useRemScale } from '@librechat/client';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { ScrollText, ChevronDown, ChevronRight, Folder, Pin } from 'lucide-react';
+import { SectionIcons, useRemScale } from '@librechat/client';
+import { ChevronDown, ChevronRight, Folder, Pin } from 'lucide-react';
 import type { FixedSizeNodeData, TreeWalkerValue, TreeWalker } from 'react-vtree';
 import type { TSkillSummary, TSkillFile } from 'librechat-data-provider';
 import type { TreeEntry } from '~/components/Skills/utils/tree';
@@ -294,7 +294,10 @@ function SkillListItem({
             >
               <span className="flex size-6 shrink-0 items-center justify-center">
                 <span className="bg-surface-tertiary flex size-6 items-center justify-center rounded-md">
-                  <ScrollText className="text-text-secondary size-3.5" aria-hidden="true" />
+                  <SectionIcons.skills
+                    className="text-text-secondary size-3.5"
+                    aria-hidden="true"
+                  />
                 </span>
               </span>
 

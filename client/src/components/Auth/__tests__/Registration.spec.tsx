@@ -137,8 +137,7 @@ test('renders registration form', () => {
   expect(getByTestId('password')).toBeInTheDocument();
   expect(getByTestId('confirm_password')).toBeInTheDocument();
   expect(getByRole('button', { name: /Submit registration/i })).toBeInTheDocument();
-  expect(getByRole('link', { name: 'Login' })).toBeInTheDocument();
-  expect(getByRole('link', { name: 'Login' })).toHaveAttribute('href', '/login');
+  expect(getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/login');
   expect(getByRole('link', { name: /Continue with Google/i })).toBeInTheDocument();
   expect(getByRole('link', { name: /Continue with Google/i })).toHaveAttribute(
     'href',
@@ -173,17 +172,14 @@ test('shows validation error messages', async () => {
   await userEvent.type(getByRole('textbox', { name: /Email/i }), 'test');
   await userEvent.type(getByTestId('password'), 'pass');
   await userEvent.type(getByTestId('confirm_password'), 'password1');
-  const alerts = getAllByRole('alert');
-  expect(alerts).toHaveLength(6);
-
-  // This first alert is for the theme toggle, which is empty within this test but still picked up by getAllByRole as an alert
-  expect(alerts[0]).toHaveTextContent('');
-
-  expect(alerts[1]).toHaveTextContent(/Name must be at least 3 characters/i);
-  expect(alerts[2]).toHaveTextContent(/Username must be at least 2 characters/i);
-  expect(alerts[3]).toHaveTextContent(/You must enter a valid email address/i);
-  expect(alerts[4]).toHaveTextContent(/Password must be at least 8 characters/i);
-  expect(alerts[5]).toHaveTextContent(/Passwords do not match/i);
+  /** The theme toggle's live region is an alert too, empty within this test. */
+  const alerts = getAllByRole('alert').filter((alert) => alert.textContent !== '');
+  expect(alerts).toHaveLength(5);
+  expect(alerts[0]).toHaveTextContent(/Name must be at least 3 characters/i);
+  expect(alerts[1]).toHaveTextContent(/Username must be at least 2 characters/i);
+  expect(alerts[2]).toHaveTextContent(/You must enter a valid email address/i);
+  expect(alerts[3]).toHaveTextContent(/Password must be at least 8 characters/i);
+  expect(alerts[4]).toHaveTextContent(/Passwords do not match/i);
 });
 
 test('shows error message when registration fails', async () => {
@@ -259,7 +255,7 @@ test('shows error message when registration fails', async () => {
       /There was an error attempting to register your account\. Please try again\. Registration failed/i,
     );
     expect(
-      form.compareDocumentPosition(errorAlert) & Node.DOCUMENT_POSITION_FOLLOWING,
+      form.compareDocumentPosition(errorAlert) & Node.DOCUMENT_POSITION_PRECEDING,
     ).toBeTruthy();
   });
 
@@ -303,7 +299,7 @@ test('states the consent, with a link to each policy the deployment configured',
 
   expect(getByText(/By continuing, you agree to the/i)).toBeInTheDocument();
 
-  const terms = getByRole('link', { name: 'Terms of Service' });
+  const terms = getByRole('link', { name: 'Terms' });
   expect(terms).toHaveAttribute('href', 'https://example.com/terms');
   expect(terms).not.toHaveAttribute('target');
 
@@ -321,7 +317,7 @@ test('claims agreement only to the policy the deployment published', () => {
 
   expect(getByText(/By continuing, you acknowledge the/i)).toBeInTheDocument();
   expect(getByRole('link', { name: 'Privacy Policy' })).toBeInTheDocument();
-  expect(queryByRole('link', { name: 'Terms of Service' })).not.toBeInTheDocument();
+  expect(queryByRole('link', { name: 'Terms' })).not.toBeInTheDocument();
 });
 
 test('claims agreement to terms a deployment published without a privacy policy', () => {
@@ -332,7 +328,7 @@ test('claims agreement to terms a deployment published without a privacy policy'
   });
 
   expect(getByText(/By continuing, you agree to the/i)).toBeInTheDocument();
-  expect(getByRole('link', { name: 'Terms of Service' })).toBeInTheDocument();
+  expect(getByRole('link', { name: 'Terms' })).toBeInTheDocument();
   expect(queryByRole('link', { name: 'Privacy Policy' })).not.toBeInTheDocument();
 });
 

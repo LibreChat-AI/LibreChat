@@ -11,12 +11,14 @@ const token = z
   .regex(/^[\w-]+$/);
 
 function item(view: ChannelLinkView & { teamName?: string }): ChannelProviderLink {
+  const isWorkspace = view.scope === 'workspace';
   const base = {
     linkId: view.linkId,
     revision: view.revision,
-    scopeType: 'agent' as const,
-    agentId: view.identity.agentId,
-    actorHandle: view.identity.externalUserId,
+    scopeType: isWorkspace ? ('workspace' as const) : ('agent' as const),
+    ...(!isWorkspace && { agentId: view.identity.agentId }),
+    ...(view.state !== 'revoked' && view.actorHandle && { actorHandle: view.actorHandle }),
+    ...(view.lastUsedAtMs != null && { lastUsedAtMs: view.lastUsedAtMs }),
     expiresAtMs: view.expiresAtMs,
     ...(view.teamName && { workspaceName: view.teamName }),
   };
@@ -26,7 +28,7 @@ function item(view: ChannelLinkView & { teamName?: string }): ChannelProviderLin
   return { ...base, state: view.state };
 }
 
-/** Slack rows are agent-scoped identity links owned by the signed-in user. */
+/** Slack rows are workspace-scoped (or legacy per-agent) identity links owned by the signed-in user. */
 export function createSlackLinkAdapter(
   identity: ReturnType<typeof createChannelIdentityService>,
 ): ChannelLinkAdapter {

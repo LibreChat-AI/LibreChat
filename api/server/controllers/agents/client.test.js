@@ -288,6 +288,8 @@ jest.mock('@librechat/api', () => ({
   buildAgentScopedContext: (...args) => mockBuildAgentScopedContext(...args),
   checkAccess: jest.fn(),
   createRun: (...args) => mockCreateRun(...args),
+  createRunLoop: (graph) =>
+    jest.requireActual('@librechat/api').createRunLoop(graph, { createRun: mockCreateRun }),
   countFormattedMessageTokens: jest.fn(() => 42),
   countTokens: jest.fn((text) => Math.ceil(String(text ?? '').length / 4)),
   createCachedTokenCounter: jest.fn(async () => jest.fn(() => 0)),
@@ -3231,7 +3233,7 @@ describe('AgentClient - startup telemetry', () => {
     expect(processStream).not.toHaveBeenCalled();
 
     runCreation.resolve(run);
-    await Promise.resolve();
+    await new Promise((resolve) => setImmediate(resolve));
 
     expect(startupTelemetry.mark.mock.calls.map(([milestone]) => milestone)).toEqual([
       'run_input_prepared',

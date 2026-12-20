@@ -1,0 +1,4 @@
+/* Use the surrounding text color for the monochrome brand asset in every theme. */
+[data-langfuse-mark] {
+  mask: url('/assets/langfuse-icon-monochrome.svg') center / contain no-repeat;
+}

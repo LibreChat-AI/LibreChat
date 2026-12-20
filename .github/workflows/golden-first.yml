@@ -52,7 +52,12 @@ jobs:
         uses: actions/checkout@v5
         with:
           ref: ${{ inputs.before || 'dev' }}
-          path: before
+          path: builds/before
+
+      - name: Check out the build with the change
+        uses: actions/checkout@v5
+        with:
+          path: builds/after
 
       - name: Use Node.js 24.24.0
         uses: actions/setup-node@v5
@@ -80,13 +85,15 @@ jobs:
         with:
           packages: data-provider data-schemas api
 
-      - name: Install and build the build before the change
-        working-directory: before
+      # Both the same way, in folders of their own: the comparison moves them around.
+      - name: Install and build both builds
         run: |
-          npm ci
-          npm run build:data-provider
-          npm run build:data-schemas
-          npm run build:api
+          for build in before after; do
+            (cd "builds/$build" && npm ci && npm run build:data-provider &&
+              npm run build:data-schemas && npm run build:api)
+          done
+          cp -a builds/after builds/same
+          df -h .
 
       - name: Provision MongoDB memory-server binary
         uses: ./.github/actions/mongodb-binary
@@ -97,7 +104,7 @@ jobs:
           SCENES: ${{ inputs.scenes || 'plain,setup,long' }}
           DELAYS: ${{ inputs.delays || '0,5' }}
         run: >-
-          node e2e/golden/first.mts --calibrate --before before --runs "$RUNS" --scenes "$SCENES"
+          node e2e/golden/first.mts --calibrate --builds builds --runs "$RUNS" --scenes "$SCENES"
           --delays "$DELAYS" --out first-token.json
 
       - name: Keep the result

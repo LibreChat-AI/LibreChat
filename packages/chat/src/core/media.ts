@@ -302,19 +302,18 @@ function indexByName(
  * about which paths need the prefix.
  */
 export function toAbsoluteFilePath(path: string, baseUrl: string): string {
-  if (!path || path.startsWith('http') || path.startsWith('data:')) {
+  if (!baseUrl || !path.startsWith('/') || path.startsWith('//')) {
     return path;
   }
-  if (/^https?:\/\//i.test(baseUrl) && path.startsWith('/') && !path.startsWith('//')) {
-    const { origin, pathname } = new URL(baseUrl);
-    const prefix = pathname.replace(/\/+$/, '');
-    if (
-      prefix &&
-      path.startsWith(`${prefix}/`) &&
-      SERVED_PATH_PATTERN.test(path.slice(prefix.length))
-    ) {
-      return `${origin}${path}`;
-    }
+  let prefix = baseUrl;
+  let origin = '';
+  if (/^https?:\/\//i.test(baseUrl)) {
+    const base = new URL(baseUrl);
+    prefix = base.pathname.replace(/\/+$/, '');
+    origin = base.origin;
+  }
+  if (prefix && path.startsWith(prefix) && SERVED_PATH_PATTERN.test(path.slice(prefix.length))) {
+    return `${origin}${path}`;
   }
   return SERVED_PATH_PATTERN.test(path) ? `${baseUrl}${path}` : path;
 }

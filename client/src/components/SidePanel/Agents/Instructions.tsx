@@ -1,5 +1,5 @@
 import { useId, useMemo, useState } from 'react';
-import { Label, Radio } from '@librechat/client';
+import { Radio, labelVariants } from '@librechat/client';
 import { Controller, useWatch, useFormContext } from 'react-hook-form';
 import type { AgentForm } from '~/common';
 import InstructionsPromptFields, { fieldWrapperClass, LoadError } from './InstructionsPromptFields';
@@ -69,13 +69,16 @@ export default function Instructions({
   return (
     <div className={workspace ? 'flex min-h-0 flex-1 flex-col gap-2' : 'mb-3 flex flex-col gap-2'}>
       <div className="flex items-center justify-between gap-3">
-        <Label
-          variant={workspace ? undefined : 'section'}
-          className={workspace ? 'text-sm font-medium' : undefined}
+        <h3
+          className={
+            workspace
+              ? cn(labelVariants(), 'text-sm font-medium')
+              : labelVariants({ variant: 'section' })
+          }
           data-testid="instructions-heading"
         >
           {localize('com_ui_instructions')}
-        </Label>
+        </h3>
         <div className="flex shrink-0 items-center gap-2">
           <div ref={setActionsContainer} hidden={!isReady || isPromptMode} />
           <SourceToggle disabled={!isReady} />

@@ -2,6 +2,7 @@ import { useAtom } from 'jotai';
 import { Dropdown } from '@librechat/client';
 import type { ClockFormatPreference } from '~/store/clockFormat';
 import { clockFormatAtom } from '~/store/clockFormat';
+import Row from '~/components/Nav/Settings/Row';
 import { useLocalize } from '~/hooks';
 
 export default function ClockFormatSelector() {
@@ -17,8 +18,7 @@ export default function ClockFormatSelector() {
   const labelId = 'clock-format-selector-label';
 
   return (
-    <div className="flex w-full flex-wrap items-center justify-between gap-2">
-      <div id={labelId}>{localize('com_nav_clock_format')}</div>
+    <Row id={labelId} label={localize('com_nav_clock_format')}>
       <Dropdown
         value={clockFormat}
         options={options}
@@ -28,6 +28,6 @@ export default function ClockFormatSelector() {
         className="z-50"
         aria-labelledby={labelId}
       />
-    </div>
+    </Row>
   );
 }

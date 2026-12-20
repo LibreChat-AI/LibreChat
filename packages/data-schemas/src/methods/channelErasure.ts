@@ -2,6 +2,8 @@ import { channelStorageConfigSchema } from 'librechat-data-provider';
 import type { ChannelStorageConfig } from 'librechat-data-provider';
 import type { ResponseOwner } from '~/models/response';
 import { createChannelRunModel, createChannelLaneModel } from '~/models/channelRun';
+import { createSlackAssistantContextModel } from '~/models/slackAssistantContext';
+import { createSlackUserPreferenceModel } from '~/models/slackUserPreference';
 import { eraseChannelFeedbackForChannel } from './channelFeedbackErasure';
 import { createChannelIdentityModel } from '~/models/channelIdentity';
 import { createApplicationModel } from '~/models/discord/application';
@@ -168,6 +170,14 @@ export async function eraseChannelPersistenceForUser(
   });
   await createSlackThreadRouteModel(mongoose).deleteMany({
     tenantId: owner.tenantId || { $in: [null, ''] },
+    userId: owner.userId,
+  });
+  await createSlackAssistantContextModel(mongoose).deleteMany({
+    tenantId,
+    userId: owner.userId,
+  });
+  await createSlackUserPreferenceModel(mongoose).deleteMany({
+    tenantId,
     userId: owner.userId,
   });
   await eraseBotManagers(mongoose, { tenantId: owner.tenantId, userIds: [owner.userId] });

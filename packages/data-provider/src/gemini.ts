@@ -8,7 +8,18 @@ const foreground = {
 
 /** Native models that reserve a foreground segment inside a unified context window. */
 export function getGeminiForegroundLimits(model?: string | null) {
-  return isGeminiHydrogen(model) || isGeminiNeon(model) ? foreground : undefined;
+  return isGeminiHelium(model) || isGeminiHydrogen(model) || isGeminiNeon(model)
+    ? foreground
+    : undefined;
+}
+
+export function isGeminiHelium(model?: string | null): boolean {
+  const id = model?.toLowerCase().split('/').pop() ?? '';
+  return id === 'gemini-helium' || id.startsWith('gemini-helium-');
+}
+
+export function supportsGoogleThinkingLevel(model: string): boolean {
+  return isGeminiHelium(model) || /gemini-(?:[3-9]|\d{2,})|gemma-(?:[4-9]|\d{2,})/i.test(model);
 }
 
 /** Match native and provider-prefixed IDs, including versioned Hydrogen aliases. */
@@ -36,15 +47,15 @@ export function isGeminiCarbon(model?: string | null): boolean {
 }
 
 /**
- * Gemini 4 models that accept the `xhigh` thinking level. They reject `minimal` and
+ * Gemini models that accept the `xhigh` thinking level. They reject
  * `thinkingBudget` with HTTP 400 and run with fixed sampling, so the thinking budget
  * and sampling controls are hidden for them.
  */
 export function supportsGeminiXHighThinking(model?: string | null): boolean {
-  return isGeminiHydrogen(model) || isGeminiNeon(model);
+  return isGeminiHelium(model) || isGeminiHydrogen(model) || isGeminiNeon(model);
 }
 
-/** Standard USD per million tokens; output includes thinking. Omit location for Developer API. */
+/** Hydrogen and Helium standard USD per million tokens; output includes thinking. Omit location for Developer API. */
 export function getGeminiHydrogenRates(location?: string) {
   if (location && location !== 'global') {
     return { prompt: 1.65, completion: 8.25, read: 0.0825 };

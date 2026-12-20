@@ -1,7 +1,13 @@
 import * as React from 'react';
 import { JSX } from 'react/jsx-runtime';
 import * as AlertDialogPrimitive from '@radix-ui/react-alert-dialog';
-import { useDialogDepth, useDialogEscape } from './OriginalDialog';
+import {
+  dialogZIndex,
+  useDialogDepth,
+  useDialogLevel,
+  useDialogEscape,
+  DialogLayer,
+} from './OriginalDialog';
 import { usePortalContainer } from '../Providers/PortalContext';
 import { cn, disabledFillClasses } from '~/utils';
 import { useExitOnUnmount } from './exit';
@@ -27,10 +33,9 @@ AlertDialogPortal.displayName = AlertDialogPrimitive.Portal.displayName;
 
 const AlertDialogOverlay = React.forwardRef<
   React.ElementRef<typeof AlertDialogPrimitive.Overlay>,
-  React.ComponentPropsWithoutRef<typeof AlertDialogPrimitive.Overlay>
->(({ className = '', style, ...props }, ref) => {
-  const dialogDepth = useDialogDepth();
-  const zIndex = dialogDepth > 0 ? 190 + (dialogDepth - 1) * 60 : 50;
+  React.ComponentPropsWithoutRef<typeof AlertDialogPrimitive.Overlay> & { level: number }
+>(({ className = '', style, level, ...props }, ref) => {
+  const zIndex = level > 0 ? dialogZIndex(level).overlay : 50;
 
   return (
     <AlertDialogPrimitive.Overlay
@@ -53,14 +58,16 @@ const AlertDialogContent: React.ForwardRefExoticComponent<
   React.ElementRef<typeof AlertDialogPrimitive.Content>,
   React.ComponentPropsWithoutRef<typeof AlertDialogPrimitive.Content>
 >(({ className = '', style, children, onEscapeKeyDown: propsOnEscapeKeyDown, ...props }, ref) => {
-  const dialogDepth = useDialogDepth();
-  const zIndex = dialogDepth > 0 ? 200 + (dialogDepth - 1) * 60 : 50;
+  const depth = useDialogDepth();
+  const { level, attach } = useDialogLevel(depth > 0 ? depth + 1 : 0);
+  const zIndex = level > 0 ? dialogZIndex(level).content : 50;
   const overlayRef = React.useRef<HTMLDivElement | null>(null);
   /** Uses a hidden `AlertDialogPrimitive.Action` (which is a scoped `DialogPrimitive.Close`
    *  that does not overwrite Radix's `cancelRef` auto-focus target) so Escape routes cleanly
    *  for controlled and uncontrolled alert dialogs alike. */
   const escapeFallbackRef = React.useRef<HTMLButtonElement>(null);
   const { contentRef, composedRef, handleEscapeKeyDown } = useDialogEscape({
+    onNode: attach,
     ref,
     onEscapeKeyDown: propsOnEscapeKeyDown,
     onClose: () => escapeFallbackRef.current?.click(),
@@ -69,7 +76,7 @@ const AlertDialogContent: React.ForwardRefExoticComponent<
 
   return (
     <AlertDialogPortal>
-      <AlertDialogOverlay ref={overlayRef} />
+      <AlertDialogOverlay ref={overlayRef} level={level} />
       <AlertDialogPrimitive.Content
         ref={composedRef}
         onEscapeKeyDown={handleEscapeKeyDown}
@@ -84,7 +91,7 @@ const AlertDialogContent: React.ForwardRefExoticComponent<
         style={{ ...style, zIndex }}
         {...props}
       >
-        {children}
+        <DialogLayer level={level}>{children}</DialogLayer>
         <AlertDialogPrimitive.Action
           ref={escapeFallbackRef}
           className="sr-only"

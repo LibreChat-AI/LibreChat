@@ -132,6 +132,10 @@ export function createSlackWorkspaceRuntime(
         channels.gatewayUrl || deps.publicBaseUrl,
         '/slack/interactions',
       );
+      const commandsBaseUrl = getOAuthCallbackUrl(
+        channels.gatewayUrl || deps.publicBaseUrl,
+        '/slack/commands',
+      );
       let manifest: SlackWorkspaceManifest | undefined;
       if (configured) {
         try {
@@ -150,6 +154,7 @@ export function createSlackWorkspaceRuntime(
           redirectUri,
           eventsBaseUrl,
           interactionsBaseUrl,
+          commandsBaseUrl,
           ...(manifest ? { manifest } : {}),
         },
         pageSize: channels.maxMetadataPageSize,

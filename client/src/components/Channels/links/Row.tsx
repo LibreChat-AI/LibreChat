@@ -1,6 +1,8 @@
-import { useEffect, useRef } from 'react';
+import { useRef, useEffect } from 'react';
 import { Button } from '@librechat/client';
 import type { ChannelProviderLink } from 'librechat-data-provider';
+import Confirm from '~/components/Nav/SettingsTabs/Integrations/Confirm';
+import Initials from '~/components/Nav/Settings/Initials';
 import { useLocalize } from '~/hooks';
 import Status from './Status';
 
@@ -9,20 +11,21 @@ const date = (ms: number) => new Date(ms).toLocaleDateString(undefined, { dateSt
 interface RowProps {
   link: ChannelProviderLink;
   label: string;
+  provider: string;
   scope?: string;
   confirming: boolean;
   busy: boolean;
-  /** Registers the Disconnect button, so the dialog can move focus to it after a revocation. */
+  /** Registers the Unlink button, so the dialog can move focus to it after a revocation. */
   register: (node: HTMLButtonElement | null) => void;
   onAsk: () => void;
   onCancel: () => void;
   onConfirm: () => void;
 }
 
-/** One link. Disconnecting swaps the action for an inline confirmation instead of a dialog. */
 export default function Row({
   link,
   label,
+  provider,
   scope,
   confirming,
   busy,
@@ -33,26 +36,20 @@ export default function Row({
 }: RowProps) {
   const localize = useLocalize();
   const name = scope ? `${label}, ${scope}` : label;
-  const confirmRef = useRef<HTMLButtonElement | null>(null);
   const askRef = useRef<HTMLButtonElement | null>(null);
   const asked = useRef(false);
-  const rowRef = useRef<HTMLLIElement | null>(null);
   useEffect(() => {
-    // Focus returns to Disconnect when the confirmation closes, unless another row's
-    // confirmation took it.
-    const row = document.activeElement?.closest('li');
-    const elsewhere = row != null && row !== rowRef.current;
-    if (confirming) confirmRef.current?.focus();
-    else if (asked.current && !elsewhere) askRef.current?.focus();
+    if (asked.current && !confirming && link.state !== 'revoked') askRef.current?.focus();
     asked.current = confirming;
-  }, [confirming]);
+  }, [confirming, link.state]);
   let when: string | undefined;
   if (link.state === 'expired')
     when = localize('com_ui_channel_links_expired_on', { 0: date(link.expiresAtMs) });
   else if (link.state !== 'revoked')
     when = localize('com_ui_channel_links_expires', { 0: date(link.expiresAtMs) });
   return (
-    <li ref={rowRef} className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
+    <li className="flex flex-wrap items-center gap-2">
+      <Initials name={link.actorHandle || label} />
       <div className="flex min-w-0 flex-1 flex-col gap-1">
         <span className="text-text-primary text-sm font-medium [overflow-wrap:anywhere]">
           {label}
@@ -71,47 +68,34 @@ export default function Row({
         )}
       </div>
       <div className="flex shrink-0 flex-wrap items-center gap-2">
-        <Status kind={link.state} reason={link.reason} />
-        {link.state !== 'revoked' && !confirming && (
+        {link.state !== 'active' && <Status kind={link.state} reason={link.reason} />}
+        {link.state !== 'revoked' && (
           <Button
             ref={(node) => {
               askRef.current = node;
               register(node);
             }}
-            variant="destructive-soft"
-            size="sm"
+            variant="outline"
             disabled={busy}
             aria-label={localize('com_ui_channel_links_disconnect_named', { 0: name })}
             onClick={onAsk}
           >
-            {localize('com_ui_channel_link_revoke')}
+            {localize('com_ui_channel_unlink')}
           </Button>
         )}
       </div>
-      {confirming && (
-        <div
-          role="group"
-          aria-label={localize('com_ui_channel_links_confirm_named', { 0: name })}
-          className="flex w-full flex-wrap items-center justify-end gap-2"
-        >
-          <span className="text-text-primary me-auto text-sm text-pretty" aria-hidden="true">
-            {localize('com_ui_channel_links_confirm_named', { 0: name })}
-          </span>
-          <Button variant="outline" size="sm" disabled={busy} onClick={onCancel}>
-            {localize('com_ui_cancel')}
-          </Button>
-          <Button
-            ref={confirmRef}
-            variant="destructive"
-            size="sm"
-            disabled={busy}
-            aria-label={localize('com_ui_channel_links_confirm_named', { 0: name })}
-            onClick={onConfirm}
-          >
-            {localize('com_ui_channel_link_revoke')}
-          </Button>
-        </div>
-      )}
+      <Confirm
+        open={confirming && link.state !== 'revoked'}
+        title={localize('com_ui_channel_links_confirm_named', { 0: name })}
+        action={localize('com_ui_channel_unlink')}
+        pending={busy}
+        onOpenChange={(open) => {
+          if (!open) onCancel();
+        }}
+        onConfirm={onConfirm}
+      >
+        {localize('com_ui_channel_unlink_description', { 0: provider })}
+      </Confirm>
     </li>
   );
 }

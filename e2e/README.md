@@ -306,22 +306,29 @@ server's home with its log.
 request, and until the browser receives the first text. It runs both servers side by side on one
 database and alternates between them in blocks of 10 runs, so a slower moment slows both alike.
 One server process can be a few percent faster than another of the same build, so the runs are
-spread over 20 rounds, each with a fresh pair of servers, and the 95% range resamples whole rounds:
+spread over 20 rounds, each with a fresh pair of servers, and the 95% range resamples whole rounds.
+
+Where a build sits matters too. A server from the checkout that also runs the comparison is about
+1 ms slower than one from another folder, whichever code it has. So both builds are installed the
+same way in folders of their own, and they trade places and start order from round to round:
 
 ```bash
-node e2e/golden/first.mts --calibrate --before ../before-checkout
+node e2e/golden/first.mts --calibrate --builds ../builds
 ```
+
+That folder holds the built checkouts `before` and `after`, and `same`, a copy of `after`. They are
+renamed during the run, which breaks npm's links between the workspaces on Windows.
 
 It is not a test and needs a quiet machine: 1,000 runs per side for three scenes (a plain agent; an
 agent with an MCP tool, a subagent and an attached file; a later turn of a long conversation), once
 as they are and once with 5 ms added to each query. The rule a change must pass:
 
-| Check                                                    | Passes when                                                                                                                                                                  |
-| -------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `--calibrate`: this build against itself, 5 ms per query | Its 95% ranges include 0 and stay within ±2.5%. If not, run once more; a second miss means the result does not count                                                         |
-| The change, 5 ms per query                               | Every median is less than 2% slower, and its 95% range does not lie entirely above the calibration range of the same run. A range entirely below it passes, marked as faster |
-| The change, no delay                                     | Every median is at most 2 ms slower. These rows are reported only, and do not decide, when the calibration's medians differ by more than 1 ms                                |
-| `count.mts`                                              | No new database or Redis call: the counts are exact                                                                                                                          |
+| Check                                                   | Passes when                                                                                                                                                                  |
+| ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--calibrate`: `after` against its copy, 5 ms per query | Its 95% ranges include 0 and stay within ±2.5%. If not, run once more; a second miss means the result does not count                                                         |
+| The change, 5 ms per query                              | Every median is less than 2% slower, and its 95% range does not lie entirely above the calibration range of the same run. A range entirely below it passes, marked as faster |
+| The change, no delay                                    | Every median is at most 2 ms slower. These rows are reported only, and do not decide, when the calibration's medians differ by more than 1 ms                                |
+| `count.mts`                                             | No new database or Redis call: the counts are exact                                                                                                                          |
 
 The limits are in `golden/rule.mts`. They come from what two identical builds show, in CI, at 5 ms
 per query with the plain agent:
@@ -331,6 +338,10 @@ per query with the plain agent:
 | 50203541079 | 20     | −1.95% to +1.21%       | −2.19% to +1.37%            |
 | 50204203910 | 20     | −0.43% to +2.73%       | +0.07% to +2.80%            |
 | 50304495065 | 20     | −2.12% to +0.53%       | −1.81% to +0.58%            |
+| 50356429464 | 20     | −1.49% to +1.03%       | −1.35% to +1.15%            |
+| 50355547112 | 20     | −1.58% to +1.04%       | −1.79% to +1.05%            |
+
+The last two ran with both builds trading places.
 
 At 20 rounds a range reaches 1.2 to 1.8 points to each side of its middle, so a limit of ±1.5%
 would turn away most runs of identical builds. With no delay, identical builds differed by up to

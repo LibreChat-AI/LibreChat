@@ -9,8 +9,8 @@ import type {
   ChannelArtifact,
   ChannelRunView,
   ChannelRunUsage,
+  ChannelRunFailureCode,
   ChannelRunSummary,
-  ChannelRunRefusal,
   ChannelDeliveryPart,
   ChannelDeliveryPlan,
   ResponseAccounting,
@@ -1023,8 +1023,27 @@ function appendRetry(parts: RenderedMessage[], run: ChannelRunView): void {
   });
 }
 
+export interface SlackPlanOptions {
+  telemetryFooter?: boolean;
+  appTitle?: string;
+}
+
 const notStarted = 'This request could not be started.';
-const refusalTexts: Record<ChannelRunRefusal, string> = {
+const FAILURE_CODE_MESSAGES: Record<ChannelRunFailureCode, string> = {
+  inbound_files_missing_scope:
+    'I couldn’t read the attached Slack file because this Slack app is missing the files:read permission. Reconnect the Slack app to enable file reading.',
+  inbound_files_vision_disabled:
+    'I couldn’t read the attached image because this agent does not have vision enabled.',
+  inbound_files_disabled:
+    'I couldn’t read the attached file because file uploads are disabled for this agent.',
+  inbound_files_document_unsupported:
+    'I couldn’t read the attached document because this agent’s model does not support document inputs.',
+  inbound_files_too_large:
+    'I couldn’t read the attached file because it exceeds the configured file size limit.',
+  inbound_files_unsupported_type:
+    'I couldn’t read the attached file because its file type is not supported (supported: PNG, JPEG, GIF, WebP, PDF, CSV, and plain-text snippets).',
+  inbound_files_unreadable:
+    'I couldn’t read the attached Slack file. Try sending a PNG, JPEG, GIF, WebP, PDF, CSV, or plain-text file within the size limit.',
   access_denied: `${notStarted} You don't have access to this agent in LibreChat. Ask its owner or your administrator for access.`,
   model_not_found: `${notStarted} This agent no longer exists in LibreChat.`,
   response_not_found: `${notStarted} The conversation of this thread is no longer in LibreChat. Start a new thread.`,
@@ -1032,13 +1051,8 @@ const refusalTexts: Record<ChannelRunRefusal, string> = {
   terms_not_accepted: `${notStarted} Open LibreChat, accept the terms of service, and ask again.`,
   content_policy_violation: `${notStarted} The moderation check refused it.`,
   TWO_FACTOR_ENROLLMENT_REQUIRED: `${notStarted} Set up two-factor authentication in LibreChat, and ask again.`,
-  refused: `${notStarted} Open LibreChat to check your account, or ask your administrator.`,
+  start_refused: `${notStarted} Open LibreChat to check your account, or ask your administrator.`,
 };
-
-export interface SlackPlanOptions {
-  telemetryFooter?: boolean;
-  appTitle?: string;
-}
 
 export function makeSlackPlan(
   run: ChannelRunView,
@@ -1065,9 +1079,9 @@ export function makeSlackPlan(
   if (stopped) {
     answer = kept;
   } else if (snapshot.status === 'failed') {
-    answer = snapshot.refusal
-      ? refusalTexts[snapshot.refusal]
-      : 'Something went wrong while generating a reply. Please try again.';
+    answer =
+      (snapshot.failureCode && FAILURE_CODE_MESSAGES[snapshot.failureCode]) ||
+      'Something went wrong while generating a reply. Please try again.';
   } else if (snapshot.status === 'cancelled') {
     answer = 'This request was cancelled.';
   }

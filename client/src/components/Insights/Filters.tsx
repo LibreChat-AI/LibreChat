@@ -1,8 +1,8 @@
 import { useMemo } from 'react';
 import { useAtom } from 'jotai';
-import { Bot, LayoutGrid } from 'lucide-react';
+import { LayoutGrid } from 'lucide-react';
 import { INSIGHTS_MAX_RANGE_DAYS } from 'librechat-data-provider';
-import { ControlCombobox, DateRangePicker, Radio } from '@librechat/client';
+import { ControlCombobox, DateRangePicker, Radio, SectionIcons } from '@librechat/client';
 import type { InsightsScope, TInsightsAgent } from 'librechat-data-provider';
 import type { InsightsPeriod, ScopeChoice } from './state';
 import { insightsFiltersAtom, resolveChoice } from './state';
@@ -94,7 +94,7 @@ export function ScopePicker({
       {
         value: 'agents',
         label: localize('com_insights_all_agents', { count: agents.length }),
-        icon: <Bot className={icon} aria-hidden="true" />,
+        icon: <SectionIcons.agents className={icon} aria-hidden="true" />,
       },
     ];
     const named = new Map<string, number>();

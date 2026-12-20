@@ -50,7 +50,7 @@ export function lastingRefusal(error: unknown): ChannelRunRefusal | undefined {
   if (!(error instanceof ServiceError) || error.status >= 500) return;
   const known = CHANNEL_RUN_REFUSALS.find((code) => code === error.code);
   if (known) return known;
-  if (error.code !== keyChanged && [400, 402, 403].includes(error.status)) return 'refused';
+  if (error.code !== keyChanged && [400, 402, 403].includes(error.status)) return 'start_refused';
 }
 
 const keyChanged = 'api_key_authority_changed';
@@ -86,6 +86,29 @@ export class ServiceClient {
       method: body === undefined ? 'GET' : 'POST',
       headers,
       body: body === undefined ? undefined : JSON.stringify(body),
+      redirect: 'error',
+      signal: AbortSignal.any([AbortSignal.timeout(timeout), ...(signal ? [signal] : [])]),
+    });
+  }
+
+  protected async rawBinary(
+    path: string,
+    body: Uint8Array,
+    extraHeaders: Record<string, string>,
+    signal?: AbortSignal,
+    timeout = Math.max(this.connection.API_CALL_TIMEOUT_MS, 30_000),
+  ): Promise<Response> {
+    const headers: Record<string, string> = {
+      Authorization: `Bearer ${this.connection.CHANNEL_SERVICE_TOKEN}`,
+      'Content-Type': 'application/octet-stream',
+      ...extraHeaders,
+    };
+    if (this.connection.CHANNEL_TENANT_ID && this.connection.CHANNEL_TENANT_ID !== '_')
+      headers['X-Tenant-Id'] = this.connection.CHANNEL_TENANT_ID;
+    return this.transport(this.base + path, {
+      method: 'POST',
+      headers,
+      body: Buffer.from(body),
       redirect: 'error',
       signal: AbortSignal.any([AbortSignal.timeout(timeout), ...(signal ? [signal] : [])]),
     });

@@ -10,7 +10,6 @@ export default function SendIcon({
 }): JSX.Element {
   return (
     <svg
-      data-icon-motion="custom-send"
       width={size}
       height={size}
       viewBox={'0 0 24 24'}

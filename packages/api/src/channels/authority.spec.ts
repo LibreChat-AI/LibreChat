@@ -512,7 +512,7 @@ it(
     expect(ended.body.settled).toMatchObject({
       state: 'delivering',
       cancellationRequested: false,
-      snapshot: { status: 'failed', text: '', refusal: 'access_denied' },
+      snapshot: { status: 'failed', text: '', failureCode: 'access_denied' },
     });
     expect(await db.listAgentApiKeys(users[0].id)).toHaveLength(0);
 
@@ -549,7 +549,7 @@ it(
       .send({ fence: body.fence, refused: 'access_denied' })
       .expect(200);
     expect(ended.body.settled.snapshot).toMatchObject({ status: 'cancelled', text: '' });
-    expect(ended.body.settled.snapshot.refusal).toBeUndefined();
+    expect(ended.body.settled.snapshot.failureCode).toBeUndefined();
   }),
 );
 

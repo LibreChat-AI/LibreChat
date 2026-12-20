@@ -9,11 +9,8 @@ export const ErrorMessage = ({
 }: Pick<AlertProps, 'children' | 'className'> & { 'data-testid'?: string }) => (
   <Alert
     variant="error"
-    icon={false}
     aria-live="assertive"
-    elevation="raised"
-    size="roomy"
-    className={cn('mt-6 wrap-anywhere', className)}
+    className={cn('wrap-anywhere', className)}
     {...props}
   >
     {children}

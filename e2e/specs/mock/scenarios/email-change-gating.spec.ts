@@ -133,6 +133,6 @@ test.describe('account settings · registered email gating', () => {
       timeout: 20000,
     });
     /** A refused link is not an invitation to request a new verification mail. */
-    await expect(page.getByRole('button', { name: 'Resend Email' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: 'Resend email' })).toHaveCount(0);
   });
 });
