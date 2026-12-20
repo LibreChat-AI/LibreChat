@@ -263,6 +263,14 @@ export async function loadConversationMessages(
     return currentMessages;
   }
 
+  // Apply the conversation's integration type to messages after loading
+  const conversation = queryClient.getQueryData<t.TConversation>([QueryKeys.conversation, id]);
+  if (conversation?.integrationType && result) {
+    result.forEach((msg) => {
+      msg.integrationType = conversation.integrationType;
+    });
+  }
+
   const stableMessages = getStableMessages({
     pathname: pathname,
     result,

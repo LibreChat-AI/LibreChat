@@ -409,6 +409,7 @@ export interface IConversation extends Document {
   expiredAt?: Date;
   createdAt?: Date;
   updatedAt?: Date;
+  integrationType?: 'gmail' | 'sheets' | 'youtube';
   tenantId?: string;
   /** Set only when an assistant message is persisted, never by title generation or metadata edits. */
   lastResponseAt?: Date;

@@ -89,6 +89,9 @@ jest.mock('~/data-provider', () => ({
 
 jest.mock('../Input/ConversationStarters', () => () => null);
 jest.mock('../Watching', () => ({ __esModule: true, default: () => null }));
+jest.mock('../IntegrationAskProvider', () => ({ children }: { children: React.ReactNode }) => (
+  <>{children}</>
+));
 jest.mock('../Presentation', () => ({ children }: { children: React.ReactNode }) => (
   <>{children}</>
 ));

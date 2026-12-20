@@ -293,6 +293,16 @@ const useNavigateToConvo = (index = 0) => {
     const generation = bumpNavigationGeneration();
     setSubmission(null);
 
+    // Clean up the old conversation's integration-type localStorage entry as fallback
+    // (the type is now primarily stored on the conversation as `integrationType`)
+    if (currentConvoId && currentConvoId !== conversation.conversationId) {
+      try {
+        localStorage.removeItem(`integration_type_${currentConvoId}`);
+      } catch {
+        // Silently fail if localStorage is unavailable
+      }
+    }
+
     let convo = { ...conversation };
     const endpointsConfig = queryClient.getQueryData<TEndpointsConfig>([QueryKeys.endpoints]);
     const retiredSpec = hasRetiredSavedSpec(convo, endpointsConfig);

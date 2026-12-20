@@ -362,3 +362,12 @@ export enum MutationKeys {
   connectPullRequestAccount = 'connectPullRequestAccount',
   disconnectPullRequestAccount = 'disconnectPullRequestAccount',
 }
+
+export enum IntegrationOAuthEventTypes {
+  GMAIL_OAUTH_SUCCESS = 'GMAIL_OAUTH_SUCCESS',
+  GMAIL_OAUTH_ERROR = 'GMAIL_OAUTH_ERROR',
+  SHEETS_OAUTH_SUCCESS = 'SHEETS_OAUTH_SUCCESS',
+  SHEETS_OAUTH_ERROR = 'SHEETS_OAUTH_ERROR',
+  YOUTUBE_OAUTH_SUCCESS = 'YOUTUBE_OAUTH_SUCCESS',
+  YOUTUBE_OAUTH_ERROR = 'YOUTUBE_OAUTH_ERROR',
+}
