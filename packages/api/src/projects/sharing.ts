@@ -7,6 +7,7 @@ import type { ProjectGrantDeps, ProjectsAccessDeps } from './access';
 import { canUseProjects, checkProjectAccess } from './access';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { mapWithConcurrency } from '~/utils/promise';
+import { grantsAccess } from '~/middleware/share';
 
 type Member = Pick<TPrincipal, 'type'> &
   Partial<Pick<TPrincipal, 'accessRoleId'>> & { id?: string | null };
@@ -97,11 +98,17 @@ function refusalOf(body: Request['body'], owner: string): Refusal | null {
 
 /** Project rules for the generic permission routes: who may share one, with whom, and what follows. */
 export function createProjectSharing(deps: ProjectSharingDeps): ProjectSharing {
-  async function guard(req: Request, res: Response, next: () => void): Promise<void> {
+  async function guard(
+    req: Pick<Request, 'method' | 'params' | 'body'> & { user?: Partial<ChatProjectViewer> },
+    res: Response,
+    next: () => void,
+  ): Promise<void> {
     const projectId = req.params.resourceId;
-    const viewer = toViewer(req.user as Partial<ChatProjectViewer> | undefined);
+    const viewer = toViewer(req.user);
+    /** An owner can always take access back, also after their role lost projects. */
+    const revokes = req.method !== 'GET' && !grantsAccess(req.body);
     try {
-      if (!(await canUseProjects(viewer, Permissions.USE, deps))) {
+      if (!revokes && !(await canUseProjects(viewer, Permissions.USE, deps))) {
         res.status(403).json({ error: 'Forbidden', message: 'Insufficient permissions' });
         return;
       }
