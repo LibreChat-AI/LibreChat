@@ -1,6 +1,6 @@
 import React, { useMemo } from 'react';
 import { ChevronDown } from 'lucide-react';
-import { MCPIcon } from '@librechat/client';
+import { SectionIcons } from '@librechat/client';
 import { ComposerTool as Tool } from '@librechat/chat/components';
 import type { PaletteEntry } from '~/hooks/Input/usePaletteEntries';
 import { useMCPRefresh } from '~/hooks/MCP/useMCPRefresh';
@@ -40,7 +40,7 @@ export function useServersEntry(entries: PaletteEntry[], onOpen: () => void): Pa
       itemType: 'mcp',
       itemId: SERVERS_KEY,
       label,
-      icon: <MCPIcon className="h-4 w-4" aria-hidden="true" />,
+      icon: <SectionIcons.mcp className="h-4 w-4" aria-hidden="true" />,
       section: 'mcp',
       active: false,
       pinned: true,

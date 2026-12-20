@@ -1,5 +1,4 @@
 import { useEffect, useId, useState, useRef } from 'react';
-import { MutationKeys, QueryKeys } from 'librechat-data-provider';
 import { CopyButton, useCopyCode } from '@librechat/chat/components';
 import { Alert, Button, Spinner, ThemeSelector } from '@librechat/client';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -13,6 +12,12 @@ import {
   ChevronDown,
   ExternalLink,
 } from 'lucide-react';
+import {
+  MutationKeys,
+  QueryKeys,
+  isSlackConversationId,
+  sanitizeSlackActorHandle,
+} from 'librechat-data-provider';
 import type {
   ChannelIdentityClient,
   ChannelIdentityError,
@@ -211,9 +216,21 @@ function OwnedLink({
     data?.state === 'revoked' ||
     data?.state === 'unavailable' ||
     (error != null && fatalErrors.includes(error));
-  let copy: (typeof pageCopy)[keyof typeof pageCopy] = pageCopy.pending;
+  const slackView = data && 'identity' in data ? data : undefined;
+  const slack = slackView?.identity;
+  const workspaceScoped = slackView?.scope === 'workspace';
+  const slackHandle = sanitizeSlackActorHandle(slackView?.actorHandle);
+  let copy: { title: TranslationKeys; description: TranslationKeys } = pageCopy.pending;
   if (unusable) copy = pageCopy.unusable;
   else if (accepted || active) copy = pageCopy[data.state];
+  else if (workspaceScoped) {
+    copy = {
+      title: 'com_ui_channel_link_title',
+      description: slackView.hasPendingPrompt
+        ? 'com_ui_channel_link_workspace_description_replay'
+        : 'com_ui_channel_link_workspace_description',
+    };
+  }
   const linked = {
     title: 'com_ui_discord_link_result_title_linked' as const,
     description: 'com_ui_discord_link_result_linked' as const,
@@ -243,8 +260,17 @@ function OwnedLink({
   if (code) display = { title: 'com_ui_discord_pin_code', description: 'com_ui_discord_pin_ready' };
   let step: TranslationKeys = 'com_ui_channel_link_step_slack';
   if (discord) step = modal ? 'com_ui_discord_pin_step' : 'com_ui_discord_consent_step';
-  const slack = data && 'identity' in data ? data.identity : undefined;
-  const canReturnToSlack = slack && nextStep && !error && !preview.isError;
+  let confirmAlertKey: TranslationKeys = 'com_ui_channel_link_confirm_slack';
+  if (discord) confirmAlertKey = 'com_ui_discord_consent_confirm';
+  else if (slackView?.hasPendingPrompt)
+    confirmAlertKey = 'com_ui_channel_link_confirm_slack_replay';
+  let slackReturnHref: string | undefined;
+  if (slack) {
+    slackReturnHref = isSlackConversationId(slackView.originExternalChannelId)
+      ? `slack://channel?team=${encodeURIComponent(slack.teamId)}&id=${encodeURIComponent(slackView.originExternalChannelId)}`
+      : `slack://open?team=${encodeURIComponent(slack.teamId)}`;
+  }
+  const canReturnToSlack = Boolean(slackReturnHref) && nextStep && !error && !preview.isError;
   const acceptFailed = accept.isError && (data?.state === 'pending' || discord);
   const reauthenticate = mutationError === 'reauthenticate';
   let verifyLabel: TranslationKeys = 'com_ui_channel_link_accept';
@@ -396,7 +422,33 @@ function OwnedLink({
                     </div>
                   </div>
                 )}
-                {!unusable && slack && (
+                {!unusable && workspaceScoped && (
+                  <div className="flex items-center gap-3">
+                    <Hash className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
+                    <div className="min-w-0">
+                      <p className="text-text-secondary text-xs">
+                        {localize('com_ui_channel_link_workspace')}
+                      </p>
+                      <p className="mt-0.5 text-sm font-medium [overflow-wrap:anywhere]">
+                        {slackView.workspaceName || localize('com_ui_channels_slack')}
+                      </p>
+                    </div>
+                  </div>
+                )}
+                {!unusable && slack && slackHandle && (
+                  <div className="flex items-center gap-3">
+                    <AtSign className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
+                    <div className="min-w-0">
+                      <p className="text-text-secondary text-xs">
+                        {localize('com_ui_channel_link_handle')}
+                      </p>
+                      <p className="mt-0.5 text-sm font-medium [overflow-wrap:anywhere]">
+                        {'@' + slackHandle}
+                      </p>
+                    </div>
+                  </div>
+                )}
+                {!unusable && slack && !workspaceScoped && (
                   <div className="flex items-center gap-3">
                     <Bot className="text-text-secondary size-4 shrink-0" aria-hidden="true" />
                     <div className="min-w-0">
@@ -453,9 +505,7 @@ function OwnedLink({
             )}
             {accepted && !acceptFailed && !code && !resume && (
               <Alert variant="info" role="status">
-                {localize(
-                  discord ? 'com_ui_discord_consent_confirm' : 'com_ui_channel_link_confirm_slack',
-                )}
+                {localize(confirmAlertKey)}
               </Alert>
             )}
             {!discord && (data?.state === 'expired' || timedOut) && (
@@ -508,9 +558,9 @@ function OwnedLink({
                 {localize('com_auth_session_check_sign_in_again')}
               </Button>
             )}
-            {canReturnToSlack && (
+            {canReturnToSlack && slackReturnHref && (
               <Button asChild size="lg" className="w-full">
-                <a href={`slack://open?team=${encodeURIComponent(slack.teamId)}`}>
+                <a href={slackReturnHref}>
                   {localize('com_ui_channel_link_open_slack')}
                   <ExternalLink className="size-4" aria-hidden="true" />
                 </a>
@@ -556,10 +606,14 @@ function OwnedLink({
                       {slack.externalUserId}
                     </dd>
                   </div>
-                  <div>
-                    <dt>{localize('com_ui_channel_link_agent')}</dt>
-                    <dd className="text-text-primary mt-1 font-mono break-all">{slack.agentId}</dd>
-                  </div>
+                  {!workspaceScoped && (
+                    <div>
+                      <dt>{localize('com_ui_channel_link_agent')}</dt>
+                      <dd className="text-text-primary mt-1 font-mono break-all">
+                        {slack.agentId}
+                      </dd>
+                    </div>
+                  )}
                 </dl>
               </details>
             )}

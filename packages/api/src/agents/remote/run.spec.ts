@@ -1,6 +1,7 @@
 import { createServer } from 'http';
+import { GraphEvents, StepTypes } from '@librechat/agents';
 import { AIMessage, HumanMessage } from '@librechat/agents/langchain/messages';
-import type { SubagentExecutionContext } from '@librechat/agents';
+import type { MessageContentComplex, SubagentExecutionContext } from '@librechat/agents';
 import type { AddressInfo } from 'net';
 import type { RemoteAgentDeps, RemoteAgentServices, RemoteToolContext } from './ports';
 import type { RemoteRun, RemoteRunParams, RemoteRunStep, SettleUsage } from './run';
@@ -13,6 +14,7 @@ import { getBalanceConfig, getTransactionsConfig } from '~/app/config';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { resolveRecursionLimit } from '../config';
 import { createSafeUser } from '~/utils/env';
+import { answerTasks } from './preview';
 
 type RunInput = { customHandlers: RemoteRunParams['handlers'] };
 
@@ -386,6 +388,72 @@ describe('createRemoteRun', () => {
       server.closeAllConnections();
       server.close();
     }
+  });
+
+  it('stamps failed ON_RUN_STEP_CLOSED status onto collected tool parts and updates preview tasks', async () => {
+    let customHandlers: RemoteRunParams['handlers'] | undefined;
+    const snapshots: Array<ReturnType<typeof answerTasks>> = [];
+    const preview = {
+      update: (parts: ReadonlyArray<MessageContentComplex | undefined>) => {
+        snapshots.push(answerTasks(parts));
+      },
+      report: jest.fn(),
+      close: jest.fn(),
+    };
+    const run = await createRemoteRun(
+      {
+        ...createStep(),
+        messages: [new HumanMessage('Check logs')],
+        handlers: {},
+        collectedUsage: [],
+        settleUsage: jest.fn(async () => undefined),
+        preview,
+      },
+      createServices(),
+      {
+        createRun: async (input) => {
+          customHandlers = input.customHandlers;
+          return { processStream: async () => undefined } as unknown as RemoteRun['run'];
+        },
+        createSafeUser,
+        getSafeErrorMetadata,
+        resolveRecursionLimit,
+        createSubagentUsageSink,
+        createCachedTokenCounter: async () => () => 1,
+      },
+    );
+    await run.execute();
+    customHandlers?.[GraphEvents.ON_RUN_STEP]?.handle(GraphEvents.ON_RUN_STEP, {
+      id: 'step-tool-1',
+      index: 0,
+      stepDetails: {
+        type: StepTypes.TOOL_CALLS,
+        tool_calls: [
+          { id: 'tc-1', name: 'query_logs', args: '{}' },
+          { id: 'tc-2', name: 'fetch_metrics', args: '{}' },
+        ],
+      },
+    } as never);
+    expect(snapshots[snapshots.length - 1]).toEqual([
+      { id: 'tc-1', name: 'query_logs', status: 'in_progress' },
+      { id: 'tc-2', name: 'fetch_metrics', status: 'in_progress' },
+    ]);
+    customHandlers?.[GraphEvents.ON_RUN_STEP_COMPLETED]?.handle(GraphEvents.ON_RUN_STEP_COMPLETED, {
+      result: {
+        id: 'step-tool-1',
+        index: 0,
+        type: 'tool_call',
+        tool_call: { id: 'tc-1', name: 'query_logs', args: '{}', output: 'ok', progress: 1 },
+      },
+    } as never);
+    customHandlers?.[GraphEvents.ON_RUN_STEP_CLOSED]?.handle(GraphEvents.ON_RUN_STEP_CLOSED, {
+      id: 'step-tool-1',
+      status: 'failed',
+    } as never);
+    expect(snapshots[snapshots.length - 1]).toEqual([
+      { id: 'tc-1', name: 'query_logs', status: 'complete' },
+      { id: 'tc-2', name: 'fetch_metrics', status: 'error' },
+    ]);
   });
 });
 

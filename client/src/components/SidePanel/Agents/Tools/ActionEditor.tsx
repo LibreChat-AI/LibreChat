@@ -6,7 +6,6 @@ import {
   TokenExchangeMethodEnum,
 } from 'librechat-data-provider';
 import {
-  Label,
   Button,
   OGDialog,
   TrashIcon,
@@ -119,9 +118,9 @@ export default function ActionEditor({
         title={localize('com_ui_delete_action')}
         className="max-w-[28.125rem]"
         main={
-          <Label className="text-start text-sm font-medium">
+          <p className="text-text-primary text-start text-sm font-medium">
             {localize('com_ui_delete_action_confirm')}
-          </Label>
+          </p>
         }
         selection={{
           selectHandler: () => {

@@ -1,17 +1,12 @@
 import { memo, useCallback, useEffect, useRef } from 'react';
-import { useLocalize } from '@librechat/client';
-import { TextQuote, WandSparkles } from 'lucide-react';
+import { TextQuote } from 'lucide-react';
+import { SectionIcons, useLocalize } from '@librechat/client';
 import type { Dispatch, MemoExoticComponent, SetStateAction } from 'react';
 import type { FileMapSetter } from '../../react/files';
 import type { ComposerItem } from '../../react/items';
 import type { ExtendedFile } from '../../core/files';
 import FileRow from './files/FileRow';
 import Chip from './bar/Chip';
-
-const KIND_ICON = {
-  quote: TextQuote,
-  skill: WandSparkles,
-} as const;
 
 const KIND_REMOVE_KEY = {
   quote: 'com_ui_remove_quote',
@@ -25,7 +20,7 @@ interface ItemChipProps {
 
 function ItemChip({ item, onRemove }: ItemChipProps): React.JSX.Element {
   const localize = useLocalize();
-  const Icon = KIND_ICON[item.kind];
+  const Icon = item.kind === 'skill' ? SectionIcons.skills : TextQuote;
 
   return (
     <Chip

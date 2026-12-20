@@ -81,6 +81,7 @@ jest.mock('@librechat/client', () => ({
   Label: ({ children, ...props }: React.ComponentProps<'label'>) => (
     <label {...props}>{children}</label>
   ),
+  labelVariants: () => '',
   TooltipAnchor: ({ render: content }: { render: React.ReactNode }) => content,
   ControlCombobox: ({
     ariaLabel,

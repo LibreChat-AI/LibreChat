@@ -1,8 +1,15 @@
 import { useRef, useId, useState, useEffect, useCallback } from 'react';
-import { Bot, Plus } from 'lucide-react';
+import { Plus } from 'lucide-react';
 import { useSearchParams } from 'react-router-dom';
 import { useQueryClient } from '@tanstack/react-query';
-import { Button, EmptyState, FilterInput, Spinner, TooltipAnchor } from '@librechat/client';
+import {
+  Button,
+  Spinner,
+  EmptyState,
+  FilterInput,
+  SectionIcons,
+  TooltipAnchor,
+} from '@librechat/client';
 import {
   QueryKeys,
   PermissionBits,
@@ -72,7 +79,9 @@ export default function Agents() {
   };
   const agents = useListAgentsInfiniteQuery(listParams, { enabled: !agentId });
   if (agentId === 'new' && !canCreate) {
-    return <EmptyState icon={Bot} description={localize('com_ui_no_read_access')} />;
+    return (
+      <EmptyState icon={SectionIcons.agents} description={localize('com_ui_no_read_access')} />
+    );
   }
   const rows = agents.data?.pages.flatMap((page) => page.data) ?? [];
   /** Queries here keep retrying while offline, so without this the list would show a spinner
@@ -164,14 +173,14 @@ export default function Agents() {
               {!agents.isLoading && agents.isError && rows.length === 0 && errorCard}
               {!agents.isLoading && !agents.isError && rows.length === 0 && query !== '' && (
                 <NoMatches
-                  icon={Bot}
+                  icon={SectionIcons.agents}
                   message={localize('com_agents_search_no_results', { query })}
                   onClear={() => setSearch('')}
                 />
               )}
               {!agents.isLoading && !agents.isError && rows.length === 0 && query === '' && (
                 <EmptyState
-                  icon={Bot}
+                  icon={SectionIcons.agents}
                   title={localize('com_agents_empty_state_heading')}
                   action={
                     canCreate ? (
@@ -196,7 +205,7 @@ export default function Agents() {
                   {rows.map((agent) => (
                     <Tile
                       key={agent.id}
-                      icon={Bot}
+                      icon={SectionIcons.agents}
                       image={agent.avatar?.filepath}
                       title={agent.name ?? ''}
                       description={agent.description ?? undefined}

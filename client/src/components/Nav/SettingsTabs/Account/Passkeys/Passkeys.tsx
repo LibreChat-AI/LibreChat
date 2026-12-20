@@ -29,6 +29,7 @@ import { isPasswordRejection, usePasskeyRegistration } from '~/hooks/Auth/usePas
 import { useAuthContext, useLocalize } from '~/hooks';
 import PasskeyItem from './PasskeyItem';
 import '../security.css';
+import Row from '~/components/Nav/Settings/Row';
 
 const PASSWORD_FIELD_ID = 'passkey-confirm-password';
 const PASSWORD_ERROR_ID = 'passkey-confirm-password-error';
@@ -190,16 +191,13 @@ function Passkeys() {
 
   return (
     <OGDialog open={isDialogOpen} onOpenChange={handleOpenChange}>
-      <div className="flex items-center justify-between">
-        <div className="flex items-center space-x-3">
-          <Label variant="row">{localize('com_ui_passkeys')}</Label>
-        </div>
+      <Row label={localize('com_ui_passkeys')}>
         <OGDialogTrigger asChild>
           <Button variant="outline" aria-label={localize('com_ui_passkeys')}>
             {localize('com_ui_manage')}
           </Button>
         </OGDialogTrigger>
-      </div>
+      </Row>
 
       <OGDialogContent className="w-11/12 max-w-lg" showCloseButton={true}>
         <OGDialogHeader>
@@ -329,9 +327,18 @@ function Passkeys() {
                   {localize('com_ui_cancel')}
                 </Button>
               </OGDialogClose>
-              <Button type="submit" variant="submit" disabled={isRegistering || password === ''}>
-                {isRegistering && <Spinner className="h-4 w-4" />}
-                {localize('com_ui_confirm')}
+              <Button
+                aria-busy={isRegistering}
+                type="submit"
+                variant="submit"
+                disabled={isRegistering || password === ''}
+              >
+                <span className="inline-grid place-items-center">
+                  <span className={isRegistering ? 'opacity-0' : undefined}>
+                    {localize('com_ui_confirm')}
+                  </span>
+                  {isRegistering && <Spinner className="absolute size-4" aria-hidden="true" />}
+                </span>
               </Button>
             </OGDialogFooter>
           </form>

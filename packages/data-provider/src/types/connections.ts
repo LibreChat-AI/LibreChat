@@ -98,6 +98,11 @@ export interface Connection {
    * takes no deliveries meanwhile.
    */
   removing?: boolean;
+  /**
+   * The `IntegrationAccount` id backing a converted `github_token` connection. Absent while the
+   * connection still uses its own pasted token directly.
+   */
+  integration?: string;
 }
 
 /**

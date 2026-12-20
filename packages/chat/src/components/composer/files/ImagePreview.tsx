@@ -1,6 +1,6 @@
 import { useState, useCallback, useRef } from 'react';
+import { apiBaseUrl } from 'librechat-data-provider';
 import { ImageOff, Maximize2, X } from 'lucide-react';
-import { FileSources } from 'librechat-data-provider';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import {
   cn,
@@ -10,6 +10,8 @@ import {
   useDialogEscape,
   usePortalContainer,
 } from '@librechat/client';
+import type { FileSources } from 'librechat-data-provider';
+import { toAbsoluteFilePath } from '../../../core/media';
 import ProgressCircle from './ProgressCircle';
 import SourceIcon from './SourceIcon';
 
@@ -71,7 +73,7 @@ const ImagePreview = ({
     [handleOpenChange],
   );
 
-  const imageUrl = imageBase64 ?? url ?? '';
+  const imageUrl = imageBase64 ?? toAbsoluteFilePath(url ?? '', apiBaseUrl());
 
   const handleThumbError = useCallback(() => {
     if (imageUrl) {

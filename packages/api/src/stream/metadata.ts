@@ -1,8 +1,10 @@
 import {
   Constants,
+  CHANNEL_RUN_TASK_STATUSES,
   scheduleMCPOutcomeSchema,
   isScheduleMCPAuthorizationFailure,
 } from 'librechat-data-provider';
+import type { ChannelRunLiveTask, ChannelRunTaskStatus } from 'librechat-data-provider';
 import type { JobMetadataPatch, SerializableJobData } from './interfaces/IJobStore';
 import type { GenerationJobMetadata } from '~/types';
 import { parseScheduleMCPCompletion } from '~/schedules/authorization/continuation';
@@ -21,6 +23,43 @@ export function ownsGeneration(
     job.metadata.userId === owner.userId &&
     (job.metadata.tenantId || undefined) === (owner.tenantId || undefined)
   );
+}
+
+const validTaskStatuses = new Set<string>(CHANNEL_RUN_TASK_STATUSES);
+
+/** Validates and bounds live preview task metadata read from memory or Redis. */
+export function parsePreviewTasks(raw: unknown): ChannelRunLiveTask[] | undefined {
+  let parsed: unknown = raw;
+  if (typeof raw === 'string') {
+    try {
+      parsed = JSON.parse(raw);
+    } catch {
+      return undefined;
+    }
+  }
+  if (!Array.isArray(parsed)) return undefined;
+  const tasks: ChannelRunLiveTask[] = [];
+  for (const item of parsed.slice(-20)) {
+    if (!item || typeof item !== 'object') continue;
+    const record = item as Record<string, unknown>;
+    if (
+      typeof record.id !== 'string' ||
+      !record.id ||
+      record.id.length > 64 ||
+      typeof record.name !== 'string' ||
+      !record.name ||
+      record.name.length > 160 ||
+      typeof record.status !== 'string' ||
+      !validTaskStatuses.has(record.status)
+    )
+      continue;
+    tasks.push({
+      id: record.id,
+      name: record.name,
+      status: record.status as ChannelRunTaskStatus,
+    });
+  }
+  return tasks.length ? tasks : undefined;
 }
 
 /** Trusted persisted capability, not an endpoint or caller-body inference. */
@@ -93,6 +132,10 @@ export function sanitizeJobMetadata(metadata: Partial<GenerationJobMetadata>): J
   if (metadata.preview !== undefined) patch.preview = metadata.preview;
   if (metadata.previewLength !== undefined) patch.previewLength = metadata.previewLength;
   if (metadata.previewActivity !== undefined) patch.previewActivity = metadata.previewActivity;
+  if (metadata.previewTasks !== undefined) {
+    const valid = parsePreviewTasks(metadata.previewTasks);
+    if (valid) patch.previewTasks = valid;
+  }
   if (metadata.responseMessageId) {
     patch.responseMessageId = metadata.responseMessageId;
   }

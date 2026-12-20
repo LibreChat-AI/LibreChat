@@ -1,9 +1,11 @@
 import { useId, useRef, useState } from 'react';
 import { Button, Chip } from '@librechat/client';
 import type { ChannelProviderSummary, ChannelLinkProvider } from 'librechat-data-provider';
+import type { ReactNode } from 'react';
+import type { useLinksSummary } from './queries';
 import type { TranslationKeys } from '~/hooks';
+import SettingsRow from '~/components/Nav/Settings/Row';
 import { ErrorCard } from '~/components/ui';
-import { useLinksSummary } from './queries';
 import ProviderIcon from './ProviderIcon';
 import { useLocalize } from '~/hooks';
 import Loading from '../Loading';
@@ -30,9 +32,11 @@ const copy: Record<
 
 function Provider({
   summary,
+  children,
   principalKey,
 }: {
   summary: ChannelProviderSummary;
+  children?: ReactNode;
   principalKey: string;
 }) {
   const localize = useLocalize();
@@ -41,43 +45,55 @@ function Provider({
   const text = copy[summary.provider];
   const name = localize(text.name);
   return (
-    <li className="flex flex-wrap items-center gap-3 py-2">
-      <ProviderIcon provider={summary.provider} />
-      <div className="min-w-0 flex-1">
-        <h3 className="text-text-primary text-sm font-medium">{name}</h3>
-        <p className="text-text-secondary mt-0.5 text-xs">
-          {localize(text.count, { count: summary.activeCount })}
-        </p>
-      </div>
-      {summary.attentionCount > 0 ? (
-        <Chip tone="warning">{localize(text.attention, { count: summary.attentionCount })}</Chip>
-      ) : (
-        <Status kind={summary.status} />
-      )}
-      <Button
-        ref={manageRef}
-        variant="outline"
-        aria-label={localize('com_ui_channel_links_manage', { 0: name })}
-        onClick={() => setOpen(true)}
+    <li className="py-2">
+      <SettingsRow
+        heading="h3"
+        icon={<ProviderIcon provider={summary.provider} />}
+        label={name}
+        description={localize(text.count, { count: summary.activeCount })}
       >
-        {localize('com_ui_manage')}
-      </Button>
+        {summary.attentionCount > 0 ? (
+          <Chip tone="warning">{localize(text.attention, { count: summary.attentionCount })}</Chip>
+        ) : (
+          <Status kind={summary.status} />
+        )}
+        <Button
+          ref={manageRef}
+          variant="outline"
+          aria-label={localize('com_ui_channel_links_manage', { 0: name })}
+          onClick={() => setOpen(true)}
+        >
+          {localize('com_ui_manage')}
+        </Button>
+      </SettingsRow>
       <Manage
         principalKey={principalKey}
         summary={summary}
         open={open}
         onOpenChange={setOpen}
         triggerRef={manageRef}
-      />
+      >
+        {children}
+      </Manage>
     </li>
   );
 }
 
 /** One summary row per provider with links; the section is hidden when there are none. */
-export default function Providers({ principalKey }: { principalKey: string }) {
+export default function Providers({
+  principalKey,
+  summary,
+  slack,
+  discord,
+}: {
+  principalKey: string;
+  summary: ReturnType<typeof useLinksSummary>;
+  slack?: ReactNode;
+  discord?: ReactNode;
+}) {
   const localize = useLocalize();
   const id = useId();
-  const summary = useLinksSummary(principalKey);
+
   const providers = order.flatMap(
     (provider) => summary.data?.providers.find((row) => row.provider === provider) ?? [],
   );
@@ -88,7 +104,7 @@ export default function Providers({ principalKey }: { principalKey: string }) {
       aria-labelledby={`${id}-title`}
       data-testid="channel-provider-links"
     >
-      <h2 id={`${id}-title`} className="text-text-primary text-sm font-semibold">
+      <h2 id={`${id}-title`} className="sr-only">
         {localize('com_ui_channel_link_personal')}
       </h2>
       {summary.isLoading && <Loading label="com_ui_channel_link_loading" />}
@@ -101,7 +117,9 @@ export default function Providers({ principalKey }: { principalKey: string }) {
       {providers.length > 0 && (
         <ul className="flex flex-col">
           {providers.map((row) => (
-            <Provider key={row.provider} summary={row} principalKey={principalKey} />
+            <Provider key={row.provider} summary={row} principalKey={principalKey}>
+              {row.provider === 'slack' ? slack : discord}
+            </Provider>
           ))}
         </ul>
       )}

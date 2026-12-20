@@ -6,6 +6,10 @@ import {
   InputOTPSeparator,
   InputOTPGroup,
   InputOTPSlot,
+  Alert,
+  Chip,
+  labelVariants,
+  OGDialogHeader,
   OGDialogContent,
   OGDialogTitle,
   OGDialogTrigger,
@@ -30,6 +34,7 @@ import { useTwoFactorError } from './errors';
 import { cn } from '~/utils';
 import store from '~/store';
 import './security.css';
+import Row from '~/components/Nav/Settings/Row';
 
 const BackupCodesItem: React.FC = () => {
   const localize = useLocalize();
@@ -95,30 +100,27 @@ const BackupCodesItem: React.FC = () => {
         }
       }}
     >
-      <div className="flex items-center justify-between">
-        <div className="flex items-center space-x-3">
-          <Label variant="row">{localize('com_ui_backup_codes')}</Label>
-        </div>
+      <Row label={localize('com_ui_backup_codes')}>
         <OGDialogTrigger asChild>
           <Button variant="outline">{localize('com_ui_manage')}</Button>
         </OGDialogTrigger>
-      </div>
+      </Row>
 
       <OGDialogContent className="w-11/12 max-w-lg">
-        <OGDialogTitle className="mb-6 text-2xl font-semibold">
-          {localize('com_ui_backup_codes')}
-        </OGDialogTitle>
+        <OGDialogHeader>
+          <OGDialogTitle>{localize('com_ui_backup_codes')}</OGDialogTitle>
+        </OGDialogHeader>
 
-        <div className="mt-4">
+        <div>
           {Array.isArray(user?.backupCodes) && user?.backupCodes.length > 0 ? (
             <>
-              <div className="border-status-warning-border bg-status-warning-subtle mb-6 rounded-lg border p-4">
-                <p className="text-text-secondary text-sm">
-                  {localize('com_ui_backup_codes_security_info')}
-                </p>
-              </div>
+              <Alert variant="warning" role="note" className="mb-6">
+                {localize('com_ui_backup_codes_security_info')}
+              </Alert>
 
-              <h3 className="mb-4 text-lg font-medium">{localize('com_ui_backup_codes_status')}</h3>
+              <h3 className={labelVariants({ variant: 'section', className: 'mb-4' })}>
+                {localize('com_ui_backup_codes_status')}
+              </h3>
 
               <div
                 key={regenerationCount}
@@ -165,15 +167,9 @@ const BackupCodesItem: React.FC = () => {
                           focusable={false}
                           className={isUsed ? 'cursor-pointer' : 'cursor-default'}
                           render={
-                            <span
-                              className={`rounded-full px-3 py-1 text-sm font-medium ${
-                                isUsed
-                                  ? 'bg-status-error-subtle text-status-error'
-                                  : 'bg-status-success-subtle text-status-success'
-                              }`}
-                            >
+                            <Chip tone={isUsed ? 'error' : 'success'}>
                               {isUsed ? localize('com_ui_used') : localize('com_ui_not_used')}
-                            </span>
+                            </Chip>
                           }
                         />
                       </div>
@@ -202,13 +198,18 @@ const BackupCodesItem: React.FC = () => {
           ) : (
             <div className="flex flex-col items-center gap-4 p-6 text-center">
               <Button
+                aria-busy={isLoading}
                 onClick={handleRegenerate}
                 disabled={isLoading || !otpReady}
                 variant="default"
                 size="wide"
               >
-                {isLoading && <Spinner className="me-2" />}
-                {localize('com_ui_regenerate_backup')}
+                <span className="inline-grid place-items-center">
+                  <span className={isLoading ? 'opacity-0' : undefined}>
+                    {localize('com_ui_regenerate_backup')}
+                  </span>
+                  {isLoading && <Spinner className="absolute size-4" aria-hidden="true" />}
+                </span>
               </Button>
             </div>
           )}

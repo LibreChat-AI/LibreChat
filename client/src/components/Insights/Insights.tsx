@@ -1,9 +1,16 @@
 import { useEffect, useId } from 'react';
 import { useSetAtom } from 'jotai';
+import { LockKeyhole } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useSearchParams } from 'react-router-dom';
-import { BarChart3, LockKeyhole } from 'lucide-react';
-import { Alert, Button, EmptyState, RetryableError, Skeleton } from '@librechat/client';
+import {
+  Alert,
+  Button,
+  Skeleton,
+  EmptyState,
+  SectionIcons,
+  RetryableError,
+} from '@librechat/client';
 import type { TInsightsParams, TInsightsResponse } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import { useInsightsAccessQuery, useInsightsQuery, useGetStartupConfig } from '~/data-provider';
@@ -231,7 +238,7 @@ export function InsightsView({ usageEnabled }: { usageEnabled: boolean }) {
     const empty = idle(data.summary) && idle(data.previous) && data.churnedUsers.length === 0;
     const fallback = empty ? (
       <EmptyState
-        icon={BarChart3}
+        icon={SectionIcons.insights}
         title={localize('com_insights_empty_period')}
         description={localize('com_insights_empty_period_detail')}
       />

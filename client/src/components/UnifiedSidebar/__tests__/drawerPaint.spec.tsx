@@ -2,7 +2,7 @@ import { atom, getDefaultStore } from 'jotai';
 import { MemoryRouter } from 'react-router-dom';
 import { render, fireEvent, act } from '@testing-library/react';
 import type { PointerEvent as ReactPointerEvent, ReactNode, RefObject } from 'react';
-import { DRAWER_UNPAINTED, MOBILE_DRAWER_ID } from '../constants';
+import { COLLAPSED_WIDTH, DRAWER_UNPAINTED, LABELED_WIDTH, MOBILE_DRAWER_ID } from '../constants';
 import UnifiedSidebar from '../UnifiedSidebar';
 
 /**
@@ -170,7 +170,7 @@ describe('desktop navigation labels sizing', () => {
     expect(mockDesktopSidebar).toHaveBeenLastCalledWith(
       expect.objectContaining({
         width: 552,
-        minWidth: 534,
+        minWidth: 224,
         showLabels: true,
       }),
     );
@@ -191,7 +191,7 @@ describe('desktop navigation labels sizing', () => {
       expect.objectContaining({
         width: 224,
         minWidth: 224,
-        maxWidth: 224,
+        maxWidth: window.innerWidth * 0.4 + (LABELED_WIDTH - COLLAPSED_WIDTH),
       }),
     );
   });

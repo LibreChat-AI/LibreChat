@@ -1,24 +1,15 @@
 # Action icon motion
 
-`IconMotion` mounts once at the application boundary. Icons are static by default.
-Only the sidebar, account/Help menus, and dedicated Temporary Chat button declare
-`data-icon-motion-scope`. Portals need their own scope; a trigger's scope does not
-carry into its popup. Removing a scope cancels its active animations.
-Canonical Lucide SVGs retain their paths, sizes, colors, accessible names and
-interactive hosts. Custom glyphs select a recipe with `data-icon-motion`, which
-does not enable motion outside a scope. Use `off` to veto motion inside a scope.
-`ActionIcon` adds a writing stroke to the new-chat pencil, hidden at rest.
-Brain flexes its canonical folds without extra particles. MCP slides its inner link
-and connected outer bands apart along their diagonal, then gently seats them again.
-Workflow relays a hand-off: the first node dips, the connector dims while it crosses, the second node dips and both settle.
+The sidebar rail, search field, drawer navigation and account and Help menus share the
+application's IconMotion controller. Mark each navigation surface and portaled menu with
+`data-icon-motion-scope`. Other uses of SectionIcons stay static outside these scopes.
+Sidebar gestures hold their final pose until pointer exit, then reverse from the current
+playhead. Selection changes and keyboard focus do not start a gesture.
 
-The recipe registry is an explicit list of moving SVG parts. Its selectors refer
-to the installed Lucide 0.528 artwork. Check those selectors when updating Lucide.
-Do not add a fallback animation for unknown graphics. Model-provider logos, status
-indicators, loading spinners, individual folder icons, overflow dots and disclosure
-chevrons remain static. Sidebar search and overflow menus opt out. State feedback
-such as Copy to Check is not hover motion: `MorphIcon` morphs it on every surface, and
-reduced motion swaps it instantly.
+The controller's recipe registry is an explicit list of
+moving SVG parts whose selectors refer to the installed Lucide 0.528 artwork; check them when
+updating Lucide. Unknown graphics get no fallback animation. State feedback such as Copy to Check
+is not hover motion: `MorphIcon` morphs it on every surface, and reduced motion swaps it instantly.
 
 ## Motion language
 
@@ -33,25 +24,17 @@ reduced motion swaps it instantly.
   interactions stay immediate and static so focus feedback and taps remain responsive apart from
   hover. Pointer press during an active fine-pointer hover preserves the gesture's speed.
 - Transform origins use SVG view-box coordinates applied statically on the target element (and
-  restored on cleanup) rather than animated per frame. Most recipes animate only `transform` and
-  `opacity` (`writing`, `custom-edit`, `log-out`, `bookmark`, `shield-check`, and `git-fork` stem
-  use transform/opacity equivalents). Three isolated path-morph recipes remain where affine
-  transforms would break connected seam geometry or compound-path anchoring: `brain` (connected lobe
-  arcs), `copy-compound` (`MorphIcon` single merged path), and `git-fork`'s curved crossbar.
-  No custom frame loop, timer, React hover state or per-icon hooks; icons stay static if WAAPI is
-  unavailable or rejects a keyframe property.
+  restored on cleanup) rather than animated per frame. Recipes animate only `transform` and
+  `opacity`. No custom frame loop, timer, React hover state or per-icon hooks; icons stay static
+  if WAAPI is unavailable or rejects a keyframe property.
 - Reduced motion suppresses motion and cancels any active effect immediately.
 - Disable, detach, change glyph, hide the document, or blur the window: cancel
   affected effects. Each active control observes only its own subtree and non-subtree ancestor chain
   (never `document.documentElement` with `subtree: true`), and disconnects immediately on disposal
   or once a `returnsToRest` gesture completes.
 
-Coverage is limited to sidebar navigation and panel controls, account and Help
-menus, and the Temporary Chat button. Message actions, composer controls, tool
-pickers, header overflow menus, dialogs and other surfaces have no animation scope.
-Marketplace tiles turn around their own centers in a clockwise sequence, then
-settle back into the same grid. Temporary Chat tips its hat and winks one lens.
-Account and Help menus use 950-1100 ms gestures: an opening archive lid, separating
+Message actions, composer controls, tool pickers, header overflow menus, dialogs and other
+surfaces have no animation scope. Account and Help menus use 950-1100 ms gestures: an opening archive lid, separating
 file sheets, typing keys, a turning gear and buoy spokes, a balancing scale, and a
 reaffirming check. The logout arrow extends from its fixed tail. Icon frames and
 disclosure chevrons stay still; the scale pans follow the beam while staying upright.

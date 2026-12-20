@@ -4,6 +4,7 @@ import { useCreateAgentApiKeyMutation } from 'librechat-data-provider/react-quer
 import {
   cn,
   Button,
+  OGDialogFooter,
   Checkbox,
   Input,
   Label,
@@ -123,7 +124,7 @@ export default function Create({ onCreated, onCancel }: CreateProps) {
           </p>
         </div>
       </div>
-      <div className="flex flex-wrap justify-end gap-2">
+      <OGDialogFooter>
         <Button
           type="button"
           variant="outline"
@@ -151,7 +152,7 @@ export default function Create({ onCreated, onCancel }: CreateProps) {
             )}
           </span>
         </Button>
-      </div>
+      </OGDialogFooter>
     </form>
   );
 }

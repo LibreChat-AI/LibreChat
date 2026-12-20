@@ -1,4 +1,4 @@
-import { Label } from '@librechat/client';
+import { labelVariants } from '@librechat/client';
 import { Controller, useFormContext } from 'react-hook-form';
 import type { AgentForm } from '~/common';
 import { useWorkspace } from '~/components/Workspace/presentation';
@@ -10,6 +10,7 @@ import { groupHeadingClass } from './ui';
 import AgentChain from './AgentChain';
 import { useLocalize } from '~/hooks';
 import { Panel } from '~/common';
+import { cn } from '~/utils';
 
 export default function AdvancedPanel() {
   const localize = useLocalize();
@@ -64,9 +65,9 @@ export default function AdvancedPanel() {
             }
           >
             {/* Labelled like the fields above it; the value takes whatever width is left. */}
-            <Label className="text-1xs w-auto shrink-0 font-medium">
+            <span className={cn(labelVariants(), 'text-1xs w-auto shrink-0 font-medium')}>
               {localize('com_ui_agent_id')}
-            </Label>
+            </span>
             <div className="flex min-w-0 flex-1 justify-end">
               <Identifier value={currentAgentId} label={localize('com_ui_agent_id_copy')} />
             </div>

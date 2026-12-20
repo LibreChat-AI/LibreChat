@@ -32,16 +32,6 @@
       "count": 2
     }
   },
-  "client/src/components/Auth/PasskeySignIn.tsx": {
-    "design/disabled-recipe": {
-      "count": 1
-    }
-  },
-  "client/src/components/Auth/TwoFactorScreen.tsx": {
-    "shadcn/no-restyle": {
-      "count": 1
-    }
-  },
   "client/src/components/Chat/BackgroundTasks/Button.tsx": {
     "design/disabled-recipe": {
       "count": 1
@@ -234,10 +224,10 @@
   },
   "client/src/components/MCP/StackedMCPIcons.tsx": {
     "shadcn/no-restyle": {
-      "count": 2
+      "count": 1
     },
     "shadcn/require-static-classes": {
-      "count": 3
+      "count": 1
     }
   },
   "client/src/components/Messages/Content/Mermaid/Export.tsx": {
@@ -289,11 +279,6 @@
   "client/src/components/Nav/NavToggle.tsx": {
     "shadcn/no-inline-styles": {
       "count": 4
-    }
-  },
-  "client/src/components/Nav/Settings/Dialog.tsx": {
-    "shadcn/no-restyle": {
-      "count": 3
     }
   },
   "client/src/components/Nav/SettingsTabs/Account/Avatar.tsx": {

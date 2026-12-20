@@ -126,8 +126,7 @@ describe('Fork', () => {
     );
 
     await openFork();
-    fireEvent.click(await (await panel()).findByRole('button', { name: 'More options' }));
-    fireEvent.click(screen.getByRole('checkbox', { name: 'Leave out files' }));
+    fireEvent.click(await screen.findByRole('switch', { name: 'Leave out files' }));
     fireEvent.click(screen.getByRole('radio', { name: 'Visible' }));
     fireEvent.click((await panel()).getByRole('button', { name: 'Fork' }));
 
@@ -164,49 +163,6 @@ describe('Fork', () => {
       expect.objectContaining({ splitAtTarget: true, latestMessageId: 'assistant-9' }),
       expect.anything(),
     );
-  });
-
-  it('keeps the advanced options collapsed until asked for', async () => {
-    render(
-      <ForkHost forkConversation={forkConversation}>
-        <InMenu>
-          <Fork messageId="assistant-1" conversationId="convo-1" forkingSupported={true} />
-        </InMenu>
-      </ForkHost>,
-    );
-
-    await openFork();
-    const toggle = await (await panel()).findByRole('button', { name: 'More options' });
-    expect(toggle).toHaveAttribute('aria-expanded', 'false');
-    expect(screen.queryByRole('checkbox', { name: 'Leave out files' })).toBeNull();
-    fireEvent.click(toggle);
-    expect(toggle).toHaveAttribute('aria-expanded', 'true');
-  });
-
-  it('opens the extra options on a collapsing region, turning the chevron with it', async () => {
-    render(
-      <ForkHost forkConversation={forkConversation}>
-        <InMenu>
-          <Fork messageId="assistant-1" conversationId="convo-1" forkingSupported={true} />
-        </InMenu>
-      </ForkHost>,
-    );
-
-    await openFork();
-    const toggle = await (await panel()).findByRole('button', { name: 'More options' });
-    const chevron = toggle.querySelector('svg');
-    const region = document.getElementById(toggle.getAttribute('aria-controls') ?? '');
-
-    expect(region).toHaveAttribute('aria-hidden', 'true');
-    expect(region).toHaveAttribute('inert');
-    expect(region).toHaveClass('grid-rows-[0fr]');
-    expect(chevron).not.toHaveClass('rotate-180');
-
-    fireEvent.click(toggle);
-    expect(region).not.toHaveAttribute('aria-hidden');
-    expect(region).not.toHaveAttribute('inert');
-    expect(region).toHaveClass('grid-rows-[1fr]');
-    expect(chevron).toHaveClass('rotate-180');
   });
 
   /** The default mode lives in a store the Settings dialog also writes, so it can change while the
@@ -248,8 +204,10 @@ describe('Fork', () => {
 
     act(() => setStored(ForkOptions.DIRECT_PATH));
     await openFork();
-    fireEvent.click(await (await panel()).findByRole('button', { name: 'More options' }));
-    expect(screen.getByRole('radio', { name: 'Visible' })).toHaveAttribute('aria-checked', 'true');
+    expect(await screen.findByRole('radio', { name: 'Visible' })).toHaveAttribute(
+      'aria-checked',
+      'true',
+    );
     fireEvent.click((await panel()).getByRole('button', { name: 'Fork' }));
 
     expect(forkConversation).toHaveBeenLastCalledWith(
@@ -321,7 +279,7 @@ describe('Fork', () => {
     expect(screen.queryByRole('menuitem', { name: 'Fork' })).toBeNull();
   });
 
-  it('uses the shared menu surface and keeps collapsed checkbox inputs clipped inside the reveal', async () => {
+  it('uses the shared menu surface and shows every option at once', async () => {
     render(
       <ForkHost forkConversation={forkConversation}>
         <InMenu>
@@ -333,12 +291,8 @@ describe('Fork', () => {
     await openFork();
     const forkPanel = await screen.findByRole('menu', { name: 'Fork' });
     expect(forkPanel).toHaveClass('popover-ui', 'pointer-events-auto');
-    expect(forkPanel).not.toHaveClass('rounded-theme-popover');
-
-    const moreToggle = within(forkPanel).getByRole('button', { name: 'More options' });
-    const moreRegion = document.getElementById(moreToggle.getAttribute('aria-controls') ?? '');
-    expect(moreRegion).toHaveClass('transition-grid-rows');
-    expect(moreRegion).not.toHaveClass('transition-all');
-    expect(moreRegion?.firstElementChild).toHaveClass('relative', 'min-h-0', 'overflow-hidden');
+    expect(within(forkPanel).getByRole('radio', { name: 'Up to here' })).toBeVisible();
+    expect(within(forkPanel).getByRole('radio', { name: 'Branches' })).toBeVisible();
+    expect(within(forkPanel).getByRole('switch', { name: 'Leave out files' })).toBeVisible();
   });
 });

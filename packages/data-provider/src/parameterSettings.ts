@@ -27,12 +27,18 @@ import {
   supportsAdaptiveThinking,
 } from './bedrock';
 import {
+  isGeminiHelium,
+  supportsGoogleThinkingLevel,
+  isGeminiCarbon,
+  getGeminiForegroundLimits,
+  supportsGeminiXHighThinking,
+} from './gemini';
+import {
   getModelKey,
   getSettingsKeys,
   reasoningOverrideSchema,
   ReasoningParameterFormat,
 } from './schemas';
-import { isGeminiCarbon, getGeminiForegroundLimits, supportsGeminiXHighThinking } from './gemini';
 import { gpt6Tier, gpt6Release, alwaysReasons, supportsProMode } from './families';
 import { resolveEffectiveUseResponsesApi } from './file-config';
 import { clampSettingRange } from './generate';
@@ -1395,7 +1401,7 @@ export function resolveReasoningSetting({
     if (getGoogleThinkingBudgetBounds(model) != null) {
       return findReasoningSetting(settings, 'thinkingBudget');
     }
-    if (/gemini-(?:[3-9]|\d{2,})|gemma-(?:[4-9]|\d{2,})/i.test(model)) {
+    if (supportsGoogleThinkingLevel(model)) {
       return findReasoningSetting(settings, 'thinkingLevel');
     }
     return undefined;
@@ -1918,6 +1924,7 @@ function applyModelFamilyDefaults(
                 ...setting,
                 options: [
                   ThinkingLevel.unset,
+                  ...(isGeminiHelium(model) ? [ThinkingLevel.minimal] : []),
                   ThinkingLevel.low,
                   ThinkingLevel.medium,
                   ThinkingLevel.high,

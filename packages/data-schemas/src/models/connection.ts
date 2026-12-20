@@ -69,6 +69,8 @@ export type ConnectionRecord = Connection & {
   applied?: number;
   /** A token connection being removed; see `Connection.removing`. */
   removing?: boolean;
+  /** The `IntegrationAccount` id backing a converted `github_token` connection. */
+  integration?: string;
   /**
    * When a removal last deleted the webhooks it knew of. The record is kept as a tombstone until a
    * sweep after a grace period finds none left by address, so a webhook a pass still in flight
@@ -209,6 +211,7 @@ export function createAgentEventConnectionModel(
       applied: { type: Number, min: 0 },
       removing: Boolean,
       removedAt: Date,
+      integration: String,
     },
     { timestamps: true },
   );
@@ -234,6 +237,11 @@ export function createAgentEventConnectionModel(
   );
   // Token connections by when their webhooks were last reconciled, for the pass that keeps them.
   schema.index({ kind: 1, hooksAt: 1 }, { partialFilterExpression: { kind: 'github_token' } });
+  // Converted token connections by the IntegrationAccount they point to, within a tenant.
+  schema.index(
+    { tenantId: 1, integration: 1 },
+    { partialFilterExpression: { integration: { $exists: true } } },
+  );
   applyTenantIsolation(schema);
   return mongoose.model<ConnectionRecord>('AgentEventConnection', schema);
 }

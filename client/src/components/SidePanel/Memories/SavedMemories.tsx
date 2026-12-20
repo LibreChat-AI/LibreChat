@@ -132,6 +132,7 @@ export default function SavedMemories() {
         <div className="min-w-40 flex-1">
           <FilterInput
             inputId="memory-search"
+            surface="transparent"
             label={localize('com_ui_memories_filter')}
             value={searchQuery}
             onChange={(e) => setSearchQuery(e.target.value)}

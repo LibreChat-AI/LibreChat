@@ -3,7 +3,6 @@ import type { TUserMemory } from 'librechat-data-provider';
 import OverflowTooltip from '~/components/ui/OverflowTooltip';
 import MemoryCardActions from './MemoryCardActions';
 import { useLocalize } from '~/hooks';
-import { cn } from '~/utils';
 
 interface MemoryCardProps {
   memory: TUserMemory;
@@ -24,14 +23,7 @@ export default function MemoryCard({ memory, hasUpdateAccess }: MemoryCardProps)
   const agentLabel = memory.agentName?.trim() || memory.agentId;
 
   return (
-    <div
-      className={cn(
-        'group rounded-lg px-3 py-2.5',
-        /** No border: a column of boxed rows reads as a stack of cards rather than
-         *  as one list. The hover fill is what says "row" instead. */
-        'hover:bg-surface-active-alt bg-transparent',
-      )}
-    >
+    <div className="group rounded-lg bg-transparent px-3 py-2.5">
       {/* Row 1: Key + Agent badge + Actions */}
       <div className="flex min-w-0 items-center gap-2">
         <div className="flex min-w-0 flex-1 items-center gap-2">

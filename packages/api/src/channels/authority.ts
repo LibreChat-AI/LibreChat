@@ -6,18 +6,20 @@ import {
   channelActorMatchesChannel,
 } from 'librechat-data-provider';
 import type {
+  IUser,
+  IRole,
+  AgentChannelMethods,
+  AgentChannelRecord,
+  ChannelIdentityStorage,
+  ChannelRunStorage,
+  SlackHomeStorage,
+} from '@librechat/data-schemas';
+import type {
   ChannelExternalIdentity,
   ChannelRunAdmission,
   ChannelRunPrincipal,
   ChannelConfig,
 } from 'librechat-data-provider';
-import type {
-  IUser,
-  IRole,
-  AgentChannelMethods,
-  ChannelIdentityStorage,
-} from '@librechat/data-schemas';
-import type { AgentChannelRecord } from '@librechat/data-schemas';
 import type { ChannelIdentityDependencies } from './identity';
 import { isTwoFactorEnrollmentRequired } from '~/auth/twoFactor';
 import { createChannelIdentityService } from './identity';
@@ -27,10 +29,14 @@ export interface ChannelAuthorityDependencies {
   getConfig: (user: IUser) => Promise<Pick<ChannelConfig, 'enabled'>>;
   enrollmentRequired?: typeof isTwoFactorEnrollmentRequired;
   identityStorage: ChannelIdentityStorage;
+  /** Optional run storage enabling server-side first-prompt auto-replay on link confirmation. */
+  runStorage?: Pick<ChannelRunStorage, 'admit'>;
   findUser: (userId: string) => Promise<IUser | null>;
   getRole: (role: string) => Promise<IRole | null>;
   isPrincipalActive: (userId: string) => Promise<boolean>;
   getAgentPermissions: (agentId: string, user: { id: string; role: string }) => Promise<number>;
+  /** Optional workspace lookup storage enabling workspace-wide App Home and agent switching. */
+  homeStorage?: Pick<SlackHomeStorage, 'listWorkspaceActiveChannels'>;
   /** Installed by the composition that supplies the link page. */
   publicBaseUrl?: string;
   getLifetimes?: ChannelIdentityDependencies['getLifetimes'];
@@ -47,9 +53,19 @@ export function channelExternalIdentity(
     channelId: channel.channelId,
     channelRevision: channel.revision,
     teamId: channel.slack?.teamId ?? '',
+    appId: channel.slack?.appId ?? '',
     externalUserId,
     agentId: channel.agentId,
   };
+}
+
+/** Resolved workspace actor for App Home, agent switching, and downstream Part 3 workspace linking. */
+export interface ResolvedWorkspaceActor {
+  userId: string;
+  role: string;
+  accountLabel?: string;
+  linkedChannelIds: Set<string>;
+  channels: AgentChannelRecord[];
 }
 
 /** A Slack actor is never mapped from thread history or from an activator's exported API key. */
@@ -58,7 +74,21 @@ export interface ChannelAuthority {
   resolvePrincipal(
     channel: AgentChannelRecord,
     actor: ChannelRunAdmission['actor'],
+    options?: { slide?: boolean },
   ): Promise<ChannelRunPrincipal | null>;
+  /**
+   * Resolves a Slack user's live-eligible LibreChat identity across a shared workspace.
+   * Part 3 seam: once workspace-scoped links ship, swap the identity scan here while keeping
+   * all callers (App Home, agent switching, message shortcuts) unchanged.
+   */
+  resolveWorkspaceActor(input: {
+    tenantId: string;
+    workspaceId: string;
+    teamId: string;
+    externalUserId: string;
+    now?: number;
+  }): Promise<ResolvedWorkspaceActor | null>;
+  canViewAgent(actor: { userId: string; role: string }, agentId: string): Promise<boolean>;
 }
 
 export function createChannelAuthority(deps: ChannelAuthorityDependencies): ChannelAuthority {
@@ -72,10 +102,62 @@ export function createChannelAuthority(deps: ChannelAuthorityDependencies): Chan
       (channel.tenantId || '_') === identity.tenantId &&
       channel.agentId === identity.agentId &&
       channel.slack?.teamId === identity.teamId &&
+      (!identity.appId || channel.slack?.appId === identity.appId) &&
       channel.revision === identity.channelRevision
       ? channel
       : null;
   }
+  async function loadEligibleUser(tenantId: string, userId: string): Promise<IUser | null> {
+    const user = await deps.findUser(userId);
+    if (
+      !user ||
+      String(user._id) !== userId ||
+      (user.tenantId || '_') !== tenantId ||
+      !user.role ||
+      (deps.enrollmentRequired ?? isTwoFactorEnrollmentRequired)(user)
+    )
+      return null;
+    return user;
+  }
+
+  function isEligible(
+    role: Awaited<ReturnType<typeof deps.getRole>>,
+    config: Awaited<ReturnType<typeof deps.getConfig>>,
+    active: boolean,
+  ): boolean {
+    return (
+      active &&
+      config.enabled &&
+      role?.permissions?.[PermissionTypes.REMOTE_AGENTS]?.[Permissions.USE] === true &&
+      role?.permissions?.[PermissionTypes.AGENTS]?.[Permissions.USE] === true
+    );
+  }
+
+  async function resolveEligibleUser(
+    tenantId: string,
+    userId: string,
+  ): Promise<{ user: IUser; role: string } | null> {
+    const user = await loadEligibleUser(tenantId, userId);
+    if (!user?.role) return null;
+    const [role, config, active] = await Promise.all([
+      deps.getRole(user.role),
+      deps.getConfig(user),
+      deps.isPrincipalActive(userId),
+    ]);
+    return isEligible(role, config, active) ? { user, role: user.role } : null;
+  }
+
+  async function canViewAgent(
+    actor: { userId: string; role: string },
+    agentId: string,
+  ): Promise<boolean> {
+    const permissions = await deps.getAgentPermissions(agentId, {
+      id: actor.userId,
+      role: actor.role,
+    });
+    return (permissions & PermissionBits.VIEW) === PermissionBits.VIEW;
+  }
+
   const identity = createChannelIdentityService({
     storage: deps.identityStorage,
     reply: deps.reply,
@@ -84,29 +166,67 @@ export function createChannelAuthority(deps: ChannelAuthorityDependencies): Chan
       const channel = await current(actor);
       if (!channel || (channel.credentialMode === 'shared' && channel.createdBy !== userId))
         return false;
-      const user = await deps.findUser(userId);
-      if (
-        !user ||
-        String(user._id) !== userId ||
-        (user.tenantId || '_') !== actor.tenantId ||
-        (deps.enrollmentRequired ?? isTwoFactorEnrollmentRequired)(user)
-      )
-        return false;
-      if (!user.role) return false;
+      const user = await loadEligibleUser(actor.tenantId, userId);
+      if (!user?.role) return false;
       const [role, config, active, permissions] = await Promise.all([
         deps.getRole(user.role),
         deps.getConfig(user),
         deps.isPrincipalActive(userId),
         deps.getAgentPermissions(channel.agentId, { id: userId, role: user.role }),
       ]);
-      return Boolean(
-        active &&
-          config.enabled &&
-          role?.permissions?.[PermissionTypes.REMOTE_AGENTS]?.[Permissions.USE] === true &&
-          role?.permissions?.[PermissionTypes.AGENTS]?.[Permissions.USE] === true &&
-          (permissions & PermissionBits.VIEW) === PermissionBits.VIEW,
+      return (
+        isEligible(role, config, active) &&
+        (permissions & PermissionBits.VIEW) === PermissionBits.VIEW
       );
     },
+    isWorkspaceUserEligible: async (tenantId, userId) =>
+      Boolean(await resolveEligibleUser(tenantId, userId)),
+    // First-prompt auto-replay requires explicit in-Slack confirmation ("Confirm & run request")
+    // and intentionally ships with fixed constants rather than a new librechat.yaml switch.
+    replayPendingPrompt: deps.runStorage
+      ? async (prompt, linkedPrincipal) => {
+          const channel = await deps.channels.getAgentChannelMetadata(prompt.channelId);
+          if (
+            !channel ||
+            channel.type !== 'slack' ||
+            channel.status !== 'active' ||
+            channel.revision !== prompt.channelRevision ||
+            channel.agentId !== prompt.agentId ||
+            !channelActorMatchesChannel(channel, prompt.actor)
+          ) {
+            return false;
+          }
+          const principal = await resolvePrincipal(channel, prompt.actor);
+          if (
+            !principal ||
+            principal.userId !== linkedPrincipal.userId ||
+            principal.linkId !== linkedPrincipal.linkId ||
+            principal.linkRevision !== linkedPrincipal.linkRevision ||
+            principal.channelRevision !== prompt.channelRevision
+          ) {
+            return false;
+          }
+          await deps.runStorage!.admit(
+            {
+              tenantId: channel.tenantId ?? '_',
+              channelId: channel.channelId,
+              agentId: channel.agentId,
+              workspaceId: channel.workspaceId,
+              principal,
+              admission: {
+                eventId: prompt.eventId,
+                externalChannelId: prompt.externalChannelId,
+                externalThreadKey: prompt.externalThreadKey,
+                externalMessageKey: prompt.externalMessageKey,
+                actor: prompt.actor,
+                input: prompt.input,
+              },
+            },
+            Date.now(),
+          );
+          return true;
+        }
+      : undefined,
     publicBaseUrl: deps.publicBaseUrl,
     ticketLifetimeMs: defaults.ticketLifetimeMs,
     linkLifetimeMs: defaults.linkLifetimeMs,
@@ -115,9 +235,14 @@ export function createChannelAuthority(deps: ChannelAuthorityDependencies): Chan
   async function resolvePrincipal(
     channel: AgentChannelRecord,
     actor: ChannelRunAdmission['actor'],
+    options?: { slide?: boolean },
   ): Promise<ChannelRunPrincipal | null> {
     if (channel.type !== 'slack' || !channelActorMatchesChannel(channel, actor)) return null;
-    const linked = await identity.resolve(channelExternalIdentity(channel, actor.externalUserId));
+    const linked = await identity.resolve(
+      channelExternalIdentity(channel, actor.externalUserId),
+      undefined,
+      options,
+    );
     if (!linked.ok) return null;
     return {
       userId: linked.value.userId,
@@ -126,5 +251,46 @@ export function createChannelAuthority(deps: ChannelAuthorityDependencies): Chan
       linkRevision: linked.value.revision,
     };
   }
-  return { identity, resolvePrincipal };
+  async function resolveWorkspaceActor(input: {
+    tenantId: string;
+    workspaceId: string;
+    teamId: string;
+    externalUserId: string;
+    now?: number;
+  }): Promise<ResolvedWorkspaceActor | null> {
+    if (!deps.homeStorage) return null;
+    const currentTime = input.now ?? Date.now();
+    const [channels, appId] = await Promise.all([
+      deps.homeStorage.listWorkspaceActiveChannels(input.tenantId, input.workspaceId),
+      deps.identityStorage.readSlackWorkspaceAppId(input.tenantId, input.workspaceId, input.teamId),
+    ]);
+    if (!channels.length || !appId) return null;
+    const lookup = await deps.identityStorage.readWorkspaceIdentity(
+      input.tenantId,
+      input.teamId,
+      appId,
+      input.externalUserId,
+      currentTime,
+    );
+    if (
+      lookup.kind === 'none' ||
+      lookup.kind === 'conflict' ||
+      (lookup.kind === 'workspace' && lookup.hasLegacyConflict)
+    )
+      return null;
+    const record = lookup.record;
+    if (!record.userId || record.state !== 'active' || record.expiresAtMs <= currentTime)
+      return null;
+    const eligible = await resolveEligibleUser(input.tenantId, record.userId);
+    if (!eligible) return null;
+    await identity.slideExpiry(record, currentTime);
+    return {
+      userId: record.userId,
+      role: eligible.role,
+      accountLabel: record.accountLabel ?? eligible.user.name ?? eligible.user.email ?? undefined,
+      linkedChannelIds: new Set(channels.map((channel) => channel.channelId)),
+      channels,
+    };
+  }
+  return { identity, resolvePrincipal, resolveWorkspaceActor, canViewAgent };
 }
