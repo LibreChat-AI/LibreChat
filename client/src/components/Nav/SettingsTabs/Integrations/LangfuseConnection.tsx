@@ -22,6 +22,7 @@ import {
   useUpdateLangfusePromptSyncMutation,
   useSyncLangfusePromptsMutation,
 } from '~/data-provider';
+import { CompactStatusDot } from '~/components/MCP/MCPServerStatusIcon';
 import LangfusePromptsDialog from './LangfusePromptsDialog';
 import Row from '~/components/Nav/Settings/Row';
 import { getPromptErrorMessage } from '~/utils';
@@ -34,7 +35,7 @@ function getStoredConnectionTestKey(status?: TLangfuseConnectionStatus): string 
     return undefined;
   }
 
-  return [status.destination, status.publicKey].join('\u0000');
+  return [status.destination, status.publicKey, status.updatedAt].join('\u0000');
 }
 
 function statusTone(state: ConnectionTestState) {
@@ -58,6 +59,56 @@ function getConnectionStatusLabelKey(state: ConnectionTestState): TranslationKey
   }
 }
 
+export type ConnectionCheck = {
+  key: string;
+  state: 'failed' | 'connected';
+};
+
+export function getListStatus(
+  status: TLangfuseConnectionStatus | undefined,
+  check: ConnectionCheck | undefined,
+  loading: boolean,
+  failed: boolean,
+): ConnectionTestState {
+  if (loading) return 'checking';
+  if (failed) return 'failed';
+  const key = getStoredConnectionTestKey(status);
+  if (!key) return 'idle';
+  if (!status?.destinations?.some((item) => item.key === status.destination)) return 'failed';
+  return check?.key === key ? check.state : 'unverified';
+}
+
+const states = {
+  connected: 'connected',
+  failed: 'error',
+  idle: 'disconnected',
+  unverified: 'disconnected',
+  checking: 'connecting',
+} as const;
+
+export function LangfuseDot({
+  state,
+  announce = false,
+}: {
+  state: ConnectionTestState;
+  announce?: boolean;
+}) {
+  const localize = useLocalize();
+  return (
+    <span
+      className="flex"
+      role={announce ? 'img' : undefined}
+      aria-hidden={!announce}
+      aria-label={announce ? localize(getConnectionStatusLabelKey(state)) : undefined}
+    >
+      <CompactStatusDot
+        serverStatus={{ connectionState: states[state], requiresOAuth: false }}
+        isInitializing={state === 'checking'}
+      />
+    </span>
+  );
+}
+
 function getDisplayPublicKey(publicKey: string): string {
   const trimmedPublicKey = publicKey.trim();
   if (trimmedPublicKey.length <= 12) {
@@ -67,7 +118,11 @@ function getDisplayPublicKey(publicKey: string): string {
   return `${trimmedPublicKey.slice(0, 6)}...${trimmedPublicKey.slice(-4)}`;
 }
 
-export default function LangfuseConnection() {
+export default function LangfuseConnection({
+  onCheck,
+}: {
+  onCheck?: (check: ConnectionCheck | undefined) => void;
+}) {
   const localize = useLocalize();
   const { showToast } = useToastContext();
   const { data: startupConfig } = useGetStartupConfig();
@@ -194,27 +249,23 @@ export default function LangfuseConnection() {
     autoTestedConnectionRef.current = storedConnectionTestKey;
     const requestId = ++connectionTestRequestRef.current;
     setConnectionTestState('checking');
+    onCheck?.(undefined);
+    const finish = (state: ConnectionCheck['state']) => {
+      if (requestId !== connectionTestRequestRef.current) return;
+      setConnectionTestState(state);
+      onCheck?.({ key: storedConnectionTestKey, state });
+    };
     testMutation.mutate(
       {
         destination: connectionStatus.destination ?? '',
         publicKey: connectionStatus.publicKey ?? '',
       },
       {
-        onSuccess: (result) => {
-          if (requestId !== connectionTestRequestRef.current) {
-            return;
-          }
-          setConnectionTestState(result.success ? 'connected' : 'failed');
-        },
-        onError: () => {
-          if (requestId !== connectionTestRequestRef.current) {
-            return;
-          }
-          setConnectionTestState('failed');
-        },
+        onSuccess: (result) => finish(result.success ? 'connected' : 'failed'),
+        onError: () => finish('failed'),
       },
     );
-  }, [connectionStatus, connectionAvailable, testMutation, updateMutation.isLoading]);
+  }, [connectionStatus, connectionAvailable, testMutation, updateMutation.isLoading, onCheck]);
 
   const handleSave = () => {
     const payload = {
@@ -484,9 +535,9 @@ export default function LangfuseConnection() {
             <Chip
               data-testid="langfuse-connection-status"
               tone={statusTone(connectionTestState)}
+              leading={<LangfuseDot state={connectionTestState} />}
               aria-live="polite"
             >
-              {connectionTestState === 'checking' && <Spinner className="size-3" />}
               {localize(getConnectionStatusLabelKey(connectionTestState))}
             </Chip>
           </Row>

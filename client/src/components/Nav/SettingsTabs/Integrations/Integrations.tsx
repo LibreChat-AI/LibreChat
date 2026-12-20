@@ -15,6 +15,7 @@ import {
 } from '@librechat/client';
 import type { ComponentType, ReactNode } from 'react';
 import type { IntegrationDialog } from '~/components/Events/state';
+import type { ConnectionCheck } from './LangfuseConnection';
 import {
   useEventSources,
   useEventDeadLetters,
@@ -28,6 +29,7 @@ import {
 } from '~/data-provider';
 import ConnectedAccounts, { PROVIDERS } from '~/components/Nav/Settings/ConnectedAccounts';
 import { useAuthContext, useClockFormat, useGetAgentsConfig, useLocalize } from '~/hooks';
+import LangfuseConnection, { LangfuseDot, getListStatus } from './LangfuseConnection';
 import { useDiscordApplications } from '~/components/Channels/discord/queries';
 import { useSlackWorkspaces } from '~/components/Channels/useSlackWorkspaces';
 import { eventConnectionsDialogAtom } from '~/components/Events/state';
@@ -37,7 +39,6 @@ import LinkAccount from '~/components/Channels/links/LinkAccount';
 import Providers from '~/components/Channels/links/Providers';
 import { ProviderIcon } from '~/components/Events/Provider';
 import Workspaces from '~/components/Channels/Workspaces';
-import LangfuseConnection from './LangfuseConnection';
 import Letters from '~/components/Events/Letters';
 import { setups } from './setups';
 import Webhooks from './Webhooks';
@@ -59,6 +60,7 @@ interface Entry {
   key: Key;
   name: string;
   icon: ReactNode;
+  indicator?: ReactNode;
   detail?: string;
   connected: boolean;
   /** A warning beside the action: something connected that does not work as it is. */
@@ -75,7 +77,7 @@ function LangfuseIcon({ title = false }: { title?: boolean }) {
       className={
         title
           ? 'me-2 inline-block size-[1em] shrink-0 bg-current'
-          : 'inline-block size-5 shrink-0 bg-current'
+          : 'inline-block size-7 shrink-0 bg-current'
       }
     />
   );
@@ -101,8 +103,12 @@ export default function Integrations() {
   const showLangfuse =
     startupConfig?.langfuseConnectionAccess === true ||
     startupConfig?.langfusePromptSyncAccess === true;
-  const { data: langfuse, isInitialLoading: loadingLangfuse } =
-    useGetLangfuseConnectionQuery(showLangfuse);
+  const {
+    data: langfuse,
+    isInitialLoading: loadingLangfuse,
+    isError: failedLangfuse,
+  } = useGetLangfuseConnectionQuery(showLangfuse);
+  const [check, setCheck] = useState<ConnectionCheck>();
   const eventsOn =
     startupConfig?.agentEventsEnabled === true &&
     startupConfig.automationsUnavailable !== 'clustered';
@@ -215,10 +221,13 @@ export default function Integrations() {
     });
   }
   if (showLangfuse) {
+    const state = getListStatus(langfuse, check, loadingLangfuse, failedLangfuse);
     entries.push({
       key: 'langfuse',
       name: localize('com_ui_settings_section_langfuse'),
       icon: <LangfuseIcon />,
+      indicator: startupConfig?.langfuseConnectionAccess &&
+        langfuse?.connectionAvailable !== false && <LangfuseDot state={state} announce />,
       detail:
         startupConfig?.langfuseConnectionAccess && langfuse?.configured
           ? localize(
@@ -330,8 +339,12 @@ export default function Integrations() {
           {entry.icon}
         </span>
         <div className="min-w-0 flex-1">
-          <h4 id={titleId} className="text-text-primary text-sm font-medium">
+          <h4
+            id={titleId}
+            className="text-text-primary flex items-center gap-1.5 text-sm font-medium"
+          >
             {entry.name}
+            {entry.indicator}
           </h4>
           {entry.detail != null && (
             <p className="text-text-secondary mt-0.5 truncate text-xs">{entry.detail}</p>
@@ -473,32 +486,34 @@ export default function Integrations() {
               event.preventDefault();
               langfuseRef.current?.focus();
             }}
-            className="w-11/12 max-w-2xl"
+            className="w-11/12 max-w-xl"
             aria-describedby={undefined}
           >
-            <OGDialogHeader className="flex-row items-center gap-2 pe-10">
-              <OGDialogTitle className="flex items-center">
-                <LangfuseIcon title />
-                {localize('com_ui_settings_section_langfuse')}
-              </OGDialogTitle>
-              {startupConfig?.langfuseConnectionAccess === true &&
-                langfuse?.connectionAvailable !== false && (
-                  <TooltipAnchor
-                    description={localize('com_ui_langfuse_beta_info')}
-                    render={
-                      <Button
-                        type="button"
-                        variant="quiet"
-                        size="icon-xs"
-                        aria-label={localize('com_ui_langfuse_beta_info')}
-                      >
-                        <Info className="size-4" aria-hidden="true" />
-                      </Button>
-                    }
-                  />
-                )}
+            <OGDialogHeader>
+              <div className="flex items-center gap-2 pe-10">
+                <OGDialogTitle className="flex items-center">
+                  <LangfuseIcon title />
+                  {localize('com_ui_settings_section_langfuse')}
+                </OGDialogTitle>
+                {startupConfig?.langfuseConnectionAccess === true &&
+                  langfuse?.connectionAvailable !== false && (
+                    <TooltipAnchor
+                      description={localize('com_ui_langfuse_beta_info')}
+                      render={
+                        <Button
+                          type="button"
+                          variant="quiet"
+                          size="icon-xs"
+                          aria-label={localize('com_ui_langfuse_beta_info')}
+                        >
+                          <Info className="size-4" aria-hidden="true" />
+                        </Button>
+                      }
+                    />
+                  )}
+              </div>
             </OGDialogHeader>
-            <LangfuseConnection />
+            <LangfuseConnection onCheck={setCheck} />
           </OGDialogContent>
         </OGDialog>
       )}

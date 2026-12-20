@@ -13,7 +13,6 @@ import {
   Button,
   OGDialog,
   OGDialogTemplate,
-  SlackIcon,
   Spinner,
 } from '@librechat/client';
 import type { SlackWorkspace } from 'librechat-data-provider';
@@ -23,6 +22,7 @@ import { ScrollSentinel, ErrorCard } from '~/components/ui';
 import { useSlackWorkspaces } from './useSlackWorkspaces';
 import { channelErrorLabel } from '~/utils/channelErrors';
 import { useAuthContext, useLocalize } from '~/hooks';
+import ProviderIcon from './links/ProviderIcon';
 import LinkAccount from './links/LinkAccount';
 import BotManagers from './BotManagers';
 import Loading from './Loading';
@@ -566,12 +566,7 @@ function OwnedWorkspaces({ principalKey, showLink }: { principalKey: string; sho
   return (
     <section aria-labelledby={`${id}-title`}>
       <div className="flex items-center gap-3">
-        <span
-          className="border-border-light bg-surface-secondary text-text-primary flex size-10 shrink-0 items-center justify-center rounded-lg border"
-          aria-hidden="true"
-        >
-          <SlackIcon className="size-5" />
-        </span>
+        <ProviderIcon provider="slack" />
         <div className="min-w-0 flex-1">
           <h3
             ref={headingRef}
