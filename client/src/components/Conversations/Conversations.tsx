@@ -660,8 +660,6 @@ const Conversations: FC<ConversationsProps> = ({
     emptyLabel = 'com_ui_no_unassigned_chats';
     emptyIcon = MessageSquareDashed;
   }
-  /** Nothing has been narrowed: the list is empty because the account is. That reads
-   *  as a heading, where the narrowed states are a single line under the glyph. */
   const isEmptyWordingPending =
     isEmpty && !search.query && narrowedCount === 0 && !isArchivedView && isProjectsPending;
 
@@ -706,6 +704,7 @@ const Conversations: FC<ConversationsProps> = ({
         role="alert"
       >
         <ErrorCard
+          className="w-full"
           message={localize('com_ui_chats_load_error')}
           action={onRetry ? { label: localize('com_ui_retry'), onClick: onRetry } : undefined}
         />

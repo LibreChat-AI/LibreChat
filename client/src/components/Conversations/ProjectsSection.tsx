@@ -192,13 +192,15 @@ const ProjectChatsInline = memo(function ProjectChatsInline({
       typeof conversationCount === 'number' ? Math.max(0, Math.min(3, conversationCount)) : 3;
     return (
       <div data-testid={`project-chats-loading-${projectId}`} aria-busy="true">
-        <span className="sr-only">{localize('com_ui_loading')}</span>
         {skeletonRows === 0 ? (
-          <div className="flex h-7 w-full items-center ps-2" aria-hidden="true">
-            <Skeleton className="h-3 w-20" />
-          </div>
+          <EmptyState icon={Spinner} title={localize('com_ui_loading')} />
         ) : (
-          Array.from({ length: skeletonRows }, (_, index) => <ProjectChatSkeleton key={index} />)
+          <>
+            <span className="sr-only">{localize('com_ui_loading')}</span>
+            {Array.from({ length: skeletonRows }, (_, index) => (
+              <ProjectChatSkeleton key={index} />
+            ))}
+          </>
         )}
       </div>
     );
@@ -725,12 +727,8 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
         );
       }
       return (
-        <div
-          className="h-theme-button-sm flex items-center justify-start ps-2"
-          role="status"
-          aria-label={localize('com_ui_loading')}
-        >
-          <Spinner tone="secondary" className="h-4 w-4" />
+        <div role="status" aria-label={localize('com_ui_loading')}>
+          <EmptyState icon={Spinner} title={localize('com_ui_loading')} />
         </div>
       );
     }
