@@ -1,15 +1,17 @@
 import { logger } from '@librechat/data-schemas';
 import { Permissions, PermissionTypes } from 'librechat-data-provider';
 import type { AllMethods, FormattedMemoriesResult } from '@librechat/data-schemas';
+import type { RunInstructions } from '../instructions/run';
 import type { AgentWithTools } from '../context';
+import type { AgentMemories } from './memories';
 import type { TurnCaller } from '../scope';
 import { assertModelBoundContent } from '~/middleware/modelBoundContent';
 import { allowsAssistantSideEffects } from '~/protection/assistant';
 import { getMemoryAgentId, getRequestMemories } from '../memory';
 import { reportLocatorTraversalFailure } from '~/app/metrics';
+import { completeInstructions } from '../instructions/run';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { checkAccess } from '~/middleware/access';
-import { applyContextToAgent } from '../context';
 import { createMemoryReader } from './memories';
 import { getMessageFilterPii } from '../policy';
 
@@ -17,7 +19,7 @@ type MemoryDeps = Pick<AllMethods, 'getRoleByName' | 'getUserMemories' | 'getFor
 
 interface ResumeContextInput
   extends MemoryDeps,
-    Pick<Parameters<typeof applyContextToAgent>[0], 'mcpManager' | 'resolveMCPConfig'> {
+    Pick<RunInstructions, 'mcpManager' | 'resolveMCPConfig'> {
   req: TurnCaller;
   /** The run's first agent. */
   primary: AgentWithTools;
@@ -49,42 +51,57 @@ async function loadMemories({
   }
 }
 
+/** Completes the instructions of the agents of a chat run. */
+export interface ChatContext {
+  /** Returns the memories that the content filter still has to check. */
+  complete: (agent: AgentWithTools, files?: string) => Promise<AgentMemories['contents']>;
+  /** Also refuses the run when the content filter does not allow them. */
+  admit: (agent: AgentWithTools, files?: string) => Promise<void>;
+}
+
+export function createChatContext({
+  req,
+  ...instructions
+}: { req: TurnCaller } & Pick<
+  RunInstructions,
+  'shared' | 'readMemories' | 'mcpManager' | 'resolveMCPConfig'
+>): ChatContext {
+  const complete: ChatContext['complete'] = (agent, files) => {
+    agent.instructions = agent.instructions?.trim() || undefined;
+    agent.additional_instructions = agent.additional_instructions?.trim() || undefined;
+    return completeInstructions(agent, files, { ...instructions, logger, user: req.user });
+  };
+  return {
+    complete,
+    admit: async (agent, files) => {
+      const memories = await complete(agent, files);
+      assertModelBoundContent({
+        onTraversalFailure: reportLocatorTraversalFailure,
+        filters: req.config?.filters,
+        legacyPii: getMessageFilterPii(req.config),
+        agents: [agent],
+        memories,
+        files: files ? [files] : [],
+      });
+    },
+  };
+}
+
 /**
  * Completes the instructions of each agent of a chat run that goes on after a pause, as they were
- * before it: with what the agent may know about the person, and the text of its files. Refuses the
- * run when the content filter does not allow them. Memories start loading right away.
+ * before it. Memories start loading right away.
  */
-export function createResumeContext(
-  input: ResumeContextInput,
-): (agent: AgentWithTools, files?: string) => Promise<void> {
+export function createResumeContext(input: ResumeContextInput): ChatContext['admit'] {
   const { req, mcpManager, resolveMCPConfig } = input;
   const reading = loadMemories(input).then((memories) =>
     createMemoryReader({ ...input, memories }),
   );
   /** It is awaited with the first agent, and may fail before that. */
   reading.catch(() => undefined);
-
-  return async (agent, files) => {
-    const readMemories = await reading;
-    const { context, contents } = await readMemories(agent);
-    agent.instructions = agent.instructions?.trim() || undefined;
-    agent.additional_instructions = agent.additional_instructions?.trim() || undefined;
-    await applyContextToAgent({
-      agent,
-      logger,
-      mcpManager,
-      resolveMCPConfig,
-      user: req.user,
-      agentId: agent.id,
-      sharedRunContext: [context, files].filter(Boolean).join('\n\n'),
-    });
-    assertModelBoundContent({
-      onTraversalFailure: reportLocatorTraversalFailure,
-      filters: req.config?.filters,
-      legacyPii: getMessageFilterPii(req.config),
-      agents: [agent],
-      memories: contents,
-      files: files ? [files] : [],
-    });
-  };
+  return createChatContext({
+    req,
+    mcpManager,
+    resolveMCPConfig,
+    readMemories: async (agent) => (await reading)(agent),
+  }).admit;
 }

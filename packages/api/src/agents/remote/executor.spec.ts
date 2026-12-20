@@ -461,6 +461,7 @@ describe('createRemoteAgentExecutor', () => {
       buildScopedContext: async () => new Map(),
       primeSkills: async () => ({ initialSessions: skillSessions }),
       getConfigServers: async () => undefined,
+      applyContext: async () => undefined,
       buildMemory: async () => '',
       checkMCPLoad: () => undefined,
       openSdkFiles: () => sdkFiles,
