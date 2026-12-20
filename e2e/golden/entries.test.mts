@@ -248,6 +248,62 @@ for (const [entry, put] of Object.entries(SETUPS)) {
   });
 }
 
+/** One call of a subagent, as a turn of the model. */
+const delegate = (to: string) => ({
+  tools: [{ name: 'subagent', args: { description: 'Look', subagent_type: to } }],
+});
+
+for (const entry of ['chat', 'completions', 'responses']) {
+  const golden = (name: string, run: (current: Case) => Promise<Seen>) =>
+    record(harness, `subagents/${name}-${entry}`, run, { done: () => chat.idle() });
+
+  golden('child-of-a-child', async (run) => {
+    const last = await run.agent('last', { model: 'other', description: 'Knows it' });
+    const child = await run.agent('child', {
+      model: 'child',
+      description: 'Asks around',
+      subagents: { enabled: true, allowSelf: false, agent_ids: [last] },
+    });
+    const agent = await run.agent('main', {
+      subagents: { enabled: true, allowSelf: false, agent_ids: [child] },
+    });
+    run.script('main', delegate(child), { text: ['Done'] });
+    run.script('child', delegate(last), { text: ['They know it'] });
+    run.script('other', { text: ['I know it'] });
+    return SETUPS[entry]({ agent, question: 'Delegate' });
+  });
+
+  /* A team runs only when all of its agents can be read. */
+  golden('team-without-a-member', async (run) => {
+    const there = await run.agent('there', { model: 'other', description: 'Is there' });
+    const gone = await run.agent('gone', { model: 'other', description: 'Is not' });
+    const team = {
+      type: 'team',
+      name: 'Team',
+      description: 'Looks things up',
+      agent_ids: [there, gone],
+      edges: [{ from: there, to: gone, edgeType: 'direct' }],
+      entry_agent_id: there,
+      result_agent_id: gone,
+    };
+    const child = await run.agent('child', {
+      model: 'child',
+      description: 'Has a team',
+      subagents: { enabled: true, graphsEnabled: true, allowSelf: false, graphs: [team] },
+    });
+    const agent = await run.agent('main', {
+      subagents: { enabled: true, allowSelf: false, agent_ids: [child] },
+    });
+    await harness.client.expect(`/api/agents/${gone}`, {
+      method: 'DELETE',
+      token: harness.owner.token,
+    });
+    run.script('main', delegate(child), { text: ['Done'] });
+    run.script('child', { text: ['I have no team'] });
+    return SETUPS[entry]({ agent, question: 'Delegate' });
+  });
+}
+
 /** Lets another account see an agent in the app, or also use it through the API. */
 async function share(agent: string, user: string, types: Record<string, string>): Promise<void> {
   const stored = await harness.store.db.collection('agents').findOne({ id: agent });
