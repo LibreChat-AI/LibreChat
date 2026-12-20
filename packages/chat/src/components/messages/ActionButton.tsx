@@ -9,16 +9,17 @@ import type {
 } from 'react';
 
 type Props = Omit<ComponentPropsWithoutRef<typeof Button>, 'onClick'> & {
-  /** Typed for any element: a destructive menu row is a plain menu item, not a button. */
+  /** Typed for any element: a plain menu row is a menu item, not a button. */
   onClick?: MouseEventHandler<HTMLElement>;
-  /** A menu row in the destructive ink, the way a menu's other destructive items are drawn. */
-  destructive?: boolean;
+  /** A menu row drawn as a plain item rather than a button, in the menu's primary ink, such as
+   *  Delete message, whose confirmation carries the destructive color instead. */
+  plain?: boolean;
 };
 
 /** The same disclosure can open its existing popover from a standalone button or a menu row. */
 const ActionButton: ForwardRefExoticComponent<Props & RefAttributes<HTMLButtonElement>> =
   forwardRef<HTMLButtonElement, Props>(function ActionButton(
-    { children, className, destructive, ...props },
+    { children, className, plain, ...props },
     ref,
   ) {
     const menu = Ariakit.useMenuContext();
@@ -29,7 +30,7 @@ const ActionButton: ForwardRefExoticComponent<Props & RefAttributes<HTMLButtonEl
         </Button>
       );
     }
-    if (destructive) {
+    if (plain) {
       return (
         <Ariakit.MenuItem
           aria-label={props['aria-label']}
@@ -39,7 +40,7 @@ const ActionButton: ForwardRefExoticComponent<Props & RefAttributes<HTMLButtonEl
           store={menu}
           hideOnClick={false}
           className={cn(
-            'group font-theme-control text-text-destructive hover:bg-surface-hover focus:bg-surface-hover flex w-full cursor-pointer items-center rounded-lg text-start text-sm outline-hidden',
+            'group font-theme-control text-text-primary hover:bg-surface-hover focus:bg-surface-hover flex w-full cursor-pointer items-center rounded-lg text-start text-sm outline-hidden',
             dropdownItemSpacing,
             className,
           )}
