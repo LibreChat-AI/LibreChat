@@ -52,7 +52,7 @@ export default function ApiKeys() {
               <InfoHoverCard text={localize('com_ui_api_keys_description')} />
             </div>
           </OGDialogHeader>
-          <List onCreate={() => setCreateOpen(true)} />
+          <List />
           <div className="flex min-w-0 flex-wrap items-center gap-2">
             <Admin />
             <Button

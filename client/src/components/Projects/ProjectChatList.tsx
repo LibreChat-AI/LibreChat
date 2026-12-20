@@ -362,8 +362,8 @@ const ProjectChatList = ({
    *  full-height viewport, and the panel is the thing that should center it. */
   if (!conversations.length) {
     return (
-      <div className="min-h-[280px] flex-1">
-        <EmptyState icon={SectionIcons.chats} title={emptyLabel} className="h-full" />
+      <div className="flex min-h-[280px] flex-1 flex-col">
+        <EmptyState icon={SectionIcons.chats} title={emptyLabel} />
       </div>
     );
   }

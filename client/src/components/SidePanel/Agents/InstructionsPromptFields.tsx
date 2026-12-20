@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
+import { ScrollText } from 'lucide-react';
 import { Controller, useFormContext } from 'react-hook-form';
-import { ControlCombobox, labelVariants } from '@librechat/client';
+import { EmptyState, ControlCombobox, labelVariants } from '@librechat/client';
 import type {
   TPromptGroup,
   PromptSelection,
@@ -174,7 +175,7 @@ function VersionSelect({
     );
   } else if (revisionsData.revisions.length === 0) {
     content = (
-      <div className={fieldWrapperClass}>{localize('com_agents_instructions_prompt_empty')}</div>
+      <EmptyState icon={ScrollText} title={localize('com_agents_instructions_prompt_empty')} />
     );
   } else {
     content = (
@@ -314,9 +315,10 @@ export default function InstructionsPromptFields() {
           );
         } else if (visibleGroups.length === 0) {
           groupField = (
-            <div className={fieldWrapperClass}>
-              {localize('com_agents_instructions_prompt_empty')}
-            </div>
+            <EmptyState
+              icon={ScrollText}
+              title={localize('com_agents_instructions_prompt_empty')}
+            />
           );
         } else {
           // A missing link still gets the combobox, so the user can pick a replacement.

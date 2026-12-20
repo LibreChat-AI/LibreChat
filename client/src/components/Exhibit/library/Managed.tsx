@@ -26,9 +26,12 @@ export default function Managed({
     >
       <EmptyState
         icon={ShieldCheck}
-        className="flex-1"
-        title={owner && localize('com_ui_exhibit_made_by', { 0: owner })}
-        description={localize('com_ui_exhibit_managed')}
+        title={
+          owner
+            ? localize('com_ui_exhibit_made_by', { 0: owner })
+            : localize('com_ui_exhibit_managed')
+        }
+        description={owner ? localize('com_ui_exhibit_managed') : undefined}
       />
     </Shell>
   );

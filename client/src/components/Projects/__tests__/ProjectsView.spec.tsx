@@ -89,8 +89,6 @@ const renderView = (queryClient = createQueryClient(), workspace = true) =>
     </QueryClientProvider>,
   );
 
-const emptyState = () => document.querySelector<HTMLElement>('[data-empty-state]') as HTMLElement;
-
 type ProjectsHttpHandler = (url: URL) => Promise<ProjectListResponse>;
 
 describe('ProjectsView', () => {
@@ -294,7 +292,7 @@ describe('ProjectsView', () => {
     await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
   });
 
-  it('hides search when empty, omits empty description, and shows NoMatches when a search misses', async () => {
+  it('hides search when empty, omits empty description, and shows a filtered message when a search misses', async () => {
     mockAccess.current = { loaded: true, canUse: true, canCreate: false };
     const queryClient = createQueryClient();
     const { rerender, unmount } = renderView(queryClient);
@@ -316,9 +314,7 @@ describe('ProjectsView', () => {
         </RecoilRoot>
       </QueryClientProvider>,
     );
-    expect(
-      within(emptyState()).getByRole('button', { name: 'com_ui_new_project' }),
-    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'com_ui_new_project' })).toBeEnabled();
 
     unmount();
 
@@ -336,9 +332,6 @@ describe('ProjectsView', () => {
     });
     expect(await screen.findByText('com_ui_no_matching_projects')).toBeInTheDocument();
     expect(screen.getByLabelText('com_ui_search_projects')).toBeInTheDocument();
-    expect(
-      within(emptyState()).getByRole('button', { name: 'com_ui_clear_search' }),
-    ).toBeInTheDocument();
   });
 
   it('renders date-grouped compact rows with no hover menu in the side panel and opens a project', async () => {

@@ -1,5 +1,7 @@
 import React, { useState, useRef, useLayoutEffect, useEffect, useCallback, memo } from 'react';
+import { ListX } from 'lucide-react';
 import { disabledInkClasses, resolveArrowKey } from '~/utils';
+import EmptyState from './EmptyState';
 import { useLocalize } from '~/hooks';
 
 /** Matches the `inset-y-1` the single-row indicator uses. */
@@ -332,9 +334,7 @@ const Radio: React.NamedExoticComponent<RadioProps> = memo(function Radio({
         role="radiogroup"
         aria-labelledby={ariaLabelledBy}
       >
-        <span className="text-text-secondary px-4 py-2 text-xs">
-          {localize('com_ui_no_options')}
-        </span>
+        <EmptyState icon={ListX} title={localize('com_ui_no_options')} />
       </div>
     );
   }

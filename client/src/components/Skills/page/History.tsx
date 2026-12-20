@@ -1,6 +1,13 @@
 import { useMemo, useRef, useState } from 'react';
+import { HistoryIcon } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { OGDialog, OGDialogTemplate, Skeleton, useToastContext } from '@librechat/client';
+import {
+  EmptyState,
+  OGDialog,
+  OGDialogTemplate,
+  Skeleton,
+  useToastContext,
+} from '@librechat/client';
 import type { TSkill, TSkillRevisionSummary } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import {
@@ -117,11 +124,7 @@ function Revisions({ skill, hour12 }: { skill: TSkill; hour12: boolean }) {
       />
     );
   } else if (revisions.length === 0) {
-    content = (
-      <p className="text-text-secondary py-2 text-center text-sm">
-        {localize('com_ui_skill_history_empty')}
-      </p>
-    );
+    content = <EmptyState icon={HistoryIcon} title={localize('com_ui_skill_history_empty')} />;
   } else {
     content = (
       <ul className="-mx-2 flex flex-col gap-1 [contain:inline-size]">

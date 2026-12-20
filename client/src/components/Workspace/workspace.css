@@ -64,6 +64,13 @@
 
 /* A page that lays out its own bounded panes, such as a project's instructions, files and
    chats, keeps each pane's empty state inside its pane. */
-[data-workspace] [data-workspace-panes] [data-empty-state] {
+:is(
+    [data-workspace-panes],
+    [data-workspace-editor],
+    [data-workspace-wide],
+    [data-workspace='insights'],
+    [data-workspace='marketplace']
+  )
+  [data-empty-state] {
   min-height: 0;
 }

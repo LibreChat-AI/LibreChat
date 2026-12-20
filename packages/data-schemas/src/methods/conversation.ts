@@ -662,6 +662,11 @@ export interface ConversationMethods extends ReturnType<typeof createChatPublica
     sourceKeyId: string;
     tenantId?: string;
   }): Promise<IAgentEventBindingRecord | null>;
+  getOwnedAgentEventBinding(input: {
+    user: string;
+    conversationId: string;
+    tenantId?: string;
+  }): Promise<IAgentEventBindingRecord | null>;
   getAgentEventActorSnapshot(input: {
     user: string;
     conversationId: string;
@@ -1128,19 +1133,14 @@ export function createConversationMethods(
     }
   }
 
-  /** Resolves an event target only when the API key, owner, and tenant all match. */
-  async function getAgentEventBinding(input: {
-    user: string;
-    bindingId: string;
-    sourceKeyId: string;
-    tenantId?: string;
-  }): Promise<IAgentEventBindingRecord | null> {
+  async function findAgentEventBinding(
+    target: QueryFilter<IConversation>,
+    tenantId?: string,
+  ): Promise<IAgentEventBindingRecord | null> {
     const Conversation = mongoose.models.Conversation as Model<IConversation>;
     const conversation = await Conversation.findOne({
-      user: input.user,
-      'agentEventBinding.bindingId': input.bindingId,
-      'agentEventBinding.sourceKeyId': input.sourceKeyId,
-      ...subagentLeaseTenantFilter(input.tenantId),
+      ...target,
+      ...subagentLeaseTenantFilter(tenantId),
       ...activeExpirationFilter<IConversation>(),
     })
       .select(
@@ -1163,6 +1163,38 @@ export function createConversationMethods(
       binding: conversation.agentEventBinding,
       lineage: conversation.subagentThread,
     };
+  }
+
+  /** Resolves an event target only when the API key, owner, and tenant all match. */
+  async function getAgentEventBinding(input: {
+    user: string;
+    bindingId: string;
+    sourceKeyId: string;
+    tenantId?: string;
+  }): Promise<IAgentEventBindingRecord | null> {
+    return findAgentEventBinding(
+      {
+        user: input.user,
+        'agentEventBinding.bindingId': input.bindingId,
+        'agentEventBinding.sourceKeyId': input.sourceKeyId,
+      },
+      input.tenantId,
+    );
+  }
+
+  /**
+   * Resolves the binding of a conversation for the person who owns it, who has no API key to name.
+   * `getConvo` leaves the binding out, so a conversation it returns never shows that it is bound.
+   */
+  async function getOwnedAgentEventBinding(input: {
+    user: string;
+    conversationId: string;
+    tenantId?: string;
+  }): Promise<IAgentEventBindingRecord | null> {
+    return findAgentEventBinding(
+      { user: input.user, conversationId: input.conversationId },
+      input.tenantId,
+    );
   }
 
   function readableActorSuspension(
@@ -5596,6 +5628,7 @@ export function createConversationMethods(
     getSubagentThreadForParent,
     listSubagentThreadsForParent,
     getAgentEventBinding,
+    getOwnedAgentEventBinding,
     getAgentEventActorSnapshot,
     commitAgentEventActorState,
     storeAgentEventActorSuspension,
