@@ -4158,7 +4158,7 @@ describe('RedisJobStore Integration Tests', () => {
       }
     });
 
-    test('should extend the steering and generation keys of a silent running job', async () => {
+    test('should extend the steering, generation and run step keys of a silent running job', async () => {
       if (!ioredisClient) {
         return;
       }
@@ -4192,6 +4192,19 @@ describe('RedisJobStore Integration Tests', () => {
         await steer('first');
         await store.drainSteers(streamId, job.createdAt);
         await steer('second');
+        await store.saveRunSteps(
+          streamId,
+          [
+            {
+              id: 'step-1',
+              index: 0,
+              type: StepTypes.TOOL_CALLS,
+              stepDetails: { type: StepTypes.TOOL_CALLS, tool_calls: [] },
+              usage: null,
+            },
+          ],
+          job.createdAt,
+        );
 
         const keys = [
           'steers',
@@ -4199,6 +4212,7 @@ describe('RedisJobStore Integration Tests', () => {
           'steer-receipts',
           'steer-receipt-order',
           'generation-epoch',
+          'runsteps',
         ].map((name) => `stream:{${streamId}}:${name}`);
         for (const key of keys) {
           expect([key, await ioredisClient.expire(key, 5)]).toEqual([key, 1]);

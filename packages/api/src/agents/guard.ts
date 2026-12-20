@@ -114,6 +114,8 @@ interface SubagentTurnUser {
 export interface SubagentThreadWriteGuardDeps {
   getConvo: ConversationMethods['getConvo'];
   getEventBinding?: ConversationMethods['getAgentEventBinding'];
+  /** Needed with `isHumanResumeAllowed`: `getConvo` does not return a conversation's binding. */
+  getOwnedEventBinding?: ConversationMethods['getOwnedAgentEventBinding'];
   isHumanResumeAllowed?: (target: SubagentThreadWriteTarget) => Promise<boolean>;
   store: SubagentThreadTaskStore;
 }
@@ -337,8 +339,9 @@ export function createSubagentThreadTurnGuard(deps: SubagentThreadWriteGuardDeps
       const humanResume = deps.isHumanResumeAllowed;
       if (
         request.path === '/resume' &&
-        resolvedConversation?.agentEventBinding != null &&
+        resolvedConversation != null &&
         lineage != null &&
+        deps.getOwnedEventBinding != null &&
         (resolvedConversation.tenantId ?? undefined) === tenantId &&
         isAgentEventRetentionActive(resolvedConversation.expiredAt) &&
         humanResume != null &&
@@ -348,16 +351,23 @@ export function createSubagentThreadTurnGuard(deps: SubagentThreadWriteGuardDeps
           ...(tenantId == null ? {} : { tenantId }),
         }))
       ) {
-        const parent = await deps.getConvo(userId, lineage.parentConversationId, {
-          omitMessages: true,
-        });
+        const [bound, parent] = await Promise.all([
+          deps.getOwnedEventBinding({
+            user: userId,
+            conversationId: candidateConversationId,
+            ...(tenantId == null ? {} : { tenantId }),
+          }),
+          deps.getConvo(userId, lineage.parentConversationId, { omitMessages: true }),
+        ]);
         if (
+          bound != null &&
           parent != null &&
           parent.subagentThread == null &&
           parent.agent_id === lineage.parentAgentId &&
           (parent.tenantId ?? undefined) === tenantId &&
           isAgentEventRetentionActive(parent.expiredAt)
         ) {
+          resolvedConversation.agentEventBinding = bound.binding;
           applyEventBindingContext(resolvedRequest, resolvedConversation);
           next();
           return;
