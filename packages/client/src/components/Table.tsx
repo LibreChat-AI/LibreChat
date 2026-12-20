@@ -5,13 +5,23 @@ import { cn } from '~/utils';
 
 interface TableProps extends React.HTMLAttributes<HTMLTableElement> {
   unwrapped?: boolean;
+  /** Uses separated borders with zero spacing so sticky header cells stay flush at every scale. */
+  separated?: boolean;
 }
 
 const Table: React.ForwardRefExoticComponent<TableProps & React.RefAttributes<HTMLTableElement>> =
   React.forwardRef<HTMLTableElement, TableProps>(
-    ({ className, unwrapped = false, ...props }, ref) => {
+    ({ className, unwrapped = false, separated = false, ...props }, ref) => {
       const tableElement = (
-        <table ref={ref} className={cn('w-full caption-bottom text-sm', className)} {...props} />
+        <table
+          ref={ref}
+          className={cn(
+            'w-full caption-bottom text-sm',
+            separated && 'border-separate border-spacing-0',
+            className,
+          )}
+          {...props}
+        />
       );
 
       if (unwrapped) {
@@ -36,7 +46,9 @@ interface TableHeaderProps extends React.HTMLAttributes<HTMLTableSectionElement>
 const tableHeaderVariants = cva('', {
   variants: {
     sticky: {
-      true: 'sticky top-0 z-50',
+      /** Stuck per cell rather than on <thead> so separated-border tables stay pinned and each
+       *  cell seals the subpixel seam above it at fractional device-pixel ratios. */
+      true: '[&_th]:sticky [&_th]:top-0 [&_th]:z-10 [&_th]:before:pointer-events-none [&_th]:before:absolute [&_th]:before:inset-x-0 [&_th]:before:-top-1 [&_th]:before:h-1 [&_th]:before:content-[""]',
       false: '',
     },
     filled: {
@@ -44,6 +56,13 @@ const tableHeaderVariants = cva('', {
       false: '',
     },
   },
+  compoundVariants: [
+    {
+      sticky: true,
+      filled: true,
+      className: '[&_th]:bg-surface-secondary [&_th]:before:bg-surface-secondary',
+    },
+  ],
 });
 
 const TableHeader: React.ForwardRefExoticComponent<
