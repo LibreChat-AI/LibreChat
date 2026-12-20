@@ -22,6 +22,7 @@ const {
   getProviderConfig,
   resolveTitleConfig,
   createCachedTokenCounter,
+  normalizeAdditionalInstructions,
   prefetchMCPConfig,
   createMCPConfigResolver,
   isMemoryAgentEnabled,
@@ -2233,7 +2234,7 @@ class AgentClient extends BaseClient {
     /** Normalize instruction fields before applying per-run context. */
     const normalizeInstructions = (agent) => {
       agent.instructions = agent.instructions?.trim() || undefined;
-      agent.additional_instructions = agent.additional_instructions?.trim() || undefined;
+      normalizeAdditionalInstructions(agent);
       return agent;
     };
 

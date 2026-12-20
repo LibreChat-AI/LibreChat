@@ -33,7 +33,7 @@ export async function completeInstructions(
     ...options,
     agent,
     agentId: agent.id,
-    sharedRunContext: [shared, context, files].filter(Boolean).join('\n\n'),
+    runContext: { rag: shared, memory: context, agentFiles: files },
   });
   return contents;
 }
