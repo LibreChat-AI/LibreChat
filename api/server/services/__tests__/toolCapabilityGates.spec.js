@@ -26,12 +26,10 @@ const CLASSIFIED = {
   // -- Gates: capability AND grant --------------------------------------------
   /** 7 gates + 2 map entries + 2 warning-list entries. */
   'api/server/services/ToolService.js': 11,
-  /** `codeEnvAvailable` and `fileSearchAvailable`, both paired after the
-   *  startup batch from the one grant read that batch joins. */
-  'packages/api/src/agents/chat/prepare.ts': 2,
-  /** `codeEnvAvailable` and `fileSearchAvailable` for the OpenAI-compatible
-   *  and Responses routes, both paired with the shared grant read. */
-  'packages/api/src/agents/remote/setup.ts': 2,
+  /** `codeEnvAvailable` and `fileSearchAvailable` for web chat, the OpenAI-compatible
+   *  and the Responses routes, both paired after the startup batch from the one
+   *  grant read that batch joins. */
+  'packages/api/src/agents/prepare.ts': 2,
   /** `codeEnvAvailable` for the memory-agent initializer. */
   'api/server/controllers/agents/client.js': 1,
   /** Upload processing: a consumer-map entry, the role-gated consumer checks,
