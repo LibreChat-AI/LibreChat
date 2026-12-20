@@ -35,6 +35,8 @@ export interface SlackInstallRecord {
 
 export type SlackClaimedInstall = SlackInstallRecord & { callbackId: string };
 
+export const SLACK_APP_OWNER_PARTITION = '#owner';
+
 export interface SlackInstallGeneration {
   tenantId?: string;
   partition: string;
@@ -45,6 +47,12 @@ export interface SlackInstallGeneration {
   name?: string;
   encryptedClientSecret?: string;
   encryptedSigningSecret?: string;
+  /** Tenant owning active workspaces for this app on the global `#owner` sentinel row. */
+  ownerTenant?: string;
+  /** True while the first workspace activation or transfer for this app is still settling. */
+  unchecked?: boolean;
+  /** Lease deadline for an unchecked `#owner` claim so cleanup never deletes an in-flight install. */
+  claimExpiresAt?: Date;
 }
 
 export function createSlackWorkspaceModel(
@@ -81,10 +89,7 @@ export function createSlackWorkspaceModel(
   schema.index({ workspaceId: 1 }, { unique: true });
   // Slack sends one event stream per app/workspace. Its tenant owner must be unambiguous.
   schema.index({ appId: 1, teamId: 1 }, { unique: true });
-  schema.index(
-    { appId: 1 },
-    { unique: true, partialFilterExpression: { status: 'active' }, name: 'slack_active_app' },
-  );
+  schema.index({ appId: 1, status: 1 }, { name: 'slack_app_status' });
   schema.index({ tenantId: 1, workspaceId: 1 });
   // Team names for a page of Slack links are read by tenant and team.
   schema.index({ tenantId: 1, teamId: 1 });
@@ -134,8 +139,13 @@ export function createSlackInstallGenerationModel(
     name: { type: String, trim: true, maxlength: 100 },
     encryptedClientSecret: { type: String, select: false },
     encryptedSigningSecret: { type: String, select: false },
+    ownerTenant: String,
+    unchecked: Boolean,
+    claimExpiresAt: Date,
   });
   schema.index({ partition: 1, appId: 1 }, { unique: true });
+  schema.index({ appId: 1 });
+  schema.index({ unchecked: 1 }, { sparse: true });
   applyTenantIsolation(schema);
   return (
     mongoose.models.SlackInstallGeneration ??

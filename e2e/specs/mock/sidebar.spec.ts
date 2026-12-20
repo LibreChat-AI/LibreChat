@@ -88,7 +88,10 @@ test.describe('sidebar chat list', () => {
     expect(widened.grid).toBeGreaterThan(initial.grid);
 
     await page.locator('aside').getByTestId('close-sidebar-button').click();
-    await page.locator('aside').getByTestId('open-sidebar-button').click();
+    const aside = page.locator('aside[data-sidebar-shell]');
+    await expect(aside.locator('nav').first()).toHaveAttribute('inert', '');
+    expect((await widths(page)).wrap).toBe(widened.wrap);
+    await aside.getByTestId('open-sidebar-button').click();
 
     const reopened = await settledWidths(page);
     expect(reopened.grid).toBeGreaterThan(initial.grid);
@@ -98,6 +101,45 @@ test.describe('sidebar chat list', () => {
     await page.setViewportSize({ width: 1280, height: 540 });
     const shrunken = await settledWidths(page);
     expect(Math.abs(shrunken.grid - reopened.grid)).toBeLessThanOrEqual(1);
+
+    const grab = async () => {
+      const box = await separator.boundingBox();
+      if (!box) {
+        throw new Error('Missing desktop resize handle');
+      }
+      await page.mouse.move(box.x + box.width / 2, 250);
+      await page.mouse.down();
+    };
+    const drag = async (x: number, width: number) => {
+      await page.mouse.move(x, 250, { steps: 5 });
+      await expect(aside).toHaveCSS('width', `${width}px`);
+      await expect(separator).toHaveAttribute('aria-valuemin', '52');
+      await expect(separator).toHaveAttribute('aria-valuemax', '512');
+      await expect(separator).toHaveAttribute('aria-valuenow', String(width));
+    };
+    const saved = await aside.evaluate((el) => el.clientWidth);
+    await grab();
+    await drag(130, 52);
+    await drag(300, 362);
+    await drag(120, 52);
+    await page.mouse.up();
+    await aside.getByTestId('open-sidebar-button').click();
+    await expect(aside).toHaveCSS('width', `${saved}px`);
+
+    await aside.getByTestId('close-sidebar-button').click();
+    // The separator moves with the shell. Read its hit target once collapse settles.
+    await expect(aside).toHaveCSS('width', '52px');
+    await grab();
+    await drag(410, 410);
+    await page.keyboard.press('Escape');
+    await page.mouse.up();
+    await expect(aside).toHaveCSS('width', '52px');
+    await grab();
+    await drag(410, 410);
+    await page.mouse.up();
+    await expect(aside).toHaveCSS('width', '410px');
+    await separator.dblclick();
+    await expect(aside).toHaveCSS('width', '362px');
   });
 });
 

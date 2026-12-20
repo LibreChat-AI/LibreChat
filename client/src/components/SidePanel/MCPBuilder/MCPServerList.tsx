@@ -1,4 +1,4 @@
-import { EmptyState, MCPIcon } from '@librechat/client';
+import { EmptyState, SectionIcons } from '@librechat/client';
 import { PermissionTypes, Permissions } from 'librechat-data-provider';
 import type { MCPServerStatusIconProps } from '~/components/MCP/MCPServerStatusIcon';
 import type { MCPServerDefinition } from '~/hooks';
@@ -38,7 +38,7 @@ export default function MCPServerList({
     if (isFiltered) {
       return (
         <NoMatches
-          icon={MCPIcon}
+          icon={SectionIcons.mcp}
           message={localize('com_ui_no_mcp_servers_match')}
           onClear={onClearFilter}
         />
@@ -46,7 +46,7 @@ export default function MCPServerList({
     }
     return (
       <EmptyState
-        icon={MCPIcon}
+        icon={SectionIcons.mcp}
         title={localize('com_ui_no_mcp_servers')}
         description={localize('com_ui_add_first_mcp_server')}
       />

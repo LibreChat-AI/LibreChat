@@ -28,6 +28,10 @@ import type { ToolApprovalGrantStorage } from 'librechat-data-provider';
 import type { ClearFileCodeEnvRefsParams } from '~/types/file';
 import type { FileStorageMethods } from './fileStorage';
 import { createToolApprovalGrantMethods } from './toolApprovalGrant';
+import {
+  createIntegrationAccountMethods,
+  type IntegrationAccountMethods,
+} from './integrationAccount';
 import type { SessionReadStorage } from './sessionReads';
 import { createSessionReadMethods } from './sessionReads';
 
@@ -100,9 +104,9 @@ import { createAgentCategoryMethods, type AgentCategoryMethods } from './agentCa
 import { createAgentApiKeyMethods, type AgentApiKeyMethods } from './agentApiKey';
 import { createAgentChannelMethods, type AgentChannelMethods } from './channel';
 export { createChannelIdentityStorage } from './channelIdentity';
-export type { ChannelIdentityStorage } from './channelIdentity';
+export type { ChannelIdentityStorage, WorkspaceIdentityLookup } from './channelIdentity';
 export type { AgentChannelDeletionResult } from './channel';
-export type { ChannelIdentityRecord } from '~/models/channelIdentity';
+export type { ChannelIdentityPendingPrompt, ChannelIdentityRecord } from '~/models/channelIdentity';
 export {
   createChannelFeedbackStorage,
   ChannelFeedbackAuthorityError,
@@ -113,7 +117,12 @@ export {
 } from './channelFeedback';
 export type { ChannelFeedbackStorage, ChannelFeedbackReplySource } from './channelFeedback';
 export type { ChannelFeedbackEventRecord, ChannelFeedbackLedger } from '~/models/channelFeedback';
-export { createChannelRunStorage, ChannelRunConflict } from './channelRun';
+export {
+  createChannelRunStorage,
+  ChannelRunConflict,
+  buildChannelResponseInput,
+  channelResponseInputsEqual,
+} from './channelRun';
 export { createChannelSummaryStorage, CHANNEL_SUMMARY_MAX_PRIOR_ROWS } from './channelSummary';
 export type {
   ChannelSummaryStorage,
@@ -123,9 +132,13 @@ export type {
 export type { AgentKeyRunIdentity, AgentKeyRunEnd, AgentKeyRunMethods } from './agentKeyRun';
 export type {
   ChannelRunStorage,
+  ChannelExecutionContext,
+  ChannelInboundFileLimits,
+  ChannelInboundFileOutcome,
   ChannelRunEnrollment,
   ChannelLaneScope,
   ChannelRunRecord,
+  ChannelRunInboundFiles,
   ChannelLaneRecord,
 } from './channelRun';
 /* MCP Servers */
@@ -370,6 +383,7 @@ export type AllMethods = {
 } & PermissionPrincipalStorage &
   SubagentContentMethods &
   ToolApprovalGrantStorage &
+  IntegrationAccountMethods &
   UserMethods &
   SessionMethods &
   TokenMethods &
@@ -658,6 +672,7 @@ export function createMethods(
       getChannelStorageConfig: deps.getChannelStorageConfig,
     }),
     ...createToolApprovalGrantMethods(mongoose),
+    ...createIntegrationAccountMethods(mongoose),
     ...createSessionMethods(mongoose),
     ...createTokenMethods(mongoose),
     ...createTokenListMethods(mongoose),

@@ -28,7 +28,6 @@ jest.mock('@librechat/client', () => {
   const actual = jest.requireActual('@librechat/client');
   return {
     ...actual,
-    MCPIcon: () => <span />,
     CustomIcon: () => null,
   };
 });

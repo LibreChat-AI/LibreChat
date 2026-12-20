@@ -1,5 +1,6 @@
 import { Dropdown } from '@librechat/client';
 import { useRecoilState, useRecoilValue } from 'recoil';
+import Row from '~/components/Nav/Settings/Row';
 import { useLocalize } from '~/hooks';
 import store from '~/store';
 
@@ -98,8 +99,7 @@ export default function LanguageSTTDropdown() {
   const labelId = 'language-stt-dropdown-label';
 
   return (
-    <div className="flex items-center justify-between">
-      <div id={labelId}>{localize('com_nav_language')}</div>
+    <Row id={labelId} label={localize('com_nav_language')}>
       <Dropdown
         value={languageSTT}
         onChange={handleSelect}
@@ -109,6 +109,6 @@ export default function LanguageSTTDropdown() {
         aria-labelledby={labelId}
         disabled={!speechToText}
       />
-    </div>
+    </Row>
   );
 }

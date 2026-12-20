@@ -99,6 +99,8 @@ test('settings hints are cleaned up and InfoHoverCard supports focus, Escape, an
 test('switches are evenly spaced with or without a hint @scenario:info-hovercard-row-spacing', async ({
   page,
 }) => {
+  /** Wide enough that no compared label wraps: a wrapped label is taller with or without a hint. */
+  await page.setViewportSize({ width: 1280, height: 800 });
   await page.goto(NEW_CHAT_PATH);
   await openSidebar(page);
   await page.getByTestId('nav-user').filter({ visible: true }).first().click();

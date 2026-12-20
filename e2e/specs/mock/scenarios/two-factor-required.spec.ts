@@ -72,7 +72,7 @@ test.describe('required two-factor enrollment · unauthenticated arrival', () =>
     });
 
     await page.goto('/login/2fa/setup');
-    const expired = page.getByRole('alert').filter({ hasText: 'missing or expired' });
+    const expired = page.getByRole('heading', { name: 'This link expired' });
     await expect(expired).toBeVisible();
 
     releaseRefresh();
@@ -164,13 +164,13 @@ test.describe('required two-factor enrollment · unauthenticated arrival', () =>
     await expect(page).toHaveURL(SETUP_ROUTE_PATTERN);
     await page.getByRole('button', { name: 'Generate QR Code' }).click();
     await expect(page.getByRole('img', { name: 'Scan QR Code' })).toBeVisible();
-    await page.getByRole('button', { name: 'Continue' }).click();
+    await page.getByRole('button', { name: 'Next' }).click();
     await page.getByLabel('Enter your 2FA code to continue').fill('123456');
     await page.getByRole('button', { name: 'Verify' }).click();
 
-    const completeButton = page.getByRole('button', { name: 'Complete Setup' });
+    const completeButton = page.getByRole('button', { name: 'Continue', exact: true });
     await expect(completeButton).toBeDisabled();
-    await page.getByRole('button', { name: 'Download Backup Codes' }).click();
+    await page.getByRole('button', { name: 'Download' }).click();
     await expect(completeButton).toBeEnabled();
     const enrollmentDestination = page.waitForURL(deepLinkPattern);
     await completeButton.click();
@@ -245,14 +245,14 @@ test.describe('required two-factor enrollment · unauthenticated arrival', () =>
     refreshSessionAlive = true;
 
     /** The way out is there before any setup request, and still there once a secret is staged. */
-    await expect(page.getByRole('button', { name: 'Back to Login' })).toBeVisible();
+    await expect(page.getByRole('button', { name: 'Back to sign in' })).toBeVisible();
     await page.getByRole('button', { name: 'Generate QR Code' }).click();
     await expect(page.getByRole('img', { name: 'Scan QR Code' })).toBeVisible();
     await testInfo.attach('required-two-factor-setup-back-to-login', {
       body: await page.screenshot(),
       contentType: 'image/png',
     });
-    await page.getByRole('button', { name: 'Back to Login' }).click();
+    await page.getByRole('button', { name: 'Back to sign in' }).click();
 
     await expect(page).toHaveURL(LOGIN_ROUTE_PATTERN);
     expect(cancelBodies).toEqual([{ tempToken: 'scenario-setup-token' }]);
@@ -286,7 +286,7 @@ test.describe('required two-factor enrollment · unauthenticated arrival', () =>
     });
 
     await page.goto('/login/2fa/setup');
-    await page.getByRole('button', { name: 'Back to Login' }).click();
+    await page.getByRole('button', { name: 'Back to sign in' }).click();
 
     /** The session is still alive, so leaving now would only bounce the user back into setup. */
     await expect(
@@ -297,7 +297,7 @@ test.describe('required two-factor enrollment · unauthenticated arrival', () =>
       await page.evaluate((key) => window.sessionStorage.getItem(key), SETUP_TOKEN_STORAGE_KEY),
     ).toBe('scenario-setup-token');
 
-    await page.getByRole('button', { name: 'Back to Login' }).click();
+    await page.getByRole('button', { name: 'Back to sign in' }).click();
 
     await expect(page).toHaveURL(LOGIN_ROUTE_PATTERN);
     expect(attempts).toBe(2);

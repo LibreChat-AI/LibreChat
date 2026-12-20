@@ -4,7 +4,7 @@ import { expect, test } from '../fixtures';
 /**
  * The sign-in form's floating-label field and submit button take their height and corner from
  * the `authFieldHeight`, `authButtonHeight` and `authControlRadius` appearance roles. The stock
- * theme keeps the 44px field, the 48px button and the 16px corner they always drew; a theme
+ * theme draws the 52px field, the 48px button and the 12px corner of the sign-in design; a theme
  * served through `interface.theme` reshapes all three without touching the form.
  */
 
@@ -147,7 +147,7 @@ async function twoFactorShape(page: Page) {
   return shapeOf(verify);
 }
 
-/** The continue button a successful reset shows; the reset request itself is answered here. */
+/** The sign-in button a successful reset shows; the reset request itself is answered here. */
 async function resetSuccessShape(page: Page) {
   await page.route(
     (url) => url.pathname === '/api/auth/resetPassword',
@@ -163,12 +163,12 @@ async function resetSuccessShape(page: Page) {
 }
 
 test.describe('sign-in control shape roles', () => {
-  test('the stock theme keeps the sign-in field, button and corner it always drew @scenario:sign-in-controls-keep-default-shape', async ({
+  test('the stock theme draws the sign-in field, button and corner of the sign-in design @scenario:sign-in-controls-keep-default-shape', async ({
     page,
   }) => {
     await serveTheme(page);
     await openLogin(page);
-    await expectShape(page, { field: 44, button: 48, radius: '16px' });
+    await expectShape(page, { field: 52, button: 48, radius: '12px' });
     await expectResetLabelCentered(page);
   });
 
@@ -195,11 +195,11 @@ test.describe('sign-in control shape roles', () => {
     await expectResetLabelCentered(page);
   });
 
-  test('the stock theme keeps the second-factor and reset-success actions at the size they drew @scenario:auth-actions-keep-default-shape', async ({
+  test('the stock theme keeps the second-factor action at the size it drew and draws reset success as the sign-in button @scenario:auth-actions-keep-default-shape', async ({
     page,
   }) => {
-    expect(await twoFactorShape(page)).toEqual({ height: 40, radius: '16px' });
-    expect(await resetSuccessShape(page)).toEqual({ height: 40, radius: '8px' });
+    expect(await twoFactorShape(page)).toEqual({ height: 48, radius: '12px' });
+    expect(await resetSuccessShape(page)).toEqual({ height: 48, radius: '12px' });
   });
 
   test('a theme that reshapes the sign-in button reshapes the second-factor and reset-success actions @scenario:theme-reshapes-auth-actions', async ({

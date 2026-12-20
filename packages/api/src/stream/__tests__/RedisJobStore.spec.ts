@@ -598,6 +598,7 @@ describe('RedisJobStore', () => {
         preview: 'Partial answer',
         previewLength: '40',
         previewActivity: 'writing',
+        previewTasks: JSON.stringify([{ id: 'tc-1', name: 'search_web', status: 'in_progress' }]),
       }),
     } as unknown as Cluster;
     const store = new RedisJobStore(redis);
@@ -606,6 +607,7 @@ describe('RedisJobStore', () => {
       preview: 'Partial answer',
       previewLength: 40,
       previewActivity: 'writing',
+      previewTasks: [{ id: 'tc-1', name: 'search_web', status: 'in_progress' }],
     });
   });
 

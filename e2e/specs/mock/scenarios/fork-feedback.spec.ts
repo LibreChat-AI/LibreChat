@@ -37,7 +37,6 @@ test.describe('fork and feedback actions', () => {
     await row.getByRole('button', { name: 'More options' }).click();
     await page.getByRole('menuitem', { name: 'Fork', exact: true }).click();
     const popover = page.getByRole('menu', { name: 'Fork', exact: true });
-    await popover.getByRole('button', { name: 'More options' }).click();
     await popover.getByRole('radio', { name: 'Visible', exact: true }).click();
     const [response] = await Promise.all([
       page.waitForResponse(
@@ -57,7 +56,7 @@ test.describe('fork and feedback actions', () => {
     await expect(messagesView(page).getByText(reply)).toBeVisible();
   });
 
-  test('the fork popover leads with the scope and keeps the extra options collapsed @scenario:fork-popover-leads-with-scope-and-collapses-options', async ({
+  test('the fork popover leads with the scope and shows every option at once @scenario:fork-popover-leads-with-scope-and-shows-all-options', async ({
     page,
   }) => {
     const reply = await replyInNewChat(page, uniqueLabel('fork-popover'));
@@ -69,15 +68,10 @@ test.describe('fork and feedback actions', () => {
     const popover = page.getByRole('menu', { name: 'Fork', exact: true });
     await expect(popover.getByRole('radio', { name: 'Up to here' })).toBeChecked();
 
-    /** The less common choices wait behind one text link, and stay out of the accessibility tree. */
-    /** The link names the action it will take, so it reads "Fewer options" once it is open. */
-    const more = popover.getByRole('button', { name: /^(More|Fewer) options$/ });
-    await expect(more).toHaveAttribute('aria-expanded', 'false');
-    await expect(popover.getByRole('checkbox', { name: 'Leave out files' })).toHaveCount(0);
-    await more.click();
-    await expect(more).toHaveAttribute('aria-expanded', 'true');
-    await expect(popover.getByRole('checkbox', { name: 'Leave out files' })).toBeVisible();
-    await expect(popover.getByRole('radio', { name: 'Everything' })).toBeChecked();
+    /** Every choice is visible without a toggle. */
+    await expect(popover.getByRole('button', { name: /^(More|Fewer) options$/ })).toHaveCount(0);
+    await expect(popover.getByRole('switch', { name: 'Leave out files' })).toBeVisible();
+    await expect(popover.getByRole('radio', { name: 'All', exact: true })).toBeChecked();
 
     await popover.getByRole('radio', { name: 'From here on' }).click();
     const [request] = await Promise.all([
@@ -134,20 +128,21 @@ test.describe('fork and feedback actions', () => {
       ),
       page.getByRole('menu', { name: 'Needs improvement' }).getByRole('menuitem').first().click(),
     ]);
-    const item = page.getByRole('menuitemcheckbox', { name: 'Needs improvement' });
-    await expect(item).toHaveAttribute('aria-checked', 'true');
+    /** A rated reply keeps one row, announced as selected, whose panel adds a note. */
+    const item = page.getByRole('menuitem', { name: 'Needs improvement Selected' });
     await expect(item).toBeFocused();
-    await item.focus();
-    await page.keyboard.press('Enter');
-    const dialog = page.getByRole('dialog', { name: 'Provide additional feedback' });
+    await item.press('Enter');
+    await page.getByRole('menuitem', { name: 'Add details' }).press('Enter');
+    const dialog = page.getByRole('dialog', { name: 'Feedback' });
     await expect(dialog).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(dialog).toBeHidden();
     await expect(item).toBeFocused();
     await item.press('Enter');
-    await dialog.getByRole('button', { name: 'Delete' }).click();
+    await page.getByRole('menuitem', { name: 'Add details' }).press('Enter');
+    await dialog.getByRole('button', { name: 'Remove rating' }).click();
     await expect(dialog).toBeHidden();
-    const cleared = page.getByRole('menuitem', { name: 'Needs improvement' });
+    const cleared = page.getByRole('menuitem', { name: 'Needs improvement', exact: true });
     await expect(cleared).toBeVisible();
     await expect(cleared).toBeFocused();
   });
@@ -170,16 +165,12 @@ test.describe('fork and feedback actions', () => {
     ]);
     expect(response.ok()).toBeTruthy();
 
-    const rated = page.getByRole('menuitemcheckbox', { name: 'Love this' });
-    await expect(rated).toHaveAttribute('aria-checked', 'true');
+    await expect(page.getByRole('menuitem', { name: 'Love this Selected' })).toBeVisible();
 
     await page.reload();
     const reloaded = messageRender(page, reply);
     await reloaded.hover();
     await reloaded.getByRole('button', { name: 'More options' }).click();
-    await expect(page.getByRole('menuitemcheckbox', { name: 'Love this' })).toHaveAttribute(
-      'aria-checked',
-      'true',
-    );
+    await expect(page.getByRole('menuitem', { name: 'Love this Selected' })).toBeVisible();
   });
 });

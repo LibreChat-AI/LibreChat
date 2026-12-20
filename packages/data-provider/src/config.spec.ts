@@ -4436,7 +4436,7 @@ describe('complete channel operator configuration', () => {
   it('owns gateway feature and signature policy with behavior-preserving defaults', () => {
     expect(agentsEndpointSchema.parse({ channels: {} }).channels).toMatchObject({
       transport: 'socket_mode',
-      nativeSessions: false,
+      nativeSessions: true,
       lifecycleReactions: false,
       signatureToleranceSeconds: 300,
       socketReconnectDelayMs: 5000,
@@ -4450,7 +4450,7 @@ describe('complete channel operator configuration', () => {
             channels: {
               enabled: true,
               transport: 'webhook',
-              nativeSessions: true,
+              nativeSessions: false,
               lifecycleReactions: true,
               signatureToleranceSeconds: 60,
               socketReconnectDelayMs: 100,
@@ -4461,7 +4461,7 @@ describe('complete channel operator configuration', () => {
       }).endpoints?.agents?.channels,
     ).toMatchObject({
       transport: 'webhook',
-      nativeSessions: true,
+      nativeSessions: false,
       lifecycleReactions: true,
       signatureToleranceSeconds: 60,
       socketReconnectDelayMs: 100,

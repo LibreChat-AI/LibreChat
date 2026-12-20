@@ -118,6 +118,8 @@ export function createErasureResolver(deps: ErasureResolverDeps) {
         deleteSubscriptions: (userId) =>
           inTargetTenant(async () => deps.deleteSubscriptions(userId)),
         withdrawTokenConnections: deps.withdrawTokenConnections,
+        deleteUserIntegrationAccounts: (userId) =>
+          inTargetTenant(async () => deps.db.deleteUserIntegrationAccounts?.(userId)),
         deleteUserToolFavorites: (userId, deletionAttemptId) =>
           inTargetTenant(async () =>
             deletionAttemptId === undefined

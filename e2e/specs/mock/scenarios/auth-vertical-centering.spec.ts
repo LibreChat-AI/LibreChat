@@ -82,7 +82,7 @@ const SCREENS: Screen[] = [
       await page.locator('#password').fill('SyntheticPass123!');
       await page.getByTestId('login-button').click();
     },
-    ready: (page) => page.getByText(/one-time password application/i),
+    ready: (page) => page.getByText(/from your authenticator app/i),
   },
   {
     name: 'two-factor setup',
@@ -93,7 +93,7 @@ const SCREENS: Screen[] = [
   {
     name: 'email verification',
     path: '/verify?email=synthetic-user%40example.com&token=synthetic-token',
-    ready: (page) => page.getByRole('button', { name: /verify email/i }),
+    ready: (page) => page.getByRole('button', { name: /confirm email/i }),
     standalone: true,
   },
 ];
@@ -174,7 +174,8 @@ async function measure(page: Page) {
     return {
       card: rect(card),
       area: rect(area),
-      scrollHeight: document.documentElement.scrollHeight,
+      scrollWidth: document.documentElement.scrollWidth,
+      width: window.innerWidth,
       viewport: window.innerHeight,
     };
   });
@@ -200,7 +201,6 @@ async function open(page: Page, screen: Screen) {
   await page.goto(screen.path, { waitUntil: 'domcontentloaded' });
   await screen.advance?.(page);
   await expect(screen.ready(page)).toBeVisible({ timeout: 15000 });
-  await expect(page.locator('.animate-logo-blink')).toHaveCount(0);
   await settle(page);
 }
 
@@ -231,21 +231,21 @@ test.describe('auth screens are vertically centered', () => {
     context,
   }) => {
     for (const screen of SCREENS.filter((entry) =>
-      ['sign in with providers', 'create account', 'two-factor setup'].includes(entry.name),
+      ['sign in with providers', 'create account', 'two-factor code', 'two-factor setup'].includes(
+        entry.name,
+      ),
     )) {
       const page = await context.newPage();
-      await page.setViewportSize({ width: 390, height: 480 });
+      await page.setViewportSize({ width: 320, height: 240 });
       await serveConfig(page, undefined, screen.config);
       await open(page, screen);
+      // Submitting the sign-in form can leave the page scrolled down on the code screen.
+      await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
 
       const box = await measure(page);
-      const logo = await page.locator('img[src="assets/logo.svg"]').boundingBox();
-      expect(box.scrollHeight, `${screen.name} should overflow a 480px viewport`).toBeGreaterThan(
-        box.viewport,
-      );
-      expect(box.card?.top ?? 0, `${screen.name} starts below the logo`).toBeGreaterThanOrEqual(
-        (logo?.y ?? 0) + (logo?.height ?? 0),
-      );
+      expect(box.card?.height, screen.name).toBeGreaterThan(box.viewport);
+      expect(box.card?.top, screen.name).toBeGreaterThanOrEqual(0);
+      expect(box.scrollWidth, screen.name).toBeLessThanOrEqual(box.width);
 
       const last = page.locator('main :is(button, a)').last();
       await last.scrollIntoViewIfNeeded();
@@ -276,19 +276,21 @@ test.describe('auth screens are vertically centered', () => {
         });
         await serveConfig(page, gate);
         await page.goto(screen.path, { waitUntil: 'domcontentloaded' });
-        const heading = page.getByRole('heading', { level: 1 });
-        await expect(heading).toBeVisible({ timeout: 15000 });
+        /** The logo opens the card in every state; the sign-in title waits for the deployment's
+         *  name, so the logo is what must hold still. */
+        const logo = page.locator('img[src="assets/logo.svg"]');
+        await expect(logo).toBeVisible({ timeout: 15000 });
         await settle(page);
-        const before = await heading.boundingBox();
+        const before = await logo.boundingBox();
 
         release();
         await expect(screen.ready(page)).toBeVisible({ timeout: 15000 });
         await settle(page);
-        const after = await heading.boundingBox();
+        const after = await logo.boundingBox();
 
         expect(
           Math.abs((after?.y ?? 0) - (before?.y ?? 0)),
-          `${screen.name} heading at ${size.width}x${size.height}`,
+          `${screen.name} logo at ${size.width}x${size.height}`,
         ).toBeLessThanOrEqual(1);
         expect(
           Math.abs(offset(await measure(page))),

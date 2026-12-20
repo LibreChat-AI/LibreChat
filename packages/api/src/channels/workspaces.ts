@@ -203,6 +203,7 @@ export function createSlackWorkspaceService(deps: {
       if (!app) return failure('not_configured');
       if (workspaceId && (!current || current.appId !== app.appId))
         return failure('workspace_changed');
+      // One Slack app may serve multiple workspaces within one tenant, never across tenants.
       if (await deps.storage.appInUse(app.appId, current?.workspaceId))
         return failure('workspace_in_use');
       const state = randomBytes(32).toString('base64url');

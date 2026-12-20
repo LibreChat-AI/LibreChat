@@ -785,3 +785,189 @@ it('cancels a pending uploaded document read with the execution signal', async (
   await expect(reading).rejects.toMatchObject({ message: 'Document request cancelled.' });
   expect(getDownloadStream).toHaveBeenCalledTimes(1);
 });
+
+describe('Responses owned input_image.file_id inputs', () => {
+  const PNG_BYTES = Buffer.from(
+    '89504e470d0a1a0a0000000d49484452000000010000000108060000001f15c4890000000a49444154789c63000100000500010d0a2db40000000049454e44ae426082',
+    'hex',
+  );
+
+  it('resolves owned input_image.file_id to an image_url data URL and enforces vision and magic bytes', async () => {
+    const deps = host(Providers.AZURE);
+    deps.getOwnedFiles.mockResolvedValue([
+      {
+        file_id: 'img-1',
+        source: 'local',
+        filepath: '/images/img-1.png',
+        filename: 'screen.png',
+        type: 'image/png',
+        bytes: PNG_BYTES.length,
+      },
+    ]);
+    deps.getStrategyFunctions.mockReturnValue({
+      getDownloadStream: jest.fn(async () => Readable.from([PNG_BYTES])),
+    });
+    const input: InputItem[] = [
+      {
+        role: 'user',
+        content: [
+          { type: 'input_text', text: 'Describe this' },
+          { type: 'input_image', file_id: 'img-1', detail: 'high' },
+        ],
+      },
+    ];
+    const resolved = await resolveRemoteInputFiles('responses', input, deps);
+    const messages = convertInputToMessages(input, 2, resolved);
+    expect(messages[0].content).toEqual([
+      { type: 'text', text: 'Describe this' },
+      {
+        type: 'image_url',
+        image_url: {
+          url: `data:image/png;base64,${PNG_BYTES.toString('base64')}`,
+          detail: 'high',
+        },
+      },
+    ]);
+    // Persisted form uses placeholder without inline base64.
+    expect(convertInputToMessages(input)[0].content).toEqual([
+      { type: 'text', text: 'Describe this' },
+      { type: 'text', text: '[Image]' },
+    ]);
+
+    // Missing/unowned file_id fails with 404.
+    deps.getOwnedFiles.mockResolvedValueOnce([]);
+    await expect(resolveRemoteInputFiles('responses', input, deps)).rejects.toMatchObject({
+      status: 404,
+    });
+
+    // Spoofed bytes under a stored image file_id are rejected.
+    deps.getStrategyFunctions.mockReturnValueOnce({
+      getDownloadStream: jest.fn(async () => Readable.from([Buffer.from('<svg></svg>')])),
+    });
+    await expect(resolveRemoteInputFiles('responses', input, deps)).rejects.toThrow(
+      /unsupported or invalid image format/i,
+    );
+
+    // Vision disabled rejects input_image.file_id before storage access.
+    const noVisionConfig = {
+      endpoints: {
+        custom: [
+          {
+            name: 'custom-no-vision',
+            apiKey: 'k',
+            baseURL: 'https://x.test',
+            models: { default: ['m'] },
+            vision: false,
+          },
+        ],
+      },
+    } as ServerRequest['config'];
+    const noVisionDeps = host('custom-no-vision' as Providers, noVisionConfig);
+    await expect(resolveRemoteInputFiles('responses', input, noVisionDeps)).rejects.toThrow(
+      /does not support image input/i,
+    );
+    expect(noVisionDeps.getOwnedFiles).not.toHaveBeenCalled();
+
+    // Agent-level text_only / initialized vision:false rejects image input even when endpoint allows vision.
+    const textOnlyRecipient = {
+      endpoint: Providers.OPENAI,
+      provider: Providers.OPENAI,
+      vision: false,
+      text_only: true,
+      model_parameters: {},
+    };
+    const textOnlyDeps = {
+      ...host(Providers.OPENAI),
+      primaryConfig: textOnlyRecipient,
+      recipients: [textOnlyRecipient],
+    } satisfies FileInputHost;
+    await expect(resolveRemoteInputFiles('responses', input, textOnlyDeps)).rejects.toThrow(
+      /does not support image input/i,
+    );
+    expect(textOnlyDeps.getOwnedFiles).not.toHaveBeenCalled();
+
+    // Named custom endpoint backed by Anthropic enforces Anthropic's 5 MiB validateImage limit.
+    const oversizedPng = Buffer.alloc(6 * 1024 * 1024);
+    PNG_BYTES.copy(oversizedPng);
+    const customAnthropic = {
+      endpoint: 'MyAnthropic',
+      provider: Providers.ANTHROPIC,
+      model_parameters: {},
+    };
+    const customAnthropicDeps = {
+      ...host(Providers.ANTHROPIC),
+      primaryConfig: customAnthropic,
+      recipients: [customAnthropic],
+    } satisfies FileInputHost;
+    customAnthropicDeps.getOwnedFiles.mockResolvedValue([
+      {
+        file_id: 'img-big',
+        source: 'local',
+        filepath: '/images/img-big.png',
+        filename: 'big.png',
+        type: 'image/png',
+        bytes: oversizedPng.length,
+      },
+    ]);
+    customAnthropicDeps.getStrategyFunctions.mockReturnValue({
+      getDownloadStream: jest.fn(async () => Readable.from([oversizedPng])),
+    });
+    const bigInput: InputItem[] = [
+      {
+        role: 'user',
+        content: [{ type: 'input_image', file_id: 'img-big' }],
+      },
+    ];
+    await expect(
+      resolveRemoteInputFiles('responses', bigInput, customAnthropicDeps),
+    ).rejects.toThrow(/invalid for the configured provider/i);
+
+    // Converted stored images retain metadata.routingMimeType for endpoint allowlist checks.
+    const WEBP_BYTES = Buffer.from('524946461000000057454250565038200400000000000000', 'hex');
+    const pngOnlyConfig = {
+      fileConfig: {
+        endpoints: {
+          openAI: {
+            supportedMimeTypes: ['^image/png$'],
+          },
+        },
+      },
+    } as unknown as ServerRequest['config'];
+    const convertedDeps = host(Providers.OPENAI, pngOnlyConfig);
+    convertedDeps.getOwnedFiles.mockResolvedValue([
+      {
+        file_id: 'img-webp',
+        source: 'local',
+        filepath: '/images/img-webp.webp',
+        filename: 'shot.webp',
+        type: 'image/webp',
+        bytes: WEBP_BYTES.length,
+        metadata: { routingMimeType: 'image/png' },
+      },
+    ]);
+    convertedDeps.getStrategyFunctions.mockReturnValue({
+      getDownloadStream: jest.fn(async () => Readable.from([WEBP_BYTES])),
+    });
+    const convertedInput: InputItem[] = [
+      {
+        role: 'user',
+        content: [{ type: 'input_image', file_id: 'img-webp' }],
+      },
+    ];
+    const resolvedConverted = await resolveRemoteInputFiles(
+      'responses',
+      convertedInput,
+      convertedDeps,
+    );
+    const convertedMessages = convertInputToMessages(convertedInput, 2, resolvedConverted);
+    expect(convertedMessages[0].content).toEqual([
+      {
+        type: 'image_url',
+        image_url: {
+          url: `data:image/webp;base64,${WEBP_BYTES.toString('base64')}`,
+          detail: 'auto',
+        },
+      },
+    ]);
+  });
+});

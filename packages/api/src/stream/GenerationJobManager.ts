@@ -3590,6 +3590,7 @@ class GenerationJobManagerClass {
         preview: jobData.preview,
         previewLength: jobData.previewLength,
         previewActivity: jobData.previewActivity,
+        previewTasks: jobData.previewTasks,
         generationProtocolVersion: jobData.generationProtocolVersion,
         earlyBufferOverflow: jobData.earlyBufferOverflow,
         userMessage: jobData.userMessage,

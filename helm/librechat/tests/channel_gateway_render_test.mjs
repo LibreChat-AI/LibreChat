@@ -366,7 +366,7 @@ try {
   );
   assert.deepEqual(
     webhookIngress.spec.rules[0].http.paths.map((route) => route.path),
-    ['/slack/events', '/slack/interactions'],
+    ['/slack/events', '/slack/interactions', '/slack/commands'],
   );
   for (const route of webhookIngress.spec.rules[0].http.paths) {
     assert.equal(route.pathType, 'Prefix');

@@ -2,6 +2,8 @@ import { Providers } from '@librechat/agents';
 import { logger } from '@librechat/data-schemas';
 import {
   googleSettings,
+  isGeminiHelium,
+  supportsGoogleThinkingLevel,
   removeNullishValues,
   getGeminiForegroundLimits,
   supportsGeminiXHighThinking,
@@ -92,6 +94,12 @@ const geminiFlashThinkingRules: ReadonlyArray<GeminiFlashThinkingRule> = [
     blockedParams: ['cachedContent', 'cached_content', 'maxReasoningTokens'],
   },
   {
+    id: 'gemini-helium',
+    default: 'HIGH',
+    substitutions: { THINKING_LEVEL_UNSPECIFIED: 'HIGH' },
+    blockedParams: geminiCarbonBlockedParams,
+  },
+  {
     id: 'gemini-4-hydrogen',
     default: 'HIGH',
     substitutions: { MINIMAL: 'LOW', THINKING_LEVEL_UNSPECIFIED: 'HIGH' },
@@ -145,7 +153,7 @@ const googleThinkingLevels = new Set<GoogleThinkingLevel>([
 ]);
 
 /**
- * Models served only from the `global`, `us` and `eu` multi-region endpoints.
+ * Models served from multi-region endpoints. Helium supports only `global` and `us`.
  * With `GOOGLE_LOC` unset they use `global` instead of the `us-central1`
  * regional default, which does not serve them. A configured regional location
  * moves to the multi-region that contains it, so data stays in the same
@@ -157,6 +165,7 @@ const vertexMultiRegionOnlyModels = [
   'gemini-4-carbon',
   'gemini-4-argon',
   'gemini-4-hydrogen',
+  'gemini-helium',
   'gemini-4-neon',
 ] as const;
 
@@ -300,6 +309,12 @@ function getDefaultVertexLocation(model: string): string {
 }
 
 function resolveVertexModelLocation(model: string, location: string): string {
+  if (isGeminiHelium(model)) {
+    if (location === 'global' || location === 'us' || location.startsWith('us-')) {
+      return location === 'global' ? location : 'us';
+    }
+    throw new RangeError('Gemini Helium on Vertex AI requires a global or US location.');
+  }
   if (!isVertexMultiRegionOnlyModel(model) || vertexMultiRegionEndpoints.has(location)) {
     return location;
   }
@@ -360,6 +375,9 @@ function supportsUrlContext(model: string): boolean {
   const modelId = normalized.split('/').pop() ?? normalized;
   if (urlContextExcludedModalityRegex.test(modelId)) {
     return false;
+  }
+  if (isGeminiHelium(modelId)) {
+    return true;
   }
   const match = urlContextModelRegex.exec(modelId);
   if (!match) {
@@ -683,7 +701,7 @@ export function getGoogleConfig(
    * `@librechat/agents/langchain/google-common`'s `formatGenerationConfig` reads it separately
    * from `thinkingConfig` — they serve different purposes in the request pipeline.
    */
-  const supportsThinkingLevel = /gemini-([3-9]|\d{2,})|gemma-([4-9]|\d{2,})/i.test(modelName);
+  const supportsThinkingLevel = supportsGoogleThinkingLevel(modelName);
 
   if (supportsThinkingLevel && thinking) {
     const thinkingConfig: GoogleThinkingConfig = {

@@ -1,5 +1,8 @@
 import { logger } from '@librechat/data-schemas';
-import { CREDENTIAL_RETIREMENT_INCOMPLETE_CODE } from 'librechat-data-provider';
+import {
+  CREDENTIAL_RETIREMENT_INCOMPLETE_CODE,
+  INVALID_RESET_TOKEN_CODE,
+} from 'librechat-data-provider';
 import type { Request, Response } from 'express';
 import type { PasswordResetUpdate } from './passwordResetUpdate';
 import { createPasswordResetUpdate } from './passwordResetUpdate';
@@ -146,7 +149,10 @@ export function createResetPasswordController(deps: PasswordResetControllerDeps)
       return res.status(400).json({ message: 'Password reset failed' });
     }
     if (!result.ok) {
-      return res.status(400).json({ message: 'Invalid or expired password reset token' });
+      return res.status(400).json({
+        code: INVALID_RESET_TOKEN_CODE,
+        message: 'Invalid or expired password reset token',
+      });
     }
 
     /** From here the password has changed: retirement runs on every path. */

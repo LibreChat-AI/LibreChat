@@ -400,7 +400,7 @@ test.describe('projects large lists, error recovery, zoom, and formatting', () =
       .getByRole('status', { name: 'Loading...' })
       .boundingBox();
     releaseEmpty?.();
-    const newProjectBtn = sidebarSection.getByRole('button', { name: 'New project', exact: true });
+    const newProjectBtn = sidebarSection.getByRole('button', { name: 'New Project', exact: true });
     await expect(newProjectBtn).toBeVisible();
     const emptyBtnBox = await newProjectBtn.boundingBox();
     expect(loadingBox).not.toBeNull();
