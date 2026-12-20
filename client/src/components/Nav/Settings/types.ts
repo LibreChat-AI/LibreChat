@@ -1,7 +1,7 @@
 import { createElement } from 'react';
+import { GearIcon, UserIcon } from '@librechat/client';
 import { SettingsTabValues } from 'librechat-data-provider';
-import { MessageSquare, Info, Brain, Plug } from 'lucide-react';
-import { GearIcon, DataIcon, UserIcon, SpeechIcon } from '@librechat/client';
+import { MessageSquare, Database, Brain, Info, Mic, Plug } from 'lucide-react';
 import type { ComponentType, ReactNode } from 'react';
 import type { TranslationKeys } from '~/hooks';
 
@@ -94,7 +94,6 @@ export interface SectionMeta {
   id: SectionId;
   labelKey: TranslationKeys;
   icon?: ReactNode;
-  danger?: boolean;
   /** The section's rows carry their own headings, so it draws none. */
   bare?: boolean;
 }
@@ -146,7 +145,7 @@ export const TABS: TabMeta[] = [
   {
     id: SettingsTabValues.SPEECH,
     labelKey: 'com_nav_setting_speech',
-    icon: createElement(SpeechIcon, { className: 'icon-sm' }),
+    icon: createElement(Mic, { className: 'icon-sm', 'aria-hidden': true }),
     sections: [
       { id: 'stt', labelKey: 'com_ui_settings_section_stt' },
       { id: 'tts', labelKey: 'com_ui_settings_section_tts' },
@@ -174,12 +173,12 @@ export const TABS: TabMeta[] = [
   {
     id: SettingsTabValues.DATA,
     labelKey: 'com_ui_settings_tab_data',
-    icon: createElement(DataIcon),
+    icon: createElement(Database, { className: 'icon-sm', 'aria-hidden': true }),
     sections: [
       { id: 'codeExecution', labelKey: 'com_ui_settings_section_code_execution' },
       { id: 'data', labelKey: 'com_ui_settings_section_data' },
       { id: 'apiKeys', labelKey: 'com_ui_settings_section_api_keys' },
-      { id: 'danger', labelKey: 'com_ui_settings_section_danger_zone', danger: true },
+      { id: 'danger', labelKey: 'com_ui_settings_section_danger_zone' },
     ],
   },
   {
@@ -201,7 +200,7 @@ export const TABS: TabMeta[] = [
       { id: 'security', labelKey: 'com_ui_settings_section_security' },
       { id: 'connections', labelKey: 'com_ui_settings_section_connections' },
       { id: 'billing', labelKey: 'com_ui_settings_section_billing' },
-      { id: 'danger', labelKey: 'com_ui_settings_section_danger_zone', danger: true },
+      { id: 'danger', labelKey: 'com_ui_settings_section_danger_zone' },
     ],
   },
   {
