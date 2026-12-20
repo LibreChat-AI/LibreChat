@@ -99,7 +99,7 @@ export default function ProjectCreateDialog({
     }
   };
 
-  const createLabel = localize('com_ui_create');
+  const saveLabel = localize('com_ui_save');
 
   return (
     <OGDialog open={open} onOpenChange={handleOpenChange} triggerRef={triggerRef}>
@@ -126,7 +126,7 @@ export default function ProjectCreateDialog({
             aria-busy={isBusy}
             className="flex flex-col gap-4"
           >
-            <div className="grid grid-cols-[minmax(0,6.5rem)_minmax(0,1fr)] items-center gap-x-4">
+            <div className="grid gap-2">
               <Label htmlFor={`${formId}-name`} className="text-sm font-normal">
                 {localize('com_ui_name')}
               </Label>
@@ -140,11 +140,8 @@ export default function ProjectCreateDialog({
                 className="w-full min-w-0"
               />
             </div>
-            <div
-              className="grid grid-cols-[minmax(0,6.5rem)_minmax(0,1fr)] items-start gap-x-4"
-              hidden={!hasDescription}
-            >
-              <Label htmlFor={`${formId}-description`} className="mt-2 text-sm font-normal">
+            <div className="grid gap-2" hidden={!hasDescription}>
+              <Label htmlFor={`${formId}-description`} className="text-sm font-normal">
                 {localize('com_ui_description')}
               </Label>
               <Textarea
@@ -168,7 +165,7 @@ export default function ProjectCreateDialog({
             variant="submit"
             disabled={!name.trim() || isBusy}
             aria-busy={isBusy || undefined}
-            aria-label={createLabel}
+            aria-label={saveLabel}
             className="active:scale-[0.96]"
           >
             <span className="inline-grid place-items-center">
@@ -176,7 +173,7 @@ export default function ProjectCreateDialog({
                 aria-hidden={isBusy || undefined}
                 className={cn('col-start-1 row-start-1', isBusy && 'opacity-0')}
               >
-                {createLabel}
+                {saveLabel}
               </span>
               {isBusy && <Spinner size={16} className="col-start-1 row-start-1 size-4" />}
             </span>
