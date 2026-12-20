@@ -411,7 +411,8 @@ export interface Replying {
  */
 export interface TokenStore {
   /** A token connection with its token, secret, webhooks and wanted revision; `null` when gone. */
-  held(id: string): Promise<HeldToken | null>;
+  held(id: string, host?: string): Promise<HeldToken | null>;
+  canChangeHooks?(id: string): Promise<boolean>;
   /**
    * Saves a token connection's webhooks as a pass left them, and marks `revision` applied when it
    * is still the one wanted: `false` when a change arrived meanwhile, for the next pass.

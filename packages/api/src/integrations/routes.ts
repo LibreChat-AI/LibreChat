@@ -51,6 +51,8 @@ export function createIntegrationHandlers(deps: {
   /** The user a callback's signed state names; null if gone. */
   getUser: (userId: string) => Promise<AppConfigUserLike | null>;
   env: Env;
+  /** Ends what a disconnected account backed, such as its event connections. */
+  onDisconnect?: (userId: string, accountId: string) => Promise<unknown>;
 }) {
   /** `integrations` is operator configuration, so it is read from the base config only. */
   async function configFor(
@@ -203,6 +205,8 @@ export function createIntegrationHandlers(deps: {
       if (!userId) return void unauthorized(res);
       try {
         const gh = await configFor(req.user).catch(() => null);
+        // Keep the account available for another attempt if withdrawal fails.
+        await deps.onDisconnect?.(userId, idOf(req));
         const result = await deps.service.disconnect(userId, idOf(req), gh);
         if (result == null) {
           res.status(404).json({ error: 'Account not found', code: 'NOT_FOUND' });
@@ -257,6 +261,7 @@ export function createIntegrationRouter(deps: {
   requireJwtAuth: RequestHandler;
   markNavigation: RequestHandler;
   callbackLimiter: RequestHandler;
+  onDisconnect?: (userId: string, accountId: string) => Promise<unknown>;
 }): Router {
   const router = express.Router();
   const { service } = deps;
@@ -275,6 +280,7 @@ export function createIntegrationRouter(deps: {
       };
     },
     env: deps.env,
+    ...(deps.onDisconnect != null && { onDisconnect: deps.onDisconnect }),
   });
   const authed = (handler: (req: ServerRequest, res: Response) => Promise<void>) =>
     handler as unknown as RequestHandler;

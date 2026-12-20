@@ -237,6 +237,18 @@ export function createAgentEventConnectionModel(
   );
   // Token connections by when their webhooks were last reconciled, for the pass that keeps them.
   schema.index({ kind: 1, hooksAt: 1 }, { partialFilterExpression: { kind: 'github_token' } });
+  // Only live, account-backed connections explicitly set removing to false.
+  schema.index(
+    { tenantId: 1, createdBy: 1, integration: 1 },
+    {
+      unique: true,
+      partialFilterExpression: {
+        kind: 'github_token',
+        integration: { $exists: true },
+        removing: false,
+      },
+    },
+  );
   // Converted token connections by the IntegrationAccount they point to, within a tenant.
   schema.index(
     { tenantId: 1, integration: 1 },

@@ -221,14 +221,26 @@ export function gitHubTokenHooks(client: TokenClient, store: TokenStore): TokenH
     id: string,
     guard: () => Promise<boolean> = async () => true,
   ): Promise<boolean> {
+    const held = await store.held(id);
     const may = async () => {
       if (!(await guard())) throw new ReconcileStopped();
+      if (
+        held?.connection.integration != null &&
+        !held.connection.removing &&
+        store.canChangeHooks &&
+        !(await store.canChangeHooks(id))
+      )
+        throw new ReconcileStopped();
     };
-    const held = await store.held(id);
     if (held == null) {
       return true;
     }
     if (held.connection.removing === true) {
+      if (!held.token) {
+        await may();
+        await store.finish(held.connection, held.hooks.length);
+        return true;
+      }
       return remove(held, may);
     }
     if (held.connection.status !== 'active') {
@@ -334,7 +346,7 @@ export function gitHubTokenHooks(client: TokenClient, store: TokenStore): TokenH
 
   async function check(id: string, targets: readonly string[]): Promise<HookCheck> {
     const held = await store.held(id);
-    if (held == null) return 'gone';
+    if (held == null || held.connection.removing === true) return 'gone';
     for (const target of targets) {
       const read = readTarget(target);
       if (read == null) return { code: 'missing', target };
