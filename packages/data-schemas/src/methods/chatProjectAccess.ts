@@ -1,4 +1,4 @@
-import { PermissionBits, ResourceType } from 'librechat-data-provider';
+import { ResourceType, PermissionBits, MAX_SHARED_CHAT_PROJECTS } from 'librechat-data-provider';
 import type { ClientSession, Model, QueryFilter } from 'mongoose';
 import type { IChatProject, IChatProjectDocument, IUser } from '~/types';
 import type { UserGroupMethods } from './userGroup';
@@ -37,6 +37,12 @@ export type SharedChatProject = Pick<
   '_id' | 'name' | 'description' | 'user' | 'createdAt'
 >;
 
+export interface SharedProjectsOptions {
+  search?: string;
+  /** `projects.maxSharedProjects`. */
+  limit?: number;
+}
+
 export interface ChatProjectAccessMethods {
   /**
    * A project of the viewer's tenant with what the viewer may do on it, or `null` when there is
@@ -57,8 +63,11 @@ export interface ChatProjectAccessMethods {
     projectIds: string[],
     options?: FilingOptions,
   ): Promise<Set<string>>;
-  /** The projects others share with the viewer, by name; at most `MAX_SHARED_CHAT_PROJECTS`. */
-  listSharedChatProjects(viewer: ChatProjectViewer, search?: string): Promise<SharedChatProject[]>;
+  /** The projects others share with the viewer, by name; at most `limit`, a search finds the rest. */
+  listSharedChatProjects(
+    viewer: ChatProjectViewer,
+    options?: SharedProjectsOptions,
+  ): Promise<SharedChatProject[]>;
 }
 
 export interface ChatProjectAccessDeps {
@@ -66,9 +75,6 @@ export interface ChatProjectAccessDeps {
   getEffectivePermissionsForResources: AclEntryMethods['getEffectivePermissionsForResources'];
   findAccessibleResources: AclEntryMethods['findAccessibleResources'];
 }
-
-/** A search finds the rest. */
-export const MAX_SHARED_CHAT_PROJECTS = 100;
 
 /** The most a grant can give: sharing and deleting a project stay with its owner. */
 const GRANTABLE = PermissionBits.VIEW | PermissionBits.EDIT;
@@ -183,7 +189,7 @@ export function createChatProjectAccessMethods(
 
   async function listSharedChatProjects(
     viewer: ChatProjectViewer,
-    search?: string,
+    { search, limit = MAX_SHARED_CHAT_PROJECTS }: SharedProjectsOptions = {},
   ): Promise<SharedChatProject[]> {
     if (!mongoose.isObjectIdOrHexString(viewer.id)) {
       return [];
@@ -214,7 +220,7 @@ export function createChatProjectAccessMethods(
     return ChatProject.find(filter)
       .select('name description user createdAt')
       .sort({ name: 1, _id: 1 })
-      .limit(MAX_SHARED_CHAT_PROJECTS)
+      .limit(limit)
       .lean<SharedChatProject[]>();
   }
 

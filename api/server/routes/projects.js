@@ -38,7 +38,7 @@ const checkProjectsCreate = requireProjectsPermission(Permissions.CREATE, db);
 router.use(requireJwtAuth);
 router.use(checkBan);
 router.use(checkProjectsUse);
-router.get('/', handlers.listProjects);
+router.get('/', configMiddleware, handlers.listProjects);
 router.post('/', checkProjectsCreate, configMiddleware, handlers.createProject);
 router.put('/conversations/:conversationId', handlers.assignConversationToProject);
 router.get('/:projectId/files/available', handlers.listAvailableProjectFiles);

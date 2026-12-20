@@ -77,6 +77,9 @@ projects:
   maxDescriptionLength: 1000
   # Most projects one user may own (maximum 10000). Unset, there is no cap.
   # maxProjectsPerUser: 20
+  # Most projects of others that one person's list and project menus show (maximum 1000). The
+  # search on the Projects page also finds the ones beyond it.
+  # maxSharedProjects: 100
   # Project reference files, on top of fileConfig (which every upload already passes).
   # files:
   #   enabled: true            # false (or maxFiles: 0) turns project files off

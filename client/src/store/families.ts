@@ -106,14 +106,6 @@ const conversationIdByIndex = selectorFamily<string | null, string | number>({
       get(conversationByIndex(index))?.conversationId ?? null,
 });
 
-const conversationProjectIdByIndex = selectorFamily<string | null, string | number>({
-  key: 'conversationProjectIdByIndex',
-  get:
-    (index: string | number) =>
-    ({ get }) =>
-      get(conversationByIndex(index))?.chatProjectId ?? null,
-});
-
 const conversationEndpointByIndex = selectorFamily<EModelEndpoint | null, string | number>({
   key: 'conversationEndpointByIndex',
   get:
@@ -303,7 +295,6 @@ export default {
   conversationKeysAtom,
   conversationByIndex,
   conversationIdByIndex,
-  conversationProjectIdByIndex,
   conversationEndpointByIndex,
   effectiveEndpointByIndex,
   conversationModelByIndex,

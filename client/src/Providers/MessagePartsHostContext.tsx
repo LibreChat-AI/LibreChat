@@ -22,6 +22,15 @@ import type { MessagesEditing } from './MessagesViewContext';
 import type { TranslationKeys } from '~/hooks';
 import type { Artifact } from '~/common';
 import {
+  useShareContext,
+  useMessageContext,
+  useFileMapContext,
+  useMessagesOperations,
+  useMessagesConversation,
+  useOptionalMessagesOperations,
+  useOptionalMessagesConversation,
+} from '~/Providers';
+import {
   getAppErrorSlots,
   getAppContentParts,
   getAppMarkdownSlots,
@@ -29,14 +38,6 @@ import {
   getAppPartRenderers,
   getAppMarkdownExtensions,
 } from '~/components/Chat/Messages/Content/Parts/slots';
-import {
-  useShareContext,
-  useMessageContext,
-  useFileMapContext,
-  useMessagesOperations,
-  useMessagesConversation,
-  useOptionalMessagesOperations,
-} from '~/Providers';
 import {
   draftAtom,
   savedAtom,
@@ -210,7 +211,7 @@ function useAppToolCallChrome(): ToolCallChrome {
  *  URL the browser can save. */
 function useAppFileDownload(fileId: string): () => Promise<string | undefined> {
   const user = useRecoilValue(store.user);
-  const projectId = useRecoilValue(store.conversationProjectIdByIndex(0));
+  const projectId = useOptionalMessagesConversation().conversation?.chatProjectId;
   const { refetch } = useFileDownload(user?.id ?? '', fileId, { direct: false, projectId });
   return useCallback(async () => (await refetch()).data, [refetch]);
 }

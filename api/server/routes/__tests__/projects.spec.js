@@ -73,7 +73,7 @@ app.use(express.json());
 app.use('/api/projects', projectsRouter);
 
 const routeCases = [
-  { name: 'list projects', method: 'get', path: '/api/projects', resolvesConfig: false },
+  { name: 'list projects', method: 'get', path: '/api/projects', resolvesConfig: true },
   { name: 'create projects', method: 'post', path: '/api/projects', resolvesConfig: true },
   {
     name: 'assign conversations',

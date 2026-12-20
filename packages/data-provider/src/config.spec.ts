@@ -938,6 +938,7 @@ describe('Chat Projects config', () => {
       maxFiles: 50,
       maxInstructionsLength: 16000,
       maxDescriptionLength: 1000,
+      maxSharedProjects: 100,
     });
 
     const configured = configSchema.parse({
@@ -946,12 +947,14 @@ describe('Chat Projects config', () => {
         maxFiles: 75,
         maxInstructionsLength: 24000,
         maxDescriptionLength: 2000,
+        maxSharedProjects: 200,
       },
     });
     expect(configured.projects).toEqual({
       maxFiles: 75,
       maxInstructionsLength: 24000,
       maxDescriptionLength: 2000,
+      maxSharedProjects: 200,
     });
   });
 });
@@ -3740,7 +3743,12 @@ describe('interface theme config', () => {
   });
 
   it('accepts the ceilings and rejects values above them', () => {
-    const atCeiling = { maxFiles: 500, maxInstructionsLength: 200000, maxDescriptionLength: 10000 };
+    const atCeiling = {
+      maxFiles: 500,
+      maxInstructionsLength: 200000,
+      maxDescriptionLength: 10000,
+      maxSharedProjects: 1000,
+    };
     expect(chatProjectsConfigSchema.parse(atCeiling)).toEqual(atCeiling);
     expect(chatProjectsConfigSchema.safeParse({ maxFiles: 501 }).success).toBe(false);
     expect(chatProjectsConfigSchema.safeParse({ maxInstructionsLength: 200001 }).success).toBe(
@@ -3782,6 +3790,13 @@ describe('interface theme config', () => {
     expect(projectFilesEnabled({ maxFiles: 50 })).toBe(true);
     expect(projectFilesEnabled({ maxFiles: 0 })).toBe(false);
     expect(projectFilesEnabled({ files: { enabled: false } })).toBe(false);
+  });
+
+  it('lists 100 shared projects by default and bounds the setting', () => {
+    expect(chatProjectsConfigSchema.parse({}).maxSharedProjects).toBe(100);
+    expect(chatProjectsConfigSchema.parse({ maxSharedProjects: 300 }).maxSharedProjects).toBe(300);
+    expect(chatProjectsConfigSchema.safeParse({ maxSharedProjects: 0 }).success).toBe(false);
+    expect(chatProjectsConfigSchema.safeParse({ maxSharedProjects: 1001 }).success).toBe(false);
   });
 
   it('leaves maxProjectsPerUser unset by default and bounds it when set', () => {

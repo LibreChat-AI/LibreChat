@@ -293,7 +293,10 @@ export function createProjectHandlers(deps: ProjectHandlerDependencies): {
   /** The projects others share with the caller come with the first page, all at once. */
   async function listShared(req: ProjectRequest) {
     const search = queryString(req.query.search);
-    const projects = await deps.listSharedChatProjects(getViewer(req), search);
+    const projects = await deps.listSharedChatProjects(getViewer(req), {
+      search,
+      limit: req.config?.projects?.maxSharedProjects,
+    });
     const names = await namesOf(projects.map((project) => project.user));
     return projects.map((project) => ({ ...project, owner: names.get(project.user) ?? '' }));
   }

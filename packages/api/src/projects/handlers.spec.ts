@@ -627,14 +627,17 @@ describe('ChatProject handlers', () => {
     it('brings the shared projects with their owners on the first page', async () => {
       const { handlers, deps } = setup(lists());
       const { res, result } = response();
-      await handlers.listProjects(request({ query: { search: 'plan' } }), res);
+      await handlers.listProjects(
+        request({ query: { search: 'plan' }, config: { projects: { maxSharedProjects: 7 } } }),
+        res,
+      );
       expect(result.body).toEqual({
         ...page,
         shared: [{ _id: projectId, user: 'other', owner: 'Olga' }],
       });
       expect(deps.listSharedChatProjects).toHaveBeenCalledWith(
         expect.objectContaining({ id: 'owner', tenantId: 'tenant-a' }),
-        'plan',
+        { search: 'plan', limit: 7 },
       );
     });
 

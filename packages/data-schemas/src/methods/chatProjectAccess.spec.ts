@@ -271,7 +271,7 @@ describe('filterFilingProjects', () => {
 
 describe('listSharedChatProjects', () => {
   const names = async (search?: string, who = viewer) =>
-    (await methods.listSharedChatProjects(who, search)).map(({ name }) => name);
+    (await methods.listSharedChatProjects(who, { search })).map(({ name }) => name);
 
   it('lists what others share, by name and whichever way it was shared', async () => {
     const group = await Group.create({ name: 'Team', source: 'local', memberIds: [member] });
@@ -300,6 +300,15 @@ describe('listSharedChatProjects', () => {
     await Promise.all(ids.map((id) => share(id, VIEW)));
     expect(await names('LAUNCH')).toEqual(['Launch', 'Other']);
     expect(await names('.*')).toEqual([]);
+  });
+
+  it('stops at the limit, and a search finds the rest', async () => {
+    const ids = await Promise.all(['C', 'A', 'B'].map((name) => project({ name })));
+    await Promise.all(ids.map((id) => share(id, VIEW)));
+    const some = await methods.listSharedChatProjects(viewer, { limit: 2 });
+    expect(some.map(({ name }) => name)).toEqual(['A', 'B']);
+    const found = await methods.listSharedChatProjects(viewer, { limit: 2, search: 'c' });
+    expect(found.map(({ name }) => name)).toEqual(['C']);
   });
 
   it('stays inside the tenant', async () => {
