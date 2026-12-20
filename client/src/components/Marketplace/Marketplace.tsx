@@ -1,4 +1,4 @@
-import { useMemo, useRef, useState } from 'react';
+import { useMemo, useRef, useState, useEffect } from 'react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Search, Sparkles, ClipboardCheck } from 'lucide-react';
 import { Link, useLocation, useSearchParams } from 'react-router-dom';
@@ -42,6 +42,7 @@ import { KINDS } from './meta';
 import { cn } from '~/utils';
 
 function ReviewDot() {
+  const localize = useLocalize();
   const pending = useReviewQueueQuery(true);
   const reported = useReportedListingsQuery(true);
   const waiting = [pending, reported].some(
@@ -51,11 +52,22 @@ function ReviewDot() {
       query.data.pages.some((page) => page.items.length > 0),
   );
 
+  // Clearing already completed approvals can leave an empty page before pending items.
+  const { data, fetchNextPage, fetchStatus, isSuccess, hasNextPage } = pending;
+  useEffect(() => {
+    if (!waiting && isSuccess && fetchStatus === 'idle' && hasNextPage) {
+      void fetchNextPage({ cancelRefetch: false });
+    }
+  }, [waiting, isSuccess, fetchStatus, hasNextPage, data, fetchNextPage]);
+
   return waiting ? (
-    <span
-      className="bg-text-primary absolute inset-e-0.5 top-0.5 size-1.5 rounded-full"
-      aria-hidden="true"
-    />
+    <>
+      <span
+        className="bg-text-primary absolute inset-e-0.5 top-0.5 size-1.5 rounded-full"
+        aria-hidden="true"
+      />
+      <span className="sr-only">{localize('com_marketplace_review_waiting')}</span>
+    </>
   ) : null;
 }
 
