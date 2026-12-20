@@ -4,6 +4,7 @@ import type {
   TArtifact,
   TArtifactView,
   TArtifactDetail,
+  TCopyArtifact,
   TArtifactReport,
   TUpdateArtifact,
   TArtifactLink,
@@ -63,6 +64,15 @@ export const usePublishArtifactMutation = (id: string) => {
         void client.invalidateQueries([QueryKeys.artifacts]);
       },
     },
+  );
+};
+
+/** Makes an artifact of the person's own from one version of this one. */
+export const useCopyArtifactMutation = (id: string) => {
+  const client = useQueryClient();
+  return useMutation<TArtifactDetail, unknown, TCopyArtifact>(
+    (payload) => dataService.copyArtifact(id, payload),
+    { onSettled: () => void client.invalidateQueries([QueryKeys.artifacts]) },
   );
 };
 

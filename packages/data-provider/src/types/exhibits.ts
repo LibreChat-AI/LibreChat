@@ -67,6 +67,15 @@ export type TPublishArtifact = {
   title?: string;
 };
 
+/** Makes an artifact of the person's own from one version of another. */
+export type TCopyArtifact = {
+  version: number;
+  /** Title of the copy. Left out, it has the title of the source. */
+  title?: string;
+  /** Made up by the sender for each copy. The same one again returns the copy it made. */
+  key?: string;
+};
+
 export type TUpdateArtifact = {
   expectedRevision: number;
   title?: string;
@@ -81,6 +90,8 @@ export type TArtifactView = {
   version: TArtifactVersion | null;
   /** Name of whoever made it. Only for someone who manages artifacts and may not see this one. */
   owner?: string;
+  /** What it was copied from. Only for whoever made the copy, while they may still see it. */
+  source?: { artifactId: string; title: string };
 };
 
 /** A version by its number, or whichever is the newest when the server is asked. */

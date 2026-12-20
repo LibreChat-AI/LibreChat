@@ -68,6 +68,10 @@ Changes to `origin` and `sweep` take effect after a restart.
 
 - An agent can save, change, read and list artifacts. Each change is a new version, and older ones
   can be opened and restored.
+- Whoever can view an artifact can make a copy of one version, if their role may create artifacts.
+  The copy is theirs and nothing else comes along: no people, no public link, no older versions.
+  Agents do the same with `copy_of`. A copy counts towards `maxPerUser`. Public links and shared
+  chats do not offer it.
 - The panel shows an artifact without access to the network, cookies or storage. Links ask before
   they open.
 - After a change the agent waits up to three seconds to hear how the artifact displayed for the

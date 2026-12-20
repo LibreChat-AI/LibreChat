@@ -55,6 +55,12 @@ const LEASE_RETRY_MS = 50;
 
 const wait = (ms: number): Promise<void> => new Promise((resolve) => setTimeout(resolve, ms));
 
+/** Content on its way to file storage, loaded when its turn comes. */
+interface Upload {
+  object: ArtifactObject;
+  load: () => Promise<ArtifactContent>;
+}
+
 /** Everything decided before the first write. */
 interface Draft {
   artifact: LeanArtifact;
@@ -94,6 +100,11 @@ export interface ExhibitPublishMethods {
   ) => Promise<ArtifactResult<ArtifactPublication>>;
   /** Whether this user's call has made an artifact before, finished or not. */
   hasCreatedArtifact: (author: string, callKey: string) => Promise<boolean>;
+  /**
+   * What this user's call has made, if it is finished. Then nothing that the call was made from
+   * is needed to answer it again. As after `createArtifact`, the caller grants ownership.
+   */
+  findCreatedArtifact: (author: string, callKey: string) => Promise<ArtifactPublication | null>;
   /** Hides an artifact and blocks every publish in progress. Content is removed separately. */
   tombstoneArtifact: (artifactId: string) => Promise<LeanArtifact | null>;
 }
@@ -138,7 +149,7 @@ export function createExhibitPublishMethods(
    * collected, and then nothing would name the object any more.
    */
   async function upload(
-    objects: Map<Types.ObjectId, { object: ArtifactObject; content: ArtifactContent }>,
+    objects: Map<Types.ObjectId, Upload>,
     leaseUntil: Date,
     uploads: number,
   ): Promise<void> {
@@ -147,18 +158,26 @@ export function createExhibitPublishMethods(
     }
     const queue = [...objects.values()];
     const lastStart = leaseUntil.getTime() - BLOB_LEASE_MS + WRITER_LIMIT_MS;
+    let hasFailed = false;
     const work = async (): Promise<void> => {
       for (let item = queue.shift(); item; item = queue.shift()) {
+        const content = await item.load();
+        /** Asked after the load, which can take as long as the storage likes. */
+        if (hasFailed) {
+          return;
+        }
         if (Date.now() > lastStart) {
           throw new Error('[exhibit] Publish took too long to complete safely');
         }
-        await item.object.write(item.content);
+        await item.object.write(content);
       }
     };
     try {
       await Promise.all(Array.from({ length: Math.max(1, uploads) }, work));
-    } finally {
+    } catch (error) {
+      hasFailed = true;
       queue.length = 0;
+      throw error;
     }
     const ArtifactBlob: Model<IArtifactBlob> = mongoose.models.ArtifactBlob;
     const ready = await ArtifactBlob.updateMany(
@@ -200,12 +219,11 @@ export function createExhibitPublishMethods(
       }
     }
     if (contents.size > 0) {
-      const objects = new Map<
-        Types.ObjectId,
-        { object: ArtifactObject; content: ArtifactContent }
-      >();
+      const objects = new Map<Types.ObjectId, Upload>();
       const rows = await Promise.all(
-        Array.from(contents.values(), async ({ sha256, size, content }) => {
+        Array.from(contents.values(), async (file) => {
+          const { sha256, size } = file;
+          const content = 'load' in file ? undefined : file.content;
           const _id = new mongoose.Types.ObjectId();
           blobIds.set(sha256, _id);
           const row = { _id, artifactId, sha256, size, checkAt: leaseUntil };
@@ -216,7 +234,10 @@ export function createExhibitPublishMethods(
             throw new Error('[exhibit] Binary content needs file storage');
           }
           const object = await reserve(`exhibit-${_id.toString()}`);
-          objects.set(_id, { object, content });
+          objects.set(_id, {
+            object,
+            load: 'load' in file ? file.load : async () => file.content,
+          });
           return { ...row, storage: object.storage, state: 'pending' };
         }),
       );
@@ -549,12 +570,33 @@ export function createExhibitPublishMethods(
     return pending ?? Artifact.findOne(filter).lean<LeanArtifact>();
   }
 
+  async function findCreatedArtifact(
+    author: string,
+    callKey: string,
+  ): Promise<ArtifactPublication | null> {
+    const artifactId = idOfCall(callKey);
+    const artifact = await resume(
+      { artifactId, author, currentVersion: { $gt: 0 }, deletingAt: { $exists: false } },
+      new Date(Date.now() + PURGE_DELAY_MS),
+    );
+    if (!artifact) {
+      return null;
+    }
+    const version = await findCall(artifactId, callKey);
+    /** Later work can have pruned the version of this call. Then the live one answers it. */
+    const snapshot =
+      version && isVersionPublished(version, artifact)
+        ? { artifact, version }
+        : await reads.getArtifactSnapshot(artifactId);
+    return snapshot && { ...snapshot, replayed: true };
+  }
+
   async function createArtifact(
     input: CreateArtifactInput,
     limits: ArtifactLimits,
     reserve?: ReserveArtifactObject,
   ): Promise<ArtifactResult<ArtifactPublication>> {
-    const { author, kind, files, entry, callKey } = input;
+    const { author, kind, files, entry, callKey, copiedFrom } = input;
     const title = parseTitle(input.title);
     if (!title.ok) {
       return title;
@@ -571,6 +613,7 @@ export function createExhibitPublishMethods(
     if (!manifest.ok) {
       return manifest;
     }
+    await input.screen?.();
 
     const Artifact: Model<IArtifact> = mongoose.models.Artifact;
     const artifactId = callKey === undefined ? `artifact_${nanoid()}` : idOfCall(callKey);
@@ -580,6 +623,7 @@ export function createExhibitPublishMethods(
       kind,
       title: title.value,
       ...(description.value && { description: description.value }),
+      ...(copiedFrom && { copiedFrom }),
       checkAt: new Date(Date.now() + PURGE_DELAY_MS),
     };
     const write = (artifact: LeanArtifact) =>
@@ -732,5 +776,11 @@ export function createExhibitPublishMethods(
     return (await findReplay(input.artifactId, input.callKey)) ?? result;
   }
 
-  return { createArtifact, publishArtifact, tombstoneArtifact, hasCreatedArtifact };
+  return {
+    createArtifact,
+    publishArtifact,
+    tombstoneArtifact,
+    hasCreatedArtifact,
+    findCreatedArtifact,
+  };
 }

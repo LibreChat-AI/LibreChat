@@ -552,6 +552,27 @@ test('the address of an artifact leads through the sign-in to the version it nam
     await expect(visitor).toHaveURL(`/a/${artifact.artifactId}?v=2`);
     await expect(main.getByRole('button', { name: 'Ask for a change' })).toHaveCount(0);
 
+    /** Whoever may only look can go on with a copy, which is theirs and leaves the source alone. */
+    await main.getByRole('button', { name: `Options for ${title}` }).press('Enter');
+    await visitor.getByRole('menuitem', { name: 'Make a copy' }).press('Enter');
+    const copy = visitor.getByRole('main', { name: `Copy of ${title}` });
+    await expect(copy).toBeVisible();
+    await expect(copy.frameLocator('iframe[src]').frameLocator('iframe').locator('h1')).toHaveText(
+      'Full year',
+    );
+    await expect(copy.getByRole('button', { name: 'Ask for a change' })).toBeVisible();
+    await expect(visitor).not.toHaveURL(new RegExp(artifact.artifactId));
+    await copy.getByRole('button', { name: `Options for Copy of ${title}` }).press('Enter');
+    await visitor.getByRole('menuitem', { name: 'Edit details' }).press('Enter');
+    await expect(
+      visitor.getByRole('dialog').getByRole('link', { name: `Copied from ${title}` }),
+    ).toHaveAttribute('href', `/a/${artifact.artifactId}`);
+    const source = await requestJson<{ artifact: { currentVersion: number } }>(page, {
+      path,
+      token,
+    });
+    expect(source.artifact.currentVersion).toBe(2);
+
     await page.goto(`/a/${artifact.artifactId}?v=2`);
     const own = page.getByRole('main', { name: title });
     await own.getByRole('button', { name: 'Ask for a change' }).press('Enter');

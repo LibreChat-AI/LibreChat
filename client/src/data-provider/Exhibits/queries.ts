@@ -152,6 +152,14 @@ export const useManagedArtifactQuery = (id: string, enabled: boolean) =>
     { enabled, retry: false, cacheTime: 0 },
   );
 
+/** What this artifact was copied from, if this person made the copy and may still see the source. */
+export const useArtifactSourceQuery = (id: string) =>
+  useQuery<TArtifactView['source'] | null>(
+    [QueryKeys.artifact, id, 'source'],
+    async () => (await dataService.getArtifact(id)).source ?? null,
+    { retry: false, cacheTime: 0, refetchOnWindowFocus: false },
+  );
+
 /** Newest first. */
 export const useArtifactVersionsQuery = (id: string, enabled: boolean) => {
   const client = useQueryClient();
@@ -173,7 +181,6 @@ export const useArtifactVersionsQuery = (id: string, enabled: boolean) => {
   );
 };
 
-/** Text as it was stored, or null for a file that is not text. */
 /** The text of a file, or `null` for one that is not text. The decoder drops a byte order mark. */
 function decode(content: ArrayBuffer): string | null {
   try {

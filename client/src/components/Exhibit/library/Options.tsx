@@ -23,6 +23,7 @@ export default function Options({
       <Menu
         managed={managed}
         artifact={artifact}
+        shown={shown}
         isAsking={dialog !== null}
         onAsk={(_artifact, next, button) => {
           trigger.current = button;

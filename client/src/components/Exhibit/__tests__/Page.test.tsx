@@ -1,3 +1,4 @@
+import { MemoryRouter } from 'react-router-dom';
 import { AxiosError, AxiosHeaders } from 'axios';
 import userEvent from '@testing-library/user-event';
 import { render, screen } from '@testing-library/react';
@@ -81,7 +82,9 @@ const open = (version: TArtifactVersionRef = 'live') =>
     <QueryClientProvider
       client={new QueryClient({ logger: { log: () => {}, warn: () => {}, error: () => {} } })}
     >
-      <Page artifactId="one" version={version} userName="Ana" onShow={onShow} onAsk={onAsk} />
+      <MemoryRouter>
+        <Page artifactId="one" version={version} userName="Ana" onShow={onShow} onAsk={onAsk} />
+      </MemoryRouter>
     </QueryClientProvider>,
   );
 const press = (name: string) => userEvent.click(screen.getByRole('button', { name }));

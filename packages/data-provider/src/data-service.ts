@@ -2227,6 +2227,10 @@ export function createArtifact(payload: ex.TCreateArtifact): Promise<ex.TArtifac
   return request.post(endpoints.artifacts(), payload);
 }
 
+export function copyArtifact(id: string, payload: ex.TCopyArtifact): Promise<ex.TArtifactDetail> {
+  return request.post(endpoints.artifactCopy(id), payload);
+}
+
 export function getArtifact(id: string): Promise<ex.TArtifactView> {
   return request.get(endpoints.artifact(id));
 }
