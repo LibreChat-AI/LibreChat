@@ -100,13 +100,18 @@ export default function DisplayName() {
         }
         selection={
           <Button
+            aria-busy={mutation.isLoading}
             type="submit"
             form="account-display-name-form"
             variant="submit"
             disabled={!canSave}
           >
-            {mutation.isLoading && <Spinner className="size-4" aria-hidden="true" />}
-            {localize('com_ui_save')}
+            <span className="inline-grid place-items-center">
+              <span className={mutation.isLoading ? 'opacity-0' : undefined}>
+                {localize('com_ui_save')}
+              </span>
+              {mutation.isLoading && <Spinner className="absolute size-4" aria-hidden="true" />}
+            </span>
           </Button>
         }
       />

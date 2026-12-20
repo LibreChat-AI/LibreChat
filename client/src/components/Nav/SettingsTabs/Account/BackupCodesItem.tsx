@@ -200,13 +200,18 @@ const BackupCodesItem: React.FC = () => {
           ) : (
             <div className="flex flex-col items-center gap-4 p-6 text-center">
               <Button
+                aria-busy={isLoading}
                 onClick={handleRegenerate}
                 disabled={isLoading || !otpReady}
                 variant="default"
                 size="wide"
               >
-                {isLoading && <Spinner className="me-2" />}
-                {localize('com_ui_regenerate_backup')}
+                <span className="inline-grid place-items-center">
+                  <span className={isLoading ? 'opacity-0' : undefined}>
+                    {localize('com_ui_regenerate_backup')}
+                  </span>
+                  {isLoading && <Spinner className="absolute size-4" aria-hidden="true" />}
+                </span>
               </Button>
             </div>
           )}

@@ -327,9 +327,18 @@ function Passkeys() {
                   {localize('com_ui_cancel')}
                 </Button>
               </OGDialogClose>
-              <Button type="submit" variant="submit" disabled={isRegistering || password === ''}>
-                {isRegistering && <Spinner className="h-4 w-4" />}
-                {localize('com_ui_confirm')}
+              <Button
+                aria-busy={isRegistering}
+                type="submit"
+                variant="submit"
+                disabled={isRegistering || password === ''}
+              >
+                <span className="inline-grid place-items-center">
+                  <span className={isRegistering ? 'opacity-0' : undefined}>
+                    {localize('com_ui_confirm')}
+                  </span>
+                  {isRegistering && <Spinner className="absolute size-4" aria-hidden="true" />}
+                </span>
               </Button>
             </OGDialogFooter>
           </form>

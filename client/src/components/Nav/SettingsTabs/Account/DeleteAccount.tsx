@@ -181,6 +181,8 @@ const renderDeleteButton = (
         : 'bg-surface-destructive text-text-on-status hover:bg-surface-destructive-hover disabled:opacity-100',
     )}
     onClick={handleDeleteUser}
+    aria-busy={isDeleting}
+    aria-label={isDeleting ? localize('com_nav_delete_account_button') : undefined}
     disabled={isDeleting || isLocked}
   >
     {isDeleting ? (

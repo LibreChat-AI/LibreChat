@@ -1,5 +1,5 @@
 import { useState, useEffect } from 'react';
-import { Switch, useToastContext } from '@librechat/client';
+import { Switch, Spinner, useToastContext } from '@librechat/client';
 import { useGetUserQuery, useUpdateMemoryPreferencesMutation } from '~/data-provider';
 import { useLocalize } from '~/hooks';
 import Row from './Row';
@@ -33,6 +33,11 @@ export default function MemoryToggle() {
   return (
     <Row
       id="reference-saved-memories-label"
+      badge={
+        <span className="size-4 shrink-0">
+          {mutation.isLoading && <Spinner className="size-4" />}
+        </span>
+      }
       label={localize('com_ui_reference_saved_memories')}
       info={localize('com_ui_reference_saved_memories_description')}
     >

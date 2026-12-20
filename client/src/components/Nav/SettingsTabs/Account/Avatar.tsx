@@ -332,6 +332,7 @@ function Avatar() {
                   type="button"
                   className={cn('flex-1', isUploading ? 'cursor-not-allowed opacity-90' : '')}
                   onClick={handleUpload}
+                  aria-busy={isUploading}
                   disabled={isUploading}
                 >
                   {isUploading ? (
