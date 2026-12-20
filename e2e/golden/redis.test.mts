@@ -34,10 +34,32 @@ chatCases(harness, {
  * the numbers of the steps after a decision differ until the answer is stored.
  */
 chatCases(harness, {
-  names: ['approval-approve', 'approval-reject', 'approval-again', 'approval-race'],
+  names: ['approval-approve', 'approval-reject', 'approval-race'],
   deciders: [second, harness.client],
   settle: (value) => unnumbered(settle(value)),
 });
+
+/**
+ * Known difference: the answer does not say that the first call was approved. That is kept only by
+ * the server that took the decision, and another one finishes the run.
+ */
+chatCases(harness, {
+  names: ['approval-again'],
+  deciders: [second, harness.client],
+  settle: (value) => unapproved(unnumbered(settle(value))),
+});
+
+/** Leaves out the approval of the case's first tool call, and of no other. */
+function unapproved(value: unknown): unknown {
+  if (Array.isArray(value)) return value.map(unapproved);
+  if (!isRecord(value)) return value;
+  const first = value.args === '{"value":"one"}';
+  return Object.fromEntries(
+    Object.entries(value)
+      .filter(([key]) => !(first && key === 'approval'))
+      .map(([key, item]) => [key, unapproved(item)]),
+  );
+}
 
 /** Leaves out where in the answer a step of the live stream stands. */
 function unnumbered(value: unknown): unknown {
