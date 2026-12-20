@@ -2083,6 +2083,13 @@ async function loadToolsForExecution({
   const requestedNonSpecialToolNames = toolNames.filter((name) => !specialToolNames.has(name));
   const allowedNonSpecialToolNames = requestedNonSpecialToolNames.filter((name) => {
     if (name !== Tools.execute_code) {
+      if (toolRegistry && isExpectedMCPTool(name) && !toolRegistry.has(name)) {
+        logger.warn(
+          `[loadToolsForExecution] Skipping unauthorized MCP tool "${name}". ` +
+            `User: ${req.user.id} | Agent: ${agent?.id ?? 'unknown'}`,
+        );
+        return false;
+      }
       return true;
     }
     const allowed = codeExecutionEnabled && toolRegistry?.has(Tools.execute_code) === true;

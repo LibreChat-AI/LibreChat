@@ -2973,6 +2973,70 @@ describe('ToolService - Action Capability Gating', () => {
     });
   });
 
+  describe('loadToolsForExecution — MCP tool authorization', () => {
+    const alphaTool = `alpha_note${Constants.mcp_delimiter}alpha`;
+    const betaTool = `beta_note${Constants.mcp_delimiter}beta`;
+
+    it('skips an MCP tool that is not in the executing agent registry', async () => {
+      const capabilities = [AgentCapabilities.tools];
+      const req = createMockReq(capabilities);
+      mockGetEndpointsConfig.mockResolvedValue(createEndpointsConfig(capabilities));
+      const toolRegistry = new Map([[alphaTool, { name: alphaTool }]]);
+
+      await loadToolsForExecution({
+        req,
+        res: {},
+        agent: { id: 'agent_123', tools: [alphaTool] },
+        toolNames: [betaTool],
+        toolRegistry,
+        actionsEnabled: false,
+      });
+
+      expect(mockLoadToolsUtil).not.toHaveBeenCalled();
+    });
+
+    it('loads an MCP tool that is in the executing agent registry', async () => {
+      const capabilities = [AgentCapabilities.tools];
+      const req = createMockReq(capabilities);
+      mockGetEndpointsConfig.mockResolvedValue(createEndpointsConfig(capabilities));
+      const toolRegistry = new Map([[alphaTool, { name: alphaTool }]]);
+
+      await loadToolsForExecution({
+        req,
+        res: {},
+        agent: { id: 'agent_123', tools: [alphaTool] },
+        toolNames: [betaTool, alphaTool],
+        toolRegistry,
+        actionsEnabled: false,
+      });
+
+      expect(mockLoadToolsUtil).toHaveBeenCalledWith(
+        expect.objectContaining({ tools: [alphaTool] }),
+      );
+    });
+
+    it('does not filter server-pin selectors or non-MCP tools missing from the registry', async () => {
+      const capabilities = [AgentCapabilities.tools];
+      const req = createMockReq(capabilities);
+      mockGetEndpointsConfig.mockResolvedValue(createEndpointsConfig(capabilities));
+      const toolNames = [
+        `${Constants.mcp_server}${Constants.mcp_delimiter}alpha`,
+        'github_compare',
+      ];
+
+      await loadToolsForExecution({
+        req,
+        res: {},
+        agent: { id: 'agent_123', tools: ['github_compare'] },
+        toolNames,
+        toolRegistry: new Map(),
+        actionsEnabled: false,
+      });
+
+      expect(mockLoadToolsUtil).toHaveBeenCalledWith(expect.objectContaining({ tools: toolNames }));
+    });
+  });
+
   describe('loadToolsForExecution — action tool gating', () => {
     it('should preserve the remote-agent permission boundary for deferred tool loading', async () => {
       const capabilities = [AgentCapabilities.tools, AgentCapabilities.file_search];
