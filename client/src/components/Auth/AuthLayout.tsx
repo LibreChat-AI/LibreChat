@@ -20,7 +20,7 @@ import Footer from './Footer';
  *  up to 260px. This table places it until the config has loaded. Screens match in order, and
  *  sign-in, which the two-factor code screen matches, is the default. */
 const SETTLED: ReadonlyArray<readonly [string, number]> = [
-  ['2fa/setup', 29.5],
+  ['2fa/setup', 16.25],
   ['register', 42],
   ['forgot-password', 21],
   ['reset-password', 23.25],

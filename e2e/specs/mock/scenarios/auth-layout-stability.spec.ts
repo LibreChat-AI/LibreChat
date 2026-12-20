@@ -107,7 +107,8 @@ test.describe('auth layout, validation, and floating-label stability', () => {
     );
     await page.goto('/login/2fa/setup', { waitUntil: 'domcontentloaded' });
     const generateBtn = page.getByRole('button', { name: /generate qr code/i });
-    const logoImg = page.locator('img[src="assets/logo.svg"]');
+    /** Setup opens with its step marker in place of the logo. */
+    const stepsMark = page.getByRole('img', { name: /step 1 of 3/i });
     const setupHeading = page.getByRole('heading', { level: 1 });
     const setupPhase = page.getByTestId('two-factor-setup-phase');
     await expect(generateBtn).toBeVisible({ timeout: 15000 });
@@ -116,7 +117,7 @@ test.describe('auth layout, validation, and floating-label stability', () => {
 
     // Let SetupPhase's own 200ms entrance transform settle while /api/config is still held in flight
     await page.waitForTimeout(300);
-    const logoBefore = await logoImg.boundingBox();
+    const logoBefore = await stepsMark.boundingBox();
     const headingBefore = await setupHeading.boundingBox();
     const phaseBefore = await setupPhase.boundingBox();
     const btnBefore = await generateBtn.boundingBox();
@@ -128,7 +129,7 @@ test.describe('auth layout, validation, and floating-label stability', () => {
     // Release delayed /api/config and verify zero displacement once loading settles
     releaseConfig();
     await setupConfigResponse;
-    const logoAfter = await logoImg.boundingBox();
+    const logoAfter = await stepsMark.boundingBox();
     const headingAfter = await setupHeading.boundingBox();
     const phaseAfter = await setupPhase.boundingBox();
     const btnAfter = await generateBtn.boundingBox();
@@ -147,14 +148,14 @@ test.describe('auth layout, validation, and floating-label stability', () => {
     await expect(regHeading).toBeVisible({ timeout: 15000 });
     await configIntercepted;
     const regHeadingBefore = await regHeading.boundingBox();
-    const regLogoBefore = await logoImg.boundingBox();
+    const regLogoBefore = await page.locator('img[src="assets/logo.svg"]').boundingBox();
 
     releaseConfig();
     await regConfigResponse;
     const nameInput = page.getByRole('textbox', { name: /full name/i });
     await expect(nameInput).toBeVisible({ timeout: 15000 });
     const regHeadingAfter = await regHeading.boundingBox();
-    const regLogoAfter = await logoImg.boundingBox();
+    const regLogoAfter = await page.locator('img[src="assets/logo.svg"]').boundingBox();
     expect(Math.abs((regHeadingAfter?.y ?? 0) - (regHeadingBefore?.y ?? 0))).toBeLessThanOrEqual(1);
     expect(Math.abs((regLogoAfter?.y ?? 0) - (regLogoBefore?.y ?? 0))).toBeLessThanOrEqual(1);
 
