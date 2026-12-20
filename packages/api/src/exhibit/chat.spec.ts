@@ -23,6 +23,7 @@ import {
 } from 'librechat-data-provider';
 import type { AllMethods, AppConfig, IUser } from '@librechat/data-schemas';
 import type { ArtifactVersionRef } from 'librechat-data-provider';
+import type { GetAppConfigOptions } from '~/app/service';
 import type { ChatArtifacts } from './chat';
 import { createChatArtifacts, createChatArtifactHandlers } from './chat';
 import { createSharedLinkRules } from '~/shared-links/access';
@@ -63,7 +64,7 @@ const configNow = (): AppConfig => ({
     origin: { url: `https://${HOST}` },
   }),
 });
-const getAppConfig = jest.fn(async () => configNow());
+const getAppConfig = jest.fn(async (_options?: GetAppConfigOptions) => configNow());
 const isBanned = async (id: string): Promise<boolean> => banned.has(id);
 const check: ReturnType<typeof createArtifactAccess> = (...args) =>
   createArtifactAccess({
@@ -548,9 +549,38 @@ describe('whether a reader can open artifacts in shared chats', () => {
     [true, false, true, true],
     [true, false, false, false],
     [false, true, true, false],
-  ])('artifacts %s, public links %s, signed in %s: %s', (on, open, isSignedIn, expected) => {
+  ])('artifacts %s, public links %s, signed in %s: %s', async (on, open, isSignedIn, expected) => {
+    const { id } = await join('owner');
     enabled = on;
     publicLinks = { enabled: open };
-    expect(chats.mayShow(configNow(), isSignedIn)).toBe(expected);
+    expect(await chats.mayShow({ id }, { isSignedIn })).toBe(expected);
+  });
+
+  it('follows the settings of the sharer, who may have artifacts by their role alone', async () => {
+    const { id } = await join('owner', 'tenant_a');
+    const off = configNow();
+    off.exhibits = exhibitsConfigSchema.parse({});
+    getAppConfig.mockImplementation(async (options?: GetAppConfigOptions) =>
+      options?.role === ROLE && options.userId === id && options.tenantId === 'tenant_a'
+        ? configNow()
+        : off,
+    );
+    const mayShow = (tenantId?: string) =>
+      tenantStorage.run({ tenantId: 'tenant_a' }, async () =>
+        chats.mayShow({ id, tenantId }, { isSignedIn: true }),
+      );
+    expect(await mayShow('tenant_a')).toBe(true);
+    expect(await mayShow()).toBe(false);
+  });
+
+  it('is no for a person who is gone or banned, and fails when the settings cannot be read', async () => {
+    const { id } = await join('owner');
+    const mayShow = (sharerId?: string) => chats.mayShow({ id: sharerId }, { isSignedIn: true });
+    expect(await mayShow()).toBe(false);
+    expect(await mayShow(new mongoose.Types.ObjectId().toString())).toBe(false);
+    getAppConfig.mockRejectedValueOnce(new Error('down'));
+    await expect(mayShow(id)).rejects.toThrow('down');
+    banned.add(id);
+    expect(await mayShow(id)).toBe(false);
   });
 });

@@ -432,6 +432,23 @@ describe('share routes', () => {
     });
   });
 
+  it.each([
+    [null, false],
+    [{ id: 'reader-123', role: 'USER', tenantId: 'tenant-other' }, true],
+  ])('asks whether the sharer lets artifacts be opened by %j', async (user, isSignedIn) => {
+    mockShareTenantId = 'tenant-abc';
+    mockSharedMessagesResult({ shareId: 'share-123', messages: [] });
+    await request(buildApp({ user })).get('/api/share/share-123').expect(200);
+    expect(mockMayShow).not.toHaveBeenCalled();
+
+    const [, , { showArtifacts }] = getSharedMessages.mock.calls[0];
+    await showArtifacts();
+    expect(mockMayShow).toHaveBeenCalledWith(
+      { id: 'owner-123', tenantId: 'tenant-abc' },
+      { isSignedIn },
+    );
+  });
+
   it('omits the session link when the shared-session resolver denies access', async () => {
     mockShareTenantId = 'tenant-abc';
     mockSharedMessagesResult({ shareId: 'share-123', messages: [] });
