@@ -28,14 +28,21 @@ function getRetainedFromMessageId(part: unknown): string | undefined {
   return typeof id === 'string' && id.trim() !== '' ? id.trim() : undefined;
 }
 
+/** Where the latest usable summary splits a branch. */
+export interface SummarySegment {
+  /** Index of the message carrying the summary; -1 when there is none. */
+  carrier: number;
+  /** First message the model still sees. */
+  visibleFrom: number;
+}
+
 /**
- * Index of the first message the model still sees once the latest usable
- * summary replaces the history it covers; 0 when there is no summary. Mirrors
- * the agents SDK formatter: a summary that names `coverage.retainedFromMessageId`
- * (an earlier or the same message) keeps history from that message, any other
- * summary keeps history from the message that carries it.
+ * Locates the latest usable summary of a branch. Mirrors the agents SDK
+ * formatter: a summary that names `coverage.retainedFromMessageId` (an earlier
+ * or the same message) keeps history from that message, any other summary
+ * keeps history from the message that carries it.
  */
-export function findSummaryBoundaryIndex(messages: readonly ContextUpdateMessage[]): number {
+export function findSummarySegment(messages: readonly ContextUpdateMessage[]): SummarySegment {
   for (let i = messages.length - 1; i >= 0; i--) {
     const { content } = messages[i];
     if (!Array.isArray(content)) {
@@ -49,13 +56,21 @@ export function findSummaryBoundaryIndex(messages: readonly ContextUpdateMessage
       const retained = getRetainedFromMessageId(part);
       if (retained != null) {
         for (let k = i; k >= 0; k--) {
-          if (messages[k].messageId === retained) return k;
+          if (messages[k].messageId === retained) return { carrier: i, visibleFrom: k };
         }
       }
-      return i;
+      return { carrier: i, visibleFrom: i };
     }
   }
-  return 0;
+  return { carrier: -1, visibleFrom: 0 };
+}
+
+/**
+ * Index of the first message the model still sees once the latest usable
+ * summary replaces the history it covers; 0 when there is no summary.
+ */
+export function findSummaryBoundaryIndex(messages: readonly ContextUpdateMessage[]): number {
+  return findSummarySegment(messages).visibleFrom;
 }
 
 /** `dynamicToolContextMap` key of agent instructions resolved from temporal special variables. */
