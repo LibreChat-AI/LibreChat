@@ -9,7 +9,7 @@ const {
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { cleanFileName, getContentDisposition } = require('~/server/utils/files');
 const { hasCapability } = require('~/server/middleware/roles/capabilities');
-const { configMiddleware, requireJwtAuth } = require('~/server/middleware');
+const { checkBan, configMiddleware, requireJwtAuth } = require('~/server/middleware');
 const db = require('~/models');
 
 const router = express.Router();
@@ -36,6 +36,7 @@ const checkProjectsUse = requireProjectsPermission(Permissions.USE, db);
 const checkProjectsCreate = requireProjectsPermission(Permissions.CREATE, db);
 
 router.use(requireJwtAuth);
+router.use(checkBan);
 router.use(checkProjectsUse);
 router.get('/', handlers.listProjects);
 router.post('/', checkProjectsCreate, configMiddleware, handlers.createProject);
