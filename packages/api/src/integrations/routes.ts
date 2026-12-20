@@ -1,7 +1,8 @@
 import express from 'express';
-import { integrationFeatures } from 'librechat-data-provider';
 import { logger, getTenantId, tenantStorage } from '@librechat/data-schemas';
+import { EModelEndpoint, integrationFeatures } from 'librechat-data-provider';
 import type {
+  TAgentsEndpoint,
   TIntegrationConnectStart,
   TIntegrationDisconnect,
   IntegrationFeature,
@@ -23,6 +24,7 @@ import {
 } from '~/oauth/csrf';
 import { INTEGRATION_OAUTH_CALLBACK_PATH, createIntegrationService } from './service';
 import { getAppConfigOptionsFromUser } from '~/app/service';
+import { supportsIntegrationPulls } from '~/pulls/settings';
 import { createTermsRouteGate } from '~/middleware/terms';
 import { resolveGitHubIntegration } from './settings';
 import { getOAuthCallbackUrl } from '~/oauth/url';
@@ -60,7 +62,13 @@ export function createIntegrationHandlers(deps: {
   ): Promise<GitHubIntegration | null> {
     const options = { ...getAppConfigOptionsFromUser(user), skipRuntimeAugmentation: true };
     const config = await deps.getAppConfig({ ...options, baseOnly: true });
-    return resolveGitHubIntegration(config?.integrations, deps.env);
+    const gh = resolveGitHubIntegration(config?.integrations, deps.env);
+    const agents = config?.endpoints?.[EModelEndpoint.agents] as TAgentsEndpoint | undefined;
+    // Only offer a replacement for the legacy sign-in when lookups use this host.
+    if (gh?.features.pulls && !supportsIntegrationPulls(agents?.pullRequests, gh.host)) {
+      gh.features.pulls = false;
+    }
+    return gh;
   }
 
   const redirect = (res: Response, page: string) => res.redirect(`${getBasePath()}${page}`);

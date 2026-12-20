@@ -1,8 +1,8 @@
 import type { AppConfig } from '@librechat/data-schemas';
 import type { PullRequestUserToken } from '~/pulls/handler';
 import type { IntegrationTokenResult } from './service';
+import { resolvePullRequestRecording, supportsIntegrationPulls } from '~/pulls/settings';
 import { resolvePullRequestCapabilities } from '~/pulls/capabilities';
-import { resolvePullRequestRecording } from '~/pulls/settings';
 import { createIntegrationPullRequestToken } from './pulls';
 
 const env = { GH_ID: 'client', GH_SECRET: 'secret' };
@@ -31,6 +31,14 @@ function setup(result: IntegrationTokenResult) {
 const account = { id: 'acct-1' } as Extract<IntegrationTokenResult, { ok: true }>['account'];
 
 describe('pull request lookups through GitHub integration accounts', () => {
+  it('only replaces legacy sign-in on the configured pull request host', () => {
+    const enterprise = { host: 'GHE.Example:443' };
+    expect(supportsIntegrationPulls(enterprise, 'github.com')).toBe(false);
+    expect(supportsIntegrationPulls(enterprise, 'ghe.example')).toBe(true);
+    expect(supportsIntegrationPulls(undefined, 'ghe.example')).toBe(false);
+    expect(supportsIntegrationPulls({ enabled: false }, 'github.com')).toBe(false);
+  });
+
   it('enables sidebar lookups and lane recording with only the matching integration', () => {
     expect(resolvePullRequestCapabilities({ integrations }, env).pullRequestsEnabled).toBe(true);
     expect(resolvePullRequestRecording(undefined, env, integrations)).toEqual({
