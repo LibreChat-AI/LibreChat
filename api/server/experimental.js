@@ -799,6 +799,7 @@ if (cluster.isMaster) {
     app.use('/api/messages', routes.messages);
     app.use('/api/convos', routes.convos);
     app.use('/api/pull-requests', preAuthTenantMiddleware, routes.pullRequests);
+    app.use('/api/background-sign-in', preAuthTenantMiddleware, routes.backgroundSignIn);
     app.use('/api/integrations', preAuthTenantMiddleware, routes.integrations);
     app.use('/api/presets', routes.presets);
     app.use('/api/projects', routes.projects);

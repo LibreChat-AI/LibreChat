@@ -237,7 +237,10 @@ export function createDiscordWebhookClient(deps: {
             signal: AbortSignal.timeout(remaining),
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
-              content: copy.accessChanged,
+              /** A reply that offers the member a way on says so; any other withdrawal is access. */
+              ...(reply?.components
+                ? { content: reply.content, components: reply.components }
+                : { content: copy.accessChanged }),
               flags: 64,
               allowed_mentions: { parse: [] },
             }),

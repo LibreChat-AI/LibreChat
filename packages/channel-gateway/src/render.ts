@@ -1051,6 +1051,7 @@ const FAILURE_CODE_MESSAGES: Record<ChannelRunFailureCode, string> = {
   terms_not_accepted: `${notStarted} Open LibreChat, accept the terms of service, and ask again.`,
   content_policy_violation: `${notStarted} The moderation check refused it.`,
   TWO_FACTOR_ENROLLMENT_REQUIRED: `${notStarted} Set up two-factor authentication in LibreChat, and ask again.`,
+  background_sign_in_required: `${notStarted} It needs your sign-in to act as you. Sign in, then send your message again.`,
   start_refused: `${notStarted} Open LibreChat to check your account, or ask your administrator.`,
 };
 
