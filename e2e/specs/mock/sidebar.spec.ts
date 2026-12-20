@@ -113,6 +113,9 @@ test.describe('sidebar chat list', () => {
     const drag = async (x: number, width: number) => {
       await page.mouse.move(x, 250, { steps: 5 });
       await expect(aside).toHaveCSS('width', `${width}px`);
+      await expect(separator).toHaveAttribute('aria-valuemin', '52');
+      await expect(separator).toHaveAttribute('aria-valuemax', '512');
+      await expect(separator).toHaveAttribute('aria-valuenow', String(width));
     };
     const saved = await aside.evaluate((el) => el.clientWidth);
     await grab();

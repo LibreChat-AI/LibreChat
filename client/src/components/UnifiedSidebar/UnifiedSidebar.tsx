@@ -548,8 +548,8 @@ function UnifiedSidebar({
             links={links}
             expanded={panelExpanded}
             width={resizeNow}
-            minWidth={panelExpanded ? resizeMin : railWidth}
-            maxWidth={panelExpanded ? resizeMax : railWidth}
+            minWidth={railWidth}
+            maxWidth={resizeMax}
             onCollapse={handleCollapse}
             onExpand={handlePanelExpand}
             onLeaveInsights={handleLeaveInsights}
