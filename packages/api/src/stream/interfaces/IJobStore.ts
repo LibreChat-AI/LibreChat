@@ -19,11 +19,11 @@ import type {
   ScheduledMCPIdentity,
 } from 'librechat-data-provider';
 import type { RunStep, StandardGraph } from '@librechat/agents';
+import type { ResolvedAskUserQuestion, ResolvedToolApproval } from '~/agents/hitl/resume';
 import type { AgentEventDetachedTerminalEvidence } from '~/agents/triggers/types';
 import type { EarlyBufferOverflowState } from '../../types/earlyBufferRecovery';
 import type { ActivityPhaseSnapshot } from '~/agents/activityPhases/runtime';
 import type { ReplayLimits, ReplayPublication } from '../internal/replay';
-import type { ResolvedAskUserQuestion } from '~/agents/hitl/resume';
 import type { ErrorTurnSnapshot } from '~/conversations/announce';
 import type { RedisFinalizationRecovery } from '../redisOutage';
 import type { ProviderLease } from '../internal/providerLease';
@@ -457,6 +457,10 @@ export interface SerializableJobData {
    * the persisted partial response instead of losing it with the request. */
   resolvedAskUserQuestions?: ResolvedAskUserQuestion[];
 
+  /** Accepted tool approvals. The shared log has no event for a decision, so a server that
+   * rebuilds the content from it takes the `approval` records from here. */
+  resolvedToolApprovals?: ResolvedToolApproval[];
+
   /**
    * Flat mirror of `pendingAction.actionId`, kept as a top-level field so an
    * atomic status transition can guard on it (a nested JSON field can't be
@@ -649,6 +653,7 @@ export type JobMetadataPatch = Partial<
     | 'sessionMessageCapable'
     | 'generationProtocolVersion'
     | 'resolvedAskUserQuestions'
+    | 'resolvedToolApprovals'
   >
 >;
 

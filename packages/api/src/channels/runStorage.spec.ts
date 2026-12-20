@@ -1116,6 +1116,12 @@ it('retains ambiguous remote writes and never reopens them for an automatic repo
 it('commits all confirmed reply mappings and cursor atomically, then releases FIFO', () =>
   scope(async () => {
     const run = await ready();
+    await mongoose.models.Message.create({
+      messageId: 'response-1',
+      conversationId: run.execution?.conversationId,
+      user: run.principal.userId,
+      text: 'first second',
+    });
     await storage.admit(enrollment('Ev2'), 104);
     await expect(storage.beginDelivery(tenantId, fence(run), 'part-2', 104)).rejects.toMatchObject({
       code: 'delivery_incomplete',
