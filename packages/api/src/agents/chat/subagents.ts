@@ -235,6 +235,7 @@ export async function prepareSubagents<TToolContext extends WorkspaceAttachmentT
       config.lazySubagentConfigs = undefined;
       config.subagentGraphConfigs = undefined;
     }
+    run.primaryConfig.subagentAgentConfigs = [];
   }
 
   if (!access.backgroundToolsAvailable || !req.user.id || !conversationId) return {};

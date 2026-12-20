@@ -59,6 +59,7 @@ import type { ToolRoleGrants } from '~/tools/rolePermissions';
 import type { CheckAccessParams } from '~/middleware/access';
 import type { ProjectGrantDeps } from '~/projects/access';
 import type { buildInlineMemoryContext } from '../memory';
+import type { PreparedTools, ToolBatch } from '../batch';
 import type { AgentExecutionContext } from '../runtime';
 import type { SkillAccessDeps } from '~/skills/access';
 import type { AgentExecutionConnection } from './host';
@@ -99,34 +100,13 @@ export interface RemoteToolDefinitionsParams
   jobCreatedAt?: number;
 }
 
-/** What an agent's preparation found out about its tools, needed again to run one of them. */
-type PreparedTools = Pick<
-  InitializedAgent,
-  | 'toolRegistry'
-  | 'tool_resources'
-  | 'actionsEnabled'
-  | 'userMCPAuthMap'
-  | 'intentToolNames'
-  | 'mcpAvailableTools'
-  | 'backgroundToolNames'
-  | 'requestScopedConnections'
-  | 'accessibleMcpServerNames'
->;
-
 /** What a run asks the host's tool loader for when the model calls tools. */
-export interface RemoteToolExecutionParams extends PreparedTools {
+export interface RemoteToolExecutionParams extends ToolBatch<RemoteToolContext> {
   agent: Agent;
   agentResourceType: ResourceType.REMOTE_AGENT;
-  toolNames: string[];
   unattended: boolean;
   conversationId: string;
   requestBody: AgentExecutionContext['requestBody'];
-  callerCapabilityProjection?: Parameters<ToolExecuteOptions['loadTools']>[3];
-  provisionContext?: RemoteToolContext;
-  provisionContexts?: ReadonlyMap<string, RemoteToolContext>;
-  /** The code session of an agent that works on shared files, in place of its usual one. */
-  runFileCodeExecutionContext?: ReturnType<RemoteRunFiles['getCodeExecutionContext']>;
-  signal?: AbortSignal;
   streamId?: string | null;
   jobCreatedAt?: number;
 }

@@ -357,6 +357,7 @@ export async function setUpSubagents<TContext>(
         subagents: resolveSubagents(agent.subagents, [...capabilities]),
         configId: getLazySubagentConfigId(agent),
         ...availability,
+        codeExecutionContext: availability.codeExecutionContext,
         statefulCodeEnvironment,
         codeSessionKey: availability.codeExecutionContext?.codeSessionKey,
         subagentHostArgs,
