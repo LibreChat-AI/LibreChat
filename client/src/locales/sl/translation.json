@@ -1122,7 +1122,7 @@
   "com_ui_delete_agent_confirm": "Ali ste prepričani, da želite tega agenta izbrisati?",
   "com_ui_delete_api_key": "Izbriši API ključ",
   "com_ui_delete_confirm": "S tem se bo izbrisalo",
-  "com_ui_delete_confirm_prompt_version_var": "S tem se bo izbrisala izbrana različica za \"{{0}}.\" Če ne obstajajo nobene druge različice, se ukazna vrstica izbriše.",
+  "com_ui_delete_confirm_prompt_version_var": "S tem se bo izbrisala izbrana različica {{0}} za \"{{1}}\". Če ne obstajajo nobene druge različice, se ukazna vrstica izbriše.",
   "com_ui_delete_confirm_strong": "S tem se bo izbrisalo <strong>{{title}}</strong>",
   "com_ui_delete_conversation": "Izbrisati klepet?",
   "com_ui_delete_conversation_tooltip": "Izbriši pogovor",

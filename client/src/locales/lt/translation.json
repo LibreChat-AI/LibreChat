@@ -893,7 +893,7 @@
   "com_ui_delete_agent_confirm": "Ar tikrai norite ištrinti šį agentą?",
   "com_ui_delete_api_key": "Ištrinti API raktą",
   "com_ui_delete_confirm": "Tai ištrins",
-  "com_ui_delete_confirm_prompt_version_var": "Tai ištrins pasirinktą „{{0}}\" versiją. Jei kitų versijų nėra, raginimas bus ištrintas.",
+  "com_ui_delete_confirm_prompt_version_var": "Tai ištrins pasirinktą „{{1}}\" versiją {{0}}. Jei kitų versijų nėra, raginimas bus ištrintas.",
   "com_ui_delete_confirm_strong": "Tai ištrins <strong>{{title}}</strong>",
   "com_ui_delete_conversation": "Ištrinti pokalbį?",
   "com_ui_delete_conversation_tooltip": "Ištrinti pokalbį",

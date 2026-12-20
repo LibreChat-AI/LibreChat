@@ -511,7 +511,7 @@
   "com_ui_delete_action_confirm": "Oled sa kindel, et sa soovid selle tegevuse kustutada?",
   "com_ui_delete_agent_confirm": "Oled sa kindel, et sa soovid selle agendi kustutada?",
   "com_ui_delete_confirm": "See kustutab",
-  "com_ui_delete_confirm_prompt_version_var": "See kustutab valitud versiooni \"{{0}}\" jaoks. Kui muid versioone ei eksisteeri, kustutatakse sisend.",
+  "com_ui_delete_confirm_prompt_version_var": "See kustutab valitud versiooni {{0}} \"{{1}}\" jaoks. Kui muid versioone ei eksisteeri, kustutatakse sisend.",
   "com_ui_delete_conversation": "Kustuta vestlus?",
   "com_ui_delete_prompt": "Kustuta sisend?",
   "com_ui_delete_shared_link": "Kustuta jagatud link?",

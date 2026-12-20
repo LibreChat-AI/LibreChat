@@ -975,7 +975,7 @@
   "com_ui_delete_agent_confirm": "Sei sicuro di voler eliminare questo agente?",
   "com_ui_delete_api_key": "Elimina chiave API",
   "com_ui_delete_confirm": "Questo eliminerà",
-  "com_ui_delete_confirm_prompt_version_var": "Questo eliminerà la versione selezionata per \"{{0}}\". Se non esistono altre versioni, il prompt verrà eliminato.",
+  "com_ui_delete_confirm_prompt_version_var": "Questo eliminerà la versione selezionata {{0}} di \"{{1}}\". Se non esistono altre versioni, il prompt verrà eliminato.",
   "com_ui_delete_confirm_strong": "Questo eliminerà <strong>{{title}}</strong>",
   "com_ui_delete_conversation": "Eliminare la chat?",
   "com_ui_delete_conversation_tooltip": "Cancellare la conversazione",
