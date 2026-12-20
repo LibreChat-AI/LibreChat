@@ -552,7 +552,12 @@ export type TSharedLinkGetResponse = Omit<TSharedLinkResponse, 'shareId'> & {
   success: boolean;
   /** Per-link "share files" choice; absent on legacy links (treated as enabled). */
   snapshotFiles?: boolean;
+  /** Whether the link was to share the artifacts of the chat, too. */
+  includeArtifacts?: boolean;
 };
+
+/** What a person chooses to share along with a chat. */
+export type TSharedLinkChoices = { snapshotFiles?: boolean; includeArtifacts?: boolean };
 
 // type for getting conversation tags
 export type TConversationTagsResponse = TConversationTag[];

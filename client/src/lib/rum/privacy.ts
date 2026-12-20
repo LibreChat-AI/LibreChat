@@ -79,8 +79,9 @@ const CREDENTIAL_ROUTES = [
   // The id of a public link is its address: anyone who has it can open the artifact. A change
   // sends the id it saw, and every answer, also a conflict, carries the link.
   /\/api\/artifacts\/[^/]+\/link\/?$/i,
-  // A visitor's answer holds the signed address of the artifact.
+  // A visitor's answer holds the signed address of the artifact, as does that of a shared chat.
   /\/api\/share\/artifact\/[^/]+\/?$/i,
+  /\/api\/share\/[^/]+\/artifacts\/[^/]+\/versions\/[^/]+\/?$/i,
 ];
 
 const SEARCH_BODY_ROUTE = /\/api\/(?:messages|convos)\/{0,2}$/i;

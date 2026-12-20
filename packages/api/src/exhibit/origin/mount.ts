@@ -8,8 +8,9 @@ import type {
   ServedArtifactFile,
 } from '@librechat/data-schemas';
 import type { Application } from 'express';
-import type { PersonGrant, LinkGrant, ViewGrant } from './token';
+import type { PersonGrant, LinkGrant, ChatGrant, ViewGrant } from './token';
 import type { OpenPublicLink, PublicArtifact } from '../public';
+import type { OpenChatArtifact } from '../chat';
 import type { ArtifactStore } from '../store';
 import type { ViewerDeps } from './viewer';
 import type { OriginEnv } from './link';
@@ -34,6 +35,7 @@ export interface OriginMountDeps extends Omit<ViewerDeps, 'db'> {
   store: Pick<ArtifactStore, 'read'>;
   /** Remembers its answer itself, so nothing here may keep what it said. */
   openPublicLink: OpenPublicLink;
+  openChatArtifact: OpenChatArtifact;
   loadConfig: () => Promise<AppConfig | undefined>;
   env: OriginEnv;
   logger: { error: (...args: unknown[]) => void };
@@ -63,9 +65,10 @@ export function createArtifactMount(
 ): (app: Application, config?: AppConfig) => Promise<void> {
   const { db, store, env, logger } = deps;
   const viewers = createViewerAccess(deps);
-  /** Two, so that visitors of public links push out nothing that signed-in people need. */
+  /** Three, so that visitors of links push out nothing that signed-in people need. */
   const recent = createRecent<ServedArtifact>(RECENT);
   const shown = createRecent<ServedArtifact>(RECENT);
+  const chats = createRecent<ServedArtifact>(RECENT);
 
   /** The link is asked every time. Only the version is kept, and a version never changes. */
   async function loadShown(grant: LinkGrant): Promise<ServedArtifact | null> {
@@ -76,6 +79,13 @@ export function createArtifactMount(
     const { tenantId, artifactId, version } = grant;
     const key = JSON.stringify([tenantId, artifactId, version]);
     return shown(key, () => within(grant, () => db.getServedArtifact(grant)));
+  }
+
+  async function loadIncluded(grant: ChatGrant): Promise<ServedArtifact | null> {
+    const artifact = await deps.openChatArtifact(grant);
+    return artifact && artifact.tenantId === grant.tenantId
+      ? within(grant, () => db.getServedArtifact(grant))
+      : null;
   }
 
   async function loadRead(grant: PersonGrant): Promise<ServedArtifact | null> {
@@ -129,6 +139,12 @@ export function createArtifactMount(
           loadVersion: (grant) => {
             if ('linkId' in grant) {
               return loadShown(grant);
+            }
+            if ('shareId' in grant) {
+              const { shareId, reader, tenantId, artifactId, version } = grant;
+              const who = reader && [reader.tenantId, reader.userId, reader.credentials];
+              const key = JSON.stringify([shareId, who, tenantId, artifactId, version]);
+              return chats(key, () => loadIncluded(grant));
             }
             const { tenantId, userId, credentials, artifactId, version } = grant;
             const key = JSON.stringify([tenantId, userId, credentials, artifactId, version]);

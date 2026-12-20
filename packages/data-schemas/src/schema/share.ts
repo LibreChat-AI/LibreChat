@@ -1,4 +1,5 @@
 import mongoose, { Schema, Document, Types } from 'mongoose';
+import type { ArtifactVersionRef } from 'librechat-data-provider';
 import type { SharedFileSnapshot } from '~/types';
 
 export interface ISharedLink extends Document {
@@ -22,6 +23,7 @@ export interface ISharedLink extends Document {
   tenantId?: string;
   snapshotFiles?: boolean;
   fileSnapshots?: SharedFileSnapshot[];
+  artifacts?: ArtifactVersionRef[];
   claim?: string;
 }
 
@@ -104,6 +106,18 @@ const shareSchema: Schema<ISharedLink> = new Schema(
     },
     fileSnapshots: {
       type: [fileSnapshotSchema],
+      default: undefined,
+    },
+    artifacts: {
+      type: [
+        new Schema<ArtifactVersionRef>(
+          {
+            artifactId: { type: String, required: true },
+            version: { type: Number, required: true },
+          },
+          { _id: false },
+        ),
+      ],
       default: undefined,
     },
     /** The key the link was created for (conversation, target message); see `createSharedLink`. */

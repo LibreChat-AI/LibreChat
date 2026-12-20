@@ -14,9 +14,10 @@ import {
   createShareMethods,
   anonymizeSharedContent,
   type ShareMethods,
+  type ChooseSharedArtifacts,
   type SharedLinkContentSnapshot,
 } from './share';
-import { CLAIM_INDEX, CLAIM_INDEX_OPTIONS } from '~/schema/share';
+import shareSchema, { CLAIM_INDEX, CLAIM_INDEX_OPTIONS } from '~/schema/share';
 import { MEILI_SEARCH_LIMIT } from '~/common/search';
 import logger from '~/config/winston';
 
@@ -48,6 +49,7 @@ describe('Share Methods', () => {
         expiredAt: { type: Date },
         snapshotFiles: { type: Boolean },
         fileSnapshots: { type: [mongoose.Schema.Types.Mixed], default: undefined },
+        artifacts: shareSchema.obj.artifacts,
         claim: { type: String, select: false },
       },
       { timestamps: true },
@@ -1729,6 +1731,155 @@ describe('Share Methods', () => {
             progress: 1,
             runStepStatus: 'completed',
           },
+        });
+      });
+
+      describe('that were shared with the link', () => {
+        const ref = { artifactId: result.artifact_id, version: 2 };
+        const other = { ...result, artifact_id: 'artifact_other', title: 'Costs' };
+        const open = [
+          call('create_artifact', result, write),
+          call('read_artifact', other),
+          call('list_artifacts', { artifacts: [result] }),
+          call('inspect_artifact', result),
+        ];
+        const seed = async (content: unknown[] = open) => {
+          const userId = new mongoose.Types.ObjectId().toString();
+          const conversationId = `conv_${nanoid()}`;
+          const messageId = `msg_${nanoid()}`;
+          await Conversation.create({ conversationId, user: userId, title: 'Chat' });
+          const subagent = {
+            type: 'tool_call',
+            tool_call: { id: 'call_subagent', name: 'subagent', subagent_content: [open[0]] },
+          };
+          await Message.create({
+            messageId,
+            conversationId,
+            user: userId,
+            isCreatedByUser: false,
+            content: [...content, subagent],
+          });
+          return { userId, conversationId, messageId };
+        };
+        const create = async (
+          { userId, conversationId }: Awaited<ReturnType<typeof seed>>,
+          choose?: ChooseSharedArtifacts,
+        ) =>
+          shareMethods.createSharedLink(
+            userId,
+            conversationId,
+            undefined,
+            undefined,
+            true,
+            undefined,
+            choose,
+          );
+        const view = async (shareId: string, showArtifacts?: boolean) =>
+          JSON.stringify(
+            await shareMethods.getSharedMessages(shareId, undefined, {
+              ...(showArtifacts !== undefined && { showArtifacts: async () => showArtifacts }),
+            }),
+          );
+
+        test('can be opened, and name nothing else of the result', async () => {
+          const chat = await seed();
+          const choose = jest.fn(async () => [ref]);
+          const { shareId } = await create(chat, choose);
+          expect(choose).toHaveBeenCalledWith([{ artifactId: 'artifact_other', version: 2 }, ref]);
+
+          const shared = await shareMethods.getSharedMessages(shareId, undefined, {
+            showArtifacts: async () => true,
+          });
+          const parts = shared?.messages[0]?.content as ReturnType<typeof call>[];
+          const [created, read, listed, inspected] = parts.map(({ tool_call }) => tool_call);
+          expect(created).toEqual({
+            id: 'call_create_artifact',
+            type: 'tool_call',
+            name: 'create_artifact',
+            args: '{}',
+            output: JSON.stringify({
+              shared: true,
+              artifact_id: ref.artifactId,
+              version: 2,
+              kind: 'html',
+              title: 'Sales',
+            }),
+            progress: 1,
+            runStepStatus: 'completed',
+          });
+          for (const locked of [read, listed, inspected]) {
+            expect(locked.output).toMatch(/^\{"shared":false/);
+          }
+          const text = JSON.stringify(shared);
+          expect(text.match(/"shared\\+":true/g)).toHaveLength(2);
+          expect(text).not.toContain('artifact_other');
+        });
+
+        test('stay locked for a reader who may open none, and in a copy', async () => {
+          const { shareId } = await create(await seed(), async () => [ref]);
+          const fork = await shareMethods.getSharedForkSnapshot(shareId);
+          for (const text of [await view(shareId), await view(shareId, false)]) {
+            expect(text).not.toContain(SECRET);
+          }
+          expect(JSON.stringify(fork)).not.toContain(SECRET);
+        });
+
+        test('are only opened at the version that was shared', async () => {
+          const { shareId } = await create(await seed(), async () => [{ ...ref, version: 1 }]);
+          expect(await view(shareId, true)).not.toContain(SECRET);
+        });
+
+        test('are chosen anew with each update, and locked again without a choice', async () => {
+          const chat = await seed();
+          const { shareId } = await create(chat);
+          const chosen = async () =>
+            (await shareMethods.getSharedLink(chat.userId, chat.conversationId)).includeArtifacts;
+          const update = (choose?: ChooseSharedArtifacts) =>
+            shareMethods.updateSharedLink(
+              chat.userId,
+              shareId,
+              undefined,
+              undefined,
+              true,
+              undefined,
+              undefined,
+              choose,
+            );
+          expect(await chosen()).toBe(false);
+          expect(await view(shareId, true)).not.toContain(SECRET);
+
+          await update(async () => [ref]);
+          expect(await chosen()).toBe(true);
+          expect(await view(shareId, true)).toContain(SECRET);
+          expect((await shareMethods.findActiveSharedLink(shareId))?.artifacts).toEqual([ref]);
+
+          await update(async () => []);
+          expect(await chosen()).toBe(true);
+          expect(await view(shareId, true)).not.toContain(SECRET);
+
+          await update();
+          expect(await chosen()).toBe(false);
+          expect((await shareMethods.findActiveSharedLink(shareId))?.artifacts).toBeUndefined();
+        });
+
+        test('make no link when the choice fails', async () => {
+          const chat = await seed();
+          const failing = async () => Promise.reject(new Error('no database'));
+          await expect(create(chat, failing)).rejects.toThrow('Error creating shared link');
+          expect(await SharedLink.countDocuments({ user: chat.userId })).toBe(0);
+        });
+
+        test('are the newest of a long chat, for its owner alone', async () => {
+          const many = Array.from({ length: 60 }, (_, index) =>
+            call('update_artifact', { ...result, version: index + 10 }),
+          );
+          const { userId, conversationId, messageId } = await seed(many);
+          const shown = await shareMethods.getShownArtifacts(userId, conversationId, messageId);
+          expect(shown).toHaveLength(50);
+          expect(shown[0]).toEqual({ ...ref, version: 21 });
+          expect(shown[49]).toEqual(ref);
+          const stranger = new mongoose.Types.ObjectId().toString();
+          expect(await shareMethods.getShownArtifacts(stranger, conversationId)).toEqual([]);
         });
       });
 
