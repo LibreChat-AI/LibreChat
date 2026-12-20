@@ -35,10 +35,11 @@ export interface ProjectSharing {
     resource: SharedResource & { viewer?: ChatProjectViewer },
     members: TPrincipal[],
   ): Promise<TPrincipal[]>;
-  /** What the viewer may do with a project; `null` for other resources, whose grants say it all. */
+  /** What the viewer may do: by the project's own rule, or by `granted` for any other resource. */
   permissions(
     resource: SharedResource & { viewer?: ChatProjectViewer },
-  ): Promise<{ bits: number } | null>;
+    granted: () => Promise<number>,
+  ): Promise<number>;
   /** Moves the chats of everybody who lost the project with these grants out of it. */
   withdraw(resource: SharedResource & { revoked: readonly Member[] }): Promise<void>;
 }
@@ -163,13 +164,14 @@ export function createProjectSharing(deps: ProjectSharingDeps): ProjectSharing {
 
   async function permissions(
     resource: SharedResource & { viewer?: ChatProjectViewer },
-  ): Promise<{ bits: number } | null> {
+    granted: () => Promise<number>,
+  ): Promise<number> {
     if (!isProject(resource)) {
-      return null;
+      return granted();
     }
     const viewer = toViewer(resource.viewer);
     const access = await checkProjectAccess(viewer, resource.resourceId, 'content', deps);
-    return { bits: access.ok ? access.permissions : 0 };
+    return access.ok ? access.permissions : 0;
   }
 
   /** Losing one grant is not losing access: the person may hold another, or be the owner. */

@@ -370,19 +370,10 @@ const getUserEffectivePermissions = async (req, res) => {
 
     const { id: userId } = req.user;
 
-    const project = await projectSharing.permissions({
-      resourceType,
-      resourceId,
-      viewer: req.user,
-    });
-    const permissionBits =
-      project?.bits ??
-      (await getEffectivePermissions({
-        userId,
-        role: req.user.role,
-        resourceType,
-        resourceId,
-      }));
+    const permissionBits = await projectSharing.permissions(
+      { resourceType, resourceId, viewer: req.user },
+      () => getEffectivePermissions({ userId, role: req.user.role, resourceType, resourceId }),
+    );
 
     res.status(200).json({
       permissionBits: maskAgentInsightsBit({
