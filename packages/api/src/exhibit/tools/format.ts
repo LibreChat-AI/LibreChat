@@ -282,7 +282,8 @@ export function formatError(error: ToolError): string {
 export function formatFailure(error: ToolError, liveVersion?: number): string {
   const message = [
     explain(error),
-    liveVersion !== undefined && 'The previous version is unchanged.',
+    liveVersion !== undefined &&
+      'The previous version is unchanged, and edits must match its text.',
   ]
     .filter(Boolean)
     .join(' ');

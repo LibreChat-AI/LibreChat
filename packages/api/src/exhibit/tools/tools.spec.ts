@@ -394,7 +394,9 @@ describe('update_artifact', () => {
     const refuse = async (list: object[]) => {
       const refused = await update(as(user), { artifact_id, base_version: 2, edits: list });
       expect(refused).toMatchObject({ saved: false, live_version: 2 });
-      expect(refused.error.message).toContain('The previous version is unchanged.');
+      expect(refused.error.message).toContain(
+        'The previous version is unchanged, and edits must match its text.',
+      );
       return refused.error.failed.map(({ reason }: { reason: string }) => reason);
     };
     expect(await refuse(edits)).toEqual(['not_found', 'binary_file', 'file_not_found']);
