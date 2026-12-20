@@ -199,6 +199,34 @@ describe('prepareTurnContext', () => {
       messageId: 'u3',
       entries: [{ key: ContextPartKeys.project, value: updatedProject }],
     });
+
+    /** Turn 4: u2 is still pruned while u3 stays retained, so u3 MUST replay its persisted
+     *  restatement and u4 emits no redundant update. */
+    const turn4Messages = [
+      ...messages.slice(0, 4),
+      {
+        messageId: 'u3',
+        isCreatedByUser: true,
+        contextUpdates: prunedReq.turnContextUpdates?.entries,
+      },
+      { messageId: 'a3', isCreatedByUser: false },
+      { messageId: 'u4', isCreatedByUser: true },
+    ];
+    const turn4Req = request();
+    const turn4 = await prepareTurnContext({
+      req: turn4Req,
+      agent: turnAgent,
+      messages: turn4Messages,
+      conversationId: 'c1',
+      memories: Promise.resolve(undefined),
+      maxContextTokens: 400,
+      db: { getConvoContextAnchor: jest.fn().mockResolvedValue(ANCHOR) },
+    });
+    turn4?.ledger.setTokenCounts?.({ 0: 10, 1: 10, 2: 20, 3: 500, 4: 20, 5: 20, 6: 10 });
+    const turn4Lines = renderAll(turn4, turn4Messages);
+    expect(turn4Lines[4]).toContain(updatedProject);
+    expect(turn4Lines[6]).toBeUndefined();
+    expect(turn4Req.turnContextUpdates).toEqual({ messageId: 'u4', entries: [] });
   });
 
   it('marks pin.hasMemoryUpdates when a turn renders memory updates in message history', async () => {

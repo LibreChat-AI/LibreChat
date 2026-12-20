@@ -130,14 +130,11 @@ function renderEntry(
   }
   let previous: string | null;
   let state: string | null;
-  if (isCurrent) {
+  if (retained || isCurrent) {
     ({ previous, state } = applyToKnown(fold.retainedKnown, source, key, value));
     applyToKnown(fold.known, source, key, value);
   } else {
     ({ previous, state } = applyToKnown(fold.known, source, key, value));
-    if (retained) {
-      applyToKnown(fold.retainedKnown, source, key, value);
-    }
   }
   if (state === previous) {
     return undefined;
