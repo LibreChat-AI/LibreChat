@@ -7,9 +7,11 @@ jest.mock('@librechat/data-schemas', () => ({
     error: jest.fn(),
   },
   tenantStorage: { run: (_store, fn) => fn() },
+  getTenantId: jest.fn(() => undefined),
 }));
 
 jest.mock('@librechat/api', () => ({
+  checkStoredAccountBan: jest.requireActual('@librechat/api').checkStoredAccountBan,
   findLdapUser: jest.requireActual('@librechat/api').findLdapUser,
   provisionLdapUser: jest.requireActual('@librechat/api').provisionLdapUser,
   isEnabled: jest.fn(() => false),

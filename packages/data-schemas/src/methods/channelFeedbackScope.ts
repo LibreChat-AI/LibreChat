@@ -1,8 +1,6 @@
 import type { ChannelReplyMapping } from 'librechat-data-provider';
-import type { ClientSession } from 'mongoose';
+import { assertChannelTenant, hasChannelAuthority, isChannelScopeClosed } from './channelScope';
 import { initializeResponseScopes, responseScopeKeys } from './responseScope';
-import { assertChannelTenant, touchChannelAuthority } from './channelScope';
-import { startRequiredTransactionSession } from '~/utils/transactions';
 import { SERVER_AUTHORED_MESSAGE_FILTER } from '~/utils/authored';
 import { createResponseScopeModel } from '~/models/responseScope';
 
@@ -30,7 +28,6 @@ export function sameFeedbackSource(left: ChannelReplyMapping, right: ChannelRepl
   );
 }
 
-/** Retention maintenance does not depend on whether channel feedback is currently enabled. */
 export interface ChannelFeedbackSourceState {
   expiredAt: Date | null;
   sampled?: boolean;
@@ -39,54 +36,65 @@ export interface ChannelFeedbackSourceState {
   centralTraceExportEnabled?: boolean;
 }
 
-export async function readChannelFeedbackSourceState(
+const ownerOf = (mapping: ChannelReplyMapping) => ({
+  userId: mapping.principalId,
+  tenantId: mapping.tenantId === '_' ? undefined : mapping.tenantId,
+});
+
+/** The earliest of these dates; one that is no date ends the authority. */
+function earliest(dates: Array<Date | null | undefined>): Date | null {
+  const times = dates.flatMap((date) => (date == null ? [] : [new Date(date).getTime()]));
+  if (times.some((time) => !Number.isFinite(time))) throw new ChannelFeedbackAuthorityError();
+  return times.length ? new Date(Math.min(...times)) : null;
+}
+
+const isExpired = ({ expiredAt }: ChannelFeedbackSourceState) =>
+  expiredAt != null && expiredAt.getTime() <= Date.now();
+
+/** The account's and the conversation's scope. `deadline` is one that their rows are just getting. */
+function readAnchors(mongoose: typeof import('mongoose'), mapping: ChannelReplyMapping) {
+  return createResponseScopeModel(mongoose)
+    .find({ _id: { $in: responseScopeKeys(ownerOf(mapping), mapping.conversationId) } })
+    .select('expiredAt deadline closed')
+    .read('primary')
+    .lean();
+}
+
+async function readSource(
   mongoose: typeof import('mongoose'),
   mapping: ChannelReplyMapping,
-  session?: ClientSession,
 ): Promise<ChannelFeedbackSourceState> {
-  assertChannelTenant(mapping.tenantId);
-  const owner = {
-    userId: mapping.principalId,
-    tenantId: mapping.tenantId === '_' ? undefined : mapping.tenantId,
-  };
-  // MongoDB does not support parallel operations within one transaction session.
-  const messageQuery = mongoose
-    .model('Message')
-    .findOne({
-      user: mapping.principalId,
-      tenantId: owner.tenantId ?? { $in: [null, ''] },
-      conversationId: mapping.conversationId,
-      messageId: mapping.messageId,
-      ...SERVER_AUTHORED_MESSAGE_FILTER,
-    })
-    .select(
-      'expiredAt langfuseSampled langfuseDestinationIds langfuseRunId langfuseCentralTraceExportEnabled',
-    )
-    .session(session ?? null)
-    .lean<{
-      expiredAt?: Date | null;
-      langfuseSampled?: boolean;
-      langfuseDestinationIds?: string[];
-      langfuseRunId?: string;
-      langfuseCentralTraceExportEnabled?: boolean;
-    }>();
-  const anchorsQuery = createResponseScopeModel(mongoose)
-    .find({ _id: { $in: responseScopeKeys(owner, mapping.conversationId) } })
-    .select('expiredAt closed')
-    .session(session ?? null)
-    .lean();
-  const [message, anchors] = session
-    ? ([await messageQuery, await anchorsQuery] as const)
-    : await Promise.all([messageQuery, anchorsQuery]);
-  if (!message || anchors.some((anchor) => anchor.closed))
-    throw new ChannelFeedbackAuthorityError();
-  const deadlines = [message, ...anchors].flatMap((item) =>
-    item.expiredAt == null ? [] : [new Date(item.expiredAt).getTime()],
-  );
-  if (deadlines.some((deadline) => !Number.isFinite(deadline)))
+  const { userId, tenantId } = ownerOf(mapping);
+  const [message, anchors] = await Promise.all([
+    mongoose
+      .model('Message')
+      .findOne({
+        user: userId,
+        tenantId: tenantId ?? { $in: [null, ''] },
+        conversationId: mapping.conversationId,
+        messageId: mapping.messageId,
+        ...SERVER_AUTHORED_MESSAGE_FILTER,
+      })
+      .select(
+        'expiredAt langfuseSampled langfuseDestinationIds langfuseRunId langfuseCentralTraceExportEnabled',
+      )
+      .read('primary')
+      .lean<{
+        expiredAt?: Date | null;
+        langfuseSampled?: boolean;
+        langfuseDestinationIds?: string[];
+        langfuseRunId?: string;
+        langfuseCentralTraceExportEnabled?: boolean;
+      }>(),
+    readAnchors(mongoose, mapping),
+  ]);
+  if (!message || anchors.length !== 2 || anchors.some((anchor) => anchor.closed))
     throw new ChannelFeedbackAuthorityError();
   return {
-    expiredAt: deadlines.length ? new Date(Math.min(...deadlines)) : null,
+    expiredAt: earliest([
+      message.expiredAt,
+      ...anchors.flatMap((anchor) => [anchor.expiredAt, anchor.deadline]),
+    ]),
     sampled: message.langfuseSampled,
     destinationIds: message.langfuseDestinationIds,
     langfuseRunId: message.langfuseRunId,
@@ -94,24 +102,15 @@ export async function readChannelFeedbackSourceState(
   };
 }
 
-export async function readChannelFeedbackRetention(
+/**
+ * Whether feedback on this reply may be kept now, and until when. This only reads: a writer
+ * stores its row first and asks again afterwards, because a deletion closes the account, the
+ * conversation or the channel before it looks for rows.
+ */
+export async function readChannelFeedbackAuthority(
   mongoose: typeof import('mongoose'),
   mapping: ChannelReplyMapping,
-  session?: ClientSession,
-): Promise<Date | null> {
-  return (await readChannelFeedbackSourceState(mongoose, mapping, session)).expiredAt;
-}
-
-/** Every private feedback write serializes with account, conversation and channel retirement. */
-export async function withChannelFeedbackAuthority<T>(
-  mongoose: typeof import('mongoose'),
-  mapping: ChannelReplyMapping,
-  work: (
-    session: ClientSession,
-    expiredAt: Date | null,
-    state: ChannelFeedbackSourceState,
-  ) => Promise<T>,
-): Promise<T> {
+): Promise<ChannelFeedbackSourceState> {
   assertChannelTenant(mapping.tenantId);
   if (
     [
@@ -126,49 +125,51 @@ export async function withChannelFeedbackAuthority<T>(
     mapping.messageId !== mapping.responseId
   )
     throw new ChannelFeedbackAuthorityError();
-  const owner = {
-    userId: mapping.principalId,
-    tenantId: mapping.tenantId === '_' ? undefined : mapping.tenantId,
-  };
-  const keys = responseScopeKeys(owner, mapping.conversationId);
-  await initializeResponseScopes(mongoose, keys);
-  const session = await startRequiredTransactionSession(mongoose);
+  await initializeResponseScopes(
+    mongoose,
+    responseScopeKeys(ownerOf(mapping), mapping.conversationId),
+  );
+  const { tenantId, channelId, agentId, channelRevision, teamId } = mapping;
+  const [state, allowed] = await Promise.all([
+    readSource(mongoose, mapping),
+    hasChannelAuthority(mongoose, { tenantId, channelId, agentId, channelRevision, teamId }),
+  ]);
+  if (!allowed || isExpired(state)) throw new ChannelFeedbackAuthorityError();
+  return state;
+}
+
+/**
+ * For a row that was stored while feedback was allowed and no longer is. Null when something it
+ * belongs to was deleted or has expired; a paused channel only takes no new feedback.
+ */
+export async function readStoredFeedback(
+  mongoose: typeof import('mongoose'),
+  mapping: ChannelReplyMapping,
+): Promise<ChannelFeedbackSourceState | null> {
+  if (await isChannelScopeClosed(mongoose, mapping.tenantId, mapping.channelId)) return null;
   try {
-    let value!: T;
-    await session.withTransaction(async () => {
-      const at = new Date();
-      const admitted = await createResponseScopeModel(mongoose).updateMany(
-        {
-          _id: { $in: keys },
-          closed: false,
-          $or: [{ expiredAt: null }, { expiredAt: { $gt: at } }],
-        },
-        { $inc: { revision: 1 } },
-        { session },
-      );
-      if (
-        admitted.matchedCount !== keys.length ||
-        !(await touchChannelAuthority(
-          mongoose,
-          {
-            tenantId: mapping.tenantId,
-            channelId: mapping.channelId,
-            agentId: mapping.agentId,
-            channelRevision: mapping.channelRevision,
-            teamId: mapping.teamId,
-          },
-          session,
-        ))
-      )
-        throw new ChannelFeedbackAuthorityError();
-      const state = await readChannelFeedbackSourceState(mongoose, mapping, session);
-      const { expiredAt } = state;
-      if (expiredAt && expiredAt.getTime() <= Date.now()) throw new ChannelFeedbackAuthorityError();
-      value = await work(session, expiredAt, state);
-      if (expiredAt && expiredAt.getTime() <= Date.now()) throw new ChannelFeedbackAuthorityError();
-    });
-    return value;
-  } finally {
-    await session.endSession();
+    const state = await readSource(mongoose, mapping);
+    return isExpired(state) ? null : state;
+  } catch (error) {
+    if (error instanceof ChannelFeedbackAuthorityError) return null;
+    throw error;
   }
+}
+
+/**
+ * For a row whose writer stopped before its second look: the deadline that it has to keep, or
+ * `erased` when its account, conversation or channel was deleted before it was stored.
+ */
+export async function readLateFeedback(
+  mongoose: typeof import('mongoose'),
+  mapping: ChannelReplyMapping,
+): Promise<{ erased: boolean; expiredAt: Date | null }> {
+  const [anchors, closed] = await Promise.all([
+    readAnchors(mongoose, mapping),
+    isChannelScopeClosed(mongoose, mapping.tenantId, mapping.channelId),
+  ]);
+  return {
+    erased: closed || anchors.some((anchor) => anchor.closed),
+    expiredAt: earliest(anchors.flatMap((anchor) => [anchor.expiredAt, anchor.deadline])),
+  };
 }

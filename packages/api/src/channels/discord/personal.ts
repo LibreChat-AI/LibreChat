@@ -52,6 +52,7 @@ function item(row: Row, projection: Projection): ChannelProviderLink {
     revision: row.revision,
     scopeType: 'channel' as const,
     expiresAtMs: row.expiresAt.getTime(),
+    ...(row.state !== 'revoked' && row.actorHandle && { actorHandle: row.actorHandle }),
     ...(projection.destination && {
       workspaceName: projection.destination.guild,
       channelName: projection.destination.channel,
@@ -153,6 +154,7 @@ export function createDiscordPersonalLinks(deps: {
         publicKey: app.publicKey,
         name: app.name ?? '',
       },
+      healthStatus: app.healthStatus,
       revision: app.revision,
       botToken,
     };
@@ -205,6 +207,7 @@ export function createDiscordPersonalLinks(deps: {
       channelId: row.channelId,
       memberId: row.actorId,
       botToken: app.botToken,
+      fresh: app.healthStatus === 'token_invalid',
     });
     if (!verified.ok || !verified.value.name) return link;
     return {
@@ -245,7 +248,12 @@ export function createDiscordPersonalLinks(deps: {
         let reason: ChannelLinkReason | undefined;
         if (!settings.enabled) reason = 'provider_disabled';
         else reason = await unusable(row, again);
-        if (!reason && application?.revision !== loaded?.revision) reason = 'unknown';
+        if (
+          !reason &&
+          (application?.healthStatus === 'token_invalid' ||
+            application?.revision !== loaded?.revision)
+        )
+          reason = 'unknown';
         if (reason) entry.projection = stored(row, reason);
       }),
     );
@@ -277,8 +285,12 @@ export function createDiscordPersonalLinks(deps: {
       const reads = page(principal.userId);
       const load = loader();
       // Everything the page checks before asking Discord, including readable credentials.
-      const check = async (row: Row) =>
-        (await unusable(row, reads)) ?? ((await load(row.applicationId)) ? undefined : 'unknown');
+      const check = async (row: Row) => {
+        const reason = await unusable(row, reads);
+        if (reason) return reason;
+        const app = await load(row.applicationId);
+        return app && !app.healthStatus ? undefined : 'unknown';
+      };
       let seen = 0;
       let rejected = 0;
       let after: string | undefined;
@@ -333,7 +345,7 @@ export function createDiscordPersonalLinks(deps: {
      * created or renewed meanwhile are never matched.
      */
     async revokeAll(principal, expectedActiveCount, limit, cap) {
-      const rows: Array<{ id: string; revision: string }> = [];
+      const rows: Array<{ id: string; revision: string; state: string }> = [];
       for (;;) {
         const batch = await deps.consent.revocable(
           principal.userId,
@@ -344,13 +356,16 @@ export function createDiscordPersonalLinks(deps: {
         if (rows.length > cap) return { ok: false, error: { code: 'unavailable' } };
         if (batch.length < limit) break;
       }
-      if (rows.length !== expectedActiveCount)
-        return { ok: false, error: { code: 'changed', activeCount: rows.length } };
+      // The count the member confirmed covers active links; approvals still being saved or
+      // awaiting their confirmation in Discord go with them, so none can complete afterwards.
+      const activeCount = rows.filter((row) => row.state === 'active').length;
+      if (activeCount !== expectedActiveCount)
+        return { ok: false, error: { code: 'changed', activeCount } };
       let revokedCount = 0;
       for (let start = 0; start < rows.length; start += limit)
         revokedCount += await deps.consent.revokeMany(
           principal.userId,
-          rows.slice(start, start + limit),
+          rows.slice(start, start + limit).map(({ id, revision }) => ({ id, revision })),
         );
       return { ok: true, value: { provider: 'discord', revokedCount } };
     },

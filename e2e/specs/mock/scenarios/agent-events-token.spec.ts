@@ -16,9 +16,9 @@ import {
   restoreRuntimeEvents,
 } from '../events.helpers';
 import { getAccessToken } from '../helpers';
+import { GIT_HOST_URL } from '../git.helpers';
 import { withMongo } from '../db';
 
-const GIT_HOST = `localhost:${process.env.E2E_GIT_HOST_PORT || '8793'}`;
 /** The account's own token the fake accepts (`fake-github-app.js`). */
 const ACCOUNT_TOKEN = 'ghp_e2eEventsAccountToken';
 /** The same account's token without the Webhooks permission (`fake-github-app.js`). */
@@ -44,15 +44,17 @@ interface FakeHook {
 
 /** The webhooks the fake GitHub holds on the repository. */
 async function hooks(request: APIRequestContext): Promise<FakeHook[]> {
-  const response = await request.get(`https://${GIT_HOST}/__hooks`, { ignoreHTTPSErrors: true });
+  const response = await request.get(`${GIT_HOST_URL}/__hooks`, { ignoreHTTPSErrors: true });
   const held = (await response.json()) as FakeHook[];
   await response.dispose();
   return held;
 }
 
 async function forgetHooks(request: APIRequestContext): Promise<void> {
-  const response = await request.delete(`https://${GIT_HOST}/__hooks`, {
+  const response = await request.delete(`${GIT_HOST_URL}/__hooks`, {
     ignoreHTTPSErrors: true,
+    // This fixture route only clears the array, so replaying it after a reset is safe.
+    maxRetries: 1,
   });
   await response.dispose();
 }

@@ -2,7 +2,7 @@ import type { RequestHandler } from 'express';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import type { createFixedApprovalResolver } from '~/schedules/resume';
 import type { ServerRequest } from '~/types';
-import { FIXED_APPROVAL_HEADER } from '~/schedules/resume';
+import { FIXED_APPROVAL_HEADER, readResumeJob } from '~/schedules/resume';
 import { FIXED_STREAM_HEADER } from '~/schedules/stream';
 import { FIXED_STOP_HEADER } from '~/schedules/private';
 import { applyResumeRequest } from './policy';
@@ -39,7 +39,8 @@ export function createChatResumeContext(deps: {
       const resumeRequest = req as ServerRequest;
       resumeRequest.requestedResumeCodeApprovalMode = req.body.resumeCodeApprovalMode;
       delete req.body.resumeCodeApprovalMode;
-      const job = await deps.jobs.getJob(streamId);
+      // Shared with the later steps of this request that need the same paused job.
+      const job = await (readResumeJob(req, streamId, deps.jobs) ?? deps.jobs.getJob(streamId));
       if (job?.metadata.endpoint === 'responses') {
         res.status(404).json({ error: 'No paused generation for this conversation' });
         return;

@@ -66,6 +66,7 @@ type Writes = {
   fence?: Scope & { epoch: number };
   targets?: Map<string, GenerationTarget>;
   checks?: Set<string>;
+  claims?: Map<string, () => void>;
 };
 const writes = new AsyncLocalStorage<Writes>();
 const cacheKey = (scope: Scope, epoch: number, kind: Kind, name: string) =>
@@ -374,6 +375,17 @@ export function bindGenerationWrites(scope: Scope, epoch: number): void {
 
 export function getGenerationWrites(): (Scope & { epoch: number }) | undefined {
   return writes.getStore()?.fence;
+}
+
+export function bindGenerationClaim(scope: Scope, assert: () => void): void {
+  const store = writes.getStore();
+  if (!store) throw new Error('Generation write context is unavailable');
+  (store.claims ??= new Map()).set(laneKey(scope), assert);
+}
+
+export function assertGenerationClaim(scope: Scope): void {
+  const claims = writes.getStore()?.claims;
+  if (claims) claims.get(laneKey(scope))?.();
 }
 
 /**

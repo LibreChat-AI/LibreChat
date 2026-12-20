@@ -283,15 +283,14 @@ export function createAgentToolApprovalSession({
 
   const policyChecks = new Map<string, { agentId: string; toolName: string }>();
   const dispositions = new Map<string, boolean>();
-  const transportWitnesses = new Map<
-    symbol,
-    {
-      consent?: ToolApprovalGrantBinding;
-      automatic: boolean;
-      reviewOnly?: boolean;
-      oneTimeFallback?: boolean;
-    }
-  >();
+  type TransportWitness = {
+    consent?: ToolApprovalGrantBinding;
+    automatic?: boolean;
+    reviewOnly?: boolean;
+    oneTimeFallback?: boolean;
+    remembered?: boolean;
+  };
+  const transportWitnesses = new Map<symbol, TransportWitness>();
   const retireCall = (key: string, ownership?: symbol, keepTransport = false): void => {
     const proposal = proposals.get(key);
     if (ownership && proposal?.ownership !== ownership) return;
@@ -474,21 +473,14 @@ export function createAgentToolApprovalSession({
         throw new Error('Tool approval invocation ownership changed. Request approval again.');
       }
       invocation.ownership = proposal.ownership;
-      const pinTransport = (
-        consent?: ToolApprovalGrantBinding,
-        automatic = false,
-        reviewOnly = false,
-        oneTimeFallback = false,
-      ) => {
+      const pinTransport = (witness: TransportWitness) => {
         if (proposals.get(key)?.ownership !== invocation.ownership) {
           throw new Error('Tool approval invocation ownership changed. Request approval again.');
         }
         proposal.dispatched = true;
         transportWitnesses.set(proposal.ownership, {
-          consent: consent && { ...consent },
-          automatic,
-          reviewOnly,
-          oneTimeFallback,
+          ...witness,
+          consent: witness.consent && { ...witness.consent },
         });
       };
       policyChecks.delete(key);
@@ -532,7 +524,7 @@ export function createAgentToolApprovalSession({
         baseline?.decision !== 'ask' &&
         !reviewedBindings.has(key)
       ) {
-        pinTransport(undefined, true);
+        pinTransport({ automatic: true });
         return;
       }
       const consent = calls.get(key);
@@ -577,7 +569,7 @@ export function createAgentToolApprovalSession({
         const reviewTarget = owner && scope && resolveToolReviewBinding(owner, tool.name, scope);
         if (callId && reviewTarget && calls.has(key) && permittedDecisions.has(key)) {
           permittedDecisions.delete(key);
-          pinTransport(consent ?? undefined, false, reviewOnly, oneTimeFallback);
+          pinTransport({ consent: consent ?? undefined, reviewOnly, oneTimeFallback });
           return;
         }
         throw new Error('Tool approval is required. Run this tool in the foreground for review.');
@@ -596,17 +588,17 @@ export function createAgentToolApprovalSession({
           approvedDecisions.has(key)
         )
           executed.add(key);
-        pinTransport(consent ?? undefined, false, reviewOnly, oneTimeFallback);
+        pinTransport({ consent: consent ?? undefined, reviewOnly, oneTimeFallback });
         return;
       }
       if (expected.scope === 'once' || baseline?.decision === 'ask') {
         throw new Error('Tool approval is required. Run this tool in the foreground for review.');
       }
-      if (!current?.approved || !storage) {
+      if (!current?.approved || current.revocation !== consent?.revocation || !storage) {
         ready.delete(key);
         throw new Error('Tool approval is required or was revoked. Request approval again.');
       }
-      pinTransport(consent ?? undefined);
+      pinTransport({ consent: consent ?? undefined, remembered: true });
     },
     async validateTransport(serverName, oauthEpoch, invocation, checkStorage) {
       const witness = invocation.ownership && transportWitnesses.get(invocation.ownership);
@@ -663,6 +655,12 @@ export function createAgentToolApprovalSession({
           throw new Error(
             'The approved MCP OAuth authorization changed before transport retry. Request approval again.',
           );
+        }
+        if (
+          witness.remembered &&
+          (!current.approved || current.revocation !== consent.revocation)
+        ) {
+          throw new Error('The remembered MCP approval was revoked before transport retry.');
         }
       }
     },

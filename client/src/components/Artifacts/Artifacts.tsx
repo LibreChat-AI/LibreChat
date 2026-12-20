@@ -2,19 +2,18 @@ import { useRef, useState, useEffect, useCallback, useMemo } from 'react';
 import { useAtom } from 'jotai';
 import copy from 'copy-to-clipboard';
 import * as Tabs from '@radix-ui/react-tabs';
+import { Maximize2, Minimize2 } from 'lucide';
 import { CopyButton } from '@librechat/chat/components';
 import { useSetRecoilState, useResetRecoilState } from 'recoil';
-import { Button, Spinner, useMediaQuery, Radio, useToastContext } from '@librechat/client';
+import { Code, PanelRight, PictureInPicture2, Play, RefreshCw, X } from 'lucide-react';
 import {
-  Code,
-  Maximize2,
-  Minimize2,
-  PanelRight,
-  PictureInPicture2,
-  Play,
-  RefreshCw,
-  X,
-} from 'lucide-react';
+  Radio,
+  Button,
+  Spinner,
+  MorphIcon,
+  useMediaQuery,
+  useToastContext,
+} from '@librechat/client';
 import type { SandpackPreviewRef } from '@codesandbox/sandpack-react';
 import type { CSSProperties } from 'react';
 import type { ProcessedMermaidSvg } from '~/utils/diagram/export';
@@ -654,11 +653,7 @@ export default function Artifacts() {
                     isFullscreen ? 'com_ui_exit_full_screen' : 'com_ui_enter_full_screen',
                   )}
                 >
-                  {isFullscreen ? (
-                    <Minimize2 className="size-4" aria-hidden="true" />
-                  ) : (
-                    <Maximize2 className="size-4" aria-hidden="true" />
-                  )}
+                  <MorphIcon icon={isFullscreen ? Minimize2 : Maximize2} className="size-4" />
                 </Button>
               )}
               {displayedTab !== 'preview' && isMutating && (

@@ -37,6 +37,7 @@ import {
   GENERATION_PROTOCOL_VERSION,
   getGenerationProtocolVersion,
 } from '../protocol';
+import { HEADERS_ERROR, headersError } from './headers';
 
 /** What the generation routes need from the app that calls them. */
 export type GenerationTransportInit = {
@@ -69,6 +70,9 @@ const transportError = (
     code,
     ...(response == null ? {} : { response: { ...response, headers: {} } }),
   });
+
+const isHeadersFailure = (data: unknown): boolean =>
+  data != null && typeof data === 'object' && 'code' in data && data.code === HEADERS_ERROR;
 
 /** The server no longer has the generation: it ended, or a newer one replaced it. */
 const isGone = (status: number | undefined): boolean => status === 404 || status === 409;
@@ -164,6 +168,11 @@ function openStream(
           event.data.code === 'GENERATION_REPLACED';
         if (replacement) {
           reject(transportError('The generation was replaced', 'GENERATION_REPLACED'));
+          return;
+        }
+        /** The host's headers failed, so nothing was sent: not a dropped connection to retry. */
+        if (event.status == null && isHeadersFailure(event.data)) {
+          reject(headersError(undefined));
           return;
         }
         if (isGone(event.status)) {
@@ -339,7 +348,11 @@ async function startTurn(
   const stream = await openStream(wire(), baseUrl, { ...target, signal: abortSignal }).catch(
     () => null,
   );
-  return { status: 'stream', stream: stream ?? unopened(target) };
+  return {
+    status: 'stream',
+    stream: stream ?? unopened(target),
+    ...(conversationId != null && { conversationId }),
+  };
 }
 
 /**
@@ -365,7 +378,13 @@ export function createGenerationTransport(init: GenerationTransportInit): ChatTr
       const followLatest = request.generationCreatedAt == null && request.streamId == null;
       let retried = false;
       while (!request.abortSignal?.aborted) {
-        const status = await init.getStatus(request.chatId, request.abortSignal);
+        let status: ChatStreamStatus;
+        try {
+          status = await init.getStatus(request.chatId, request.abortSignal);
+        } catch (error) {
+          if (request.abortSignal?.aborted) return null;
+          throw error;
+        }
         if (!status.active || request.abortSignal?.aborted === true) {
           return null;
         }

@@ -44,6 +44,7 @@ import { createRunBalanceCheck } from '~/middleware/runBalance';
 import { __resetShutdownStateForTests } from '~/app/shutdown';
 import { getMCPRequestContext } from '~/mcp/request';
 import { placeRun } from '~/agents/authority/host';
+import { asTurn } from '~/agents/chat/turn.helper';
 import { PREFIX, mint } from './webhook/secret';
 import { createProviders } from './providers';
 import { eventSettings } from './settings';
@@ -435,7 +436,7 @@ describe('the run a delivery starts', () => {
         : randomUUID();
     const req = {
       user: request.user,
-      _isAgentTrigger: true as const,
+      ...asTurn({ triggered: true as const }),
       body: { ...request.body, conversationId },
     };
     placed.push(
@@ -539,7 +540,7 @@ describe('the run a delivery starts', () => {
     });
 
     // The turn's first message records what was posted, and the model is given it as data.
-    const req = { user, _isAgentTrigger: true as const, body };
+    const req = { user, ...asTurn({ triggered: true as const }), body };
     const trigger = toMessageTrigger(createTriggerExecutionContext(req), req);
     expect(trigger).toMatchObject({
       event: { type: RECEIVED },

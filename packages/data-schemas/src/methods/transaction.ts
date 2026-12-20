@@ -75,7 +75,8 @@ export interface TxData {
   /** Subset of `writeTokens` written to the 12-hour cache */
   write12hTokens?: number;
   readTokens?: number;
-  balance?: Partial<TCustomConfig['balance']>;
+  /** `null` when the caller resolved no balance config: the same as none. */
+  balance?: Partial<TCustomConfig['balance']> | null;
   transactions?: { enabled?: boolean };
 }
 
@@ -323,7 +324,7 @@ export function createTransactionMethods(
           updatedBalance = await Balance.findOneAndUpdate(
             { _id: currentBalanceDoc._id, tokenCredits: currentCredits },
             updatePayload,
-            { new: true },
+            { returnDocument: 'after' },
           ).lean<IBalance & { _id: Types.ObjectId }>();
 
           if (updatedBalance) {
@@ -503,7 +504,7 @@ export function createTransactionMethods(
       ? await Balance.findOneAndUpdate(
           { user },
           { $set: set },
-          { new: true, sort: oldestFirst },
+          { returnDocument: 'after', sort: oldestFirst },
         ).lean<IBalance>()
       : await Balance.findOne({ user })
           .sort(oldestFirst)
@@ -516,7 +517,7 @@ export function createTransactionMethods(
       Balance.findOneAndUpdate(
         { _id: user },
         { ...(updatesExisting ? { $set: set } : {}), $setOnInsert: { ...setOnInsert, user } },
-        { upsert: true, new: true },
+        { upsert: true, returnDocument: 'after' },
       ).lean<IBalance & { _id: Types.ObjectId }>();
     try {
       return await create();
@@ -872,7 +873,7 @@ export function createTransactionMethods(
     return Balance.findOneAndUpdate(
       { user, tokenCredits: null },
       { $set: { tokenCredits, ...(sync && Object.keys(sync).length > 0 ? sync : {}) } },
-      { new: true, sort: oldestFirst },
+      { returnDocument: 'after', sort: oldestFirst },
     ).lean<IBalance & { _id: Types.ObjectId }>();
   }
 

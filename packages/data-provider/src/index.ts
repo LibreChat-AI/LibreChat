@@ -25,6 +25,7 @@ export * from './toolTiming';
 export * from './tracking';
 /* artifacts  */
 export * from './artifacts';
+export * from './exhibits';
 /* schema helpers  */
 export * from './parsers';
 /* custom/dynamic configurations  */
@@ -39,6 +40,10 @@ export * from './mcp/csp';
 /* RBAC */
 export * from './permissions';
 export * from './roles';
+export * from './marketplace';
+export * from './marketplaceInstall';
+export * from './marketplaceModeration';
+export * from './marketplaceRead';
 /* types (exports schemas from `./types` as they contain needed in other defs) */
 export * from './types';
 export * from './types/agents';
@@ -52,10 +57,12 @@ export * from './types/queries';
 export * from './types/schedules';
 export * from './cadence';
 export * from './types/skills';
+export * from './types/exhibits';
 export * from './types/runs';
 export * from './types/web';
 export * from './types/graph';
 export * from './types/insights';
+export * from './types/usage';
 export * from './types/traces';
 export * from './types/transport';
 export * from './handoff';
@@ -78,6 +85,8 @@ export type { ProviderDescriptor } from './descriptor';
 export * from './types/queuedTurns';
 /* access permissions */
 export * from './accessPermissions';
+/* sharing scopes */
+export * from './sharing';
 /* query/mutation keys */
 export * from './keys';
 /* api call helpers */
@@ -88,7 +97,12 @@ export {
   apiBaseUrl,
   chatResume,
   fixedScheduleStream,
+  fixedScheduleRunStream,
+  messageToolCallPart,
   sharedFileDownload,
+  filePreview,
+  fileDownload,
+  codeOutputDownload,
   buildLoginRedirectUrl,
 } from './api-endpoints';
 export { default as request } from './request';
@@ -108,6 +122,7 @@ export { default as createPayload, generationServer } from './createPayload';
 // export * from './react-query/react-query-service';
 /* feedback */
 export * from './feedback';
+export * from './findings';
 export * from './parameterSettings';
 export * from './agentToolOptions';
 export * from './backgroundResults';
@@ -145,3 +160,5 @@ export * from './memory';
 export * from './types/discord';
 
 export * from './protectionPolicy';
+
+export { discordKeyManifest, discordSignedManifest } from './discordEdge';

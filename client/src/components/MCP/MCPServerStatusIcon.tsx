@@ -164,7 +164,7 @@ function ConnectingSpinner({ serverName }: { serverName: string }) {
   );
 }
 
-/** Connect button - shown for disconnected/error states. Uses PlugZap icon. */
+/** Connect button - shown for disconnected/error states without custom vars. Uses PlugZap icon. */
 function ConnectButton({ serverName, onConfigClick }: StatusIconProps) {
   return (
     <Button
@@ -179,7 +179,7 @@ function ConnectButton({ serverName, onConfigClick }: StatusIconProps) {
   );
 }
 
-/** Configure button - shown for connected servers with custom vars. Uses KeyRound icon. */
+/** Configure button - shown for settled servers with custom vars. Uses KeyRound icon. */
 function ConfigureButton({ serverName, onConfigClick }: StatusIconProps) {
   return (
     <Button

@@ -3,9 +3,11 @@ import type { ConversationMethods, IConversation } from '@librechat/data-schemas
 import type { NextFunction, Request, RequestHandler, Response } from 'express';
 import type { SubagentThreadTaskStore } from './subagentThreads';
 import { PARTIAL_RESOLVED_CONVERSATION } from './conversationSymbols';
+import { isTriggered, extendChatTurnOrigin } from './chat/origin';
 import { isReservedSubagentThreadId } from './subagentThreadIds';
 import { getRetiredConversationRefusal } from './conversation';
 import { isAgentEventRetentionActive } from './eventRetention';
+import { updateChatTurnState } from './chat/state';
 
 export const CHILD_THREAD_READ_ONLY_ERROR =
   'This subagent thread is view-only. Continue it from its parent agent or create a separate chat.';
@@ -132,31 +134,31 @@ interface SubagentThreadWriteResolution {
 interface ResolvedConversationRequest extends Request {
   resolvedConversation?: IConversation | null;
   resolvedRunConversation?: { id: string; conversation: IConversation | null };
-  _isAgentTrigger?: boolean;
-  _agentEventBindingRetention?: {
-    isTemporary?: boolean;
-    expiredAt?: Date;
-  };
-  _agentEventBindingId?: string;
-  _agentEventBindingParentConversationId?: string;
-  _agentEventBindingParentAgentId?: string;
-  _agentEventBindingTenantId?: string;
 }
 
 function applyEventBindingContext(
   request: ResolvedConversationRequest,
   conversation: IConversation,
 ): void {
+  const { agentEventBinding: binding, subagentThread: lineage, tenantId } = conversation;
+  if (binding == null || lineage == null) {
+    throw new Error('An event actor turn needs a binding and a parent');
+  }
   request.resolvedConversation = conversation;
-  request._agentEventBindingRetention = {
-    ...(conversation.isTemporary == null ? {} : { isTemporary: conversation.isTemporary }),
-    ...(conversation.expiredAt == null ? {} : { expiredAt: conversation.expiredAt }),
-  };
-  request._agentEventBindingId = conversation.agentEventBinding?.bindingId;
-  request._agentEventBindingParentConversationId =
-    conversation.subagentThread?.parentConversationId;
-  request._agentEventBindingParentAgentId = conversation.subagentThread?.parentAgentId;
-  request._agentEventBindingTenantId = conversation.tenantId;
+  updateChatTurnState(request, {
+    retention: {
+      ...(conversation.isTemporary == null ? {} : { isTemporary: conversation.isTemporary }),
+      ...(conversation.expiredAt == null ? {} : { expiredAt: conversation.expiredAt }),
+    },
+  });
+  extendChatTurnOrigin(request, {
+    eventBinding: {
+      bindingId: binding.bindingId,
+      parentConversationId: lineage.parentConversationId,
+      parentAgentId: lineage.parentAgentId,
+      ...(tenantId != null && { tenantId }),
+    },
+  });
 }
 
 async function isBoundEventContinuation(
@@ -164,7 +166,7 @@ async function isBoundEventContinuation(
   request: ResolvedConversationRequest,
   target: SubagentThreadWriteTarget,
 ): Promise<IConversation | null> {
-  if (request._isAgentTrigger !== true || deps.getEventBinding == null) {
+  if (!isTriggered(request) || deps.getEventBinding == null) {
     return null;
   }
   const bindingId = request.get('x-lc-agent-event-binding');
@@ -180,7 +182,8 @@ async function isBoundEventContinuation(
   });
   if (
     binding?.conversationId !== target.conversationId ||
-    !isAgentEventRetentionActive(binding?.expiredAt)
+    (binding.tenantId ?? undefined) !== target.tenantId ||
+    !isAgentEventRetentionActive(binding.expiredAt)
   ) {
     return null;
   }
@@ -336,6 +339,7 @@ export function createSubagentThreadTurnGuard(deps: SubagentThreadWriteGuardDeps
         request.path === '/resume' &&
         resolvedConversation?.agentEventBinding != null &&
         lineage != null &&
+        (resolvedConversation.tenantId ?? undefined) === tenantId &&
         isAgentEventRetentionActive(resolvedConversation.expiredAt) &&
         humanResume != null &&
         (await humanResume({

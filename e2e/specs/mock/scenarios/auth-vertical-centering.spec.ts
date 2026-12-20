@@ -22,8 +22,26 @@ type Screen = {
   stub?: (page: Page) => Promise<void>;
 };
 
+/** What a deployment with several sign-in providers adds to the startup config. */
+const PROVIDERS = {
+  socialLoginEnabled: true,
+  socialLogins: ['apple', 'discord', 'github', 'google', 'openid'],
+  appleLoginEnabled: true,
+  discordLoginEnabled: true,
+  githubLoginEnabled: true,
+  googleLoginEnabled: true,
+  openidLoginEnabled: true,
+  openidLabel: 'Continue with Hugging Face',
+};
+
 const SCREENS: Screen[] = [
   { name: 'sign in', path: '/login', ready: (page) => page.getByTestId('login-button') },
+  {
+    name: 'sign in with providers',
+    path: '/login',
+    config: PROVIDERS,
+    ready: (page) => page.getByTestId('login-button'),
+  },
   {
     name: 'openid redirect',
     path: '/login',
@@ -81,9 +99,9 @@ const SCREENS: Screen[] = [
 ];
 
 /**
- * A deployment with no providers, passkeys or policy links, which is the card height each screen's top
- * offset is derived from. The response waits for `gate`, so a test can look at the card while
- * the config is still in flight.
+ * A deployment with no providers, passkeys or policy links, which is the card height the table in
+ * `AuthLayout` holds; a screen's `config` adds back what a richer deployment has. The response waits
+ * for `gate`, so a test can look at the card while the config is still in flight.
  */
 async function serveConfig(
   page: Page,
@@ -187,41 +205,37 @@ async function open(page: Page, screen: Screen) {
 }
 
 test.describe('auth screens are vertically centered', () => {
-  test('every auth screen sits in the middle of the page at desktop and phone sizes @scenario:auth-screens-vertically-centered', async ({
-    context,
-  }) => {
-    for (const size of [
-      { width: 1440, height: 900 },
-      { width: 390, height: 844 },
-    ]) {
-      for (const screen of SCREENS) {
-        const page = await context.newPage();
+  for (const size of [
+    { width: 1440, height: 900 },
+    { width: 390, height: 844 },
+  ]) {
+    for (const screen of SCREENS) {
+      test(`${screen.name} sits in the middle of the page at ${size.width}x${size.height} @scenario:auth-screens-vertically-centered`, async ({
+        page,
+      }) => {
         await page.setViewportSize(size);
         await serveConfig(page, undefined, screen.config);
         await open(page, screen);
 
         const box = await measure(page);
         const tolerance = screen.standalone ? VERIFY_TOLERANCE : CARD_TOLERANCE;
-        expect
-          .soft(
-            Math.abs(offset(box)),
-            `${screen.name} at ${size.width}x${size.height} is ${Math.round(offset(box))}px from the middle`,
-          )
-          .toBeLessThanOrEqual(tolerance);
-        await page.close();
-      }
+        expect(
+          Math.abs(offset(box)),
+          `${screen.name} at ${size.width}x${size.height} is ${Math.round(offset(box))}px from the middle`,
+        ).toBeLessThanOrEqual(tolerance);
+      });
     }
-  });
+  }
 
   test('a card taller than the viewport scrolls from its top instead of clipping @scenario:auth-tall-card-scrolls-without-clipping', async ({
     context,
   }) => {
     for (const screen of SCREENS.filter((entry) =>
-      ['create account', 'two-factor setup'].includes(entry.name),
+      ['sign in with providers', 'create account', 'two-factor setup'].includes(entry.name),
     )) {
       const page = await context.newPage();
       await page.setViewportSize({ width: 390, height: 480 });
-      await serveConfig(page);
+      await serveConfig(page, undefined, screen.config);
       await open(page, screen);
 
       const box = await measure(page);
@@ -233,7 +247,7 @@ test.describe('auth screens are vertically centered', () => {
         (logo?.y ?? 0) + (logo?.height ?? 0),
       );
 
-      const last = page.locator('main button').last();
+      const last = page.locator('main :is(button, a)').last();
       await last.scrollIntoViewIfNeeded();
       const after = await last.boundingBox();
       expect(after?.y ?? Number.POSITIVE_INFINITY).toBeGreaterThanOrEqual(0);

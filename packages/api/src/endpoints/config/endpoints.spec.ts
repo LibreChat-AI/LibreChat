@@ -4,6 +4,7 @@ import {
   AgentCapabilities,
   EModelEndpoint,
   PrincipalType,
+  exhibitsConfigSchema,
   defaultAgentCapabilities,
 } from 'librechat-data-provider';
 import type { AppConfig, IConfig } from '@librechat/data-schemas';
@@ -428,6 +429,42 @@ describe('createEndpointsConfigService', () => {
       );
     });
 
+    describe('skills.learning', () => {
+      async function learningFor(agents: Record<string, unknown>) {
+        const deps = createMockDeps({
+          loadDefaultEndpointsConfig: jest.fn().mockResolvedValue({
+            [EModelEndpoint.agents]: { userProvide: false, order: 0 },
+          }),
+          getAppConfig: jest
+            .fn()
+            .mockResolvedValue(appConfig({ endpoints: { [EModelEndpoint.agents]: agents } })),
+        });
+        const { getEndpointsConfig } = createEndpointsConfigService(deps);
+        const result = await getEndpointsConfig(fakeReq());
+        return result?.[EModelEndpoint.agents]?.skills?.learning;
+      }
+
+      it('reports learning as off when the agents config does not mention it', async () => {
+        expect(await learningFor({})).toEqual({ enabled: false, maxMode: 'review' });
+      });
+
+      it('sends the switch and the ceiling, and keeps the limits server-side', async () => {
+        expect(
+          await learningFor({
+            skills: {
+              learning: {
+                enabled: true,
+                maxMode: 'review',
+                maxAutomaticEditsPerTurn: 1,
+                trustedTools: ['internal_search'],
+                revisions: { retentionDays: 30 },
+              },
+            },
+          }),
+        ).toEqual({ enabled: true, maxMode: 'review' });
+      });
+    });
+
     it('exposes the deployment stateful environment allowlist', async () => {
       const deps = createMockDeps({
         loadDefaultEndpointsConfig: jest.fn().mockResolvedValue({
@@ -489,6 +526,32 @@ describe('createEndpointsConfigService', () => {
           },
         ],
       });
+    });
+
+    it.each([
+      ['an artifact library', { enabled: true, origin: { url: 'https://artifacts.test' } }, true],
+      ['no artifact library', {}, false],
+    ])('with %s, artifact_tools is advertised: %s', async (_case, exhibits, isAdvertised) => {
+      const deps = createMockDeps({
+        loadDefaultEndpointsConfig: jest.fn().mockResolvedValue({
+          [EModelEndpoint.agents]: { userProvide: false, order: 0 },
+        }),
+        getAppConfig: jest.fn().mockResolvedValue(
+          appConfig({
+            exhibits: exhibitsConfigSchema.parse(exhibits),
+            endpoints: {
+              [EModelEndpoint.agents]: {
+                capabilities: [AgentCapabilities.artifacts, AgentCapabilities.artifact_tools],
+              },
+            },
+          }),
+        ),
+      });
+      const service = createEndpointsConfigService(deps);
+      const capabilities = (await service.getEndpointsConfig(fakeReq()))?.[EModelEndpoint.agents]
+        ?.capabilities;
+      expect(capabilities?.includes(AgentCapabilities.artifact_tools)).toBe(isAdvertised);
+      expect(capabilities).toContain(AgentCapabilities.artifacts);
     });
 
     it.each([undefined, false, true])(

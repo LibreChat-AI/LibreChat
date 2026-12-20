@@ -24,6 +24,7 @@ export default defineConfig({
     /deferred-tools-hitl\.spec\.ts/,
     /model-spec-icons\.spec\.ts/,
     /steering\.spec\.ts/,
+    /session-tools\.spec\.ts/,
     /steering-escalation\.spec\.ts/,
     /streaming\.spec\.ts/,
     /subagent-activity\.spec\.ts/,

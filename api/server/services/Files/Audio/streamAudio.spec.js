@@ -49,7 +49,7 @@ jest.mock('~/cache/getLogStores', () => {
     }
 
     return new KeyvMongo('', {
-      namespace: CacheKeys.MESSAGES,
+      namespace: CacheKeys.TTS_MESSAGES,
       ttl: 0,
     });
   });

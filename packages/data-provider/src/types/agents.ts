@@ -13,6 +13,7 @@ import type { FunctionTool, AgentToolOptions, ToolApprovalGrantBinding } from '.
 import type { TTokenUsageEvent, TContextUsageEvent, TPendingSteer } from './runs';
 import type { StatefulCodeEnvironment } from '../stateful-code';
 import type { SummaryContentPart } from './content';
+import type { TSkillLearningStamp } from './skills';
 import type { TFile } from './files';
 import { StepTypes, ContentTypes, ToolCallTypes } from './runs';
 import { ArtifactModes } from '../artifacts';
@@ -31,6 +32,8 @@ export namespace Agents {
     userMessageId: string;
     responseMessageId: string;
     clientRequestId?: string;
+    /** When the generation ended, on the same clock as `createdAt`. */
+    completedAt?: number;
   }
 
   export type MessageType = 'human' | 'ai' | 'generic' | 'system' | 'function' | 'tool' | 'remove';
@@ -165,6 +168,9 @@ export namespace Agents {
      * output. Public share links leave it out.
      */
     skillId?: string;
+    /** Server stamp on a skill edit made under learning; see `TSkillLearningStamp`. Public share
+     *  links leave it out. */
+    skillLearning?: TSkillLearningStamp;
     /** Auth URL */
     auth?: string;
     /** Expiration time */
@@ -608,6 +614,8 @@ export namespace Agents {
     /** Stable identifier used in approval URLs */
     actionId: string;
     streamId: string;
+    /** Agent that owns this pause, safe to echo in a resume request. */
+    resumeAgentId?: string;
     conversationId?: string;
     /** Stable per-turn identifier (LangGraph checkpoint_ns) when available */
     runId?: string;
@@ -1156,6 +1164,8 @@ export type Agent = {
   id: string;
   name: string | null;
   author?: string | null;
+  /** Marketplace copies only; `disabled` is a takedown, and chat refuses the agent. */
+  marketplace?: { listingId?: unknown; disabled?: boolean };
   /** The original custom endpoint name, lowercased */
   endpoint?: string | null;
   authorName?: string | null;

@@ -40,6 +40,7 @@
  * instruction rather than executed.
  */
 import { logger } from '@librechat/data-schemas';
+import { responsesToolSchemaLimitsSchema } from 'librechat-data-provider';
 import type {
   LCTool,
   StandardGraph,
@@ -47,6 +48,7 @@ import type {
   ToolExecuteResult,
   ToolExecuteBatchRequest,
 } from '@librechat/agents';
+import type { ResponsesToolSchemaLimits } from 'librechat-data-provider';
 import type { FunctionTool, Tool } from './types';
 
 /** JSON Schema stand-in for a tool that declares no parameters. */
@@ -70,7 +72,7 @@ const CLIENT_TOOL_NAME_PATTERN = /^[A-Za-z0-9_-]+$/;
 const SINGLE_CALL_NOTICE = 'Call this tool on its own: it must be the only tool call of its turn.';
 
 /** A tool entry the caller will execute itself. */
-function isFunctionTool(tool: Tool | undefined | null): tool is FunctionTool {
+export function isFunctionTool(tool: Tool | undefined | null): tool is FunctionTool {
   return tool?.type === 'function';
 }
 
@@ -107,6 +109,36 @@ function isToolObject(value: unknown): value is Tool {
   return typeof type === 'string' && type !== '';
 }
 
+// The HTTP byte limit alone allows many tiny JSON values. Bound the work before
+// provider serialization and prompt-cache canonicalization allocate their own copies.
+const DEFAULT_FUNCTION_SCHEMA_LIMITS = responsesToolSchemaLimitsSchema.parse({});
+
+function spendSchemaBudget(
+  value: unknown,
+  budget: { remaining: number; maxDepth: number },
+  depth = 0,
+): boolean {
+  if (depth > budget.maxDepth || --budget.remaining < 0) return false;
+  if (value == null || typeof value !== 'object') return true;
+  if (Array.isArray(value)) {
+    if (value.length > budget.remaining) return false;
+    for (const entry of value) {
+      if (!spendSchemaBudget(entry, budget, depth + 1)) return false;
+    }
+    return true;
+  }
+  const object = value as Record<string, unknown>;
+  for (const key in object) {
+    if (
+      Object.prototype.hasOwnProperty.call(object, key) &&
+      !spendSchemaBudget(object[key], budget, depth + 1)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
 /**
  * Why the request's `tools` cannot be declared, or undefined when they can.
  *
@@ -115,7 +147,10 @@ function isToolObject(value: unknown): value is Tool {
  * the server owns, and are left alone so that adding a client tool to a request
  * cannot quietly disable them.
  */
-export function validateClientTools(tools: unknown): string | undefined {
+export function validateClientTools(
+  tools: unknown,
+  limits?: Partial<ResponsesToolSchemaLimits>,
+): string | undefined {
   if (tools === undefined) {
     return undefined;
   }
@@ -124,6 +159,9 @@ export function validateClientTools(tools: unknown): string | undefined {
   }
 
   const names = new Set<string>();
+  const parsed = limits == null ? undefined : responsesToolSchemaLimitsSchema.safeParse(limits);
+  const { maxValues, maxDepth } = parsed?.success ? parsed.data : DEFAULT_FUNCTION_SCHEMA_LIMITS;
+  const schemaBudget = { remaining: maxValues, maxDepth };
   for (let i = 0; i < tools.length; i++) {
     const tool: unknown = tools[i];
     if (!isToolObject(tool)) {
@@ -149,6 +187,9 @@ export function validateClientTools(tools: unknown): string | undefined {
     }
     if (parameters != null && (typeof parameters !== 'object' || Array.isArray(parameters))) {
       return `function tool parameters must be a JSON Schema object: ${name}`;
+    }
+    if (parameters != null && !spendSchemaBudget(parameters, schemaBudget)) {
+      return 'function tool parameters exceed the allowed schema size or depth';
     }
     if (tool.strict != null && typeof tool.strict !== 'boolean') {
       return `function tool strict must be a boolean: ${name}`;
@@ -448,8 +489,8 @@ export interface ClientToolHandoff {
   toolDefinitions: LCTool[];
   /**
    * The caller's `function` entries that reached the model. Hosted entries the
-   * server ignores are absent, and `strict` is dropped because the run has no
-   * way to enforce it -- so echoing this on the response describes the tools
+   * server ignores are absent, and `strict: false` is reported because the run has no
+   * way to enforce strict generation -- so echoing this on the response describes the tools
    * the run actually ran with rather than the request's ask.
    */
   appliedTools: FunctionTool[];
@@ -532,7 +573,13 @@ export function createClientToolHandoff({
     toolDefinitions,
     appliedTools: (tools ?? [])
       .filter((tool): tool is FunctionTool => isFunctionTool(tool) && names.has(tool.name))
-      .map(({ strict: _strict, ...applied }) => applied),
+      .map(({ name, description, parameters }) => ({
+        type: 'function',
+        name,
+        description: description ?? null,
+        parameters: parameters ?? EMPTY_PARAMETERS,
+        strict: false,
+      })),
     clientToolNames: names,
     wrapRunStep: (delegate) => createClientToolRunStepHandler({ delegate, clientToolNames: names }),
     wrapRunStepDelta: (delegate) =>

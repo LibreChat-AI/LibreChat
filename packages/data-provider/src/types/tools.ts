@@ -26,6 +26,19 @@ export enum EToolResources {
   ocr = 'ocr',
 }
 
+/** Resources supported by agent file uploads and resource deletion. */
+const agentToolResources = new Set<string>([
+  EToolResources.execute_code,
+  EToolResources.file_search,
+  EToolResources.image_edit,
+  EToolResources.context,
+  EToolResources.ocr,
+]);
+
+export function isAgentToolResourceKey(value: unknown): value is EToolResources {
+  return typeof value === 'string' && agentToolResources.has(value);
+}
+
 export type Tool = {
   [type: string]: Tools;
 };

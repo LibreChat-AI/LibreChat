@@ -70,7 +70,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v5
         with:
-          node-version: '24.22.3'
+          node-version: '24.24.0'
       - name: Resolve commits
         id: commits
         run: |
@@ -145,7 +145,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v5
         with:
-          node-version: '24.22.3'
+          node-version: '24.24.0'
           cache: npm
           cache-dependency-path: |
             source/package-lock.json
@@ -209,7 +209,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-node@v5
         with:
-          node-version: '24.22.3'
+          node-version: '24.24.0'
           cache: npm
       - run: npm ci
       - uses: actions/download-artifact@v6
@@ -278,7 +278,7 @@ jobs:
           sparse-checkout: scripts/quality
       - uses: actions/setup-node@v5
         with:
-          node-version: '24.22.3'
+          node-version: '24.24.0'
       - name: Download findings
         if: needs.summary.outputs.findings != ''
         uses: actions/download-artifact@v6

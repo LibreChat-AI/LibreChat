@@ -1,3 +1,37 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { getGenerationWrites } from '@librechat/data-schemas';
+
+export type WorkspaceDispatchLease = {
+  canDispatch: () => boolean;
+  canDispatchDetached: () => boolean;
+};
+
+const workspaceDispatchLeases = new WeakMap<object, WorkspaceDispatchLease>();
+const detachedDispatch = new AsyncLocalStorage<WorkspaceDispatchLease>();
+
+/** Associate the dispatch guard with this exact async generation scope. */
+export function bindWorkspaceDispatchLease(lease: WorkspaceDispatchLease): void {
+  const scope = getGenerationWrites();
+  if (scope == null) throw new Error('Generation write context is unavailable');
+  workspaceDispatchLeases.set(scope, lease);
+}
+
+export function getWorkspaceDispatchLease(): WorkspaceDispatchLease | undefined {
+  const detached = detachedDispatch.getStore();
+  if (detached != null) return detached;
+  const scope = getGenerationWrites();
+  return scope == null ? undefined : workspaceDispatchLeases.get(scope);
+}
+
+export function canDispatchWorkspaceRequest(): boolean {
+  return getWorkspaceDispatchLease()?.canDispatch() !== false;
+}
+
+/** Override only workspace dispatch; the child keeps its existing Mongo write context. */
+export function withDetachedWorkspaceDispatch<T>(lease: WorkspaceDispatchLease, run: () => T): T {
+  return detachedDispatch.run(lease, run);
+}
+
 /** The lease uses Redis time; its final deadline includes the self-abort grace. */
 export const PROVIDER_LEASE_CLOCK_LUA: string = `
 local clock = redis.call('TIME')
@@ -43,6 +77,8 @@ export function monitorProviderLease({
   renew,
   lost,
   unreachable,
+  signal,
+  completed,
 }: {
   ttlMs: number;
   startedAt: number;
@@ -50,20 +86,45 @@ export function monitorProviderLease({
   lost: () => void;
   /** Called once per outage, when a renewal first fails after a success. */
   unreachable?: (error: unknown) => void;
-}): () => void {
+  signal: AbortSignal;
+  completed?: () => boolean;
+}): WorkspaceDispatchLease & { stop: () => void; beginDrain: () => (marked: boolean) => void } {
   const interval = Math.max(1, Math.floor(ttlMs / 3));
   let stopped = false;
+  let drain: { confirmed: boolean } | undefined;
   let reachable = true;
+  // Start the local proof at send time, before Redis can establish its deadline.
+  // A stalled heartbeat never extends the proof, even when its timer is late.
+  let confirmedUntil = startedAt + ttlMs;
   let heartbeat: ReturnType<typeof setTimeout> | undefined;
+  const canDrain = () => !signal.aborted || completed?.() === true;
+  const ownsLease = () => canDrain() && performance.now() < confirmedUntil;
+  const canDispatch = () => !stopped && !signal.aborted && ownsLease();
   const stop = () => {
     stopped = true;
     clearTimeout(heartbeat);
+    if (drain?.confirmed === false) drain = undefined;
+  };
+  const beginDrain = () => {
+    if (stopped) return () => undefined;
+    stop();
+    if (!canDrain()) return () => undefined;
+    // Stop parent submissions immediately. Children can detach only after a durable drain.
+    const pending = { confirmed: false };
+    drain = pending;
+    return (marked: boolean) => {
+      if (drain !== pending) return;
+      // The exact Redis drain re-establishes ownership even after the local proof expires.
+      if (marked && canDrain()) pending.confirmed = true;
+      else drain = undefined;
+    };
   };
   const schedule = (delay: number) => {
     heartbeat = setTimeout(beat, Math.max(0, delay));
     heartbeat.unref();
   };
   const beat = () => {
+    const sentAt = performance.now();
     void renew().then(
       (ok) => {
         if (stopped) return;
@@ -72,6 +133,7 @@ export function monitorProviderLease({
           return lost();
         }
         reachable = true;
+        confirmedUntil = sentAt + ttlMs;
         schedule(interval);
       },
       (error: unknown) => {
@@ -83,7 +145,13 @@ export function monitorProviderLease({
     );
   };
   schedule(Math.min(interval, startedAt + ttlMs - performance.now()));
-  return stop;
+  return {
+    stop,
+    beginDrain,
+    canDispatch,
+    canDispatchDetached: () =>
+      drain == null ? !stopped && ownsLease() : drain.confirmed || ownsLease(),
+  };
 }
 
 /** Reserve space for resumed segments without changing the public generation id. */

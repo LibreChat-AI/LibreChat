@@ -47,6 +47,7 @@ describe('prepareOpenAIRunPrompt', () => {
         req: {} as never,
         userId: 'user-1',
         memoryAvailable: false,
+        getUserMemories: jest.fn(),
         getFormattedMemories: jest.fn(),
         mcpManager: {} as never,
       },
@@ -106,6 +107,7 @@ describe('prepareOpenAIRunPrompt', () => {
         req: {} as never,
         userId: 'user-1',
         memoryAvailable: false,
+        getUserMemories: jest.fn(),
         getFormattedMemories: jest.fn(),
         mcpManager: {} as never,
       },
@@ -258,6 +260,9 @@ describe('prepareResponseRunPrompt', () => {
     expect(formatResponseMessages).toHaveBeenCalledWith(
       [{ role: 'user', content: 'Hello' }],
       new Set(),
+      false,
+      false,
+      { bodies: undefined, fresh: new Set() },
     );
     expect(seenAgentInstructions).toEqual(['You are a librarian.']);
     expect(primaryConfig.instructions).toBe('You are a librarian.\n\nAnswer in German.');

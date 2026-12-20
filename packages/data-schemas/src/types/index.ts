@@ -34,8 +34,12 @@ export * from './favorite';
 export * from './prompts';
 /* Skills */
 export * from './skill';
+export * from './marketplace';
 export * from './skillSync';
 export * from './skillDeletion';
+export * from './skillRevision';
+/* Artifacts */
+export * from './exhibit';
 export * from './triggerDelivery';
 export * from './queuedTurn';
 export * from './schedule';

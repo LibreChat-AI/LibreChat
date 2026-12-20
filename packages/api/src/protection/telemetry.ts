@@ -1,10 +1,11 @@
 import { parse } from 'node:url';
 import { context, trace } from '@opentelemetry/api';
-import { decideDestinationWrite } from 'librechat-data-provider';
 import { suppressTracing, unsuppressTracing } from '@opentelemetry/core';
+import { decideDestinationWrite, destinationPolicyVersion } from 'librechat-data-provider';
 import { getProtectedTelemetryScope, withProtectedTelemetryScope } from '@librechat/data-schemas';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { RequestHandler } from 'express';
+import { runWithRequestSpan } from '~/telemetry/middleware';
 
 function hasChatProtection(app?: AppConfig): boolean {
   return (
@@ -33,7 +34,47 @@ export function allowsProtectedTrace(tenantId?: string, writeId?: string): boole
   }).ok;
 }
 
-const replayPath = /^\/api\/agents\/chat\/(?:fixed\/stream|stream|status)(?:\/|$)/i;
+/** Where a protected chat's masked trace is about to be written. */
+export interface TraceWrite {
+  readonly scope: 'tenant' | 'central';
+  /** The tenant's Langfuse destination, or the deployment's central one. */
+  readonly scopeId: string;
+  readonly tenantId?: string;
+  readonly traceId: string;
+  /** Whether the exporter's mask is installed for this exact trace. */
+  readonly masked: boolean;
+}
+
+/**
+ * Whether a protected chat's content may reach a trace destination. A trace
+ * mixes what the user sent, what the model answered and what tools returned,
+ * so every one of them must be admitted as masked text. The host's own
+ * OpenTelemetry spans are not this: `allowsProtectedTrace` still decides those.
+ */
+export function allowsProtectedTraceContent(write: TraceWrite): boolean {
+  const binding = {
+    tenantId: write.tenantId ? `tenant:${write.tenantId}` : 'standalone',
+    scopeId: write.scopeId,
+    writeId: write.traceId,
+  };
+  return (['user_message', 'assistant_reply', 'tool_result'] as const).every((source) => {
+    const target = {
+      destination: 'trace_export',
+      scope: write.scope,
+      binding,
+      source,
+      payload: 'masked_text',
+    } as const;
+    return decideDestinationWrite(target, {
+      ...target,
+      version: destinationPolicyVersion,
+      proof: write.masked ? 'redacted' : 'unavailable',
+    }).ok;
+  });
+}
+
+const replayPath =
+  /^\/api\/(?:agents\/chat\/(?:fixed\/stream|stream|status)(?:\/|$)|schedules\/runs\/[^/]+\/stream\/?$)/i;
 const submissionPath =
   /^\/api\/agents\/(?:chat(?:\/|$)|responses\/[^/]+\/(?:review|cancel)(?:\/|$))/i;
 
@@ -47,6 +88,24 @@ function requestPath(url?: string): string {
     return '';
   }
 }
+
+/** Express accepts decoded search keys; classify before authentication or query inspection. */
+export function isSearchTelemetryCandidate(method?: string, url?: string): boolean {
+  if ((method !== 'GET' && method !== 'HEAD') || url == null) return false;
+  // The mount consumes one slash; the root route accepts one optional trailing slash.
+  if (!/^\/api\/(?:messages|convos)\/{0,2}$/i.test(requestPath(url))) return false;
+  const query = url.indexOf('?');
+  if (query < 0) return false;
+  for (const key of new URLSearchParams(url.slice(query + 1)).keys()) {
+    if (key === 'search' || key.startsWith('search[')) return true;
+  }
+  return false;
+}
+
+export const protectSearchTelemetry: RequestHandler = (req, _res, next) => {
+  if (!isSearchTelemetryCandidate(req.method, req.originalUrl)) return next();
+  return runWithReplayProtection(next);
+};
 
 /** Replay can outlive the policy snapshot that admitted generation. */
 export function isChatReplayRequest(method?: string, url?: string): boolean {
@@ -115,10 +174,11 @@ export function protectChatTelemetry(
           if (existing != null || hasChatProtection(req.config)) {
             return proceed();
           }
-          const ordinary = isChatTelemetryCandidate(req.method, req.originalUrl)
-            ? unsuppressTracing(active)
-            : active;
-          return withProtectedTelemetryScope(undefined, () => context.with(ordinary, proceed));
+          return withProtectedTelemetryScope(undefined, () =>
+            isChatTelemetryCandidate(req.method, req.originalUrl)
+              ? runWithRequestSpan(req, res, unsuppressTracing(active), proceed)
+              : context.with(active, proceed),
+          );
         }),
       ),
     );

@@ -2169,6 +2169,7 @@ export class InMemoryJobStore implements IJobStoreV2 {
       item.sessionExecutionId != null &&
       (!usesReceiptSafeProtocol(job) ||
         job.sessionMessageCapable !== true ||
+        job.sessionBudgetExecutionId !== item.sessionExecutionId ||
         job.providerExecutionId !== item.sessionExecutionId)
     ) {
       return STEER_ENQUEUE_NOT_RUNNING;

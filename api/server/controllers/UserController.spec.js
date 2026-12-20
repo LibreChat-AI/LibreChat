@@ -62,6 +62,7 @@ jest.mock('~/models', () => {
     deleteMCPServersWithAcl: jest.fn().mockResolvedValue(0),
     updateUserPlugins: jest.fn(),
     deleteLegacyAssistants: jest.fn().mockResolvedValue(undefined),
+    deleteHandoffs: jest.fn().mockResolvedValue(undefined),
     deleteUserById: jest.fn().mockResolvedValue({ deletedCount: 1 }),
     deleteAllUserPluginAuths: jest.fn().mockResolvedValue(undefined),
     beginAgentTriggerUserDeletion: jest.fn().mockResolvedValue('acquired'),
@@ -69,6 +70,8 @@ jest.mock('~/models', () => {
     cancelAgentTriggerUserDeletion: jest.fn().mockResolvedValue(true),
     deleteUserPrompts: jest.fn().mockResolvedValue(undefined),
     deleteUserSkills: jest.fn().mockResolvedValue(undefined),
+    scrubSkillRevisionUser: jest.fn().mockResolvedValue(0),
+    deleteUserArtifacts: jest.fn().mockResolvedValue(undefined),
     deleteUserCodeEnvironments: jest.fn().mockResolvedValue(undefined),
     deleteMessages: jest.fn().mockResolvedValue(undefined),
     deleteBalancesForUser: jest.fn().mockResolvedValue(undefined),
@@ -433,6 +436,33 @@ describe('getUserController', () => {
 
   beforeEach(() => {
     jest.clearAllMocks();
+  });
+
+  it('removes stored Azure avatar credentials only at the configured endpoint', async () => {
+    const previous = process.env.AZURE_STORAGE_ACCOUNT_NAME;
+    process.env.AZURE_STORAGE_ACCOUNT_NAME = 'example';
+    try {
+      const avatar = 'https://example.blob.core.windows.net/files/avatar.png?sv=secret&manual=true';
+      const user = { id: 'user-id', avatar };
+      await getUserController({ config: {}, user }, mockRes);
+      expect(mockRes.send).toHaveBeenCalledWith({
+        id: 'user-id',
+        avatar: 'https://example.blob.core.windows.net/files/avatar.png?manual=true',
+      });
+      expect(user.avatar).toBe(avatar);
+      mockRes.send.mockClear();
+      await getUserController(
+        { config: {}, user: { ...user, avatar: 'https://other.example/avatar.png?sv=keep' } },
+        mockRes,
+      );
+      expect(mockRes.send).toHaveBeenCalledWith({
+        id: 'user-id',
+        avatar: 'https://other.example/avatar.png?sv=keep',
+      });
+    } finally {
+      if (previous === undefined) delete process.env.AZURE_STORAGE_ACCOUNT_NAME;
+      else process.env.AZURE_STORAGE_ACCOUNT_NAME = previous;
+    }
   });
 
   it('should only expose public user response fields from the request user', async () => {

@@ -1,5 +1,5 @@
 import mongoose from 'mongoose';
-import { MongoMemoryServer, MongoMemoryReplSet } from 'mongodb-memory-server';
+import { MongoMemoryReplSet } from 'mongodb-memory-server';
 import type { SlackWorkspaceStorage } from './slackWorkspace';
 import {
   createSlackWorkspaceModel,
@@ -7,7 +7,6 @@ import {
   createSlackInstallGenerationModel,
 } from '~/models/slackWorkspace';
 import { tenantStorage, runAsSystem } from '~/config/tenantContext';
-import { TransactionUnavailableError } from '~/utils/transactions';
 import { eraseChannelPersistenceForUser } from './channelErasure';
 import { createSlackWorkspaceStorage } from './slackWorkspace';
 import { closeResponseScopes } from './responseScope';
@@ -663,30 +662,4 @@ describe('organization-owned Slack workspaces', () => {
     const raw = await runAsSystem(async () => createSlackWorkspaceModel(db).findOne({}).lean());
     expect(raw).not.toHaveProperty('encryptedBotToken');
   });
-});
-
-describe('standalone database', () => {
-  it('rejects install persistence before private flow or credential writes', async () => {
-    const db = new mongoose.Mongoose();
-    const mongo = await MongoMemoryServer.create();
-    try {
-      await db.connect(mongo.getUri());
-      const store = createSlackWorkspaceStorage(db);
-      expect(await store.list()).toEqual({ workspaces: [] });
-      await expect(
-        store.startInstall({
-          stateHash: 'private-state',
-          userId: '000000000000000000000001',
-          appId: 'A123',
-          clientId: '123.456',
-          expiresAt: new Date(Date.now() + 60_000),
-        }),
-      ).rejects.toBeInstanceOf(TransactionUnavailableError);
-      expect(await createSlackInstallModel(db).countDocuments()).toBe(0);
-      expect(await createSlackWorkspaceModel(db).countDocuments()).toBe(0);
-    } finally {
-      await db.disconnect();
-      await mongo.stop();
-    }
-  }, 60000);
 });

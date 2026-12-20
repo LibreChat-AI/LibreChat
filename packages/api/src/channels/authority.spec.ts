@@ -31,6 +31,7 @@ import type {
   ChannelRunSnapshot,
   ChannelRunSummary,
   ChannelDeliveryPlan,
+  ChannelRunLive,
 } from 'librechat-data-provider';
 import type { IUser, ChannelRunRecord } from '@librechat/data-schemas';
 import type { ChannelResponseCredentialDependencies } from './credentials';
@@ -57,8 +58,10 @@ let retired: ChannelRunRecord[];
 let retirement: 'stopped' | 'pending';
 let artifactRead: () => Promise<void>;
 let nextSnapshot: ChannelRunSnapshot;
+let nextLive: ChannelRunLive | undefined;
 let summarize: jest.Mock<Promise<ChannelRunSummary>, [ChannelRunRecord, ChannelRunSnapshot]>;
 let responseCredential: jest.Mock<Promise<string>, [ChannelRunRecord]>;
+let retireCredential: jest.Mock<Promise<void>, [ChannelRunRecord]>;
 let app: express.Express;
 let fakeNow: number | undefined;
 let interactive: Pick<BackgroundResponsesHost, 'readInteractiveReview' | 'submitInteractiveReview'>;
@@ -133,6 +136,7 @@ beforeEach(async () => {
   retirement = 'stopped';
   artifactRead = async () => {};
   nextSnapshot = { status: 'running', text: '', elapsedMs: 1 };
+  nextLive = undefined;
   summarize = jest.fn<Promise<ChannelRunSummary>, [ChannelRunRecord, ChannelRunSnapshot]>(
     async () => ({
       version: 1,
@@ -166,6 +170,7 @@ beforeEach(async () => {
     logError: jest.fn(),
   });
   responseCredential = jest.fn<Promise<string>, [ChannelRunRecord]>(async () => 'sk-test');
+  retireCredential = jest.fn<Promise<void>, [ChannelRunRecord]>(async () => {});
   interactive = {
     readInteractiveReview: jest.fn(async (_owner, responseId) => ({
       responseId,
@@ -192,6 +197,7 @@ beforeEach(async () => {
     now: () => fakeNow ?? Date.now(),
     interactive,
     responseCredential,
+    retireCredential,
     storage,
     artifacts: createChannelArtifactService({
       readArtifacts: db.readResponseArtifacts,
@@ -244,7 +250,7 @@ beforeEach(async () => {
         run.execution = bound.execution;
         nextSnapshot.responseId = responseId;
       }
-      return { snapshot: { ...nextSnapshot } };
+      return { snapshot: { ...nextSnapshot }, live: nextLive };
     },
     retireForAuthorityLoss: async (run) => {
       retired.push(run);
@@ -270,6 +276,8 @@ beforeEach(async () => {
   app.post('/service/:channelId/runs/:runId/progress/plan', runs.planProgress);
   app.post('/service/:channelId/runs/:runId/progress/begin', runs.beginProgress);
   app.post('/service/:channelId/runs/:runId/progress/settle', runs.settleProgress);
+  app.post('/service/:channelId/runs/:runId/preview/begin', runs.beginPreview);
+  app.post('/service/:channelId/runs/:runId/preview/settle', runs.settlePreview);
   app.post('/service/:channelId/runs/:runId/delivery/reconcile', runs.reconcileDelivery);
   app.post('/service/:channelId/runs/:runId/progress/reconcile', runs.reconcileProgress);
 
@@ -452,32 +460,61 @@ it(
 );
 
 it(
+  'ends a run that is stopped after its start was refused, and lets nothing start later',
+  scoped(async () => {
+    await link('U1', users[0]);
+    const credentials = responseCredentials();
+    responseCredential.mockImplementation(credentials.provision);
+    retireCredential.mockImplementation(credentials.retire);
+    const admitted = await post('runs').send(event()).expect(201);
+    const { runId } = admitted.body;
+    const claimed = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+    const route = `runs/${runId}/response/prepare`;
+    await post(route).send({ fence: claimed.body.fence }).expect(200);
+    const { apiKeyId } = (await storage.read(tenantId, 'channel', runId))!.execution!;
+    const owner = { tenantId, userId: users[0].id };
+    const binding = { kind: 'channel_run' as const, id: `channel/${runId}` };
+    expect(await credentials.authorizeSource(binding, apiKeyId!, owner, 'agent')).toBe(true);
+
+    await post(`runs/${runId}/cancel`)
+      .send({ actor: event().actor, revision: 'revision-1' })
+      .expect(202);
+    const prepared = await post(route).send({ fence: claimed.body.fence }).expect(200);
+
+    expect(prepared.body.settled).toMatchObject({
+      state: 'delivering',
+      cancellationRequested: true,
+      snapshot: { status: 'cancelled' },
+    });
+    expect(await db.listAgentApiKeys(users[0].id)).toHaveLength(0);
+    expect(await credentials.authorizeSource(binding, apiKeyId!, owner, 'agent')).toBe(false);
+  }),
+);
+
+it(
   'holds cancelled unbound credentials and recovers a late canonical response without execution',
   scoped(async () => {
     await link('U1', users[0]);
     const admitted = await post('runs').send(event()).expect(201);
     const claimed = await post('runs/claim').send({ owner: 'worker' }).expect(200);
     const route = `runs/${admitted.body.runId}/response`;
-    await storage.prepareExecution(tenantId, claimed.body.fence, Date.now());
-    await storage.attachResponseCredential(
-      tenantId,
-      claimed.body.fence,
-      { apiKeyId: 'issued-key', encryptedApiKey: 'ciphertext' },
-      Date.now(),
-    );
+    const unbound = await storage.prepareExecution(tenantId, claimed.body.fence, Date.now());
+    await responseCredentials().provision(unbound);
+    const { execution } = (await storage.read(tenantId, 'channel', admitted.body.runId))!;
     await post(`runs/${admitted.body.runId}/cancel`)
       .send({ actor: event().actor, revision: 'revision-1' })
       .expect(202);
     await post(`${route}/prepare`)
       .send({ fence: claimed.body.fence })
-      .expect(409, { error: 'response_cancellation_pending' });
+      .expect(409, { error: 'invalid_transition' });
+    expect(retireCredential).toHaveBeenCalledTimes(1);
     expect(responseCredential).not.toHaveBeenCalled();
     const reserved = await createResponseStorage(mongoose).reserve({
       tenantId,
       userId: users[0].id,
       responseId: `resp_${admitted.body.runId}`,
       requestKey: `channel:${admitted.body.runId}`,
-      sourceKeyId: 'issued-key',
+      sourceKeyId: execution!.apiKeyId,
       fingerprint: 'late-request',
       agentId: 'agent',
       requestJSON: JSON.stringify({
@@ -694,6 +731,58 @@ it(
     const replay = await post(route).send(body).expect(200);
     expect(replay.body.snapshot.summary).toEqual(first.body.snapshot.summary);
     expect(summarize).toHaveBeenCalledTimes(3);
+  }),
+);
+
+it(
+  "records a streamed preview through the run routes, only in the run's own channel",
+  scoped(async () => {
+    await link('U1', users[0]);
+    const admitted = await post('runs').send(event()).expect(201);
+    const claimed = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+    const route = `runs/${admitted.body.runId}`;
+    const fence = claimed.body.fence;
+    await post(`${route}/preview/begin`).send({ fence, extra: 1 }).expect(400);
+    await post(`${route}/advance`).send({ fence }).expect(200);
+    const begun = await post(`${route}/preview/begin`).send({ fence }).expect(200);
+    expect(begun.body.preview).toEqual({
+      rendererVersion: 'slack-preview-v1',
+      outcome: 'inflight',
+      attempts: 1,
+    });
+    const receipt = { outcome: 'confirmed', attempts: 1, externalMessageKey: 'C9:1.2' };
+    await post(`${route}/preview/settle`)
+      .send({ fence, receipt })
+      .expect(400, { error: 'delivery_destination_mismatch' });
+    const settled = await post(`${route}/preview/settle`)
+      .send({ fence, receipt: { ...receipt, externalMessageKey: 'C1:1.2' } })
+      .expect(200);
+    expect(settled.body.preview).toMatchObject({
+      outcome: 'confirmed',
+      externalMessageKey: 'C1:1.2',
+    });
+    const stored = await storage.read(tenantId, 'channel', admitted.body.runId);
+    expect(stored?.preview).toMatchObject({ outcome: 'confirmed', externalMessageKey: 'C1:1.2' });
+  }),
+);
+
+it(
+  'returns the answer so far while a run executes without storing it on the run',
+  scoped(async () => {
+    await link('U1', users[0]);
+    const admitted = await post('runs').send(event()).expect(201);
+    const claimed = await post('runs/claim').send({ owner: 'worker' }).expect(200);
+    const route = `runs/${admitted.body.runId}/advance`;
+    nextLive = { text: 'Partial answer', length: 14 };
+    const running = await post(route).send({ fence: claimed.body.fence }).expect(200);
+    expect(running.body.live).toEqual({ text: 'Partial answer', length: 14 });
+    expect(running.body.snapshot).toMatchObject({ status: 'running', text: '' });
+    const persisted = await storage.read(tenantId, 'channel', admitted.body.runId);
+    expect(JSON.stringify(persisted)).not.toContain('Partial answer');
+    nextSnapshot = { status: 'completed', text: 'Answer', elapsedMs: 12 };
+    const done = await post(route).send({ fence: claimed.body.fence }).expect(200);
+    expect(done.body.snapshot).toMatchObject({ status: 'completed', text: 'Answer' });
+    expect(done.body).not.toHaveProperty('live');
   }),
 );
 

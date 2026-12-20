@@ -32,7 +32,7 @@ test.describe('message menu side panels', () => {
     const { more } = await openMenu(page, uniqueLabel('menu-keyboard'));
     await more.focus();
     await more.press('Enter');
-    await expect(page.getByRole('menu', { name: 'More options' })).toBeVisible();
+    await expect(page.getByRole('menu', { name: 'More options' })).toBeFocused();
     await page.keyboard.press('ArrowDown');
     const fork = page.getByRole('menuitem', { name: 'Fork', exact: true });
     await expect(fork).toBeFocused();

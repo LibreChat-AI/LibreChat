@@ -8,6 +8,7 @@ import {
 } from 'librechat-data-provider';
 import type { RequestInit } from 'undici';
 import type { OpenAIParameters } from '~/types';
+import { getOpenAITransportTarget } from './transportIdentity';
 import { getOpenAIConfig } from './config';
 import { knownOpenAIParams } from './llm';
 
@@ -32,6 +33,30 @@ describe('getOpenAIConfig', () => {
     });
 
     expect(result.configOptions?.fetchOptions?.dispatcher).toBeDefined();
+  });
+
+  it('selects a guarded tunnel for a user-selected Azure origin with a configured proxy', () => {
+    const previousEnv = process.env;
+    process.env = { ...previousEnv, PROXY: 'http://127.0.0.1:3128', no_proxy: '', NO_PROXY: '' };
+    try {
+      const result = getOpenAIConfig(
+        mockApiKey,
+        {
+          reverseProxyUrl: 'https://user-instance.openai.azure.com',
+          baseURLIsUserProvided: true,
+        },
+        EModelEndpoint.azureOpenAI,
+      );
+      const fetchOptions = result.configOptions?.fetchOptions as RequestInit;
+      expect(fetchOptions.redirect).toBe('error');
+      expect(result.configOptions?.fetch).toEqual(expect.any(Function));
+      const options = result.configOptions ?? {};
+      expect(getOpenAITransportTarget(options, 'fetch', options.fetch)).toMatchObject({
+        proxy: 'http://127.0.0.1:3128',
+      });
+    } finally {
+      process.env = previousEnv;
+    }
   });
 
   it('should apply model options', () => {
@@ -2111,6 +2136,15 @@ describe('getOpenAIConfig', () => {
         });
 
         expect(result.tools).toEqual([]);
+      });
+
+      it('keeps a structured-looking Anthropic default key literal', () => {
+        const key = JSON.stringify({ GOOGLE_SERVICE_KEY: { project_id: 'project' } });
+        const result = getOpenAIConfig(key, {
+          modelOptions: { model: 'claude-sonnet-4-5' },
+          customParams: { defaultParamsEndpoint: EModelEndpoint.anthropic },
+        });
+        expect(result.llmConfig.apiKey).toBe(key);
       });
 
       it('should apply defaultParams for Anthropic via customParams', () => {

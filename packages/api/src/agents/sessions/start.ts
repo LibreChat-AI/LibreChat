@@ -2,7 +2,6 @@ import { z } from 'zod';
 import { v5 } from 'uuid';
 import { createHash, randomUUID } from 'node:crypto';
 import { tool } from '@librechat/agents/langchain/tools';
-import { AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_START_V1 } from '@librechat/data-schemas';
 import {
   getTenantId,
   getUserId,
@@ -10,17 +9,23 @@ import {
   tenantStorage,
   SYSTEM_TENANT_ID,
 } from '@librechat/data-schemas';
+import {
+  AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_RUN_BUDGET_V1,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_START_V1,
+} from '@librechat/data-schemas';
 import type { HookCallback, GenericTool } from '@librechat/agents';
 import type { AgentTriggerEnvelope } from '../triggers/envelope';
 import type { SessionSend } from './contract';
 import { SESSION_START_EVENT, SESSION_START_SOURCE, sessionStartTitle } from './origin';
 import { createAgentTriggerEnvelope } from '../triggers/envelope';
+import { isTriggered, readScheduled } from '~/agents/chat/origin';
 import { AgentTriggerExecutionError } from '../triggers/host';
 import { isToolDeniedByApprovalPolicy } from '../hitl/policy';
 import { isTemporaryTurn } from '~/conversations/retention';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { toToolParameters } from '~/tools/schema';
 import { sessionWritePolicyAllows } from './send';
+import { acceptsSessionCeiling } from './budget';
 import { START_SESSION } from './contract';
 
 const schema = z.object({
@@ -48,10 +53,13 @@ type Access = Pick<SendDeps, 'getConfig' | 'moderationEnabled'> & {
 };
 type Deps = Access &
   Pick<SendDeps, 'jobs'> & {
+    read: import('@librechat/data-schemas').AllMethods['getSessionStartState'];
     enqueue: (
       envelope: AgentTriggerEnvelope,
       options: {
-        requiredWorkerCapability: typeof AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_START_V1;
+        requiredWorkerCapability:
+          | typeof AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_START_V1
+          | typeof AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_RUN_BUDGET_V1;
       },
     ) => Promise<{ status?: string }>;
   };
@@ -73,7 +81,11 @@ export function getSessionStartCatalogTools(
   ];
 }
 
-async function agentName(deps: Access, owner: Owner, agent: string): Promise<string | undefined> {
+async function target(
+  deps: Access,
+  owner: Owner,
+  agent: string,
+): Promise<{ name: string; ceiling?: number } | undefined> {
   const { db } = deps;
   const current = await db.getUserById(owner.id, 'role tenantId idOnTheSource');
   if (!current?.role || current.tenantId !== owner.tenantId || deps.moderationEnabled) return;
@@ -100,10 +112,11 @@ async function agentName(deps: Access, owner: Owner, agent: string): Promise<str
       .canReadAgentSessions(scope))
   )
     return;
-  return db.getAgentName(agent, owner.tenantId, scope);
+  const name = await db.getAgentName(agent, owner.tenantId, scope);
+  if (name) return { name, ceiling: config.endpoints?.agents?.sessionRunBudget };
 }
 
-/** Recheck the owner and named agent in the existing worker immediately before loopback admission. */
+/** Recheck the owner, named agent and pinned ceiling before loopback admission. */
 export function createSessionStartAuthorization(
   deps: Access,
 ): (envelope: AgentTriggerEnvelope) => Promise<void> {
@@ -116,7 +129,11 @@ export function createSessionStartAuthorization(
     const { userId: id, tenantId } = envelope.principal;
     const metadata = envelope.mode === 'fire' && envelope.run?.metadata;
     const parsed = z
-      .object({ title: sessionStartTitle, agent_name: z.string().min(1) })
+      .object({
+        title: sessionStartTitle,
+        agent_name: z.string().min(1),
+        sessionCeiling: z.number().int().positive().max(Number.MAX_SAFE_INTEGER).optional(),
+      })
       .safeParse(metadata);
     if (
       tenantId &&
@@ -125,10 +142,15 @@ export function createSessionStartAuthorization(
       parsed.success &&
       z.uuid().safeParse(envelope.run?.conversationId).success
     ) {
-      const name = await tenantStorage.run({ userId: id, tenantId }, () =>
-        agentName(deps, { id, tenantId }, envelope.target.agentId),
+      const current = await tenantStorage.run({ userId: id, tenantId }, () =>
+        target(deps, { id, tenantId }, envelope.target.agentId),
       );
-      if (name === parsed.data.agent_name) return;
+      const pinned = parsed.data.sessionCeiling;
+      if (
+        current?.name === parsed.data.agent_name &&
+        acceptsSessionCeiling(pinned, current.ceiling)
+      )
+        return;
     }
     throw new AgentTriggerExecutionError('The approved agent is no longer available.', {
       mode: envelope.mode,
@@ -139,11 +161,11 @@ export function createSessionStartAuthorization(
   };
 }
 
-export function createSessionStart(
+export async function createSessionStart(
   req: Parameters<typeof import('./send').createSessionSend>[0],
   source: Parameters<typeof import('./send').createSessionSend>[1],
   deps: Deps,
-): SessionSend | undefined {
+): Promise<SessionSend | undefined> {
   const { user, config } = req;
   const { conversationId, agentId, createdAt } = source;
   const tenantId = user?.tenantId;
@@ -157,13 +179,30 @@ export function createSessionStart(
     tenantId === SYSTEM_TENANT_ID ||
     createdAt == null ||
     !['jwt', 'openidJwt'].includes(req.authStrategy ?? '') ||
-    req._isAgentTrigger ||
-    req._isScheduledFire ||
+    isTriggered(req) ||
+    readScheduled(req) ||
     isTemporaryTurn(req) ||
     !sessionWritePolicyAllows(config, START_SESSION) ||
     deps.moderationEnabled
   )
     return;
+  if (req.resolvedConversation !== null && req.resolvedConversation?.sessionStarted === undefined) {
+    try {
+      const conversation = await deps.read(user.id, conversationId);
+      if (
+        conversation?.sessionStarted ||
+        isTemporaryTurn({ ...req, resolvedConversation: conversation })
+      ) {
+        return;
+      }
+    } catch (error) {
+      logger.warn(
+        '[session start] Could not resolve the source conversation',
+        getSafeErrorMetadata(error),
+      );
+      return;
+    }
+  }
   const owner = { id: user.id, tenantId };
   const current = async (): Promise<boolean> => {
     if (getTenantId() !== tenantId || getUserId() !== owner.id) return false;
@@ -220,9 +259,9 @@ export function createSessionStart(
             input.data.text.includes('\0')
           )
             return deny('invalid title, agent, or first message');
-          const name = await agentName(deps, owner, input.data.agent_id);
-          if (!name) return deny('the chosen agent is unavailable');
-          const reason = `Start ${JSON.stringify(input.data.title)} with ${JSON.stringify(name)} (${input.data.agent_id}): ${JSON.stringify(input.data.text)}`;
+          const recipient = await target(deps, owner, input.data.agent_id);
+          if (!recipient) return deny('the chosen agent is unavailable');
+          const reason = `Start ${JSON.stringify(input.data.title)} with ${JSON.stringify(recipient.name)} (${input.data.agent_id}): ${JSON.stringify(input.data.text)}`;
           if (
             reason.length > 1024 ||
             /[\u007f-\u009f\u061c\u200e\u200f\u202a-\u202e\u2066-\u206f]/u.test(reason)
@@ -232,7 +271,7 @@ export function createSessionStart(
             decision: 'ask',
             allowedDecisions: ['approve', 'reject'],
             reason,
-            updatedInput: { ...input.data, agent_name: name },
+            updatedInput: { ...input.data, agent_name: recipient.name },
           };
         } catch (error) {
           logger.warn('[session start] Review unavailable', getSafeErrorMetadata(error));
@@ -255,13 +294,15 @@ export function createSessionStart(
             return refusal('approved input changed');
           try {
             if (runtime.signal?.aborted || !(await current())) return refusal('source run changed');
-            if ((await agentName(deps, owner, input.agent_id)) !== saved.data.agent_name)
+            const recipient = await target(deps, owner, input.agent_id);
+            if (recipient?.name !== saved.data.agent_name)
               return refusal('agent or access changed since approval');
             if (runtime.signal?.aborted || !(await current())) return refusal('source run changed');
             const key = createHash('sha256')
               .update(JSON.stringify([owner, conversationId, createdAt, call]))
               .digest('hex');
             const id = v5(key, namespace);
+            const ceiling = recipient.ceiling;
             const receipt = await deps.enqueue(
               createAgentTriggerEnvelope({
                 mode: 'fire',
@@ -279,10 +320,19 @@ export function createSessionStart(
                 input: input.text,
                 run: {
                   conversationId: id,
-                  metadata: { title: input.title, agent_name: saved.data.agent_name },
+                  metadata: {
+                    title: input.title,
+                    agent_name: saved.data.agent_name,
+                    ...(ceiling != null && { sessionCeiling: ceiling }),
+                  },
                 },
               }),
-              { requiredWorkerCapability: AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_START_V1 },
+              {
+                requiredWorkerCapability:
+                  ceiling == null
+                    ? AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_START_V1
+                    : AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_RUN_BUDGET_V1,
+              },
             );
             if (receipt.status === 'dead' || receipt.status === 'cancelled')
               return refusal('the approved delivery has already ended');

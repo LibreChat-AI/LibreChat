@@ -29,15 +29,14 @@ import ClockFormatSelector from '../SettingsTabs/General/ClockFormatSelector';
 import ImportConversations from '../SettingsTabs/Data/ImportConversations';
 import AnalyticsConsentToggle from '../SettingsTabs/Data/AnalyticsConsent';
 import WeekStartSelector from '../SettingsTabs/General/WeekStartSelector';
-import SettingsConnections from '~/components/Events/SettingsConnections';
 import SavedMemories from '~/components/SidePanel/Memories/SavedMemories';
 import { ArchiveAllChats } from '../SettingsTabs/Data/ArchiveAllChats';
 import { toggleControl, ThemeSetting, LangSetting } from './controls';
 import BackupCodesItem from '../SettingsTabs/Account/BackupCodesItem';
 import UiScaleSelector from '../SettingsTabs/General/UiScaleSelector';
 import { sessionRailAutoOpen } from '~/components/Chat/Session/state';
+import Integrations from '../SettingsTabs/Integrations/Integrations';
 import FontSizeSelector from '../SettingsTabs/Chat/FontSizeSelector';
-import DiscordSettings from '~/components/Channels/discord/Settings';
 import ChatTitleInTab from '../SettingsTabs/General/ChatTitleInTab';
 import SidebarContent from '../SettingsTabs/General/SidebarContent';
 import DuringRunAction from '../SettingsTabs/Chat/DuringRunAction';
@@ -57,7 +56,6 @@ import { TokenCredits, AutoRefill } from './BillingControls';
 import AdminPanel from '../SettingsTabs/General/AdminPanel';
 import SharedLinks from '../SettingsTabs/Data/SharedLinks';
 import ImageResize from '../SettingsTabs/Chat/ImageResize';
-import Workspaces from '~/components/Channels/Workspaces';
 import Passkeys from '../SettingsTabs/Account/Passkeys';
 import { showThinkingAtom } from '~/store/showThinking';
 import ProviderKeys from '../SettingsTabs/ProviderKeys';
@@ -65,7 +63,6 @@ import { STTEndpoints, TTSEndpoints } from '~/common';
 import { showLiaAtom } from '~/components/Lia/store';
 import { autoScrollAtom } from '~/store/autoScroll';
 import Avatar from '../SettingsTabs/Account/Avatar';
-import ConnectedAccounts from './ConnectedAccounts';
 import CodeEnvironments from './CodeEnvironments';
 import About from '../SettingsTabs/About/About';
 import ApiKeys from '../SettingsTabs/ApiKeys';
@@ -73,7 +70,7 @@ import MemoryToggle from './MemoryToggle';
 import DisplayName from './DisplayName';
 import store from '~/store';
 
-const { GENERAL, CHAT, SPEECH, DATA, MEMORIES, ACCOUNT, ABOUT } = SettingsTabValues;
+const { GENERAL, CHAT, SPEECH, INTEGRATIONS, DATA, MEMORIES, ACCOUNT, ABOUT } = SettingsTabValues;
 
 export const registry: SettingEntry[] = [
   // General · Appearance
@@ -792,6 +789,28 @@ export const registry: SettingEntry[] = [
   },
   // Langfuse
   {
+    id: 'integrations',
+    tab: INTEGRATIONS,
+    section: 'integrations',
+    labelKey: 'com_ui_integrations',
+    keywords: [
+      'github',
+      'gitlab',
+      'bitbucket',
+      'linear',
+      'slack',
+      'discord',
+      'webhook',
+      'pull request',
+      'automations',
+      'events',
+      'connections',
+      'connect',
+      'disconnect',
+    ],
+    Component: Integrations,
+  },
+  {
     id: 'langfuseConnection',
     tab: SettingsTabValues.LANGFUSE,
     section: 'langfuse',
@@ -869,47 +888,12 @@ export const registry: SettingEntry[] = [
   },
   // Account · Connected accounts
   {
-    id: 'discordApplications',
-    tab: ACCOUNT,
-    section: 'connections',
-    labelKey: 'com_ui_discord_applications',
-    keywords: ['discord', 'application', 'bot', 'guild', 'commands', 'server'],
-    show: (ctx) => ctx.discordManagement === true,
-    Component: DiscordSettings,
-  },
-  {
-    id: 'slackWorkspaces',
-    tab: ACCOUNT,
-    section: 'connections',
-    labelKey: 'com_ui_slack_workspaces_title',
-    keywords: ['slack', 'workspace', 'organization', 'connect', 'disconnect'],
-    Component: Workspaces,
-  },
-  {
     id: 'channelLinks',
     tab: ACCOUNT,
     section: 'connections',
     labelKey: 'com_ui_channel_link_personal',
     keywords: ['slack', 'discord', 'channel', 'identity', 'link', 'revoke'],
     Component: LinksSettings,
-  },
-  {
-    id: 'eventConnections',
-    tab: ACCOUNT,
-    section: 'connections',
-    labelKey: 'com_ui_events_connections_title',
-    keywords: ['automations', 'events', 'github', 'linear', 'webhook', 'connect', 'disconnect'],
-    show: (ctx) => ctx.hasEventConnections,
-    Component: SettingsConnections,
-  },
-  {
-    id: 'pullRequestAccount',
-    tab: ACCOUNT,
-    section: 'connections',
-    labelKey: 'com_ui_settings_label_pull_request_account',
-    keywords: ['github', 'gitlab', 'bitbucket', 'pull request', 'oauth', 'connect'],
-    show: (ctx) => ctx.hasPullRequestConnect,
-    Component: ConnectedAccounts,
   },
   // Account · Billing
   {

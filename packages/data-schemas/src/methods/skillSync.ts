@@ -137,7 +137,7 @@ export function createSkillSyncMethods(mongoose: typeof import('mongoose')): Ski
     const credential = await Credential.findOneAndUpdate(
       { provider: input.provider, credentialKey: input.credentialKey },
       update,
-      { upsert: true, new: true, setDefaultsOnInsert: true },
+      { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true },
     )
       .select('+tokenHash')
       .lean();
@@ -247,7 +247,7 @@ export function createSkillSyncMethods(mongoose: typeof import('mongoose')): Ski
           ...(input.tenantId ? { tenantId: input.tenantId } : {}),
         },
       },
-      { upsert: true, new: true, setDefaultsOnInsert: true },
+      { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true },
     ).lean<ISkillSyncStatus>();
     return row;
   }
@@ -304,7 +304,7 @@ export function createSkillSyncMethods(mongoose: typeof import('mongoose')): Ski
             ...(params.tenantId ? { tenantId: params.tenantId } : {}),
           },
         },
-        { upsert: true, new: true, setDefaultsOnInsert: true },
+        { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true },
       ).lean();
       return (row as ISkillSyncStatus | null)?.lockOwner === params.lockOwner;
     } catch (error) {
@@ -332,7 +332,7 @@ export function createSkillSyncMethods(mongoose: typeof import('mongoose')): Ski
           lockExpiresAt: new Date(now.getTime() + params.leaseMs),
         },
       },
-      { new: true },
+      { returnDocument: 'after' },
     ).lean<ISkillSyncStatus | null>();
     return Boolean(row);
   }

@@ -43,7 +43,7 @@ test.describe('projects under /workspace', () => {
 
     await page.goto('/projects?new=1', { timeout: 15000 });
     await expect(page).toHaveURL(/\/workspace\/projects\?new=1$/);
-    await expect(page.getByRole('dialog', { name: 'Create project' })).toBeVisible();
+    await expect(page.getByRole('dialog', { name: 'New project' })).toBeVisible();
 
     /* A cold load drops the hash before any route runs (the session refresh re-navigates
        to path and query), so the hash a redirect keeps is covered by Moved.spec.tsx. */
@@ -51,7 +51,8 @@ test.describe('projects under /workspace', () => {
     await expect(page).toHaveURL(
       new RegExp(`/workspace/projects/${escapeRegExp(project.id)}\\?edit=1$`),
     );
-    await expect(page.getByRole('textbox', { name: 'Project name', exact: true })).toHaveValue(
+    await expect(page.getByRole('dialog', { name: 'Project settings' })).toBeVisible();
+    await expect(page.getByRole('textbox', { name: 'Name', exact: true })).toHaveValue(
       project.name,
     );
   });

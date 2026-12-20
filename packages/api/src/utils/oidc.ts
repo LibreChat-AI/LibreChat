@@ -1,6 +1,6 @@
 import jwt from 'jsonwebtoken';
 import { logger } from '@librechat/data-schemas';
-import type { IUser, OIDCTokens } from '@librechat/data-schemas';
+import type { OIDCTokens, UserRecord } from '@librechat/data-schemas';
 import { OPENID_EXPIRY_BUFFER_SECONDS } from '~/oauth/expiry';
 
 export interface OpenIDTokenInfo {
@@ -172,6 +172,72 @@ export function getOpenIDBearerAudiences(clientId?: string, audience?: string): 
   return [...new Set([clientId, ...configured].filter((value): value is string => Boolean(value)))];
 }
 
+/** Access-token role claims are trusted only for an explicitly accepted resource audience. */
+export function hasOpenIDRoleAudience(
+  claims: unknown,
+  env: NodeJS.ProcessEnv = process.env,
+): boolean {
+  const configured = env.OPENID_ROLE_TOKEN_AUDIENCE || env.OPENID_AUDIENCE || env.OPENID_CLIENT_ID;
+  const audiences = parseOpenIDAudiences(configured);
+  if (!audiences.length) {
+    return false;
+  }
+  const aud = claims && typeof claims === 'object' && 'aud' in claims ? claims.aud : undefined;
+  if (typeof aud === 'string') {
+    return audiences.includes(aud);
+  }
+  return (
+    Array.isArray(aud) &&
+    aud.some((value) => typeof value === 'string' && audiences.includes(value))
+  );
+}
+
+/** Decodes a role source, but never exposes claims from an access token for another audience. */
+export function getOpenIDRoleSource(
+  kind: string | undefined,
+  label: string,
+  tokens: { access_token?: string; id_token?: string },
+  userinfo: object,
+  decode: (token: string | undefined) => object | null,
+): object | null {
+  if (kind === 'userinfo') return userinfo;
+  if (kind === 'id') return decode(tokens.id_token);
+  if (kind === 'access') {
+    const claims = decode(tokens.access_token);
+    if (hasOpenIDRoleAudience(claims)) return claims;
+    logger.warn(`[openidStrategy] ${label} access token audience mismatch; skipping role claims`);
+    return null;
+  }
+  logger.error(
+    `[openidStrategy] Invalid ${label} token kind: ${kind}. Must be one of 'access', 'id', or 'userinfo'.`,
+  );
+  throw new Error(`Invalid ${label} token kind`);
+}
+
+/** Skip the required-role check only when no role is configured. */
+export function getOpenIDRequiredRoleSource(
+  role: string | undefined,
+  kind: string | undefined,
+  tokens: { access_token?: string; id_token?: string },
+  userinfo: object,
+  decode: (token: string | undefined) => object | null,
+): object | null | undefined {
+  if (!role) return undefined;
+  return getOpenIDRoleSource(kind, 'required role', tokens, userinfo, decode);
+}
+
+/** Only server-side session data may provide an ID token on bearer reuse. */
+export function selectOpenIDSessionTokens(
+  session: { accessToken?: string; idToken?: string; refreshToken?: string } | undefined,
+  cookies: { openid_access_token?: string; refreshToken?: string },
+): { accessToken?: string; idToken?: string; refreshToken?: string } {
+  return {
+    accessToken: session?.accessToken || cookies.openid_access_token,
+    idToken: session?.idToken,
+    refreshToken: session?.refreshToken || cookies.refreshToken,
+  };
+}
+
 /** The `audience` an OpenID authorization request asks for: the first `OPENID_AUDIENCE` entry. */
 export function getOpenIDAuthorizationAudience(audience?: string): string | undefined {
   return parseOpenIDAudiences(audience)[0];
@@ -269,7 +335,7 @@ export class OpenIDReauthRequiredError extends Error {
 }
 
 export function extractOpenIDTokenInfo(
-  user: Partial<IUser> | null | undefined,
+  user: (Partial<UserRecord> & { id?: string }) | null | undefined,
 ): OpenIDTokenInfo | null {
   if (!user) {
     return null;
@@ -313,10 +379,6 @@ export function extractOpenIDTokenInfo(
         );
         tokenInfo.claims = payload;
 
-        /** Cached profile claims, not an authentication assertion: stale claims stay usable for identity fields even when the ID token itself is expired */
-        if (payload.sub) tokenInfo.userId = payload.sub;
-        if (payload.email) tokenInfo.userEmail = payload.email;
-        if (payload.name) tokenInfo.userName = payload.name;
         if (typeof payload.exp === 'number') {
           tokenInfo.idTokenExpiresAt = payload.exp;
         }

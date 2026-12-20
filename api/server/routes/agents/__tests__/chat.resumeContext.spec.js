@@ -5,6 +5,10 @@ const mockFollowingMiddleware = jest.fn((_req, _res, next) => next());
 const mockResume = jest.fn(async (req, res) => res.json(req.body));
 const mockPass = (_req, _res, next) => next();
 jest.mock('@librechat/api', () => ({
+  bindViolationReporter: jest.requireActual('@librechat/api').bindViolationReporter,
+  rejectClientOrigin: jest.requireActual('@librechat/api').rejectClientOrigin,
+  createKeyRunResume: jest.requireActual('@librechat/api').createKeyRunResume,
+  rejectSessionBudgetModeration: jest.requireActual('@librechat/api').rejectSessionBudgetModeration,
   createFixedPauseAccess: jest.requireActual('@librechat/api').createFixedPauseAccess,
   createFixedApprovalResolver: jest.requireActual('@librechat/api').createFixedApprovalResolver,
   admitAssistantRequest: (...args) =>
@@ -19,6 +23,7 @@ jest.mock('@librechat/api', () => ({
   createMessageFilterPii: () => mockFollowingMiddleware,
   createOpenIDTokenRefresh: () => mockPass,
 }));
+jest.mock('~/server/services/MCP', () => ({ getAccessibleMCPServers: jest.fn() }));
 jest.mock('~/server/services/OpenIDSessionRefresh', () => ({
   createOpenIDSessionTokenProvider: jest.fn(),
 }));
@@ -37,6 +42,13 @@ jest.mock(
 jest.mock('~/server/services/Endpoints/agents', () => ({ initializeClient: jest.fn() }));
 jest.mock('~/server/services/Endpoints/agents/title', () => jest.fn());
 jest.mock('~/models', () => ({ getFiles: jest.fn(), getRoleByName: jest.fn() }));
+const mockAdmitResume = jest.fn((_req, _res, next) => next());
+jest.mock('~/server/services/Agents/balance', () => ({
+  admitResume:
+    () =>
+    (...args) =>
+      mockAdmitResume(...args),
+}));
 jest.mock('~/server/controllers/agents/request', () => jest.fn());
 jest.mock(
   '~/server/controllers/agents/resume',
@@ -113,4 +125,15 @@ it('restores the pinned chat context before following middleware and the control
     });
   expect(mockFollowingMiddleware).toHaveBeenCalledTimes(1);
   expect(mockResume).toHaveBeenCalledTimes(1);
+});
+it('does not reach the controller when the balance refuses the resume', async () => {
+  mockGetJob.mockResolvedValue({ metadata: { endpoint: 'agents' } });
+  mockAdmitResume.mockImplementationOnce((_req, res) =>
+    res.status(429).json({ code: 'token_balance' }),
+  );
+  await request(fixture())
+    .post('/resume')
+    .send({ conversationId: 'conversation', actionId: 'action' })
+    .expect(429, { code: 'token_balance' });
+  expect(mockResume).not.toHaveBeenCalled();
 });

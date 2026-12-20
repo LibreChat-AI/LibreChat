@@ -28,13 +28,10 @@ const CLASSIFIED = {
   'api/server/services/ToolService.js': 11,
   /** `codeEnvAvailable` and `fileSearchAvailable`, both paired after the
    *  startup batch from the one grant read that batch joins. */
-  'api/server/services/Endpoints/agents/initialize.js': 2,
+  'packages/api/src/agents/chat/prepare.ts': 2,
   /** `codeEnvAvailable` and `fileSearchAvailable` for the OpenAI-compatible
-   *  route, both paired with the shared grant read. */
-  'api/server/controllers/agents/openai.js': 2,
-  /** `codeEnvAvailable` and `fileSearchAvailable` for the Responses route,
-   *  both paired with the shared grant read. */
-  'api/server/controllers/agents/responses.js': 2,
+   *  and Responses routes, both paired with the shared grant read. */
+  'packages/api/src/agents/remote/setup.ts': 2,
   /** `codeEnvAvailable` for the memory-agent initializer. */
   'api/server/controllers/agents/client.js': 1,
   /** Upload processing: a consumer-map entry, the role-gated consumer checks,
@@ -43,15 +40,14 @@ const CLASSIFIED = {
   'api/server/services/Files/process.js': 4,
   /** Agent-management upload purposes. */
   'api/server/routes/agents/management.js': 2,
-  /** Two gates, each paired when the embedder wires `getRoleByName`; one in a
-   *  comment. */
-  'packages/api/src/agents/openai/service.ts': 3,
-
   /** Two gates for the project file corpus (`addProjectFilesToFileSearch` and
    *  `canUseProjectFileSearch`), each paired with the `fileSearchAvailable`
    *  grant resolved by the caller, plus two `recordCapabilityToolNames`
    *  bookkeeping reads that describe what was built. */
   'packages/api/src/agents/initialize.ts': 4,
+  /** MCP binary file-transfer gate in `resolveMCPFileTransferContext`, paired
+   *  with `PermissionTypes.RUN_CODE` via `checkToolRolePermission` / `checkRunCodePermission`. */
+  'packages/api/src/mcp/fileTransfer.ts': 1,
 
   // -- Not gates ---------------------------------------------------------------
   /** Historical-name prediction only: a marker entry and expansion controlled by

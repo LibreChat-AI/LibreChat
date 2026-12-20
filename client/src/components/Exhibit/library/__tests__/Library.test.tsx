@@ -1,0 +1,404 @@
+import { AxiosError, AxiosHeaders } from 'axios';
+import userEvent from '@testing-library/user-event';
+import { PermissionBits, dataService } from 'librechat-data-provider';
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
+import type { TArtifactEntry, TArtifactListParams } from 'librechat-data-provider';
+import type { AxiosResponse } from 'axios';
+import { WorkspaceContext } from '~/components/Workspace/presentation';
+import { PublicLinksContext } from '../../public/offer';
+import Library from '../Library';
+import Gate from '../Gate';
+
+/** Only the requests are replaced; the module's exports cannot be spied on. */
+jest.mock('librechat-data-provider', () => {
+  const actual = jest.requireActual('librechat-data-provider');
+  const replaced = {
+    listArtifacts: jest.fn(),
+    updateArtifact: jest.fn(),
+    deleteArtifact: jest.fn(),
+    archiveArtifact: jest.fn(),
+    withdrawArtifactLink: jest.fn(),
+  };
+  return { ...actual, dataService: { ...actual.dataService, ...replaced } };
+});
+jest.mock('~/components/Sharing', () => ({
+  GenericGrantAccessDialog: ({
+    resourceDbId,
+    onGrantAccess,
+  }: {
+    resourceDbId: string;
+    onGrantAccess?: () => void;
+  }) => (
+    <div role="dialog">
+      {`Share ${resourceDbId}`}
+      <button type="button" aria-label="Save sharing" onClick={onGrantAccess} />
+    </div>
+  ),
+}));
+let mockCanShare: boolean;
+jest.mock('~/hooks/Sharing/useShareScopes', () => ({
+  __esModule: true,
+  default: () => ({ canShare: mockCanShare }),
+}));
+let mockAccess: { loaded: boolean; canUse: boolean; publicLinks: boolean };
+jest.mock('../access', () => ({ __esModule: true, default: () => mockAccess }));
+jest.mock('~/components/Workspace/Shell', () => ({
+  __esModule: true,
+  default: ({ children }: { children: React.ReactNode }) => <main>{children}</main>,
+}));
+const mockToast = jest.fn();
+jest.mock('@librechat/client', () => ({
+  ...jest.requireActual('@librechat/client'),
+  useToastContext: () => ({ showToast: mockToast }),
+}));
+const mockCopy = jest.fn((_text: string) => true);
+jest.mock('copy-to-clipboard', () => ({
+  __esModule: true,
+  default: (text: string) => mockCopy(text),
+}));
+
+const listed = jest.mocked(dataService.listArtifacts);
+const updated = jest.mocked(dataService.updateArtifact);
+const deleted = jest.mocked(dataService.deleteArtifact);
+const archived = jest.mocked(dataService.archiveArtifact);
+const unlinked = jest.mocked(dataService.withdrawArtifactLink);
+
+const { VIEW, EDIT, DELETE, SHARE } = PermissionBits;
+const OWNER = VIEW | EDIT | DELETE | SHARE;
+
+const entry = (name: string, more: Partial<TArtifactEntry> = {}): TArtifactEntry => ({
+  _id: `db-${name}`,
+  kind: 'html',
+  title: name,
+  revision: 4,
+  author: 'me',
+  artifactId: name,
+  currentVersion: 2,
+  permissions: OWNER,
+  createdAt: '2026-12-01T09:00:00.000Z',
+  updatedAt: '2026-12-01T09:00:00.000Z',
+  ...more,
+});
+
+function refusal(status: number, data: object = {}): AxiosError {
+  const config = { headers: new AxiosHeaders() };
+  const response: AxiosResponse = { status, data, config, headers: {}, statusText: '' };
+  return new AxiosError('failed', undefined, config, undefined, response);
+}
+
+let address: string;
+function Address() {
+  const { pathname, search } = useLocation();
+  address = `${pathname}${search}`;
+  return null;
+}
+
+const open = (path = '/workspace/artifacts', page = <Library />) => {
+  const client = new QueryClient({
+    defaultOptions: { queries: { retry: false } },
+    logger: { log: () => {}, warn: () => {}, error: () => {} },
+  });
+  render(
+    <QueryClientProvider client={client}>
+      <MemoryRouter initialEntries={[path]}>
+        <WorkspaceContext.Provider value={true}>
+          <Address />
+          <Routes>
+            <Route path="/workspace/artifacts" element={page} />
+            <Route path="*" element={null} />
+          </Routes>
+        </WorkspaceContext.Provider>
+      </MemoryRouter>
+    </QueryClientProvider>,
+  );
+  return client;
+};
+
+const choose = async (title: string, item: string) => {
+  await userEvent.click(await screen.findByRole('button', { name: `Options for ${title}` }));
+  await userEvent.click(await screen.findByRole('menuitem', { name: item }));
+};
+const asked = (): TArtifactListParams | undefined => listed.mock.lastCall?.[0];
+
+beforeEach(() => {
+  jest.clearAllMocks();
+  mockCanShare = true;
+  mockAccess = { loaded: true, canUse: true, publicLinks: false };
+  listed.mockResolvedValue({ data: [entry('Garden')], nextCursor: null });
+});
+
+it('lists what the person made, and opens it at its own address', async () => {
+  open();
+  const link = await screen.findByRole('link', { name: 'Garden' });
+  expect(link).toHaveAttribute('href', '/a/Garden');
+  expect(link).toHaveAccessibleDescription('HTML · Version 2');
+  expect(asked()).toEqual({ scope: 'mine', archived: false });
+  expect(listed).toHaveBeenCalledTimes(1);
+});
+
+it('keeps the tab in the address and never shows the entries of another one', async () => {
+  open();
+  await screen.findByRole('link', { name: 'Garden' });
+  listed.mockReturnValueOnce(new Promise(() => {}));
+  await userEvent.click(screen.getByRole('tab', { name: 'Shared with me' }));
+  expect(address).toBe('/workspace/artifacts?tab=shared');
+  expect(asked()).toEqual({ scope: 'shared', archived: false });
+  expect(screen.queryByRole('link', { name: 'Garden' })).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole('tab', { name: 'Archived' }));
+  expect(asked()).toEqual({ scope: 'all', archived: true });
+  await userEvent.click(screen.getByRole('tab', { name: 'Mine' }));
+  expect(address).toBe('/workspace/artifacts');
+});
+
+it('says whose a shared artifact is, and when it is shared with everyone', async () => {
+  const data = [
+    entry('Plan', { owner: 'Ana', permissions: VIEW }),
+    entry('Menu', { owner: 'Ben', everyone: true, permissions: VIEW }),
+    entry('Old', { permissions: VIEW }),
+  ];
+  listed.mockResolvedValue({ data, nextCursor: null });
+  open('/workspace/artifacts?tab=shared');
+  const link = await screen.findByRole('link', { name: 'Plan' });
+  expect(link).toHaveAccessibleDescription('HTML · Version 2 · Ana');
+  expect(screen.getByRole('link', { name: 'Menu' })).toHaveAccessibleDescription(
+    'HTML · Version 2 · Ben All users',
+  );
+  expect(screen.getByRole('link', { name: 'Old' })).toHaveAccessibleDescription('HTML · Version 2');
+});
+
+it('searches once after typing, keeps the search in the address and can clear it', async () => {
+  open();
+  await screen.findByRole('link', { name: 'Garden' });
+  listed.mockResolvedValue({ data: [], nextCursor: null });
+  await userEvent.type(screen.getByRole('textbox', { name: 'Search artifacts' }), ' rose ');
+  expect(await screen.findByText('No artifact has this in its title.')).toBeInTheDocument();
+  expect(listed).toHaveBeenCalledTimes(2);
+  expect(asked()).toEqual({ scope: 'mine', archived: false, query: 'rose' });
+  expect(address).toBe('/workspace/artifacts?q=rose');
+  listed.mockResolvedValue({ data: [entry('Garden')], nextCursor: null });
+  const [clear] = screen.getAllByRole('button', { name: 'Clear search' }).slice(-1);
+  await userEvent.click(clear);
+  expect(await screen.findByRole('link', { name: 'Garden' })).toBeInTheDocument();
+  expect(address).toBe('/workspace/artifacts');
+  expect(screen.getByRole('textbox', { name: 'Search artifacts' })).toHaveValue('');
+});
+
+it('begins with the search of the address', async () => {
+  open('/workspace/artifacts?q=rose&tab=archived');
+  expect(await screen.findByRole('textbox', { name: 'Search artifacts' })).toHaveValue('rose');
+  expect(asked()).toEqual({ scope: 'all', archived: true, query: 'rose' });
+  expect(listed).toHaveBeenCalledTimes(1);
+});
+
+it('explains an empty library', async () => {
+  listed.mockResolvedValue({ data: [], nextCursor: null });
+  open();
+  expect(await screen.findByText('No artifacts yet')).toBeInTheDocument();
+});
+
+it('can try again when the list does not load', async () => {
+  listed.mockRejectedValueOnce(refusal(500));
+  open();
+  expect(await screen.findByText('The artifacts could not be loaded')).toBeInTheDocument();
+  expect(screen.queryByText('No artifacts yet')).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  expect(await screen.findByRole('link', { name: 'Garden' })).toBeInTheDocument();
+});
+
+it('repeats only the page that did not load, and shows an artifact that moved once', async () => {
+  listed.mockImplementation(async ({ cursor } = {}) =>
+    cursor
+      ? { data: [entry('Garden'), entry('Roof')], nextCursor: null }
+      : { data: [entry('Garden'), entry('Plan')], nextCursor: 'next' },
+  );
+  listed.mockResolvedValueOnce({ data: [entry('Garden'), entry('Plan')], nextCursor: 'next' });
+  listed.mockRejectedValueOnce(refusal(500));
+  open();
+  expect(await screen.findByText('The artifacts could not be loaded')).toBeInTheDocument();
+  expect(screen.getByRole('link', { name: 'Plan' })).toBeInTheDocument();
+  await userEvent.click(screen.getByRole('button', { name: 'Retry' }));
+  expect(await screen.findByRole('link', { name: 'Roof' })).toBeInTheDocument();
+  expect(screen.getAllByRole('link')).toHaveLength(3);
+  expect(listed.mock.calls.map(([params]) => params?.cursor)).toEqual([undefined, 'next', 'next']);
+});
+
+it('offers only what the person may do', async () => {
+  const data = [
+    entry('Seen', { permissions: VIEW }),
+    entry('Edited', { permissions: VIEW | EDIT }),
+    entry('Managed', { permissions: VIEW, managed: true }),
+  ];
+  listed.mockResolvedValue({ data, nextCursor: null });
+  open('/workspace/artifacts?tab=shared');
+  const names = async (title: string) => {
+    await userEvent.click(await screen.findByRole('button', { name: `Options for ${title}` }));
+    const found = (await screen.findAllByRole('menuitem')).map(({ textContent }) => textContent);
+    await userEvent.keyboard('{Escape}');
+    /** A closing menu stays until its animation ends; the next one must not be read with it. */
+    await waitFor(() => expect(screen.queryAllByRole('menuitem')).toHaveLength(0));
+    return found;
+  };
+  expect(await names('Seen')).toEqual(['Copy link']);
+  expect(await names('Edited')).toEqual(['Copy link', 'Edit details']);
+  expect(await names('Managed')).toEqual(['Copy link', 'Archive', 'Delete']);
+});
+
+it('lets a manager withdraw a public link they may not see, where links are offered', async () => {
+  const data = [entry('Owned'), entry('Managed', { permissions: VIEW, managed: true })];
+  listed.mockResolvedValue({ data, nextCursor: null });
+  unlinked.mockResolvedValue({ withdrawn: true });
+  const offered = (
+    <PublicLinksContext.Provider value={true}>
+      <Library />
+    </PublicLinksContext.Provider>
+  );
+  open('/workspace/artifacts?tab=shared', offered);
+  await userEvent.click(await screen.findByRole('button', { name: 'Options for Owned' }));
+  /** Whoever may share it has the link in the share dialog. */
+  expect(screen.queryByRole('menuitem', { name: 'Withdraw link' })).not.toBeInTheDocument();
+  await userEvent.keyboard('{Escape}');
+  await waitFor(() => expect(screen.queryAllByRole('menuitem')).toHaveLength(0));
+  await choose('Managed', 'Withdraw link');
+  const asked = await screen.findByRole('alertdialog', {
+    name: 'Withdraw the public link of Managed?',
+  });
+  expect(unlinked).not.toHaveBeenCalled();
+  await userEvent.click(within(asked).getByRole('button', { name: 'Withdraw' }));
+  await waitFor(() => expect(unlinked).toHaveBeenCalledWith('Managed'));
+  expect(mockToast).toHaveBeenCalledWith({
+    status: 'success',
+    message: 'The public link of Managed was withdrawn.',
+  });
+  expect(screen.queryByText(/share\/artifact/)).not.toBeInTheDocument();
+});
+
+it('does not offer sharing to a role that cannot share', async () => {
+  mockCanShare = false;
+  open();
+  await userEvent.click(await screen.findByRole('button', { name: 'Options for Garden' }));
+  expect(await screen.findByRole('menuitem', { name: 'Edit details' })).toBeInTheDocument();
+  expect(screen.queryByRole('menuitem', { name: 'Share' })).not.toBeInTheDocument();
+});
+
+it('copies the link and opens the share dialog', async () => {
+  open();
+  await choose('Garden', 'Copy link');
+  expect(mockCopy).toHaveBeenCalledWith(expect.stringMatching(/^http.+\/a\/Garden$/));
+  await choose('Garden', 'Share');
+  expect(await screen.findByText('Share db-Garden')).toBeInTheDocument();
+  /** Who sees it, and what the person may do with it, come with the list. */
+  const loads = listed.mock.calls.length;
+  await userEvent.click(screen.getByRole('button', { name: 'Save sharing' }));
+  await waitFor(() => expect(listed.mock.calls.length).toBeGreaterThan(loads));
+});
+
+it('saves a new title for the revision it was read at', async () => {
+  updated.mockResolvedValue(entry('Garden', { title: 'Roses', revision: 5 }));
+  open();
+  await choose('Garden', 'Edit details');
+  const dialog = await screen.findByRole('dialog');
+  const title = within(dialog).getByRole('textbox', { name: 'Title' });
+  await userEvent.clear(title);
+  expect(within(dialog).getByRole('button', { name: 'Save' })).toBeDisabled();
+  listed.mockResolvedValue({ data: [entry('Garden', { title: 'Roses' })], nextCursor: null });
+  await userEvent.type(title, ' Roses {Enter}');
+  expect(await screen.findByRole('link', { name: 'Roses' })).toBeInTheDocument();
+  expect(updated).toHaveBeenCalledWith('Garden', {
+    title: 'Roses',
+    description: '',
+    expectedRevision: 4,
+  });
+  expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+});
+
+it('keeps the dialog and the focus when the order of the list changes meanwhile', async () => {
+  const pair = [entry('Plan'), entry('Garden')];
+  listed.mockResolvedValue({ data: pair, nextCursor: null });
+  updated.mockResolvedValue(entry('Garden', { title: 'Roses', revision: 5 }));
+  const client = open();
+  await choose('Garden', 'Edit details');
+  const title = within(await screen.findByRole('dialog')).getByRole('textbox', { name: 'Title' });
+  await userEvent.clear(title);
+  await userEvent.type(title, 'Roses');
+  listed.mockResolvedValue({ data: [...pair].reverse(), nextCursor: null });
+  await act(async () => void client.invalidateQueries());
+  expect(title).toBeInTheDocument();
+  expect(title).toHaveValue('Roses');
+  listed.mockResolvedValue({
+    data: [entry('Garden', { title: 'Roses' }), entry('Plan')],
+    nextCursor: null,
+  });
+  await userEvent.type(title, '{Enter}');
+  await waitFor(() =>
+    expect(screen.getByRole('button', { name: 'Options for Roses' })).toHaveFocus(),
+  );
+});
+
+it('says so when someone else changed the details, and keeps what was typed', async () => {
+  const current = entry('Garden', { title: 'Tulips', revision: 9 });
+  updated.mockRejectedValueOnce(
+    refusal(409, {
+      error: {
+        code: 'revision_conflict',
+        message: '',
+        current: { artifact: current, version: null },
+      },
+    }),
+  );
+  updated.mockResolvedValueOnce(current);
+  open();
+  await choose('Garden', 'Edit details');
+  const dialog = await screen.findByRole('dialog');
+  await userEvent.type(within(dialog).getByRole('textbox', { name: 'Title' }), ' plan');
+  await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+  expect(await within(dialog).findByRole('alert')).toHaveTextContent('Tulips');
+  expect(within(dialog).getByRole('textbox', { name: 'Title' })).toHaveValue('Garden plan');
+  await userEvent.click(within(dialog).getByRole('button', { name: 'Save' }));
+  await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+  expect(updated.mock.lastCall?.[1].expectedRevision).toBe(9);
+});
+
+it('archives without asking and brings back from the archive', async () => {
+  archived.mockResolvedValue(entry('Garden'));
+  open();
+  await choose('Garden', 'Archive');
+  await waitFor(() => expect(archived).toHaveBeenLastCalledWith('Garden', true));
+  await waitFor(() => expect(listed).toHaveBeenCalledTimes(2));
+  const gone = entry('Garden', { archivedAt: '2026-12-02T09:00:00.000Z' });
+  listed.mockResolvedValue({ data: [gone], nextCursor: null });
+  await userEvent.click(screen.getByRole('tab', { name: 'Archived' }));
+  await choose('Garden', 'Unarchive');
+  await waitFor(() => expect(archived).toHaveBeenLastCalledWith('Garden', false));
+});
+
+it('deletes only after asking, and stays with the person when that fails', async () => {
+  deleted.mockRejectedValueOnce(refusal(500));
+  deleted.mockResolvedValueOnce(undefined);
+  open();
+  await choose('Garden', 'Delete');
+  const dialog = await screen.findByRole('alertdialog', { name: 'Delete Garden?' });
+  expect(deleted).not.toHaveBeenCalled();
+  await userEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
+  await waitFor(() =>
+    expect(mockToast).toHaveBeenLastCalledWith(expect.objectContaining({ status: 'error' })),
+  );
+  expect(dialog).toBeInTheDocument();
+  listed.mockResolvedValue({ data: [], nextCursor: null });
+  await userEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
+  expect(await screen.findByText('No artifacts yet')).toBeInTheDocument();
+  expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();
+  await waitFor(() => expect(document.body).not.toHaveFocus());
+});
+
+it('sends a person without access to a new chat, and asks for nothing', async () => {
+  mockAccess = { loaded: false, canUse: false, publicLinks: false };
+  open(undefined, <Gate />);
+  expect(address).toBe('/workspace/artifacts');
+  cleanup();
+  mockAccess = { loaded: true, canUse: false, publicLinks: false };
+  await act(async () => void open(undefined, <Gate />));
+  expect(address).toBe('/c/new');
+  expect(listed).not.toHaveBeenCalled();
+});

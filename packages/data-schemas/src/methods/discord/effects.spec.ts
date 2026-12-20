@@ -78,6 +78,42 @@ describe.each(['standalone', 'replica set'])('ordered Discord effects on %s', (t
       }
     }));
 
+  it('reclaims an expired bucket-backed processing lane with spare pending capacity', () =>
+    tenant(async () => {
+      const bucketApp = '94874';
+      const queue = createDiscordInboxStorage(db, routingKey, async () => ({
+        admissionsPerMinute: { application: 20, channel: 20, actor: 20 },
+      }));
+      for (const id of ['501', '502']) {
+        const now = new Date();
+        const result = await queue.submit(
+          {
+            applicationId: bucketApp,
+            actorId: '456',
+            guildId: '321',
+            channelId: '789',
+            eventId: id,
+            bodyHash: 'ab'.repeat(32),
+            encryptedPayload: payload,
+            expiresAt: new Date(+now + 60_000),
+          },
+          now,
+        );
+        expect(result.ok).toBe(true);
+        if (id === '501') {
+          const first = await effects.claim(bucketApp);
+          expect(first?.eventId).toBe(id);
+          await createDiscordInboxModel(db).collection.updateOne(
+            { applicationId: bucketApp, eventId: id },
+            {
+              $set: { leaseUntil: new Date(0), expiresAt: new Date(0) },
+            },
+          );
+        }
+      }
+      expect((await effects.claim(bucketApp))?.eventId).toBe('502');
+    }));
+
   it('releases confirmations on response finish or after the three-second window and leaves other actors available', () =>
     tenant(async () => {
       await submit('1', '456', true);

@@ -1,4 +1,4 @@
-import { sanitizeJobMetadata } from './metadata';
+import { sanitizeJobMetadata, ownsGeneration } from './metadata';
 
 const failure = {
   server: '',
@@ -84,4 +84,33 @@ it.each([null, 'key-1', { subject: { kind: 'user', id: 'owner' } }, { delivery: 
 it('keeps the exact prompt anchor on the job', () => {
   const conversationCreatedAt = '2026-03-09T20:00:00.000Z';
   expect(sanitizeJobMetadata({ conversationCreatedAt })).toEqual({ conversationCreatedAt });
+});
+
+it('carries the answer so far through a metadata patch', () => {
+  const preview = { preview: 'Partial', previewLength: 20, previewActivity: 'writing' } as const;
+  expect(sanitizeJobMetadata(preview)).toMatchObject(preview);
+  expect(sanitizeJobMetadata({})).not.toHaveProperty('preview');
+});
+
+describe('ownsGeneration', () => {
+  const job = { createdAt: 100, metadata: { userId: 'user', tenantId: 'tenant' } };
+  it('matches only the same generation, owner and tenant', () => {
+    expect(ownsGeneration(job, { userId: 'user', tenantId: 'tenant', createdAt: 100 })).toBe(true);
+    expect(ownsGeneration(job, { userId: 'user', tenantId: 'tenant', createdAt: 101 })).toBe(false);
+    expect(ownsGeneration(job, { userId: 'other', tenantId: 'tenant', createdAt: 100 })).toBe(
+      false,
+    );
+    expect(ownsGeneration(job, { userId: 'user', tenantId: 'other', createdAt: 100 })).toBe(false);
+    expect(ownsGeneration(job, { userId: 'user', createdAt: 100 })).toBe(false);
+  });
+  it('treats an empty tenant as none', () => {
+    const untenanted = { createdAt: 100, metadata: { userId: 'user', tenantId: '' } };
+    expect(ownsGeneration(untenanted, { userId: 'user', createdAt: 100 })).toBe(true);
+    expect(ownsGeneration(untenanted, { userId: 'user', tenantId: null, createdAt: 100 })).toBe(
+      true,
+    );
+    expect(ownsGeneration(untenanted, { userId: 'user', tenantId: 'tenant', createdAt: 100 })).toBe(
+      false,
+    );
+  });
 });

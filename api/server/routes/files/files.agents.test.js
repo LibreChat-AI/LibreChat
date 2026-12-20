@@ -259,6 +259,44 @@ describe('File Routes - Agent Files Endpoint', () => {
       expect(response.body.map((f) => f.file_id)).toContain(fileId3);
     });
 
+    it('should serve an agent stored without an author to users with EDIT permission only', async () => {
+      /** The schema requires `author`, so a record without one only comes from outside it. */
+      const { insertedId } = await Agent.collection.insertOne({
+        id: agentId,
+        name: 'No Author Agent',
+        provider: 'openai',
+        model: 'gpt-4',
+        tool_resources: { file_search: { file_ids: [fileId1, fileId2] } },
+      });
+
+      const { grantPermission } = require('~/server/services/PermissionService');
+      await grantPermission({
+        principalType: PrincipalType.USER,
+        principalId: otherUserId,
+        resourceType: ResourceType.AGENT,
+        resourceId: insertedId,
+        accessRoleId: AccessRoleIds.AGENT_EDITOR,
+        grantedBy: authorId,
+      });
+
+      const editorResponse = await request(app).get(`/files/agent/${agentId}`);
+
+      expect(editorResponse.status).toBe(200);
+      expect(editorResponse.body.map((f) => f.file_id).sort()).toEqual([fileId1, fileId2].sort());
+
+      const bystanderApp = express();
+      bystanderApp.use((req, res, next) => {
+        req.user = { id: authorId.toString() };
+        next();
+      });
+      bystanderApp.use('/files', router);
+
+      const bystanderResponse = await request(bystanderApp).get(`/files/agent/${agentId}`);
+
+      expect(bystanderResponse.status).toBe(200);
+      expect(bystanderResponse.body).toEqual([]);
+    });
+
     it('should return 400 when agent_id is not provided', async () => {
       const response = await request(app).get('/files/agent/');
 

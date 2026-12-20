@@ -26,6 +26,7 @@ import type {
   ChatTransportError,
 } from './types';
 import { isRetryableNetworkError } from './resumable/start';
+import { reportListenerError } from './listeners';
 import { SerialJobExecutor } from './executor';
 import { markApproval } from './pending';
 
@@ -340,19 +341,6 @@ const openUntilAborted = <T>(
     () => undefined,
   );
   return untilAborted(opening, signal);
-};
-
-/**
- * Reports a host listener's failure the way the DOM reports a throwing event listener, so one
- * faulty subscriber neither hides a change from the others nor interrupts the chat's transition.
- */
-const reportListenerError = (error: unknown): void => {
-  const { reportError } = globalThis as { reportError?: (error: unknown) => void };
-  if (reportError) {
-    reportError(error);
-    return;
-  }
-  console.error(error);
 };
 
 const streamingEvents = new Set<ChatEvent['type']>(['created', 'sync', 'step', 'text']);
@@ -1812,6 +1800,27 @@ export class Chat {
     await this.resume(action, { decisions });
   }
 
+  /** Submits a complete approval batch without resolving its cards before acknowledgement. */
+  async submitToolApprovals(
+    actionId: string,
+    decisions: Agents.ToolApprovalResolution[],
+  ): Promise<void> {
+    const action = this.action;
+    if (action?.actionId !== actionId || action.payload.type !== 'tool_approval') {
+      throw new Error('Tool approval is no longer pending');
+    }
+    this.assertNotResuming(action);
+    const ids = new Set(action.payload.action_requests.map((request) => request.tool_call_id));
+    if (
+      decisions.length !== ids.size ||
+      decisions.some(({ tool_call_id }) => !ids.delete(tool_call_id))
+    ) {
+      throw new Error('Tool approval decisions do not match the pending action');
+    }
+    await this.resume(action, { decisions });
+    await this.setMessages((messages) => markApproval(messages, actionId, decisions) ?? messages);
+  }
+
   /**
    * Answers an `ask_user_question` pause, which resumes the generation. AI SDK: `addToolOutput`.
    * `toolCallId` is the asking tool call, or the pause's action id when the server named no call.
@@ -1990,9 +1999,8 @@ export class Chat {
         /** Only protocol v2 vouches for a settled start, which completes the turn without a stream. */
         throw new Error('The server answered with a settled start it did not negotiate');
       }
-      if (result.status !== 'stream') {
-        this.learnConversation(result.conversationId);
-      }
+      this.learnConversation(result.conversationId);
+      active.generation.conversationId ??= result.conversationId;
       /**
        * The server took the start, so it owns or superseded a generation whose stream dropped.
        * Until then that generation stays the stop target, in case the start fails.

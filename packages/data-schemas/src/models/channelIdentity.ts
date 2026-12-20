@@ -23,6 +23,8 @@ export interface ChannelIdentityRecord {
     attempt: string;
     claimed?: boolean;
   };
+  /** Stored, and not yet compared with the deletion of its channel or account. */
+  unchecked?: boolean;
 }
 
 export function createChannelIdentityModel(
@@ -66,6 +68,7 @@ export function createChannelIdentityModel(
         ),
         select: false,
       },
+      unchecked: Boolean,
     },
     { timestamps: true },
   );
@@ -76,6 +79,7 @@ export function createChannelIdentityModel(
   schema.index({ tenantId: 1, linkId: 1 }, { unique: true });
   schema.index({ tenantId: 1, ticketHash: 1 }, { unique: true });
   schema.index({ tenantId: 1, userId: 1, _id: 1 });
+  schema.index({ unchecked: 1 }, { sparse: true });
   applyTenantIsolation(schema);
   return (
     mongoose.models.ChannelIdentity ??

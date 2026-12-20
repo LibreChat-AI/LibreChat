@@ -2,8 +2,11 @@ import { logger } from '@librechat/data-schemas';
 import { excludedKeys, isAgentsEndpoint, isEphemeralAgentId } from 'librechat-data-provider';
 import type { AppConfig, ConversationMethods, IConversation } from '@librechat/data-schemas';
 import type { TConversation } from 'librechat-data-provider';
+import type { ResolvedChatProjectContext } from '~/projects/context';
 import type { PersistedReply } from './announce';
 import { readSessionStartTitle } from '~/agents/sessions/origin';
+import { readEventBinding } from '~/agents/chat/origin';
+import { readChatTurnState } from '~/agents/chat/state';
 import { isAnnounceableReply } from './announce';
 
 type SaveConvo = ConversationMethods['saveConvo'];
@@ -21,19 +24,14 @@ export type ConversationWriteContext = Parameters<SaveConvo>[0] & {
 export interface TurnConversationRequest {
   user?: { id?: string };
   body?: { isTemporary?: boolean; newConversationId?: string };
-  _isAgentTrigger?: boolean;
   config?: { interfaceConfig?: AppConfig['interfaceConfig'] };
   /** Server-captured creation time, stamped only when a write inserts the row. */
   conversationCreatedAt?: string;
   observedHistory?: { revision?: string };
   /** `null` once looked up and absent; unset until something has read it. */
   resolvedConversation?: Partial<IConversation> | null;
-  _agentEventBindingRetention?: { isTemporary?: boolean; expiredAt?: Date };
-  _eventChatProject?: NonNullable<ConversationWriteContext['initialProject']> & {
-    revision: number;
-  };
-  /** Set for subagent threads, whose rows only their parent run may create. */
-  _agentEventBindingParentConversationId?: string;
+  /** Resolved for this request's user, who may therefore file its chat in that project. */
+  chatProjectContext?: Pick<ResolvedChatProjectContext, 'projectId'> | null;
 }
 
 /** The conversation fields a turn writes, shared by its seed and its message saves. */
@@ -100,6 +98,7 @@ export function getConversationWriteContext(
   const revision = req?.observedHistory
     ? req.observedHistory.revision
     : resolved?.messageHistoryRevision;
+  const { retention, project } = readChatTurnState(req);
   const title = readSessionStartTitle(req);
   const newConversationId = req?.body?.newConversationId;
   return {
@@ -107,13 +106,13 @@ export function getConversationWriteContext(
     ...(title &&
       newConversationId && { initialSession: { conversationId: newConversationId, title } }),
     ...(revision && { messageHistoryRevision: revision }),
-    isTemporary:
-      req?._agentEventBindingRetention?.isTemporary ??
-      resolved?.isTemporary ??
-      req?.body?.isTemporary,
-    expiredAt: req?._agentEventBindingRetention?.expiredAt ?? resolved?.expiredAt ?? undefined,
+    isTemporary: retention?.isTemporary ?? resolved?.isTemporary ?? req?.body?.isTemporary,
+    expiredAt: retention?.expiredAt ?? resolved?.expiredAt ?? undefined,
     interfaceConfig: req?.config?.interfaceConfig,
-    ...(req?._eventChatProject != null && { initialProject: req._eventChatProject }),
+    ...(project != null && { initialProject: project }),
+    ...(req?.chatProjectContext != null && {
+      openedProjectId: req.chatProjectContext.projectId,
+    }),
   };
 }
 
@@ -123,7 +122,8 @@ export function isExistingEventProjectTurn(
   conversationId: string,
 ): boolean {
   return (
-    req?._eventChatProject?.conversationId === conversationId && req.resolvedConversation != null
+    readChatTurnState(req).project?.conversationId === conversationId &&
+    req?.resolvedConversation != null
   );
 }
 
@@ -255,7 +255,7 @@ async function writeConversation(
           ? getUnsetFields(existing, endpointOptions, agentOwned, write.preservedFields)
           : {},
       noUpsert:
-        req?._agentEventBindingParentConversationId != null ||
+        readEventBinding(req)?.parentConversationId != null ||
         isExistingEventProjectTurn(req, conversationId) ||
         (!inserting && ctx.initialProject?.conversationId === conversationId),
       initialAgentId: agentOwned ? (write.agentId ?? null) : null,
@@ -277,7 +277,8 @@ export function ensureEventTurnConversation(
 ): Promise<void> | undefined {
   const { req, conversationId } = fields;
   if (
-    req?._eventChatProject?.conversationId !== conversationId ||
+    req == null ||
+    readChatTurnState(req).project?.conversationId !== conversationId ||
     req.resolvedConversation != null
   ) {
     return;

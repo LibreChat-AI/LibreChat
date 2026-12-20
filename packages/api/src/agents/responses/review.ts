@@ -138,7 +138,7 @@ export function createResponseReview(deps: ResponseReviewDependencies) {
 
   return {
     privateView,
-    async observe(record: StoredResponseRecord) {
+    async observe(record: StoredResponseRecord): Promise<{ response: Response } | null> {
       if (!baseURL) return null;
       const view = await privateView(record);
       const response: Response = record.responseJSON

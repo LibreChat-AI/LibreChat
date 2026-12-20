@@ -49,6 +49,13 @@ export interface ToolApprovalPolicyLayers {
    */
   ownerApproval?: boolean;
   /**
+   * Skill learning is enabled and some agent in the run can author skills. Its hook asks
+   * before a model write to a skill in `review`, so like `ownerApproval` it turns the policy on
+   * in `bypass` mode when the endpoint did not; an endpoint `enabled: false` stays the
+   * emergency override, and the write handler then refuses those writes.
+   */
+  skillLearning?: boolean;
+  /**
    * Tools that ask before each call whatever the endpoint's mode, such as the Agent
    * Builder's write tools (`getAgentBuilderApprovalAsks`). They turn the policy on, in
    * `bypass` mode for every other tool, when the endpoint did not; an endpoint
@@ -79,7 +86,9 @@ export function resolveToolApprovalPolicy(
   layers: ToolApprovalPolicyLayers,
 ): TToolApprovalPolicy | undefined {
   const policy =
-    (layers.attachedCodeEnvironment === true || layers.ownerApproval === true) &&
+    (layers.attachedCodeEnvironment === true ||
+      layers.ownerApproval === true ||
+      layers.skillLearning === true) &&
     layers.endpoint?.enabled !== true &&
     layers.endpoint?.enabled !== false
       ? { ...layers.endpoint, enabled: true, mode: 'bypass' as const }
@@ -399,6 +408,13 @@ export function mapToolApprovalPolicy(
     config.reason = policy.reason;
   }
   return Object.keys(config).length > 0 ? config : undefined;
+}
+
+/** The policy for a call that has nothing to approve: what is denied stays denied. */
+export function keepOnlyDenials(
+  policy: TToolApprovalPolicy | undefined,
+): TToolApprovalPolicy | undefined {
+  return policy && { ...policy, mode: 'bypass', allow: undefined, ask: undefined };
 }
 
 /** Require one uniquely identified review policy for every paused tool call. */
@@ -1024,14 +1040,17 @@ export function toClientPendingAction(
     projectContextKey: _projectContextKey,
     requestFingerprint: _requestFingerprint,
     requestFingerprintV2: _requestFingerprintV2,
-    resumeContext: _resumeContext,
+    resumeContext,
     resumeAgentIds: _resumeAgentIds,
     codeExecutionBinding: _codeExecutionBinding,
     toolApprovalBindings: _toolApprovalBindings,
     toolApprovalAliases: _toolApprovalAliases,
     ...clientSafe
   } = pendingAction;
-  return clientSafe;
+  const agent = resumeContext?.agent_id;
+  return typeof agent === 'string' && agent !== ''
+    ? { ...clientSafe, resumeAgentId: agent }
+    : clientSafe;
 }
 
 /**

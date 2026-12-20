@@ -97,6 +97,13 @@ export interface HeldToken {
   removedAt?: Date;
 }
 
+/** A token connection being removed. */
+export interface Withdrawn {
+  connection: Connection;
+  /** How many webhooks it may still have at its provider; 0 once a removal deleted them. */
+  hooks: number;
+}
+
 /** `taken`: the install is already bound somewhere the caller cannot see. */
 export type ConnectionBound =
   | { ok: true; value: ConnectionView }
@@ -203,6 +210,11 @@ export type Connections = {
    */
   withdraw: (id: string) => Promise<Connection | null>;
   /**
+   * Withdraws, as `withdraw` does, every token connection a user added, whichever tenant holds it,
+   * for an account being deleted. Answers how many; one already withdrawn is left as it is.
+   */
+  withdrawAdded: (userId: string) => Promise<number>;
+  /**
    * Every tenant's token connections whose webhooks are behind what is wanted, or which are being
    * removed, the ones reconciled longest ago first, at most `limit`.
    */
@@ -212,6 +224,8 @@ export type Connections = {
    * it is taken again only after `graceMs` (see `pending`), for a sweep by address.
    */
   tombstone: (id: string) => Promise<void>;
+  /** Every tenant's token connections being removed, whatever is left to clean up, at most `limit`. */
+  withdrawn: (limit: number) => Promise<Withdrawn[]>;
   /** The webhooks of the caller's token connections among `ids`, by connection id. */
   hooks: (ids: string[]) => Promise<Map<string, ConnectionHook[]>>;
   /**
@@ -423,7 +437,7 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
     const row = await Model.findOneAndUpdate(
       { ...install, ...mine() },
       { $set: { account, ...held } },
-      { new: true, runValidators: true },
+      { returnDocument: 'after', runValidators: true },
     ).lean<ConnectionRecord>();
     if (row == null) {
       return { ok: false, error: { code: 'taken' } };
@@ -551,7 +565,7 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
         await Model.findOneAndUpdate(
           filter,
           { $set: { status, operatorSuspended: status === 'suspended' } },
-          { new: true, runValidators: true },
+          { returnDocument: 'after', runValidators: true },
         ).lean<ConnectionRecord>(),
       );
     }
@@ -564,7 +578,7 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
             providerStatus: providerStatus === 'active' ? { $ne: 'suspended' } : 'suspended',
           },
           { $set: { status: providerStatus, operatorSuspended: false } },
-          { new: true, runValidators: true },
+          { returnDocument: 'after', runValidators: true },
         ).lean<ConnectionRecord>();
         if (row != null) return view(row);
       }
@@ -716,7 +730,7 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
     const row = await Model.findOneAndUpdate(
       { ...sourced(id), 'secrets.1': { $exists: false } },
       { $push: { secrets: sealed } },
-      { new: true },
+      { returnDocument: 'after' },
     ).lean<ConnectionRecord>();
     if (row != null) {
       return { ok: true, value: view(row) };
@@ -729,7 +743,7 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
     const row = await Model.findOneAndUpdate(
       { ...sourced(id), 'secrets.1': { $exists: true } },
       { $pop: { secrets: -1 } },
-      { new: true },
+      { returnDocument: 'after' },
     ).lean<ConnectionRecord>();
     if (row != null) {
       return { ok: true, value: view(row) };
@@ -823,15 +837,28 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
     return matchedCount === 1;
   }
 
+  // Suspended in the same write: a delivery queued or a run paused before it cannot start
+  // through it, whatever is left to clean up at GitHub.
+  const WITHDRAWN = {
+    $set: { removing: true, status: 'suspended' },
+    $inc: { desired: 1 },
+  } as const;
+
   async function withdraw(id: string): Promise<Connection | null> {
-    const row = await Model.findOneAndUpdate(
-      { id, kind: 'github_token', ...mine() },
-      // Suspended in the same write: a delivery queued or a run paused before it cannot start
-      // through it, whatever is left to clean up at GitHub.
-      { $set: { removing: true, status: 'suspended' }, $inc: { desired: 1 } },
-      { new: true },
-    ).lean<ConnectionRecord>();
+    const row = await Model.findOneAndUpdate({ id, kind: 'github_token', ...mine() }, WITHDRAWN, {
+      returnDocument: 'after',
+    }).lean<ConnectionRecord>();
     return found(row);
+  }
+
+  async function withdrawAdded(userId: string): Promise<number> {
+    const { modifiedCount } = await runAsSystem(async () =>
+      Model.updateMany(
+        { kind: 'github_token', createdBy: userId, removing: { $ne: true } },
+        WITHDRAWN,
+      ),
+    );
+    return modifiedCount;
   }
 
   async function tombstone(id: string): Promise<void> {
@@ -876,6 +903,20 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
         .lean<Array<{ id: string }>>(),
     );
     return rows.map((row) => row.id);
+  }
+
+  async function withdrawn(limit: number): Promise<Withdrawn[]> {
+    if (limit < 1) return [];
+    const rows = await runAsSystem(async () =>
+      Model.find({ kind: 'github_token', removing: true })
+        .sort({ hooksAt: 1 })
+        .limit(limit)
+        .lean<ConnectionRecord[]>(),
+    );
+    return rows.map((row) => ({
+      connection: view(row),
+      hooks: row.removedAt == null ? (row.hooks?.length ?? 0) : 0,
+    }));
   }
 
   async function hooks(ids: string[]): Promise<Map<string, ConnectionHook[]>> {
@@ -1041,8 +1082,10 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
     settle,
     bump,
     withdraw,
+    withdrawAdded,
     pending,
     tombstone,
+    withdrawn,
     hooks,
     grant,
     credentials,

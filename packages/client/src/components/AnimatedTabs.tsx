@@ -7,7 +7,8 @@ import './AnimatedTabs.css';
 export interface TabItem {
   id?: string;
   label: React.ReactNode;
-  content: React.ReactNode;
+  /** The tab's own panel. Leave it out when the tabs filter one shared panel (`children`). */
+  content?: React.ReactNode;
   disabled?: boolean;
 }
 
@@ -20,7 +21,16 @@ export interface AnimatedTabsProps {
   tabListProps?: Ariakit.TabListProps;
   containerClassName?: string;
   defaultSelectedId?: string;
+  /** Controlled selection, for tabs that act as filters the caller owns. */
+  selectedId?: string;
+  onSelectedIdChange?: (id: string) => void;
   tone?: 'default' | 'muted';
+  /** `page` draws a full page's underline tabs: spaced labels in body weight, quiet until
+   *  hovered or chosen. */
+  variant?: 'default' | 'page';
+  /** One panel every tab shows, such as a list the tabs filter, in place of each tab's own
+   *  `content`. It stays mounted across tab changes, so it does not slide. */
+  children?: React.ReactNode;
 }
 
 function usePrevious<T>(value: T) {
@@ -62,6 +72,17 @@ const TabPanel = forwardRef<ElementRef<typeof Ariakit.TabPanel>, Ariakit.TabPane
   },
 );
 
+/** The one panel filter tabs share: labelled by whichever tab is selected. */
+function SharedPanel({ className, children }: { className?: string; children: React.ReactNode }) {
+  const tab = Ariakit.useTabContext();
+  const selectedId = Ariakit.useStoreState(tab, 'selectedId');
+  return (
+    <Ariakit.TabPanel tabId={selectedId} className={className}>
+      {children}
+    </Ariakit.TabPanel>
+  );
+}
+
 interface AnimatedTabListProps {
   tabs: TabItem[];
   tabIds: string[];
@@ -69,6 +90,7 @@ interface AnimatedTabListProps {
   tabClassName: string;
   tabListProps: Ariakit.TabListProps;
   tone: 'default' | 'muted';
+  variant: 'default' | 'page';
 }
 
 function AnimatedTabList({
@@ -78,6 +100,7 @@ function AnimatedTabList({
   tabClassName,
   tabListProps,
   tone,
+  variant,
 }: AnimatedTabListProps): JSX.Element {
   const tab = Ariakit.useTabContext();
   const selectedId = Ariakit.useStoreState(tab, 'selectedId');
@@ -208,7 +231,11 @@ function AnimatedTabList({
     <Ariakit.TabList
       ref={tabListRef}
       aria-label="Tabs"
-      className={cn('animated-tab-list flex py-1', tabListClassName)}
+      className={cn(
+        'animated-tab-list flex',
+        variant === 'page' ? 'shrink-0 gap-6' : 'py-1',
+        tabListClassName,
+      )}
       {...tabListProps}
     >
       {tabs.map((item, index) => {
@@ -225,7 +252,12 @@ function AnimatedTabList({
               }
             }}
             disabled={item.disabled}
-            className={cn(tone === 'muted' && 'text-text-secondary', tabClassName)}
+            className={cn(
+              (tone === 'muted' || variant === 'page') &&
+                'text-text-secondary hover:text-text-primary',
+              variant === 'page' && 'pt-1 pb-2.5 font-normal',
+              tabClassName,
+            )}
             data-state={id === selectedId ? 'active' : 'inactive'}
           >
             {/* TypeScript workaround for React i18next children type compatibility */}
@@ -247,14 +279,31 @@ export function AnimatedTabs({
   containerClassName = '',
   tabListProps = {},
   defaultSelectedId,
+  selectedId,
+  onSelectedIdChange,
   tone = 'default',
+  variant = 'default',
+  children,
 }: AnimatedTabsProps): JSX.Element {
   const tabIds = tabs.map((tab, index) => tab.id || `tab-${index}`);
   const firstTabId = defaultSelectedId || tabIds[0];
+  const shared = children != null;
 
   return (
     <div className={`w-full ${className}`}>
-      <Ariakit.TabProvider defaultSelectedId={firstTabId}>
+      <Ariakit.TabProvider
+        defaultSelectedId={firstTabId}
+        selectedId={selectedId}
+        setSelectedId={
+          onSelectedIdChange
+            ? (id) => {
+                if (id != null) {
+                  onSelectedIdChange(id);
+                }
+              }
+            : undefined
+        }
+      >
         <AnimatedTabList
           tabs={tabs}
           tabIds={tabIds}
@@ -262,26 +311,33 @@ export function AnimatedTabs({
           tabClassName={tabClassName}
           tabListProps={tabListProps}
           tone={tone}
+          variant={variant}
         />
 
-        <div
-          className={cn(
-            'animated-panels relative flex w-full flex-col items-center overflow-hidden p-0',
-            containerClassName,
-          )}
-        >
-          {tabs.map((tab, index) => (
-            <TabPanel
-              key={`panel-${tabIds[index]}`}
-              id={`panel-${tabIds[index]}`}
-              tabId={tabIds[index]}
-              className={tabPanelClassName}
-            >
-              {/* TypeScript workaround for React i18next children type compatibility */}
-              {tab.content}
-            </TabPanel>
-          ))}
-        </div>
+        {shared ? (
+          <SharedPanel className={cn(containerClassName, tabPanelClassName)}>
+            {children}
+          </SharedPanel>
+        ) : (
+          <div
+            className={cn(
+              'animated-panels relative flex w-full flex-col items-center overflow-hidden p-0',
+              containerClassName,
+            )}
+          >
+            {tabs.map((tab, index) => (
+              <TabPanel
+                key={`panel-${tabIds[index]}`}
+                id={`panel-${tabIds[index]}`}
+                tabId={tabIds[index]}
+                className={tabPanelClassName}
+              >
+                {/* TypeScript workaround for React i18next children type compatibility */}
+                {tab.content}
+              </TabPanel>
+            ))}
+          </div>
+        )}
       </Ariakit.TabProvider>
     </div>
   );

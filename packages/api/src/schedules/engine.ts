@@ -474,7 +474,7 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
     } catch (error) {
       logger.error('[schedules] run reconciliation failed:', error);
     }
-  });
+  }, 'schedule');
 
   /**
    * One claim/fire pass. Claims and cross-tenant reconciliation run in a system
@@ -651,7 +651,7 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
       throw rejected.reason;
     }
     return fired;
-  });
+  }, 'schedule');
 
   const scheduleNext = () => {
     if (stopped) {
@@ -683,7 +683,7 @@ export function startScheduleEngine(deps: ScheduleEngineDeps): ScheduleEngine {
     activePass = pass;
     await pass;
     scheduleNext();
-  });
+  }, 'schedule');
 
   void reconcile();
   scheduleNext();

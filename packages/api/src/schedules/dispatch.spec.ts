@@ -1,7 +1,9 @@
 import { tenantStorage } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
 import { authenticateFixedDispatch, createScheduleDispatch, fixedDispatchDigest } from './dispatch';
+import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { generateFixedScheduleToken } from '../crypto/jwt';
+import { retainedOutcome } from './types';
 
 const scope = { userId: 'owner', tenantId: 'tenant' };
 const owner = {
@@ -50,6 +52,9 @@ function setup(signed = true) {
   const record = jest.fn(async () => true);
   const mark = jest.fn(async () => true);
   const getFixedScheduleJob = jest.fn();
+  const claim = { assert: jest.fn(), attach: jest.fn(), release: jest.fn(async () => {}) };
+  const claimConversation = jest.fn(async () => claim);
+  const updateMetadata = jest.fn();
   const dispatch = createScheduleDispatch(
     req,
     {
@@ -63,14 +68,60 @@ function setup(signed = true) {
       createJob: jest.fn(),
       getJob: jest.fn(),
       getJobStore: jest.fn(),
-      updateMetadata: jest.fn(),
+      updateMetadata,
       markProviderExecutionDrained: mark,
+      claimConversation,
     },
     jest.fn(),
     record,
   );
-  return { dispatch, getFixedScheduleJob, mark, record, body };
+  return {
+    dispatch,
+    getFixedScheduleJob,
+    mark,
+    record,
+    body,
+    claim,
+    claimConversation,
+    updateMetadata,
+  };
 }
+
+describe('a run whose process ends before it settles', () => {
+  const receipt = {
+    server: 'calendar',
+    detail: 'unattended_auth_required',
+    status: 'mcp_reauth_required',
+  };
+  const encoded = `mcp_reauth_required: ${JSON.stringify([receipt])}`;
+
+  it.each([
+    ['the error the run recorded', undefined, 'error', 'Provider failed'],
+    ['the reason a run was interrupted', undefined, 'interrupted', 'Schedule deleted'],
+    ['an authorization receipt over a plain message', encoded, 'error', encoded],
+  ] as const)('leaves %s for the reconciler', async (_name, held, status, error) => {
+    const store = new InMemoryJobStore();
+    const job = await store.createJob(owner.streamId, scope.userId, 'conversation');
+    try {
+      if (held)
+        await store.updateJob(owner.streamId, {
+          scheduleOutcome: 'error',
+          scheduleOutcomeError: held,
+        });
+      const { dispatch, updateMetadata } = setup();
+      updateMetadata.mockImplementation((streamId, metadata) =>
+        store.updateJob(streamId, metadata),
+      );
+      const message = status === 'interrupted' ? 'Schedule deleted' : 'Provider failed';
+      await dispatch.stage({ status, error: message }, owner.streamId, job.createdAt, jest.fn());
+
+      const retained = await store.getJob(owner.streamId);
+      expect(retainedOutcome(retained, 'success')).toEqual({ status, error });
+    } finally {
+      await store.destroy();
+    }
+  });
+});
 
 it.each(['background', 'initialization'] as const)(
   'drains pending writes and the exact provider before settling %s',
@@ -205,4 +256,47 @@ it('records a public schedule terminal once without suppressing pause updates', 
     expect.objectContaining({ status: 'requires_action', checkpointNamespace: 'checkpoint' }),
   ]);
   expect(record.mock.calls[1]).toEqual([expect.objectContaining({ status: 'success' })]);
+});
+
+it.each([true, false])(
+  'holds the conversation claim until persistence settles (fixed: %s)',
+  async (fixed) => {
+    const { dispatch, claim, claimConversation } = setup(fixed);
+    const writes = Promise.withResolvers<void>();
+    const drain = jest.fn(async () => {});
+    await expect(dispatch.claim(scope.userId, 'conversation')).resolves.toBe(true);
+    expect(claimConversation).toHaveBeenCalledWith(scope.userId, 'conversation', fixed, undefined);
+    const finished = dispatch.launch(
+      async () => {},
+      jest.fn(),
+      () => ({ owner, writer: { drain: () => writes.promise }, snapshots: undefined, drain }),
+      { warn: jest.fn() },
+    );
+    await dispatch.releaseForeground();
+    expect(claim.release).not.toHaveBeenCalled();
+    expect(drain).not.toHaveBeenCalled();
+    writes.resolve();
+    await finished;
+    expect(drain).toHaveBeenCalledTimes(1);
+    expect(claim.release).toHaveBeenCalledTimes(1);
+  },
+);
+
+it('keeps foreground ownership if launching throws synchronously', async () => {
+  const { dispatch, claim } = setup(false);
+  await dispatch.claim(scope.userId, 'conversation');
+  const cleanup = jest.fn();
+  expect(() =>
+    dispatch.launch(
+      () => {
+        throw new Error('startup');
+      },
+      jest.fn(),
+      cleanup,
+      { warn: jest.fn() },
+    ),
+  ).toThrow('startup');
+  await dispatch.releaseForeground();
+  expect(claim.release).toHaveBeenCalledTimes(1);
+  expect(cleanup).not.toHaveBeenCalled();
 });

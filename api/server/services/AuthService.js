@@ -56,6 +56,7 @@ const {
   deleteUserById,
   generateRefreshToken,
 } = require('~/models');
+const accountIsBanned = require('~/cache/accountBan');
 const { registerSchema } = require('~/strategies/validators');
 const { getAppConfig } = require('~/server/services/Config');
 const { sendEmail } = require('~/server/utils');
@@ -423,7 +424,7 @@ const requestPasswordReset = async (req) => {
     return { message: genericResetMessage };
   }
   return issuePasswordReset(
-    { deleteTokens, createToken, createTokenHash, sendEmail },
+    { deleteTokens, createToken, createTokenHash, sendEmail, accountIsBanned },
     {
       user,
       emailEnabled: checkEmailConfig(),

@@ -12,6 +12,7 @@ jest.mock('~/server/services/Config', () => ({
   mergeAppTools: jest.fn().mockResolvedValue(undefined),
   loadCustomConfig: jest.fn(() => Promise.resolve({})),
   getAppConfig: jest.fn().mockResolvedValue({
+    config: {},
     paths: {
       uploads: '/tmp',
       dist: '/tmp/dist',
@@ -201,10 +202,20 @@ describe('Startup readiness wiring', () => {
       ['experimental.js', experimental],
     ]) {
       const appConfigIndex = contents.indexOf('const appConfig = await getAppConfig(');
-      const socialLoginsIndex = contents.indexOf('await configureSocialLogins(app, appConfig);');
+      const socialLoginsIndex = contents.indexOf(
+        'await configureSocialLogins(app, appConfig, openIdReadiness);',
+      );
 
       expect([name, appConfigIndex > -1]).toEqual([name, true]);
       expect([name, socialLoginsIndex > appConfigIndex]).toEqual([name, true]);
+    }
+  });
+
+  it('delegates readiness settings to the TypeScript helper in both server entries', () => {
+    const experimental = fs.readFileSync(path.join(__dirname, 'experimental.js'), 'utf8');
+
+    for (const contents of [source, experimental]) {
+      expect(contents).toMatch(/createServerReadinessSettings\(\s*appConfig\?\.config,/);
     }
   });
 
@@ -219,7 +230,7 @@ describe('Startup readiness wiring', () => {
   });
 
   it('configures generation streams before the server accepts requests', () => {
-    const streamConfigIndex = source.indexOf('configureGenerationStreams();');
+    const streamConfigIndex = source.indexOf('configureGenerationStreams(appConfig);');
     const listenIndex = source.indexOf('const server = app.listen');
     const postListenMcpIndex = source.indexOf('await initializeMCPs();');
 

@@ -15,6 +15,8 @@ export interface ReviewInteraction {
   appId: string;
   actorId: string;
   channelId: string;
+  /** The thread of the message whose button was clicked. */
+  threadTs?: string;
   triggerId?: string;
   view?: { callbackId: string; privateMetadata: string; values?: ReviewValues };
 }
@@ -60,6 +62,10 @@ const unavailable = () =>
     'Review unavailable',
     'This action changed, expired, or is no longer authorized. A previous decision may already have been accepted and cannot be replaced. Close this window and check the latest thread status before trying again.',
   );
+const EXHAUSTED =
+  "You do not have enough balance left for this request. Your decision was not saved, and the request is still waiting. Once you have balance again, reopen the thread's review and decide again.";
+const isExhausted = (error: unknown) =>
+  error instanceof ServiceError && error.code === 'token_balance';
 function notice(title: string, text: string): ReviewAck {
   return {
     response_action: 'update',
@@ -372,6 +378,26 @@ export class ReviewFlow {
           bundle,
           undefined,
           signal,
+          interaction.threadTs,
+        );
+      }
+      if (actionId === 'channel_run_retry') {
+        const retried = await this.client.retry(
+          control.runId,
+          caller,
+          control.revision,
+          interaction.channelId,
+          signal,
+        );
+        if (!retried.runId) throw new Error('Retry was not accepted');
+        return this.identity.notify(
+          interaction.channelId,
+          interaction.actorId,
+          retried.duplicate ? 'This request is already being retried.' : 'Retrying your request.',
+          bundle,
+          undefined,
+          signal,
+          interaction.threadTs,
         );
       }
       if (actionId !== 'channel_run_review' && actionId !== 'channel_native_write')
@@ -416,7 +442,7 @@ export class ReviewFlow {
           ref.savedIntentId = review.pendingDecision.intentId;
           modal = decisionReceipt(ref, review.pendingAction, review.pendingDecision.decision);
         } else if (actionId !== 'channel_native_write' && simpleChoices(review.pendingAction)) {
-          return this.choices(ref, review.pendingAction, bundle, signal);
+          return this.choices(ref, review.pendingAction, bundle, signal, interaction.threadTs);
         } else modal = reviewModal(ref, review.pendingAction);
         if (modal) {
           if (safePrivateURL(review.url)) {
@@ -455,6 +481,7 @@ export class ReviewFlow {
         bundle,
         { label: `Review in ${this.appTitle}`, action: 'channel_run_open', url: review.url },
         signal,
+        interaction.threadTs,
       );
     } catch (error) {
       if (!expectedFailure(error)) throw error;
@@ -466,14 +493,16 @@ export class ReviewFlow {
     interaction: ReviewInteraction,
     bundle: ChannelBundle,
     signal?: AbortSignal,
+    text = 'This action is unavailable, expired, or not authorized for you. Check the latest reply in this thread.',
   ): Promise<void> {
     await this.identity.notify(
       interaction.channelId,
       interaction.actorId,
-      'This action is unavailable, expired, or not authorized for you. Check the latest reply in this thread.',
+      text,
       bundle,
       undefined,
       signal,
+      interaction.threadTs,
     );
   }
 
@@ -482,6 +511,7 @@ export class ReviewFlow {
     action: PendingAction,
     bundle: ChannelBundle,
     signal?: AbortSignal,
+    threadTs?: string,
   ): Promise<void> {
     if (action.payload.type !== 'ask_user_question') throw new Error('Invalid question');
     const question = action.payload.question;
@@ -505,6 +535,7 @@ export class ReviewFlow {
       {
         channel: ref.channelId,
         user: ref.actorId,
+        ...(threadTs ? { thread_ts: threadTs } : {}),
         text: 'The Agent has a question for you.',
         blocks,
       },
@@ -554,8 +585,10 @@ export class ReviewFlow {
         bundle,
         undefined,
         signal,
+        interaction.threadTs,
       );
     } catch (error) {
+      if (isExhausted(error)) return this.reject(interaction, bundle, signal, EXHAUSTED);
       if (!expectedFailure(error)) throw error;
       await this.reject(interaction, bundle, signal);
     }
@@ -628,6 +661,7 @@ export class ReviewFlow {
         .catch(() => {});
       return { response_action: 'clear' };
     } catch (error) {
+      if (isExhausted(error)) return notice('Not enough balance', EXHAUSTED);
       return expectedFailure(error)
         ? unavailable()
         : notice(

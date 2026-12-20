@@ -1,4 +1,11 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { preview } from 'vite';
+import { handleWorkspace } from './workspace.mjs';
+
+/** The stored conversation the gallery draws, shared with the package's own render tests. */
+const gallery = JSON.parse(readFileSync(join(import.meta.dirname, 'gallery.json'), 'utf8'));
+const galleryApi = '/deployment/gallery/api';
 
 const id = 'fixture-chat';
 const generation = { streamId: id, generationCreatedAt: 3000, generationProtocolVersion: 2 };
@@ -17,10 +24,27 @@ const initial = {
   parentMessageId: '00000000-0000-0000-0000-000000000000',
   isCreatedByUser: false,
   content: [{ type: 'text', text: 'Stored reply' }],
+  files: [
+    {
+      file_id: 'fixture-document',
+      user: 'fixture-owner',
+      filename: 'notes.txt',
+      type: 'text/plain',
+    },
+    {
+      file_id: 'fixture-image',
+      filename: 'chart.png',
+      type: 'image/png',
+      filepath: '/deployment/images/chart.png',
+    },
+  ],
 };
 let parityRows = [initial];
 let finishParity;
 let earlyAbort = false;
+let holdTool = false;
+let pause;
+let resumeParity;
 
 const send = (res, frame) => res.write(`data: ${JSON.stringify(frame)}\n\n`);
 function json(res, code, body) {
@@ -32,8 +56,40 @@ async function body(req) {
   return JSON.parse(data);
 }
 
+/** A deployment with no theme of its own, holding one finished conversation. */
+function handleGallery(req, res, url) {
+  if (
+    req.headers.authorization !== 'Bearer fixture-token' ||
+    req.headers['x-tenant'] !== 'fixture-tenant'
+  )
+    return json(res, 401, {});
+  const path = url.pathname.slice(galleryApi.length);
+  if (path === '/config') return json(res, 200, { interface: {} });
+  if (path === '/convos') {
+    return json(res, 200, {
+      conversations: [{ conversationId: gallery.conversationId, title: gallery.title }],
+      nextCursor: null,
+    });
+  }
+  if (path === '/agents') {
+    return json(res, 200, {
+      data: [{ id: 'fixture-agent', name: 'Sales analyst' }],
+      has_more: false,
+    });
+  }
+  if (path === `/messages/${gallery.conversationId}`) return json(res, 200, gallery.messages);
+  if (path === `/agents/chat/status/${gallery.conversationId}`) {
+    return json(res, 200, { active: false });
+  }
+  return json(res, 404, {});
+}
+
 async function handle(req, res, next) {
   const url = new URL(req.url, 'http://localhost');
+  if (await handleWorkspace(req, res, url)) return;
+  if (req.method === 'GET' && url.pathname.startsWith(`${galleryApi}/`)) {
+    return handleGallery(req, res, url);
+  }
   if (
     req.method === 'GET' &&
     (url.pathname === `${api}/config` || url.pathname === '/deployment/inline/api/config')
@@ -95,10 +151,38 @@ async function handle(req, res, next) {
   ) {
     return json(res, 200, { agents: ['fixture-model'] });
   }
+  if (req.method === 'POST' && url.pathname === `${api}/fixture/reset`) {
+    parityRows = [initial];
+    earlyAbort = false;
+    pause = undefined;
+    holdTool = false;
+    finishParity = undefined;
+    resumeParity = undefined;
+    return json(res, 200, { success: true });
+  }
   if (req.method === 'POST' && url.pathname === `${api}/fixture/finish`) {
     if (!finishParity) return json(res, 409, {});
     finishParity(url.searchParams.has('reconcile'));
     return json(res, 200, { success: true });
+  }
+  if (req.method === 'POST' && url.pathname === `${base}/resume`) {
+    const payload = await body(req);
+    if (
+      !resumeParity ||
+      payload.actionId !== 'fixture-pause' ||
+      payload.conversationId !== parityId ||
+      payload.agent_id !== 'fixture-second' ||
+      payload.generationCreatedAt !== 3000 ||
+      (pause === 'ask'
+        ? payload.answer !== 'staging'
+        : payload.decisions?.length !== 1 ||
+          payload.decisions[0].tool_call_id !== 'fixture-lookup' ||
+          payload.decisions[0].decision !== 'approve')
+    )
+      return json(res, 400, {});
+    json(res, 200, { status: 'resuming', streamId: parityId, conversationId: parityId });
+    resumeParity();
+    return;
   }
   if (req.method === 'GET' && url.pathname === `${api}/messages/${parityId}`)
     return json(res, 200, earlyAbort ? [initial] : parityRows);
@@ -177,16 +261,42 @@ async function handle(req, res, next) {
         usage: null,
       },
     });
-    send(res, {
-      event: 'on_run_step_completed',
-      data: {
-        result: {
-          id: 'lookup-step',
-          index: 1,
-          tool_call: { ...tool, output: 'Records found' },
+    if (holdTool) {
+      send(res, {
+        event: 'attachment',
+        data: {
+          type: 'file',
+          filename: 'live.csv',
+          filepath: `/deployment/api/files/code/download/${'s'.repeat(21)}/${'f'.repeat(21)}?execution_profile=stateful`,
+          toolCallId: tool.id,
+          messageId: runId,
+          conversationId: parityId,
         },
-      },
-    });
+      });
+      send(res, {
+        event: 'on_message_delta',
+        data: {
+          id: 'text-step',
+          delta: {
+            content: [
+              { type: 'text', text: '\n\n[Download live CSV](sandbox:/mnt/data/live.csv)' },
+            ],
+          },
+        },
+      });
+    }
+    if (!holdTool) {
+      send(res, {
+        event: 'on_run_step_completed',
+        data: {
+          result: {
+            id: 'lookup-step',
+            index: 1,
+            tool_call: { ...tool, output: 'Records found' },
+          },
+        },
+      });
+    }
     const finish = (reconcile) => {
       const reply = {
         conversationId: parityId,
@@ -218,6 +328,25 @@ async function handle(req, res, next) {
           { type: 'text', text: 'Reloaded final reply' },
         ],
         attachments: [
+          {
+            type: 'file',
+            filename: 'fallback.csv',
+            filepath: `/deployment/api/files/code/download/${'s'.repeat(21)}/${'g'.repeat(21)}?execution_profile=stateful`,
+            toolCallId: 'fixture-card',
+            messageId: 'parity-reply',
+            conversationId: parityId,
+          },
+          {
+            type: 'file',
+            file_id: 'fixture-csv',
+            user: 'fixture-owner',
+            filename: 'result.csv',
+            filepath: '/files/result.csv',
+            source: 'local',
+            toolCallId: 'fixture-card',
+            messageId: 'parity-reply',
+            conversationId: parityId,
+          },
           {
             type: 'ui_resources',
             toolCallId: 'fixture-card',
@@ -257,6 +386,44 @@ async function handle(req, res, next) {
       });
       res.end();
     };
+    if (pause) {
+      const payload =
+        pause === 'ask'
+          ? {
+              type: 'ask_user_question',
+              tool_call_id: 'fixture-ask',
+              question: {
+                question: 'Which environment?',
+                options: [{ label: 'Staging', value: 'staging' }],
+              },
+            }
+          : {
+              type: 'tool_approval',
+              action_requests: [{ name: tool.name, tool_call_id: tool.id, arguments: {} }],
+              review_configs: [
+                {
+                  action_name: tool.name,
+                  tool_call_id: tool.id,
+                  allowed_decisions: ['approve', 'reject'],
+                },
+              ],
+            };
+      send(res, {
+        event: 'on_pending_action',
+        data: {
+          actionId: 'fixture-pause',
+          streamId: parityId,
+          conversationId: parityId,
+          responseMessageId: runId,
+          createdAt: Date.now(),
+          payload,
+        },
+      });
+      resumeParity = () => finish(false);
+      res.once('close', () => {
+        resumeParity = undefined;
+      });
+    }
     finishParity = finish;
     res.once('close', () => {
       if (finishParity === finish) finishParity = undefined;
@@ -274,10 +441,12 @@ async function handle(req, res, next) {
       )
         return json(res, 400, {});
       earlyAbort = payload.fixtureEarlyAbort === true;
+      holdTool = payload.fixtureHoldTool === true;
+      pause = payload.fixturePause;
       parityRows = [
         initial,
         {
-          ...initial,
+          conversationId: parityId,
           messageId: 'parity-prompt',
           parentMessageId: payload.parentMessageId,
           isCreatedByUser: true,

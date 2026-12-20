@@ -198,6 +198,7 @@ const {
   FIXED_APPROVAL_HEADER,
   FIXED_STREAM_HEADER,
   FIXED_STOP_HEADER,
+  readChatTurnState,
 } = require('@librechat/api');
 const AgentController = require('~/server/controllers/agents/request');
 const ResumeAgentController = require('~/server/controllers/agents/resume');
@@ -617,7 +618,7 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
       upsertBalance: async () => null,
       initializeNullBalance: async () => null,
       resolveAgentFireAccess: async () => agentAccess,
-      getChatProject: async () => null,
+      getChatProjectGrant: async () => null,
       isUserDeleting: async () => false,
       enqueueAgentTrigger: async () => undefined,
       getTriggerDelivery: async () => null,
@@ -783,7 +784,7 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
           expect(this.conversationId).toBe(conversationId);
           expect(this.checkpointNamespace).toBe(checkpointNamespace);
           expect(namespace).toBe(checkpointNamespace);
-          expect(req._resumableStreamId).toBe(streamId);
+          expect(readChatTurnState(req).streamId).toBe(streamId);
           const live = await GenerationJobManager.getJob(streamId);
           expect(live.status).toBe('running');
           expect(live.metadata.providerExecutionStartedId).not.toBe(first);
@@ -860,7 +861,10 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
       }[req.get('authorization')];
       if (!principal) return next();
       req.user = { id: principal.userId, tenantId: principal.tenantId, role: 'USER' };
-      req.config = { endpoints: { agents: { checkpointer: MONGO_CFG } }, interfaceConfig: {} };
+      req.config = {
+        endpoints: { agents: { checkpointer: MONGO_CFG } },
+        interfaceConfig: { schedules: { fixed: true, fixedDispatch: true } },
+      };
       tenantStorage.run(principal, next);
     });
     const router = express.Router();
@@ -1180,6 +1184,7 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
 
     if (mode === 'stop-paused' || mode === 'stop-ack-failure') {
       const privateStream = startSse(get(privatePath, streamToken));
+      let reattached;
       try {
         await privateStream.sync;
         await assertStopped(stopRef, `${privateText} ${hidden}`, first);
@@ -1190,6 +1195,7 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
         expect((await post()).status).toBe(409);
         expect(initialize).not.toHaveBeenCalled();
       } finally {
+        reattached?.abort();
         privateStream.abort();
       }
       return;
@@ -1221,6 +1227,7 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
       });
     const foregroundStream = startSse(get(foregroundPath));
     const privateStream = startSse(get(privatePath, streamToken));
+    let reattached;
     try {
       const foregroundSync = await foregroundStream.sync;
       expect(foregroundSync.resumeState).toMatchObject({
@@ -1323,6 +1330,19 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
       expect((await get(privatePath, streamToken)).status).toBe(404);
       expect((await issue()).status).toBe(404);
       expect((await stop(stopRef)).status).toBe(404);
+      const livePath = `/api/schedules/runs/${history.body.runs[0].id}/stream`;
+      if (mode === 'complete') {
+        expect((await get(livePath, undefined, 'foreign')).status).toBe(404);
+        expect((await get(livePath, undefined, 'other-tenant')).status).toBe(404);
+        const loaded = startSse(get(livePath));
+        try {
+          expect((await loaded.sync).resumeState).toMatchObject({ conversationId });
+        } finally {
+          loaded.abort();
+        }
+        reattached = startSse(get(livePath));
+        expect((await reattached.sync).resumeState).toMatchObject({ conversationId });
+      }
       if (mode === 'stop-running') {
         await waitFor(() => resumed != null);
         expect(
@@ -1347,6 +1367,16 @@ describe('HITL checkpoint lifecycle (full wiring)', () => {
       }
       releaseResume();
       const sse = await privateStream.done;
+      if (reattached) {
+        const replay = await reattached.done;
+        expect(replay.frames.at(-1)).toMatchObject({
+          final: true,
+          responseMessage: { content: [{ type: 'text', text: 'Done.' }] },
+        });
+        expect(replay.raw).not.toContain('Foreground replay text.');
+        await continuation;
+        expect((await get(livePath)).status).toBe(404);
+      }
       expect(sse.headers['content-type']).toContain('text/event-stream');
       expect(sse.headers['x-librechat-generation-protocol']).toBe('2');
       expect(sse.frames.slice(1)).toEqual([
@@ -1494,7 +1524,7 @@ test('signed fixed fire admits and replays one private controller job without to
     upsertBalance: async () => null,
     initializeNullBalance: async () => null,
     resolveAgentFireAccess: async () => 'ok',
-    getChatProject: async () => null,
+    getChatProjectGrant: async () => null,
     isUserDeleting: async () => false,
     enqueueAgentTrigger: async () => {},
     getTriggerDelivery: async () => null,
@@ -1672,7 +1702,7 @@ test('signed fixed fire admits and replays one private controller job without to
       createdAt: receipt.generationCreatedAt,
     });
     expect(entry.streamId).toMatch(/^fixed-schedule:/);
-    expect((await initialized.promise).req._resumableStreamId).toBe(entry.streamId);
+    expect(readChatTurnState((await initialized.promise).req).streamId).toBe(entry.streamId);
     const readsBeforeReplay = getConvo.mock.calls.length;
     expect(await dispatch()).toEqual({ ...receipt, status: 'resumed' });
     expect(getConvo).toHaveBeenCalledTimes(readsBeforeReplay);

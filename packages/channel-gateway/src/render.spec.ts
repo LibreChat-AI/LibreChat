@@ -6,10 +6,12 @@ import {
   makeSlackPlan,
   validArtifact,
   renderAgentAnswer,
+  renderRichAnswer,
   supportedRenderer,
   presentationFormat,
   durableSlackMessage,
   renderSlackDocument,
+  safeConversationURL,
   safeSummarySessionURL,
   accountingPriceDescription,
 } from './render';
@@ -58,6 +60,95 @@ describe('Slack answer rendering', () => {
     expect(plan.parts.map((part) => part.text).join('')).not.toContain('Reply shortened');
     for (const part of plan.parts)
       expect(() => durableSlackMessage(part, plan.rendererVersion)).not.toThrow();
+  });
+
+  describe('a stopped run', () => {
+    const stopped = (text: string, native = false, budget = 100) => {
+      const view = run();
+      view.snapshot = { text, status: 'cancelled', elapsedMs: 1250, responseId: 'resp_1' };
+      const plan = makeSlackPlan(view, native, budget);
+      for (const part of plan.parts)
+        expect(() => durableSlackMessage(part, plan.rendererVersion)).not.toThrow();
+      return plan.parts.map((part) => part.text).join('\n');
+    };
+
+    it.each([true, false])('keeps its text, then says it was stopped (native %p)', (native) => {
+      const text = stopped('Half an answer', native);
+      expect(text).toMatch(/Half an answer\n\nStopped\./);
+      expect(text).not.toContain('This request was cancelled.');
+    });
+
+    it.each(['', '  \n', '```librechat-presentation\n{"blocks":['])(
+      'says it was cancelled when there is nothing to keep: %j',
+      (text) => {
+        expect(stopped(text)).toContain('This request was cancelled.');
+        expect(stopped(text)).not.toContain('Stopped.');
+      },
+    );
+
+    it('puts the line after a code block that was still open, not inside it', () => {
+      const view = run();
+      view.snapshot = {
+        text: 'Run:\n```sh\nnpm ci',
+        status: 'cancelled',
+        elapsedMs: 1,
+        responseId: 'resp_1',
+      };
+      const plan = makeSlackPlan(view, true);
+      const blocks = durableSlackMessage(plan.parts[0], plan.rendererVersion).blocks ?? [];
+      expect(blocks).toContainEqual({
+        type: 'section',
+        text: { type: 'plain_text', text: 'Stopped.' },
+      });
+      expect(JSON.stringify(blocks.filter((block) => block.type !== 'section'))).not.toContain(
+        'Stopped.',
+      );
+    });
+
+    it.each(['```librechat-presentation\n{"blocks":[', '```librechat-pre'])(
+      'leaves out a formatted view it had not finished: %j',
+      (view) => {
+        const text = stopped('Here it is:\n' + view);
+        expect(text).toMatch(/Here it is:\n\nStopped\./);
+        expect(text).not.toContain('librechat-pre');
+        expect(text).not.toContain('"blocks"');
+      },
+    );
+
+    it('keeps an example of a formatted view inside another code block, and what follows it', () => {
+      const example = '````markdown\n```librechat-presentation\n{}\n';
+      const text = stopped('Example:\n' + example + '````\nExplanation');
+      expect(text).toContain('librechat-presentation');
+      expect(text).toMatch(/Explanation\n\nStopped\./);
+      expect(stopped('Example:\n' + example)).toContain('librechat-presentation');
+    });
+
+    it('leaves out an unfinished view whose own JSON mentions the marker', () => {
+      const text = stopped(
+        'Here it is:\n```librechat-presentation\n{"blocks":[{"code":"```librechat-presentation',
+      );
+      expect(text).toMatch(/Here it is:\n\nStopped\./);
+      expect(text).not.toContain('"blocks"');
+    });
+
+    it('keeps an unfinished code block in another language', () => {
+      expect(stopped('Run:\n```lua\nprint(1)')).toContain('print(1)');
+    });
+
+    it('still says it was stopped when the text is shortened to the delivery limit', () => {
+      const text = stopped('word '.repeat(20_000), false, 1);
+      expect(text).toContain('Stopped.');
+      expect(text).toContain('Reply shortened');
+    });
+  });
+
+  it('shows bullets Slack would otherwise print as hyphens, and keeps every other marker', () => {
+    const list = '- one\n  - nested *a*\n    * deeper\n+ two\n\n1. first\n   - under it\n2. second';
+    const [message] = renderSlackDocument(list);
+    expect(message.text).toBe(
+      '• one\n  ◦ nested _a_\n    ◦ deeper\n\n• two\n\n1. first\n   ◦ under it\n2. second',
+    );
+    expect(renderSlackDocument('a - b\n\n`- code`')[0].text).toBe('a - b\n\n`- code`');
   });
 
   it('parses balanced and escaped link parentheses without touching literal code', () => {
@@ -553,15 +644,20 @@ describe('immutable Slack plans', () => {
     expect(() => durableSlackMessage(part, rendererVersion)).toThrow();
   });
 
-  it('strips provider diagnostics on failures and cancellation and does not attach their artifacts', () => {
+  it('shows the text of a stopped run but not of a failed one, and attaches the artifacts of neither', () => {
     for (const status of ['failed', 'cancelled'] as const) {
       const view = run();
       view.snapshot!.status = status;
-      view.snapshot!.text = 'secret diagnostic';
+      view.snapshot!.text = 'partial answer';
       view.snapshot!.artifacts = [artifact];
       const plan = makeSlackPlan(view, true);
       expect(plan.parts.some((part) => part.kind === 'artifact')).toBe(false);
-      expect(plan.parts.map((part) => part.text).join()).not.toContain('secret diagnostic');
+      expect(
+        plan.parts
+          .map((part) => part.text)
+          .join()
+          .includes('partial answer'),
+      ).toBe(status === 'cancelled');
       expect(
         durableSlackMessage(plan.parts[0], rendererVersion).blocks?.some(
           (block) => block.type === 'context_actions',
@@ -591,6 +687,78 @@ describe('immutable Slack plans', () => {
         (block) => block.type === 'context_actions',
       ),
     ).toBe(false);
+  });
+
+  describe('the answer as a file', () => {
+    const sha256 = 'b'.repeat(64);
+    const answer: ChannelArtifact = {
+      artifactId: `answer:${sha256}`,
+      filename: 'agent-response.md',
+      mediaType: 'text/markdown',
+      bytes: 10,
+      sha256,
+    };
+    const files = (text: string, budget?: number, telemetryFooter = false) => {
+      const view = run();
+      view.snapshot!.text = text;
+      view.snapshot!.artifacts = [answer];
+      const { parts } = makeSlackPlan(view, false, budget, { telemetryFooter });
+      return parts.filter(
+        ({ kind, operationId }) => kind === 'artifact' || operationId.endsWith(':artifact-status'),
+      );
+    };
+    const table = {
+      type: 'table',
+      title: 'Sizes',
+      columns: ['Name'],
+      rows: [['small']],
+    };
+    const view = (blocks: object[]) =>
+      '```librechat-presentation\n' + JSON.stringify({ version: 1, blocks }) + '\n```';
+
+    it.each([
+      ['a code block', '```sql\nSELECT 1\n```'],
+      ['a Markdown table', '| a |\n| - |\n| 1 |'],
+      ['a long answer Slack shows in full', 'word '.repeat(2000)],
+      ['a formatted view', 'Sizes:\n\n' + view([table])],
+      ['a quoted example of a formatted view', '````md\n' + view([{ type: 'unknown' }]) + '\n````'],
+      ['an example with text after it', view([{ type: 'unknown' }]) + '\n\nThat is the format.'],
+    ])('is not attached to %s', (_name, text) => expect(files(text)).toEqual([]));
+
+    it('is attached when a formatted view could not be shown', () =>
+      expect(files(view([{ type: 'unknown' }]))).toHaveLength(2));
+
+    it('is attached when the delivery limit turns formatted views into plain text', () => {
+      const text = view([table, table, table, table]);
+      expect(files(text)).toEqual([]);
+      expect(files(text, 3)).toHaveLength(2);
+    });
+
+    it('is attached when the footer makes a formatted view too large to show', () => {
+      // The largest view Slack can still be sent: escaped quotes fill the payload faster than the text.
+      const quotes = (length: number) => {
+        const text = { type: 'text', text: '"'.repeat(length) };
+        const container = { type: 'container', title: 'Quotes', blocks: Array(6).fill(text) };
+        return view([{ type: 'layout', title: 'Quotes', rows: [[container]] }]);
+      };
+      const shown = (text: string) => renderRichAnswer(text)[0].blocks?.length === 1;
+      let [fits, over] = [1000, 3000];
+      expect([shown(quotes(fits)), shown(quotes(over))]).toEqual([true, false]);
+      while (over - fits > 1) {
+        const middle = Math.floor((fits + over) / 2);
+        if (shown(quotes(middle))) fits = middle;
+        else over = middle;
+      }
+      const text = quotes(fits);
+      expect(files(text, undefined, true)).toHaveLength(2);
+    });
+
+    it.each([3, 5])('replaces the last text when the reply is shortened to %i parts', (budget) =>
+      expect(files('word '.repeat(40_000), budget)).toHaveLength(2),
+    );
+
+    it('leaves the only parts to the text', () =>
+      expect(files('word '.repeat(40_000), 2)).toEqual([]));
   });
 
   it('bounds, deduplicates and validates optional artifact operations', () => {
@@ -635,9 +803,10 @@ describe('accounting and actor-lane summary', () => {
       reason: 'priced',
       calls: [],
     } as const;
-    expect(accountingPriceDescription({ ...accounting, calls: [] })).toBe(
-      '$0.05 USD (provider reported)',
-    );
+    expect(accountingPriceDescription({ ...accounting, calls: [] })).toBe('$0.05');
+    expect(
+      accountingPriceDescription({ ...accounting, basis: 'application_billing', calls: [] }),
+    ).toBe('$0.05');
     for (const value of ['-1', 'NaN', '1e8', '1\n<!here>', '00.1']) {
       expect(accountingPriceDescription({ ...accounting, amount: value, calls: [] })).toBe(
         'Cost unavailable',
@@ -646,6 +815,32 @@ describe('accounting and actor-lane summary', () => {
     expect(accountingPriceDescription({ ...accounting, coverage: 'partial', calls: [] })).toBe(
       'Cost unavailable',
     );
+  });
+
+  it('shows a complete thread cost as a plain amount and qualifies partial tokens', () => {
+    const view = run();
+    view.sequence = 3;
+    view.snapshot!.summary = {
+      version: 1,
+      scope: 'actor_lane',
+      includesCurrent: true,
+      throughSequence: 3,
+      expectedRuns: 3,
+      observedRuns: 3,
+      priorRuns: 2,
+      costUSD: { coverage: 'complete', coveredRuns: 3, value: '0.12', basis: 'provider_reported' },
+      elapsedMs: { coverage: 'complete', coveredRuns: 3, value: 4200 },
+      tokens: {
+        coverage: 'partial',
+        coveredRuns: 2,
+        knownValue: { inputTokens: 90, outputTokens: 30, totalTokens: 120 },
+      },
+    };
+    const text = makeSlackPlan(view, false, 100, { telemetryFooter: true }).parts[0].text;
+    expect(text).toContain('Your thread · 3 runs · $0.12 · 4.2s processing');
+    expect(text).toContain('at least 120 tokens (2 of 3 runs counted)');
+    expect(text).not.toContain('USD');
+    expect(text).not.toContain('provider reported');
   });
 
   it('qualifies partial thread totals and only renders backend-authorized session URLs', () => {
@@ -669,15 +864,16 @@ describe('accounting and actor-lane summary', () => {
       tokens: { coverage: 'unavailable', coveredRuns: 0 },
       session: { url: 'https://chat.example.com/c/session' },
     };
-    const part = makeSlackPlan(view).parts[0];
-    expect(part.text).toContain('known $0.04 USD (application billing; partial 2/3 runs)');
-    expect(part.text).toContain('known 5.0s processing (partial 1/3)');
+    const part = makeSlackPlan(view, false, 100, { telemetryFooter: true }).parts[0];
+    expect(part.text).toContain('at least $0.04 (2 of 3 runs priced)');
+    expect(part.text).toContain('at least 5.0s processing (1 of 3 runs timed)');
+    expect(part.text).not.toContain('application billing');
     expect(part.text).toContain('tokens unavailable');
     const context = durableSlackMessage(part, rendererVersion).blocks?.find(
       (block) => block.type === 'context',
     );
     expect(JSON.stringify(context)).not.toContain('View session');
-    const plan = makeSlackPlan(view);
+    const plan = makeSlackPlan(view, false, 100, { telemetryFooter: true });
     expect(plan.parts.filter((part) => part.traceUrl)).toEqual([
       expect.objectContaining({
         kind: 'message',
@@ -691,9 +887,11 @@ describe('accounting and actor-lane summary', () => {
         .map((part) => JSON.stringify(part))
         .join(),
     ).not.toContain('https://chat.example.com/c/session');
-    expect(JSON.stringify(context)).toContain('known $0.04');
+    expect(JSON.stringify(context)).toContain('at least $0.04');
     view.snapshot!.summary.throughSequence = 4;
-    expect(makeSlackPlan(view).parts[0].text).toContain('Your thread: totals unavailable');
+    expect(makeSlackPlan(view, false, 100, { telemetryFooter: true }).parts[0].text).toContain(
+      'Your thread: totals unavailable',
+    );
   });
 
   it.each([
@@ -724,9 +922,94 @@ describe('accounting and actor-lane summary', () => {
       elapsedMs: { coverage: 'unavailable', coveredRuns: 0 },
       tokens: { coverage: 'unavailable', coveredRuns: 0 },
     };
-    const message = durableSlackMessage(makeSlackPlan(view).parts[0], rendererVersion);
+    const message = durableSlackMessage(
+      makeSlackPlan(view, false, 100, { telemetryFooter: true }).parts[0],
+      rendererVersion,
+    );
     expect(message.text).toContain('Your thread');
     expect(JSON.stringify(message.blocks)).not.toContain('Your thread');
+  });
+
+  it('omits the telemetry footer by default and includes it only when enabled', () => {
+    const view = run();
+    const defaultMessage = durableSlackMessage(makeSlackPlan(view).parts[0], rendererVersion);
+    expect(defaultMessage.text).not.toContain('Cost unavailable');
+    expect(defaultMessage.text).not.toContain('Run ');
+    expect(defaultMessage.blocks?.some((block) => block.type === 'context')).toBe(false);
+    const optIn = durableSlackMessage(
+      makeSlackPlan(view, false, 100, { telemetryFooter: true }).parts[0],
+      rendererVersion,
+    );
+    expect(optIn.text).toContain('Cost unavailable');
+    expect(optIn.blocks?.some((block) => block.type === 'context')).toBe(true);
+  });
+
+  it('adds a Continue in LibreChat link on completed and truncated replies and rejects unsafe URLs', () => {
+    const view = run();
+    view.conversationUrl = 'https://chat.example.com/c/conv-1';
+    const normal = durableSlackMessage(makeSlackPlan(view).parts[0], rendererVersion);
+    expect(normal.text).toContain('<https://chat.example.com/c/conv-1|Continue in LibreChat>');
+    expect(normal.blocks).toContainEqual({
+      type: 'context',
+      elements: [
+        {
+          type: 'mrkdwn',
+          text: '<https://chat.example.com/c/conv-1|Continue in LibreChat>',
+        },
+      ],
+    });
+    const truncated = run();
+    truncated.conversationUrl = 'https://chat.example.com/c/conv-2';
+    truncated.snapshot!.text = 'word '.repeat(20_000);
+    const shortPart = makeSlackPlan(truncated, false, 1).parts[0];
+    const shortMessage = durableSlackMessage(shortPart, rendererVersion);
+    expect(Buffer.byteLength(shortMessage.text)).toBeLessThanOrEqual(39_000);
+    expect(shortMessage.text).toContain('Reply shortened');
+    expect(shortMessage.text).toContain(
+      '<https://chat.example.com/c/conv-2|Continue in LibreChat>',
+    );
+    expect(shortMessage.blocks?.at(-1)).toEqual({
+      type: 'context',
+      elements: [
+        {
+          type: 'mrkdwn',
+          text: '<https://chat.example.com/c/conv-2|Continue in LibreChat>',
+        },
+      ],
+    });
+    expect(safeConversationURL('http://localhost:3080/c/conv-1')).toBe(true);
+    expect(safeConversationURL('http://chat.example.com/c/conv-1')).toBe(false);
+    expect(safeConversationURL('https://chat.example.com/admin')).toBe(false);
+    expect(safeConversationURL('https://user:pass@chat.example.com/c/conv-1')).toBe(false);
+  });
+
+  it('uses plain error copy without em dashes and shows Retry only for transient failures', () => {
+    const transient = run();
+    transient.snapshot = { status: 'failed', retryable: true, text: '', elapsedMs: 500 };
+    const retryMessage = durableSlackMessage(makeSlackPlan(transient).parts[0], rendererVersion);
+    expect(retryMessage.text).toBe(
+      'Something went wrong while generating a reply. Please try again.',
+    );
+    expect(retryMessage.text).not.toContain('\u2014');
+    expect(retryMessage.blocks).toContainEqual({
+      type: 'actions',
+      elements: [
+        {
+          type: 'button',
+          text: { type: 'plain_text', text: 'Retry' },
+          action_id: 'channel_run_retry',
+          value: JSON.stringify({ runId: transient.runId, revision: transient.revision }),
+        },
+      ],
+    });
+    const permanent = run();
+    permanent.snapshot = { status: 'failed', text: '', elapsedMs: 500 };
+    const permanentMessage = durableSlackMessage(
+      makeSlackPlan(permanent).parts[0],
+      rendererVersion,
+    );
+    expect(permanentMessage.text).not.toContain('\u2014');
+    expect(permanentMessage.blocks?.some((block) => block.type === 'actions')).toBe(false);
   });
 });
 

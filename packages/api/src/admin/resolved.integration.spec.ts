@@ -116,7 +116,7 @@ async function patch(
     principalExists: methods.principalExists,
     hasConfigCapability: async () => true,
     hasAnyConfigReadAccess: async () => true,
-    hasCapability: async () => true,
+    hasCapability: async (_user, _capability, options) => options?.platformOnly !== true,
     getAppConfig: service.getAppConfig,
     invalidateConfigCaches: service.clearOverrideCache,
   });

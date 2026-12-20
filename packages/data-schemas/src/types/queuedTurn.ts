@@ -61,7 +61,7 @@ export interface IAgentQueuedTurn {
   parentMessageId: string;
   clientRequestId: string;
   /** Server-only guard for a reviewed session delivery. */
-  sessionTarget?: { document: string; revision: string | null };
+  sessionTarget?: { document: string; revision: string | null; ceiling?: number };
   fingerprint: string;
   /** Immutable generation of the conversation lane that admitted this row. */
   laneId?: string;

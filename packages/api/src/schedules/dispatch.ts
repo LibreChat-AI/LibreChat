@@ -9,11 +9,13 @@ import type { GenerationJobManagerClass } from '../stream/GenerationJobManager';
 import type { AgentTriggerEnvelope } from '../agents/triggers/envelope';
 import type { createFixedOccurrenceWriter } from './occurrence';
 import type { ServerRequest } from '../types/http';
+import type { ConversationClaim } from './claim';
 import { canSettleScheduleInitialization, registerFixedOccurrenceJob } from './occurrence';
 import { isValidMessageId, MAX_RESPONSE_MESSAGE_ID_LENGTH } from '../utils/message';
 import { verifyFixedScheduleToken } from '../crypto/jwt';
-import { captureScheduleFireContext } from './trigger';
+import { isManualFire } from '../agents/chat/origin';
 import { isPrivateScheduleStream } from './private';
+import { captureTurnOrigin } from './trigger';
 
 type FixedDispatch = Parameters<ScheduleMethods['getFixedScheduleJob']>[0] & {
   anchor: string;
@@ -49,7 +51,7 @@ export function fixedDispatchAnchor(envelope: AgentTriggerEnvelope): string | un
 
 /** Verify before middleware can rewrite the signed submission. The controller only trusts this context. */
 export const authenticateFixedDispatch: RequestHandler = (incoming, res, next) => {
-  const req = incoming as ServerRequest & { _isAgentTrigger?: boolean };
+  const req = incoming as ServerRequest;
   const body = incoming.body as Record<string, unknown>;
   const user = req.user;
   const scope =
@@ -62,8 +64,7 @@ export const authenticateFixedDispatch: RequestHandler = (incoming, res, next) =
     res.status(404).json({ error: 'Not found' });
     return;
   }
-  req._isAgentTrigger = true;
-  const fire = captureScheduleFireContext(incoming);
+  const fire = captureTurnOrigin(incoming, true);
   if (
     !fire ||
     body.fixedDispatchVersion !== 1 ||
@@ -164,6 +165,7 @@ export async function createFixedDispatchJob(
   },
   registry: Registry,
   jobs: Pick<GenerationJobManagerClass, 'createJob' | 'getJob' | 'getJobStore'>,
+  assertClaim?: () => void,
 ): ReturnType<GenerationJobManagerClass['createJob']> {
   const unavailable = () =>
     Object.assign(new Error('Fixed schedule admission unavailable'), {
@@ -187,12 +189,19 @@ export async function createFixedDispatchJob(
     );
   };
   if (await active()) throw unavailable();
+  assertClaim?.();
   const claim = { ...ref, creator: randomUUID() };
   if (!(await registry.admitFixedScheduleRun(claim))) throw unavailable();
   // No create has been issued, even if the foreground recheck fails.
   if (await active().catch(() => true)) {
     await registry.declineFixedScheduleRun(claim, fixedOccurrenceToken(ref));
     throw unavailable();
+  }
+  try {
+    assertClaim?.();
+  } catch (error) {
+    await registry.declineFixedScheduleRun(claim, fixedOccurrenceToken(ref));
+    throw error;
   }
   const registered = await registerFixedOccurrenceJob(claim, ref.anchor, registry, jobs, options);
   if (!registered?.job) {
@@ -213,13 +222,13 @@ export function rejectLegacyFixedDispatch(input: {
 
 export async function checkFixedDispatchLive(
   ref: ReturnType<typeof readFixedDispatch>,
-  req: Parameters<typeof captureScheduleFireContext>[0],
+  req: Parameters<typeof captureTurnOrigin>[0],
   isLive: ScheduleExecutionMethods['isScheduleLive'],
 ): Promise<void> {
   if (!ref) return;
   if (
     !(await isLive(ref.scheduleId, ref.configRevision, {
-      automatic: req._isManualScheduledFire !== true,
+      automatic: !isManualFire(req),
       scheduledFor: ref.scheduledFor,
       fixed: { ...ref, dispatch: true },
       policy: true,
@@ -262,7 +271,8 @@ export function createFixedDispatchOutcome(
         streamId,
         {
           scheduleOutcome: outcome.status,
-          // scheduleOutcomeError may hold durable MCP authorization receipts.
+          // Both stores keep an MCP authorization receipt already held here over a plain message.
+          ...(outcome.error && { scheduleOutcomeError: outcome.error }),
         },
         createdAt,
       );
@@ -347,6 +357,22 @@ interface ScheduleDispatch {
     scheduledFor: LegacyIdentity['scheduledFor'],
   ) => Promise<void> | undefined;
   checkLive: () => Promise<void> | undefined;
+  claim: (userId: string, conversationId: string, destination?: string) => Promise<boolean>;
+  attach: (controller: AbortController) => void;
+  assertClaim: () => void;
+  invoke: <T>(run: () => T) => T;
+  launch: (
+    run: () => Promise<void>,
+    onError: (error: unknown) => Promise<void>,
+    cleanup: () => {
+      owner: Owner;
+      writer: Writer;
+      snapshots: Snapshots;
+      drain: () => Promise<void>;
+    },
+    log: Log,
+  ) => Promise<void>;
+  releaseForeground: () => Promise<void> | undefined;
   createJob: (
     streamId: string,
     userId: string,
@@ -360,15 +386,18 @@ interface ScheduleDispatch {
 
 /** Controller adapter: ordinary chat keeps its public job and acknowledgement. */
 export function createScheduleDispatch(
-  req: Parameters<typeof captureScheduleFireContext>[0],
+  req: Parameters<typeof captureTurnOrigin>[0],
   registry: Registry,
   jobs: Parameters<typeof createFixedDispatchJob>[4] &
     Pick<GenerationJobManagerClass, 'updateMetadata'> &
-    Partial<Pick<GenerationJobManagerClass, 'markProviderExecutionDrained'>>,
+    Partial<Pick<GenerationJobManagerClass, 'markProviderExecutionDrained' | 'claimConversation'>>,
   live: ScheduleExecutionMethods['isScheduleLive'],
   record: ScheduleExecutionMethods['recordScheduleOutcome'],
 ): ScheduleDispatch {
   const ref = readFixedDispatch(req);
+  let claim: ConversationClaim | undefined;
+  let transferred = false;
+  const release = () => claim?.release();
   const outcome = createFixedDispatchOutcome(ref, jobs, record);
   const settle = (owner: Owner) => outcome?.settle(owner);
   const drainInitialization: ScheduleDispatch['drainInitialization'] = async (
@@ -391,6 +420,15 @@ export function createScheduleDispatch(
   };
   const stage: ScheduleDispatch['stage'] = (input, streamId, createdAt, legacy) =>
     outcome ? outcome.stage(input, streamId, createdAt) : legacy();
+  const finish: ScheduleDispatch['finish'] = async (owner, writer, snapshots, drain) => {
+    try {
+      await writer.drain(snapshots);
+      await drain();
+      await settle(owner);
+    } finally {
+      await release();
+    }
+  };
   return {
     stage,
     outcome({ scheduled, isNew, read, trigger }) {
@@ -427,11 +465,7 @@ export function createScheduleDispatch(
       };
     },
     settle,
-    async finish(owner, writer, snapshots, drain) {
-      await writer.drain(snapshots);
-      await drain();
-      await settle(owner);
-    },
+    finish,
     drainInitialization,
     async finishInitialization(owner, writer, snapshots, logger) {
       await drainInitialization(owner, writer, snapshots, logger, 'error');
@@ -460,7 +494,7 @@ export function createScheduleDispatch(
     checkLegacy(id, revision, scheduledFor) {
       if (!id || ref) return;
       return live(id, revision as number | undefined, {
-        automatic: req._isManualScheduledFire !== true,
+        automatic: !isManualFire(req),
         policy: true,
         // Validate this occurrence's recorded destination, not a later schedule pin.
         scheduledFor: scheduledFor as RecordScheduleOutcomeInput['scheduledFor'],
@@ -474,6 +508,30 @@ export function createScheduleDispatch(
     },
     checkLive: (): Promise<void> | undefined =>
       ref ? checkFixedDispatchLive(ref, req, live) : undefined,
+    async claim(userId, conversationId, destination) {
+      claim = await jobs.claimConversation?.(userId, conversationId, ref != null, destination);
+      return claim != null;
+    },
+    attach: (controller) => claim?.attach(controller),
+    assertClaim: () => claim?.assert(),
+    invoke(run) {
+      claim?.assert();
+      return run();
+    },
+    launch(run, onError, cleanup, log) {
+      const generation = run();
+      transferred = true;
+      return generation
+        .catch(onError)
+        .finally(() => {
+          const { owner, writer, snapshots, drain } = cleanup();
+          return finish(owner, writer, snapshots, drain);
+        })
+        .catch((error: unknown) => {
+          log.warn('[ResumableAgentController] Failed to record completed provider drain', error);
+        });
+    },
+    releaseForeground: () => (transferred ? undefined : release()),
     createJob(
       streamId: string,
       userId: string,
@@ -481,8 +539,9 @@ export function createScheduleDispatch(
       options: CreateGenerationJobOptions,
       input: () => Parameters<typeof createFixedDispatchJob>[2],
     ): ReturnType<GenerationJobManagerClass['createJob']> {
+      claim?.assert();
       return ref
-        ? createFixedDispatchJob(ref, options, input(), registry, jobs)
+        ? createFixedDispatchJob(ref, options, input(), registry, jobs, claim?.assert)
         : jobs.createJob(streamId, userId, conversationId, options);
     },
     streamId: (job: { streamId: string }, original: string): string =>

@@ -13,6 +13,7 @@ import type {
   StoredResponseRecord,
 } from '@librechat/data-schemas';
 import type { Response } from '~/agents/responses/types';
+import type { ChannelGenerationJob } from './responses';
 import {
   createResponseCompletion,
   createResponseExecutionConfirmation,
@@ -103,7 +104,7 @@ beforeEach(async () => {
     },
   };
 });
-function fixture() {
+function fixture(readJob?: (responseId: string) => Promise<ChannelGenerationJob | undefined>) {
   let authorized = true;
   const cancel = jest.fn(async () => {});
   const service = createBackgroundResponseService({
@@ -129,6 +130,7 @@ function fixture() {
       storage,
       readResponse: service.retrieve,
       cancelResponse: service.cancel,
+      readJob,
       now: () => 6000,
     }),
     cancel,
@@ -387,3 +389,94 @@ it('does not treat a cleanup metadata outage as successful retirement', () =>
     await expect(retire(run)).rejects.toThrow('cleanup store unavailable');
     expect(retireResponse).not.toHaveBeenCalled();
   }));
+
+describe('the answer so far', () => {
+  const job = (overrides: Partial<ChannelGenerationJob['metadata']> = {}, createdAt = 1234) => ({
+    createdAt,
+    metadata: { ...owner, preview: 'The answer so', previewLength: 20, ...overrides },
+  });
+  const running = () =>
+    publish({ ...buildPendingBackgroundResponse(stored), status: 'in_progress' });
+
+  it("reads it from the run's own generation and never into the snapshot", () =>
+    scoped(async () => {
+      await running();
+      const readJob = jest.fn(async () => job());
+      const result = await fixture(readJob).project(run);
+      expect(readJob).toHaveBeenCalledWith(stored.responseId);
+      expect(result.live).toEqual({ text: 'The answer so', length: 20 });
+      expect(result.snapshot).toMatchObject({ status: 'running', text: '' });
+      expect(JSON.stringify(result.snapshot)).not.toContain('The answer so');
+    }));
+
+  it('says what the run does before it has written anything', () =>
+    scoped(async () => {
+      await running();
+      const thinking = job({ preview: '', previewLength: 0, previewActivity: 'thinking' });
+      const result = await fixture(async () => thinking).project(run);
+      expect(result.live).toEqual({ text: '', length: 0, activity: 'thinking' });
+    }));
+
+  it.each([
+    ['another generation of the same stream', job({}, 999)],
+    ['another owner', job({ userId: 'someone-else' })],
+    ['another tenant', job({ tenantId: 'other-tenant' })],
+    ['no text yet', job({ preview: undefined })],
+    ['an empty text', job({ preview: '' })],
+    ['no job', undefined],
+  ])('shows nothing for %s', (_case, found) =>
+    scoped(async () => {
+      await running();
+      expect((await fixture(async () => found).project(run)).live).toBeUndefined();
+    }),
+  );
+
+  it('shows nothing once the response is final, and does not read the job', () =>
+    scoped(async () => {
+      await publish({
+        ...buildPendingBackgroundResponse(stored),
+        status: 'completed',
+        completed_at: 5,
+        output: [
+          {
+            id: 'message',
+            type: 'message',
+            role: 'assistant',
+            status: 'completed',
+            content: [{ type: 'output_text', text: 'Done', annotations: [], logprobs: [] }],
+          },
+        ],
+      });
+      const readJob = jest.fn(async () => job());
+      const result = await fixture(readJob).project(run);
+      expect(result.live).toBeUndefined();
+      expect(result.snapshot.text).toBe('Done');
+      expect(readJob).not.toHaveBeenCalled();
+    }));
+
+  it('shows nothing while a cancellation is requested', () =>
+    scoped(async () => {
+      await running();
+      run.cancellationRequested = true;
+      const readJob = jest.fn(async () => job());
+      expect((await fixture(readJob).project(run)).live).toBeUndefined();
+      expect(readJob).not.toHaveBeenCalled();
+    }));
+
+  it("keeps the run's state when the job store cannot be read", () =>
+    scoped(async () => {
+      await running();
+      const result = await fixture(async () => {
+        throw new Error('store down');
+      }).project(run);
+      expect(result.live).toBeUndefined();
+      expect(result.snapshot.status).toBe('running');
+    }));
+
+  it('reports a length no shorter than the text it carries', () =>
+    scoped(async () => {
+      await running();
+      const result = await fixture(async () => job({ previewLength: undefined })).project(run);
+      expect(result.live).toEqual({ text: 'The answer so', length: 13 });
+    }));
+});

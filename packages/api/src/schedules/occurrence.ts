@@ -213,6 +213,7 @@ export async function loadFixedStopTarget(
   agentId: string;
   configRevision?: number;
   automatic: boolean;
+  generationProtocolVersion?: 1 | 2;
   expiresAt?: number;
 } | null> {
   const found = await readFixedOccurrenceJob(ref, registry, store, ref.anchorMessageId, 'drain');
@@ -251,6 +252,7 @@ export async function loadFixedStopTarget(
       providerExecutionId: provider,
       ...(pause && { actionId: pause.actionId }),
     },
+    generationProtocolVersion: job.generationProtocolVersion,
     agentId: job.agent_id,
     configRevision: job.scheduleConfigRevision,
     automatic: job.scheduleManual !== true,
@@ -404,13 +406,14 @@ export function bindFixedOccurrence(
 /** A fixed turn can start its user write before the provider returns or throws. */
 export function fixedOccurrenceWrites(
   job: Pick<GenerationJobMetadata, 'fixedScheduleToken'> | undefined,
+  claimed = false,
 ):
   | {
       track: (write: PromiseLike<unknown> | undefined) => void;
       close: () => Promise<void>;
     }
   | undefined {
-  if (!job?.fixedScheduleToken) return;
+  if (!job?.fixedScheduleToken && !claimed) return;
   const pending = new Set<Promise<void>>();
   return {
     track(write) {
@@ -648,7 +651,7 @@ async function closeFixedWrites(
 }
 
 interface OccurrenceWriter {
-  attach: (metadata: GenerationJobMetadata) => void;
+  attach: (metadata: GenerationJobMetadata, claimed?: boolean) => void;
   save: <T>(write: () => Promise<T>) => Promise<T>;
   track: (write?: PromiseLike<unknown>) => void;
   trackResponse: (
@@ -662,11 +665,13 @@ export function createFixedOccurrenceWriter(
   conversationId: string,
 ): OccurrenceWriter {
   let job: GenerationJobMetadata | undefined;
+  let claimed = false;
   let writes: ReturnType<typeof fixedOccurrenceWrites>;
   return {
-    attach(metadata: GenerationJobMetadata): void {
+    attach(metadata: GenerationJobMetadata, hasClaim = false): void {
       job = metadata;
-      writes = fixedOccurrenceWrites(job);
+      claimed = hasClaim;
+      writes = fixedOccurrenceWrites(job, claimed);
     },
     save: <T>(write: () => Promise<T>): Promise<T> =>
       persistFixedOccurrence(job, userId, conversationId, write),
@@ -675,7 +680,9 @@ export function createFixedOccurrenceWriter(
       writes?.track(response.then((value) => value?.databasePromise));
     },
     drain: (snapshots?: { close: () => Promise<void> }): Promise<void> | undefined =>
-      drainFixedOccurrenceSnapshots(job, snapshots, writes),
+      claimed
+        ? closeFixedWrites(snapshots, writes)
+        : drainFixedOccurrenceSnapshots(job, snapshots, writes),
   };
 }
 

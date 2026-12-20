@@ -22,14 +22,32 @@ const eventSchema = z.object({
   event_ts: timestamp.optional(),
   reaction: z.string().max(256).optional(),
   item: z.unknown().optional(),
+  files: z.array(z.unknown()).optional().catch(undefined),
 });
-const envelopeSchema = z.object({
-  type: z.literal('event_callback'),
-  event_id: z.string().min(1).max(256),
-  team_id: address,
-  api_app_id: address,
-  event: eventSchema,
+const authorizationSchema = z.object({
+  team_id: address.nullish(),
+  enterprise_id: address.nullish(),
 });
+/**
+ * For a native Stop in a workspace that belongs to an organization, Slack puts the organization in
+ * `team_id` and the workspace in `authorizations`. Resolved here, before any binding check, so every
+ * transport compares the workspace itself.
+ */
+const envelopeSchema = z
+  .object({
+    type: z.literal('event_callback'),
+    event_id: z.string().min(1).max(256),
+    team_id: address,
+    api_app_id: address,
+    authorizations: z.array(authorizationSchema).optional().catch(undefined),
+    event: eventSchema,
+  })
+  .transform(({ authorizations, ...envelope }) => {
+    if (envelope.event.type !== 'agent_session_stopped' || !envelope.team_id.startsWith('E'))
+      return envelope;
+    const workspace = authorizations?.find((item) => item.enterprise_id === envelope.team_id);
+    return workspace?.team_id ? { ...envelope, team_id: workspace.team_id } : envelope;
+  });
 
 export type SlackEnvelope = z.infer<typeof envelopeSchema>;
 export const SLACK_REQUEST_MAX_BYTES = 1024 * 1024;
@@ -44,7 +62,13 @@ export type SlackWebhookResult =
       status: 400 | 401 | 413;
       code: 'invalid_signature' | 'invalid_payload' | 'payload_too_large';
     };
-export type SlackMessage = { kind: 'message'; admission: ChannelRunAdmission };
+export type SlackMessage = {
+  kind: 'message';
+  /** `input` is empty only for a message that is nothing but files, which starts no run. */
+  admission: ChannelRunAdmission;
+  /** The message came with files, which a run cannot read yet. */
+  attachments?: true;
+};
 export type NormalizedEvent =
   | SlackMessage
   | { kind: 'reaction'; reaction: ChannelReactionEvent }
@@ -92,6 +116,38 @@ export function parseEnvelope(body: unknown, bundle: ChannelBundle): SlackEnvelo
   )
     throw new Error('Slack workspace or application mismatch');
   return envelope;
+}
+
+/** Where an event's envelope can name its workspace besides `team_id`, as organization installs do. */
+const originSchema = z.object({
+  team_id: z.string().optional().catch(undefined),
+  api_app_id: z.string().optional().catch(undefined),
+  context_team_id: z.string().optional().catch(undefined),
+  authorizations: z
+    .array(z.object({ team_id: z.string().optional().catch(undefined) }))
+    .optional()
+    .catch(undefined),
+});
+
+/** Says which part of an event's binding did not match, for a log line: never an ID itself. */
+export function bindingMismatch(
+  body: unknown,
+  slack: Pick<ChannelBundle['channel']['slack'], 'teamId' | 'appId'>,
+): Record<'app' | 'team' | 'contextTeam' | 'authorizedTeam', string> {
+  const origin = originSchema.safeParse(body).data;
+  const team = (id: string | undefined): string => {
+    if (!id) return 'missing';
+    if (id === slack.teamId) return 'match';
+    return id.startsWith('E') ? 'organization' : 'other';
+  };
+  let app = 'missing';
+  if (origin?.api_app_id) app = origin.api_app_id === slack.appId ? 'match' : 'other';
+  return {
+    app,
+    team: team(origin?.team_id),
+    contextTeam: team(origin?.context_team_id),
+    authorizedTeam: team(origin?.authorizations?.[0]?.team_id),
+  };
 }
 
 export interface SlackWebhookSecurity {
@@ -221,6 +277,20 @@ export function isSlackMessage(event: SlackEnvelope['event']): boolean {
   return event.type === 'app_mention' || (event.type === 'message' && event.channel_type === 'im');
 }
 
+/** Slack marks edits, joins and other notices with a subtype; a message with a file has one too. */
+export function isSlackNotice(event: SlackEnvelope['event']): boolean {
+  return Boolean(event.subtype) && event.subtype !== 'file_share';
+}
+
+/**
+ * Tells the agent about files it cannot see. Without it the agent takes a question about a file for
+ * one that lost its file, and asks the person to upload it again.
+ */
+const UNREAD_FILES =
+  '[Note from the Slack connection: this message came with one or more files that you cannot open. ' +
+  'If you need what is in them, ask for the text to be pasted here. Do not ask for an upload: ' +
+  'files sent in Slack do not reach you.]';
+
 export function normalizeMessage(envelope: SlackEnvelope, bot: string): SlackMessage | null {
   const event = envelope.event;
   if (
@@ -229,16 +299,17 @@ export function normalizeMessage(envelope: SlackEnvelope, bot: string): SlackMes
     event.user === bot ||
     !event.channel ||
     !event.ts ||
-    event.subtype
+    isSlackNotice(event) ||
+    !isSlackMessage(event)
   )
     return null;
-  let message = '';
-  if (event.type === 'app_mention') message = event.text?.split(`<@${bot}>`).join('').trim() ?? '';
-  else if (event.type === 'message' && event.channel_type === 'im')
-    message = event.text?.trim() ?? '';
-  if (!message) return null;
+  const text = event.text ?? '';
+  const message = (event.type === 'app_mention' ? text.split(`<@${bot}>`).join('') : text).trim();
+  const attachments = Boolean(event.files?.length);
+  if (!message && !attachments) return null;
   return {
     kind: 'message',
+    ...(attachments ? { attachments } : {}),
     admission: {
       eventId: envelope.event_id,
       externalChannelId: event.channel,
@@ -249,7 +320,7 @@ export function normalizeMessage(envelope: SlackEnvelope, bot: string): SlackMes
         appId: envelope.api_app_id,
         externalUserId: event.user,
       },
-      input: message,
+      input: message && attachments ? `${message}\n\n${UNREAD_FILES}` : message,
     },
   };
 }

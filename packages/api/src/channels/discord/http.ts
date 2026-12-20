@@ -7,7 +7,7 @@ import {
   configureDiscordApplicationSchema,
   tenantIdSchema,
 } from 'librechat-data-provider';
-import type { DiscordBrowserSessionStorage } from '@librechat/data-schemas';
+import type { DiscordBrowserSession, DiscordBrowserSessionStorage } from '@librechat/data-schemas';
 import type { Request, Response, RequestHandler } from 'express';
 import type { DiscordManagementService, DiscordManagementPrincipal } from './service';
 import type { SafeErrorMetadata } from '~/utils/errors';
@@ -19,9 +19,9 @@ import {
   REFRESH_TOKEN_COOKIE,
   OAUTH_CSRF_COOKIE,
 } from '~/oauth/csrf';
-import { getSafeErrorMetadata } from '~/utils/errors';
 import { getOAuthCallbackUrl } from '~/oauth/url';
 import { slackPublicURL } from '../workspaces';
+import { diagnose } from './diagnostics';
 import { digest } from './service';
 
 export const DISCORD_MANAGEMENT_PATH = '/api/channels/discord';
@@ -55,7 +55,7 @@ const openidSession = z.object({
     }),
   }),
 });
-function readOpenID(req: Request) {
+export function readOpenID(req: Request): DiscordBrowserSession | null {
   const parsed = openidSession.safeParse(req);
   if (!parsed.success) return null;
   const {
@@ -99,6 +99,7 @@ export interface DiscordManagementHandlers {
   bind: RequestHandler;
   unbind: RequestHandler;
   disconnect: RequestHandler;
+  remove: RequestHandler;
   configure: RequestHandler;
   commands: RequestHandler;
   connect: RequestHandler;
@@ -116,6 +117,8 @@ export function createDiscordManagementHandlers(deps: {
   clientBaseUrl: string;
   /** Defaults to true; only cleanup handlers that never start OAuth may skip it. */
   requireTrustedUrls?: boolean;
+  /** Finishes a callback that belongs to an account-link proof; false when the state is not one. */
+  link?: (req: Request, res: Response) => Promise<boolean>;
   logError: (metadata: SafeErrorMetadata) => void;
 }): DiscordManagementHandlers {
   if (!deps.sessionSecret) throw new TypeError('Discord OAuth requires a session signing secret');
@@ -193,7 +196,7 @@ export function createDiscordManagementHandlers(deps: {
       try {
         await action(req, res, principal);
       } catch (error) {
-        deps.logError(getSafeErrorMetadata(error));
+        deps.logError(diagnose(error));
         res.status(503).json({ ok: false, error: { code: 'unavailable' } });
       }
     };
@@ -287,6 +290,12 @@ export function createDiscordManagementHandlers(deps: {
       const input = z.strictObject({ revision: z.uuid() }).safeParse(write ? req.body : req.query);
       if (!input.success || !app.success) return void res.sendStatus(400);
       send(res, await deps.service.commands(principal, app.data, input.data.revision, write));
+    }),
+    remove: browser(async (req, res, principal) => {
+      const app = channelSnowflakeSchema.safeParse(req.params.applicationId);
+      const body = z.strictObject({ revision: z.uuid() }).safeParse(req.body);
+      if (!app.success || !body.success) return void res.sendStatus(400);
+      send(res, await deps.service.remove(principal, app.data, body.data.revision));
     }),
     configure: browser(async (req, res, principal) => {
       const input = configureDiscordApplicationSchema.safeParse(req.body);
@@ -425,6 +434,7 @@ export function createDiscordManagementHandlers(deps: {
         res.redirect(landing(false, code));
       };
       try {
+        if (await deps.link?.(req, res)) return;
         const input = callbackSchema.safeParse(req.query);
         const current = input.success ? claims(req, digest(input.data.state)) : null;
         if (!input.success || !current) {
@@ -491,7 +501,7 @@ export function createDiscordManagementHandlers(deps: {
         }
         res.redirect(landing(true, undefined, result.value.installationId));
       } catch (error) {
-        deps.logError(getSafeErrorMetadata(error));
+        deps.logError(diagnose(error));
         fail('unavailable');
       }
     }) as RequestHandler,

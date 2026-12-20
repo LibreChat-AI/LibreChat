@@ -1035,7 +1035,7 @@ export function createAgentQueuedTurnMethods(
             },
             $setOnInsert: { ...conversationFields(input), laneId: insertedLaneId, value: 0 },
           },
-          { new: true, upsert: createIfMissing },
+          { returnDocument: 'after', upsert: createIfMissing },
         )
         .lean<IAgentQueuedTurnSequence>()
         .catch((error: unknown) => {
@@ -1170,7 +1170,7 @@ export function createAgentQueuedTurnMethods(
       .findOneAndUpdate(
         { ...liveWriter, reservationId: { $exists: false } },
         { $inc: { value: 1 }, $set: { reservationId } },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .lean<IAgentQueuedTurnSequence>();
     if (claimed == null) {
@@ -1529,7 +1529,7 @@ export function createAgentQueuedTurnMethods(
             claimUntil: 1,
           },
         },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .lean<IAgentQueuedTurn>();
     if (turn != null) {
@@ -1543,7 +1543,7 @@ export function createAgentQueuedTurnMethods(
             ...(turn.deliveryKey == null && { deliveryKey: { $exists: false } }),
           },
           { $set: { deliveryState } },
-          { new: true },
+          { returnDocument: 'after' },
         )
         .lean<IAgentQueuedTurn>();
       return { outcome: 'cancelled', turn: toRecord(state ?? turn) };
@@ -1837,7 +1837,7 @@ export function createAgentQueuedTurnMethods(
           deliveryKey: { $exists: false },
         },
         { $set: { deliveryKey, deliveryState: 'publishing' } },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .lean<IAgentQueuedTurn>();
     if (turn != null) {
@@ -1880,7 +1880,7 @@ export function createAgentQueuedTurnMethods(
             deliveryState: 'published',
           },
         },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .lean<IAgentQueuedTurn>();
     if (turn != null) {
@@ -1997,7 +1997,7 @@ export function createAgentQueuedTurnMethods(
               admissionSlot: { $exists: false },
             },
             { $set: { admissionSlot: true } },
-            { new: true },
+            { returnDocument: 'after' },
           )
           .lean<IAgentQueuedTurn>()
           .catch((error: unknown) => {
@@ -2065,7 +2065,7 @@ export function createAgentQueuedTurnMethods(
           $inc: { attempts: 1 },
           $unset: { terminalReceipt: 1 },
         },
-        { new: true, sort: { priority: -1, sequence: 1 } },
+        { returnDocument: 'after', sort: { priority: -1, sequence: 1 } },
       )
       .lean<IAgentQueuedTurn>()
       .catch((error: unknown) => {
@@ -2237,7 +2237,7 @@ export function createAgentQueuedTurnMethods(
             },
           };
     const turn = await Turn()
-      .findOneAndUpdate(fence, update, { new: true })
+      .findOneAndUpdate(fence, update, { returnDocument: 'after' })
       .lean<IAgentQueuedTurn>();
     if (turn != null) {
       return {
@@ -2296,7 +2296,7 @@ export function createAgentQueuedTurnMethods(
               claimUntil: 1,
             },
           },
-          { new: true },
+          { returnDocument: 'after' },
         )
         .lean<IAgentQueuedTurn>();
       return retired == null ? null : toRecord(retired);
@@ -2424,7 +2424,7 @@ export function createAgentQueuedTurnMethods(
                   claimUntil: 1,
                 },
               },
-              { new: true },
+              { returnDocument: 'after' },
             )
             .lean<IAgentQueuedTurn>();
           if (dead != null) {
@@ -2466,7 +2466,7 @@ export function createAgentQueuedTurnMethods(
                 }),
               },
             },
-            { new: true },
+            { returnDocument: 'after' },
           )
           .lean<IAgentQueuedTurn>();
         if (turn != null) {
@@ -2589,7 +2589,7 @@ export function createAgentQueuedTurnMethods(
             reconciliationClaimUntil: 1,
           },
         },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .lean<IAgentQueuedTurn>();
     if (turn != null) {
@@ -2782,7 +2782,7 @@ export function createAgentQueuedTurnMethods(
                     reconciliationClaimUntil: 1,
                   },
                 },
-                { new: true },
+                { returnDocument: 'after' },
               )
               .lean<IAgentQueuedTurn>();
       if (reconciled != null) {
@@ -2818,7 +2818,7 @@ export function createAgentQueuedTurnMethods(
             claimUntil: 1,
           },
         },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .lean<IAgentQueuedTurn>();
     if (turn != null) {
@@ -2869,7 +2869,7 @@ export function createAgentQueuedTurnMethods(
               reconciliationClaimUntil: 1,
             },
           },
-          { new: true },
+          { returnDocument: 'after' },
         )
         .lean<IAgentQueuedTurn>();
       if (quarantined != null) {

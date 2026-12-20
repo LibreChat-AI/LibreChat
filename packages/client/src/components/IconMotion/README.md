@@ -17,7 +17,8 @@ to the installed Lucide 0.528 artwork. Check those selectors when updating Lucid
 Do not add a fallback animation for unknown graphics. Model-provider logos, status
 indicators, loading spinners, individual folder icons, overflow dots and disclosure
 chevrons remain static. Sidebar search and overflow menus opt out. State feedback
-such as Copy to Check switches instantly through MorphIcon's static endpoint mode.
+such as Copy to Check is not hover motion: `MorphIcon` morphs it on every surface, and
+reduced motion swaps it instantly.
 
 ## Motion language
 

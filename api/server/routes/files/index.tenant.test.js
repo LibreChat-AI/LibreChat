@@ -53,6 +53,7 @@ jest.mock('./multer', () => ({
         size: 8,
       };
       req.file_id = 'file-upload-id';
+      req.body = {};
       mockTenantStorage.enterWith({});
       next();
     }),

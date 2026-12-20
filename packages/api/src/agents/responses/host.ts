@@ -1,5 +1,9 @@
 import { performance } from 'node:perf_hooks';
-import { createChatExpirationDate, createFallbackRetentionDate } from '@librechat/data-schemas';
+import {
+  tenantStorage,
+  createChatExpirationDate,
+  createFallbackRetentionDate,
+} from '@librechat/data-schemas';
 import type {
   IUser,
   AppConfig,
@@ -9,17 +13,20 @@ import type {
   ConversationMethods,
 } from '@librechat/data-schemas';
 import type { ResponseReviewView } from 'librechat-data-provider';
-import type { Request, RequestHandler } from 'express';
+import type { Request, RequestHandler, Response } from 'express';
 import type { ResponseDecisionDependencies, ResponseDecisionSubmission } from './decision';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import type { BackgroundResponseAuthorityDependencies } from './authority';
 import type { BackgroundResponseTransportDependencies } from './transport';
+import type { ResponseFileCipherFactory } from '../remote/fileCipher';
 import type { BackgroundResponseWorkerDependencies } from './worker';
 import type { AgentTriggerService } from '../triggers/service';
 import type { BackgroundResponseResult } from './background';
+import type { AgentRunConcurrency } from '../limits/runs';
 import type { GetAppConfigOptions } from '~/app/service';
 import type { BackgroundResponseQueue } from './queue';
 import type { ServerRequest } from '~/types/http';
+import type { AgentRunBalance } from '../balance';
 import type { BoundAddress } from '~/app/origin';
 import {
   createResponseCompletion,
@@ -40,11 +47,14 @@ import { unsupportedResponsesOutput } from './admission';
 import { cleanupResponseCheckpoint } from './checkpoint';
 import { createResponseRetirement } from './retirement';
 import { createResponseDispatchOutbox } from './outbox';
+import { createResponseRefusal } from './refusal';
 import { createResponseReview } from './review';
+import { isTriggered } from '../chat/origin';
 import { responseTenantId } from './scope';
 
 export interface BackgroundResponsesHostDependencies
   extends BackgroundResponseAuthorityDependencies {
+  getFileCipher?: ResponseFileCipherFactory;
   storage: ResponseStorage;
   enqueue: AgentTriggerService['enqueue'];
   /** Reuse the queue owner’s live producer capability; listener binding alone is insufficient. */
@@ -68,6 +78,10 @@ export interface BackgroundResponsesHostDependencies
   signingSecret: () => string;
   onError: (error: unknown) => void;
   fetch?: BackgroundResponseTransportDependencies['fetch'];
+  /** Run concurrency: a queued response holds its admitting request's slot until a worker takes it. */
+  runs?: Pick<AgentRunConcurrency, 'transfer' | 'release'>;
+  /** Refuses a decision its owner has no balance left for, before it is saved. */
+  balance: Pick<AgentRunBalance, 'isExhausted'>;
   decisions?: Pick<ResponseDecisionDependencies, 'validate' | 'enqueue'>;
   /** Install together: owner validation, durable dispatch, and same-checkpoint worker admission. */
   interactive?: {
@@ -104,7 +118,7 @@ export interface BackgroundResponsesHost {
 function ownerReviewUser(req: Request): IUser | undefined {
   if (
     getBackgroundResponseWorkerRecord(req) ||
-    ('_isAgentTrigger' in req && req._isAgentTrigger === true) ||
+    isTriggered(req) ||
     ('apiKeyId' in req && req.apiKeyId != null)
   )
     return;
@@ -123,6 +137,7 @@ export function createBackgroundResponsesHost(
     Boolean(await resolveAuthority(...args));
   const review = createResponseReview(deps);
   const completion = createResponseCompletion({
+    getFileCipher: deps.getFileCipher,
     storage: deps.storage,
     cleanupCheckpoint: cleanupResponseCheckpoint,
     releaseExecution: createResponseExecutionRelease(deps.jobs),
@@ -134,6 +149,11 @@ export function createBackgroundResponsesHost(
     now: deps.now,
     cleanupCheckpoint: cleanupResponseCheckpoint,
     recoverTerminal: completion.finish,
+  });
+  const refuse = createResponseRefusal({
+    retire,
+    release: deps.runs?.release,
+    onError: deps.onError,
   });
   const transportDependencies: BackgroundResponseTransportDependencies = {
     storage: deps.storage,
@@ -160,6 +180,7 @@ export function createBackgroundResponsesHost(
     enqueue: deps.enqueue,
     authorize: (record) => authorize(record, record.agentId, record.sourceKeyId),
     execute: transport,
+    refuse,
   });
   const resumeQueue = deps.interactive
     ? createResponseResumeQueue({
@@ -167,6 +188,7 @@ export function createBackgroundResponsesHost(
         enqueue: deps.enqueue,
         authorize: (record) => authorize(record, record.agentId, record.sourceKeyId),
         resume: createResponseResumeTransport({ ...transportDependencies, jobs: deps.jobs }),
+        refuse,
       })
     : undefined;
   const decisions =
@@ -181,8 +203,26 @@ export function createBackgroundResponsesHost(
     resume: resumeQueue ?? (decisions ? { enqueue: decisions.enqueue } : undefined),
     authorize: (record) => authorize(record, record.agentId, record.sourceKeyId),
     retire: (record) => retire(record, record.responseId),
+    finish: completion.finish,
     onError: deps.onError,
   });
+
+  /** `request` is the browser's; a trusted transport has none to log a refusal against. */
+  const isExhausted =
+    (request?: { req: Request; res: Response }): ResponseDecisionDependencies['isExhausted'] =>
+    ({ userId, tenantId }, appConfig) => {
+      const scope = { userId, tenantId: responseTenantId(tenantId) };
+      return tenantStorage.run(scope, () =>
+        deps.balance.isExhausted({
+          ...(request ?? {
+            req: { user: { id: userId, tenantId: scope.tenantId }, config: appConfig },
+            res: undefined,
+          }),
+          user: userId,
+          appConfig,
+        }),
+      );
+    };
 
   const submitInteractiveReview: ResponseDecisionSubmission = async (owner, responseId, input) => {
     if (!decisions) return { ok: false, status: 409, code: 'response_decision_unavailable' };
@@ -198,7 +238,8 @@ export function createBackgroundResponsesHost(
       now: deps.now,
       onDispatchError: deps.onError,
       ...decisions,
-      authorize: (record) => authorize(record, record.agentId, record.sourceKeyId),
+      isExhausted: isExhausted(),
+      authorize: (record) => resolveAuthority(record, record.agentId, record.sourceKeyId),
     })(owner, responseId, input);
   };
 
@@ -217,7 +258,9 @@ export function createBackgroundResponsesHost(
 
   function service(req?: Request, channelStop = false) {
     const user = (req as ServerRequest | undefined)?.user;
+    const runs = deps.runs;
     return createBackgroundResponseService({
+      getFileCipher: deps.getFileCipher,
       storage: deps.storage,
       enqueue: queue.enqueue,
       onDispatchError: deps.onError,
@@ -261,6 +304,8 @@ export function createBackgroundResponsesHost(
       cancel: async (record) => {
         await retire(record, record.responseId, channelStop ? isRestartOrphan : undefined);
       },
+      ...(runs && req ? { queued: (record) => runs.transfer(req, record.responseId) } : {}),
+      ...(runs ? { cancelled: (owner, responseId) => runs.release(owner.userId, responseId) } : {}),
     });
   }
 
@@ -316,7 +361,8 @@ export function createBackgroundResponsesHost(
         now: deps.now,
         onDispatchError: deps.onError,
         ...decisions,
-        authorize: (record) => authorize(record, record.agentId, record.sourceKeyId, user),
+        isExhausted: isExhausted({ req, res }),
+        authorize: (record) => resolveAuthority(record, record.agentId, record.sourceKeyId, user),
       });
       try {
         const result = await submit(
@@ -363,6 +409,7 @@ export function createBackgroundResponsesHost(
     authenticate: (ordinary: RequestHandler) =>
       createBackgroundResponseWorkerAuth(
         {
+          getFileCipher: deps.getFileCipher,
           storage: deps.storage,
           signingSecret: deps.signingSecret,
           findUser: deps.findUser,
@@ -373,7 +420,7 @@ export function createBackgroundResponsesHost(
         },
         ordinary,
       ),
-    handlers: (ordinary: { create: RequestHandler; retrieve: RequestHandler }) =>
+    handlers: (ordinary) =>
       createBackgroundResponseHttpHandlers({
         isAdmissionReady,
         service,

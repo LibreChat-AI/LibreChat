@@ -10,12 +10,18 @@ on:
       - 'e2e/packed-chat/**'
       - 'scripts/**'
       - 'package-lock.json'
+      - '.github/workflows/chat.yml'
       - '.github/workflows/packed-chat.yml'
   merge_group:
     types: [checks_requested]
 
 permissions:
   contents: read
+
+concurrency:
+  # A newer push to the pull request cancels this run; every other event gets a group per commit.
+  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: true
 
 jobs:
   host:
@@ -25,9 +31,10 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
         with:
-          node-version: '24.22.3'
+          node-version: '24.24.0'
           cache: npm
       - run: node scripts/chat-release-notes.mjs
+      - run: node --test scripts/chat-release.test.mts
       - run: npm ci --no-audit --no-fund
       - run: npm run build:data-provider && npm run build:client-package
       - working-directory: packages/chat
@@ -43,7 +50,7 @@ jobs:
           fi
           version=$(jq -er 'select(type == "string")' "$metadata")
           mkdir "$RUNNER_TEMP/previous-chat"
-          npm pack "@librechat/chat@$version" --ignore-scripts --pack-destination "$RUNNER_TEMP/previous-chat"
+          (cd "$RUNNER_TEMP" && npm pack "@librechat/chat@$version" --ignore-scripts --pack-destination "$RUNNER_TEMP/previous-chat")
       - uses: actions/setup-node@v5
         with:
           node-version: 22.23.4

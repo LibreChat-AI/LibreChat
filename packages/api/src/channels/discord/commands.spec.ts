@@ -1,11 +1,10 @@
-import { discordAccountLabel, discordConsentLabel } from './commands';
+import { discordAccountLabel } from './commands';
 
 describe('private account confirmation labels', () => {
   const ticket = 'abcdef0187654321';
-  it('escapes Markdown and neutralizes user and role mentions', () => {
+  it('keeps a safe account name as entered', () => {
     const name = '**Sam** @everyone <@&123>';
     expect(discordAccountLabel(name, ticket)).toBe(name);
-    expect(discordConsentLabel(name)).toBe('\\*\\*Sam\\*\\* @\u200beveryone \\<@\u200b&123\\>');
   });
 
   it.each([
@@ -16,9 +15,7 @@ describe('private account confirmation labels', () => {
     '123456789012345678',
     'Sam\u202e',
   ])('uses the same verification code when the account name is unsafe', (name) => {
-    const label = discordAccountLabel(name, ticket);
-    expect(label).toBe('Verification code ABCDEF01');
-    expect(discordConsentLabel(label)).toBe(label);
+    expect(discordAccountLabel(name, ticket)).toBe('Verification code ABCDEF01');
   });
 
   it('truncates the name on a Unicode code point boundary', () => {

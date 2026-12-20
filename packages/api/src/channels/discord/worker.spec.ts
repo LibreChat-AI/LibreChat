@@ -8,6 +8,7 @@ import {
   createDiscordWebhookPause,
   tenantStorage,
 } from '@librechat/data-schemas';
+import type { DiscordPrivateReply } from './webhook';
 import { createDiscordDeploymentKeys, discordInboxScope } from './keys';
 import { AgentTriggerExecutionError } from '~/agents/triggers/host';
 import { encryptCredential } from '~/crypto/credentials';
@@ -44,7 +45,7 @@ describe.each(['standalone', 'replica set'])(
     const inbox = createDiscordInboxStorage(db, randomBytes(32));
     const mark = createDiscordAckMarker(db);
     let linked = false;
-    const execute = jest.fn(async (value: { command: string }) => {
+    const execute = jest.fn(async (value: { command: string }): Promise<DiscordPrivateReply> => {
       if (value.command === 'confirm') linked = true;
       return { content: linked ? 'Linked' : 'Not linked' };
     });
@@ -63,13 +64,16 @@ describe.each(['standalone', 'replica set'])(
       webBase: 'https://chat.test',
       timing: async () => ({ workerPollMs: 1000, requestTimeoutMs: 2000 }),
     };
+    let wallOffset = 0;
     const work = createDiscordCommandWorker({
+      now: () => Date.now() + wallOffset,
       effects,
       ask,
       execute,
       dropped,
       keys,
       webhook: createDiscordWebhookClient({
+        now: () => Date.now() + wallOffset,
         fetch: request,
         pause: createDiscordWebhookPause(db),
         rate: jest.fn(),
@@ -103,9 +107,11 @@ describe.each(['standalone', 'replica set'])(
         sealedFor,
         sealer = keys,
       }: { legacy?: boolean; sealedFor?: string; sealer?: typeof keys } = {},
+      extra: { reference?: string; pin?: string } = {},
     ) => {
       const event = {
         ...shape,
+        ...extra,
         command,
         eventId,
         token: 'private-' + eventId,
@@ -187,6 +193,7 @@ describe.each(['standalone', 'replica set'])(
         expect.objectContaining({ ask: { prompt: 'question', public: false }, sender: owner }),
         owner.agentId,
         expect.any(Buffer),
+        expect.any(AbortSignal),
       );
       request.mockResolvedValueOnce(Response.json({ id: '55' }));
       await work();
@@ -207,6 +214,7 @@ describe.each(['standalone', 'replica set'])(
           expect.anything(),
           owner.agentId,
           Buffer.alloc(32, legacy ? 2 : 1),
+          expect.any(AbortSignal),
         );
       },
     );
@@ -218,7 +226,7 @@ describe.each(['standalone', 'replica set'])(
         replaced: true as const,
       };
       const expectedLink =
-        'Continuing in LibreChat: <https://chat.test/c/' + receipt.conversationId + '>';
+        'Open the conversation in LibreChat: <https://chat.test/c/' + receipt.conversationId + '>';
       ask.authorize.mockResolvedValue(owner);
       ask.generation.start.mockResolvedValue(replacedReceipt);
       ask.generation.answer.mockResolvedValue({ content: expectedLink });
@@ -292,9 +300,26 @@ describe.each(['standalone', 'replica set'])(
       await work();
       expect(request.mock.calls[1][1]?.method).toBe('PATCH');
       expect(JSON.parse(String(request.mock.calls[1][1]?.body)).content).toBe(
-        'The agent could not start this answer.',
+        "Couldn't start your answer. Try /ask again.",
       );
     });
+
+    it.each([-60_000, 60_000])(
+      'honors a fresh Mongo lease with a worker clock offset of %i ms',
+      async (offset) => {
+        wallOffset = offset;
+        try {
+          await submit('811', 'status');
+          await scoped(() => mark(applicationId, '811'));
+          request.mockResolvedValue(new Response(null, { status: 204 }));
+          expect(await work()).toBe(true);
+          expect(await work()).toBe(true);
+          expect(request).toHaveBeenCalled();
+        } finally {
+          wallOffset = 0;
+        }
+      },
+    );
 
     it('does not count normal generation polls as failed webhook deliveries', async () => {
       ask.generation.start.mockResolvedValue(receipt);
@@ -396,6 +421,70 @@ describe.each(['standalone', 'replica set'])(
       ]);
       expect(leases.mock.calls).toEqual([[1], [-1], [1], [-1], [1], [-1], [1], [-1]]);
       expect(invalid.mock.calls).toEqual([[429]]);
+    });
+
+    it('tells the member a command failed after repeated errors instead of dropping it', async () => {
+      execute
+        .mockRejectedValueOnce(new Error('storage offline'))
+        .mockRejectedValueOnce(new Error('storage offline'));
+      await submit('76', 'status');
+      await scoped(() => mark(applicationId, '76'));
+      // Earlier delivery retries do not count toward the processing cap.
+      await db.models.DiscordInbox.collection.updateOne(
+        { eventId: '76' },
+        { $set: { attempts: 4 } },
+      );
+      await expect(work()).resolves.toBe(true);
+      const retried = await db.models.DiscordInbox.collection.findOne({ eventId: '76' });
+      expect(retried).toMatchObject({ state: 'processing', attempts: 5, failures: 1 });
+      await db.models.DiscordInbox.collection.updateOne(
+        { eventId: '76' },
+        { $set: { failures: 4, availableAt: new Date(0) } },
+      );
+      await expect(work()).resolves.toBe(true);
+      expect(dropped).not.toHaveBeenCalled();
+      const row = await db.models.DiscordInbox.collection.findOne({ eventId: '76' });
+      expect(row?.state).toBe('reply');
+      await expect(
+        keys.open('inbox', row?.encryptedReply, discordInboxScope(tenantId, applicationId, '76')),
+      ).resolves.toContain('Something went wrong');
+    });
+
+    it('idles after a sweep in which every application is blocked behind a leased head', async () => {
+      const at = Date.now();
+      const lane = (app: string, head: string, waiting: string) => [
+        {
+          tenantId,
+          applicationId: app,
+          eventId: head,
+          fingerprint: 'f',
+          state: 'processing',
+          actorKey: 'actor',
+          channelKey: 'channel',
+          leaseId: randomUUID(),
+          leaseUntil: new Date(at + 60_000),
+          createdAt: new Date(at - 2000),
+          expiresAt: new Date(at + 60_000),
+          purgeAt: new Date(at + 60_000),
+        },
+        {
+          tenantId,
+          applicationId: app,
+          eventId: waiting,
+          fingerprint: 'f',
+          state: 'queued',
+          actorKey: 'actor',
+          channelKey: 'channel',
+          createdAt: new Date(at - 1000),
+          expiresAt: new Date(at + 60_000),
+          purgeAt: new Date(at + 60_000),
+        },
+      ];
+      await db.models.DiscordInbox.collection.insertMany([
+        ...lane('123', '91', '92'),
+        ...lane('124', '93', '94'),
+      ]);
+      expect([await work(), await work(), await work()]).toEqual([false, false, false]);
     });
 
     it('executes a payload stored in the earlier format and seals its reply', async () => {
@@ -518,6 +607,41 @@ describe.each(['standalone', 'replica set'])(
       await work();
       expect(execute).toHaveBeenCalledTimes(1);
       expect(request).toHaveBeenCalledTimes(3);
+    });
+
+    it('carries the modal reference and typed code to the command and delivers both steps', async () => {
+      const reference = 'lc1:pinm:abc123:' + 'A'.repeat(43);
+      const reply: DiscordPrivateReply = {
+        content: 'Two steps',
+        components: [
+          {
+            type: 1,
+            components: [
+              { type: 2, style: 5, label: '1. Open LibreChat', url: 'https://chat.test/link' },
+              {
+                type: 2,
+                style: 1,
+                label: '2. Enter code',
+                custom_id: 'lc1:pin:abc123:' + 'B'.repeat(43),
+              },
+            ],
+          },
+        ],
+      };
+      execute.mockResolvedValueOnce(reply);
+      await submit('9', 'confirm', new Date(), 60000, true, {}, { reference, pin: 'abc234' });
+      await scoped(() => mark(applicationId, '9'));
+      request.mockResolvedValue(Response.json({ id: '90' }));
+      await work();
+      await work();
+      expect(execute).toHaveBeenCalledTimes(1);
+      expect(execute.mock.calls[0][0]).toMatchObject({
+        command: 'confirm',
+        reference,
+        pin: 'abc234',
+      });
+      const patched = request.mock.calls.find(([, init]) => init?.method === 'PATCH');
+      expect(JSON.parse(String(patched?.[1]?.body))).toMatchObject(reply);
     });
   },
 );

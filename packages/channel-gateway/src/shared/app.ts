@@ -5,8 +5,8 @@ import type { SharedGatewayConfig } from '../config';
 import type { SlackChannels } from '../providers';
 import type { Logger } from '../types';
 import { parseSignedWebhook, normalizeEvent, isSlackMessage } from '../events';
+import { ingressReaders, resolveGatewayConfig } from '../config';
 import { SlackClient, SlackWriteError } from '../slack';
-import { resolveGatewayConfig } from '../config';
 import { ServiceError } from '../transport';
 import { WorkspaceClient } from './client';
 import { slackRouteLookup } from './route';
@@ -32,6 +32,7 @@ export class SharedGatewayApp {
     this.ingress = new SlackHTTPServer({
       ready: () => this.ready,
       capacity: initial.workers.ingressConcurrency,
+      readers: ingressReaders(config),
       match: (path) => {
         const match = callback.exec(path);
         return match ? match[1] === 'interactions' : undefined;

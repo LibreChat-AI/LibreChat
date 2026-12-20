@@ -88,7 +88,7 @@ afterAll(async () => {
   await mongo?.stop();
 });
 
-it('admits concurrent retries as one event and one lane sequence', () =>
+it('admits concurrent retries as one event in one lane', () =>
   scope(async () => {
     const attempts = await Promise.all(
       Array.from({ length: 5 }, () => storage.admit(event(), 100)),
@@ -96,9 +96,10 @@ it('admits concurrent retries as one event and one lane sequence', () =>
     expect(new Set(attempts.map(({ run }) => run.runId)).size).toBe(1);
     expect(attempts.filter(({ duplicate }) => !duplicate)).toHaveLength(1);
     expect(await mongoose.models.ChannelRun.countDocuments({ tenantId })).toBe(1);
-    expect(await mongoose.models.ChannelLane.findOne({ tenantId }).lean()).toMatchObject({
-      nextSequence: 1,
-    });
+    const { sequence } = attempts[0].run;
+    expect(attempts.map(({ run }) => run.sequence)).toEqual(Array(5).fill(sequence));
+    expect(await mongoose.models.ChannelLane.countDocuments({ tenantId })).toBe(1);
+    expect((await storage.admit(event('next'), 101)).run.sequence).toBeGreaterThan(sequence);
   }));
 
 it('rejects changed payloads that reuse an admitted event identity', () =>
@@ -709,7 +710,7 @@ it('erases channel request/output and owned lane identity before deleting its ac
     await expect(storage.admit(input, 101)).rejects.toMatchObject({ code: 'invalid_transition' });
   }));
 
-it('serializes account erasure with an already inserting channel event', () =>
+it('refuses a channel event whose account is erased while it inserts', () =>
   scope(async () => {
     const user = await mongoose.models.User.create({
       email: 'channel-erasure-race@example.com',
@@ -734,24 +735,13 @@ it('serializes account erasure with an already inserting channel event', () =>
     });
     const pending = storage.admit({ ...event(), principal: { ...event().principal, userId } }, 100);
     await waitForPause(started, pending);
-    let erased = false;
-    const deletion = createUserMethods(mongoose)
-      .deleteUserById(userId)
-      .then((result) => {
-        erased = true;
-        return result;
-      });
-    const drained = Promise.allSettled([pending, deletion]);
     try {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-      expect(erased).toBe(false);
+      await createUserMethods(mongoose).deleteUserById(userId);
     } finally {
       release();
       paused.mockRestore();
-      await drained;
     }
-    await pending;
-    await deletion;
+    await expect(pending).rejects.toMatchObject({ code: 'invalid_transition' });
     expect(await mongoose.models.ChannelRun.exists({ 'principal.userId': userId })).toBeNull();
     expect(await mongoose.models.ChannelLane.exists({ userId })).toBeNull();
   }));
@@ -1300,6 +1290,71 @@ it.each(['completed', 'failed', 'cancelled'] as const)(
       const wrong = event();
       wrong.admission.actor.appId = 'other-app';
       expect(await storage.findDeliveredReply(wrong, 'C1:reply')).toBeNull();
+    }),
+);
+
+it.each([
+  { status: 'completed', text: 'answer', saved: 'stop', moves: true },
+  { status: 'cancelled', text: 'half an answer', saved: 'cancelled', moves: true },
+  { status: 'cancelled', text: '', saved: 'cancelled', moves: false },
+  { status: 'cancelled', text: 'half an answer', saved: undefined, moves: false },
+  { status: 'cancelled', text: 'half an answer', saved: 'in_progress', moves: false },
+  { status: 'failed', text: 'half an answer', saved: 'failed', moves: false },
+] as const)(
+  'continues a thread after a $status run with the text "$text" and a reply saved as $saved: $moves',
+  ({ status, text, saved, moves }) =>
+    scope(async () => {
+      await mongoose.models.Message.deleteMany({});
+      if (saved)
+        await mongoose.models.Message.create({
+          messageId: 'response',
+          conversationId: 'bound-conversation',
+          user: 'actor',
+          text,
+          finish_reason: saved,
+        });
+      await storage.admit(event(), 100);
+      const run = (await storage.claim(tenantId, 'channel', 'worker', 101, 1000))!;
+      await storage.prepareExecution(tenantId, fence(run), 102);
+      await bindTestResponse(run);
+      await storage.saveSnapshot(
+        tenantId,
+        fence(run),
+        { status, responseId: 'response', text, elapsedMs: 1 },
+        103,
+      );
+      await storage.savePlan(
+        tenantId,
+        fence(run),
+        {
+          revision: 'p',
+          rendererVersion: 'test',
+          parts: [{ operationId: 'm', kind: 'message', required: true, text: 'shown' }],
+        },
+        104,
+      );
+      await storage.beginDelivery(tenantId, fence(run), 'm', 105);
+      await storage.settleDelivery(
+        tenantId,
+        fence(run),
+        { operationId: 'm', attempts: 1, outcome: 'confirmed', externalMessageKey: 'C1:reply' },
+        106,
+      );
+      await storage.commitDelivery(tenantId, fence(run), 107);
+
+      await storage.admit(event('next'), 108);
+      const next = (await storage.claim(tenantId, 'channel', 'worker', 109, 1000))!;
+      const prepared = await storage.prepareExecution(tenantId, fence(next), 110);
+
+      if (moves)
+        expect(prepared.execution).toMatchObject({
+          conversationId: 'bound-conversation',
+          parentMessageId: 'response',
+        });
+      else
+        expect(prepared.execution).toMatchObject({
+          parentMessageId: '00000000-0000-0000-0000-000000000000',
+        });
     }),
 );
 

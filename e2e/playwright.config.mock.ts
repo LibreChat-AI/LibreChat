@@ -204,6 +204,10 @@ const vanillaOverrides = {
   STREAM_KEEP_COMPLETED_JOBS: 'true',
   FORK_IP_MAX: '100',
   FORK_USER_MAX: '100',
+  /** Every spec that calls the Agents API does so as one of a few shared users, so specs that
+   *  happen to share a shard would use up the 40 runs a minute between them. */
+  AGENT_RUN_USER_MAX: '10000',
+  AGENT_RUN_KEY_MAX: '10000',
   /** A local `.env` may enable balance enforcement, which `neutralizeCredentialEnv`
    *  does not blank (not credential-shaped); the fresh e2e user has no balance
    *  record, so every streaming spec would be refused with a token_balance
@@ -293,6 +297,12 @@ function writeRuntimeMockConfig() {
     process.env.E2E_MODEL_SPECS_ENFORCE === 'true'
       ? template.replace('\n  enforce: false\n', '\n  enforce: true\n')
       : template;
+  if (process.env.E2E_FIXED_CHAT_RACE === 'true') {
+    config = config.replace(
+      '    minIntervalMinutes: 1',
+      '    minIntervalMinutes: 1\n    fixed: true\n    fixedDispatch: true',
+    );
+  }
   if (process.env.E2E_SESSION_HANDOFF === 'true') {
     config += '\nsessionHandoff: true\n';
   }
@@ -468,6 +478,9 @@ function writeRuntimeMockConfig() {
    *  port: the template hard-codes 8889, so an `E2E_LABEL_PORT` override that
    *  moved only the server and its health check would report ready while
    *  every activity-label request went to the wrong port. */
+  const sdkPort = positiveIntegerEnv('E2E_REMOTE_SDK_PORT');
+  if (sdkPort != null)
+    config = config.replace('127.0.0.1:8804/sdk', '127.0.0.1:' + sdkPort + '/sdk');
   if (LABEL_PORT !== '8889') {
     config = config.split('127.0.0.1:8889').join(`127.0.0.1:${LABEL_PORT}`);
   }
@@ -480,6 +493,7 @@ function writeRuntimeMockConfig() {
   if (MCP_OAUTH_PORT !== '8767') {
     config = config.split('127.0.0.1:8767').join(`127.0.0.1:${MCP_OAUTH_PORT}`);
   }
+  config = config.replace('artifacts.localhost:3180', `artifacts.localhost:${baseUrlObject.port}`);
   config = config.replace(httpMcpPlaceholder, `http://127.0.0.1:${MCP_HTTP_PORT}/mcp`);
   fs.mkdirSync(path.dirname(configPath), { recursive: true });
   fs.writeFileSync(configPath, config);

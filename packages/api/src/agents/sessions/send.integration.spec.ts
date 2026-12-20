@@ -27,6 +27,7 @@ import { createAgentQueuedTurnLifecycle } from '../queuedTurns';
 import { __resetShutdownStateForTests } from '~/app/shutdown';
 import { SEND_MESSAGE, START_SESSION } from './contract';
 import { buildHITLRunWiring } from '../hitl/runtime';
+import { asTurn } from '~/agents/chat/turn.helper';
 import { createSessionSend } from './send';
 
 const approvalPayload = z.object({
@@ -68,16 +69,26 @@ integration('session messages across two Redis replicas', () => {
     fileStrategy: FileSources.local,
     imageOutputType: 'png',
   };
+  let startConfig = appConfig;
   const startDeps = {
     db,
+    read: db.getSessionStartState,
     jobs: ingress,
-    getConfig: async () => appConfig,
+    getConfig: async () => startConfig,
     enqueue: (...args: Parameters<AgentTriggerService['enqueue']>) => service.enqueue(...args),
   };
   const started: Array<{ id: string; title: string; text: string }> = [];
-  const dispatched: { conversationId: string; text: string; parentMessageId: string }[] = [];
+  const dispatched: {
+    conversationId: string;
+    text: string;
+    parentMessageId: string;
+    sessionRunBudget?: { id: string; ceiling: number };
+  }[] = [];
+  let queuedCeiling: number | undefined;
+  let beforeQueuedDispatch: Promise<void> | undefined;
   const queue = createAgentQueuedTurnLifecycle({
     methods: db,
+    getSessionRunBudget: async () => queuedCeiling,
     getGenerationJob: async (id) => (await ingress.getJob(id)) ?? null,
     getGenerationAdmissionEvidence: async () => null,
     enqueue: (input, options) => service.enqueue(input, options),
@@ -103,13 +114,16 @@ integration('session messages across two Redis replicas', () => {
             ),
           }),
       },
-      prepareContinue: queue.prepareContinue,
+      prepareContinue: async (...args) => {
+        await beforeQueuedDispatch;
+        return queue.prepareContinue(...args);
+      },
       authorizeSource: createSessionStartAuthorization(startDeps),
       mintToken: () => 'fixture-token',
       deliveryOptions: { concurrency: 1, tickMs: 20 },
       fetch: async (_url, options) => {
         const body = JSON.parse(String(options?.body));
-        const title = readSessionStartTitle({ _isAgentTrigger: true, body });
+        const title = readSessionStartTitle({ ...asTurn({ triggered: true }), body });
         if (title) {
           const id = String(body.newConversationId);
           started.push({ id, title, text: body.text });
@@ -120,8 +134,13 @@ integration('session messages across two Redis replicas', () => {
             generationCreatedAt: Date.now(),
           });
         }
-        const { conversationId, text, parentMessageId } = body;
-        dispatched.push({ conversationId, text, parentMessageId });
+        const { conversationId, text, parentMessageId, sessionRunBudget } = body;
+        dispatched.push({
+          conversationId,
+          text,
+          parentMessageId,
+          ...(sessionRunBudget && { sessionRunBudget }),
+        });
         const job = await within(() => running(owner, conversationId));
         return Response.json({
           status: 'started',
@@ -170,7 +189,9 @@ integration('session messages across two Redis replicas', () => {
     await mongo?.stop();
   });
 
-  async function chat(fields: { tenantId?: string; user?: string; title?: string } = {}) {
+  async function chat(
+    fields: { tenantId?: string; user?: string; title?: string; sessionStarted?: boolean } = {},
+  ) {
     const conversationId = randomUUID();
     await mongoose.models.Conversation.collection.insertOne({
       conversationId,
@@ -195,8 +216,8 @@ integration('session messages across two Redis replicas', () => {
     return conversationId;
   }
 
-  async function running(manager: GenerationJobManagerClass, id: string) {
-    return manager.createJob(id, user.id, id, {
+  async function running(manager: GenerationJobManagerClass, id: string, protectedRun = true) {
+    const job = await manager.createJob(id, user.id, id, {
       initialMetadata: {
         agent_id: agentId,
         endpoint: 'agents',
@@ -204,6 +225,16 @@ integration('session messages across two Redis replicas', () => {
         sessionMessageCapable: true,
       },
     });
+    if (protectedRun) {
+      await manager.updateMetadata(
+        id,
+        {
+          sessionBudgetExecutionId: job.metadata?.providerExecutionId,
+        },
+        job.createdAt,
+      );
+    }
+    return job;
   }
 
   async function proposal(
@@ -211,10 +242,12 @@ integration('session messages across two Redis replicas', () => {
     sourceId = randomUUID(),
     sourceCreatedAt?: number,
     title = 'Project notes',
+    ceiling?: number,
   ) {
     const createdAt = sourceCreatedAt ?? (await running(ingress, sourceId)).createdAt;
     const appConfig: AppConfig = {
       config: {},
+      endpoints: { agents: { sessionSend: true, sessionRunBudget: ceiling } },
       fileStrategy: FileSources.local,
       imageOutputType: 'png',
     };
@@ -328,6 +361,17 @@ integration('session messages across two Redis replicas', () => {
       expect(last(chain.result.messages)?.content).toContain('not delivered:');
     }));
 
+  it('refuses a live legacy run without falling back to a queued turn', () =>
+    within(async () => {
+      const id = await chat();
+      const target = await running(owner, id, false);
+      const request = await proposal(id);
+      expect(request.interrupt).toBeUndefined();
+      expect(last(request.result.messages)?.content).toContain('not delivered:');
+      expect(await owner.steering.peek(id, target.createdAt)).toEqual([]);
+      expect(dispatched.some((turn) => turn.conversationId === id)).toBe(false);
+    }));
+
   it('queues an idle target and wakes it through the existing trigger worker', () =>
     within(async () => {
       const id = await chat();
@@ -343,6 +387,56 @@ integration('session messages across two Redis replicas', () => {
         text: request.text,
         parentMessageId: parent(id),
       });
+    }));
+
+  it('carries the approved idle recipient ceiling through durable dispatch', () =>
+    within(async () => {
+      const id = await chat();
+      const request = await proposal(id, undefined, undefined, undefined, 30_000);
+      expect(last((await request.approve()).messages)?.content).toBe('queued as the next turn');
+      const deadline = Date.now() + 5_000;
+      while (!dispatched.some((turn) => turn.conversationId === id) && Date.now() < deadline) {
+        await new Promise((resolve) => setTimeout(resolve, 10));
+      }
+      expect(dispatched.find((turn) => turn.conversationId === id)?.sessionRunBudget).toEqual({
+        id: expect.any(String),
+        ceiling: 30_000,
+      });
+    }));
+
+  it('does not dispatch a queued session recipient after the operator lowers its ceiling', () =>
+    within(async () => {
+      const id = await chat();
+      const gate = Promise.withResolvers<void>();
+      beforeQueuedDispatch = gate.promise;
+      queuedCeiling = 40_000;
+      try {
+        const request = await proposal(id, undefined, undefined, undefined, 40_000);
+        expect(last((await request.approve()).messages)?.content).toBe('queued as the next turn');
+        const filter = { conversationId: id };
+        expect(await mongoose.models.AgentQueuedTurn.findOne(filter).lean()).toMatchObject({
+          sessionTarget: { ceiling: 40_000 },
+        });
+        queuedCeiling = 30_000;
+        gate.resolve();
+
+        const deadline = Date.now() + 5_000;
+        let row = await mongoose.models.AgentQueuedTurn.findOne(filter).lean();
+        while (row?.status !== 'dead' && Date.now() < deadline) {
+          await new Promise((resolve) => setTimeout(resolve, 10));
+          row = await mongoose.models.AgentQueuedTurn.findOne(filter).lean();
+        }
+        expect(row).toMatchObject({
+          status: 'dead',
+          sessionTarget: { ceiling: 40_000 },
+          terminalReceipt: { failure: { code: 'SESSION_RUN_BUDGET_UNAVAILABLE' } },
+        });
+        expect(dispatched.some((turn) => turn.conversationId === id)).toBe(false);
+      } finally {
+        gate.resolve();
+        beforeQueuedDispatch = undefined;
+        queuedCeiling = undefined;
+      }
     }));
 
   it('refuses foreign owners and tenants without opening review', () =>
@@ -388,6 +482,58 @@ integration('session messages across two Redis replicas', () => {
       expect(await mongoose.models.AgentQueuedTurn.countDocuments({ conversationId: id })).toBe(0);
       expect(await owner.steering.peek(id, job.createdAt)).toEqual([]);
     }));
+  it.each([
+    [undefined, 30_000, false],
+    [40_000, 30_000, false],
+    [30_000, 30_000, true],
+    [20_000, 30_000, true],
+    [20_000, undefined, true],
+    [0, undefined, false],
+  ])('checks a pinned start ceiling of %s against current policy %s', (pinned, current, allowed) =>
+    within(async () => {
+      const id = randomUUID();
+      const envelope = createAgentTriggerEnvelope({
+        mode: 'fire',
+        requestId: id,
+        deliveryId: id,
+        receivedAt: Date.now(),
+        principal: { id: user.id, tenantId },
+        event: {
+          id,
+          type: SESSION_START_EVENT,
+          occurredAt: Date.now(),
+          source: { type: 'internal', id: SESSION_START_SOURCE },
+        },
+        target: { agentId },
+        input: 'Approved first message',
+        run: {
+          conversationId: id,
+          metadata: {
+            title: 'Approved chat',
+            agent_name: 'Session agent',
+            ...(pinned != null && { sessionCeiling: pinned }),
+          },
+        },
+      });
+      startConfig = { ...appConfig, endpoints: { agents: { sessionRunBudget: current } } };
+      try {
+        if (allowed) {
+          await expect(
+            createSessionStartAuthorization(startDeps)(envelope),
+          ).resolves.toBeUndefined();
+        } else {
+          await expect(service.dispatch(envelope)).rejects.toMatchObject({
+            code: 'SESSION_START_STALE',
+            retryable: false,
+          });
+          expect(started.some((entry) => entry.id === id)).toBe(false);
+        }
+      } finally {
+        startConfig = appConfig;
+      }
+    }),
+  );
+
   it('refuses an approved start when the worker reloads an explicit tool deny', () =>
     within(async () => {
       const id = randomUUID();
@@ -426,6 +572,22 @@ integration('session messages across two Redis replicas', () => {
       });
     }));
 
+  it('withholds start_session on an already-started chat after an authorization cache hit', () =>
+    within(async () => {
+      const conversationId = await chat({ sessionStarted: true });
+      // A cache hit establishes access without populating resolvedConversation.
+      const req = {
+        user: mongoose.model<IUser>('User').hydrate(user),
+        body: { conversationId },
+        authStrategy: 'jwt',
+        config: appConfig,
+      };
+      const scope = { agentId, conversationId, createdAt: 1, selected: true, triggered: false };
+      await expect(createSessionStart(req, scope, startDeps)).resolves.toBeUndefined();
+      const read = jest.fn().mockRejectedValueOnce(new Error('unavailable'));
+      await expect(createSessionStart(req, scope, { ...startDeps, read })).resolves.toBeUndefined();
+    }));
+
   it('starts a new session only after one-time review of the title, agent and first message', () =>
     within(async () => {
       const source = await chat();
@@ -443,7 +605,7 @@ integration('session messages across two Redis replicas', () => {
         selected: true,
         triggered: false,
       };
-      const start = createSessionStart(req, scope, startDeps);
+      const start = await createSessionStart(req, scope, startDeps);
       if (!start) throw new Error('Expected start_session');
       const saver = new MemorySaver();
       const config = { configurable: { thread_id: randomUUID(), run_id: 'start-test' } };
@@ -515,6 +677,8 @@ integration('session messages across two Redis replicas', () => {
           text: input.text,
         },
       ]);
-      expect(createSessionStart(req, { ...scope, triggered: true }, startDeps)).toBeUndefined();
+      await expect(
+        createSessionStart(req, { ...scope, triggered: true }, startDeps),
+      ).resolves.toBeUndefined();
     }));
 });

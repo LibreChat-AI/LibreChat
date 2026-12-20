@@ -21,10 +21,12 @@ import {
   DEFAULT_OVERRIDE_CACHE_TTL,
   BASE_OVERRIDE_SENTINEL,
   _resetOverrideStrictCache,
+  withSourceIdentity,
   getAppConfigOptionsFromUser,
 } from './service';
 import { loadCustomEndpointsConfig } from '~/endpoints/custom/config';
 import { getProviderConfig } from '~/endpoints/config/providers';
+import { createEnvReferencePolicy } from './allowlist';
 import { expandCustomEndpoint } from './params';
 import { ConfigReloadError } from './loader';
 
@@ -80,6 +82,52 @@ function createDeps(overrides = {}) {
 
 describe('createAppConfigService', () => {
   describe('getAppConfig', () => {
+    it('keeps tenant usage coverage independent of user and role overrides', async () => {
+      const deps = createDeps();
+      const deployment = {
+        principalType: PrincipalType.ROLE,
+        principalId: BASE_CONFIG_PRINCIPAL_ID,
+        priority: 0,
+        overrides: { interface: { usageStats: true, usageStatsRetentionDays: 30 } },
+      };
+      const personal = {
+        principalType: PrincipalType.USER,
+        principalId: 'owner',
+        priority: 10,
+        overrides: { interface: { usageStats: false } },
+      };
+      deps.getApplicableConfigs
+        .mockResolvedValueOnce([deployment])
+        .mockResolvedValueOnce([deployment, personal])
+        .mockResolvedValueOnce([
+          deployment,
+          {
+            principalType: PrincipalType.ROLE,
+            principalId: 'USER',
+            priority: 5,
+            overrides: { interface: { usageStatsRetentionDays: 7 } },
+          },
+        ]);
+      let coverage: number | null = null;
+      const { getAppConfig } = createAppConfigService({
+        ...deps,
+        updateUsageCoverage: async (_tenant, _at, days) => {
+          coverage = days;
+        },
+      });
+      const read = async (userId: string) => {
+        const config = await getAppConfig({ userId });
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        return config.interfaceConfig;
+      };
+      expect((await read('first'))?.usageStats).toBe(true);
+      expect(coverage).toBe(30);
+      expect((await read('owner'))?.usageStats).toBe(false);
+      expect(coverage).toBe(30);
+      expect((await read('last'))?.usageStatsRetentionDays).toBe(7);
+      expect(coverage).toBe(30);
+    });
+
     it('reuses the base output policy object after loading a serialized principal config', async () => {
       const outputProtection = { version: 1, assistantText: { timeoutMs: 5000 } };
       const deps = createDeps();
@@ -137,6 +185,30 @@ describe('createAppConfigService', () => {
       expect(deps.loadBaseConfig).toHaveBeenCalledTimes(1);
       expect(deps.getApplicableConfigs).not.toHaveBeenCalled();
       expect(config).toEqual(deps._baseConfig);
+    });
+
+    it('scopes skill-sync sources in the base view and its env policy', async () => {
+      const sources = [
+        { id: 'global', token: '${GLOBAL_TOKEN}' },
+        { id: 'tenant-a', tenantId: 'tenant-a', token: '${TENANT_A_TOKEN}' },
+        { id: 'tenant-b', tenantId: 'tenant-b', token: '${TENANT_B_TOKEN}' },
+      ];
+      const deps = createDeps({
+        loadBaseConfig: jest.fn().mockResolvedValue({
+          config: { skillSync: { github: { sources } } },
+        }),
+      });
+      const { getAppConfig } = createAppConfigService(deps);
+      const scoped = await getAppConfig({ baseOnly: true, tenantId: 'tenant-a' });
+      const policy = createEnvReferencePolicy({ config: scoped.config });
+
+      expect(scoped.config?.skillSync?.github?.sources?.map((source) => source.id)).toEqual([
+        'global',
+        'tenant-a',
+      ]);
+      expect(
+        policy.allows('TENANT_B_TOKEN', ['mcpServers', 'remote', 'headers', 'Authorization']),
+      ).toBe(false);
     });
 
     it('serves tenant-scoped YAML custom endpoints only to their tenant', async () => {
@@ -2346,6 +2418,21 @@ describe('createAppConfigService', () => {
         DEFAULT_OVERRIDE_CACHE_TTL,
       );
     });
+  });
+});
+
+describe('withSourceIdentity', () => {
+  it('says that a loaded user has no external id, without changing the cached user', () => {
+    const cached: { id: string; idOnTheSource?: string | null } = { id: 'uid1' };
+    const user = withSourceIdentity(cached);
+    expect(user).toEqual({ id: 'uid1', idOnTheSource: null });
+    expect(cached).toEqual({ id: 'uid1' });
+    expect(getAppConfigOptionsFromUser(user)).toMatchObject({ idOnTheSource: null });
+  });
+
+  it('keeps an external id, and a user who was not found', () => {
+    expect(withSourceIdentity({ idOnTheSource: 'source' })).toEqual({ idOnTheSource: 'source' });
+    expect(withSourceIdentity(null)).toBeNull();
   });
 });
 

@@ -102,3 +102,39 @@ export function buildWmfWithRecords(n: number): Buffer {
   header.writeUInt32LE((18 + body.length) / 2, 6);
   return Buffer.concat([placeable, header, body]);
 }
+
+/**
+ * EMF whose EMF+ part defines an ARGB bitmap of `side` x `side` pixels, of which the file holds
+ * one row. `seed` makes files differ.
+ */
+export function buildEmfWithBitmap(side: number, seed = 0): Buffer {
+  const plus = (type: number, flags: number, ...ints: number[]): Buffer => {
+    const b = Buffer.alloc(12 + ints.length * 4);
+    b.writeUInt16LE(type, 0);
+    b.writeUInt16LE(flags, 2);
+    b.writeUInt32LE(b.length, 4);
+    b.writeUInt32LE(ints.length * 4, 8);
+    ints.forEach((v, i) => b.writeInt32LE(v | 0, 12 + i * 4));
+    return b;
+  };
+  const version = 0xdbc01002;
+  const records = Buffer.concat([
+    plus(0x4001, 1, version, 1, 96, 96),
+    plus(0x4008, 0x500, version, 1, side, side, 0, 0x26200a, 0, seed),
+    plus(0x4002, 0),
+  ]);
+  const comment = Buffer.alloc(16);
+  comment.writeUInt32LE(70, 0);
+  comment.writeUInt32LE(comment.length + records.length, 4);
+  comment.writeUInt32LE(4 + records.length, 8);
+  comment.writeUInt32LE(0x2b464d45, 12);
+  const base = buildEmf();
+  const out = Buffer.concat([
+    base.subarray(0, base.length - 20),
+    comment,
+    records,
+    base.subarray(base.length - 20),
+  ]);
+  out.writeUInt32LE(out.length, 48);
+  return out;
+}

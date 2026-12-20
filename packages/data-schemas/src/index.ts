@@ -12,17 +12,31 @@ export * from './schema';
 export * from './utils';
 export * from './roles/changes';
 export { createModels } from './models';
+export { isArtifactCursor } from './methods/exhibit/read';
+export { ARTIFACT_TITLE_MAX_LENGTH } from './schema/exhibit';
+export {
+  createSearchSourceStorage,
+  createSearchOwnerReader,
+  createSearchTitleReader,
+} from './methods/searchSource';
+export type { SearchSourceRow, SearchSourceStorage } from './methods/searchSource';
 export {
   createGenerationFenceStorage,
   withGenerationWrites,
   captureGenerationWrites,
   bindGenerationWrites,
+  getGenerationWrites,
+  bindGenerationClaim,
 } from './methods/generationFence';
 export type { GenerationFenceStorage, GenerationTarget } from './methods/generationFence';
 export { startPlaygroundRepair } from './methods/playgroundRepair';
 export { playgroundHistory, PlaygroundHistoryBusy } from './methods/playgroundHistory';
 export type { PlaygroundHistory } from './methods/playgroundHistory';
 export * from './methods/discord/flow';
+export { createDiscordProofStorage } from './methods/discord/proof';
+export type { DiscordProofStorage, StartDiscordProof } from './methods/discord/proof';
+export type { DiscordProofView } from './models/discord/proof';
+export type { DiscordBucketStore, DiscordQuota } from './methods/discord/buckets';
 export { createDiscordInboxStorage } from './methods/discord/inbox';
 export type { DiscordInboxSubmission } from './methods/discord/inbox';
 export * from './methods/discord/effects';
@@ -34,6 +48,8 @@ export { createDiscordGuildStorage } from './methods/discord/guild';
 export {
   createDiscordApplicationStorage,
   createDiscordApplicationLookup,
+  createDiscordPublicKeys,
+  ownsDiscordApplication,
 } from './methods/discord/application';
 export { createSlackWorkspaceStorage } from './methods/slackWorkspace';
 export { createSlackRouteStorage } from './methods/slackRoute';
@@ -52,6 +68,7 @@ export type {
   SlackClaimedInstall,
   SlackInstallGeneration,
 } from './models/slackWorkspace';
+export type { FixedScheduleClaim } from './methods/fixedSchedule';
 export { createFixedScheduleHold } from './methods/fixedSchedule';
 export { createResponseStorage, sameResponseTerminalReceipt } from './methods/response';
 export {
@@ -198,6 +215,8 @@ export {
   TRASH_SORT_FIELDS,
   SORT_ORDERS,
   ChatProjectError,
+  MAX_LISTING_JOB_ATTEMPTS,
+  COUNTED_INSTALL_STATES,
   parseAvailableProjectFilesCursor,
   MAX_AVAILABLE_PROJECT_FILES_LIMIT,
   DEFAULT_AVAILABLE_PROJECT_FILES_LIMIT,
@@ -235,6 +254,7 @@ export {
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V2,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V3,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V4,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_RUN_BUDGET_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_MESSAGE_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_START_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_RESPONSES_V1,
@@ -255,7 +275,12 @@ export {
 } from './types/admin';
 export { GENESIS_HASH, PLATFORM_CHAIN_KEY } from './schema/auditLog';
 export type { AgentChannelRecord } from './models/channel';
-export { getProtectedTelemetryScope, withProtectedTelemetryScope } from './config/protectedLogs';
+export {
+  DETACHED_LOG,
+  getProtectedTelemetryScope,
+  withProtectedTelemetryScope,
+} from './config/protectedLogs';
+export type { DetachedLogSource } from './config/protectedLogs';
 export { default as logger, baseLogFormat } from './config/winston';
 export { default as meiliLogger } from './config/meiliLogger';
 export { jsonTruncateFormat, redactMessage } from './config/parsers';
@@ -263,6 +288,7 @@ export {
   tenantStorage,
   getTenantId,
   getUserId,
+  getKeyId,
   getRequestId,
   getRequestMethod,
   getRequestPath,
@@ -271,7 +297,7 @@ export {
   SYSTEM_TENANT_ID,
   isReservedTenantId,
 } from './config/tenantContext';
-export type { TenantContext } from './config/tenantContext';
+export type { TenantContext, KeySpend } from './config/tenantContext';
 export {
   MCPServerNameMigrationError,
   createMCPAuthorityLookupIndexes,
@@ -282,6 +308,8 @@ export {
   backfillSearchTokens,
   warnOnMissingSearchTokens,
   backfillAgentFavoriteCounts,
+  migrateAgentMCPGrants,
+  migrateAzureBlobURLs,
   warnOnUnbackfilledAgentFavoriteCounts,
 } from './migrations';
 export type { SearchTokenBackfillResult, AgentFavoriteBackfillResult } from './migrations';
@@ -312,6 +340,8 @@ export {
 } from './checkpoints/limits';
 export * from './postgres/backend';
 export * from './postgres/pool';
+export * from './postgres/search';
+export * from './postgres/searchOwners';
 export * from './postgres/migrations';
 export * from './postgres/favorite';
 export * from './postgres/import';
@@ -378,5 +408,11 @@ export type { DiscordApplicationAuthority } from './methods/discord/admission';
 export { createDiscordConsentStorage } from './methods/discord/consent';
 export type { DiscordConsentDestination } from './methods/discord/consent';
 
+export { configureDiscordClock } from './methods/discord/clock';
 export { createDiscordAckMarker } from './methods/discord/inbox';
+export { createDiscordHealthWriter } from './methods/discord/application';
+export { createDiscordPaceStore } from './methods/discord/pacer';
+export type { DiscordPaceStore, DiscordPaceState } from './methods/discord/pacer';
 export { createDiscordWebhookPause } from './methods/discord/pause';
+
+export type { DiscordDirectAdmission } from './methods/discord/consent';

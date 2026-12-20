@@ -3,6 +3,7 @@ import { Constants, buildServerNameAliases } from 'librechat-data-provider';
 import type { TUpdateUserPlugins } from 'librechat-data-provider';
 import type { PluginAuthMethods } from '@librechat/data-schemas';
 import type { GenericTool } from '@librechat/agents';
+import type { RequestHandler } from 'express';
 import { getPluginAuthMap } from '~/agents/auth';
 import { splitMCPToolKey } from './utils';
 
@@ -127,12 +128,30 @@ export function getMCPAuthEntries(auth: TUpdateUserPlugins['auth']): MCPAuthEntr
     return entries;
   }
   for (const [field, value] of Object.entries(auth)) {
+    if (field.startsWith('LIBRECHAT_')) {
+      continue;
+    }
     if (value === null || (typeof value === 'string' && value !== '')) {
       entries.push([field, value]);
     }
   }
   return entries;
 }
+
+/** Reject reserved credential names before the plugin controller changes any state. */
+export const rejectReservedPluginAuth: RequestHandler = (req, res, next) => {
+  const auth = req.body?.auth;
+  if (
+    auth &&
+    typeof auth === 'object' &&
+    !Array.isArray(auth) &&
+    Object.keys(auth).some((field) => field.startsWith('LIBRECHAT_'))
+  ) {
+    res.status(400).json({ error: 'Reserved credential name' });
+    return;
+  }
+  next();
+};
 
 /** Stores and clears one MCP server's customUserVars; both return the error instead of throwing. */
 export interface MCPAuthWriter<T> {

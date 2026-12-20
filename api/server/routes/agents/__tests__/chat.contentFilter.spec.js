@@ -16,6 +16,10 @@ jest.mock('@librechat/data-schemas', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  bindViolationReporter: jest.requireActual('@librechat/api').bindViolationReporter,
+  rejectClientOrigin: jest.requireActual('@librechat/api').rejectClientOrigin,
+  createKeyRunResume: jest.requireActual('@librechat/api').createKeyRunResume,
+  rejectSessionBudgetModeration: jest.requireActual('@librechat/api').rejectSessionBudgetModeration,
   createFixedPauseAccess: jest.requireActual('@librechat/api').createFixedPauseAccess,
   createFixedApprovalResolver: jest.requireActual('@librechat/api').createFixedApprovalResolver,
   admitAssistantRequest: (...args) =>
@@ -46,11 +50,15 @@ jest.mock('~/server/middleware/validate/subagentThreadTurn', () => (_req, _res, 
 jest.mock('~/server/services/Endpoints/agents', () => ({
   initializeClient: jest.fn(),
 }));
+jest.mock('~/server/services/MCP', () => ({ getAccessibleMCPServers: jest.fn() }));
 jest.mock('~/server/services/OpenIDSessionRefresh', () => ({
   createOpenIDSessionTokenProvider: jest.fn(),
 }));
 jest.mock('~/server/controllers/agents/request', () => jest.fn());
 jest.mock('~/server/controllers/agents/resume', () => jest.fn());
+jest.mock('~/server/services/Agents/balance', () => ({
+  admitResume: () => (_req, _res, next) => next(),
+}));
 jest.mock('~/server/services/Endpoints/agents/title', () => jest.fn());
 jest.mock('~/models', () => ({
   getFiles: mockGetFiles,

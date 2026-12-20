@@ -1,4 +1,4 @@
-import { EModelEndpoint } from 'librechat-data-provider';
+import { EModelEndpoint, LocalStorageKeys } from 'librechat-data-provider';
 import type { TConversation } from 'librechat-data-provider';
 import buildDefaultConvo from '../buildDefaultConvo';
 import { getConvoSwitchLogic } from '../endpoints';
@@ -74,6 +74,23 @@ describe('model identity during endpoint switches', () => {
     model: 'gpt-4o',
   } as TConversation;
   beforeEach(() => localStorage.clear());
+  it('ignores a remembered model missing from the custom endpoint catalog', () => {
+    const endpoint = 'Custom' as EModelEndpoint;
+    localStorage.setItem(LocalStorageKeys.LAST_MODEL, JSON.stringify({ [endpoint]: 'removed' }));
+    const next = buildDefaultConvo({
+      conversation: {
+        ...conversation,
+        conversationId: 'new',
+        endpoint,
+        endpointType: EModelEndpoint.custom,
+        model: undefined,
+      },
+      endpoint,
+      lastConversationSetup: null,
+      models: ['available'],
+    });
+    expect(next.model).toBe('available');
+  });
   it('clears an inherited model before destination discovery', () => {
     const { template } = getConvoSwitchLogic({
       conversation,

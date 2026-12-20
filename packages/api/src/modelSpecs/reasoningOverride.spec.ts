@@ -16,6 +16,7 @@ import {
   type ReasoningOverrideInput,
   type ReasoningOverrideResult,
 } from './reasoningOverride';
+import { asTurn } from '~/agents/chat/turn.helper';
 
 const baseInput: ReasoningOverrideInput = {
   reasoningOverride: { key: 'reasoning_effort', value: ReasoningEffort.high },
@@ -650,7 +651,10 @@ describe('applyRequestReasoningOverride', () => {
   it('strips an override a queued turn admission no longer supports instead of refusing it', async () => {
     const base = request();
     const req = {
-      _isAgentTrigger: true,
+      ...asTurn({
+        triggered: true,
+        body: { agentContinuationAdmission: { source: 'agent-queued-turn' } },
+      }),
       ...base,
       body: {
         ...base.body,
@@ -680,7 +684,7 @@ describe('applyRequestReasoningOverride', () => {
   it('still refuses an unsupported override on a trigger request that is not a queued turn admission', async () => {
     const base = request();
     const req = {
-      _isAgentTrigger: true,
+      ...asTurn({ triggered: true }),
       ...base,
       body: {
         ...base.body,

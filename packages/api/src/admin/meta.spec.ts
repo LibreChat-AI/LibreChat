@@ -603,11 +603,14 @@ describe('meta rules equal the rules the server applies', () => {
 
   it('skips writes to every listed deployment-only path, and the merge keeps the YAML value', async () => {
     const writeConfigDocument = jest.fn();
+    // A section with its own admin API is refused whole, before its paths are looked at.
+    const dedicated = new Set<string>(meta.rules.basePrincipalSections);
     for (const path of Object.keys(meta.rules.deploymentOnlyPaths)) {
       const res = await patch([{ fieldPath: path, value: 1 }], { writeConfigDocument });
-      expect(res.body?.skipped).toEqual([
-        { path, segments: path.split('.'), reason: 'deployment_only_path' },
-      ]);
+      const reason = dedicated.has(path.split('.')[0])
+        ? 'dedicated_section'
+        : 'deployment_only_path';
+      expect(res.body?.skipped).toEqual([{ path, segments: path.split('.'), reason }]);
       const merged = mergeConfigOverrides({ config: {} } as AppConfig, [
         storedConfig(setIn({}, path.split('.'), 1)),
       ]);
@@ -1229,6 +1232,7 @@ const FEATURE_PROBES: Record<AdminConfigFeatureFlag, () => Promise<boolean>> = {
       reserveRoleRename: jest.fn().mockResolvedValue('migration'),
       settleRoleRename: jest.fn().mockResolvedValue(undefined),
       prepareRoleMembers: jest.fn().mockResolvedValue(undefined),
+      getMembershipGrants: jest.fn().mockResolvedValue([]),
       findConfigByPrincipal: (type, id) => store.read({ principalType: type, principalId: id }),
       renameConfigPrincipal: (_type, from, to) => operations.movePrincipal(role(from), role(to)),
       moveGrantsToPrincipal,

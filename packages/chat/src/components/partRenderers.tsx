@@ -7,6 +7,7 @@ import {
   WORKSPACE_INTERRUPTED_NOTICE,
   WORKSPACE_QUARANTINED_NOTICE,
   isActionTool,
+  isArtifactLocked,
   imageGenTools,
   hasToolCallErrorPrefix,
   stripToolCallErrorPrefix,
@@ -35,6 +36,7 @@ import FileAuthoringCall from './parts/FileAuthoringCall';
 import { getCachedPreview } from '../core/previewCache';
 import { ToolPreparation } from './parts/preparation';
 import { AttachmentGroup } from './parts/Attachment';
+import LockedArtifact from './parts/LockedArtifact';
 import AskUserQuestionCall from './parts/ask/Call';
 import { getPartKeyIndex } from '../core/content';
 import { WebSearchCall } from './parts/WebSearch';
@@ -42,6 +44,8 @@ import ErrorMessage from './errors/ErrorMessage';
 import ReadFileCall from './parts/ReadFileCall';
 import SubagentCall from './parts/SubagentCall';
 import AgentHandoff from './parts/AgentHandoff';
+import ArtifactCall from './parts/ArtifactCall';
+import { ReadLink } from './parts/ArtifactLink';
 import { isError } from '../core/parts/output';
 import RetrievalCall from './parts/Retrieval';
 import ExecuteCode from './parts/ExecuteCode';
@@ -159,9 +163,45 @@ const renderFileAuthoring =
       runStepStatus={toolCall.runStepStatus}
       attachments={attachments}
       hideAttachments={hideAttachments}
+      skillLearning={toolCall.skillLearning}
       onExpand={onToolExpand}
     />
   );
+
+const renderArtifact =
+  (toolName: 'create_artifact' | 'update_artifact'): ToolRenderer =>
+  ({ toolCall, isSubmitting, hideAttachments, onToolExpand }) => (
+    <ArtifactCall
+      callId={toolCall.id}
+      toolName={toolName}
+      args={toolCall.args}
+      output={toolCall.output ?? ''}
+      initialProgress={toolCall.progress ?? 0.1}
+      isSubmitting={isSubmitting}
+      runStepStatus={toolCall.runStepStatus}
+      hideLink={hideAttachments}
+      onExpand={onToolExpand}
+    />
+  );
+
+/** A shared chat holds calls of which only the row is left to draw. */
+const orLocked =
+  (render: ToolRenderer): ToolRenderer =>
+  (props) => {
+    const { name = '', output, progress, runStepStatus } = props.toolCall;
+    return isArtifactLocked(output) ? (
+      <LockedArtifact
+        name={name}
+        output={output ?? ''}
+        initialProgress={progress}
+        isSubmitting={props.isSubmitting}
+        runStepStatus={runStepStatus}
+        hideLink={props.hideAttachments}
+      />
+    ) : (
+      render(props)
+    );
+  };
 
 const renderRetrieval: ToolRenderer = ({ toolCall, attachments, isSubmitting, onToolExpand }) => (
   <RetrievalCall
@@ -340,6 +380,16 @@ const buildTools = (): Record<string, ToolRenderer> => ({
       onExpand={onToolExpand}
     />
   ),
+  create_artifact: orLocked(renderArtifact('create_artifact')),
+  update_artifact: orLocked(renderArtifact('update_artifact')),
+  list_artifacts: orLocked((props) => renderDefaultTool(props)),
+  inspect_artifact: orLocked((props) => renderDefaultTool(props)),
+  read_artifact: orLocked((props) => (
+    <>
+      {renderDefaultTool(props)}
+      {!props.hideAttachments && <ReadLink output={props.toolCall.output ?? ''} />}
+    </>
+  )),
   create_file: renderFileAuthoring('create_file'),
   edit_file: renderFileAuthoring('edit_file'),
   [Tools.bash_tool]: ({
@@ -381,11 +431,15 @@ const renderDefaultTool: ToolRenderer = ({
   isLast,
   hideAttachments,
   onToolExpand,
+  info,
+  matchInfo,
 }) => (
   <ToolCall
     stepId={toolCall.stepId}
     args={toolCall.args ?? ''}
     name={toolCall.name || ''}
+    info={info}
+    matchInfo={matchInfo}
     toolCallId={toolCallId}
     output={toolCall.clientToolCall ? toolCall.output : (toolCall.output ?? '')}
     clientToolCall={toolCall.clientToolCall}
@@ -759,7 +813,7 @@ export function partRenderers(): PartRenderers {
 }
 
 /**
- * `base` with a host's own renderers laid over it: `parts` and `tools` are merged entry by
+ * `base` with a host's own renderers laid over it: `parts`, `tools` and `toolInfo` are merged entry by
  * entry, and every other member replaces the base's. A `wrapTool` that only adds to the base's
  * calls it: `(card, props) => <>{partRenderers().wrapTool?.(card, props)}<Approval /></>`.
  */
@@ -772,5 +826,7 @@ export function extendPartRenderers(
     ...overrides,
     parts: { ...base.parts, ...overrides.parts },
     tools: { ...base.tools, ...overrides.tools },
+    toolInfo:
+      base.toolInfo || overrides.toolInfo ? { ...base.toolInfo, ...overrides.toolInfo } : undefined,
   };
 }

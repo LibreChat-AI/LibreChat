@@ -35,7 +35,7 @@ import type {
 } from 'librechat-data-provider';
 import type { GenericTool, LCToolRegistry, ToolMap, LCTool } from '@librechat/agents';
 import type { AppConfig, IMongoFile, FileOwnerScope } from '@librechat/data-schemas';
-import type { Request, Response as ServerResponse } from 'express';
+import type { Response as ServerResponse } from 'express';
 import type {
   TFileUpdate,
   ProvisionState,
@@ -78,6 +78,10 @@ import type { CodeContextEntry } from '~/files/code/priming';
 import type { MCPToolAlias } from '~/tools/classification';
 import type { CodeExecutionContext } from './execution';
 import type { AgentExecutionContext } from './runtime';
+import type { CodeApiUploadRegistry } from '~/utils';
+import type { TurnUsage } from '~/insights/record';
+import type { MCPSignIn } from '~/mcp/signin';
+import type { TurnSource } from './scope';
 import {
   injectSkillCatalog,
   resolveSkillCatalog,
@@ -142,7 +146,9 @@ import { extractAgentContent, extractSkillContent } from '../protection/adapters
 import { selectCodeFileGenerations, planCodeSnapshotMounts } from '~/files/code/destinations';
 import { createConfiguredContentInspector, inspectContent } from '../protection/runtime';
 import { assertAgentAttachmentLimits, isModelBoundAttachmentFile } from './attachments';
+import { narrowGrantedTools, omittedSignInServers } from '~/agents/authority/execution';
 import { registerAgentBuilderTools, resolveAgentBuilderWrites } from './builder';
+import { registerMCPSignInTools, unattendedMCPSignIns } from '~/mcp/signin';
 import { assertModelBoundContent } from '../middleware/modelBoundContent';
 import { createRepositoryInstructionPrefetch } from '~/code/instructions';
 import { resolveAttachedWorkspaceReadFileLines } from '~/code/workspace';
@@ -157,8 +163,8 @@ import { hasImageEditResourceTool } from '~/tools/toolkits/mapping';
 import { AGENT_TEMPORAL_INSTRUCTIONS_KEY } from './contextUpdates';
 import { applyIntentLabels, sanitizeIntentLabels } from './intent';
 import { prepareQueuedCodeFileContext } from '~/files/code/queued';
-import { narrowGrantedTools } from '~/agents/authority/execution';
 import { getGoogleInputTokenLimit } from '~/endpoints/google/llm';
+import { registerArtifactTools } from '~/exhibit/tools/register';
 import { ContentFilterError } from '../middleware/contentFilter';
 import { resolveToolRoleGrants } from '~/tools/rolePermissions';
 import { createRequestAgentExecutionContext } from './runtime';
@@ -169,13 +175,16 @@ import { getCodeFileLocation } from '~/files/code/priming';
 import { isFatalAgentInitializationError } from './errors';
 import { assertToolOptionsWithinLimits } from './options';
 import { hasActiveFilePolicy } from '../protection/files';
+import { limitToolSurfaceForModel } from '~/tools/clamp';
 import { resolveAgentCodeExecution } from '~/code/agent';
 import { hasActiveFileFieldPolicy } from '~/protection';
 import { applyBackgroundToolCalls } from './background';
 import { admitCurrentFileBudget } from './files/budget';
 import { allowsFileResource } from '~/files/consumers';
 import { applyDeferredToolLoading } from './deferral';
+import { shouldGuideSkill } from '~/skills/learning';
 import { applyTurnDelivery } from './files/delivery';
+import { markProjectFile } from '~/files/rag/owner';
 import { generateArtifactsPrompt } from '~/prompts';
 import { resolveVision } from '~/endpoints/vision';
 import { getAgentInferencePolicy } from './input';
@@ -415,18 +424,17 @@ async function resolveRuntimeProjectFiles({
   filters?: AppConfig['filters'];
 }): Promise<TFile[]> {
   const files = await resolveChatProjectFiles({
-    project: context,
+    files: context.files,
     resources: context.resources,
-    userId: scope.userId,
     tenantId: scope.tenantId ?? undefined,
     getProjectFiles,
   });
   if (!hasActiveFilePolicy(filters) || files.length === 0) {
-    return files;
+    return files.map(markProjectFile);
   }
+  const ready = new Set(files.map((file) => file.file_id));
   const policyFiles = await resolveChatProjectPolicyFiles({
-    project: { file_ids: files.map((file) => file.file_id) },
-    userId: scope.userId,
+    files: context.files.filter((file) => ready.has(file.file_id)),
     tenantId: scope.tenantId ?? undefined,
     getProjectFiles,
   });
@@ -447,7 +455,7 @@ async function resolveRuntimeProjectFiles({
     }
   }
   assertModelBoundContent({ filters, files: policyFiles });
-  return policyFiles.map(toRuntimeFile);
+  return policyFiles.map((file) => markProjectFile(toRuntimeFile(file)));
 }
 
 /**
@@ -661,7 +669,7 @@ async function resolveWebSearchGrant({
   resolve,
   getRoleByName,
 }: {
-  req?: Request;
+  req?: TurnSource;
   user?: CheckAccessParams['user'] | null;
   resolve?: () => Promise<boolean>;
   getRoleByName?: CheckAccessParams['getRoleByName'];
@@ -933,6 +941,8 @@ export type InitializedAgent = Agent & {
   codeExecutionContext: CodeExecutionContext;
   /** Whether host-side skill file authoring is available for this agent/run. */
   skillAuthoringAvailable: boolean;
+  /** Whether the provider's own web search or URL retrieval is on for this agent. */
+  providerWebSearch?: boolean;
   /** Host-side file authoring tool names registered for this run. */
   fileAuthoringToolNames?: Set<string>;
   /** Accessible skill IDs for ACL checking at execute time */
@@ -993,6 +1003,11 @@ export type InitializedAgent = Agent & {
 };
 
 export const DEFAULT_MAX_CONTEXT_TOKENS = 32000;
+/** `endpoint` is the agent's provider, which can be the name of a custom endpoint. */
+export type AgentEndpointOption = Partial<Omit<TEndpointOption, 'endpoint'>> & {
+  endpoint?: string | null;
+};
+
 /**
  * Parameters for initializing an agent
  * Matches the CJS signature from api/server/services/Endpoints/agents/agent.js
@@ -1002,8 +1017,11 @@ export interface InitializeAgentParams {
   signal?: AbortSignal;
   /** Explicit transport-free execution state. */
   runtime?: AgentExecutionContext;
-  /** Request-backed compatibility adapter for callers not yet migrated. */
-  req?: ServerRequest;
+  /**
+   * The chat run's scope. What a run's grant allows is found by this object, so a run that has
+   * one passes it even where it also passes `runtime`.
+   */
+  req?: TurnSource;
   /** Deprecated response adapter retained only for source compatibility. */
   res?: ServerResponse;
   /** Agent to initialize */
@@ -1054,7 +1072,11 @@ export interface InitializeAgentParams {
     deferredToolsEnabled?: boolean;
     /** Whether the loader kept the `agent_builder` marker (capability on, role allowed). */
     agentBuilderEnabled?: boolean;
+    /** The same for the `artifact_tools` marker, which also needs an artifact origin. */
+    artifactToolsEnabled?: boolean;
     mcpToolAliases?: MCPToolAlias[];
+    /** MCP servers the load went without because the user has to sign in. */
+    mcpSignIns?: MCPSignIn[];
     actionsEnabled?: boolean;
     /** Action tool names backed by OAuth — excluded from background dispatch. */
     oauthActionToolNames?: string[];
@@ -1073,7 +1095,7 @@ export interface InitializeAgentParams {
     repositoryInstructionSource?: RepositoryInstructionSource;
   } | null>;
   /** Endpoint option (contains model_parameters and endpoint info) */
-  endpointOption?: Partial<TEndpointOption>;
+  endpointOption?: AgentEndpointOption;
   /** The model spec this agent runs under: the conversation's for the primary agent, the added
    *  pane's for its agent, a handoff target's own. Its `vision` outranks the endpoint config. */
   modelSpec?: TModelSpec | null;
@@ -1101,10 +1123,9 @@ export interface InitializeAgentParams {
    * Resolves this caller's `WEB_SEARCH` role grant for provider-native web search.
    * Called only when the built provider config turns native search on, so an
    * agent without it costs no role read. Callers that reach `initializeAgent`
-   * with `runtime` and no `req` — the OpenAI-compatible and Responses routes,
-   * and the embedder surface in `agents/openai/service.ts` — pass one that joins
-   * the grants their request already memoizes. Absent, the grant is resolved
-   * from `db.getRoleByName`.
+   * with `runtime` and no `req` — the OpenAI-compatible and Responses routes —
+   * pass one that joins the grants their request already memoizes. Absent, the
+   * grant is resolved from `db.getRoleByName`.
    */
   resolveWebSearchGrant?: () => Promise<boolean>;
   /** With none supplied, a linked agent falls back to empty instructions. */
@@ -1158,6 +1179,7 @@ export interface InitializeAgentParams {
  * getConvoFiles not yet in data-schemas but included here for consistency
  */
 export interface InitializeAgentDbMethods extends EndpointDbMethods {
+  turnUsage?: TurnUsage;
   /**
    * Names of every MCP server the user can reach (operator config + user DB).
    * Consulted by the legacy-key heal ONLY when a configured name needs
@@ -1256,6 +1278,8 @@ export interface InitializeAgentDbMethods extends EndpointDbMethods {
   hasEntityEmbeddings?: THasEntityEmbeddings;
   /** Optional: load CODE_API_KEY once per request */
   loadCodeApiKey?: TLoadCodeApiKey;
+  /** Optional: shared Code API upload registry, including the bounded HTTP 413 rejection cache. */
+  uploadRegistry?: CodeApiUploadRegistry;
   /** Optional: persist file metadata updates after provisioning */
   updateFile?: (data: TFileUpdate) => Promise<unknown>;
   /** Resolves a role by name for the tool role-permission grants. Optional: when
@@ -1518,7 +1542,17 @@ export async function initializeAgent(
    * tool loading, then reuse the results below when expanding allowed tools.
    */
   const hasSkillAccess = (accessibleSkillIds?.length ?? 0) > 0;
-  const skillAuthoringAvailable = skillsGranted && params.skillAuthoringAvailable === true;
+  /** Runtime-only callers (Chat Completions, Responses) carry the same body and retention config. */
+  const temporaryTurn = isTemporaryTurn(
+    params.req ?? {
+      body: runtime.requestBody,
+      config: runtime.appConfig,
+      resolvedConversation: runtime.resolvedConversation,
+    },
+  );
+  /** A temporary turn is offered no skill authoring, as it is offered no memory tools. */
+  const skillAuthoringAvailable =
+    skillsGranted && params.skillAuthoringAvailable === true && !temporaryTurn;
   let manualSkillPrimes: ResolvedManualSkill[] | undefined;
   let alwaysApplySkillPrimes: ResolvedAlwaysApplySkill[] | undefined;
   let extraAllowedToolNames: string[] = [];
@@ -1694,7 +1728,7 @@ export async function initializeAgent(
   const webSearchDenied =
     hasProviderWebSearch(options.tools, llmConfig) &&
     !(await resolveWebSearchGrant({
-      req: params.req as Request | undefined,
+      req: params.req,
       user,
       resolve: params.resolveWebSearchGrant,
       getRoleByName: db.getRoleByName,
@@ -2204,7 +2238,6 @@ export async function initializeAgent(
     runtime.chatProjectContextResourcesPromise ??=
       params.req?.chatProjectContextResourcesPromise ??
       hydrateChatProjectContextResources(runtime.chatProjectContext, {
-        userId: requestFileOwnerScope.userId,
         tenantId: requestFileOwnerScope.tenantId,
         getProjectFiles: db.getProjectFiles,
       });
@@ -2307,6 +2340,7 @@ export async function initializeAgent(
     enabledToolResources: toolResourceSet,
     checkSessionsAlive: db.checkSessionsAlive,
     loadCodeApiKey: db.loadCodeApiKey,
+    uploadRegistry: db.uploadRegistry,
     adoptLegacySearchEmbeddings: db.adoptLegacySearchEmbeddings,
     hasEntityEmbeddings: db.hasEntityEmbeddings,
     provisionCandidates: deferredProvisionFiles as unknown as TFile[],
@@ -2471,7 +2505,9 @@ export async function initializeAgent(
     hasDeferredTools: loadedHasDeferredTools,
     deferredToolsEnabled,
     agentBuilderEnabled,
+    artifactToolsEnabled,
     mcpToolAliases,
+    mcpSignIns: loadedSignIns,
     actionsEnabled,
     oauthActionToolNames,
     tools: structuredTools,
@@ -2490,6 +2526,7 @@ export async function initializeAgent(
     toolDefinitions: [],
     hasDeferredTools: false,
     mcpToolAliases: [],
+    mcpSignIns: undefined,
     actionsEnabled: undefined,
     oauthActionToolNames: undefined,
     primedCodeFiles: undefined,
@@ -2659,14 +2696,6 @@ export async function initializeAgent(
    * A temporary turn never changes stored memories, so it registers neither tool.
    */
   const agentRequestsMemory = (agent.tools ?? []).includes(Tools.memory);
-  /** Runtime-only callers (Chat Completions, Responses) carry the same body and retention config. */
-  const temporaryTurn = isTemporaryTurn(
-    params.req ?? {
-      body: runtime.requestBody,
-      config: runtime.appConfig,
-      resolvedConversation: runtime.resolvedConversation,
-    },
-  );
   const inlineMemoryRegistered =
     params.memoryAvailable === true && agentRequestsMemory && !temporaryTurn;
   if (inlineMemoryRegistered) {
@@ -2694,13 +2723,28 @@ export async function initializeAgent(
       writes: await resolveAgentBuilderWrites({
         config: builderConfig,
         toolApproval: agentsConfig?.toolApproval,
-        req: params.req as Request | undefined,
+        req: params.req,
         user,
         getRoleByName: db.getRoleByName,
       }),
     });
     toolDefinitions = builderResult.toolDefinitions;
     recordCapabilityToolNames(AgentCapabilities.agent_builder, builderResult.toolNames);
+  }
+
+  let hasArtifactTools = false;
+  if (artifactToolsEnabled === true && db.getRoleByName) {
+    const artifactResult = await registerArtifactTools({
+      logger,
+      toolRegistry,
+      toolDefinitions,
+      user,
+      req: params.req,
+      getRoleByName: db.getRoleByName,
+    });
+    toolDefinitions = artifactResult.toolDefinitions;
+    hasArtifactTools = artifactResult.toolNames.length > 0;
+    recordCapabilityToolNames(AgentCapabilities.artifact_tools, artifactResult.toolNames);
   }
 
   if (skillAuthoringAvailable) {
@@ -2725,6 +2769,7 @@ export async function initializeAgent(
       toolRegistry,
       toolDefinitions,
       includeSkillFileInstructions: skillAuthoringAvailable,
+      includeCodeEnvInstructions: effectiveCodeEnvAvailable,
       workspaceTools: attachedWorkspaceTools,
       workspaceOperations: attachedWorkspaceOperations,
     });
@@ -2801,6 +2846,13 @@ export async function initializeAgent(
     webSearchDenied,
   });
   const hasProviderTools = (providerTools?.length ?? 0) > 0;
+  /** The provider's own search or URL retrieval returns web text no hook sees; skill learning
+   *  treats it as such. */
+  const providerWebSearch =
+    hasProviderWebSearch(providerTools, llmConfig) ||
+    providerTools?.some(
+      (tool) => tool != null && typeof tool === 'object' && 'urlContext' in tool,
+    ) === true;
 
   let tools: GenericTool[] = hasProviderTools
     ? (providerTools as GenericTool[])
@@ -2927,7 +2979,8 @@ export async function initializeAgent(
       .join('\n\n');
   }
 
-  if (agent.artifacts) {
+  /** An agent with both gets one way to make artifacts: the tools, whenever it has them. */
+  if (agent.artifacts && !hasArtifactTools) {
     const artifactsPromptResult = generateArtifactsPrompt({
       endpoint: agent.provider,
       artifacts: agent.artifacts,
@@ -3082,6 +3135,54 @@ export async function initializeAgent(
     hasDeferredTools = deferral.hasDeferredTools;
   }
 
+  /**
+   * One tool for each MCP server this agent goes without until its user signs in. Last, so
+   * that no pass above labels, defers or backgrounds it, and an agent without any keeps the
+   * exact definitions it had.
+   */
+  ({ toolDefinitions, toolRegistry } = registerMCPSignInTools({
+    signIns: [
+      ...(loadedSignIns ?? []),
+      /** Read from the agent's own selection: `agent.tools` no longer names a skipped server. */
+      ...unattendedMCPSignIns(
+        omittedSignInServers(params.req, agent.id, [
+          ...(inputAgent.tools ?? []),
+          ...extraAllowedToolNames,
+        ]),
+      ),
+    ],
+    toolDefinitions,
+    toolRegistry,
+    selected: requestedToolNames,
+    toolOptions: agent.tool_options,
+    canAddTools: agent.sdk_runtime == null,
+    limit: (definitions) =>
+      limitToolSurfaceForModel(
+        {
+          provider: agent.provider,
+          model: agent.model_parameters?.model ?? agent.model ?? undefined,
+        },
+        { toolDefinitions: definitions, toolRegistry: undefined },
+      ).toolDefinitions,
+    defer: (added) => {
+      if (!deferralEnabled) {
+        return added;
+      }
+      const deferral = applyDeferredToolLoading({
+        toolDefinitions: added.toolDefinitions,
+        toolRegistry: added.toolRegistry,
+        toolOptions: agent.tool_options,
+        capabilityToolNames,
+        provider: agent.provider,
+      });
+      return {
+        ...added,
+        toolDefinitions: deferral.toolDefinitions,
+        toolRegistry: deferral.toolRegistry ?? added.toolRegistry,
+      };
+    },
+  }));
+
   const hasFinalAgentTools =
     (structuredTools?.length ?? 0) > 0 || (toolDefinitions?.length ?? 0) > 0;
   if (isGoogleToolCombinationProvider(agent.provider) && hasProviderTools && hasFinalAgentTools) {
@@ -3206,6 +3307,13 @@ export async function initializeAgent(
     skillCodeFileLocation === 'sandbox' || primes == null
       ? primes
       : primes.map((prime) => ({ ...prime, codeFileLocation: skillCodeFileLocation }));
+  /** Only the primary agent's primes reach the model, so only those can carry the learning footer. */
+  const guided = (prime: ResolvedSkillPrime): boolean =>
+    shouldGuideSkill({ req: params.req, skill: prime, authoring: skillAuthoringAvailable });
+  const guidePrimes = <T extends ResolvedSkillPrime>(primes: T[] | undefined): T[] | undefined =>
+    isInitialAgent && primes?.some(guided)
+      ? primes.map((prime) => (guided(prime) ? { ...prime, guidance: true } : prime))
+      : primes;
 
   const initializedAgent: InitializedAgent = {
     ...agent,
@@ -3241,11 +3349,12 @@ export async function initializeAgent(
     includeReasoningHistory: customEndpointConfig?.customParams?.includeReasoningHistory,
     skillAuthoringAvailable,
     fileAuthoringToolNames: fileAuthoringToolNames.size > 0 ? fileAuthoringToolNames : undefined,
+    ...(providerWebSearch && { providerWebSearch }),
     skillCount,
     accessibleSkillIds: executableSkillIds,
     activeSkillNames,
-    manualSkillPrimes: tagPrimeLocation(manualSkillPrimes),
-    alwaysApplySkillPrimes: tagPrimeLocation(alwaysApplySkillPrimes),
+    manualSkillPrimes: guidePrimes(tagPrimeLocation(manualSkillPrimes)),
+    alwaysApplySkillPrimes: guidePrimes(tagPrimeLocation(alwaysApplySkillPrimes)),
     attachments: compatibilityAttachments,
     requestAttachments,
     currentRequestAttachments,
@@ -3279,10 +3388,14 @@ export async function initializeAgent(
 
   prepareQueuedCodeFileContext(initializedAgent, [initializedAgent], user?.id);
   const queuedFileContext = initializedAgent.dynamicToolContextMap?.queued_code_files;
-  if (typeof queuedFileContext === 'string') {
+  const oversizedFileContext = initializedAgent.dynamicToolContextMap?.oversized_code_files;
+  const modelBoundCodeNotes = [queuedFileContext, oversizedFileContext]
+    .filter((note): note is string => typeof note === 'string')
+    .map((content) => ({ content }));
+  if (modelBoundCodeNotes.length > 0) {
     assertModelBoundContent({
       filters: appConfig?.filters,
-      files: [{ content: queuedFileContext }],
+      files: modelBoundCodeNotes,
     });
   }
 
@@ -3307,6 +3420,7 @@ export async function initializeAgent(
     typeof params.resolveLinkedInstructions?.recordUse === 'function'
   ) {
     params.resolveLinkedInstructions.recordUse(instructionsPromptFacts);
+    db?.turnUsage?.prompt(instructionsPromptFacts.groupId);
   }
 
   return initializedAgent;

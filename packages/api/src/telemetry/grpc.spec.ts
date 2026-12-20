@@ -1,3 +1,5 @@
+import express from 'express';
+import request from 'supertest';
 import { EventEmitter } from 'node:events';
 import { trace } from '@opentelemetry/api';
 import { FileSources } from 'librechat-data-provider';
@@ -11,6 +13,7 @@ import {
   bindProtectedTelemetry,
   protectChatReplayTelemetry,
   protectChatTelemetry,
+  protectSearchTelemetry,
 } from '../protection/telemetry';
 import { protectDetachedDispatchTelemetry, runWithDetachedTelemetry } from '../protection/detached';
 import { initializeTelemetry, resetTelemetryForTests, shutdownTelemetry } from './sdk';
@@ -20,6 +23,7 @@ import { InMemoryJobStore } from '../stream/implementations/InMemoryJobStore';
 import { createMockPublisher } from '../stream/__tests__/helpers/publisher';
 import { resetConfigDigestForTests, setConfigDigest } from './digest';
 import { createFixedPauseReferences } from '../schedules/reference';
+import { asTurn } from '~/agents/chat/turn.helper';
 import { observeToolExecution } from './tools';
 
 const LOGS_EXPORT_PATH = '/opentelemetry.proto.collector.logs.v1.LogsService/Export';
@@ -48,7 +52,7 @@ function chat(
   tenantId: string,
   config: AppConfig | Error | undefined,
   emit: () => Promise<void>,
-  authenticated?: { _isAgentTrigger: boolean },
+  authenticated?: object,
 ) {
   const req = Object.assign({} as Request & { config?: AppConfig }, {
     method: 'POST',
@@ -304,6 +308,7 @@ describe('OTLP/gRPC export', () => {
   const server = new Server();
   const receivedLogs: Buffer[] = [];
   const receivedTraces: Buffer[] = [];
+  const reached: string[] = [];
   const previousEnv: Partial<Record<(typeof EXPORTER_ENV_KEYS)[number], string | undefined>> = {};
   let startedStatus = '';
   let traceId = '';
@@ -394,15 +399,40 @@ describe('OTLP/gRPC export', () => {
       await redisReplay();
       await Promise.all([
         tenantStorage.run({ tenantId: 'tenant-a' }, () =>
-          runWithDetachedTelemetry(() => runAsSystem(async () => emitCanary('detached-a'))),
+          runWithDetachedTelemetry(
+            () => runAsSystem(async () => emitCanary('detached-a')),
+            'schedule',
+          ),
         ),
-        tenantStorage.run({ tenantId: 'tenant-b' }, () =>
-          runWithDetachedTelemetry(async () => emitCanary('detached-b')),
+        tenantStorage.run(
+          { tenantId: 'detached-private-tenant', userId: 'detached-private-user' },
+          () =>
+            runWithDetachedTelemetry(async () => {
+              emitCanary('detached-b');
+              logger.warn('detached-private-warning', new Error('detached-private-error'));
+            }, 'trigger'),
         ),
         chat('tenant-b', ordinary, async () => emitCanary('ordinary-concurrent')),
         chat('tenant-a', ordinary, async () => emitCanary('detached-trigger-receiver'), {
-          _isAgentTrigger: true,
+          ...asTurn({ triggered: true }),
         }),
+      ]);
+      const app = express();
+      const router = express.Router();
+      app.use(protectSearchTelemetry);
+      router.get('/', async (req, res) => {
+        await Promise.resolve();
+        const marker = String(req.query.search);
+        reached.push(marker);
+        emitCanary(marker);
+        res.sendStatus(204);
+      });
+      app.use('/api/messages', router);
+      app.use('/api/convos', router);
+      await Promise.all([
+        request(app).get('/api/messages//?%73earch=protected-search').expect(204),
+        request(app).head('/api/convos//?search=protected-sidebar-search').expect(204),
+        chat('tenant-b', ordinary, async () => emitCanary('ordinary-search-neighbor')),
       ]);
       await chat('tenant-a', ordinary, async () => emitCanary('recovered-a'));
     } finally {
@@ -470,13 +500,20 @@ describe('OTLP/gRPC export', () => {
   });
 
   it('does not serialize protected, audit-only, or unresolved writes, without starving another tenant or a retry', () => {
+    expect(reached.sort()).toEqual(['protected-search', 'protected-sidebar-search']);
     const logs = Buffer.concat(receivedLogs);
     const spans = Buffer.concat(receivedTraces);
     for (const canary of [
       'detached-a',
       'detached-b',
       'detached-trigger-receiver',
+      'detached-private-warning',
+      'detached-private-error',
+      'detached-private-user',
+      'detached-private-tenant',
       'protected-audit',
+      'protected-search',
+      'protected-sidebar-search',
       'protected-missing-config',
       'protected-config-failure',
       'protected-error-handler',
@@ -493,8 +530,16 @@ describe('OTLP/gRPC export', () => {
       expect(logs.includes(canary)).toBe(false);
       expect(spans.includes(canary)).toBe(false);
     }
+    expect(logs.includes('[schedules] Protected worker diagnostic')).toBe(true);
+    expect(logs.includes('[agent-triggers] Protected worker diagnostic')).toBe(true);
+    expect(logs.includes('[dispatch] Protected worker diagnostic')).toBe(true);
     expect(logs.includes('ordinary-redis-gap')).toBe(true);
-    for (const canary of ['ordinary-b', 'ordinary-concurrent', 'recovered-a']) {
+    for (const canary of [
+      'ordinary-b',
+      'ordinary-concurrent',
+      'ordinary-search-neighbor',
+      'recovered-a',
+    ]) {
       expect(logs.includes(`${canary}-log`)).toBe(true);
       expect(spans.includes(`${canary}-span`)).toBe(true);
     }

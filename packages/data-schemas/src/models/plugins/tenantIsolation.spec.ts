@@ -117,7 +117,7 @@ describe('applyTenantIsolation', () => {
         TestModel.findOneAndUpdate(
           { name: 'tenant-b-doc' },
           { $set: { name: 'updated' } },
-          { new: true },
+          { returnDocument: 'after' },
         ).lean(),
       );
 
@@ -362,7 +362,7 @@ describe('applyTenantIsolation', () => {
         TestModel.findOneAndUpdate(
           { name: 'guarded' },
           { $set: { tenantId: 'tenant-a', name: 'updated-same' } },
-          { new: true },
+          { returnDocument: 'after' },
         ).lean(),
       );
 
@@ -376,7 +376,7 @@ describe('applyTenantIsolation', () => {
         TestModel.findOneAndUpdate(
           { name: 'guarded' },
           { $unset: { tenantId: 1 }, $set: { name: 'unset-attempt' } },
-          { new: true },
+          { returnDocument: 'after' },
         ).lean(),
       );
 
@@ -401,7 +401,7 @@ describe('applyTenantIsolation', () => {
         TestModel.findOneAndUpdate(
           { name: 'guarded' },
           { tenantId: 'tenant-a', name: 'top-level-same' } as Record<string, string>,
-          { new: true },
+          { returnDocument: 'after' },
         ).lean(),
       );
 
@@ -443,7 +443,7 @@ describe('applyTenantIsolation', () => {
         TestModel.findByIdAndUpdate(
           doc!._id,
           { $set: { tenantId: 'tenant-a', name: 'byId-same' } },
-          { new: true },
+          { returnDocument: 'after' },
         ).lean(),
       );
 
@@ -457,7 +457,7 @@ describe('applyTenantIsolation', () => {
         TestModel.findOneAndUpdate(
           { name: 'guarded' },
           { $set: { name: 'updated' } },
-          { new: true },
+          { returnDocument: 'after' },
         ).lean(),
       );
 
@@ -471,7 +471,7 @@ describe('applyTenantIsolation', () => {
         TestModel.findOneAndUpdate(
           { name: 'guarded' },
           { $set: { tenantId: 'tenant-b' } },
-          { new: true },
+          { returnDocument: 'after' },
         ).lean(),
       );
 
@@ -516,7 +516,7 @@ describe('applyTenantIsolation', () => {
         TestModel.findOneAndUpdate(
           { name: 'guarded' },
           { tenantId: 'tenant-a' } as Record<string, string>,
-          { new: true },
+          { returnDocument: 'after' },
         ).lean(),
       );
 

@@ -22,6 +22,7 @@ import {
   interfaceSchema,
   supportsConversationTitleOwnership,
   CODE_ENVIRONMENT_ADMISSION_MAX_MS,
+  resolveCommandAdmissionMs,
   excludedKeys,
   MAX_IDLE_POLLING_INTERVAL_MS,
   DEFAULT_MCP_APP_ADMISSION_REQUESTS_PER_MINUTE,
@@ -34,6 +35,11 @@ import {
   MAX_MCP_APP_PERSISTED_BYTES,
   resolveMCPAppRateLimits,
   resolveMCPAppsPolicy,
+  resolveSkillLearningConfig,
+  resolveMCPFileTransferPolicy,
+  DEFAULT_MCP_FILE_TRANSFER_MAX_FILES,
+  DEFAULT_MCP_FILE_TRANSFER_MAX_FILE_BYTES,
+  DEFAULT_MCP_FILE_TRANSFER_MAX_TOTAL_BYTES,
   DEFAULT_MODEL_FETCH_TIMEOUT_MS,
   MAX_MODEL_FETCH_TIMEOUT_MS,
   endpointSchema,
@@ -42,7 +48,33 @@ import {
   resolveEndpointType,
   webSearchSchema,
   isSafeLinkUrl,
+  DEFAULT_CHANNEL_GATEWAY_POLICY,
+  channelGatewayWirePolicySchema,
 } from './config';
+
+describe('stream runtime reconciliation', () => {
+  it('accepts a startup-only override and defaults the stream block to eight attempts', () => {
+    expect(DEPLOYMENT_ONLY_CONFIG_PATHS['server.streams']).toBe('startup');
+    expect(
+      configSchema.parse({ version: '1.3.18', server: { streams: {} } }).server.streams,
+    ).toEqual({ maxRuntimeReconcileAttempts: 8 });
+    expect(
+      configSchema.parse({
+        version: '1.3.18',
+        server: { streams: { maxRuntimeReconcileAttempts: 2 } },
+      }).server.streams,
+    ).toEqual({ maxRuntimeReconcileAttempts: 2 });
+  });
+
+  it.each([0, 1.5, 33, Infinity, '2'])('rejects an invalid attempt limit %p', (value) => {
+    expect(
+      configSchema.safeParse({
+        version: '1.3.18',
+        server: { streams: { maxRuntimeReconcileAttempts: value } },
+      }).success,
+    ).toBe(false);
+  });
+});
 
 describe('local configuration cache limits', () => {
   it('defaults an explicit block and keeps the policy deployment-only', () => {
@@ -84,6 +116,37 @@ describe('local configuration cache limits', () => {
     expect(configSchema.safeParse({ version: '1.3.18', configCache: { maxSize: 1 } }).success).toBe(
       false,
     );
+  });
+});
+
+describe('server readiness checks', () => {
+  it('defaults Redis on and OIDC off', () => {
+    expect(configSchema.parse({ version: '1.3.18' }).server.readiness.checks).toEqual({
+      redis: true,
+      oidc: false,
+    });
+  });
+
+  it('allows individual readiness checks to be configured', () => {
+    expect(
+      configSchema.parse({
+        version: '1.3.18',
+        server: { readiness: { checks: { redis: false, oidc: true } } },
+      }).server.readiness.checks,
+    ).toEqual({ redis: false, oidc: true });
+  });
+
+  it('defaults omitted checks and rejects unknown checks', () => {
+    expect(
+      configSchema.parse({ version: '1.3.18', server: { readiness: { checks: { oidc: true } } } })
+        .server.readiness.checks,
+    ).toEqual({ redis: true, oidc: true });
+    expect(
+      configSchema.safeParse({
+        version: '1.3.18',
+        server: { readiness: { checks: { database: true } } },
+      }).success,
+    ).toBe(false);
   });
 });
 
@@ -726,6 +789,45 @@ describe('ask user retained answers', () => {
           .success,
       ).toBe(false);
     }
+  });
+});
+
+describe('skill learning configuration', () => {
+  it('is off, with the planned limits, until an operator sets it', () => {
+    expect(agentsEndpointSchema.parse({}).skills).toBeUndefined();
+    expect(resolveSkillLearningConfig(undefined)).toEqual({
+      enabled: false,
+      maxMode: 'review',
+      requireReviewForModelEdits: false,
+      maxAutomaticEditsPerTurn: 2,
+      maxAutomaticEditsPerSkillPerDay: 5,
+      maxGrowthChars: 2000,
+      trustedTools: [],
+      revisions: { retentionDays: 90, maxPerSkill: 20 },
+    });
+  });
+
+  it('keeps what the operator sets, defaults the rest, and takes no ceiling of off', () => {
+    const { skills } = agentsEndpointSchema.parse({
+      skills: {
+        learning: {
+          enabled: true,
+          maxMode: 'review',
+          trustedTools: ['internal_search'],
+          revisions: { maxPerSkill: 5 },
+        },
+      },
+    });
+    expect(resolveSkillLearningConfig(skills?.learning)).toMatchObject({
+      enabled: true,
+      maxMode: 'review',
+      maxAutomaticEditsPerTurn: 2,
+      trustedTools: ['internal_search'],
+      revisions: { retentionDays: 90, maxPerSkill: 5 },
+    });
+    expect(
+      agentsEndpointSchema.safeParse({ skills: { learning: { maxMode: 'off' } } }).success,
+    ).toBe(false);
   });
 });
 
@@ -1396,6 +1498,31 @@ describe('attached code environment user config schema', () => {
       );
     }
   });
+
+  it.each([
+    [Infinity, 10_000],
+    [20_000, 10_000],
+    [40_000, 10_000],
+    [125_000, 31_250],
+    [240_000, 60_000],
+    [330_000, 60_000],
+  ])('derives an omitted admission reserve from a %s ms budget as %i ms', (budgetMs, expected) => {
+    expect(resolveCommandAdmissionMs(budgetMs)).toBe(expected);
+  });
+
+  it('keeps an explicit admission reserve regardless of the budget', () => {
+    expect(resolveCommandAdmissionMs(240_000, 10_000)).toBe(10_000);
+    expect(resolveCommandAdmissionMs(30_000, 15_000)).toBe(15_000);
+  });
+
+  it.each([20_001, 30_000, 40_001, 70_000, 125_000, 240_000, 610_000])(
+    'never rejects a %i ms run budget that the former fixed reserve accepted',
+    (maxRunTimeoutMs) => {
+      expect(
+        codeEnvironmentUserConfigSchema.safeParse({ limits: { maxRunTimeoutMs } }).success,
+      ).toBe(true);
+    },
+  );
 
   it('allows a command reserve without a request budget (the legacy per-attempt path)', () => {
     expect(
@@ -2168,6 +2295,7 @@ describe('agent background task config', () => {
       completionResultMaxChars: 24 * 1024,
       ordinaryToolCancellation: false,
       shutdownInterruptGraceMs: 5_000,
+      maxWaitMs: 300_000,
     });
   });
 
@@ -2189,6 +2317,7 @@ describe('agent background task config', () => {
       completionResultMaxChars: 24 * 1024,
       ordinaryToolCancellation: false,
       shutdownInterruptGraceMs: 5_000,
+      maxWaitMs: 300_000,
     });
   });
 
@@ -2210,6 +2339,7 @@ describe('agent background task config', () => {
       completionResultMaxChars: 24 * 1024,
       ordinaryToolCancellation: true,
       shutdownInterruptGraceMs: 5_000,
+      maxWaitMs: 300_000,
     });
   });
 
@@ -2230,6 +2360,28 @@ describe('agent background task config', () => {
       configSchema.safeParse({
         version: '1.0',
         endpoints: { agents: { backgroundTasks: { shutdownInterruptGraceMs: graceMs } } },
+      }).success,
+    ).toBe(false);
+  });
+
+  it('accepts a bounded background wait, including zero to disable it', () => {
+    for (const maxWaitMs of [0, 120_000, 300_000]) {
+      const result = configSchema.safeParse({
+        version: '1.0',
+        endpoints: { agents: { backgroundTasks: { maxWaitMs } } },
+      });
+      expect(result.success).toBe(true);
+      if (result.success) {
+        expect(result.data.endpoints?.agents?.backgroundTasks?.maxWaitMs).toBe(maxWaitMs);
+      }
+    }
+  });
+
+  it.each([-1, 300_001, 1.5])('rejects an unsafe background wait: %s', (maxWaitMs) => {
+    expect(
+      configSchema.safeParse({
+        version: '1.0',
+        endpoints: { agents: { backgroundTasks: { maxWaitMs } } },
       }).success,
     ).toBe(false);
   });
@@ -3321,7 +3473,12 @@ describe('MCP Apps configuration', () => {
           maxAdmissionRequestsPerMinute: 480,
           maxActiveViews: 7,
           maxActionPreviewChars: 32768,
-          operationLimits: { maxBytes: 6 * 1024 * 1024, timeoutMs: 45_000, maxActive: 8 },
+          operationLimits: {
+            maxBytes: 6 * 1024 * 1024,
+            timeoutMs: 45_000,
+            maxActive: 8,
+            maxActivePerUser: 3,
+          },
           url: 'https://mcp-sandbox.example.com/api/mcp/sandbox',
         },
       }).mcpAppSandbox,
@@ -3333,7 +3490,12 @@ describe('MCP Apps configuration', () => {
       maxAdmissionRequestsPerMinute: 480,
       maxActiveViews: 7,
       maxActionPreviewChars: 32768,
-      operationLimits: { maxBytes: 6 * 1024 * 1024, timeoutMs: 45_000, maxActive: 8 },
+      operationLimits: {
+        maxBytes: 6 * 1024 * 1024,
+        timeoutMs: 45_000,
+        maxActive: 8,
+        maxActivePerUser: 3,
+      },
       url: 'https://mcp-sandbox.example.com/api/mcp/sandbox',
     });
     for (const mcpAppSandbox of [
@@ -3362,6 +3524,8 @@ describe('MCP Apps configuration', () => {
       { operationLimits: { timeoutMs: 10 * 60_000 + 1 } },
       { operationLimits: { maxActive: 0 } },
       { operationLimits: { maxActive: 257 } },
+      { operationLimits: { maxActivePerUser: 0 } },
+      { operationLimits: { maxActivePerUser: 257 } },
       { url: '/api/mcp/sandbox' },
       { url: 'ftp://mcp-sandbox.example.com/api/mcp/sandbox' },
     ]) {
@@ -3423,6 +3587,43 @@ describe('MCP Apps configuration', () => {
         mcpApps: { resourcesPerMinute: 2, toolCallsPerMinute: 3 },
       }),
     ).toEqual({ resourcesPerMinute: 2, toolCallsPerMinute: 3 });
+  });
+
+  it('defaults mcpSettings.fileTransfer to disabled and applies per-server narrowing', () => {
+    expect(configSchema.parse({ version: '1.2.1' }).mcpSettings?.fileTransfer).toBeUndefined();
+    expect(
+      configSchema.parse({ version: '1.2.1', mcpSettings: { fileTransfer: {} } }).mcpSettings
+        ?.fileTransfer,
+    ).toEqual({
+      enabled: false,
+      maxFiles: DEFAULT_MCP_FILE_TRANSFER_MAX_FILES,
+      maxFileBytes: DEFAULT_MCP_FILE_TRANSFER_MAX_FILE_BYTES,
+      maxTotalBytes: DEFAULT_MCP_FILE_TRANSFER_MAX_TOTAL_BYTES,
+    });
+
+    expect(resolveMCPFileTransferPolicy(undefined, { enabled: true }).enabled).toBe(false);
+    expect(resolveMCPFileTransferPolicy({ enabled: true }, { enabled: false }).enabled).toBe(false);
+    expect(
+      resolveMCPFileTransferPolicy(
+        {
+          enabled: true,
+          maxFiles: 4,
+          maxFileBytes: 1024,
+          maxTotalBytes: 4096,
+          allowedMimeTypes: ['Application/PDF; charset=binary', 'text/csv'],
+        },
+        {
+          enabled: true,
+          allowedMimeTypes: ['application/pdf', 'application/zip'],
+        },
+      ),
+    ).toEqual({
+      enabled: true,
+      maxFiles: 4,
+      maxFileBytes: 1024,
+      maxTotalBytes: 4096,
+      allowedMimeTypes: ['application/pdf'],
+    });
   });
 
   it.each([0, -1, 1.5])('rejects invalid App resource request limits: %s', (value) => {
@@ -3910,6 +4111,21 @@ describe('conversation title ownership rollout', () => {
   });
 });
 
+describe('MCP server contact interface option', () => {
+  it('leaves contact display unset by default', () => {
+    expect(interfaceSchema.parse({}).mcpServers?.contacts).toBeUndefined();
+    expect(
+      interfaceSchema.parse({ mcpServers: { use: true } }).mcpServers?.contacts,
+    ).toBeUndefined();
+  });
+
+  it('lets a deployment enable contact display under mcpServers', () => {
+    expect(interfaceSchema.parse({ mcpServers: { contacts: true } }).mcpServers?.contacts).toBe(
+      true,
+    );
+  });
+});
+
 describe('workspace admission configuration', () => {
   it('preserves absent defaults and resolves an explicit admission policy', () => {
     expect(codeEnvironmentUserConfigSchema.parse({})).toEqual({});
@@ -4065,6 +4281,7 @@ describe('DEPLOYMENT_ONLY_CONFIG_PATHS', () => {
       'endpoints.agents.eventDriven': 'startup',
       'interface.colorModeFromUrl': 'startup',
       'fileConfig.skills.deletionCleanupConcurrency': 'operator',
+      'fileConfig.remoteDocumentOrigins': 'operator',
       'endpoints.agents.managementApi': 'operator',
     });
   });
@@ -4223,6 +4440,7 @@ describe('complete channel operator configuration', () => {
       lifecycleReactions: false,
       signatureToleranceSeconds: 300,
       socketReconnectDelayMs: 5000,
+      workerConcurrency: 16,
     });
     expect(
       configSchema.parse({
@@ -4236,6 +4454,7 @@ describe('complete channel operator configuration', () => {
               lifecycleReactions: true,
               signatureToleranceSeconds: 60,
               socketReconnectDelayMs: 100,
+              workerConcurrency: 1,
             },
           },
         },
@@ -4246,13 +4465,23 @@ describe('complete channel operator configuration', () => {
       lifecycleReactions: true,
       signatureToleranceSeconds: 60,
       socketReconnectDelayMs: 100,
+      workerConcurrency: 1,
     });
+  });
+  it('reads the gateway policy of a server that does not send its worker concurrency', () => {
+    const { workerConcurrency: _, ...older } = DEFAULT_CHANNEL_GATEWAY_POLICY;
+    expect(channelGatewayWirePolicySchema.parse({ ...older, version: 1 }).workerConcurrency).toBe(
+      16,
+    );
   });
   it.each([
     { socketReconnectDelayMs: 99 },
     { socketReconnectDelayMs: 60001 },
     { socketReconnectDelayMs: 100.5 },
     { socketReconnectDelayMs: '5000' },
+    { workerConcurrency: 0 },
+    { workerConcurrency: 65 },
+    { workerConcurrency: 1.5 },
     { nativeSessions: 'true' },
     { lifecycleReactions: 'false' },
     { signatureToleranceSeconds: 0 },
@@ -4645,4 +4874,9 @@ describe('speech.stt.openai language and extraParams schema', () => {
 
     expect(result.success).toBe(false);
   });
+});
+
+it('requires an explicit opt-in for session sends', () => {
+  expect(agentsEndpointSchema.parse({}).sessionSend).toBe(false);
+  expect(agentsEndpointSchema.parse({ sessionSend: true }).sessionSend).toBe(true);
 });

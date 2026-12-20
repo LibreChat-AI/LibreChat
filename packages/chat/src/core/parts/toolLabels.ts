@@ -22,6 +22,12 @@ export type ToolFriendlyNameKey =
   | 'com_ui_tool_name_edit_file'
   | 'com_ui_tool_name_delete_memory'
   | 'com_ui_skill'
+  | 'com_ui_tool_name_create_artifact'
+  | 'com_ui_tool_name_update_artifact'
+  | 'com_ui_tool_name_read_artifact'
+  | 'com_ui_tool_name_list_artifacts'
+  | 'com_ui_tool_name_inspect_artifact'
+  | 'com_ui_tool_name_artifact_guide'
   | 'com_ui_tool_name_read_file';
 
 let toolFriendlyNameKeys: Readonly<Record<string, ToolFriendlyNameKey>> | undefined;
@@ -48,6 +54,12 @@ export function getToolFriendlyNameKeys(): Readonly<Record<string, ToolFriendlyN
     delete_memory: 'com_ui_tool_name_delete_memory',
     skill: 'com_ui_skill',
     read_file: 'com_ui_tool_name_read_file',
+    create_artifact: 'com_ui_tool_name_create_artifact',
+    update_artifact: 'com_ui_tool_name_update_artifact',
+    read_artifact: 'com_ui_tool_name_read_artifact',
+    list_artifacts: 'com_ui_tool_name_list_artifacts',
+    inspect_artifact: 'com_ui_tool_name_inspect_artifact',
+    artifact_guide: 'com_ui_tool_name_artifact_guide',
   };
   return toolFriendlyNameKeys;
 }

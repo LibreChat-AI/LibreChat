@@ -11,6 +11,7 @@ import { DEFAULT_SORT_OPTION } from './SortDropdown';
 import { NoMatches } from '~/components/ui';
 import GridSkeleton from './GridSkeleton';
 import ErrorDisplay from './ErrorDisplay';
+import { cn } from '~/utils';
 
 interface AgentGridProps {
   category: string;
@@ -23,6 +24,10 @@ interface AgentGridProps {
   mine?: 0 | 1;
   /** Clears the search, offered when it is what left the grid empty. */
   onClearSearch?: () => void;
+  /** Inside a page that has other content, so an empty grid does not claim the viewport. */
+  compact?: boolean;
+  /** Shares a scroller with other content, so the grid never moves it on its own. */
+  embedded?: boolean;
 }
 
 /**
@@ -36,6 +41,8 @@ const AgentGrid: React.FC<AgentGridProps> = ({
   sort,
   mine,
   onClearSearch,
+  compact,
+  embedded,
 }) => {
   const localize = useLocalize();
 
@@ -169,10 +176,10 @@ const AgentGrid: React.FC<AgentGridProps> = ({
   const failure = heldFailure?.error ?? null;
   const isPendingResults = isPreviousData || (!hasData && (isLoading || isFetching || hasNextPage));
   useLayoutEffect(() => {
-    if (isPendingResults && scrollElementRef.current) {
+    if (!embedded && isPendingResults && scrollElementRef.current) {
       scrollElementRef.current.scrollTop = 0;
     }
-  }, [isPendingResults, scopeKey, scrollElementRef]);
+  }, [isPendingResults, scopeKey, scrollElementRef, embedded]);
   /**
    * Two removals take the reader's focus with them. A scope change remounts the grid and
    * the dialog it hosts — a debounced search or a restored history entry can commit while
@@ -250,10 +257,10 @@ const AgentGrid: React.FC<AgentGridProps> = ({
     const delta = recoveryInset - appliedInsetRef.current;
     appliedInsetRef.current = recoveryInset;
     frame.style.scrollPaddingTop = recoveryInset > 0 ? `${recoveryInset}px` : '';
-    if (delta !== 0 && frame.scrollTop > 0) {
+    if (!embedded && delta !== 0 && frame.scrollTop > 0) {
       frame.scrollTop = Math.max(0, frame.scrollTop + delta);
     }
-  }, [recoveryInset, scrollElementRef]);
+  }, [recoveryInset, scrollElementRef, embedded]);
 
   // An empty cursor page can occur when its selected agents change during the request.
   useEffect(() => {
@@ -382,7 +389,10 @@ const AgentGrid: React.FC<AgentGridProps> = ({
     listPlaceholder = (
       /* The same states the workspace sections show, centered in what is left of the page. */
       <div
-        className="flex min-h-[calc(100dvh-14rem)] flex-col items-center justify-center"
+        className={cn(
+          'flex flex-col items-center justify-center',
+          compact ? 'py-8' : 'min-h-[calc(100dvh-14rem)]',
+        )}
         role="status"
         aria-live="polite"
         aria-label={
@@ -440,6 +450,7 @@ const AgentGrid: React.FC<AgentGridProps> = ({
         onSelectAgent={onSelectAgent}
         placeholder={listPlaceholder}
         placeholderInset={recoveryInset}
+        embedded={embedded}
       />
 
       {isFetchingNextPage && (

@@ -1,19 +1,17 @@
-const axios = require('axios');
 const {
-  isEnabled,
+  isTextFlagged,
+  isModerationEnabled,
   getReferencedQuotes,
   mergeQuotedText,
   getBoundedAskUserAnswerValues,
   serializeAskUserAnswerVariants,
-  getOutboundTimeoutMs,
-  outboundRequestBudget,
-  logAxiosError,
+  logModerationFailure,
 } = require('@librechat/api');
 const { ErrorTypes } = require('librechat-data-provider');
 const denyRequest = require('./denyRequest');
 
 async function moderateText(req, res, next) {
-  if (!isEnabled(process.env.OPENAI_MODERATION)) {
+  if (!isModerationEnabled(process.env)) {
     return next();
   }
   try {
@@ -86,32 +84,13 @@ async function moderateText(req, res, next) {
     if (inputs.length === 0) {
       return next();
     }
-    const input = inputs.length > 1 ? inputs : inputs[0];
-
-    const response = await axios.post(
-      process.env.OPENAI_MODERATION_REVERSE_PROXY || 'https://api.openai.com/v1/moderations',
-      {
-        input,
-      },
-      {
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${process.env.OPENAI_MODERATION_API_KEY}`,
-        },
-        ...outboundRequestBudget(getOutboundTimeoutMs(req.config, 'moderationMs'), 'moderationMs'),
-      },
-    );
-
-    const results = response.data.results;
-    const flagged = results.some((result) => result.flagged);
-
-    if (flagged) {
+    if (await isTextFlagged({ texts: inputs, env: process.env, config: req.config })) {
       const type = ErrorTypes.MODERATION;
       const errorMessage = { type };
       return await denyRequest(req, res, errorMessage);
     }
   } catch (error) {
-    logAxiosError({ message: 'Error in moderateText:', error });
+    logModerationFailure(error);
     const errorMessage = 'error in moderation check';
     return await denyRequest(req, res, errorMessage);
   }

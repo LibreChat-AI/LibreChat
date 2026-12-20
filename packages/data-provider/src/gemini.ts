@@ -23,6 +23,18 @@ export function isGeminiNeon(model?: string | null): boolean {
   return id === 'gemini-4-neon' || id.startsWith('gemini-4-neon-');
 }
 
+/** Match native and provider-prefixed IDs, including versioned Argon aliases. */
+export function isGeminiArgon(model?: string | null): boolean {
+  const id = model?.toLowerCase().split('/').pop() ?? '';
+  return id === 'gemini-4-argon' || id.startsWith('gemini-4-argon-');
+}
+
+/** Match native and provider-prefixed IDs, including versioned Carbon aliases. */
+export function isGeminiCarbon(model?: string | null): boolean {
+  const id = model?.toLowerCase().split('/').pop() ?? '';
+  return id === 'gemini-4-carbon' || id.startsWith('gemini-4-carbon-');
+}
+
 /**
  * Gemini 4 models that accept the `xhigh` thinking level. They reject `minimal` and
  * `thinkingBudget` with HTTP 400 and run with fixed sampling, so the thinking budget

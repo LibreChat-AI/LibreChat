@@ -1,5 +1,6 @@
 import { memo } from 'react';
-import { Part as ChatPart, partRenderers } from '@librechat/chat/components';
+import { clickHouseToolInfo } from '@librechat/chat/clickhouse';
+import { Part as ChatPart, extendPartRenderers } from '@librechat/chat/components';
 import type { StoredContentPart, TAttachment } from 'librechat-data-provider';
 import type { PartRenderers } from '@librechat/chat/components';
 /** Registers the key dialog and recovery actions an error part draws through the host. */
@@ -16,8 +17,11 @@ setAppApprovalHooks({
   useAskAnswerMode,
 });
 
-/** The chat package's renderers: this app draws every part with them. */
-export const renderers: PartRenderers = partRenderers();
+/** The chat package's renderers: this app draws every part with them, and the tools of a ClickHouse
+ *  server with the package's card for them. */
+export const renderers: PartRenderers = extendPartRenderers({
+  matchToolInfo: clickHouseToolInfo(),
+});
 
 type PartProps = {
   part?: StoredContentPart;

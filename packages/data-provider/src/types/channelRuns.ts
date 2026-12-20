@@ -2,6 +2,8 @@ import type { AccountingBasis, ResponseAccounting } from './responseAccounting';
 
 export const CHANNEL_DELIVERY_TEXT_MAX_CHARS = 40_000;
 export const CHANNEL_DELIVERY_PRESENTATION_MAX_BYTES = 64_000;
+/** The most text of an unfinished answer a run's view carries; Slack streams at most 12,000. */
+export const CHANNEL_PREVIEW_MAX_CHARS = 12_000;
 /**
  * A run is stored in one document (at most 16 MiB). JSON escaping can expand
  * strings sixfold; eightfold leaves room for the service's lease envelope.
@@ -106,6 +108,8 @@ export interface ChannelRunSnapshot {
   responseId?: string;
   text: string;
   status: 'running' | 'requires_action' | 'completed' | 'failed' | 'cancelled';
+  /** True when a failed run hit a transient error and may be retried by its actor. */
+  retryable?: boolean;
   elapsedMs: number;
   usage?: ChannelRunUsage;
   accounting?: ResponseAccounting;
@@ -174,6 +178,18 @@ export interface ChannelRunProgress
   text: string;
 }
 
+/** Renderer of the streamed message that shows an answer while it is written. */
+export const CHANNEL_PREVIEW_RENDERER = 'slack-preview-v1';
+
+/**
+ * The streamed message that shows an answer while it is written. Recorded before Slack is asked to
+ * start it, so a run never starts two; its text is never stored.
+ */
+export interface ChannelRunPreview
+  extends Omit<ChannelDeliveryReceipt, 'operationId' | 'externalFileId' | 'upload'> {
+  rendererVersion: string;
+}
+
 export interface ChannelRunView {
   runId: string;
   channelId: string;
@@ -183,9 +199,26 @@ export interface ChannelRunView {
   sequence: number;
   snapshot?: ChannelRunSnapshot;
   progress?: ChannelRunProgress;
+  preview?: ChannelRunPreview;
   plan?: ChannelDeliveryPlan;
   receipts: ChannelDeliveryReceipt[];
   cancellationRequested: boolean;
+  /** Public web link to continue this run's conversation in LibreChat; never stored on the run. */
+  conversationUrl?: string;
+  /** The answer so far while the run works; never stored with the run. */
+  live?: ChannelRunLive;
+}
+
+/** What an agent is doing while it works; never which tool, nor what it thinks. */
+export const CHANNEL_RUN_ACTIVITIES = ['thinking', 'tools', 'writing'] as const;
+export type ChannelRunActivity = (typeof CHANNEL_RUN_ACTIVITIES)[number];
+
+/** The start of an unfinished answer, at most `CHANNEL_PREVIEW_MAX_CHARS`, and its full length. */
+export interface ChannelRunLive {
+  /** Empty until the agent writes its first words. */
+  text: string;
+  length: number;
+  activity?: ChannelRunActivity;
 }
 
 /** Renewal extends a fence's lifetime without returning another run snapshot. */

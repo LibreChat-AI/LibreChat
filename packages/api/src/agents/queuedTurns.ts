@@ -6,6 +6,7 @@ import {
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V2,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V3,
   AGENT_TRIGGER_WORKER_CAPABILITY_QUEUED_TURN_V4,
+  AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_RUN_BUDGET_V1,
   AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_MESSAGE_V1,
   logger,
   runAsSystem,
@@ -32,10 +33,11 @@ import { createIdleRecoveryLoop, resolveIdleCeilingMs } from './recovery';
 import { createAgentTriggerEnvelope } from './triggers/envelope';
 import { withDetachedTelemetry } from '~/protection/detached';
 import { AgentTriggerExecutionError } from './triggers/host';
+import { acceptsSessionCeiling } from './sessions/budget';
+import { AGENT_QUEUED_TURN_SOURCE } from './chat/origin';
 import { toEphemeralRequest } from './ephemeral';
 import { getSafeErrorMetadata } from '~/utils';
 
-export const AGENT_QUEUED_TURN_SOURCE = 'agent-queued-turn';
 const AGENT_QUEUED_TURN_EVENT = 'agent.queued-turn';
 const MESSAGE_SELECT = 'messageId parentMessageId isCreatedByUser createdAt unfinished error';
 const CLAIM_LEASE_MS = 2 * 60 * 1000;
@@ -102,6 +104,7 @@ export interface AgentQueuedTurnResolverDeps {
   completeSteerHandoff?: CompletePromotedSteerHandoff;
   /** Whether a model-only turn's tools are still allowed; without it none runs. */
   authorizeEphemeralRun?: EphemeralRunAccess;
+  getSessionRunBudget?: () => Promise<number | undefined>;
   now?: () => number;
   claimBy?: string;
 }
@@ -165,6 +168,7 @@ export interface AgentQueuedTurnLifecycleDeps {
   getGenerationJob: AgentQueuedTurnResolverDeps['getGenerationJob'];
   completeSteerHandoff?: CompletePromotedSteerHandoff;
   authorizeEphemeralRun?: EphemeralRunAccess;
+  getSessionRunBudget?: () => Promise<number | undefined>;
   getGenerationAdmissionEvidence: GetGenerationAdmissionEvidence;
   enqueue: EnqueueAgentQueuedTurnDelivery;
   retireDelivery?: (
@@ -603,6 +607,7 @@ function createAgentQueuedTurnResolver({
   getGenerationJob,
   completeSteerHandoff,
   authorizeEphemeralRun,
+  getSessionRunBudget,
   now = Date.now,
   claimBy = PROCESS_CLAIM_OWNER,
 }: AgentQueuedTurnResolverDeps): NonNullable<AgentTriggerExecutionHostDeps['prepareContinue']> {
@@ -687,7 +692,10 @@ function createAgentQueuedTurnResolver({
       return { status: 'settled' };
     }
     let messages: IMessage[];
+    const checkCeiling = claim.sessionTarget != null && claim.admissionStartedAt == null;
+    let ceiling: number | undefined;
     try {
+      if (checkCeiling) ceiling = await getSessionRunBudget?.();
       messages = await methods.getMessages(
         { user: userId, conversationId: envelope.target.conversationId },
         MESSAGE_SELECT,
@@ -718,6 +726,16 @@ function createAgentQueuedTurnResolver({
           deferWithoutAttempt: true,
         },
       );
+    }
+    if (checkCeiling && !acceptsSessionCeiling(claim.sessionTarget?.ceiling, ceiling)) {
+      await deadClaim(
+        methods,
+        envelope,
+        claim,
+        'SESSION_RUN_BUDGET_UNAVAILABLE',
+        'The approved session spend ceiling no longer meets the current policy.',
+      );
+      return { status: 'settled' };
     }
     const parentMessage = latestAssistantDescendant(messages, claim.parentMessageId);
     if (
@@ -836,6 +854,11 @@ function createAgentQueuedTurnResolver({
     }
     const effectivePredecessorCreatedAt = admission.turn.admissionEffectivePredecessorCreatedAt;
     const lineagePredecessorId = admission.turn.admissionLineagePredecessorId;
+    // An agent's permission to send text does not choose the recipient's workspace mode.
+    const codeApprovalMode =
+      claim.sessionTarget != null
+        ? (conversation.codeApprovalMode ?? 'ask')
+        : claim.codeApprovalMode;
 
     return {
       status: 'ready',
@@ -847,9 +870,11 @@ function createAgentQueuedTurnResolver({
       ...(claim.files != null && { files: claim.files }),
       ...(claim.quotes != null && { quotes: claim.quotes }),
       ...(claim.manualSkills != null && { manualSkills: claim.manualSkills }),
-      ...(claim.codeApprovalMode != null && { codeApprovalMode: claim.codeApprovalMode }),
+      ...(codeApprovalMode != null && { codeApprovalMode }),
       ...(claim.reasoningOverride != null && { reasoningOverride: claim.reasoningOverride }),
       ...(claim.ephemeralRun != null && { ephemeral: toEphemeralRequest(claim.ephemeralRun) }),
+      ...(claim.sessionTarget && { sessionRecipient: true as const }),
+      ...(claim.sessionTarget?.ceiling != null && { sessionCeiling: claim.sessionTarget.ceiling }),
       admissionSource: {
         source: AGENT_QUEUED_TURN_SOURCE,
         sourceId: claim.queuedTurnId,
@@ -920,6 +945,12 @@ function deliveryVersion(
   capability: string;
   eventId: (queuedTurnId: string) => string;
 } {
+  if (turn.sessionTarget?.ceiling != null) {
+    return {
+      capability: AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_RUN_BUDGET_V1,
+      eventId: (id) => `${id}:session-budget`,
+    };
+  }
   if (turn.sessionTarget != null) {
     return {
       capability: AGENT_TRIGGER_WORKER_CAPABILITY_SESSION_MESSAGE_V1,
@@ -1259,7 +1290,7 @@ function createAgentQueuedTurnScheduler({
       },
     );
     return task;
-  });
+  }, 'queue');
   const recover = async (): Promise<number> => (await recoverPass()).repaired;
 
   return {
@@ -1289,7 +1320,7 @@ function createAgentQueuedTurnScheduler({
           scan: async () => (await recoverPass()).idle,
           onError: withDetachedTelemetry((error: unknown) => {
             logger.warn('[agentQueuedTurns] Delivery recovery pass failed', error);
-          }),
+          }, 'queue'),
         });
         await runAsSystem(() => methods.ensureAgentQueuedTurnIndexes());
         if (!stopped) {
@@ -1361,6 +1392,7 @@ export function createAgentQueuedTurnLifecycle({
   getGenerationJob,
   completeSteerHandoff,
   authorizeEphemeralRun,
+  getSessionRunBudget,
   getGenerationAdmissionEvidence,
   enqueue,
   retireDelivery,
@@ -1383,6 +1415,7 @@ export function createAgentQueuedTurnLifecycle({
       getGenerationJob,
       ...(completeSteerHandoff != null && { completeSteerHandoff }),
       ...(authorizeEphemeralRun != null && { authorizeEphemeralRun }),
+      ...(getSessionRunBudget != null && { getSessionRunBudget }),
       ...(now != null && { now }),
       ...(claimBy != null && { claimBy }),
     }),

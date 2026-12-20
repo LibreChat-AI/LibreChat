@@ -1,8 +1,8 @@
 import { z } from 'zod';
 import type { SharedSlackRouteLookup } from 'librechat-data-provider';
 import type { SlackWebhookRequest } from '../events';
+import { isSlackMessage, isSlackNotice } from '../events';
 import { interactionSchema } from '../app';
-import { isSlackMessage } from '../events';
 
 const reference = z.object({ runId: z.string().min(1).max(256) });
 const linkReference = z.object({ linkId: z.string().min(1).max(256) });
@@ -17,7 +17,7 @@ export function slackRouteLookup(
     const { envelope } = request;
     if (envelope.api_app_id !== appId) throw new Error('Slack app mismatch');
     const event = envelope.event;
-    if (!event.user || event.bot_id || event.subtype) return;
+    if (!event.user || event.bot_id || isSlackNotice(event)) return;
     if (['reaction_added', 'reaction_removed'].includes(event.type)) {
       const item = messageItem.safeParse(event.item);
       if (!item.success) return;
@@ -77,9 +77,12 @@ export function slackRouteLookup(
     return { ...root, target: { kind: 'link', linkId: data.linkId } };
   }
   if (
-    !['channel_run_cancel', 'channel_run_review', 'channel_native_write'].includes(
-      action.action_id,
-    ) &&
+    ![
+      'channel_run_cancel',
+      'channel_run_retry',
+      'channel_run_review',
+      'channel_native_write',
+    ].includes(action.action_id) &&
     !action.action_id.startsWith('channel_native_choice_')
   )
     throw new Error('Unsupported Slack action');

@@ -15,6 +15,7 @@ const {
 } = require('librechat-data-provider');
 const {
   persistedReasoningOverrideFields,
+  classifyTurnFailure,
   getViolationInfo,
   applyForcedTemporaryRequest,
   resolveResumableRetention,
@@ -35,7 +36,6 @@ const {
   recoverTurnMessageReference,
   filterPersistableAbortContent,
   createChatFinalization,
-  sessionMessageCapability,
   decrementPendingRequest,
   sanitizeMessageForTransmit,
   checkAndIncrementPendingRequest,
@@ -51,6 +51,7 @@ const {
   isUnpersistedPreliminaryParent,
   startAgentProjectContextResolution,
   projectsAccessFor,
+  requestProjectReader,
   assertChatProjectInstructions,
   getChatProjectTurnFailure,
   resolveConversationAnchor,
@@ -75,8 +76,7 @@ const {
   EVENT_ACTOR_DETACHED_COMPLETION_TYPE,
   findAgentEventAppliedAction,
   createAgentEventActionRecorder,
-  isHITLEnabled,
-  agentRequestsAskUserQuestion,
+  canEventActorPause,
   resolveAgentTurnExecutionPlan,
   logAgentMemorySnapshot,
   getCodeWorkspaceSelectionErrorDetails,
@@ -84,6 +84,7 @@ const {
   getSafeErrorMetadata,
   shouldPersistEventInitializationError,
   getInitializedAgentJobMetadata,
+  getStartedCodeApprovalMode,
   assistantBatchJob,
   partialAssistantFields,
   ensureEventTurnConversation,
@@ -97,6 +98,8 @@ const {
   saveTerminalUserMessage,
   persistPausedUserMessage,
   getTurnSaveMetadata,
+  withInputModel,
+  inputForStream,
   savePrivateTextErrorTurn,
   getUserFacingGenerationError,
   stampPreliminaryPrivateTextMessage,
@@ -115,6 +118,14 @@ const {
   createScheduleDispatch,
   createFixedOccurrenceWriter,
   toEphemeralRun,
+  isTriggered,
+  readTurnKind,
+  isManualFire,
+  readEventBinding,
+  readChatTurnState,
+  updateChatTurnState,
+  isConcurrencyExempt,
+  bindViolationReporter,
 } = require('@librechat/api');
 const { disposeClient } = require('~/server/cleanup');
 const {
@@ -136,7 +147,7 @@ const {
   saveConvo,
   getMessages,
   getConvo,
-  getChatProject,
+  getChatProjectGrant,
   getProjectFiles,
   getRoleByName,
   getAgentEventActorSnapshot,
@@ -418,7 +429,7 @@ async function finishResumableRequest(req, userId) {
   try {
     await cleanupMCPRequestContextForReq(req);
   } finally {
-    if (req._scheduleConcurrencyExempt !== true) {
+    if (!isConcurrencyExempt(req)) {
       await decrementPendingRequest(userId);
     }
   }
@@ -494,7 +505,11 @@ async function saveErrorTurn(
             }
           : stampMessageTrigger(
               req,
-              getPreliminaryUserMessage(req.body, conversationId, req._agentEventTriggerProjection),
+              getPreliminaryUserMessage(
+                req.body,
+                conversationId,
+                readChatTurnState(req).projection,
+              ),
             );
       if (!userMessage) {
         return;
@@ -560,7 +575,7 @@ async function saveErrorTurn(
      * completed one record a decision under one rule. */
     const decisionFields = resolvePersistableCodeEnvironmentDecision({
       conversationId,
-      decision: req._codeEnvironmentDecision,
+      decision: readChatTurnState(req).codeEnvironment,
       conversation: req.resolvedConversation,
     });
     const convoFields = seedConvo
@@ -595,7 +610,7 @@ async function saveErrorTurn(
         req,
         reqCtx,
         {
-          ...userMessage,
+          ...withInputModel(userMessage, model),
           user: userId,
           sender: 'User',
           isCreatedByUser: true,
@@ -678,16 +693,6 @@ async function saveErrorTurn(
     logger.error('[AgentController] Failed to persist error turn', err);
     throw err;
   }
-}
-
-function classifyScheduledFailure(error, aborted = false) {
-  if (aborted || error?.code === 'SCHEDULE_NO_LONGER_ACTIVE') {
-    return { status: 'interrupted', error: error?.message };
-  }
-  if (error?.message?.includes(ViolationTypes.TOKEN_BALANCE)) {
-    return { status: 'skipped_balance' };
-  }
-  return { status: 'error', error: error?.message || 'Generation failed' };
 }
 
 const JOB_RECORD_WAIT_ATTEMPTS = 5;
@@ -1099,7 +1104,7 @@ async function continueRequest({
   const submittedParent = parentMessageId;
   const scheduledNewConversationId = getTrustedNewConversationId({
     isScheduledFire,
-    isAgentTrigger: req._isAgentTrigger === true,
+    isAgentTrigger: isTriggered(req),
     newConversationId: req.body?.newConversationId,
   });
   let conversationId = reqConversationId;
@@ -1128,7 +1133,7 @@ async function continueRequest({
     isNewConvo,
     conversationAnchorPromise,
     getConvo: (user, id) => getConvo(user, id, { omitMessages: true }),
-    getChatProject,
+    getChatProject: requestProjectReader(req, { getChatProjectGrant }),
     getProjectFiles,
     canUseProjects: projectsAccessFor(req.user, { getRoleByName }),
     projectsConfig: req.config?.projects,
@@ -1138,16 +1143,17 @@ async function continueRequest({
    * event legitimately uses the root parent id. The authenticated write guard
    * supplies the binding identity before this controller; that durable binding,
    * not the presence of an earlier child message, proves this is a continuation. */
+  const eventBinding = readEventBinding(req);
   const boundEventBindingId =
-    req._agentEventBindingId ?? req.resolvedConversation?.agentEventBinding?.bindingId;
+    eventBinding?.bindingId ?? req.resolvedConversation?.agentEventBinding?.bindingId;
   const isBoundEventContinuation =
-    req._isAgentTrigger === true &&
+    isTriggered(req) &&
     !isNewConvo &&
-    req._agentEventBindingParentConversationId != null &&
+    eventBinding?.parentConversationId != null &&
     typeof boundEventBindingId === 'string' &&
     boundEventBindingId.length > 0;
   const isTriggerContinuation =
-    req._isAgentTrigger === true &&
+    isTriggered(req) &&
     !isNewConvo &&
     (parentMessageId !== Constants.NO_PARENT || isBoundEventContinuation);
   const queuedTurnAdmissionSource = isTriggerContinuation
@@ -1701,7 +1707,6 @@ async function continueRequest({
   }
 
   const scheduleConcurrencyExempt = exemptFromConcurrencyLimiter(req);
-  req._scheduleConcurrencyExempt = scheduleConcurrencyExempt;
   if (!scheduleConcurrencyExempt) {
     const { allowed, pendingRequests, limit } = await checkAndIncrementPendingRequest(userId);
     if (!allowed) {
@@ -1733,11 +1738,11 @@ async function continueRequest({
    * it as the public child-task identity so the lease, persisted turn, and
    * parent activity index continue to agree after the live lease is released. */
   const eventTaskId =
-    req._agentEventBindingParentConversationId != null
+    eventBinding?.parentConversationId != null
       ? (clientRequestId ?? crypto.randomUUID())
       : undefined;
   if (eventTaskId != null) {
-    req._agentEventTaskId = eventTaskId;
+    updateChatTurnState(req, { task: eventTaskId });
   }
   const preallocatedUserMessageId = resolvePreallocatedUserMessageId({
     isCompaction,
@@ -1808,7 +1813,7 @@ async function continueRequest({
     (rawAgentEventDelivery.deliveryKey === clientRequestId || isInternalDetachedCompletion)
       ? rawAgentEventDelivery
       : undefined;
-  req._agentEventTriggerProjection = getAgentEventTriggerProjection(agentEventDelivery);
+  updateChatTurnState(req, { projection: getAgentEventTriggerProjection(agentEventDelivery) });
 
   try {
     const [context, anchor] = await Promise.all([
@@ -1850,7 +1855,7 @@ async function continueRequest({
     const endpointIconURL = getEndpointIconURL(req, endpointOption);
     const responseModel = getAgentResponseModel(req, endpointOption);
     const executionContext = createTriggerExecutionContext(req);
-    req._messageTrigger = toMessageTrigger(executionContext, req);
+    updateChatTurnState(req, { trigger: toMessageTrigger(executionContext, req) });
     const preliminaryUserMessage = isCompaction
       ? projectCompactionAnchor({ messageId: parentMessageId, conversationId })
       : stampMessageTrigger(
@@ -1860,7 +1865,7 @@ async function continueRequest({
             getPreliminaryUserMessage(
               { ...req.body, messageId: preallocatedUserMessageId },
               conversationId,
-              req._agentEventTriggerProjection,
+              readChatTurnState(req).projection,
             ),
           ),
         );
@@ -1900,12 +1905,12 @@ async function continueRequest({
         // quotes into the injected turn. Admission on another replica must
         // not store/acknowledge quotes an older owner would drop.
         steerQuotesCapable: true,
-        ...sessionMessageCapability(generationProtocolVersion),
         // Persist the originating agent so a HITL resume can refuse to rebuild this
         // paused run on a different agent (see resume.js).
         agent_id: endpointOption.agent_id ?? req.body?.agent_id,
         // A model-only run's settings, which turns queued or promoted behind it replay.
         ephemeralRun: toEphemeralRun(req.body, req.config?.modelSpecs),
+        codeApprovalMode: getStartedCodeApprovalMode(req.body?.codeApprovalMode),
         // Persist temporary-chat state so a HITL resume keeps the resumed response
         // non-persisted instead of trusting the resume request to re-send the flag.
         ...resolveResumableRetention(req, createChatExpirationDate),
@@ -1941,7 +1946,7 @@ async function continueRequest({
               ...(Number.isSafeInteger(scheduleConfigRevision) && {
                 scheduleConfigRevision,
               }),
-              ...(req._isManualScheduledFire === true && { scheduleManual: true }),
+              ...(isManualFire(req) && { scheduleManual: true }),
             }
           : {}),
         trigger: executionContext?.source,
@@ -1950,6 +1955,11 @@ async function continueRequest({
         userMessage: preliminaryUserMessage,
       },
     };
+    const claimedConversation = await dispatch.claim(
+      userId,
+      conversationId,
+      effectiveConversationId,
+    );
     const job = await dispatch.createJob(streamId, userId, conversationId, jobOptions, () => ({
       agentId: endpointOption.agent_id,
       parentMessageId,
@@ -1957,7 +1967,8 @@ async function continueRequest({
       retentionMode: req.config?.interfaceConfig?.retentionMode,
     }));
     streamId = dispatch.streamId(job, streamId);
-    occurrence.attach(job.metadata);
+    occurrence.attach(job.metadata, claimedConversation);
+    dispatch.attach(job.abortController);
     startupTelemetry?.mark('job_created');
     generationProtocolVersion = negotiateExistingGenerationProtocol(req, job);
     jobCreatedAt = job.createdAt; // Capture creation time to detect job replacement
@@ -1966,22 +1977,22 @@ async function continueRequest({
 
     /** Account-deletion admission is enforced inside `createJob`, after the job is committed, so a
      * fence that wins first refuses this run and one that starts later finds the job in its drain. */
-    if (req._agentEventBindingParentConversationId != null) {
+    if (eventBinding?.parentConversationId != null) {
       /** The generation job is the durable marker that a deletion on another replica
        * can abort. Recheck only after that marker exists: either the deletion fence
        * wins and this run stops here, or the deletion observes and drains this job. */
       releaseEventChildLease = await acquireEventChildGenerationLease({
         userId,
-        tenantId: req._agentEventBindingTenantId,
+        tenantId: eventBinding.tenantId,
         conversationId,
         streamId,
         taskId: eventTaskId,
         jobCreatedAt,
-        retentionExpiresAt: req._agentEventBindingRetention?.expiredAt,
+        retentionExpiresAt: readChatTurnState(req).retention?.expiredAt,
       });
       if (releaseEventChildLease == null) {
         const bindingActive = isAgentEventRetentionActive(
-          req._agentEventBindingRetention?.expiredAt,
+          readChatTurnState(req).retention?.expiredAt,
         );
         throw Object.assign(
           new Error(
@@ -1996,7 +2007,7 @@ async function continueRequest({
         );
       }
       const [eventParent, ownerAdmissible] = await Promise.all([
-        getConvo(userId, req._agentEventBindingParentConversationId, { omitMessages: true }),
+        getConvo(userId, eventBinding.parentConversationId, { omitMessages: true }),
         isSubagentOwnerAdmissible(userId),
       ]);
       if (!ownerAdmissible) {
@@ -2008,9 +2019,9 @@ async function continueRequest({
       if (
         eventParent == null ||
         eventParent.subagentThread != null ||
-        eventParent.agent_id !== req._agentEventBindingParentAgentId ||
-        (eventParent.tenantId ?? undefined) !== req._agentEventBindingTenantId ||
-        !isAgentEventRetentionActive(req._agentEventBindingRetention?.expiredAt) ||
+        eventParent.agent_id !== eventBinding.parentAgentId ||
+        (eventParent.tenantId ?? undefined) !== eventBinding.tenantId ||
+        !isAgentEventRetentionActive(readChatTurnState(req).retention?.expiredAt) ||
         !isAgentEventRetentionActive(eventParent.expiredAt)
       ) {
         throw Object.assign(new Error('The event binding parent is no longer available'), {
@@ -2029,6 +2040,7 @@ async function continueRequest({
       createdAt: jobCreatedAt,
       provider: providerExecutionId,
       signal: job.abortController.signal,
+      assertClaim: dispatch.assertClaim,
       failure: {
         req,
         read: () => ({
@@ -2057,7 +2069,7 @@ async function continueRequest({
     if (recheckDispatch) await recheckDispatch;
     acceptAgentStartupTelemetry(req, streamId);
     startupTelemetry?.mark('metadata_persisted');
-    req._resumableStreamId = streamId;
+    updateChatTurnState(req, { streamId });
     getMCPRequestContext(req, undefined, { cleanupOnResponse: false });
     let recoveredSteerCommitted = false;
     const commitRecoveredSteer = async () => {
@@ -2215,7 +2227,7 @@ async function continueRequest({
         }
 
         const isTemporary =
-          req?._agentEventBindingRetention?.isTemporary ??
+          readChatTurnState(req).retention?.isTemporary ??
           req?.resolvedConversation?.isTemporary ??
           req?.body?.isTemporary;
         const savePartialMessage = () =>
@@ -2227,7 +2239,7 @@ async function continueRequest({
                 messageHistoryRevision: req.observedHistory?.revision,
                 isTemporary,
                 expiredAt:
-                  req?._agentEventBindingRetention?.expiredAt ??
+                  readChatTurnState(req).retention?.expiredAt ??
                   req?.resolvedConversation?.expiredAt,
                 interfaceConfig: req?.config?.interfaceConfig,
               },
@@ -2303,6 +2315,7 @@ async function continueRequest({
     const result = await initializeClient({
       req,
       res,
+      reportViolation: bindViolationReporter(req, res, logViolation),
       endpointOption,
       executionContext,
       // Use the job's abort controller signal - allows abort via GenerationJobManager.abortJob()
@@ -2328,6 +2341,7 @@ async function continueRequest({
       req,
       mcpRequestBody,
       normalizedMCPRequestBody,
+      [client?.options?.agent, ...(client?.agentConfigs?.values() ?? [])],
     );
     if (initializedMetadata) {
       await GenerationJobManager.updateMetadata(streamId, initializedMetadata, jobCreatedAt);
@@ -2390,6 +2404,7 @@ async function continueRequest({
     // this job on the same conversationId before acting on it.
     client.jobCreatedAt = jobCreatedAt;
     client.providerExecutionId = providerExecutionId;
+    client.generationProtocolVersion = generationProtocolVersion;
 
     handoffTurn?.announce(verifiedInitialAgentId, sendGenerationStarted);
 
@@ -2398,26 +2413,23 @@ async function continueRequest({
       client?.options?.agent,
       ...(client?.agentConfigs?.values?.() ?? []),
     ].filter(Boolean);
-    const eventActorMayPause =
-      isHITLEnabled(agentsConfig?.toolApproval) ||
-      eventActorAgents.some(agentRequestsAskUserQuestion);
+    const eventActorMayPause = canEventActorPause(req, eventActorAgents);
     const turnExecutionPlan = resolveAgentTurnExecutionPlan({
       conversationId,
       parentMessageId,
       isNewConversation: isNewConvo,
-      isSchedule: scheduleId != null,
-      isEvent: req._isAgentTrigger === true,
+      kind: readTurnKind(req),
       event:
         agentEventDelivery?.event != null
           ? {
               type: agentEventDelivery.event.type,
               ...(typeof boundEventBindingId === 'string' &&
               boundEventBindingId.length > 0 &&
-              req._agentEventBindingParentConversationId != null
+              eventBinding?.parentConversationId != null
                 ? {
                     binding: {
                       bindingId: boundEventBindingId,
-                      parentConversationId: req._agentEventBindingParentConversationId,
+                      parentConversationId: eventBinding.parentConversationId,
                     },
                   }
                 : {}),
@@ -2568,7 +2580,7 @@ async function continueRequest({
             context,
           },
         );
-      const eventActorTenantId = req._agentEventBindingTenantId;
+      const eventActorTenantId = eventBinding?.tenantId;
       let appliedEventActor;
       let eventActorPersistenceComplete = false;
       let eventActorTurn;
@@ -2635,7 +2647,7 @@ async function continueRequest({
             {
               created: true,
               message: {
-                ...userMessage,
+                ...inputForStream(userMessage),
                 // Carry files so trackUserMessage (the authoritative writer) persists them on
                 // job.metadata.userMessage for a HITL resume (see the updateMetadata above).
                 ...(Array.isArray(req.body?.files) &&
@@ -2780,6 +2792,7 @@ async function continueRequest({
             );
           }
         }
+        const invoke = () => dispatch.invoke(() => client.sendMessage(text, messageOptions));
         const readAppliedEventAction = () =>
           eventActorActionRecorder.read() ??
           (internalDetachedAction?.status === 'succeeded'
@@ -2837,7 +2850,7 @@ async function continueRequest({
                 client.eventActorCheckpointId = actorContext.checkpointId;
                 client.eventActorInvocationId = actorContext.invocationId;
                 client.eventActorContinuation = actorContext.continuation;
-                return client.sendMessage(text, messageOptions);
+                return invoke();
               },
               readAppliedAction: readAppliedEventAction,
               readSuspension: () =>
@@ -2865,7 +2878,7 @@ async function continueRequest({
                 client.eventActorCheckpointId = actorContext.checkpointId;
                 client.eventActorInvocationId = actorContext.invocationId;
                 client.eventActorContinuation = actorContext.continuation;
-                return client.sendMessage(text, messageOptions);
+                return invoke();
               },
               readAppliedAction: readAppliedEventAction,
               readSuspension: () =>
@@ -2874,7 +2887,7 @@ async function continueRequest({
           };
         }
         const isBoundEventActor =
-          agentEventDelivery?.event != null && req._agentEventBindingParentConversationId != null;
+          agentEventDelivery?.event != null && eventBinding?.parentConversationId != null;
         eventActorTurn = isBoundEventActor
           ? createAgentEventActorTurn(
               {
@@ -2892,7 +2905,7 @@ async function continueRequest({
                       { agentEventLegacyTurnToken: token },
                       jobCreatedAt,
                     ),
-                  invoke: () => client.sendMessage(text, messageOptions),
+                  invoke,
                 },
               },
               {
@@ -2904,6 +2917,7 @@ async function continueRequest({
               },
             )
           : undefined;
+        dispatch.assertClaim();
         const sendPromise = eventActorTurn
           ? eventActorTurn.run().then(async ({ adapter, value, execution }) => {
               if (adapter !== 'checkpoint') {
@@ -2942,7 +2956,7 @@ async function continueRequest({
               });
               return value;
             })
-          : client.sendMessage(text, messageOptions);
+          : invoke();
 
         occurrence.trackResponse(sendPromise);
 
@@ -3012,15 +3026,15 @@ async function continueRequest({
                     {
                       userId,
                       isTemporary:
-                        req?._agentEventBindingRetention?.isTemporary ??
+                        readChatTurnState(req).retention?.isTemporary ??
                         req?.resolvedConversation?.isTemporary ??
                         req?.body?.isTemporary,
                       expiredAt:
-                        req?._agentEventBindingRetention?.expiredAt ??
+                        readChatTurnState(req).retention?.expiredAt ??
                         req?.resolvedConversation?.expiredAt,
                       interfaceConfig: req?.config?.interfaceConfig,
                     },
-                    message,
+                    withInputModel(message, response.model),
                     getTurnSaveMetadata(
                       req,
                       'api/server/controllers/agents/request.js - user message before HITL pause',
@@ -3037,11 +3051,11 @@ async function continueRequest({
                   userId,
                   messageHistoryRevision: req.observedHistory?.revision,
                   isTemporary:
-                    req?._agentEventBindingRetention?.isTemporary ??
+                    readChatTurnState(req).retention?.isTemporary ??
                     req?.resolvedConversation?.isTemporary ??
                     req?.body?.isTemporary,
                   expiredAt:
-                    req?._agentEventBindingRetention?.expiredAt ??
+                    readChatTurnState(req).retention?.expiredAt ??
                     req?.resolvedConversation?.expiredAt,
                   interfaceConfig: req?.config?.interfaceConfig,
                 },
@@ -3145,7 +3159,7 @@ async function continueRequest({
           // (so a fast /resume isn't 429'd); only release here if that didn't happen.
           // Always run the MCP request-context cleanup.
           await cleanupMCPRequestContextForReq(req);
-          if (!client?.pendingRequestReleased && req._scheduleConcurrencyExempt !== true) {
+          if (!client?.pendingRequestReleased && !isConcurrencyExempt(req)) {
             await decrementPendingRequest(userId);
           }
           if (client) {
@@ -3230,11 +3244,11 @@ async function continueRequest({
           messageHistoryRevision: req.observedHistory?.revision,
           userId: req?.user?.id,
           isTemporary:
-            req?._agentEventBindingRetention?.isTemporary ??
+            readChatTurnState(req).retention?.isTemporary ??
             req?.resolvedConversation?.isTemporary ??
             req?.body?.isTemporary,
           expiredAt:
-            req?._agentEventBindingRetention?.expiredAt ?? req?.resolvedConversation?.expiredAt,
+            readChatTurnState(req).retention?.expiredAt ?? req?.resolvedConversation?.expiredAt,
           interfaceConfig: req?.config?.interfaceConfig,
         };
         const terminalMemoryContext = {
@@ -3258,7 +3272,7 @@ async function continueRequest({
             req,
             !!editedContent,
             reqCtx,
-            userMessage,
+            withInputModel(userMessage, response.model),
             getTurnSaveMetadata(
               req,
               'api/server/controllers/agents/request.js - resumable user message',
@@ -3412,7 +3426,7 @@ async function continueRequest({
             final: true,
             conversation,
             title: conversation.title,
-            requestMessage: sanitizeMessageForTransmit(userMessage),
+            requestMessage: sanitizeMessageForTransmit(inputForStream(userMessage)),
             responseMessage: {
               ...response,
               ...(responseIsUnfinished && { unfinished: true }),
@@ -3481,6 +3495,9 @@ async function continueRequest({
 
         disposeBackgroundClient();
       } catch (error) {
+        /** Read before the job is finalized below, which aborts its controller however the
+         *  job ends: read afterwards, every failure would settle as a stop. */
+        const abortedBeforeFailure = job.abortController.signal.aborted;
         // Any failure (user Stop, or a preflight/quota failure before the run is
         // even created) discards the title and unblocks its waits: the title's
         // `_waitForRun` would otherwise wait out the title deadline, deferring client
@@ -3583,10 +3600,7 @@ async function continueRequest({
         }
 
         if (ownsScheduledFailure && !terminalRecorded()) {
-          const scheduledFailure = classifyScheduledFailure(
-            error,
-            job.abortController.signal.aborted,
-          );
+          const scheduledFailure = classifyTurnFailure(error, abortedBeforeFailure);
           await settleScheduledRun(scheduledFailure);
         }
 
@@ -3602,9 +3616,9 @@ async function continueRequest({
     };
 
     // Start generation and handle any unhandled errors
-    void occurrence
-      .save(startGeneration)
-      .catch(async (err) => {
+    void dispatch.launch(
+      () => occurrence.save(startGeneration),
+      async (err) => {
         logger.error(
           '[ResumableAgentController] Unhandled error in background generation',
           getSafeErrorMetadata(err),
@@ -3639,28 +3653,25 @@ async function continueRequest({
           (errorFinalized || (pausePersistenceFailed && pausePersistenceFailureFinalized)) &&
           !terminalRecorded()
         ) {
-          await settleScheduledRun(classifyScheduledFailure(err));
+          await settleScheduledRun(classifyTurnFailure(err));
         }
         try {
           await finishResumableRequest(req, userId);
         } finally {
           disposeBackgroundClient();
         }
-      })
-      .finally(async () => {
-        /** The title is the conversation's own task now: follow-up turns waiting on this
-         *  provider's drain never wait for it. */
-        await title?.release();
-        await dispatch.finish(scheduleOwner(), occurrence, disconnectSnapshots, () =>
-          finalization.drain(releaseEventChildLease),
-        );
-      })
-      .catch((drainError) => {
-        logger.warn(
-          '[ResumableAgentController] Failed to record completed provider drain',
-          drainError,
-        );
-      });
+      },
+      () => ({
+        owner: scheduleOwner(),
+        writer: occurrence,
+        snapshots: disconnectSnapshots,
+        drain: async () => {
+          await title?.release();
+          await finalization.drain(releaseEventChildLease);
+        },
+      }),
+      logger,
+    );
   } catch (error) {
     void title?.release();
     logGenerationStartFailure(error, {
@@ -3772,7 +3783,7 @@ async function continueRequest({
           streamStarted,
           isNewConversation: isNewConvo,
           failureCode: initializationFailure?.code,
-          hasValidatedDecision: req._codeEnvironmentDecision != null,
+          hasValidatedDecision: readChatTurnState(req).codeEnvironment != null,
         },
         handoff,
       );
@@ -3802,7 +3813,7 @@ async function continueRequest({
         })) === true;
     }
     if (shouldSettleInitialization(initializationFinalized, jobCreatedAt)) {
-      await settleScheduledRun(classifyScheduledFailure(error));
+      await settleScheduledRun(classifyTurnFailure(error));
     }
     if (ownedIdempotencyClaim) {
       await GenerationJobManager.releaseGeneration(
@@ -3818,6 +3829,8 @@ async function continueRequest({
     }
     await dispatch.finishInitialization(scheduleOwner(), occurrence, disconnectSnapshots, logger);
     await releaseEventChildLease?.();
+  } finally {
+    await dispatch.releaseForeground();
   }
 }
 

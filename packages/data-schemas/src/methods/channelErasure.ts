@@ -8,13 +8,17 @@ import { createApplicationModel } from '~/models/discord/application';
 import { createSlackInstallModel } from '~/models/slackWorkspace';
 import { createSlackThreadRouteModel } from '~/models/slackRoute';
 import { createDiscordInstallModel } from '~/models/discord/flow';
+import { createDiscordProofModel } from '~/models/discord/proof';
 import { createAgentApiKeyModel } from '~/models/agentApiKey';
 import { createBindingModel } from '~/models/discord/binding';
 import { createConsentModel } from '~/models/discord/consent';
+import { eraseDiscordInboxPayloads } from './discord/removal';
+import { finishDiscordTransfer } from './discord/application';
 import { createAgentChannelModel } from '~/models/channel';
 import { createGuildModel } from '~/models/discord/guild';
 import { createIndexesWithRetry } from '~/utils/retry';
 import { retireAgentChannel } from './channelScope';
+import { eraseBotManagers } from './slackBotAccess';
 
 /** Validate operation configuration before the caller closes irreversible admission fences. */
 export function resolveChannelErasureConfig(
@@ -30,12 +34,22 @@ export async function eraseChannelPersistenceForUser(
   options: Pick<Partial<ChannelStorageConfig>, 'erasureBatchSize'> = {},
 ): Promise<void> {
   const { erasureBatchSize: size } = resolveChannelErasureConfig(options);
-  await createApplicationModel(mongoose).deleteMany({
-    createdBy: owner.userId,
-    tenantId: owner.tenantId || { $in: [null, ''] },
-  });
-  const consents = createConsentModel(mongoose);
   const scope = { tenantId: owner.tenantId || { $in: [null, ''] } };
+  const applications = createApplicationModel(mongoose);
+  // A takeover still moving rows finishes first, so the sweeps below reach only rows still theirs.
+  const moving = await applications
+    .find({ ...scope, movedFrom: { $exists: true } })
+    .read('primary')
+    .lean();
+  for (const row of moving) await finishDiscordTransfer(mongoose, row);
+  const created = { ...scope, createdBy: owner.userId };
+  const applicationIds = (await applications.find(created).select('_id').lean()).map(
+    (row) => row._id,
+  );
+  // Queued prompts and prepared answers go first, so a retried erasure still finds their apps.
+  await eraseDiscordInboxPayloads(mongoose, { ...scope, applicationIds });
+  await applications.deleteMany(created);
+  const consents = createConsentModel(mongoose);
   /** Deletes exact read snapshots per batch; a row whose revision moved is read again. */
   async function sweep<T>(
     read: () => Promise<T[]>,
@@ -117,6 +131,10 @@ export async function eraseChannelPersistenceForUser(
     userId: owner.userId,
     tenantId: owner.tenantId || { $in: [null, ''] },
   });
+  await createDiscordProofModel(mongoose).deleteMany({
+    userId: owner.userId,
+    tenantId: owner.tenantId || { $in: [null, ''] },
+  });
   const bindings = createBindingModel(mongoose);
   const partition = owner.tenantId || { $in: [null, ''] };
   await bindings.deleteMany({
@@ -152,6 +170,7 @@ export async function eraseChannelPersistenceForUser(
     tenantId: owner.tenantId || { $in: [null, ''] },
     userId: owner.userId,
   });
+  await eraseBotManagers(mongoose, { tenantId: owner.tenantId, userIds: [owner.userId] });
   const channels = createAgentChannelModel(mongoose);
   await createIndexesWithRetry(channels);
   const connections = channels

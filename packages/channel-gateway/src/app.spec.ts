@@ -171,6 +171,24 @@ describe('durable Slack ingress', () => {
     });
   });
 
+  test('native Stop from an organization reaches the run of its workspace', async () => {
+    const { app, backend, log } = setup();
+    const stop = envelope({
+      type: 'agent_session_stopped',
+      thread_ts: '1792999999.5',
+      event_ts: '1793000001.1',
+    });
+    await app.dispatch(
+      { ...stop, team_id: 'E1', authorizations: [{ enterprise_id: 'E1', team_id: 'T1' }] },
+      false,
+    );
+    expect(String(backend.mock.calls[1][0])).toContain('/runs/stop-thread');
+    expect(JSON.parse(String(backend.mock.calls[1][1]?.body))).toMatchObject({
+      actor: { teamId: 'T1', appId: 'A1', externalUserId: 'U1' },
+    });
+    expect(log.warn).not.toHaveBeenCalled();
+  });
+
   test('native Stop remains available when native emission is disabled', async () => {
     const { app, backend } = setup();
     await app.dispatch(
@@ -221,11 +239,41 @@ describe('durable Slack ingress', () => {
       app.dispatch(envelope({ type: 'agent_session_stopped', event_ts: '1793000001.1' }), false),
     ).rejects.toThrow();
     expect(log.warn.mock.calls).toEqual([
-      ['native_stop_binding_rejected'],
+      [
+        'native_stop_binding_rejected',
+        { app: 'match', team: 'other', contextTeam: 'missing', authorizedTeam: 'missing' },
+      ],
       ['native_stop_envelope_rejected'],
       ['native_stop_event_rejected'],
     ]);
     expect(JSON.stringify(log.warn.mock.calls)).not.toContain('foreign');
+  });
+
+  test('a rejected native Stop says how its workspace was named, without any ID', async () => {
+    const { app, log } = setup();
+    const stop = envelope({
+      type: 'agent_session_stopped',
+      thread_ts: '1792999999.5',
+      event_ts: '1793000001.1',
+    });
+    await expect(
+      app.dispatch(
+        {
+          ...stop,
+          team_id: 'E0ORG',
+          context_team_id: 'T1',
+          authorizations: [{ enterprise_id: 'E0ORG', team_id: 'T0AWAY' }],
+        },
+        false,
+      ),
+    ).rejects.toThrow();
+    expect(log.warn.mock.calls).toEqual([
+      [
+        'native_stop_binding_rejected',
+        { app: 'match', team: 'organization', contextTeam: 'match', authorizedTeam: 'other' },
+      ],
+    ]);
+    expect(JSON.stringify(log.warn.mock.calls)).not.toMatch(/E0ORG|T0AWAY/);
   });
 
   test.each(['1793000000.1', '1793000010.1'])(
@@ -299,6 +347,54 @@ describe('durable Slack ingress', () => {
     controller.abort();
   });
 
+  describe('a message with a file', () => {
+    const shared = (text: string) =>
+      envelope({
+        type: 'message',
+        channel_type: 'im',
+        subtype: 'file_share',
+        thread_ts: '1792999999.5',
+        files: [{ id: 'F1' }],
+        text,
+      });
+    const admissions = (backend: ReturnType<typeof setup>['backend']) =>
+      backend.mock.calls.filter(([url]) => String(url).endsWith('/runs'));
+
+    test('runs its text and tells the sender once that the file was not read', async () => {
+      const { app, backend, slack } = setup();
+      await app.dispatch(shared('Which month was best?'), false);
+      expect(admissions(backend)).toHaveLength(1);
+      expect(String(slack.mock.calls[0][0])).toContain('chat.postEphemeral');
+      const sent = new URLSearchParams(String(slack.mock.calls[0][1]?.body));
+      expect(sent.get('thread_ts')).toBe('1792999999.5');
+      expect(sent.get('text')).toContain('only your message');
+      backend.mockImplementation(async (url) =>
+        String(url).includes('/service/slack/')
+          ? json(bundle)
+          : json({ runId: 'run', duplicate: true }),
+      );
+      await app.dispatch(shared('Which month was best?'), false);
+      expect(slack).toHaveBeenCalledTimes(1);
+    });
+
+    test('without text starts no run and still gets an answer', async () => {
+      const { app, backend, slack } = setup();
+      const message = shared('');
+      await app.dispatch({ ...message, event: { ...message.event, thread_ts: undefined } }, false);
+      expect(String(slack.mock.calls[0][1]?.body)).not.toContain('thread_ts');
+      expect(admissions(backend)).toHaveLength(0);
+      expect(slack).toHaveBeenCalledTimes(1);
+    });
+
+    test('is acknowledged when only the notice failed', async () => {
+      const { app, backend, slack, log } = setup();
+      slack.mockImplementation(async () => json({ ok: false, error: 'channel_not_found' }));
+      await app.dispatch(shared('Which month was best?'), false);
+      expect(admissions(backend)).toHaveLength(1);
+      expect(log.warn.mock.calls).toEqual([['slack_attachment_notice_failed']]);
+    });
+  });
+
   test('only explicit link_required invokes private linking', async () => {
     const { app, backend, slack } = setup();
     backend.mockImplementation(async (url) => {
@@ -366,6 +462,64 @@ describe('durable Slack ingress', () => {
     );
     expect(backend).toHaveBeenCalledTimes(1);
     expect(slack).toHaveBeenCalledTimes(1);
+  });
+
+  test.each([
+    ['the message', { message: { thread_ts: '1793000000.000001' } }, 'r1'],
+    ['its container', { container: { channel_id: 'C1', thread_ts: '1793000000.000001' } }, 'r1'],
+    ['the message, for a stale button', { message: { thread_ts: '1793000000.000001' } }, 'old'],
+  ])('answers a Stop in the thread named by %s', async (_source, where, revision) => {
+    const { app, backend, slack } = setup();
+    backend.mockImplementation(async (url) =>
+      json(String(url).includes('/service/slack/') ? bundle : { cancellationRequested: true }),
+    );
+    const value = JSON.stringify({ runId: 'run', revision });
+    await app.dispatch({ ...callback('channel_run_cancel', value), ...where }, true);
+    const [[url, init]] = slack.mock.calls;
+    expect(String(url)).toContain('chat.postEphemeral');
+    const body = new URLSearchParams(String(init?.body));
+    expect(body.get('thread_ts')).toBe('1793000000.000001');
+    expect(body.get('text')).toContain('this thread');
+  });
+
+  test('answers a button outside a thread in the conversation itself', async () => {
+    const { app, slack } = setup();
+    await app.dispatch(
+      callback('channel_run_cancel', JSON.stringify({ runId: 'run', revision: 'old' })),
+      true,
+    );
+    const body = new URLSearchParams(String(slack.mock.calls[0][1]?.body));
+    expect(body.has('thread_ts')).toBe(false);
+  });
+
+  test('retries a failed run through the service endpoint and reports duplicate clicks privately in thread', async () => {
+    const { app, backend, slack } = setup();
+    backend
+      .mockResolvedValueOnce(json(bundle))
+      .mockResolvedValueOnce(json({ runId: 'run-2', duplicate: false }, 201))
+      .mockResolvedValueOnce(json(bundle))
+      .mockResolvedValueOnce(json({ runId: 'run-2', duplicate: true }, 200));
+    const retryAction = {
+      ...callback('channel_run_retry', JSON.stringify({ runId: 'run-1', revision: 'r1' })),
+      message: { thread_ts: '1793000000.000001' },
+    };
+    await app.dispatch(retryAction, true);
+    await app.dispatch(retryAction, true);
+    const retryCalls = backend.mock.calls.filter(([url]) =>
+      String(url).endsWith('/runs/run-1/retry'),
+    );
+    expect(retryCalls).toHaveLength(2);
+    expect(JSON.parse(String(retryCalls[0][1]?.body))).toEqual({
+      actor: { teamId: 'T1', appId: 'A1', externalUserId: 'U1' },
+      revision: 'r1',
+      externalChannelId: 'C1',
+    });
+    expect(
+      slack.mock.calls.map(([, init]) => new URLSearchParams(String(init?.body)).get('text')),
+    ).toEqual(['Retrying your request.', 'This request is already being retried.']);
+    expect(
+      slack.mock.calls.map(([, init]) => new URLSearchParams(String(init?.body)).get('thread_ts')),
+    ).toEqual(['1793000000.000001', '1793000000.000001']);
   });
 
   test('keeps overload unacknowledged rather than queueing memory', async () => {

@@ -6,6 +6,9 @@ import { applyTenantIsolation } from './plugins/tenantIsolation';
 export interface AgentChannelRecord extends AgentChannel {
   encryptedBotToken?: string;
   encryptedSigningSecret?: string;
+  /** Stored, and not yet compared with the deletion of its creator or the channel. Also set by an
+   * activation that can still be undone. */
+  unchecked?: boolean;
 }
 
 export function createAgentChannelModel(
@@ -29,6 +32,8 @@ export function createAgentChannelModel(
       slack: { teamId: String, appId: String, botUserId: String },
       encryptedBotToken: { type: String, select: false },
       encryptedSigningSecret: { type: String, select: false },
+      unchecked: Boolean,
+      gatewayStartedAt: Number,
     },
     { timestamps: true },
   );
@@ -36,6 +41,7 @@ export function createAgentChannelModel(
   schema.index({ tenantId: 1, agentId: 1 });
   schema.index({ tenantId: 1, createdBy: 1 });
   schema.index({ status: 1, _id: 1 });
+  schema.index({ unchecked: 1 }, { sparse: true });
   applyTenantIsolation(schema);
   return mongoose.models.AgentChannel ?? mongoose.model<AgentChannelRecord>('AgentChannel', schema);
 }

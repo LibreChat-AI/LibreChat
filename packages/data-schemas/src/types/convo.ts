@@ -277,6 +277,9 @@ export interface PlaygroundPublication {
 // @ts-ignore
 export interface IConversation extends Document {
   sessionStarted?: boolean;
+  chatWriteReservations?: string[];
+  chatPublishedTickets?: string[];
+  chatMembershipRevision?: number;
   generationWriteEpoch?: number;
   playgroundSequence?: number;
   playgroundPublication?: PlaygroundPublication;
@@ -418,3 +421,10 @@ export interface IConversation extends Document {
   /** Read acknowledgement; epoch is the explicit unseen-reply watermark. */
   lastSeenAt?: Date;
 }
+
+/**
+ * A stored conversation's own fields as plain data, without Mongoose document members or its
+ * message references. New contracts take and return this rather than the `IConversation` document
+ * type. `model` is named by both and is the conversation's.
+ */
+export type ConversationRecord = Omit<IConversation, Exclude<keyof Document, 'model'> | 'messages'>;

@@ -99,9 +99,25 @@ function readJson(req) {
   });
 }
 
-/** File names whose next `/v1/upload` reads the whole body and then answers with an error, set
- *  through `POST /__debug/fail-uploads`, so a spec can lose an upload after it was sent. */
+/** File names whose `/v1/upload` or `/v1/upload/batch` reads the whole body and then answers
+ *  with an error, set through `POST /__debug/fail-uploads`. */
 const failingUploads = new Map();
+const failedUploadAttempts = [];
+
+function checkFailingUpload(filenames, path) {
+  for (const filename of filenames) {
+    const rule = failingUploads.get(filename);
+    if (rule == null) {
+      continue;
+    }
+    if (!rule.persistent) {
+      failingUploads.delete(filename);
+    }
+    failedUploadAttempts.push({ filename, status: rule.status, path });
+    return rule.status;
+  }
+  return null;
+}
 
 async function handleUpload(req, res) {
   const { fields, files } = await parseMultipart(req);
@@ -109,9 +125,8 @@ async function handleUpload(req, res) {
     sendJson(res, 400, { message: 'error', error: 'no file provided' });
     return;
   }
-  const failStatus = failingUploads.get(files[0].filename);
+  const failStatus = checkFailingUpload([files[0].filename], '/v1/upload');
   if (failStatus != null) {
-    failingUploads.delete(files[0].filename);
     sendJson(res, failStatus, { error: 'Error uploading files' });
     return;
   }
@@ -136,6 +151,14 @@ async function handleUploadBatch(req, res) {
   const { fields, files } = await parseMultipart(req);
   if (files.length === 0) {
     sendJson(res, 400, { message: 'error', error: 'no files provided' });
+    return;
+  }
+  const failStatus = checkFailingUpload(
+    files.map((file) => file.filename),
+    '/v1/upload/batch',
+  );
+  if (failStatus != null) {
+    sendJson(res, failStatus, { error: 'Error uploading files' });
     return;
   }
   const apiKey = req.headers['x-api-key'] || '';
@@ -258,7 +281,7 @@ const server = http.createServer((req, res) => {
     }
 
     if (pathname === '/__debug/uploads' && req.method === 'GET') {
-      sendJson(res, 200, { uploads, execs });
+      sendJson(res, 200, { uploads, execs, failedUploadAttempts });
       return;
     }
 
@@ -277,14 +300,15 @@ const server = http.createServer((req, res) => {
     }
 
     if (pathname === '/__debug/fail-uploads' && req.method === 'POST') {
-      const { filename, status = 500 } = await readJson(req);
-      failingUploads.set(filename, status);
+      const { filename, status = 500, persistent = false } = await readJson(req);
+      failingUploads.set(filename, { status, persistent: persistent === true });
       sendJson(res, 200, { ok: true });
       return;
     }
 
     if (pathname === '/__debug/reset' && req.method === 'POST') {
       failingUploads.clear();
+      failedUploadAttempts.length = 0;
       slowDownloadFiles.clear();
       closedSlowDownloads.clear();
       sessions.clear();

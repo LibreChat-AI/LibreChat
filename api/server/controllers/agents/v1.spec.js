@@ -56,7 +56,7 @@ jest.mock('sharp', () =>
 jest.mock('@librechat/api', () => ({
   ...jest.requireActual('@librechat/api'),
   mergeDeploymentSkillIds: jest.fn((ids) => ids),
-  refreshS3Url: jest.fn(),
+  refreshAgentS3AvatarUrl: jest.fn(),
 }));
 
 jest.mock('~/server/services/Files/process', () => ({
@@ -124,7 +124,7 @@ const {
   createAgentManagementReadHandlers,
   createAgentManagementUpdateHandler,
   mergeDeploymentSkillIds,
-  refreshS3Url,
+  refreshAgentS3AvatarUrl,
 } = require('@librechat/api');
 const { grantPermission } = require('~/server/services/PermissionService');
 const { hasCapability } = require('~/server/middleware/roles/capabilities');
@@ -1553,6 +1553,26 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       });
       expect(response.model_parameters.temperature).toBeUndefined();
       expect(response.model_parameters.apiKey).toBeUndefined();
+    });
+
+    test('loads an agent stored without an author and leaves the author out', async () => {
+      const id = `agent_${uuidv4()}`;
+      /** The schema requires `author`, so a record without one only comes from outside it. */
+      await Agent.collection.insertOne({
+        id,
+        name: 'No Author',
+        provider: 'openai',
+        model: 'gpt-4',
+      });
+
+      mockReq.params = { id };
+
+      await getAgentHandler(mockReq, mockRes);
+
+      expect(mockRes.status).toHaveBeenCalledWith(200);
+      const response = mockRes.json.mock.calls[0][0];
+      expect(response.id).toBe(id);
+      expect(response.author).toBeUndefined();
     });
 
     test('should return owner_contact from the first ACL owner when support_contact is missing', async () => {
@@ -3855,7 +3875,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
 
       await getListAgentsHandler(mockReq, mockRes);
       expect(mockCache.get).toHaveBeenCalledWith(
-        `${userB.toString()}:${tenantA}:agents_avatar_refresh`,
+        `${userB.toString()}:${tenantA}:agents_avatar_refresh_v2`,
       );
       expect(mockRes.json.mock.calls[0][0].data.map((agent) => agent.id)).toEqual([agentInA.id]);
 
@@ -4618,7 +4638,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       const updateSpy = jest.spyOn(db, 'updateAgent');
       findAccessibleResources.mockResolvedValue([]);
       findPubliclyAccessibleResources.mockResolvedValue([]);
-      refreshS3Url.mockImplementation(async ({ filepath }) => `signed:${filepath}`);
+      refreshAgentS3AvatarUrl.mockImplementation(async ({ filepath }) => `signed:${filepath}`);
 
       try {
         await getListAgentsHandler(mockReq, mockRes);
@@ -4627,7 +4647,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
         expect(pageOne.after).toBeTruthy();
         expect(pageOne.data[0].avatar.filepath).toMatch(/^signed:/);
         expect(listSpy).toHaveBeenCalledTimes(1);
-        expect(refreshS3Url).toHaveBeenCalledTimes(1);
+        expect(refreshAgentS3AvatarUrl).toHaveBeenCalledTimes(1);
         expect(updateSpy).not.toHaveBeenCalled();
 
         mockRes.json.mockClear();
@@ -4639,7 +4659,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
           [firstAgent.id, secondAgent.id].sort(),
         );
         expect(pageTwo.data[0].avatar.filepath).toMatch(/^signed:/);
-        expect(refreshS3Url).toHaveBeenCalledTimes(2);
+        expect(refreshAgentS3AvatarUrl).toHaveBeenCalledTimes(2);
         expect(updateSpy).not.toHaveBeenCalled();
       } finally {
         listSpy.mockRestore();
@@ -4669,21 +4689,21 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
 
       await getListAgentsHandler(mockReq, mockRes);
 
-      // Should not call refreshS3Url when cache hit
-      expect(refreshS3Url).not.toHaveBeenCalled();
+      // Should not call refreshAgentS3AvatarUrl when cache hit
+      expect(refreshAgentS3AvatarUrl).not.toHaveBeenCalled();
     });
 
     test('does not treat a manager page cache as an ACL-wide refresh after role downgrade', async () => {
       mockCache.get.mockResolvedValue({ urlCache: {}, scope: 'page' });
       findAccessibleResources.mockResolvedValue([agentWithS3Avatar._id]);
       findPubliclyAccessibleResources.mockResolvedValue([]);
-      refreshS3Url.mockResolvedValue('refreshed-after-downgrade.jpg');
+      refreshAgentS3AvatarUrl.mockResolvedValue('refreshed-after-downgrade.jpg');
       const mockReq = { user: { id: userA.toString(), role: 'USER' }, query: {} };
       const mockRes = { status: jest.fn().mockReturnThis(), json: jest.fn().mockReturnThis() };
 
       await getListAgentsHandler(mockReq, mockRes);
 
-      expect(refreshS3Url).toHaveBeenCalledTimes(1);
+      expect(refreshAgentS3AvatarUrl).toHaveBeenCalledTimes(1);
       expect(mockRes.json.mock.calls[0][0].data[0].avatar.filepath).toBe(
         'refreshed-after-downgrade.jpg',
       );
@@ -4693,7 +4713,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       mockCache.get.mockResolvedValue(false);
       findAccessibleResources.mockResolvedValue([agentWithS3Avatar._id]);
       findPubliclyAccessibleResources.mockResolvedValue([]);
-      refreshS3Url.mockResolvedValue('new-s3-path.jpg');
+      refreshAgentS3AvatarUrl.mockResolvedValue('new-s3-path.jpg');
 
       const mockReq = {
         user: { id: userA.toString(), role: 'USER' },
@@ -4707,7 +4727,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       await getListAgentsHandler(mockReq, mockRes);
 
       // Verify S3 URL was refreshed
-      expect(refreshS3Url).toHaveBeenCalled();
+      expect(refreshAgentS3AvatarUrl).toHaveBeenCalled();
 
       // Verify cache was set with urlCache map, not a plain boolean
       expect(mockCache.set).toHaveBeenCalledWith(
@@ -4723,7 +4743,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
     test('should load the requested page before refreshing its avatars', async () => {
       const db = require('~/models');
       const order = [];
-      refreshS3Url.mockImplementation(async () => {
+      refreshAgentS3AvatarUrl.mockImplementation(async () => {
         order.push('avatar-refresh');
         return 'new-s3-path.jpg';
       });
@@ -4751,7 +4771,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
         expect(order).toEqual(['list-query', 'avatar-refresh']);
       } finally {
         listSpy.mockRestore();
-        refreshS3Url.mockReset();
+        refreshAgentS3AvatarUrl.mockReset();
       }
     });
 
@@ -4760,7 +4780,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       mockCache.get.mockResolvedValue(false);
       findAccessibleResources.mockResolvedValue([agentWithS3Avatar._id]);
       findPubliclyAccessibleResources.mockResolvedValue([]);
-      refreshS3Url.mockResolvedValue('new-s3-path.jpg');
+      refreshAgentS3AvatarUrl.mockResolvedValue('new-s3-path.jpg');
 
       const mockReq = {
         user: { id: userA.toString(), role: 'USER' },
@@ -4802,7 +4822,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
         expect(listSpy).toHaveBeenCalledWith(
           expect.objectContaining({ includeSkillConfig: true, otherParams: {} }),
         );
-        expect(refreshS3Url).not.toHaveBeenCalled();
+        expect(refreshAgentS3AvatarUrl).not.toHaveBeenCalled();
         const responseData = mockRes.json.mock.calls[0][0];
         const agent = responseData.data.find((a) => a.id === agentWithLocalAvatar.id);
         expect(agent.avatar.filepath).toBe('local-path.jpg');
@@ -4816,7 +4836,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       // User A has access to both their own agent and userB's agent
       findAccessibleResources.mockResolvedValue([agentWithS3Avatar._id, agentOwnedByOther._id]);
       findPubliclyAccessibleResources.mockResolvedValue([]);
-      refreshS3Url.mockResolvedValue('new-path.jpg');
+      refreshAgentS3AvatarUrl.mockResolvedValue('new-path.jpg');
 
       const mockReq = {
         user: { id: userA.toString(), role: 'USER' },
@@ -4830,14 +4850,14 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       await getListAgentsHandler(mockReq, mockRes);
 
       // Should be called for both agents - any user with VIEW access can refresh
-      expect(refreshS3Url).toHaveBeenCalledTimes(2);
+      expect(refreshAgentS3AvatarUrl).toHaveBeenCalledTimes(2);
     });
 
     test('should skip non-S3 avatars', async () => {
       mockCache.get.mockResolvedValue(false);
       findAccessibleResources.mockResolvedValue([agentWithLocalAvatar._id, agentWithS3Avatar._id]);
       findPubliclyAccessibleResources.mockResolvedValue([]);
-      refreshS3Url.mockResolvedValue('new-path.jpg');
+      refreshAgentS3AvatarUrl.mockResolvedValue('new-path.jpg');
 
       const mockReq = {
         user: { id: userA.toString(), role: 'USER' },
@@ -4851,7 +4871,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       await getListAgentsHandler(mockReq, mockRes);
 
       // Should only be called for S3 avatar agent
-      expect(refreshS3Url).toHaveBeenCalledTimes(1);
+      expect(refreshAgentS3AvatarUrl).toHaveBeenCalledTimes(1);
     });
 
     test('should not update if S3 URL unchanged', async () => {
@@ -4859,7 +4879,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       findAccessibleResources.mockResolvedValue([agentWithS3Avatar._id]);
       findPubliclyAccessibleResources.mockResolvedValue([]);
       // Return the same path - no update needed
-      refreshS3Url.mockResolvedValue('old-s3-path.jpg');
+      refreshAgentS3AvatarUrl.mockResolvedValue('old-s3-path.jpg');
 
       const mockReq = {
         user: { id: userA.toString(), role: 'USER' },
@@ -4872,8 +4892,8 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
 
       await getListAgentsHandler(mockReq, mockRes);
 
-      // Verify refreshS3Url was called
-      expect(refreshS3Url).toHaveBeenCalled();
+      // Verify refreshAgentS3AvatarUrl was called
+      expect(refreshAgentS3AvatarUrl).toHaveBeenCalled();
 
       // Response should still be returned
       expect(mockRes.json).toHaveBeenCalled();
@@ -4883,7 +4903,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       mockCache.get.mockResolvedValue(false);
       findAccessibleResources.mockResolvedValue([agentWithS3Avatar._id]);
       findPubliclyAccessibleResources.mockResolvedValue([]);
-      refreshS3Url.mockRejectedValue(new Error('S3 error'));
+      refreshAgentS3AvatarUrl.mockRejectedValue(new Error('S3 error'));
 
       const mockReq = {
         user: { id: userA.toString(), role: 'USER' },
@@ -4935,7 +4955,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       const allAgentIds = manyAgents.map((a) => a._id);
       findAccessibleResources.mockResolvedValue(allAgentIds);
       findPubliclyAccessibleResources.mockResolvedValue([]);
-      refreshS3Url.mockImplementation((avatar) =>
+      refreshAgentS3AvatarUrl.mockImplementation((avatar) =>
         Promise.resolve(avatar.filepath.replace('.jpg', '-new.jpg')),
       );
 
@@ -4951,7 +4971,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       await getListAgentsHandler(mockReq, mockRes);
 
       // All 25 should be processed
-      expect(refreshS3Url).toHaveBeenCalledTimes(25);
+      expect(refreshAgentS3AvatarUrl).toHaveBeenCalledTimes(25);
     });
 
     describe('avatarRefresh limits', () => {
@@ -4988,7 +5008,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       /** Signs after a macrotask, so the signings in flight at once are one batch's. */
       const trackSignings = () => {
         const state = { inFlight: 0, peak: 0 };
-        refreshS3Url.mockImplementation(async (avatar) => {
+        refreshAgentS3AvatarUrl.mockImplementation(async (avatar) => {
           state.inFlight++;
           state.peak = Math.max(state.peak, state.inFlight);
           await new Promise((resolve) => setImmediate(resolve));
@@ -5023,9 +5043,14 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
         });
 
         expect(res.json).toHaveBeenCalled();
-        expect(refreshS3Url).toHaveBeenCalledTimes(2);
+        expect(refreshAgentS3AvatarUrl).toHaveBeenCalledTimes(2);
         /* A two hour window signs again any URL that expires within four. */
-        expect(refreshS3Url).toHaveBeenCalledWith(expect.anything(), 4 * 60 * 60);
+        expect(refreshAgentS3AvatarUrl).toHaveBeenCalledWith(
+          expect.anything(),
+          4 * 60 * 60,
+          expect.any(String),
+          undefined,
+        );
         expect(signings.peak).toBe(1);
         const [, entry, ttl] = mockCache.set.mock.calls[0];
         expect(Object.keys(entry.coveredIds)).toHaveLength(2);
@@ -5039,8 +5064,13 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
 
         await listAgents({ endpoints: { agents: {} } });
 
-        expect(refreshS3Url).toHaveBeenCalledTimes(25);
-        expect(refreshS3Url).toHaveBeenCalledWith(expect.anything(), 3600);
+        expect(refreshAgentS3AvatarUrl).toHaveBeenCalledTimes(25);
+        expect(refreshAgentS3AvatarUrl).toHaveBeenCalledWith(
+          expect.anything(),
+          3600,
+          expect.any(String),
+          undefined,
+        );
         expect(signings.peak).toBe(20);
         const [, entry, ttl] = mockCache.set.mock.calls[0];
         expect(Object.keys(entry.coveredIds)).toHaveLength(25);
@@ -5078,7 +5108,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
 
       findAccessibleResources.mockResolvedValue([agentWithoutId._id, agentWithS3Avatar._id]);
       findPubliclyAccessibleResources.mockResolvedValue([]);
-      refreshS3Url.mockResolvedValue('new-path.jpg');
+      refreshAgentS3AvatarUrl.mockResolvedValue('new-path.jpg');
 
       const mockReq = {
         user: { id: userA.toString(), role: 'USER' },
@@ -5115,7 +5145,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       mockCache.get.mockResolvedValue(false);
       findAccessibleResources.mockResolvedValue(accessibleIds);
       findPubliclyAccessibleResources.mockResolvedValue([]);
-      refreshS3Url.mockResolvedValue('oldest-page-presigned-url.jpg');
+      refreshAgentS3AvatarUrl.mockResolvedValue('oldest-page-presigned-url.jpg');
 
       const mockReq = {
         user: { id: userA.toString(), role: 'USER' },
@@ -5131,7 +5161,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
 
         expect(listSpy).toHaveBeenCalledTimes(1);
         expect(listSpy).toHaveBeenCalledWith(expect.objectContaining({ sort: 'oldest' }));
-        expect(refreshS3Url).toHaveBeenCalledTimes(1);
+        expect(refreshAgentS3AvatarUrl).toHaveBeenCalledTimes(1);
         const responseData = mockRes.json.mock.calls[0][0];
         expect(responseData.data[0].avatar.filepath).toBe('oldest-page-presigned-url.jpg');
       } finally {
@@ -5144,7 +5174,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       mockCache.get.mockResolvedValue(true);
       findAccessibleResources.mockResolvedValue([agentWithS3Avatar._id]);
       findPubliclyAccessibleResources.mockResolvedValue([]);
-      refreshS3Url.mockResolvedValue('new-s3-path.jpg');
+      refreshAgentS3AvatarUrl.mockResolvedValue('new-s3-path.jpg');
 
       const mockReq = {
         user: { id: userA.toString(), role: 'USER' },
@@ -5158,7 +5188,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       await getListAgentsHandler(mockReq, mockRes);
 
       // Boolean true fails the shape guard, so refresh must run
-      expect(refreshS3Url).toHaveBeenCalled();
+      expect(refreshAgentS3AvatarUrl).toHaveBeenCalled();
       // Cache is overwritten with the proper format
       expect(mockCache.set).toHaveBeenCalledWith(
         expect.any(String),
@@ -5190,7 +5220,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
 
       await getListAgentsHandler(mockReq, mockRes);
 
-      expect(refreshS3Url).not.toHaveBeenCalled();
+      expect(refreshAgentS3AvatarUrl).not.toHaveBeenCalled();
 
       const responseData = mockRes.json.mock.calls[0][0];
       const agent = responseData.data.find((a) => a.id === agentId);
@@ -5202,7 +5232,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
       mockCache.get.mockResolvedValue({ urlCache: {}, coveredIds: [] });
       findAccessibleResources.mockResolvedValue([agentWithS3Avatar._id]);
       findPubliclyAccessibleResources.mockResolvedValue([]);
-      refreshS3Url.mockResolvedValue('new-s3-path.jpg');
+      refreshAgentS3AvatarUrl.mockResolvedValue('new-s3-path.jpg');
 
       const mockReq = {
         user: { id: userA.toString(), role: 'USER' },
@@ -5215,7 +5245,7 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
 
       await getListAgentsHandler(mockReq, mockRes);
 
-      expect(refreshS3Url).toHaveBeenCalledTimes(1);
+      expect(refreshAgentS3AvatarUrl).toHaveBeenCalledTimes(1);
       const responseData = mockRes.json.mock.calls[0][0];
       const agent = responseData.data.find((a) => a.id === agentWithS3Avatar.id);
       expect(agent.avatar.filepath).toBe('new-s3-path.jpg');
@@ -5312,6 +5342,108 @@ describe('Agent Controllers - Mass Assignment Protection', () => {
         });
       },
     );
+
+    describe('shared parent subagent updates', () => {
+      const config = (id, kind) =>
+        kind === 'direct'
+          ? { enabled: true, agent_ids: [id] }
+          : {
+              enabled: false,
+              graphsEnabled: true,
+              graphs: [
+                {
+                  type: 'team',
+                  name: 'Team',
+                  description: 'Team',
+                  agent_ids: [id],
+                  edges: [],
+                  entry_agent_id: id,
+                  result_agent_id: id,
+                },
+              ],
+            };
+
+      const sharedParent = async (subagents) => {
+        const parent = await Agent.create({
+          id: `agent_${nanoid()}`,
+          author: targetAgent.author,
+          name: 'Shared parent',
+          provider: 'openai',
+          model: 'gpt-4',
+          subagents,
+        });
+        mockReq.config = {
+          endpoints: { agents: { capabilities: ['subagents', 'subagent_graphs'] } },
+        };
+        mockReq.params = { id: parent.id };
+        return parent;
+      };
+
+      test.each(['direct', 'graph'])('omits unchanged %s settings from the write', async (kind) => {
+        const subagents = config(targetAgent.id, kind);
+        const parent = await sharedParent(subagents);
+        mockReq.body = { name: 'Renamed parent', subagents };
+        const write = jest.spyOn(db, 'updateAgent');
+
+        try {
+          await updateAgentHandler(mockReq, mockRes);
+
+          expect(mockRes.json).toHaveBeenCalledWith(
+            expect.objectContaining({ name: 'Renamed parent' }),
+          );
+          expect(write).toHaveBeenCalledTimes(1);
+          expect(write.mock.calls[0][1]).not.toHaveProperty('subagents');
+          expect(getResourcePermissionsMap).not.toHaveBeenCalled();
+          const saved = await Agent.findOne({ id: parent.id }).lean();
+          expect(saved.subagents).toEqual(subagents);
+        } finally {
+          write.mockRestore();
+        }
+      });
+
+      test.each([
+        ['add a direct reference', () => ({ enabled: true }), (id) => config(id, 'direct')],
+        [
+          'replace a direct reference',
+          () => config('agent_existing', 'direct'),
+          (id) => config(id, 'direct'),
+        ],
+        [
+          're-enable a direct reference',
+          (id) => ({ ...config(id, 'direct'), enabled: false }),
+          (id) => config(id, 'direct'),
+        ],
+        [
+          're-enable a graph reference',
+          (id) => ({ ...config(id, 'graph'), graphsEnabled: false }),
+          (id) => config(id, 'graph'),
+        ],
+        [
+          'change a graph containing the same member',
+          (id) => config(id, 'graph'),
+          (id) => {
+            const next = config(id, 'graph');
+            next.graphs[0].description = 'Different routing instructions';
+            return next;
+          },
+        ],
+      ])('requires VIEW to %s', async (_label, previous, next) => {
+        const subagents = previous(targetAgent.id);
+        const parent = await sharedParent(subagents);
+        mockReq.body = { name: 'Renamed parent', subagents: next(targetAgent.id) };
+
+        await updateAgentHandler(mockReq, mockRes);
+
+        expect(mockRes.status).toHaveBeenCalledWith(403);
+        expect(mockRes.json).toHaveBeenCalledWith({
+          error: 'You do not have access to one or more agents referenced in subagents',
+          agent_ids: [targetAgent.id],
+        });
+        const saved = await Agent.findOne({ id: parent.id }).lean();
+        expect(saved.name).toBe(parent.name);
+        expect(saved.subagents).toEqual(subagents);
+      });
+    });
 
     test('createAgentHandler should reject a missing graph-subagent member', async () => {
       const missingMemberId = 'agent_missing_graph_member';

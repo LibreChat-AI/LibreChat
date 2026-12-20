@@ -3,7 +3,7 @@ import { StrictMode, useState } from 'react';
 import { atom, createStore, Provider, useAtomValue } from 'jotai';
 import { createRoot } from 'react-dom/client';
 import { styled } from 'styled-components';
-import { ContentParts } from '@librechat/chat/components';
+import { ContentParts, extendPartRenderers } from '@librechat/chat/components';
 import { Markdown, LazyImportProvider } from '@librechat/chat/markdown';
 import en from '@librechat/chat/locales/en.json';
 import fr from '@librechat/chat/locales/fr.json';
@@ -12,15 +12,20 @@ import {
   DropdownPopup,
   MenuButton,
   ChatHistory,
+  ChatPanel,
   ChatRoot,
   ChatTranscript,
   useLocalize,
   useTheme,
 } from '@librechat/chat/host';
 
-import type { ThemeDefinition } from '@librechat/chat/host';
+import type { ChatPanelProps, ThemeDefinition } from '@librechat/chat/host';
 import type { MarkdownProps, LazyImport } from '@librechat/chat/markdown';
+import type { ReactElement } from 'react';
+import { fernleafTheme } from './theme';
+import { QueryTabs } from './query';
 import { Parity } from './parity';
+import { Embed } from './embed';
 import { cycle } from './transport';
 import '@librechat/chat/standalone.css';
 
@@ -104,6 +109,8 @@ function Controls() {
 }
 
 const scenario = new URLSearchParams(location.search).get('theme');
+const pages: Partial<Record<string, () => ReactElement>> = { gallery: Gallery, embed: Embed };
+const Page = pages[scenario ?? ''] ?? App;
 const backend = scenario
   ? createChatBackend({
       baseUrl: `${location.origin}/deployment/${scenario === 'inline' ? 'inline/' : ''}`,
@@ -111,6 +118,18 @@ const backend = scenario
       headers: () => ({ Authorization: 'Bearer fixture-token', 'X-Tenant': 'fixture-tenant' }),
     })
   : undefined;
+/** The panel's slots: an App card, and a body of the host's own inside one tool's stock card. */
+const panelSlots: ChatPanelProps['slots'] = {
+  renderApp: ({ resource }) => <section aria-label="Host card">{resource.name}</section>,
+  renderers: extendPartRenderers({
+    toolInfo: {
+      lookup_records: ({ args, output }) => (
+        <section aria-label="Host tool body">{`Query ${args} · Results ${output ?? ''}`}</section>
+      ),
+    },
+  }),
+};
+
 const override: ThemeDefinition | undefined =
   scenario === 'override'
     ? {
@@ -145,8 +164,63 @@ function SessionHistory() {
   );
 }
 
+/**
+ * The panel on a stored conversation, as a host page lays it out: a sized box in the page's own
+ * type and color. `?mode=` picks light or dark and `?brand=fernleaf` passes the reference theme.
+ */
+/** The gallery host draws its own Query and Results tabs inside the stock card of its query tool. */
+const gallerySlots: ChatPanelProps['slots'] = {
+  renderers: extendPartRenderers({ toolInfo: { run_select_query: QueryTabs } }),
+};
+
+function Gallery() {
+  const params = new URLSearchParams(location.search);
+  return (
+    <Host data-testid="host">
+      <p data-testid="host-text">Host page text</p>
+      <div data-testid="gallery-frame" style={{ height: 820, width: 960 }}>
+        <ChatPanel
+          baseUrl={`${location.origin}/deployment/gallery`}
+          sessionKey="fixture-gallery"
+          headers={() => ({ Authorization: 'Bearer fixture-token', 'X-Tenant': 'fixture-tenant' })}
+          mode={params.get('mode') === 'dark' ? 'dark' : 'light'}
+          theme={params.get('brand') === 'fernleaf' ? fernleafTheme : undefined}
+          slots={gallerySlots}
+        />
+      </div>
+    </Host>
+  );
+}
+
+/** What a `ChatRoot` scenario draws inside the scope. */
+function Scenario(): ReactElement {
+  if (scenario === 'session') return <SessionHistory />;
+  if (scenario === 'parity' && backend) return <Parity backend={backend} />;
+  if (scenario !== 'transcript' || !backend) return <Controls />;
+  return (
+    <ChatTranscript backend={backend} sessionKey="fixture-session" conversationId="fixture-parity">
+      {({ messages }) =>
+        messages.map((message, index) => (
+          <ContentParts
+            key={message.messageId}
+            messageId={message.messageId}
+            conversationId={message.conversationId}
+            content={message.content}
+            attachments={message.attachments}
+            isCreatedByUser={message.isCreatedByUser}
+            showThinking={false}
+            isLast={index === messages.length - 1}
+            isSubmitting={false}
+          />
+        ))
+      }
+    </ChatTranscript>
+  );
+}
+
 function App() {
   const [mounted, setMounted] = useState(false);
+  const [replaceBackend, setReplaceBackend] = useState(false);
   const flag = useAtomValue(hostAtom);
   return (
     <>
@@ -157,42 +231,36 @@ function App() {
         <button onClick={() => setMounted(!mounted)}>
           {mounted ? 'Unmount chat' : 'Mount chat'}
         </button>
+        {scenario === 'parity' && (
+          <button type="button" onClick={() => setReplaceBackend((replace) => !replace)}>
+            Replace preview backend
+          </button>
+        )}
         <output id="lazy">0</output>
         <button onClick={() => store.set(hostAtom, !flag)}>Toggle host atom</button>
         <output id="store">{String(flag)}</output>
       </Host>
-      {mounted && (
-        <ChatRoot backend={backend} theme={override}>
+      {mounted && scenario === 'panel' && (
+        <ChatPanel
+          baseUrl={`${new URLSearchParams(location.search).has('crossOrigin') ? 'https://backend.example' : location.origin}/deployment`}
+          sessionKey="fixture-session"
+          headers={() => ({ Authorization: 'Bearer fixture-token', 'X-Tenant': 'fixture-tenant' })}
+          extendPayload={() => ({
+            fixtureContext: 'external',
+            fixtureHoldTool: true,
+            fixturePause: new URLSearchParams(location.search).get('pause'),
+          })}
+          slots={panelSlots}
+        />
+      )}
+      {mounted && scenario !== 'panel' && (
+        <ChatRoot
+          backend={replaceBackend && backend ? { ...backend } : backend}
+          theme={override}
+          sessionKey="fixture-session"
+        >
           <LazyImportProvider value={lazy}>
-            {scenario === 'session' ? (
-              <SessionHistory />
-            ) : scenario === 'transcript' && backend ? (
-              <ChatTranscript
-                backend={backend}
-                sessionKey="fixture-session"
-                conversationId="fixture-parity"
-              >
-                {({ messages }) =>
-                  messages.map((message, index) => (
-                    <ContentParts
-                      key={message.messageId}
-                      messageId={message.messageId}
-                      conversationId={message.conversationId}
-                      content={message.content}
-                      attachments={message.attachments}
-                      isCreatedByUser={message.isCreatedByUser}
-                      showThinking={false}
-                      isLast={index === messages.length - 1}
-                      isSubmitting={false}
-                    />
-                  ))
-                }
-              </ChatTranscript>
-            ) : scenario === 'parity' && backend ? (
-              <Parity backend={backend} />
-            ) : (
-              <Controls />
-            )}
+            <Scenario />
           </LazyImportProvider>
         </ChatRoot>
       )}
@@ -203,7 +271,7 @@ function App() {
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
     <Provider store={store}>
-      <App />
+      <Page />
     </Provider>
   </StrictMode>,
 );

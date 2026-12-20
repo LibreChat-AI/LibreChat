@@ -1,7 +1,9 @@
 import {
   CacheKeys,
+  Permissions,
   PrincipalType,
   SystemRoles,
+  isShareScopeType,
   roleDefaults,
   permissionsSchema,
   DEFAULT_ROLE_RENAME_LEASE_TTL_MS,
@@ -122,7 +124,11 @@ export function createRoleMethods(
     roleName: string,
     permissionType: string,
     flags: Record<string, boolean>,
-    options?: { id?: string; seed?: Record<string, boolean> },
+    options?: {
+      id?: string;
+      seed?: Record<string, boolean>;
+      expected?: Record<string, boolean | null>;
+    },
   ) => Promise<IRole | null>;
   markRoleMigration: (
     roleName: string,
@@ -149,7 +155,11 @@ export function createRoleMethods(
   prepareRoleMembers: (token: string) => Promise<void>;
   prepareRoleRename: (token: string) => Promise<RoleRenameJournal>;
   confirmRoleProfile: (token: string) => Promise<void>;
-  settleRoleRename: (token: string, confirmed?: boolean, ttlMs?: number) => Promise<void>;
+  settleRoleRename: (
+    token: string,
+    confirmed?: boolean,
+    ttlMs?: number,
+  ) => Promise<void | 'cache-eviction-pending'>;
   findUserIdsByRole: (roleName: string) => Promise<string[]>;
   updateUsersRoleByIds: (
     userIds: string[],
@@ -254,6 +264,14 @@ export function createRoleMethods(
               continue;
             }
             const mergedBlock: Record<string, unknown> = { ...existingBlock };
+            /** Sharing with groups split off SHARE: a role stored before it inherits SHARE. */
+            if (
+              isShareScopeType(permType) &&
+              mergedBlock[Permissions.SHARE_GROUPS] == null &&
+              mergedBlock[Permissions.SHARE] != null
+            ) {
+              mergedBlock[Permissions.SHARE_GROUPS] = mergedBlock[Permissions.SHARE];
+            }
             for (const field of Object.keys(defaultBlock)) {
               if (mergedBlock[field] == null) {
                 mergedBlock[field] = defaultBlock[field];
@@ -445,18 +463,31 @@ export function createRoleMethods(
         filter.rename = null;
         values = { ...updates, names: [reservationKey(updates.name)] };
       }
-      const role = await Role.findOneAndUpdate(filter, { $set: values }, { new: true })
+      const role = await Role.findOneAndUpdate(
+        filter,
+        { $set: values },
+        { returnDocument: 'after' },
+      )
         .select('-__v')
         .lean()
         .exec();
       if (cache) {
-        if (updates.name && updates.name !== roleName) {
-          await Promise.all([
-            cache.set(scopedCacheKey(roleName), null),
-            cache.set(scopedCacheKey(updates.name), role),
-          ]);
-        } else {
-          await cache.set(scopedCacheKey(roleName), role);
+        try {
+          if (updates.name && updates.name !== roleName) {
+            await Promise.all([
+              cache.set(scopedCacheKey(roleName), null),
+              cache.set(scopedCacheKey(updates.name), role),
+            ]);
+          } else {
+            await cache.set(scopedCacheKey(roleName), role);
+          }
+        } catch (error) {
+          if (!options?.renameToken || !role) {
+            throw error;
+          }
+          // The rename journal has already committed. Let its caller finish
+          // moving dependents and attempt invalidation again during settlement.
+          logger.warn('[Role Cache] Invalidation failed after committing a pending role rename');
         }
       }
       return role as unknown as IRole;
@@ -487,14 +518,37 @@ export function createRoleMethods(
     roleName: string,
     permissionType: string,
     flags: Record<string, boolean>,
-    options?: { id?: string; seed?: Record<string, boolean> },
+    options?: {
+      id?: string;
+      seed?: Record<string, boolean>;
+      expected?: Record<string, boolean | null>;
+    },
   ): Promise<IRole | null> {
     const set: Record<string, boolean> = {};
     for (const [flag, value] of Object.entries(flags)) {
       set[`permissions.${permissionType}.${flag}`] = value;
     }
     const Role = mongoose.models.Role;
-    const filter = roleDocumentFilter(roleName, 'setRolePermissions', options?.id);
+    const filter: QueryFilter<IRole> = {
+      ...roleDocumentFilter(roleName, 'setRolePermissions', options?.id),
+    };
+    /**
+     * Writes only while these `<type>.<flag>` paths still hold what the caller read (`null`:
+     * absent), wherever the role stores the type: under `permissions`, or at the legacy top level.
+     */
+    const guards = Object.entries(options?.expected ?? {}).map(([field, value]) => {
+      const type = field.split('.')[0];
+      const held = value === null ? { $exists: false } : value;
+      return {
+        $or: [
+          { [`permissions.${type}`]: { $exists: true }, [`permissions.${field}`]: held },
+          { [`permissions.${type}`]: { $exists: false }, [field]: held },
+        ],
+      };
+    });
+    if (guards.length) {
+      filter.$and = guards;
+    }
     const path = `permissions.${permissionType}`;
     if (options?.seed) {
       await Role.updateOne(
@@ -503,7 +557,7 @@ export function createRoleMethods(
       );
     }
     const query = Object.keys(set).length
-      ? Role.findOneAndUpdate(filter, { $set: set }, { new: true })
+      ? Role.findOneAndUpdate(filter, { $set: set }, { returnDocument: 'after' })
       : Role.findOne(filter);
     const role = await query.select('-__v').lean<IRole>().exec();
     const cache = deps.getCache?.(CacheKeys.ROLES);
@@ -625,7 +679,8 @@ export function createRoleMethods(
       }
 
       for (const [permissionType, permissions] of Object.entries(updates)) {
-        const currentTypePermissions = currentPermissions[permissionType] || {};
+        /** Start from the migrated block, so a type moved up from the legacy top level keeps its flags. */
+        const currentTypePermissions = updatedPermissions[permissionType] || {};
         updatedPermissions[permissionType] = { ...currentTypePermissions };
 
         for (const [permission, value] of Object.entries(permissions)) {
@@ -1322,11 +1377,12 @@ export function createRoleMethods(
 
   async function invalidateRecovery(from: string, to: string, tenantId?: string): Promise<void> {
     const cache = deps.getCache?.(CacheKeys.ROLES);
-    await settleWrites([
-      cache?.set(scopedCacheKey(from), null),
-      cache?.set(scopedCacheKey(to), null),
-      deps.invalidateRecoveredRole?.(tenantId),
-    ]);
+    const evict = async (name: string) => {
+      if ((await cache?.set(scopedCacheKey(name), null)) === false) {
+        throw new Error('Role cache invalidation failed');
+      }
+    };
+    await settleWrites([evict(from), evict(to), deps.invalidateRecoveredRole?.(tenantId)]);
   }
 
   async function settleRoleRename(
@@ -1334,7 +1390,7 @@ export function createRoleMethods(
     confirmed = false,
     ttlMs?: number,
     expired?: Date,
-  ): Promise<void> {
+  ): Promise<void | 'cache-eviction-pending'> {
     const Role = mongoose.models.Role as Model<IRole>;
     const owner = new mongoose.Types.ObjectId().toString();
     const filter = { ...tenantPartitionFilter('settleRoleRename'), 'rename.token': token };
@@ -1361,7 +1417,7 @@ export function createRoleMethods(
           'rename.owner': owner,
         },
       },
-      { new: true },
+      { returnDocument: 'after' },
     )
       .select('+rename')
       .lean();
@@ -1460,6 +1516,15 @@ export function createRoleMethods(
     });
     if (role.rename.pending) {
       return;
+    }
+    // Keep the rename journal and name reservation until cache eviction
+    // succeeds, so a temporary backend failure leaves a retryable settlement.
+    try {
+      await invalidateRecovery(from, to, role.tenantId);
+    } catch (error) {
+      if (expired || !confirmed) throw error;
+      logger.warn('[Role Cache] Role rename settlement is awaiting cache eviction');
+      return 'cache-eviction-pending';
     }
     await Role.updateOne(current, {
       $set: { names: [reservationKey(role.name)] },

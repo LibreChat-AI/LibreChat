@@ -706,6 +706,16 @@ describe('syntax highlighting palette', () => {
     });
   });
 
+  it('keeps dark code legible up to the lightest surface a theme is likely to give it', () => {
+    expect(
+      belowAA(darkTheme, syntaxTokens, [
+        'rgb-surface-code',
+        'rgb-surface-code-body',
+        'rgb-chart-widget-surface',
+      ]),
+    ).toEqual([]);
+  });
+
   it('leaves no hard-coded syntax hex behind in the stylesheet', () => {
     const syntaxStyles = readFileSync(join(__dirname, 'syntax.css'), 'utf8');
     const hljsRules = [...syntaxStyles.matchAll(/^\.hljs[^{]*\{([^}]*)\}/gm)].map(

@@ -1,6 +1,8 @@
+import { z } from 'zod';
 import { createHash } from 'node:crypto';
 import {
   channelGatewayWirePolicySchema,
+  channelPreviewConfigSchema,
   channelStorageConfigSchema,
 } from 'librechat-data-provider';
 import type {
@@ -86,7 +88,27 @@ export class ChannelClient extends ServiceClient {
       })
       .safeParse(value.delivery);
     if (!delivery.success) throw new Error('Invalid channel delivery policy');
-    return { ...value, gateway: policy.data, delivery: delivery.data };
+    // Unknown or unreadable preview settings mean no preview, never an unusable channel.
+    const preview = z.object(channelPreviewConfigSchema.shape).safeParse(value.delivery?.preview);
+    const telemetryFooter = value.delivery?.telemetryFooter === true;
+    return {
+      ...value,
+      gateway: policy.data,
+      delivery: {
+        ...delivery.data,
+        ...(preview.success ? { preview: preview.data } : {}),
+        ...(telemetryFooter ? { telemetryFooter: true } : {}),
+      },
+    };
+  }
+  /** Tells LibreChat once that this gateway finished starting, for the connection's admin page. */
+  async started(signal?: AbortSignal): Promise<void> {
+    await this.request(
+      `/api/channels/service/slack/${encodeURIComponent(this.config.CHANNEL_TENANT_ID)}/${encodeURIComponent(this.config.CHANNEL_ID)}/started`,
+      {},
+      signal,
+      true,
+    );
   }
   async runs<T>(suffix: string, body: object, signal?: AbortSignal, empty?: T): Promise<T> {
     return this.request<T>(this.root + '/runs' + suffix, body, signal, empty);
@@ -246,6 +268,19 @@ export class ChannelClient extends ServiceClient {
   ): Promise<{ cancellationRequested: boolean }> {
     return this.runs(
       `/${encodeURIComponent(runId)}/cancel`,
+      { actor, revision, externalChannelId },
+      signal,
+    );
+  }
+  retry(
+    runId: string,
+    actor: ChannelRunActor,
+    revision: string,
+    externalChannelId: string,
+    signal?: AbortSignal,
+  ): Promise<{ runId: string; duplicate: boolean }> {
+    return this.runs(
+      `/${encodeURIComponent(runId)}/retry`,
       { actor, revision, externalChannelId },
       signal,
     );

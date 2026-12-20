@@ -34,6 +34,7 @@ jest.mock('@librechat/data-schemas', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  keyRunContext: jest.requireActual('@librechat/api').keyRunContext,
   createFixedPauseAccess: jest.requireActual('@librechat/api').createFixedPauseAccess,
   createFixedStreamHandler: jest.requireActual('@librechat/api').createFixedStreamHandler,
   authenticateFixedDispatch: jest.requireActual('@librechat/api').authenticateFixedDispatch,
@@ -55,7 +56,7 @@ jest.mock('@librechat/api', () => ({
   generationRetryLimiter: (...args) => mockRetryLimiter(...args),
   isAgentTriggerRequest: jest.fn(() => false),
   applyDiscordAskMemoryPolicy: jest.fn(),
-  captureScheduleFireContext: jest.fn(),
+  captureTurnOrigin: jest.fn(),
   exemptAgentTriggerFromIpLimiter: (...args) => mockExemptAgentTrigger(...args),
   exemptTriggerFromUserLimiter: (...args) => mockExemptSchedule(...args),
   createMessageFilterPii: jest.fn(() => (_req, _res, next) => next()),

@@ -70,6 +70,20 @@ const run: ChannelRunView = {
 };
 
 describe('ChannelClient service boundary', () => {
+  test('reports a finished start once to the tenant connection, with no body of its own', async () => {
+    const transport = jest
+      .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
+      .mockResolvedValue(new Response(null, { status: 204 }));
+    await expect(new ChannelClient(config, transport).started()).resolves.toBeUndefined();
+    const [url, init] = transport.mock.calls[0];
+    expect(url).toBe('http://127.0.0.1:3080/api/channels/service/slack/tenant-1/channel-1/started');
+    expect(init?.method).toBe('POST');
+    expect(init?.body).toBe('{}');
+    transport.mockResolvedValue(json({ error: 'channel_not_found' }, 404));
+    await expect(new ChannelClient(config, transport).started()).rejects.toBeInstanceOf(
+      ServiceError,
+    );
+  });
   test.each([
     undefined,
     { ...bundle.gateway, version: 2 },
@@ -111,6 +125,41 @@ describe('ChannelClient service boundary', () => {
       maxDeliveryParts: 1,
     });
   });
+  test.each([
+    [
+      { mode: 'auto', intervalMs: 500 },
+      {
+        mode: 'auto',
+        intervalMs: 500,
+        appendsPerMinute: 60,
+        startsPerMinute: 10,
+        statusIntervalMs: 10_000,
+      },
+    ],
+    [
+      { mode: 'off', intervalMs: 1000, futureField: true },
+      {
+        mode: 'off',
+        intervalMs: 1000,
+        appendsPerMinute: 60,
+        startsPerMinute: 10,
+        statusIntervalMs: 10_000,
+      },
+    ],
+    [{ mode: 'update' }, undefined],
+    [{ intervalMs: 5 }, undefined],
+    ['auto', undefined],
+  ])(
+    'reads preview settings %p without letting them make the channel unusable',
+    async (preview, expected) => {
+      const transport = jest
+        .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()
+        .mockResolvedValue(json({ ...bundle, delivery: { maxDeliveryParts: 1, preview } }));
+      const { delivery } = await new ChannelClient(config, transport).channel();
+      expect(delivery.maxDeliveryParts).toBe(1);
+      expect(delivery.preview).toEqual(expected);
+    },
+  );
   test('preserves identity domain results and null absence without converting conflicts to exceptions', async () => {
     const transport = jest
       .fn<ReturnType<typeof fetch>, Parameters<typeof fetch>>()

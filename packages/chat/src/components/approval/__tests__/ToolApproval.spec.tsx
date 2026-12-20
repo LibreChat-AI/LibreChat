@@ -137,6 +137,22 @@ describe('ToolApproval', () => {
     expect(screen.getByText('Deletes a file')).toBeInTheDocument();
   });
 
+  test('in the review panel, draws the decision alone', () => {
+    renderCards(
+      <ToolApproval
+        approval={{ ...approval(), description: 'Deletes a file' }}
+        toolCallId="call-1"
+        args={{}}
+        surface="composer"
+      />,
+    );
+    /* The panel says the description beside the call's title and frames the card itself. */
+    expect(screen.queryByText('Deletes a file')).not.toBeInTheDocument();
+    expect(screen.getByTestId('tool-approval')).not.toHaveClass('border');
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Submit' })).not.toBeInTheDocument();
+  });
+
   test('hides Always allow unless the server offered it', () => {
     renderCards(<ToolApproval approval={approval()} toolCallId="call-1" args={{}} />);
     expect(screen.queryByRole('button', { name: 'Always allow' })).not.toBeInTheDocument();
@@ -186,6 +202,30 @@ describe('ToolApproval', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
 
     expect(submit).toBeEnabled();
+  });
+
+  test('names an empty balance as the reason and keeps the decision for another try', async () => {
+    const refusal = { response: { status: 429, data: { code: 'token_balance' } } };
+    const transport = {
+      submitToolApproval: jest.fn(() => Promise.reject(refusal)),
+      submitAskAnswer: jest.fn(async () => undefined),
+    };
+    render(
+      <ResumeSubmitContext.Provider value={transport}>
+        <ApprovalProvider>
+          <ToolApproval approval={approval()} toolCallId="call-1" args={{}} />
+        </ApprovalProvider>
+      </ResumeSubmitContext.Provider>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Reject' }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Submit' }));
+    });
+    expect(transport.submitToolApproval).toHaveBeenCalledTimes(1);
+    expect(
+      screen.getByText('You do not have enough balance left for this request.'),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Submit' })).toBeEnabled();
   });
 
   test('deselecting the active decision disables Submit again', () => {

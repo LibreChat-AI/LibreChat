@@ -211,6 +211,7 @@ export default function Landing({ centerFormOnLanding }: { centerFormOnLanding: 
             <div className="flex flex-col items-center gap-0 p-2">
               <SplitText
                 key={`split-text-${name}`}
+                as="h2"
                 text={name}
                 className={`${getTextSizeClass(name)} text-text-primary font-medium`}
                 delay={50}
@@ -227,6 +228,7 @@ export default function Landing({ centerFormOnLanding }: { centerFormOnLanding: 
           ) : (
             <SplitText
               key={`split-text-${greetingText}${user?.name ? '-user' : ''}`}
+              as="h2"
               text={greetingText}
               className={`${getTextSizeClass(greetingText)} text-text-primary font-medium`}
               delay={50}

@@ -33,6 +33,9 @@ const NO_CONTEXT = new Set([
   'devstral',
   'voxtral',
   'holo2',
+  /** Restricted models: OpenAI publishes rates but no limits. */
+  'gpt-rosalind-research',
+  'gpt-rosalind-discovery',
 ]);
 
 const { getValueKey } = createTxMethods({} as typeof import('mongoose'), {

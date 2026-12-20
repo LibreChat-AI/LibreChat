@@ -407,6 +407,7 @@ export const codeTypeMapping: { [key: string]: string } = {
   py: 'text/x-python', // .py - Python source
   rb: 'text/x-ruby', // .rb - Ruby source
   tex: 'text/x-tex', // .tex - LaTeX source
+  typ: 'text/plain', // .typ - Typst source
   java: 'text/x-java', // .java - Java source
   js: 'text/javascript', // .js - JavaScript source
   sh: 'application/x-sh', // .sh - Shell script
@@ -423,9 +424,11 @@ export const codeTypeMapping: { [key: string]: string } = {
   jsonl: 'text/plain', // .jsonl - JSON Lines
   ndjson: 'text/plain', // .ndjson - Newline-delimited JSON
   xml: 'application/xml', // .xml - XML file
+  wprp: 'application/xml', // .wprp - Windows Performance Recorder profile (XML)
   html: 'text/html', // .html - HTML file
   htm: 'text/html', // .htm - HTML file
   css: 'text/css', // .css - CSS file
+  vtt: 'text/vtt', // .vtt - WebVTT captions
   yml: 'application/yaml', // .yml - YAML
   yaml: 'application/yaml', // .yaml - YAML
   sql: 'application/sql', // .sql - SQL (IANA registered)
@@ -528,6 +531,7 @@ export const codeTypeMapping: { [key: string]: string } = {
   ods: 'application/vnd.oasis.opendocument.spreadsheet', // .ods - OpenDocument Spreadsheet
   odp: 'application/vnd.oasis.opendocument.presentation', // .odp - OpenDocument Presentation
   odg: 'application/vnd.oasis.opendocument.graphics', // .odg - OpenDocument Graphics
+  pdf: 'application/pdf', // .pdf - Portable Document Format
   doc: 'application/msword', // .doc - Word (legacy)
   docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', // .docx - Word
   xls: 'application/vnd.ms-excel', // .xls - Excel (legacy)
@@ -569,6 +573,9 @@ export const mimeTypeAliases: Readonly<Record<string, string>> = {
   /** freedesktop shared-mime-info and IANA MIME types for .rst */
   'text/x-rst': 'text/plain',
   'text/prs.fallenstein.rst': 'text/plain',
+  /** IANA and freedesktop shared-mime-info MIME type for .typ, and its deprecated alias */
+  'text/vnd.typst': 'text/plain',
+  'text/x-typst': 'text/plain',
   /** freedesktop shared-mime-info MIME type for .reg */
   'text/x-ms-regedit': 'text/plain',
   /** JSON Lines / NDJSON types reported by some OS registries and HTTP clients */
@@ -587,7 +594,7 @@ export const mimeTypeAliases: Readonly<Record<string, string>> = {
   'application/x-msg': 'application/vnd.ms-outlook',
 };
 
-const extensionlessCodeNames = new Set(['dockerfile', 'makefile']);
+export const extensionlessCodeNames = new Set(['dockerfile', 'makefile']);
 
 function lookupOwn(map: Readonly<Record<string, string>>, key: string): string | undefined {
   return Object.prototype.hasOwnProperty.call(map, key) ? map[key] : undefined;
@@ -710,6 +717,7 @@ export const fileConfig = {
   },
   text: {
     supportedMimeTypes: defaultTextMimeTypes,
+    allowWindows1252Fallback: true,
   },
   stt: {
     supportedMimeTypes: defaultSTTMimeTypes,
@@ -786,6 +794,22 @@ export type PdfPageCountConfig = z.input<typeof pdfPageCountSchema>;
 export type PdfPageCountLimits = z.output<typeof pdfPageCountSchema>;
 
 export const fileConfigSchema = z.object({
+  /** Deployment-owned HTTPS origins from which the Responses API may read document bodies. */
+  remoteDocumentOrigins: z
+    .array(
+      z
+        .string()
+        .url()
+        .refine((value) => {
+          try {
+            const url = new URL(value);
+            return url.protocol === 'https:' && url.origin === value;
+          } catch {
+            return false;
+          }
+        }, 'Provide a canonical HTTPS origin without a path, credentials or query.'),
+    )
+    .optional(),
   /** Enable only after every replica and rollback target reads retained file destinations. */
   retainedFileCleanup: z.boolean().optional(),
   /** Maximum automatic retries per discarded upload, persisted across tab reloads. */
@@ -829,6 +853,7 @@ export const fileConfigSchema = z.object({
   text: z
     .object({
       supportedMimeTypes: supportedMimeTypesSchema.optional(),
+      allowWindows1252Fallback: z.boolean().optional(),
     })
     .optional(),
   stt: z
@@ -987,7 +1012,7 @@ const mimeAcceptCategories: ReadonlyArray<{
 ];
 
 /** Document/text MIME types paired with the extension(s) browsers filter on in the file picker. */
-const documentMimeExtensions: ReadonlyArray<readonly [string, readonly string[]]> = [
+export const documentMimeExtensions: ReadonlyArray<readonly [string, readonly string[]]> = [
   ['application/pdf', ['.pdf']],
   ['application/msword', ['.doc']],
   ['application/vnd.openxmlformats-officedocument.wordprocessingml.document', ['.docx']],
@@ -1039,7 +1064,7 @@ export function getDocumentFileExtension(mimeType?: string): string | undefined 
 const documentMimeSet = new Set(documentMimeExtensions.map(([mimeType]) => mimeType));
 
 /** Every MIME type LibreChat may accept, used to detect patterns that reach beyond the representable set. */
-const knownMimeUniverse: readonly string[] = Array.from(
+export const knownMimeUniverse: readonly string[] = Array.from(
   new Set<string>([
     ...fullMimeTypesList,
     ...documentMimeExtensions.map(([mimeType]) => mimeType),

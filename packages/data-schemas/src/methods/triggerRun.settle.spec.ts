@@ -169,6 +169,7 @@ const hidden = {
   },
 };
 const after = {
+  returnDocument: 'after',
   projection: {
     fixedJob: 0,
     fixedScheduleAdmission: 0,
@@ -179,10 +180,9 @@ const after = {
     fixedPausedDrainExecution: 0,
     checkpointNamespace: 0,
   },
-  returnDocument: 'after',
   returnOriginal: false,
 };
-const prior = { ...hidden, returnDocument: 'before', returnOriginal: true };
+const prior = { returnDocument: 'before', ...hidden, returnOriginal: true };
 const key = { scheduleId: 'sched_a', scheduledFor: at };
 const active = { ...key, status: { $in: ['started', 'requires_action'] } };
 const live = { ...active, fixedJob: null };

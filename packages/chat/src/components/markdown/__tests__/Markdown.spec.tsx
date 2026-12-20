@@ -153,6 +153,73 @@ describe('Markdown', () => {
     expect(container).toHaveTextContent('Ask [[ada]] about it.');
   });
 
+  describe('a reply that cites its sources', () => {
+    const cited =
+      'North **grew**\ue202turn0search0 fast \\ue200\\ue202turn0search1\\ue202turn1news2\\ue201.\n\n' +
+      '\ue203West followed.\ue204\ue202turn0file0\n\n`\\ue202turn0search0` and turn0search0 stay.';
+    const streamed = (overrides: Partial<MessagePartsHost> = {}, reply = cited) => {
+      const host = createMessagePartsHost({
+        useMessage: () => ({ messageId: 'm', isSubmitting: true }),
+        ...overrides,
+      });
+      const view = (content: string) => (
+        <MessagePartsHostProvider host={host}>
+          <Markdown content={content} isLatestMessage={true} />
+        </MessagePartsHostProvider>
+      );
+      const { container, rerender } = render(view(reply.slice(0, 1)));
+      return [...reply].map((_, index) => {
+        rerender(view(reply.slice(0, index + 1)));
+        return container.textContent ?? '';
+      });
+    };
+
+    it('reads without markers where nothing draws them, and keeps them in code', () => {
+      const { container } = draw(cited);
+      expect([...container.querySelectorAll('p')].map((p) => p.textContent)).toEqual([
+        'North grew fast.',
+        'West followed.',
+        '\\ue202turn0search0 and turn0search0 stay.',
+      ]);
+    });
+
+    it('never shows a part of a marker while it streams', () => {
+      const prose = streamed().map((text) => text.split('followed.')[0]);
+      expect(prose.filter((text) => /[\\\ue200-\ue206]|turn|ue2/.test(text))).toEqual([]);
+      expect(prose[prose.length - 1]).toContain('North grew fast.');
+    });
+
+    it('streams code as written, whatever its lines end in', () => {
+      const code = 'echo a \\\n  \\ue202turn0search0 \\ue202tur';
+      const fence = '```\n';
+      const steps = streamed({}, fence + code);
+      [...code].forEach((_, index) => {
+        expect(steps[fence.length + index]).toContain(code.slice(0, index + 1).trimEnd());
+      });
+    });
+
+    it('reaches a host that draws citations as it was written, saved and at every step', () => {
+      const seen: string[] = [];
+      const citing: MarkdownExtensions = {
+        remarkPlugins: [
+          () => (tree: TextNode) => {
+            const read = (node: TextNode): string =>
+              (node.type === 'text' ? (node.value ?? '') : '') +
+              (node.children ?? []).map(read).join('');
+            seen.push(read(tree));
+          },
+        ],
+        elements: { citation: () => null },
+      };
+      const overrides = { markdownExtensions: () => citing };
+      const { container } = draw('Grew.\ue202turn0search0', overrides);
+      expect(seen).toEqual(['Grew.\ue202turn0search0']);
+      expect(container).toHaveTextContent('Grew.\ue202turn0search0');
+      const steps = streamed(overrides);
+      expect(steps[cited.indexOf('turn0') + 2]).toBe('North grew\ue202tur');
+    });
+  });
+
   it('keeps every block of a message that streams', () => {
     const host = createMessagePartsHost({
       useMessage: () => ({ messageId: 'm', isSubmitting: true }),

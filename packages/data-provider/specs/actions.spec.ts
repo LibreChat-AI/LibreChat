@@ -918,6 +918,186 @@ describe('Authentication Handling', () => {
   });
 });
 
+describe('Action header boundaries', () => {
+  const spec = (name: string, location = 'header') =>
+    JSON.stringify({
+      openapi: '3.0.0',
+      info: { title: 'Headers', version: '1' },
+      servers: [{ url: 'https://example.com' }],
+      paths: {
+        '/test': {
+          get: {
+            operationId: 'read',
+            parameters: [{ name, in: location, schema: { type: 'string' } }],
+            responses: { 200: { description: 'OK' } },
+          },
+        },
+      },
+    });
+
+  it.each([
+    'Host',
+    'AUTHORIZATION',
+    'Cookie',
+    'Content-Length',
+    'Transfer-Encoding',
+    'Connection',
+    'Keep-Alive',
+    'TE',
+    'Trailer',
+    'Upgrade',
+    'Proxy-Connection',
+    'X-API-Key',
+  ])('rejects a protected header parameter on save: %s', (name) => {
+    const result = validateAndParseOpenAPISpec(spec(name), 'x-api-key', true);
+    expect(result.status).toBe(false);
+  });
+
+  it('loads an existing spec with a protected parameter and registers other operations', () => {
+    const stored = JSON.parse(spec('Authorization')) as OpenAPIV3.Document;
+    stored.paths['/other'] = {
+      get: { operationId: 'other', responses: { 200: { description: 'OK' } } },
+    };
+    const result = validateAndParseOpenAPISpec(JSON.stringify(stored));
+    expect(result.status).toBe(true);
+    const { requestBuilders } = openapiToFunction(stored);
+    expect(Object.keys(requestBuilders)).toEqual(['read', 'other']);
+  });
+
+  it('accepts ordinary header parameters', () => {
+    expect(validateAndParseOpenAPISpec(spec('X-Trace')).status).toBe(true);
+  });
+
+  it.each([
+    ['direct', '', '', false],
+    ['HTTPS proxy', 'https://proxy.example.test:8443', '', true],
+    ['NO_PROXY excluded', 'https://proxy.example.test:8443', 'example.com', false],
+  ])('pins TLS only on %s action connections', async (_case, proxy, excluded, tunneled) => {
+    const previous = {
+      HTTPS_PROXY: process.env.HTTPS_PROXY,
+      https_proxy: process.env.https_proxy,
+      ALL_PROXY: process.env.ALL_PROXY,
+      all_proxy: process.env.all_proxy,
+      NO_PROXY: process.env.NO_PROXY,
+      no_proxy: process.env.no_proxy,
+    };
+    Object.assign(process.env, {
+      HTTPS_PROXY: proxy,
+      https_proxy: '',
+      ALL_PROXY: '',
+      all_proxy: '',
+      NO_PROXY: excluded,
+      no_proxy: '',
+    });
+    try {
+      const actual = jest.requireActual<typeof axios>('axios');
+      let options: import('node:http').RequestOptions | undefined;
+      await expect(
+        actual.get('https://example.com/test', {
+          maxRedirects: 0,
+          transport: {
+            request: (request: import('node:http').RequestOptions) => {
+              options = request;
+              throw new Error('captured before connect');
+            },
+          },
+        }),
+      ).rejects.toThrow('captured before connect');
+      expect(options?.hostname).toBe('example.com');
+      expect(options?.agent?.constructor.name === 'HttpsProxyAgent').toBe(tunneled);
+      if (tunneled && options?.agent && 'proxy' in options.agent) {
+        expect(options.agent.proxy).toMatchObject({ hostname: 'proxy.example.test' });
+      }
+
+      const action = new ActionRequest('https://example.com', '/test', 'GET', 'read', false, '');
+      await action.createExecutor().execute();
+      const transport = mockedAxios.create.mock.lastCall?.[0]?.transport as {
+        request: (
+          options: object,
+          callback: () => void,
+        ) => {
+          on: (name: string, listener: () => void) => void;
+        };
+      };
+      let servername: string | undefined;
+      const socket = transport.request(
+        {
+          ...options,
+          agent: {
+            addRequest: (req: { destroy: () => void }, settings: { servername?: string }) => {
+              servername = settings.servername;
+              req.destroy();
+            },
+          },
+        },
+        () => undefined,
+      );
+      socket.on('error', () => undefined);
+      expect(servername).toBe('example.com');
+    } finally {
+      for (const [key, value] of Object.entries(previous)) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+    }
+  });
+
+  it('ignores protected parameters in stored specifications and preserves auth headers', async () => {
+    const request = new ActionRequest(
+      'https://example.com',
+      '/test',
+      'GET',
+      'read',
+      false,
+      '',
+      { host: 'header', auth: 'header', key: 'header', trace: 'header' },
+      new Map([
+        ['host', 'Host'],
+        ['auth', 'authorization'],
+        ['key', 'x-api-key'],
+        ['trace', 'X-Trace'],
+      ]),
+    );
+    const executor = request.createExecutor();
+    await executor
+      .setParams({ host: 'wrong', auth: 'wrong', key: 'wrong', trace: 'safe' })
+      .setAuth({
+        auth: {
+          type: AuthTypeEnum.ServiceHttp,
+          authorization_type: AuthorizationTypeEnum.Custom,
+          custom_auth_header: 'X-API-Key',
+        },
+        api_key: 'correct',
+      });
+    await executor.execute();
+    expect(mockedAxios.get).toHaveBeenLastCalledWith('https://example.com/test', {
+      headers: { 'X-API-Key': 'correct', 'X-Trace': 'safe' },
+      params: {},
+    });
+    expect(mockedAxios.create.mock.lastCall?.[0]).toHaveProperty('transport.request');
+    const transport = mockedAxios.create.mock.lastCall?.[0]?.transport as {
+      request: (options: object, callback: () => void) => unknown;
+    };
+    const socket = transport.request(
+      {
+        protocol: 'https:',
+        hostname: 'example.com',
+        headers: { host: 'other' },
+        lookup: (_host: string, _options: object, callback: (error: Error) => void) =>
+          callback(new Error('stopped before connect')),
+      },
+      () => undefined,
+    ) as {
+      on: (name: string, listener: () => void) => void;
+      destroy: () => void;
+      getHeader: (name: string) => string | undefined;
+    };
+    socket.on('error', () => undefined);
+    expect(socket.getHeader('host')).toBe('other');
+    socket.destroy();
+  });
+});
+
 describe('resolveRef', () => {
   it('correctly resolves $ref references in the OpenAPI spec', () => {
     const openapiSpec = whimsicalOpenapiSpec;

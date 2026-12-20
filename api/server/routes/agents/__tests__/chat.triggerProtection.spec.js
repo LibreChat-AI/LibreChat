@@ -10,6 +10,8 @@ const {
   createAgentTriggerExecutionHost,
   generateAgentTriggerToken,
   generateShortLivedToken,
+  isTriggered,
+  isScheduleFireRequest,
 } = require('@librechat/api');
 
 const owner = { _id: 'trigger-owner', tenantId: 'tenant-1', role: 'USER', termsAccepted: true };
@@ -56,6 +58,9 @@ jest.mock('~/server/services/OpenIDSessionRefresh', () => ({
 }));
 jest.mock('~/server/controllers/agents/request', () => jest.fn());
 jest.mock('~/server/controllers/agents/resume', () => jest.fn());
+jest.mock('~/server/services/Agents/balance', () => ({
+  admitResume: () => (_req, _res, next) => next(),
+}));
 jest.mock('~/server/controllers/agents/steer', () =>
   Object.assign(mockPass, {
     SteerDeliveryController: mockPass,
@@ -206,8 +211,8 @@ describe.each(['fire', 'continue'])('non-schedule %s output protection', (mode) 
     expect(controller).toHaveBeenCalledTimes(1);
     expect(controllerScope.mock.results[0].value).toBeDefined();
     const [req] = controller.mock.calls[0];
-    expect(req._isAgentTrigger).toBe(true);
-    expect(req._isScheduledFire).toBe(false);
+    expect(isTriggered(req)).toBe(true);
+    expect(isScheduleFireRequest(req)).toBe(false);
     expect(req.user).toMatchObject({ id: owner._id, tenantId: owner.tenantId });
     expect(req.body).toMatchObject(
       mode === 'fire'

@@ -1,4 +1,5 @@
 import '@testing-library/jest-dom';
+import { useEffect } from 'react';
 import fs from 'fs';
 import path from 'path';
 import userEvent from '@testing-library/user-event';
@@ -172,5 +173,36 @@ describe('AnimatedTabs', () => {
     expect(css).toContain('transform-origin: 0 0');
     expect(css).toContain('transition-property: transform');
     expect(css).toMatch(/@media \(prefers-reduced-motion: reduce\)[\s\S]*\[data-tab-indicator\]/);
+  });
+
+  it('keeps one shared panel mounted while controlled tabs report the choice', async () => {
+    const onSelectedIdChange = jest.fn();
+    const mounts = jest.fn();
+    function List() {
+      useEffect(() => mounts(), []);
+      return <div>Shared list</div>;
+    }
+    const tabs = [
+      { id: 'all', label: 'All' },
+      { id: 'pinned', label: 'Pinned' },
+    ];
+    const { rerender } = render(
+      <AnimatedTabs tabs={tabs} selectedId="all" onSelectedIdChange={onSelectedIdChange}>
+        <List />
+      </AnimatedTabs>,
+    );
+
+    await userEvent.click(screen.getByRole('tab', { name: 'Pinned' }));
+    expect(onSelectedIdChange).toHaveBeenCalledWith('pinned');
+    rerender(
+      <AnimatedTabs tabs={tabs} selectedId="pinned" onSelectedIdChange={onSelectedIdChange}>
+        <List />
+      </AnimatedTabs>,
+    );
+
+    expect(screen.getByRole('tab', { name: 'Pinned' })).toHaveAttribute('aria-selected', 'true');
+    expect(screen.getByRole('tabpanel')).toHaveTextContent('Shared list');
+    expect(screen.getAllByRole('tabpanel')).toHaveLength(1);
+    expect(mounts).toHaveBeenCalledTimes(1);
   });
 });

@@ -8,7 +8,6 @@ import {
   getAuthUserDocCacheMode,
   getCachedAuthUserDoc,
   getCurrentCachedAuthUserDoc,
-  isAuthUserAdmissible,
   AUTH_USER_FRESHNESS_PROJECTION,
   invalidateCachedAuthUserDoc,
   setCachedAuthUserDoc,
@@ -568,19 +567,5 @@ describe('auth user document cache helpers', () => {
       getCurrentCachedAuthUserDoc(makeStore(), 'missing', { findUser: readStored }),
     ).resolves.toBeUndefined();
     expect(readStored).not.toHaveBeenCalled();
-  });
-
-  it('reads the deletion fence only for users the cache did not vouch for', async () => {
-    const isPrincipalActive = jest.fn(async () => false);
-
-    await expect(
-      isAuthUserAdmissible('user-1', { fenceChecked: true, isPrincipalActive }),
-    ).resolves.toBe(true);
-    expect(isPrincipalActive).not.toHaveBeenCalled();
-
-    await expect(
-      isAuthUserAdmissible('user-1', { fenceChecked: false, isPrincipalActive }),
-    ).resolves.toBe(false);
-    expect(isPrincipalActive).toHaveBeenCalledWith('user-1');
   });
 });

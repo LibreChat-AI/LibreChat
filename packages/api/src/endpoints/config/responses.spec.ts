@@ -28,6 +28,8 @@ const models = [
   'gpt-6.1-terra',
   'gpt-6-luna',
   'gpt-6-astra',
+  'gpt-6.2-astra',
+  'gpt-6.3-astra',
 ];
 function grouped(overrides: Partial<TAzureGroup> = {}) {
   const azure = validateAzureGroups([

@@ -4,6 +4,8 @@ import { defineConfig } from 'tsdown';
 
 const packed = process.env.PACK_CHAT === 'true';
 const locales = path.resolve(import.meta.dirname, 'src/components/pane/locales.ts');
+/* Left to the host's bundler, which puts each in a file of its own beside the code it belongs to. */
+const stylesheet = /\.css$/;
 const bundled = /^(?:@librechat\/client|librechat-data-provider)(?:\/|$)/;
 
 export default defineConfig({
@@ -13,6 +15,7 @@ export default defineConfig({
     markdown: 'src/markdown.ts',
     react: 'src/react.ts',
     components: 'src/components.ts',
+    clickhouse: 'src/clickhouse.ts',
   },
   format: ['esm', 'cjs'],
   platform: 'browser',
@@ -49,17 +52,22 @@ export default defineConfig({
   // Same as @librechat/client: the package stays CommonJS for its jest and babel configs while
   // shipping .mjs/.cjs pairs.
   fixedExtension: true,
-  // The components' hand-written rules ship as they are written: `@librechat/chat/style.css`.
-  copy: [{ from: 'src/style.css', to: 'dist' }],
+  // The hand-written rules ship as they are written: `@librechat/chat/style.css`, and the rules
+  // the ClickHouse card imports itself.
+  copy: [
+    { from: 'src/style.css', to: 'dist' },
+    { from: 'src/clickhouse.css', to: 'dist' },
+  ],
   // Workspace builds share the app’s package instances. The npm tarball inlines the companions.
   deps: packed
     ? {
         alwaysBundle: bundled,
+        neverBundle: stylesheet,
         dts: { alwaysBundle: bundled, neverBundle: ['winston', /^zod(?:\/|$)/] },
         onlyBundle: false,
       }
     : {
-        neverBundle: (id) => !id.startsWith('.') && !path.isAbsolute(id),
+        neverBundle: (id) => stylesheet.test(id) || (!id.startsWith('.') && !path.isAbsolute(id)),
         onlyBundle: false,
       },
 });

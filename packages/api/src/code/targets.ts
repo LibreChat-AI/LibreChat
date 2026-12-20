@@ -374,11 +374,11 @@ export function guardRoutableSubagent<TContext, TConfig>({
   subagentHostArgs,
   resolve,
 }: {
-  description?: string;
+  description?: string | null;
   codeWorkspaceUnavailable?: CodeWorkspaceSelectionErrorReason;
   subagentHostArgs?: SubagentCodeHostArgSpecs;
   resolve: (context: TContext) => Promise<TConfig>;
-}): { description?: string; resolve: (context: TContext) => Promise<TConfig> } {
+}): { description?: string | null; resolve: (context: TContext) => Promise<TConfig> } {
   if (!codeWorkspaceUnavailable || subagentHostArgs == null) {
     return guardUnavailableSubagent({ description, codeWorkspaceUnavailable, resolve });
   }

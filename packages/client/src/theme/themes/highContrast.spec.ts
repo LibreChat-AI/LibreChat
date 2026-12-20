@@ -209,10 +209,7 @@ describe.each([
     expect(below(theme, WCAG_AAA_NORMAL, textTokens, activeFills)).toEqual([]);
   });
 
-  /** The standard palettes are deliberately not held to this: their dark
-   *  `syntax-attr` and `syntax-title` measure 3.71:1 and 3.99:1 on the code
-   *  surface, a pre-existing gap that restyling every dark-mode code block
-   *  inside a contrast PR would not be the right way to close. */
+  /** The standard dark palette is held to AA, in `semanticTokens.spec.ts`. */
   it('keeps every syntax colour at WCAG AAA on the code surface', () => {
     expect(below(theme, WCAG_AAA_NORMAL, syntaxTokens, codeSurfaces)).toEqual([]);
   });

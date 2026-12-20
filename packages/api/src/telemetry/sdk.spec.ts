@@ -100,15 +100,15 @@ function getSdkConfiguration(): Partial<NodeSDKConfiguration> {
 
 describe('telemetry SDK lifecycle', () => {
   let emitWarningSpy: jest.SpyInstance;
-  let getTelemetryRequestSpan: (typeof import('./sdk'))['getTelemetryRequestSpan'];
+  let getTelemetryRequestSpan: (typeof import('./requests'))['getTelemetryRequestSpan'];
   let initializeTelemetry: (typeof import('./sdk'))['initializeTelemetry'];
   let resetTelemetryForTests: (typeof import('./sdk'))['resetTelemetryForTests'];
   let shutdownTelemetry: (typeof import('./sdk'))['shutdownTelemetry'];
 
   beforeEach(async () => {
     jest.clearAllMocks();
-    ({ getTelemetryRequestSpan, initializeTelemetry, resetTelemetryForTests, shutdownTelemetry } =
-      await import('./sdk'));
+    ({ initializeTelemetry, resetTelemetryForTests, shutdownTelemetry } = await import('./sdk'));
+    ({ getTelemetryRequestSpan } = await import('./requests'));
     await resetTelemetryForTests();
     Reflect.deleteProperty(globalThis, 'Bun');
     emitWarningSpy = jest.spyOn(process, 'emitWarning').mockImplementation(() => true);
@@ -279,6 +279,13 @@ describe('telemetry SDK lifecycle', () => {
     ['HEAD', '/API/AGENTS/CHAT/FIXED/STREAM/id', true],
     ['GET', '/api/agents/chat/status/id', true],
     ['GET', '/api/agents/chat/active', false],
+    ['GET', '/api/messages?search=test', true],
+    ['GET', '/api/messages//?search=test', true],
+    ['HEAD', '/api/convos//?%73earch=test', true],
+    ['HEAD', 'http://example.test/API/CONVOS/?%73earch=test', true],
+    ['GET', '/api/messages?search%5B0%5D=test', true],
+    ['GET', '/api/messages?conversationId=ordinary', false],
+    ['GET', '/api/messages/id?search=test', false],
     ['POST', '/api/agents/chat', true],
     ['POST', '/api/agents/chat/resume', true],
     ['POST', '/api/agents/responses/id/review', true],

@@ -27,6 +27,7 @@ import type { TMCPAppOperationLimits } from 'librechat-data-provider';
 import type { MCPClientCapabilityProfile } from './capabilities';
 import type { MCPRequestScopeRunner } from './signal';
 import type { MCPOAuthTokens } from './oauth/types';
+import type { CycleState } from './cycles';
 import type * as t from './types';
 import {
   extractSSEErrorMessage,
@@ -35,6 +36,7 @@ import {
   MCPTransportAuthenticationError,
   isStandaloneSseConflict,
   isAuthorizationRequired,
+  isMCPServerRefusal,
   isMCPInitializationError,
   MCPOAuthDeferredError,
 } from './errors';
@@ -58,6 +60,7 @@ import { reserveMCPToolsChangedRevision } from './toolsChanged';
 import { isOAuthServer, isToolAllowed } from './utils';
 import { runOutsideTracing } from '~/utils/tracing';
 import { MCPRequestQuiescedError } from './request';
+import { countCycle, releaseCycle } from './cycles';
 import { isOwnedAbortError } from '~/utils/errors';
 import { mediaTypeEssence } from '~/utils/headers';
 import { getTunnelOptions } from '~/utils/proxy';
@@ -163,6 +166,8 @@ const DEFAULT_INIT_TIMEOUT = 30000;
 const SESSION_TERMINATION_TIMEOUT = 5000;
 const TOOL_LIST_REFRESH_RETRY_BASE_MS = 250;
 const TOOL_LIST_REFRESH_RETRY_MAX_MS = 30_000;
+/** Consecutive failed refreshes tolerated before pausing until the next trigger. */
+const TOOL_LIST_REFRESH_MAX_RETRIES = 10;
 /** Max 307/308 redirects to follow per request (prevents redirect loops) */
 const MAX_REDIRECTS = 5;
 /**
@@ -1038,10 +1043,7 @@ function stripCrossOriginHeaders(
   return stripped;
 }
 
-interface CircuitBreakerState {
-  cycleCount: number;
-  cycleWindowStart: number;
-  cooldownUntil: number;
+interface CircuitBreakerState extends CycleState {
   failedRounds: number;
   failedWindowStart: number;
   failedBackoffUntil: number;
@@ -1087,6 +1089,8 @@ interface MCPConnectionParams {
   directBearerRecoveryEnabled?: boolean;
   capabilityProfile?: MCPClientCapabilityProfile;
   operationLimits?: TMCPAppOperationLimits;
+  /** Where this connection's cycles count. Unset: with the server, as for app-level connections. */
+  cycles?: t.CycleCounter;
 }
 
 /** Result of an MCP `tools/list` request: one page of tools plus an optional pagination cursor. */
@@ -1097,6 +1101,9 @@ export interface MCPToolsSnapshot {
   complete: boolean;
   /** Authentication rejection observed by this exact catalog read. */
   authenticationError?: unknown;
+  /** What ended this read on a connection that never gave a full list. Unset when the caller
+   * cancelled it, or when a server that declares no tools did not refuse access. */
+  failure?: unknown;
   /** Ordering ticket reserved before this snapshot's `tools/list`; app scope only. */
   publicationRevision?: string;
   /** Set when reserving that ticket failed, which is retryable — unlike a scope that simply
@@ -1115,6 +1122,8 @@ export class MCPConnection extends EventEmitter {
   private options: t.MCPOptions;
   private transport: Transport | null = null; // Make this nullable
   private connectionState: t.ConnectionState = 'disconnected';
+  /** Set by the first full tool list: its reader keeps that catalog when a later read fails. */
+  private hasListedTools = false;
   private connectPromise: Promise<void> | null = null;
   private readonly MAX_RECONNECT_ATTEMPTS = 3;
   public readonly serverName: string;
@@ -1132,6 +1141,7 @@ export class MCPConnection extends EventEmitter {
   private lastConnectionCheckError?: unknown;
   private lastConnectionCheckCredentialSetId?: string | null;
   private transportCredentialSetId: string | null = null;
+  private transportApprovalEpoch: string | null = null;
   private oauthTokens?: MCPOAuthTokens | null;
   private requestHeaders?: Record<string, string> | null;
   private readonly resolveRequestHeaders?: t.MCPRequestHeaderResolver;
@@ -1146,6 +1156,7 @@ export class MCPConnection extends EventEmitter {
   private readonly ephemeralConnection: boolean;
   private readonly directBearerRecoveryEnabled: boolean;
   private readonly proxyConfig?: MCPProxyConfig;
+  private readonly cycles?: t.CycleCounter;
   private toolListChangeGeneration = 0;
   private handledToolListChangeGeneration = 0;
   private toolListRefreshFailures = 0;
@@ -1153,6 +1164,7 @@ export class MCPConnection extends EventEmitter {
   private toolListRefreshRetryTimer: ReturnType<typeof setTimeout> | null = null;
   private toolListRefreshEpoch = 0;
   private toolListRefreshSuspended = false;
+  private toolListRefreshRetryExhausted = false;
   private suspendedToolListSnapshot?: MCPToolsSnapshot;
   private publishedToolListSnapshot: {
     epoch: number;
@@ -1207,21 +1219,16 @@ export class MCPConnection extends EventEmitter {
   private isCircuitOpen(): boolean {
     const cb = this.getCircuitBreaker();
     const now = Date.now();
-    return now < cb.cooldownUntil || now < cb.failedBackoffUntil;
+    return (
+      now < cb.cooldownUntil || now < cb.failedBackoffUntil || this.cycles?.isBlocked() === true
+    );
   }
 
   private recordCycle(): void {
-    const cb = this.getCircuitBreaker();
-    const now = Date.now();
-    if (now - cb.cycleWindowStart > mcpConfig.CB_CYCLE_WINDOW_MS) {
-      cb.cycleCount = 0;
-      cb.cycleWindowStart = now;
-    }
-    cb.cycleCount++;
-    if (cb.cycleCount >= mcpConfig.CB_MAX_CYCLES) {
-      cb.cooldownUntil = now + mcpConfig.CB_CYCLE_COOLDOWN_MS;
-      cb.cycleCount = 0;
-      cb.cycleWindowStart = now;
+    const limited = this.cycles
+      ? this.cycles.record()
+      : countCycle(this.getCircuitBreaker(), Date.now());
+    if (limited) {
       logger.warn(
         `${this.getLogPrefix()} Circuit breaker: too many cycles, cooling down for ${mcpConfig.CB_CYCLE_COOLDOWN_MS}ms`,
       );
@@ -1257,10 +1264,7 @@ export class MCPConnection extends EventEmitter {
   }
 
   public static decrementCycleCount(serverName: string): void {
-    const cb = MCPConnection.circuitBreakers.get(serverName);
-    if (cb && cb.cycleCount > 0) {
-      cb.cycleCount--;
-    }
+    releaseCycle(MCPConnection.circuitBreakers.get(serverName));
   }
 
   setRequestHeaders(headers: Record<string, string> | null): void {
@@ -1316,6 +1320,7 @@ export class MCPConnection extends EventEmitter {
     this.capabilityProfile = params.capabilityProfile ?? STANDARD_MCP_CAPABILITY_PROFILE;
     this.operationLimits = params.operationLimits;
     this.userId = params.userId;
+    this.cycles = params.cycles;
     this.useSSRFProtection = params.useSSRFProtection === true;
     this.allowedAddresses = params.allowedAddresses ?? null;
     this.ephemeralConnection = params.ephemeralConnection === true;
@@ -2015,6 +2020,8 @@ export class MCPConnection extends EventEmitter {
         const isReconnect = this.hasConnected;
         this.hasConnected = true;
         this.toolListRefreshSuspended = false;
+        this.toolListRefreshRetryExhausted = false;
+        this.toolListRefreshFailures = 0;
         this.isReconnecting = false;
         this.isInitializing = false;
         this.shouldStopReconnecting = false;
@@ -2024,7 +2031,6 @@ export class MCPConnection extends EventEmitter {
             this.toolListChangeGeneration++;
           } else {
             this.handledToolListChangeGeneration = this.toolListChangeGeneration;
-            this.toolListRefreshFailures = 0;
             this.dispatchToolsChanged([]);
           }
         }
@@ -2160,6 +2166,10 @@ export class MCPConnection extends EventEmitter {
   /** Queues a live tool-list refresh through the same coalescing path used by notifications. */
   public async refreshToolList(signal?: AbortSignal): Promise<MCPToolsSnapshot | undefined> {
     signal?.throwIfAborted();
+    if (this.toolListRefreshRetryExhausted) {
+      this.toolListRefreshRetryExhausted = false;
+      this.toolListRefreshFailures = 0;
+    }
     this.toolListChangeGeneration++;
     this.clearToolListRefreshRetry();
     this.startToolListRefresh(signal);
@@ -2204,6 +2214,7 @@ export class MCPConnection extends EventEmitter {
     if (
       this.isDisposed ||
       this.toolListRefreshSuspended ||
+      this.toolListRefreshRetryExhausted ||
       this.connectionState !== 'connected' ||
       this.toolListRefreshPromise
     ) {
@@ -2257,6 +2268,13 @@ export class MCPConnection extends EventEmitter {
           return snapshot;
         }
         this.toolListRefreshFailures++;
+        if (this.toolListRefreshFailures > TOOL_LIST_REFRESH_MAX_RETRIES) {
+          this.toolListRefreshRetryExhausted = true;
+          logger.warn(
+            `${this.getLogPrefix()} Tool list refresh for ${this.serverName} paused after ${TOOL_LIST_REFRESH_MAX_RETRIES} retries`,
+          );
+          return;
+        }
         this.scheduleToolListRefreshRetry();
         return;
       }
@@ -2348,7 +2366,11 @@ export class MCPConnection extends EventEmitter {
         this.reconnectAttempts = 0;
         this.resetFailedRounds();
         if (this.oauthRecovery) {
-          MCPConnection.decrementCycleCount(this.serverName);
+          if (this.cycles) {
+            this.cycles.release();
+          } else {
+            MCPConnection.decrementCycleCount(this.serverName);
+          }
           this.oauthRecovery = false;
           logger.debug(
             `${this.getLogPrefix()} OAuth recovery: decremented cycle count after successful reconnect`,
@@ -2534,10 +2556,7 @@ export class MCPConnection extends EventEmitter {
         }
       }
       if (method === 'tools/call') {
-        await assertToolApprovalTransportEpoch(
-          this.serverName,
-          this.oauthTokens?.credential_set_id ?? null,
-        );
+        await assertToolApprovalTransportEpoch(this.serverName, this.currentApprovalEpoch);
       }
       logger.debug(
         `${this.getLogPrefix()} Transport sending: method=${method ?? 'response'} id=${id ?? 'none'}`,
@@ -2590,6 +2609,7 @@ export class MCPConnection extends EventEmitter {
     this.reportedStandaloneSseConflict = false;
     const transportCredentialSetId = this.oauthTokens?.credential_set_id ?? null;
     this.transportCredentialSetId = transportCredentialSetId;
+    this.transportApprovalEpoch = this.currentApprovalEpoch;
 
     transport.onerror = (error) => {
       if (this.resolveRequestHeaders && isOwnedAbortError(error, getMCPDispatchSignal())) {
@@ -2883,12 +2903,15 @@ export class MCPConnection extends EventEmitter {
     const seenCursors = new Set<string>();
     let cursor: string | undefined;
     let totalBytes = 0;
-    const snapshot = (complete: boolean, authenticationError?: unknown): MCPToolsSnapshot => ({
-      tools: allTools,
-      complete,
-      ...(authenticationError != null && { authenticationError }),
-      ...ordering,
-    });
+    const snapshot = (complete: boolean, authenticationError?: unknown): MCPToolsSnapshot => {
+      this.hasListedTools ||= complete;
+      return {
+        tools: allTools,
+        complete,
+        ...(authenticationError != null && { authenticationError }),
+        ...ordering,
+      };
+    };
 
     for (let page = 1; page <= maxPages; page++) {
       const exhaustedBudget = getToolsListBudgetExceededReason(
@@ -2930,7 +2953,10 @@ export class MCPConnection extends EventEmitter {
           return this.suspendedToolListSnapshot;
         }
         /** Request failed mid-pagination: preserve partial pages for transient errors. */
-        return snapshot(false, isMCPTransportAuthenticationError(error) ? error : undefined);
+        return {
+          ...snapshot(false, isMCPTransportAuthenticationError(error) ? error : undefined),
+          ...(this.leavesNoCatalog(error, signal) && { failure: error }),
+        };
       }
 
       for (const tool of result.tools) {
@@ -2983,6 +3009,13 @@ export class MCPConnection extends EventEmitter {
       `${this.getLogPrefix()} Reached the tools/list pagination limit of ${maxPages} page(s); some tools may be omitted. Set MCP_TOOLS_LIST_MAX_PAGES higher if this server legitimately exposes more.`,
     );
     return snapshot(true);
+  }
+
+  private leavesNoCatalog(error: unknown, signal?: AbortSignal): boolean {
+    if (signal?.aborted === true || this.hasListedTools) {
+      return false;
+    }
+    return this.client.getServerCapabilities()?.tools != null || isMCPServerRefusal(error);
   }
 
   /**
@@ -3084,7 +3117,11 @@ export class MCPConnection extends EventEmitter {
       return requireToolsSnapshot(this.suspendedToolListSnapshot);
     }
 
-    return { tools: [], complete: false };
+    return {
+      tools: [],
+      complete: false,
+      ...(snapshot.failure != null && { failure: snapshot.failure }),
+    };
   }
 
   /** Waits for `promise` only until `deadlineMs` or an abort, reporting whether it settled first. */
@@ -3261,6 +3298,14 @@ export class MCPConnection extends EventEmitter {
     return this.transport
       ? this.transportCredentialSetId
       : (this.oauthTokens?.credential_set_id ?? null);
+  }
+
+  private get currentApprovalEpoch(): string | null {
+    return this.oauthTokens?.authorization_id ?? this.oauthTokens?.credential_set_id ?? null;
+  }
+
+  public getOAuthApprovalEpoch(): string | null {
+    return this.transport ? this.transportApprovalEpoch : this.currentApprovalEpoch;
   }
 
   public setOAuthTokens(tokens: MCPOAuthTokens): void {

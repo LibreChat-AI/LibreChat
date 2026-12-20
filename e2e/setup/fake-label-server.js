@@ -238,6 +238,13 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  if (req.method === 'POST' && url.pathname === '/v1/responses') {
+    const body = await readBody(req);
+    const { sendReasoningResponse } = require('./remote-reasoning-fixture');
+    sendReasoningResponse(res, body);
+    return;
+  }
+
   if (req.method === 'POST' && url.pathname === '/v1/chat/completions') {
     const body = await readBody(req);
     labelCount += 1;

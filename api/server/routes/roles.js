@@ -13,6 +13,7 @@ const {
   remoteAgentsPermissionsSchema,
   agentEventsPermissionsSchema,
   skillPermissionsSchema,
+  artifactPermissionsSchema,
 } = require('librechat-data-provider');
 const { isAuditFailClosed, createRolePermissionsUpdateHandler } = require('@librechat/api');
 const { hasCapability, requireCapability } = require('~/server/middleware/roles/capabilities');
@@ -67,6 +68,11 @@ const permissionConfigs = {
     schema: skillPermissionsSchema,
     permissionType: PermissionTypes.SKILLS,
     errorMessage: 'Invalid skill permissions.',
+  },
+  artifacts: {
+    schema: artifactPermissionsSchema,
+    permissionType: PermissionTypes.ARTIFACTS,
+    errorMessage: 'Invalid artifact permissions.',
   },
   'agent-events': {
     schema: agentEventsPermissionsSchema,
@@ -182,6 +188,12 @@ router.put('/:roleName/remote-agents', manageRoles, createPermissionUpdateHandle
  * Update skill permissions for a specific role
  */
 router.put('/:roleName/skills', manageRoles, createPermissionUpdateHandler('skills'));
+
+/**
+ * PUT /api/roles/:roleName/artifacts
+ * Update artifact library permissions for a specific role
+ */
+router.put('/:roleName/artifacts', manageRoles, createPermissionUpdateHandler('artifacts'));
 
 /**
  * PUT /api/roles/:roleName/agent-events

@@ -11,16 +11,17 @@ import type {
   ReasoningParameterFormat,
 } from './schemas';
 import type {
+  CodeEnvironmentUserConfigSchema,
+  CodeEnvironmentUserSettings,
+  ResolvedSkillLearningConfig,
+  TAgentsEndpoint,
+} from './config';
+import type {
   CodeWorkspaceDescriptor,
   CodeEnvironmentMode,
   CodeWorkspaceOperation,
   CodeWorkspaceSelection,
 } from './code/workspace';
-import type {
-  CodeEnvironmentUserConfigSchema,
-  CodeEnvironmentUserSettings,
-  TAgentsEndpoint,
-} from './config';
 import type { BalanceRefillMode, RefillIntervalUnit } from './balance';
 import type { StatefulCodeEnvironment } from './stateful-code';
 import type { CodeApprovalMode } from './code/approval';
@@ -140,7 +141,10 @@ export type TEphemeralAgent = {
 };
 
 export type TPayload = Partial<TMessage> &
-  Partial<TEndpointOption> & {
+  Partial<Omit<TEndpointOption, 'endpoint' | 'endpointType'>> & {
+    /** A built-in endpoint, or the name a deployment gave a custom one. */
+    endpoint?: string | null;
+    endpointType?: string | null;
     isEdited?: boolean;
     isContinued: boolean;
     isRegenerate?: boolean;
@@ -364,6 +368,8 @@ export type TUpdateUserKeyRequest = {
 export type TAgentApiKeyCreateRequest = {
   name: string;
   expiresAt?: string | null;
+  /** Refuse this key's runs when an MCP server does not load; unset follows the deployment. */
+  mcpStrict?: boolean;
 };
 
 export type TAgentApiKeyCreateResponse = {
@@ -373,6 +379,7 @@ export type TAgentApiKeyCreateResponse = {
   keyPrefix: string;
   createdAt: string;
   expiresAt?: string;
+  mcpStrict?: boolean;
 };
 
 export type TAgentApiKeyListItem = {
@@ -384,6 +391,8 @@ export type TAgentApiKeyListItem = {
   lastUsedAt?: string;
   expiresAt?: string;
   createdAt: string;
+  /** The key's own choice whether its runs need every MCP server; absent when unset. */
+  mcpStrict?: boolean;
 };
 
 export type TAgentApiKeyListResponse = {
@@ -411,6 +420,8 @@ export type TChatProject = {
   instructions?: string;
   contextRevision?: number;
   file_ids?: string[];
+  /** Who added a file, for those that are not the owner's. */
+  contributed?: { file_id: string; user: string }[];
   hasInstructions?: boolean;
   fileCount?: number;
   user?: string;
@@ -438,6 +449,7 @@ export type TChatProjectFile = {
   filename?: string;
   type?: string;
   bytes?: number;
+  createdAt?: string;
   availability: 'ready' | 'unavailable';
 };
 
@@ -746,10 +758,18 @@ export type TConfig = {
   linkedInstructions?: {
     langfuse?: { enabled?: boolean };
   };
+  /** From `endpoints.agents.skills.learning`: only the switch and the ceiling reach the client. */
+  skills?: {
+    learning?: Pick<ResolvedSkillLearningConfig, 'enabled' | 'maxMode'>;
+  };
   /** Concurrent Code API uploads allowed per route and authenticated principal. */
   codeApiUploadConcurrency?: number;
   /** Milliseconds one operation may spend waiting on Code API rate limits. */
   codeApiMaxRetryWaitMs?: number;
+  /** Milliseconds a file rejected by the Code API with HTTP 413 stays skipped on that route; 0 disables caching. */
+  codeApiTooLargeCacheTtlMs?: number;
+  /** Maximum entries kept in the in-memory Code API HTTP 413 rejection cache. */
+  codeApiTooLargeCacheMaxEntries?: number;
   customParams?: {
     defaultParamsEndpoint?: string;
     reasoningFormat?: ReasoningParameterFormat;

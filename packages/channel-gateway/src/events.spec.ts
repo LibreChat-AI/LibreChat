@@ -175,6 +175,64 @@ describe('Slack message normalization', () => {
   ])('ignores bot, subtype, unrelated or incomplete message %p', (event) =>
     expect(normalize(event)).toBeNull(),
   );
+  describe('a native Stop from a workspace in an organization', () => {
+    const stop = (overrides: object = {}, event: object = {}) => ({
+      ...envelope({
+        type: 'agent_session_stopped',
+        thread_ts: '1792999999.5',
+        event_ts: '1793000001.1',
+        ...event,
+      }),
+      team_id: 'E1',
+      authorizations: [{ enterprise_id: 'E1', team_id: 'T1', user_id: 'B1' }],
+      ...overrides,
+    });
+
+    test('belongs to the workspace Slack names beside it', () => {
+      const parsed = parseEnvelope(stop(), bundle);
+      expect(parsed).toEqual(expect.objectContaining({ team_id: 'T1' }));
+      expect(parsed).not.toHaveProperty('authorizations');
+      expect(normalizeEvent(parsed, bundle)).toMatchObject({
+        kind: 'stop',
+        actor: { teamId: 'T1', appId: 'A1', externalUserId: 'U1' },
+        externalThreadKey: 'C1:1792999999.5',
+      });
+    });
+
+    test.each([
+      ['another workspace', { authorizations: [{ enterprise_id: 'E1', team_id: 'T2' }] }, {}],
+      ['another organization', { authorizations: [{ enterprise_id: 'E2', team_id: 'T1' }] }, {}],
+      ['no workspace', { authorizations: [{ enterprise_id: 'E1', team_id: null }] }, {}],
+      ['nothing', { authorizations: undefined }, {}],
+      ['this workspace, but was sent for another one', { team_id: 'T2' }, {}],
+      ['this workspace, but is for another app', { api_app_id: 'A2' }, {}],
+      ['this workspace, but is a message', {}, { type: 'app_mention' }],
+    ])('is refused when it names %s', (_name, overrides, event) =>
+      expect(() => parseEnvelope(stop(overrides, event), bundle)).toThrow('mismatch'),
+    );
+  });
+  test('a message sent with a file carries its text and tells the agent about the file', () => {
+    const files = [{ id: 'F1', name: 'growth.csv' }];
+    const direct = { type: 'message', channel_type: 'im', subtype: 'file_share', files };
+    const asked = { ...direct, text: 'Which month was best?' };
+    expect(normalize(asked)).toMatchObject({
+      kind: 'message',
+      attachments: true,
+      admission: {
+        input: expect.stringMatching(/^Which month was best\?\n\n\[.*cannot open.*pasted.*\]$/),
+      },
+    });
+    expect(normalize({ ...asked, files: [] })).toMatchObject({
+      admission: { input: 'Which month was best?' },
+    });
+    expect(normalize({ ...direct, text: '' })).toMatchObject({
+      attachments: true,
+      admission: { input: '' },
+    });
+    expect(normalize({ files })).toMatchObject({ attachments: true });
+    expect(normalize({ files: [] })).not.toHaveProperty('attachments');
+    expect(normalize({ ...direct, channel_type: 'channel' })).toBeNull();
+  });
   test.each(['team_id', 'api_app_id'])('rejects another %s before normalization', (field) =>
     expect(() => parseEnvelope({ ...envelope({}), [field]: 'other' }, bundle)).toThrow(),
   );

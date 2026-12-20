@@ -880,6 +880,7 @@ describe('tool call argument attribution', () => {
 
     handlers.on_run_step.handle('on_run_step', {
       id: 'step_1',
+      roundId: 'model-round',
       stepDetails: { type: 'tool_calls', tool_calls: [{ id: 'call_a', name: 'submit_sql' }] },
     });
     /* A later call of the batch has no run step of its own; its continuation lands on a step the
@@ -905,8 +906,8 @@ describe('tool call argument attribution', () => {
     });
 
     expect([...aggregator.toolCalls.values()]).toEqual([
-      { id: 'call_a', name: 'submit_sql', arguments: '{"sql":"SELECT 1"}' },
-      { id: 'call_b', name: 'submit_sql', arguments: '{"sql":"SELECT 2"}' },
+      { id: 'call_a', name: 'submit_sql', roundId: 'model-round', arguments: '{"sql":"SELECT 1"}' },
+      { id: 'call_b', name: 'submit_sql', roundId: 'model-round', arguments: '{"sql":"SELECT 2"}' },
     ]);
   });
 
@@ -1441,6 +1442,42 @@ describe('reported tools and tool_choice', () => {
     ]);
   });
 
+  it('rejects a combined schema that exceeds the structural work limit at ingress', () => {
+    const tools = ['first', 'second'].map((name) => ({
+      type: 'function',
+      name,
+      parameters: { type: 'object', examples: Array(30_000).fill({}) },
+    }));
+    expect(
+      validateResponseRequest({ model: 'agent_test', input: 'hi', tools: tools.slice(0, 1) }),
+    ).toMatchObject({ valid: true });
+    const validation = validateResponseRequest({ model: 'agent_test', input: 'hi', tools });
+    expect(validation.valid).toBe(false);
+    expect(
+      validateResponseRequest(
+        { model: 'agent_test', input: 'hi', tools },
+        { toolSchemaLimits: { maxValues: 80_000 } },
+      ).valid,
+    ).toBe(true);
+    if (!validation.valid) {
+      expect(validation.error).toBe(
+        'function tool parameters exceed the allowed schema size or depth',
+      );
+    }
+  });
+
+  it('rejects deep schemas before downstream recursive processing', () => {
+    let schema: object = { type: 'string' };
+    for (let level = 0; level < 65; level++) schema = { anyOf: [schema] };
+    expect(
+      validateResponseRequest({
+        model: 'agent_test',
+        input: 'hi',
+        tools: [{ type: 'function', name: 'lookup', parameters: schema }],
+      }),
+    ).toMatchObject({ valid: false });
+  });
+
   it('rejects a malformed tools entry at ingress', () => {
     expect(
       validateResponseRequest({ model: 'agent_test', input: 'hi', tools: ['submit_sql'] }),
@@ -1602,5 +1639,87 @@ describe('Responses event handlers MCP identity capture', () => {
     expect(aggregator.mcpServerNames.get('call_1')).toBe('bar');
     expect(aggregator.mcpServerNames.get('call_2')).toBe('Connector__Company');
     expect(aggregator.mcpServerNames.has('call_client')).toBe(false);
+  });
+});
+
+describe('a stream whose run fails', () => {
+  const open = () => {
+    const frames: string[] = [];
+    const res = {
+      writableEnded: false,
+      write: (frame: string) => frames.push(frame) > 0,
+      end: () => {
+        res.writableEnded = true;
+      },
+    };
+    const tracker = createResponseTracker();
+    const { handlers, failStream, finalizeStream } = createResponsesEventHandlers({
+      res: res as unknown as ServerResponse,
+      context: { responseId: 'resp_1', model: 'agent', createdAt: 1 },
+      tracker,
+    });
+    const events = () =>
+      frames
+        .filter((frame) => frame.startsWith('data: {'))
+        .map((frame) => JSON.parse(frame.slice('data: '.length)));
+    return { res, frames, handlers, failStream, finalizeStream, events };
+  };
+  const failure = { message: 'Not now', code: 'busy' };
+
+  const think = ({ handlers }: ReturnType<typeof open>) =>
+    handlers.on_reasoning_delta.handle('on_reasoning_delta', {
+      delta: { content: [{ type: 'think', think: 'Hm' }] },
+    });
+  const call = ({ handlers }: ReturnType<typeof open>) => {
+    handlers.on_run_step.handle('on_run_step', {
+      id: 'step',
+      stepDetails: { type: 'tool_calls', tool_calls: [{ id: 'call_1', name: 'search' }] },
+    });
+    handlers.on_run_step_delta.handle('on_run_step_delta', {
+      id: 'step',
+      delta: { type: 'tool_calls', tool_calls: [{ id: 'call_1', args: '{"q":', index: 0 }] },
+    });
+  };
+
+  it.each([
+    ['reasoning', think, { type: 'reasoning', content: [{ text: 'Hm' }] }],
+    ['a tool call', call, { type: 'function_call', call_id: 'call_1', arguments: '{"q":' }],
+  ])('keeps %s that was still open, as incomplete', (_name, begin, item) => {
+    const stream = open();
+    begin(stream);
+    stream.failStream(failure);
+
+    const events = stream.events();
+    expect(events[events.length - 1]).toMatchObject({
+      type: 'response.failed',
+      response: {
+        id: 'resp_1',
+        status: 'failed',
+        error: { type: 'server_error', ...failure },
+        output: [{ ...item, status: 'incomplete' }],
+      },
+    });
+  });
+
+  it('names the type as the code where there is none', () => {
+    const { failStream, events } = open();
+    failStream({ type: 'invalid_request', message: 'No' });
+    expect(events()[0].response.error).toEqual({
+      type: 'invalid_request',
+      message: 'No',
+      code: 'invalid_request',
+    });
+  });
+
+  it.each(['failed', 'completed'] as const)('has one end when it has %s before', (before) => {
+    const { res, frames, failStream, finalizeStream } = open();
+    if (before === 'failed') failStream(failure);
+    else finalizeStream();
+    const written = frames.length;
+    // The end of the connection must not be what hides a second event.
+    res.writableEnded = false;
+    failStream(failure);
+    expect(frames).toHaveLength(written);
+    expect(res.writableEnded).toBe(true);
   });
 });

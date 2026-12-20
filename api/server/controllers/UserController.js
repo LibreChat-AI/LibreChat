@@ -3,6 +3,7 @@ const {
   logger,
   runAsSystem,
   tenantStorage,
+  createConnections,
   createSubscriptions,
 } = require('@librechat/data-schemas');
 const {
@@ -32,6 +33,8 @@ const {
   clearSessionHintCookie,
   compareSecret,
   sanitizeUserForResponse,
+  sanitizeAzureAvatar,
+  getAzureResponseEndpoint,
 } = require('@librechat/api');
 const { Tools, Constants, FileSources } = require('librechat-data-provider');
 const { updateUserPluginAuth, deleteUserPluginAuth } = require('~/server/services/PluginService');
@@ -100,7 +103,7 @@ const getUserController = async (req, res) => {
       logger.error('Error getting new S3 URL for avatar:', error);
     }
   }
-  res.status(200).send(userData);
+  res.status(200).send(sanitizeAzureAvatar(userData, getAzureResponseEndpoint(process.env)));
 };
 
 const getTermsStatusController = async (req, res) => {
@@ -427,6 +430,7 @@ const deleteUserController = async (req, res) => {
         tenantId,
         checkpointer: appConfig?.endpoints?.agents?.checkpointer,
         fileConfig: appConfig?.fileConfig,
+        reportRecountAttempts: appConfig?.config?.marketplace?.moderation?.reportRecountAttempts,
         ragEnabled: isRagEnabled(process.env.RAG_API_URL),
       },
       {
@@ -434,6 +438,7 @@ const deleteUserController = async (req, res) => {
         openCheckpointDeletion,
         deleteSharedLinks: (id) => deleteAllSharedLinksWithCleanup(id, { awaitCleanup: true }),
         deleteSubscriptions: (id) => createSubscriptions(mongoose).purge(id),
+        withdrawTokenConnections: (id) => createConnections(mongoose).withdrawAdded(id),
         deleteStoredFiles: (files) =>
           processDeleteRequest({
             req: Object.assign(Object.create(req), { body: {}, config: appConfig }),

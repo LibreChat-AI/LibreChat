@@ -18,11 +18,14 @@ const messages = require('./messages');
 const memories = require('./memories');
 const presets = require('./presets');
 const projects = require('./projects');
+const marketplace = require('./marketplace');
 const prompts = require('./prompts');
 const schedules = require('./schedules');
 const events = require('./events');
 const ingress = require('./ingress');
 const skills = require('./skills');
+const exhibits = require('./exhibits');
+const artifactShare = require('./artifactShare');
 const balance = require('./balance');
 const actions = require('./actions');
 const apiKeys = require('./apiKeys');
@@ -85,10 +88,13 @@ module.exports = {
   models,
   prompts,
   projects,
+  marketplace,
   schedules,
   events,
   ingress,
   skills,
+  exhibits,
+  artifactShare,
   actions,
   presets,
   balance,

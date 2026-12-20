@@ -39,6 +39,9 @@ const {
   resolveMessagesPageSize,
   awaitPageSize,
   searchCurrentMessages,
+  sendMessageSearch,
+  sanitizeAzureMessages,
+  getAzureResponseEndpoint,
   withMessageToolCallPreviews,
 } = require('@librechat/api');
 const subagentThreadTaskStore = require('~/server/services/Endpoints/agents/subagentThreadStore');
@@ -205,7 +208,10 @@ router.get('/', async (req, res) => {
       }
       const messages = messageResult.value;
       response = {
-        messages: await previewToolCalls(messages?.length ? [messages[0]] : []),
+        messages: sanitizeAzureMessages(
+          await previewToolCalls(messages?.length ? [messages[0]] : []),
+          getAzureResponseEndpoint(process.env),
+        ),
         nextCursor: null,
       };
     } else if (conversationId) {
@@ -215,15 +221,21 @@ router.get('/', async (req, res) => {
       }
       response = {
         ...messageResult.value,
-        messages: await previewToolCalls(messageResult.value.messages),
+        messages: sanitizeAzureMessages(
+          await previewToolCalls(messageResult.value.messages),
+          getAzureResponseEndpoint(process.env),
+        ),
       };
     } else if (search) {
-      response = await searchCurrentMessages(db, {
-        user,
+      const limit = await pageSizeRead;
+      return await sendMessageSearch(
+        req,
+        res,
         search,
-        cursor,
-        limit: await pageSizeRead,
-      });
+        limit,
+        () => searchCurrentMessages(db, { user, search, cursor, limit }),
+        getAzureResponseEndpoint(process.env),
+      );
     } else {
       response = { messages: [], nextCursor: null };
     }
@@ -454,7 +466,14 @@ router.get('/:conversationId', prepareMessageRequestValidation, async (req, res)
     }
 
     const messages = messagesResult?.messages ?? [];
-    res.status(200).json(await previewToolCalls(messages));
+    res
+      .status(200)
+      .json(
+        sanitizeAzureMessages(
+          await previewToolCalls(messages),
+          getAzureResponseEndpoint(process.env),
+        ),
+      );
   } catch (error) {
     return sendHistoryReadError(res, error, logger);
   }
@@ -518,7 +537,7 @@ router.get('/:conversationId/:messageId', validateMessageReq, async (req, res) =
     if (!message) {
       return res.status(404).json({ error: 'Message not found' });
     }
-    res.status(200).json(message);
+    res.status(200).json(sanitizeAzureMessages(message, getAzureResponseEndpoint(process.env)));
   } catch (error) {
     return sendHistoryReadError(res, error, logger);
   }

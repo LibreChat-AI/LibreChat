@@ -5,11 +5,19 @@ interface SectionProps {
   heading: string;
   icon?: ReactNode;
   danger?: boolean;
+  bare?: boolean;
   children: ReactNode;
   sectionRef?: Ref<HTMLElement>;
 }
 
-export default function Section({ heading, icon, danger, children, sectionRef }: SectionProps) {
+export default function Section({
+  heading,
+  icon,
+  danger,
+  bare,
+  children,
+  sectionRef,
+}: SectionProps) {
   return (
     /* A row whose component has nothing to show draws no box, so a section whose rows are all
        like that, such as accounts that are not available, draws no heading over an empty gap. */
@@ -18,6 +26,7 @@ export default function Section({ heading, icon, danger, children, sectionRef }:
         className={cn(
           'mb-1 flex items-center gap-1.5 px-1 text-xs font-medium tracking-wide uppercase',
           danger ? 'text-text-destructive' : 'text-text-secondary',
+          bare && 'sr-only',
         )}
       >
         {icon}

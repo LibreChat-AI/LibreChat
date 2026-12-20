@@ -3,6 +3,9 @@ import { clickHouseTheme } from '../../../../packages/client/src/theme/themes/cl
 import { NEW_CHAT_PATH } from '../helpers';
 import { expect, test } from '../fixtures';
 
+/** Entries of the panel switcher that open a page of their own instead of a panel. */
+const PAGES = /Projects|Artifacts/;
+
 /**
  * The mobile drawer keeps one place for each control: new chat sits in the header strip beside
  * the panel switcher, the marketplace is a labelled row above the panel content, and the footer
@@ -170,9 +173,9 @@ test.describe('mobile drawer controls', () => {
     page,
   }) => {
     const drawer = await openDrawer(page);
-    const marketplace = drawer.getByRole('link', { name: 'Agent Marketplace' });
+    const marketplace = drawer.getByRole('link', { name: 'Marketplace', exact: true });
     await expect(marketplace).toBeVisible();
-    await expect(marketplace).toHaveText('Agent Marketplace');
+    await expect(marketplace).toHaveText('Marketplace');
 
     const nav = drawer.locator('#chat-history-nav');
     const before = await marketplace.boundingBox();
@@ -185,8 +188,8 @@ test.describe('mobile drawer controls', () => {
     await drawer.getByTestId('panel-switcher-button').click();
     const panels = page.getByRole('menuitemcheckbox');
     await expect(panels.first()).toBeVisible();
-    /** Projects opens its own page and closes the drawer, so it is not a panel to switch to. */
-    const switchable = panels.filter({ hasNotText: 'Projects' });
+    /** Projects and Artifacts open their own pages and close the drawer: not panels to switch to. */
+    const switchable = panels.filter({ hasNotText: PAGES });
     const choices = await switchable.count();
     expect(choices).toBeGreaterThan(1);
     await switchable.nth(1).click();
@@ -233,7 +236,7 @@ test.describe('mobile drawer controls', () => {
     await drawer.getByTestId('panel-switcher-button').click();
     const panels = page.getByRole('menuitemcheckbox');
     await expect(panels.first()).toBeVisible();
-    await panels.filter({ hasNotText: 'Projects' }).nth(1).click();
+    await panels.filter({ hasNotText: PAGES }).nth(1).click();
     await expect(page.getByRole('menuitemcheckbox')).toHaveCount(0);
 
     /** No footer beyond the safe-area inset (zero here): the panel runs to the drawer's bottom. */

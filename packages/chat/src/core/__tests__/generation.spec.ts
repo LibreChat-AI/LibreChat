@@ -272,6 +272,25 @@ describe('createGenerationTransport', () => {
     expect(attachments[0].options.signal.aborted).toBe(true);
   });
 
+  it('resolves null when the caller aborts an in-flight status request', async () => {
+    const caller = new AbortController();
+    const wire = jest.fn();
+    const getStatus = jest.fn(
+      (_id: string, signal?: AbortSignal) =>
+        new Promise<never>((_resolve, reject) => {
+          signal?.addEventListener('abort', () => reject(signal.reason), { once: true });
+        }),
+    );
+    const transport = createGenerationTransport({ wire, getStatus });
+    const opening = transport.reconnectToStream({ chatId: 'thread 1', abortSignal: caller.signal });
+    expect(getStatus).toHaveBeenCalledWith('thread 1', caller.signal);
+
+    caller.abort();
+
+    await expect(opening).resolves.toBeNull();
+    expect(wire).not.toHaveBeenCalled();
+  });
+
   it('resolves null when the caller aborts an attachment whose wire reports nothing more', async () => {
     const attachments: Attachment[] = [];
     /** A wire mid token refresh: its connection is gone, and an abort draws no event from it. */
@@ -601,7 +620,7 @@ describe('a Chat following a generation through the transport', () => {
     expect(chat.status).toBe('ready');
     chat.dispose();
   });
-  const drive = (status: ChatStreamStatus) => {
+  const drive = (status: ChatStreamStatus, id = 'thread 1') => {
     const wire = createWire();
     const state = createState();
     const finished: Array<{ isDisconnect: boolean; isSettled: boolean; isError: boolean }> = [];
@@ -612,12 +631,13 @@ describe('a Chat following a generation through the transport', () => {
       generationCreatedAt: 3000,
       generationProtocolVersion: 2,
     }));
+    const getStatus = jest.fn(async () => status);
     const chat = new Chat({
-      id: 'thread 1',
+      id,
       state,
       transport: createGenerationTransport({
         wire: () => wire.wire,
-        getStatus: async () => status,
+        getStatus,
         start,
         abort,
       }),
@@ -627,8 +647,20 @@ describe('a Chat following a generation through the transport', () => {
       onFinish: ({ isDisconnect, isSettled, isError }) =>
         finished.push({ isDisconnect, isSettled, isError }),
     });
-    return { chat, state, abort, finished, attachments: wire.attachments };
+    return { chat, state, abort, finished, getStatus, attachments: wire.attachments };
   };
+
+  it('recovers a new conversation by its acknowledged ID without an identity frame', async () => {
+    const { chat, getStatus, attachments } = drive({ active: false }, 'new');
+    const sending = chat.sendMessage({ parts: [{ type: 'text', text: 'Go' }] });
+    await flush();
+    attachments[0].emit({ type: 'error', status: 502 });
+    await sending;
+    expect(chat.conversationId).toBe('thread 1');
+    await chat.resumeStream();
+    expect(getStatus).toHaveBeenCalledWith('thread 1', expect.any(AbortSignal));
+    chat.dispose();
+  });
 
   it('finds what became of a turn that was over before its stream opened', async () => {
     const { chat, finished, attachments } = drive({ active: false });

@@ -8,6 +8,7 @@ import {
 } from 'librechat-data-provider';
 import type { PartMetadata, TAttachment } from 'librechat-data-provider';
 import type { CSSProperties, ReactNode } from 'react';
+import type { ToolInfo, ToolInfoMatcher } from '../partTypes';
 import {
   LoneGroupContext,
   SoleToolContext,
@@ -58,6 +59,10 @@ export type ToolCallProps = {
   toolDispatchedAt?: PartMetadata['toolDispatchedAt'];
   toolPreparationDurationMs?: PartMetadata['toolPreparationDurationMs'];
   toolExecutionDurationMs?: PartMetadata['toolExecutionDurationMs'];
+  /** Draws the expanded body in place of the parameters and output. */
+  info?: ToolInfo;
+  /** Finds such a body from the tool's name and server. `info` wins over it. */
+  matchInfo?: ToolInfoMatcher;
 };
 
 export default function ToolCall({
@@ -80,6 +85,8 @@ export default function ToolCall({
   toolDispatchedAt,
   toolPreparationDurationMs,
   toolExecutionDurationMs,
+  info,
+  matchInfo,
 }: ToolCallProps): ReactNode {
   const {
     localize,
@@ -146,6 +153,12 @@ export default function ToolCall({
       mcpServerName: '',
     };
   }, [name, clientToolCall, parsedAuthUrl, mcpServerNames]);
+
+  const Info = useMemo(
+    () =>
+      info ?? matchInfo?.({ name, functionName: function_name ?? '', domain: domain || undefined }),
+    [info, matchInfo, name, function_name, domain],
+  );
 
   const displayFunctionName = useMemo(
     () =>
@@ -519,7 +532,17 @@ export default function ToolCall({
         <div className="min-h-0 overflow-hidden" ref={expandRef}>
           {hasInfo && shouldRenderBody && (
             <div className={INFO_PANEL_CLASS}>
-              <ToolCallInfo input={args ?? ''} output={output} />
+              {Info ? (
+                <Info
+                  name={name}
+                  args={args ?? ''}
+                  output={output}
+                  functionName={function_name}
+                  domain={domain || undefined}
+                />
+              ) : (
+                <ToolCallInfo input={args ?? ''} output={output} />
+              )}
             </div>
           )}
         </div>

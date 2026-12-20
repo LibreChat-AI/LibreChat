@@ -2,7 +2,9 @@ import { logger } from '@librechat/data-schemas';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { RunConfig } from '@librechat/agents';
 import type { LangfuseTraceContext, LangfuseTraceUser } from './identity';
+import type { TraceWrite } from '~/protection/telemetry';
 import {
+  allowsCentralTrace,
   hasLangfuseEnvCredentials,
   isLangfuseCentralMediaUploadDisabled,
   isLangfuseFanoutEnabled,
@@ -14,12 +16,13 @@ import {
   usesLangfuseMultiTenantRouting,
 } from './policy';
 import { normalizeBoolean, resolveLangfuseHeaders, resolveTenantCredentials } from './utils';
+import { allowsProtectedTraceContent, protectsChatTelemetry } from '~/protection/telemetry';
 import { buildLangfuseTraceMetadata, resolveLangfuseTraceUserId } from './identity';
 import { resolveLangfuseTenantDestination } from './tenantDestinations';
-import { protectsChatTelemetry } from '~/protection/telemetry';
 import { scopeHeadersToDestination } from './destinations';
 import { normalizeString } from '~/utils/text';
 import { traceIdForMessage } from './trace';
+import { getTraceMask } from './mask';
 
 type LangfuseRunConfig = NonNullable<RunConfig['langfuse']>;
 type LangfuseRunConfigWithTraceAttributes = LangfuseRunConfig & {
@@ -27,6 +30,9 @@ type LangfuseRunConfigWithTraceAttributes = LangfuseRunConfig & {
   mediaUploadEnabled?: boolean;
   additionalHeaders?: Record<string, string>;
 };
+/** A destination the run's trace is about to reach. */
+type TraceRoute = Pick<TraceWrite, 'scope' | 'scopeId'>;
+const CENTRAL_ROUTE: TraceRoute = { scope: 'central', scopeId: 'central' };
 type LangfuseTenantDestination = NonNullable<ReturnType<typeof resolveLangfuseTenantDestination>>;
 type TenantExportBlockReason =
   | 'collector_unconfigured'
@@ -302,9 +308,17 @@ export function buildLangfuseConfig({
   /** Request values `langfuse.trace.conversationMetadataFields` may export. */
   traceContext?: LangfuseTraceContext;
 } = {}): LangfuseRunConfig {
-  if (protectsChatTelemetry(appConfig) && !isLangfuseTraceAllowed(appConfig, isTemporary)) {
+  // A protected chat is traced only with its content masked. The mask and the
+  // mode come from one policy read; with neither, the chat is not traced.
+  const guarded = protectsChatTelemetry(appConfig);
+  const mask = guarded ? getTraceMask(appConfig) : undefined;
+  if (
+    guarded &&
+    (mask == null || runId == null || !isLangfuseTraceAllowed(appConfig, isTemporary))
+  ) {
     return { deterministicTraceId: true, enabled: false };
   }
+  centralTraceExportEnabled = allowsCentralTrace(appConfig, centralTraceExportEnabled);
   const normalizedTenantId = normalizeString(tenantId);
   const config = appConfig?.langfuse;
   const privacy = resolveActivePrivacy(config?.privacy);
@@ -315,17 +329,49 @@ export function buildLangfuseConfig({
   if (privacy != null) {
     langfuse.privacy = privacy;
   }
+  if (mask != null) {
+    // The host suppresses its own tracing for a protected chat. The Langfuse
+    // tracer records anyway, and each span is masked before it is exported.
+    langfuse.privacy = { mode: 'masked', mask: mask.span, redactionText: mask.redaction };
+    langfuse.ignoreSuppression = true;
+  }
+  /** What the run's trace has to be admitted to before it is enabled. */
+  const admit = (routes: readonly TraceRoute[]): void => {
+    if (mask == null || runId == null || langfuse.enabled === false) {
+      return;
+    }
+    const traceId = traceIdForMessage(runId);
+    const admitted = routes.every((route) =>
+      allowsProtectedTraceContent({
+        ...route,
+        tenantId: normalizedTenantId,
+        traceId,
+        masked: langfuse.privacy?.mode === 'masked',
+      }),
+    );
+    if (!admitted) {
+      langfuse.enabled = false;
+    }
+  };
   // metricsOnly suppresses app-derived trace data outright: allowlisted user
   // and request fields, the userId override, and tenant tags are skipped at
-  // the source, so the trace keeps only the internal user id.
-  const traceUserId = privacy == null ? resolveLangfuseTraceUserId(config?.trace, user) : undefined;
+  // the source, so the trace keeps only the internal user id. A protected
+  // chat keeps the request fields, which are masked like the rest of the
+  // trace, and drops everything read from the user.
+  const identified = mask == null ? user : undefined;
+  const traceUserId =
+    privacy == null ? resolveLangfuseTraceUserId(config?.trace, identified) : undefined;
   if (traceUserId != null) {
     langfuse.userId = traceUserId;
   }
   const metadata =
     privacy == null
       ? mergeTraceMetadata(
-          buildLangfuseTraceMetadata({ trace: config?.trace, user, context: traceContext }),
+          buildLangfuseTraceMetadata({
+            trace: config?.trace,
+            user: identified,
+            context: traceContext,
+          }),
           normalizedTenantId,
         )
       : undefined;
@@ -371,11 +417,14 @@ export function buildLangfuseConfig({
       langfuse.enabled = false;
     } else if (hasLangfuseEnvCredentials()) {
       applyCentralEnvConfig(langfuse);
+      admit([CENTRAL_ROUTE]);
     } else if (tenantLangfuseEnabled && tenantCredentials != null && tenantDestination != null) {
       langfuse.publicKey = tenantCredentials.publicKey;
       langfuse.secretKey = tenantCredentials.secretKey;
       langfuse.baseUrl = tenantDestination.baseUrl;
-    } else if (config != null) {
+      admit([{ scope: 'tenant', scopeId: tenantDestination.key }]);
+    } else if (config != null || mask != null) {
+      // A protected chat is traced only to a destination it was admitted to.
       langfuse.enabled = false;
     }
     return applyCustomHeaders(langfuse, additionalHeaders);
@@ -418,18 +467,24 @@ export function buildLangfuseConfig({
         [TENANT_EXPORT_ATTRIBUTE]: 'true',
         [TENANT_DESTINATION_ATTRIBUTE]: exportPlan.destination.key,
       };
+      admit([
+        { scope: 'tenant', scopeId: exportPlan.destination.key },
+        ...(centralTraceExportEnabled ? [CENTRAL_ROUTE] : []),
+      ]);
       break;
     case 'fanoutCollector':
       langfuse.baseUrl = exportPlan.collectorUrl;
       if (isLangfuseCentralMediaUploadDisabled()) {
         langfuse.mediaUploadEnabled = false;
       }
+      admit([CENTRAL_ROUTE]);
       break;
     case 'disabled':
       langfuse.enabled = false;
       break;
     case 'directCentral':
       applyCentralEnvConfig(langfuse);
+      admit([CENTRAL_ROUTE]);
       break;
   }
 

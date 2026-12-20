@@ -11,13 +11,10 @@ import type {
 } from '@librechat/data-schemas';
 import type { AgentQueuedTurnResolverDeps, AgentQueuedTurnSchedulerDeps } from './queuedTurns';
 import type { AgentContinueTriggerEnvelope } from './triggers/envelope';
-import {
-  createQueuedTurnDeliveryReservation,
-  AGENT_QUEUED_TURN_SOURCE,
-  createAgentQueuedTurnLifecycle,
-} from './queuedTurns';
+import { createQueuedTurnDeliveryReservation, createAgentQueuedTurnLifecycle } from './queuedTurns';
 import { getAgentTriggerIdempotencyKey } from './triggers/envelope';
 import { AgentTriggerExecutionError } from './triggers/host';
+import { AGENT_QUEUED_TURN_SOURCE } from './chat/origin';
 
 const NOW = Date.parse('2026-08-30T12:00:00Z');
 const USER_ID = '507f191e810c19729de860ea';
@@ -186,6 +183,35 @@ describe('Agent queued-turn continuation', () => {
       const prepared = await resolve(delivery, { idempotencyKey: 'delivery-1' } as never);
       expect(prepared?.status).toBe('ready');
       expect(prepared?.status === 'ready' && prepared.codeApprovalMode).toBe(mode);
+    },
+  );
+
+  it.each([undefined, 'ask', 'acceptEdits', 'fullAccess'] as const)(
+    'uses the recipient conversation approval mode %s for an agent-sent turn',
+    async (codeApprovalMode) => {
+      const { methods, spies } = resolverMethods();
+      const conversation = {
+        _id: 'target-document',
+        tenantId: 'tenant-1',
+        agent_id: 'agent-1',
+        lastResponseMessageId: 'assistant-2',
+        codeApprovalMode,
+      };
+      spies.getConvo.mockResolvedValue(conversation);
+      const turn = {
+        ...claim(),
+        parentMessageId: 'assistant-2',
+        sessionTarget: { document: 'target-document', revision: null },
+      };
+      spies.claimNextAgentQueuedTurn.mockResolvedValue({ outcome: 'acquired', claim: turn });
+      const resolve = createAgentQueuedTurnResolver({
+        methods,
+        getGenerationJob: async () => null,
+      });
+
+      await expect(
+        resolve(envelope(), { idempotencyKey: 'delivery-1' } as never),
+      ).resolves.toMatchObject({ status: 'ready', codeApprovalMode: codeApprovalMode ?? 'ask' });
     },
   );
 
@@ -969,7 +995,7 @@ describe('Agent queued-turn delivery scheduling', () => {
         '[agentQueuedTurns] Delivery recovery pass failed',
         expect.any(Error),
       );
-      expect(scopes).toEqual([{}]);
+      expect(scopes).toEqual([{ operationalLogs: 'queue' }]);
       expect(getProtectedTelemetryScope()).toBeUndefined();
     } finally {
       warn.mockRestore();

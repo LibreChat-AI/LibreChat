@@ -15,6 +15,7 @@ export type DiscordIngressReason =
   | 'unsupported_interaction'
   | 'invalid_options'
   | 'capacity'
+  | 'rate_limited'
   | 'conflict'
   | 'unavailable'
   | 'error';
@@ -53,6 +54,7 @@ export type DiscordWorkerReason =
   | 'generation_pending'
   | 'invalid_reply'
   | 'error'
+  | 'failed'
   | 'expired';
 
 export interface DiscordIngressDecision {

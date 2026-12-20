@@ -1,5 +1,4 @@
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
-import { useAtom } from 'jotai';
 import copy from 'copy-to-clipboard';
 import { ChevronDown, Lightbulb } from 'lucide-react';
 import { ContentTypes, readableReasoning } from 'librechat-data-provider';
@@ -12,7 +11,7 @@ import {
   ThinkingLabel,
   useInViewport,
 } from './Thinking';
-import { toolPanelSpacingClassName, useReasoningDisclosure } from '../../react/parts/disclosure';
+import { toolPanelSpacingClassName, useReasoningExpansion } from '../../react/parts/disclosure';
 import useLazyCollapseBody from '../../react/parts/useLazyCollapseBody';
 import { useMessagePartsHost } from '../../react/host';
 import { NAV_CLEARANCE, ROW_GLYPH_SLOT } from './rows';
@@ -162,9 +161,7 @@ const Reasoning: NamedExoticComponent<ReasoningProps> = memo((props: ReasoningPr
   const { useShowThinking, useMessage, useSmoothStreaming } = useMessagePartsHost();
   const showThinking = useShowThinking();
   const smoothStreaming = useSmoothStreaming();
-  const [expansionOverride, setIsExpanded] = useAtom(useReasoningDisclosure(partKeyIndex));
-  const [defaultExpanded] = useState(showThinking);
-  const isExpanded = expansionOverride ?? defaultExpanded;
+  const [isExpanded, setIsExpanded] = useReasoningExpansion(partKeyIndex, showThinking);
   const [isBarVisible, setIsBarVisible] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const {
@@ -324,9 +321,7 @@ export const ReasoningCompact: NamedExoticComponent<ReasoningCompactProps> = mem
     const localize = useLocalize();
     const { useFontSize } = useMessagePartsHost();
     const fontSize = useFontSize();
-    const [expansionOverride, setIsExpanded] = useAtom(useReasoningDisclosure(partKeyIndex));
-    const [defaultExpanded] = useState(showThinking);
-    const isExpanded = expansionOverride ?? defaultExpanded;
+    const [isExpanded, setIsExpanded] = useReasoningExpansion(partKeyIndex, showThinking);
     const [isBarVisible, setIsBarVisible] = useState(false);
     const [isCopied, setIsCopied] = useState(false);
     const containerRef = useRef<HTMLDivElement>(null);

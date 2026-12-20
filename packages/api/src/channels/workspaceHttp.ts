@@ -1,11 +1,12 @@
 import { z } from 'zod';
 import { configureSlackAppSchema } from 'librechat-data-provider';
-import { getTenantId, tenantStorage, TransactionUnavailableError } from '@librechat/data-schemas';
+import { getTenantId, tenantStorage } from '@librechat/data-schemas';
+import type { SlackWorkspace, SlackWorkspaceManifest } from 'librechat-data-provider';
 import type { SlackWorkspaceStorage } from '@librechat/data-schemas';
 import type { Request, Response, RequestHandler } from 'express';
 import type { SlackWorkspaceService, SlackWorkspacePrincipal } from './workspaces';
+import { SLACK_WORKSPACE_CALLBACK_PATH, missingSlackScopes, slackPublicURL } from './workspaces';
 import { setOAuthCsrfCookie, validateOAuthCsrf, validateOAuthSession } from '~/oauth/csrf';
-import { SLACK_WORKSPACE_CALLBACK_PATH, slackPublicURL } from './workspaces';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getOAuthCallbackUrl } from '~/oauth/url';
 
@@ -41,15 +42,32 @@ export interface SlackWorkspaceHandlers {
   updateManagers: RequestHandler;
 }
 
+/** Names the scopes an active installation lacks, so an administrator knows to reconnect it. */
+function missing(
+  workspace: Pick<SlackWorkspace, 'status' | 'scopes'>,
+  nativeSessions: boolean,
+): Pick<SlackWorkspace, 'missingScopes'> {
+  if (workspace.status !== 'active') return {};
+  const missingScopes = missingSlackScopes(workspace.scopes, nativeSessions);
+  return missingScopes.length ? { missingScopes } : {};
+}
+
 /** Browser routes additionally require JWT auth and same-origin protection on writes. */
 export function createSlackWorkspaceHandlers(deps: {
   service: SlackWorkspaceService;
   storage: SlackWorkspaceStorage;
   settings: () => Promise<{
     configured: boolean;
+    /** The gateway's setting, against which stored installations are checked for missing scopes. */
+    nativeSessions: boolean;
     pageSize: number;
     maxBotManagers: number;
-    setup?: { redirectUri: string; eventsBaseUrl: string; interactionsBaseUrl: string };
+    setup?: {
+      redirectUri: string;
+      eventsBaseUrl: string;
+      interactionsBaseUrl: string;
+      manifest?: SlackWorkspaceManifest;
+    };
   }>;
   canManage: (principal: SlackWorkspacePrincipal) => Promise<boolean>;
   clientBaseUrl: string;
@@ -75,12 +93,7 @@ export function createSlackWorkspaceHandlers(deps: {
         await action(req, res, principal);
       } catch (error) {
         deps.logError(getSafeErrorMetadata(error));
-        res.status(503).json({
-          ok: false,
-          error: {
-            code: error instanceof TransactionUnavailableError ? error.code : 'unavailable',
-          },
-        });
+        res.status(503).json({ ok: false, error: { code: 'unavailable' } });
       }
     };
 
@@ -246,7 +259,11 @@ export function createSlackWorkspaceHandlers(deps: {
       res.json({
         configured: settings.configured,
         canManage,
-        workspace: { ...workspace, canManageBot: canManage || workspace.canManageBot === true },
+        workspace: {
+          ...workspace,
+          ...missing(workspace, settings.nativeSessions),
+          canManageBot: canManage || workspace.canManageBot === true,
+        },
       });
     }),
     list: browser(async (req, res, principal) => {
@@ -267,6 +284,7 @@ export function createSlackWorkspaceHandlers(deps: {
         ...workspaces,
         workspaces: workspaces.workspaces.map((workspace) => ({
           ...workspace,
+          ...missing(workspace, settings.nativeSessions),
           canManageBot: canManage || workspace.canManageBot === true,
         })),
       });
@@ -366,11 +384,7 @@ export function createSlackWorkspaceHandlers(deps: {
         res.redirect(landing('/oauth/success', { serverName: 'Slack', flow: flowId }));
       } catch (error) {
         deps.logError(getSafeErrorMetadata(error));
-        fail(
-          error instanceof TransactionUnavailableError
-            ? 'slack_transactions_unavailable'
-            : undefined,
-        );
+        fail();
       }
     }) as RequestHandler,
   };

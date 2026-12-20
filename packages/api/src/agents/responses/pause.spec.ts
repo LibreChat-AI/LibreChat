@@ -63,10 +63,12 @@ import { enrollAgentExecution } from '../remote/lifecycle';
 import { createResponseExecutionRuntime } from './runtime';
 import { captureRunPendingAction } from '../hitl/capture';
 import { cleanupResponseCheckpoint } from './checkpoint';
+import { pausedOutput, stoppedOutput } from './segments';
 import { createResponseRetirement } from './retirement';
 import { buildHITLRunWiring } from '../hitl/runtime';
 import { GenerationJobManagerClass } from '~/stream';
 import { createAgentRunEnvelope } from '../envelope';
+import { responsePrivateReasoning } from './types';
 import { pauseResponseForReview } from './pause';
 import { executeAgentRun } from '../remote/host';
 import { createResponseTurn } from './turn';
@@ -389,6 +391,10 @@ it.each([
 ] as const)('settles a real SDK pause under %s', (outcome) =>
   scoped(async () => {
     const failPersistence = outcome === 'write_failure';
+    const privateReceipt = {
+      id: 'rs_' + 'c'.repeat(32),
+      encrypted_content: 'lc_reason_1.checkpoint-fixture',
+    };
     let pausedNamespace: string | undefined;
     const reserved = await reserveOriginal();
     if (!reserved.ok) throw new Error('Reservation failed');
@@ -433,6 +439,7 @@ it.each([
           endpoints: { agents: { checkpointer } },
         };
         const runtime = createResponseExecutionRuntime(req, res, {
+          describeFailure: () => 'It failed.',
           getMessage: async () => null,
           jobs: manager,
         });
@@ -456,6 +463,7 @@ it.each([
               },
             }),
         );
+        f.partial[responsePrivateReasoning] = [privateReceipt];
         await runtime
           .completeTurn(
             {
@@ -480,6 +488,8 @@ it.each([
                     responseJSON: JSON.stringify(partial),
                   });
                 },
+                prepareStopped: async (stopped) =>
+                  JSON.stringify({ status: stopped.status, output: stopped.output }),
               },
             },
             complete,
@@ -584,6 +594,12 @@ it.each([
       status: 'in_progress',
     });
     expect(JSON.parse(record.responseJSON!).output).toEqual([]);
+    const stopped = JSON.parse(record.review!.stoppedTurnJSON!);
+    expect(stopped.status).toBe('cancelled');
+    expect(stopped.output).toEqual(pausedOutput(record.review!.partialResponseJSON));
+    expect(JSON.parse(record.review!.projectionJSON!).reasoning).toEqual([privateReceipt]);
+    expect(record.review!.partialResponseJSON).not.toContain(privateReceipt.encrypted_content);
+    expect(record.responseJSON).not.toContain(privateReceipt.encrypted_content);
   }),
 );
 
@@ -854,6 +870,7 @@ it.each(['unchanged', 'environment', 'definition', 'workspace'] as const)(
           endpoints: { agents: { checkpointer } },
         };
         const runtime = createResponseExecutionRuntime(req, res, {
+          describeFailure: () => 'It failed.',
           getMessage: async () => null,
           jobs: manager,
         });
@@ -1263,6 +1280,7 @@ it.each([
       );
       app.post('/', async (req, res) => {
         const runtime = createResponseExecutionRuntime(req, res, {
+          describeFailure: () => 'It failed.',
           getMessage: async () => null,
           jobs: manager,
         });
@@ -1275,6 +1293,7 @@ it.each([
         ).toEqual({
           messages: [],
           parentMessageId: 'original-user-message',
+          lastStoredId: responseId,
         });
         expect(await runtime.graphOptions([])).toMatchObject({
           sessionStartSource: 'resume',
@@ -1420,7 +1439,9 @@ it.each([
         expect(response.accounting).toMatchObject({ status: 'available', amount: '0.3' });
         expect(f.modelCalls()).toBe(2);
       } else {
-        expect(response.output).toEqual(partial.output);
+        expect(response.output).toEqual(
+          mode === 'aborted' ? stoppedOutput(partial.output) : partial.output,
+        );
         expect(response.usage).toEqual(partial.usage);
         expect(response.accounting).toEqual(partial.accounting);
         expect(response.required_action).toBeUndefined();
@@ -1496,12 +1517,18 @@ it('uses production validation for a real retained question and rejects changed 
           tenantId: owner.tenantId,
           chatProjectId: projectId,
         }),
-        getChatProject: async () => ({
-          _id: 'changed',
-          instructions: 'changed',
-          contextRevision: 1,
-          file_ids: [],
-          tenantId: owner.tenantId,
+        getChatProjectGrant: async () => ({
+          project: {
+            name: 'Changed',
+            user: owner.userId,
+            conversationCount: 0,
+            instructions: 'changed',
+            contextRevision: 1,
+            file_ids: [],
+            tenantId: owner.tenantId,
+          },
+          owner: true,
+          permissions: 15,
         }),
         getProjectFiles: async () => [],
       },
@@ -1547,7 +1574,8 @@ it('uses production validation for a real retained question and rejects changed 
     const submit = createResponseDecisionSubmission({
       storage,
       jobs: manager,
-      authorize: async () => true,
+      authorize: async () => config,
+      isExhausted: async () => false,
       validate: validation.validateDecision,
       enqueue: async (record) => {
         enqueued.push(record.resume!.intentId);
@@ -1711,6 +1739,7 @@ it('persists a session approval before compiling the resumed SDK graph and avoid
       };
       const writes = jest.fn(methods.addConvoToolApprovalAllows);
       const runtime = createResponseExecutionRuntime(req, res, {
+        describeFailure: () => 'It failed.',
         getMessage: async () => null,
         jobs: manager,
         addConvoToolApprovalAllows: writes,

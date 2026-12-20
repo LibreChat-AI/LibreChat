@@ -222,22 +222,6 @@ describe('settings registry', () => {
     });
   });
 
-  describe('event connections visibility', () => {
-    const entry = registry.find((setting) => setting.id === 'eventConnections');
-
-    it('places event connections in Account connected accounts beside Slack workspaces', () => {
-      expect(entry).toMatchObject({
-        tab: SettingsTabValues.ACCOUNT,
-        section: 'connections',
-      });
-    });
-
-    it('shows event connections only when hasEventConnections is true', () => {
-      expect(entry?.show?.(settingsContext)).toBe(false);
-      expect(entry?.show?.({ ...settingsContext, hasEventConnections: true })).toBe(true);
-    });
-  });
-
   describe('email change visibility', () => {
     const emailChangeEntry = registry.find((entry) => entry.id === 'changeEmail');
 

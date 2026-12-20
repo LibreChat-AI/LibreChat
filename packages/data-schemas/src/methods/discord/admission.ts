@@ -19,10 +19,12 @@ export function createDiscordAdmissionLookup(db: typeof import('mongoose')) {
     app: DiscordApplicationAuthority,
     event: { applicationId: string; guildId: string; channelId: string },
     command?: { name: DiscordCommandName; id?: string; version: number },
+    includeAgent = false,
   ): Promise<{
     installationId: string;
     installationOwner: string;
     askAgentId?: string;
+    agentId?: string;
     applicationOwner: string;
     installationRevision: string;
     bindingRevision: string | null;
@@ -128,6 +130,7 @@ export function createDiscordAdmissionLookup(db: typeof import('mongoose')) {
           ...result,
           bindingRevision: grant.current.token,
           ...(command?.name === 'ask' && { askAgentId: grant.current.agentId }),
+          ...(includeAgent && { agentId: grant.current.agentId }),
         }
       : result;
   };

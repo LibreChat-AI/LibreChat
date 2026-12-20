@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { Providers, isOpenAILike } from '@librechat/agents';
 import {
+  ProviderId,
   EModelEndpoint,
   ReasoningEffort,
   ReasoningParameterFormat,
@@ -8,7 +9,8 @@ import {
   prefersResponsesApiByModel,
   supportsAdaptiveThinking,
   gpt6Tier,
-  gpt6Release,
+  alwaysReasons,
+  supportsProMode,
 } from 'librechat-data-provider';
 import type { BindToolsInput } from '@librechat/agents/langchain/language_models/chat_models';
 import type { AzureOpenAIInput } from '@librechat/agents/langchain/openai';
@@ -32,6 +34,7 @@ import {
   PROMPT_CACHE_RETENTION_LEVER,
   isPromptCacheLeverDropped,
 } from './promptCache';
+import { providerFromBaseURL } from '~/endpoints/custom/providers';
 import { isEnabled } from '~/utils/common';
 
 type OpenAILLMConfig = Omit<Partial<t.OAIClientOptions>, 'verbosity'> &
@@ -535,7 +538,7 @@ export function resolveReasoningParams({
   return resolved;
 }
 
-const sol62SamplingKeys = [
+const samplingKeys = [
   'temperature',
   'topP',
   'top_p',
@@ -553,13 +556,13 @@ export function clearSamplingControls(
 ): Record<string, unknown> {
   const effective = { ...inherited, ...parameters };
   const cleared: Record<string, unknown> = { ...parameters };
-  for (const key of sol62SamplingKeys) {
+  for (const key of samplingKeys) {
     cleared[key] = undefined;
   }
   const kwargs = effective.modelKwargs;
   if (kwargs != null && typeof kwargs === 'object' && !Array.isArray(kwargs)) {
     const copy = { ...(kwargs as Record<string, unknown>) };
-    for (const key of sol62SamplingKeys) {
+    for (const key of samplingKeys) {
       delete copy[key];
     }
     cleared.modelKwargs = copy;
@@ -570,8 +573,12 @@ export function clearSamplingControls(
   return cleared;
 }
 
-/** Mutates request copies; explicit undefined values clear inherited summary options. */
-export function applySol62Constraints(
+/**
+ * Removes what GPT-6 releases that always reason reject.
+ * Mutates request copies; explicit undefined values clear inherited summary options.
+ */
+export function applyReasoningOnlyConstraints(
+  model: string | undefined,
   parameters: Record<string, unknown>,
   inherited?: Record<string, unknown>,
 ): void {
@@ -588,15 +595,13 @@ export function applySol62Constraints(
       target.reasoning_effort = 'low';
     }
     const reasoning = target.reasoning;
-    if (
-      reasoning != null &&
-      typeof reasoning === 'object' &&
-      'effort' in reasoning &&
-      (reasoning.effort === 'none' || reasoning.effort === 'minimal')
-    ) {
-      target.reasoning = { ...reasoning, effort: 'low' };
+    if (reasoning != null && typeof reasoning === 'object') {
+      const copy: Record<string, unknown> = { ...reasoning };
+      if (copy.effort === 'none' || copy.effort === 'minimal') copy.effort = 'low';
+      if (copy.mode === 'pro' && !supportsProMode(model)) delete copy.mode;
+      target.reasoning = Object.keys(copy).length > 0 ? copy : undefined;
     }
-    for (const key of sol62SamplingKeys) delete target[key];
+    for (const key of samplingKeys) delete target[key];
     if (Array.isArray(target.include)) {
       target.include = target.include.filter((value) => value !== 'message.output_text.logprobs');
     }
@@ -607,7 +612,7 @@ export function applySol62Constraints(
       'reasoning_effort',
       'modelKwargs',
       'include',
-      ...sol62SamplingKeys,
+      ...samplingKeys,
     ]) {
       parameters[key] = effective[key];
     }
@@ -1311,6 +1316,10 @@ export function getOpenAILLMConfig({
     endpoint === EModelEndpoint.azureOpenAI &&
     isCanonicalAzureBaseURL(baseURL, azure);
   const firstPartyEndpoint = firstPartyOpenAI || firstPartyAzure;
+  /** xAI's own host honors the body `prompt_cache_key`; a proxy or gateway in front of it does not. */
+  const firstPartyXAI =
+    !useOpenRouter && providerFromBaseURL(baseURL ?? undefined) === ProviderId.xai;
+  const promptCacheKeyHost = firstPartyEndpoint || firstPartyXAI;
   const firstPartyResponsesModel =
     (firstPartyEndpoint && prefersResponsesApiByModel(llmConfig.model)) || cyber;
   if (
@@ -1355,13 +1364,13 @@ export function getOpenAILLMConfig({
   const tier = gpt6Tier(llmConfig.model);
   const solLunaRulesApply =
     firstPartyEndpoint && (tier === 'sol' || tier === 'terra' || tier === 'luna');
-  const sol62 = firstPartyEndpoint && gpt6Release(llmConfig.model)?.toLowerCase() === 'gpt-6.2-sol';
+  const reasoningOnly = firstPartyEndpoint && alwaysReasons(llmConfig.model);
   /** An Azure deployment name does not identify its model, so its declared
    * efforts are evidence of taking one too. */
   const takesEffort = reasoningEfforts != null || takesReasoningEffort(llmConfig.model);
 
   /**
-   * Prompt caching, first-party OpenAI and Azure only: a gateway or custom endpoint shares the
+   * Prompt caching, first-party OpenAI and Azure (and, for the key alone, api.x.ai): a gateway or custom endpoint shares the
    * request shape but not the caching contract, so it keeps whatever it is configured with.
    *
    * `getOpenAILLMConfig` decides whether a synthesized key is allowed, not what it is: the key
@@ -1377,7 +1386,7 @@ export function getOpenAILLMConfig({
   /** Moved onto the constructor field so LangChain's own `promptCacheKey` write cannot erase it. */
   /** A whole-`modelKwargs` drop discards the raw controls too, so they are not promoted past it. */
   const kwargsDropped = dropParams?.includes('modelKwargs') === true;
-  if (firstPartyEndpoint && !kwargsDropped && typeof modelKwargs.prompt_cache_key === 'string') {
+  if (promptCacheKeyHost && !kwargsDropped && typeof modelKwargs.prompt_cache_key === 'string') {
     llmConfig.promptCacheKey = modelKwargs.prompt_cache_key;
     delete modelKwargs.prompt_cache_key;
   }
@@ -1386,7 +1395,7 @@ export function getOpenAILLMConfig({
     typeof modelKwargs.promptCacheScope === 'string' ? modelKwargs.promptCacheScope : undefined;
   delete modelKwargs.promptCacheScope;
   if (
-    firstPartyEndpoint &&
+    promptCacheKeyHost &&
     promptCacheKeyEnabled === true &&
     !promptCacheKeyPinned &&
     !promptCacheKeyDropped
@@ -1432,13 +1441,16 @@ export function getOpenAILLMConfig({
     delete modelKwargs.prompt_cache_retention;
   }
   /**
-   * The last word on every lever, after the generic drop cascade has run.
+   * Apply alias-aware drops after the generic cascade. On xAI, only the key is managed.
    */
   const finalizePromptCachePolicy = () => {
-    if (!firstPartyEndpoint) {
+    if (!promptCacheKeyHost) {
       return;
     }
     for (const lever of PROMPT_CACHE_LEVERS) {
+      if (!firstPartyEndpoint && lever !== PROMPT_CACHE_KEY_LEVER) {
+        continue;
+      }
       if (!isPromptCacheLeverDropped(lever, dropParams)) {
         continue;
       }
@@ -1545,9 +1557,9 @@ export function getOpenAILLMConfig({
   /** Normalize the final effective value in either API, regardless of whether
    * it came from saved settings, flat params, or a nested configured object.
    * Copy nested objects so administrator defaults are never mutated. */
-  if (sol62) {
-    applySol62Constraints(llmConfig as Record<string, unknown>);
-    applySol62Constraints(modelKwargs);
+  if (reasoningOnly) {
+    applyReasoningOnlyConstraints(llmConfig.model, llmConfig as Record<string, unknown>);
+    applyReasoningOnlyConstraints(llmConfig.model, modelKwargs);
   } else if (solLunaRulesApply) {
     if (llmConfig.reasoning?.effort === ReasoningEffort.minimal) {
       llmConfig.reasoning = { ...llmConfig.reasoning, effort: ReasoningEffort.low };
@@ -1560,8 +1572,8 @@ export function getOpenAILLMConfig({
   /** Sol/Luna/Terra reject sampling controls when Responses uses reasoning. The
    * provider default is medium, so an unset effort is reasoning-enabled too.
    * Strip only the request copy; saved settings remain available when the user
-   * switches models or explicitly selects `none`. GPT-6.2 Sol rejects these
-   * controls on both APIs and cannot disable reasoning. */
+   * switches models or explicitly selects `none`. Releases that always reason
+   * reject these controls on both APIs and were handled above. */
   const solLunaResponsesReasoning =
     solLunaRulesApply &&
     llmConfig.useResponsesApi === true &&
@@ -1574,7 +1586,7 @@ export function getOpenAILLMConfig({
     limitsSamplingToNoEffort(llmConfig.model, reasoningEfforts) &&
     sentEffort != null &&
     sentEffort !== ReasoningEffort.none;
-  if ((!sol62 && solLunaResponsesReasoning) || rejectsSampling) {
+  if ((!reasoningOnly && solLunaResponsesReasoning) || rejectsSampling) {
     for (const param of [
       'temperature',
       'topP',

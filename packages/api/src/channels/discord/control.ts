@@ -4,10 +4,14 @@ import { verify, createHash, createPublicKey } from 'node:crypto';
 import type { DiscordApplicationAuthority } from '@librechat/data-schemas';
 import type { DiscordChannelConfig } from 'librechat-data-provider';
 import type { RequestHandler } from 'express';
+import type { DiscordChannels, DiscordCommand, DiscordScope } from './normalize';
 import type { DiscordIngressDecision, DiscordIngressReason } from './telemetry';
-import type { DiscordChannels, DiscordCommand } from './normalize';
+import type { DiscordErrorMetadata } from './diagnostics';
+import type { DiscordPrivateReply } from './webhook';
+import type { DiscordSyncReply } from './component';
 import { acceptsChannelServiceToken } from '../service';
 import { discordTraceId } from './telemetry';
+import { diagnose } from './diagnostics';
 
 type DiscordIngressPolicy = DiscordChannelConfig['ingress'];
 /** An admitted command with the reply token the gateway relayed beside it. */
@@ -18,9 +22,11 @@ export type DiscordAdmission =
   | 'accepted'
   | 'duplicate'
   | 'capacity'
+  | 'rate_limited'
   | 'conflict'
   | 'unavailable'
-  | { state: 'accepted' | 'duplicate'; publicReply: true };
+  | { state: 'accepted' | 'duplicate'; publicReply: true }
+  | { state: 'direct'; reply: DiscordPrivateReply };
 
 const signed = z.object({
   application_id: channelSnowflakeSchema,
@@ -32,24 +38,68 @@ const publicKeyPrefix = Buffer.from('302a300506032b6570032100', 'hex');
 export function createDiscordControl(deps: {
   serviceToken: () => string | undefined;
   slackToken: () => string | undefined;
-  policy: () => Promise<DiscordIngressPolicy | null>;
+  policy: () => Promise<(DiscordIngressPolicy & { workerPlane?: boolean }) | null>;
   security: (applicationId: string) => Promise<DiscordApplicationAuthority | null>;
   submit: (
     value: DiscordInteraction,
     security: DiscordApplicationAuthority,
     bodyHash: string,
     publicCheckDeadline: number,
+    direct?: boolean,
   ) => Promise<DiscordAdmission>;
   flushed: (
     applicationId: string,
     eventId: string,
     security: DiscordApplicationAuthority,
   ) => Promise<void>;
+  manifest?: () => Promise<{ payload: string; signature: string }>;
+  /** `edge.unknownCacheMs` and `edge.unknownCacheSize`, read only on a miss. */
+  unknown?: () => Promise<{ unknownCacheMs: number; unknownCacheSize: number }>;
   now?: () => number;
+  /** Answers the code button at once with the linking modal, or with a private notice. */
+  component?: (
+    id: string | undefined,
+    scope: DiscordScope,
+    now: number,
+  ) => Promise<DiscordSyncReply>;
   /** The provider's normalizer, called only after the service token, signature and application pass. */
   channels: Pick<DiscordChannels, 'normalize'>;
   observe?: (decision: DiscordIngressDecision) => void;
-}): { bootstrap: RequestHandler; interaction: RequestHandler; flushed: RequestHandler } {
+  /** Records why a request was answered 503; never request content. */
+  logError?: (metadata: DiscordErrorMetadata) => void;
+}): {
+  manifest: RequestHandler;
+  bootstrap: RequestHandler;
+  interaction: RequestHandler;
+  flushed: RequestHandler;
+} {
+  // Unknown ids answer from memory briefly, so unverified relays cannot each cost primary reads;
+  // concurrent deliveries for one id share a single read.
+  const unknown = new Map<string, number>();
+  const inflight = new Map<string, Promise<DiscordApplicationAuthority | null>>();
+  const lookup = (id: string): Promise<DiscordApplicationAuthority | null> => {
+    const until = unknown.get(id);
+    if (until !== undefined && until > performance.now()) return Promise.resolve(null);
+    let read = inflight.get(id);
+    if (!read) {
+      read = miss(id).finally(() => inflight.delete(id));
+      inflight.set(id, read);
+    }
+    return read;
+  };
+  const miss = async (id: string): Promise<DiscordApplicationAuthority | null> => {
+    const found = await deps.security(id);
+    if (found) unknown.delete(id);
+    else {
+      const limits = (await deps.unknown?.().catch(() => undefined)) ?? {
+        unknownCacheMs: 2000,
+        unknownCacheSize: 1024,
+      };
+      if (unknown.size >= limits.unknownCacheSize) unknown.clear();
+      if (limits.unknownCacheMs > 0) unknown.set(id, performance.now() + limits.unknownCacheMs);
+    }
+    return found;
+  };
   const authorize: (header: string | undefined) => boolean = (header) => {
     const expected = deps.serviceToken();
     return (
@@ -58,6 +108,17 @@ export function createDiscordControl(deps: {
     );
   };
   return {
+    manifest: async (req, res) => {
+      res.set('Cache-Control', 'no-store');
+      if (!authorize(req.get('authorization'))) return void res.sendStatus(401);
+      if (!deps.manifest) return void res.sendStatus(404);
+      try {
+        res.json(await deps.manifest());
+      } catch (error) {
+        deps.logError?.(diagnose(error));
+        res.sendStatus(503);
+      }
+    },
     flushed: async (req, res) => {
       res.set('Cache-Control', 'no-store');
       if (!authorize(req.get('authorization'))) return void res.sendStatus(401);
@@ -70,7 +131,8 @@ export function createDiscordControl(deps: {
         if (!security) return void res.sendStatus(404);
         await deps.flushed(application.data, event.data, security);
         res.sendStatus(204);
-      } catch {
+      } catch (error) {
+        deps.logError?.(diagnose(error));
         res.sendStatus(503);
       }
     },
@@ -86,8 +148,11 @@ export function createDiscordControl(deps: {
           res.sendStatus(404);
           return;
         }
-        res.json(policy);
-      } catch {
+        const { workerPlane, ...ingress } = policy;
+        if (workerPlane) res.set('X-Discord-Workers', '1');
+        res.json(ingress);
+      } catch (error) {
+        deps.logError?.(diagnose(error));
         res.sendStatus(503);
       }
     },
@@ -144,7 +209,7 @@ export function createDiscordControl(deps: {
         if (raw.length > settings.maxBodyBytes) return refuse(413, 'body_too_large');
         if (Math.abs(now - Number(timestamp) * 1000) > settings.signatureToleranceSeconds * 1000)
           return refuse(401, 'timestamp_skew');
-        const security = await deps.security(appId.data);
+        const security = await lookup(appId.data);
         if (!security || !/^[a-f\d]{64}$/i.test(security.publicKey))
           return refuse(401, 'unknown_application');
         const key = createPublicKey({
@@ -190,6 +255,14 @@ export function createDiscordControl(deps: {
           if (normalized.command) seen.command = normalized.command;
           return refuse(400, normalized.reason);
         }
+        if (normalized.kind === 'component') {
+          if (!deps.component) return refuse(400, 'unsupported_interaction');
+          // Opening a modal is only possible as the immediate response and changes nothing.
+          seen.command = 'confirm';
+          seen.path = 'fast';
+          res.json(await deps.component(normalized.id, normalized.scope, now));
+          return report(200, 'ok', 'accepted');
+        }
         const { value } = normalized;
         seen.command = value.command;
         seen.path = 'durable';
@@ -198,10 +271,30 @@ export function createDiscordControl(deps: {
           security,
           createHash('sha256').update(raw).digest('hex'),
           now + Math.floor(settings.interactionTimeoutMs * 0.6),
+          req.get('X-Discord-Direct') === '1',
         );
+        if (typeof result === 'object' && result.state === 'direct') {
+          seen.path = 'fast';
+          const { content, components } = result.reply;
+          res.json({
+            type: 4,
+            data: {
+              content,
+              ...(components && { components }),
+              flags: 64,
+              allowed_mentions: { parse: [] },
+            },
+          });
+          return report(200, 'ok', 'accepted');
+        }
         const state = typeof result === 'object' ? result.state : result;
         if (state !== 'accepted' && state !== 'duplicate') {
-          const statuses = { capacity: 429, conflict: 409, unavailable: 503 } as const;
+          const statuses = {
+            rate_limited: 429,
+            capacity: 429,
+            conflict: 409,
+            unavailable: 503,
+          } as const;
           return refuse(statuses[state], state);
         }
         if (state === 'accepted') res.set('X-Discord-Admission', value.eventId);
@@ -210,7 +303,8 @@ export function createDiscordControl(deps: {
           data: { flags: typeof result === 'object' && value.ask?.public ? 0 : 64 },
         });
         report(200, 'ok', state);
-      } catch {
+      } catch (error) {
+        deps.logError?.(diagnose(error));
         refuse(503, 'error');
       }
     },

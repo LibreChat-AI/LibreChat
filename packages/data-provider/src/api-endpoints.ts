@@ -1,5 +1,11 @@
+import type {
+  TArtifactVersionListParams,
+  TArtifactVersionRef,
+  TArtifactListParams,
+} from './types/exhibits';
 import type { StartupConfigContext } from './config';
 import type { DeadLetterParams } from './types/dead';
+import type * as l from './marketplaceRead';
 import type * as t from './types';
 import { ResourceType } from './accessPermissions';
 import * as q from './types/queries';
@@ -42,6 +48,8 @@ export const discordBinding = (agentId: string): string =>
   `${apiBaseUrl()}/api/channels/discord/agents/${encodeURIComponent(agentId)}/binding`;
 
 export const discordConnect = (): string => `${apiBaseUrl()}/api/channels/discord/connect`;
+export const discordAttempt = (flowId: string): string =>
+  `${apiBaseUrl()}/api/channels/discord/attempts/${encodeURIComponent(flowId)}`;
 
 export const channelLinksSummary = (): string => `${apiBaseUrl()}/api/channels/links/summary`;
 export const channelProviderLinks = (provider: string, linkId?: string): string =>
@@ -140,9 +148,9 @@ const withToolCallIdentity = (
   return query === '' ? path : `${path}?${query}`;
 };
 
-export const messageToolCallPart = (params: q.ToolCallPartParams) =>
+export const messageToolCallPart = (params: q.ToolCallPartParams, baseUrl = BASE_URL) =>
   withToolCallIdentity(
-    `${messagesRoot}/${encodeURIComponent(params.conversationId)}/${encodeURIComponent(params.messageId)}/parts/${params.partIndex}`,
+    `${baseUrl}/api/messages/${encodeURIComponent(params.conversationId)}/${encodeURIComponent(params.messageId)}/parts/${params.partIndex}`,
     params,
   );
 
@@ -317,6 +325,53 @@ export const forkConversation = () => `${conversationsRoot}/fork`;
 
 export const duplicateConversation = () => `${conversationsRoot}/duplicate`;
 
+export const listingsRoot = `${BASE_URL}/api/marketplace/listings`;
+
+export const listings = (params: l.TListingListParams = {}) => {
+  const { shared, mine, ...rest } = params;
+  return `${listingsRoot}${buildQuery({
+    ...rest,
+    shared: shared ? 'true' : undefined,
+    mine: mine ? 'true' : undefined,
+  })}`;
+};
+
+export const listingBySlug = (slug: string) => `${listingsRoot}/${encodeURIComponent(slug)}`;
+
+export const listingVersions = (id: string) => `${listingsRoot}/${encodeURIComponent(id)}/versions`;
+
+export const promotedListings = () => `${BASE_URL}/api/marketplace/promoted`;
+
+const listingAction = (id: string, action: string) =>
+  `${listingsRoot}/${encodeURIComponent(id)}/${action}`;
+export const reviewQueue = (cursor?: string) =>
+  `${BASE_URL}/api/marketplace/review${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`;
+export const reviewVersion = (versionId: string, decision: 'approve' | 'reject') =>
+  `${BASE_URL}/api/marketplace/versions/${encodeURIComponent(versionId)}/${decision}`;
+export const reviewVersionDetail = (versionId: string) =>
+  `${BASE_URL}/api/marketplace/versions/${encodeURIComponent(versionId)}`;
+export const reviewVersionFile = (versionId: string, path: string) =>
+  `${reviewVersionDetail(versionId)}/file?path=${encodeURIComponent(path)}`;
+export const reportedListings = (cursor?: string) =>
+  `${BASE_URL}/api/marketplace/reported${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`;
+export const listingReports = (id: string, cursor?: string) =>
+  `${listingAction(id, 'reports')}${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`;
+export const dismissListingReports = (id: string) => listingAction(id, 'reports/dismiss');
+export const restoreListing = (id: string) => listingAction(id, 'restore');
+export const listingReviews = (id: string) => listingAction(id, 'reviews');
+export const unlistListing = (id: string) => listingAction(id, 'unlist');
+export const relistListing = (id: string) => listingAction(id, 'relist');
+export const promoteListing = (id: string) => listingAction(id, 'promote');
+export const demoteListing = (id: string) => listingAction(id, 'demote');
+export const reportListing = (id: string) => listingAction(id, 'report');
+export const takedownListing = (id: string) => listingAction(id, 'takedown');
+export const incompleteListingJobs = (cursor?: string) =>
+  `${BASE_URL}/api/marketplace/jobs${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`;
+export const listingJobs = (id: string) => listingAction(id, 'jobs');
+export const retryListingJob = (id: string) => listingAction(id, 'jobs/retry');
+export const listingInstall = (id: string) => listingAction(id, 'install');
+export const updateListingInstall = (id: string) => listingAction(id, 'install/update');
+
 export const projectsRoot = `${BASE_URL}/api/projects`;
 
 export const projects = (params: q.ProjectListParams = {}) => {
@@ -450,7 +505,9 @@ export const agents = ({ path = '', options }: { path?: string; options?: object
   return url;
 };
 
-export const chatResume = () => `${BASE_URL}/api/agents/chat/resume`;
+export const chatResume = (base = BASE_URL) => `${base}/api/agents/chat/resume`;
+export const fixedScheduleRunStream = (runId: string) =>
+  `${BASE_URL}/api/schedules/runs/${encodeURIComponent(runId)}/stream`;
 export const fixedScheduleStream = (conversationId: string) =>
   `${BASE_URL}/api/agents/chat/fixed/stream/${encodeURIComponent(conversationId)}`;
 
@@ -492,13 +549,23 @@ export const restoreTrashedFiles = () => `${fileTrash()}/actions/restore`;
 export const restoreFile = (id: string) => `${trashedFile(id)}/restore`;
 export const fileUpload = () => `${BASE_URL}/api/files`;
 export const fileDelete = () => `${BASE_URL}/api/files`;
-export const fileDownload = (userId: string, fileId: string) =>
-  `${BASE_URL}/api/files/download/${userId}/${fileId}`;
+/** Resolve only server-authored, backend-relative code output download routes. */
+export function codeOutputDownload(target: string, base: string): string | undefined {
+  const prefix = new URL(base || '/', 'https://relative.invalid').pathname.replace(/\/+$/, '');
+  const path = prefix && target.startsWith(`${prefix}/`) ? target.slice(prefix.length) : target;
+  if (!/^\/api\/files\/code\/download\/[\w-]{21}\/[\w-]{21}(?:\?[^#\s]*)?$/.test(path)) {
+    return undefined;
+  }
+  return `${base}${path}`;
+}
+
+export const fileDownload = (userId: string, fileId: string, base = BASE_URL) =>
+  `${base}/api/files/download/${encodeURIComponent(userId)}/${encodeURIComponent(fileId)}`;
 /* Deferred-preview lifecycle endpoint. Returns
  * `{ status, text?, textFormat?, previewError? }` so the frontend can
  * poll while background HTML extraction is in flight. See PR #12957. */
-export const filePreview = (fileId: string) =>
-  `${BASE_URL}/api/files/${encodeURIComponent(fileId)}/preview`;
+export const filePreview = (fileId: string, base = BASE_URL) =>
+  `${base}/api/files/${encodeURIComponent(fileId)}/preview`;
 export const fileConfig = () => `${BASE_URL}/api/files/config`;
 /** Owner-scoped usage touch so queued attachments outlive the upload-window TTL. */
 export const fileUsage = () => `${BASE_URL}/api/files/usage`;
@@ -669,7 +736,43 @@ export const skillFiles = (id: string) => `${getSkill(id)}/files`;
 export const skillFile = (id: string, relativePath: string) =>
   `${skillFiles(id)}/${encodeURIComponent(relativePath)}`;
 
+export const skillRevisions = (id: string) => `${getSkill(id)}/revisions`;
+
+export const skillRevision = (id: string, revisionId: string) =>
+  `${skillRevisions(id)}/${encodeURIComponent(revisionId)}`;
+
+export const restoreSkillRevision = (id: string, revisionId: string) =>
+  `${skillRevision(id, revisionId)}/restore`;
+
+export const skillSuggestions = (id: string) => `${getSkill(id)}/suggestions`;
+
+export const skillSuggestion = (id: string, suggestionId: string) =>
+  `${skillSuggestions(id)}/${encodeURIComponent(suggestionId)}`;
+
+export const approveSkillSuggestion = (id: string, suggestionId: string) =>
+  `${skillSuggestion(id, suggestionId)}/approve`;
+
+/* Artifact library */
+export const artifacts = (params: TArtifactListParams = {}) =>
+  `${BASE_URL}/api/artifacts${buildQuery({ ...params })}`;
+export const artifact = (id: string) => `${artifacts()}/${encodeURIComponent(id)}`;
+export const artifactArchive = (id: string) => `${artifact(id)}/archive`;
+export const artifactLink = (id: string) => `${artifact(id)}/link`;
+export const publicArtifact = (linkId: string) =>
+  `${BASE_URL}/api/share/artifact/${encodeURIComponent(linkId)}`;
+export const artifactVersions = (id: string, params: TArtifactVersionListParams = {}) =>
+  `${artifact(id)}/versions${buildQuery({ ...params })}`;
+export const artifactVersion = (id: string, version: TArtifactVersionRef) =>
+  `${artifactVersions(id)}/${version}`;
+export const artifactView = (id: string, version: TArtifactVersionRef) =>
+  `${artifactVersion(id, version)}/view`;
+export const artifactReport = (id: string, number: number) =>
+  `${artifactVersion(id, number)}/report`;
+export const artifactFile = (id: string, number: number, path: string) =>
+  `${artifactVersion(id, number)}/files/${path.split('/').map(encodeURIComponent).join('/')}`;
+
 export const insights = () => `${BASE_URL}/api/insights`;
+export const usage = () => `${insights()}/usage`;
 export const insightsAccess = () => `${insights()}/access`;
 export const insightsConversations = () => `${insights()}/conversations`;
 

@@ -64,3 +64,31 @@ describe('popoverClassName', () => {
     }
   });
 });
+
+it.each([
+  { name: 'with an explicit input id', input: <input id="provider-search" placeholder=" " /> },
+  { name: 'with an auto-generated input id', input: <input placeholder=" " /> },
+])(
+  'programmatically associates comboboxLabel with the searchable combobox input ($name)',
+  async ({ input }) => {
+    render(
+      <CustomMenu
+        trigger={<button>{labels.trigger}</button>}
+        combobox={input}
+        comboboxLabel="Search models..."
+        onSearch={jest.fn()}
+      >
+        <CustomMenuItem>{labels.model}</CustomMenuItem>
+      </CustomMenu>,
+    );
+
+    await userEvent.click(screen.getByRole('button', { name: 'Choices' }));
+
+    const search = await screen.findByLabelText('Search models...');
+    expect(search).toBe(screen.getByRole('combobox', { name: 'Search models...' }));
+
+    await userEvent.type(search, 'gpt');
+    expect(search).toHaveValue('gpt');
+    expect(screen.getByRole('combobox', { name: 'Search models...' })).toBe(search);
+  },
+);

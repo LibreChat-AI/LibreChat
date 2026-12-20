@@ -15,8 +15,8 @@ import type {
   createDiscordGuildStorage,
   DiscordInstallStorage,
 } from '@librechat/data-schemas';
-import type { DiscordChannelConfig } from 'librechat-data-provider';
-import type { RequestHandler } from 'express';
+import type { Request as HttpRequest, Response as HttpResponse, RequestHandler } from 'express';
+import type { ChannelStorageConfig, DiscordChannelConfig } from 'librechat-data-provider';
 import type { DiscordProviderClient, DiscordMetadataCache } from './client';
 import type { SlackWorkspaceAdminDependencies } from '../workspaceRuntime';
 import type { GetAppConfigOptions } from '~/app/service';
@@ -27,22 +27,27 @@ import { createDiscordProviderClient, createDiscordLookupState } from './client'
 import { createDiscordManagementHandlers, DISCORD_CALLBACK_PATH } from './http';
 import { createSlackWorkspaceAdminGuard } from '../workspaceRuntime';
 import { createDiscordManagementService } from './service';
-import { getSafeErrorMetadata } from '~/utils/errors';
 import { getOAuthCallbackUrl } from '~/oauth/url';
+import { diagnose } from './diagnostics';
 
 export type DiscordHttpConfig = Omit<
   DiscordChannelConfig,
-  'gateway' | 'nativeReviews' | 'inbox' | 'ingress'
->;
+  'gateway' | 'nativeReviews' | 'inbox' | 'ingress' | 'edge' | 'worker' | 'pacer'
+> &
+  Partial<Pick<ChannelStorageConfig, 'erasureBatchSize'>>;
 
 export function createDiscordManagementSettingsReader(deps: {
   readAppConfig: (options?: GetAppConfigOptions) => Promise<Pick<AppConfig, 'endpoints'>>;
-}): () => Promise<DiscordChannelConfig> {
+}): () => Promise<DiscordChannelConfig & Partial<Pick<ChannelStorageConfig, 'erasureBatchSize'>>> {
   return async () => {
     const config = await deps.readAppConfig({ baseOnly: true, failClosed: true });
     const channels = channelConfigSchema.parse(config.endpoints?.agents?.channels ?? {});
     const discord = channels.discord ?? discordChannelConfigSchema.parse({});
-    return { ...discord, enabled: channels.enabled && discord.enabled };
+    return {
+      ...discord,
+      enabled: channels.enabled && discord.enabled,
+      erasureBatchSize: channels.erasureBatchSize,
+    };
   };
 }
 
@@ -55,10 +60,14 @@ const disabledProvider: DiscordProviderClient = {
   inspectChannel: async () => refused,
   authorizationURL: () => refused,
   exchangeGuild: async () => refused,
+  guildIcon: async () => refused,
+  applicationIcon: async () => refused,
+  identityURL: () => refused,
+  exchangeIdentity: async () => refused,
 };
 
 export function createDiscordProviderFactory(deps: {
-  fetch: (url: string, init: RequestInit) => Promise<Response>;
+  fetch: (url: string, init: RequestInit, applicationId?: string) => Promise<Response>;
   publicBaseUrl?: string;
   /** Shared metadata cache for read paths, bounded by `management.metadataCacheMs`. */
   cache?: DiscordMetadataCache;
@@ -73,7 +82,13 @@ export function createDiscordProviderFactory(deps: {
       fetch: deps.fetch,
       cache: deps.cache,
       lookups,
-      config: { ...config, redirectUri, metadataCacheMs: config.management.metadataCacheMs },
+      config: {
+        ...config,
+        redirectUri,
+        metadataCacheMs: config.management.metadataCacheMs,
+        refusalMemoryMs: config.management.refusalMemoryMs,
+        refusalMemorySize: config.management.refusalMemorySize,
+      },
     });
 }
 
@@ -90,9 +105,11 @@ export function createDiscordManagementRuntime(
     browserSessions: DiscordBrowserSessionStorage;
     readSettings: () => Promise<DiscordHttpConfig | undefined>;
     sessionSecret: string;
+    /** Finishes account-link proofs that return through the shared OAuth callback. */
+    link?: (req: HttpRequest, res: HttpResponse) => Promise<boolean>;
     publicBaseUrl?: string;
     clientBaseUrl?: string;
-    fetch: (url: string, init: RequestInit) => Promise<Response>;
+    fetch: (url: string, init: RequestInit, applicationId?: string) => Promise<Response>;
     cache?: DiscordMetadataCache;
     logger: { error: (message: string, metadata: SafeErrorMetadata) => void };
   },
@@ -123,6 +140,8 @@ export function createDiscordManagementRuntime(
         ].includes(method);
         if (!config.enabled && !cleanup) {
           if (method === 'callback') {
+            // An account-link callback reports the outage on its own result page.
+            if (await deps.link?.(req, res)) return;
             res.redirect(
               getOAuthCallbackUrl(clientBaseUrl, '/oauth/error?error=discord_not_configured'),
             );
@@ -163,6 +182,10 @@ export function createDiscordManagementRuntime(
               commandRecreationTtlMs:
                 current?.commandRecreationTtlMs ?? config.commandRecreationTtlMs,
               applicationClaimTtlMs: current?.applicationClaimTtlMs ?? config.applicationClaimTtlMs,
+              iconRefreshMs: current?.management.iconRefreshMs ?? config.management.iconRefreshMs,
+              iconConcurrency:
+                current?.management.iconConcurrency ?? config.management.iconConcurrency,
+              erasureBatchSize: current?.erasureBatchSize,
             };
           },
         });
@@ -177,7 +200,7 @@ export function createDiscordManagementRuntime(
         });
         await handlers[method](req, res, next);
       } catch (error) {
-        logError(getSafeErrorMetadata(error));
+        logError(diagnose(error));
         if (method === 'callback') {
           res.redirect(
             getOAuthCallbackUrl(clientBaseUrl, '/oauth/error?error=discord_unavailable'),
@@ -193,6 +216,7 @@ export function createDiscordManagementRuntime(
     applications: handle('applications'),
     guilds: handle('guilds'),
     disconnect: handle('disconnect'),
+    remove: handle('remove'),
     configure: handle('configure'),
     commands: handle('commands'),
     connect: handle('connect'),

@@ -1,6 +1,6 @@
 import mongoose from 'mongoose';
-import { EModelEndpoint } from 'librechat-data-provider';
 import { MongoMemoryServer } from 'mongodb-memory-server';
+import { Constants, EModelEndpoint } from 'librechat-data-provider';
 import type { Filter, Document as MongoDocument } from 'mongodb';
 import type { SchemaWithMeiliMethods } from '~/models/plugins/mongoMeili';
 import mongoMeili, {
@@ -192,6 +192,60 @@ describe('Meilisearch Mongoose plugin', () => {
     expect(result.hits[0]).not.toHaveProperty('_meiliIndex');
   });
 
+  test('withholds private and display-only messages from incremental and batch writes', async () => {
+    const model = createMessageModel(mongoose);
+    const index = model as unknown as SchemaWithMeiliMethods;
+    const common = {
+      user: 'projection-owner',
+      conversationId: 'projection-chat',
+      isTemporary: false,
+    };
+    const privateRow = {
+      ...common,
+      messageId: 'private-projection',
+      isCreatedByUser: true,
+      text: 'withheld private text',
+      privacyRevision: 'revision',
+    };
+    const prefix = {
+      ...common,
+      messageId: 'prefix-projection',
+      isCreatedByUser: false,
+      text: 'withheld prefix',
+      finish_reason: String(Constants.ASSISTANT_OUTPUT_BLOCKED_FINISH_REASON),
+    };
+    const ordinary = {
+      ...common,
+      messageId: 'ordinary-projection',
+      isCreatedByUser: true,
+      text: 'ordinary',
+    };
+    await model.create(privateRow);
+    await model.create(prefix);
+    await waitForCondition(
+      async () =>
+        (await model.countDocuments({
+          messageId: { $in: [privateRow.messageId, prefix.messageId] },
+          _meiliIndexAttempted: { $exists: false },
+        })) === 2,
+    );
+    expect(mockDeleteDocument.mock.calls.map(([id]) => id)).toEqual(
+      expect.arrayContaining([privateRow.messageId, prefix.messageId]),
+    );
+    expect(mockAddDocuments).not.toHaveBeenCalled();
+    expect(mockUpdateDocuments).not.toHaveBeenCalled();
+
+    const batch = [privateRow, prefix, ordinary].map((row) => ({
+      ...row,
+      _id: new mongoose.Types.ObjectId(),
+    }));
+    await index.processSyncBatch(mockIndex(), batch);
+    expect(mockDeleteDocuments).toHaveBeenCalledWith([privateRow.messageId, prefix.messageId]);
+    expect(mockAddDocumentsInBatches.mock.calls[0][0]).toEqual([
+      expect.objectContaining({ messageId: ordinary.messageId, text: ordinary.text }),
+    ]);
+  });
+
   test('saving conversation indexes w/ meilisearch', async () => {
     await createConversationModel(mongoose).create({
       conversationId: new mongoose.Types.ObjectId().toString(),
@@ -299,13 +353,17 @@ describe('Meilisearch Mongoose plugin', () => {
       await Model.findOneAndUpdate(
         filter,
         { title: 'first', user: 'user', isTemporary: false, expiredAt: null },
-        { upsert: true, new: true },
+        { upsert: true, returnDocument: 'after' },
       );
       await waitForMock(mockAddDocuments);
       expect(mockAddDocuments).toHaveBeenCalledTimes(1);
 
       for (let index = 0; index < 10; index++) {
-        await Model.findOneAndUpdate(filter, { title: `title-${index}` }, { new: true });
+        await Model.findOneAndUpdate(
+          filter,
+          { title: `title-${index}` },
+          { returnDocument: 'after' },
+        );
       }
       expect(findById).toHaveBeenCalledTimes(1);
       unblock();
@@ -344,7 +402,7 @@ describe('Meilisearch Mongoose plugin', () => {
           status: 'running',
         },
       },
-      { upsert: true, new: true },
+      { upsert: true, returnDocument: 'after' },
     );
 
     expect(mockAddDocuments).not.toHaveBeenCalled();
@@ -369,7 +427,7 @@ describe('Meilisearch Mongoose plugin', () => {
             status: 'running',
           },
         },
-        { upsert: true, new: true, projection: { unfinished: 1 } },
+        { upsert: true, returnDocument: 'after', projection: { unfinished: 1 } },
       )
       .lean();
 
@@ -397,7 +455,7 @@ describe('Meilisearch Mongoose plugin', () => {
       .findOneAndUpdate(
         { messageId, user: 'user-explicit' },
         { $set: { 'subagentTask.resultClaim': { kind: 'manual', claimId: 'claim-1' } } },
-        { new: true, projection: { messageId: 1, subagentTask: 1 } },
+        { returnDocument: 'after', projection: { messageId: 1, subagentTask: 1 } },
       )
       .lean();
 
@@ -755,7 +813,7 @@ describe('Meilisearch Mongoose plugin', () => {
     });
     const storedDoc = await conversationModel.collection.findOne({ conversationId });
 
-    expect(mockDeleteDocument).toHaveBeenCalledTimes(2);
+    expect(mockDeleteDocument.mock.calls.filter(([id]) => id === conversationId)).toHaveLength(2);
     expect(mockWaitForTask).toHaveBeenCalledWith(2, {
       timeOutMs: 10000,
       intervalMs: 100,
@@ -861,7 +919,7 @@ describe('Meilisearch Mongoose plugin', () => {
     await conversationModel.findOneAndUpdate(
       { conversationId },
       { $set: { title: 'Updated via findOneAndUpdate' } },
-      { new: true },
+      { returnDocument: 'after' },
     );
     const storedDoc = await conversationModel.collection.findOne({ conversationId });
 
