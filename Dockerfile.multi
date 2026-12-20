@@ -114,7 +114,7 @@ RUN mkdir -p /app/data && chmod 1777 /app/data
 COPY --from=ghcr.io/astral-sh/uv:0.6.13 /uv /uvx /bin/
 RUN uv --version
 WORKDIR /app
-# Install only backend production deps (client is prebuilt into ./client/dist).
+# Include root production dependencies for npm scripts, including discord:worker.
 # Clear npm's tarball cache and strip node_modules maps/declarations/docs in the
 # same layer so overlayfs does not retain them. Workspace dist *.map files stay
 # intact for --enable-source-maps debugging.
@@ -124,7 +124,7 @@ RUN attempt=1; \
       --workspace @librechat/api \
       --workspace @librechat/data-schemas \
       --workspace librechat-data-provider \
-      --include-workspace-root=false; do \
+      --include-workspace-root=true; do \
       status=$?; \
       if [ "$attempt" -ge "$NPM_CI_ATTEMPTS" ]; then \
         exit "$status"; \
@@ -140,6 +140,7 @@ RUN attempt=1; \
       -name '*.d.ts' -o -name '*.d.mts' -o -name '*.d.cts' -o \
       \( -iname '*.md' ! -iname 'licen[cs]e*' \) \
     \) -delete
+COPY LICENSE ./LICENSE
 COPY api ./api
 COPY config ./config
 COPY skill ./skill

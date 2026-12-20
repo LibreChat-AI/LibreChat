@@ -49,7 +49,7 @@ jobs:
           push: false
           target: client-package-build
 
-  # The plain single-stage Dockerfile ships via dev-images/tag-images but had no
+  # The plain Dockerfile ships via dev-images/tag-images but had no
   # PR-time validation. The npm build pipeline itself is already smoked on every
   # matching PR by the Dockerfile.multi jobs above, so the full build here is
   # gated to changes of the Dockerfile or the build-context definition.
@@ -84,6 +84,21 @@ jobs:
           platforms: linux/amd64
           push: false
           target: node
+          load: true
+          tags: librechat-node-smoke:ci
+
+      - name: Verify runtime files and npm script dependencies
+        if: github.event_name == 'workflow_dispatch' || steps.paths.outputs.dockerfile == 'true'
+        env:
+          IMAGE: librechat-node-smoke:ci
+        run: &verify-runtime |
+          docker run --rm -w /app "$IMAGE" sh -ec '
+            test -s LICENSE
+            test -s client/dist/index.html
+            test -s client/public/exhibit/view.js
+            test ! -d node_modules/vite
+            ./node_modules/.bin/cross-env NODE_ENV=production node -e "require(\"@librechat/api\")"
+          '
 
   api-runtime-smoke:
     name: API runtime smoke (production image boots)
@@ -107,6 +122,11 @@ jobs:
           push: false
           load: true
           tags: librechat-api-smoke:ci
+
+      - name: Verify runtime files and npm script dependencies
+        env:
+          IMAGE: librechat-api-smoke:ci
+        run: *verify-runtime
 
       # Loads the entire externalized require graph of the built @librechat/api
       # bundle inside the pruned production image. A missing or ESM-incompatible

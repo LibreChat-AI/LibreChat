@@ -65,8 +65,8 @@ ARG NPM_CI_TIMEOUT_SECONDS
 ARG NPM_CI_ATTEMPTS
 
 # Keep system python3 for stdio MCP servers that invoke `python3` directly;
-# `uv` / `uvx` are copied from the official image below (no duplicate apk uv or pip).
-RUN apk add --no-cache python3
+# `uv` / `uvx` are copied from the official image below (no duplicate apk uv).
+RUN apk add --no-cache python3 py3-pip
 
 # Add `uv` for extended MCP support
 COPY --from=ghcr.io/astral-sh/uv:0.9.5-python3.12-alpine /usr/local/bin/uv /usr/local/bin/uvx /bin/
@@ -74,7 +74,7 @@ RUN uv --version
 
 USER node
 
-# Install only backend production deps (client is prebuilt into ./client/dist).
+# Include root production dependencies for npm scripts, including discord:worker.
 # Clear npm's tarball cache and strip node_modules maps/declarations/docs in the
 # same layer so overlayfs does not retain them. Workspace dist *.map files stay
 # intact for --enable-source-maps debugging.
@@ -93,7 +93,7 @@ RUN \
         --workspace @librechat/api \
         --workspace @librechat/data-schemas \
         --workspace librechat-data-provider \
-        --include-workspace-root=false ; do \
+        --include-workspace-root=true ; do \
         status=$? ; \
         if [ "$attempt" -ge "$NPM_CI_ATTEMPTS" ]; then \
             exit "$status" ; \
@@ -110,6 +110,7 @@ RUN \
         \( -iname '*.md' ! -iname 'licen[cs]e*' \) \
     \) -delete
 
+COPY --chown=node:node LICENSE ./LICENSE
 COPY --chown=node:node api ./api
 COPY --chown=node:node config ./config
 COPY --chown=node:node skill ./skill
@@ -134,8 +135,7 @@ ENV BUILD_DATE=${BUILD_DATE}
 # Node API setup
 EXPOSE 3080
 ENV HOST=0.0.0.0
-ENV NODE_ENV=production
-CMD ["node", "api/server/index.js"]
+CMD ["npm", "run", "backend"]
 
 # Optional: for client with nginx routing
 # FROM nginx:stable-alpine AS nginx-client
