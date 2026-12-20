@@ -1,4 +1,4 @@
-import React, { memo, useRef, useState, useCallback } from 'react';
+import React, { memo, useRef, useState, useCallback, useEffect } from 'react';
 import * as Ariakit from '@ariakit/react';
 import { getTagByKey, getTagsForRating } from 'librechat-data-provider';
 import {
@@ -187,23 +187,39 @@ function Feedback({ handleFeedback, feedback: initialFeedback }: FeedbackProps) 
   const previousRating = useRef<TFeedback['rating'] | undefined>(initialFeedback?.rating);
   const [openDialog, setOpenDialog] = useState(false);
   const [draft, setDraft] = useState<string>();
-  const [pending, setPending] = useState<{ feedback: TFeedback | undefined }>();
-  const feedback = pending ? pending.feedback : resolveTag(initialFeedback);
+  const [pending, setPending] = useState<{ feedback: TFeedback | undefined; saved: boolean }>();
+  const stored = resolveTag(initialFeedback);
+  const feedback = pending ? pending.feedback : stored;
+
+  /** The mutation can finish before the cache reaches this row. Keep its focused
+   *  button mounted until the saved choice is visible through props. */
+  useEffect(() => {
+    if (
+      pending?.saved &&
+      pending.feedback?.rating === stored?.rating &&
+      pending.feedback?.tag?.key === stored?.tag?.key &&
+      pending.feedback?.text === stored?.text
+    ) {
+      setPending(undefined);
+    }
+  }, [pending, stored]);
 
   const latest = useRef(0);
   const propagateMinimal = useCallback(
     (fb: TFeedback | undefined) => {
       const write = ++latest.current;
-      setPending({ feedback: fb });
+      setPending({ feedback: fb, saved: false });
       handleFeedback({
         feedback: fb,
         onSettled: (saved) => {
           if (write !== latest.current) {
             return;
           }
-          if (!saved) {
-            setOpenDialog(false);
+          if (saved) {
+            setPending({ feedback: fb, saved });
+            return;
           }
+          setOpenDialog(false);
           setPending(undefined);
         },
       });

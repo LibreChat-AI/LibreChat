@@ -114,7 +114,7 @@ test.describe('fork and feedback actions', () => {
     }
   });
 
-  test('Escape returns focus to the negative rating that opened the feedback dialog', async ({
+  test('Escape returns focus to the negative rating @scenario:feedback-dialog-focus', async ({
     page,
   }) => {
     const reply = await replyInNewChat(page, uniqueLabel('actions-negative-feedback'));
