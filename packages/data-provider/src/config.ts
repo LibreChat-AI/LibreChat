@@ -1785,6 +1785,14 @@ export const toolApprovalHookConfigSchema = z.object({
   matcher: z.string().optional(),
   /** Static options forwarded to the module's builder; the hook's own per-call config. */
   options: z.record(z.string(), z.unknown()).optional(),
+  /**
+   * What a hook that fails to load (bad regex, unimportable module, bad export, builder throw)
+   * does to the tools it guards. `fail_closed` (default) registers a guard that asks for approval
+   * (headless runs deny); `crash` aborts startup; `skip` logs and leaves the tools unguarded.
+   */
+  onLoadError: z.enum(['fail_closed', 'crash', 'skip']).optional(),
+  /** Per-call ceiling for the hook in ms; a throw or timeout resolves to `ask`. Defaults to 30000. */
+  timeoutMs: z.number().int().min(100).max(300000).optional(),
 });
 
 export type TToolApprovalHookConfig = z.infer<typeof toolApprovalHookConfigSchema>;

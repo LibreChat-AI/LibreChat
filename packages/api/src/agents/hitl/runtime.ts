@@ -1,3 +1,4 @@
+import { logger } from '@librechat/data-schemas';
 import {
   HookRegistry,
   createToolPolicyHook,
@@ -7,9 +8,15 @@ import type { TToolApprovalPolicy } from 'librechat-data-provider';
 import type { HookCallback } from '@librechat/agents';
 import type { ResolvedToolApprovalHook, ToolApprovalHookContext } from './hooks';
 import type { MCPToolAlias } from '~/tools/classification';
+import {
+  buildToolApprovalHooks,
+  guardToolApprovalHook,
+  HOOK_TIMEOUT_GRACE_MS,
+  resolveHookTimeoutMs,
+  failClosedHook,
+} from './hooks';
 import { isHITLEnabled, keepOnlyDenials, mapToolApprovalPolicy } from './policy';
 import { SEND_MESSAGE, START_SESSION } from '../sessions/contract';
-import { buildToolApprovalHooks } from './hooks';
 import { EDIT_FILE_TOOL_NAME } from '../tools';
 import { normalizeEditArgs } from '../edits';
 
@@ -135,23 +142,34 @@ export function buildHITLRunWiring(
 
   // Host-registered programmatic hooks — context-aware, layered after the static-policy hook.
   const programmaticHooks = resolvedProgrammaticHooks ?? buildToolApprovalHooks(context);
-  for (const { hook, matcher } of programmaticHooks) {
+  for (const { hook: unguarded, matcher, timeoutMs } of programmaticHooks) {
+    const limitMs = resolveHookTimeoutMs(timeoutMs);
+    const matcherTimeout = limitMs + HOOK_TIMEOUT_GRACE_MS;
+    const hook = guardToolApprovalHook(unguarded, limitMs);
     if (matcher == null) {
-      registry.register('PreToolUse', { hooks: [withNormalizedEdits(hook)] });
+      registry.register('PreToolUse', {
+        hooks: [withNormalizedEdits(hook)],
+        timeout: matcherTimeout,
+      });
       continue;
     }
     let regex: RegExp | null = null;
     try {
       regex = new RegExp(matcher);
-    } catch {
+    } catch (regexErr) {
+      logger.error(
+        `[toolApprovalHooks] Invalid matcher regex ${JSON.stringify(matcher)}; requiring approval for all tools`,
+        regexErr,
+      );
       regex = null;
     }
     const compiled = regex;
     registry.register('PreToolUse', {
+      timeout: matcherTimeout,
       hooks: [
         withNormalizedEdits(async (input, signal) => {
           if (compiled == null) {
-            return {};
+            return failClosedHook(input, signal);
           }
           if (compiled.test(input.toolName)) {
             return hook(input, signal);

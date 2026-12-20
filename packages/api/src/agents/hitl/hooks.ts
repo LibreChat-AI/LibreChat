@@ -1,3 +1,4 @@
+import { logger } from '@librechat/data-schemas';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { HookCallback } from '@librechat/agents';
 
@@ -51,12 +52,95 @@ export interface ResolvedToolApprovalHook {
   agentIds?: ReadonlySet<string>;
   /** Complete set of tool names this hook can ask about; omission means unresolved. */
   toolNames?: readonly string[];
+  /** Per-call ceiling in ms; defaults to {@link DEFAULT_HOOK_TIMEOUT_MS}. */
+  timeoutMs?: number;
 }
 
 interface RegisteredHook {
   factory: ToolApprovalHookFactory;
   /** Optional regex matched against the tool name (the `PreToolUse` matcher `pattern`). */
   matcher?: string;
+  timeoutMs?: number;
+}
+
+export const DEFAULT_HOOK_TIMEOUT_MS = 30_000;
+
+/**
+ * Extra headroom given to the SDK matcher timeout so {@link guardToolApprovalHook}'s own timer
+ * fires first and converts timeouts into `ask` rather than racing the SDK's 30s abort timer.
+ */
+export const HOOK_TIMEOUT_GRACE_MS = 5_000;
+
+/** User-visible reason for any hook that could not produce a decision; never carries error text. */
+export const HOOK_FAILURE_REASON = 'Approval policy hook failed; manual approval is required';
+
+/** Normalize an optional hook timeout to a positive finite millisecond ceiling. */
+export function resolveHookTimeoutMs(timeoutMs?: number): number {
+  return typeof timeoutMs === 'number' && Number.isFinite(timeoutMs) && timeoutMs > 0
+    ? timeoutMs
+    : DEFAULT_HOOK_TIMEOUT_MS;
+}
+
+/** A hook that asks for approval, standing in for one that failed to load or run. */
+export const failClosedHook: ToolApprovalHook = async () => ({
+  decision: 'ask',
+  reason: HOOK_FAILURE_REASON,
+});
+
+/**
+ * Wrap a hook so a throw, timeout, or invalid payload resolves to `ask` (headless runs deny)
+ * instead of letting the SDK treat the failure as no decision and run the tool.
+ */
+export function guardToolApprovalHook(
+  hook: ToolApprovalHook,
+  timeoutMs?: number,
+): ToolApprovalHook {
+  const limitMs = resolveHookTimeoutMs(timeoutMs);
+  return async (input, signal) => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const timeoutController = new AbortController();
+    const hookSignal =
+      signal != null && typeof AbortSignal.any === 'function'
+        ? AbortSignal.any([signal, timeoutController.signal])
+        : timeoutController.signal;
+    let timedOut = false;
+    let hookPromise: Promise<Awaited<ReturnType<ToolApprovalHook>>> | undefined;
+    try {
+      const timeout = new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          timedOut = true;
+          const timeoutErr = new Error(`hook timed out after ${limitMs}ms`);
+          timeoutController.abort(timeoutErr);
+          reject(timeoutErr);
+        }, limitMs);
+      });
+      hookPromise = Promise.resolve().then(() => hook(input, hookSignal));
+      const result = await Promise.race([hookPromise, timeout]);
+      if (result == null || typeof result !== 'object') {
+        logger.error(
+          `[toolApprovalHooks] Hook returned invalid decision payload for tool "${input.toolName}"; requiring approval`,
+        );
+        return failClosedHook(input, signal);
+      }
+      return result;
+    } catch (err) {
+      if (timedOut && hookPromise != null) {
+        hookPromise.catch((lateErr) => {
+          logger.error(
+            `[toolApprovalHooks] Timed-out hook later rejected for tool "${input.toolName}"`,
+            lateErr,
+          );
+        });
+      }
+      logger.error(
+        `[toolApprovalHooks] Hook failed for tool "${input.toolName}"; requiring approval`,
+        err,
+      );
+      return failClosedHook(input, signal);
+    } finally {
+      clearTimeout(timer);
+    }
+  };
 }
 
 /**
@@ -77,15 +161,20 @@ const registeredHooks: RegisteredHook[] = [];
  * They compose with, and can only tighten, the static policy.
  *
  * @param factory Builds the per-run hook from its context; return `undefined` to opt out.
+ * @param options.timeoutMs Per-call ceiling; a hook that throws or exceeds it resolves to `ask`.
  * @param options.matcher Optional regex string matched against the tool name — omit to run for
  *   every tool. Patterns are compiled with `new RegExp` by the SDK without a sandbox, so only
  *   register trusted / length-bounded patterns.
  */
 export function registerToolApprovalHook(
   factory: ToolApprovalHookFactory,
-  options: { matcher?: string } = {},
+  options: { matcher?: string; timeoutMs?: number } = {},
 ): () => void {
-  const entry: RegisteredHook = { factory, matcher: options.matcher };
+  const entry: RegisteredHook = {
+    factory,
+    matcher: options.matcher,
+    timeoutMs: options.timeoutMs,
+  };
   registeredHooks.push(entry);
   return () => {
     const index = registeredHooks.indexOf(entry);
@@ -117,10 +206,15 @@ export function buildToolApprovalHooks(
   context: ToolApprovalHookContext,
 ): ResolvedToolApprovalHook[] {
   const built: ResolvedToolApprovalHook[] = [];
-  for (const { factory, matcher } of registeredHooks) {
-    const hook = factory(context);
-    if (hook) {
-      built.push({ hook, matcher });
+  for (const { factory, matcher, timeoutMs } of registeredHooks) {
+    try {
+      const hook = factory(context);
+      if (hook) {
+        built.push({ hook, matcher, timeoutMs });
+      }
+    } catch (err) {
+      logger.error('[toolApprovalHooks] Hook factory threw; requiring approval for its tools', err);
+      built.push({ hook: failClosedHook, matcher, timeoutMs });
     }
   }
   return built;
@@ -143,7 +237,8 @@ export function resolvedToolApprovalHooksCanMatch(
     try {
       regex = new RegExp(matcher);
     } catch {
-      return false;
+      /** An invalid matcher guards every tool (see `buildHITLRunWiring`), so it can always ask. */
+      return toolNames.length > 0;
     }
     return toolNames.some((name) => {
       regex.lastIndex = 0;

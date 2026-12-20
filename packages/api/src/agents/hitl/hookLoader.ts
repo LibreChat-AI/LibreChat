@@ -4,7 +4,7 @@ import { pathToFileURL } from 'node:url';
 import { logger } from '@librechat/data-schemas';
 import type { TToolApprovalHookConfig } from 'librechat-data-provider';
 import type { ToolApprovalHookFactory } from './hooks';
-import { registerToolApprovalHook } from './hooks';
+import { registerToolApprovalHook, failClosedHook } from './hooks';
 
 /**
  * The default-export contract a tool-approval hook MODULE must satisfy: a builder that takes
@@ -57,9 +57,11 @@ function resolveModuleSpecifier(spec: string, basePath: string): string {
  * each call first unregisters the previous batch, so it is idempotent across reloads and
  * never double-registers).
  *
- * Robust by design: a bad entry (unimportable module, non-function export, builder that
- * throws or returns a non-function) is logged and skipped — one misconfigured hook never
- * crashes startup or blocks the others. Returns the number of hooks successfully registered.
+ * A bad entry (invalid matcher, unimportable module, non-function export, builder that throws
+ * or returns a non-function) follows its `onLoadError` policy: `fail_closed` (default)
+ * registers a guard that asks for approval on the entry's tools (all tools when the matcher
+ * itself is invalid), `crash` rejects so startup aborts, `skip` logs and leaves the tools
+ * unguarded. Other entries still load. Returns the number of hooks successfully registered.
  *
  * SECURITY: each `module` is dynamically imported and executed in-process. This is
  * admin-level config (librechat.yaml); only reference trusted code.
@@ -83,16 +85,36 @@ export async function loadToolApprovalHooks(
 
   let registered = 0;
   for (const entry of hooks) {
+    const policy = entry.onLoadError ?? 'fail_closed';
+    let matcher = entry.matcher;
+    /** Apply the entry's `onLoadError` policy; `crash` throws, the others return. */
+    const failed = (message: string, err?: unknown): void => {
+      if (policy === 'crash') {
+        throw new Error(`[toolApprovalHooks] ${message}`, { cause: err });
+      }
+      if (policy === 'skip') {
+        logger.error(`[toolApprovalHooks] ${message}; skipping`, err);
+        return;
+      }
+      logger.error(`[toolApprovalHooks] ${message}; requiring approval for its tools`, err);
+      loadedUnregisters.push(
+        registerToolApprovalHook(() => failClosedHook, {
+          matcher,
+          timeoutMs: entry.timeoutMs,
+        }),
+      );
+    };
     try {
       // Validate the matcher regex up front: the SDK compiles it with `new RegExp` at
       // run-build time, where a bad pattern would throw out of buildHITLRunWiring and break
-      // EVERY HITL run — here it's skipped like any other bad entry.
+      // EVERY HITL run. An invalid one guards every tool, since the intended scope is unknown.
       if (entry.matcher != null) {
         try {
           void new RegExp(entry.matcher);
         } catch (regexErr) {
-          logger.error(
-            `[toolApprovalHooks] Invalid matcher regex ${JSON.stringify(entry.matcher)} for module "${entry.module}"; skipping`,
+          matcher = undefined;
+          failed(
+            `Invalid matcher regex ${JSON.stringify(entry.matcher)} for module "${entry.module}"`,
             regexErr,
           );
           continue;
@@ -114,31 +136,29 @@ export async function loadToolApprovalHooks(
         builder = (builder as { default: unknown }).default;
       }
       if (typeof builder !== 'function') {
-        logger.error(
-          `[toolApprovalHooks] Module "${entry.module}" did not export a hook-builder function; skipping`,
-        );
+        failed(`Module "${entry.module}" did not export a hook-builder function`);
         continue;
       }
 
       const factory = (builder as ToolApprovalHookModule)(entry.options);
       if (typeof factory !== 'function') {
-        logger.error(
-          `[toolApprovalHooks] Builder from "${entry.module}" did not return a factory function; skipping`,
-        );
+        failed(`Builder from "${entry.module}" did not return a factory function`);
         continue;
       }
 
-      loadedUnregisters.push(registerToolApprovalHook(factory, { matcher: entry.matcher }));
+      loadedUnregisters.push(
+        registerToolApprovalHook(factory, { matcher, timeoutMs: entry.timeoutMs }),
+      );
       registered++;
       logger.info(
         `[toolApprovalHooks] Registered tool-approval hook from "${entry.module}"` +
           (entry.matcher ? ` (matcher: ${entry.matcher})` : ''),
       );
     } catch (err) {
-      logger.error(
-        `[toolApprovalHooks] Failed to load tool-approval hook module "${entry.module}"; skipping`,
-        err,
-      );
+      if (policy === 'crash') {
+        throw err;
+      }
+      failed(`Failed to load tool-approval hook module "${entry.module}"`, err);
     }
   }
 
