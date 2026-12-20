@@ -2,9 +2,10 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Controller } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
-import { Folder, LockKeyhole, Maximize2, Play, ShieldCheck, Trash2 } from 'lucide-react';
 import { PermissionTypes, Permissions, SCHEDULE_CRON_MAX_LENGTH } from 'librechat-data-provider';
+import { History, Folder, LockKeyhole, Maximize2, Play, ShieldCheck, Trash2 } from 'lucide-react';
 import {
+  EmptyState,
   Alert,
   Button,
   Chip,
@@ -945,9 +946,7 @@ function SchedulePanelBody({
                   </Alert>
                 )}
                 {!history.isError && !history.isLoading && recentRuns.length === 0 && (
-                  <p className="text-text-secondary text-xs">
-                    {localize('com_ui_automations_no_runs_yet')}
-                  </p>
+                  <EmptyState icon={History} title={localize('com_ui_automations_no_runs_yet')} />
                 )}
                 {recentRuns.length > 0 && (
                   <ul className="flex flex-col gap-1">
