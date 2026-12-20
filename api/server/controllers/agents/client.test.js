@@ -3096,6 +3096,58 @@ describe('AgentClient - startup telemetry', () => {
     expect(mockCreateRun.mock.calls.at(-1)?.[0]?.resolvedToolApprovalHooks).toEqual([]);
   });
 
+  it('hands automatic memory the approval rules and hooks of the chat run', async () => {
+    mockIsHITLEnabled.mockReturnValue(true);
+    const toolApproval = { enabled: true, mode: 'bypass', ask: ['delete_memory'] };
+    const unregister = registerToolApprovalHook(() => async () => ({ decision: 'ask' }));
+    mockCreateRun.mockResolvedValueOnce({
+      Graph: null,
+      processStream: jest.fn().mockResolvedValue(),
+      getCalibrationRatio: jest.fn(() => 0),
+      getInterrupt: jest.fn(() => undefined),
+    });
+    const client = new AgentClient({
+      req: {
+        user: { id: 'user-123' },
+        body: {},
+        config: { endpoints: { [EModelEndpoint.agents]: { toolApproval } } },
+        ...asTurn({ streamId: 'memory-approval' }),
+      },
+      res: {},
+      agent: {
+        id: 'agent-123',
+        endpoint: EModelEndpoint.openAI,
+        provider: EModelEndpoint.openAI,
+        model_parameters: { model: 'gpt-4' },
+        hide_sequential_outputs: false,
+        tools: [],
+      },
+      endpointTokenConfig: {},
+      eventHandlers: {},
+      contentParts: [],
+      collectedUsage: [],
+      artifactPromises: [],
+    });
+    client.conversationId = 'memory-approval';
+    client.checkpointNamespace = 'memory-approval-generation';
+    client.responseMessageId = 'memory-approval-response';
+    client.parentMessageId = 'memory-approval-parent';
+    client.recordCollectedUsage = jest.fn().mockResolvedValue();
+    client.processMemory = jest.fn().mockResolvedValue([]);
+    const processMemory = client.processMemory;
+
+    try {
+      await client.chatCompletion({ payload: [] });
+      expect(processMemory).toHaveBeenCalledTimes(1);
+      const approval = processMemory.mock.calls[0][4];
+      expect(approval.policy).toEqual(toolApproval);
+      expect(approval.hooks).toHaveLength(1);
+      expect(approval.hooks).toBe(mockCreateRun.mock.calls.at(-1)[0].resolvedToolApprovalHooks);
+    } finally {
+      unregister();
+    }
+  });
+
   it('admits deployment PreToolUse hooks as pause-capable for scheduled runs', async () => {
     mockIsHITLEnabled.mockReturnValue(true);
     const previousSource = getPluginHookSource();

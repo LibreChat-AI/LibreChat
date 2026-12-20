@@ -3332,9 +3332,10 @@ class AgentClient extends BaseClient {
 
   /**
    * @param {BaseMessage[]} messages
+   * @param {import('@librechat/api').TurnToolApproval} [approval]
    * @returns {Promise<void | (TAttachment | null)[]>}
    */
-  async runMemory(messages) {
+  async runMemory(messages, approval) {
     try {
       await requirePrivateTextAdmission(this.options.req, this.abortController?.signal);
       if (this.processMemory == null) {
@@ -3398,6 +3399,7 @@ class AgentClient extends BaseClient {
         filteredMessages,
         getPrivateTextInspectionTokens(this.modelBoundStoredMessages ?? []),
         this.abortController?.signal,
+        approval,
       );
     } catch (error) {
       logger.error('Memory Agent failed to process memory', getSafeErrorMetadata(error));
@@ -4568,7 +4570,10 @@ class AgentClient extends BaseClient {
 
         if (this.processMemory && !isCompactionTurn) {
           memoryPromise = runSessionAssistantSideEffect(sessionSpend, appConfig, () =>
-            this.runMemory(memoryMessages),
+            this.runMemory(memoryMessages, {
+              policy: effectiveToolApprovalPolicy,
+              hooks: resolvedToolApprovalHooks,
+            }),
           );
         }
 
