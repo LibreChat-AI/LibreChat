@@ -53,6 +53,7 @@ export function useDisconnectIntegrationMutation() {
     mutationFn: (id) => dataService.disconnectIntegration(id),
     onMutate: pullRequestSignInSession,
     onSettled: async (_data, _error, _id, session) => {
+      if (session !== pullRequestSignInSession()) return;
       await queryClient.cancelQueries([QueryKeys.integrations], { exact: true });
       if (session === pullRequestSignInSession()) refreshAccounts(queryClient);
     },
