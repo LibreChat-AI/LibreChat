@@ -1,9 +1,25 @@
 import { PULL_REQUEST_PROVIDERS } from 'librechat-data-provider';
 import type { PullRequestProvider, TAgentsEndpoint } from 'librechat-data-provider';
 
-export type PullRequestSettings = NonNullable<TAgentsEndpoint['pullRequests']>;
+import type { AppConfig } from '@librechat/data-schemas';
+import type { GitHubIntegration } from '~/integrations/settings';
+import { resolveGitHubIntegration } from '~/integrations/settings';
+import { resolveTokenReference } from './reference';
+export { resolveTokenReference } from './reference';
 
-const TOKEN_REFERENCE = /^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$/;
+export type PullRequestSettings = Partial<NonNullable<TAgentsEndpoint['pullRequests']>> & {
+  integrations?: AppConfig['integrations'];
+};
+
+export function pullRequestIntegration(
+  settings: PullRequestSettings,
+  env: Env,
+): GitHubIntegration | null {
+  if (settings.enabled === false || resolvePullRequestProvider(settings.provider) !== 'github')
+    return null;
+  const gh = resolveGitHubIntegration(settings.integrations, env);
+  return gh?.features.pulls && gh.host === resolvePullRequestHost(settings.host) ? gh : null;
+}
 
 /**
  * Tried in order when `token` is not configured, so a deployment that already holds a token for
@@ -33,13 +49,6 @@ export function resolvePullRequestProvider(
 }
 
 type Env = Readonly<Record<string, string | undefined>>;
-
-/** Resolves `${NAME}` against the environment; the config never holds the token itself. */
-export function resolveTokenReference(reference: string | undefined, env: Env): string | null {
-  const name = reference == null ? undefined : TOKEN_REFERENCE.exec(reference)?.[1];
-  if (name == null) return null;
-  return env[name]?.trim() || null;
-}
 
 const HOST = /^(?=[a-z0-9])[a-z0-9.-]*[a-z0-9](?::[0-9]{1,5})?$/;
 
@@ -135,7 +144,11 @@ export function isPullRequestFeatureActive(
   if (provider == null || resolvePullRequestHost(settings?.host, provider) == null) return false;
   /** Users who connect their own account need no repository list: their token sees only what
    *  they can already see. */
-  if (resolvePullRequestOAuth(settings, env) != null) return true;
+  if (
+    pullRequestIntegration(settings ?? {}, env) != null ||
+    resolvePullRequestOAuth(settings, env) != null
+  )
+    return true;
   if (settings?.token == null && resolvePullRequestToken(undefined, env, provider) == null) {
     return false;
   }
@@ -151,8 +164,9 @@ export function isPullRequestFeatureActive(
 export function resolvePullRequestRecording(
   settings: Partial<PullRequestSettings> | null | undefined,
   env: Env,
+  integrations?: AppConfig['integrations'],
 ): { enabled: boolean; host?: string } {
-  const enabled = isPullRequestFeatureActive(settings, env);
+  const enabled = isPullRequestFeatureActive({ ...settings, integrations }, env);
   const provider = resolvePullRequestProvider(settings?.provider);
   const host =
     enabled && provider != null ? resolvePullRequestHost(settings?.host, provider) : null;

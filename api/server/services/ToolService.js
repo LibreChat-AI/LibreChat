@@ -1988,6 +1988,7 @@ async function loadToolsForExecution({
                 ...resolvePullRequestRecording(
                   req.config?.endpoints?.agents?.pullRequests,
                   process.env,
+                  req.config?.integrations,
                 ),
                 user: req.user.id,
                 conversationId: conversationId ?? runtimeRequestBody?.conversationId,
