@@ -391,29 +391,53 @@ function renderGroupChange(
   label: string,
   previous: ToolGroupValue,
   current: ToolGroupValue,
-  anchored = true,
+  anchored: boolean | string | null = true,
 ) {
   const before = new Map(previous.tools.map((tool) => [tool.name, tool]));
   const now = new Map(current.tools.map((tool) => [tool.name, tool]));
+  const anchoredGroup = typeof anchored === 'string' ? readGroupValue(anchored) : undefined;
+  const anchoredNames =
+    anchoredGroup != null ? new Set(anchoredGroup.tools.map((tool) => tool.name)) : undefined;
+  const isToolDirect = (name: string) =>
+    anchoredNames != null ? anchoredNames.has(name) : anchored !== false;
+
   const added = current.tools.filter((tool) => !before.has(tool.name));
+  const restoredDirect =
+    anchoredNames != null ? added.filter((tool) => anchoredNames.has(tool.name)) : [];
+  const addedDeferred =
+    anchoredNames != null ? added.filter((tool) => !anchoredNames.has(tool.name)) : added;
+
   const changed = current.tools.filter(
     (tool) => before.has(tool.name) && !sameSchema(before.get(tool.name) as ToolSchema, tool),
   );
+  const changedDirect = changed.filter((tool) => isToolDirect(tool.name));
+  const changedDeferred = changed.filter((tool) => !isToolDirect(tool.name));
+
   const removed = previous.tools.filter((tool) => !now.has(tool.name));
   const lines = [`Tools of ${label} changed.`];
-  if (added.length > 0) {
+  if (restoredDirect.length > 0) {
+    lines.push(
+      'Restored tools. They are available again; call them directly, following these parameters.',
+    );
+    restoredDirect.forEach((tool) => lines.push(...describeSchema(tool)));
+  }
+  if (addedDeferred.length > 0) {
     lines.push(
       `New tools. They are not in your tool list: call them with \`${TOOL_DISPATCHER_NAME}\`, giving "name" and "arguments" (a JSON object string following "parameters").`,
     );
-    added.forEach((tool) => lines.push(...describeSchema(tool)));
+    addedDeferred.forEach((tool) => lines.push(...describeSchema(tool)));
   }
-  if (changed.length > 0) {
+  if (changedDirect.length > 0) {
     lines.push(
-      anchored
-        ? 'Changed tools. Your tool list still shows their previous parameters: call them directly, following these.'
-        : `Changed tools. They are not in your tool list: call them with \`${TOOL_DISPATCHER_NAME}\`, giving "name" and "arguments" (a JSON object string following "parameters").`,
+      'Changed tools. Your tool list still shows their previous parameters: call them directly, following these.',
     );
-    changed.forEach((tool) => lines.push(...describeSchema(tool)));
+    changedDirect.forEach((tool) => lines.push(...describeSchema(tool)));
+  }
+  if (changedDeferred.length > 0) {
+    lines.push(
+      `Changed tools. They are not in your tool list: call them with \`${TOOL_DISPATCHER_NAME}\`, giving "name" and "arguments" (a JSON object string following "parameters").`,
+    );
+    changedDeferred.forEach((tool) => lines.push(...describeSchema(tool)));
   }
   if (removed.length > 0) {
     lines.push(
@@ -442,7 +466,7 @@ export function renderToolGroupUpdate(
   _agent: ToolPlanAgent,
   wasKnown = false,
   lastSeen: string | null = null,
-  anchored = true,
+  anchored: boolean | string | null = true,
 ): string {
   const label = describeGroup(key);
   if (value == null) {

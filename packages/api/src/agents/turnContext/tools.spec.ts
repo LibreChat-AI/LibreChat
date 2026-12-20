@@ -372,4 +372,42 @@ describe('turnContext tool groups', () => {
     const anchoredChange = renderToolGroupUpdate('tool:mcp:beta', val2, val1, {}, true, val1, true);
     expect(anchoredChange).toContain('call them directly');
   });
+
+  it('advertises restored anchored tools as direct calls and brand-new tools via call_tool', async () => {
+    const anchoredA = mcpTool('search', 'alpha', 'Search');
+    const anchoredB = mcpTool('fetch', 'alpha', 'Fetch');
+    const brandNewC = mcpTool('summarize', 'alpha', 'Summarize');
+
+    const gAnchor = await collectToolGroups({
+      agent: { toolDefinitions: [anchoredA, anchoredB] },
+    });
+    const gWithoutA = await collectToolGroups({
+      agent: { toolDefinitions: [anchoredB] },
+    });
+    const gRestoredAndNew = await collectToolGroups({
+      agent: { toolDefinitions: [anchoredA, anchoredB, brandNewC] },
+    });
+
+    const anchorVal = gAnchor.groups.get('tool:mcp:alpha')!.value;
+    const withoutAVal = gWithoutA.groups.get('tool:mcp:alpha')!.value;
+    const restoredVal = gRestoredAndNew.groups.get('tool:mcp:alpha')!.value;
+
+    const update = renderToolGroupUpdate(
+      'tool:mcp:alpha',
+      restoredVal,
+      withoutAVal,
+      {},
+      true,
+      withoutAVal,
+      anchorVal,
+    );
+    expect(update).toContain('Restored tools.');
+    expect(update).toContain('call them directly');
+    expect(update).toContain(anchoredA.name);
+    expect(update).toContain('New tools.');
+    expect(update).toContain('call_tool');
+    expect(update).toContain(brandNewC.name);
+    expect(update.indexOf(anchoredA.name)).toBeLessThan(update.indexOf('New tools.'));
+    expect(update.indexOf(brandNewC.name)).toBeGreaterThan(update.indexOf('New tools.'));
+  });
 });
