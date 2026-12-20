@@ -234,6 +234,7 @@ describe('integration service', () => {
 
       const [linked] = await svc.list(user, gh);
       expect(linked).toMatchObject({
+        linked: true,
         account: { id: '3', login: 'carol' },
         client: 'oauth_app',
         scopes: ['repo'],

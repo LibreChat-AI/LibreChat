@@ -15,6 +15,7 @@ import {
   OGDialogContent,
   OGDialogTemplate,
   Spinner,
+  Switch,
 } from '@librechat/client';
 import type { AdminConnection, EventSetupAccess } from 'librechat-data-provider';
 import type { PullRequestProvider } from 'librechat-data-provider';
@@ -84,11 +85,14 @@ export default function Detail({
   /** Signing in to GitHub, where the deployment offers it: for pull requests, and for events
    *  where the caller may add token connections. */
   const integrations = useIntegrationsQuery(github);
-  const signIn = useIntegrationSignIn();
+  const githubProvider = integrations.data?.providers.find((one) => one.provider === 'github');
   const features =
-    integrations.data?.providers
-      .find((one) => one.provider === 'github')
-      ?.features.filter((one) => one === 'pulls' || (one === 'events' && addable)) ?? [];
+    githubProvider?.features.filter((one) => one === 'pulls' || (one === 'events' && addable)) ??
+    [];
+  const [includePrivate, setIncludePrivate] = useState(false);
+  const optionalPrivate =
+    github && githubProvider?.client === 'oauth_app' && features.includes('pulls');
+  const signIn = useIntegrationSignIn(optionalPrivate && includePrivate);
   const signsIn = github && features.length > 0;
   const accounts = github
     ? (integrations.data?.accounts ?? []).filter((one) => one.provider === 'github')
@@ -102,8 +106,7 @@ export default function Detail({
   );
   /** Where users sign in to GitHub, a pull request sign-in is listed as the account the server
    *  linked it to; until then only a connected one is listed, so it can still be disconnected. */
-  const legacy =
-    pull && !(features.includes('pulls') && accounts.some((one) => one.features.pulls));
+  const legacy = pull && !(features.includes('pulls') && accounts.some((one) => one.linked));
   const canManage = access?.manage === true;
   const title =
     provider === 'linear'
@@ -244,6 +247,16 @@ export default function Detail({
                     item(connection, <Disconnect connection={connection} canManage={canManage} />),
                   )}
                 </ul>
+              )}
+              {optionalPrivate && (
+                <label className="text-text-secondary flex items-center gap-2 text-sm">
+                  <Switch
+                    checked={includePrivate}
+                    onCheckedChange={setIncludePrivate}
+                    aria-label={localize('com_ui_integrations_private')}
+                  />
+                  {localize('com_ui_integrations_private')}
+                </label>
               )}
               {(addable || signsIn) && (
                 <span className="flex flex-wrap gap-2">

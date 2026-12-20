@@ -9,6 +9,7 @@ import {
   watchIntegrationSignIn,
   useConnectIntegrationMutation,
   useDisconnectIntegrationMutation,
+  useDefaultIntegrationMutation,
 } from '~/data-provider/Integrations';
 import { useEventTokenMutations } from '~/data-provider/Events';
 import { pullRequestSignInSession } from '~/data-provider';
@@ -34,7 +35,7 @@ export const accountName = ({ account }: IntegrationAccountView): string =>
  * before the server answers still sends it on (or explains the failure in it). The watch on the
  * sign-in lives outside the component for the same reason.
  */
-export function useIntegrationSignIn() {
+export function useIntegrationSignIn(privateRepos: boolean) {
   const queryClient = useQueryClient();
   const connect = useConnectIntegrationMutation();
   const [error, setError] = useState<SignInError | null>(null);
@@ -56,33 +57,39 @@ export function useIntegrationSignIn() {
     }
     popup.opener = null;
     const startedIn = pullRequestSignInSession();
-    connect.mutateAsync({ features, ...(account != null ? { account } : {}) }).then(
-      (started) => {
-        /** Signed out meanwhile, or the popup closed while the server answered: nothing to do. */
-        if (startedIn !== pullRequestSignInSession()) {
+    connect
+      .mutateAsync({
+        features,
+        ...(privateRepos && features.includes('pulls') ? { privateRepos: true } : {}),
+        ...(account != null ? { account } : {}),
+      })
+      .then(
+        (started) => {
+          /** Signed out meanwhile, or the popup closed while the server answered: nothing to do. */
+          if (startedIn !== pullRequestSignInSession()) {
+            popup.close();
+            return;
+          }
+          if (popup.closed) return;
+          popup.location.href = started.url;
+          watchIntegrationSignIn(queryClient, {
+            ...started,
+            startedIn,
+            events: features.includes('events'),
+          });
+        },
+        () => {
+          if (!mounted.current) {
+            popup.location.href = `${apiBaseUrl()}/oauth/error?error=connect_failed`;
+            return;
+          }
           popup.close();
-          return;
-        }
-        if (popup.closed) return;
-        popup.location.href = started.url;
-        watchIntegrationSignIn(queryClient, {
-          ...started,
-          startedIn,
-          events: features.includes('events'),
-        });
-      },
-      () => {
-        if (!mounted.current) {
-          popup.location.href = `${apiBaseUrl()}/oauth/error?error=connect_failed`;
-          return;
-        }
-        popup.close();
-        setError('com_ui_pr_account_connect_error');
-      },
-    );
+          setError('com_ui_pr_account_connect_error');
+        },
+      );
   };
 
-  return { start, busy: connect.isLoading, error };
+  return { start, privateRepos, busy: connect.isLoading, error };
 }
 
 /**
@@ -103,6 +110,7 @@ export function AccountActions({
 }) {
   const localize = useLocalize();
   const { create } = useEventTokenMutations();
+  const choose = useDefaultIntegrationMutation();
   const disconnect = useDisconnectIntegrationMutation();
   const [confirming, setConfirming] = useState(false);
   const name = accountName(account);
@@ -115,6 +123,25 @@ export function AccountActions({
         <Chip tone="warning">{localize(status)}</Chip>
       ) : (
         <Chip tone="success">{localize('com_ui_pr_account_connected')}</Chip>
+      )}
+      {status == null &&
+        again.includes('pulls') &&
+        (account.defaults.pulls ? (
+          <Chip>{localize('com_ui_integrations_default_pulls')}</Chip>
+        ) : (
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            disabled={choose.isLoading}
+            aria-busy={choose.isLoading}
+            onClick={() => choose.mutate(account.id)}
+          >
+            {localize('com_ui_integrations_use_pulls')}
+          </Button>
+        ))}
+      {choose.isError && (
+        <Alert variant="error">{localize('com_ui_integrations_default_error')}</Alert>
       )}
       {status == null && connection == null && again.includes('events') && (
         <Button
@@ -130,7 +157,7 @@ export function AccountActions({
         </Button>
       )}
       {create.isError && <Alert variant="error">{localize('com_ui_events_error')}</Alert>}
-      {status != null && again.length > 0 && (
+      {(status != null || (signIn.privateRepos && again.includes('pulls'))) && again.length > 0 && (
         <Button
           type="button"
           variant="outline"

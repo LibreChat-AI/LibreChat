@@ -2,7 +2,6 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { QueryKeys, dataService, MutationKeys } from 'librechat-data-provider';
 import type {
   TIntegrationConnectStart,
-  TIntegrationDisconnect,
   IntegrationFeature,
   TIntegrationList,
 } from 'librechat-data-provider';
@@ -25,7 +24,11 @@ export function useIntegrationsQuery(enabled = true) {
   });
 }
 
-export type ConnectRequest = { features: readonly IntegrationFeature[]; account?: string };
+export type ConnectRequest = {
+  features: readonly IntegrationFeature[];
+  account?: string;
+  privateRepos?: boolean;
+};
 
 export function useConnectIntegrationMutation() {
   return useMutation<TIntegrationConnectStart, unknown, ConnectRequest>(
@@ -45,12 +48,11 @@ function refreshAccounts(queryClient: QueryClient) {
   refreshConnections(queryClient);
 }
 
-/** Disconnecting also ends the event connections the account backed, on the server. */
-export function useDisconnectIntegrationMutation() {
+function useAccountMutation<T>(key: MutationKeys, mutate: (id: string) => Promise<T>) {
   const queryClient = useQueryClient();
-  return useMutation<TIntegrationDisconnect, unknown, string, number>({
-    mutationKey: [MutationKeys.disconnectIntegration],
-    mutationFn: (id) => dataService.disconnectIntegration(id),
+  return useMutation<T, unknown, string, number>({
+    mutationKey: [key],
+    mutationFn: mutate,
     onMutate: pullRequestSignInSession,
     onSettled: async (_data, _error, _id, session) => {
       if (session !== pullRequestSignInSession()) return;
@@ -58,6 +60,16 @@ export function useDisconnectIntegrationMutation() {
       if (session === pullRequestSignInSession()) refreshAccounts(queryClient);
     },
   });
+}
+
+export function useDisconnectIntegrationMutation() {
+  return useAccountMutation(MutationKeys.disconnectIntegration, dataService.disconnectIntegration);
+}
+
+export function useDefaultIntegrationMutation() {
+  return useAccountMutation(MutationKeys.setIntegrationDefault, (id) =>
+    dataService.setIntegrationDefault(id, 'pulls'),
+  );
 }
 
 /** Each popup outlives Settings, but never the user session that opened it. */

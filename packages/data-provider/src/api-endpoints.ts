@@ -318,15 +318,18 @@ export const integrations = () => integrationsRoot;
 /** Starts a sign-in for `features`; `account` re-consents an account already connected. */
 export const integrationConnect = (
   provider: string,
-  params: { features: readonly string[]; account?: string },
+  params: { features: readonly string[]; account?: string; privateRepos?: boolean },
 ) => {
   const query = new URLSearchParams({ features: params.features.join(',') });
+  if (params.privateRepos) query.set('private', 'true');
   if (params.account != null) query.set('account', params.account);
   return `${integrationsRoot}/${encodeURIComponent(provider)}/connect?${query.toString()}`;
 };
 
 export const integrationAccount = (id: string) =>
   `${integrationsRoot}/accounts/${encodeURIComponent(id)}`;
+
+export const integrationDefault = (id: string) => `${integrationAccount(id)}/default`;
 
 export const genTitle = (conversationId: string) =>
   `${conversationsRoot}/gen_title/${encodeURIComponent(conversationId)}`;

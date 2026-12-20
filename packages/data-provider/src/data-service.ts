@@ -60,6 +60,14 @@ import type {
   DiscordGuildSummary,
 } from './types/discord';
 import type {
+  TIntegrationList,
+  IntegrationAccount,
+  IntegrationFeature,
+  IntegrationProvider,
+  TIntegrationDisconnect,
+  TIntegrationConnectStart,
+} from './types/integrations';
+import type {
   TInsightsParams,
   TInsightsResponse,
   TInsightsAccessResponse,
@@ -80,13 +88,6 @@ import type {
   ChannelLinksSummary,
   ChannelLinkRevoked,
 } from './types/providerLinks';
-import type {
-  TIntegrationList,
-  IntegrationFeature,
-  IntegrationProvider,
-  TIntegrationDisconnect,
-  TIntegrationConnectStart,
-} from './types/integrations';
 import type {
   ResponseReviewView,
   ResponseCancelReceipt,
@@ -2037,9 +2038,16 @@ export function getIntegrations(): Promise<TIntegrationList> {
 
 export function connectIntegration(
   provider: IntegrationProvider,
-  params: { features: readonly IntegrationFeature[]; account?: string },
+  params: { features: readonly IntegrationFeature[]; account?: string; privateRepos?: boolean },
 ): Promise<TIntegrationConnectStart> {
   return request.get(endpoints.integrationConnect(provider, params));
+}
+
+export function setIntegrationDefault(
+  id: string,
+  feature: IntegrationFeature,
+): Promise<IntegrationAccount> {
+  return request.put(endpoints.integrationDefault(id), { feature });
 }
 
 export function disconnectIntegration(id: string): Promise<TIntegrationDisconnect> {

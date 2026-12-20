@@ -368,7 +368,7 @@ export function createIntegrationService({
     gh: GitHubIntegration,
     held: Held[],
     { scope, record }: NonNullable<Awaited<ReturnType<typeof legacyGrant>>>,
-  ): Promise<'linked' | 'same' | 'limit' | 'changed'> {
+  ): Promise<{ id: string } | 'same' | 'limit' | 'changed'> {
     const { account, scopes } = await fetchGitHubProfile(fetchFn, gh, record.accessToken);
     const same = held.find(
       (h) => h.account.host === gh.host && h.account.account.id === account.id,
@@ -405,7 +405,7 @@ export function createIntegrationService({
       return 'limit';
     }
     await ensureDefaults(userId, result.value, ['pulls']);
-    return 'linked';
+    return { id: result.value.id };
   }
 
   async function ensureDefaults(
@@ -664,7 +664,8 @@ export function createIntegrationService({
         (h): h is Held => h != null,
       );
       const legacy = gh != null ? await legacyGrant(userId, gh) : undefined;
-      let linked = false;
+      let linked: string | undefined;
+      let changed = false;
       if (gh != null && legacy != null) {
         const lineage = legacy.record.lineage;
         /** Keyed by token too: a rejected token that is later refreshed gets another try. */
@@ -677,13 +678,14 @@ export function createIntegrationService({
             if (error instanceof TokenRejectedError) return 'same' as const;
             throw error;
           });
-          linked = outcome === 'linked' || outcome === 'changed';
+          if (typeof outcome === 'object') linked = outcome.id;
+          changed = outcome === 'changed';
           /** A full account list frees up on disconnect, so only lasting outcomes are cached. */
           if (outcome === 'same') skip(key);
         }
       }
       const credentials = new Map(held.map((h) => [h.account.id, h.credential]));
-      const rows = linked ? await accounts.list(userId) : all;
+      const rows = linked != null || changed ? await accounts.list(userId) : all;
       /** A token past its retention is gone even though the account still reads active. */
       const at = new Date(now());
       const gone = new Set<string>();
@@ -703,6 +705,7 @@ export function createIntegrationService({
       );
       return rows.map((account) => {
         const cred = credentials.get(account.id);
+        if (account.id === linked) return { ...viewAccount(account, gh), linked: true };
         if (gone.has(account.id)) {
           return viewAccount(account, gh, { status: 'expired', reason: 'revoked' });
         }
@@ -713,7 +716,7 @@ export function createIntegrationService({
         if (legacy == null)
           return viewAccount(account, gh, { status: 'expired', reason: 'revoked' });
         return cred.lineage === legacy.record.lineage
-          ? viewAccount(account, gh)
+          ? { ...viewAccount(account, gh), linked: true }
           : viewAccount(account, gh, { status: 'reconnect', reason: 'revoked' });
       });
     },

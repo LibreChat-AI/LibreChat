@@ -83,12 +83,14 @@ describe('Detail', () => {
         </Provider>
       </QueryClientProvider>,
     );
+    fireEvent.click(await screen.findByLabelText('com_ui_integrations_private'));
     fireEvent.click(await screen.findByRole('button', { name: 'com_ui_integrations_add_account' }));
     await waitFor(() =>
       expect(popup.location.href).toBe('https://github.test/login/oauth/authorize'),
     );
     expect(dataService.connectIntegration).toHaveBeenCalledWith('github', {
       features: ['pulls', 'events'],
+      privateRepos: true,
     });
     expect(popup.opener).toBeNull();
 
@@ -101,6 +103,7 @@ describe('Detail', () => {
           provider: 'github',
           account: { id: '1', login: 'octocat' },
           features: { pulls: true, events: true, tools: false },
+          defaults: { pulls: true, events: false, tools: false },
           status: 'active',
         },
       ],
@@ -113,6 +116,7 @@ describe('Detail', () => {
       }),
     );
     expect(await screen.findByText('@octocat')).toBeInTheDocument();
+    expect(screen.getByText('com_ui_integrations_default_pulls')).toBeInTheDocument();
     await waitFor(() =>
       expect(dataService.createAgentEventTokenConnection).toHaveBeenCalledWith({
         integration: 'acct-1',

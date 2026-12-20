@@ -116,6 +116,8 @@ export interface IntegrationProviderInfo {
 export interface IntegrationAccountView extends IntegrationAccount {
   /** The popup that granted this account, so concurrent sign-ins settle independently. */
   flowId?: string;
+  /** This account represents the current pull request OAuth grant. */
+  linked?: boolean;
   missing: Partial<Record<IntegrationFeature, string[]>>;
 }
 
