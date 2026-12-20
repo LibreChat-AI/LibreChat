@@ -820,6 +820,23 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
       );
     }
     await indexed();
+    // Legacy links without a removal flag predate the partial unique index. Reuse
+    // them as well, leaving their webhook secrets and any pasted token intact.
+    const linked =
+      draft.integration == null
+        ? null
+        : {
+            kind: 'github_token' as const,
+            integration: draft.integration,
+            createdBy: draft.createdBy,
+            'account.id': draft.account.id,
+            removing: { $ne: true },
+            ...mine(),
+          };
+    if (linked != null) {
+      const existing = await Model.findOne(linked).read('primary').lean<ConnectionRecord>();
+      if (existing != null) return view(existing);
+    }
     const id = `conn_${randomUUID()}`;
     const data = {
       id,
@@ -839,15 +856,8 @@ export function createConnections(mongoose: typeof import('mongoose')): Connecti
       const doc = await Model.create(data);
       return view(doc.toObject());
     } catch (error) {
-      if (draft.integration == null || (error as { code?: number }).code !== DUPLICATE_KEY)
-        throw error;
-      const existing = await Model.findOne({
-        kind: 'github_token',
-        integration: draft.integration,
-        createdBy: draft.createdBy,
-        removing: false,
-        ...mine(),
-      }).lean<ConnectionRecord>();
+      if (linked == null || (error as { code?: number }).code !== DUPLICATE_KEY) throw error;
+      const existing = await Model.findOne(linked).read('primary').lean<ConnectionRecord>();
       if (existing == null) throw error;
       return view(existing);
     }

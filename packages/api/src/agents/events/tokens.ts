@@ -347,7 +347,9 @@ export function createTokenStore(deps: {
     async held(id, host) {
       const stored = await deps.connections.held(id);
       if (stored == null) return null;
-      if (stored.token != null) return { ...stored, token: stored.token };
+      // A legacy link may retain its original token. The account now owns access.
+      if (stored.connection.integration == null && stored.token != null)
+        return { ...stored, token: stored.token };
       let token: string | null = null;
       try {
         if (stored.connection.integration != null && deps.integration != null && host != null) {

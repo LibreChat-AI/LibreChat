@@ -211,13 +211,18 @@ describe('a GitHub token connection backed by an integration account', () => {
     await expect(store.held(made.body.id, 'github.com')).resolves.toBeNull();
     expect(await connections.pending(1)).toEqual([other.body.id]);
 
-    // Older linked connections have no removal flag until their first withdrawal.
-    await tenantStorage.run({ tenantId: TENANT }, () =>
-      mongoose.models.AgentEventConnection.updateOne(
-        { id: made.body.id },
-        { $unset: { removing: 1 } },
-      ),
-    );
+    // A legacy link keeps its original token in storage, but uses the account grant.
+    await tenantStorage.run({ tenantId: TENANT }, async () => {
+      await connections.remove(made.body.id);
+      await connections.linkIntegration(other.body.id, integration, OWNER);
+    });
+    current = 'account-token-3';
+    const reused = await request(app).post('/tokens').send({ integration });
+    expect(reused.body.id).toBe(other.body.id);
+    await expect(store.held(other.body.id, 'github.com')).resolves.toMatchObject({
+      token: current,
+    });
+    current = null;
     // A transient failure keeps withdrawal retryable before the account is removed.
     config = null;
     hooks.reconcile.mockResolvedValueOnce(false);
@@ -233,7 +238,7 @@ describe('a GitHub token connection backed by an integration account', () => {
     expect(
       await mongoose.models.AgentEventConnection.countDocuments({ integration, status: 'active' }),
     ).toBe(0);
-    await expect(store.held(made.body.id, 'github.com')).resolves.toMatchObject({
+    await expect(store.held(other.body.id, 'github.com')).resolves.toMatchObject({
       token: '',
       connection: { removing: true },
     });
