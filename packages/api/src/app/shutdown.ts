@@ -33,6 +33,7 @@ export function getShutdownSignal(): AbortSignal {
 let httpServer: Server | null = null;
 let forceExitTimer: NodeJS.Timeout | null = null;
 let shutdownStartedAt: number | null = null;
+let shutdownPromise: Promise<number> | null = null;
 
 /**
  * Register a cleanup task for graceful shutdown. Post-drain is the default phase.
@@ -126,6 +127,7 @@ export function __resetShutdownStateForTests(): void {
   isShuttingDown = false;
   shutdownController = new AbortController();
   shutdownStartedAt = null;
+  shutdownPromise = null;
   httpServer = null;
   /** A drain that never settles leaves this armed. It is `unref`'d, so it does
    *  not hold the process open — but it does fire if anything else keeps the
@@ -162,13 +164,45 @@ function clearForceExitTimer(): void {
   }
 }
 
-async function shutdown(signal: NodeJS.Signals): Promise<void> {
-  if (isShuttingDown) {
-    return;
+/**
+ * Runs the graceful shutdown sequence (abort shutdown signal, initiate HTTP
+ * server close, execute pre-drain tasks, await HTTP drain, execute post-drain
+ * tasks) without calling `process.exit`. Idempotent: concurrent or repeated
+ * calls await the same drain.
+ */
+export function runGracefulShutdown(server?: Server | null): Promise<number> {
+  if (shutdownPromise != null) {
+    return shutdownPromise;
+  }
+  if (server != null) {
+    httpServer = server;
   }
   isShuttingDown = true;
   shutdownController.abort();
   shutdownStartedAt = Date.now();
+
+  shutdownPromise = (async () => {
+    let exitCode = 0;
+
+    const serverClosePromise = closeHttpServer().catch((err) => {
+      logger.error('Error closing HTTP server during graceful shutdown:', err);
+      exitCode = 1;
+    });
+
+    if (await runShutdownTasks('pre-drain')) exitCode = 1;
+    await serverClosePromise;
+    if (await runShutdownTasks('post-drain')) exitCode = 1;
+
+    return exitCode;
+  })();
+
+  return shutdownPromise;
+}
+
+async function shutdown(signal: NodeJS.Signals): Promise<void> {
+  if (isShuttingDown) {
+    return;
+  }
   logger.info(`Received ${signal}, draining HTTP server...`);
 
   /** Owned locally so a late `finally` from a superseded drain cannot clear the
@@ -183,14 +217,7 @@ async function shutdown(signal: NodeJS.Signals): Promise<void> {
   let exitCode = 0;
 
   try {
-    const serverClosePromise = closeHttpServer().catch((err) => {
-      logger.error('Error closing HTTP server during graceful shutdown:', err);
-      exitCode = 1;
-    });
-
-    if (await runShutdownTasks('pre-drain')) exitCode = 1;
-    await serverClosePromise;
-    if (await runShutdownTasks('post-drain')) exitCode = 1;
+    exitCode = await runGracefulShutdown();
   } finally {
     clearTimeout(forceExit);
     if (forceExitTimer === forceExit) {
