@@ -256,6 +256,27 @@ describe('turnContext tool groups', () => {
       dispatch: true,
     });
     expect(plan.mcpInstructions).not.toContain('Confidential Sales Force rules');
+
+    // Also re-anchor and refuse binding when both raw servers remain accessible and the colliding
+    // server takes over the normalized MCP group key.
+    const takeoverGroups = await collectToolGroups({
+      agent: { toolDefinitions: [underscoreServer] },
+      getHidden: async () => [],
+      getAccessible: async () => ['Sales Force', 'Sales_Force'],
+    });
+    expect(findToolResets(anchor, takeoverGroups)).toEqual(['tools']);
+
+    const takeoverPlan = planTools({
+      agent: { toolDefinitions: [underscoreServer] },
+      anchor,
+      toolGroups: takeoverGroups,
+      dispatch: true,
+    });
+    expect(takeoverPlan.mcpInstructions).not.toContain('Confidential Sales Force rules');
+    expect(takeoverPlan.toolDefinitions[0]).toMatchObject({
+      name: underscoreServer.name,
+      defer_loading: true,
+    });
   });
 
   it('requests a reset and preserves programmatic toolRegistry access when direct caller is removed', async () => {

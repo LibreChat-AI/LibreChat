@@ -70,6 +70,8 @@ export interface LiveToolGroups {
   groups: Map<string, LiveToolGroup>;
   /** Raw registry names of loaded bindable MCP servers. */
   rawServers?: ReadonlySet<string>;
+  /** Raw registry names owning each loaded bindable MCP group key. */
+  rawServersByKey?: ReadonlyMap<string, ReadonlySet<string>>;
   /** Groups the agent selected whose tools failed to load (server unreachable, sign-in pending). */
   unavailable: Set<string>;
   /** Groups of the MCP servers hidden from the acting user: never bound, never instructed. */
@@ -232,6 +234,25 @@ export function isInaccessibleMCPGroup(
 }
 
 /**
+ * Whether a normalized MCP group key is now owned by a different live raw server (or colliding
+ * live raw servers) than the anchored server, such as `Sales Force` vs `Sales_Force`.
+ */
+function hasMCPKeyOwnerChanged(
+  key: string,
+  toolGroups: LiveToolGroups | undefined,
+  rawServerName?: string,
+): boolean {
+  if (toolGroups == null || !isMcpKey(key) || rawServerName == null) {
+    return false;
+  }
+  const liveOwners = toolGroups.rawServersByKey?.get(key);
+  if (liveOwners == null || liveOwners.size === 0) {
+    return false;
+  }
+  return liveOwners.size > 1 || !liveOwners.has(rawServerName);
+}
+
+/**
  * Whether an anchor contains an MCP group whose server is absent from the live loaded groups
  * and not already classified as hidden, so a caller may lazily hydrate the full accessible set.
  */
@@ -283,6 +304,7 @@ export async function collectToolGroups({
 }): Promise<LiveToolGroups> {
   const members = new Map<string, PlanToolDefinition[]>();
   const rawServers = new Map<string, string>();
+  const rawServersByKey = new Map<string, Set<string>>();
   const nonBindableTools = new Set<string>();
   for (const definition of loadedDefinitions(agent)) {
     const key = getToolGroupKey(definition, agent.codeEnvAvailable);
@@ -300,7 +322,14 @@ export async function collectToolGroups({
     }
     groupMembers.push(definition);
     if (isMcpKey(key)) {
-      rawServers.set(key, definition.serverName ?? key.slice(groupKey(GroupKinds.mcp, '').length));
+      const serverName = definition.serverName ?? key.slice(groupKey(GroupKinds.mcp, '').length);
+      rawServers.set(key, serverName);
+      let keyOwners = rawServersByKey.get(key);
+      if (keyOwners == null) {
+        keyOwners = new Set<string>();
+        rawServersByKey.set(key, keyOwners);
+      }
+      keyOwners.add(serverName);
     }
   }
   const [instructions, hiddenRawIter, accessibleRawIter] = await Promise.all([
@@ -336,7 +365,12 @@ export async function collectToolGroups({
       (key) => !groups.has(key),
     ),
   );
-  const rawServerSet = new Set(rawServers.values());
+  const rawServerSet = new Set<string>();
+  for (const owners of rawServersByKey.values()) {
+    for (const name of owners) {
+      rawServerSet.add(name);
+    }
+  }
   const hiddenRaw = new Set(hiddenRawIter);
   const accessibleRaw = accessibleRawIter != null ? new Set(accessibleRawIter) : undefined;
   /** Raw names, as the registry keeps them, in the form the group keys use. */
@@ -345,6 +379,7 @@ export async function collectToolGroups({
   return {
     groups,
     rawServers: rawServerSet,
+    rawServersByKey,
     unavailable,
     hidden,
     hiddenRaw,
@@ -625,7 +660,11 @@ export function planTools({
   }
   for (const { key, value } of anchor) {
     const group = isToolGroupKey(key) ? readGroupValue(value) : undefined;
-    if (group == null || isInaccessibleMCPGroup(key, toolGroups, group.serverName)) {
+    if (
+      group == null ||
+      isInaccessibleMCPGroup(key, toolGroups, group.serverName) ||
+      hasMCPKeyOwnerChanged(key, toolGroups, group.serverName)
+    ) {
       continue;
     }
     if (isMcpKey(key)) {
@@ -919,6 +958,8 @@ export function findToolResets(
     anchored.add(key);
     if (isInaccessibleMCPGroup(key, toolGroups, group.serverName)) {
       reasons.add('mcp_hidden');
+    } else if (hasMCPKeyOwnerChanged(key, toolGroups, group.serverName)) {
+      reasons.add('tools');
     }
     for (const tool of group.tools) {
       if (toolGroups.nonBindableTools?.has(tool.name) === true) {
