@@ -2967,7 +2967,7 @@
   "com_ui_import_conversation_upload_error": "Could not update the import. Try again.",
   "com_ui_import_drop": "Drop a ZIP or JSON file here",
   "com_ui_import_expired": "Preview expired. Choose the file again.",
-  "com_ui_import_help": "Supports ChatGPT, Claude, Grok, LibreChat and Chatbot UI. You can close Settings while the import runs.",
+  "com_ui_import_help": "Supports ChatGPT, Claude, Grok, LibreChat and Chatbot UI. Imports continue in the background.",
   "com_ui_import_inspecting": "Checking export… {{0}} found",
   "com_ui_import_limit": "The export exceeds the import limits.",
   "com_ui_import_progress": "Importing {{0}} of {{1}}",
