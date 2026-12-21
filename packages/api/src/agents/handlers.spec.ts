@@ -37,6 +37,7 @@ import { WorkspaceToolHttpError } from '../code/workspace';
 import { createAttachedWorkspaceBashTool, stampCommandExecutor } from '../code/command';
 import { asTurn } from '~/agents/chat/turn.helper';
 import { createCodeApiUploadRegistry } from '~/utils';
+import { TOOL_NOT_SELECTED } from '~/tools/scope';
 import { MODEL_ONLY_ARTIFACT_KEY } from './tools';
 import { noteSkillUsed, resolveSkillLearningRun } from '~/skills/learning';
 import { SteerToolInterrupt } from './steering/tools';
@@ -2301,6 +2302,28 @@ describe('createToolExecuteHandler', () => {
         batchUploadCodeEnvFiles,
       });
     }
+
+    it('answers a skill call the agent was not given without looking the skill up', async () => {
+      const getSkillByName = jest.fn();
+      const loadTools: ToolExecuteOptions['loadTools'] = jest.fn(async () => ({
+        loadedTools: [],
+        refused: new Set([Constants.SKILL_TOOL]),
+        configurable: { accessibleSkillIds: skillsInScope() },
+      }));
+      const handler = createToolExecuteHandler({ loadTools, getSkillByName });
+
+      const [result] = await invokeHandler(handler, [
+        { id: 'call_skill_1', name: Constants.SKILL_TOOL, args: { skillName: 'brand-guidelines' } },
+      ]);
+
+      expect(result).toEqual({
+        toolCallId: 'call_skill_1',
+        status: 'error',
+        content: '',
+        errorMessage: `Tool ${Constants.SKILL_TOOL} not found (${TOOL_NOT_SELECTED})`,
+      });
+      expect(getSkillByName).not.toHaveBeenCalled();
+    });
 
     it('rejects with a clear error when the named skill has disableModelInvocation=true', async () => {
       const getSkillByName = jest.fn(async () => ({

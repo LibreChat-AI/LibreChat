@@ -1,6 +1,7 @@
 const { readFileSync } = require('node:fs');
 const { resolve, dirname } = require('node:path');
 const { runInNewContext } = require('node:vm');
+const { runStartupCleanup } = require('@librechat/api');
 
 describe.each(['index', 'experimental'])('%s entrypoint lifecycle wiring', (entrypoint) => {
   it.each([false, true])(
@@ -34,6 +35,7 @@ describe.each(['index', 'experimental'])('%s entrypoint lifecycle wiring', (entr
           waitForKeyvRedisClient: async () => {},
           createMetrics: () => ({}),
           registerShutdownTask: (name, fn) => tasks.set(name, fn),
+          runStartupCleanup,
         },
         {
           get(target, key) {

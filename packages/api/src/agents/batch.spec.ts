@@ -5,7 +5,7 @@ import { createBatchLoader } from './batch';
 
 const context: AgentToolContext = {
   agent: makeAgent('child'),
-  toolRegistry: new Map(),
+  toolRegistry: new Map([['search', { name: 'search' }]]),
   tool_resources: {},
   actionsEnabled: true,
   userMCPAuthMap: { mcp_docs: { token: 'fixture' } },
@@ -63,6 +63,30 @@ describe('createBatchLoader', () => {
       configurable: { narrowed: true },
     });
     expect(host.enrich).toHaveBeenCalledWith({ result, ctx: context });
+  });
+
+  it('loads only the tools the calling agent was given, and reports the others', async () => {
+    const { host, loadTools } = setup();
+
+    await expect(loadTools(['search', 'calculator'], 'child')).resolves.toEqual({
+      loadedTools: [],
+      configurable: { narrowed: true },
+      refused: new Set(['calculator']),
+    });
+    expect(host.load).toHaveBeenCalledWith(expect.objectContaining({ toolNames: ['search'] }));
+  });
+
+  it("loads a tool offered to an agent that has no registry, but not another agent's", async () => {
+    const skilled: AgentToolContext = {
+      agent: makeAgent('skilled'),
+      toolDefinitions: [{ name: 'skill' }],
+    };
+    const { host, loadTools } = setup({ getContext: jest.fn(() => skilled) });
+
+    const loaded = await loadTools(['skill', 'search'], 'skilled');
+
+    expect(loaded.refused).toEqual(new Set(['search']));
+    expect(host.load).toHaveBeenCalledWith(expect.objectContaining({ toolNames: ['skill'] }));
   });
 
   it('loads nothing for an agent whose context is refused', async () => {

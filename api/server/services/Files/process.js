@@ -63,6 +63,7 @@ const {
   withCodeApiUploadRecovery,
   failUnresolvedFile,
   isLeader,
+  isShutdownInProgress,
 } = require('@librechat/api');
 const { resizeAndConvert, resizeImageBuffer } = require('~/server/services/Files/images');
 const { loadAuthValues } = require('~/server/services/Tools/credentials');
@@ -267,6 +268,7 @@ async function sweepExpiredFiles(options = {}) {
     incrementFileDeletionAttempts: db.incrementFileDeletionAttempts,
     deferExpiredFile: db.deferExpiredFile,
     releaseHeldFiles: db.releaseHeldFiles,
+    isShuttingDown: isShutdownInProgress,
     logger,
   });
 }
@@ -279,6 +281,7 @@ function startExpiredFileSweep(options = {}) {
     sweepExpiredFiles,
     runAsSystem,
     isLeader,
+    isShuttingDown: isShutdownInProgress,
     logger,
   });
 }

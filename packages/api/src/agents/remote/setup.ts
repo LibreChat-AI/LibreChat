@@ -8,14 +8,14 @@ import type {
 import type { RemoteAgentDeps, RemoteAgentServices, RemoteToolContext } from './ports';
 import type { RemoteSubagentsParams, RemoteRunAgents } from './discovery';
 import type { ExecutionContext } from '../authority/context';
-import type { GraphSubagentHostConfig } from '../discovery';
 import type { OpenAIRunContextParams } from './prompt';
 import type { AdmittedRemoteRun } from './admission';
 import type { AgentRunEnvelope } from '../envelope';
 import { createToolLoader, prepareAgentRun } from '../prepare';
+import { createConfiguredTurnUsage } from '~/insights/record';
 import { createAgentTokenConfigResolver } from '../usage';
+import { collectLoadedAgents } from '../instructions/run';
 import { getSafeErrorMetadata } from '~/utils/errors';
-import { createTurnUsage } from '~/insights/record';
 import { initializeAgent } from '../initialize';
 
 export interface RemoteSetupParams
@@ -55,28 +55,11 @@ interface SetupHelpers {
   createAgentTokenConfigResolver: typeof createAgentTokenConfigResolver;
 }
 
-function collectModelBoundAgents(runAgents: readonly InitializedAgent[]): InitializedAgent[] {
-  const agents = new Map<string, InitializedAgent>();
-  const pending: GraphSubagentHostConfig[] = [...runAgents];
-  for (let index = 0; index < pending.length; index++) {
-    const agent = pending[index];
-    if (!agent?.id || agents.has(agent.id)) {
-      continue;
-    }
-    agents.set(agent.id, agent);
-    for (const subagent of agent.subagentAgentConfigs?.values() ?? []) {
-      pending.push(subagent);
-    }
-    for (const graph of agent.subagentGraphConfigs ?? []) {
-      pending.push(...graph.memberConfigs);
-    }
-  }
-  return [...agents.values()];
-}
-
 /**
  * Prepares an admitted run's agents under its caller's grants: the key's MCP grant, the tools,
  * memories and skills the caller's role allows, the agent itself, and its handoffs and subagents.
+ * What web chat does as well belongs to `prepareAgentRun` and the helpers it shares; each item
+ * kept here says why it is the API's alone.
  */
 export async function setUpRemoteAgentRun(
   {
@@ -105,13 +88,16 @@ export async function setUpRemoteAgentRun(
 ): Promise<RemoteRunSetup> {
   const { appConfig, getEndpointModels } = services;
   const { userId, role } = principal;
-  // Under `remoteApi.integrations.mode: delegated`, a personal key's run may use only
+  // API-only: under `remoteApi.integrations.mode: delegated`, a personal key's run may use only
   // the MCP servers and tools its owner granted that key for this agent.
   await services.prepareGrant({ executionContext, signal });
 
-  // Whether the run is refused, rather than run without, an MCP server that does not load.
+  // API-only: the key's choice, else `remoteApi.mcpStrict`, of whether the run is refused, rather
+  // than run without, an MCP server that does not load.
   await services.resolveMCPStrict();
 
+  /** API-only: tools load under the agent's remote-use grant, for the job a background run
+   *  reports to. */
   const loadToolsForSignal = (signal: AbortSignal) =>
     createToolLoader(
       signal,
@@ -127,14 +113,11 @@ export async function setUpRemoteAgentRun(
       helpers.getSafeErrorMetadata,
     );
   const { listSkillsByAccess, listAlwaysApplySkills, getSkillByName } = deps.getSkillMethods();
-  const turnUsage = createTurnUsage({
-    isResume,
-    enabled: appConfig?.interfaceConfig?.usageStats,
-    retentionDays: appConfig?.interfaceConfig?.usageStatsRetentionDays,
-    user: { id: userId, tenantId: principal.tenantId },
-    secret: appConfig?.interfaceConfig?.usageStats ? deps.getKey() : undefined,
-    write: deps.db.recordItemUsage,
-  });
+  const turnUsage = createConfiguredTurnUsage(
+    appConfig?.interfaceConfig,
+    { isResume, user: { id: userId, tenantId: principal.tenantId } },
+    { getSecret: () => deps.getKey(), write: deps.db.recordItemUsage },
+  );
   const db: InitializeAgentDbMethods = {
     turnUsage,
     ...deps.initializerDb,
@@ -151,17 +134,21 @@ export async function setUpRemoteAgentRun(
       appConfig,
       isResume,
       conversationId,
+      /** API-only: a caller sends its files inside its messages, which are admitted apart. */
       requestFiles: [],
+      /** API-only: an API agent reaches others only by handoff, never by the deprecated chain. */
       agentChain: false,
-      /** No later turn of an API run would report what a tool does after the run, so no agent of
-       *  one is offered background calls, whatever the deployment or the agent allows. */
+      /** API-only: no later turn of an API run would report what a tool does after the run, so
+       *  no agent of one is offered background calls, whatever the deployment or agent allows. */
       backgroundTools: false,
       skillsToggle: payload.ephemeralAgent?.skills,
       user: { id: userId, role, idOnTheSource: services.user?.idOnTheSource },
     },
     {
-      /** The run was admitted before, with its agent, conversation, project and code environment. */
+      /** API-only: the run was admitted before, with its agent, conversation, project and code
+       *  environment. */
       admit: async () => agent,
+      /** API-only: a caller names an agent, not an endpoint or a model spec. */
       settle: (agent) => ({
         agent,
         requestBody,
@@ -187,7 +174,7 @@ export async function setUpRemoteAgentRun(
           user: services.user,
           getRoleByName: deps.db.getRoleByName,
         }),
-      /** Called by `initializeAgent` only when an agent's built provider config
+      /** API-only: called by `initializeAgent` only when an agent's built provider config
        *  turns native web search on. It reaches the initializer with `runtime`
        *  and no `req`, so this is what lets it join the grants memoized on this
        *  request instead of issuing its own read. */
@@ -195,7 +182,9 @@ export async function setUpRemoteAgentRun(
       /** Resolves any agent's `instructionsPrompt` link this run encounters — primary
        *  or handoff. No default resolution path, unlike `resolveWebSearchGrant`. */
       resolveLinkedInstructions: deps.getLinkedInstructionsResolver(),
+      /** API-only: an API run carries its caller in `runtime`, not in a request. */
       initializeAgent: (params) => helpers.initializeAgent({ ...params, runtime }, db),
+      /** API-only: a handoff is reached only when it is shared with the caller for remote use. */
       discoverConnectedAgents: (params, onAgentInitialized) =>
         services.discoverConnectedAgents(
           { ...params, getEndpointModels },
@@ -207,14 +196,14 @@ export async function setUpRemoteAgentRun(
             getEffectivePermissions: deps.getEffectivePermissions,
           },
         ),
-      onAgent: (agentId, agent, config) => {
-        agentToolContexts.set(agentId, deps.buildAgentToolContext({ agent, config }));
-      },
+      toolContexts: { byAgentId: agentToolContexts, build: deps.buildAgentToolContext },
     },
   );
   const { access, primaryConfig } = prepared;
   const { memoryAvailable, accessibleSkillIds } = access;
 
+  /** API-only: subagents are shared for remote use too, are completed with the API's own memory
+   *  rule, and may not declare a function tool that the caller declared. */
   const discovered = await services.resolveSubagents(
     {
       ...prepared,
@@ -260,7 +249,7 @@ export async function setUpRemoteAgentRun(
     primaryConfig,
     memoryAvailable,
     accessibleSkillIds,
-    modelBoundAgents: collectModelBoundAgents(discovered.runAgents),
+    modelBoundAgents: collectLoadedAgents(discovered.runAgents),
     resolveEndpointTokenConfig,
   };
 }

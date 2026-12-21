@@ -571,7 +571,11 @@ describe('createRemoteToolOptions', () => {
 
   it('loads the tools of the agent that called them, for the job of the run', async () => {
     const services = createServices();
-    const child = { agent: { ...agent, id: 'agent-2' }, actionsEnabled: true } as RemoteToolContext;
+    const child = {
+      agent: { ...agent, id: 'agent-2' },
+      actionsEnabled: true,
+      toolRegistry: new Map([['search', { name: 'search' }]]),
+    } as RemoteToolContext;
     const step = createStep({ job: { streamId: 'run-1', jobCreatedAt: 7 } });
     const getToolContext = jest.spyOn(step.setup, 'getToolContext').mockReturnValue(child);
     const signal = new AbortController().signal;

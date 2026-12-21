@@ -42,6 +42,52 @@ const agentSetupImport = {
   message: agentSetupMessage,
 };
 
+/** What completes an agent's instructions, tools and skills is built in packages/api for every
+ *  entry point: `prepareAgentRun`, `completeInstructions`, `readAgentFiles` and `formatTranscript`.
+ *  An API adapter that ran a builder itself would do so for the API alone. */
+const sharedBuilders = [
+  // context and files
+  'applyContextToAgent',
+  'buildAgentInstructions',
+  'buildAgentScopedContext',
+  'buildAgentScopedAttachmentMap',
+  'buildAgentContextAttachmentsByAgentId',
+  'buildTurnScopedAttachmentMap',
+  'extractFileContext',
+  'buildScopedContext',
+  // memories
+  'buildInlineMemoryContext',
+  'buildMemory',
+  'createMemoryReader',
+  'getRequestMemories',
+  'formatMemoryContext',
+  // tools
+  'buildToolSet',
+  'buildRunToolSet',
+  'buildAgentToolContext',
+  'registerMemoryTools',
+  'registerCodeExecutionTools',
+  'registerFileAuthoringTools',
+  // skills
+  'injectSkillPrimes',
+  'injectManualSkillPrimes',
+  'injectSkillCatalog',
+  'resolveSkillCatalog',
+  'resolveManualSkills',
+  'resolveAlwaysApplySkills',
+  'buildSkillPrimeMessage',
+  // MCP
+  'getMCPInstructionsForServers',
+  'createMCPConfigResolver',
+  'prefetchMCPConfig',
+  'resolveMCPServerContext',
+].join('|');
+const sharedBuilderCall = {
+  selector: `CallExpression[callee.name=/^(${sharedBuilders})$/], CallExpression[callee.property.name=/^(${sharedBuilders})$/]`,
+  message:
+    'An API adapter runs only what the API alone does. Add shared context, tool, skill or MCP logic to prepareAgentRun(), completeInstructions(), readAgentFiles() or formatTranscript() in packages/api, which web chat uses too.',
+};
+
 /** Mongoose 9 warns on every query that passes these; `returnDocument` says the same thing. */
 const deprecatedQueryOptions = [
   {
@@ -741,6 +787,31 @@ export default [
       'no-restricted-syntax': [
         'error',
         agentSetupImport,
+        ...tenantModelRestrictions,
+        ...deprecatedQueryOptions,
+      ],
+    },
+  },
+  {
+    // **Agent runs — the API adapters hold only what the API alone does**
+    // They hand the shared builders to the shared entry points; they do not run one themselves.
+    files: ['packages/api/src/agents/remote/{prompt,chat,responses,discovery}.ts'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        agentSetupImport,
+        sharedBuilderCall,
+        ...tenantModelRestrictions,
+        ...deprecatedQueryOptions,
+      ],
+    },
+  },
+  {
+    files: ['packages/api/src/agents/remote/setup.ts'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        sharedBuilderCall,
         ...tenantModelRestrictions,
         ...deprecatedQueryOptions,
       ],

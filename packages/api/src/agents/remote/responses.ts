@@ -74,7 +74,6 @@ import { createResponseAccountingSnapshot } from '../responses/accounting';
 import { getMessageFilterPii, createApiModelCallbacks } from '../policy';
 import { contentFilterBlockResponse } from '~/middleware/contentFilter';
 import { getLangfuseTraceMessageFields } from '~/langfuse/destinations';
-import { buildAgentContextAttachmentsByAgentId } from '../attachments';
 import { createGeneratedFileQueue } from '~/files/provision/callback';
 import { createRemoteExecutionContext } from '../authority/context';
 import { formatResponseMessages } from '../responses/continuation';
@@ -151,7 +150,6 @@ export interface RemoteResponseHelpers {
   extractResponseInputFileContent: typeof extractResponseInputFileContent;
   prependContentTraversalFragments: typeof prependContentTraversalFragments;
   contentFilterUninspectableResponse: typeof contentFilterUninspectableResponse;
-  buildAgentContextAttachmentsByAgentId: typeof buildAgentContextAttachmentsByAgentId;
 }
 
 /** Everything a Responses request submits that a content filter reads. */
@@ -346,7 +344,6 @@ export async function runRemoteResponse(
     extractResponseInputFileContent,
     prependContentTraversalFragments,
     contentFilterUninspectableResponse,
-    buildAgentContextAttachmentsByAgentId,
   },
 ): Promise<void> {
   const { appConfig } = services;
@@ -598,7 +595,6 @@ export async function runRemoteResponse(
           logger,
         },
         {
-          buildAgentContextAttachmentsByAgentId: helpers.buildAgentContextAttachmentsByAgentId,
           buildAgentScopedContext: services.buildScopedContext,
           buildInlineMemoryContext: services.buildMemory,
           applyContextToAgent: helpers.applyContextToAgent,

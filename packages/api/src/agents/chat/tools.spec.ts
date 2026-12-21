@@ -80,13 +80,15 @@ describe('createChatTools', () => {
     await bind();
     const replaced = { conversationId: 'convo-1', parentMessageId: 'message-2' };
     state.body = replaced;
+    const context = { toolDefinitions: [{ name: 'web_search' }] };
+    tools.agentToolContexts.set('agent_primary', context);
 
     const result = await tools.toolExecuteOptions.loadTools(['web_search'], 'agent_primary');
 
     expect(deps.loadForExecution).toHaveBeenCalledWith(
       expect.objectContaining({ requestBody: replaced, toolNames: ['web_search'] }),
     );
-    expect(deps.enrichLoaded).toHaveBeenCalledWith({ result: loaded, ctx: {} });
+    expect(deps.enrichLoaded).toHaveBeenCalledWith({ result: loaded, ctx: context });
     expect(result).toBe(loaded);
   });
 

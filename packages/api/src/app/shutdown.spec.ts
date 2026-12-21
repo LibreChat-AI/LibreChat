@@ -2,6 +2,7 @@
 import http from 'http';
 import {
   getShutdownSignal,
+  runStartupCleanup,
   runGracefulShutdown,
   setupGracefulShutdown,
   isShutdownInProgress,
@@ -493,5 +494,42 @@ describe('setupGracefulShutdown', () => {
     await expect(Promise.all([first, second])).resolves.toEqual([0, 0]);
     expect(order).toEqual(['close-start', 'pre-start', 'close-done', 'pre-done', 'post']);
     expect(exitSpy).not.toHaveBeenCalled();
+  });
+
+  it('runs startup cleanup callbacks concurrently and absorbs synchronous throws and rejections', async () => {
+    const events: string[] = [];
+    let releaseAsync!: () => void;
+    const asyncStarted = new Promise<void>((resolve) => {
+      events.push('setup');
+      releaseAsync = resolve;
+    });
+
+    let settled = false;
+    const cleanup = runStartupCleanup([
+      () => {
+        events.push('sync-throw');
+        throw new Error('sync boom');
+      },
+      async () => {
+        events.push('async-reject');
+        throw new Error('async boom');
+      },
+      async () => {
+        events.push('async-start');
+        await asyncStarted;
+        events.push('async-done');
+      },
+    ]).then(() => {
+      settled = true;
+    });
+
+    await flush();
+    expect(events).toEqual(['setup', 'sync-throw', 'async-reject', 'async-start']);
+    expect(settled).toBe(false);
+
+    releaseAsync();
+    await cleanup;
+    expect(settled).toBe(true);
+    expect(events).toEqual(['setup', 'sync-throw', 'async-reject', 'async-start', 'async-done']);
   });
 });

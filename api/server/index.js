@@ -67,6 +67,7 @@ const {
   mountImages,
   requestContextMiddleware,
   registerShutdownTask,
+  runStartupCleanup,
   startRoleCacheInvalidation,
   reportRoleCacheError,
   reportRoleCacheInvalidation,
@@ -120,7 +121,11 @@ const { capabilityContextMiddleware } = require('./middleware/roles/capabilities
 const createValidateImageRequest = require('./middleware/validateImageRequest');
 const { initializeGitHubSkillSync } = require('./services/Skills/sync');
 const { startSkillDeletionSweep } = require('./services/Skills/deletion');
-const { startArtifactSweep, mountArtifactOrigin } = require('./services/Exhibits');
+const {
+  startArtifactSweep,
+  closeArtifactChecker,
+  mountArtifactOrigin,
+} = require('./services/Exhibits');
 const { startMarketplaceJobs } = require('./services/Marketplace');
 const {
   initializeAgentTriggerService,
@@ -311,6 +316,7 @@ const startServer = async () => {
       usePkce: isEnabled(process.env.OPENID_USE_PKCE),
     },
   );
+  registerShutdownTask('artifact checker', closeArtifactChecker, { phase: 'pre-drain' });
   await mountArtifactOrigin(app, appConfig);
   await mountProtectedSearch(
     app,
@@ -390,10 +396,14 @@ const startServer = async () => {
     additionalSkills: getDeploymentPluginSkills(),
   });
   initializeGitHubSkillSync(appConfig);
-  startSkillDeletionSweep(appConfig.skillDeletion);
-  startArtifactSweep(appConfig);
-  startMarketplaceJobs(appConfig.config);
-  startExpiredFileSweep({ appConfig, loadAppConfig: getAppConfig });
+  const skillDeletionSweep = startSkillDeletionSweep(appConfig.skillDeletion);
+  registerShutdownTask('skill deletion sweep', skillDeletionSweep.stop, { phase: 'pre-drain' });
+  const artifactSweep = startArtifactSweep(appConfig);
+  registerShutdownTask('artifact sweep', artifactSweep.stop, { phase: 'pre-drain' });
+  const marketplaceJobs = startMarketplaceJobs(appConfig.config);
+  registerShutdownTask('marketplace jobs', marketplaceJobs.stop, { phase: 'pre-drain' });
+  const expiredFileSweep = startExpiredFileSweep({ appConfig, loadAppConfig: getAppConfig });
+  registerShutdownTask('file sweeps', expiredFileSweep.stop, { phase: 'pre-drain' });
   // Register any programmatic tool-approval policy hooks declared in
   // `endpoints.agents.toolApproval.hooks`. They load even while the file leaves approval off,
   // because an admin override can turn it on, and act only in runs where it is on. Hooks are
@@ -783,7 +793,7 @@ const startServer = async () => {
  * `experimental.js`.
  */
 startServer().catch(async (err) => {
-  await closeFavorites().catch(() => undefined);
+  await runStartupCleanup([closeArtifactChecker, closeFavorites]);
   logger.error('Failed to start server:', err);
   process.exit(1);
 });

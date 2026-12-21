@@ -426,7 +426,8 @@ function Column({
         onPointerDownCapture={act}
         onKeyDownCapture={act}
       >
-        <div ref={contentRef} className="flex flex-col pt-4 pb-9">
+        {/* Below `sm` the rows have no side padding of their own: this gives them the composer's. */}
+        <div ref={contentRef} className="flex flex-col px-3 pt-4 pb-9 sm:px-0">
           {rows.length === 0 ? (
             <div className="text-text-secondary flex w-full items-center justify-center p-3 text-base">
               {localize('com_ui_nothing_found')}
