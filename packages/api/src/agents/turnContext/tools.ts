@@ -55,6 +55,8 @@ interface ToolSchema {
 interface ToolGroupValue {
   /** Raw MCP server name as stored in the registry, retained to avoid normalization collisions. */
   serverName?: string;
+  /** Sorted raw MCP server names when multiple loaded servers share a normalized key. */
+  serverNames?: string[];
   instructions?: string;
   tools: ToolSchema[];
 }
@@ -104,8 +106,16 @@ export interface ToolPlanAgent {
   accessibleMcpServerNames?: readonly string[];
   /** Binds the SDK's dispatcher tool for this run. */
   toolDispatch?: boolean;
-  /** The tools as loaded, before a plan; isolated subagent copies of the agent run with these. */
-  liveTools?: Pick<ToolPlanAgent, 'toolDefinitions' | 'toolRegistry'>;
+  /** The live tools and instruction surface before a plan; isolated subagent copies run with these. */
+  liveTools?: {
+    toolDefinitions?: PlanToolDefinition[];
+    toolRegistry?: LCToolRegistry;
+    toolContextMap?: Record<string, unknown>;
+    instructions?: string | null;
+    mcpInstructions?: string;
+  };
+  /** Base instructions before anchored MCP instructions are appended. */
+  instructions?: string | null;
   /** Built-in tool instructions, by tool name. */
   toolContextMap?: Record<string, unknown>;
   /** The skills capability owns the file tools only without a code environment. */
@@ -200,6 +210,22 @@ function toMcpGroupKeys(names: Iterable<string>): Set<string> {
   return new Set([...names].map((name) => groupKey(GroupKinds.mcp, normalizeServerName(name))));
 }
 
+function anchoredServerNames(group: ToolGroupValue | undefined): readonly string[] | undefined {
+  if (Array.isArray(group?.serverNames) && group.serverNames.length > 0) {
+    return group.serverNames;
+  }
+  return group?.serverName != null ? [group.serverName] : undefined;
+}
+
+function normalizeRawServerNames(
+  rawServerNames: string | readonly string[] | undefined,
+): readonly string[] | undefined {
+  if (rawServerNames == null) {
+    return undefined;
+  }
+  return typeof rawServerNames === 'string' ? [rawServerNames] : rawServerNames;
+}
+
 /**
  * Whether an anchored MCP group is hidden from, removed from, or no longer accessible to the
  * acting user. Compares raw registry names when preserved in the anchor so servers with colliding
@@ -210,19 +236,22 @@ function toMcpGroupKeys(names: Iterable<string>): Set<string> {
 export function isInaccessibleMCPGroup(
   key: string,
   toolGroups: LiveToolGroups | undefined,
-  rawServerName?: string,
+  rawServerNames?: string | readonly string[],
 ): boolean {
   if (toolGroups == null || !isMcpKey(key)) {
     return false;
   }
-  if (rawServerName != null && toolGroups.rawServers != null) {
-    if (toolGroups.rawServers.has(rawServerName)) {
-      return false;
-    }
-    if (toolGroups.hiddenRaw?.has(rawServerName) === true) {
-      return true;
-    }
-    return toolGroups.accessibleRaw != null && !toolGroups.accessibleRaw.has(rawServerName);
+  const names = normalizeRawServerNames(rawServerNames);
+  if (names != null && names.length > 0 && toolGroups.rawServers != null) {
+    return names.some((name) => {
+      if (toolGroups.rawServers!.has(name)) {
+        return false;
+      }
+      if (toolGroups.hiddenRaw?.has(name) === true) {
+        return true;
+      }
+      return toolGroups.accessibleRaw != null && !toolGroups.accessibleRaw.has(name);
+    });
   }
   if (toolGroups.groups.has(key)) {
     return false;
@@ -234,22 +263,24 @@ export function isInaccessibleMCPGroup(
 }
 
 /**
- * Whether a normalized MCP group key is now owned by a different live raw server (or colliding
- * live raw servers) than the anchored server, such as `Sales Force` vs `Sales_Force`.
+ * Whether a normalized MCP group key's live raw server owner set differs from the anchored owner
+ * set (for example, `Sales Force` replaced by or joined by `Sales_Force`). Converges once
+ * re-anchored with the complete live owner set.
  */
 function hasMCPKeyOwnerChanged(
   key: string,
   toolGroups: LiveToolGroups | undefined,
-  rawServerName?: string,
+  rawServerNames?: string | readonly string[],
 ): boolean {
-  if (toolGroups == null || !isMcpKey(key) || rawServerName == null) {
+  const names = normalizeRawServerNames(rawServerNames);
+  if (toolGroups == null || !isMcpKey(key) || names == null || names.length === 0) {
     return false;
   }
   const liveOwners = toolGroups.rawServersByKey?.get(key);
   if (liveOwners == null || liveOwners.size === 0) {
     return false;
   }
-  return liveOwners.size > 1 || !liveOwners.has(rawServerName);
+  return liveOwners.size !== names.length || names.some((name) => !liveOwners.has(name));
 }
 
 /**
@@ -264,11 +295,12 @@ export function hasMissingAnchoredMCPGroup(
     if (!isMcpKey(key)) {
       continue;
     }
-    const rawServerName = readGroupValue(value)?.serverName;
-    if (rawServerName != null && toolGroups.rawServers != null) {
+    const names = anchoredServerNames(readGroupValue(value));
+    if (names != null && names.length > 0 && toolGroups.rawServers != null) {
       if (
-        !toolGroups.rawServers.has(rawServerName) &&
-        toolGroups.hiddenRaw?.has(rawServerName) !== true
+        names.some(
+          (name) => !toolGroups.rawServers!.has(name) && toolGroups.hiddenRaw?.has(name) !== true,
+        )
       ) {
         return true;
       }
@@ -303,7 +335,6 @@ export async function collectToolGroups({
   getAccessible?: () => Promise<Iterable<string> | undefined>;
 }): Promise<LiveToolGroups> {
   const members = new Map<string, PlanToolDefinition[]>();
-  const rawServers = new Map<string, string>();
   const rawServersByKey = new Map<string, Set<string>>();
   const nonBindableTools = new Set<string>();
   for (const definition of loadedDefinitions(agent)) {
@@ -323,7 +354,6 @@ export async function collectToolGroups({
     groupMembers.push(definition);
     if (isMcpKey(key)) {
       const serverName = definition.serverName ?? key.slice(groupKey(GroupKinds.mcp, '').length);
-      rawServers.set(key, serverName);
       let keyOwners = rawServersByKey.get(key);
       if (keyOwners == null) {
         keyOwners = new Set<string>();
@@ -332,9 +362,15 @@ export async function collectToolGroups({
       keyOwners.add(serverName);
     }
   }
+  const rawServerSet = new Set<string>();
+  for (const owners of rawServersByKey.values()) {
+    for (const name of owners) {
+      rawServerSet.add(name);
+    }
+  }
   const [instructions, hiddenRawIter, accessibleRawIter] = await Promise.all([
-    rawServers.size > 0 && getInstructions != null
-      ? getInstructions(sortNames(new Set(rawServers.values())))
+    rawServerSet.size > 0 && getInstructions != null
+      ? getInstructions(sortNames(rawServerSet))
       : Promise.resolve({} as Record<string, string>),
     getHidden != null ? getHidden() : Promise.resolve([] as Iterable<string>),
     getAccessible != null ? getAccessible() : Promise.resolve(undefined),
@@ -343,18 +379,28 @@ export async function collectToolGroups({
   const builtinKeys = [...members.keys()]
     .filter(isBuiltinKey)
     .sort((a, b) => builtinRank(builtinName(a)) - builtinRank(builtinName(b)));
-  const mcpKeys = sortNames([...members.keys()].filter((key) => rawServers.has(key)));
-  const otherKeys = [...members.keys()].filter((key) => !rawServers.has(key) && !isBuiltinKey(key));
+  const mcpKeys = sortNames([...members.keys()].filter((key) => rawServersByKey.has(key)));
+  const otherKeys = [...members.keys()].filter(
+    (key) => !rawServersByKey.has(key) && !isBuiltinKey(key),
+  );
   const groups = new Map<string, LiveToolGroup>();
   for (const key of [...builtinKeys, ...mcpKeys, ...otherKeys]) {
     const definitions = members.get(key) as PlanToolDefinition[];
-    const server = rawServers.get(key);
-    const groupInstructions =
-      server != null
-        ? instructions[server]
-        : isBuiltinKey(key) && builtinInstructions(agent, definitions);
+    const owners = rawServersByKey.get(key);
+    const sortedOwners = owners != null ? sortNames(owners) : undefined;
+    let groupInstructions: string | undefined;
+    if (sortedOwners != null) {
+      groupInstructions =
+        sortedOwners
+          .map((server) => instructions[server])
+          .filter(Boolean)
+          .join('\n\n') || undefined;
+    } else if (isBuiltinKey(key)) {
+      groupInstructions = builtinInstructions(agent, definitions);
+    }
     const value: ToolGroupValue = {
-      ...(server != null && { serverName: server }),
+      ...(sortedOwners != null && sortedOwners.length === 1 && { serverName: sortedOwners[0] }),
+      ...(sortedOwners != null && sortedOwners.length > 1 && { serverNames: sortedOwners }),
       ...(groupInstructions && { instructions: groupInstructions }),
       tools: definitions.map(toSchema).sort(byName),
     };
@@ -365,12 +411,6 @@ export async function collectToolGroups({
       (key) => !groups.has(key),
     ),
   );
-  const rawServerSet = new Set<string>();
-  for (const owners of rawServersByKey.values()) {
-    for (const name of owners) {
-      rawServerSet.add(name);
-    }
-  }
   const hiddenRaw = new Set(hiddenRawIter);
   const accessibleRaw = accessibleRawIter != null ? new Set(accessibleRawIter) : undefined;
   /** Raw names, as the registry keeps them, in the form the group keys use. */
@@ -604,6 +644,8 @@ export interface ToolPlan {
   dispatch: boolean;
   /** Instructions of the anchored MCP servers, for the stable system prompt. */
   mcpInstructions: string;
+  /** Instructions of all currently live bindable MCP servers, for isolated self-spawned children. */
+  liveMcpInstructions: string;
   /** Normalized MCP server names owned by the tool plan (anchored or live bindable groups). */
   mcpServers: ReadonlySet<string>;
   /** Instructions of the anchored built-in capabilities, by capability. */
@@ -644,13 +686,19 @@ export function planTools({
   const bound: PlanToolDefinition[] = [];
   const registryEntries: PlanToolDefinition[] = [];
   const instructions: Record<string, string> = {};
+  const liveInstructions: Record<string, string> = {};
   const plannedMcpServers = new Set<string>();
   const toolContext: Record<string, string> = {};
   const ownedToolContextKeys = new Set<string>();
   const mcpPrefix = groupKey(GroupKinds.mcp, '');
   for (const [key, liveGroup] of live.entries()) {
     if (isMcpKey(key)) {
-      plannedMcpServers.add(key.slice(mcpPrefix.length));
+      const serverKey = key.slice(mcpPrefix.length);
+      plannedMcpServers.add(serverKey);
+      const liveValue = readGroupValue(liveGroup.value);
+      if (liveValue?.instructions) {
+        liveInstructions[serverKey] = liveValue.instructions;
+      }
     } else if (isBuiltinKey(key)) {
       ownedToolContextKeys.add(builtinName(key));
       for (const tool of liveGroup.definitions) {
@@ -660,10 +708,11 @@ export function planTools({
   }
   for (const { key, value } of anchor) {
     const group = isToolGroupKey(key) ? readGroupValue(value) : undefined;
+    const owners = anchoredServerNames(group);
     if (
       group == null ||
-      isInaccessibleMCPGroup(key, toolGroups, group.serverName) ||
-      hasMCPKeyOwnerChanged(key, toolGroups, group.serverName)
+      isInaccessibleMCPGroup(key, toolGroups, owners) ||
+      hasMCPKeyOwnerChanged(key, toolGroups, owners)
     ) {
       continue;
     }
@@ -751,6 +800,7 @@ export function planTools({
     registryEntries,
     dispatch,
     mcpInstructions: formatMCPServerInstructions(instructions),
+    liveMcpInstructions: formatMCPServerInstructions(liveInstructions),
     mcpServers: plannedMcpServers,
     toolContext,
     ownedToolContextKeys,
@@ -918,7 +968,13 @@ class LayeredToolRegistry extends Map<string, LCTool> {
 
 /** Applies a tool plan to the agent the run is built from, keeping the loaded tools aside. */
 export function applyToolPlan(agent: ToolPlanAgent, plan: ToolPlan): void {
-  agent.liveTools ??= { toolDefinitions: agent.toolDefinitions, toolRegistry: agent.toolRegistry };
+  agent.liveTools ??= {
+    toolDefinitions: agent.toolDefinitions,
+    toolRegistry: agent.toolRegistry,
+    toolContextMap: agent.toolContextMap != null ? { ...agent.toolContextMap } : undefined,
+    instructions: agent.instructions,
+    mcpInstructions: plan.liveMcpInstructions,
+  };
   agent.toolDefinitions = plan.toolDefinitions;
   if (plan.registryEntries.length > 0 || (plan.dispatch && agent.liveTools.toolRegistry != null)) {
     const base = agent.liveTools.toolRegistry ?? new Map<string, LCTool>();
@@ -956,9 +1012,10 @@ export function findToolResets(
       continue;
     }
     anchored.add(key);
-    if (isInaccessibleMCPGroup(key, toolGroups, group.serverName)) {
+    const owners = anchoredServerNames(group);
+    if (isInaccessibleMCPGroup(key, toolGroups, owners)) {
       reasons.add('mcp_hidden');
-    } else if (hasMCPKeyOwnerChanged(key, toolGroups, group.serverName)) {
+    } else if (hasMCPKeyOwnerChanged(key, toolGroups, owners)) {
       reasons.add('tools');
     }
     for (const tool of group.tools) {

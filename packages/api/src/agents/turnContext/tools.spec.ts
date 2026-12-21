@@ -277,6 +277,46 @@ describe('turnContext tool groups', () => {
       name: underscoreServer.name,
       defer_loading: true,
     });
+
+    // When both colliding servers are loaded simultaneously with distinct tool names, re-anchoring
+    // converges on the complete owner set and preserves both servers' instructions.
+    const bothLoaded = await collectToolGroups({
+      agent: {
+        toolDefinitions: [
+          spaceServer,
+          { ...mcpTool('query', 'Sales_Force'), serverName: 'Sales_Force' },
+        ],
+      },
+      getInstructions: async () => ({
+        'Sales Force': 'Sales Force rules',
+        Sales_Force: 'Sales_Force rules',
+      }),
+      getHidden: async () => [],
+      getAccessible: async () => ['Sales Force', 'Sales_Force'],
+    });
+    expect(findToolResets(anchor, bothLoaded)).toEqual(['tools']);
+
+    const reanchored: IContextEntry[] = [...bothLoaded.groups.entries()].map(
+      ([key, { value }]) => ({
+        key,
+        value,
+      }),
+    );
+    expect(findToolResets(reanchored, bothLoaded)).toEqual([]);
+    const convergedPlan = planTools({
+      agent: {
+        toolDefinitions: [
+          spaceServer,
+          { ...mcpTool('query', 'Sales_Force'), serverName: 'Sales_Force' },
+        ],
+      },
+      anchor: reanchored,
+      toolGroups: bothLoaded,
+      dispatch: true,
+    });
+    expect(convergedPlan.mcpInstructions).toContain('Sales Force rules');
+    expect(convergedPlan.mcpInstructions).toContain('Sales_Force rules');
+    expect(convergedPlan.toolDefinitions.every((d) => d.defer_loading !== true)).toBe(true);
   });
 
   it('requests a reset and preserves programmatic toolRegistry access when direct caller is removed', async () => {
