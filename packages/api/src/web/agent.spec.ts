@@ -1,5 +1,5 @@
 import { ScraperProviders } from 'librechat-data-provider';
-import { resolveWebSearchSSRFAgents } from './agent';
+import { resolveWebSearchHeaders, resolveWebSearchSSRFAgents } from './agent';
 import { isAddressAllowed } from '../auth';
 
 /** `options` exists on a Node agent at runtime but is absent from the bundled type. */
@@ -343,5 +343,35 @@ describe('resolveWebSearchSSRFAgents', () => {
     process.env.HTTP_PROXY = 'not a url';
 
     expect(() => resolveWebSearchSSRFAgents(HTTP_DEST)).not.toThrow();
+  });
+});
+
+describe('resolveWebSearchHeaders', () => {
+  const user = { id: 'u1', email: 'user@example.com' };
+  const header = { 'x-end-user': '{{LIBRECHAT_USER_EMAIL}}' };
+
+  it('returns no fields when no headers are configured', () => {
+    expect(
+      resolveWebSearchHeaders({ searxngSearchOptions: { engines: 'google' } }, {}, user),
+    ).toEqual({});
+  });
+
+  it('resolves user placeholders in reranker and SearXNG headers, keeping other options', () => {
+    expect(
+      resolveWebSearchHeaders(
+        { searxngSearchOptions: { engines: 'google', headers: header } },
+        { rerankerHeaders: header },
+        user,
+      ),
+    ).toEqual({
+      rerankerHeaders: { 'x-end-user': 'user@example.com' },
+      searxngSearchOptions: { engines: 'google', headers: { 'x-end-user': 'user@example.com' } },
+    });
+  });
+
+  it('forwards no placeholder the user cannot resolve', () => {
+    expect(resolveWebSearchHeaders({}, { rerankerHeaders: header }, { id: 'u1' })).toEqual({
+      rerankerHeaders: { 'x-end-user': '' },
+    });
   });
 });
