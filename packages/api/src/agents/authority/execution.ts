@@ -63,6 +63,8 @@ export interface RunGrantExecution<Identity extends RunGrantIdentity = Scheduled
   /** Trusted admission provenance retained through credential/session preparation. */
   readonly manual?: boolean;
   readonly enrolled: boolean;
+  /** Why the grant, as read when this run was admitted, no longer covers a server. */
+  readonly lapsed?: (serverName: string) => 'consent_revoked' | 'consent_expired' | undefined;
   /** The grant snapshot fenced at admission, when the caller requires a live revision. */
   readonly admission?: { grant: string; expiresAtMs: number };
   /**
@@ -144,10 +146,12 @@ export interface PolicyWording {
 /**
  * What one delivery runs without: MCP servers that were not ready when it started (`skip`),
  * and every server that check covered (`servers`), which a tool key is resolved against.
+ * `signIn` names the skipped ones that need their owner to sign in.
  */
 export interface Without {
   readonly skip: readonly string[];
   readonly servers: readonly string[];
+  readonly signIn?: readonly string[];
 }
 
 const executions = new WeakMap<
@@ -180,17 +184,23 @@ export function bindRunGrantInvocation(
  */
 export function withoutServers(toolKeys: string[], without: Without | undefined): string[] {
   if (!without?.skip.length) return toolKeys;
+  const serverOf = skippedServerOf(without);
+  const kept = toolKeys.filter((key) => serverOf(key) == null);
+  return kept.length === toolKeys.length ? toolKeys : kept;
+}
+
+/** Finds the server a tool key is on, when it is one the delivery runs without. */
+function skippedServerOf(without: Without): (key: string) => string | undefined {
   const known = [...new Set([...without.servers, ...without.skip])];
   const aliases = buildServerNameAliases(known);
   const candidates = [...known, ...aliases.keys()];
   const out = new Set(without.skip);
-  const kept = toolKeys.filter((key) => {
-    if (!key.includes(Constants.mcp_delimiter)) return true;
+  return (key) => {
+    if (!key.includes(Constants.mcp_delimiter)) return undefined;
     const [, alias] = splitMCPToolKey(key, candidates);
     const server = alias && (known.includes(alias) ? alias : aliases.get(alias));
-    return !(server && out.has(server));
-  });
-  return kept.length === toolKeys.length ? toolKeys : kept;
+    return server && out.has(server) ? server : undefined;
+  };
 }
 
 /**
@@ -209,6 +219,24 @@ export function narrowGrantedTools(
   if (!context) return toolKeys;
   const granted = executions.get(context)?.narrow(agentId, toolKeys) ?? toolKeys;
   return withoutServers(granted, omissions.get(context));
+}
+
+/**
+ * The servers this delivery runs an agent without because their owner has to sign in, among
+ * those the agent selected tools from and the grant allows. Its model is told about them.
+ */
+export function omittedSignInServers(
+  req: object | undefined,
+  agentId: string,
+  toolKeys: string[],
+): string[] {
+  const context = findMCPRequestContext(req);
+  const without = context && omissions.get(context);
+  if (!context || !without?.signIn?.length) return [];
+  const serverOf = skippedServerOf(without);
+  const granted = executions.get(context)?.narrow(agentId, toolKeys) ?? toolKeys;
+  const selected = new Set(granted.map(serverOf));
+  return without.signIn.filter((server) => selected.has(server));
 }
 
 /**
@@ -544,6 +572,14 @@ export function createRunGrantExecution<Identity extends RunGrantIdentity = Sche
       stage,
       ...(manual && { manual: true }),
       enrolled,
+      lapsed: (serverName: string) => {
+        const grant = snapshot.enrollment;
+        if (!grant) return undefined;
+        const consent = grant.consents.find(({ resource }) => resource.serverName === serverName);
+        if (grant.revokedAtMs != null || consent?.revokedAtMs != null) return 'consent_revoked';
+        const endsAt = consent?.absoluteExpiresAtMs ?? grant.absoluteExpiresAtMs;
+        return endsAt != null && endsAt <= now() ? 'consent_expired' : undefined;
+      },
       ...(revision != null &&
         snapshot.enrollment && {
           admission: { grant: snapshot.enrollment.revision, expiresAtMs: liveUntil },

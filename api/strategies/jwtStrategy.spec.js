@@ -20,7 +20,8 @@ jest.mock('@librechat/data-schemas', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
-  AGENT_TRIGGER_SCOPE: 'agent_trigger',
+  selectTriggerJwtKey: jest.requireActual('@librechat/api').selectTriggerJwtKey,
+  allowsTriggerBearer: jest.requireActual('@librechat/api').allowsTriggerBearer,
   loadJwtUser: jest.requireActual('@librechat/api').loadJwtUser,
   getAuthUserDocCacheMode: () => 'off',
   isTokenRetired: jest.requireActual('@librechat/api').isTokenRetired,

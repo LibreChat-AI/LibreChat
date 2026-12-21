@@ -1,5 +1,6 @@
 import { expect, test } from '@playwright/test';
 import { cleanupAgent, createAgent, selectAgent } from '../agents.helpers';
+import { requestResult } from '../content-filters.helpers';
 import type { Page } from '@playwright/test';
 import type { Agents, TMessage } from 'librechat-data-provider';
 import {
@@ -313,10 +314,20 @@ test.describe('chat-owned queue state', () => {
     const token = await getAccessToken(page);
     await expect
       .poll(async () => {
-        const status = await fetchJson<{
+        const result = await requestResult(page.request, {
+          path: `/api/agents/chat/status/${encodeURIComponent(conversationId)}`,
+          token,
+        });
+        /** The reply is stored before its run's terminal state is durable, and until it is the
+         * route answers 503 `SERVER_NOT_READY` with `Retry-After`: ask again, as the client does. */
+        if (result.status === 503) {
+          return undefined;
+        }
+        expect(result.ok, result.text).toBe(true);
+        const status = result.body as {
           active: boolean;
           terminalOutcome?: Agents.TerminalOutcome;
-        }>(page, `/api/agents/chat/status/${encodeURIComponent(conversationId)}`, token);
+        };
         return status.active ? undefined : status.terminalOutcome;
       })
       .toMatchObject({
@@ -327,17 +338,14 @@ test.describe('chat-owned queue state', () => {
       });
     await expect(messagesView(page).getByText(followUp)).toHaveCount(0);
 
-    const { terminalOutcome } = await fetchJson<{ terminalOutcome: Agents.TerminalOutcome }>(
-      page,
-      `/api/agents/chat/status/${encodeURIComponent(conversationId)}`,
-      token,
-    );
     await page.goBack();
     await expect(page).toHaveURL(new RegExp(`/c/${conversationId}(\\?.*)?$`));
     await expect(
       messagesView(page).locator('.user-turn').filter({ hasText: followUp }),
     ).toBeVisible({ timeout: 30000 });
     await expect(queuedRows(page).filter({ hasText: followUp })).toHaveCount(0);
+    /** A durable queue may already have sent the follow-up, so the run it waited
+     * on is found in the stored tree rather than in the latest run's status. */
     await expect
       .poll(async () => {
         const rows = await fetchJson<TMessage[]>(
@@ -345,9 +353,18 @@ test.describe('chat-owned queue state', () => {
           `/api/messages/${encodeURIComponent(conversationId)}`,
           token,
         );
-        return rows.find((row) => row.isCreatedByUser && row.text === followUp)?.parentMessageId;
+        const prompt = rows.find(
+          (row) => row.isCreatedByUser && row.text === `E2E_SLOW_REPLY:${label}`,
+        );
+        const reply = rows.find(
+          (row) => !row.isCreatedByUser && row.parentMessageId === prompt?.messageId,
+        );
+        const parent = rows.find(
+          (row) => row.isCreatedByUser && row.text === followUp,
+        )?.parentMessageId;
+        return reply != null && parent === reply.messageId;
       })
-      .toBe(terminalOutcome.responseMessageId);
+      .toBe(true);
   });
 
   test('a follow-up queued before the user stopped and left the run stays queued on return @scenario:stopped-run-left-keeps-follow-up-queued', async ({

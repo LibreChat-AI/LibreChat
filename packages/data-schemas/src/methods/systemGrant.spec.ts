@@ -1207,6 +1207,7 @@ describe('systemGrant methods', () => {
           principalType: PrincipalType.USER,
           principalId: new Types.ObjectId(),
           capability: SystemCapabilities.READ_USERS,
+          // @ts-expect-error Verify that the schema rejects a null tenant.
           tenantId: null,
         }),
       ).rejects.toThrow(/tenantId/);
@@ -1226,6 +1227,7 @@ describe('systemGrant methods', () => {
     it('rejects invalid principalType values', async () => {
       await expect(
         SystemGrant.create({
+          // @ts-expect-error Verify that the schema rejects an unknown principal type.
           principalType: 'INVALID_TYPE',
           principalId: new Types.ObjectId(),
           capability: SystemCapabilities.READ_USERS,
@@ -1265,6 +1267,7 @@ describe('systemGrant methods', () => {
         SystemGrant.create({
           principalType: PrincipalType.USER,
           principalId: new Types.ObjectId(),
+          // @ts-expect-error Verify that the schema rejects an unknown capability.
           capability: 'god:mode',
         }),
       ).rejects.toThrow(/Invalid capability string/);

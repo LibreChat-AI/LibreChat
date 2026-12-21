@@ -33,6 +33,7 @@ export default function AgentConfig({
   onRetryInstructionsPrompt,
   channels,
   providers = NO_PROVIDERS,
+  profileAction,
   capabilitiesAction,
   events,
 }: {
@@ -42,8 +43,11 @@ export default function AgentConfig({
   providers?: StringOption[];
   /** The Channels section, placed with the other parts that shape how people reach the agent. */
   channels?: ReactNode;
-  /** Sits at the end of the Capabilities heading, the top of the column beside the history
+  /** Sits at the end of the Profile heading, the top right of the form beside the history
    *  pane, such as the control that puts that pane away. */
+  profileAction?: ReactNode;
+  /** Sits at the end of the Capabilities heading, where the two-column form puts that
+   *  column beside the history pane. */
   capabilitiesAction?: ReactNode;
   /** The viewer's event subscriptions on the agent: what outside events start a run of it. */
   events?: ReactNode;
@@ -81,6 +85,7 @@ export default function AgentConfig({
       id="provider"
       type="button"
       onClick={() => setActivePanel(Panel.model)}
+      aria-labelledby="agent-model-label provider-value"
       title={modelDisplayName}
       className={cn(
         'border-border-control bg-surface-secondary text-text-primary hover:bg-surface-tertiary focus-visible:ring-ring-primary relative flex h-9 w-full min-w-0 items-center overflow-hidden rounded-lg border text-sm font-medium transition-colors focus:outline-hidden focus-visible:ring-2',
@@ -98,7 +103,9 @@ export default function AgentConfig({
             />
           </div>
         )}
-        <span className="truncate">{modelDisplayName || localize('com_ui_select_model')}</span>
+        <span id="provider-value" className="truncate">
+          {modelDisplayName || localize('com_ui_select_model')}
+        </span>
       </div>
     </button>
   );
@@ -177,11 +184,15 @@ export default function AgentConfig({
   const modelField = (
     <div className="flex min-w-0 flex-col">
       <Label
+        id="agent-model-label"
         variant="secondary"
         className="text-2xs mb-1 block font-medium tracking-wide uppercase"
         htmlFor="provider"
       >
-        {localize('com_ui_model')} <span className="text-text-destructive">*</span>
+        {localize('com_ui_model')}{' '}
+        <span className="text-text-destructive" aria-hidden="true">
+          *
+        </span>
       </Label>
       {modelButton}
     </div>
@@ -189,13 +200,21 @@ export default function AgentConfig({
   const categoryField = (
     <div className="flex flex-col">
       <Label
+        id="agent-category-label"
         variant="secondary"
         className="text-2xs mb-1 block font-medium tracking-wide uppercase"
         htmlFor="category-selector"
       >
-        {localize('com_ui_category')} <span className="text-text-destructive">*</span>
+        {localize('com_ui_category')}{' '}
+        <span className="text-text-destructive" aria-hidden="true">
+          *
+        </span>
       </Label>
-      <AgentCategorySelector className="w-full rounded-lg" />
+      <AgentCategorySelector
+        className="w-full rounded-lg"
+        labelledBy="agent-category-label"
+        required={true}
+      />
     </div>
   );
   const modelFields = (
@@ -322,15 +341,12 @@ export default function AgentConfig({
       {events}
 
       {/* SUPPORT CONTACT */}
-      <div className="mb-3 flex flex-col">
-        <Label
-          variant="secondary"
-          className="text-2xs mb-1 block font-medium tracking-wide uppercase"
-        >
+      <fieldset className="mb-3 min-w-0 border-0 p-0">
+        <legend className="text-text-secondary text-2xs mb-1 block w-full p-0 font-medium tracking-wide uppercase">
           {localize('com_ui_support_contact')}
-        </Label>
+        </legend>
         {supportContact}
-      </div>
+      </fieldset>
     </>
   );
 
@@ -343,7 +359,7 @@ export default function AgentConfig({
     return (
       <div data-page-columns="">
         <div data-page-main="">
-          <Section title={localize('com_agents_section_profile')}>
+          <Section title={localize('com_agents_section_profile')} action={profileAction}>
             {/* The avatar spans both rows, so the description sits under the name instead of
               starting a third row of its own. */}
             <div className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 sm:grid-cols-[auto_minmax(0,1fr)_12.5rem]">
@@ -353,11 +369,17 @@ export default function AgentConfig({
               {nameField}
               <div className="col-start-2 flex flex-col gap-1 sm:col-start-3 sm:row-start-1">
                 <FieldLabel
+                  id="agent-category-label"
                   htmlFor="category-selector"
                   label={localize('com_ui_category')}
                   required={true}
                 />
-                <AgentCategorySelector className="w-full" variant="field" />
+                <AgentCategorySelector
+                  className="w-full"
+                  variant="field"
+                  labelledBy="agent-category-label"
+                  required={true}
+                />
               </div>
               <div className="col-span-full sm:col-span-2 sm:col-start-2">{descriptionField}</div>
             </div>
@@ -415,8 +437,8 @@ export default function AgentConfig({
             <Rows>
               {channels}
               {events}
-              <div className="pb-2">
-                <RowHead label={localize('com_ui_support_contact')}>
+              <div role="group" aria-labelledby="support-contact-heading" className="pb-2">
+                <RowHead id="support-contact-heading" label={localize('com_ui_support_contact')}>
                   {/* Both fields' messages share the heading line, so the inputs never move. */}
                   {(errors.support_contact?.name ?? errors.support_contact?.email) != null && (
                     <span

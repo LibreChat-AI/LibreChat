@@ -14,13 +14,78 @@ const DialogDepthContext = React.createContext(0);
 /** Current OGDialog nesting depth (0 when rendered outside any dialog). */
 export const useDialogDepth = (): number => React.useContext(DialogDepthContext);
 
+/** The stacking level of every dialog content currently mounted, and the batch it mounted in. */
+const dialogLevels = new Map<symbol, { level: number; batch: number }>();
+let mountBatch = 0;
+let batchScheduled = false;
+
+/**
+ * Dialogs that mount in one commit have no order between them, so they keep the order React
+ * nesting gives them; only a dialog that opens after them stacks above.
+ */
+const levelAbove = (floor: number): number => {
+  const earlier = Array.from(dialogLevels.values()).filter(({ batch }) => batch < mountBatch);
+  return earlier.length === 0 ? floor : Math.max(floor, ...earlier.map(({ level }) => level + 1));
+};
+
+/**
+ * The stacking level of one dialog content. React nesting sets the floor, but dialogs a feature
+ * renders as siblings (a confirm beside the dialog it opens over) share that floor, so a dialog
+ * that mounts while others are open also takes a level above the highest of them. Each dialog then
+ * paints its own scrim over the dialog below, and Escape and focus go to the top one.
+ */
+export const useDialogLevel = (
+  floor: number,
+): { level: number; attach: (node: HTMLElement | null) => void } => {
+  const key = React.useRef<symbol>(Symbol('dialog')).current;
+  const [level, setLevel] = React.useState(() => levelAbove(floor));
+
+  /** Called with the content element, which exists only while the dialog is open. */
+  const attach = React.useCallback(
+    (node: HTMLElement | null) => {
+      dialogLevels.delete(key);
+      if (node == null) {
+        return;
+      }
+      const next = levelAbove(floor);
+      if (!batchScheduled) {
+        batchScheduled = true;
+        void Promise.resolve().then(() => {
+          mountBatch += 1;
+          batchScheduled = false;
+        });
+      }
+      dialogLevels.set(key, { level: next, batch: mountBatch });
+      setLevel(next);
+    },
+    [floor, key],
+  );
+
+  return { level, attach };
+};
+
+/** Overlay and content z-index for a dialog at `level`; the content sits just above its scrim. */
+export const dialogZIndex = (level: number): { overlay: number; content: number } => ({
+  overlay: 130 + (level - 1) * 60,
+  content: 140 + (level - 1) * 60,
+});
+
 /**
  * Counts a dialog that is not an OGDialog, such as a Headless UI panel, as one dialog level, so
  * the popovers portaled out of it layer above it the way they do inside an OGDialog.
  */
-export const DialogLayer = ({ children }: { children: React.ReactNode }): React.JSX.Element => {
+export const DialogLayer = ({
+  children,
+  level,
+}: {
+  children: React.ReactNode;
+  /** The stacking level the dialog took, where it is not simply one deeper than its parent. */
+  level?: number;
+}): React.JSX.Element => {
   const depth = React.useContext(DialogDepthContext);
-  return <DialogDepthContext.Provider value={depth + 1}>{children}</DialogDepthContext.Provider>;
+  return (
+    <DialogDepthContext.Provider value={level ?? depth + 1}>{children}</DialogDepthContext.Provider>
+  );
 };
 
 /**
@@ -206,7 +271,10 @@ export function useDialogEscape<T extends HTMLElement = HTMLDivElement>({
   ref,
   onEscapeKeyDown,
   onClose,
+  onNode,
 }: {
+  /** Told of the content element as it mounts, and with `null` as it leaves. */
+  onNode?: (node: T | null) => void;
   ref?: React.ForwardedRef<T>;
   onEscapeKeyDown?: (event: KeyboardEvent) => void;
   onClose: () => void;
@@ -232,6 +300,7 @@ export function useDialogEscape<T extends HTMLElement = HTMLDivElement>({
         dialogEscapeHandlers.delete(contentRef.current);
       }
       contentRef.current = node;
+      onNode?.(node);
       if (node != null) {
         dialogEscapeHandlers.set(node, (event) => closeOnEscapeRef.current(event));
       }
@@ -254,10 +323,11 @@ export function useDialogEscape<T extends HTMLElement = HTMLDivElement>({
           dialogEscapeHandlers.delete(node);
         }
         contentRef.current = null;
+        onNode?.(null);
         (cleanup as () => void)();
       };
     },
-    [ref],
+    [ref, onNode],
   );
 
   React.useEffect(listen, []);
@@ -373,26 +443,32 @@ DialogClose.displayName = DialogPrimitive.Close.displayName;
  */
 export const DIALOG_SCRIM_CLASS = 'bg-scrim';
 
+export const DIALOG_OVERLAY_CLASSES: string = cn(
+  'fixed inset-0',
+  DIALOG_SCRIM_CLASS,
+  'motion-safe:data-[state=closed]:fade-out-0 motion-safe:data-[state=open]:fade-in-0 motion-safe:data-[state=open]:animate-in motion-safe:data-[state=closed]:animate-out data-[state=closed]:pointer-events-none! motion-safe:ease-[cubic-bezier(0.23,1,0.32,1)] motion-safe:data-[state=closed]:duration-150 motion-safe:data-[state=open]:duration-200 motion-reduce:animate-none',
+);
+
+/** The same frame for dialogs with separate positioning or transition owners. */
+export const DIALOG_FRAME_CLASSES =
+  'rounded-theme-surface border-(length:--theme-dialog-stroke) border-border-light bg-surface-dialog py-6 px-theme-dialog-x shadow-lg high-contrast:border high-contrast:border-solid high-contrast:border-border-medium high-contrast:shadow-none';
+
 export const DialogOverlay: React.ForwardRefExoticComponent<
-  Omit<DialogPrimitive.DialogOverlayProps & React.RefAttributes<HTMLDivElement>, 'ref'> &
-    React.RefAttributes<HTMLDivElement>
+  Omit<DialogPrimitive.DialogOverlayProps & React.RefAttributes<HTMLDivElement>, 'ref'> & {
+    level?: number;
+  } & React.RefAttributes<HTMLDivElement>
 > = React.forwardRef<
   React.ElementRef<typeof DialogPrimitive.Overlay>,
-  React.ComponentPropsWithoutRef<typeof DialogPrimitive.Overlay>
->(({ className, style, ...props }, ref) => {
+  React.ComponentPropsWithoutRef<typeof DialogPrimitive.Overlay> & { level?: number }
+>(({ className, style, level, ...props }, ref) => {
   const depth = React.useContext(DialogDepthContext);
-  const overlayZIndex = 130 + (depth - 1) * 60;
+  const overlayZIndex = dialogZIndex(level ?? depth).overlay;
 
   return (
     <DialogPrimitive.Overlay
       ref={ref}
       style={{ ...style, zIndex: overlayZIndex }}
-      className={cn(
-        'fixed inset-0',
-        DIALOG_SCRIM_CLASS,
-        'data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 motion-safe:data-[state=open]:animate-in motion-safe:data-[state=closed]:animate-out data-[state=closed]:pointer-events-none! motion-safe:ease-[cubic-bezier(0.23,1,0.32,1)] motion-safe:data-[state=closed]:duration-150 motion-safe:data-[state=open]:duration-200 motion-reduce:animate-none',
-        className,
-      )}
+      className={cn(DIALOG_OVERLAY_CLASSES, className)}
       {...props}
     />
   );
@@ -415,14 +491,16 @@ type DialogContentProps = React.ComponentPropsWithoutRef<typeof DialogPrimitive.
 };
 
 /** Positioning and appearance a `bare` content opts out of. */
-const DIALOG_SURFACE_CLASSES =
+export const DIALOG_SURFACE_CLASSES: string = cn(
+  DIALOG_FRAME_CLASSES,
   /** `shadow-lg` is a black shadow, which carries no separation against
    *  a pure black surface, so high contrast trades it for a real edge. The
    *  theme's own edge is `dialogStroke`, none by default. The
    *  centering `translate-*` is the `translate` property, which the enter and
    *  exit keyframes' `transform` composes with instead of replacing, so the
    *  slide names only the 2% the surface travels. */
-  'left-[50%] top-[50%] grid max-h-[90vh] w-full translate-x-[-50%] translate-y-[-50%] gap-4 overflow-y-auto rounded-2xl border-(length:--theme-dialog-stroke) border-border-light bg-surface-dialog py-6 px-theme-dialog-x shadow-lg data-[state=closed]:pointer-events-none! data-[state=closed]:fade-out-0 data-[state=open]:fade-in-0 data-[state=closed]:zoom-out-95 data-[state=open]:zoom-in-95 data-[state=closed]:slide-out-to-bottom-[2%] data-[state=open]:slide-in-from-bottom-[2%] motion-safe:ease-[cubic-bezier(0.23,1,0.32,1)] motion-safe:data-[state=open]:animate-in motion-safe:data-[state=open]:duration-200 motion-safe:data-[state=closed]:animate-out motion-safe:data-[state=closed]:duration-150 motion-reduce:animate-none high-contrast:border high-contrast:border-solid high-contrast:border-border-medium high-contrast:shadow-none';
+  'left-[50%] top-[50%] grid max-h-[90vh] w-full translate-x-[-50%] translate-y-[-50%] gap-4 overflow-y-auto data-[state=closed]:pointer-events-none! motion-safe:data-[state=closed]:fade-out-0 motion-safe:data-[state=open]:fade-in-0 motion-safe:data-[state=closed]:zoom-out-95 motion-safe:data-[state=open]:zoom-in-95 motion-safe:data-[state=closed]:slide-out-to-bottom-[2%] motion-safe:data-[state=open]:slide-in-from-bottom-[2%] motion-safe:ease-[cubic-bezier(0.23,1,0.32,1)] motion-safe:data-[state=open]:animate-in motion-safe:data-[state=open]:duration-200 motion-safe:data-[state=closed]:animate-out motion-safe:data-[state=closed]:duration-150 motion-reduce:animate-none',
+);
 
 const DialogContent: React.ForwardRefExoticComponent<
   Omit<DialogPrimitive.DialogContentProps & React.RefAttributes<HTMLDivElement>, 'ref'> & {
@@ -449,8 +527,8 @@ const DialogContent: React.ForwardRefExoticComponent<
     },
     ref,
   ) => {
-    const depth = React.useContext(DialogDepthContext);
-    const contentZIndex = 140 + (depth - 1) * 60;
+    const { level, attach } = useDialogLevel(React.useContext(DialogDepthContext));
+    const contentZIndex = dialogZIndex(level).content;
     const overlayRef = React.useRef<HTMLDivElement | null>(null);
     /**
      * What `takeEscape` runs for this dialog when it is the one in front. Closing
@@ -459,6 +537,7 @@ const DialogContent: React.ForwardRefExoticComponent<
      */
     const escapeFallbackRef = React.useRef<HTMLButtonElement>(null);
     const { contentRef, composedRef, handleEscapeKeyDown } = useDialogEscape({
+      onNode: attach,
       ref,
       onEscapeKeyDown: propsOnEscapeKeyDown,
       onClose: () => escapeFallbackRef.current?.click(),
@@ -467,7 +546,7 @@ const DialogContent: React.ForwardRefExoticComponent<
 
     return (
       <DialogPortal forceMount={forceMount}>
-        <DialogOverlay ref={overlayRef} className={overlayClassName} />
+        <DialogOverlay ref={overlayRef} level={level} className={overlayClassName} />
         <DialogPrimitive.Content
           ref={composedRef}
           style={{ ...style, zIndex: contentZIndex }}
@@ -480,7 +559,7 @@ const DialogContent: React.ForwardRefExoticComponent<
           )}
           {...props}
         >
-          {children}
+          <DialogDepthContext.Provider value={level}>{children}</DialogDepthContext.Provider>
           <DialogPrimitive.Close
             ref={escapeFallbackRef}
             className="sr-only"
@@ -505,7 +584,7 @@ const DialogHeader: {
   displayName: string;
 } = ({ className, ...props }: React.HTMLAttributes<HTMLDivElement>): JSX.Element => (
   <div
-    className={cn('space-y-theme-dialog-header flex flex-col text-center sm:text-start', className)}
+    className={cn('space-y-theme-dialog-header flex flex-col text-start', className)}
     {...props}
   />
 );
@@ -515,10 +594,7 @@ const DialogFooter: {
   ({ className, ...props }: React.HTMLAttributes<HTMLDivElement>): JSX.Element;
   displayName: string;
 } = ({ className, ...props }: React.HTMLAttributes<HTMLDivElement>): JSX.Element => (
-  <div
-    className={cn('flex flex-col-reverse sm:flex-row sm:justify-end sm:space-x-2', className)}
-    {...props}
-  />
+  <div className={cn('flex flex-wrap justify-end gap-2', className)} {...props} />
 );
 DialogFooter.displayName = 'DialogFooter';
 

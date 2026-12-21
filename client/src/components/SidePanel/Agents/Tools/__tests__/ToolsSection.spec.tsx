@@ -109,6 +109,7 @@ jest.mock('../ItemDialog/ItemDialog', () => ({
 }));
 
 jest.mock('@librechat/client', () => ({
+  EmptyState: jest.requireActual('@librechat/client').EmptyState,
   useToastContext: () => ({ showToast: jest.fn() }),
   Button: ({
     children,
@@ -162,7 +163,7 @@ jest.mock('../ToolsMarketplaceDialog', () => ({
 const fileSearchItem: AgentItem = {
   kind: 'builtin',
   id: 'file_search',
-  name: 'com_assistants_file_search',
+  name: 'com_ui_tool_name_file_search',
   description: '',
   iconKey: 'file_search',
 };
@@ -185,9 +186,10 @@ beforeEach(() => {
 });
 
 describe('ToolsSection', () => {
-  test('renders Tools header', () => {
-    render(<ToolsSection agentId="a" />);
-    expect(screen.getByText('com_ui_tools_section_title')).toBeInTheDocument();
+  test('renders Tools header as a semantic section heading without an unassociated label', () => {
+    const { container } = render(<ToolsSection agentId="a" />);
+    expect(screen.getByRole('heading', { name: 'com_ui_tools_section_title' })).toBeInTheDocument();
+    expect(container.querySelector('label')).toBeNull();
   });
 
   test('renders the SkillsSection component', () => {

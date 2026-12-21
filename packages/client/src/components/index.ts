@@ -9,6 +9,9 @@ export * from './Checkbox';
 export * from './DisclosureChevron';
 export * from './HoverCard';
 export * from './Popover';
+export * from './Calendar';
+export * from './DateRangePicker';
+export * from './Charts';
 export * from './Field';
 export * from './Focus';
 export * from './Input';
@@ -47,6 +50,7 @@ export { default as Composer } from './Composer';
 export { SendActions } from './SendActions';
 export type { SendAction } from './SendActions';
 export type {
+  ComposerFieldAttributes,
   ComposerProps,
   ComposerPropsWithStop,
   ComposerStopProps,
@@ -96,4 +100,3 @@ export type {
 export { floatingLabel } from './floating';
 
 export { IconMotion } from './IconMotion';
-export { ActionIcon } from './IconMotion/ActionIcon';

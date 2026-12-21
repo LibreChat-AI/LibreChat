@@ -22,6 +22,21 @@ import {
 
 const TAILWIND_CDN = 'https://cdn.tailwindcss.com/3.4.17#tailwind.js';
 
+describe('Babel versions for react-ts previews', () => {
+  /* The hosted bundler resolves its own floating Babel range to the newest
+   * release, which times out the preview until CodeSandbox's packager has built
+   * it. An exact version here skips that resolution. */
+  it.each(['application/vnd.react', 'react', 'application/vnd.mermaid'])(
+    'pins @babel/core and @babel/runtime to an exact version for %s',
+    (type) => {
+      expect(getTemplate(type)).toBe('react-ts');
+      const dependencies = getDependencies(type);
+      expect(dependencies['@babel/core']).toBe('7.29.17');
+      expect(dependencies['@babel/runtime']).toBe('7.29.17');
+    },
+  );
+});
+
 describe('SVG artifact template mapping (#16087)', () => {
   /* Bare `<svg>` handed to the static template as `index.html` renders
    * blank. These types must map to a dedicated SVG file (and empty

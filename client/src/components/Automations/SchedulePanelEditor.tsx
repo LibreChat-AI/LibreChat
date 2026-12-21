@@ -2,12 +2,12 @@ import { useCallback, useEffect, useId, useMemo, useRef, useState } from 'react'
 import { Controller } from 'react-hook-form';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
-import { Folder, LockKeyhole, Maximize2, Play, ShieldCheck, Trash2 } from 'lucide-react';
 import { PermissionTypes, Permissions, SCHEDULE_CRON_MAX_LENGTH } from 'librechat-data-provider';
+import { History, Folder, LockKeyhole, Maximize2, Play, ShieldCheck, Trash2 } from 'lucide-react';
 import {
+  EmptyState,
   Alert,
   Button,
-  Checkbox,
   Chip,
   ControlCombobox,
   Input,
@@ -41,14 +41,16 @@ import DeleteSchedule from '~/components/SidePanel/Schedules/DeleteSchedule';
 import { useScheduleRunHistory, useSchedulesQuery } from '~/data-provider';
 import useScheduleActions from '~/components/SidePanel/Schedules/actions';
 import Placeholders from '~/components/SidePanel/Schedules/Placeholders';
+import Destination from '~/components/SidePanel/Schedules/Destination';
 import { DEFAULT_CRON } from '~/components/SidePanel/Schedules/values';
 import useScheduleView from '~/components/SidePanel/Schedules/view';
 import useScheduleForm from '~/components/SidePanel/Schedules/form';
-import Authorize from '~/components/SidePanel/Schedules/Authorize';
+import { ToolFields } from '~/components/SidePanel/Schedules/Tools';
 import { FieldLabel } from '~/components/Workspace/Page/Field';
 import Consent from '~/components/SidePanel/Schedules/Consent';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import useSidebarToggle from '~/hooks/Nav/useSidebarToggle';
+import { activityHref } from '~/components/Workspace/paths';
 import BackButton from '~/components/SidePanel/BackButton';
 import Status from '~/components/Workspace/Page/Status';
 import Leave from '~/components/Workspace/Page/Leave';
@@ -323,7 +325,7 @@ function SchedulePanelBody({
   const registerGuard = useCallback((go: () => void, onCancel?: () => void) => {
     setPendingLeave({ go: () => go(), cancel: onCancel });
   }, []);
-  const guardId = useRegisterLeaveGuard(unsaved, registerGuard);
+  const guardId = useRegisterLeaveGuard(unsaved, registerGuard, { panel: true });
   const askBeforeLeaving = useAskBeforeLeaving();
   const askOtherLeaveGuards = useAskOtherLeaveGuards(guardId);
 
@@ -354,7 +356,7 @@ function SchedulePanelBody({
     const targetId = savedSchedule?.id ?? (current != null && !isNew ? current.id : 'new');
     askOtherLeaveGuards(() => {
       onBack();
-      navigateMain(`/automations?schedule=${encodeURIComponent(targetId)}`);
+      navigateMain(activityHref(`schedule=${encodeURIComponent(targetId)}`));
     });
   };
   const cronProblem = cadence.cronIsValid ? null : localize('com_ui_schedule_cron_invalid');
@@ -704,8 +706,15 @@ function SchedulePanelBody({
                     }
                     selectPlaceholder={localize('com_ui_select_agent')}
                     searchPlaceholder={localize('com_agents_search_name')}
-                    setValue={field.onChange}
+                    setValue={(nextAgentId) => {
+                      if (nextAgentId !== field.value) {
+                        f.workspaces.changeAgent();
+                        f.target.reset();
+                      }
+                      field.onChange(nextAgentId);
+                    }}
                     onBlur={field.onBlur}
+                    disabled={f.target.fixed}
                     items={agents.items}
                     ariaLabel={localize('com_ui_agent')}
                     ariaInvalid={errors.agent_id != null}
@@ -808,8 +817,12 @@ function SchedulePanelBody({
                             : 'com_ui_schedule_project_none',
                         )}
                         searchPlaceholder={localize('com_ui_search_projects')}
-                        setValue={field.onChange}
+                        setValue={(projectId) => {
+                          if (projectId !== field.value) f.target.reset();
+                          field.onChange(projectId);
+                        }}
                         onBlur={field.onBlur}
+                        disabled={f.target.fixed}
                         items={projects.items}
                         SelectIcon={
                           <Folder className="text-text-secondary h-4 w-4" aria-hidden="true" />
@@ -848,44 +861,10 @@ function SchedulePanelBody({
               </div>
             )}
 
+            {(canWrite || !isNew) && <Destination f={f} />}
+
             <div className="flex flex-col gap-3">
-              <Controller
-                name="mcpStrict"
-                control={control}
-                render={({ field }) => (
-                  <div className="flex items-start gap-2">
-                    <Checkbox
-                      id={`${PANEL_FORM_ID}-mcp-strict`}
-                      checked={field.value}
-                      aria-labelledby={`${PANEL_FORM_ID}-mcp-strict-label`}
-                      aria-describedby={`${PANEL_FORM_ID}-mcp-strict-note`}
-                      onCheckedChange={(checked) => field.onChange(checked === true)}
-                    />
-                    <div className="space-y-1">
-                      <Label
-                        id={`${PANEL_FORM_ID}-mcp-strict-label`}
-                        htmlFor={`${PANEL_FORM_ID}-mcp-strict`}
-                      >
-                        {localize('com_ui_schedule_mcp_strict')}
-                      </Label>
-                      <p
-                        id={`${PANEL_FORM_ID}-mcp-strict-note`}
-                        className="text-text-secondary text-xs"
-                      >
-                        {localize('com_ui_schedule_mcp_strict_note')}
-                      </p>
-                    </div>
-                  </div>
-                )}
-              />
-              {authorization.enabled && selectedAgentId !== '' && (
-                <Authorize
-                  key={selectedAgentId}
-                  agentId={selectedAgentId}
-                  scheduleId={base && selectedAgentId === base.agent_id ? base.id : undefined}
-                  onChange={authorization.onChange}
-                />
-              )}
+              <ToolFields f={f} formId={PANEL_FORM_ID} />
             </div>
           </fieldset>
 
@@ -941,7 +920,7 @@ function SchedulePanelBody({
                     onClick={() =>
                       askBeforeLeaving(() =>
                         navigateMain(
-                          `/automations?automation=schedule:${encodeURIComponent(current.id)}`,
+                          activityHref(`automation=schedule:${encodeURIComponent(current.id)}`),
                         ),
                       )
                     }
@@ -967,9 +946,7 @@ function SchedulePanelBody({
                   </Alert>
                 )}
                 {!history.isError && !history.isLoading && recentRuns.length === 0 && (
-                  <p className="text-text-secondary text-xs">
-                    {localize('com_ui_automations_no_runs_yet')}
-                  </p>
+                  <EmptyState icon={History} title={localize('com_ui_automations_no_runs_yet')} />
                 )}
                 {recentRuns.length > 0 && (
                   <ul className="flex flex-col gap-1">

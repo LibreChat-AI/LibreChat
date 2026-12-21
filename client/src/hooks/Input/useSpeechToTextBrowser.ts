@@ -3,6 +3,7 @@ import { useRecoilState } from 'recoil';
 import { useToastContext } from '@librechat/client';
 import { useGetCustomConfigSpeechQuery } from 'librechat-data-provider/react-query';
 import SpeechRecognitionImport, { useSpeechRecognition } from 'react-speech-recognition';
+import useBrowserSTTBlock, { noteSpeechError, noteSpeechHeard } from './useBrowserSTTBlock';
 import { useLocalize } from '~/hooks';
 import store from '~/store';
 
@@ -12,7 +13,7 @@ type SpeechRecognitionController = Pick<
   typeof SpeechRecognitionImport,
   'startListening' | 'stopListening'
 > &
-  Partial<Pick<typeof SpeechRecognitionImport, 'abortListening'>>;
+  Partial<Pick<typeof SpeechRecognitionImport, 'abortListening' | 'getRecognition'>>;
 type SpeechRecognitionModule = Partial<SpeechRecognitionController> & {
   default?: Partial<SpeechRecognitionController>;
 };
@@ -33,6 +34,10 @@ const SpeechRecognition = hasSpeechRecognitionController(speechRecognitionModule
  * composer at a time: a second one that claimed it too would be handed the first one's words.
  */
 let holder: object | null = null;
+
+/** The same functions every time, so adding them on each start registers them once. */
+const onRecognitionError = (event: Event) =>
+  noteSpeechError((event as Event & { error?: string }).error);
 
 const useSpeechToTextBrowser = (
   setText: (text: string, takeId?: number) => void,
@@ -83,6 +88,14 @@ const useSpeechToTextBrowser = (
     browserSupportsSpeechRecognition,
   } = useSpeechRecognition({ transcribing: owns });
   const isListening = listening && owns;
+  const block = useBrowserSTTBlock();
+  /** Why the mic cannot start a take, in words for the person looking at it. */
+  const unavailable =
+    block != null
+      ? localize(
+          sttExternal ? 'com_ui_speech_not_supported_use_external' : 'com_ui_speech_not_supported',
+        )
+      : null;
 
   useEffect(() => {
     if (interimTranscript == null || interimTranscript === '') {
@@ -207,6 +220,9 @@ const useSpeechToTextBrowser = (
       lastInterim.current = null;
       resetTranscript();
       setOwns(true);
+      const recognition = SpeechRecognition.getRecognition?.();
+      recognition?.addEventListener('error', onRecognitionError);
+      recognition?.addEventListener('result', noteSpeechHeard);
       SpeechRecognition.startListening({
         language: languageSTT,
         continuous: autoTranscribeAudio,
@@ -293,6 +309,7 @@ const useSpeechToTextBrowser = (
   return {
     isListening,
     isLoading: false,
+    unavailable,
     startRecording,
     stopRecording,
     abortRecording: abortListening,

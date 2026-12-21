@@ -4,6 +4,7 @@ import { logger } from '@librechat/data-schemas';
 import {
   Tools,
   Constants,
+  ErrorTypes,
   Permissions,
   ResourceType,
   AccessRoleIds,
@@ -20,7 +21,7 @@ import type {
   AgentToolResources,
   AgentSubagentsConfig,
 } from 'librechat-data-provider';
-import type { AppConfig, IRole, IUser } from '@librechat/data-schemas';
+import type { AppConfig, IRole, IUser, AgentMCPGrant } from '@librechat/data-schemas';
 import type { Request, Response } from 'express';
 import type {
   InstructionsPromptAccess,
@@ -35,6 +36,7 @@ import type {
 import type { InstructionsPromptLinkErrorResponse } from './instructions/errors';
 import type { AgentManagementProjectionSource } from './management';
 import type { AgentCodeEnvironmentError } from './workspace';
+import type { AgentToolFilterDeps } from './attachable';
 import {
   validateStatefulCodeEnvironment,
   agentCodeEnvironmentErrorResponse,
@@ -54,6 +56,7 @@ import { instructionsContentForScan, checkInstructionsPromptWrite } from './inst
 import { checkAgentContent, agentContentFilterErrorResponse } from './content';
 import { checkAccessWithRequestCache } from '../middleware/access';
 import { normalizeToolResourceFiles } from './orphans';
+import { filterAttachableTools } from './attachable';
 import { validateHandoffReferences } from './specs';
 import { applyAgentInferenceInput } from './input';
 import { getSafeErrorText } from '~/utils/errors';
@@ -152,6 +155,7 @@ export type CreatedAgent = Omit<
     _id: string;
     tenantId?: string;
     mcpServerNames?: string[];
+    mcpServerGrants?: AgentMCPGrant[];
     versions?: object[];
     createdAt?: Date;
     updatedAt?: Date;
@@ -190,9 +194,11 @@ export interface CreateAgentGrant {
 }
 
 /** Request-bound collaborators supplied by the caller; this module reads no app state. */
-export interface CreateAgentDeps {
+export interface CreateAgentDeps extends AgentToolFilterDeps {
   /** Saves the agent; the caller adapts the stored record with `toCreatedAgent`. */
-  createAgent: (agentData: Record<string, unknown>) => Promise<CreatedAgent>;
+  createAgent: (
+    agentData: Record<string, unknown> & { mcpServerGrants?: AgentMCPGrant[] },
+  ) => Promise<CreatedAgent>;
   getFiles: GetAgentContentFiles;
   /** Removes tool-resource file IDs the owner cannot attach and that are not already on
    *  `existingToolResources`. Mutates `tool_resources`. */
@@ -216,15 +222,6 @@ export interface CreateAgentDeps {
     allowedMissingIds: Set<string>,
   ) => Promise<AgentReferenceCheck | null>;
   instructionsPromptAccess: Pick<InstructionsPromptAccess, 'validateLinkWrite'>;
-  getCachedTools: () => Promise<Record<string, unknown> | null | undefined>;
-  resolveConfigServers: () => Promise<Record<string, unknown> | undefined>;
-  /** Returns the subset of `tools` the user may attach and records resolved MCP server names. */
-  filterAuthorizedTools: (params: {
-    tools: string[];
-    availableTools: Record<string, unknown>;
-    configServers?: Record<string, unknown>;
-    resolvedServerNames: Set<string>;
-  }) => Promise<string[]>;
   grantPermission: (grant: CreateAgentGrant) => Promise<unknown>;
 }
 
@@ -233,6 +230,12 @@ export interface CreateAgentContext {
   config?: AppConfig;
   /** Forwarded to the linked-prompt check so its role lookup reuses the request cache. */
   request?: InstructionsPromptAccessRequest;
+  /**
+   * Server-owned fields merged over the validated record, never read from `input`: a caller that
+   * pre-allocates the agent's `_id` or marks it a Marketplace copy passes them here, and a retry
+   * lands on the same document.
+   */
+  fixed?: Record<string, unknown>;
   deps: CreateAgentDeps;
 }
 
@@ -402,35 +405,37 @@ async function runCreateAgent(input: unknown, ctx: CreateAgentContext): Promise<
   }
 
   const hasMCPTools = tools.some((tool) => tool?.includes(Constants.mcp_delimiter));
-  const [availableTools, configServers] = await Promise.all([
-    deps.getCachedTools().then((cached) => cached ?? {}),
-    hasMCPTools ? deps.resolveConfigServers() : Promise.resolve(undefined),
-  ]);
   /** Resolved during authorization, so persistence indexes the real server rather
    *  than a suffix guess. */
   const resolvedServerNames = new Set<string>();
-  const authorizedTools = await deps.filterAuthorizedTools({
+  const resolvedServerGrants = new Map<string, AgentMCPGrant>();
+  const authorizedTools = await filterAttachableTools(
     tools,
-    availableTools,
-    configServers,
+    deps,
     resolvedServerNames,
-  });
-  const persisted: Record<string, unknown> = {
+    resolvedServerGrants,
+  );
+  const persisted: Record<string, unknown> & { mcpServerGrants?: AgentMCPGrant[] } = {
     ...agentRecord,
     author: user.id,
     tools: authorizedTools,
+    ...ctx.fixed,
   };
   if (hasMCPTools) {
     persisted.mcpServerNames = Array.from(resolvedServerNames);
+    persisted.mcpServerGrants = Array.from(resolvedServerGrants.values());
   }
 
   const agent = await deps.createAgent(persisted);
-  await grantOwnerPermissions(agent, user.id, deps.grantPermission);
+  // The marketplace installer owns both grants under its lease, including the first attempt.
+  if (ctx.fixed?.marketplace == null) {
+    await grantOwnerPermissions(agent, user.id, deps.grantPermission);
+  }
   return { ok: true, value: agent };
 }
 
 /**
- * Validates, authorizes and saves a new agent for `ctx.user`, then grants the owner roles.
+ * Validates, authorizes and saves a new agent for `ctx.user`, then grants owner roles for ordinary creates.
  * The caller checks the AGENTS CREATE role permission first. Expected refusals return
  * `ok: false` with a stable code; persistence and provider failures throw.
  * Normalizes `input.tool_resources` in place before validation; it does not copy the input.
@@ -464,7 +469,7 @@ export function createAgentErrorResponse(error: CreateAgentError): {
     case 'subagent_agents_missing':
     case 'subagent_agents_forbidden':
       return agentReferenceErrorResponse(error);
-    case 'content_filter_block':
+    case ErrorTypes.CONTENT_FILTER_BLOCK:
     case 'content_filter_uninspectable':
       return agentContentFilterErrorResponse(error);
     default:

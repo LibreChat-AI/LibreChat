@@ -24,26 +24,26 @@ import {
 } from '../SettingsTabs/Speech/STT';
 import { EngineSTTSetting, EngineTTSSetting, SpeechInputPresetSetting } from './SpeechControls';
 import EnableTwoFactorItem from '../SettingsTabs/Account/TwoFactorAuthentication';
-import LangfuseConnection from '../SettingsTabs/Integrations/LangfuseConnection';
 import ClockFormatSelector from '../SettingsTabs/General/ClockFormatSelector';
 import ImportConversations from '../SettingsTabs/Data/ImportConversations';
 import AnalyticsConsentToggle from '../SettingsTabs/Data/AnalyticsConsent';
 import WeekStartSelector from '../SettingsTabs/General/WeekStartSelector';
-import SettingsConnections from '~/components/Events/SettingsConnections';
+import SavedMemories from '~/components/SidePanel/Memories/SavedMemories';
 import { ArchiveAllChats } from '../SettingsTabs/Data/ArchiveAllChats';
 import { toggleControl, ThemeSetting, LangSetting } from './controls';
 import BackupCodesItem from '../SettingsTabs/Account/BackupCodesItem';
 import UiScaleSelector from '../SettingsTabs/General/UiScaleSelector';
 import { sessionRailAutoOpen } from '~/components/Chat/Session/state';
+import Integrations from '../SettingsTabs/Integrations/Integrations';
 import FontSizeSelector from '../SettingsTabs/Chat/FontSizeSelector';
 import ChatTitleInTab from '../SettingsTabs/General/ChatTitleInTab';
 import SidebarContent from '../SettingsTabs/General/SidebarContent';
+import { ArchivedChats } from '../SettingsTabs/Data/ArchivedChats';
 import DuringRunAction from '../SettingsTabs/Chat/DuringRunAction';
 import SidebarLabels from '../SettingsTabs/General/SidebarLabels';
 import DeleteAccount from '../SettingsTabs/Account/DeleteAccount';
 import StatefulWorkspaceDefault from './StatefulWorkspaceDefault';
 import { ForkSettings } from '../SettingsTabs/Chat/ForkSettings';
-import LinksSettings from '~/components/Channels/LinksSettings';
 import ChatDirection from '../SettingsTabs/Chat/ChatDirection';
 import { DeleteCache } from '../SettingsTabs/Data/DeleteCache';
 import { ManageFiles } from '../SettingsTabs/Data/ManageFiles';
@@ -55,7 +55,6 @@ import { TokenCredits, AutoRefill } from './BillingControls';
 import AdminPanel from '../SettingsTabs/General/AdminPanel';
 import SharedLinks from '../SettingsTabs/Data/SharedLinks';
 import ImageResize from '../SettingsTabs/Chat/ImageResize';
-import Workspaces from '~/components/Channels/Workspaces';
 import Passkeys from '../SettingsTabs/Account/Passkeys';
 import { showThinkingAtom } from '~/store/showThinking';
 import ProviderKeys from '../SettingsTabs/ProviderKeys';
@@ -63,7 +62,6 @@ import { STTEndpoints, TTSEndpoints } from '~/common';
 import { showLiaAtom } from '~/components/Lia/store';
 import { autoScrollAtom } from '~/store/autoScroll';
 import Avatar from '../SettingsTabs/Account/Avatar';
-import ConnectedAccounts from './ConnectedAccounts';
 import CodeEnvironments from './CodeEnvironments';
 import About from '../SettingsTabs/About/About';
 import ApiKeys from '../SettingsTabs/ApiKeys';
@@ -71,7 +69,7 @@ import MemoryToggle from './MemoryToggle';
 import DisplayName from './DisplayName';
 import store from '~/store';
 
-const { GENERAL, CHAT, SPEECH, DATA, ACCOUNT, ABOUT } = SettingsTabValues;
+const { GENERAL, CHAT, SPEECH, INTEGRATIONS, DATA, MEMORIES, ACCOUNT, ABOUT } = SettingsTabValues;
 
 export const registry: SettingEntry[] = [
   // General · Appearance
@@ -675,15 +673,24 @@ export const registry: SettingEntry[] = [
     Component: CacheTTSSwitch,
   },
 
-  // Data controls · Memory
+  // Memories
   {
     id: 'referenceSavedMemories',
-    tab: DATA,
+    tab: MEMORIES,
     section: 'memory',
     labelKey: 'com_ui_reference_saved_memories',
     keywords: ['memory', 'personalization'],
     show: (ctx) => ctx.hasMemoryOptOut,
     Component: MemoryToggle,
+  },
+  {
+    id: 'savedMemories',
+    tab: MEMORIES,
+    section: 'saved',
+    labelKey: 'com_ui_memories',
+    keywords: ['memory', 'remember', 'saved', 'usage', 'personalization'],
+    show: (ctx) => ctx.hasMemoryAccess,
+    Component: SavedMemories,
   },
   // Data controls · Code execution
   {
@@ -728,6 +735,14 @@ export const registry: SettingEntry[] = [
     Component: ManageFiles,
   },
   {
+    id: 'archivedChats',
+    tab: DATA,
+    section: 'data',
+    labelKey: 'com_nav_archived_chats',
+    keywords: ['archive', 'archived', 'unarchive', 'restore', 'history', 'chats'],
+    Component: ArchivedChats,
+  },
+  {
     id: 'archiveAllChats',
     tab: DATA,
     section: 'data',
@@ -769,15 +784,37 @@ export const registry: SettingEntry[] = [
     labelKey: 'com_ui_settings_label_revoke_keys',
     Component: RevokeKeys,
   },
-  // Langfuse
+  // Integrations
   {
-    id: 'langfuseConnection',
-    tab: SettingsTabValues.LANGFUSE,
-    section: 'langfuse',
-    labelKey: 'com_ui_langfuse_title',
-    keywords: ['langfuse', 'observability', 'tracing', 'telemetry', 'traces'],
-    show: (ctx) => ctx.langfuseConnectionAccess || ctx.langfusePromptSyncAccess === true,
-    Component: LangfuseConnection,
+    id: 'integrations',
+    tab: INTEGRATIONS,
+    section: 'integrations',
+    labelKey: 'com_ui_integrations',
+    keywords: (ctx) => [
+      'github',
+      'gitlab',
+      'bitbucket',
+      'linear',
+      'slack',
+      'discord',
+      'webhook',
+      'pull request',
+      'automations',
+      'events',
+      'connections',
+      'connect',
+      'disconnect',
+      'channel',
+      'identity',
+      'link',
+      'unlink',
+      'revoke',
+      'account links',
+      ...(ctx.langfuseConnectionAccess || ctx.langfusePromptSyncAccess === true
+        ? ['langfuse', 'observability', 'tracing', 'telemetry', 'traces', 'prompt sync']
+        : []),
+    ],
+    Component: Integrations,
   },
   // Data controls · Danger zone
   {
@@ -845,41 +882,6 @@ export const registry: SettingEntry[] = [
     keywords: ['passkey', 'webauthn', 'fido', 'security key', 'passwordless'],
     show: (ctx) => ctx.passkeyLoginEnabled,
     Component: Passkeys,
-  },
-  // Account · Connected accounts
-  {
-    id: 'slackWorkspaces',
-    tab: ACCOUNT,
-    section: 'connections',
-    labelKey: 'com_ui_slack_workspaces_title',
-    keywords: ['slack', 'workspace', 'organization', 'connect', 'disconnect'],
-    Component: Workspaces,
-  },
-  {
-    id: 'channelLinks',
-    tab: ACCOUNT,
-    section: 'connections',
-    labelKey: 'com_ui_channel_link_personal',
-    keywords: ['slack', 'channel', 'identity', 'link', 'revoke'],
-    Component: LinksSettings,
-  },
-  {
-    id: 'eventConnections',
-    tab: ACCOUNT,
-    section: 'connections',
-    labelKey: 'com_ui_events_connections_title',
-    keywords: ['automations', 'events', 'github', 'linear', 'webhook', 'connect', 'disconnect'],
-    show: (ctx) => ctx.hasEventConnections,
-    Component: SettingsConnections,
-  },
-  {
-    id: 'pullRequestAccount',
-    tab: ACCOUNT,
-    section: 'connections',
-    labelKey: 'com_ui_settings_label_pull_request_account',
-    keywords: ['github', 'gitlab', 'bitbucket', 'pull request', 'oauth', 'connect'],
-    show: (ctx) => ctx.hasPullRequestConnect,
-    Component: ConnectedAccounts,
   },
   // Account · Billing
   {

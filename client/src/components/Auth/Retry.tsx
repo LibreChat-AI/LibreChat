@@ -1,6 +1,9 @@
 import { useRef, useEffect } from 'react';
+import { CloudOff } from 'lucide-react';
 import { Button } from '@librechat/client';
 import useLocalize from '~/hooks/useLocalize';
+import AuthStatus from './Status';
+import AuthShell from './Shell';
 
 function Retry({
   onRetry,
@@ -20,32 +23,42 @@ function Retry({
   }, []);
 
   return (
-    <div className="bg-surface-primary flex min-h-screen flex-col items-center justify-center p-6 text-center">
-      <h1
-        ref={headingRef}
-        tabIndex={-1}
-        className="text-text-primary mb-2 text-xl font-semibold focus:outline-none"
+    <AuthShell>
+      <AuthStatus
+        icon={CloudOff}
+        titleRef={headingRef}
+        title={localize('com_auth_session_check_unavailable_title')}
+        description={localize('com_auth_try_again_moment')}
       >
-        {localize('com_auth_session_check_unavailable_title')}
-      </h1>
-      <p className="text-text-secondary mb-6 max-w-sm text-sm">
-        {localize('com_auth_session_check_unavailable_body')}
-      </p>
-      <div className="flex flex-col items-center gap-3">
-        <Button type="button" variant="submit" onClick={onRetry} disabled={isRetrying}>
+        <Button
+          type="button"
+          variant="submit"
+          shape="soft"
+          size="auth"
+          className="w-full"
+          onClick={onRetry}
+          disabled={isRetrying}
+        >
           {isRetrying
             ? localize('com_auth_session_check_retrying')
             : localize('com_auth_session_check_retry')}
         </Button>
-        <Button type="button" variant="outline" onClick={onSignInAgain}>
+        <Button
+          type="button"
+          variant="outline"
+          shape="soft"
+          size="auth"
+          className="w-full"
+          onClick={onSignInAgain}
+        >
           {localize('com_auth_session_check_sign_in_again')}
         </Button>
-      </div>
+      </AuthStatus>
       {/* Always rendered, so a screen reader announces the change when a retry starts. */}
       <div role="status" className="sr-only">
         {isRetrying ? localize('com_auth_session_check_retrying') : ''}
       </div>
-    </div>
+    </AuthShell>
   );
 }
 

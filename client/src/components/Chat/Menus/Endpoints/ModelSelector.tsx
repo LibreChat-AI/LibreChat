@@ -2,12 +2,7 @@ import React, { useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useParams } from 'react-router-dom';
 import { useIsFetching } from '@tanstack/react-query';
 import { Skeleton, TooltipAnchor } from '@librechat/client';
-import {
-  Constants,
-  QueryKeys,
-  isAgentsEndpoint,
-  isAssistantsEndpoint,
-} from 'librechat-data-provider';
+import { Constants, QueryKeys, isAgentsEndpoint } from 'librechat-data-provider';
 import type { ModelSelectorProps } from '~/common';
 import {
   renderModelSpecs,
@@ -33,7 +28,6 @@ function activateSelectorCatalogs(open: boolean) {
   if (!open) return;
   activateCatalog('models');
   activateCatalog('agents');
-  activateCatalog('assistants');
 }
 
 /** How the selector presents itself as a field of a form, where the chat header's own
@@ -239,11 +233,15 @@ function ChatModelSelectorContent({ startupConfig }: ModelSelectorProps) {
     model: chatModel,
     spec: chatSpec,
     agent_id: chatAgentId,
-    assistant_id: chatAssistantId,
   } = useModelSelectorChatContext();
   const { selectedValues, mappedEndpoints, modelSpecs, agentsMap } = useModelSelectorContext();
   const rolesFetching = useIsFetching({ queryKey: [QueryKeys.roles] }) > 0;
-  const modelsFetching = useIsFetching({ queryKey: [QueryKeys.models] }) > 0;
+  /** A refetch of a loaded catalog has nothing left to settle, and neither has another endpoint's. */
+  const modelsFetching =
+    useIsFetching({
+      queryKey: [QueryKeys.models, ...(selectedValues.endpoint ? [selectedValues.endpoint] : [])],
+      predicate: (query) => query.state.data === undefined,
+    }) > 0;
   const isConcreteRoute =
     routeConversationId != null &&
     routeConversationId !== '' &&
@@ -256,15 +254,13 @@ function ChatModelSelectorContent({ startupConfig }: ModelSelectorProps) {
     let resolvedChatModel = chatModel || '';
     if (isAgentsEndpoint(chatEndpoint) && chatAgentId) {
       resolvedChatModel = chatAgentId;
-    } else if (isAssistantsEndpoint(chatEndpoint) && chatAssistantId) {
-      resolvedChatModel = chatAssistantId;
     }
     return {
       endpoint: chatEndpoint || '',
       model: resolvedChatModel,
       modelSpec: chatSpec || '',
     };
-  }, [chatEndpoint, chatModel, chatSpec, chatAgentId, chatAssistantId]);
+  }, [chatEndpoint, chatModel, chatSpec, chatAgentId]);
 
   const resolving = isModelSelectorResolving({
     selectedValues,

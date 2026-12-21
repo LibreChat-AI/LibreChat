@@ -14,7 +14,10 @@ import logger from '~/config/winston';
 type SkillRow = ISkillDocument & { _id: Types.ObjectId };
 const LEGACY_BACKFILL_BATCH_SIZE = 100;
 const pendingCleanupFilter = {
-  $or: [{ state: { $ne: 'committed' } }, { state: 'committed', cleanedAt: { $exists: false } }],
+  $or: [
+    { state: { $ne: 'committed' as const } },
+    { state: 'committed' as const, cleanedAt: { $exists: false } },
+  ],
 };
 type IntentInput = {
   skillId: string;
@@ -155,7 +158,7 @@ export function createSkillLifecycleMethods(
         // it in the same write as the deletion mark releases the public name
         // under the existing unique index, without an index migration.
         { $set: { name: `__deleted__${id}`, deletingAt: new Date(), deletionNeedsJournal: true } },
-        { new: true },
+        { returnDocument: 'after' },
       )
       .lean()) as SkillRow | null;
     const existing = skill ?? ((await skillModel().findById(skillId).lean()) as SkillRow | null);
@@ -174,7 +177,7 @@ export function createSkillLifecycleMethods(
               startedAt: existing.deletingAt,
             },
           },
-          { upsert: true, new: true },
+          { upsert: true, returnDocument: 'after' },
         )
         .lean(),
     )) as ISkillDeletion;

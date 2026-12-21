@@ -14,10 +14,11 @@ interface ConvoLinkProps {
   isGenerating?: boolean;
   title: string | null;
   subtitle?: string;
-  /** A line under the subtitle, such as the date, on a page tile. */
-  meta?: React.ReactNode;
-  /** Lays the link out as the body of a workspace page tile. */
+  /** Lays the link out as the body of a workspace page row. */
   tile?: boolean;
+  /** Reserves a compact leading gutter when conversation icons are hidden so
+   *  unread/generating status overlays never shift titles sideways. */
+  reserveStatusGutter?: boolean;
   onRename: () => void;
   isSmallScreen: boolean;
   localize: (key: TranslationKeys, options?: TOptions) => string;
@@ -55,8 +56,8 @@ const ConvoLink: React.FC<ConvoLinkProps> = ({
   isGenerating = false,
   title,
   subtitle,
-  meta,
   tile = false,
+  reserveStatusGutter = false,
   onRename,
   isSmallScreen,
   localize,
@@ -182,6 +183,11 @@ const ConvoLink: React.FC<ConvoLinkProps> = ({
       : 'from-surface-primary-alt group-hover:from-surface-hover';
   }
 
+  let spacingClass = tile ? 'gap-3 px-3' : 'gap-2 px-2';
+  if (reserveStatusGutter) {
+    spacingClass = tile ? 'gap-3 ps-3.5 pe-3' : 'gap-2 ps-3.5 pe-2';
+  }
+
   return (
     <TooltipAnchor
       description={displayTitle}
@@ -197,10 +203,9 @@ const ConvoLink: React.FC<ConvoLinkProps> = ({
           type="button"
           data-conversation-link=""
           className={cn(
-            'focus-visible:ring-text-primary flex w-full min-w-0 grow cursor-pointer self-stretch overflow-hidden text-start outline-hidden focus-visible:ring-2 focus-visible:ring-inset',
-            tile
-              ? 'items-start gap-3 rounded-2xl px-3.5 py-3'
-              : 'items-center gap-2 rounded-lg px-2',
+            'focus-visible:ring-text-primary relative flex w-full min-w-0 grow cursor-pointer self-stretch overflow-hidden text-start outline-hidden focus-visible:ring-2 focus-visible:ring-inset',
+            'items-center rounded-lg',
+            spacingClass,
             !tile && (isActiveConvo || isPopoverActive) ? 'bg-surface-nav-selected' : '',
           )}
           aria-current={isActiveConvo ? 'page' : undefined}
@@ -224,7 +229,7 @@ const ConvoLink: React.FC<ConvoLinkProps> = ({
               ref={titleRef}
               className={cn(
                 isUnseen && !isGenerating && 'font-semibold',
-                tile && 'text-sm font-medium',
+                tile && 'text-sm',
                 'relative block min-w-0 flex-1 overflow-hidden [text-align:start] whitespace-nowrap',
               )}
               onDoubleClick={(e) => {
@@ -253,9 +258,6 @@ const ConvoLink: React.FC<ConvoLinkProps> = ({
               <span className="text-text-secondary mt-1 block truncate text-xs font-normal">
                 {subtitle}
               </span>
-            )}
-            {meta != null && (
-              <span className="text-text-tertiary mt-1 block text-xs font-normal">{meta}</span>
             )}
           </span>
         </button>

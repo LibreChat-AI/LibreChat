@@ -6,6 +6,7 @@ import type { MCPAppAllowlists, MCPAppsProxyManager, AuthenticatedMCPAppUser } f
 import type { UpstreamTokenProvider } from '../oauth/obo';
 import type { FlowStateManager } from '~/flow/manager';
 import type { MCPAppOperationBudget } from './budget';
+import type { UsageWriter } from '~/insights/record';
 import type { MCPOAuthTokens } from '../oauth';
 import type * as t from '../types';
 import {
@@ -20,6 +21,7 @@ import {
   resolveAppValidationContext,
   resolveEffectiveAppServerConfig,
 } from '../apps';
+import { createTurnUsage } from '~/insights/record';
 import { assertMCPAppResultFits } from './budget';
 import { buildSandboxResponse } from '../sandbox';
 
@@ -33,6 +35,7 @@ interface MCPAppsBody {
 }
 
 interface MCPAppsConfig {
+  interfaceConfig?: { usageStats?: boolean; usageStatsRetentionDays?: number };
   mcpAppSandbox?: { operationLimits?: Partial<TMCPAppOperationLimits> };
   mcpSettings?: {
     apps?: boolean;
@@ -52,6 +55,8 @@ interface Logger {
 }
 
 export interface MCPAppsControllerDependencies {
+  recordItemUsage?: UsageWriter;
+  usageKey?: string;
   logger: Logger;
   sandboxPath: string;
   sandboxFrameAncestors?: string;
@@ -248,7 +253,17 @@ export function createMCPAppsController(dependencies: MCPAppsControllerDependenc
             signal.throwIfAborted();
             const result = await options.proxy(
               dependencies.getManager(),
-              { ...context, operationLimits: limits },
+              {
+                ...context,
+                operationLimits: limits,
+                turnUsage: createTurnUsage({
+                  enabled: request.config?.interfaceConfig?.usageStats,
+                  retentionDays: request.config?.interfaceConfig?.usageStatsRetentionDays,
+                  user,
+                  write: dependencies.recordItemUsage,
+                  secret: dependencies.usageKey,
+                }),
+              },
               body,
             );
             signal.throwIfAborted();
@@ -256,6 +271,7 @@ export function createMCPAppsController(dependencies: MCPAppsControllerDependenc
             return result;
           },
           limits,
+          user,
         );
         if (canWriteResponse(response)) {
           response.json(result);
@@ -314,6 +330,7 @@ export function createMCPAppsController(dependencies: MCPAppsControllerDependenc
           return result;
         },
         limits,
+        user,
       );
       if (canWriteResponse(response)) {
         response.json(result);

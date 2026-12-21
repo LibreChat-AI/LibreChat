@@ -2,31 +2,24 @@ import { render, screen } from '@testing-library/react';
 import MemoryUsage from '../MemoryUsage';
 
 jest.mock('~/hooks', () => ({
-  useLocalize: () => (key: string) => key,
+  useLocalize: () => (key: string, values?: Record<string, string>) =>
+    values ? `${key} ${values[0]} / ${values[1]}` : key,
 }));
 
 describe('MemoryUsage', () => {
-  it('renders exact percentages up to 100%', () => {
-    const { rerender } = render(
-      <MemoryUsage percentage={42} tokenLimit={1000} totalTokens={420} />,
-    );
-    const ring = screen.getByRole('img', {
-      name: /42% com_ui_used \(420 \/ 1,000 com_ui_tokens\)/,
-    });
-    expect(ring).toHaveTextContent('42%');
-
-    rerender(<MemoryUsage percentage={100} tokenLimit={1000} totalTokens={1000} />);
-    const fullRing = screen.getByRole('img', {
-      name: /100% com_ui_used \(1,000 \/ 1,000 com_ui_tokens\)/,
-    });
-    expect(fullRing).toHaveTextContent('100%');
+  it('shows the tokens used against the limit', () => {
+    render(<MemoryUsage percentage={45} tokenLimit={10000} totalTokens={4500} />);
+    expect(screen.getByTestId('memory-usage-value')).toHaveTextContent('4,500 / 10,000');
+    expect(screen.getByTestId('memory-usage-value')).toHaveClass('text-text-primary');
   });
 
-  it('keeps readings above 100% visually contained as 99%+ while retaining the real percentage in accessible text', () => {
-    render(<MemoryUsage percentage={142} tokenLimit={1000} totalTokens={1420} />);
-    const ring = screen.getByRole('img', {
-      name: /142% com_ui_used \(1,420 \/ 1,000 com_ui_tokens\)/,
-    });
-    expect(ring).toHaveTextContent('99%+');
+  it('turns to the warning tone near the limit and the danger tone at it', () => {
+    const { rerender } = render(
+      <MemoryUsage percentage={92} tokenLimit={1000} totalTokens={920} />,
+    );
+    expect(screen.getByTestId('memory-usage-value')).toHaveClass('text-status-warning');
+
+    rerender(<MemoryUsage percentage={120} tokenLimit={1000} totalTokens={1200} />);
+    expect(screen.getByTestId('memory-usage-value')).toHaveClass('text-status-error');
   });
 });

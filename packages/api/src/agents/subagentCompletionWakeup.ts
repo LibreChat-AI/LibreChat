@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { isEphemeralAgentId } from 'librechat-data-provider';
 import type { ConversationMethods, IMessage, MessageMethods } from '@librechat/data-schemas';
 import type {
@@ -14,8 +14,10 @@ import type { QueuedTurnPrecedenceMethods } from './precedence';
 import { resolveScheduleMCPCompletion } from '~/schedules/authorization/continuation';
 import { completionParent, COMPLETION_MESSAGE_SELECT } from './completionBranch';
 import { WAITING_RETRY_CAP_MS, waitingRetryAfter } from './triggers/backoff';
+import { TERMINAL_PERSISTENCE_TIMEOUT_MS } from '~/stream/internal/timing';
 import { boundedSubagentTaskResult } from './subagentTaskRouting';
 import { createAgentTriggerEnvelope } from './triggers/envelope';
+import { completionSettleDeadline } from './triggers/settle';
 import { AgentTriggerExecutionError } from './triggers/host';
 import { getQueuedTurnDeferral } from './precedence';
 
@@ -24,6 +26,7 @@ const WAKEUP_ADMISSION_DELAY_MS = 250;
 const CHILD_READY_WAIT_MS = 35 * 60_000;
 export const SUBAGENT_COMPLETION_SOURCE = 'subagent-completion';
 const EVENT_TYPE = 'subagent.completion';
+const MAX_ORDERING_KEY_CHARS = 256;
 const TASK_SELECT =
   'messageId conversationId parentMessageId sender text error createdAt updatedAt +subagentTask';
 const ORCHESTRATION_TASK_SELECT =
@@ -133,6 +136,7 @@ function executionError(
     deferWithoutAttempt?: boolean;
     status?: number;
     retryAfter?: string;
+    deferUntil?: Date;
   },
 ): AgentTriggerExecutionError {
   return new AgentTriggerExecutionError(message, {
@@ -556,7 +560,9 @@ function renderWakeupInput(
 
 /** Resolves a pre-registered completion delivery immediately before dispatch.
  * The durable result claim elects exactly one consumer (manual poll or this
- * delivery), while the branch lookup chains ordered sibling completions. */
+ * delivery). Sibling completions are delivered as they become ready: the branch
+ * lookup appends each to the newest tip of the parent branch, and the generation
+ * epoch sends a sibling prepared against an older tip back to read it again. */
 export function createSubagentCompletionWakeupResolver({
   methods,
   getGenerationJob,
@@ -718,6 +724,22 @@ export function createSubagentCompletionWakeupResolver({
     const anchor = envelope.target.parentMessageId;
     const target = completionParent(parentMessages, anchor);
     if (target.status === 'missing') {
+      // A settled or evicted job is not proof that its response is already durable.
+      const time = now();
+      const deadline = completionSettleDeadline(
+        time,
+        TERMINAL_PERSISTENCE_TIMEOUT_MS,
+        context.completionSettleUntil,
+      );
+      if (time < deadline) {
+        throw executionError('The parent response has not been saved yet.', {
+          code: 'PARENT_NOT_READY',
+          retryable: true,
+          status: 409,
+          deferWithoutAttempt: true,
+          deferUntil: new Date(deadline),
+        });
+      }
       throw executionError('The parent conversation branch is no longer available.', {
         code: 'PARENT_NOT_FOUND',
         retryable: false,
@@ -803,6 +825,20 @@ export function createSubagentCompletionWakeupResolver({
   };
 }
 
+/** One lane per child task, so a child that has not settled, or whose wake-up waits
+ * behind a running or approval-paused parent turn, cannot hold back a sibling whose
+ * result is ready. A key past the queue's bound keeps its identity as a digest. */
+export function subagentCompletionLane(parentConversationId: string, taskId: string): string {
+  const key = `${SUBAGENT_COMPLETION_SOURCE}:${parentConversationId}:${taskId}`;
+  if (key.length <= MAX_ORDERING_KEY_CHARS) {
+    return key;
+  }
+  const digest = createHash('sha256')
+    .update(JSON.stringify([parentConversationId, taskId]))
+    .digest('hex');
+  return `${SUBAGENT_COMPLETION_SOURCE}:${digest}`;
+}
+
 /** Pre-registers the idempotent delivery before child provider work starts.
  * A process crash can therefore delay a wakeup but cannot lose it; dispatch
  * simply defers until the terminal child message exists. */
@@ -845,7 +881,7 @@ export function createSubagentCompletionWakeupHandler(
       input: 'A detached subagent task is waiting to complete.',
     });
     await enqueue(envelope, {
-      orderingKey: `subagent-completion:${registration.parentConversationId}`,
+      orderingKey: subagentCompletionLane(registration.parentConversationId, registration.taskId),
       availableAt: new Date(
         Math.max(Date.now(), registration.createdAt) + WAKEUP_ADMISSION_DELAY_MS,
       ),

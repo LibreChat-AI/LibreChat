@@ -52,7 +52,7 @@ function startReplica(port, index, mongoUri) {
     },
     stdio: 'inherit',
   });
-  children.push(child);
+  children[index - 1] = child;
   child.once('exit', (code, signal) => {
     if (!shuttingDown && !intentionallyStopped.has(index)) {
       console.error(
@@ -83,7 +83,7 @@ async function waitForReplica(port) {
   throw new Error(`[e2e] LibreChat replica on port ${port} did not become ready`);
 }
 
-function startProxy(baseURL, targetPort) {
+function startProxy(baseURL, targetPort, mongoUri) {
   proxyServer = http.createServer((request, response) => {
     if (
       process.env.E2E_REPLICA_DIAGNOSTIC === 'true' &&
@@ -95,15 +95,44 @@ function startProxy(baseURL, targetPort) {
         response.writeHead(400).end();
         return;
       }
-      diagnosticTarget = Number(baseURL.port) + index;
-      if (request.headers['x-e2e-stop-primary'] === 'true') {
-        intentionallyStopped.add(1);
-        children[0].once('exit', () =>
-          response.end(JSON.stringify({ target: index, stopped: true })),
+      const primary = children[0];
+      if (request.headers['x-e2e-restart-primary'] === 'true') {
+        if (index !== 1 || primary.signalCode !== 'SIGKILL' || !intentionallyStopped.delete(1)) {
+          response.writeHead(409).end();
+          return;
+        }
+        const port = Number(baseURL.port) + 1;
+        startReplica(port, 1, mongoUri);
+        void waitForReplica(port).then(
+          () => {
+            diagnosticTarget = port;
+            response.end(JSON.stringify({ target: 1 }));
+          },
+          (error) => {
+            console.error('[e2e] Replica restart failed:', error);
+            response.writeHead(500).end();
+          },
         );
-        children[0].kill('SIGKILL');
         return;
       }
+      if (request.headers['x-e2e-stop-primary'] === 'true') {
+        if (index !== 2 || primary.exitCode != null || primary.signalCode != null) {
+          response.writeHead(409).end();
+          return;
+        }
+        diagnosticTarget = Number(baseURL.port) + 2;
+        intentionallyStopped.add(1);
+        primary.once('exit', (_code, signal) => {
+          if (signal !== 'SIGKILL') {
+            response.writeHead(500).end();
+            return;
+          }
+          response.end(JSON.stringify({ target: index, stopped: true }));
+        });
+        primary.kill('SIGKILL');
+        return;
+      }
+      diagnosticTarget = Number(baseURL.port) + index;
       response.end(JSON.stringify({ target: index }));
       return;
     }
@@ -121,6 +150,7 @@ function startProxy(baseURL, targetPort) {
           servingPort - Number(baseURL.port),
         );
         response.writeHead(upstreamResponse.statusCode || 502, upstreamResponse.headers);
+        upstreamResponse.once('error', () => response.destroy());
         upstreamResponse.pipe(response);
       },
     );
@@ -130,6 +160,7 @@ function startProxy(baseURL, targetPort) {
       }
       response.end(`Replica unavailable: ${error.message}`);
     });
+    response.once('close', () => upstream.destroy());
     request.pipe(upstream);
   });
   keepIdleConnections(proxyServer);
@@ -184,7 +215,7 @@ async function startCluster() {
   await waitForReplica(replicaPorts[0]);
   startReplica(replicaPorts[1], 2, mongoUri);
   await waitForReplica(replicaPorts[1]);
-  startProxy(baseURL, replicaPorts[0]);
+  startProxy(baseURL, replicaPorts[0], mongoUri);
 }
 
 process.once('SIGINT', () => void shutdown(130));

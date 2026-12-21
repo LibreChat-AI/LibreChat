@@ -2,6 +2,8 @@ import { Providers } from '@librechat/agents';
 import { logger } from '@librechat/data-schemas';
 import {
   googleSettings,
+  isGeminiHelium,
+  supportsGoogleThinkingLevel,
   removeNullishValues,
   getGeminiForegroundLimits,
   supportsGeminiXHighThinking,
@@ -36,8 +38,16 @@ type GeminiFlashThinkingRule = {
   blockedParams?: ReadonlyArray<string>;
 };
 
-/** Argon returns HTTP 400 for a candidate count; `n` is its OpenAI-compatible alias. */
+/** Argon and Carbon return HTTP 400 for a candidate count; `n` is its OpenAI-compatible alias. */
 const geminiArgonBlockedParams = ['candidateCount', 'candidate_count', 'n'] as const;
+
+/** Carbon also rejects explicit caching, and a thinking budget under any name. */
+const geminiCarbonBlockedParams = [
+  ...geminiArgonBlockedParams,
+  'cachedContent',
+  'cached_content',
+  'maxReasoningTokens',
+] as const;
 
 /**
  * Gemini Flash models (3.5+) that drop the deprecated sampling parameters
@@ -55,18 +65,39 @@ const geminiArgonBlockedParams = ['candidateCount', 'candidate_count', 'n'] as c
  * ignored, `thinkingBudget` rejected); its allowlisted `cyber-permissive`
  * variant defaults to `high`. Gemini 4 Neon defaults to `high`, adds `xhigh`, rejects
  * `minimal` and `thinkingBudget` with HTTP 400, and supports implicit caching only.
+ * Gemini 4 Carbon takes `low`/`medium`/`high`, defaulting to `medium` (`high` on
+ * `cyber-permissive`), and supports implicit caching only.
  * @see https://ai.google.dev/gemini-api/docs/latest-model#api-changes-and-parameter-updates
  * @see https://ai.google.dev/gemini-api/docs/models/gemini-3.7-flash
  * @see https://ai.google.dev/gemini-api/docs/models/gemini-3.8-flash
  * @see https://ai.google.dev/gemini-api/docs/models/gemini-4-argon
  * @see https://aistudio.google.com/docs/models/gemini-4-neon
+ * @see https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/guides/gemini-4-carbon
  */
 const geminiFlashThinkingRules: ReadonlyArray<GeminiFlashThinkingRule> = [
+  {
+    id: 'gemini-4-carbon-cyber-permissive',
+    default: 'HIGH',
+    substitutions: { MINIMAL: 'LOW', THINKING_LEVEL_UNSPECIFIED: 'HIGH' },
+    blockedParams: geminiCarbonBlockedParams,
+  },
+  {
+    id: 'gemini-4-carbon',
+    default: 'MEDIUM',
+    substitutions: { MINIMAL: 'LOW', THINKING_LEVEL_UNSPECIFIED: 'MEDIUM' },
+    blockedParams: geminiCarbonBlockedParams,
+  },
   {
     id: 'gemini-4-neon',
     default: 'HIGH',
     substitutions: { MINIMAL: 'LOW', THINKING_LEVEL_UNSPECIFIED: 'HIGH' },
     blockedParams: ['cachedContent', 'cached_content', 'maxReasoningTokens'],
+  },
+  {
+    id: 'gemini-helium',
+    default: 'HIGH',
+    substitutions: { THINKING_LEVEL_UNSPECIFIED: 'HIGH' },
+    blockedParams: geminiCarbonBlockedParams,
   },
   {
     id: 'gemini-4-hydrogen',
@@ -122,16 +153,19 @@ const googleThinkingLevels = new Set<GoogleThinkingLevel>([
 ]);
 
 /**
- * Models served only from the `global`, `us` and `eu` multi-region endpoints.
+ * Models served from multi-region endpoints. Helium supports only `global` and `us`.
  * With `GOOGLE_LOC` unset they use `global` instead of the `us-central1`
  * regional default, which does not serve them. A configured regional location
  * moves to the multi-region that contains it, so data stays in the same
  * geography; a region outside `us` and `eu` is kept rather than sent to `global`.
  * @see https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/4-argon
+ * @see https://docs.cloud.google.com/gemini-enterprise-agent-platform/models/gemini/4-carbon
  */
 const vertexMultiRegionOnlyModels = [
+  'gemini-4-carbon',
   'gemini-4-argon',
   'gemini-4-hydrogen',
+  'gemini-helium',
   'gemini-4-neon',
 ] as const;
 
@@ -275,6 +309,12 @@ function getDefaultVertexLocation(model: string): string {
 }
 
 function resolveVertexModelLocation(model: string, location: string): string {
+  if (isGeminiHelium(model)) {
+    if (location === 'global' || location === 'us' || location.startsWith('us-')) {
+      return location === 'global' ? location : 'us';
+    }
+    throw new RangeError('Gemini Helium on Vertex AI requires a global or US location.');
+  }
   if (!isVertexMultiRegionOnlyModel(model) || vertexMultiRegionEndpoints.has(location)) {
     return location;
   }
@@ -335,6 +375,9 @@ function supportsUrlContext(model: string): boolean {
   const modelId = normalized.split('/').pop() ?? normalized;
   if (urlContextExcludedModalityRegex.test(modelId)) {
     return false;
+  }
+  if (isGeminiHelium(modelId)) {
+    return true;
   }
   const match = urlContextModelRegex.exec(modelId);
   if (!match) {
@@ -658,7 +701,7 @@ export function getGoogleConfig(
    * `@librechat/agents/langchain/google-common`'s `formatGenerationConfig` reads it separately
    * from `thinkingConfig` — they serve different purposes in the request pipeline.
    */
-  const supportsThinkingLevel = /gemini-([3-9]|\d{2,})|gemma-([4-9]|\d{2,})/i.test(modelName);
+  const supportsThinkingLevel = supportsGoogleThinkingLevel(modelName);
 
   if (supportsThinkingLevel && thinking) {
     const thinkingConfig: GoogleThinkingConfig = {

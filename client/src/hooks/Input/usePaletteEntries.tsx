@@ -1,18 +1,9 @@
 import React, { useMemo, useEffect, useRef, useCallback } from 'react';
 import { useAtom } from 'jotai';
 import { useSetRecoilState } from 'recoil';
-import { MCPIcon } from '@librechat/client';
+import { SectionIcons } from '@librechat/client';
 import { pendingManualSkillsByConvoId } from '@librechat/chat/react';
-import {
-  Brain,
-  Globe,
-  Layers,
-  Settings,
-  X,
-  FolderSearch,
-  WandSparkles,
-  SquareChevronRight,
-} from 'lucide-react';
+import { Brain, Globe, Layers, Settings, X, FolderSearch, SquareChevronRight } from 'lucide-react';
 import {
   AuthType,
   Permissions,
@@ -34,7 +25,11 @@ import {
   useAgentCapabilities,
   useSkillActiveState,
 } from '~/hooks';
-import { getStatusColor, getMCPStatusLabelKey } from '~/components/MCP/mcpServerUtils';
+import {
+  getStatusColor,
+  getMCPServerAction,
+  getMCPStatusLabelKey,
+} from '~/components/MCP/mcpServerUtils';
 import { filterSkillsForPopover } from '~/components/Chat/Input/SkillsCommand';
 import { useAgentsMapContext, useBadgeRowContext } from '~/Providers';
 import { useSkillsInfiniteQuery } from '~/data-provider';
@@ -352,7 +347,7 @@ export default function usePaletteEntries({
     if (toolsEnabled && canUseFileSearch && fileSearchEnabled) {
       pushTool(
         'file_search',
-        localize('com_assistants_file_search'),
+        localize('com_ui_tool_name_file_search'),
         <FolderSearch className="icon-md" aria-hidden="true" />,
         fileSearch.toggleState === true,
         fileSearch.isPinned === true,
@@ -365,7 +360,7 @@ export default function usePaletteEntries({
       pushTool(
         'skills',
         localize('com_ui_skills'),
-        <WandSparkles className="icon-md" aria-hidden="true" />,
+        <SectionIcons.skills className="icon-md" aria-hidden="true" />,
         skills.toggleState === true,
         skills.isPinned === true,
         () => skills.debouncedChange({ value: !skills.toggleState }),
@@ -451,7 +446,7 @@ export default function usePaletteEntries({
           itemId: skill._id,
           label: skill.displayTitle ?? skill.name,
           description: skill.description,
-          icon: <WandSparkles className="icon-md" aria-hidden="true" />,
+          icon: <SectionIcons.skills className="icon-md" aria-hidden="true" />,
           section: 'skill',
           active: staged.has(skill.name),
           pinned: false,
@@ -472,7 +467,7 @@ export default function usePaletteEntries({
           itemType: 'skill',
           itemId: name,
           label: name,
-          icon: <WandSparkles className="icon-md" aria-hidden="true" />,
+          icon: <SectionIcons.skills className="icon-md" aria-hidden="true" />,
           section: 'skill',
           active: true,
           pinned: false,
@@ -543,10 +538,11 @@ export default function usePaletteEntries({
           }
           toggleServerSelection?.(server.serverName);
         };
-        /* A ready server keeps its per-user variables editable: the
-           palette row carries the Configure action the replaced menu had. */
+        /* Per-user variables stay editable in every settled state: a selected server
+           that rejects its saved credentials can only be deselected by the row itself. */
         const getServerModes = (): PaletteMode[] | undefined => {
-          if (statusProps?.isInitializing === true && statusProps.canCancel === true) {
+          const action = statusProps && getMCPServerAction(statusProps);
+          if (action === 'cancel') {
             return [
               {
                 id: 'cancel',
@@ -557,7 +553,7 @@ export default function usePaletteEntries({
               },
             ];
           }
-          if (statusProps?.hasCustomUserVars === true && canUse) {
+          if (action === 'configure') {
             return [
               {
                 id: 'configure',
@@ -588,7 +584,7 @@ export default function usePaletteEntries({
                 className="h-4 w-4 rounded-sm object-contain"
               />
             ) : (
-              <MCPIcon className="h-4 w-4" aria-hidden="true" />
+              <SectionIcons.mcp className="h-4 w-4" aria-hidden="true" />
             ),
           section: 'mcp',
           active: selected.has(server.serverName),

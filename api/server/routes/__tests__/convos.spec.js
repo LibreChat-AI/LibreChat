@@ -3,6 +3,7 @@ const request = require('supertest');
 
 const MOCKS = '../__test-utils__/convos-route-mocks';
 jest.mock('~/server/services/Config/app', () => ({ getAppConfig: jest.fn() }));
+jest.mock('~/server/services/Integrations', () => ({ service: null }));
 const {
   archiveAllHandler,
   generationJobManager,
@@ -51,8 +52,6 @@ jest.mock('~/server/utils/import', () => require(MOCKS).importUtils());
 jest.mock('~/cache/getLogStores', () => require(MOCKS).logStores());
 jest.mock('~/server/routes/files/multer', () => require(MOCKS).multerSetup());
 jest.mock('multer', () => require(MOCKS).multerLib());
-jest.mock('~/server/services/Endpoints/azureAssistants', () => require(MOCKS).assistantEndpoint());
-jest.mock('~/server/services/Endpoints/assistants', () => require(MOCKS).assistantEndpoint());
 jest.mock('~/server/services/Endpoints/agents/subagentThreadStore', () =>
   require(MOCKS).subagentThreadStore(),
 );
@@ -75,6 +74,7 @@ describe('Convos Routes', () => {
     markConvoUnread,
     setConvoFileExclusion,
     getConvoExcludedFiles,
+    changeConvoCodeApprovalMode,
   } = require('~/models');
   const {
     deleteOwnedAgentCheckpoints,
@@ -305,6 +305,46 @@ describe('Convos Routes', () => {
 
       expect(response.status).toBe(400);
       expect(setConvoFileExclusion).not.toHaveBeenCalled();
+    });
+  });
+
+  describe('POST /:conversationId/code-approval-mode', () => {
+    beforeEach(() => changeConvoCodeApprovalMode.mockReset());
+
+    it('stores the pick on the caller’s own conversation', async () => {
+      changeConvoCodeApprovalMode.mockResolvedValue(true);
+
+      const response = await request(app)
+        .post('/api/convos/ordinary/code-approval-mode')
+        .send({ mode: 'fullAccess' });
+
+      expect(response.status).toBe(200);
+      expect(response.body).toEqual({ conversationId: 'ordinary', codeApprovalMode: 'fullAccess' });
+      expect(changeConvoCodeApprovalMode).toHaveBeenCalledWith(
+        'test-user-123',
+        'ordinary',
+        'fullAccess',
+      );
+    });
+
+    it('answers not found for a conversation the caller does not own', async () => {
+      changeConvoCodeApprovalMode.mockResolvedValue(false);
+
+      const response = await request(app)
+        .post('/api/convos/someone-elses/code-approval-mode')
+        .send({ mode: 'fullAccess' });
+
+      expect(response.status).toBe(404);
+      expect(response.body).toEqual({ error: 'Conversation not found', code: 'not_found' });
+    });
+
+    it('refuses an unknown mode before reaching the conversation', async () => {
+      const response = await request(app)
+        .post('/api/convos/ordinary/code-approval-mode')
+        .send({ mode: 'everything' });
+
+      expect(response.status).toBe(400);
+      expect(changeConvoCodeApprovalMode).not.toHaveBeenCalled();
     });
   });
 
@@ -942,12 +982,21 @@ describe('Convos Routes', () => {
   });
 
   describe('DELETE /', () => {
+    it('rejects retired provider thread IDs without deleting local conversations', async () => {
+      const response = await request(app)
+        .delete('/api/convos')
+        .send({ arg: { thread_id: 'thread-abc', endpoint: 'assistants' } });
+
+      expect(response.status).toBe(400);
+      expect(deleteConvos).not.toHaveBeenCalled();
+    });
+
     it('fences the owner when DELETE / is called without a conversation filter', async () => {
       deleteConvos.mockResolvedValue({ deletedCount: 3, conversationIds: ['a', 'b', 'c'] });
 
       const response = await request(app)
         .delete('/api/convos')
-        .send({ arg: { thread_id: 'thread-abc' } });
+        .send({ arg: { source: 'clear' } });
 
       expect(response.status).toBe(201);
       /** An empty filter deletes everything, so it takes the same admission fence. */
@@ -979,7 +1028,7 @@ describe('Convos Routes', () => {
 
       const response = await request(app)
         .delete('/api/convos')
-        .send({ arg: { thread_id: 'thread-abc' } });
+        .send({ arg: { source: 'clear' } });
 
       expect(response.status).toBe(201);
       expect(generationJobManager.abortJob).toHaveBeenCalledWith('resp-new', {
@@ -1009,7 +1058,7 @@ describe('Convos Routes', () => {
 
       const response = await request(app)
         .delete('/api/convos')
-        .send({ arg: { thread_id: 'thread-abc' } });
+        .send({ arg: { source: 'clear' } });
 
       expect(response.status).toBe(201);
       expect(generationJobManager.abortJob).toHaveBeenCalledWith('paused-event-child', {
@@ -1032,7 +1081,7 @@ describe('Convos Routes', () => {
 
       const response = await request(app)
         .delete('/api/convos')
-        .send({ arg: { thread_id: 'thread-abc' } });
+        .send({ arg: { source: 'clear' } });
 
       expect(response.status).toBe(500);
       expect(generationJobManager.getCleanupJob).toHaveBeenCalledTimes(3);

@@ -18,6 +18,7 @@ import { rebaseForm } from '~/components/Workspace/Page/rebase';
 import { useOboLocked } from '../MCPServerDialog/MCPServerForm';
 import RedirectDialog from '../MCPServerDialog/RedirectDialog';
 import { Section } from '~/components/Workspace/Page/Section';
+import ItemUsage from '~/components/Insights/Items/Item';
 import Failed from '~/components/Workspace/Page/Failed';
 import Status from '~/components/Workspace/Page/Status';
 import Back from '~/components/Workspace/Page/Back';
@@ -234,6 +235,9 @@ function ServerForm({ server, onLeave }: { server?: MCPServerDefinition; onLeave
                 <Section title={localize('com_ui_details')}>
                   <BasicInfoSection />
                 </Section>
+                {server && (
+                  <ItemUsage kind="mcp" itemId={server.dbId ?? 'config:' + server.serverName} />
+                )}
                 <fieldset disabled={locked} className="m-0 min-w-0 border-0 p-0">
                   <Section title={localize('com_ui_mcp_connection')}>
                     <div className="flex flex-col gap-2">

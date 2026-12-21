@@ -52,10 +52,6 @@ describe('workspace navigation toggle', () => {
     expect(open).toHaveAttribute('aria-label', 'com_nav_open_sidebar');
     expect(open).toHaveAttribute('aria-expanded', 'false');
     expect(open).toHaveClass('hover:bg-surface-nav-hover', 'h-9', 'w-9');
-    expect(open.querySelector('[data-sidebar-navigation-label]')).toHaveAttribute(
-      'aria-hidden',
-      'true',
-    );
 
     fireEvent.click(open);
 
@@ -64,14 +60,6 @@ describe('workspace navigation toggle', () => {
     expect(close).toHaveAttribute('aria-label', 'com_nav_close_sidebar');
     expect(close).toHaveAttribute('aria-expanded', 'true');
     expect(close).toHaveAttribute('id', 'close-sidebar-button');
-    expect(close).toHaveClass('w-full');
-    expect(close.querySelector('[data-sidebar-navigation-label]')).toHaveAttribute(
-      'aria-hidden',
-      'false',
-    );
-    expect(close.querySelector('[data-sidebar-navigation-label]')).toHaveTextContent(
-      'com_nav_close_sidebar',
-    );
     expect(close.querySelector('svg')).toHaveClass('rtl:-scale-x-100');
 
     fireEvent.click(close);

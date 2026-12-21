@@ -172,7 +172,7 @@ export default function VariableEditor({
 
       <OGDialog open={isDialogOpen} onOpenChange={setIsDialogOpen} triggerRef={expandRef}>
         <OGDialogContent
-          className="flex h-[85vh] max-h-[85vh] w-11/12 max-w-6xl flex-col gap-4 p-6"
+          className="flex h-[85vh] max-h-[85vh] w-11/12 max-w-6xl flex-col gap-4"
           showCloseButton={false}
         >
           <OGDialogHeader className="mb-2 pe-14">

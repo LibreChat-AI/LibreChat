@@ -9,6 +9,7 @@ import { fieldControl, fieldInvalid } from './Field';
 import useHeldEscape from '~/hooks/useHeldEscape';
 import { cn, disabledFillClasses } from '~/utils';
 import { focusOutlineRole } from './Focus';
+import EmptyState from './EmptyState';
 import './Dropdown.css';
 
 type DropdownShape = 'default' | 'theme' | 'round';
@@ -218,6 +219,8 @@ const Dropdown: React.FC<DropdownProps> = ({
           disabledFillClasses,
           /** Horizontal padding would squeeze the icon, which flex-shrinks to fit */
           iconOnly ? 'size-theme-button justify-center px-0' : 'w-fit max-w-full gap-2 px-3',
+          /** A default trigger is as tall as the default Button, so a row's controls line up */
+          variant === 'default' && !iconOnly && 'h-theme-button py-0',
           variant === 'field' && [fieldControl, fieldInvalid],
           variant === 'compact' && 'h-theme-button-compact px-2.5 py-0 text-xs transition-none',
           triggerClassName,
@@ -336,9 +339,9 @@ const Dropdown: React.FC<DropdownProps> = ({
                 </Combobox.ComboboxItem>
               ))}
             </Combobox.ComboboxList>
-            {matches.length === 0 && (
-              <div className="text-text-secondary px-2 py-6 text-center text-sm" aria-hidden="true">
-                {searchEmptyText}
+            {matches.length === 0 && searchEmptyText && (
+              <div aria-hidden="true">
+                <EmptyState icon={Search} title={searchEmptyText} />
               </div>
             )}
             <div role="status" aria-live="polite" className="sr-only">

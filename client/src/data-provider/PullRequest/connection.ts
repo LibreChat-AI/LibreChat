@@ -27,10 +27,19 @@ const refreshedUnder = new Map<QueryClient, string>();
  * are cancelled first: an invalidation alone joins a first load that is still running, so one
  * that started with the old credential would land afterwards and stand.
  */
-function refetchPullRequests(queryClient: QueryClient): void {
+export function refetchPullRequests(queryClient: QueryClient): void {
   void queryClient
     .cancelQueries([QueryKeys.conversationPullRequest])
     .then(() => queryClient.invalidateQueries([QueryKeys.conversationPullRequest]));
+}
+
+function refreshAccounts(queryClient: QueryClient): void {
+  const key = [QueryKeys.integrations];
+  if (queryClient.getQueryState(key) == null) return;
+  const session = epoch;
+  void queryClient.cancelQueries(key, { exact: true }).then(() => {
+    if (session === epoch) void queryClient.invalidateQueries(key, { exact: true });
+  });
 }
 
 /** Every app that has asked for the status, so the session reset reaches its cache even when no
@@ -46,6 +55,7 @@ export function resetPullRequestCredentials(): void {
    *  without a logout keeps the query cache, so it is reset (and refetched where watched). */
   for (const queryClient of new Set([...statusClients, ...refreshedUnder.keys()])) {
     void queryClient.resetQueries([QueryKeys.pullRequestConnection]);
+    queryClient.removeQueries([QueryKeys.integrations]);
   }
   refreshedUnder.clear();
   epoch += 1;
@@ -84,6 +94,9 @@ export function syncPullRequestConnection(
   refreshedUnder.set(queryClient, credential);
   if (previous === credential) {
     return;
+  }
+  if (previous != null) {
+    refreshAccounts(queryClient);
   }
   refetchPullRequests(queryClient);
 }
@@ -181,6 +194,7 @@ export const useDisconnectPullRequestAccountMutation = () => {
         (current) => (current == null ? current : { ...current, connected: false }),
       );
       queryClient.invalidateQueries([QueryKeys.pullRequestConnection]);
+      refreshAccounts(queryClient);
       /** A disconnect always leaves the server's token, whatever this app saw before. */
       refreshedUnder.set(
         queryClient,
@@ -195,6 +209,7 @@ export const useDisconnectPullRequestAccountMutation = () => {
       if (startedIn == null || startedIn !== epoch) {
         return;
       }
+      refreshAccounts(queryClient);
       reconcileConnection(queryClient, startedIn).catch(() =>
         queryClient.invalidateQueries([QueryKeys.pullRequestConnection]),
       );

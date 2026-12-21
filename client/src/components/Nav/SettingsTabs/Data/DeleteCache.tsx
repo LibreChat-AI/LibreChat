@@ -7,12 +7,11 @@ import {
   OGDialog,
   OGDialogTrigger,
   Spinner,
-  InfoHoverCard,
   useToastContext,
 } from '@librechat/client';
 import { clearTTSCache, hasLegacyTTSCache, hasCachedTTSAudio } from '~/utils';
+import Row from '~/components/Nav/Settings/Row';
 import { useLocalize } from '~/hooks';
-import { ESide } from '~/common';
 
 export const DeleteCache = ({ disabled = false }: { disabled?: boolean }) => {
   const localize = useLocalize();
@@ -93,15 +92,15 @@ export const DeleteCache = ({ disabled = false }: { disabled?: boolean }) => {
   const deleteLabel = localize('com_ui_delete');
 
   return (
-    <div className="flex items-center justify-between">
-      <div className="flex items-center gap-1.5">
-        <Label id="delete-cache-label">{localize('com_nav_delete_cache_storage')}</Label>
-        <InfoHoverCard side={ESide.Top} text={localize('com_nav_delete_cache_storage_info')} />
-      </div>
+    <Row
+      id="delete-cache-label"
+      label={localize('com_nav_delete_cache_storage')}
+      info={localize('com_nav_delete_cache_storage_info')}
+    >
       <OGDialog open={open} onOpenChange={handleOpenChange}>
         <OGDialogTrigger asChild>
           <Button
-            variant="destructive-soft"
+            variant="outline"
             disabled={disabled || isCacheEmpty || isLoading}
             aria-labelledby="delete-cache-label"
           >
@@ -152,6 +151,6 @@ export const DeleteCache = ({ disabled = false }: { disabled?: boolean }) => {
           }
         />
       </OGDialog>
-    </div>
+    </Row>
   );
 };

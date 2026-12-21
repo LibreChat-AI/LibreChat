@@ -19,6 +19,7 @@ import {
   SUBSCRIPTION_RULES_DEFAULT,
 } from 'librechat-data-provider';
 import type {
+  SubscriptionGrantStates,
   SubscriptionFilterKey,
   SubscriptionIdentity,
   SubscriptionFilters,
@@ -47,20 +48,18 @@ import type {
   AppConfig,
 } from '@librechat/data-schemas';
 import type { Response } from 'express';
-import type { ResolveChatProjectContextDeps } from '~/projects/context';
+import type { ProjectGrantDeps, ProjectsAccessDeps } from '~/projects/access';
 import type { AgentTriggerService } from '~/agents/triggers/service';
 import type { RunGrantHandlers } from '~/agents/authority/handlers';
 import type { RunGrantService } from '~/agents/authority/service';
-import type { ProjectsAccessDeps } from '~/projects/access';
 import type { AgentAccess } from '~/schedules/access';
 import type { SubscriptionHost } from './subject';
 import type { RunSettings } from './settings';
 import type { ServerRequest } from '~/types';
 import { createRunGrantHandlers } from '~/agents/authority/handlers';
+import { canOpenProject, canUseProjects } from '~/projects/access';
 import { RunGrantPolicyError } from '~/agents/authority/policy';
-import { isSameChatProjectTenant } from '~/projects/context';
 import { getSafeErrorMetadata } from '~/utils/errors';
-import { canUseProjects } from '~/projects/access';
 import { manualEnvelope } from './manual';
 import { RUN_DEFAULTS } from './settings';
 import { ACTOR_RULES } from './controls';
@@ -124,7 +123,7 @@ export interface SubscriptionHandlersDeps {
   connections: Pick<Connections, 'get' | 'list'>;
   /** The caller's access to an agent now. */
   access: (agentId: string, user: IUser) => Promise<AgentAccess>;
-  projects?: ProjectsAccessDeps & Pick<ResolveChatProjectContextDeps, 'getChatProject'>;
+  projects?: ProjectsAccessDeps & ProjectGrantDeps;
   getAppConfig?: (options: { baseOnly: true }) => Promise<AppConfig | undefined>;
   /** Who may start a run, for a subscription created without saying. Absent: `write`. */
   actors?: (user: IUser) => SubscriptionActors;
@@ -132,6 +131,8 @@ export interface SubscriptionHandlersDeps {
   manual?: Pick<AgentTriggerService, 'enqueue'> & Pick<SubscriptionHost, 'checkManualGrant'>;
   receipts?: AgentTriggerDeliveryMethods['getManualSubscriptionReceipts'];
   grants: () => RunGrantService<SubscriptionIdentity>;
+  /** The state of every grant one owner's subscriptions hold, read together. */
+  grantStates: SubscriptionHost['grantStates'];
   /**
    * The record of subscriptions' runs: an owner's latest, and whether a run can be put on
    * record here at all. Absent, no run is listed and the list says nothing of the record.
@@ -216,6 +217,8 @@ export interface SubscriptionHandlers {
   test: (req: ServerRequest, res: Response) => Promise<void>;
   /** The grant of the caller's subscription in the request's path: read, confirm, revoke. */
   grant: Pick<RunGrantHandlers, 'get' | 'confirm' | 'revoke'>;
+  /** The state of the grant each of the caller's subscriptions holds, in one request. */
+  grants: (req: ServerRequest, res: Response) => Promise<void>;
 }
 
 class Refusal extends Error {
@@ -464,12 +467,11 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
       throw new Refusal('project_selection_unavailable');
     const projects = deps.projects;
     if (projects == null) throw new Refusal('project_unavailable');
-    const [allowed, project] = await Promise.all([
+    const [allowed, open] = await Promise.all([
       canUseProjects(user, Permissions.USE, projects),
-      projects.getChatProject(user.id, id),
+      canOpenProject(user, id, projects),
     ]);
-    if (!allowed || project == null || !isSameChatProjectTenant(project.tenantId, user.tenantId))
-      throw new Refusal('project_unavailable');
+    if (!allowed || !open) throw new Refusal('project_unavailable');
   }
 
   /** The caller's subscription by id in their tenant, or `null`. */
@@ -942,6 +944,13 @@ export function createSubscriptionHandlers(deps: SubscriptionHandlersDeps): Subs
       res.json({ connections });
     }),
 
+    grants: handler(async (req, res) => {
+      const states = await deps.grantStates({
+        ownerId: req.user.id,
+        tenantId: req.user.tenantId ?? null,
+      });
+      res.json({ states } satisfies SubscriptionGrantStates);
+    }),
     grant: {
       get: (req, res) => grants().get(req, res),
       confirm: (req, res) => grants().confirm(req, res),

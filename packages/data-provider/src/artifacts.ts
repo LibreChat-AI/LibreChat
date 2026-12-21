@@ -4,6 +4,13 @@ export enum ArtifactModes {
   CUSTOM = 'custom',
 }
 
+/** Legacy nonempty values select the default renderer. An empty value disables artifacts. */
+export function normalizeArtifactMode(value?: string): ArtifactModes | undefined {
+  if (!value) return undefined;
+  if (value === ArtifactModes.CUSTOM || value === ArtifactModes.SHADCNUI) return value;
+  return ArtifactModes.DEFAULT;
+}
+
 export const utils = `
 import { type ClassValue, clsx } from "clsx"
 import { twMerge } from "tailwind-merge"

@@ -53,6 +53,27 @@ describe('MCPServerStatusIcon', () => {
     ).not.toBeInTheDocument();
   });
 
+  it.each(['disconnected', 'error'] as const)(
+    'names the dialog it opens for a %s server with saved variables',
+    (connectionState) => {
+      const onConfigClick = jest.fn();
+      render(
+        <MCPServerStatusIcon
+          serverName="server"
+          serverStatus={{ connectionState, requiresOAuth: false, configurationState: 'configured' }}
+          isInitializing={false}
+          canCancel={false}
+          hasCustomUserVars={true}
+          onConfigClick={onConfigClick}
+          onCancel={jest.fn()}
+        />,
+      );
+
+      screen.getByRole('button', { name: 'com_nav_mcp_configure_server' }).click();
+      expect(onConfigClick).toHaveBeenCalledTimes(1);
+    },
+  );
+
   it('keeps idle request-scoped servers without custom variables actionless', () => {
     const { container } = render(
       <MCPServerStatusIcon

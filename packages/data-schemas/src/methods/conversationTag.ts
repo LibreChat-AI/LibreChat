@@ -80,15 +80,7 @@ export async function decrementTagCounts(
 
 export function createConversationTagMethods(mongoose: typeof import('mongoose')): {
   getConversationTags: (user: string) => Promise<
-    (import('mongoose').FlattenMaps<{
-      [x: string]: unknown;
-      user: string;
-      tag: string;
-      description?: string | undefined;
-      position: number;
-      count: number;
-      createdAt?: Date | undefined;
-    }> & {
+    (IConversationTag & {
       _id: import('mongoose').Types.ObjectId;
     } & {
       __v: number;
@@ -103,15 +95,7 @@ export function createConversationTagMethods(mongoose: typeof import('mongoose')
       conversationId?: string;
     },
   ) => Promise<
-    | (import('mongoose').FlattenMaps<{
-        [x: string]: unknown;
-        user: string;
-        tag: string;
-        description?: string | undefined;
-        position: number;
-        count: number;
-        createdAt?: Date | undefined;
-      }> & {
+    | (IConversationTag & {
         _id: import('mongoose').Types.ObjectId;
       } & {
         __v: number;
@@ -123,15 +107,7 @@ export function createConversationTagMethods(mongoose: typeof import('mongoose')
     oldTag: string,
     data: { tag?: string; description?: string; position?: number },
   ) => Promise<
-    | (import('mongoose').FlattenMaps<{
-        [x: string]: unknown;
-        user: string;
-        tag: string;
-        description?: string | undefined;
-        position: number;
-        count: number;
-        createdAt?: Date | undefined;
-      }> & {
+    | (IConversationTag & {
         _id: import('mongoose').Types.ObjectId;
       } & {
         __v: number;
@@ -142,15 +118,7 @@ export function createConversationTagMethods(mongoose: typeof import('mongoose')
     user: string,
     tag: string,
   ) => Promise<
-    | (import('mongoose').FlattenMaps<{
-        [x: string]: unknown;
-        user: string;
-        tag: string;
-        description?: string | undefined;
-        position: number;
-        count: number;
-        createdAt?: Date | undefined;
-      }> & {
+    | (IConversationTag & {
         _id: import('mongoose').Types.ObjectId;
       } & {
         __v: number;
@@ -169,15 +137,7 @@ export function createConversationTagMethods(mongoose: typeof import('mongoose')
    * Retrieves all conversation tags for a user.
    */
   async function getConversationTags(user: string): Promise<
-    (import('mongoose').FlattenMaps<{
-      [x: string]: unknown;
-      user: string;
-      tag: string;
-      description?: string | undefined;
-      position: number;
-      count: number;
-      createdAt?: Date | undefined;
-    }> & {
+    (IConversationTag & {
       _id: import('mongoose').Types.ObjectId;
     } & {
       __v: number;
@@ -204,15 +164,7 @@ export function createConversationTagMethods(mongoose: typeof import('mongoose')
       conversationId?: string;
     },
   ): Promise<
-    | (import('mongoose').FlattenMaps<{
-        [x: string]: unknown;
-        user: string;
-        tag: string;
-        description?: string | undefined;
-        position: number;
-        count: number;
-        createdAt?: Date | undefined;
-      }> & {
+    | (IConversationTag & {
         _id: import('mongoose').Types.ObjectId;
       } & {
         __v: number;
@@ -243,7 +195,7 @@ export function createConversationTagMethods(mongoose: typeof import('mongoose')
           $setOnInsert: { createdAt: new Date() },
         },
         {
-          new: true,
+          returnDocument: 'after',
           upsert: true,
           lean: true,
         },
@@ -253,7 +205,7 @@ export function createConversationTagMethods(mongoose: typeof import('mongoose')
         await Conversation.findOneAndUpdate(
           { user, conversationId },
           { $addToSet: { tags: tag } },
-          { new: true },
+          { returnDocument: 'after' },
         );
       }
 
@@ -298,15 +250,7 @@ export function createConversationTagMethods(mongoose: typeof import('mongoose')
     oldTag: string,
     data: { tag?: string; description?: string; position?: number },
   ): Promise<
-    | (import('mongoose').FlattenMaps<{
-        [x: string]: unknown;
-        user: string;
-        tag: string;
-        description?: string | undefined;
-        position: number;
-        count: number;
-        createdAt?: Date | undefined;
-      }> & {
+    | (IConversationTag & {
         _id: import('mongoose').Types.ObjectId;
       } & {
         __v: number;
@@ -345,7 +289,7 @@ export function createConversationTagMethods(mongoose: typeof import('mongoose')
       }
 
       return await ConversationTag.findOneAndUpdate({ user, tag: oldTag }, updateData, {
-        new: true,
+        returnDocument: 'after',
         lean: true,
       });
     } catch (error) {
@@ -361,15 +305,7 @@ export function createConversationTagMethods(mongoose: typeof import('mongoose')
     user: string,
     tag: string,
   ): Promise<
-    | (import('mongoose').FlattenMaps<{
-        [x: string]: unknown;
-        user: string;
-        tag: string;
-        description?: string | undefined;
-        position: number;
-        count: number;
-        createdAt?: Date | undefined;
-      }> & {
+    | (IConversationTag & {
         _id: import('mongoose').Types.ObjectId;
       } & {
         __v: number;
@@ -458,7 +394,7 @@ export function createConversationTagMethods(mongoose: typeof import('mongoose')
       const updatedConversation = await Conversation.findOneAndUpdate(
         { user, conversationId },
         { $set: { tags: [...newTags] } },
-        { new: true, projection: { tags: 1 } },
+        { returnDocument: 'after', projection: { tags: 1 } },
       ).lean<{ tags: string[] }>();
 
       return (updatedConversation as { tags: string[] }).tags;

@@ -110,9 +110,7 @@ export default function Trash() {
         {(restore.isError || purge.isError || Boolean(restore.data?.failed.length)) && (
           <Alert variant="error">{localize('com_files_trash_change_error')}</Alert>
         )}
-        {isEmpty && (
-          <EmptyState icon={Trash2} title={localize('com_files_trash_empty')} className="flex-1" />
-        )}
+        {isEmpty && <EmptyState icon={Trash2} title={localize('com_files_trash_empty')} />}
         {!small && <div aria-hidden="true" style={{ height: rows[0]?.start ?? 0 }} />}
         {visible.length > 0 && (
           <ul>
@@ -168,7 +166,7 @@ export default function Trash() {
                       <MenuButton
                         render={<Button variant="row-action" size="icon-xs" />}
                         aria-label={localize('com_files_action_for', {
-                          action: localize('com_assistants_actions'),
+                          action: localize('com_files_actions'),
                           name: file.filename,
                         })}
                       >

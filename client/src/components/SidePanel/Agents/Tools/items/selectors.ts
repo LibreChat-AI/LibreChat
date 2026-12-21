@@ -38,6 +38,11 @@ export function itemKey(item: Pick<AgentItem, 'kind' | 'id'>): string {
   return `${item.kind}:${item.id}`;
 }
 
+const isBuiltin =
+  (id: AgentCapabilities) =>
+  (item: AgentItem): boolean =>
+    item.kind === 'builtin' && item.id === id;
+
 function isBuiltinSelected(
   item: AgentItem,
   form: FormSelection,
@@ -73,6 +78,8 @@ function isBuiltinSelected(
       return form.tools.includes('ask_user_question');
     case 'agent_builder':
       return form.tools.includes(AgentCapabilities.agent_builder);
+    case 'artifact_tools':
+      return form.tools.includes(AgentCapabilities.artifact_tools);
     default:
       return false;
   }
@@ -206,5 +213,11 @@ export function deriveSelectedItems(
     return false;
   });
 
-  return selected.sort((a, b) => KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind));
+  /** An agent saved with both uses the library, for everyone whose catalog has it. */
+  const hasLibrary = selected.some(isBuiltin(AgentCapabilities.artifact_tools));
+  const active = hasLibrary
+    ? selected.filter((item) => !isBuiltin(AgentCapabilities.artifacts)(item))
+    : selected;
+
+  return active.sort((a, b) => KIND_ORDER.indexOf(a.kind) - KIND_ORDER.indexOf(b.kind));
 }

@@ -3,7 +3,7 @@ import { FileSources } from 'librechat-data-provider';
 import type { IMongoFile } from '@librechat/data-schemas';
 import type { ServerRequest } from '~/types';
 
-import { extractFileContext } from './context';
+import { extractFileContext, resolveFileTokenLimit } from './context';
 
 const makeReq = () =>
   ({
@@ -60,5 +60,62 @@ describe('extractFileContext', () => {
 
     expect(result).toContain('# "stored.txt"');
     expect(result).toContain('stored extracted text');
+  });
+});
+
+describe('resolveFileTokenLimit', () => {
+  it('uses the configured limit as the upper bound', () => {
+    expect(resolveFileTokenLimit(500_000, 100_000)).toBe(100_000);
+    expect(resolveFileTokenLimit('500000', 100_000)).toBe(100_000);
+  });
+
+  it('keeps a smaller requested limit', () => {
+    expect(resolveFileTokenLimit(2_000, 100_000)).toBe(2_000);
+    expect(resolveFileTokenLimit('2000', 100_000)).toBe(2_000);
+    expect(resolveFileTokenLimit(0, 100_000)).toBe(0);
+  });
+
+  it('falls back to the configured limit without a usable requested value', () => {
+    for (const requested of [undefined, '', 'many', -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      expect(resolveFileTokenLimit(requested, 100_000)).toBe(100_000);
+    }
+  });
+
+  it('keeps a configured limit of zero', () => {
+    expect(resolveFileTokenLimit(5_000, 0)).toBe(0);
+  });
+});
+
+describe('extractFileContext limits', () => {
+  const file = {
+    filename: 'long.txt',
+    source: FileSources.text,
+    text: 'a'.repeat(200),
+    llmDeliveryPath: 'text',
+  } as IMongoFile;
+  const run = (fileTokenLimit: number) =>
+    extractFileContext({
+      attachments: [file],
+      req: {
+        body: { fileTokenLimit },
+        config: { fileConfig: { fileTokenLimit: 50 } },
+      } as ServerRequest,
+      tokenCountFn: countTokens,
+    });
+
+  /** Truncation stops a little under the limit, so this reads how much of the file was kept. */
+  const kept = async (fileTokenLimit: number) =>
+    Math.max(...((await run(fileTokenLimit))?.match(/a{2,}/g) ?? ['']).map((run) => run.length));
+
+  it('does not let a request raise the configured limit', async () => {
+    const length = await kept(1_000);
+    expect(length).toBeGreaterThan(20);
+    expect(length).toBeLessThanOrEqual(50);
+  });
+
+  it('lets a request lower the configured limit', async () => {
+    const length = await kept(20);
+    expect(length).toBeGreaterThan(0);
+    expect(length).toBeLessThanOrEqual(20);
   });
 });

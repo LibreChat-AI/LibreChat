@@ -110,7 +110,10 @@ describe('consumed prompt URL ownership', () => {
       const client = new QueryClient({
         defaultOptions: { queries: { retry: false, cacheTime: Infinity } },
       });
-      client.setQueryData(['startupConfig'], { modelSpecs: { list: [] } });
+      client.setQueryData(['startupConfig'], {
+        autoSubmitFromUrlOptIn: true,
+        modelSpecs: { list: [] },
+      });
       const wrapper = ({ children }: { children: React.ReactNode }) =>
         React.createElement(QueryClientProvider, { client }, children);
       const textAreaRef = { current: document.createElement('textarea') };

@@ -4,7 +4,11 @@
 import React from 'react';
 import { Provider, createStore, useAtomValue } from 'jotai';
 import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react';
-import { SCHEDULE_APPROVAL_REASON, SUBSCRIPTION_APPROVAL_REASON } from 'librechat-data-provider';
+import {
+  SCHEDULE_APPROVAL_REASON,
+  HOOK_FAILURE_APPROVAL_REASON,
+  SUBSCRIPTION_APPROVAL_REASON,
+} from 'librechat-data-provider';
 import type { Agents } from 'librechat-data-provider';
 import type { ApprovalResumeHost } from '../../../react/approval';
 import type { ShortcutBinding } from '../../../core/shortcuts';
@@ -129,12 +133,40 @@ describe('ToolApproval', () => {
     cleanup();
     renderCards(
       <ToolApproval
+        approval={{ ...approval(), description: HOOK_FAILURE_APPROVAL_REASON }}
+        toolCallId="call-1"
+        args={{}}
+      />,
+    );
+    expect(
+      screen.getByText('Approval policy hook failed; manual approval is required.'),
+    ).toBeInTheDocument();
+    expect(screen.queryByText(HOOK_FAILURE_APPROVAL_REASON)).not.toBeInTheDocument();
+    cleanup();
+    renderCards(
+      <ToolApproval
         approval={{ ...approval(), description: 'Deletes a file' }}
         toolCallId="call-1"
         args={{}}
       />,
     );
     expect(screen.getByText('Deletes a file')).toBeInTheDocument();
+  });
+
+  test('in the review panel, draws the decision alone', () => {
+    renderCards(
+      <ToolApproval
+        approval={{ ...approval(), description: 'Deletes a file' }}
+        toolCallId="call-1"
+        args={{}}
+        surface="composer"
+      />,
+    );
+    /* The panel says the description beside the call's title and frames the card itself. */
+    expect(screen.queryByText('Deletes a file')).not.toBeInTheDocument();
+    expect(screen.getByTestId('tool-approval')).not.toHaveClass('border');
+    expect(screen.getByRole('button', { name: 'Approve' })).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Submit' })).not.toBeInTheDocument();
   });
 
   test('hides Always allow unless the server offered it', () => {
@@ -186,6 +218,30 @@ describe('ToolApproval', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Approve' }));
 
     expect(submit).toBeEnabled();
+  });
+
+  test('names an empty balance as the reason and keeps the decision for another try', async () => {
+    const refusal = { response: { status: 429, data: { code: 'token_balance' } } };
+    const transport = {
+      submitToolApproval: jest.fn(() => Promise.reject(refusal)),
+      submitAskAnswer: jest.fn(async () => undefined),
+    };
+    render(
+      <ResumeSubmitContext.Provider value={transport}>
+        <ApprovalProvider>
+          <ToolApproval approval={approval()} toolCallId="call-1" args={{}} />
+        </ApprovalProvider>
+      </ResumeSubmitContext.Provider>,
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Reject' }));
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Submit' }));
+    });
+    expect(transport.submitToolApproval).toHaveBeenCalledTimes(1);
+    expect(
+      screen.getByText('You do not have enough balance left for this request.'),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Submit' })).toBeEnabled();
   });
 
   test('deselecting the active decision disables Submit again', () => {

@@ -191,7 +191,7 @@ const Actions = memo(function Actions({
           <MenuButton
             render={<Button variant="row-action" size="icon-xs" />}
             aria-label={localize('com_files_action_for', {
-              action: localize('com_assistants_actions'),
+              action: localize('com_files_actions'),
               name: file.filename,
             })}
           >
@@ -201,7 +201,7 @@ const Actions = memo(function Actions({
       />
       {dialog === 'details' && (
         <OGDialog open onOpenChange={(open) => !open && setDialog(undefined)} triggerRef={details}>
-          <OGDialogContent title={localize('com_ui_details')} className="w-11/12 max-w-md">
+          <OGDialogContent className="w-11/12 max-w-md">
             <OGDialogHeader>
               <OGDialogTitle>{localize('com_ui_details')}</OGDialogTitle>
             </OGDialogHeader>

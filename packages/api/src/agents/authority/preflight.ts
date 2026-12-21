@@ -23,20 +23,14 @@ import type {
   UserMCPConnectionOptions,
   RequestScopedMCPConnectionStore,
 } from '~/mcp/types';
+import type { UpstreamTokenProvider, UpstreamTokenProviderResolver } from '~/mcp/oauth/obo';
 import type { RunGrantExecution, RunGrantExecutionFactory } from './execution';
-import type { UpstreamTokenProviderResolver } from '~/mcp/oauth/obo';
 import type { CheckAccessParams } from '~/middleware/access';
 import type { MCPToolsSnapshot } from '~/mcp/connection';
 import type { GetAppConfigOptions } from '~/app/service';
 import type { RequirementDeps } from './requirements';
 import type { ExecutionPrincipal } from './principal';
 import type { ReadyCache, ReadyKey } from './ready';
-import {
-  ScheduledMCPBearerError,
-  MCPAuthenticationRejectedError,
-  MCPOAuthSecretReentryRequiredError,
-  isOAuthAuthenticationError,
-} from '~/mcp/errors';
 import {
   getMissingCustomUserVars,
   splitMCPToolKey,
@@ -48,8 +42,8 @@ import { createMCPRequestContext, cleanupMCPRequestContext } from '~/mcp/request
 import { createConcurrencyLimiter, mapWithConcurrency } from '~/utils/promise';
 import { RunGrantPolicyError, listedMCPKeys } from './policy';
 import { getAppConfigOptionsFromUser } from '~/app/service';
-import { OboTokenResolutionError } from '~/mcp/oauth/obo';
-import { OpenIDReauthRequiredError } from '~/utils/oidc';
+import { mcpFailure, PreflightError } from './readiness';
+import { ScheduledMCPBearerError } from '~/mcp/errors';
 import { resolveRequirements } from './requirements';
 import { formatMCPServerTools } from '~/mcp/tools';
 import { checkAccess } from '~/middleware/access';
@@ -62,26 +56,8 @@ import { actingPrincipal } from './principal';
 // cannot multiply that per-request fan-out into an unbounded connection burst.
 const MAX_SHARED_MCP_PREFLIGHT_CONCURRENCY = 10;
 
-/** At least one MCP server a run needs is not ready. With no outcome, the owner was not found. */
-export class PreflightError extends Error {
-  readonly code: Exclude<ScheduleMCPStatus, 'ready'>;
-
-  constructor(readonly outcomes: ScheduleMCPOutcome[]) {
-    const code = preflightCode(outcomes);
-    super(`${code}: ${JSON.stringify(outcomes)}`);
-    this.code = code;
-  }
-}
-
-/** One response discriminator for every admission surface. */
-export function preflightCode(outcomes: ScheduleMCPOutcome[]): Exclude<ScheduleMCPStatus, 'ready'> {
-  if (outcomes.some((item) => item.status === 'mcp_permission_denied'))
-    return 'mcp_permission_denied';
-  if (outcomes.some((item) => item.status === 'mcp_configuration_missing'))
-    return 'mcp_configuration_missing';
-  if (outcomes.some((item) => item.status === 'mcp_reauth_required')) return 'mcp_reauth_required';
-  return 'mcp_unavailable';
-}
+// Kept beside the status table, which the run's own tool load and agents/errors read too.
+export { PreflightError, preflightCode } from './readiness';
 
 export interface PreflightOptions<Identity extends RunGrantIdentity = ScheduledMCPIdentity> {
   concurrency: number;
@@ -114,6 +90,8 @@ export interface PreflightDeps<Identity extends RunGrantIdentity = ScheduledMCPI
   getRoleByName: CheckAccessParams['getRoleByName'];
   getUser: (id: string) => Promise<IUser | null>;
   getAppConfig: (options: GetAppConfigOptions) => Promise<AppConfig | undefined>;
+  /** The owner's stored sign-in, which the run itself will also use. */
+  getUpstreamTokens?: (user: IUser) => Promise<UpstreamTokenProvider | null>;
   ensureConfigServers: (
     config: NonNullable<AppConfig['mcpConfig']>,
     limit?: <T>(task: () => Promise<T>) => Promise<T>,
@@ -412,6 +390,9 @@ export function createPreflight<Identity extends RunGrantIdentity = ScheduledMCP
       findPluginAuthsByKeys: deps.findPluginAuthsByKeys,
     });
     const upstreamTokenProviderResolver = credentials.tokens?.(user, identity, signal);
+    const upstreamTokenProvider = upstreamTokenProviderResolver
+      ? null
+      : await deps.getUpstreamTokens?.(user);
     throwIfAborted();
     const requestBody = {
       messageId: randomUUID(),
@@ -499,25 +480,9 @@ export function createPreflight<Identity extends RunGrantIdentity = ScheduledMCP
     const failed = (server: string, error: unknown, reauth: boolean): ScheduleMCPOutcome[] => {
       if (error instanceof ScheduledMCPBearerError || error instanceof RunGrantPolicyError)
         return error.outcomes;
-      if (
-        error instanceof OboTokenResolutionError &&
-        error.reason === 'missing_upstream_provider'
-      ) {
-        return outcomesForOwners(server, 'mcp_configuration_missing').map((outcome) => ({
-          ...outcome,
-          detail: 'unattended_auth_required' as const,
-        }));
-      }
-      return outcomesForOwners(
-        server,
-        reauth ||
-          error instanceof MCPAuthenticationRejectedError ||
-          error instanceof OpenIDReauthRequiredError ||
-          (error instanceof OboTokenResolutionError && !error.retryable) ||
-          error instanceof MCPOAuthSecretReentryRequiredError ||
-          isOAuthAuthenticationError(error)
-          ? 'mcp_reauth_required'
-          : 'mcp_unavailable',
+      const { status, detail } = mcpFailure({ error, reauth });
+      return outcomesForOwners(server, status).map((outcome) =>
+        detail != null ? { ...outcome, detail } : outcome,
       );
     };
     const isReady = (outcomes: ScheduleMCPOutcome[]) =>
@@ -542,6 +507,22 @@ export function createPreflight<Identity extends RunGrantIdentity = ScheduledMCP
             throwIfAborted();
             let reauth = false;
             try {
+              /** The owner's stored token goes nowhere without the consent this run needs. */
+              const [ownerId] = serverAgentIds.get(server) ?? [];
+              const lapsed = upstreamTokenProvider && execution?.lapsed?.(server);
+              if (lapsed) throw new RunGrantPolicyError(lapsed, server, ownerId);
+              if (upstreamTokenProvider && execution?.enrolled === false) {
+                const everyTool = String(Constants.mcp_all);
+                await execution.bind(ownerId, everyTool).authorize({
+                  user,
+                  serverName: server,
+                  serverConfig,
+                  toolName: everyTool,
+                  loadTools: () => Promise.reject(new Error('Not connected yet')),
+                  signal,
+                  readiness: true,
+                });
+              }
               const connection = await deps.connect({
                 user,
                 serverName: server,
@@ -550,6 +531,7 @@ export function createPreflight<Identity extends RunGrantIdentity = ScheduledMCP
                 requestBody,
                 requestScopedConnections: context,
                 upstreamTokenProviderResolver,
+                ...(upstreamTokenProvider ? { upstreamTokenProvider } : {}),
                 ephemeralConnection: true,
                 returnOnOAuth: true,
                 oauthStart: async () => {

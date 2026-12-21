@@ -1,6 +1,10 @@
 import mongoose, { Schema } from 'mongoose';
 import { FileContext, FileSources } from 'librechat-data-provider';
-import type { RunFileProvenance, CodeOutputProvenance } from 'librechat-data-provider';
+import type {
+  CodeOutputProvenance,
+  MCPFileTransferMetadata,
+  RunFileProvenance,
+} from 'librechat-data-provider';
 import type { IMongoFile } from '~/types';
 import { codeEnvRefMapSchema, codeEnvRefSchema } from './codeEnvRef';
 
@@ -23,6 +27,17 @@ const codeOutputProvenanceSchema = new Schema<CodeOutputProvenance>(
   {
     messageId: { type: String, required: true },
     sha256: { type: String, required: true, match: /^[a-f0-9]{64}$/ },
+  },
+  { _id: false },
+);
+
+const mcpFileTransferProvenanceSchema = new Schema<MCPFileTransferMetadata>(
+  {
+    serverName: { type: String, required: true },
+    toolName: { type: String, required: true },
+    uri: { type: String },
+    sha256: { type: String, required: true, match: /^[a-f0-9]{64}$/ },
+    sandboxFilename: { type: String },
   },
   { _id: false },
 );
@@ -80,6 +95,7 @@ const file: Schema<IMongoFile> = new Schema(
       provisioning: { type: [String], default: undefined },
       deleting: { type: String, default: undefined },
       deletionPending: { type: Boolean, default: undefined },
+      deletionComplete: { type: Boolean, default: undefined },
     },
     object: {
       type: String,
@@ -164,6 +180,10 @@ const file: Schema<IMongoFile> = new Schema(
     height: Number,
     metadata: {
       codeOutput: { type: codeOutputProvenanceSchema, default: undefined },
+      mcpFileTransfer: {
+        type: mcpFileTransferProvenanceSchema,
+        default: undefined,
+      },
       runFile: {
         type: runFileProvenanceSchema,
         default: undefined,

@@ -13,13 +13,14 @@ import type {
   TAgentsEndpoint,
   CloudFrontConfig,
   TCustomEndpoints,
-  TAssistantEndpoint,
   TAnthropicEndpoint,
   SummarizationConfig,
   TConversationListConfig,
   TToolCallPreviewsConfig,
   SkillSyncConfig,
+  TExhibitsConfig,
   FiltersConfig,
+  EXHIBITS_CONFIG_KEY,
 } from 'librechat-data-provider';
 
 export type JsonSchemaType = {
@@ -84,12 +85,16 @@ export interface AppConfig {
     batchSize?: number;
     recheckIntervalMs?: number;
   };
+  /** Standalone artifact library */
+  [EXHIBITS_CONFIG_KEY]?: TExhibitsConfig;
   /** Source-scoped content filter configuration */
   filters?: FiltersConfig;
   /** Message filter configuration (PII and future filter types) */
   messageFilter?: TCustomConfig['messageFilter'];
   /** Langfuse tracing configuration */
   langfuse?: TCustomConfig['langfuse'];
+  /** Unified provider integrations configuration */
+  integrations?: TCustomConfig['integrations'];
   /** Skill sync configuration */
   skillSync?: SkillSyncConfig;
   /** File storage strategy ('local', 's3', 'firebase', 'azure_blob', 'cloudfront') */
@@ -113,6 +118,8 @@ export interface AppConfig {
   twoFactor?: TCustomConfig['twoFactor'];
   registration?: TCustomConfig['registration'];
   nameChange?: TCustomConfig['nameChange'];
+  /** Stored sign-ins for runs that act for an absent user */
+  backgroundSignIn?: TCustomConfig['backgroundSignIn'];
   /** Changing the registered email address */
   emailChange?: TCustomConfig['emailChange'];
   /** Passkey enrollment configuration */
@@ -174,10 +181,6 @@ export interface AppConfig {
     };
     /** Azure OpenAI endpoint configuration */
     azureOpenAI?: TAzureConfig;
-    /** Assistants endpoint configuration */
-    assistants?: Partial<TAssistantEndpoint>;
-    /** Azure assistants endpoint configuration */
-    azureAssistants?: Partial<TAssistantEndpoint>;
     /** Agents endpoint configuration */
     [EModelEndpoint.agents]?: Partial<TAgentsEndpoint>;
     /** Custom endpoints configuration */

@@ -536,7 +536,7 @@ export type AdminConfigChangeErrorResponse = {
  *   list, a group, or a path inside one), where the deployment does not resolve them
  *   (`CONFIG_REDERIVE_ENDPOINTS` off): `resolved` shows them merged, while the Azure clients read
  *   the groups librechat.yaml resolves to.
- * - `azure_unserved`: an Azure model list, or `assistants`, the merged groups do not serve.
+ * - `azure_unserved`: an Azure model list the merged groups do not serve.
  * - `secret_rebinding`: a credential the merge drops, or (`destination_restored`) a destination
  *   it sets back, because the credential would be sent somewhere it was not entered for
  *   (`secretRebinding`).
@@ -846,16 +846,13 @@ export type AdminConfigEnvStatusResponse = {
  *   `apiKeyPreview`, matched across writes by `group` (omit it to keep it), left out of reads
  *   and decrypted for the Azure clients, which use it where the merge resolves a profile's
  *   `groups` (`endpointRederive`, `CONFIG_REDERIVE_ENDPOINTS=true`): as AppService resolves
- *   librechat.yaml's, into the `groupMap`, `modelGroupMap`, model list and assistant models the
+ *   librechat.yaml's, into the `groupMap`, `modelGroupMap` and model list the
  *   clients read. Without it, a profile's `groups` and a tombstone of them are stored but inert.
  *   A profile's `groups` merge by `group` over the groups below (`azureGroupMergeKey`), and a
  *   tombstone of `groups` removes everything they resolve to; groups that do not resolve (a
  *   duplicate group or model, a model without a deployment or version) stay unread, with a
  *   warning. The merged model lists name only models a merged group serves:
- *   a `modelNames`, `assistantModels` or `assistantGroups` an override writes directly is
- *   narrowed to them, with a warning. When none of the models the merge leaves supports
- *   assistants, `assistants` is off for that profile, with a warning, rather than on without a
- *   model (librechat.yaml refuses that combination at startup). An override that writes
+ *   override `modelNames` is narrowed to them, with a warning. An override that writes
  *   `endpoints.azureOpenAI.groupMap.<group>.apiKey` directly (a record secret,
  *   `rules.recordSecretFields`) gets the same treatment: encrypted with `apiKeyPreview`, kept
  *   when a write of its group omits it, left out of every read (GET `/base` included, where a
@@ -1071,8 +1068,7 @@ export type AdminConfigEnvStatusResponse = {
  *   `endpoints.anthropic.vertex` derives the Vertex AI setup and the Anthropic models it serves,
  *   as librechat.yaml's does at startup: `enabled: false` turns Vertex AI off for the profile and
  *   serves the YAML-shaped `endpoints.anthropic.models`, and models a profile sets in
- *   `endpoints.anthropic.models` stay over Vertex's. A profile that turns Azure `assistants` on
- *   or off, or tombstones the Azure endpoint, gets the Azure Assistants endpoint derived again.
+ *   `endpoints.anthropic.models` stay over Vertex's.
  *   Off, those overrides are stored but inert, and checked on write all the same. Whether on or
  *   off, `vertex.serviceKeyFile` and `vertex.region` stay librechat.yaml's
  *   (`rules.baseOnlyPaths`): the merge ignores them wherever stored, and a change batch skips and
@@ -1259,6 +1255,7 @@ export const AUDIT_CATEGORIES = [
   'acl',
   'credential',
   'audit',
+  'marketplace',
 ] as const;
 export type AuditCategory = (typeof AUDIT_CATEGORIES)[number];
 
@@ -1307,6 +1304,8 @@ export const AUDIT_ACTIONS = [
   'acl.granted',
   'acl.revoked',
   'acl.public_changed',
+  /** A chat project deleted with its grants; target `{ type: 'project', id }`. */
+  'project.deleted',
   'mcp_server.created',
   'mcp_server.updated',
   'mcp_server.deleted',
@@ -1341,6 +1340,39 @@ export const AUDIT_ACTIONS = [
   'event_source.rotated',
   'event_source.retired',
   'event_source.removed',
+  /**
+   * Marketplace v2 publishing and moderation; target `{ type: 'listing', id, name }`. A
+   * moderator approving their own listing records `self_approve`, never `approve`.
+   */
+  'marketplace.publish',
+  'marketplace.approve',
+  'marketplace.self_approve',
+  'marketplace.reject',
+  'marketplace.unlist',
+  'marketplace.relist',
+  'marketplace.restore',
+  'marketplace.dismiss',
+  'marketplace.takedown',
+  'marketplace.promote',
+  'marketplace.demote',
+  'marketplace.report',
+  /**
+   * The public link of an artifact, which opens it to people without an account; target
+   * `{ type: 'artifact', id }`. No entry holds the address. All but `withdrawn` are written
+   * `pending` before the action and again with its outcome.
+   */
+  'artifact_link.created',
+  'artifact_link.updated',
+  'artifact_link.replaced',
+  'artifact_link.withdrawn',
+  /**
+   * A person's decision on a tool call that waited for approval, when `audit.toolDecisions` is on;
+   * target `{ type: 'tool_call', id, name }`. No entry holds arguments, results or written text.
+   */
+  'tool_call.approved',
+  'tool_call.rejected',
+  'tool_call.edited',
+  'tool_call.responded',
   /** Reads of the audit log itself and retention purges. */
   'audit.read',
   'audit.exported',
@@ -1376,6 +1408,7 @@ export const AUDIT_ACTION_CATEGORY: Record<AuditAction, AuditCategory> = {
   'acl.granted': 'acl',
   'acl.revoked': 'acl',
   'acl.public_changed': 'acl',
+  'project.deleted': 'acl',
   'mcp_server.created': 'mcp',
   'mcp_server.updated': 'mcp',
   'mcp_server.deleted': 'mcp',
@@ -1396,6 +1429,26 @@ export const AUDIT_ACTION_CATEGORY: Record<AuditAction, AuditCategory> = {
   'event_source.rotated': 'credential',
   'event_source.retired': 'credential',
   'event_source.removed': 'credential',
+  'marketplace.publish': 'marketplace',
+  'marketplace.approve': 'marketplace',
+  'marketplace.self_approve': 'marketplace',
+  'marketplace.reject': 'marketplace',
+  'marketplace.unlist': 'marketplace',
+  'marketplace.relist': 'marketplace',
+  'marketplace.restore': 'marketplace',
+  'marketplace.dismiss': 'marketplace',
+  'marketplace.takedown': 'marketplace',
+  'marketplace.promote': 'marketplace',
+  'marketplace.demote': 'marketplace',
+  'marketplace.report': 'marketplace',
+  'artifact_link.created': 'acl',
+  'artifact_link.updated': 'acl',
+  'artifact_link.replaced': 'acl',
+  'artifact_link.withdrawn': 'acl',
+  'tool_call.approved': 'approval',
+  'tool_call.rejected': 'approval',
+  'tool_call.edited': 'approval',
+  'tool_call.responded': 'approval',
   'audit.read': 'audit',
   'audit.exported': 'audit',
   'audit.purged': 'audit',

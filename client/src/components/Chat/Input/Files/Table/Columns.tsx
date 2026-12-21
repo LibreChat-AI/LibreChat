@@ -165,9 +165,7 @@ export function useColumns(
         id: 'actions',
         enableSorting: false,
         header: () => (
-          <span className={narrow ? 'sr-only' : undefined}>
-            {localize('com_assistants_actions')}
-          </span>
+          <span className={narrow ? 'sr-only' : undefined}>{localize('com_files_actions')}</span>
         ),
       },
       {

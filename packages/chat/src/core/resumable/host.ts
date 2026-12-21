@@ -7,12 +7,12 @@ import type {
   TPromotedSteer,
   TAttachment,
   ChatTransport,
+  CodeApprovalMode,
   ChatTransportRequest,
   ChatTitleFrame,
   ChatFinalFrame,
   EventSubmission,
   ChatCreatedFrame,
-  ChatContentFrame,
   TTokenUsageEvent,
   TContextUsageEvent,
   TSteerUpdatedEvent,
@@ -62,6 +62,12 @@ export interface StreamStatusResponse {
    *  can rebuild a clock-local elapsed baseline free of cross-machine skew. */
   elapsedMs?: number;
   resumeState?: Agents.ResumeState;
+  /** The code approval mode the active run's next gated call is decided under, which the
+   *  conversation's stored mode does not say. Absent from an older server. */
+  codeApprovalMode?: CodeApprovalMode;
+  /** When this client asked, on its own clock. Set by the host as it sends the request: the
+   *  response can be older than something the reader did before it arrived. */
+  askedAt?: number;
   /** The run's temporary state as the server recorded it at admission, so a rebuilt
    *  submission keeps a hidden chat out of history and titling after a reload. */
   isTemporary?: boolean;
@@ -303,14 +309,17 @@ export interface ResumableEvents {
   stepHandler: (event: StepEvent, submission: EventSubmission) => void;
   finalHandler: (data: ChatFinalFrame, submission: EventSubmission) => void;
   createdHandler: (data: ChatCreatedFrame, submission: EventSubmission) => void;
-  attachmentHandler: (params: { data: TAttachment; submission: EventSubmission }) => void;
+  /** `replayed` marks an attachment the run sent before this connection, which may be held already. */
+  attachmentHandler: (params: {
+    data: TAttachment;
+    submission: EventSubmission;
+    replayed?: boolean;
+  }) => void;
   titleHandler: (data: ChatTitleFrame) => void;
-  contentHandler: (params: { data: ChatContentFrame; submission: EventSubmission }) => void;
   /** Legacy streams' cumulative text. */
   messageHandler: (text: string | undefined, submission: EventSubmission) => void;
   /** Marks programmatic tool calls a resume cannot rebuild as interrupted. */
   prunePtcTraces: () => void;
-  resetContentHandler: () => void;
   /** Replaces the step handler's copy of a message the run patched outside it. */
   syncStepMessage: (message: TMessage) => void;
   clearStepMaps: () => void;

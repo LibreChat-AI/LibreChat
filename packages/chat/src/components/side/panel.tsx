@@ -1,7 +1,14 @@
 import { memo, useRef, useEffect, useCallback } from 'react';
 import { ArrowUpRight, X } from 'lucide-react';
-import { useAtom, useStore, useSetAtom } from 'jotai';
-import { cn, Button, Composer, useLocalize, useFocusTrap } from '@librechat/client';
+import { useAtom, useStore, useSetAtom, useAtomValue } from 'jotai';
+import {
+  DIALOG_FRAME_CLASSES,
+  cn,
+  Button,
+  Composer,
+  useLocalize,
+  useFocusTrap,
+} from '@librechat/client';
 import type { KeyboardEvent as ReactKeyboardEvent, ReactElement, ReactNode } from 'react';
 import type { ComposerStopProps, ComposerKeyVerdict } from '@librechat/client';
 import type { Agents, TMessage } from 'librechat-data-provider';
@@ -25,6 +32,7 @@ import {
 import { SIDE_CHAT_PANE, sideChatDraftFamily } from '../../react/side/state';
 import { clearMatchingDrainAfterAbort } from '../../core/steer/drain';
 import { useChatSurface } from '../../react/subagents/surface';
+import { showStopButtonByIndex } from '../../react/generation';
 import { resolveComposerKeyDown } from '../../core/shortcuts';
 import { useSideChatHost } from '../../react/side/host';
 import { useChatHost } from '../../react/chat/host';
@@ -75,7 +83,9 @@ function SideChatComposer({
     enterToSend,
     composerBindings: { shortcutsEnabled, submitOverride, yieldedChords },
   } = useChatSurface();
-  const { ask, isSubmitting, stopGenerating } = contract;
+  const { ask, index, isSubmitting, stopGenerating } = contract;
+  /** Up while a run can still be stopped, not while one that is over is settling. */
+  const showStop = useAtomValue(showStopButtonByIndex(index));
 
   const field = useRef<HTMLTextAreaElement>(null);
   const focused = useRef(false);
@@ -162,9 +172,10 @@ function SideChatComposer({
     [enterToSend, shortcutsEnabled, submitOverride, yieldedChords],
   );
 
-  const stopProps: ComposerStopProps = isSubmitting
-    ? { onStop: () => void stopGenerating(), stopLabel: localize('com_nav_stop_generating') }
-    : {};
+  const stopProps: ComposerStopProps =
+    isSubmitting && showStop
+      ? { onStop: () => void stopGenerating(), stopLabel: localize('com_nav_stop_generating') }
+      : {};
 
   return (
     <div className={cn('shrink-0 px-3 pt-2', clearsFooter ? 'pb-10' : 'pb-4')}>
@@ -201,7 +212,7 @@ const PanelHeader = memo(function PanelHeader({
 }): ReactElement {
   const localize = useLocalize();
   return (
-    <header className="from-surface-primary-alt via-surface-primary-alt/70 text-text-primary absolute top-0 z-10 flex h-[3.25rem] w-full items-center gap-2 bg-gradient-to-b to-transparent p-2 font-semibold">
+    <header className="from-surface-primary-alt via-surface-primary-alt/70 text-text-primary absolute inset-x-0 top-0 z-10 flex h-[3.25rem] items-center gap-2 bg-gradient-to-b to-transparent p-2 font-semibold">
       <h2 className="min-w-0 flex-1 truncate ps-2 text-sm font-semibold" title={title}>
         {title}
       </h2>
@@ -541,7 +552,10 @@ export default function SideChatPanel({
       data-side-chat={conversationId}
       /* Its own pane to the keyboard: a shortcut pressed here acts on this conversation. */
       data-chat-pane={SIDE_CHAT_PANE}
-      className="bg-surface-primary-alt text-text-primary relative flex h-full w-full flex-col overflow-hidden"
+      className={cn(
+        'text-text-primary relative flex h-full w-full flex-col overflow-hidden',
+        isSheet ? DIALOG_FRAME_CLASSES : 'bg-surface-primary-alt',
+      )}
     >
       <PanelHeader title={title} onOpenAsMain={pressOpenAsMain} onClose={pressClose} />
       {/* The gutter a list beside a chat needs; see `FollowedChildThread`. A size container, as

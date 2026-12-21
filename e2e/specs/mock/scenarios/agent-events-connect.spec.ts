@@ -57,7 +57,7 @@ test.describe('connecting an account for agent events from the app', () => {
   test.use({ actionTimeout: 15_000 });
   const undo = undoAfterEach();
 
-  test('a manager connects in Automations, returns to Connections, and removes it again @scenario:event-connection-from-the-app', async ({
+  test('a manager connects in Automations, returns to Integrations, and removes it again @scenario:event-connection-from-the-app', async ({
     page,
     request,
     baseURL,
@@ -123,8 +123,17 @@ test.describe('connecting an account for agent events from the app', () => {
     const agentPath = new URL(page.url());
     const path = '/automations?tab=connections';
     await page.goto(path);
-    await expect(page).toHaveURL(new URL('/automations', baseURL).href);
-    const dialog = page.getByRole('dialog', { name: 'Connections' });
+    await expect(page).toHaveURL(new URL('/workspace/automations/activity', baseURL).href);
+    /**
+     * The old Connections link opens Settings > Integrations (a tab on desktop, the drilled-in
+     * panel on phones); GitHub opens as its own dialog.
+     */
+    const settings = page.getByRole('dialog', { name: /Settings/ });
+    await expect(
+      settings.getByRole('tabpanel').getByRole('heading', { name: 'Integrations', level: 3 }),
+    ).toBeAttached();
+    await settings.getByTestId('integration-github').click();
+    const dialog = page.getByRole('dialog', { name: 'GitHub', exact: true });
     await expect(dialog).toBeVisible();
     const dialogA11y = await new AxeBuilder({ page })
       .include('[role="dialog"]')
@@ -132,25 +141,16 @@ test.describe('connecting an account for agent events from the app', () => {
       .analyze();
     expect(dialogA11y.violations).toEqual([]);
 
-    const github = dialog.getByRole('button', { name: /^GitHub / });
-    await expect(github).toHaveAccessibleName(/Not connected/);
-    await github.click();
-    await expect(dialog.getByText('Nothing is connected yet.')).toBeVisible();
-    await expect(dialog.getByText('No delivery has failed for good.')).toBeVisible();
-    /** Operators still register the provider-facing Callback URL. */
-    await dialog.getByText('Setup details for administrators').click();
-    await expect(dialog.getByText(`${baseURL}/events/connect/github`)).toBeVisible();
-
-    await dialog.getByRole('button', { name: 'Connect GitHub' }).click();
+    await expect(dialog.getByTestId('event-connection')).toHaveCount(0);
+    await dialog.getByRole('button', { name: 'Install app' }).click();
     const confirmation = `${ACCOUNT} is connected. Its events can now start agent runs.`;
     await expect(page.getByText(confirmation, { exact: true }).first()).toBeVisible({
       timeout: 30_000,
     });
-    await expect(page).toHaveURL(new URL('/automations', baseURL).href);
+    await expect(page).toHaveURL(new URL('/workspace/automations/activity', baseURL).href);
     await expect(dialog).toBeVisible();
     expect(left).toHaveLength(1);
     expect(left[0]).toMatch(/\/installations\/new$/);
-    await github.click();
     await expect(dialog.getByTestId('event-connection')).toContainText(ACCOUNT);
     await expect(dialog.getByTestId('event-connection')).toContainText('Active');
     const bound = await connections(request, token);
@@ -160,17 +160,14 @@ test.describe('connecting an account for agent events from the app', () => {
       await page.evaluate(() => window.sessionStorage.getItem('events_connect_pending')),
     ).toBeNull();
 
-    // Closing the Connections dialog reveals the Settings > Account > Connected accounts row.
+    // Closing the GitHub dialog shows GitHub among the connected integrations.
     await dialog.getByRole('button', { name: 'Close' }).first().click();
     await expect(dialog).toBeHidden();
-    const settingsRow = page.getByTestId('settings-event-connections');
-    await expect(settingsRow).toBeVisible();
-    await expect(settingsRow).toContainText('1 connection active');
+    await expect(settings.getByText(ACCOUNT, { exact: true })).toBeVisible();
 
     await page.reload();
     await page.goto(path);
-    await expect(dialog).toBeVisible();
-    await github.click();
+    await settings.getByTestId('integration-github').click();
     await expect(dialog.getByTestId('event-connection')).toContainText(ACCOUNT);
     await expect(page.getByText(confirmation, { exact: true })).toHaveCount(0);
     expect(binds).toBe(1);
@@ -185,18 +182,24 @@ test.describe('connecting an account for agent events from the app', () => {
 
     /** Removing asks first, and says what would stop. */
     await again.getByRole('button', { name: 'Manage connections' }).click();
-    const removeDialog = page.getByRole('dialog', { name: 'Connections' });
+    await settings.getByTestId('integration-github').click();
+    const removeDialog = dialog;
     await expect(removeDialog).toBeVisible();
-    await removeDialog.getByRole('button', { name: /^GitHub / }).click();
     await expect(removeDialog.getByTestId('event-connection')).toContainText(ACCOUNT);
-    await removeDialog.getByRole('button', { name: `Connection options: ${ACCOUNT}` }).click();
-    await page.getByRole('menuitem', { name: 'Remove' }).click();
-    const ask = page.getByRole('dialog', { name: 'Remove connection' });
-    await expect(ask.getByTestId('connection-usage')).toHaveText(
+    await removeDialog.getByRole('button', { name: ACCOUNT, exact: true }).click();
+    await page
+      .getByRole('dialog', { name: ACCOUNT })
+      .getByRole('button', { name: 'Remove' })
+      .click();
+    const ask = page.getByRole('alertdialog', { name: 'Remove connection' });
+    await expect(ask).toContainText(
       'Event subscriptions that stop: 0. Watched pull requests that stop: 0.',
     );
     await ask.getByRole('button', { name: 'Remove' }).click();
-    await expect(removeDialog.getByText('Nothing is connected yet.')).toBeVisible();
+    /* Until the removal is answered the question hides this dialog, whose rows then count zero. */
+    await expect(ask).toHaveCount(0);
+    await expect(removeDialog).toBeVisible();
+    await expect(removeDialog.getByTestId('event-connection')).toHaveCount(0);
     expect((await connections(request, token)).connections).toEqual([]);
   });
 });

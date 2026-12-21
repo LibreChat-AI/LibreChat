@@ -52,8 +52,8 @@ function primeWith(accessibleSkillIds: Types.ObjectId[]) {
     primeInvokedSkills({
       req: {
         user: { id: userId },
-        app: { locals: { codeApiUploadRegistry: uploadRegistry } },
       } as unknown as PrimeInvokedSkillsDeps['req'],
+      uploadRegistry,
       payload,
       skillNames,
       accessibleSkillIds,

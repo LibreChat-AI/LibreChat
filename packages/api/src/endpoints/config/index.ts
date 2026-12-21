@@ -1,3 +1,10 @@
+export {
+  isEndpointWithheld,
+  withholdEmptyEndpoints,
+  filterManagedEndpoints,
+  getAvailableEndpointsConfig,
+} from './availability';
+export type { AvailableEndpointsDeps } from './availability';
 export { createEndpointsConfigService } from './endpoints';
 export { createLoadConfigModels, configuredModelList } from './models';
 export * from './providers';

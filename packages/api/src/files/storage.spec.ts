@@ -189,48 +189,21 @@ describe('createDeleteFileWithSecondaryStorage', () => {
     await deletion;
 
     expect(primary).toHaveBeenCalledTimes(1);
-    expect(primary).toHaveBeenCalledWith(req, file, client);
+    expect(primary).toHaveBeenCalledWith(req, file, client, expect.any(Function));
     expect(file.user).toBe('owner');
     expect(file.tenantId).toBe('tenant-a');
   });
 
-  it.each([FileSources.openai, FileSources.azure])(
-    'deletes an authorized provider-only assistant file from %s without a local row',
-    async (source) => {
-      const { primary, isFileStorageClean, getDeleteFile, clearFileEmbeddings, logger } =
-        setup(source);
-      const remove = createDeleteFileWithSecondaryStorage({
-        source,
-        deleteFile: primary,
-        getDeleteFile,
-        clearFileEmbeddings,
-        isFileStorageClean,
-        fileStorage: {
-          recovery: createFileProvisionRecovery(),
-          acquireFileProvision: jest.fn().mockResolvedValue(true),
-          releaseFileProvision: jest.fn().mockResolvedValue(true),
-          commitFileProvision: jest.fn().mockResolvedValue(true),
-          acquireFileDeletion: jest.fn().mockResolvedValue({ resumed: false }),
-          releaseFileDeletion: jest.fn().mockResolvedValue(true),
-        },
-        logger,
-      });
-      isFileStorageClean.mockImplementation(
-        async (snapshot) => snapshot.allowMissingFileRecord === true,
-      );
-      const providerFile = { file_id: 'provider-only', embedded: false };
-      await remove({ ...req, body: { assistant_id: 'assistant' } }, providerFile, client);
-      expect(isFileStorageClean).toHaveBeenCalledWith(
-        expect.objectContaining({
-          file_id: providerFile.file_id,
-          userId: req.user.id,
-          tenantId: req.user.tenantId,
-          allowMissingFileRecord: true,
-        }),
-      );
-      expect(primary).toHaveBeenCalledWith(expect.anything(), providerFile, client);
-    },
-  );
+  it('keeps a file recoverable when archive credentials cannot be resolved', async () => {
+    const { primary, remove, fileStorage } = setup(FileSources.openai);
+    primary.mockRejectedValue(new Error('Archived file storage is unavailable'));
+    await expect(remove(req, { ...file, embedded: false })).rejects.toThrow(
+      'Archived file storage is unavailable',
+    );
+    expect(fileStorage.releaseFileDeletion).toHaveBeenCalledWith(
+      expect.objectContaining({ retainDeletion: false }),
+    );
+  });
 
   it.each([FileSources.local, FileSources.openai, FileSources.azure])(
     'does not treat a persisted %s file as provider-only',

@@ -96,7 +96,6 @@ const MessageRender: NamedExoticComponent<MessageRenderProps> = memo(function Me
     edit,
     index,
     agent,
-    assistant,
     enterEdit,
     conversation,
     messageLabel,
@@ -192,7 +191,7 @@ const MessageRender: NamedExoticComponent<MessageRenderProps> = memo(function Me
       icon={
         authored != null
           ? authored.icon
-          : (host.renderMessageIcon ?? renderMessageIcon)({ iconData, assistant, agent })
+          : (host.renderMessageIcon ?? renderMessageIcon)({ iconData, agent })
       }
       label={authored != null ? authored.label : (messageLabel ?? '')}
       showAuthor={authored != null}
@@ -205,7 +204,6 @@ const MessageRender: NamedExoticComponent<MessageRenderProps> = memo(function Me
               msg.endpoint ?? conversation?.endpoint,
               hasConfiguredSender,
               agent?.model,
-              assistant?.model,
               msg.model,
               conversation?.model,
             )

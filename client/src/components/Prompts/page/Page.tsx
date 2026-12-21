@@ -1,9 +1,17 @@
 import { useState } from 'react';
+import { LockKeyhole } from 'lucide-react';
 import { useAtom, useAtomValue } from 'jotai';
 import { FormProvider } from 'react-hook-form';
+import { PanelRightClose, PanelRightOpen } from 'lucide';
 import { Permissions, PermissionTypes } from 'librechat-data-provider';
-import { LockKeyhole, PanelRightClose, PanelRightOpen } from 'lucide-react';
-import { Alert, Button, Skeleton, TooltipAnchor, useMediaQuery } from '@librechat/client';
+import {
+  Alert,
+  Button,
+  Skeleton,
+  MorphIcon,
+  TooltipAnchor,
+  useMediaQuery,
+} from '@librechat/client';
 import type { TPromptGroup } from 'librechat-data-provider';
 import {
   WorkspaceActions,
@@ -20,6 +28,7 @@ import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { NEW_PROMPT } from '~/components/Prompts/utils/links';
 import { usePromptsHost } from '~/components/Prompts/host';
+import ItemUsage from '~/components/Insights/Items/Item';
 import Failed from '~/components/Workspace/Page/Failed';
 import Status from '~/components/Workspace/Page/Status';
 import Back from '~/components/Workspace/Page/Back';
@@ -214,11 +223,7 @@ function PromptForm({
             aria-controls={historyId}
             onClick={() => setHistoryOpen(!historyOpen)}
           >
-            {historyOpen ? (
-              <PanelRightClose className="size-4" aria-hidden="true" />
-            ) : (
-              <PanelRightOpen className="size-4" aria-hidden="true" />
-            )}
+            <MorphIcon icon={historyOpen ? PanelRightClose : PanelRightOpen} className="size-4" />
           </Button>
         }
       />
@@ -309,6 +314,7 @@ function PromptForm({
               <Section title={localize('com_ui_prompt')} data-page-fill="">
                 <div className="mb-4">
                   <Fields readOnly={readOnly} />
+                  {group._id && <ItemUsage kind="prompt" itemId={group._id} />}
                   {readOnly && (
                     <div className="mt-2">
                       <Settings readOnly={true} bare={true} />

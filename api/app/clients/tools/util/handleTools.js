@@ -11,6 +11,7 @@ const {
   checkToolRolePermission,
   createSafeUser,
   loadMCPTools,
+  getMCPAgentTools,
   createAuthIdentityContext,
   selectMCPUpstreamTokenProvider,
   mcpToolPattern,
@@ -20,7 +21,9 @@ const {
   findShadowedServerNames,
   isNormalizationSensitiveName,
   buildInlineMemoryTool,
+  toUpdatableAgent,
   createAgentBuilderToolResolver,
+  createArtifactToolResolver,
   getCodeApiAuthHeaders,
   buildImageToolContext,
   SET_MEMORY_TOOL_NAME,
@@ -37,6 +40,7 @@ const {
   resolveAgentCodeExecution,
   resolveMCPClientCapabilityProfile,
   setMissingCodeFilesContext,
+  readChatTurnState,
 } = require('@librechat/api');
 const {
   AuthType,
@@ -83,19 +87,27 @@ const {
 const { getMCPServersRegistry } = require('~/config');
 const {
   getAgent,
+  createFile,
+  findFileById,
   setMemory,
   deleteMemory,
   getRoleByName,
   getFormattedMemories,
+  recordItemUsage,
   getListAgentsByAccess,
 } = require('~/models');
+const { getFileStrategy } = require('~/server/utils/getFileStrategy');
+const { determineFileType } = require('~/server/utils/files');
+const { getRetentionExpiry } = require('~/server/services/Files/retention');
+const { getStrategyFunctions } = require('~/server/services/Files/strategies');
 const { checkPermission, findAccessibleResources } = require('~/server/services/PermissionService');
 const { hasCapability } = require('~/server/middleware/roles/capabilities');
 const { getEndpointModelsConfig } = require('~/server/controllers/ModelController');
 const agentsController = require('~/server/controllers/agents/v1');
+const { artifactTools } = require('~/server/services/Exhibits');
 
 const resolveAgentBuilderTool = createAgentBuilderToolResolver({
-  getAgent,
+  getAgent: (filter) => getAgent(filter).then(toUpdatableAgent),
   hasCapability,
   checkPermission,
   findAccessibleResources,
@@ -105,6 +117,16 @@ const resolveAgentBuilderTool = createAgentBuilderToolResolver({
   getEndpointsConfig,
   getEndpointModels: (req, endpoint) => getEndpointModelsConfig(req, endpoint),
   createAgent: (req, input) => agentsController.createAgentForRequest(req, input),
+  updateAgent: (req, authorized, input) =>
+    agentsController.updateAgentForRequest(req, authorized, input),
+  getToolFilterDeps: (req) =>
+    agentsController.getAgentToolFilterDeps(req, createMCPPermissionContext(req)),
+});
+
+const resolveArtifactTool = createArtifactToolResolver({
+  ...artifactTools,
+  getRoleByName,
+  checkCapability,
 });
 
 /** @typedef {typeof import('@librechat/agents/langchain/tools').Tool} ToolConstructor */
@@ -334,12 +356,6 @@ const loadTools = async ({
   const shadowedServers = findShadowedServerNames(collisionAudit.names);
 
   for (const tool of tools) {
-    /** `loadTools` is the shared boundary for every runtime that equips these
-     *  tools — agents, and the Assistants required-action flow via
-     *  `processRequiredActions`, which never passes through the agent capability
-     *  filter. Gate here so a denied role cannot reach the sandbox or the search
-     *  index down any of them. The check is request-cached, so the agent path
-     *  that already resolved this grant pays nothing for the second look. */
     const rolePermission = toolRolePermissions[tool];
     if (rolePermission != null && options.req?.user != null) {
       const allowed = await checkToolRolePermission({
@@ -354,13 +370,18 @@ const loadTools = async ({
       }
     }
 
-    const agentBuilderTool = resolveAgentBuilderTool({
-      tool,
-      req: options.req,
-      toolRegistry: options.toolRegistry,
-    });
-    if (agentBuilderTool) {
-      requestedTools[tool] = agentBuilderTool;
+    const { req, toolRegistry } = options;
+    const markerTool =
+      resolveAgentBuilderTool({ tool, req, agentId: agent?.id, toolRegistry }) ??
+      resolveArtifactTool({
+        tool,
+        req,
+        agent,
+        toolRegistry,
+        channel: options.artifactChannel,
+      });
+    if (markerTool) {
+      requestedTools[tool] = markerTool;
       continue;
     }
 
@@ -672,10 +693,32 @@ const loadTools = async ({
 
   loadedTools.push(
     ...(await loadMCPTools({
+      usage: {
+        settings: options.req?.config?.interfaceConfig,
+        user: options.req?.user,
+        write: recordItemUsage,
+        secret: process.env.CREDS_KEY,
+      },
       userId: user,
       requestedTools: requestedMCPTools,
       availableTools: options.mcpAvailableTools,
       fileConfig: options.req?.config?.fileConfig,
+      fileTransfer: {
+        req: options.req,
+        runFileSharingActive: options.runFileSharingActive,
+        codeExecutionContext: options.codeExecutionContext,
+        provisionContext: options.provisionContext,
+        provisionContexts: options.provisionContexts,
+        endpoint: agent?.endpoint ?? endpoint,
+        checkCapability,
+        getRoleByName,
+        getFileStrategy,
+        getStrategyFunctions,
+        createFile,
+        findFileById,
+        getRetentionExpiry,
+        detectFileType: determineFileType,
+      },
       endpoint: agent?.endpoint,
       createTools: createMCPTools,
       createTool: createMCPTool,
@@ -683,6 +726,11 @@ const loadTools = async ({
         getMCPServerTools(userId, serverName, config, capabilityProfile),
       context: {
         agentId: agent?.id,
+        agentTools: getMCPAgentTools({
+          tools: agent?.tools,
+          registry: options.toolRegistry,
+          serverNames: [...mcpServerNames, ...serverNameAliases.values()],
+        }),
         mcpPermissionContext,
         signal,
         user: safeUser,
@@ -695,7 +743,7 @@ const loadTools = async ({
         upstreamTokenProvider,
         upstreamTokenProviderResolver,
         oboIdentityContext,
-        streamId: options.req?._resumableStreamId || null,
+        streamId: readChatTurnState(options.req).streamId || null,
         jobCreatedAt: options.jobCreatedAt,
         unattended: options.unattended,
         model: agent?.model ?? model,

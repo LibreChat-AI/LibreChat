@@ -3,7 +3,7 @@ import {
   getModelLabel,
   getEndpointField,
   isAgentsEndpoint,
-  isAssistantsEndpoint,
+  isRetiredEndpoint,
 } from 'librechat-data-provider';
 import type { TEndpointsConfig } from 'librechat-data-provider';
 import type { ReactElement } from 'react';
@@ -49,7 +49,7 @@ export function resolveHeaderHoverLabel(
   ...candidates: Array<string | null | undefined>
 ): string | undefined {
   const model = getHeaderHoverLabel(hasConfiguredSender, ...candidates);
-  if (!model || !endpoint || isAgentsEndpoint(endpoint) || isAssistantsEndpoint(endpoint)) {
+  if (!model || !endpoint || isAgentsEndpoint(endpoint) || isRetiredEndpoint(endpoint)) {
     return model;
   }
   const modelLabels = getEndpointField(endpointsConfig, endpoint, 'modelLabels');

@@ -36,6 +36,8 @@ import {
   clearLogoutPending,
   retryLogout,
   waitForLogoutRetry,
+  withBasePath,
+  isInstallResume,
   setTTSCacheOwner,
   getPostLoginRedirect,
   clearPostLoginRedirect,
@@ -476,6 +478,10 @@ const AuthContextProvider = ({
           const fallbackRedirect = isSafeRedirect(currentUrl) ? currentUrl : '/c/new';
           const redirect =
             getPostLoginRedirect(new URLSearchParams(window.location.search)) ?? fallbackRedirect;
+          if (redirect !== currentUrl && isInstallResume(redirect)) {
+            window.location.replace(withBasePath(redirect));
+            return;
+          }
           setUserContext({ user, token, isAuthenticated: true, redirect });
           return;
         }

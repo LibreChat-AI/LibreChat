@@ -12,6 +12,7 @@ jest.mock('~/server/services/Config', () => ({
   mergeAppTools: jest.fn().mockResolvedValue(undefined),
   loadCustomConfig: jest.fn(() => Promise.resolve({})),
   getAppConfig: jest.fn().mockResolvedValue({
+    config: {},
     paths: {
       uploads: '/tmp',
       dist: '/tmp/dist',
@@ -70,6 +71,9 @@ jest.mock(
       status: 'disabled',
       shutdown: jest.fn(),
     })),
+    protectChatReplayTelemetry: (_req, _res, next) => next(),
+    protectDetachedDispatchTelemetry: (_req, _res, next) => next(),
+    protectChatTelemetry: (loadConfig) => loadConfig,
     telemetryMiddleware: jest.fn((_req, _res, next) => next()),
     telemetryErrorMiddleware: jest.fn((err, _req, _res, next) => next(err)),
   }),
@@ -115,7 +119,7 @@ describe('Telemetry wiring', () => {
     expect(telemetryErrorMiddlewareIndex).toBeLessThan(errorControllerIndex);
   });
 
-  it('captures agent ingress before parsing and creates its recorder before auth routes', () => {
+  it('captures agent ingress before parsing but does not create a span before routing', () => {
     const ingressIndex = source.indexOf(
       "app.use('/api/agents/chat', agentStartupIngressMiddleware);",
     );
@@ -125,15 +129,11 @@ describe('Telemetry wiring', () => {
     const recorderIndex = source.indexOf(
       "app.use('/api/agents/chat', agentStartupTelemetryMiddleware);",
     );
-    const tracingIndex = source.indexOf('app.use(telemetry.telemetryMiddleware);');
-    const agentsRouteIndex = source.indexOf("app.use('/api/agents', routes.agents);");
 
     expect(ingressIndex).toBeGreaterThan(-1);
-    expect(recorderIndex).toBeGreaterThan(-1);
+    expect(recorderIndex).toBe(-1);
     expect(jsonParserIndex).toBeGreaterThan(-1);
     expect(ingressIndex).toBeLessThan(jsonParserIndex);
-    expect(tracingIndex).toBeLessThan(recorderIndex);
-    expect(recorderIndex).toBeLessThan(agentsRouteIndex);
   });
 });
 
@@ -202,10 +202,20 @@ describe('Startup readiness wiring', () => {
       ['experimental.js', experimental],
     ]) {
       const appConfigIndex = contents.indexOf('const appConfig = await getAppConfig(');
-      const socialLoginsIndex = contents.indexOf('await configureSocialLogins(app, appConfig);');
+      const socialLoginsIndex = contents.indexOf(
+        'await configureSocialLogins(app, appConfig, openIdReadiness);',
+      );
 
       expect([name, appConfigIndex > -1]).toEqual([name, true]);
       expect([name, socialLoginsIndex > appConfigIndex]).toEqual([name, true]);
+    }
+  });
+
+  it('delegates readiness settings to the TypeScript helper in both server entries', () => {
+    const experimental = fs.readFileSync(path.join(__dirname, 'experimental.js'), 'utf8');
+
+    for (const contents of [source, experimental]) {
+      expect(contents).toMatch(/createServerReadinessSettings\(\s*appConfig\?\.config,/);
     }
   });
 
@@ -220,7 +230,7 @@ describe('Startup readiness wiring', () => {
   });
 
   it('configures generation streams before the server accepts requests', () => {
-    const streamConfigIndex = source.indexOf('configureGenerationStreams();');
+    const streamConfigIndex = source.indexOf('configureGenerationStreams(appConfig);');
     const listenIndex = source.indexOf('const server = app.listen');
     const postListenMcpIndex = source.indexOf('await initializeMCPs();');
 

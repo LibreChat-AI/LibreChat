@@ -108,7 +108,7 @@ test.describe('theme field focus', () => {
     await storeDefinition(page, null);
     const { label, field } = await openAccount(page);
 
-    expect(label).toMatchObject({ size: '14px', leading: '14px' });
+    expect(label).toMatchObject({ size: '14px', leading: '20px' });
     const edge = await probeStyle(page, 'border border-border-control', 'border-top-color');
     await field.click();
     expect(await focusOf(field)).toMatchObject({ height: 40, edge, ring: 'none' });

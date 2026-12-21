@@ -38,13 +38,6 @@ export enum TTSEndpoints {
   external = 'external',
 }
 
-export type AssistantListItem = {
-  id: string;
-  name: string;
-  metadata: t.Assistant['metadata'];
-  model: string;
-};
-
 export type GenericSetter<T> = (value: T | ((currentValue: T) => T)) => void;
 
 export type LastSelectedModels = Record<t.EModelEndpoint, string>;
@@ -106,24 +99,6 @@ export type ActionAuthForm = {
   token_exchange_method: t.TokenExchangeMethodEnum;
 };
 
-export type ActionWithNullableMetadata = Omit<t.Action, 'metadata'> & {
-  metadata: t.ActionMetadata | null;
-};
-
-export type AssistantPanelProps = {
-  index?: number;
-  action?: ActionWithNullableMetadata;
-  actions?: t.Action[];
-  assistant_id?: string;
-  activePanel?: string;
-  endpoint: t.AssistantsEndpoint;
-  version: number | string;
-  documentsMap: Map<string, t.AssistantDocument> | null;
-  setAction: React.Dispatch<React.SetStateAction<t.Action | undefined>>;
-  setCurrentAssistantId: React.Dispatch<React.SetStateAction<string | undefined>>;
-  setActivePanel: React.Dispatch<React.SetStateAction<Panel>>;
-};
-
 export type AgentPanelProps = {
   index?: number;
   agent_id?: string;
@@ -143,6 +118,7 @@ export type AgentPanelProps = {
 
 export interface MCPServerInfo {
   serverName: string;
+  dbId?: string;
   tools: t.AgentToolType[];
   isConfigured: boolean;
   isConnected: boolean;
@@ -151,6 +127,8 @@ export interface MCPServerInfo {
   /** True when tools can only be discovered with live chat request fields. */
   requestScoped?: boolean;
   consumeOnly?: boolean;
+  support_contact?: t.SupportContact;
+  owner_contact?: t.MCPServerOwnerContact;
   metadata: t.TPlugin;
 }
 
@@ -414,6 +392,10 @@ declare global {
       /** The deployment's enforced `interface.sidebarLabels`, so the rail width
        *  matches the configured layout before `/api/config` answers. */
       sidebarLabels?: boolean;
+      /** The deployment's `interface.logo.url` and `darkUrl`, so a cold-loaded
+       *  sign-in page paints the configured logo, not the bundled one. */
+      logoUrl?: string;
+      logoDarkUrl?: string;
     };
   }
 }

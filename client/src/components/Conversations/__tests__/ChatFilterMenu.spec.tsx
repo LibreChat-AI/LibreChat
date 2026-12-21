@@ -2,6 +2,7 @@ import userEvent from '@testing-library/user-event';
 import { createStore, Provider as JotaiProvider } from 'jotai';
 import { act, render, screen, waitFor } from '@testing-library/react';
 import type { ReactNode } from 'react';
+import { chatFilterTagsAtom } from '../chatFilters';
 import ChatFilterMenu from '../ChatFilterMenu';
 
 const mockEndpointsConfig: Record<string, unknown> = {
@@ -65,6 +66,20 @@ const renderMenu = () => {
     ),
   };
 };
+
+describe('ChatFilterMenu trigger at rest', () => {
+  it('stays visible while a filter narrows the list, and hides again without one', () => {
+    const { store } = renderMenu();
+    const trigger = screen.getByTestId('chat-filter-menu');
+    expect(trigger).toHaveClass('no-touch:opacity-0');
+
+    act(() => store.set(chatFilterTagsAtom, ['work']));
+    expect(trigger).not.toHaveClass('no-touch:opacity-0');
+
+    act(() => store.set(chatFilterTagsAtom, []));
+    expect(trigger).toHaveClass('no-touch:opacity-0');
+  });
+});
 
 describe('ChatFilterMenu keyboard focus stability', () => {
   it('keeps the Filter submenu open and focused when enabling Reset from a keyboard-opened menu', async () => {
@@ -162,18 +177,56 @@ describe('ChatFilterMenu keyboard focus stability', () => {
     await waitFor(() => {
       expect(screen.getByTestId('chat-filter-show')).toHaveFocus();
     });
+    await flushAnimationFrames();
 
     await user.keyboard('{Escape}');
-    await waitFor(() => {
-      expect(screen.queryByTestId('chat-filter-show')).not.toBeInTheDocument();
-    });
+    expect(screen.queryByTestId('chat-filter-show')).not.toBeInTheDocument();
 
     await act(async () => {
       trigger.focus();
     });
     await user.keyboard('{Enter}');
-    await waitFor(() => {
-      expect(screen.getByTestId('chat-filter-show')).toHaveFocus();
+    await flushAnimationFrames();
+
+    expect(trigger).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByTestId('chat-filter-show')).toHaveFocus();
+  });
+
+  it('closes the whole menu on Escape from a submenu and reopens it from the keyboard', async () => {
+    const user = userEvent.setup();
+    renderMenu();
+
+    const trigger = screen.getByTestId('chat-filter-menu');
+    await act(async () => {
+      trigger.focus();
     });
+    await user.keyboard('{Enter}');
+    const showRow = screen.getByTestId('chat-filter-show');
+    await waitFor(() => {
+      expect(showRow).toHaveFocus();
+    });
+
+    await user.keyboard('{ArrowRight}');
+    await waitFor(() => {
+      expect(showRow).toHaveAttribute('aria-expanded', 'true');
+    });
+    const submenu = document.getElementById(showRow.getAttribute('aria-controls') ?? '');
+    await waitFor(() => {
+      expect(submenu).toContainElement(document.activeElement as HTMLElement);
+    });
+    await flushAnimationFrames();
+
+    await user.keyboard('{Escape}');
+    expect(screen.queryByRole('menu')).not.toBeInTheDocument();
+    expect(trigger).toHaveAttribute('aria-expanded', 'false');
+
+    await act(async () => {
+      trigger.focus();
+    });
+    await user.keyboard('{Enter}');
+    await flushAnimationFrames();
+
+    expect(trigger).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByTestId('chat-filter-show')).toHaveFocus();
   });
 });

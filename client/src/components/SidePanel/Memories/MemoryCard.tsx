@@ -1,8 +1,8 @@
 import { Chip, TooltipAnchor } from '@librechat/client';
 import type { TUserMemory } from 'librechat-data-provider';
+import OverflowTooltip from '~/components/ui/OverflowTooltip';
 import MemoryCardActions from './MemoryCardActions';
 import { useLocalize } from '~/hooks';
-import { cn } from '~/utils';
 
 interface MemoryCardProps {
   memory: TUserMemory;
@@ -23,25 +23,19 @@ export default function MemoryCard({ memory, hasUpdateAccess }: MemoryCardProps)
   const agentLabel = memory.agentName?.trim() || memory.agentId;
 
   return (
-    <div
-      className={cn(
-        'group rounded-lg px-3 py-2.5',
-        /** No border: a column of boxed rows reads as a stack of cards rather than
-         *  as one list. The hover fill is what says "row" instead. */
-        'hover:bg-surface-active-alt bg-transparent',
-      )}
-    >
+    <div className="group rounded-lg bg-transparent px-3 py-2.5">
       {/* Row 1: Key + Agent badge + Actions */}
       <div className="flex min-w-0 items-center gap-2">
         <div className="flex min-w-0 flex-1 items-center gap-2">
-          <TooltipAnchor
+          <OverflowTooltip
             description={displayKey}
             side="top"
-            focusable={false}
+            focusOutline="hidden"
+            focusableWhenOverflowing={true}
             render={
               <span
                 dir="auto"
-                className="text-text-primary min-w-0 cursor-default truncate text-sm font-medium ltr:text-left rtl:text-right"
+                className="text-text-primary focus-visible:ring-text-primary min-w-0 cursor-default truncate rounded-xs text-sm font-medium focus-visible:ring-2 ltr:text-left rtl:text-right"
               >
                 {displayKey}
               </span>
@@ -73,14 +67,15 @@ export default function MemoryCard({ memory, hasUpdateAccess }: MemoryCardProps)
 
       {/* Row 2: Value + Date */}
       <div className="mt-1 flex min-w-0 items-baseline gap-2">
-        <TooltipAnchor
+        <OverflowTooltip
           description={memory.value}
           side="top"
-          focusable={false}
+          focusOutline="hidden"
+          focusableWhenOverflowing={true}
           render={
             <p
               dir="auto"
-              className="text-text-primary min-w-0 flex-1 cursor-default truncate text-sm ltr:text-left rtl:text-right"
+              className="text-text-primary focus-visible:ring-text-primary min-w-0 flex-1 cursor-default truncate rounded-xs text-sm focus-visible:ring-2 ltr:text-left rtl:text-right"
             >
               {memory.value}
             </p>

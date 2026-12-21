@@ -6,7 +6,7 @@ import {
   Permissions,
   PermissionTypes,
   isAgentsEndpoint,
-  isAssistantsEndpoint,
+  isRetiredEndpoint,
   resolveModelCatalogKey,
   playgroundChange,
   isForcedTemporaryRetention,
@@ -62,7 +62,7 @@ type Dependencies = {
     change: PlaygroundChange,
     tokenCount: number,
     fence: () => Promise<void>,
-    retain?: () => Promise<Date | undefined>,
+    retain?: (proposed: Date) => Promise<Date | undefined>,
     author?: PlaygroundAuthor,
     config?: AppConfig['interfaceConfig'],
   ) => Promise<PlaygroundResult>;
@@ -122,11 +122,12 @@ export function playgroundHandler(
           if ((await active()).length) return { code: 'conversation_busy' };
           const config = req.config?.interfaceConfig;
           const retain = isForcedTemporaryRetention(config?.retentionMode)
-            ? () =>
+            ? (proposed: Date) =>
                 applyForcedRetention(deps.retentionStore, {
                   ctx: { userId: scope.user, interfaceConfig: config },
                   conversationId: scope.conversationId,
                   messageId: change.parentMessageId,
+                  proposed,
                 })
             : undefined;
           return deps.changePlayground(scope, change, tokenCount, fence, retain, author, config);
@@ -174,8 +175,8 @@ export function createPlaygroundAuthor(deps: {
     if (
       !Object.prototype.hasOwnProperty.call(endpoints ?? {}, endpoint) ||
       !config ||
-      isAssistantsEndpoint(endpoint) ||
-      isAssistantsEndpoint(config.type)
+      isRetiredEndpoint(endpoint) ||
+      isRetiredEndpoint(config.type)
     )
       return null;
     const specs = req.config?.modelSpecs;

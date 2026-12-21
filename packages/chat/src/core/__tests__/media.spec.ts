@@ -271,6 +271,19 @@ describe('toAbsoluteFilePath', () => {
     expect(toAbsoluteFilePath(path, base)).toBe(path);
   });
 
+  it.each(['/librechat/images/chart.png', '/librechat/api/files/code/download/a/b?route=x'])(
+    'uses the backend origin for %s without duplicating the prefix',
+    (path) => {
+      expect(toAbsoluteFilePath(path, base)).toBe(`https://chat.example.com${path}`);
+    },
+  );
+
+  it.each(['/api/chat', '/images/chat'])('resolves a stored path just once under %s', (prefix) => {
+    const path = '/images/user/pic.png?v=2';
+    expect(toAbsoluteFilePath(path, prefix)).toBe(`${prefix}${path}`);
+    expect(toAbsoluteFilePath(`${prefix}${path}`, prefix)).toBe(`${prefix}${path}`);
+  });
+
   it('serves exactly the paths resolution declines to look up', () => {
     // Both read SERVED_PATH_PATTERN. If they ever disagree, an explicitly
     // addressed file either loses its base URL or gets swapped for another

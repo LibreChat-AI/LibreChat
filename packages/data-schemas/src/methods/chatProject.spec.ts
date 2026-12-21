@@ -2,6 +2,9 @@ import mongoose from 'mongoose';
 import { MongoMemoryServer } from 'mongodb-memory-server';
 import {
   FileContext,
+  ResourceType,
+  PrincipalType,
+  PermissionBits,
   MAX_CHAT_PROJECT_FILES,
   MAX_CHAT_PROJECT_INSTRUCTIONS_LENGTH,
 } from 'librechat-data-provider';
@@ -13,6 +16,7 @@ import {
   type ChatProjectMethods,
 } from './chatProject';
 import { tenantStorage } from '~/config/tenantContext';
+import { projectFileRefs } from '~/utils/projectFiles';
 import { createModels } from '~/models';
 
 jest.mock('~/config/winston', () => ({
@@ -84,7 +88,7 @@ describe('ChatProject methods', () => {
     expect(project.name).toBe('Customer Alpha');
     expect(project.conversationCount).toBe(0);
 
-    const readProject = await methods.getChatProject(user, project._id!.toString());
+    const readProject = await methods.getOwnedChatProject(user, project._id!.toString());
     expect(readProject?.description).toBe('Support work');
 
     const updatedProject = await methods.updateChatProject(user, project._id!.toString(), {
@@ -215,7 +219,7 @@ describe('ChatProject methods', () => {
       user,
       chatProjectId: project._id!.toString(),
     }).lean<IConversation[]>();
-    const refreshedProject = await methods.getChatProject(user, project._id!.toString());
+    const refreshedProject = await methods.getOwnedChatProject(user, project._id!.toString());
 
     expect(conversations).toHaveLength(2);
     expect(refreshedProject?.conversationCount).toBe(2);
@@ -481,7 +485,7 @@ describe('ChatProject methods', () => {
         incrementCount,
       );
 
-      const persisted = await methods.getChatProject(user, chatProjectId);
+      const persisted = await methods.getOwnedChatProject(user, chatProjectId);
       expect(persisted?.lastConversationId).toBe('newer-reply');
       expect(persisted?.lastConversationAt).toEqual(newerAt);
       expect(persisted?.conversationCount).toBe(2);
@@ -500,8 +504,8 @@ describe('ChatProject methods', () => {
       user,
       conversationId: 'convo-1',
     }).lean<IConversation>();
-    const refreshedFirst = await methods.getChatProject(user, firstProject._id!.toString());
-    const refreshedSecond = await methods.getChatProject(user, secondProject._id!.toString());
+    const refreshedFirst = await methods.getOwnedChatProject(user, firstProject._id!.toString());
+    const refreshedSecond = await methods.getOwnedChatProject(user, secondProject._id!.toString());
 
     expect(movedConversation?.chatProjectId).toBe(secondProject._id!.toString());
     expect(refreshedFirst?.conversationCount).toBe(0);
@@ -543,7 +547,7 @@ describe('ChatProject methods', () => {
     const project = await methods.createChatProject(user, { name: 'Mine' });
     await createConversation(otherUser, 'convo-1', 'Theirs');
 
-    const otherRead = await methods.getChatProject(otherUser, project._id!.toString());
+    const otherRead = await methods.getOwnedChatProject(otherUser, project._id!.toString());
     const assignment = await methods.assignConversationToProject(
       user,
       'convo-1',
@@ -554,6 +558,185 @@ describe('ChatProject methods', () => {
     expect(otherRead).toBeNull();
     expect(assignment).toBeNull();
     expect(deleteResult.deletedCount).toBe(0);
+  });
+});
+
+describe('a shared project that goes away', () => {
+  const id = () => new mongoose.Types.ObjectId().toString();
+  const [owner, member, third] = [id(), id(), id()];
+  const grants = () => mongoose.models.AclEntry.find({}).lean();
+
+  async function shared(name: string) {
+    const projectId = String((await methods.createChatProject(owner, { name }))._id);
+    await mongoose.models.AclEntry.create({
+      principalType: PrincipalType.USER,
+      principalModel: 'User',
+      principalId: new mongoose.Types.ObjectId(member),
+      resourceType: ResourceType.PROJECT,
+      resourceId: new mongoose.Types.ObjectId(projectId),
+      permBits: PermissionBits.VIEW,
+    });
+    return projectId;
+  }
+  async function file(user: string, conversationId: string, projectId: string) {
+    await createConversation(user, conversationId, conversationId);
+    await Conversation.updateOne({ conversationId }, { chatProjectId: projectId });
+  }
+  const pointerOf = async (conversationId: string) =>
+    (await Conversation.findOne({ conversationId }).lean<IConversation>())?.chatProjectId;
+
+  afterEach(() => mongoose.models.AclEntry.deleteMany({}));
+
+  it('takes its grants and lets go of the chats of every member, uncounted', async () => {
+    const [gone, kept] = [await shared('Gone'), await shared('Kept')];
+    await file(owner, 'own', gone);
+    await file(member, 'theirs', gone);
+    await file(member, 'other', kept);
+    const before = await Conversation.findOne({ conversationId: 'theirs' }).lean<IConversation>();
+
+    expect(await methods.deleteChatProject(owner, gone)).toEqual({
+      deletedCount: 1,
+      modifiedCount: 1,
+    });
+
+    expect(await pointerOf('own')).toBeUndefined();
+    const after = await Conversation.findOne({ conversationId: 'theirs' }).lean<IConversation>();
+    expect(after?.chatProjectId).toBeUndefined();
+    expect(after?.updatedAt).toEqual(before?.updatedAt);
+    expect(await pointerOf('other')).toBe(kept);
+    expect((await grants()).map((grant) => String(grant.resourceId))).toEqual([kept]);
+  });
+
+  it('does nothing for somebody who does not own it', async () => {
+    const projectId = await shared('Mine');
+    await file(member, 'theirs', projectId);
+    expect((await methods.deleteChatProject(member, projectId)).deletedCount).toBe(0);
+    expect(await pointerOf('theirs')).toBe(projectId);
+    expect(await grants()).toHaveLength(1);
+  });
+
+  it('ends access first and finishes when repeated after a failure', async () => {
+    const projectId = await shared('Halfway');
+    await file(member, 'theirs', projectId);
+    const spy = jest.spyOn(Conversation, 'updateMany').mockRejectedValueOnce(new Error('boom'));
+    await expect(methods.deleteChatProject(owner, projectId)).rejects.toThrow('boom');
+    spy.mockRestore();
+    expect(await grants()).toEqual([]);
+
+    expect((await methods.deleteChatProject(owner, projectId)).deletedCount).toBe(1);
+    expect(await pointerOf('theirs')).toBeUndefined();
+  });
+
+  it('clears a share and a chat that landed while it was being deleted', async () => {
+    const projectId = await shared('Busy');
+    const deleteMany = ChatProject.deleteMany.bind(ChatProject);
+    const spy = jest.spyOn(ChatProject, 'deleteMany').mockImplementationOnce(((
+      ...args: Parameters<typeof deleteMany>
+    ) =>
+      file(member, 'late', projectId)
+        .then(() =>
+          mongoose.models.AclEntry.create({
+            principalType: PrincipalType.PUBLIC,
+            resourceType: ResourceType.PROJECT,
+            resourceId: new mongoose.Types.ObjectId(projectId),
+            permBits: PermissionBits.VIEW,
+          }),
+        )
+        .then(() => deleteMany(...args))) as never);
+    expect((await methods.deleteChatProject(owner, projectId)).deletedCount).toBe(1);
+    spy.mockRestore();
+    expect(await pointerOf('late')).toBeUndefined();
+    expect(await grants()).toEqual([]);
+  });
+
+  it('goes the same way with the account of its owner, every project at once', async () => {
+    const [first, second] = [await shared('First'), await shared('Second')];
+    const foreign = String((await methods.createChatProject(third, { name: 'Foreign' }))._id);
+    await file(member, 'one', first);
+    await file(member, 'two', second);
+    await file(member, 'three', foreign);
+
+    expect(await methods.deleteUserChatProjects(owner)).toBe(2);
+
+    expect(await pointerOf('one')).toBeUndefined();
+    expect(await pointerOf('two')).toBeUndefined();
+    expect(await pointerOf('three')).toBe(foreign);
+    expect(await grants()).toEqual([]);
+    expect(await methods.deleteUserChatProjects(owner)).toBe(0);
+  });
+
+  it('names who has chats in it', async () => {
+    const projectId = await shared('Team');
+    await file(owner, 'own', projectId);
+    await file(member, 'theirs', projectId);
+    await file(member, 'theirs-too', projectId);
+    expect((await methods.getChatProjectUsers(projectId)).sort()).toEqual([owner, member].sort());
+  });
+
+  describe('chats that stayed behind in a lost project', () => {
+    beforeEach(() =>
+      mongoose.models.User.create({
+        _id: member,
+        email: 'member@test.dev',
+        provider: 'local',
+        role: 'USER',
+      }),
+    );
+    afterEach(() => mongoose.models.User.deleteMany({}));
+
+    it('lets go of those, and only those', async () => {
+      const own = String((await methods.createChatProject(member, { name: 'Own' }))._id);
+      const open = await shared('Open');
+      const lost = String((await methods.createChatProject(owner, { name: 'Lost' }))._id);
+      const gone = new mongoose.Types.ObjectId().toString();
+      for (const [id, projectId] of Object.entries({ own, open, lost, gone })) {
+        await file(member, id, projectId);
+      }
+      await file(owner, 'owners', lost);
+      const before = await Conversation.findOne({ conversationId: 'lost' }).lean<IConversation>();
+
+      expect(await methods.releaseLostChats(member)).toBe(2);
+
+      expect(await pointerOf('own')).toBe(own);
+      expect(await pointerOf('open')).toBe(open);
+      expect(await pointerOf('lost')).toBeUndefined();
+      expect(await pointerOf('gone')).toBeUndefined();
+      expect(await pointerOf('owners')).toBe(lost);
+      const after = await Conversation.findOne({ conversationId: 'lost' }).lean<IConversation>();
+      expect(after?.updatedAt).toEqual(before?.updatedAt);
+      expect(await methods.releaseLostChats(member)).toBe(0);
+    });
+
+    it('checks nothing when every project is known to be open', async () => {
+      const projectId = await shared('Open');
+      await file(member, 'theirs', projectId);
+      const find = jest.spyOn(ChatProject, 'find');
+      expect(await methods.releaseLostChats(member, { open: [projectId] })).toBe(0);
+      expect(find).not.toHaveBeenCalled();
+      find.mockRestore();
+    });
+
+    it('lets go of one project when it is named, and only once it is lost', async () => {
+      const [projectId, other] = [await shared('Team'), new mongoose.Types.ObjectId().toString()];
+      await file(member, 'theirs', projectId);
+      await file(member, 'other', other);
+      expect(await methods.releaseLostChats(member, { projectId })).toBe(0);
+
+      await mongoose.models.AclEntry.deleteMany({});
+      expect(await methods.releaseLostChats(member, { projectId })).toBe(1);
+      expect(await pointerOf('theirs')).toBeUndefined();
+      expect(await pointerOf('other')).toBe(other);
+    });
+
+    it('moves nothing when the check fails', async () => {
+      await file(member, 'lost', new mongoose.Types.ObjectId().toString());
+      const find = jest.spyOn(ChatProject, 'find').mockImplementationOnce(() => {
+        throw new Error('down');
+      });
+      await expect(methods.releaseLostChats(member)).rejects.toThrow('down');
+      find.mockRestore();
+      expect(await pointerOf('lost')).toBeDefined();
+    });
   });
 });
 
@@ -583,7 +766,7 @@ describe('persistent Project context', () => {
     });
     const id = project._id!.toString();
     await methods.updateChatProject(owner, id, { description: 'Renamed summary' });
-    const metadataOnly = await methods.getChatProject(owner, id);
+    const metadataOnly = await methods.getOwnedChatProject(owner, id);
     expect(metadataOnly?.instructions).toBe('Use concise technical English.');
     expect(metadataOnly?.contextRevision).toBe(project.contextRevision);
     const updated = await methods.updateChatProject(owner, id, {
@@ -591,7 +774,9 @@ describe('persistent Project context', () => {
     });
     expect(updated?.contextRevision).toBe((project.contextRevision ?? 0) + 1);
     expect(updated?.description).toBe('Renamed summary');
-    expect((await methods.getChatProject(owner, id))?.instructions).toBe(updated?.instructions);
+    expect((await methods.getOwnedChatProject(owner, id))?.instructions).toBe(
+      updated?.instructions,
+    );
     const unchanged = await methods.updateChatProject(owner, id, {
       name: 'Documentation workspace',
       instructions: updated?.instructions,
@@ -603,6 +788,19 @@ describe('persistent Project context', () => {
     expect(listed).not.toHaveProperty('file_ids');
     await methods.updateChatProject(owner, id, { instructions: '' });
     expect((await methods.listChatProjects(owner)).projects[0].hasInstructions).toBe(false);
+  });
+
+  it('remembers who last changed the instructions, and only them', async () => {
+    const project = await methods.createChatProject(owner, { name: 'Guide' });
+    const id = String(project._id);
+    const editor = new mongoose.Types.ObjectId().toString();
+    const edited = await methods.updateChatProject(owner, id, { instructions: 'New', editor });
+    expect(edited?.instructionsBy?.toString()).toBe(editor);
+    expect(edited?.instructionsAt).toBeInstanceOf(Date);
+
+    const renamed = await methods.updateChatProject(owner, id, { name: 'Renamed', editor: owner });
+    expect(renamed?.instructionsBy?.toString()).toBe(editor);
+    expect(renamed?.instructionsAt).toEqual(edited?.instructionsAt);
   });
 
   it('preserves newer instructions and revisions when a metadata fallback follows a lost conditional update', async () => {
@@ -673,7 +871,7 @@ describe('persistent Project context', () => {
       await staleUpdate?.catch(() => undefined);
     }
 
-    const persisted = await methods.getChatProject(owner, id);
+    const persisted = await methods.getOwnedChatProject(owner, id);
     expect(persisted).toMatchObject({
       name: 'Metadata winner',
       instructions: 'Guidance B',
@@ -689,7 +887,7 @@ describe('persistent Project context', () => {
         instructions: `${instructions}x`,
       }),
     ).rejects.toThrow('Invalid project instructions');
-    const saved = await methods.getChatProject(owner, project._id!.toString());
+    const saved = await methods.getOwnedChatProject(owner, project._id!.toString());
     expect(saved?.instructions).toBe(instructions);
     expect(saved?.contextRevision).toBe(project.contextRevision);
     await expect(
@@ -709,7 +907,7 @@ describe('persistent Project context', () => {
       fileCount: 0,
     });
     await methods.updateChatProject(owner, id, { instructions: '' });
-    expect((await methods.getChatProject(owner, id))?.contextRevision ?? 0).toBe(0);
+    expect((await methods.getOwnedChatProject(owner, id))?.contextRevision ?? 0).toBe(0);
     const updated = await methods.updateChatProject(owner, id, { instructions: 'New context' });
     expect(updated).toMatchObject({ instructions: 'New context', contextRevision: 1 });
     await createReference('legacy-ref');
@@ -779,7 +977,7 @@ describe('persistent Project context', () => {
     await expect(
       methods.updateChatProject(owner, id, { name: 'Renamed', contextRevision: revision }),
     ).rejects.toThrow('Project revision conflict');
-    expect((await methods.getChatProject(owner, id))?.instructions).toBe('v2');
+    expect((await methods.getOwnedChatProject(owner, id))?.instructions).toBe('v2');
 
     const withoutRevision = await methods.updateChatProject(owner, id, { instructions: 'v4' });
     expect(withoutRevision?.instructions).toBe('v4');
@@ -810,7 +1008,7 @@ describe('persistent Project context', () => {
       'release failed',
     );
     spy.mockRestore();
-    expect((await methods.getChatProject(owner, id))?.file_ids).toEqual(['held']);
+    expect((await methods.getOwnedChatProject(owner, id))?.file_ids).toEqual(['held']);
     expect((await File.findOne({ file_id: 'held-fail' }).lean())?.expiresAt).toEqual(expiresAt);
   });
 
@@ -845,7 +1043,7 @@ describe('persistent Project context', () => {
     );
     attachSpy.mockRestore();
 
-    expect((await methods.getChatProject(owner, id))?.file_ids).toEqual([]);
+    expect((await methods.getOwnedChatProject(owner, id))?.file_ids).toEqual([]);
   });
 
   it('accepts a retained search destination without claiming its vectors exist', async () => {
@@ -892,7 +1090,7 @@ describe('persistent Project context', () => {
       await methods.updateChatProject(otherOwner, id, { instructions: 'Injected' }),
     ).toBeNull();
     expect(await methods.removeChatProjectFile(otherOwner, id, 'private')).toBeNull();
-    expect((await methods.getChatProject(owner, id))?.file_ids).toEqual([]);
+    expect((await methods.getOwnedChatProject(owner, id))?.file_ids).toEqual([]);
   });
 
   it('enforces tenant isolation even for identical owner IDs', async () => {
@@ -907,7 +1105,7 @@ describe('persistent Project context', () => {
     });
     await tenantStorage.run({ tenantId: 'project-tenant-b' }, async () => {
       await createReference('tenant-b-ref');
-      expect(await methods.getChatProject(owner, id)).toBeNull();
+      expect(await methods.getOwnedChatProject(owner, id)).toBeNull();
       expect((await methods.listChatProjects(owner)).projects).toEqual([]);
       expect(await methods.updateChatProject(owner, id, { instructions: 'B' })).toBeNull();
       expect(await methods.addChatProjectFile(owner, id, 'tenant-b-ref')).toBeNull();
@@ -918,7 +1116,7 @@ describe('persistent Project context', () => {
       await expect(methods.addChatProjectFile(owner, id, 'tenant-b-ref')).rejects.toThrow(
         'Project file unavailable',
       );
-      expect(await methods.getChatProject(owner, id)).toMatchObject({
+      expect(await methods.getOwnedChatProject(owner, id)).toMatchObject({
         instructions: 'A',
         file_ids: ['tenant-a-ref'],
       });
@@ -994,7 +1192,7 @@ describe('persistent Project context', () => {
       admissionSpy.mockRestore();
     }
 
-    const savedProject = await methods.getChatProject(owner, project._id!.toString());
+    const savedProject = await methods.getOwnedChatProject(owner, project._id!.toString());
     expect(savedProject?.file_ids).toHaveLength(MAX_CHAT_PROJECT_FILES);
     const winner = savedProject?.file_ids?.includes('last-a') ? 'last-a' : 'last-b';
     const loser = winner === 'last-a' ? 'last-b' : 'last-a';
@@ -1144,7 +1342,7 @@ describe('projects.files', () => {
     await expect(methods.addChatProjectFile(owner, projectId, 'off-a', limits)).rejects.toThrow(
       'Project files are turned off',
     );
-    expect((await methods.getChatProject(owner, projectId))?.file_ids).toEqual([]);
+    expect((await methods.getOwnedChatProject(owner, projectId))?.file_ids).toEqual([]);
   });
 
   it('refuses a file over fileSizeLimit and attaches one under it', async () => {
@@ -1190,6 +1388,17 @@ describe('projects.files', () => {
     ]);
   });
 
+  it('refuses a first file that alone is past totalSizeLimit', async () => {
+    const projectId = await newProject();
+    await reference('huge', { bytes: 5 * MB });
+    const limits = { files: { totalSizeLimit: 3 } };
+
+    await expect(methods.addChatProjectFile(owner, projectId, 'huge', limits)).rejects.toThrow(
+      'Project storage limit reached',
+    );
+    expect((await methods.getOwnedChatProject(owner, projectId))?.file_ids).toEqual([]);
+  });
+
   it('keeps concurrent attaches within totalSizeLimit', async () => {
     const projectId = await newProject();
     const ids = Array.from({ length: 6 }, (_, index) => `race-${index}`);
@@ -1200,7 +1409,7 @@ describe('projects.files', () => {
       ids.map((id) => methods.addChatProjectFile(owner, projectId, id, limits)),
     );
 
-    const project = await methods.getChatProject(owner, projectId);
+    const project = await methods.getOwnedChatProject(owner, projectId);
     expect(project?.file_ids?.length).toBeLessThanOrEqual(3);
     expect(project?.file_ids?.length).toBeGreaterThan(0);
   });
@@ -1238,7 +1447,7 @@ describe('projects.files', () => {
       'Project storage limit reached',
     );
     spy.mockRestore();
-    expect((await methods.getChatProject(owner, projectId))?.file_ids).toEqual(['new']);
+    expect((await methods.getOwnedChatProject(owner, projectId))?.file_ids).toEqual(['new']);
   });
 
   it('leaves attaches unchanged when projects.files is unset', async () => {
@@ -1247,5 +1456,167 @@ describe('projects.files', () => {
     expect((await methods.addChatProjectFile(owner, projectId, 'plain'))?.file_ids).toEqual([
       'plain',
     ]);
+  });
+});
+
+describe('files an editor adds', () => {
+  const owner = new mongoose.Types.ObjectId().toString();
+  const editor = new mongoose.Types.ObjectId().toString();
+  const MB = 1024 * 1024;
+
+  async function upload(user: string, fileId: string, overrides: Partial<IMongoFile> = {}) {
+    return File.create({
+      user,
+      file_id: fileId,
+      filename: `${fileId}.txt`,
+      filepath: `/uploads/${fileId}.txt`,
+      type: 'text/plain',
+      bytes: MB,
+      embedded: true,
+      context: FileContext.message_attachment,
+      ...overrides,
+    });
+  }
+
+  async function newProject() {
+    const project = await methods.createChatProject(owner, { name: 'Shared' });
+    return project._id!.toString();
+  }
+
+  it('come from their own library and are recorded with their name', async () => {
+    const projectId = await newProject();
+    await upload(owner, 'of-owner');
+    await upload(editor, 'of-editor');
+
+    await methods.addChatProjectFile(owner, projectId, 'of-owner');
+    const project = await methods.addChatProjectFile(
+      owner,
+      projectId,
+      'of-editor',
+      undefined,
+      editor,
+    );
+
+    expect(project?.file_ids).toEqual(['of-owner', 'of-editor']);
+    expect(project?.contributed).toEqual([{ file_id: 'of-editor', user: editor }]);
+    expect(project?.contextRevision).toBe(2);
+    expect(projectFileRefs(project!)).toEqual([
+      { file_id: 'of-owner', user: owner },
+      { file_id: 'of-editor', user: editor },
+    ]);
+  });
+
+  it('cannot be a file of somebody else, the owner included', async () => {
+    const projectId = await newProject();
+    await upload(owner, 'of-owner');
+    await upload(editor, 'of-editor');
+
+    await expect(
+      methods.addChatProjectFile(owner, projectId, 'of-owner', undefined, editor),
+    ).rejects.toThrow('Project file unavailable');
+    await expect(methods.addChatProjectFile(owner, projectId, 'of-editor')).rejects.toThrow(
+      'Project file unavailable',
+    );
+    expect((await methods.getOwnedChatProject(owner, projectId))?.file_ids).toEqual([]);
+  });
+
+  it('never replace a file of the same id that somebody else added', async () => {
+    const projectId = await newProject();
+    await upload(owner, 'same-id');
+    await upload(editor, 'same-id');
+    await methods.addChatProjectFile(owner, projectId, 'same-id');
+
+    await expect(
+      methods.addChatProjectFile(owner, projectId, 'same-id', undefined, editor),
+    ).rejects.toThrow('Project file unavailable');
+    const project = await methods.getOwnedChatProject(owner, projectId);
+    expect(projectFileRefs(project!)).toEqual([{ file_id: 'same-id', user: owner }]);
+  });
+
+  it('are refused when the owner attaches the same id while the attach is in flight', async () => {
+    const projectId = await newProject();
+    await upload(owner, 'same-id');
+    await upload(editor, 'same-id');
+
+    const results = await Promise.allSettled([
+      methods.addChatProjectFile(owner, projectId, 'same-id'),
+      methods.addChatProjectFile(owner, projectId, 'same-id', undefined, editor),
+    ]);
+
+    expect(results.map((result) => result.status).sort()).toEqual(['fulfilled', 'rejected']);
+    const project = await methods.getOwnedChatProject(owner, projectId);
+    expect(projectFileRefs(project!)).toEqual([
+      { file_id: 'same-id', user: results[0].status === 'fulfilled' ? owner : editor },
+    ]);
+  });
+
+  it('count towards totalSizeLimit, and a file of the same id elsewhere does not', async () => {
+    const projectId = await newProject();
+    await upload(editor, 'first', { bytes: 2 * MB });
+    await upload(owner, 'first', { bytes: 50 * MB });
+    await upload(owner, 'second', { bytes: 2 * MB });
+    await upload(owner, 'third', { bytes: MB });
+    const limits = { files: { totalSizeLimit: 3 } };
+
+    await methods.addChatProjectFile(owner, projectId, 'first', limits, editor);
+    await expect(methods.addChatProjectFile(owner, projectId, 'second', limits)).rejects.toThrow(
+      'Project storage limit reached',
+    );
+    const project = await methods.addChatProjectFile(owner, projectId, 'third', limits);
+    expect(project?.file_ids).toEqual(['first', 'third']);
+  });
+
+  it('stay in their library when the project lets go of them', async () => {
+    const projectId = await newProject();
+    await upload(editor, 'of-editor');
+    await methods.addChatProjectFile(owner, projectId, 'of-editor', undefined, editor);
+
+    const project = await methods.removeChatProjectFile(owner, projectId, 'of-editor');
+
+    expect(project?.file_ids).toEqual([]);
+    expect(project?.contributed).toEqual([]);
+    expect(await File.countDocuments({ file_id: 'of-editor', user: editor })).toBe(1);
+  });
+
+  it('are kept past their deadline, and only theirs', async () => {
+    const projectId = await newProject();
+    const expiredAt = new Date(Date.now() + 60_000);
+    await upload(editor, 'same-id', { expiredAt });
+    await upload(owner, 'same-id', { expiredAt });
+
+    await methods.addChatProjectFile(owner, projectId, 'same-id', undefined, editor);
+
+    const kept = await File.findOne({ file_id: 'same-id', user: editor }).lean();
+    expect(kept?.expiredAt ?? null).toBeNull();
+    expect((await File.findOne({ file_id: 'same-id', user: owner }).lean())?.expiredAt).toEqual(
+      expiredAt,
+    );
+  });
+
+  it('are taken out again when deleted while the attach is in flight', async () => {
+    const projectId = await newProject();
+    await upload(editor, 'of-editor');
+    jest.spyOn(File, 'exists').mockImplementationOnce((() => Promise.resolve(null)) as never);
+
+    await expect(
+      methods.addChatProjectFile(owner, projectId, 'of-editor', undefined, editor),
+    ).rejects.toThrow('Project file unavailable');
+
+    const project = await methods.getOwnedChatProject(owner, projectId);
+    expect(project).toMatchObject({ file_ids: [], contributed: [] });
+  });
+
+  it('do not lend their name to a later file of the same id', async () => {
+    const projectId = await newProject();
+    await upload(owner, 'same-id');
+    /* A server without `contributed` took only the id out. */
+    await ChatProject.updateOne(
+      { _id: projectId },
+      { $set: { contributed: [{ file_id: 'same-id', user: editor }] } },
+    );
+
+    const project = await methods.addChatProjectFile(owner, projectId, 'same-id');
+
+    expect(projectFileRefs(project!)).toEqual([{ file_id: 'same-id', user: owner }]);
   });
 });

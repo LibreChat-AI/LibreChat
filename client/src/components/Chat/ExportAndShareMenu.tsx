@@ -2,15 +2,18 @@ import { useState, useId } from 'react';
 import { Ellipsis } from 'lucide-react';
 import * as Ariakit from '@ariakit/react';
 import { DropdownPopup, TooltipAnchor, useMediaQuery } from '@librechat/client';
+import type { MenuItemProps } from '~/common';
 import useChatOptions from '~/hooks/Sharing/useChatOptions';
 import { useLocalize } from '~/hooks';
 
 export default function ExportAndShareMenu({
   isSharedButtonEnabled,
   readOnly = false,
+  handoffItem,
 }: {
   isSharedButtonEnabled: boolean;
   readOnly?: boolean;
+  handoffItem?: MenuItemProps;
 }) {
   const localize = useLocalize();
   const menuId = useId();
@@ -23,7 +26,7 @@ export default function ExportAndShareMenu({
     closeMenu: () => setIsPopoverActive(false),
   });
 
-  if (!show) {
+  if (!show && !handoffItem) {
     return null;
   }
 
@@ -66,7 +69,7 @@ export default function ExportAndShareMenu({
             }
           />
         }
-        items={items}
+        items={handoffItem ? [...(show ? items : []), handoffItem] : items}
         className={isSmallScreen ? '' : 'absolute inset-e-0 top-0 mt-2'}
       />
       {dialogs}

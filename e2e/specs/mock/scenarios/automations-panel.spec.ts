@@ -97,6 +97,15 @@ test.describe('automations side panel and workspace list', () => {
     // No inline switch per row: turning on/off lives in the row menu and editor.
     await expect(panel.getByRole('switch')).toHaveCount(0);
 
+    // The panel slides in; measure the row once that enter has finished.
+    await expect
+      .poll(() =>
+        panel.evaluate(
+          (el) => (el.closest('[data-panel-transition]') ?? el).getAnimations().length,
+        ),
+      )
+      .toBe(0);
+
     // Hovering reveals More options without shifting the row title geometry.
     const titleText = scheduleRow.getByText(scheduleName);
     const beforeBox = await titleText.boundingBox();
@@ -113,7 +122,7 @@ test.describe('automations side panel and workspace list', () => {
       .analyze();
     expect(panelScan.violations).toEqual([]);
 
-    // Search filters both schedules and event triggers, and Clear search restores them.
+    // Search filters both schedules and event triggers, and clearing the query restores them.
     const filter = panel.getByRole('textbox', { name: 'Search automations' });
     await filter.fill(scheduleName);
     await expect(scheduleRow).toBeVisible();
@@ -121,7 +130,7 @@ test.describe('automations side panel and workspace list', () => {
 
     await filter.fill('no-such-automation-xyz');
     await expect(panel.getByText('No automation matches these filters.')).toBeVisible();
-    await panel.getByText('Clear search').click();
+    await filter.clear();
     await expect(scheduleRow).toBeVisible();
     await expect(subRow).toBeVisible();
 

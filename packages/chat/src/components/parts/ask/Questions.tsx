@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useMemo, useRef } from 'react';
-import { TriangleAlert } from 'lucide-react';
 import { cn, Input, Button, useLocalize } from '@librechat/client';
+import { TriangleAlert, MessageCircleQuestion } from 'lucide-react';
 import type { Agents } from 'librechat-data-provider';
 import type { KeyboardEvent, ReactNode } from 'react';
 import type { AskAnswerSubmit } from '../../../react/parts/ask';
@@ -8,6 +8,7 @@ import { isCancelKey, isReboundSubmitChord, splitOtherOption } from '../../../co
 import useArrivalFocus, { isFocusIdle } from '../../../react/parts/arrival';
 import { useOptionalChatSurface } from '../../../react/subagents/surface';
 import useAskQuestionsForm from '../../../react/parts/questionsForm';
+import { getSubmitFailure } from '../../../react/parts/ask';
 import { NAV_CLEARANCE } from '../rows';
 import AutoHeight from '../AutoHeight';
 import AskOptions from '../AskOptions';
@@ -48,6 +49,7 @@ export default function AskUserQuestions({
   const localize = useLocalize();
   const promptId = useId();
   const form = useAskQuestionsForm(actionId, questions, submitAskAnswer);
+  const failure = getSubmitFailure(form.status, 'com_ui_ask_answer_error');
   const composerBindings = useOptionalChatSurface()?.composerBindings;
   const { goToStep, selectOption } = form;
 
@@ -276,21 +278,26 @@ export default function AskUserQuestions({
             NAV_CLEARANCE.pad,
           )}
         >
-          {/* Bounded so a long prompt scrolls rather than pushing the composer
-              popover past the top of the viewport. */}
-          <div className="max-h-[25vh] min-w-0 flex-1 overflow-y-auto">
-            {question.header != null && question.header !== '' && (
-              <p className="mb-1 text-xs font-medium">{question.header}</p>
-            )}
-            <p
-              id={promptId}
-              className="text-text-primary text-sm font-medium [overflow-wrap:anywhere]"
+          <div className="flex min-w-0 flex-1 items-start gap-3">
+            <span
+              aria-hidden="true"
+              className="bg-surface-tertiary text-text-secondary flex size-8 shrink-0 items-center justify-center rounded-sm"
             >
-              {question.question}
-            </p>
-            {question.description != null && question.description.length > 0 && (
-              <p className="mt-0.5 text-sm [overflow-wrap:anywhere]">{question.description}</p>
-            )}
+              <MessageCircleQuestion className="size-4" />
+            </span>
+            {/* Bounded so a long prompt scrolls rather than pushing the composer
+                popover past the top of the viewport. */}
+            <div className="flex max-h-[25vh] min-h-8 min-w-0 flex-1 flex-col justify-center-safe overflow-y-auto">
+              {question.header != null && question.header !== '' && (
+                <p className="mb-1 text-xs font-medium">{question.header}</p>
+              )}
+              <p id={promptId} className="text-text-primary text-sm font-medium wrap-anywhere">
+                {question.question}
+              </p>
+              {question.description != null && question.description.length > 0 && (
+                <p className="mt-0.5 text-sm wrap-anywhere">{question.description}</p>
+              )}
+            </div>
           </div>
           {(stepped || headerAction != null) && (
             <div className="flex shrink-0 items-center gap-1">
@@ -304,9 +311,11 @@ export default function AskUserQuestions({
                     const isAnswered = Object.prototype.hasOwnProperty.call(form.answers, item.id);
                     const isActive = index === activeIndex;
                     return (
-                      <button
+                      <Button
                         key={item.id}
                         type="button"
+                        size="bare"
+                        variant="inline-link"
                         disabled={navLocked}
                         aria-current={isActive ? 'step' : undefined}
                         aria-label={localize(
@@ -315,17 +324,18 @@ export default function AskUserQuestions({
                             : 'com_ui_question_step_unanswered',
                           { 0: index + 1 },
                         )}
-                        className="flex h-7 items-center justify-center px-1"
                         onClick={() => goToStep(index)}
                       >
-                        <span
-                          className={cn(
-                            'duration-theme-normal transition-width h-2 rounded-full ease-out motion-reduce:transition-none',
-                            isActive ? 'w-4' : 'w-2',
-                            isAnswered ? 'bg-surface-submit' : 'bg-border-heavy',
-                          )}
-                        />
-                      </button>
+                        <span className="flex h-7 items-center px-1">
+                          <span
+                            className={cn(
+                              'duration-theme-normal transition-width h-2 rounded-full ease-out motion-reduce:transition-none',
+                              isActive ? 'w-4' : 'w-2',
+                              isAnswered ? 'bg-surface-submit' : 'bg-border-heavy',
+                            )}
+                          />
+                        </span>
+                      </Button>
                     );
                   })}
                 </div>
@@ -360,6 +370,7 @@ export default function AskUserQuestions({
             )}
             <Input
               ref={answerRef}
+              variant="tray"
               value={text}
               disabled={form.locked}
               onChange={(event) => form.setText(question, event.target.value)}
@@ -401,25 +412,27 @@ export default function AskUserQuestions({
           </fieldset>
         </div>
         <div className="shrink-0 px-3">
-          {(form.status === 'error' || form.status === 'expired') && (
+          {failure && (
             <div className="text-text-warning flex items-center gap-1.5 pt-2 text-xs">
               <TriangleAlert className="h-4 w-4 shrink-0" aria-hidden="true" />
-              {form.status === 'expired'
-                ? localize('com_ui_approval_expired')
-                : localize('com_ui_ask_answer_error')}
+              {localize(failure)}
             </div>
           )}
           {showRemaining && (
-            <button
-              type="button"
-              className="text-text-secondary hover:text-text-primary pt-2 text-start text-xs select-none hover:underline"
-              onClick={() => goToStep(firstUnanswered)}
-            >
-              {localize(
-                remaining === 1 ? 'com_ui_questions_remaining_one' : 'com_ui_questions_remaining',
-                { count: remaining, 0: remaining },
-              )}
-            </button>
+            <div className="pt-2">
+              <Button
+                type="button"
+                size="bare-xs"
+                variant="link"
+                className="text-start whitespace-normal select-none"
+                onClick={() => goToStep(firstUnanswered)}
+              >
+                {localize(
+                  remaining === 1 ? 'com_ui_questions_remaining_one' : 'com_ui_questions_remaining',
+                  { count: remaining, 0: remaining },
+                )}
+              </Button>
+            </div>
           )}
         </div>
       </AutoHeight>
@@ -433,8 +446,8 @@ export default function AskUserQuestions({
         <Button
           type="button"
           className="select-none"
-          size="sm"
-          variant="outline"
+          size="compact"
+          variant="outline-tray"
           disabled={form.locked}
           onClick={form.skip}
         >
@@ -445,8 +458,8 @@ export default function AskUserQuestions({
             <Button
               type="button"
               className="select-none"
-              size="sm"
-              variant="outline"
+              size="compact"
+              variant="outline-tray"
               disabled={navLocked || activeIndex === 0}
               onClick={() => goToStep(activeIndex - 1)}
             >
@@ -457,7 +470,7 @@ export default function AskUserQuestions({
             <Button
               type="button"
               className="select-none"
-              size="sm"
+              size="compact"
               variant="submit"
               disabled={!form.canSubmit}
               onClick={form.submit}
@@ -470,7 +483,7 @@ export default function AskUserQuestions({
             <Button
               type="button"
               className="select-none"
-              size="sm"
+              size="compact"
               variant="submit"
               disabled={navLocked}
               onClick={() => goToStep(activeIndex + 1)}

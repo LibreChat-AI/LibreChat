@@ -3,6 +3,7 @@ import type { Locator, Page, Route } from '@playwright/test';
 import { FileContext } from 'librechat-data-provider';
 import { escapeRegExp, getAccessToken, uniqueName, NEW_CHAT_PATH } from '../helpers';
 import { requestResult } from '../content-filters.helpers';
+import { openChatHistory } from './sidebar';
 import { expect, test } from '../fixtures';
 
 type Project = { id: string; name: string };
@@ -87,50 +88,49 @@ async function openPicker(page: Page): Promise<Locator> {
 }
 
 test.describe('project dialogs', () => {
-  test('sidebar Edit project returns to the open workspace draft @scenario:focus-draft', async ({
+  test('project settings opens from ?edit=1 and launches nested delete confirmation @scenario:focus-draft', async ({
     page,
   }) => {
-    const project = await createProject(page, 'E2E Workspace Draft');
+    const project = await createProject(page, 'E2E Workspace Settings');
     await page.goto(`/projects/${project.id}?edit=1`);
-    const name = page.getByRole('textbox', { name: 'Project name', exact: true });
-    const draft = `${project.name} draft`;
-    await name.fill(draft);
-    const openSidebar = page
-      .getByRole('main')
-      .getByRole('button', { name: 'Open sidebar', exact: true });
-    if (await openSidebar.isVisible()) {
-      await openSidebar.click();
-      await expect(page.getByTestId('close-sidebar-button')).toBeFocused();
-    }
-    const projects = page.getByRole('button', { name: 'Projects', exact: true });
+    const dialog = page.getByRole('dialog', { name: 'Project settings' });
+    await expect(dialog).toBeVisible();
+    const name = dialog.getByRole('textbox', { name: 'Name', exact: true });
+    await expect(name).toBeFocused();
+    await expect(name).toHaveValue(project.name);
+
+    await dialog.getByRole('button', { name: 'Delete project', exact: true }).click();
+    const confirm = page.getByRole('alertdialog');
+    await expect(confirm).toBeVisible();
+    await expect(confirm).toContainText(`Delete "${project.name}"?`);
+    await page.keyboard.press('Escape');
+    await expect(confirm).toBeHidden();
+    await expect(dialog).toBeVisible();
+  });
+
+  test('Project settings dialog saves and restores focus on Escape @scenario:project-edit-opens-dialog', async ({
+    page,
+  }) => {
+    const project = await createProject(page, 'E2E Edit Dialog');
+    await page.goto('/c/new', { timeout: 10000 });
+    await expect(page.getByRole('textbox', { name: 'Message input' })).toBeVisible();
+    await openChatHistory(page);
+    const projects = page
+      .getByRole('button', { name: 'Projects', exact: true })
+      .and(page.locator('[aria-expanded]'));
     if ((await projects.getAttribute('aria-expanded')) === 'false') {
       await projects.click();
     }
     const row = page.locator('li').filter({
       has: page.getByRole('button', { name: project.name, exact: true }),
     });
-    await row.getByRole('button', { name: 'More options', exact: true }).click();
-    await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
-    await expect(page.getByRole('dialog')).toHaveCount(0);
-    await expect(name).toBeFocused();
-    await expect(name).toHaveValue(draft);
-  });
-
-  test('Edit project opens a dialog, saves, and restores focus on Escape @scenario:project-edit-opens-dialog', async ({
-    page,
-  }) => {
-    const project = await createProject(page, 'E2E Edit Dialog');
-    await page.goto('/projects', { timeout: 10000 });
-    const card = page.locator('article').filter({ hasText: project.name });
-    await expect(card).toBeVisible();
-
-    const trigger = card.getByRole('button', { name: 'More options', exact: true });
+    const trigger = row.getByRole('button', { name: 'More options', exact: true });
     await trigger.click();
-    await page.getByRole('menuitem', { name: 'Edit project', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
 
-    const dialog = page.getByRole('dialog', { name: 'Edit project' });
+    const dialog = page.getByRole('dialog', { name: 'Project settings' });
     await expect(dialog).toBeVisible();
-    const nameInput = dialog.getByRole('textbox', { name: 'Project name', exact: true });
+    const nameInput = dialog.getByRole('textbox', { name: 'Name', exact: true });
     await expect(nameInput).toBeFocused();
     await expect(nameInput).toHaveValue(project.name);
 
@@ -138,16 +138,18 @@ test.describe('project dialogs', () => {
     await nameInput.fill(renamed);
     await dialog.getByRole('button', { name: 'Save', exact: true }).click();
     await expect(dialog).toBeHidden();
-    await expect(page.locator('article').filter({ hasText: renamed })).toBeVisible();
+    const renamedRow = page.locator('li').filter({
+      has: page.getByRole('button', { name: renamed, exact: true }),
+    });
+    await expect(renamedRow).toBeVisible();
 
     // Second open: Escape closes the dialog without saving and leaves nothing open.
-    const renamedCard = page.locator('article').filter({ hasText: renamed });
-    const renamedTrigger = renamedCard.getByRole('button', {
+    const renamedTrigger = renamedRow.getByRole('button', {
       name: 'More options',
       exact: true,
     });
     await renamedTrigger.click();
-    await page.getByRole('menuitem', { name: 'Edit project', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
     await expect(dialog).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(dialog).toBeHidden();
@@ -155,7 +157,7 @@ test.describe('project dialogs', () => {
     await expect(renamedTrigger).toBeFocused();
   });
 
-  test('a pending save keeps the Edit project dialog open and reports a failure @scenario:project-edit-dialog-holds-while-saving', async ({
+  test('a pending save keeps the Project settings dialog open and reports a failure @scenario:project-edit-dialog-holds-while-saving', async ({
     page,
   }) => {
     const project = await createProject(page, 'E2E Edit Saving');
@@ -174,13 +176,23 @@ test.describe('project dialogs', () => {
         await fulfillJson(route, 500, { error: 'save failed' });
       },
     );
-    await page.goto('/projects', { timeout: 10000 });
-    const card = page.locator('article').filter({ hasText: project.name });
-    await card.getByRole('button', { name: 'More options', exact: true }).click();
-    await page.getByRole('menuitem', { name: 'Edit project', exact: true }).click();
+    await page.goto('/c/new', { timeout: 10000 });
+    await expect(page.getByRole('textbox', { name: 'Message input' })).toBeVisible();
+    await openChatHistory(page);
+    const projects = page
+      .getByRole('button', { name: 'Projects', exact: true })
+      .and(page.locator('[aria-expanded]'));
+    if ((await projects.getAttribute('aria-expanded')) === 'false') {
+      await projects.click();
+    }
+    const row = page.locator('li').filter({
+      has: page.getByRole('button', { name: project.name, exact: true }),
+    });
+    await row.getByRole('button', { name: 'More options', exact: true }).click();
+    await page.getByRole('menuitem', { name: 'Edit', exact: true }).click();
 
-    const dialog = page.getByRole('dialog', { name: 'Edit project' });
-    const nameInput = dialog.getByRole('textbox', { name: 'Project name', exact: true });
+    const dialog = page.getByRole('dialog', { name: 'Project settings' });
+    const nameInput = dialog.getByRole('textbox', { name: 'Name', exact: true });
     const draft = `${project.name} draft`;
     await nameInput.fill(draft);
     await dialog.getByRole('button', { name: 'Save', exact: true }).click();
@@ -216,16 +228,65 @@ test.describe('project dialogs', () => {
 
     const picker = await openPicker(page);
     await expect(picker.getByText('only-document.txt')).toBeVisible();
+    await expect(picker.getByRole('radio', { name: 'Images', exact: true })).toHaveCount(0);
     /* The result count is announced politely while cards are listed. */
     await expect(picker.getByRole('status').filter({ hasText: 'results found' })).toHaveText(
       '1 results found',
     );
-    await picker.getByRole('radio', { name: 'Images', exact: true }).click();
+    await picker.getByRole('searchbox', { name: 'Search files' }).fill('no-such-file');
     await expect(picker.getByText('No results match your search')).toBeVisible();
     await expect(picker.getByText('only-document.txt')).toHaveCount(0);
     await expect(picker.getByText('No searchable files available', { exact: false })).toHaveCount(
       0,
     );
+  });
+
+  test('project file upload restricts accepted types and refuses images client-side @scenario:project-upload-refuses-unsupported-image', async ({
+    page,
+  }) => {
+    const project = await createProject(page, 'E2E Project Image Refusal');
+    await enableRag(page);
+    let uploadRequests = 0;
+    await page.route(
+      (url) => url.pathname === '/api/files',
+      async (route) => {
+        if (route.request().method() === 'POST') {
+          uploadRequests += 1;
+        }
+        await route.continue();
+      },
+    );
+
+    await page.goto(`/projects/${project.id}`, { timeout: 10000 });
+    await expect(
+      page.getByRole('heading', { name: new RegExp(escapeRegExp(project.name)) }),
+    ).toBeVisible();
+
+    const filesSection = page.locator('section[aria-labelledby="project-resources-heading"]');
+    const input = filesSection.locator('input[type="file"]');
+    const accept = (await input.getAttribute('accept')) ?? '';
+    const tokens = accept.split(',');
+    expect(tokens).toContain('.pdf');
+    expect(tokens).toContain('text/*');
+    expect(tokens).not.toContain('image/*');
+    expect(tokens).not.toContain('image/png');
+
+    await input.setInputFiles({
+      name: 'diagram.png',
+      mimeType: 'image/png',
+      buffer: Buffer.from([0x89, 0x50, 0x4e, 0x47]),
+    });
+
+    await expect(
+      filesSection.getByText(
+        'Project files use File Search, which only supports text and document files.',
+      ),
+    ).toBeVisible();
+    await expect(filesSection.getByRole('button', { name: 'Retry', exact: true })).toHaveCount(0);
+    expect(uploadRequests).toBe(0);
+
+    await filesSection.getByRole('button', { name: 'Dismiss diagram.png upload' }).click();
+    await expect(filesSection.getByText('diagram.png')).toHaveCount(0);
   });
 
   test('a failed later page keeps loaded files and retries @scenario:project-picker-page-failure-keeps-files', async ({
@@ -333,7 +394,9 @@ test.describe('project dialogs', () => {
     expect(await surfaceColor(page)).toBe(landing);
 
     await page.goto('/projects', { timeout: 10000 });
-    await expect(page.locator('article').filter({ hasText: project.name })).toBeVisible();
+    await expect(
+      page.locator('main [role="listitem"][aria-posinset]').filter({ hasText: project.name }),
+    ).toBeVisible();
     expect(await surfaceColor(page)).toBe(landing);
   });
 });

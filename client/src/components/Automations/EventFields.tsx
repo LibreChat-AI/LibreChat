@@ -1,6 +1,8 @@
 import { useMemo } from 'react';
+import { History } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import {
+  EmptyState,
   Button,
   Checkbox,
   ControlCombobox,
@@ -31,6 +33,7 @@ import { WorkspaceFields } from '~/components/SidePanel/Agents/Events/Workspaces
 import { ConnectionLabel, ProviderIcon } from '~/components/Events/Provider';
 import Conditions from '~/components/SidePanel/Agents/Events/Conditions';
 import GuardedLink from '~/components/Workspace/Page/GuardedLink';
+import { activityHref } from '~/components/Workspace/paths';
 import { useEventRuns } from '~/data-provider/Events';
 import { useClockFormat, useLocalize } from '~/hooks';
 import { eventLabelOf, replyNote } from './eventForm';
@@ -436,7 +439,7 @@ export function EventRecentRuns({
         </Label>
         <Button asChild variant="section-add" size="xs">
           <GuardedLink
-            to={`/automations?automation=${encodeURIComponent(`event:${subscription.id}`)}`}
+            to={activityHref(`automation=${encodeURIComponent(`event:${subscription.id}`)}`)}
           >
             {localize('com_ui_automations_view_all')}
           </GuardedLink>
@@ -462,7 +465,7 @@ export function EventRecentRuns({
         </p>
       )}
       {!runs.isLoading && !runs.isError && items.length === 0 && (
-        <p className="text-text-secondary text-xs">{localize('com_ui_events_run_none')}</p>
+        <EmptyState icon={History} title={localize('com_ui_events_run_none')} />
       )}
       {items.length > 0 && (
         <ul className="flex flex-col gap-1.5">

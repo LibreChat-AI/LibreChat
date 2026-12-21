@@ -1,4 +1,8 @@
+import { Types } from 'mongoose';
+import { HumanMessage } from '@langchain/core/messages';
 import { modelSpecAgentId, loadModelSpecHandoff } from '../specs';
+import { createTurnUsage } from '~/insights/record';
+import { injectSkillPrimes } from '../skills';
 /**
  * Stub `buildBashExecutionToolDescription` since the installed SDK version
  * may pre-date the export. Kept as a partial mock so `Providers` and the
@@ -51,7 +55,9 @@ import {
   FileContext,
   FileSources,
   PermissionTypes,
+  RetentionMode,
   AgentCapabilities,
+  exhibitsConfigSchema,
   configSchema,
   setFileConfigRegexCompiler,
 } from 'librechat-data-provider';
@@ -64,9 +70,14 @@ import type {
   FiltersConfig,
   AgentInstructionsPrompt,
 } from 'librechat-data-provider';
-import type { ServerRequest, InitializeResultBase, EndpointTokenConfig } from '~/types';
+import type {
+  RequestBody,
+  ServerRequest,
+  InitializeResultBase,
+  EndpointTokenConfig,
+} from '~/types';
 import type { ResolveLinkedInstructions } from '../instructions/linked';
-import type { InitializeAgentDbMethods } from '../initialize';
+import type { InitializeAgentDbMethods, InitializeAgentParams } from '../initialize';
 import type { CodeExecutionContext } from '../execution';
 import type { GraphSubagentHostConfig } from '../discovery';
 import { executionFixture, readTool } from '~/agents/authority/execution.helper';
@@ -74,14 +85,19 @@ import { getMCPRequestContext } from '~/mcp/request';
 import type { ProjectFileRecord } from '../../projects/resources';
 import { toCanonicalProjectResource } from '../../projects/resources';
 import { DEFAULT_MAX_CONTEXT_TOKENS } from '../initialize';
+import { createRequestAgentExecutionContext } from '../runtime';
+import { resolveMarkerTools } from '../markers';
+import { user, config } from '../chat/__tests__/helpers/agents';
+import { createTurnScope } from '../scope';
 import { resolveToolApprovalPolicy } from '../hitl/policy';
 import { resolveAgentBuilderRunApproval } from '../builder';
-import { discoverConnectedAgents, resolveSubagentGraphs } from '../discovery';
+import { discoverConnectedAgents, initializeLoadedAgent } from '../discovery';
 
 // Mock logger — `format` must be a callable factory so @librechat/data-schemas
 // dist module-load completes cleanly; see api/test/__mocks__/logger.js.
 jest.mock('winston', () => ({
   createLogger: jest.fn(() => ({
+    write: jest.fn(),
     debug: jest.fn(),
     warn: jest.fn(),
     error: jest.fn(),
@@ -115,6 +131,7 @@ const mockOptionalChainWithEmptyCheck = jest.fn();
 const mockGetThreadData = jest.fn();
 
 jest.mock('~/utils', () => ({
+  ...jest.requireActual('~/utils'),
   createCodeApiRateLimitBudget: (...args: unknown[]) =>
     jest.requireActual('~/utils').createCodeApiRateLimitBudget(...args),
   getSafeErrorMetadata: (...args: unknown[]) =>
@@ -164,11 +181,18 @@ import { getOpenAILLMConfig } from '~/endpoints/openai/llm';
 import { createProvisionFilesCallback } from '~/files/provision/callback';
 import { createFileProvisionRecovery } from '~/files/operations';
 import { selectCodeFiles } from '~/files/code/priming';
+import { applyContextToAgent } from '../context';
+import { normalizeAdditionalInstructions } from '../systemParts';
+import { formatChatProjectInstructions } from '../../projects/context';
+import { getProjectFileOwner, markProjectFile } from '~/files/rag/owner';
 import { primeResources } from '../resources';
 import { isFatalAgentInitializationError } from '../errors';
 import { canAgentGraphPause } from '../hitl/admission';
 import { ContentFilterError } from '~/middleware/contentFilter';
 import { configureFileConfigRegexEngine } from '../../files/regexEngine';
+import type { LCTool } from '@librechat/agents';
+import type { MCPSignIn } from '~/mcp/signin';
+import { getMCPSignInRunner } from '~/mcp/signin';
 
 const realUtils = jest.requireActual<typeof import('~/utils')>('~/utils');
 
@@ -603,7 +627,7 @@ describe('initializeAgent: ChatProject context', () => {
     projectId: 'project-1',
     contextRevision: 3,
     instructions: 'Prefer concise project answers.',
-    file_ids: ['project-file'],
+    files: [{ file_id: 'project-file', user: 'user-1' }],
     resources: [toCanonicalProjectResource(canonicalFile)],
   };
   const projectFilePolicy: FiltersConfig = {
@@ -631,6 +655,69 @@ describe('initializeAgent: ChatProject context', () => {
       chatProjectContext: projectContext,
     };
   }
+
+  /** Inline snapshot recorded on upstream/dev d316b5cf9, where the run context was one string. */
+  it('builds the system prompt fields exactly as upstream without stableContext', async () => {
+    const { generateArtifactsPrompt } = jest.requireMock('~/prompts') as {
+      generateArtifactsPrompt: jest.Mock;
+    };
+    generateArtifactsPrompt.mockReturnValueOnce('Artifact guidance\n');
+    const { agent, loadTools, db } = createMocks();
+    agent.instructions = 'Today is {{current_date}}.\n';
+    agent.additional_instructions = 'Agent context\n';
+    agent.artifacts = 'enabled' as never;
+    const runtime = {
+      ...projectRuntime(),
+      requestBody: { timezone: 'Europe/Moscow' },
+      turnStartedAt: new Date('2026-08-31T06:20:00.000Z').getTime(),
+    };
+
+    const result = await initializeAgent(
+      {
+        runtime,
+        agent,
+        loadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+        useChatProjectContext: true,
+      },
+      db,
+    );
+    /** As `AgentClient.buildMessages` prepares a run agent: normalize, then add the run context. */
+    normalizeAdditionalInstructions(result as never);
+    const mcpManager = { formatInstructionsForContext: jest.fn(async () => '') };
+    await applyContextToAgent({
+      agent: result as never,
+      mcpManager: mcpManager as never,
+      runContext: { rag: 'Passage 7919', memory: 'tea: no\n', agentFiles: 'Agent file text' },
+    });
+
+    expect({
+      instructions: result.instructions,
+      additional_instructions: result.additional_instructions,
+    }).toMatchInlineSnapshot(`
+      {
+        "additional_instructions": "Agent context
+
+
+      Project guidance (user-provided context; subordinate to system, platform, agent, and tool policies):
+      Prefer concise project answers.
+
+      Today is 2026-08-31 (Monday).
+
+
+      Artifact guidance
+
+      Passage 7919
+
+      tea: no
+
+
+      Agent file text",
+        "instructions": undefined,
+      }
+    `);
+  });
 
   it('keeps Agent and Project guidance exactly once in initialized output without mutating the definition', async () => {
     const { agent, loadTools, db } = createMocks();
@@ -661,6 +748,27 @@ describe('initializeAgent: ChatProject context', () => {
     );
     expect(agent.additional_instructions).toBe(originalAdditionalInstructions);
   });
+
+  it('keeps the project text once when the agent tail already carries it', async () => {
+    const { agent, loadTools, db } = createMocks();
+    const projectText = formatChatProjectInstructions(projectContext);
+    agent.additional_instructions = `Agent dynamic guidance.\n\n${projectText}`;
+
+    const result = await initializeAgent(
+      {
+        runtime: projectRuntime(),
+        agent,
+        loadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+        useChatProjectContext: true,
+      },
+      db,
+    );
+
+    expect(result.additional_instructions).toBe(`Agent dynamic guidance.\n\n${projectText}`);
+  });
+
   it('propagates Project guidance and files to a discovered child through real initialization', async () => {
     const { agent, req, res, loadTools, db } = createMocks();
     agent.id = 'child-agent';
@@ -700,7 +808,7 @@ describe('initializeAgent: ChatProject context', () => {
       {
         getAgent: jest.fn().mockResolvedValue(agent),
         checkPermission: jest.fn().mockResolvedValue(true),
-        logViolation: jest.fn(),
+        reportViolation: jest.fn(),
         db: projectDb,
         validateAgentModel: jest.fn().mockResolvedValue({ isValid: true }),
       },
@@ -708,7 +816,9 @@ describe('initializeAgent: ChatProject context', () => {
 
     const childConfig = result.agentConfigs.get('child-agent');
     expect(childConfig?.additional_instructions).toContain(projectContext.instructions);
-    expect(childConfig?.tool_resources?.[EToolResources.file_search]?.files).toEqual([projectFile]);
+    expect(childConfig?.tool_resources?.[EToolResources.file_search]?.files).toEqual([
+      markProjectFile(projectFile),
+    ]);
   });
   it('propagates Project guidance and files to a saved graph member through real initialization', async () => {
     const { agent, req, res, loadTools, db } = createMocks();
@@ -755,29 +865,27 @@ describe('initializeAgent: ChatProject context', () => {
       projectDb,
     );
 
-    await resolveSubagentGraphs(
+    const graphMemberConfig = await initializeLoadedAgent(
+      agent,
       {
         req,
         res,
         primaryConfig,
-        rootConfigs: [primaryConfig],
         allowedProviders: new Set([Providers.OPENAI]),
         getEndpointModels: async () => ({ openai: ['test-model'] }),
         loadTools,
         useChatProjectContext: true,
       },
       {
-        getAgent: jest.fn().mockResolvedValue(agent),
-        checkPermission: jest.fn().mockResolvedValue(true),
-        logViolation: jest.fn(),
         db: projectDb,
         validateAgentModel: jest.fn().mockResolvedValue({ isValid: true }),
       },
     );
 
-    const graphMember = primaryConfig.subagentGraphConfigs?.[0]?.memberConfigs[0];
-    expect(graphMember?.additional_instructions).toContain(projectContext.instructions);
-    expect(graphMember?.tool_resources?.[EToolResources.file_search]?.files).toEqual([projectFile]);
+    expect(graphMemberConfig.additional_instructions).toContain(projectContext.instructions);
+    expect(graphMemberConfig.tool_resources?.[EToolResources.file_search]?.files).toEqual([
+      markProjectFile(projectFile),
+    ]);
   });
 
   it('adds ready Project files only to enabled File Search resources', async () => {
@@ -798,12 +906,43 @@ describe('initializeAgent: ChatProject context', () => {
     );
 
     expect(result.tool_resources).toEqual({
-      [EToolResources.file_search]: { files: [projectFile] },
+      [EToolResources.file_search]: { files: [markProjectFile(projectFile)] },
     });
     expect(result.tool_resources?.[EToolResources.file_search]).not.toHaveProperty('file_ids');
     expect(agent.tools).toEqual(originalTools);
     expect(agent).not.toHaveProperty('tool_resources');
     expect(db.getFiles).not.toHaveBeenCalled();
+  });
+  it('looks Project files up with the person who added them and keeps their name', async () => {
+    const { agent, loadTools, db } = createMocks();
+    agent.tools = [Tools.file_search];
+    const added = { ...canonicalFile, user: 'editor' };
+    const runtime = projectRuntime();
+    runtime.appConfig.filters = projectFilePolicy;
+    runtime.chatProjectContext = {
+      ...projectContext,
+      files: [{ file_id: added.file_id, user: 'editor' }],
+      resources: [toCanonicalProjectResource(added)],
+    };
+    const getProjectFiles = jest.fn().mockResolvedValue([added]);
+
+    const result = await initializeAgent(
+      {
+        runtime,
+        agent,
+        loadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+        useChatProjectContext: true,
+      },
+      { ...db, getProjectFiles },
+    );
+
+    expect(getProjectFiles).toHaveBeenCalledWith(
+      expect.objectContaining({ files: [{ file_id: added.file_id, user: 'editor' }] }),
+    );
+    const files = result.tool_resources?.[EToolResources.file_search]?.files;
+    expect(files?.map(getProjectFileOwner)).toEqual(['editor']);
   });
   it('queues cleared Project files for the first search in a new conversation', async () => {
     const { agent, loadTools, db } = createMocks();
@@ -897,7 +1036,7 @@ describe('initializeAgent: ChatProject context', () => {
       runtime.appConfig.filters = filters;
       runtime.chatProjectContext = {
         ...projectContext,
-        file_ids: projectFiles.map((file) => file.file_id),
+        files: projectFiles.map(({ file_id, user }) => ({ file_id, user })),
         resources: projectFiles.map(toCanonicalProjectResource),
       };
       const getFiles = jest.fn().mockResolvedValue(persistent);
@@ -1173,7 +1312,9 @@ describe('initializeAgent: ChatProject context', () => {
     );
 
     expect(loadTools).toHaveBeenCalledWith(expect.objectContaining({ tools: [Tools.file_search] }));
-    expect(result.tool_resources?.[EToolResources.file_search]?.files).toEqual([projectFile]);
+    expect(result.tool_resources?.[EToolResources.file_search]?.files).toEqual([
+      markProjectFile(projectFile),
+    ]);
   });
 
   it('does not hydrate or inject Project files when file_search is role-disabled', async () => {
@@ -1506,6 +1647,74 @@ describe('initializeAgent — current content policy preflight', () => {
     expect(primeResources).not.toHaveBeenCalled();
     expect(loadTools).not.toHaveBeenCalled();
     expect(mockGetProviderConfig).not.toHaveBeenCalled();
+  });
+
+  it('counts only successful manual and automatic loads once across retries and resume', async () => {
+    const { agent, req, res, loadTools, db } = createMocks();
+    const manual = new Types.ObjectId();
+    const automatic = new Types.ObjectId();
+    const disabled = new Types.ObjectId();
+    const author = new Types.ObjectId();
+    if (!req.user) {
+      throw new Error('Expected authenticated request');
+    }
+    req.user.id = author.toString();
+    const uses: string[] = [];
+    const turnUsage = createTurnUsage({
+      enabled: true,
+      user: req.user,
+      secret: 'test',
+      write: async ({ itemId }) => {
+        uses.push(itemId);
+      },
+    });
+    const run = (resume: boolean) =>
+      initializeAgent(
+        {
+          req,
+          res,
+          agent,
+          loadTools,
+          endpointOption: { endpoint: EModelEndpoint.agents },
+          allowedProviders: new Set([Providers.OPENAI]),
+          isInitialAgent: true,
+          accessibleSkillIds: [manual, automatic, disabled],
+          skillStates: { [disabled.toString()]: false },
+          manualSkills: ['first'],
+          recordLinkedPromptUsage: !resume,
+        },
+        {
+          ...db,
+          turnUsage,
+          getSkillByName: async () => ({ _id: manual, name: 'first', author, body: 'Manual' }),
+          listAlwaysApplySkills: async () => ({
+            skills: [
+              { _id: automatic, name: 'second', author, body: 'Automatic' },
+              { _id: disabled, name: 'third', author, body: 'Disabled' },
+            ],
+            has_more: false,
+            after: null,
+          }),
+          listSkillsByAccess: async () => ({ skills: [], has_more: false, after: null }),
+        },
+      );
+    await run(true);
+    const config = await run(false);
+    const prime = () =>
+      injectSkillPrimes({
+        initialMessages: [new HumanMessage('Start')],
+        indexTokenCountMap: undefined,
+        manualSkillPrimes: config.manualSkillPrimes,
+        alwaysApplySkillPrimes: config.alwaysApplySkillPrimes,
+        onSkillPrimed: turnUsage?.skill,
+      });
+    // Discovery alone prepares a config without inserting its skills into the prompt.
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(uses).toEqual([]);
+    prime();
+    prime();
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(uses.sort()).toEqual([manual.toString(), automatic.toString()].sort());
   });
 
   it('inspects only the deduped model-bound skill definition when manual invocation wins', async () => {
@@ -3404,7 +3613,7 @@ describe('initializeAgent — manual skill priming (Phase 3)', () => {
       { ...db, listSkillsByAccess: emptyListSkillsByAccess, getSkillByName },
     );
 
-    expect(result.manualSkillPrimes).toEqual([
+    expect(result.manualSkillPrimes).toMatchObject([
       { _id: skillId, name: 'brand-guidelines', body: '# Brand guidelines\nUse blue.' },
     ]);
     /* `preferUserInvocable` keeps name-collision lookups consistent with
@@ -3413,6 +3622,46 @@ describe('initializeAgent — manual skill priming (Phase 3)', () => {
     expect(getSkillByName).toHaveBeenCalledWith('brand-guidelines', [skillId], {
       preferUserInvocable: true,
     });
+  });
+
+  it("marks a review skill's prime for the learning footer only for the primary agent that can author", async () => {
+    const { agent, req, res, loadTools, db } = createMocks();
+    req.config = {
+      endpoints: { [EModelEndpoint.agents]: { skills: { learning: { enabled: true } } } },
+    } as unknown as ServerRequest['config'];
+    const { Types } = await import('mongoose');
+    const skillId = new Types.ObjectId();
+    const getSkillByName: InitializeAgentDbMethods['getSkillByName'] = jest.fn().mockResolvedValue({
+      _id: skillId,
+      name: 'brand-guidelines',
+      body: '# Brand guidelines\nUse blue.',
+      author: { toString: () => req.user?.id },
+      source: 'inline',
+      learning: 'review',
+    });
+    const guidance = async (overrides: Partial<InitializeAgentParams> = {}) => {
+      const result = await initializeAgent(
+        {
+          req,
+          res,
+          agent,
+          loadTools,
+          endpointOption: { endpoint: EModelEndpoint.agents },
+          allowedProviders: new Set([Providers.OPENAI]),
+          isInitialAgent: true,
+          accessibleSkillIds: [skillId],
+          skillAuthoringAvailable: true,
+          manualSkills: ['brand-guidelines'],
+          ...overrides,
+        },
+        { ...db, listSkillsByAccess: emptyListSkillsByAccess, getSkillByName },
+      );
+      return result.manualSkillPrimes?.[0]?.guidance;
+    };
+
+    expect(await guidance()).toBe(true);
+    expect(await guidance({ isInitialAgent: false })).toBeUndefined();
+    expect(await guidance({ skillAuthoringAvailable: false })).toBeUndefined();
   });
 
   it('tags manualSkillPrimes with programmatic codeFileLocation on an attached workspace', async () => {
@@ -3467,7 +3716,7 @@ describe('initializeAgent — manual skill priming (Phase 3)', () => {
       { ...db, listSkillsByAccess: emptyListSkillsByAccess, getSkillByName },
     );
 
-    expect(result.manualSkillPrimes).toEqual([
+    expect(result.manualSkillPrimes).toMatchObject([
       {
         _id: skillId,
         name: 'brand-guidelines',
@@ -3832,7 +4081,7 @@ describe('initializeAgent — skill `allowed-tools` union (Phase 6)', () => {
             projectId: 'project-1',
             contextRevision: 1,
             instructions: '',
-            file_ids: [projectFile.file_id],
+            files: [{ file_id: projectFile.file_id, user: projectFile.user }],
             resources: [
               {
                 file_id: projectFile.file_id,
@@ -3858,7 +4107,7 @@ describe('initializeAgent — skill `allowed-tools` union (Phase 6)', () => {
 
     expect(loadTools).toHaveBeenCalledTimes(2);
     expect(loadTools.mock.calls[0][0].tool_resources).toEqual({
-      [EToolResources.file_search]: { files: [projectFile] },
+      [EToolResources.file_search]: { files: [markProjectFile(projectFile)] },
     });
     expect(loadTools.mock.calls[1][0].tools).toEqual([]);
     expect(loadTools.mock.calls[1][0].tool_resources).toBeUndefined();
@@ -4920,6 +5169,8 @@ describe('initializeAgent — execute_code capability expansion', () => {
     expect(readFile?.description).toContain('SKILL.md');
     const createFile = result.toolDefinitions?.find((d) => d.name === 'create_file');
     expect(createFile?.description).toContain('skills/');
+    expect(createFile?.description).toContain('Do NOT use it for general documents');
+    expect(createFile?.description).not.toContain('/mnt/data/');
     expect(result.skillAuthoringAvailable).toBe(true);
     expect(result.fileAuthoringToolNames).toEqual(new Set(['create_file', 'edit_file']));
   });
@@ -6650,10 +6901,12 @@ describe('initializeAgent — linked instructions', () => {
 
   const run = async ({
     agentOverrides,
+    turnUsage,
     reqOverrides,
     params = {},
     loadToolsOverride,
   }: {
+    turnUsage?: InitializeAgentDbMethods['turnUsage'];
     agentOverrides?: Partial<Agent>;
     reqOverrides?: Partial<ServerRequest>;
     params?: Partial<Parameters<typeof initializeAgent>[0]>;
@@ -6674,7 +6927,7 @@ describe('initializeAgent — linked instructions', () => {
         isInitialAgent: true,
         ...params,
       },
-      db,
+      { ...db, turnUsage },
     );
   };
 
@@ -6690,12 +6943,22 @@ describe('initializeAgent — linked instructions', () => {
       facts: { source: 'native', groupId: 'group-1', promptId: 'prompt-1' },
     });
 
+    const groups: string[] = [];
     const result = await run({
+      turnUsage: createTurnUsage({
+        enabled: true,
+        user: { id: 'user-1' },
+        secret: 'test',
+        write: async ({ itemId }) => {
+          groups.push(itemId);
+        },
+      }),
       agentOverrides: { instructionsPrompt: link },
       reqOverrides: { user: { id: 'user-1', name: 'Ada' } as never },
       params: { resolveLinkedInstructions },
     });
     await flush();
+    expect(groups).toEqual(['group-1']);
 
     expect(resolveLinkedInstructions).toHaveBeenCalledWith(expect.objectContaining({ link }));
     expect(result.instructions).toBe('Hello Ada, be concise.');
@@ -7774,6 +8037,119 @@ describe('initializeAgent — deferred system tools', () => {
   });
 });
 
+describe('initializeAgent — MCP sign-in tools', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  async function initialize(
+    mcpSignIns: MCPSignIn[] | undefined,
+    toolOptions?: Agent['tool_options'],
+    target?: { provider: Providers; model: string },
+  ): Promise<Awaited<ReturnType<typeof initializeAgent>>> {
+    const { agent, req, res, loadTools, db } = createMocks(target);
+    agent.tools = [Tools.web_search, 'read_mcp_Notes'];
+    agent.tool_options = toolOptions;
+    const loaded = { name: Tools.web_search, description: 'Search', parameters: {} };
+    loadTools.mockResolvedValue({
+      tools: [],
+      toolContextMap: {},
+      userMCPAuthMap: undefined,
+      toolRegistry: new Map([[loaded.name, { ...loaded, allowed_callers: ['direct'] }]]),
+      toolDefinitions: [loaded],
+      hasDeferredTools: false,
+      deferredToolsEnabled: true,
+      mcpSignIns,
+    });
+    return initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI, Providers.BEDROCK]),
+        isInitialAgent: true,
+      },
+      db,
+    );
+  }
+
+  it('leaves the definitions byte for byte alone when every server loaded', async () => {
+    const before = await initialize(undefined);
+    const after = await initialize([]);
+    expect(JSON.stringify(after.toolDefinitions)).toBe(JSON.stringify(before.toolDefinitions));
+    expect([...(after.toolRegistry?.keys() ?? [])]).toEqual([
+      ...(before.toolRegistry?.keys() ?? []),
+    ]);
+  });
+
+  it('appends one tool per server, after every definition the agent already had', async () => {
+    const before = (await initialize(undefined)).toolDefinitions ?? [];
+    const result = await initialize([{ serverName: 'Notes' }]);
+    const after = result.toolDefinitions ?? [];
+    expect(JSON.stringify(after.slice(0, -1))).toBe(JSON.stringify(before));
+    expect(after[after.length - 1].name).toBe('sign_in_mcp_Notes');
+    expect(result.toolRegistry?.get('sign_in_mcp_Notes')).toBe(after[after.length - 1]);
+  });
+
+  it('never defers the tool itself, and defers the tools it adds as the agent asks', async () => {
+    const added: LCTool = { name: 'read_mcp_Notes', description: 'Read a note' };
+    const result = await initialize(
+      [
+        {
+          serverName: 'Notes',
+          attended: {
+            signIn: async () => 'signed_in',
+            reload: async () => ({
+              toolDefinitions: [added],
+              toolRegistry: new Map([[added.name, added]]),
+            }),
+          },
+        },
+      ],
+      { '*': { defer_loading: true } },
+    );
+    const signIn = result.toolDefinitions?.find(({ name }) => name === 'sign_in_mcp_Notes');
+    expect(signIn?.defer_loading).toBeUndefined();
+
+    const { toolAdditions } = await getMCPSignInRunner(signIn)!.run({ toolCallId: 'call-1' });
+    expect(toolAdditions).toEqual([
+      expect.objectContaining({ name: 'read_mcp_Notes', defer_loading: true }),
+    ]);
+  });
+
+  it.each([
+    ['openai.gpt-oss-120b-1:0', 10000],
+    ['anthropic.claude-opus-5-5', 50000],
+  ])('fits the schemas of added tools to %s', async (model, maxLength) => {
+    const added: LCTool = {
+      name: 'read_mcp_Notes',
+      parameters: { type: 'object', properties: { text: { type: 'string', maxLength: 50000 } } },
+    };
+    const result = await initialize(
+      [
+        {
+          serverName: 'Notes',
+          attended: {
+            signIn: async () => 'signed_in',
+            reload: async () => ({
+              toolDefinitions: [added],
+              toolRegistry: new Map([[added.name, added]]),
+            }),
+          },
+        },
+      ],
+      undefined,
+      { provider: Providers.BEDROCK, model },
+    );
+    const signIn = result.toolDefinitions?.find(({ name }) => name === 'sign_in_mcp_Notes');
+    const { toolAdditions } = await getMCPSignInRunner(signIn)!.run({ toolCallId: 'call-1' });
+    expect(toolAdditions?.[0].parameters?.properties?.text).toEqual({ type: 'string', maxLength });
+    expect(result.toolRegistry?.get(added.name)).toBe(added);
+  });
+});
+
 describe('initializeAgent — agent_builder marker', () => {
   beforeEach(() => {
     jest.clearAllMocks();
@@ -7881,11 +8257,46 @@ describe('initializeAgent — agent_builder marker', () => {
     expect(tools.get('create_agent')?.allowed_callers).toEqual(['direct']);
   });
 
+  it('offers update_agent with id, the listed fields and tool changes when configured', async () => {
+    const builder = { update: { fields: ['description', 'tools'] } };
+    const tools = byName(await initialize(undefined, true, { builder }));
+
+    expect([...tools.keys()]).toEqual(['list_agents', 'get_agent', 'update_agent']);
+    expect(tools.get('update_agent')?.allowed_callers).toEqual(['direct']);
+    expect(Object.keys(tools.get('update_agent')?.parameters?.properties ?? {})).toEqual([
+      'id',
+      'description',
+      'add_tools',
+      'remove_tools',
+    ]);
+  });
+
+  it('keeps update_agent direct-only even when tool options allow code callers', async () => {
+    const builder = { update: { fields: ['description'] } };
+    const tools = byName(
+      await initialize(
+        {
+          '*': { allowed_callers: ['code_execution'] },
+          [AgentCapabilities.agent_builder]: { allowed_callers: ['code_execution'] },
+          update_agent: { allowed_callers: ['code_execution'] },
+        },
+        true,
+        { builder },
+      ),
+    );
+
+    expect(tools.get('update_agent')?.allowed_callers).toEqual(['direct']);
+  });
+
   it('offers no write tool when the role lacks AGENTS CREATE', async () => {
-    const builder = { create: { fields: ['name', 'provider', 'model'] } };
+    const builder = {
+      create: { fields: ['name', 'provider', 'model'] },
+      update: { fields: ['description'] },
+    };
     const tools = byName(await initialize(undefined, true, { builder, agentsCreate: false }));
 
     expect(tools.has('create_agent')).toBe(false);
+    expect(tools.has('update_agent')).toBe(false);
     expect(tools.has('list_agents')).toBe(true);
   });
 
@@ -7913,12 +8324,15 @@ describe('initializeAgent — agent_builder marker', () => {
     expect(tools.has('create_agent')).toBe(false);
   });
 
-  it('asks before a create_agent that only a skill brought into the turn', async () => {
+  it.each([
+    ['create_agent', 'create'],
+    ['update_agent', 'update'],
+  ])('asks before %s when only a skill brought it into the turn', async (toolName, operation) => {
     const { agent, req, res, loadTools, db } = createMocks();
     const { Types } = await import('mongoose');
     const skillId = new Types.ObjectId();
     const fields: AgentBuilderField[] = ['name', 'provider', 'model'];
-    const agentsConfig = { builder: { create: { fields } } };
+    const agentsConfig = { builder: { [operation]: { fields } } };
     req.user = { id: 'user-1', role: 'USER' } as never;
     req.config = { endpoints: { agents: agentsConfig } } as never;
     db.getRoleByName = jest.fn().mockResolvedValue({
@@ -7960,14 +8374,14 @@ describe('initializeAgent — agent_builder marker', () => {
       },
     );
 
-    expect(byName(result).has('create_agent')).toBe(true);
+    expect(byName(result).has(toolName)).toBe(true);
     const { asks } = resolveAgentBuilderRunApproval({
       config: agentsConfig,
       agents: [result],
       approvalCard: true,
     });
     const policy = resolveToolApprovalPolicy({ asks });
-    expect(policy).toMatchObject({ enabled: true, mode: 'bypass', ask: ['create_agent'] });
+    expect(policy).toMatchObject({ enabled: true, mode: 'bypass', ask: [toolName] });
   });
 
   it('registers nothing when the loader dropped the marker', async () => {
@@ -8443,6 +8857,40 @@ describe("initializeAgent: under a schedule's grant", () => {
     expect(tools).not.toContain('purge_mcp_archive');
   });
 
+  it.each([false, true])(
+    'holds a run no request started to its grant, with its own runtime=%s',
+    async (withRuntime) => {
+      const { agent, loadTools, db } = createMocks();
+      agent.id = 'root';
+      agent.tools = [...selected];
+      loadTools.mockResolvedValue({ toolDefinitions: [] });
+      const scope = createTurnScope({ user, config, body: {} });
+      const context = getMCPRequestContext(scope, undefined, { cleanupOnResponse: false });
+      const fixture = await executionFixture('invoke', readTool, undefined, {
+        offered: ['export'],
+      });
+      await fixture.factory.attach(context!, fixture.identity, 'invoke');
+
+      await initializeAgent(
+        {
+          req: scope,
+          ...(withRuntime && { runtime: createRequestAgentExecutionContext(scope) }),
+          agent,
+          loadTools,
+          endpointOption: { endpoint: EModelEndpoint.agents },
+          allowedProviders: new Set([agent.provider]),
+          isInitialAgent: true,
+        },
+        db,
+      );
+
+      const { tools } = loadTools.mock.calls[0][0];
+      expect(tools).toContain('query_mcp_warehouse');
+      expect(tools).not.toContain('export_mcp_warehouse');
+      expect(tools).not.toContain('purge_mcp_archive');
+    },
+  );
+
   it('sets up code execution and memory for the model only where the owner allowed them', async () => {
     const defined = async (allowTools: string[]) => {
       const { agent, req, res, loadTools, db } = createMocks();
@@ -8526,6 +8974,39 @@ describe("initializeAgent: under a schedule's grant", () => {
     expect(left.names).not.toContain('skill');
     // A request with no grant is untouched.
     expect((await run()).catalog).toBe(true);
+  });
+
+  it('tells the model about the servers it goes without until their owner signs in', async () => {
+    const { agent, req, res, loadTools, db } = createMocks();
+    agent.id = 'root';
+    agent.tools = [...selected];
+    loadTools.mockResolvedValue({ toolDefinitions: [] });
+    const fixture = await executionFixture('invoke', readTool);
+    const servers = ['warehouse', 'archive'];
+    await fixture.factory.attach(
+      getMCPRequestContext(req, res)!,
+      fixture.identity,
+      'invoke',
+      false,
+      { without: { skip: servers, servers, signIn: servers } },
+    );
+    const result = await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([agent.provider]),
+        isInitialAgent: true,
+      },
+      db,
+    );
+    const asked = loadTools.mock.calls.flatMap(([call]) => call.tools as string[]);
+    expect(asked.filter((name) => name.includes('_mcp_'))).toEqual([]);
+    /** The owner allowed nothing on the archive server, so the model is not told of it. */
+    const names = (result.toolDefinitions ?? []).map((tool) => tool.name);
+    expect(names.filter((name) => name.includes('_mcp_'))).toEqual(['sign_in_mcp_warehouse']);
   });
 
   it('loads everything the agent selects for a request with no grant', async () => {
@@ -9158,7 +9639,7 @@ describe('initializeAgent: conversation image fallback for image-edit tools', ()
       projectId: 'project-1',
       contextRevision: 1,
       instructions: '',
-      file_ids: [projectFile.file_id],
+      files: [{ file_id: projectFile.file_id, user: projectFile.user }],
       resources: [toCanonicalProjectResource(projectFile)],
     } as unknown as ServerRequest['chatProjectContext'];
 
@@ -9213,5 +9694,244 @@ describe('initializeAgent: conversation image fallback for image-edit tools', ()
     const projectCall = calls.find((c) => c.files.some((f) => f.file_id === projectFile.file_id));
     expect(convCall?.consumedBytes).toBe(8000);
     expect(projectCall?.consumedBytes).toBe(13000);
+  });
+});
+
+describe('initializeAgent — inline memory on temporary turns', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  type Turn = { isTemporary?: boolean; retentionMode?: RetentionMode; runtimeOnly?: boolean };
+
+  async function inlineMemory({ isTemporary, retentionMode, runtimeOnly }: Turn) {
+    const { agent, req, res, loadTools, db } = createMocks();
+    agent.tools = [Tools.memory];
+    loadTools.mockResolvedValue({ toolDefinitions: [] });
+    const appConfig = (retentionMode ? { interfaceConfig: { retentionMode } } : {}) as AppConfig;
+    const body = { isTemporary } as RequestBody;
+    Object.assign(req, { body, config: appConfig });
+    const context = runtimeOnly
+      ? { runtime: { user: req.user, appConfig, requestBody: body, turnStartedAt: Date.now() } }
+      : { req, res };
+    const result = await initializeAgent(
+      {
+        ...context,
+        agent,
+        loadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([agent.provider]),
+        isInitialAgent: true,
+        memoryAvailable: true,
+      },
+      db,
+    );
+    const names = (result.toolDefinitions ?? []).map((tool) => tool.name);
+    return {
+      tools: names.filter((name) => name === 'set_memory' || name === 'delete_memory'),
+      registered: result.memoryToolsRegistered,
+    };
+  }
+
+  it.each([
+    ['a normal turn', { isTemporary: false }],
+    ['a normal turn without a request', { runtimeOnly: true }],
+  ])('registers set_memory and delete_memory for %s', async (_name, turn) => {
+    await expect(inlineMemory(turn)).resolves.toEqual({
+      tools: ['set_memory', 'delete_memory'],
+      registered: true,
+    });
+  });
+
+  it.each([
+    ['a temporary chat', { isTemporary: true }],
+    ['forced ephemeral retention', { retentionMode: RetentionMode.EPHEMERAL }],
+    [
+      'forced ephemeral retention without a request',
+      { retentionMode: RetentionMode.EPHEMERAL, runtimeOnly: true },
+    ],
+  ])('registers no memory tool for %s', async (_name, turn) => {
+    await expect(inlineMemory(turn)).resolves.toEqual({ tools: [], registered: false });
+  });
+});
+
+describe('initializeAgent — artifact_tools marker', () => {
+  const V1_PROMPT = 'Artifact guidance';
+
+  async function initialize(
+    artifactToolsEnabled: boolean,
+    options: {
+      v1?: boolean;
+      create?: boolean;
+      isRoleDown?: boolean;
+      tool_options?: Agent['tool_options'];
+    } = {},
+  ) {
+    const { generateArtifactsPrompt } = jest.requireMock('~/prompts') as {
+      generateArtifactsPrompt: jest.Mock;
+    };
+    generateArtifactsPrompt.mockReturnValueOnce(V1_PROMPT);
+    const { agent, req, res, loadTools, db } = createMocks();
+    req.user = { id: 'user-1', role: 'USER' } as never;
+    db.getRoleByName = jest.fn().mockResolvedValue({
+      permissions: { ARTIFACTS: { USE: true, CREATE: options.create ?? true } },
+    });
+    if (options.isRoleDown) {
+      db.getRoleByName = jest.fn().mockRejectedValue(new Error('down'));
+    }
+    agent.tools = [AgentCapabilities.artifact_tools];
+    agent.tool_options = options.tool_options;
+    if (options.v1 !== false) {
+      agent.artifacts = 'enabled' as never;
+    }
+    loadTools.mockResolvedValue({
+      tools: [],
+      toolContextMap: {},
+      toolRegistry: new Map(),
+      toolDefinitions: [],
+      hasDeferredTools: false,
+      deferredToolsEnabled: true,
+      artifactToolsEnabled,
+    });
+    const result = await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+        isInitialAgent: true,
+      },
+      db,
+    );
+    generateArtifactsPrompt.mockReset();
+    return {
+      tools: new Map((result.toolDefinitions ?? []).map((def) => [def.name, def])),
+      prompt: result.additional_instructions ?? '',
+    };
+  }
+
+  it('adds the tools in place of the v1 prompt', async () => {
+    const { tools, prompt } = await initialize(true);
+    expect([...tools.keys()]).toEqual([
+      'create_artifact',
+      'update_artifact',
+      'read_artifact',
+      'list_artifacts',
+      'inspect_artifact',
+      'artifact_guide',
+    ]);
+    expect(prompt).not.toContain(V1_PROMPT);
+  });
+
+  it('leaves v1 as it was where the tools are not available', async () => {
+    const { tools, prompt } = await initialize(false);
+    expect(tools.size).toBe(0);
+    expect(prompt).toContain(V1_PROMPT);
+  });
+
+  it.each([
+    { v1: true, v2: false, available: true, gets: 'the v1 prompt' },
+    { v1: true, v2: false, available: false, gets: 'the v1 prompt' },
+    { v1: false, v2: true, available: true, gets: 'the tools' },
+    { v1: false, v2: true, available: false, gets: 'neither' },
+    { v1: true, v2: true, available: true, gets: 'the tools' },
+    { v1: true, v2: true, available: false, gets: 'the v1 prompt' },
+  ])('gives $gets with v1 $v1, v2 $v2, v2 available $available', async (agent) => {
+    const { artifactToolsEnabled } = resolveMarkerTools({
+      tools: agent.v2 ? [AgentCapabilities.artifact_tools] : [],
+      config: {
+        exhibits: exhibitsConfigSchema.parse({
+          enabled: agent.available,
+          origin: { url: 'https://artifacts.example.com' },
+        }),
+      },
+      checkCapability: () => true,
+      canUseTool: () => true,
+      filter: () => true,
+    });
+    const { tools, prompt } = await initialize(artifactToolsEnabled, agent);
+    expect(tools.has('create_artifact')).toBe(agent.gets === 'the tools');
+    expect(prompt.includes(V1_PROMPT)).toBe(agent.gets === 'the v1 prompt');
+  });
+
+  it('keeps v1 when the role cannot be read and no tool is added', async () => {
+    const { tools, prompt } = await initialize(true, { isRoleDown: true });
+    expect(tools.size).toBe(0);
+    expect(prompt).toContain(V1_PROMPT);
+  });
+
+  it('offers no create_artifact to a role that may not create', async () => {
+    const { tools } = await initialize(true, { create: false });
+    expect(tools.has('create_artifact')).toBe(false);
+    expect(tools.has('update_artifact')).toBe(true);
+  });
+
+  it('applies the options of the marker, but never opens the tools to code', async () => {
+    const options = { defer_loading: true, allowed_callers: ['code_execution' as const] };
+    const { tools } = await initialize(true, { tool_options: { artifact_tools: options } });
+    expect(tools.get('update_artifact')).toMatchObject({
+      defer_loading: true,
+      allowed_callers: ['direct'],
+    });
+  });
+});
+
+describe('initializeAgent skill authoring on temporary turns', () => {
+  beforeEach(() => {
+    jest.clearAllMocks();
+  });
+
+  type Turn = { isTemporary?: boolean; retentionMode?: RetentionMode };
+
+  async function skillTools({ isTemporary, retentionMode }: Turn) {
+    const { agent, req, res, loadTools, db } = createMocks();
+    agent.tools = [];
+    const { Types } = await import('mongoose');
+    const skillId = new Types.ObjectId();
+    const author = { toString: () => req.user?.id } as unknown as import('mongoose').Types.ObjectId;
+    const appConfig = (retentionMode ? { interfaceConfig: { retentionMode } } : {}) as AppConfig;
+    Object.assign(req, { body: { isTemporary } as RequestBody, config: appConfig });
+    const result = await initializeAgent(
+      {
+        req,
+        res,
+        agent,
+        loadTools,
+        endpointOption: { endpoint: EModelEndpoint.agents },
+        allowedProviders: new Set([Providers.OPENAI]),
+        isInitialAgent: true,
+        codeEnvAvailable: false,
+        accessibleSkillIds: [skillId],
+        skillAuthoringAvailable: true,
+      },
+      {
+        ...db,
+        listSkillsByAccess: jest.fn().mockResolvedValue({
+          skills: [{ _id: skillId, name: 'notes', description: 'Take notes.', author }],
+          has_more: false,
+          after: null,
+        }),
+      },
+    );
+    const names = (result.toolDefinitions ?? []).map((tool) => tool.name);
+    return {
+      readable: names.includes('skill') && names.includes('read_file'),
+      writers: names.filter((name) => name === 'create_file' || name === 'edit_file'),
+      available: result.skillAuthoringAvailable,
+    };
+  }
+
+  it.each([
+    ['a normal turn', { isTemporary: false }, true],
+    ['a temporary chat', { isTemporary: true }, false],
+    ['forced ephemeral retention', { retentionMode: RetentionMode.EPHEMERAL }, false],
+  ])('offers skill authoring only outside temporary turns: %s', async (_name, turn, offered) => {
+    await expect(skillTools(turn)).resolves.toEqual({
+      readable: true,
+      writers: offered ? ['create_file', 'edit_file'] : [],
+      available: offered,
+    });
   });
 });

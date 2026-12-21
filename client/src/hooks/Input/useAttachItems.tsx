@@ -17,7 +17,6 @@ import {
   getConfiguredMimeAccept,
   isExplicitMimeConfig,
   bedrockDocumentMimeTypes,
-  isAssistantsEndpoint,
   defaultAgentCapabilities,
   bedrockDocumentExtensions,
   isDocumentSupportedProvider,
@@ -36,8 +35,8 @@ import {
   useGetAgentsConfig,
 } from '~/hooks';
 import { useSharePointFileHandlingNoChatContext } from '~/hooks/Files/useSharePointFileHandling';
+import useSharePointEnabled from '~/hooks/Files/useSharePointEnabled';
 import { useFileHandlingNoChatContext } from '~/hooks/Files';
-import { useGetStartupConfig } from '~/data-provider';
 import { getUploadToolAllowances } from '~/utils';
 import { ephemeralAgentByConvoId } from '~/store';
 import useLocalize from '~/hooks/useLocalize';
@@ -88,9 +87,7 @@ export interface UseAttachItems {
   onFileChange: (event: React.ChangeEvent<HTMLInputElement>) => void;
   isSharePointDialogOpen: boolean;
   setIsSharePointDialogOpen: React.Dispatch<React.SetStateAction<boolean>>;
-  onSharePointFilesSelected: (files: SharePointFile[]) => Promise<void>;
-  isProcessing: boolean;
-  downloadProgress: ReturnType<typeof useSharePointFileHandlingNoChatContext>['downloadProgress'];
+  onSharePointFilesSelected: (files: SharePointFile[]) => void;
   maxSelectionCount: number | undefined;
 }
 
@@ -151,16 +148,14 @@ export default function useAttachItems({
     setFilesLoading,
     conversation,
   });
-  const { handleSharePointFiles, isProcessing, downloadProgress } =
-    useSharePointFileHandlingNoChatContext(
-      { toolResource: sharePointResource },
-      { index, files, setFiles, setFilesLoading, conversation },
-    );
+  const { handleSharePointFiles } = useSharePointFileHandlingNoChatContext(
+    { toolResource: sharePointResource },
+    { index, files, setFiles, setFilesLoading, conversation },
+  );
 
   const ephemeralAgent = useRecoilValue(ephemeralAgentByConvoId(conversationId));
   const { agentsConfig } = useGetAgentsConfig();
-  const { data: startupConfig } = useGetStartupConfig();
-  const sharePointEnabled = startupConfig?.sharePointFilePickerEnabled;
+  const sharePointEnabled = useSharePointEnabled();
 
   /** TODO: Ephemeral Agent Capabilities
    * Allow defining agent capabilities on a per-endpoint basis
@@ -250,28 +245,7 @@ export default function useAttachItems({
             }
           },
         });
-        if (isAssistantsEndpoint(endpoint)) {
-          return items;
-        }
       } else {
-        /* Assistants own their own file handling: whatever the assistant is
-           configured to accept goes up unfiltered, and none of the tool
-           destinations below apply. Scoping this to the image capability, as the
-           provider check would, silently dropped PDF support. */
-        if (isAssistantsEndpoint(endpoint)) {
-          items.push({
-            id: `${prefix}:assistants`,
-            label: localize('com_sidepanel_attach_files'),
-            primary: true,
-            icon: <FileImageIcon className="icon-md" aria-hidden="true" />,
-            onSelect: () => {
-              setToolResource(undefined);
-              onAction();
-            },
-          });
-          return items;
-        }
-
         let currentProvider = provider || endpoint;
 
         // This will be removed in a future PR to formally normalize Providers comparisons to be case insensitive
@@ -422,13 +396,8 @@ export default function useAttachItems({
   );
 
   const onSharePointFilesSelected = useCallback(
-    async (sharePointFiles: unknown[]) => {
-      try {
-        await handleSharePointFiles(sharePointFiles as Parameters<typeof handleSharePointFiles>[0]);
-        setIsSharePointDialogOpen(false);
-      } catch (error) {
-        console.error('SharePoint file processing error:', error);
-      }
+    (sharePointFiles: SharePointFile[]) => {
+      void handleSharePointFiles(sharePointFiles);
     },
     [handleSharePointFiles],
   );
@@ -440,8 +409,6 @@ export default function useAttachItems({
     isSharePointDialogOpen,
     setIsSharePointDialogOpen,
     onSharePointFilesSelected,
-    isProcessing,
-    downloadProgress,
     maxSelectionCount: endpointFileConfig?.fileLimit,
   };
 }

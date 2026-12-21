@@ -49,15 +49,6 @@
   transition-duration: 90ms;
 }
 
-.tooltip[data-instant] {
-  transform: none;
-  transition: none;
-}
-
-.tooltip[data-instant][data-open]:not([data-placing]) {
-  opacity: 1;
-}
-
 @media (prefers-reduced-motion: reduce) {
   .tooltip,
   .tooltip[data-side],

@@ -9,6 +9,7 @@ import {
   isAnthropicTextDocumentType,
 } from 'librechat-data-provider';
 import type { BedrockDocumentFormat } from 'librechat-data-provider';
+import type { PdfPageCountConfig } from 'librechat-data-provider';
 import type { IMongoFile } from '@librechat/data-schemas';
 import type {
   DocumentBlock,
@@ -17,22 +18,24 @@ import type {
   OpenAITextDocumentBlock,
   StrategyFunctions,
   DocumentResult,
-  ServerRequest,
 } from '~/types';
 import type { ValidationResult } from '~/files/validation';
 import type { ReachableAgent } from '~/agents/traversal';
 import type { MissingAttachmentHandler } from './utils';
+import type { TurnCaller } from '~/agents/scope';
 import {
-  CONTENT_TRAVERSAL_MAX_DEPTH,
-  CONTENT_TRAVERSAL_MAX_NODES,
-  ContentTraversalLimitError,
-} from '~/protection/adapters/nested';
-import {
+  pdfPages,
+  countPdfPages,
   validatePdf,
   validateBedrockDocument,
   getBedrockDocumentLimit,
   getAnthropicPdfPageLimit,
 } from '~/files/validation';
+import {
+  CONTENT_TRAVERSAL_MAX_DEPTH,
+  CONTENT_TRAVERSAL_MAX_NODES,
+  ContentTraversalLimitError,
+} from '~/protection/adapters/nested';
 import {
   getFileStream,
   AttachmentSizeError,
@@ -42,7 +45,34 @@ import {
 import { configuredRequestBudget } from '~/utils/timeouts';
 import { someReachableAgent } from '~/agents/traversal';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { isBinaryBuffer } from '~/skills/binary';
 import { runGuardedEncode } from './memoryGuard';
+
+export class DocumentValidationError extends Error {}
+
+/** Whether this agent's wire protocol carries document blocks. */
+export function supportsDocumentInput(
+  provider?: string,
+  useResponsesApi?: boolean | null,
+): boolean {
+  return (
+    isDocumentSupportedProvider(provider) ||
+    (provider === Providers.AZURE && useResponsesApi === true)
+  );
+}
+
+export type DocumentInputFile = Pick<
+  IMongoFile,
+  | 'file_id'
+  | 'temp_file_id'
+  | 'filename'
+  | 'filepath'
+  | 'storageKey'
+  | 'source'
+  | 'bytes'
+  | 'type'
+  | 'metadata'
+>;
 
 /** The longest document name LibreChat sends to Bedrock. */
 const BEDROCK_DOCUMENT_NAME_LIMIT = 200;
@@ -150,6 +180,8 @@ export interface DocumentRecipient extends ReachableAgent<DocumentRecipient> {
   readonly provider?: string;
   readonly endpoint?: string | null;
   readonly model?: string | null;
+  readonly vision?: boolean;
+  readonly text_only?: boolean | null;
   readonly model_parameters?: {
     readonly model?: string | null;
     readonly useResponsesApi?: boolean | null;
@@ -260,7 +292,7 @@ function getDocumentFormat(
   if (
     provider === Providers.ANTHROPIC ||
     provider === Providers.BEDROCK ||
-    !isDocumentSupportedProvider(provider)
+    !supportsDocumentInput(provider, useResponsesApi)
   ) {
     return provider;
   }
@@ -268,6 +300,21 @@ function getDocumentFormat(
     return 'responses';
   }
   return usesAnthropicDocumentCapabilities(provider, model) ? 'claude' : 'completions';
+}
+
+/**
+ * Whether this agent reads a document inside a tool result. Every other provider path sends the
+ * result as text there, so the model would get the document's base64 data.
+ */
+export function supportsToolResultDocument(
+  provider?: string,
+  useResponsesApi?: boolean | null,
+): boolean {
+  if (provider == null) {
+    return false;
+  }
+  const format = getDocumentFormat(provider, useResponsesApi);
+  return format === 'responses' || format === Providers.ANTHROPIC || format === Providers.BEDROCK;
 }
 
 /**
@@ -324,14 +371,29 @@ function formatSharedDocumentBlock(
 }
 
 /**
+ * A document for a tool result. The agents SDK measures a shared PDF block as a file there, but
+ * Anthropic's own PDF block as ordinary content, which it drops at a far smaller size.
+ */
+export function formatToolResultDocument(block: DocumentBlock, filename?: string): DocumentBlock {
+  if (block.type !== 'document' || block.source.type !== 'base64') {
+    return block;
+  }
+  const shared = formatSharedDocumentBlock(block.source.media_type, block.source.data, filename);
+  return pdfPages in block ? Object.assign(shared, { [pdfPages]: block[pdfPages] }) : shared;
+}
+
+/**
  * The agents SDK hands Bedrock every block unconverted, so a shared history that a Bedrock agent
  * reads leaves out binary types outside Bedrock's document formats instead of failing its turns.
  */
-function filterSharedDocumentFiles(files: IMongoFile[], formats: Set<string>): IMongoFile[] {
+function filterSharedDocumentFiles(
+  files: DocumentInputFile[],
+  formats: Set<string>,
+): DocumentInputFile[] {
   if (formats.size < 2 || !formats.has(Providers.BEDROCK)) {
     return files;
   }
-  const readable: IMongoFile[] = [];
+  const readable: DocumentInputFile[] = [];
   const skipped: string[] = [];
   for (const file of files) {
     if (isAnthropicTextDocumentType(file.type) || isBedrockDocumentType(file.type)) {
@@ -373,7 +435,7 @@ const getCheckKey = ({ provider, model, fileSizeLimit }: DocumentCheck): string 
  * the file.
  */
 function getReaderChecks(
-  req: ServerRequest,
+  req: TurnCaller,
   primary: DocumentCheck,
   recipients: readonly DocumentRecipient[],
 ): DocumentCheck[] {
@@ -407,23 +469,30 @@ async function validateForReaders(
   mimeType: string,
   size: number,
   buffer?: Buffer,
-): Promise<void> {
+  pdfPageCount?: PdfPageCountConfig,
+): Promise<number | undefined> {
+  let pages: number | undefined;
   const isPdf = mimeType === 'application/pdf';
   for (const { provider, model, fileSizeLimit } of checks) {
     let validation: ValidationResult | undefined;
     if (isPdf && buffer) {
-      validation = await validatePdf(buffer, size, provider, fileSizeLimit, model);
+      const pdf = await validatePdf(buffer, size, provider, fileSizeLimit, model, pdfPageCount);
+      pages ??= pdf.pageCount;
+      validation = pdf;
     } else if (provider === Providers.BEDROCK) {
       validation = await validateBedrockDocument(size, mimeType, buffer, fileSizeLimit, model);
     } else if (fileSizeLimit && size > fileSizeLimit) {
-      throw new Error(
+      throw new DocumentValidationError(
         `File size (~${(size / 1024 / 1024).toFixed(1)}MB) exceeds the configured limit for ${provider}`,
       );
     }
     if (validation?.isValid === false) {
-      throw new Error(`${isPdf ? 'PDF' : 'Document'} validation failed: ${validation.error}`);
+      throw new DocumentValidationError(
+        `${isPdf ? 'PDF' : 'Document'} validation failed: ${validation.error}`,
+      );
     }
   }
+  return pages;
 }
 
 /**
@@ -506,9 +575,9 @@ function formatDocumentBlock(
  */
 function filterProviderDocumentFiles(
   provider: Providers,
-  files: IMongoFile[],
+  files: DocumentInputFile[],
   model?: string,
-): IMongoFile[] {
+): DocumentInputFile[] {
   if (provider === Providers.BEDROCK) {
     return files.filter((file) => isBedrockDocumentType(file.type));
   }
@@ -517,7 +586,7 @@ function filterProviderDocumentFiles(
     return files;
   }
 
-  const processable: IMongoFile[] = [];
+  const processable: DocumentInputFile[] = [];
   const skipped: string[] = [];
   for (const file of files) {
     if (isAnthropicDocumentType(file.type)) {
@@ -565,8 +634,8 @@ function getBase64DecodedByteCount(content: string): number {
  *   limits differ from the primary agent's (`getReaderChecks`).
  */
 export async function encodeAndFormatDocuments(
-  req: ServerRequest,
-  files: IMongoFile[],
+  req: TurnCaller,
+  files: DocumentInputFile[],
   params: {
     provider: Providers;
     endpoint?: string;
@@ -575,6 +644,11 @@ export async function encodeAndFormatDocuments(
     /** The other agents that read the same history: chain, handoff and added conversation. */
     recipients?: Iterable<DocumentRecipient>;
     onMissingFile?: MissingAttachmentHandler;
+    /** Request-owned content bypasses storage only for the exact file objects supplied by the caller. */
+    inlineContent?: ReadonlyMap<DocumentInputFile, string>;
+    /** Remote callers need a request error when any recipient cannot receive a submitted document. */
+    requireAll?: boolean;
+    signal?: AbortSignal;
   },
   getStrategyFunctions: (source: string) => StrategyFunctions,
 ): Promise<DocumentResult> {
@@ -583,11 +657,12 @@ export async function encodeAndFormatDocuments(
     return { documents: [], files: [] };
   }
 
+  const pdfPageCount = req.config?.fileConfig?.pdfPageCount;
   const encodingMethods: Record<string, StrategyFunctions> = {};
   const result: DocumentResult = { documents: [], files: [] };
 
   const isBedrock = provider === Providers.BEDROCK;
-  const isDocSupported = isDocumentSupportedProvider(provider);
+  const isDocSupported = supportsDocumentInput(provider, useResponsesApi);
 
   if (!isDocSupported && !isBedrock) {
     return result;
@@ -605,6 +680,20 @@ export async function encodeAndFormatDocuments(
     filterProviderDocumentFiles(provider, files, model),
     formats,
   );
+
+  if (
+    params.requireAll &&
+    readers.some(
+      (reader) =>
+        reader.provider &&
+        filterProviderDocumentFiles(
+          reader.provider as Providers,
+          processableFiles,
+          reader.model_parameters?.model ?? reader.model ?? undefined,
+        ).length !== processableFiles.length,
+    )
+  )
+    throw new DocumentValidationError('A recipient cannot read one of the documents.');
 
   if (!processableFiles.length) {
     return result;
@@ -652,16 +741,23 @@ export async function encodeAndFormatDocuments(
 
   const results = await Promise.allSettled(
     processableFiles.map((file, index) =>
-      runGuardedEncode(file.bytes ?? 0, () =>
-        getFileStream(
+      runGuardedEncode(file.bytes ?? 0, async () => {
+        const content = params.inlineContent?.get(file);
+        if (content !== undefined) {
+          const { file_id, filename, type, filepath } = file;
+          return { file, content, metadata: { file_id, filename, type, filepath } };
+        }
+        return getFileStream(
           req,
           file,
           encodingMethods,
           getStrategyFunctions,
-          configuredRequestBudget(req.config, 'fileFetchMs'),
-          readLimits[index],
-        ),
-      ),
+          configuredRequestBudget(req.config, 'fileFetchMs', params.signal),
+          params.requireAll
+            ? Math.min(file.bytes, readLimits[index] ?? Infinity)
+            : readLimits[index],
+        );
+      }),
     ),
   );
 
@@ -673,6 +769,7 @@ export async function encodeAndFormatDocuments(
       if (skipMissingAttachment(settledResult.reason, processableFiles[index], onMissingFile)) {
         continue;
       }
+      if (params.requireAll) throw settledResult.reason;
       logger.error('Document processing failed:', getSafeErrorMetadata(settledResult.reason));
       continue;
     }
@@ -689,8 +786,22 @@ export async function encodeAndFormatDocuments(
 
     const mimeType = file.type ?? '';
 
+    const strictBuffer =
+      params.requireAll && (mimeType === 'application/pdf' || mimeType.startsWith('text/'))
+        ? Buffer.from(content, 'base64')
+        : undefined;
+    let pages: number | undefined;
+    if (strictBuffer && mimeType === 'application/pdf') {
+      const count = await countPdfPages(strictBuffer, pdfPageCount);
+      if (!count) throw new DocumentValidationError('Invalid PDF content.');
+      pages = count;
+    }
+    if (strictBuffer && mimeType.startsWith('text/') && isBinaryBuffer(strictBuffer)) {
+      throw new DocumentValidationError('Invalid text document content.');
+    }
+
     if (isBedrock && isBedrockDocumentType(mimeType)) {
-      const fileBuffer = Buffer.from(content, 'base64');
+      const fileBuffer = strictBuffer ?? Buffer.from(content, 'base64');
       const format = bedrockDocumentFormats[mimeType];
 
       const validation = await validateBedrockDocument(
@@ -702,26 +813,33 @@ export async function encodeAndFormatDocuments(
       );
 
       if (!validation.isValid) {
-        throw new Error(`Document validation failed: ${validation.error}`);
+        throw new DocumentValidationError(`Document validation failed: ${validation.error}`);
       }
-      await validateForReaders(readerChecks, mimeType, fileBuffer.length, fileBuffer);
+      const readerPages = await validateForReaders(
+        readerChecks,
+        mimeType,
+        fileBuffer.length,
+        fileBuffer,
+        pdfPageCount,
+      );
 
       /** Raw bytes would serialize as a number array in traces and checkpoints, and a restored
        *  checkpoint would hold a plain object instead of bytes; base64 stays a string. */
-      result.documents.push(
-        shared
-          ? formatSharedDocumentBlock(mimeType, content, file.filename)
-          : {
-              type: 'file',
-              source_type: 'base64',
-              mime_type: BEDROCK_DOCUMENT_MIME_TYPES[format],
-              data: content,
-              metadata: { name: getBedrockDocumentName(file.filename) },
-            },
-      );
+      const block: DocumentBlock = shared
+        ? formatSharedDocumentBlock(mimeType, content, file.filename)
+        : {
+            type: 'file',
+            source_type: 'base64',
+            mime_type: BEDROCK_DOCUMENT_MIME_TYPES[format],
+            data: content,
+            metadata: { name: getBedrockDocumentName(file.filename) },
+          };
+      pages ??= readerPages;
+      if (pages) Object.assign(block, { [pdfPages]: pages });
+      result.documents.push(block);
       result.files.push(metadata);
     } else if (file.type === 'application/pdf' && isDocSupported) {
-      const pdfBuffer = Buffer.from(content, 'base64');
+      const pdfBuffer = strictBuffer ?? Buffer.from(content, 'base64');
 
       const validation = await validatePdf(
         pdfBuffer,
@@ -729,22 +847,36 @@ export async function encodeAndFormatDocuments(
         provider,
         configuredFileSizeLimit,
         model,
+        pdfPageCount,
       );
 
       if (!validation.isValid) {
-        throw new Error(`PDF validation failed: ${validation.error}`);
+        throw new DocumentValidationError(`PDF validation failed: ${validation.error}`);
       }
-      await validateForReaders(readerChecks, mimeType, pdfBuffer.length, pdfBuffer);
+      const readerPages = await validateForReaders(
+        readerChecks,
+        mimeType,
+        pdfBuffer.length,
+        pdfBuffer,
+        pdfPageCount,
+      );
 
       const block = formatBlock(mimeType, content, file.filename);
       if (block) {
+        pages ??= validation.pageCount ?? readerPages;
+        if (
+          pages &&
+          (block.type === 'document' || (block.type === 'file' && 'source_type' in block))
+        ) {
+          Object.assign(block, { [pdfPages]: pages });
+        }
         result.documents.push(block);
         result.files.push(metadata);
       }
     } else if (isDocSupported && !isBedrock) {
       const decodedByteCount = getBase64DecodedByteCount(content);
       if (configuredFileSizeLimit && decodedByteCount > configuredFileSizeLimit) {
-        throw new Error(
+        throw new DocumentValidationError(
           `File size (~${(decodedByteCount / 1024 / 1024).toFixed(1)}MB) exceeds the configured limit for ${provider}`,
         );
       }

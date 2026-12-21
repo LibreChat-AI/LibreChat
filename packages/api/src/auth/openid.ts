@@ -1,7 +1,7 @@
 import { logger } from '@librechat/data-schemas';
 import { ErrorTypes, SystemRoles } from 'librechat-data-provider';
 import type { IUser, AppConfig, UserMethods, UserRecord } from '@librechat/data-schemas';
-import type { FilterQuery } from 'mongoose';
+import type { QueryFilter } from 'mongoose';
 import type {
   GetAppConfig,
   GetBalanceConfig,
@@ -45,17 +45,68 @@ export type OpenIDProfile = {
 };
 
 const OPENID_DISCOVERY_PATH = '/.well-known/openid-configuration';
-const LEGACY_ISSUER_FILTERS: Array<FilterQuery<IUser>['openidIssuer']> = [
+const GOOGLE_OPENID_ISSUER = 'https://accounts.google.com';
+const GOOGLE_OFFLINE_ACCESS_TYPE = 'offline';
+const GOOGLE_OFFLINE_PROMPT = 'consent';
+const LEGACY_ISSUER_FILTERS: Array<QueryFilter<IUser>['openidIssuer']> = [
   { $exists: false },
   null,
   '',
 ];
+
+export interface GoogleOfflineOptions {
+  accessType?: string;
+  prompt?: string;
+}
 
 export function normalizeOpenIdIssuer(issuer: string | undefined): string | undefined {
   const normalized = issuer?.trim().replace(/\/+$/, '');
   if (!normalized) return undefined;
   if (!normalized.endsWith(OPENID_DISCOVERY_PATH)) return normalized;
   return normalized.slice(0, -OPENID_DISCOVERY_PATH.length) || undefined;
+}
+
+function isGoogleOpenIdIssuer(issuer: string | undefined): boolean {
+  return normalizeOpenIdIssuer(issuer)?.toLowerCase() === GOOGLE_OPENID_ISSUER;
+}
+
+/**
+ * Adds Google's offline-access parameters (`access_type=offline`, `prompt=consent`) so Google
+ * returns a refresh token on initial and repeat sign-ins, without overriding values already set.
+ *
+ * - For OpenID (`URLSearchParams`), applies only when `reuse` is enabled and `issuer` normalizes
+ *   to `https://accounts.google.com`.
+ * - For Passport's `googleAdmin` strategy options, sets `accessType` and `prompt` when absent.
+ */
+export function applyGoogleOfflineAuth(
+  target: URLSearchParams,
+  context: { issuer?: string; reuse: boolean },
+): URLSearchParams;
+export function applyGoogleOfflineAuth<T extends object>(
+  target: T & GoogleOfflineOptions,
+): T & { accessType: string; prompt: string };
+export function applyGoogleOfflineAuth<T extends object>(
+  target: URLSearchParams | (T & GoogleOfflineOptions),
+  context?: { issuer?: string; reuse: boolean },
+): URLSearchParams | (T & { accessType: string; prompt: string }) {
+  if (target instanceof URLSearchParams) {
+    if (!context?.reuse || !isGoogleOpenIdIssuer(context.issuer)) {
+      return target;
+    }
+    if (!target.has('access_type')) {
+      target.set('access_type', GOOGLE_OFFLINE_ACCESS_TYPE);
+    }
+    if (!target.has('prompt')) {
+      target.set('prompt', GOOGLE_OFFLINE_PROMPT);
+    }
+    return target;
+  }
+
+  return {
+    ...target,
+    accessType: target.accessType ?? GOOGLE_OFFLINE_ACCESS_TYPE,
+    prompt: target.prompt ?? GOOGLE_OFFLINE_PROMPT,
+  };
 }
 
 const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
@@ -139,7 +190,7 @@ function getIssuerExactCondition(
   field: OpenIdLookupField,
   value: string | undefined,
   openidIssuer: string | undefined,
-): FilterQuery<IUser> | null {
+): QueryFilter<IUser> | null {
   if (!hasOpenIdLookupValue(value) || !openidIssuer) return null;
   return { [field]: value, openidIssuer };
 }
@@ -148,7 +199,7 @@ function getLegacyIssuerConditions(
   field: OpenIdLookupField,
   value: string | undefined,
   openidIssuer: string | undefined,
-): FilterQuery<IUser>[] {
+): QueryFilter<IUser>[] {
   if (!hasOpenIdLookupValue(value) || !isLegacyOpenIdIssuer(openidIssuer)) return [];
   return LEGACY_ISSUER_FILTERS.map((issuerFilter) => ({
     [field]: value,
@@ -160,7 +211,7 @@ export function getIssuerBoundConditions(
   field: OpenIdLookupField,
   value: string | undefined,
   openidIssuer: string | undefined,
-): FilterQuery<IUser>[] {
+): QueryFilter<IUser>[] {
   const exactCondition = getIssuerExactCondition(field, value, openidIssuer);
   if (!exactCondition) return [];
   return [exactCondition, ...getLegacyIssuerConditions(field, value, openidIssuer)];
@@ -170,11 +221,11 @@ function getPrimaryLookupConditions(
   openidId: string | undefined,
   idOnTheSource: string | undefined,
   openidIssuer: string | undefined,
-): FilterQuery<IUser>[] {
+): QueryFilter<IUser>[] {
   const exactConditions = [
     getIssuerExactCondition('openidId', openidId, openidIssuer),
     getIssuerExactCondition('idOnTheSource', idOnTheSource, openidIssuer),
-  ].filter((condition): condition is FilterQuery<IUser> => condition != null);
+  ].filter((condition): condition is QueryFilter<IUser> => condition != null);
 
   return [
     ...exactConditions,
@@ -185,7 +236,7 @@ function getPrimaryLookupConditions(
 
 async function findFirstOpenIdUser(
   findUser: UserMethods['findUser'],
-  conditions: FilterQuery<IUser>[],
+  conditions: QueryFilter<IUser>[],
 ): Promise<IUser | null> {
   for (const condition of conditions) {
     const user = await findUser(condition);

@@ -1,5 +1,7 @@
 import React, { useState, useRef, useLayoutEffect, useEffect, useCallback, memo } from 'react';
+import { ListX } from 'lucide-react';
 import { disabledInkClasses, resolveArrowKey } from '~/utils';
+import EmptyState from './EmptyState';
 import { useLocalize } from '~/hooks';
 
 /** Matches the `inset-y-1` the single-row indicator uses. */
@@ -73,8 +75,9 @@ interface RadioProps {
    *  dialog's width on a phone and the choices past the edge become unreachable.
    *  The moving indicator follows across rows; the single-row default is untouched. */
   wrap?: boolean;
-  /** `sm` fits a section header row beside its label. */
-  size?: 'default' | 'sm';
+  /** `sm` fits a section header row beside its label; `lg` gives each segment a 40px touch
+   *  target, for a control a phone reaches with a thumb. */
+  size?: 'default' | 'sm' | 'lg';
   /** `raised` lightens the track one step and the selected pill with it, for a group on a raised
    *  surface such as a popover, where the default track would blend into the surface behind it. */
   tone?: 'default' | 'raised';
@@ -91,6 +94,7 @@ const toneClasses = {
 const segmentSizeClasses = {
   default: 'h-[2.125rem] px-4 text-sm',
   sm: 'h-7 px-2.5 text-xs',
+  lg: 'h-10 px-4 text-sm',
 } as const;
 
 const Radio: React.NamedExoticComponent<RadioProps> = memo(function Radio({
@@ -330,9 +334,7 @@ const Radio: React.NamedExoticComponent<RadioProps> = memo(function Radio({
         role="radiogroup"
         aria-labelledby={ariaLabelledBy}
       >
-        <span className="text-text-secondary px-4 py-2 text-xs">
-          {localize('com_ui_no_options')}
-        </span>
+        <EmptyState icon={ListX} title={localize('com_ui_no_options')} />
       </div>
     );
   }

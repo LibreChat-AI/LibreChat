@@ -15,6 +15,7 @@ describe('Insights date formatting', () => {
         '2026-12-04T10:30:00.000Z',
       );
       expect(parseValidDate('2026-12-04')?.toISOString()).toBe('2026-12-04T00:00:00.000Z');
+      expect(parseValidDate('2026-12-04T14')?.toISOString()).toBe('2026-12-04T14:00:00.000Z');
       expect(parseValidDate('1970-01-01T00:00:00.000Z')?.toISOString()).toBe(
         '1970-01-01T00:00:00.000Z',
       );

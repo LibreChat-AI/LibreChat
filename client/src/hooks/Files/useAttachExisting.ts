@@ -8,7 +8,6 @@ import {
   mergeFileConfig,
   checkOpenAIStorage,
   isEphemeralAgentId,
-  isAssistantsEndpoint,
   getEndpointFileConfig,
   defaultAgentCapabilities,
   fileConfig as defaultFileConfig,
@@ -86,15 +85,10 @@ export default function useAttachExisting(context: AttachExistingContext): (file
       }
 
       const isOpenAIStorage = checkOpenAIStorage(fileData.source);
-      const isAssistants = isAssistantsEndpoint(endpoint);
 
-      if (isOpenAIStorage && !isAssistants) {
+      if (isOpenAIStorage) {
         showToast({ message: localize('com_ui_attach_error_openai'), status: 'error' });
         return;
-      }
-
-      if (!isOpenAIStorage && isAssistants) {
-        showToast({ message: localize('com_ui_attach_warn_endpoint'), status: 'warning' });
       }
 
       const endpointFileConfig =

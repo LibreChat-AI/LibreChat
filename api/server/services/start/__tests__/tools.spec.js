@@ -1,6 +1,8 @@
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const { listAvailableTools } = require('@librechat/api');
+const manifest = require('~/app/clients/tools/manifest.json');
 const { loadAndFormatTools } = require('../tools');
 
 describe('loadAndFormatTools', () => {
@@ -32,6 +34,22 @@ describe('loadAndFormatTools', () => {
 
   afterEach(() => {
     fs.rmSync(directory, { recursive: true, force: true });
+  });
+
+  it('exposes the approval-only session tool in the same catalog cache used when saving agents', () => {
+    const toolDefinitions = loadAndFormatTools({ directory });
+    expect(toolDefinitions.send_message.function.parameters).toMatchObject({
+      required: ['conversation_id', 'text'],
+    });
+    expect(listAvailableTools({ manifest, toolkits: [], toolDefinitions })).toContainEqual(
+      expect.objectContaining({ pluginKey: 'send_message' }),
+    );
+    expect(
+      loadAndFormatTools({ directory, adminFilter: ['send_message'] }).send_message,
+    ).toBeUndefined();
+    expect(
+      loadAndFormatTools({ directory, adminIncluded: ['calculator'] }).send_message,
+    ).toBeUndefined();
   });
 
   it.each([

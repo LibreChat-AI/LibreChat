@@ -1,12 +1,12 @@
 import { memo, useCallback } from 'react';
 import { useAtomValue } from 'jotai';
-import { SquarePen } from 'lucide-react';
-import { Button, TooltipAnchor } from '@librechat/client';
+import { Button, SectionIcons, TooltipAnchor } from '@librechat/client';
 import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import { useShortcutAriaKey } from '~/hooks/useKeyboardShortcuts';
 import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
 import { useActivePanel, DEFAULT_PANEL } from '~/Providers';
 import useNewChat from '~/hooks/Conversations/useNewChat';
+import { withBasePath } from '~/utils/redirect';
 import { useLocalize } from '~/hooks';
 
 /**
@@ -71,14 +71,14 @@ function NewChat({
       render={
         <Button asChild variant="ghost" size="icon" className="h-9 w-9 shrink-0">
           <a
-            href="/c/new"
+            href={withBasePath('/c/new')}
             data-testid="nav-new-chat-fab"
             aria-label={localize('com_ui_new_chat')}
             aria-keyshortcuts={newChatAriaKey}
             onClick={handleNewChatClick}
           >
             <span className="text-text-primary flex" aria-hidden="true">
-              <SidebarIcon icon={SquarePen} className="size-5" />
+              <SidebarIcon icon={SectionIcons.newChat} className="size-5" />
             </span>
           </a>
         </Button>

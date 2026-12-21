@@ -109,7 +109,7 @@ async function selectAgent(page: Page, agentName: string) {
 }
 
 test.describe('deferred tools across HITL resume', () => {
-  test('keeps a discovered tool provider-bound after ask_user_question resumes', async ({
+  test('binds the discovered tool and lists only remaining tools on resume @scenario:deferred-catalog', async ({
     page,
   }) => {
     test.setTimeout(120000);

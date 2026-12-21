@@ -19,9 +19,25 @@ import {
   applyResumeModelParameters,
   exemptAskUserQuestionFromApproval,
   isToolApprovalPauseCapable,
+  keepOnlyDenials,
   isToolDeniedByApprovalPolicy,
   isToolBlockedByApprovalPolicy,
 } from './policy';
+
+describe('keepOnlyDenials', () => {
+  it('asks for nothing and still denies what the policy denies', () => {
+    const policy = keepOnlyDenials({
+      enabled: true,
+      ask: ['*'],
+      allow: ['read_*'],
+      deny: ['sign_in_mcp_Vault'],
+    });
+    expect(isToolApprovalPauseCapable(policy)).toBe(false);
+    expect(isToolDeniedByApprovalPolicy(policy, 'sign_in_mcp_Vault')).toBe(true);
+    expect(isToolBlockedByApprovalPolicy(policy, 'sign_in_mcp_Notes')).toBe(false);
+    expect(keepOnlyDenials(undefined)).toBeUndefined();
+  });
+});
 
 describe('isToolApprovalPauseCapable', () => {
   it('recognizes the default ask fallback and explicit ask rules', () => {
@@ -592,6 +608,7 @@ describe('toClientPendingAction', () => {
       requestFingerprintV2: 'fp-v2-hash',
       resumeContext: {
         endpoint: 'agents',
+        agent_id: 'agent-1',
         model_parameters: { temperature: 0.5 },
       },
       codeExecutionBinding: {
@@ -599,16 +616,20 @@ describe('toClientPendingAction', () => {
         targets: [{ agentId: 'agent-1', targetHash: 'a'.repeat(64) }],
       },
       toolApprovalAliases: [{ name: 'shell', aliasName: 'legacy_shell' }],
+      heldCredits: 1500,
     });
 
     const clientSafe = toClientPendingAction(full);
     expect(clientSafe).toBeDefined();
     expect(clientSafe?.resumeContext).toBeUndefined();
+    expect(clientSafe?.resumeAgentId).toBe('agent-1');
     expect(clientSafe?.requestFingerprint).toBeUndefined();
     expect(clientSafe?.requestFingerprintV2).toBeUndefined();
     expect(clientSafe?.codeExecutionBinding).toBeUndefined();
     expect(clientSafe?.toolApprovalAliases).toBeUndefined();
     expect(clientSafe?.projectContextKey).toBeUndefined();
+    expect(clientSafe).not.toHaveProperty('heldCredits');
+    expect(full.heldCredits).toBe(1500);
     expect(clientSafe?.actionId).toBe(full.actionId);
     expect(clientSafe?.streamId).toBe('stream-1');
     expect(clientSafe?.payload).toBe(full.payload);

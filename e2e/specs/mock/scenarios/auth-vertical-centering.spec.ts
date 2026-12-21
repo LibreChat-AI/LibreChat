@@ -22,8 +22,26 @@ type Screen = {
   stub?: (page: Page) => Promise<void>;
 };
 
+/** What a deployment with several sign-in providers adds to the startup config. */
+const PROVIDERS = {
+  socialLoginEnabled: true,
+  socialLogins: ['apple', 'discord', 'github', 'google', 'openid'],
+  appleLoginEnabled: true,
+  discordLoginEnabled: true,
+  githubLoginEnabled: true,
+  googleLoginEnabled: true,
+  openidLoginEnabled: true,
+  openidLabel: 'Continue with Hugging Face',
+};
+
 const SCREENS: Screen[] = [
   { name: 'sign in', path: '/login', ready: (page) => page.getByTestId('login-button') },
+  {
+    name: 'sign in with providers',
+    path: '/login',
+    config: PROVIDERS,
+    ready: (page) => page.getByTestId('login-button'),
+  },
   {
     name: 'openid redirect',
     path: '/login',
@@ -64,7 +82,7 @@ const SCREENS: Screen[] = [
       await page.locator('#password').fill('SyntheticPass123!');
       await page.getByTestId('login-button').click();
     },
-    ready: (page) => page.getByText(/one-time password application/i),
+    ready: (page) => page.getByText(/from your authenticator app/i),
   },
   {
     name: 'two-factor setup',
@@ -75,15 +93,15 @@ const SCREENS: Screen[] = [
   {
     name: 'email verification',
     path: '/verify?email=synthetic-user%40example.com&token=synthetic-token',
-    ready: (page) => page.getByRole('button', { name: /verify email/i }),
+    ready: (page) => page.getByRole('button', { name: /confirm email/i }),
     standalone: true,
   },
 ];
 
 /**
- * A deployment with no providers, passkeys or policy links, which is the card height each screen's top
- * offset is derived from. The response waits for `gate`, so a test can look at the card while
- * the config is still in flight.
+ * A deployment with no providers, passkeys or policy links, which is the card height the table in
+ * `AuthLayout` holds; a screen's `config` adds back what a richer deployment has. The response waits
+ * for `gate`, so a test can look at the card while the config is still in flight.
  */
 async function serveConfig(
   page: Page,
@@ -156,7 +174,8 @@ async function measure(page: Page) {
     return {
       card: rect(card),
       area: rect(area),
-      scrollHeight: document.documentElement.scrollHeight,
+      scrollWidth: document.documentElement.scrollWidth,
+      width: window.innerWidth,
       viewport: window.innerHeight,
     };
   });
@@ -182,58 +201,53 @@ async function open(page: Page, screen: Screen) {
   await page.goto(screen.path, { waitUntil: 'domcontentloaded' });
   await screen.advance?.(page);
   await expect(screen.ready(page)).toBeVisible({ timeout: 15000 });
-  await expect(page.locator('.animate-logo-blink')).toHaveCount(0);
   await settle(page);
 }
 
 test.describe('auth screens are vertically centered', () => {
-  test('every auth screen sits in the middle of the page at desktop and phone sizes @scenario:auth-screens-vertically-centered', async ({
-    context,
-  }) => {
-    for (const size of [
-      { width: 1440, height: 900 },
-      { width: 390, height: 844 },
-    ]) {
-      for (const screen of SCREENS) {
-        const page = await context.newPage();
+  for (const size of [
+    { width: 1440, height: 900 },
+    { width: 390, height: 844 },
+  ]) {
+    for (const screen of SCREENS) {
+      test(`${screen.name} sits in the middle of the page at ${size.width}x${size.height} @scenario:auth-screens-vertically-centered`, async ({
+        page,
+      }) => {
         await page.setViewportSize(size);
         await serveConfig(page, undefined, screen.config);
         await open(page, screen);
 
         const box = await measure(page);
         const tolerance = screen.standalone ? VERIFY_TOLERANCE : CARD_TOLERANCE;
-        expect
-          .soft(
-            Math.abs(offset(box)),
-            `${screen.name} at ${size.width}x${size.height} is ${Math.round(offset(box))}px from the middle`,
-          )
-          .toBeLessThanOrEqual(tolerance);
-        await page.close();
-      }
+        expect(
+          Math.abs(offset(box)),
+          `${screen.name} at ${size.width}x${size.height} is ${Math.round(offset(box))}px from the middle`,
+        ).toBeLessThanOrEqual(tolerance);
+      });
     }
-  });
+  }
 
   test('a card taller than the viewport scrolls from its top instead of clipping @scenario:auth-tall-card-scrolls-without-clipping', async ({
     context,
   }) => {
     for (const screen of SCREENS.filter((entry) =>
-      ['create account', 'two-factor setup'].includes(entry.name),
+      ['sign in with providers', 'create account', 'two-factor code', 'two-factor setup'].includes(
+        entry.name,
+      ),
     )) {
       const page = await context.newPage();
-      await page.setViewportSize({ width: 390, height: 480 });
-      await serveConfig(page);
+      await page.setViewportSize({ width: 320, height: 240 });
+      await serveConfig(page, undefined, screen.config);
       await open(page, screen);
+      // Submitting the sign-in form can leave the page scrolled down on the code screen.
+      await page.evaluate(() => window.scrollTo({ top: 0, behavior: 'instant' }));
 
       const box = await measure(page);
-      const logo = await page.locator('img[src="assets/logo.svg"]').boundingBox();
-      expect(box.scrollHeight, `${screen.name} should overflow a 480px viewport`).toBeGreaterThan(
-        box.viewport,
-      );
-      expect(box.card?.top ?? 0, `${screen.name} starts below the logo`).toBeGreaterThanOrEqual(
-        (logo?.y ?? 0) + (logo?.height ?? 0),
-      );
+      expect(box.card?.height, screen.name).toBeGreaterThan(box.viewport);
+      expect(box.card?.top, screen.name).toBeGreaterThanOrEqual(0);
+      expect(box.scrollWidth, screen.name).toBeLessThanOrEqual(box.width);
 
-      const last = page.locator('main button').last();
+      const last = page.locator('main :is(button, a)').last();
       await last.scrollIntoViewIfNeeded();
       const after = await last.boundingBox();
       expect(after?.y ?? Number.POSITIVE_INFINITY).toBeGreaterThanOrEqual(0);
@@ -262,19 +276,21 @@ test.describe('auth screens are vertically centered', () => {
         });
         await serveConfig(page, gate);
         await page.goto(screen.path, { waitUntil: 'domcontentloaded' });
-        const heading = page.getByRole('heading', { level: 1 });
-        await expect(heading).toBeVisible({ timeout: 15000 });
+        /** The logo opens the card in every state; the sign-in title waits for the deployment's
+         *  name, so the logo is what must hold still. */
+        const logo = page.locator('img[src="assets/logo.svg"]');
+        await expect(logo).toBeVisible({ timeout: 15000 });
         await settle(page);
-        const before = await heading.boundingBox();
+        const before = await logo.boundingBox();
 
         release();
         await expect(screen.ready(page)).toBeVisible({ timeout: 15000 });
         await settle(page);
-        const after = await heading.boundingBox();
+        const after = await logo.boundingBox();
 
         expect(
           Math.abs((after?.y ?? 0) - (before?.y ?? 0)),
-          `${screen.name} heading at ${size.width}x${size.height}`,
+          `${screen.name} logo at ${size.width}x${size.height}`,
         ).toBeLessThanOrEqual(1);
         expect(
           Math.abs(offset(await measure(page))),

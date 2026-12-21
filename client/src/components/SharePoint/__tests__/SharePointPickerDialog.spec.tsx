@@ -1,28 +1,53 @@
 import '@testing-library/jest-dom/extend-expect';
-import { render, screen } from '@testing-library/react';
+import { act, render, screen, fireEvent } from '@testing-library/react';
 import { OGDialog, OGDialogContent, OGDialogTitle } from '@librechat/client';
+import type { SharePointFile } from '~/data-provider/Files/sharepoint';
 import SharePointPickerDialog from '../SharePointPickerDialog';
 
 /**
  * The picker used to render an overlay of its own, beside the one
  * `OGDialogContent` portals anyway, asking for a lighter black backdrop. Both
- * sat at the same depth, so the primitive's — mounted second — painted over it
+ * sat at the same depth, so the primitive's, mounted second, painted over it
  * and the requested color never reached the screen. The dialog itself is
  * opaque, so it needs no backdrop of its own: it scrims with the theme's
  * overlay role like every other OGDialog, and exactly once.
  */
 
+const mockPicker = {
+  status: 'loading' as string,
+  retry: jest.fn(),
+  onFilesSelected: undefined as ((files: SharePointFile[]) => void) | undefined,
+};
+
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
-  useSharePointPicker: () => ({
-    openSharePointPicker: jest.fn(),
-    closeSharePointPicker: jest.fn(),
-    cleanup: jest.fn(),
-  }),
+  useSharePointPicker: ({
+    onFilesSelected,
+  }: {
+    onFilesSelected?: (files: SharePointFile[]) => void;
+  }) => {
+    mockPicker.onFilesSelected = onFilesSelected;
+    return {
+      openSharePointPicker: jest.fn(),
+      closeSharePointPicker: jest.fn(),
+      cleanup: jest.fn(),
+      retry: mockPicker.retry,
+      status: mockPicker.status,
+    };
+  },
 }));
 
-/** The overlay is the only full-bleed layer while no download is in flight. */
-const scrims = () => Array.from(document.querySelectorAll<HTMLElement>('div.inset-0'));
+jest.mock('~/Providers', () => ({
+  useLiveAnnouncer: () => ({ announcePolite: jest.fn() }),
+}));
+
+beforeEach(() => {
+  mockPicker.status = 'loading';
+  mockPicker.retry = jest.fn();
+});
+
+/** The scrim is the only fixed full-bleed layer; the picker's own layers sit inside the dialog. */
+const scrims = () => Array.from(document.querySelectorAll<HTMLElement>('div.fixed.inset-0'));
 
 /** What any OGDialog scrims with, read from the primitive rather than pinned. */
 const REFERENCE_TITLE = 'reference dialog';
@@ -42,6 +67,15 @@ function appScrim(): string {
   return painted;
 }
 
+const file: SharePointFile = {
+  id: 'item-1',
+  name: 'Roadmap.docx',
+  size: 1024,
+  webUrl: 'https://contoso.sharepoint.example/Roadmap.docx',
+  driveId: 'drive-1',
+  itemId: 'item-1',
+};
+
 describe('SharePoint picker dialog', () => {
   it('paints the app scrim once, and none of its own', () => {
     const expected = appScrim();
@@ -58,89 +92,30 @@ describe('SharePoint picker dialog', () => {
     expect(scrims()).toEqual([]);
   });
 
-  it('exposes determinate progressbar semantics, scaleX geometry, RTL origin, and reduced-motion guards', () => {
+  it('closes as soon as files are picked and hands them on', () => {
+    const onOpenChange = jest.fn();
+    const onFilesSelected = jest.fn();
     render(
       <SharePointPickerDialog
         isOpen={true}
-        onOpenChange={jest.fn()}
-        isDownloading={true}
-        downloadProgress={{
-          completed: 2,
-          total: 4,
-          currentFile: 'report.pdf',
-          failed: [],
-        }}
+        onOpenChange={onOpenChange}
+        onFilesSelected={onFilesSelected}
       />,
     );
 
-    const bar = screen.getByRole('progressbar', { name: 'com_files_downloading' });
-    expect(bar).toHaveAttribute('aria-valuemin', '0');
-    expect(bar).toHaveAttribute('aria-valuemax', '100');
-    expect(bar).toHaveAttribute('aria-valuenow', '50');
-    expect(bar).toHaveClass('overflow-hidden');
+    act(() => mockPicker.onFilesSelected?.([file]));
 
-    const fill = bar.firstElementChild as HTMLElement;
-    expect(fill.style.transform).toBe('scaleX(0.5)');
-    expect(fill.style.width).toBe('');
-    expect(fill).toHaveClass(
-      'origin-left',
-      'dir-rtl:origin-right',
-      'transition-transform',
-      'motion-reduce:transition-none',
-    );
-    expect(fill).not.toHaveClass('transition-all');
-    expect(screen.getByText('com_files_download_percent_complete')).toBeInTheDocument();
+    expect(onOpenChange).toHaveBeenCalledWith(false);
+    expect(onFilesSelected).toHaveBeenCalledWith([file]);
   });
 
-  it('clamps overflow progress to 100% and handles indeterminate zero-total progress without NaN', () => {
-    const { rerender } = render(
-      <SharePointPickerDialog
-        isOpen={true}
-        onOpenChange={jest.fn()}
-        isDownloading={true}
-        downloadProgress={{
-          completed: 7,
-          total: 4,
-          failed: ['broken.pdf'],
-        }}
-      />,
-    );
+  it('offers a retry when the picker cannot open', () => {
+    mockPicker.status = 'error';
+    render(<SharePointPickerDialog isOpen={true} onOpenChange={jest.fn()} />);
 
-    const bar = screen.getByRole('progressbar');
-    expect(bar).toHaveAttribute('aria-valuenow', '100');
-    expect((bar.firstElementChild as HTMLElement).style.transform).toBe('scaleX(1)');
-    expect(screen.getByText('com_files_download_failed')).toBeInTheDocument();
+    expect(screen.getByRole('alert')).toHaveTextContent('com_files_sharepoint_error');
+    fireEvent.click(screen.getByRole('button', { name: 'com_ui_retry' }));
 
-    rerender(
-      <SharePointPickerDialog
-        isOpen={true}
-        onOpenChange={jest.fn()}
-        isDownloading={true}
-        downloadProgress={{
-          completed: 0,
-          total: 0,
-          failed: [],
-        }}
-      />,
-    );
-
-    const indeterminateBar = screen.getByRole('progressbar');
-    expect(indeterminateBar).not.toHaveAttribute('aria-valuenow');
-    expect((indeterminateBar.firstElementChild as HTMLElement).style.transform).toBe('scaleX(0)');
-    expect(screen.queryByText('com_files_download_percent_complete')).not.toBeInTheDocument();
-  });
-
-  it('shows preparing copy without a progressbar before batch progress arrives', () => {
-    render(
-      <SharePointPickerDialog
-        isOpen={true}
-        onOpenChange={jest.fn()}
-        isDownloading={true}
-        downloadProgress={null}
-      />,
-    );
-
-    expect(screen.getByText('com_files_preparing_download')).toBeInTheDocument();
-    expect(screen.queryByRole('progressbar')).not.toBeInTheDocument();
+    expect(mockPicker.retry).toHaveBeenCalledTimes(1);
   });
 });

@@ -20,6 +20,7 @@ import type { FormEvent } from 'react';
 import type { TranslationKeys } from '~/hooks';
 import { useRequestEmailChangeMutation } from '~/data-provider';
 import { useAuthContext, useLocalize } from '~/hooks';
+import Row from '~/components/Nav/Settings/Row';
 import { getResponseErrorCode } from '~/utils';
 
 const errorKeys: Partial<Record<EmailChangeErrorCode, TranslationKeys>> = {
@@ -78,17 +79,17 @@ export default function ChangeEmail() {
 
   return (
     <OGDialog open={isOpen} onOpenChange={handleOpenChange}>
-      <div className="flex items-center justify-between gap-4">
-        <div className="min-w-0">
-          <Label id="change-email-label">{localize('com_ui_settings_label_change_email')}</Label>
-          <p className="text-text-secondary truncate text-xs">{user?.email}</p>
-        </div>
+      <Row
+        id="change-email-label"
+        label={localize('com_ui_settings_label_change_email')}
+        description={user?.email}
+      >
         <OGDialogTrigger asChild>
           <Button aria-label={localize('com_ui_email_change_title')} variant="outline">
             {localize('com_ui_email_change_button')}
           </Button>
         </OGDialogTrigger>
-      </div>
+      </Row>
       <OGDialogContent
         id="change-email-dialog"
         className="w-11/12 max-w-md"
@@ -140,17 +141,23 @@ export default function ChangeEmail() {
             </Button>
           </OGDialogClose>
           <Button
+            aria-busy={mutation.isLoading}
+            aria-label={localize(
+              mutation.isLoading
+                ? 'com_ui_email_change_sending_verification'
+                : 'com_ui_email_change_send_verification',
+            )}
             type="submit"
             form="change-email-form"
             variant="submit"
             disabled={!newEmail.trim() || !currentPassword || mutation.isLoading}
           >
-            {mutation.isLoading && <Spinner className="size-4" aria-hidden="true" />}
-            {localize(
-              mutation.isLoading
-                ? 'com_ui_email_change_sending_verification'
-                : 'com_ui_email_change_send_verification',
-            )}
+            <span className="inline-grid place-items-center">
+              <span className={mutation.isLoading ? 'opacity-0' : undefined}>
+                {localize('com_ui_email_change_send_verification')}
+              </span>
+              {mutation.isLoading && <Spinner className="absolute size-4" aria-hidden="true" />}
+            </span>
           </Button>
         </OGDialogFooter>
       </OGDialogContent>

@@ -1,6 +1,6 @@
 import { useLayoutEffect, memo, useId, useRef, useState } from 'react';
-import { ChevronDown, ChevronUp } from 'lucide-react';
-import { cn, Button, useLocalize, useRemScale } from '@librechat/client';
+import { ChevronDown, ChevronUp } from 'lucide';
+import { cn, Button, MorphIcon, useLocalize, useRemScale } from '@librechat/client';
 import type { ReactNode, NamedExoticComponent } from 'react';
 
 type CollapsibleTextProps = {
@@ -144,11 +144,7 @@ const CollapsibleText: NamedExoticComponent<CollapsibleTextProps> = memo(functio
           aria-controls={contentId}
           className="mt-1"
         >
-          {expanded ? (
-            <ChevronUp className="h-3.5 w-3.5" aria-hidden="true" />
-          ) : (
-            <ChevronDown className="h-3.5 w-3.5" aria-hidden="true" />
-          )}
+          <MorphIcon icon={expanded ? ChevronUp : ChevronDown} className="h-3.5 w-3.5" />
           {localize(expanded ? 'com_ui_show_less' : 'com_ui_show_more')}
         </Button>
       )}

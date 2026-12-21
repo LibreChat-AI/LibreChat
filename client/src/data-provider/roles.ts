@@ -7,7 +7,6 @@ import {
   memoryPermissionsSchema,
   mcpServersPermissionsSchema,
   marketplacePermissionsSchema,
-  peoplePickerPermissionsSchema,
   remoteAgentsPermissionsSchema,
 } from 'librechat-data-provider';
 import type {
@@ -42,6 +41,17 @@ export const useListRoles = (
   });
 };
 
+/** Writes the role the server returned, since a sharing update also moves the people picker lookups
+ *  that the share dialog reads from the same role. */
+const syncRole = (
+  queryClient: ReturnType<typeof useQueryClient>,
+  roleName: string,
+  role: t.UpdatePermResponse,
+) => {
+  queryClient.setQueryData([QueryKeys.roles, roleName], role);
+  queryClient.invalidateQueries([QueryKeys.roles, roleName]);
+};
+
 export const useUpdatePromptPermissionsMutation = (
   options?: t.UpdatePromptPermOptions,
 ): UseMutationResult<
@@ -59,7 +69,7 @@ export const useUpdatePromptPermissionsMutation = (
     },
     {
       onSuccess: (data, variables, context) => {
-        queryClient.invalidateQueries([QueryKeys.roles, variables.roleName]);
+        syncRole(queryClient, variables.roleName, data);
         if (onSuccess) {
           onSuccess(data, variables, context);
         }
@@ -95,7 +105,7 @@ export const useUpdateAgentPermissionsMutation = (
     },
     {
       onSuccess: (data, variables, context) => {
-        queryClient.invalidateQueries([QueryKeys.roles, variables.roleName]);
+        syncRole(queryClient, variables.roleName, data);
         if (onSuccess != null) {
           onSuccess(data, variables, context);
         }
@@ -131,7 +141,7 @@ export const useUpdateSkillPermissionsMutation = (
     },
     {
       onSuccess: (data, variables, context) => {
-        queryClient.invalidateQueries([QueryKeys.roles, variables.roleName]);
+        syncRole(queryClient, variables.roleName, data);
         if (onSuccess) {
           onSuccess(data, variables, context);
         }
@@ -186,42 +196,6 @@ export const useUpdateMemoryPermissionsMutation = (
   );
 };
 
-export const useUpdatePeoplePickerPermissionsMutation = (
-  options?: t.UpdatePeoplePickerPermOptions,
-): UseMutationResult<
-  t.UpdatePermResponse,
-  t.TError | undefined,
-  t.UpdatePeoplePickerPermVars,
-  unknown
-> => {
-  const queryClient = useQueryClient();
-  const { onMutate, onSuccess, onError } = options ?? {};
-  return useMutation(
-    (variables) => {
-      peoplePickerPermissionsSchema.partial().parse(variables.updates);
-      return dataService.updatePeoplePickerPermissions(variables);
-    },
-    {
-      onSuccess: (data, variables, context) => {
-        queryClient.invalidateQueries([QueryKeys.roles, variables.roleName]);
-        if (onSuccess) {
-          onSuccess(data, variables, context);
-        }
-      },
-      onError: (...args) => {
-        const error = args[0];
-        if (error != null) {
-          console.error('Failed to update people picker permissions:', error);
-        }
-        if (onError) {
-          onError(...args);
-        }
-      },
-      onMutate,
-    },
-  );
-};
-
 export const useUpdateMCPServersPermissionsMutation = (
   options?: t.UpdateMCPServersPermOptions,
 ): UseMutationResult<
@@ -239,7 +213,7 @@ export const useUpdateMCPServersPermissionsMutation = (
     },
     {
       onSuccess: (data, variables, context) => {
-        queryClient.invalidateQueries([QueryKeys.roles, variables.roleName]);
+        syncRole(queryClient, variables.roleName, data);
         if (onSuccess) {
           onSuccess(data, variables, context);
         }
@@ -311,7 +285,7 @@ export const useUpdateRemoteAgentsPermissionsMutation = (
     },
     {
       onSuccess: (data, variables, context) => {
-        queryClient.invalidateQueries([QueryKeys.roles, variables.roleName]);
+        syncRole(queryClient, variables.roleName, data);
         if (onSuccess) {
           onSuccess(data, variables, context);
         }

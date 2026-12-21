@@ -186,6 +186,8 @@ describe('useSharePointBatchDownload', () => {
         fileConfig: mergedConfig,
       }),
     ).toBe(false);
-    expect(setError).toHaveBeenCalledWith(`Unsupported file type: ${GENERIC_MIME_TYPE}`);
+    expect(setError).toHaveBeenCalledWith('com_error_files_unsupported_type', {
+      0: GENERIC_MIME_TYPE,
+    });
   });
 });

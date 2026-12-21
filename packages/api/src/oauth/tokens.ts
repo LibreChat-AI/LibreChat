@@ -2,8 +2,12 @@ import axios from 'axios';
 import { logger, encryptV2 } from '@librechat/data-schemas';
 import { TokenExchangeMethodEnum } from 'librechat-data-provider';
 import type { IToken, TokenMethods } from '@librechat/data-schemas';
+import {
+  DEFAULT_OAUTH_TOKEN_TTL_SECONDS,
+  getRefreshTokenExpiresIn,
+  normalizeExpiresIn,
+} from './expiry';
 import { getSafeErrorMetadata, outboundRequestBudget, DEFAULT_OUTBOUND_TIMEOUTS_MS } from '~/utils';
-import { DEFAULT_OAUTH_TOKEN_TTL_SECONDS, normalizeExpiresIn } from './expiry';
 import { validateActionOAuthEndpoint } from './validation';
 import { decryptSensitiveValue } from '~/actions/crypto';
 import { createSSRFSafeAgents } from '~/auth';
@@ -88,6 +92,7 @@ export function createHandleOAuthToken({
  * @param tokenData.expires_in
  * @param [tokenData.refresh_token]
  * @param [tokenData.refresh_token_expires_in]
+ * @param [tokenData.refresh_expires_in] Keycloak's name for `refresh_token_expires_in`
  * @param metadata
  * @param metadata.userId
  * @param metadata.identifier
@@ -98,6 +103,7 @@ async function processAccessTokens(
     expires_in: number;
     refresh_token?: string;
     refresh_token_expires_in?: number;
+    refresh_expires_in?: number;
   },
   { userId, identifier }: { userId: string; identifier: string },
   {
@@ -110,7 +116,7 @@ async function processAccessTokens(
     createToken: TokenMethods['createToken'];
   },
 ) {
-  const { access_token, expires_in = 3600, refresh_token, refresh_token_expires_in } = tokenData;
+  const { access_token, expires_in = 3600, refresh_token } = tokenData;
   if (!access_token) {
     logger.error('Access token not found');
     throw new Error('Access token not found');
@@ -134,7 +140,7 @@ async function processAccessTokens(
       type: 'oauth_refresh',
       userId,
       identifier: `${identifier}:refresh`,
-      expiresIn: refresh_token_expires_in ?? null,
+      expiresIn: getRefreshTokenExpiresIn(tokenData) ?? null,
     });
   }
   logger.debug('Access tokens processed');
@@ -161,6 +167,7 @@ export async function refreshAccessToken(
     encrypted_oauth_client_id,
     encrypted_oauth_client_secret,
     allowedAddresses,
+    allowedDomains,
     timeout = DEFAULT_OUTBOUND_TIMEOUTS_MS.actionsMs,
   }: {
     userId: string;
@@ -171,6 +178,8 @@ export async function refreshAccessToken(
     encrypted_oauth_client_id: string;
     encrypted_oauth_client_secret: string;
     allowedAddresses?: string[] | null;
+    /** `actions.allowedDomains`; the token endpoint must match it when it is set. */
+    allowedDomains?: string[] | null;
     /** Milliseconds before the token request is abandoned. */
     timeout?: number;
   },
@@ -188,8 +197,9 @@ export async function refreshAccessToken(
   expires_in: number;
   refresh_token?: string;
   refresh_token_expires_in?: number;
+  refresh_expires_in?: number;
 }> {
-  await validateActionOAuthEndpoint(client_url, 'client_url', allowedAddresses);
+  await validateActionOAuthEndpoint(client_url, 'client_url', allowedAddresses, allowedDomains);
 
   try {
     const oauth_client_id = await decryptSensitiveValue(encrypted_oauth_client_id);
@@ -266,6 +276,7 @@ export async function getAccessToken(
     encrypted_oauth_client_id,
     encrypted_oauth_client_secret,
     allowedAddresses,
+    allowedDomains,
     timeout = DEFAULT_OUTBOUND_TIMEOUTS_MS.actionsMs,
   }: {
     code: string;
@@ -277,6 +288,8 @@ export async function getAccessToken(
     encrypted_oauth_client_id: string;
     encrypted_oauth_client_secret: string;
     allowedAddresses?: string[] | null;
+    /** `actions.allowedDomains`; the token endpoint must match it when it is set. */
+    allowedDomains?: string[] | null;
     /** Milliseconds before the token request is abandoned. */
     timeout?: number;
   },
@@ -294,8 +307,9 @@ export async function getAccessToken(
   expires_in: number;
   refresh_token?: string;
   refresh_token_expires_in?: number;
+  refresh_expires_in?: number;
 }> {
-  await validateActionOAuthEndpoint(client_url, 'client_url', allowedAddresses);
+  await validateActionOAuthEndpoint(client_url, 'client_url', allowedAddresses, allowedDomains);
 
   const oauth_client_id = await decryptSensitiveValue(encrypted_oauth_client_id);
   const oauth_client_secret = await decryptSensitiveValue(encrypted_oauth_client_secret);

@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { EModelEndpoint } from 'librechat-data-provider';
 import type { Request, RequestHandler, Response as HttpResponse } from 'express';
 import type { ResponseOwner } from '@librechat/data-schemas';
 import type { createBackgroundResponseService, BackgroundResponseResult } from './background';
@@ -61,7 +62,10 @@ export function createBackgroundResponseHttpHandlers(deps: BackgroundResponseHtt
           'server_error',
           'response_service_unavailable',
         );
-      const validation = validateResponseRequest(req.body);
+      const validation = validateResponseRequest(req.body, {
+        toolSchemaLimits: (req as ServerRequest).config?.endpoints?.[EModelEndpoint.agents]
+          ?.responsesToolSchemaLimits,
+      });
       if (!validation.valid || !validation.request)
         return void sendResponsesErrorResponse(
           res,

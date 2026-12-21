@@ -2,6 +2,7 @@ import { Constants } from 'librechat-data-provider';
 import type { TitleAttempt, TitleRun, TitleTasks } from './task';
 import type { TitleGeneration } from './generate';
 import type { TurnTitleRequest } from './turn';
+import { asTurn } from '~/agents/chat/turn.helper';
 import { admitTurnTitle } from './turn';
 
 const createTasks = () => {
@@ -45,6 +46,29 @@ describe('admitTurnTitle', () => {
     const title = await admitTurnTitle({ tasks, generate: jest.fn() }, request(body), turn);
     expect(title).toBeNull();
     expect(tasks.admit).not.toHaveBeenCalled();
+  });
+
+  it('uses the reviewed title only on a trusted session-start dispatch', async () => {
+    const { tasks } = createTasks();
+    const req = {
+      ...request(),
+      body: {
+        text: 'First message',
+        agentTrigger: {
+          event: {
+            type: 'agent.session.start',
+            source: { type: 'internal', id: 'agent-session-start' },
+          },
+          metadata: { title: 'Reviewed title' },
+        },
+      },
+    };
+    const deps = { tasks, generate: jest.fn() };
+    expect(
+      await admitTurnTitle(deps, { ...req, ...asTurn({ triggered: true }, req) }, firstTurn),
+    ).toBeNull();
+    expect(tasks.admit).not.toHaveBeenCalled();
+    expect(await admitTurnTitle(deps, req, firstTurn)).not.toBeNull();
   });
 
   it('admits nothing without a generator', async () => {

@@ -11,6 +11,7 @@ jest.mock('~/hooks', () => ({
 }));
 
 jest.mock('@librechat/client', () => ({
+  ...jest.requireActual('@librechat/client'),
   Button: ({
     children,
     asChild: _asChild,
@@ -58,11 +59,32 @@ describe('AgentMarketplaceButton', () => {
   it('routes to the marketplace', () => {
     renderButton();
 
-    expect(screen.getByTestId('nav-agents-marketplace-button')).toHaveAttribute('href', '/agents');
+    expect(screen.getByTestId('nav-agents-marketplace-button')).toHaveAttribute(
+      'href',
+      '/workspace/marketplace',
+    );
+  });
+
+  it('shows itself as the current destination on any marketplace page, and leads back to browse', () => {
+    let path = '';
+    function Where() {
+      path = useLocation().pathname;
+      return null;
+    }
+    render(
+      <MemoryRouter initialEntries={['/workspace/marketplace/review']}>
+        <AgentMarketplaceButton />
+        <Where />
+      </MemoryRouter>,
+    );
+    const entry = screen.getByTestId('nav-agents-marketplace-button');
+    expect(entry).toHaveAttribute('aria-current', 'page');
+    fireEvent.click(entry);
+    expect(path).toBe('/workspace/marketplace');
   });
 
   /** The drawer is the only sidebar surface on small screens, so this row is the
-   *  one route to `/agents` there. */
+   *  one route to `/workspace/marketplace` there. */
   it('shows its own label as a row, and leans on the tooltip as an icon', () => {
     renderButton('row');
     expect(screen.getByText('com_agents_marketplace')).toBeInTheDocument();

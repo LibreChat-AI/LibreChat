@@ -4,6 +4,7 @@ import type { Headers, Member } from './projects.helpers';
 import { login, cleanup, assignRole, uniqueName, signInMember } from './projects.helpers';
 import { getPrimaryE2EUser } from '../../../setup/users.mock';
 import { openSidebar } from './sidebar';
+import { openPanel } from './panels';
 
 /**
  * The client follows the role's PROJECTS permissions: a role without USE sees no projects and
@@ -52,7 +53,8 @@ test.describe('Chat Projects permissions in the client', () => {
       const projectRequests = await reloadCounting(page);
       await openSidebar(page);
       await expect(page.getByRole('button', { name: 'All projects' })).toHaveCount(0);
-      const history = page.getByRole('region', { name: 'Chat History' });
+      await expect(page.getByTestId('nav-panel-projects')).toHaveCount(0);
+      const history = page.getByRole('region', { name: 'Chats', exact: true });
       await expect(history).toBeVisible();
       await expect(history.getByText('Projects', { exact: true })).toHaveCount(0);
 
@@ -87,6 +89,10 @@ test.describe('Chat Projects permissions in the client', () => {
       );
 
       const { page } = member;
+      await reloadCounting(page);
+      await openPanel(page, 'projects', 'Projects');
+      const panel = page.getByRole('region', { name: 'Projects', exact: true });
+      await expect(panel.getByRole('link', { name, exact: true })).toBeVisible({ timeout: 15000 });
       await page.goto('/projects?new=1', { timeout: 10000 });
       await expect(page.getByRole('main').getByText(name)).toBeVisible({ timeout: 15000 });
       await expect(page.getByRole('button', { name: 'New project' })).toHaveCount(0);

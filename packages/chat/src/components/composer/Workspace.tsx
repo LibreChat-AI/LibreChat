@@ -154,6 +154,17 @@ const checkoutModes: {
   },
 ];
 
+/**
+ * Ariakit moves focus into a menu only once the popover is positioned, after the menu is shown.
+ * Arrow keys pressed before then already move focus onto an item; that item keeps it, so the
+ * deferred focus never sends the reader back to the first one.
+ */
+function takesInitialFocus(element: HTMLElement | null): boolean {
+  const menu = element?.closest('[role="menu"]');
+  const focused = element?.ownerDocument.activeElement;
+  return menu == null || focused == null || focused === menu || !menu.contains(focused);
+}
+
 function describeTransition(
   transition: CodeWorkspaceTransition,
   localize: WorkspaceLocalize,
@@ -487,6 +498,7 @@ function GitContext({
             portal={portal}
             gutter={8}
             unmountOnHide
+            autoFocusOnShow={takesInitialFocus}
             className={menuClasses}
             style={{ zIndex }}
           >

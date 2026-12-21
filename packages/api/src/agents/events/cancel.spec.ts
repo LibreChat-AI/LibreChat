@@ -141,7 +141,7 @@ describe('stopping an item a person asked to stop', () => {
     });
     expect(stopGeneration).not.toHaveBeenCalled();
     expect(post).toHaveBeenCalledWith(
-      'ws_1',
+      connection,
       { item: ITEM },
       STOPPED_REPLY,
       expect.stringMatching(/^[a-f0-9]{64}$/),
@@ -174,6 +174,7 @@ describe('stopping an item a person asked to stop', () => {
       configRevision: 2,
       status: 'refused',
       error: 'stopped',
+      stopItem: ITEM,
     });
     expect(deps.runs.settled).toHaveBeenCalledWith(ref);
     // Withdrawn first: a run that began since is either flagged or finds the row and never starts.
@@ -182,7 +183,7 @@ describe('stopping an item a person asked to stop', () => {
     );
     expect(post).toHaveBeenCalledTimes(1);
     expect(post).toHaveBeenCalledWith(
-      'ws_1',
+      connection,
       { item: ITEM },
       STOPPED_REPLY,
       expect.stringMatching(/^[a-f0-9]{64}$/),

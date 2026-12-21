@@ -115,7 +115,7 @@ describe('resizeAvatar — fetchAvatarBuffer', () => {
       const agentFn = fetch.mock.calls[0][1].agent;
       expect(agentFn(new URL('https://anything'))).toEqual({ __kind: 'https' });
       expect(agentFn(new URL('http://anything'))).toEqual({ __kind: 'http' });
-      expect(createSSRFSafeAgents).toHaveBeenCalledTimes(1);
+      expect(createSSRFSafeAgents).toHaveBeenCalledWith(null, null, { blockLiteralHosts: true });
     });
 
     it('passes configured fetch headers while preserving shared fetch controls', async () => {

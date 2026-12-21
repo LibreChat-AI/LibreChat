@@ -136,7 +136,6 @@ jest.mock('~/hooks', () => ({
   useHasAccess: () => true,
   useClockFormat: () => true,
   useWeekStart: () => 0,
-  useScrollFade: () => ({ attach: () => undefined, hasMore: false }),
 }));
 
 jest.mock('~/hooks/Agents/useAgentsMap', () => ({
@@ -172,7 +171,7 @@ jest.mock('~/data-provider/Events', () => ({
   useEventConnections: () => mockConnectionsState,
   useEventSetupAccess: () => ({ data: { read: true, manage: true }, isError: false }),
   useEventGrant: () => ({ data: undefined }),
-  useEventGrants: () => mockGrantStates,
+  useEventGrantStates: () => mockGrantStates,
   useEventSubscriptionMutations: () => ({
     create: { mutate: jest.fn(), isLoading: false },
     update: { mutate: mockUpdateSubMutate, isLoading: false },
@@ -352,7 +351,7 @@ describe('AutomationsPanel', () => {
     expect(screen.queryByRole('switch')).not.toBeInTheDocument();
   });
 
-  it('filters rows with search, announces result count, and shows NoMatches with Clear', () => {
+  it('filters rows with search, announces result count, and recovers from a search with no results', () => {
     renderPanel();
 
     const filter = screen.getByRole('textbox', { name: 'Search automations' });
@@ -363,7 +362,7 @@ describe('AutomationsPanel', () => {
 
     fireEvent.change(filter, { target: { value: 'does-not-exist' } });
     expect(screen.getByText('No automation matches these filters.')).toBeInTheDocument();
-    fireEvent.click(screen.getByText('Clear search'));
+    fireEvent.change(filter, { target: { value: '' } });
     expect(screen.getByText('Morning briefing')).toBeInTheDocument();
   });
 
@@ -548,7 +547,7 @@ describe('AutomationsPanel', () => {
     expect(mockNavigate).not.toHaveBeenCalled();
 
     guard.mock.calls[0][0]();
-    expect(mockNavigate).toHaveBeenCalledWith('/automations?schedule=sched-ok');
+    expect(mockNavigate).toHaveBeenCalledWith('/workspace/automations/activity?schedule=sched-ok');
   });
 
   it('opens event subscriptions and provider creation inside the side panel without modal dialogs', () => {

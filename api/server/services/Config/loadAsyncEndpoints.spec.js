@@ -35,8 +35,6 @@ function mockDependencies() {
     EModelEndpoint: {
       agents: 'agents',
       anthropic: 'anthropic',
-      assistants: 'assistants',
-      azureAssistants: 'azureAssistants',
       azureOpenAI: 'azureOpenAI',
       bedrock: 'bedrock',
       google: 'google',

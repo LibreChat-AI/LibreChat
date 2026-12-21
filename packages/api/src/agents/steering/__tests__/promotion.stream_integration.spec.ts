@@ -222,6 +222,60 @@ describe('promoting a reaped run’s steers', () => {
     await expect(store.readParkedSteers(conversationId)).resolves.toBeUndefined();
   });
 
+  it('promotes a model-only run’s steer under the run its job recorded', async () => {
+    if (!redis) return;
+    const run = {
+      endpoint: 'openAI',
+      settings: { model: 'gpt-5', temperature: 0.2 },
+      ephemeralAgent: { web_search: true, mcp: ['docs'] },
+      tools: ['web_search'],
+    };
+    await mongoose.models.Conversation.updateOne(
+      { conversationId },
+      { $set: { endpoint: 'openAI' }, $unset: { agent_id: 1 } },
+    );
+    const job = await GenerationJobManager.createJob(conversationId, userId, conversationId, {
+      initialMetadata: {
+        generationProtocolVersion: 2,
+        endpoint: 'openAI',
+        responseMessageId: 'response-lost',
+        ephemeralRun: run,
+      },
+    });
+    const accepted = await handleSteerRequest(
+      { id: userId },
+      {
+        conversationId,
+        generationCreatedAt: job.createdAt,
+        clientSteerId,
+        text: 'and rerun the migration',
+        promoteLeftover: true,
+      },
+      { generationProtocolVersion: 2 },
+    );
+    expect(accepted.status).toBe(202);
+    await redis!.hset(`stream:{${conversationId}}:job`, 'lastActiveAt', '1');
+    await store.cleanup();
+    /** The run survives the job hash, so another replica's sweep can promote it. */
+    expect(reaped).toEqual([expect.objectContaining({ ephemeralRun: run })]);
+
+    await promoteInterruptedSteers(reaped[0], deps);
+
+    await expect(liveRows()).resolves.toHaveLength(1);
+    await expect(
+      methods.getAgentQueuedTurnByClientRequestId({
+        user: new mongoose.Types.ObjectId(userId),
+        conversationId,
+        clientRequestId: getPromotedSteerRequestId(clientSteerId),
+      }),
+    ).resolves.toMatchObject({
+      status: 'queued',
+      parentMessageId: 'response-lost',
+      ephemeralRun: run,
+    });
+    expect(scheduled).toBe(1);
+  });
+
   it('leaves the steer to a client whose recovery claimed it first', async () => {
     if (!redis) return;
     const { target } = await reapAfterCrash();

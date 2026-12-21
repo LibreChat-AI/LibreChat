@@ -143,7 +143,7 @@ async function failUserAvatar(page: Page) {
 
 /** The default avatar on the sidebar account button, the one a signed-in user always sees. */
 const navAvatarPaint = async (page: Page) => {
-  const avatar = page.getByTestId('nav-user').locator('div[aria-hidden="true"]').first();
+  const avatar = page.getByTestId('nav-user').locator('div[aria-hidden="true"]:has(> svg)');
   await expect(avatar).toBeVisible({ timeout: 20000 });
   return avatar.evaluate((node) => {
     const style = getComputedStyle(node);

@@ -145,7 +145,7 @@ describe('ProjectsSection real query large lists and error recovery', () => {
     const projects = Array.from({ length: 12 }, (_, index) => makeProject(index + 1));
     handleProjectsRequest = async () => ({ projects, nextCursor: null });
 
-    renderSection({ initialEntries: ['/projects/p-10'] });
+    renderSection({ initialEntries: ['/workspace/projects/p-10'] });
 
     expect(await screen.findByText('Project 10')).toBeInTheDocument();
     expect(screen.getAllByRole('button', { name: 'com_ui_more_options' })).toHaveLength(6);
@@ -172,7 +172,7 @@ describe('ProjectsSection real query large lists and error recovery', () => {
     const alert = await screen.findByTestId('projects-section-error');
     expect(alert).toHaveAttribute('role', 'alert');
     expect(alert).toHaveTextContent('com_ui_projects_load_error');
-    expect(screen.queryByRole('button', { name: 'com_ui_new_project' })).not.toBeInTheDocument();
+    expect(screen.queryByText('com_ui_no_projects')).not.toBeInTheDocument();
 
     const retryButton = within(alert).getByRole('button', { name: 'com_ui_retry' });
     fireEvent.click(retryButton);

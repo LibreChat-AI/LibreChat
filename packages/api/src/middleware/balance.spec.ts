@@ -25,7 +25,7 @@ const upsertBalanceFields = (
   Balance.findOneAndUpdate(
     { user: userId },
     { $set: fields, $setOnInsert: insertOnly },
-    { upsert: true, new: true },
+    { upsert: true, returnDocument: 'after' },
   ).lean<IBalance>();
 
 beforeAll(async () => {
@@ -634,6 +634,7 @@ describe('createSetBalanceConfig', () => {
       // Create balance record with null tokenCredits
       await Balance.create({
         user: userId,
+        // @ts-expect-error Exercise a legacy balance record with an explicit null.
         tokenCredits: null,
       });
 

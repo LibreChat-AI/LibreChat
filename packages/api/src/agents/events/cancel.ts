@@ -28,7 +28,7 @@ export interface Cancelled {
 }
 
 export interface CancelDeps {
-  receipts: EventStops;
+  receipts: Pick<EventStops, 'record' | 'applied'>;
   subjects: Subscriptions['stopSubjects'];
   runs: Pick<TriggerRuns, 'requestStop' | 'skip' | 'settled'>;
   /** The trigger store's deliveries about an item that have not begun a run. */
@@ -85,6 +85,7 @@ export function createCancel(
     const receipt = await deps.receipts.record(
       connection,
       key,
+      item,
       occurrence.occurredAt,
       delivery.expiresAt,
     );
@@ -108,6 +109,7 @@ export function createCancel(
           ...(delivery.revision != null && { configRevision: delivery.revision }),
           status: 'refused',
           error: 'stopped',
+          stopItem: item,
         });
         if (written != null && 'conflict' in written) {
           throw new Error('Subscription run store is not ready');
@@ -127,7 +129,7 @@ export function createCancel(
       await deps.receipts.applied(connection, key);
       if (!answered || done.withdrawn > 0) {
         void source.reply
-          ?.post(connection.installation, { item }, STOPPED_REPLY, key, 'answer')
+          ?.post(connection, { item }, STOPPED_REPLY, key, 'answer')
           .then((posted) => {
             if (!posted.ok)
               logger.warn(`[events] a stopped item could not be told so: ${posted.code}`);

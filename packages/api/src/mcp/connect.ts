@@ -27,7 +27,11 @@ export interface MCPReinitializeDependencies {
   oauthHandlingTimeout: number;
   getOAuthFlowId: (userId: string, serverName: string) => string;
   getMCPManager: () => {
-    disconnectUserConnection: (userId: string, serverName: string) => Promise<void>;
+    disconnectUserConnection: (
+      userId: string,
+      serverName: string,
+      options?: { reason?: 'lifecycle' },
+    ) => Promise<void>;
     beginCatalogRefresh: (userId: string, serverName: string) => () => void;
   };
   getMCPServersRegistry: () => Pick<MCPServersRegistry, 'getServerConfig' | 'recoverServerConfig'>;
@@ -59,7 +63,14 @@ export interface MCPReinitializeDependencies {
     oboIdentityContext: AuthIdentityContext;
     recoveryPolicy?: Partial<MCPServerCatalogRecoveryPolicy>;
     mcpApps: TMCPAppsPolicy;
-  }) => Promise<(MCPReinitializeResponse & { oauthExpiresAt?: number }) | undefined>;
+  }) => Promise<
+    | (MCPReinitializeResponse & {
+        oauthExpiresAt?: number;
+        /** The server accepted the connection but gave no tool list. */
+        toolListFailed?: boolean;
+      })
+    | undefined
+  >;
 }
 
 function getMCPReinitializeOAuthTimeout(defaultTimeout: number, oauthExpiresAt?: number) {
@@ -201,6 +212,11 @@ export function createMCPReinitializeHandler(deps: MCPReinitializeDependencies):
       if (!result) {
         res.status(500).json({ error: 'Failed to reinitialize MCP server for user' });
         return;
+      }
+
+      /** Left open, the connection would keep reporting the server as connected. */
+      if (result.toolListFailed) {
+        await mcpManager.disconnectUserConnection(user.id, serverName, { reason: 'lifecycle' });
       }
 
       const {

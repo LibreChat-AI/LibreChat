@@ -1,4 +1,5 @@
 import { logger } from '@librechat/data-schemas';
+import { EMAIL_LOGIN_DISABLED_CODE } from 'librechat-data-provider';
 import type { NextFunction, Request, Response } from 'express';
 import { isEnabled } from '~/utils';
 
@@ -23,5 +24,8 @@ export function validateEmailLogin(
   }
 
   logger.warn(`[validateEmailLogin] Login attempt while email login is disabled. IP: ${req.ip}`);
-  return res.status(403).json({ message: 'Email login is not allowed.' });
+  return res.status(403).json({
+    code: EMAIL_LOGIN_DISABLED_CODE,
+    message: 'Email login is not allowed.',
+  });
 }

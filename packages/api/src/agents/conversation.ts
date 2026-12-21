@@ -1,4 +1,20 @@
+import { isRetiredEndpoint } from 'librechat-data-provider';
 import type { TConversation, CodeWorkspaceSelection } from 'librechat-data-provider';
+
+export function getRetiredConversationRefusal(
+  conversation?: { endpoint?: string | null; endpointType?: string | null } | null,
+): { code: 'CONVERSATION_ENDPOINT_RETIRED'; error: string } | null {
+  if (
+    !isRetiredEndpoint(conversation?.endpoint) &&
+    !isRetiredEndpoint(conversation?.endpointType)
+  ) {
+    return null;
+  }
+  return {
+    code: 'CONVERSATION_ENDPOINT_RETIRED',
+    error: 'This conversation is read-only. Start a new chat to continue.',
+  };
+}
 
 /** Never turn another conversation's stored workspace into an explicit run selection. */
 export function resolveRunCodeWorkspaces({
@@ -25,6 +41,7 @@ export async function resolveRunConversation<TConversation>({
   request: {
     body?: { conversationId?: string };
     resolvedConversation?: TConversation | null;
+    resolvedRunConversation?: { id: string; conversation: TConversation | null };
   };
   conversationId?: string;
   loadConversation: (conversationId: string) => Promise<TConversation | null | undefined>;
@@ -34,6 +51,10 @@ export async function resolveRunConversation<TConversation>({
     Object.prototype.hasOwnProperty.call(request, 'resolvedConversation')
   ) {
     return request.resolvedConversation;
+  }
+  const target = request.resolvedRunConversation;
+  if (target && target.id === conversationId) {
+    return target.conversation;
   }
   if (typeof conversationId !== 'string' || conversationId === '') {
     return null;

@@ -11,8 +11,7 @@ import {
   sendMessage,
 } from '../helpers';
 
-/** The legacy Stop route that resolves any non-assistants endpoint by conversation id. */
-const LEGACY_ABORT_PATH = '/api/assistants/v2/chat/abort';
+const ABORT_PATH = '/api/agents/chat/abort';
 const PASSWORD = 'Abort-Ownership-1!';
 
 async function login(request: APIRequestContext, email: string, password: string) {
@@ -56,9 +55,9 @@ async function startSlowReply(page: Page, prompt: string) {
 }
 
 function abort(request: APIRequestContext, token: string, conversationId: string) {
-  return request.post(LEGACY_ABORT_PATH, {
+  return request.post(ABORT_PATH, {
     headers: { Authorization: `Bearer ${token}` },
-    data: { abortKey: `${conversationId}:${conversationId}`, endpoint: 'agents' },
+    data: { conversationId },
     failOnStatusCode: false,
   });
 }
@@ -86,7 +85,7 @@ test.describe('stop ownership', () => {
       conversationId = await startSlowReply(page, prompt);
 
       const response = await abort(other, otherToken, conversationId);
-      expect(response.status()).toBe(204);
+      expect(response.status()).toBe(403);
 
       /* The run streams to its last scripted chunk and is saved whole. */
       await expect(messagesView(page).getByText('chunk-159')).toBeVisible({ timeout: 30_000 });
@@ -117,8 +116,7 @@ test.describe('stop ownership', () => {
 
       const response = await abort(owner, ownerToken, conversationId);
       expect(response.status()).toBe(200);
-      const body = (await response.json()) as { final?: boolean };
-      expect(body.final).toBe(true);
+      expect(await response.json()).toMatchObject({ success: true, aborted: conversationId });
 
       await expect(page.getByRole('button', { name: 'Stop generating' })).toHaveCount(0, {
         timeout: 20_000,

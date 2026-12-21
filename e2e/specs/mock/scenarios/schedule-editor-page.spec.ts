@@ -1,6 +1,6 @@
 import AxeBuilder from '@axe-core/playwright';
-import type { TSchedule } from 'librechat-data-provider';
-import type { Page } from '@playwright/test';
+import type { RunGrantView, TSchedule } from 'librechat-data-provider';
+import type { Page, Route } from '@playwright/test';
 import type { AgentSummary } from '../agents.helpers';
 import { getAccessToken, requestJson, uniqueName } from '../helpers';
 import { openAutomations, newAutomation } from '../automations.helpers';
@@ -42,6 +42,29 @@ async function seed(page: Page) {
   return { token, agent, schedule, cleanup };
 }
 
+/** A grant view as the server sends it: every tool of the agent, for as long as allowed. */
+function grantView(overrides: Partial<RunGrantView>): RunGrantView {
+  return {
+    state: 'active',
+    revision: 'grant-1',
+    expiresAtMs: Date.now() + 3_600_000,
+    targets: [],
+    allowed: {},
+    changed: {},
+    asking: {},
+    tools: { offered: [], allowed: [] },
+    everything: true,
+    approval: false,
+    required: false,
+    requireAfterMs: null,
+    offer: { digest: 'offer-stored', maxLifetimeHours: 168, everything: true },
+    ...overrides,
+  };
+}
+
+const fulfillJson = (route: Route, body: unknown) =>
+  route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify(body) });
+
 test.describe('schedule editor (panel and full page)', () => {
   test('opens a schedule in the side panel, saves, expands to full page, starts a new schedule, and passes axe @scenario:schedule-editor-opens-from-automations-and-saves', async ({
     page,
@@ -78,7 +101,7 @@ test.describe('schedule editor (panel and full page)', () => {
       // Expand hands the schedule off to the full-page editor and closes the panel editor.
       await panelEditor.getByRole('button', { name: 'Open in full page' }).click();
       await expect(page).toHaveURL(
-        new RegExp(`/automations\\?schedule=${fixture.schedule.id}(&|$)`),
+        new RegExp(`/workspace/automations/activity\\?schedule=${fixture.schedule.id}(&|$)`),
       );
       await expect(panelEditor).toBeHidden();
       await expect(page.getByTestId('app-pane')).not.toHaveAttribute('inert');
@@ -120,7 +143,7 @@ test.describe('schedule editor (panel and full page)', () => {
       const panelEditor = page.getByTestId('automations-schedule-panel-editor');
       await panelEditor.getByRole('button', { name: 'Open in full page' }).click();
       await expect(page).toHaveURL(
-        new RegExp(`/automations\\?schedule=${fixture.schedule.id}(&|$)`),
+        new RegExp(`/workspace/automations/activity\\?schedule=${fixture.schedule.id}(&|$)`),
       );
       await expect(page.getByTestId('app-pane')).not.toHaveAttribute('inert');
       const form = page.getByRole('form', { name: 'Edit schedule' });
@@ -155,6 +178,113 @@ test.describe('schedule editor (panel and full page)', () => {
         panelAfter.locator(`[data-automation-id="${fixture.schedule.id}"]`),
       ).toContainText(renamed, { timeout: 15_000 });
     } finally {
+      await fixture.cleanup();
+    }
+  });
+
+  test('the side panel asks to confirm changed workspace roots and saves them with the tool choice @scenario:schedule-panel-confirms-workspace-roots', async ({
+    page,
+  }) => {
+    test.setTimeout(120_000);
+    await page.goto('/c/new');
+    const fixture = await seed(page);
+    const storedRoots = [{ environmentId: 'worker', workspaceId: 'notes' }];
+    /* The deployment here runs without tool consent, so the list, the offers and the save are
+       answered as a consent deployment would answer them; the editor under test is real. */
+    await page.route(
+      (url) => url.pathname === '/api/schedules',
+      async (route) => {
+        if (route.request().method() !== 'GET') return route.fallback();
+        const response = await route.fetch();
+        const body = await response.json();
+        return fulfillJson(route, {
+          ...body,
+          limits: { ...body.limits, mcpConsent: true, codeWorkspaces: true },
+          schedules: body.schedules.map((item: TSchedule) =>
+            item.id === fixture.schedule.id ? { ...item, codeWorkspaces: storedRoots } : item,
+          ),
+        });
+      },
+    );
+    await page.route(`**/api/schedules/${fixture.schedule.id}/mcp-consent`, (route) =>
+      route.request().method() === 'GET'
+        ? fulfillJson(route, grantView({ codeWorkspaces: storedRoots }))
+        : route.fallback(),
+    );
+    await page.route('**/api/schedules/mcp-consent/offer', (route) =>
+      fulfillJson(
+        route,
+        grantView({
+          state: 'missing',
+          revision: null,
+          everything: false,
+          codeWorkspaces: null,
+          offer: {
+            digest: 'offer-proposed',
+            workspaceDigest: 'roots-proposed',
+            maxLifetimeHours: 168,
+            everything: true,
+          },
+        }),
+      ),
+    );
+    const patches: Record<string, unknown>[] = [];
+    await page.route(`**/api/schedules/${fixture.schedule.id}`, (route) => {
+      if (route.request().method() !== 'PATCH') return route.fallback();
+      patches.push(route.request().postDataJSON());
+      return fulfillJson(route, {
+        ...fixture.schedule,
+        codeWorkspaces: null,
+        configRevision: (fixture.schedule.configRevision ?? 0) + 1,
+      });
+    });
+    try {
+      const panel = await openAutomations(page);
+      const row = panel.locator(`[data-automation-id="${fixture.schedule.id}"]`);
+      await expect(row).toBeVisible({ timeout: 15_000 });
+      await row.getByRole('button', { name: new RegExp(`^${fixture.schedule.name}`) }).click();
+      const panelEditor = page.getByTestId('automations-schedule-panel-editor');
+      const form = panelEditor.getByRole('form', { name: 'Edit schedule' });
+      await expect(form).toBeVisible();
+      await expect(form.getByText('notes', { exact: true })).toBeVisible();
+      await expect(form.getByText('What this schedule may use')).toBeVisible();
+
+      const confirm = form.getByRole('checkbox', {
+        name: 'Confirm the tool access and workspace choices shown here',
+      });
+      await expect(confirm).toBeHidden();
+      const save = panelEditor.getByRole('button', { name: 'Save', exact: true });
+      await expect(save).toBeDisabled();
+
+      await form.getByRole('button', { name: 'Clear', exact: true }).click();
+      await expect(confirm).toBeVisible();
+      await expect(save).toBeDisabled();
+
+      const scan = await new AxeBuilder({ page })
+        .include('[data-testid="automations-schedule-panel-editor"]')
+        .analyze();
+      expect(scan.violations).toEqual([]);
+
+      await confirm.check();
+      await expect(save).toBeEnabled();
+      const saved = page.waitForResponse(
+        (response) =>
+          response.request().method() === 'PATCH' &&
+          response.url().endsWith(`/api/schedules/${fixture.schedule.id}`),
+      );
+      await save.click();
+      expect((await saved).ok()).toBeTruthy();
+      expect(patches).toHaveLength(1);
+      expect(patches[0]).toMatchObject({
+        codeWorkspaces: null,
+        authorization: {
+          offerDigest: 'offer-proposed',
+          workspaceDigest: 'roots-proposed',
+          everything: true,
+        },
+      });
+    } finally {
+      await page.unrouteAll({ behavior: 'ignoreErrors' });
       await fixture.cleanup();
     }
   });

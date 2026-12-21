@@ -28,7 +28,7 @@ export interface OAuthPromptReader {
   /**
    * Supplied by the execution boundary when nobody can follow a prompt: a remote agent API run
    * whose response answers an API client and that has no generation stream for its owner to
-   * follow in LibreChat.
+   * follow in LibreChat, or a run an event started, whose stream nobody is watching.
    */
   unattended?: boolean;
 }
@@ -303,7 +303,7 @@ export function buildMCPAuthRunStepCompletedEvent({
   };
 }
 
-interface OAuthEventTransport {
+export interface OAuthEventTransport {
   logger?: Diagnostics;
   res: ServerResponse;
   sendEvent: (res: ServerResponse, event: t.ServerSentEvent) => void;
@@ -314,15 +314,27 @@ interface OAuthEventTransport {
   unattended?: boolean;
 }
 
-/** One initialization owner per server, shared by reconnect and pending-flow discovery. */
+/** The tool call a sign-in prompt is shown with, for one that is asked for during the run. */
+export interface OAuthPromptCall {
+  toolCallId: string;
+  stepId?: string;
+  runId?: string;
+}
+
+/**
+ * One initialization owner per server, shared by reconnect and pending-flow discovery. Given
+ * `call`, the prompts belong to that tool call instead of the start of the turn.
+ */
 export function createMCPInitializationOAuthPrompts(
-  transport: OAuthEventTransport & { userId: string },
+  transport: OAuthEventTransport & { userId: string; call?: OAuthPromptCall },
 ): {
   forServer: (
     serverName: string,
     index?: number,
   ) => ReturnType<typeof createMCPReauthenticationPrompt>;
 } {
+  const { call } = transport;
+  const runId = call?.runId ?? String(Constants.USE_PRELIM_RESPONSE_MESSAGE_ID);
   const prompts = new Map<string, ReturnType<typeof createMCPReauthenticationPrompt>>();
   return {
     forServer(serverName, index = 0) {
@@ -332,12 +344,13 @@ export function createMCPInitializationOAuthPrompts(
       const prompt = createMCPReauthenticationPrompt({
         serverName,
         logger: transport.logger,
-        toolCallId: `${transport.userId}:${serverName}:${Date.now()}`,
-        runId: String(Constants.USE_PRELIM_RESPONSE_MESSAGE_ID),
+        toolCallId: call?.toolCallId ?? `${transport.userId}:${serverName}:${Date.now()}`,
+        stepId: call?.stepId,
+        runId,
         createStart: (step) => {
           const delta = createMCPAuthDeltaEmitter({ ...transport, ...step });
           const publish = createOAuthCallback({
-            runStepEmitter: createMCPAuthStepEmitter({ ...transport, ...step, index }),
+            runStepEmitter: createMCPAuthStepEmitter({ ...transport, ...step, runId, index }),
             runStepDeltaEmitter: async (authURL, options) => {
               await delta(authURL, options);
               // Record publication before acknowledgement can reenter completion.

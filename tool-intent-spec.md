@@ -365,7 +365,7 @@ Each reads `enabledCapabilities.has(AgentCapabilities.tool_intents)` and passes 
 ### 8.4 Schema and config surface
 
 - `toolOptionsSchema` and `agentToolOptionsSchema` in `packages/api/src/agents/validation.ts`: add `describe_intent: z.boolean().optional()`. These have fully written-out Zod type annotations, so update the annotation and the runtime object together.
-- `AgentToolOptions` in `packages/data-provider/src/types/assistants.ts`
+- `AgentToolOptions` in `packages/data-provider/src/types/tools.ts`
 - `AgentCapabilities` enum in `packages/data-provider/src/config.ts` (`tool_intents = 'tool_intents'`, alongside `deferred_tools`, `programmatic_tools`, `run_in_background`)
 - `librechat.example.yaml` capability list plus a comment
 - `packages/data-schemas/src/schema/agent.ts` and `types/agent.ts` doc comments (`tool_options` is `Mixed`, so no migration)

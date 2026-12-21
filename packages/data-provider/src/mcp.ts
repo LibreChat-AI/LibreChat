@@ -284,6 +284,13 @@ const BaseOptionsSchema = z.object({
   title: z.string().regex(MCP_SERVER_TITLE_PATTERN, MCP_SERVER_TITLE_ERROR).optional(),
   /** Description of the MCP server */
   description: z.string().optional(),
+  /** Optional support contact displayed to users of the MCP server */
+  support_contact: z
+    .object({
+      name: z.string().optional(),
+      email: z.union([z.literal(''), z.string().email()]).optional(),
+    })
+    .optional(),
   /**
    * Controls whether the MCP server is initialized during application startup.
    * - true (default): Server is initialized during app startup and included in app-level connections
@@ -355,9 +362,10 @@ const BaseOptionsSchema = z.object({
   /**
    * When an OAuth server asks the user to sign in:
    * - `on_start` (default): when the conversation turn starts
-   * - `on_use`: when the agent first calls one of the server's tools, as long as every
-   *   tool the agent selected from it is deferred (`defer_loading`) and the server declares
-   *   an `oauthToolCatalog`
+   * - `on_use`: when the agent first needs the server. If every tool the agent selected from
+   *   it is deferred (`defer_loading`) and the server declares an `oauthToolCatalog`, that is
+   *   its first call to one of those tools. Otherwise the agent gets one tool that asks the
+   *   user to sign in, and the server's tools once they have
    */
   oauthPrompt: z.enum(['on_start', 'on_use']).optional(),
   /**
@@ -410,6 +418,17 @@ const BaseOptionsSchema = z.object({
       authorization_type: z.enum(['basic', 'bearer', 'custom']),
       /** Custom header name when authorization_type is 'custom' */
       custom_header: z.string().optional(),
+    })
+    .optional(),
+  /**
+   * Optional per-server policy for transferring embedded MCP binary resources
+   * (`resource.blob`) into file storage and the code execution environment.
+   * Requires `mcpSettings.fileTransfer.enabled: true` globally.
+   */
+  fileTransfer: z
+    .object({
+      enabled: z.boolean().optional(),
+      allowedMimeTypes: z.array(z.string().trim().min(1)).max(100).optional(),
     })
     .optional(),
   customUserVars: z
@@ -649,6 +668,7 @@ const omitServerManagedFields = <T extends z.ZodObject<z.ZodRawShape>>(schema: T
     oauth_headers: true,
     toolFilter: true,
     omitEmptyOptionalArgs: true,
+    fileTransfer: true,
   });
 
 const userManagedServerFields = <T extends z.ZodObject<z.ZodRawShape>>(schema: T) =>

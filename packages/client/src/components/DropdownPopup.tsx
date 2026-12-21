@@ -3,6 +3,7 @@ import * as Ariakit from '@ariakit/react';
 import type * as t from '~/common';
 import { usePopoverZIndex } from './OriginalDialog';
 import useHeldEscape from '~/hooks/useHeldEscape';
+import useMenuEscape from '~/hooks/useMenuEscape';
 import { cn, disabledInkClasses } from '~/utils';
 import useRemScale from '~/hooks/useRemScale';
 import './Dropdown.css';
@@ -12,6 +13,7 @@ export const dropdownPanelClasses = 'popover-ui pointer-events-auto';
 
 interface DropdownProps {
   'data-icon-motion'?: 'off';
+  'data-icon-motion-scope'?: string;
   children?: React.ReactNode;
   keyPrefix?: string;
   trigger: React.ReactNode;
@@ -85,6 +87,7 @@ const hasSubmenu = (item: t.MenuItemProps): boolean =>
 
 const Menu: React.FC<MenuProps> = ({
   'data-icon-motion': iconMotion,
+  'data-icon-motion-scope': motionScope,
   items,
   children,
   menuId,
@@ -101,6 +104,7 @@ const Menu: React.FC<MenuProps> = ({
   unmountOnHide,
   preserveTabOrder,
   hideAll,
+  hideOnEscape,
   style,
   ...props
 }) => {
@@ -117,6 +121,7 @@ const Menu: React.FC<MenuProps> = ({
   /** Inside an `OGDialog`, Escape closes the menu (and any menu it opened from), as Ariakit does
    *  everywhere else, and the dialog stays open for the next one. */
   useHeldEscape(menu, menu?.hideAll);
+  const handleEscape = useMenuEscape(menu, hideOnEscape);
   /** An item with an id is keyed by it, so a focused row stays the same element when items are added
    *  before it. A missing or repeated id falls back to the position, which cannot collide. */
   const seenIds = new Set<string>();
@@ -219,6 +224,7 @@ const Menu: React.FC<MenuProps> = ({
     .map((item, index) => renderItem(item, index, menuId));
   const popup = (
     <Ariakit.Menu
+      data-icon-motion-scope={motionScope}
       data-icon-motion={iconMotion}
       id={menuId}
       modal={modal}
@@ -228,6 +234,7 @@ const Menu: React.FC<MenuProps> = ({
       finalFocus={finalFocus}
       unmountOnHide={unmountOnHide}
       preserveTabOrder={preserveTabOrder}
+      hideOnEscape={handleEscape}
       style={{
         zIndex,
         minWidth:

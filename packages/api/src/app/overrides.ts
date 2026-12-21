@@ -3,6 +3,7 @@ import {
   setAtPath,
   unsetAtPath,
   foldConfigMergeKey,
+  isBaseConfigPrincipal,
   resolveConfigLayers,
   mergeConfigOverridesWithSource,
 } from '@librechat/data-schemas';
@@ -28,10 +29,12 @@ import { expandCustomEndpoint } from './params';
 export interface OverrideMergeOptions {
   /** Which `${NAME}` references values from override layers may resolve. */
   envPolicy: EnvReferencePolicy;
+  /** Tenant settings after the Base profile, before any principal-specific layers. */
+  onBaseInterface?: (settings: AppConfig['interfaceConfig']) => void;
   /** Told about each inherited secret a layer drops for sending it somewhere new. */
   onRebinding?: (rebinding: SecretRebinding) => void;
   /**
-   * Whether the Azure groups, Vertex AI and the Azure Assistants endpoint are derived again from
+   * Whether the Azure groups and Vertex AI are derived again from
    * what the layers write (`CONFIG_REDERIVE_ENDPOINTS`); without it those overrides stay inert.
    */
   rederiveEndpoints?: boolean;
@@ -51,10 +54,17 @@ export function mergeOverrideLayersWithSource(
     return overrides === layer.overrides ? layer : { ...layer, overrides };
   });
   const { onRebinding, rederiveEndpoints } = options;
+  const guard = createSecretRebindingGuard(onRebinding);
   const { appConfig, raw } = mergeConfigOverridesWithSource(baseConfig, neutralized, {
     expandCustomEndpoint,
     rederiveEndpoints,
-    afterLayer: createSecretRebindingGuard(onRebinding),
+    afterLayer(step) {
+      const result = guard(step);
+      if (options.onBaseInterface && isBaseConfigPrincipal(step.layer)) {
+        options.onBaseInterface(result.interfaceConfig);
+      }
+      return result;
+    },
     onWebSearchKeyUnbound: ({ layer, apiKey }) =>
       onRebinding?.({
         layer,
@@ -73,9 +83,7 @@ export function mergeOverrideLayersWithSource(
  * (`createSecretRebindingGuard`; web search keys by the merge's own rule, whose drops are
  * reported the same way). What startup derives from librechat.yaml is derived again for the
  * parts the layers write: custom endpoint parameters (`expandCustomEndpoint`), the agents memory
- * capability, and with `rederiveEndpoints` the Azure groups, Vertex AI and the Azure Assistants
- * endpoint. The
- * destination fingerprints stored beside secrets are read by the guard and left out of the
+ * capability, and with `rederiveEndpoints` the Azure groups and Vertex AI. The destination fingerprints stored beside secrets are read by the guard and left out of the
  * result (`withoutSecretBindings`). Secrets stay as stored, so the result may be cached as is.
  */
 export function mergeOverrideLayers(

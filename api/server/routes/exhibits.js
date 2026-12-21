@@ -1,0 +1,58 @@
+const express = require('express');
+const {
+  limiterCache,
+  removePorts,
+  generateCheckAccess,
+  createArtifactReportLimiter,
+  createLinkLimiters,
+} = require('@librechat/api');
+const { PermissionTypes, Permissions } = require('librechat-data-provider');
+const { createFileLimiters } = require('~/server/middleware/limiters/uploadLimiters');
+const { artifactHandlers: handlers, linkHandlers } = require('~/server/services/Exhibits');
+const { requireJwtAuth, checkBan, strictConfigMiddleware } = require('~/server/middleware');
+const { getRoleByName } = require('~/models');
+
+const router = express.Router();
+
+const { fileUploadIpLimiter, fileUploadUserLimiter } = createFileLimiters();
+const limitWrites = [fileUploadIpLimiter, fileUploadUserLimiter];
+const limitReports = createArtifactReportLimiter({ limiterCache, removePorts });
+const { changes: limitLinks } = createLinkLimiters({ limiterCache, removePorts });
+const checkUse = generateCheckAccess({
+  permissionType: PermissionTypes.ARTIFACTS,
+  permissions: [Permissions.USE],
+  getRoleByName,
+});
+const checkCreate = generateCheckAccess({
+  permissionType: PermissionTypes.ARTIFACTS,
+  permissions: [Permissions.USE, Permissions.CREATE],
+  getRoleByName,
+});
+
+router.use(requireJwtAuth);
+router.use(checkBan);
+/** A failed lookup must not bring back the base config: an override may switch this off. */
+router.use(strictConfigMiddleware);
+router.use(handlers.requireEnabled);
+router.use(checkUse);
+
+router.get('/', handlers.list);
+router.post('/', checkCreate, limitWrites, handlers.create);
+router.get('/:id', handlers.get);
+router.patch('/:id', limitWrites, handlers.update);
+router.delete('/:id', handlers.remove);
+router.post('/:id/copy', checkCreate, limitWrites, handlers.copy);
+router.get('/:id/link', linkHandlers.get);
+router.put('/:id/link', limitLinks, linkHandlers.save);
+router.delete('/:id/link', linkHandlers.withdraw);
+router.post('/:id/archive', handlers.archive);
+router.delete('/:id/archive', handlers.unarchive);
+router.get('/:id/versions', handlers.listVersions);
+router.post('/:id/versions', limitWrites, handlers.publish);
+router.get('/:id/versions/:number', handlers.getVersion);
+router.get('/:id/versions/:number/view', handlers.view);
+router.post('/:id/versions/:number/report', limitReports, handlers.report);
+router.patch('/:id/versions/:number', limitWrites, handlers.label);
+router.get('/:id/versions/:number/files/*path', handlers.getFile);
+
+module.exports = router;

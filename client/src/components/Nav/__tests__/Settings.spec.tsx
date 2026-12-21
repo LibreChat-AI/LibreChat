@@ -12,6 +12,7 @@ const OUTSIDE_LABEL = 'outside-control';
 
 let latestDialogProps: {
   open: boolean;
+  restoreFocus?: boolean;
   initialTab?: string;
   initialSection?: string;
   onOpenChange: (next: boolean) => void;
@@ -22,6 +23,7 @@ jest.mock('../Settings/Dialog', () => ({
   __esModule: true,
   default: function MockSettingsDialog(props: {
     open: boolean;
+    restoreFocus?: boolean;
     initialTab?: string;
     initialSection?: string;
     onOpenChange: (next: boolean) => void;
@@ -177,9 +179,11 @@ describe('Settings host lifecycle', () => {
     await screen.findByTestId('mock-settings-dialog');
     fireEvent.click(screen.getByRole('button', { name: CLOSE_LABEL }));
 
+    expect(latestDialogProps?.restoreFocus).toBe(true);
     fireEvent.pointerDown(outside);
     outside.focus();
     expect(outside).toHaveFocus();
+    expect(latestDialogProps?.restoreFocus).toBe(false);
 
     act(() => {
       latestDialogProps?.onAfterLeave?.();
@@ -190,5 +194,9 @@ describe('Settings host lifecycle', () => {
     );
     await new Promise((resolve) => requestAnimationFrame(resolve));
     expect(outside).toHaveFocus();
+
+    fireEvent.click(screen.getByRole('button', { name: OPEN_PLAIN_LABEL }));
+    await screen.findByTestId('mock-settings-dialog');
+    expect(latestDialogProps?.restoreFocus).toBe(true);
   });
 });

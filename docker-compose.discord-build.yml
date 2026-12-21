@@ -1,0 +1,14 @@
+# Add after docker-compose.discord.yml to run API and signed gateway from this checkout.
+services:
+  api:
+    image: librechat-discord-api:local
+    pull_policy: build
+    build:
+      context: .
+      dockerfile: Dockerfile
+  discord-gateway:
+    image: librechat-discord-gateway:local
+    pull_policy: build
+    build:
+      context: .
+      dockerfile: packages/channel-gateway/Dockerfile

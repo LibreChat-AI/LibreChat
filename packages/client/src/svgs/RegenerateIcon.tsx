@@ -10,7 +10,6 @@ export default function RegenerateIcon({
 }): JSX.Element {
   return (
     <svg
-      data-icon-motion="custom-regenerate"
       xmlns="http://www.w3.org/2000/svg"
       height={size}
       width={size}

@@ -15,10 +15,15 @@ import {
 } from '~/types/convo';
 import { agentFadingContextDefinition } from './fading';
 import { conversationPreset } from './defaults';
+import { contextEntrySchema } from './context';
 import { IConversation } from '~/types';
 
 const convoSchema: Schema<IConversation> = new Schema(
   {
+    chatWriteReservations: { type: [String], select: false, default: undefined },
+    chatPublishedTickets: { type: [String], select: false, default: undefined },
+    chatMembershipRevision: { type: Number, select: false },
+    generationWriteEpoch: { type: Number, select: false },
     conversationId: {
       type: String,
       required: true,
@@ -54,7 +59,10 @@ const convoSchema: Schema<IConversation> = new Schema(
       ),
       select: false,
     },
+    fixedScheduleHold: { type: String, select: false },
+    fixedScheduleClaim: { type: String, select: false },
     messageHistoryRevision: { type: String },
+    sessionStarted: { type: Boolean, select: false },
     messageDeletionInProgress: { type: String, select: false },
     user: {
       type: String,
@@ -68,6 +76,7 @@ const convoSchema: Schema<IConversation> = new Schema(
     },
     ...conversationPreset,
     codeEnvironmentRevision: { type: Number, select: false },
+    codeApprovalModeChangedAt: { type: Date, select: false },
     codeRestoreGrant: {
       type: new Schema({ token: String, fingerprint: String }, { _id: false }),
       select: false,
@@ -117,6 +126,9 @@ const convoSchema: Schema<IConversation> = new Schema(
      *  carries the value read when its tool was created and applies only while it still matches,
      *  so moving away and back cannot revive an older report. Server-written only. */
     codeAttachmentEpoch: { type: Number, default: undefined, select: false },
+    /** Context the first segment's system prompt is rendered from. Server-written only, through
+     *  `setConvoContextAnchor`; may hold memory text, so it stays out of ordinary reads. */
+    contextAnchor: { type: [contextEntrySchema], select: false, default: undefined },
     agent_id: {
       type: String,
     },
@@ -523,6 +535,13 @@ convoSchema.index(
   { partialFilterExpression: { 'playgroundPublication.published': true } },
 );
 
+/** The bookmark filter pages one tag by `updatedAt`. Partial on rows that carry a tag, so the
+ *  untagged majority never writes to it; the list query names the same `tags.0` predicate. */
+convoSchema.index(
+  { user: 1, tags: 1, updatedAt: -1, _id: -1 },
+  { partialFilterExpression: { 'tags.0': { $exists: true } } },
+);
+
 /** The sidebar's pinned section filters on user + pinned and pages by `updatedAt`. */
 convoSchema.index({ user: 1, pinned: 1, updatedAt: -1, _id: -1 });
 
@@ -549,5 +568,8 @@ convoSchema.index(
 );
 // index for MeiliSearch sync operations
 convoSchema.index({ _meiliIndex: 1, isTemporary: 1, expiredAt: 1 });
+
+// Bounded candidate pages for owner-scoped session inspection.
+convoSchema.index({ user: 1, tenantId: 1, endpoint: 1, _id: -1 });
 
 export default convoSchema;

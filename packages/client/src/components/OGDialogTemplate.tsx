@@ -116,7 +116,7 @@ const OGDialogTemplate: ForwardRefExoticComponent<
         disabled={isLoading}
         className={`${
           selectClasses ?? defaultSelect
-        } h-theme-button flex items-center justify-center rounded-lg border-none px-4 py-2 text-sm disabled:opacity-80 max-sm:order-first max-sm:w-full sm:order-none`}
+        } h-theme-button flex items-center justify-center rounded-lg border-none px-4 py-2 text-sm disabled:opacity-80`}
       >
         {isLoading === true ? (
           <Spinner className="size-theme-icon" />
@@ -140,7 +140,7 @@ const OGDialogTemplate: ForwardRefExoticComponent<
       ref={ref}
       className={cn(
         'bg-surface-dialog text-text-primary w-11/12',
-        size === 'roomy' && 'gap-6 py-(--theme-dialog-padding-x)',
+        size === 'roomy' && 'gap-6',
         className,
       )}
       onClick={(e) => e.stopPropagation()}

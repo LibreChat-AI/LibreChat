@@ -59,8 +59,9 @@ function loadKatexModule(lazy: LazyImport): Promise<typeof rehypeKatex> {
     Promise.all([
       import('rehype-katex'),
       import('katex/contrib/mhchem'),
-      import('katex/dist/katex.min.css'),
-      import('katex/dist/contrib/copy-tex.js'),
+      ...(typeof __PACKED_CHAT__ !== 'undefined' && __PACKED_CHAT__
+        ? []
+        : [import('katex/dist/katex.min.css'), import('katex/dist/contrib/copy-tex.js')]),
     ]),
   )
     .then(([katex]) => {

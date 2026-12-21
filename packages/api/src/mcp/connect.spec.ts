@@ -122,6 +122,37 @@ describe('Connect response ownership', () => {
     expect(response.body.oauthTimeout).toBeGreaterThan(0);
     expect(response.headers['set-cookie']).toBeDefined();
   });
+  it('closes a connection whose server gave no tool list', async () => {
+    const fixture = setup();
+    fixture.reinitialize.mockResolvedValueOnce({
+      success: false,
+      message: 'Failed',
+      serverName: 'server',
+      oauthRequired: false,
+      failureReason: 'credentials_rejected',
+      toolListFailed: true,
+    });
+    const response = await request(fixture.app).post('/server/reinitialize').expect(200);
+    expect(response.body).toMatchObject({
+      success: false,
+      failureReason: 'credentials_rejected',
+    });
+    expect(response.body).not.toHaveProperty('toolListFailed');
+    expect(fixture.disconnect).toHaveBeenCalledTimes(2);
+    expect(fixture.disconnect).toHaveBeenLastCalledWith('user', 'server', { reason: 'lifecycle' });
+  });
+  it('leaves connections alone when connecting itself failed', async () => {
+    const fixture = setup();
+    fixture.reinitialize.mockResolvedValueOnce({
+      success: false,
+      message: 'Failed',
+      serverName: 'server',
+      oauthRequired: false,
+      failureReason: 'initialization_failed',
+    });
+    await request(fixture.app).post('/server/reinitialize').expect(200);
+    expect(fixture.disconnect).toHaveBeenCalledTimes(1);
+  });
   it('sanitizes unexpected failures at the HTTP boundary', async () => {
     const fixture = setup();
     fixture.reinitialize.mockRejectedValueOnce(new Error('secret-token'));

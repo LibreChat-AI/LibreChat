@@ -7,20 +7,16 @@ import type {
   SkillsScope,
   AgentProvider,
   TMessageTrigger,
-} from 'src/schemas';
-import type {
-  FunctionTool,
-  ToolResources,
-  AgentToolOptions,
-  ToolApprovalGrantBinding,
-} from './tools';
+} from '../schemas';
 import type { TPromptGroupSource, NativePromptSelection, LangfusePromptSelection } from '../types';
+import type { FunctionTool, AgentToolOptions, ToolApprovalGrantBinding } from './tools';
 import type { TTokenUsageEvent, TContextUsageEvent, TPendingSteer } from './runs';
 import type { StatefulCodeEnvironment } from '../stateful-code';
 import type { SummaryContentPart } from './content';
+import type { TSkillLearningStamp } from './skills';
 import type { TFile } from './files';
 import { StepTypes, ContentTypes, ToolCallTypes } from './runs';
-import { ArtifactModes } from 'src/artifacts';
+import { ArtifactModes } from '../artifacts';
 import { EToolResources } from './tools';
 export {
   STATEFUL_CODE_ENVIRONMENTS,
@@ -36,6 +32,8 @@ export namespace Agents {
     userMessageId: string;
     responseMessageId: string;
     clientRequestId?: string;
+    /** When the generation ended, on the same clock as `createdAt`. */
+    completedAt?: number;
   }
 
   export type MessageType = 'human' | 'ai' | 'generic' | 'system' | 'function' | 'tool' | 'remove';
@@ -103,8 +101,7 @@ export namespace Agents {
   export type SubagentAttachmentCall = { id: string; agentId?: string; stepId?: string };
 
   export type ToolCall = {
-    /** Type ("tool_call") according to Assistants Tool Call Structure; optional literal
-     *  form included to mirror langchain's ToolCall, whose `type` is optional. */
+    /** Optional discriminator on saved tool calls. */
     type?: ToolCallTypes.TOOL_CALL | 'tool_call';
     /** The name of the tool to be called */
     name: string;
@@ -171,6 +168,9 @@ export namespace Agents {
      * output. Public share links leave it out.
      */
     skillId?: string;
+    /** Server stamp on a skill edit made under learning; see `TSkillLearningStamp`. Public share
+     *  links leave it out. */
+    skillLearning?: TSkillLearningStamp;
     /** Auth URL */
     auth?: string;
     /** Expiration time */
@@ -474,7 +474,7 @@ export namespace Agents {
   /**
    * Mirrors the agents SDK's function tool-call variant: `arguments` may arrive as a
    * parsed object, and `output` is attached by LibreChat aggregation only once available
-   * (the legacy assistants `FunctionToolCall` requires both as string/present).
+   * (older stored function calls contain both as strings).
    */
   export type AgentFunctionToolCall = {
     id: string;
@@ -614,6 +614,8 @@ export namespace Agents {
     /** Stable identifier used in approval URLs */
     actionId: string;
     streamId: string;
+    /** Agent that owns this pause, safe to echo in a resume request. */
+    resumeAgentId?: string;
     conversationId?: string;
     /** Stable per-turn identifier (LangGraph checkpoint_ns) when available */
     runId?: string;
@@ -656,6 +658,11 @@ export namespace Agents {
      * no longer reconstruct the ephemeral config — still rebuilds the same agent/graph.
      */
     resumeContext?: Record<string, unknown>;
+    /**
+     * Credits the paused turn held against its owner's balance. The run that continues after the
+     * decision holds as much again. Server-only; absent when balances were off.
+     */
+    heldCredits?: number;
     /** Server-only identities of the initialized participants bound to this pause. */
     resumeAgentIds?: string[];
     /**
@@ -854,7 +861,8 @@ export type Action = {
   settings?: Record<string, unknown>;
   metadata: ActionMetadata;
   version: number | string;
-} & ({ assistant_id: string; agent_id?: never } | { assistant_id?: never; agent_id: string });
+  agent_id: string;
+};
 
 export type ActionMetadata = {
   api_key?: string;
@@ -886,7 +894,8 @@ export type ActionMetadataRuntime = ActionMetadata & {
 export type MCP = {
   serverName: string;
   metadata: MCPMetadata;
-} & ({ assistant_id: string; agent_id?: never } | { assistant_id?: never; agent_id?: string });
+  agent_id?: string;
+};
 
 export type MCPMetadata = Omit<ActionMetadata, 'auth'> & {
   name?: string;
@@ -903,7 +912,8 @@ export type MCPAuth = ActionAuth;
 export type AgentToolType = {
   tool_id: string;
   metadata: ToolMetadata;
-} & ({ assistant_id: string; agent_id?: never } | { assistant_id?: never; agent_id?: string });
+  agent_id?: string;
+};
 
 export type ToolMetadata = TPlugin;
 
@@ -1159,6 +1169,8 @@ export type Agent = {
   id: string;
   name: string | null;
   author?: string | null;
+  /** Marketplace copies only; `disabled` is a takedown, and chat refuses the agent. */
+  marketplace?: { listingId?: unknown; disabled?: boolean };
   /** The original custom endpoint name, lowercased */
   endpoint?: string | null;
   authorName?: string | null;
@@ -1203,7 +1215,7 @@ export type Agent = {
   repositoryInstructions?: 'prefer' | 'defer' | 'off';
   /** Non-secret Git authorship injected into this agent's sandboxed commands. */
   git_identity?: AgentGitIdentity | null;
-  artifacts?: ArtifactModes;
+  artifacts?: ArtifactModes | '';
   recursion_limit?: number;
   isPublic?: boolean;
   /**
@@ -1296,7 +1308,7 @@ export type AgentUpdateParams = {
   /** Links these instructions to a native prompt group revision; `null` removes the link. */
   instructionsPrompt?: AgentInstructionsPrompt | null;
   tools?: Array<FunctionTool | string>;
-  tool_resources?: ToolResources;
+  tool_resources?: AgentToolResources;
   provider?: AgentProvider;
   model?: string | null;
   model_parameters?: AgentModelParameters;

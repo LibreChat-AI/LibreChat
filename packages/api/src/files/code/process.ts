@@ -20,15 +20,19 @@ import type { OfficeHtmlOptions } from '~/files/documents/html';
 import type { RetentionExpiry } from '~/files/retention';
 import type { extractCodeArtifactText } from './extract';
 import type { logAxiosError } from '~/utils/axios';
-import type { ServerRequest } from '~/types';
+import type { TurnCaller } from '~/agents/scope';
 import { withFileProvisioning, FileProvisionPersistenceError } from '../operations';
 import { createCodeOutputPersistence } from './publication';
+
+type OutputCaller = TurnCaller & Required<Pick<TurnCaller, 'user' | 'config'>>;
 
 export type CodeOutputProcessorInput = Omit<
   ProcessPublishedCodeOutputInput,
   'publication' | 'agentId'
 > & {
-  req: ServerRequest & Required<Pick<ServerRequest, 'user' | 'config'>>;
+  req: OutputCaller;
+  /** When the run's files expire. Asked only when a file is saved. */
+  getExpiry: () => Promise<RetentionExpiry>;
   agentId?: string;
   toolCallId?: string;
   freshClaimAfter?: number;
@@ -56,15 +60,14 @@ type DownloadFallbackInput = Pick<
 
 export interface CodeOutputProcessorDeps {
   fileStorage: FileProvisionStorage;
-  getCodeOutputFileSettings: (req: ServerRequest) => {
+  getCodeOutputFileSettings: (req: TurnCaller) => {
     endpointFileConfig: ReturnType<typeof getEndpointFileConfig>;
     fileSizeLimit: number;
   };
   downloadCodeOutputBuffer: (input: DownloadInput) => Promise<Buffer>;
   createDownloadFallback: (input: DownloadFallbackInput) => CodeOutputDownloadFallback;
-  getRetentionExpiry: (req: ServerRequest) => Promise<RetentionExpiry>;
   convertImage: (
-    req: ServerRequest,
+    req: TurnCaller,
     buffer: Buffer,
     detail: 'high',
     filename: string,
@@ -115,6 +118,7 @@ export interface CodeOutputProcessorDeps {
 export async function processCodeOutput(
   {
     req,
+    getExpiry,
     id,
     name,
     toolCallId,
@@ -135,7 +139,6 @@ export async function processCodeOutput(
     getCodeOutputFileSettings,
     downloadCodeOutputBuffer,
     createDownloadFallback,
-    getRetentionExpiry,
     convertImage,
     getStrategyFunctions,
     determineFileType,
@@ -178,7 +181,7 @@ export async function processCodeOutput(
         }),
       };
     }
-    const retentionExpiryPromise = getRetentionExpiry(req);
+    const retentionExpiryPromise = getExpiry();
     const buffer =
       preparedBuffer ??
       (await downloadCodeOutputBuffer({

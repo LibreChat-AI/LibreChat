@@ -68,7 +68,9 @@ test.describe("a subscription's activity", () => {
     /** Follow View all to the filtered Activity table showing both the skipped and succeeded events. */
     await editor.getByRole('link', { name: 'View all' }).click();
     await expect(page).toHaveURL(
-      new RegExp(`/automations\\?automation=${encodeURIComponent(`event:${subscription.id}`)}`),
+      new RegExp(
+        `/workspace/automations/activity\\?automation=${encodeURIComponent(`event:${subscription.id}`)}`,
+      ),
     );
     const activity = page.getByTestId('automations-activity-page');
     await expect(activity).toBeVisible();

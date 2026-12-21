@@ -8,10 +8,14 @@ jest.mock('node:dns', () => {
 
 import dns from 'node:dns';
 import http from 'node:http';
+import { once } from 'node:events';
+import { fetch } from 'undici';
 import type { AxiosRequestConfig } from 'axios';
 import type { LookupFunction } from 'node:net';
 import {
   createSSRFSafeAgents,
+  createSSRFSafeProxyAgent,
+  createSSRFSafeNodeProxyAgent,
   createSSRFSafeUndiciConnect,
   applySSRFSafeAgentIfDirect,
 } from './agent';
@@ -111,6 +115,164 @@ describe('createSSRFSafeAgents', () => {
 
     expect(lookupError).toBeTruthy();
     expect(lookupError!.code).toBe('ESSRF');
+  });
+});
+
+describe('createSSRFSafeNodeProxyAgent', () => {
+  it('falls back to an approved address and rejects private DNS answers before contacting the proxy', async () => {
+    const targets: string[] = [];
+    const proxy = http.createServer();
+    proxy.on('connect', (request, socket) => {
+      targets.push(request.url ?? '');
+      if (targets.length === 1) {
+        socket.end('HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n');
+        return;
+      }
+      socket.write('HTTP/1.1 200 Connection Established\r\n\r\n');
+      socket.once('data', () => {
+        socket.end('HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n');
+      });
+    });
+    proxy.listen(0, '127.0.0.1');
+    await once(proxy, 'listening');
+    const address = proxy.address();
+    if (address == null || typeof address === 'string') throw new Error('Missing proxy address');
+    const agent = createSSRFSafeNodeProxyAgent(`http://127.0.0.1:${address.port}`);
+    const request = () =>
+      new Promise<number | undefined>((resolve, reject) => {
+        http
+          .get('http://ocr.example.com/files', { agent }, (response) => {
+            response.resume();
+            resolve(response.statusCode);
+          })
+          .once('error', reject);
+      });
+    try {
+      mockDnsAllResult([
+        { address: '2001:4860:4860::8888', family: 6 },
+        { address: '8.8.8.8', family: 4 },
+      ]);
+      await expect(request()).resolves.toBe(204);
+      expect(targets).toEqual(['[2001:4860:4860::8888]:80', '8.8.8.8:80']);
+
+      mockDnsAllResult([{ address: '10.1.2.3', family: 4 }]);
+      await expect(request()).rejects.toMatchObject({ code: 'ESSRF' });
+      expect(targets).toEqual(['[2001:4860:4860::8888]:80', '8.8.8.8:80']);
+    } finally {
+      agent.destroy();
+      await new Promise<void>((resolve) => proxy.close(() => resolve()));
+      mockedDnsLookup.mockReset();
+    }
+  });
+});
+
+describe('createSSRFSafeProxyAgent', () => {
+  it('tunnels to the checked IP and blocks private resolutions before contacting the proxy', async () => {
+    const targets: string[] = [];
+    const proxy = http.createServer();
+    proxy.on('connect', (req, socket) => {
+      targets.push(req.url ?? '');
+      const status = targets.length === 1 ? '502 Bad Gateway' : '403 Forbidden';
+      socket.end(`HTTP/1.1 ${status}\r\nContent-Length: 0\r\n\r\n`);
+    });
+    proxy.listen(0, '127.0.0.1');
+    await once(proxy, 'listening');
+    const address = proxy.address();
+    if (address == null || typeof address === 'string') throw new Error('Missing proxy address');
+    const agent = createSSRFSafeProxyAgent(`http://127.0.0.1:${address.port}`, undefined);
+    try {
+      const origin = 'https://user-instance.openai.azure.com';
+      mockDnsAllResult([
+        { address: '2001:4860:4860::8888', family: 6 },
+        { address: '8.8.8.8', family: 4 },
+      ]);
+      await expect(fetch(origin, { dispatcher: agent, redirect: 'error' })).rejects.toThrow();
+      expect(targets).toEqual(['[2001:4860:4860::8888]:443', '8.8.8.8:443']);
+      expect(mockedDnsLookup).toHaveBeenCalledWith(
+        'user-instance.openai.azure.com',
+        { all: true },
+        expect.any(Function),
+      );
+
+      mockDnsAllResult([{ address: '10.1.2.3', family: 4 }]);
+      await expect(fetch(origin, { dispatcher: agent, redirect: 'error' })).rejects.toMatchObject({
+        cause: expect.objectContaining({ code: 'ESSRF' }),
+      });
+      expect(targets).toEqual(['[2001:4860:4860::8888]:443', '8.8.8.8:443']);
+    } finally {
+      await agent.destroy();
+      proxy.close();
+      await once(proxy, 'close');
+    }
+  });
+
+  it.each(['cancel', 'deadline'])('bounds CONNECT retries by the %s signal', async (mode) => {
+    const controller = new AbortController();
+    let connections = 0;
+    let closed = 0;
+    const sockets = new Set<import('node:stream').Duplex>();
+    const proxy = http.createServer();
+    proxy.on('connect', (_request, socket) => {
+      connections++;
+      sockets.add(socket);
+      socket.on('end', () => socket.end());
+      socket.on('close', () => {
+        sockets.delete(socket);
+        closed++;
+      });
+      if (mode === 'cancel') {
+        controller.abort();
+      } else if (connections === 1) {
+        const reply = setTimeout(() => {
+          socket.end('HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\n\r\n');
+        }, 100);
+        socket.on('close', () => clearTimeout(reply));
+      }
+      // Drain the socket so the server observes a client-side disconnect while it withholds a reply.
+      socket.resume();
+    });
+    proxy.listen(0, '127.0.0.1');
+    await once(proxy, 'listening');
+    const address = proxy.address();
+    if (address == null || typeof address === 'string') throw new Error('Missing proxy address');
+    const agent = createSSRFSafeProxyAgent(
+      `http://127.0.0.1:${address.port}`,
+      undefined,
+      { headersTimeout: mode === 'deadline' ? 175 : 1000 },
+      controller.signal,
+    );
+    try {
+      mockDnsAllResult([
+        { address: '8.8.8.8', family: 4 },
+        { address: '8.8.4.4', family: 4 },
+        { address: '9.9.9.9', family: 4 },
+      ]);
+      await expect(
+        fetch('https://user-instance.openai.azure.com', {
+          dispatcher: agent,
+          signal: controller.signal,
+        }),
+      ).rejects.toThrow();
+      // No third tunnel can start. Cancellation stops after the in-flight tunnel.
+      expect(connections).toBe(mode === 'cancel' ? 1 : 2);
+      await new Promise<void>((resolve, reject) => {
+        const poll = setInterval(() => {
+          if (closed !== connections) return;
+          clearInterval(poll);
+          clearTimeout(deadline);
+          resolve();
+        }, 5);
+        const deadline = setTimeout(() => {
+          clearInterval(poll);
+          reject(new Error('CONNECT remained open after cancellation'));
+        }, 700);
+      });
+    } finally {
+      await agent.destroy();
+      for (const socket of sockets) socket.destroy();
+      proxy.close();
+      await once(proxy, 'close');
+    }
   });
 });
 

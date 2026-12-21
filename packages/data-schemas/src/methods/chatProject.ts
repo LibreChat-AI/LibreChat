@@ -1,6 +1,7 @@
 import {
   mbToBytes,
   FileContext,
+  ResourceType,
   projectFilesEnabled,
   convertStringsToRegex,
   MAX_CHAT_PROJECT_FILES,
@@ -8,12 +9,19 @@ import {
   MAX_CHAT_PROJECT_NAME_LENGTH,
   MAX_CHAT_PROJECT_DESCRIPTION_LENGTH,
 } from 'librechat-data-provider';
-import type { FilterQuery, Model, SortOrder, Types } from 'mongoose';
+import type { QueryFilter, Model, SortOrder, Types } from 'mongoose';
 import type { TChatProjectsConfig } from 'librechat-data-provider';
 import type { IChatProject, IChatProjectDocument, IConversation, IMongoFile } from '~/types';
+import type { ChatProjectAccessMethods } from './chatProjectAccess';
+import type { AclEntryMethods } from './aclEntry';
+import { detachProjectChats, unshareProjectChat, unshareProjects } from './projectChatRows';
+import { matchProjectFiles, projectFileRefs } from '~/utils/projectFiles';
+import { createChatProjectAccessMethods } from './chatProjectAccess';
 import { buildRetentionVisibilityFilter } from '~/utils/retention';
 import { isValidObjectIdString } from '~/utils/objectId';
 import { createIndexesWithRetry } from '~/utils/retry';
+import { runAsSystem } from '~/config/tenantContext';
+import { createAclEntryMethods } from './aclEntry';
 import { escapeRegExp } from '~/utils/string';
 import { holdFiles } from './fileHolds';
 import logger from '~/config/winston';
@@ -29,6 +37,8 @@ export type CreateChatProjectInput = {
 
 export type UpdateChatProjectInput = Partial<CreateChatProjectInput> & {
   contextRevision?: number;
+  /** Who makes the change; kept with the instructions, which steer everybody's chats. */
+  editor?: string;
 };
 
 export const CHAT_PROJECT_CONFLICT = 'Project revision conflict';
@@ -48,6 +58,7 @@ export type ListChatProjectsResult = {
 
 export type DeleteChatProjectResult = {
   deletedCount: number;
+  /** The owner's own chats that left the project. Members' chats are never counted for anybody. */
   modifiedCount: number;
 };
 
@@ -57,13 +68,21 @@ export type AssignConversationToProjectResult = {
   projectId: string | null;
 };
 
+export interface LostChatsOptions {
+  projectId?: string;
+  /** Projects already known to be open, which are not checked again. */
+  open?: readonly string[];
+}
+
 export interface ChatProjectMethods {
   createChatProject(
     user: string,
     input: CreateChatProjectInput,
     limits?: Partial<ChatProjectLimits>,
   ): Promise<IChatProject>;
-  getChatProject(user: string, projectId: string): Promise<IChatProject | null>;
+  /** The owner's own copy of the lookup. Anything a member may reach goes through
+   *  `getChatProjectGrant`, which also answers for projects shared with the user. */
+  getOwnedChatProject(user: string, projectId: string): Promise<IChatProject | null>;
   listChatProjects(
     user: string,
     options?: ListChatProjectsOptions,
@@ -74,13 +93,26 @@ export interface ChatProjectMethods {
     input: UpdateChatProjectInput,
     limits?: Partial<ChatProjectLimits>,
   ): Promise<IChatProject | null>;
+  /** Deletes `user`'s project with its grants. Everybody's chats stay, outside the project. */
   deleteChatProject(user: string, projectId: string): Promise<DeleteChatProjectResult>;
+  /** `deleteChatProject` for every project of `user`, as account deletion needs it. */
   deleteUserChatProjects(user: string): Promise<number>;
+  /** Everybody who has a chat in the project, its owner included. */
+  getChatProjectUsers(projectId: string): Promise<string[]>;
+  /**
+   * Moves `user`'s chats out of the projects the user lost (see `findLostProjects`): out of
+   * `projectId`, or without it out of every one their chats are in. It cannot be undone, so access
+   * is always read again here, and a failed read throws and moves nothing.
+   */
+  releaseLostChats(user: string, options?: LostChatsOptions): Promise<number>;
+  /** Adds a file from `adder`'s own library (the owner's by default) to `user`'s project. Whether
+   *  the adder may is the caller's to check. */
   addChatProjectFile(
     user: string,
     projectId: string,
     fileId: string,
     limits?: Partial<ChatProjectLimits>,
+    adder?: string,
   ): Promise<IChatProject | null>;
   removeChatProjectFile(
     user: string,
@@ -189,7 +221,7 @@ function validateProjectInstructions(
 function sanitizeProjectInput(
   input: CreateChatProjectInput,
   limits?: Partial<ChatProjectLimits>,
-): CreateChatProjectInput {
+): { name: string; description: string; instructions: string } {
   const { maxDescriptionLength } = resolveChatProjectLimits(limits);
   return {
     name: input.name.trim().slice(0, MAX_CHAT_PROJECT_NAME_LENGTH),
@@ -250,7 +282,7 @@ function createCursorFilter(
   cursor: ProjectCursor | null,
   sortBy: ChatProjectSortBy,
   sortDirection: ChatProjectSortDirection,
-): FilterQuery<IChatProjectDocument> | null {
+): QueryFilter<IChatProjectDocument> | null {
   if (!cursor) {
     return null;
   }
@@ -264,7 +296,7 @@ function createCursorFilter(
     return null;
   }
 
-  const branches: FilterQuery<IChatProjectDocument>[] = [
+  const branches: QueryFilter<IChatProjectDocument>[] = [
     { [sortBy]: { [op]: primary } },
     { [sortBy]: primary, _id: { [op]: id } },
   ];
@@ -276,28 +308,28 @@ function createCursorFilter(
    * include the null bucket explicitly, otherwise empty projects never paginate.
    */
   if (sortBy === 'lastConversationAt' && sortDirection === 'desc' && primary instanceof Date) {
-    branches.push({ lastConversationAt: null } as FilterQuery<IChatProjectDocument>);
+    branches.push({ lastConversationAt: null });
   }
 
-  return { $or: branches } as FilterQuery<IChatProjectDocument>;
+  return { $or: branches };
 }
 
 function visibleProjectConversationFilter(
   user: string,
   projectId: string,
-): FilterQuery<IConversation> {
+): QueryFilter<IConversation> {
   return {
     $and: [
       { user, chatProjectId: projectId },
       { $or: [{ isArchived: false }, { isArchived: { $exists: false } }] },
       buildRetentionVisibilityFilter<IConversation>(),
     ],
-  } as FilterQuery<IConversation>;
+  };
 }
 
 function projectStatsSnapshotFilter(
   snapshot: ProjectStatsSnapshot,
-): FilterQuery<IChatProjectDocument> {
+): QueryFilter<IChatProjectDocument> {
   return {
     conversationCount:
       snapshot.conversationCount === undefined ? { $exists: false } : snapshot.conversationCount,
@@ -348,7 +380,7 @@ export async function refreshChatProjectStatsForUser(
           lastConversationId: latestConversation?.conversationId ?? null,
         },
       },
-      { new: true },
+      { returnDocument: 'after' },
     ).lean<IChatProject>();
     if (updatedProject) {
       return updatedProject;
@@ -423,7 +455,14 @@ export async function updateChatProjectLastConversationForUser(
   }
 }
 
-export function createChatProjectMethods(mongoose: typeof import('mongoose')): ChatProjectMethods {
+export function createChatProjectMethods(
+  mongoose: typeof import('mongoose'),
+  access: Pick<
+    ChatProjectAccessMethods,
+    'filterFilingProjects' | 'findLostProjects'
+  > = createChatProjectAccessMethods(mongoose),
+  acl: Pick<AclEntryMethods, 'deleteAclEntries'> = createAclEntryMethods(mongoose),
+): ChatProjectMethods {
   let slotIndex: Promise<void> | null = null;
   /** The cap is only atomic with the slot index in place, and `MONGO_AUTO_INDEX=false` never
    *  builds it, so a capped create builds it first (once per process). */
@@ -460,7 +499,7 @@ export function createChatProjectMethods(mongoose: typeof import('mongoose')): C
     const cap = limits?.maxProjectsPerUser;
     if (cap == null) {
       const project = await ChatProject.create(fields);
-      return project.toObject() as IChatProject;
+      return project.toObject<IChatProject>();
     }
     await ensureSlotIndex();
     /* Every project counts against the cap, including ones created before it was set (which
@@ -485,8 +524,11 @@ export function createChatProjectMethods(mongoose: typeof import('mongoose')): C
         throw projectLimitReached();
       }
       try {
-        const project = await ChatProject.create({ ...fields, slot });
-        return project.toObject() as IChatProject;
+        const project = await ChatProject.create({
+          ...fields,
+          slot,
+        });
+        return project.toObject<IChatProject>();
       } catch (error) {
         if (!isSlotConflict(error)) {
           throw error;
@@ -496,7 +538,10 @@ export function createChatProjectMethods(mongoose: typeof import('mongoose')): C
     throw projectLimitReached();
   }
 
-  async function getChatProject(user: string, projectId: string): Promise<IChatProject | null> {
+  async function getOwnedChatProject(
+    user: string,
+    projectId: string,
+  ): Promise<IChatProject | null> {
     if (!isValidObjectIdString(projectId)) {
       return null;
     }
@@ -517,7 +562,7 @@ export function createChatProjectMethods(mongoose: typeof import('mongoose')): C
     const sortBy = normalizeSortBy(options.sortBy);
     const sortDirection = normalizeSortDirection(options.sortDirection);
     const sortOrder: SortOrder = sortDirection === 'asc' ? 1 : -1;
-    const filters: FilterQuery<IChatProjectDocument>[] = [{ user }];
+    const filters: QueryFilter<IChatProjectDocument>[] = [{ user }];
 
     if (options.search?.trim()) {
       const searchRegex = { $regex: escapeRegExp(options.search.trim()), $options: 'i' };
@@ -534,8 +579,7 @@ export function createChatProjectMethods(mongoose: typeof import('mongoose')): C
       filters.push(cursorFilter);
     }
 
-    const query =
-      filters.length === 1 ? filters[0] : ({ $and: filters } as FilterQuery<IChatProjectDocument>);
+    const query = filters.length === 1 ? filters[0] : { $and: filters };
     const projects = await ChatProject.aggregate<ProjectLean>([
       { $match: query },
       { $sort: { [sortBy]: sortOrder, _id: sortOrder } },
@@ -601,7 +645,7 @@ export function createChatProjectMethods(mongoose: typeof import('mongoose')): C
       if (!hasExpected) {
         return null;
       }
-      const current = await getChatProject(user, projectId);
+      const current = await getOwnedChatProject(user, projectId);
       if (current) {
         throw new Error(CHAT_PROJECT_CONFLICT);
       }
@@ -614,15 +658,23 @@ export function createChatProjectMethods(mongoose: typeof import('mongoose')): C
           ...filter,
           instructions: instructions === '' ? { $nin: ['', null] } : { $ne: instructions },
         },
-        { $set: { ...update, instructions }, $inc: { contextRevision: 1 } },
-        { new: true, runValidators: true },
+        {
+          $set: {
+            ...update,
+            instructions,
+            instructionsBy: input.editor ?? user,
+            instructionsAt: new Date(),
+          },
+          $inc: { contextRevision: 1 },
+        },
+        { returnDocument: 'after', runValidators: true },
       ).lean<IChatProject>();
       if (changed) {
         return changed;
       }
     }
     if (Object.keys(update).length === 0) {
-      const current = await getChatProject(user, projectId);
+      const current = await getOwnedChatProject(user, projectId);
       if (current && hasExpected && current.contextRevision !== expected) {
         throw new Error(CHAT_PROJECT_CONFLICT);
       }
@@ -631,7 +683,7 @@ export function createChatProjectMethods(mongoose: typeof import('mongoose')): C
     const saved = await ChatProject.findOneAndUpdate(
       filter,
       { $set: update },
-      { new: true, runValidators: true },
+      { returnDocument: 'after', runValidators: true },
     ).lean<IChatProject>();
     return saved ?? (await conflictOrNull());
   }
@@ -641,20 +693,27 @@ export function createChatProjectMethods(mongoose: typeof import('mongoose')): C
     projectId: string,
     fileId: string,
     limits?: Partial<ChatProjectLimits>,
+    adder = user,
     attempt = 1,
   ): Promise<IChatProject | null> {
     const { maxFiles } = resolveChatProjectLimits(limits);
     if (!projectFilesEnabled(limits)) {
       throw projectFileRefusal.off();
     }
-    const project = await getChatProject(user, projectId);
+    const project = await getOwnedChatProject(user, projectId);
     if (!project) {
       return null;
     }
     if (!fileId || typeof fileId !== 'string' || fileId.length > 128) {
       throw new Error('Project file unavailable');
     }
-    const alreadyAttached = project.file_ids?.includes(fileId) === true;
+    const refs = projectFileRefs(project);
+    const attachedBy = refs.find((ref) => ref.file_id === fileId)?.user;
+    const alreadyAttached = attachedBy !== undefined;
+    /** Another person's file with the same id: the project can refer to only one of the two. */
+    if (alreadyAttached && attachedBy !== adder) {
+      throw new Error('Project file unavailable');
+    }
     if (!alreadyAttached && (project.file_ids?.length ?? 0) >= maxFiles) {
       throw new Error('Project file limit reached');
     }
@@ -663,7 +722,7 @@ export function createChatProjectMethods(mongoose: typeof import('mongoose')): C
     const file = await File.findOne({
       trashedAt: null,
       file_id: fileId,
-      user,
+      user: adder,
       tenantId: project.tenantId ?? null,
       context: FileContext.message_attachment,
       $and: [
@@ -696,13 +755,12 @@ export function createChatProjectMethods(mongoose: typeof import('mongoose')): C
      * retry checks the storage again instead of adding the file back unchecked. */
     const capsStorage = fileLimits?.totalSizeLimit != null;
     if (capsStorage && !alreadyAttached) {
-      const attached = await File.find({
-        file_id: { $in: project.file_ids ?? [] },
-        user,
-        tenantId: project.tenantId ?? null,
-      })
-        .select('bytes')
-        .lean<{ bytes?: number }[]>();
+      const attached =
+        refs.length === 0
+          ? []
+          : await File.find({ ...matchProjectFiles(refs), tenantId: project.tenantId ?? null })
+              .select('bytes')
+              .lean<{ bytes?: number }[]>();
       const used = attached.reduce((sum, entry) => sum + (entry.bytes ?? 0), 0);
       if (used + file.bytes > mbToBytes(fileLimits.totalSizeLimit as number)) {
         throw projectFileRefusal.storage();
@@ -710,7 +768,7 @@ export function createChatProjectMethods(mongoose: typeof import('mongoose')): C
     }
 
     const released = await File.updateOne(
-      { _id: file._id, file_id: fileId, user, tenantId: project.tenantId ?? null },
+      { _id: file._id, file_id: fileId, user: adder, tenantId: project.tenantId ?? null },
       { $unset: { expiresAt: '', temp_file_id: '' } },
       { timestamps: false },
     );
@@ -726,17 +784,28 @@ export function createChatProjectMethods(mongoose: typeof import('mongoose')): C
         return;
       }
       try {
-        await File.updateOne({ _id: file._id, user }, { $set: hold }, { timestamps: false });
+        await File.updateOne({ _id: file._id, user: adder }, { $set: hold }, { timestamps: false });
       } catch (error) {
         logger.warn('[chatProject] Failed to restore temporary file hold', error);
       }
     };
 
     const ChatProject = mongoose.models.ChatProject as Model<IChatProjectDocument>;
+    /** Only while the id still stands for the file of this adder. */
     const detach = () =>
       ChatProject.updateOne(
-        { _id: project._id, user, file_ids: fileId },
-        { $pull: { file_ids: fileId }, $inc: { contextRevision: 1 } },
+        {
+          _id: project._id,
+          user,
+          file_ids: fileId,
+          ...(adder === user
+            ? { 'contributed.file_id': { $ne: fileId } }
+            : { contributed: { $elemMatch: { file_id: fileId, user: adder } } }),
+        },
+        {
+          $pull: { file_ids: fileId, contributed: { file_id: fileId } },
+          $inc: { contextRevision: 1 },
+        },
       );
     /** A file deleted between the release and the attach has already run its project
      *  cleanup, so the reference added after it would dangle; take it back out. */
@@ -748,6 +817,14 @@ export function createChatProjectMethods(mongoose: typeof import('mongoose')): C
       throw new Error('Project file unavailable');
     };
     try {
+      /** A server from before `contributed` removes only the id. What it left behind would name
+       *  the wrong person for this file. */
+      if (!alreadyAttached && project.contributed?.some((ref) => ref.file_id === fileId)) {
+        await ChatProject.updateOne(
+          { _id: project._id, file_ids: { $ne: fileId } },
+          { $pull: { contributed: { file_id: fileId } } },
+        );
+      }
       const updated = await ChatProject.findOneAndUpdate(
         {
           _id: project._id,
@@ -756,28 +833,37 @@ export function createChatProjectMethods(mongoose: typeof import('mongoose')): C
           [`file_ids.${maxFiles - 1}`]: { $exists: false },
           ...(capsStorage && { contextRevision: project.contextRevision ?? 0 }),
         },
-        { $addToSet: { file_ids: fileId }, $inc: { contextRevision: 1 } },
-        { new: true, runValidators: true },
+        {
+          $addToSet: { file_ids: fileId },
+          ...(adder !== user && { $push: { contributed: { file_id: fileId, user: adder } } }),
+          $inc: { contextRevision: 1 },
+        },
+        { returnDocument: 'after', runValidators: true },
       ).lean<IChatProject>();
       if (updated) {
         /** The project keeps the file for as long as it lives. Only an attach that won the slot
          *  holds it, so a refused one leaves the file's retention as it found it, and the file was
          *  admitted as not yet expired, so no sweep can claim it before this write. */
         try {
-          await holdFiles(mongoose, [fileId], { user, tenantId: project.tenantId }, {});
+          await holdFiles(mongoose, [fileId], { user: adder, tenantId: project.tenantId }, {});
         } catch (error) {
           await detach();
           throw error;
         }
         return await dropIfFileDeleted(updated);
       }
-      const current = await getChatProject(user, projectId);
-      if (current?.file_ids?.includes(fileId)) {
+      const current = await getOwnedChatProject(user, projectId);
+      const heldBy =
+        current && projectFileRefs(current).find((ref) => ref.file_id === fileId)?.user;
+      if (heldBy === adder) {
         return current;
       }
       await restoreTemporaryHold();
       if (!current) {
         return null;
+      }
+      if (heldBy != null) {
+        throw new Error('Project file unavailable');
       }
       if (capsStorage && (current.contextRevision ?? 0) !== (project.contextRevision ?? 0)) {
         /* Each lost race means another attach or removal landed, and a project holds at most
@@ -786,7 +872,7 @@ export function createChatProjectMethods(mongoose: typeof import('mongoose')): C
         if (attempt > maxFiles) {
           throw new Error(CHAT_PROJECT_CONFLICT);
         }
-        return await addChatProjectFile(user, projectId, fileId, limits, attempt + 1);
+        return await addChatProjectFile(user, projectId, fileId, limits, adder, attempt + 1);
       }
     } catch (error) {
       await restoreTemporaryHold();
@@ -806,10 +892,13 @@ export function createChatProjectMethods(mongoose: typeof import('mongoose')): C
     const ChatProject = mongoose.models.ChatProject as Model<IChatProjectDocument>;
     const project = await ChatProject.findOneAndUpdate(
       { _id: new mongoose.Types.ObjectId(projectId), user, file_ids: fileId },
-      { $pull: { file_ids: fileId }, $inc: { contextRevision: 1 } },
-      { new: true },
+      {
+        $pull: { file_ids: fileId, contributed: { file_id: fileId } },
+        $inc: { contextRevision: 1 },
+      },
+      { returnDocument: 'after' },
     ).lean<IChatProject>();
-    return project ?? getChatProject(user, projectId);
+    return project ?? getOwnedChatProject(user, projectId);
   }
 
   async function deleteChatProject(
@@ -821,30 +910,96 @@ export function createChatProjectMethods(mongoose: typeof import('mongoose')): C
     }
 
     const ChatProject = mongoose.models.ChatProject as Model<IChatProjectDocument>;
-    const Conversation = mongoose.models.Conversation as Model<IConversation>;
-    const projectFilter = { _id: new mongoose.Types.ObjectId(projectId), user };
-    const project = await ChatProject.findOne(projectFilter).select('_id').lean<IChatProject>();
-    if (!project) {
-      return { deletedCount: 0, modifiedCount: 0 };
-    }
-
-    const conversationResult = await Conversation.updateMany(
-      { user, chatProjectId: projectId },
-      { $unset: { chatProjectId: '' } },
-    );
-    const deleteResult = await ChatProject.deleteOne(projectFilter);
-
-    return {
-      deletedCount: deleteResult.deletedCount ?? 0,
-      modifiedCount: conversationResult.modifiedCount ?? 0,
-    };
+    const project = await ChatProject.findOne({
+      _id: new mongoose.Types.ObjectId(projectId),
+      user,
+    })
+      .select('_id')
+      .lean<Pick<IChatProject, '_id'>>();
+    return project
+      ? dropProjects(user, [String(project._id)])
+      : { deletedCount: 0, modifiedCount: 0 };
   }
 
-  /** Account erasure: the user's conversations are deleted first, so no chat keeps a pointer. */
   async function deleteUserChatProjects(user: string): Promise<number> {
     const ChatProject = mongoose.models.ChatProject as Model<IChatProjectDocument>;
-    const result = await ChatProject.deleteMany({ user });
-    return result.deletedCount ?? 0;
+    const projects = await ChatProject.find({ user })
+      .select('_id')
+      .lean<Pick<IChatProject, '_id'>[]>();
+    const ids = projects.map((project) => String(project._id));
+    return ids.length > 0 ? (await dropProjects(user, ids)).deletedCount : 0;
+  }
+
+  /**
+   * The grants go first, which ends everybody else's access, and the projects last, so a run that
+   * stops halfway finds them again when it is repeated. Clearing once more afterwards catches a
+   * share or a chat that landed in between; what that misses opens nothing.
+   */
+  async function dropProjects(
+    user: string,
+    projectIds: string[],
+  ): Promise<DeleteChatProjectResult> {
+    const ChatProject = mongoose.models.ChatProject as Model<IChatProjectDocument>;
+    const Conversation = mongoose.models.Conversation as Model<IConversation>;
+    const _id = { $in: projectIds.map((id) => new mongoose.Types.ObjectId(id)) };
+    const chatProjectId = { $in: projectIds };
+    const clear = async (): Promise<number> => {
+      await acl.deleteAclEntries({ resourceType: ResourceType.PROJECT, resourceId: _id });
+      await unshareProjects(mongoose, projectIds);
+      const own = await Conversation.updateMany(
+        { user, chatProjectId },
+        { $unset: { chatProjectId: '' } },
+      );
+      /** Members did nothing here, so their chats keep their place in the list. */
+      await Conversation.updateMany(
+        { chatProjectId },
+        { $unset: { chatProjectId: '' } },
+        { timestamps: false },
+      );
+      return own.modifiedCount ?? 0;
+    };
+
+    const modifiedCount = await clear();
+    const { deletedCount } = await ChatProject.deleteMany({ _id, user });
+    const late = await clear().catch((error) => {
+      logger.warn('[chatProject] Failed to clear up after a deleted project', error);
+      return 0;
+    });
+    return { deletedCount: deletedCount ?? 0, modifiedCount: modifiedCount + late };
+  }
+
+  async function getChatProjectUsers(projectId: string): Promise<string[]> {
+    const Conversation = mongoose.models.Conversation as Model<IConversation>;
+    const users = await Conversation.distinct('user', { chatProjectId: projectId });
+    return users.filter((user): user is string => typeof user === 'string');
+  }
+
+  async function releaseLostChats(
+    user: string,
+    { projectId, open }: LostChatsOptions = {},
+  ): Promise<number> {
+    const Conversation = mongoose.models.Conversation as Model<IConversation>;
+    /**
+     * Outside the tenant filter, which no index has: with it MongoDB loads every chat of the user,
+     * without it only one index entry per project. A user id belongs to one tenant, and the
+     * check and the update below stay inside it.
+     */
+    const filed = projectId
+      ? [projectId]
+      : await runAsSystem(async () => Conversation.distinct('chatProjectId', { user }));
+    const known = new Set(open);
+    const unknown = filed.filter((id): id is string => typeof id === 'string' && !known.has(id));
+    const lost = await access.findLostProjects(user, unknown);
+    if (lost.length === 0) {
+      return 0;
+    }
+    await detachProjectChats(mongoose, user, lost);
+    const result = await Conversation.updateMany(
+      { user, chatProjectId: { $in: lost } },
+      { $unset: { chatProjectId: '' } },
+      { timestamps: false },
+    );
+    return result.modifiedCount ?? 0;
   }
 
   async function assignConversationToProject(
@@ -852,7 +1007,6 @@ export function createChatProjectMethods(mongoose: typeof import('mongoose')): C
     conversationId: string,
     projectId: string | null,
   ): Promise<AssignConversationToProjectResult | null> {
-    const ChatProject = mongoose.models.ChatProject as Model<IChatProjectDocument>;
     const Conversation = mongoose.models.Conversation as Model<IConversation>;
     const conversation = await Conversation.findOne({ user, conversationId }).lean<IConversation>();
     if (!conversation) {
@@ -861,21 +1015,16 @@ export function createChatProjectMethods(mongoose: typeof import('mongoose')): C
 
     const normalizedProjectId = projectId || null;
     if (normalizedProjectId) {
-      if (!isValidObjectIdString(normalizedProjectId)) {
-        throw new Error('Project not found');
-      }
-      const project = await ChatProject.findOne({
-        _id: new mongoose.Types.ObjectId(normalizedProjectId),
-        user,
-      })
-        .select('_id')
-        .lean<IChatProject>();
-      if (!project) {
+      const filing = await access.filterFilingProjects(user, [normalizedProjectId]);
+      if (!filing.has(normalizedProjectId)) {
         throw new Error('Project not found');
       }
     }
 
     const previousProjectId = conversation.chatProjectId ?? null;
+    if (previousProjectId !== normalizedProjectId) {
+      await unshareProjectChat(mongoose, user, conversationId);
+    }
     const update =
       normalizedProjectId == null
         ? { $unset: { chatProjectId: '' } }
@@ -883,7 +1032,7 @@ export function createChatProjectMethods(mongoose: typeof import('mongoose')): C
     const updatedConversation = await Conversation.findOneAndUpdate(
       { user, conversationId },
       update,
-      { new: true },
+      { returnDocument: 'after' },
     ).lean<IConversation>();
 
     if (!updatedConversation) {
@@ -906,11 +1055,13 @@ export function createChatProjectMethods(mongoose: typeof import('mongoose')): C
 
   return {
     createChatProject,
-    getChatProject,
+    getOwnedChatProject,
     listChatProjects,
     updateChatProject,
     deleteChatProject,
     deleteUserChatProjects,
+    getChatProjectUsers,
+    releaseLostChats,
     addChatProjectFile,
     removeChatProjectFile,
     assignConversationToProject,

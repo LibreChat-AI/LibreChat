@@ -21,6 +21,7 @@ const {
   Tokenizer,
 } = require('@librechat/api');
 const { FakeClient, initializeFakeClient } = require('./FakeClient');
+const { asTurn } = require('../../../test/helpers/turn');
 
 function deferred() {
   let resolve;
@@ -54,6 +55,8 @@ jest.mock('~/models', () => ({
   getConvoTitle: jest.fn(),
   getConvo: jest.fn(),
   saveConvo: jest.fn(),
+  setConvoContextAnchor: jest.fn(),
+  setMessageContextAnchor: jest.fn(),
   stampConvoLastResponse: jest.fn(),
   deleteConvos: jest.fn(),
   getPresets: jest.fn(),
@@ -141,7 +144,7 @@ describe('BaseClient', () => {
       occurredAt: new Date('2026-08-21T12:00:00.000Z'),
       expectedActionToolName: 'submit_move',
     };
-    TestClient.options.req = { _agentEventTriggerProjection: projection };
+    TestClient.options.req = { ...asTurn({ projection }) };
 
     expect(
       TestClient.createUserMessage({
@@ -164,7 +167,7 @@ describe('BaseClient', () => {
       text: 'A task has settled.',
       trigger: { event: { type: 'forged' } },
     };
-    TestClient.options.req = { _messageTrigger: trigger, body: { trigger: turn.trigger } };
+    TestClient.options.req = { ...asTurn({ trigger }), body: { trigger: turn.trigger } };
 
     expect(TestClient.createUserMessage(turn).trigger).toBe(trigger);
 
@@ -493,7 +496,7 @@ describe('BaseClient', () => {
         });
       const wholeConversationQuery = [
         { conversationId, user: 'user-1' },
-        '+privateTextTokens +trigger',
+        '+privateTextTokens +trigger +providerItems',
       ];
       const messageIds = (messages) => messages.map((message) => message.messageId);
 
@@ -508,7 +511,7 @@ describe('BaseClient', () => {
         const [filter, select] = getMessages.mock.calls[0];
         expect(filter).toMatchObject({ conversationId, user: 'user-1' });
         expect([...filter.messageId.$in].sort()).toEqual(['a1', 'a2b', 'u1', 'u2b']);
-        expect(select).toBe('+privateTextTokens +trigger');
+        expect(select).toBe('+privateTextTokens +trigger +providerItems');
         expect(messageIds(result)).toEqual(['u1', 'a1', 'u2b', 'a2b']);
         expect(messageIds(client.onHistoryLoaded.mock.calls[0][0])).toEqual([
           'u1',
@@ -1113,11 +1116,10 @@ describe('BaseClient', () => {
         return { completion: 'Safe response', metadata: undefined };
       });
 
-      await TestClient.sendMessage('Safe new message');
+      const response = await TestClient.sendMessage('Safe new message');
 
-      expect(saveMessage.mock.calls.some(([, message]) => message.isCreatedByUser === true)).toBe(
-        true,
-      );
+      const input = saveMessage.mock.calls.find(([, message]) => message.isCreatedByUser)?.[1];
+      expect(input?.model).toBe(response.model);
     });
 
     describe('seeding the conversation for a deferred user message', () => {
@@ -1848,10 +1850,20 @@ describe('BaseClient', () => {
 
       expect(getMessages).toHaveBeenCalledWith(
         { conversationId, user },
-        '+privateTextTokens +trigger',
+        '+privateTextTokens +trigger +providerItems',
       );
       expect(chatMessages).toHaveLength(1);
       expect(chatMessages[0].text).toBe('Hello');
+
+      getMessages.mockResolvedValueOnce([]);
+      TestClient.options.req = {
+        config: { endpoints: { agents: { promptCache: { stableContext: true } } } },
+      };
+      await TestClient.loadHistory(conversationId, '1');
+      expect(getMessages).toHaveBeenLastCalledWith(
+        { conversationId, user },
+        expect.stringMatching(/ \+contextUpdates \+contextAnchor$/),
+      );
     });
 
     /* Most of the new sendMessage logic revolving around edited/continued AI messages
@@ -2174,6 +2186,38 @@ describe('BaseClient', () => {
       expect(onStart).not.toHaveBeenCalled();
       expect(provider).not.toHaveBeenCalled();
       expect(client.modelBoundUserMessagePersistence.isPending()).toBe(false);
+    });
+
+    test('checks a missing history leaf before starting or saving a guarded turn', async () => {
+      const history = [{ messageId: 'other-leaf', text: 'Another branch', isCreatedByUser: true }];
+      const { client, req, provider } = protectedClient(history);
+      const onStart = jest.fn();
+      const beforeTurnStart = jest.fn((_message, _response, leaf) => {
+        expect(leaf).toBeUndefined();
+        throw new Error('Refused branch');
+      });
+      await expect(
+        client.sendMessage(req.body.text, {
+          conversationId: 'copy',
+          parentMessageId: 'mapped-leaf',
+          preallocatedUserMessageId: 'new-user',
+          preallocatedResponseMessageId: 'new-response',
+          beforeTurnStart,
+          onStart,
+        }),
+      ).rejects.toThrow('Refused branch');
+      expect(beforeTurnStart).toHaveBeenCalledWith(
+        expect.objectContaining({
+          conversationId: 'copy',
+          parentMessageId: 'mapped-leaf',
+          messageId: 'new-user',
+        }),
+        'new-response',
+        undefined,
+      );
+      expect(client.saveMessageToDatabase).not.toHaveBeenCalled();
+      expect(onStart).not.toHaveBeenCalled();
+      expect(provider).not.toHaveBeenCalled();
     });
 
     test('onStart is called with the correct arguments', async () => {
@@ -2888,6 +2932,62 @@ describe('BaseClient', () => {
         user,
       );
       expect(saveMessage.mock.lastCall[2]).not.toHaveProperty('createdAtOnInsert');
+      saveMessage.mockReset();
+      saveConvo.mockReset();
+    });
+
+    test('saveMessageToDatabase stores the turn context with its user message and the anchor once', async () => {
+      const { setConvoContextAnchor, setMessageContextAnchor } = require('~/models');
+      const user = { id: 'user-id' };
+      const entries = [{ key: 'artifacts', value: 'default' }];
+      const anchor = [{ key: 'project', value: 'Quote prices in EUR.' }];
+      const req = { user, body: {}, turnContextUpdates: { messageId: 'msg-2', entries } };
+      saveMessage.mockReset().mockResolvedValue({ messageId: 'msg-2' });
+      saveConvo.mockReset().mockResolvedValue({ conversationId: 'convo-id' });
+      setConvoContextAnchor.mockReset().mockResolvedValueOnce(false).mockResolvedValue(true);
+      setMessageContextAnchor.mockReset().mockResolvedValue(true);
+
+      TestClient = initializeFakeClient(apiKey, { ...options, endpoint: 'openai', req }, []);
+      TestClient.pendingContextAnchor = { messageId: null, conversationId: 'convo-id', anchor };
+
+      await TestClient.saveMessageToDatabase(
+        { messageId: 'msg-2', conversationId: 'convo-id', isCreatedByUser: true, text: 'hi' },
+        { endpoint: 'openai' },
+        user,
+      );
+      expect(saveMessage.mock.lastCall[2]).toEqual(
+        expect.objectContaining({ contextUpdates: entries }),
+      );
+      expect(setConvoContextAnchor).toHaveBeenLastCalledWith({
+        user: 'user-id',
+        conversationId: 'convo-id',
+        anchor,
+      });
+      /** Not stored yet: kept for the next save. */
+      expect(TestClient.pendingContextAnchor).toBeDefined();
+
+      await TestClient.saveMessageToDatabase(
+        { messageId: 'msg-1', conversationId: 'convo-id', isCreatedByUser: true, text: 'old' },
+        { endpoint: 'openai' },
+        user,
+      );
+      expect(saveMessage.mock.lastCall[2]).not.toHaveProperty('contextUpdates');
+      expect(TestClient.pendingContextAnchor).toBeUndefined();
+
+      TestClient.pendingContextAnchor = { messageId: 'summary-1', anchor };
+      await TestClient.saveMessageToDatabase(
+        { messageId: 'response-1', conversationId: 'convo-id', text: 'reply' },
+        { endpoint: 'openai' },
+        user,
+      );
+      expect(saveMessage.mock.lastCall[2]).not.toHaveProperty('contextUpdates');
+      expect(setMessageContextAnchor).toHaveBeenCalledWith({
+        user: 'user-id',
+        messageId: 'summary-1',
+        anchor,
+      });
+      expect(setConvoContextAnchor).toHaveBeenCalledTimes(2);
+      expect(TestClient.pendingContextAnchor).toBeUndefined();
       saveMessage.mockReset();
       saveConvo.mockReset();
     });

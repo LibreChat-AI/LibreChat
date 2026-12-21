@@ -31,7 +31,7 @@ const { requireJwtAuth, messageIpLimiter } = require('~/server/middleware');
 const { getAppConfig } = require('~/server/services/Config/app');
 const {
   getRoleByName,
-  getChatProject,
+  getChatProjectGrant,
   recordAuditEntry,
   getManualSubscriptionReceipts,
 } = require('~/models');
@@ -56,7 +56,7 @@ const handlers = createSubscriptionHandlers({
   subscriptions: createSubscriptions(mongoose),
   connections: createConnections(mongoose),
   access: resolveAgentFireAccess,
-  projects: { getRoleByName, getChatProject },
+  projects: { getRoleByName, getChatProjectGrant },
   getAppConfig,
   manual: {
     enqueue: enqueueAgentTrigger,
@@ -64,6 +64,7 @@ const handlers = createSubscriptionHandlers({
       require('~/server/services/Events/subject').checkManualGrant(subscription),
   },
   grants: () => require('~/server/services/Events/subject').service,
+  grantStates: (owner) => require('~/server/services/Events/subject').grantStates(owner),
   runs: createTriggerRuns(mongoose),
   receipts: getManualSubscriptionReceipts,
   log: createEventLogs(mongoose),
@@ -132,6 +133,7 @@ router.delete('/setup/tokens/:id', setup.listable, tokens.remove);
 router.get('/connections', checkUse, handlers.connections);
 router.get('/activity', checkUse, handlers.feed);
 router.get('/subscriptions', checkUse, handlers.list);
+router.get('/subscriptions/grants', checkUse, handlers.grants);
 router.post('/subscriptions', checkCreate, handlers.create);
 router.patch('/subscriptions/:id', checkCreate, handlers.update);
 router.delete('/subscriptions/:id', checkUse, handlers.remove);

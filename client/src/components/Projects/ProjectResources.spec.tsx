@@ -45,8 +45,12 @@ jest.mock('@librechat/client', () => {
       React.createElement('div', { role }, children),
     FileUpload: React.forwardRef<
       HTMLInputElement,
-      { children: ReactNode; handleFileChange: React.ChangeEventHandler<HTMLInputElement> }
-    >(({ children, handleFileChange }, ref) =>
+      {
+        accept?: string;
+        children: ReactNode;
+        handleFileChange: React.ChangeEventHandler<HTMLInputElement>;
+      }
+    >(({ accept, children, handleFileChange }, ref) =>
       React.createElement(
         React.Fragment,
         null,
@@ -54,6 +58,7 @@ jest.mock('@librechat/client', () => {
         React.createElement('input', {
           ref,
           type: 'file',
+          accept,
           'data-testid': 'project-upload-input',
           onChange: handleFileChange,
         }),
@@ -95,10 +100,14 @@ jest.mock('~/hooks', () => ({
     const translations: Record<string, string> = {
       com_error_files_upload: 'An error occurred while uploading the file.',
       com_error_files_upload_canceled: 'The file upload was canceled.',
+      com_ui_add: 'Add',
+      com_ui_none_yet: 'None yet',
       com_ui_project_add_files: 'Add files',
       com_ui_project_files: 'Reference files',
       com_ui_project_files_help: 'Files are searched',
       com_ui_project_files_retrieval_only: 'Retrieval only',
+      com_ui_project_file_type_unsupported:
+        'Project files use File Search, which only supports text and document files.',
       com_ui_project_upload_file: 'Upload file',
       com_ui_project_choose_file: 'Choose an existing file',
       com_ui_search_files: 'Search files',
@@ -111,7 +120,8 @@ jest.mock('~/hooks', () => ({
       com_ui_project_file_limit: 'This project can use up to {{count}} reference files.',
       com_ui_project_file_excess: `Could not add ${options?.count ?? ''} selected file(s)`,
       com_ui_project_files_error: 'Could not load project files',
-      com_ui_project_no_files: 'No reference files yet',
+      com_ui_project_file_usage: `${(options as { used?: string } | undefined)?.used ?? ''} of ${(options as { limit?: string } | undefined)?.limit ?? ''}`,
+      com_ui_project_file_details: `View details for ${options?.name ?? ''}`,
       com_ui_project_no_eligible_files: 'No eligible indexed files',
       com_ui_project_remove_file: `Remove ${options?.name ?? ''} from project`,
       com_ui_project_dismiss_upload: `Dismiss ${options?.name ?? ''} upload`,
@@ -188,7 +198,7 @@ describe('ProjectResources', () => {
 
     mockProjectQueryState = { ...mockProjectQueryState, isError: false };
     renderResources();
-    expect(screen.getByText('No reference files yet')).toBeInTheDocument();
+    expect(screen.getByText('None yet')).toBeInTheDocument();
   });
 
   it('uses the canonical upload identity and exposes pending and failed attempts', async () => {
@@ -221,6 +231,45 @@ describe('ProjectResources', () => {
     expect(screen.queryByText('unsafe internal upload detail')).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Dismiss failed.txt upload' })).toBeInTheDocument();
   });
+  it('restricts accepted types to file search and refuses images client-side without Retry', async () => {
+    renderResources();
+    const input = screen.getByTestId('project-upload-input');
+    const acceptTokens = (input.getAttribute('accept') ?? '').split(',');
+    expect(acceptTokens).toContain('.pdf');
+    expect(acceptTokens).toContain('text/*');
+    expect(acceptTokens).not.toContain('image/*');
+    expect(acceptTokens).not.toContain('image/png');
+
+    fireEvent.change(input, {
+      target: { files: [new File(['png'], 'screenshot.png', { type: 'image/png' })] },
+    });
+
+    expect(
+      await screen.findByText(
+        'Project files use File Search, which only supports text and document files.',
+      ),
+    ).toBeInTheDocument();
+    expect(mockUploadMutateAsync).not.toHaveBeenCalled();
+    expect(screen.queryByRole('button', { name: 'Retry' })).toBeNull();
+    expect(
+      screen.getByRole('button', { name: 'Dismiss screenshot.png upload' }),
+    ).toBeInTheDocument();
+
+    cleanup();
+    mockStartupConfig = {
+      projects: { files: { supportedMimeTypes: ['^application/pdf$', '^image/png$'] } },
+    };
+    try {
+      renderResources();
+      expect(screen.getByTestId('project-upload-input')).toHaveAttribute(
+        'accept',
+        '.pdf,application/pdf',
+      );
+    } finally {
+      mockStartupConfig = undefined;
+    }
+  });
+
   it('refuses a file over the project size or type limits before uploading it', async () => {
     mockStartupConfig = {
       projects: { files: { fileSizeLimit: 1, supportedMimeTypes: ['^text/plain$'] } },
@@ -413,7 +462,7 @@ describe('ProjectResources', () => {
     expect(screen.queryByText('No eligible indexed files')).not.toBeInTheDocument();
   });
 
-  it('reads an empty category view as a filtered result, not an empty library', async () => {
+  it('omits the unreachable Images filter from the existing-file picker', async () => {
     mockAvailableFilesState = {
       ...mockAvailableFilesState,
       data: {
@@ -424,10 +473,10 @@ describe('ProjectResources', () => {
     const user = userEvent.setup();
     await user.click(screen.getByRole('button', { name: 'Add files' }));
     await user.click(screen.getByRole('menuitem', { name: 'Choose an existing file' }));
-    await user.click(await screen.findByRole('radio', { name: 'com_ui_composer_files_images' }));
 
-    expect(await screen.findByText('No results match your search')).toBeInTheDocument();
-    expect(screen.queryByText('No eligible indexed files')).not.toBeInTheDocument();
+    expect(await screen.findByRole('button', { name: /reference\.txt/ })).toBeInTheDocument();
+    expect(screen.queryByRole('radio', { name: 'com_ui_composer_files_images' })).toBeNull();
+    expect(screen.queryByRole('radiogroup')).toBeNull();
   });
 
   it('retries the page that failed, keeping the files already loaded', async () => {

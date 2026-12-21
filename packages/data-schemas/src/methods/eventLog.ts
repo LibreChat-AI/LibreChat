@@ -1,5 +1,6 @@
+import { MANUAL_SUBSCRIPTION_EVENT } from 'librechat-data-provider';
 import type { EventActivityOutcome } from 'librechat-data-provider';
-import type { FilterQuery } from 'mongoose';
+import type { QueryFilter } from 'mongoose';
 import type { EventLogRecord } from '~/models/eventLog';
 import { EVENT_LOG_LABEL_MAX_LENGTH, EVENT_LOG_URL_MAX_LENGTH } from '~/models/eventLog';
 import { tenantPartitionFilter } from '~/models/plugins/tenantIsolation';
@@ -37,7 +38,7 @@ export type EventLogDecision =
   | (EventLogDraft & { outcome: 'skipped'; reason: string; rule?: number });
 
 /** How a claimed event ended up: queued under a delivery key, a replay, or not queued. */
-export interface EventLogSettlement {
+interface RoutedEventSettlement {
   key: string;
   outcome: Extract<EventActivityOutcome, 'queued' | 'duplicate' | 'failed'>;
   delivery?: string;
@@ -45,6 +46,10 @@ export interface EventLogSettlement {
   /** Whether what was queued started a conversation or continued one, once that is known. */
   mode?: 'start' | 'continue';
 }
+
+export type EventLogSettlement =
+  | RoutedEventSettlement
+  | { key: string; outcome: 'skipped'; delivery: string };
 
 /** One entry as an owner's read is handed it. */
 export type EventLogEntry = Omit<EventLogRecord, 'user' | 'tenantId' | 'expiresAt'> & {
@@ -221,26 +226,38 @@ export function createEventLogs(mongoose: typeof import('mongoose')): EventLogs 
     await runAsSystem(async () => {
       await tenantSafeBulkWrite(
         Model,
-        settlements.map(({ key, outcome, delivery, reason, mode }) => ({
-          updateOne: {
-            // Queued takes over from whatever a racing or earlier settlement wrote; anything
-            // else settles only an entry still pending.
-            filter:
-              outcome === 'queued'
-                ? { key, outcome: { $ne: 'queued' } }
-                : { key, outcome: 'pending' },
-            update: {
-              $set: {
-                outcome,
-                ...(delivery != null && { delivery }),
-                ...(reason != null && { reason }),
-                ...(mode != null && { mode }),
+        settlements.map((settlement) => {
+          const { key, outcome, delivery } = settlement;
+          if (outcome === 'skipped') {
+            return {
+              updateOne: {
+                filter: { key, delivery, type: MANUAL_SUBSCRIPTION_EVENT, outcome: 'queued' },
+                update: { $set: { outcome } },
               },
-              // A queued run supersedes why an earlier settlement said it was not queued.
-              ...(outcome === 'queued' && { $unset: { reason: 1, rule: 1 } }),
+            };
+          }
+          const { reason, mode } = settlement;
+          return {
+            updateOne: {
+              // Queued takes over from whatever a racing or earlier settlement wrote; anything
+              // else settles only an entry still pending.
+              filter:
+                outcome === 'queued'
+                  ? { key, outcome: { $ne: 'queued' } }
+                  : { key, outcome: 'pending' },
+              update: {
+                $set: {
+                  outcome,
+                  ...(delivery != null && { delivery }),
+                  ...(reason != null && { reason }),
+                  ...(mode != null && { mode }),
+                },
+                // A queued run supersedes why an earlier settlement said it was not queued.
+                ...(outcome === 'queued' && { $unset: { reason: 1, rule: 1 } }),
+              },
             },
-          },
-        })),
+          };
+        }),
         { ordered: false },
       );
     });
@@ -252,7 +269,7 @@ export function createEventLogs(mongoose: typeof import('mongoose')): EventLogs 
   ): Promise<EventLogEntry[]> {
     const { before, connections } = page;
     if (connections?.length === 0) return [];
-    const scoped: FilterQuery<EventLogRecord> =
+    const scoped: QueryFilter<EventLogRecord> =
       'tenant' in scope
         ? tenantPartitionFilter('eventLog.list')
         : {
@@ -262,7 +279,7 @@ export function createEventLogs(mongoose: typeof import('mongoose')): EventLogs 
           };
     // Joined, never spread together: the tenantless partition is itself an `$or`, which the
     // cursor's `$or` would otherwise replace, dropping the tenant out of the read.
-    const filter: FilterQuery<EventLogRecord> =
+    const filter: QueryFilter<EventLogRecord> =
       before == null
         ? scoped
         : {

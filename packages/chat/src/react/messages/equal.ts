@@ -54,7 +54,7 @@ export function areMessageFieldsEqual(
     prevMsg.model === nextMsg.model &&
     prevMsg.endpoint === nextMsg.endpoint &&
     prevMsg.iconURL === nextMsg.iconURL &&
-    prevMsg.feedback?.rating === nextMsg.feedback?.rating &&
+    prevMsg.feedback === nextMsg.feedback &&
     prevMsg.metadata?.usage === nextMsg.metadata?.usage &&
     areMessageFilesEqual(prevMsg.files, nextMsg.files) &&
     (prevMsg.attachments?.length ?? 0) === (nextMsg.attachments?.length ?? 0) &&
@@ -88,7 +88,7 @@ export function isSameTailRelation(prev: TailRelationProps, next: TailRelationPr
 
 /**
  * Comparator for the memoized message-row wrappers (Message / MessageContent /
- * MessageParts): identity-compare the scalar props, field-compare the message.
+ * MessageContent): identity-compare the scalar props, field-compare the message.
  * The child recursion lives in MultiMessage, so a bailed row never severs the
  * spine walk that delivers streaming updates to descendants.
  */
