@@ -49,7 +49,16 @@ function useStatus(owner: string, monitor = false) {
   const watch = useSetAtom(watching(owner));
   return useQuery({
     queryKey: key(owner),
-    queryFn: dataService.getConversationImport,
+    queryFn: async () => {
+      const previous = client.getQueryData<{ job: ConversationImportJob | null }>(key(owner))?.job;
+      const { job } = await dataService.getConversationImport();
+      // Another tab can confirm and dismiss a preview between two polls.
+      const replaced =
+        previous != null &&
+        previous.id !== job?.id &&
+        (previous.state === 'ready' || running(previous));
+      return { job, replaced };
+    },
     refetchOnMount: 'always',
     refetchOnWindowFocus: true,
     refetchInterval: (data) => {
@@ -59,14 +68,11 @@ function useStatus(owner: string, monitor = false) {
       return !monitor && data?.job?.state === 'ready' ? 3000 : false;
     },
     retry: 1,
-    onSuccess: ({ job }) => {
-      if (running(job)) {
-        watch(true);
-        return;
-      }
-      watch(false);
-      // Another tab can dismiss the result before this monitor observes completion.
-      if (job?.imported || (monitor && !job)) {
+    onSuccess: ({ job, replaced }) => {
+      const active = running(job);
+      watch(active);
+      // A resumed monitor may have a session hint but no cached job after reload.
+      if (replaced || (!active && job?.imported) || (monitor && !job)) {
         for (const query of [
           QueryKeys.allConversations,
           QueryKeys.pinnedConversations,

@@ -106,3 +106,35 @@ it('refreshes lists when the monitor resumes after another tab dismissed the imp
   expect(client.getQueryState(files)?.isInvalidated).toBe(true);
   client.clear();
 });
+
+it('refreshes the open preview when another tab imports and dismisses between polls', async () => {
+  const client = new QueryClient();
+  const conversations = [QueryKeys.allConversations];
+  client.setQueryData(conversations, []);
+  let job: ConversationImportJob | null = {
+    id: 'preview',
+    state: 'ready',
+    format: 'Claude',
+    total: 1,
+    imported: 0,
+    skipped: 0,
+  };
+  jest.spyOn(axios, 'get').mockImplementation(async () => ({ data: { job } }));
+  render(
+    <Provider>
+      <QueryClientProvider client={client}>
+        <ImportConversations />
+      </QueryClientProvider>
+    </Provider>,
+  );
+  await screen.findByRole('button', { name: 'Import' });
+  expect(client.getQueryState(conversations)?.isInvalidated).toBe(false);
+  job = null;
+  await client.refetchQueries([QueryKeys.conversationImport]);
+  await screen.findByRole('button', { name: 'Choose file' });
+  expect(client.getQueryState(conversations)?.isInvalidated).toBe(true);
+  client.setQueryData(conversations, []);
+  await client.refetchQueries([QueryKeys.conversationImport]);
+  expect(client.getQueryState(conversations)?.isInvalidated).toBe(false);
+  client.clear();
+});
