@@ -6438,6 +6438,8 @@ export const conversationImportsSchema = z.object({
     .safe()
     .default(4 * 1024 ** 3),
   previewMinutes: z.number().int().positive().max(60).default(15),
+  leaseSeconds: z.number().int().positive().max(3600).default(60),
+  heartbeatSeconds: z.number().int().positive().max(1800).default(15),
 });
 export type ConversationImportLimits = z.infer<typeof conversationImportsSchema>;
 

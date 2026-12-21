@@ -85,6 +85,7 @@ const {
 const getLogStores = require('~/cache/getLogStores');
 const db = require('~/models');
 
+const imports = require('./imports');
 const router = express.Router();
 const archiveAllHandler = createArchiveAllHandler({ archiveAllConvos: db.archiveAllConvos });
 const archiveHandler = createArchiveHandler({
@@ -776,6 +777,18 @@ router.post(
 );
 
 const { importIpLimiter, importUserLimiter } = createImportLimiters();
+router.get('/import/jobs', imports.status);
+router.post(
+  '/import/jobs',
+  importIpLimiter,
+  importUserLimiter,
+  configMiddleware,
+  imports.upload,
+  restoreTenantContextFromReq,
+  imports.inspect,
+);
+router.post('/import/jobs/:id', imports.update);
+
 /** Fork and duplicate share one rate-limit budget (same "clone" operation class) */
 const { forkIpLimiter, forkUserLimiter } = createForkLimiters();
 const importMaxFileSize = resolveImportMaxFileSize();

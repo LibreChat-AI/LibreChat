@@ -1711,3 +1711,15 @@ export type TLangfusePromptSyncResult = {
    *  possible outcome. */
   complete?: boolean;
 };
+
+export type ConversationImportJob = {
+  id: string;
+  state: 'inspecting' | 'ready' | 'importing' | 'cancelling' | 'cancelled' | 'completed' | 'failed';
+  format?: ConversationExportFormat;
+  total: number;
+  imported: number;
+  skipped: number;
+  error?: 'invalid' | 'limit' | 'blocked' | 'expired' | 'failed';
+};
+
+export type ConversationImportAction = 'confirm' | 'cancel' | 'dismiss';

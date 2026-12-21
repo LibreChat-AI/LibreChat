@@ -103,6 +103,7 @@ export type { SearchKey } from './search/replacement';
 export type { SearchPolicy } from './search/evidence';
 /* Imports */
 export * from './imports';
+export * from './import/routes';
 /* Memory */
 export * from './memory';
 /* Model Specs */
