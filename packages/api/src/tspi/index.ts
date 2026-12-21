@@ -13,6 +13,8 @@ export type {
   TspiBrainDocument,
   TspiBrainErrorCode,
   TspiBrainClientOptions,
+  TspiBrainWebDomain,
+  TspiBrainWebDomains,
   TspiBrainKnowledgeSource,
 } from './brainClient';
 export { decideTspiConfirmation, openTspiPatient, tspiActionError } from './actions';
@@ -33,6 +35,8 @@ export type {
   TspiDocumentUploadInput,
   TspiKnowledgeUploadInput,
 } from './upload';
+export { addTspiWebDomain, listTspiWebDomains, updateTspiWebDomain } from './domains';
+export type { TspiWebDomain, TspiWebDomains, TspiWebDomainInput } from './domains';
 export {
   brainProvisioningBody,
   brainProvisioningConfigFromEnv,

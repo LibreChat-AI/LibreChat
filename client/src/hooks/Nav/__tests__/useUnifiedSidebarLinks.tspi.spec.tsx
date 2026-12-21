@@ -48,3 +48,27 @@ describe('useUnifiedSidebarLinks: Add to TSPI knowledge', () => {
     expect(ids()).not.toContain('tspi-knowledge');
   });
 });
+
+describe('useUnifiedSidebarLinks: Web search domains', () => {
+  beforeEach(() => {
+    mockStartup = {};
+  });
+
+  it.each(['clinician', 'reviewer'])('shows the page link to a %s', (tspiRole) => {
+    mockUser = { id: 'u', role: 'USER', tspiRole };
+    expect(ids()).toContain('tspi-web-domains');
+  });
+
+  it.each(['patient', 'clinic_staff', 'auditor', undefined])('hides it from %s', (tspiRole) => {
+    mockUser = { id: 'u', role: 'USER', tspiRole };
+    expect(ids()).not.toContain('tspi-web-domains');
+  });
+
+  it('opens the page when clicked', () => {
+    mockUser = { id: 'u', role: 'USER', tspiRole: 'clinician' };
+    const links = renderHook(() => useUnifiedSidebarLinks(), { wrapper }).result.current;
+    const link = links.find((l) => l.id === 'tspi-web-domains');
+    expect(link?.title).toBe('com_tspi_web_domains_navigation');
+    expect(link?.onClick).toBeInstanceOf(Function);
+  });
+});

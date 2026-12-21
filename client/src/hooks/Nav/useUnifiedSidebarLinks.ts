@@ -1,13 +1,14 @@
 import { useMemo } from 'react';
 import { useRecoilValue } from 'recoil';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { Users, BarChart3, LibraryBig, MessagesSquare } from 'lucide-react';
 import { useUserKeyQuery } from 'librechat-data-provider/react-query';
+import { Users, Globe, BarChart3, LibraryBig, MessagesSquare } from 'lucide-react';
 import { SystemRoles, getConfigDefaults, getEndpointField } from 'librechat-data-provider';
 import type { TEndpointsConfig } from 'librechat-data-provider';
 import type { NavLink } from '~/common';
 import { useGetEndpointsQuery, useGetStartupConfig, useInsightsAccessQuery } from '~/data-provider';
 import ConversationsSection from '~/components/UnifiedSidebar/ConversationsSection';
+import { canManageWebDomains } from '~/components/WebSearchDomains/access';
 import { KnowledgePanel } from '~/components/SidePanel/TspiKnowledge';
 import useSideNavLinks from '~/hooks/Nav/useSideNavLinks';
 import { useAuthContext } from '~/hooks';
@@ -103,8 +104,23 @@ export default function useUnifiedSidebarLinks() {
             Component: KnowledgePanel,
           }
         : null;
+    /** TSPI: the Web search domains page, for doctors and knowledge reviewers. */
+    const webDomainsLink: NavLink | null = canManageWebDomains(user?.tspiRole)
+      ? {
+          title: 'com_tspi_web_domains_navigation',
+          label: '',
+          icon: Globe,
+          id: 'tspi-web-domains',
+          onClick: () => {
+            if (!location.pathname.startsWith('/web-search-domains')) {
+              navigate('/web-search-domains');
+            }
+          },
+        }
+      : null;
     const withUsers = (links: NavLink[]) => [
       ...(knowledgeLink ? [knowledgeLink] : []),
+      ...(webDomainsLink ? [webDomainsLink] : []),
       ...links,
       ...(usersLink ? [usersLink] : []),
     ];

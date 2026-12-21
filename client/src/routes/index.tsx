@@ -51,6 +51,11 @@ const loadUsersView = () =>
     Component: m.default,
   }));
 
+const loadWebSearchDomainsView = () =>
+  import('~/components/WebSearchDomains').then((m) => ({
+    Component: m.default,
+  }));
+
 const loadProjectsView = () =>
   import('~/components/Projects').then((m) => ({
     Component: m.ProjectsView,
@@ -168,6 +173,10 @@ export const router = createBrowserRouter(
             {
               path: 'users',
               lazy: loadUsersView,
+            },
+            {
+              path: 'web-search-domains',
+              lazy: loadWebSearchDomainsView,
             },
             {
               path: 'skills/new',

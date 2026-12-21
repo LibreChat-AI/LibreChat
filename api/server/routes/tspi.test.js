@@ -5,6 +5,9 @@ const mockCreatePdf = jest.fn();
 const mockUploadDocument = jest.fn();
 const mockUploadKnowledge = jest.fn();
 const mockListKnowledge = jest.fn();
+const mockListDomains = jest.fn();
+const mockAddDomain = jest.fn();
+const mockUpdateDomain = jest.fn();
 let mockConfig = {};
 
 jest.mock('@librechat/api', () => ({
@@ -14,6 +17,9 @@ jest.mock('@librechat/api', () => ({
   uploadTspiDocument: (...args) => mockUploadDocument(...args),
   uploadTspiKnowledge: (...args) => mockUploadKnowledge(...args),
   listTspiKnowledge: (...args) => mockListKnowledge(...args),
+  listTspiWebDomains: (...args) => mockListDomains(...args),
+  addTspiWebDomain: (...args) => mockAddDomain(...args),
+  updateTspiWebDomain: (...args) => mockUpdateDomain(...args),
 }));
 jest.mock('~/server/middleware', () => ({
   requireJwtAuth: (req, _res, next) => {
@@ -135,5 +141,44 @@ describe('GET /api/tspi/knowledge', () => {
     const [user, limits] = mockListKnowledge.mock.calls[0];
     expect(user).toEqual(expect.objectContaining({ id: 'user-1' }));
     expect(limits.knowledge).toBe(true);
+  });
+});
+
+describe('/api/tspi/web-domains', () => {
+  const { TspiBrainError } = jest.requireActual('@librechat/api');
+
+  it('lists the sites for the signed-in user', async () => {
+    mockListDomains.mockResolvedValue({
+      domains: [],
+      effective: ['who.int'],
+      source: 'environment',
+    });
+    const res = await request(app).get('/api/tspi/web-domains');
+    expect(res.status).toBe(200);
+    expect(res.body.effective).toEqual(['who.int']);
+    expect(mockListDomains.mock.calls[0][0]).toEqual(expect.objectContaining({ id: 'user-1' }));
+  });
+
+  it('adds a site with 201', async () => {
+    mockAddDomain.mockResolvedValue({ id: 'd-1', domain: 'fda.gov', active: true });
+    const res = await request(app).post('/api/tspi/web-domains').send({ domain: 'fda.gov' });
+    expect(res.status).toBe(201);
+    expect(mockAddDomain.mock.calls[0][1]).toEqual({ domain: 'fda.gov' });
+  });
+
+  it('takes the domain from the path when enabling or disabling', async () => {
+    mockUpdateDomain.mockResolvedValue({ id: 'd-1', domain: 'who.int', active: false });
+    const res = await request(app)
+      .patch('/api/tspi/web-domains/who.int')
+      .send({ active: false, domain: 'ignored.org' });
+    expect(res.status).toBe(200);
+    expect(mockUpdateDomain.mock.calls[0][1]).toEqual({ active: false, domain: 'who.int' });
+  });
+
+  it("returns the Brain's refusal code and nothing else", async () => {
+    mockAddDomain.mockRejectedValue(new TspiBrainError('forbidden', 403, 'No', 'FORBIDDEN'));
+    const res = await request(app).post('/api/tspi/web-domains').send({ domain: 'fda.gov' });
+    expect(res.status).toBe(403);
+    expect(res.body).toEqual({ error: 'FORBIDDEN' });
   });
 });

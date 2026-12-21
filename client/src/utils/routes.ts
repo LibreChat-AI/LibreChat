@@ -11,6 +11,7 @@ export const isArtifactRoute = (pathname: string) =>
 const FULL_PAGE_ROUTES = [
   ['/insights', 'insights'],
   ['/users', 'users'],
+  ['/web-search-domains', 'tspi-web-domains'],
 ] as const;
 
 export type FullPageRouteId = (typeof FULL_PAGE_ROUTES)[number][1];

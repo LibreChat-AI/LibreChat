@@ -5,6 +5,10 @@ import type {
   TTspiAdminUserUpdate,
   TTspiAdminUsersResponse,
   TTspiAdminUserMutation,
+  TTspiWebDomain,
+  TTspiWebDomainAdd,
+  TTspiWebDomainUpdate,
+  TTspiWebDomainsResponse,
 } from './types/tspi';
 import type { TInsightsAccessResponse, TInsightsParams, TInsightsResponse } from './types/insights';
 import type { TFileConfig } from './file-config';
@@ -887,6 +891,18 @@ export const getTspiReportPdf = async (reportId: string): Promise<AxiosResponse<
 };
 
 /** TSPI admin Users page: every chat account with its Brain record (chat ADMIN only). */
+/** The sites the TSPI web evidence search may return (doctors and knowledge reviewers). */
+export const getTspiWebDomains = (): Promise<TTspiWebDomainsResponse> =>
+  request.get(endpoints.tspiWebDomains());
+
+export const addTspiWebDomain = (body: TTspiWebDomainAdd): Promise<TTspiWebDomain> =>
+  request.post(endpoints.tspiWebDomains(), body);
+
+export const updateTspiWebDomain = (
+  domain: string,
+  body: TTspiWebDomainUpdate,
+): Promise<TTspiWebDomain> => request.patch(endpoints.tspiWebDomain(domain), body);
+
 export const getTspiAdminUsers = (): Promise<TTspiAdminUsersResponse> =>
   request.get(endpoints.tspiAdminUsers());
 

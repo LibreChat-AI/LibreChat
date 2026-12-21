@@ -26,6 +26,7 @@ export enum QueryKeys {
   insightsAccess = 'insightsAccess',
   tspiAdminUsers = 'tspiAdminUsers',
   tspiMyKnowledge = 'tspiMyKnowledge',
+  tspiWebDomains = 'tspiWebDomains',
   assistants = 'assistants',
   assistant = 'assistant',
   agents = 'agents',

@@ -93,6 +93,26 @@ export interface TspiBrainKnowledgeSource {
   created_at?: string | null;
 }
 
+/** One managed web search site, as the Brain returns it. */
+export interface TspiBrainWebDomain {
+  id: string;
+  domain: string;
+  label?: string | null;
+  active: boolean;
+  row_version?: number;
+  updated_at?: string | null;
+}
+
+/** The Brain's `GET /api/v2/web/domains`. */
+export interface TspiBrainWebDomains {
+  domains: TspiBrainWebDomain[];
+  effective: string[];
+  source: 'database' | 'environment';
+  environment_default?: string[];
+  web_search_enabled?: boolean;
+  site_search_enabled?: boolean;
+}
+
 export function brainUrlFromEnv(env: NodeJS.ProcessEnv = process.env): string | null {
   const url = (env.TSPI_BRAIN_URL || '').trim();
   return url ? url.replace(/\/+$/, '') : null;
@@ -133,6 +153,15 @@ export interface TspiBrainClient {
   uploadKnowledge(file: TspiBrainUpload): Promise<TspiBrainKnowledgeSource>;
   /** The user's own knowledge uploads, newest first, with their stage (M15). */
   listMyKnowledge(limit?: number): Promise<{ items: TspiBrainKnowledgeSource[] }>;
+  /** The sites the web evidence search may return, and the list in use now. */
+  listWebDomains(): Promise<TspiBrainWebDomains>;
+  /** Add a site, or turn a disabled one back on. */
+  addWebDomain(domain: string, label?: string): Promise<TspiBrainWebDomain>;
+  /** Enable or disable a site, or change its label. */
+  updateWebDomain(
+    domain: string,
+    change: { active?: boolean; label?: string },
+  ): Promise<TspiBrainWebDomain>;
 }
 
 const UPLOAD_TIMEOUT_MS = 120_000;
@@ -266,6 +295,19 @@ export function createTspiBrainClient(
       call<{ items: TspiBrainKnowledgeSource[] }>(
         'GET',
         `/api/v2/knowledge/documents?mine=true&limit=${Math.max(1, Math.min(limit, 50))}`,
+      ),
+    listWebDomains: () => call<TspiBrainWebDomains>('GET', '/api/v2/web/domains'),
+    addWebDomain: (domain: string, label?: string) =>
+      call<TspiBrainWebDomain>(
+        'POST',
+        '/api/v2/web/domains',
+        label ? { domain, label } : { domain },
+      ),
+    updateWebDomain: (domain: string, change: { active?: boolean; label?: string }) =>
+      call<TspiBrainWebDomain>(
+        'PATCH',
+        `/api/v2/web/domains/${encodeURIComponent(domain)}`,
+        change,
       ),
   };
 }

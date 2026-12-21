@@ -449,6 +449,11 @@ export const tspiDocuments = () => `${BASE_URL}/api/tspi/documents`;
 
 export const tspiKnowledge = () => `${BASE_URL}/api/tspi/knowledge`;
 
+export const tspiWebDomains = () => `${BASE_URL}/api/tspi/web-domains`;
+
+export const tspiWebDomain = (domain: string) =>
+  `${tspiWebDomains()}/${encodeURIComponent(domain)}`;
+
 export const tspiAdminUsers = () => `${BASE_URL}/api/tspi/users`;
 
 export const tspiAdminUser = (userId: string) =>

@@ -8,6 +8,9 @@ const {
   tspiActionError,
   tspiUploadLimits,
   listTspiKnowledge,
+  addTspiWebDomain,
+  listTspiWebDomains,
+  updateTspiWebDomain,
   uploadTspiDocument,
   uploadTspiKnowledge,
   generateCheckAccess,
@@ -166,6 +169,37 @@ router.post(
   checkMCPUse,
   oneFile,
   uploadRoute('knowledge upload', uploadTspiKnowledge),
+);
+
+/**
+ * Web search domains page: the sites the TSPI web evidence search may return. The Brain decides
+ * who may see and change them (doctors, knowledge reviewers, platform admins); logic in
+ * packages/api/src/tspi/domains.ts.
+ */
+const webDomainsRoute = (label, run) => async (req, res) => {
+  try {
+    return res.status(label === 'add' ? 201 : 200).json(await run(req));
+  } catch (error) {
+    const { status, body } = tspiActionError(error);
+    logger.warn(`[TSPI web domains ${label}] ${status} ${body.error}`);
+    return res.status(status).json(body);
+  }
+};
+
+router.use('/web-domains', requireJwtAuth, configMiddleware, checkMCPUse);
+router.get(
+  '/web-domains',
+  webDomainsRoute('list', (req) => listTspiWebDomains(req.user, actionDeps)),
+);
+router.post(
+  '/web-domains',
+  webDomainsRoute('add', (req) => addTspiWebDomain(req.user, req.body ?? {}, actionDeps)),
+);
+router.patch(
+  '/web-domains/:domain',
+  webDomainsRoute('update', (req) =>
+    updateTspiWebDomain(req.user, { ...(req.body ?? {}), domain: req.params.domain }, actionDeps),
+  ),
 );
 
 /** TSPI admin Users page (chat ADMIN only): accounts, TSPI roles and Brain access. */

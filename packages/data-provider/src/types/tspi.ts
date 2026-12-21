@@ -118,6 +118,32 @@ export type TTspiKnowledgeItem = {
   createdAt: string | null;
 };
 
+/** One site the TSPI web evidence search may return (guideline and agency sites). */
+export type TTspiWebDomain = {
+  id: string;
+  domain: string;
+  label: string | null;
+  active: boolean;
+  rowVersion: number;
+  updatedAt: string | null;
+};
+
+/** The Web search domains page: managed sites and the list searches use now. */
+export type TTspiWebDomainsResponse = {
+  domains: TTspiWebDomain[];
+  /** The sites searches use now. */
+  effective: string[];
+  /** `database`: the managed list; `environment`: no site is active, the server default is used. */
+  source: 'database' | 'environment';
+  environmentDefault: string[];
+  webSearchEnabled: boolean;
+  siteSearchEnabled: boolean;
+};
+
+export type TTspiWebDomainAdd = { domain: string; label?: string };
+
+export type TTspiWebDomainUpdate = { active?: boolean; label?: string };
+
 export type TTspiAdminUserMutation = {
   user: TTspiAdminUser;
   /** Set when the chat change saved but the Brain call failed. */
