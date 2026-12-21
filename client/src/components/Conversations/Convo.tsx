@@ -30,6 +30,7 @@ import { areConversationRenderPropsEqual } from './utils';
 import { withBasePath } from '~/utils/redirect';
 import { NotificationSeverity } from '~/common';
 import { CONVERSATION_DRAG_TYPE } from './dnd';
+import ActivityDate from './ActivityDate';
 import ProjectBadge from './ProjectBadge';
 import ConvoActions from './ConvoActions';
 import UnpinButton from './UnpinButton';
@@ -567,16 +568,14 @@ function Conversation({
            its hidden stacking context never intercepts clicks on the overflow menu button. */
         <div className="no-touch:grid flex shrink-0 items-center justify-items-end gap-1 self-stretch *:[grid-area:1/1]">
           {date != null && (
-            <time
-              dateTime={date.raw}
+            <ActivityDate
+              date={date}
               className={cn(
-                'text-text-secondary no-touch:pe-3 pointer-events-none text-xs whitespace-nowrap tabular-nums transition-none',
+                'no-touch:pe-3 pointer-events-none transition-none',
                 'no-touch:group-focus-within:opacity-0 no-touch:group-hover:opacity-0',
                 alwaysVisibleAction && 'no-touch:opacity-0',
               )}
-            >
-              {date.label}
-            </time>
+            />
           )}
           {actions}
         </div>

@@ -1,5 +1,6 @@
 import { useId, useState } from 'react';
 import { CircleStop } from 'lucide-react';
+import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   Button,
@@ -8,6 +9,7 @@ import {
   Skeleton,
   IconButton,
   SectionIcons,
+  TooltipAnchor,
   OGDialogClose,
   OGDialogTitle,
   labelVariants,
@@ -22,8 +24,8 @@ import { projectRights, useProjectChatsQuery, useStopProjectChatMutation } from 
 import { ErrorCard, OverflowTooltip, Refresh, useRefresh } from '~/components/ui';
 import GuardedLink from '~/components/Workspace/Page/GuardedLink';
 import { useLocalize, useProjectsAccess } from '~/hooks';
+import { isPlainClick, projectChatPath } from './links';
 import { formatProjectAddedDate } from './format';
-import { projectChatPath } from './links';
 
 function StopDialog({
   projectId,
@@ -88,7 +90,14 @@ function StopDialog({
 
 /** The chats members share with the project. Until there is one, only a project with members
  *  shows the section, to those who may share. */
-export default function SharedChats({ project }: { project: TChatProject }) {
+export default function SharedChats({
+  project,
+  openChat,
+}: {
+  project: TChatProject;
+  openChat?: (start: () => void) => void;
+}) {
+  const navigate = useNavigate();
   const id = useId();
   const localize = useLocalize();
   const { i18n } = useTranslation();
@@ -136,6 +145,13 @@ export default function SharedChats({ project }: { project: TChatProject }) {
                     render={
                       <GuardedLink
                         to={projectChatPath(project._id, chat.chatId)}
+                        onClick={(event) => {
+                          if (!openChat || !isPlainClick(event)) {
+                            return;
+                          }
+                          event.preventDefault();
+                          openChat(() => navigate(projectChatPath(project._id, chat.chatId)));
+                        }}
                         className="focus-visible:ring-text-primary flex h-10 min-w-0 flex-1 items-center gap-2.5 rounded-lg px-2 font-normal no-underline focus-visible:ring-2 focus-visible:outline-hidden focus-visible:ring-inset"
                       >
                         <SectionIcons.chats
@@ -169,16 +185,20 @@ export default function SharedChats({ project }: { project: TChatProject }) {
                     }
                   />
                   {(chat.mine || isOwner) && (
-                    <IconButton
-                      size="sm"
-                      variant="row-action"
-                      className="me-2"
-                      label={localize('com_ui_project_chat_stop_name', { name: title })}
-                      title={localize('com_ui_project_chat_stop')}
-                      onClick={() => setStopping(chat)}
-                    >
-                      <CircleStop className="size-4" aria-hidden="true" />
-                    </IconButton>
+                    <TooltipAnchor
+                      description={localize('com_ui_project_chat_stop')}
+                      render={
+                        <IconButton
+                          size="sm"
+                          variant="row-action"
+                          className="me-2"
+                          label={localize('com_ui_project_chat_stop_name', { name: title })}
+                          onClick={() => setStopping(chat)}
+                        >
+                          <CircleStop className="size-4" aria-hidden="true" />
+                        </IconButton>
+                      }
+                    />
                   )}
                 </li>
               );
