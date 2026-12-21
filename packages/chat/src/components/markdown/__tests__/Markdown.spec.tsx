@@ -61,6 +61,63 @@ const extensions: MarkdownExtensions = {
 };
 
 describe('Markdown', () => {
+  it.each(['<br>', '<br/>', '<br />', '<BR>'])(
+    'renders %s in prose, table headers and cells before lazy plugins load',
+    (tag) => {
+      const { container } = draw(
+        `First${tag}Second\n\n| Day | To${tag}do |\n| --- | --- |\n| Mon | Plan${tag}Review |`,
+      );
+      expect(container.querySelector('p')?.innerHTML).toBe('First<br>Second');
+      expect(container.querySelector('th:last-child')?.innerHTML).toBe('To<br>do');
+      expect(container.querySelector('td:last-child')?.innerHTML).toBe('Plan<br>Review');
+    },
+  );
+
+  it.each(['a<br>\nb', 'a<br> \nb', 'a\n<br>\nb', 'a\r\n<br />\r\nb'])(
+    'keeps one visible break in pre-wrapped prose for %j',
+    (content) => {
+      const { container } = draw(content);
+      expect(container.querySelector('p')?.innerHTML).toBe('a<br>b');
+    },
+  );
+
+  it('removes spacing immediately after a break but preserves nonbreaking spaces', () => {
+    const { container } = draw('Plan <br> Review<br/>\tDone<br>&nbsp;Indented');
+    expect(container.querySelector('p')?.innerHTML).toBe(
+      'Plan <br>Review<br>Done<br>&nbsp;Indented',
+    );
+  });
+
+  it('keeps escaped tags, inline code and other HTML literal beside a real break', () => {
+    const html = '<br class="x"><br onclick="alert(1)"></br><img src=x><script>x</script>';
+    const { container } = draw(`a<br>b \\<br> &lt;br&gt; \`<br>\` ${html}`);
+    expect(container.querySelectorAll('br')).toHaveLength(1);
+    expect(container.querySelector('script, img')).toBeNull();
+    expect(container.querySelector('code')).toHaveTextContent('<br>');
+    expect(container.textContent).toBe(`ab <br> <br> <br> ${html}`);
+  });
+
+  it.each(['<div>hello</div>', 'next line'])('leaves a mixed block ending in %s intact', (line) => {
+    const content = `<br>\n${line}`;
+    const { container } = draw(content);
+    expect(container.querySelector('br, div')).toBeNull();
+    expect(container.textContent).toBe(content);
+  });
+
+  it('draws breaks alongside the fade spans of a streaming reply', () => {
+    const { container } = draw(
+      'one<br>\ntwo',
+      {
+        useMessage: () => ({ messageId: 'm', isSubmitting: true }),
+        useSmoothStreaming: () => true,
+      },
+      true,
+    );
+    expect(container.querySelectorAll('p br')).toHaveLength(1);
+    expect(container.querySelector('[data-lc-fade]')).not.toBeNull();
+    expect(container.querySelector('p')?.textContent).toBe('onetwo');
+  });
+
   it('draws a reply with the package’s elements, and highlights its code once the plugin loads', async () => {
     let release!: () => void;
     const gate = new Promise<void>((resolve) => {
@@ -125,6 +182,14 @@ describe('Markdown', () => {
     const { container } = draw('Inline $$x^2$$ here.', { useLaTeXParsing: () => false });
     await waitFor(() => expect(container.querySelector('.katex')).not.toBeNull());
     expect(container).not.toHaveTextContent('$');
+  });
+
+  it('renders breaks after lazy plugins load but leaves code and math alone', async () => {
+    const { container } = draw('a<br>b\n\n```html\n<br>\n```\n\n$$<br>$$');
+    await waitFor(() => expect(container.querySelector('.katex')).not.toBeNull());
+    expect(container.querySelector('code')).toHaveTextContent('<br>');
+    expect(container.querySelectorAll('br')).toHaveLength(1);
+    expect(container.querySelector('p br')).not.toBeNull();
   });
 
   it('leaves prices alone with LaTeX parsing on', () => {

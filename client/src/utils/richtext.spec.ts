@@ -36,6 +36,29 @@ describe('markdownToHtml', () => {
     expect(html).toContain('>1</td>');
   });
 
+  it.each(['full', 'lite'] as const)(
+    'copies bare breaks in %s prose and table cells',
+    (variant) => {
+      const mode = { variant, latex: false };
+      const html = markdownToHtml('| Tasks |\n| --- |\n| Plan<br>Review |', mode);
+      expect(html).toContain('>Plan<br />Review</td>');
+      expect(markdownToHtml('a <BR /> b<br/>\nc\n<br>\nd', mode)).toBe(
+        '<p>a <br />b<br />c<br />d</p>',
+      );
+      expect(markdownToHtml('<br>\n<br />', mode)).toBe('<br /><br />');
+    },
+  );
+
+  it('keeps code, escaped tags, attributes and mixed HTML blocks literal when copying', () => {
+    const html = markdownToHtml(
+      'a<br>b \\<br> &lt;br&gt; `<br>` <br onclick="x">\n\n```html\n<br>\n```',
+    );
+    expect(html).toContain('a<br />b &lt;br&gt; &lt;br&gt;');
+    expect(html).toContain('&lt;br&gt;</code> &lt;br onclick=&quot;x&quot;&gt;');
+    expect(html).toContain('<code>&lt;br&gt;</code></pre>');
+    expect(markdownToHtml('<br>\nnext line')).toBe('&lt;br&gt;<br />next line');
+  });
+
   it('keeps code blocks and inline code monospaced', () => {
     const html = markdownToHtml('Run `npm test`\n\n```js\nconst a = 1;\n```');
 

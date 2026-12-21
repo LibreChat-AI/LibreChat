@@ -456,6 +456,24 @@ describe('MarkdownBlocks DOM equivalence', () => {
     expect(normalizeHtml(settledC.innerHTML)).toBe(normalizeHtml(oldC.innerHTML));
     expect(normalizeHtml(streamedC.innerHTML)).toBe(normalizeHtml(oldC.innerHTML));
   });
+
+  it.each([
+    ['table cells', '| Item | Details |\n| --- | --- |\n| A | one<br>two |\n| B | a<br />b |', 2],
+    ['single standalone <br>', 'First.\n\n<br>\n\nSecond.', 1],
+    ['consecutive standalone <br> lines', 'First.\n\n<br>\n<br>\n\nSecond.', 2],
+  ])('renders identical DOM while streaming %s', (_label, content, brCount) => {
+    const { container: oldC } = render(
+      <TestProviders>
+        <OldMarkdown content={content} />
+      </TestProviders>,
+    );
+    const streamingC = streamThrough(StreamingMarkdown, content);
+    expect(streamingC.querySelectorAll('br')).toHaveLength(brCount);
+
+    const { container: streamedC } = streamAndFinish(content);
+    expect(normalizeHtml(streamedC.innerHTML)).toBe(normalizeHtml(oldC.innerHTML));
+    expect(streamedC.querySelectorAll('br')).toHaveLength(brCount);
+  });
 });
 
 describe('MarkdownBlocks rendering smoke', () => {
