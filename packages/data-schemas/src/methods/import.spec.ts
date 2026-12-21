@@ -36,12 +36,59 @@ describe('conversation import cleanup methods', () => {
         { user: 'owner-a', tenantId: 'tenant-a', conversationIds: ['generated'] },
         'digest',
       );
-      expect(await methods.prepareConversationImport('owner-a', 'digest')).toBe('skip');
-      expect(await methods.prepareConversationImport('owner-b', 'digest')).toBe('write');
+      expect(await methods.prepareConversationImport('owner-a', 'digest', async () => true)).toBe(
+        false,
+      );
+      expect(await methods.prepareConversationImport('owner-b', 'digest', async () => true)).toBe(
+        true,
+      );
     });
     await tenantStorage.run({ tenantId: 'tenant-b', userId: 'owner-a' }, async () => {
-      expect(await methods.prepareConversationImport('owner-a', 'digest')).toBe('write');
+      expect(await methods.prepareConversationImport('owner-a', 'digest', async () => true)).toBe(
+        true,
+      );
     });
+  });
+
+  it('keeps an adopted attachment available when its original writer rolls back', async () => {
+    const methods = createMethods(mongoose);
+    const user = new mongoose.Types.ObjectId().toString();
+    const file = {
+      user,
+      file_id: 'image',
+      filename: 'image.png',
+      filepath: '/images/image.png',
+      bytes: 42,
+      type: 'image/png',
+      source: 'local',
+      importDigest: 'shared',
+    };
+    await mongoose.models.File.create(file);
+    expect(await methods.findImportAttachment(user, 'shared')).toMatchObject({ file_id: 'image' });
+    expect(await methods.claimImportRollback(user, 'image')).toBe(false);
+    expect(await methods.findImportAttachment(user, 'shared')).toMatchObject({ file_id: 'image' });
+
+    await mongoose.models.File.create({ ...file, file_id: 'unused', importDigest: 'unused' });
+    expect(await methods.claimImportRollback(user, 'unused')).toBe(true);
+    expect(await methods.findImportAttachment(user, 'unused')).toBeNull();
+  });
+
+  it('keeps a live pending batch intact when the same record is retried', async () => {
+    const methods = createMethods(mongoose);
+    const user = 'owner';
+    const conversationId = 'live';
+    const digest = 'record';
+    const retry = () => methods.prepareConversationImport(user, digest, async () => true);
+    const imported = await methods.prepareConversationImport(user, digest, async () => {
+      await methods.bulkSaveConvos([{ user, conversationId, endpoint: 'openAI' }], digest);
+      await methods.bulkSaveMessages([{ user, conversationId, messageId: 'message', text: 'Hi' }]);
+      await expect(retry()).rejects.toThrow('Import busy');
+      await methods.completeConversationImport({ user, conversationIds: [conversationId] }, digest);
+      return true;
+    });
+    expect(imported).toBe(true);
+    expect(await retry()).toBe(false);
+    expect(await mongoose.models.Message.distinct('conversationId', { user })).toEqual(['live']);
   });
 
   it('replaces an interrupted import without leaving its messages behind', async () => {
@@ -55,10 +102,10 @@ describe('conversation import cleanup methods', () => {
       ]);
     };
     await save('interrupted');
-    expect(await methods.prepareConversationImport(user, digest)).toBe('write');
+    expect(await methods.prepareConversationImport(user, digest, async () => true)).toBe(true);
     await save('retry');
     await methods.completeConversationImport({ user, conversationIds: ['retry'] }, digest);
-    expect(await methods.prepareConversationImport(user, digest)).toBe('skip');
+    expect(await methods.prepareConversationImport(user, digest, async () => true)).toBe(false);
     expect(await mongoose.models.Message.distinct('conversationId', { user })).toEqual(['retry']);
     expect(await mongoose.models.Conversation.distinct('conversationId', { user })).toEqual([
       'retry',

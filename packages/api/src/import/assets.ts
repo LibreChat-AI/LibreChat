@@ -50,6 +50,7 @@ export interface AssetStorage {
     file: Asset & { context: FileContext; importDigest: string },
     disableTTL: boolean,
   ): Promise<object | null>;
+  claimImportRollback(user: string, fileId: string): Promise<boolean>;
   deleteFileByFilter(filter: {
     file_id: string;
     user: string;
@@ -253,6 +254,9 @@ export function createAssets(
   async function rollback() {
     for (const file of stored.values()) {
       try {
+        if (!(await deps.claimImportRollback(user, file.file_id))) {
+          continue;
+        }
         await deps
           .getStrategyFunctions(file.source)
           .deleteFile({ config, user: { id: user, tenantId } }, file);
@@ -261,6 +265,7 @@ export function createAssets(
         deps.logger.error('[imports] Failed to roll back an attachment');
       }
     }
+    stored.clear();
   }
   return { attach, commit, rollback };
 }

@@ -174,6 +174,7 @@ export interface IMongoFile extends Omit<Document, 'model'> {
   messageId?: string;
   file_id: string;
   importDigest?: string;
+  importShared?: boolean;
   temp_file_id?: string;
   bytes: number;
   text?: string;

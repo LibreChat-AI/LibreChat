@@ -9,6 +9,7 @@ import { convertThread } from './formats';
 
 interface Batch {
   importDigest?: string;
+  importFence?: () => Promise<void>;
   messages: Record<string, unknown>[];
   startConversation(endpoint: string): void;
   saveMessage(message: Record<string, unknown>): void;
@@ -23,7 +24,11 @@ interface Batch {
 }
 
 export interface ImportWriter extends AssetStorage {
-  prepareConversationImport(user: string, digest: string): Promise<'write' | 'skip'>;
+  prepareConversationImport(
+    user: string,
+    digest: string,
+    write: (fence: () => Promise<void>) => Promise<boolean>,
+  ): Promise<boolean>;
   createImportBatchBuilder(
     user: string,
     settings: AppConfig['interfaceConfig'],
@@ -55,9 +60,18 @@ export function createWriter(
   return async (row, archive) => {
     const { data, format } = row;
     const digest = createHash('sha256').update(format).update(JSON.stringify(data)).digest('hex');
-    if ((await deps.prepareConversationImport(user, digest)) === 'skip') {
-      return false;
-    }
+    return deps.prepareConversationImport(user, digest, (fence) =>
+      write(row, archive, digest, fence),
+    );
+  };
+
+  async function write(
+    row: ConversationRecord,
+    archive: Archive,
+    digest: string,
+    fence: () => Promise<void>,
+  ) {
+    const { data, format } = row;
     const batch = deps.createImportBatchBuilder(
       user,
       config.interfaceConfig,
@@ -65,6 +79,7 @@ export function createWriter(
       config.messageFilter?.pii,
     );
     batch.importDigest = digest;
+    batch.importFence = fence;
     if (format === 'LibreChat' || format === 'Chatbot UI') {
       await deps.getImporter(data)(data, user, () => batch, role);
       return true;
@@ -106,5 +121,5 @@ export function createWriter(
     }
     await batch.saveBatch();
     return true;
-  };
+  }
 }

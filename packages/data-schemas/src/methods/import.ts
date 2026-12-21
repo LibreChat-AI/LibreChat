@@ -3,7 +3,10 @@ import type { IConversation, IMessage, IMongoFile } from '~/types';
 import { closeResponseScopes, eraseResponseRecords } from './responseScope';
 import { runAsSystem, tenantStorage } from '~/config/tenantContext';
 import { refreshChatProjectStatsForUser } from './chatProject';
+import { createResourceLockMethods } from './resourceLock';
 import { activeExpirationFilter } from '~/utils/retention';
+import { withStoredLease } from '~/utils/lease';
+import logger from '~/config/winston';
 
 export interface ConversationImportCleanupScope {
   user: string;
@@ -18,7 +21,12 @@ type ImportedFile = Pick<
 
 export interface ConversationImportMethods {
   findImportAttachment(user: string, importDigest: string): Promise<ImportedFile | null>;
-  prepareConversationImport(user: string, importDigest: string): Promise<'write' | 'skip'>;
+  claimImportRollback(user: string, fileId: string): Promise<boolean>;
+  prepareConversationImport(
+    user: string,
+    importDigest: string,
+    write: (fence: () => Promise<void>) => Promise<boolean>,
+  ): Promise<boolean>;
   completeConversationImport(
     scope: ConversationImportCleanupScope,
     importDigest: string,
@@ -56,6 +64,8 @@ function chunkConversationIds(conversationIds: readonly string[]): string[][] {
 export function createConversationImportMethods(
   mongoose: typeof import('mongoose'),
 ): ConversationImportMethods {
+  const locks = createResourceLockMethods(mongoose);
+
   async function deleteImportedMessages(scope: ConversationImportCleanupScope): Promise<void> {
     if (scope.conversationIds.length === 0) {
       return;
@@ -116,25 +126,71 @@ export function createConversationImportMethods(
     importDigest: string,
   ): Promise<ImportedFile | null> {
     const File = mongoose.models.File as Model<IMongoFile>;
-    return File.findOne({
-      user,
-      importDigest,
-      tenantId: tenantStorage.getStore()?.tenantId ?? null,
-      trashedAt: null,
-      'storageOperations.deleting': { $exists: false },
-      'storageOperations.deletionPending': { $ne: true },
-      ...activeExpirationFilter(),
-    })
+    // Publish adoption atomically with lookup, before another writer can reclaim the file.
+    return File.findOneAndUpdate(
+      {
+        user,
+        importDigest,
+        tenantId: tenantStorage.getStore()?.tenantId ?? null,
+        trashedAt: null,
+        'storageOperations.deleting': { $exists: false },
+        'storageOperations.deletionPending': { $ne: true },
+        ...activeExpirationFilter(),
+      },
+      { $set: { importShared: true } },
+      { timestamps: false },
+    )
       .select('file_id filename filepath bytes type source -_id')
       .read('primary')
       .lean<ImportedFile>();
   }
 
-  /** Only a finished parent suppresses replay. Reclaim a stopped worker's batch by
-   * its generated ID so cleanup cannot follow the digest onto a replacement. */
-  async function prepareConversationImport(
+  async function claimImportRollback(user: string, fileId: string): Promise<boolean> {
+    const File = mongoose.models.File as Model<IMongoFile>;
+    const owner = { user, file_id: fileId, tenantId: tenantStorage.getStore()?.tenantId ?? null };
+    // Remove the lookup key before touching storage. Adopted files follow normal retention.
+    const result = await File.updateOne(
+      { ...owner, importShared: { $ne: true }, importDigest: { $exists: true } },
+      { $unset: { importDigest: 1 } },
+      { timestamps: false },
+    );
+    // A failed registration can leave just the storage object.
+    return result.matchedCount > 0 || !(await File.exists(owner).read('primary'));
+  }
+
+  function prepareConversationImport(
     user: string,
     importDigest: string,
+    write: (fence: () => Promise<void>) => Promise<boolean>,
+  ): Promise<boolean> {
+    const key =
+      'conversation-import:' +
+      JSON.stringify([tenantStorage.getStore()?.tenantId, user, importDigest]);
+    return withStoredLease(
+      locks,
+      key,
+      async (fence) => {
+        if ((await recover(user, importDigest, fence)) === 'skip') {
+          return false;
+        }
+        return write(fence);
+      },
+      {
+        busy: () => new Error('Import busy'),
+        unavailable: () => {
+          throw new Error('Import lease unavailable');
+        },
+        releaseFailure: () => logger.warn('[imports] Failed to release conversation lease'),
+      },
+    );
+  }
+
+  /** Only a finished parent suppresses replay. Reclaim a stopped worker's batch by
+   * its generated ID so cleanup cannot follow the digest onto a replacement. */
+  async function recover(
+    user: string,
+    importDigest: string,
+    fence: () => Promise<void>,
   ): Promise<'write' | 'skip'> {
     const Conversation = mongoose.models.Conversation as Model<IConversation>;
     const tenantId = tenantStorage.getStore()?.tenantId;
@@ -152,6 +208,7 @@ export function createConversationImportMethods(
     const { conversationId } = previous;
     const scope = { user, tenantId, conversationIds: [conversationId] };
     // Compete with completion atomically. Cleanup itself can be interrupted and replayed.
+    await fence();
     const claimed = await Conversation.updateOne(
       { ...owner, conversationId, importState: { $in: ['pending', 'cleaning'] } },
       { $set: { importState: 'cleaning' } },
@@ -188,6 +245,7 @@ export function createConversationImportMethods(
     deleteImportedMessages,
     deleteImportedConversations,
     findImportAttachment,
+    claimImportRollback,
     prepareConversationImport,
     completeConversationImport,
   };

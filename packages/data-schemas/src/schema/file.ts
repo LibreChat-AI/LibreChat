@@ -65,6 +65,7 @@ const file: Schema<IMongoFile> = new Schema(
       required: true,
     },
     importDigest: { type: String, select: false },
+    importShared: { type: Boolean, select: false },
     temp_file_id: {
       type: String,
     },

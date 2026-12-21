@@ -55,6 +55,7 @@ export interface ConversationImportWriteBatch {
 
 export interface ConversationImportWriteOperations {
   importDigest?: string;
+  importFence?: () => Promise<void>;
   completeImport?: (digest: string) => Promise<void>;
   saveConversations: (digest?: string) => Promise<void>;
   saveMessages: () => Promise<void>;
@@ -165,8 +166,11 @@ export async function executeConversationImportWrites(
       if (!operations.completeImport) {
         throw new Error('Missing import completion handler');
       }
+      await operations.importFence?.();
       await operations.saveConversations(operations.importDigest);
+      await operations.importFence?.();
       await operations.saveMessages();
+      await operations.importFence?.();
       await operations.completeImport(operations.importDigest);
     } else {
       await operations.saveConversations();

@@ -218,6 +218,7 @@ class ImportBatchBuilder {
     try {
       await executeConversationImportWrites({
         importDigest: this.importDigest,
+        importFence: this.importFence,
         completeImport: (digest) => completeConversationImport(cleanupScope, digest),
         saveConversations: bulkSaveConvos.bind(null, this.conversations),
         saveMessages: () => saveNativeCopyMessages(bulkSaveMessages, this.messages),
