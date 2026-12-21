@@ -1249,6 +1249,8 @@ export type TImportResponse = {
   message: string;
 };
 
+export type ConversationExportFormat = 'ChatGPT' | 'Claude' | 'Grok' | 'LibreChat' | 'Chatbot UI';
+
 /** Prompts */
 
 export type TPrompt = {

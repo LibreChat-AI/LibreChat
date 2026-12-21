@@ -25,6 +25,46 @@ describe('conversation import cleanup methods', () => {
     await mongoServer?.stop();
   });
 
+  it('checks replay identity only within the authenticated owner and tenant', async () => {
+    const methods = createMethods(mongoose);
+    await tenantStorage.run({ tenantId: 'tenant-a', userId: 'owner-a' }, async () => {
+      await methods.bulkSaveConvos(
+        [{ user: 'owner-a', conversationId: 'generated', endpoint: 'openAI' }],
+        'digest',
+      );
+      await methods.completeConversationImport(
+        { user: 'owner-a', tenantId: 'tenant-a', conversationIds: ['generated'] },
+        'digest',
+      );
+      expect(await methods.prepareConversationImport('owner-a', 'digest')).toBe('skip');
+      expect(await methods.prepareConversationImport('owner-b', 'digest')).toBe('write');
+    });
+    await tenantStorage.run({ tenantId: 'tenant-b', userId: 'owner-a' }, async () => {
+      expect(await methods.prepareConversationImport('owner-a', 'digest')).toBe('write');
+    });
+  });
+
+  it('replaces an interrupted import without leaving its messages behind', async () => {
+    const methods = createMethods(mongoose);
+    const user = 'owner';
+    const digest = 'record';
+    const save = async (conversationId: string) => {
+      await methods.bulkSaveConvos([{ user, conversationId, endpoint: 'openAI' }], digest);
+      await methods.bulkSaveMessages([
+        { user, conversationId, messageId: conversationId, text: 'Hi' },
+      ]);
+    };
+    await save('interrupted');
+    expect(await methods.prepareConversationImport(user, digest)).toBe('write');
+    await save('retry');
+    await methods.completeConversationImport({ user, conversationIds: ['retry'] }, digest);
+    expect(await methods.prepareConversationImport(user, digest)).toBe('skip');
+    expect(await mongoose.models.Message.distinct('conversationId', { user })).toEqual(['retry']);
+    expect(await mongoose.models.Conversation.distinct('conversationId', { user })).toEqual([
+      'retry',
+    ]);
+  });
+
   it('removes only the generated IDs for the authenticated owner and tenant', async () => {
     const methods = createMethods(mongoose);
     const project = await tenantStorage.run({ tenantId: 'tenant-a', userId: 'owner-a' }, async () =>

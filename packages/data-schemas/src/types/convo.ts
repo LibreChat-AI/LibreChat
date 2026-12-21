@@ -279,6 +279,8 @@ export interface PlaygroundPublication {
 // @ts-ignore
 export interface IConversation extends Document {
   sessionStarted?: boolean;
+  importState?: 'pending' | 'cleaning';
+  importDigest?: string;
   chatWriteReservations?: string[];
   chatPublishedTickets?: string[];
   chatMembershipRevision?: number;

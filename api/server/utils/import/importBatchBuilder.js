@@ -22,6 +22,7 @@ const {
   bulkIncrementTagCounts,
   bulkSaveConvos,
   bulkSaveMessages,
+  completeConversationImport,
   deleteImportedConversations,
   deleteImportedMessages,
   getFiles,
@@ -216,7 +217,9 @@ class ImportBatchBuilder {
 
     try {
       await executeConversationImportWrites({
-        saveConversations: () => bulkSaveConvos(this.conversations),
+        importDigest: this.importDigest,
+        completeImport: (digest) => completeConversationImport(cleanupScope, digest),
+        saveConversations: bulkSaveConvos.bind(null, this.conversations),
         saveMessages: () => saveNativeCopyMessages(bulkSaveMessages, this.messages),
         updateTagCounts: () => bulkIncrementTagCounts(this.requestUserId, tags),
         deleteMessages: () => deleteImportedMessages(cleanupScope),

@@ -1,8 +1,9 @@
 import type { QueryFilter, Model } from 'mongoose';
-import type { IConversation, IMessage } from '~/types';
+import type { IConversation, IMessage, IMongoFile } from '~/types';
 import { closeResponseScopes, eraseResponseRecords } from './responseScope';
 import { runAsSystem, tenantStorage } from '~/config/tenantContext';
 import { refreshChatProjectStatsForUser } from './chatProject';
+import { activeExpirationFilter } from '~/utils/retention';
 
 export interface ConversationImportCleanupScope {
   user: string;
@@ -10,7 +11,18 @@ export interface ConversationImportCleanupScope {
   tenantId?: string;
 }
 
+type ImportedFile = Pick<
+  IMongoFile,
+  'file_id' | 'filename' | 'filepath' | 'bytes' | 'type' | 'source'
+>;
+
 export interface ConversationImportMethods {
+  findImportAttachment(user: string, importDigest: string): Promise<ImportedFile | null>;
+  prepareConversationImport(user: string, importDigest: string): Promise<'write' | 'skip'>;
+  completeConversationImport(
+    scope: ConversationImportCleanupScope,
+    importDigest: string,
+  ): Promise<void>;
   deleteImportedMessages(scope: ConversationImportCleanupScope): Promise<void>;
   deleteImportedConversations(scope: ConversationImportCleanupScope): Promise<void>;
 }
@@ -99,5 +111,84 @@ export function createConversationImportMethods(
     );
   }
 
-  return { deleteImportedMessages, deleteImportedConversations };
+  async function findImportAttachment(
+    user: string,
+    importDigest: string,
+  ): Promise<ImportedFile | null> {
+    const File = mongoose.models.File as Model<IMongoFile>;
+    return File.findOne({
+      user,
+      importDigest,
+      tenantId: tenantStorage.getStore()?.tenantId ?? null,
+      trashedAt: null,
+      'storageOperations.deleting': { $exists: false },
+      'storageOperations.deletionPending': { $ne: true },
+      ...activeExpirationFilter(),
+    })
+      .select('file_id filename filepath bytes type source -_id')
+      .read('primary')
+      .lean<ImportedFile>();
+  }
+
+  /** Only a finished parent suppresses replay. Reclaim a stopped worker's batch by
+   * its generated ID so cleanup cannot follow the digest onto a replacement. */
+  async function prepareConversationImport(
+    user: string,
+    importDigest: string,
+  ): Promise<'write' | 'skip'> {
+    const Conversation = mongoose.models.Conversation as Model<IConversation>;
+    const tenantId = tenantStorage.getStore()?.tenantId;
+    const owner = { user, importDigest, tenantId: tenantId ?? { $exists: false } };
+    const previous = await Conversation.findOne(owner)
+      .select('conversationId +importState')
+      .read('primary')
+      .lean();
+    if (!previous) {
+      return 'write';
+    }
+    if (!previous.importState) {
+      return 'skip';
+    }
+    const { conversationId } = previous;
+    const scope = { user, tenantId, conversationIds: [conversationId] };
+    // Compete with completion atomically. Cleanup itself can be interrupted and replayed.
+    const claimed = await Conversation.updateOne(
+      { ...owner, conversationId, importState: { $in: ['pending', 'cleaning'] } },
+      { $set: { importState: 'cleaning' } },
+      { timestamps: false },
+    );
+    if (!claimed.matchedCount) {
+      throw new Error('Import changed during recovery');
+    }
+    await deleteImportedMessages(scope);
+    await deleteImportedConversations(scope);
+    return 'write';
+  }
+
+  async function completeConversationImport(
+    scope: ConversationImportCleanupScope,
+    importDigest: string,
+  ): Promise<void> {
+    const Conversation = mongoose.models.Conversation as Model<IConversation>;
+    const result = await Conversation.updateOne(
+      {
+        ...createImportCleanupFilter<IConversation>(scope, scope.conversationIds),
+        importDigest,
+        importState: 'pending',
+      },
+      { $unset: { importState: 1 } },
+      { timestamps: false },
+    );
+    if (!result.matchedCount) {
+      throw new Error('Import no longer pending');
+    }
+  }
+
+  return {
+    deleteImportedMessages,
+    deleteImportedConversations,
+    findImportAttachment,
+    prepareConversationImport,
+    completeConversationImport,
+  };
 }

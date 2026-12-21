@@ -54,7 +54,9 @@ export interface ConversationImportWriteBatch {
 }
 
 export interface ConversationImportWriteOperations {
-  saveConversations: () => Promise<void>;
+  importDigest?: string;
+  completeImport?: (digest: string) => Promise<void>;
+  saveConversations: (digest?: string) => Promise<void>;
   saveMessages: () => Promise<void>;
   updateTagCounts: () => Promise<void>;
   deleteMessages: () => Promise<void>;
@@ -157,8 +159,19 @@ export async function executeConversationImportWrites(
   operations: ConversationImportWriteOperations,
 ): Promise<void> {
   try {
-    await operations.saveConversations();
-    await operations.saveMessages();
+    // A hard stop must leave a parent for every message. The digest stays pending
+    // until the whole batch lands, so a retry can recover a partial write.
+    if (operations.importDigest) {
+      if (!operations.completeImport) {
+        throw new Error('Missing import completion handler');
+      }
+      await operations.saveConversations(operations.importDigest);
+      await operations.saveMessages();
+      await operations.completeImport(operations.importDigest);
+    } else {
+      await operations.saveConversations();
+      await operations.saveMessages();
+    }
   } catch (error) {
     try {
       await operations.deleteMessages();

@@ -64,6 +64,7 @@ const file: Schema<IMongoFile> = new Schema(
       index: true,
       required: true,
     },
+    importDigest: { type: String, select: false },
     temp_file_id: {
       type: String,
     },
@@ -300,6 +301,10 @@ const file: Schema<IMongoFile> = new Schema(
 );
 
 file.index({ expiredAt: 1 });
+file.index(
+  { user: 1, tenantId: 1, importDigest: 1 },
+  { partialFilterExpression: { importDigest: { $type: 'string' } } },
+);
 file.index(
   { user: 1, tenantId: 1, context: 1, _id: -1 },
   { name: 'project_file_picker', partialFilterExpression: { embedded: true } },
