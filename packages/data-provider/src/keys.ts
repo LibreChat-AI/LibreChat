@@ -20,6 +20,7 @@ export enum QueryKeys {
   sharedMessages = 'sharedMessages',
   sharedStartupConfig = 'sharedStartupConfig',
   sharedLinks = 'sharedLinks',
+  conversationImport = 'conversationImport',
   allConversations = 'allConversations',
   archivedConversations = 'archivedConversations',
   pinnedConversations = 'pinnedConversations',
@@ -222,6 +223,7 @@ export const DynamicQueryKeys = {
 } as const;
 
 export enum MutationKeys {
+  conversationImport = 'conversationImport',
   publishListing = 'publishListing',
   publishListingVersion = 'publishListingVersion',
   moderateListing = 'moderateListing',

@@ -348,6 +348,9 @@ export const deleteConversation = () => `${conversationsRoot}`;
 export const deleteAllConversation = () => `${conversationsRoot}/all`;
 
 export const importConversation = () => `${conversationsRoot}/import`;
+export const conversationImportJobs = () => `${importConversation()}/jobs`;
+export const conversationImportJob = (id: string) =>
+  `${conversationImportJobs()}/${encodeURIComponent(id)}`;
 
 export const forkConversation = () => `${conversationsRoot}/fork`;
 
