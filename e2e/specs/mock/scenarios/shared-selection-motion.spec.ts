@@ -162,13 +162,13 @@ test('AnimatedTabs slides via transform without parent CSS vars and aligns on RT
     return {
       tabLeftVar: list.style.getPropertyValue('--tab-left'),
       tabWidthVar: list.style.getPropertyValue('--tab-width'),
-      transitionProperty: style?.transitionProperty,
+      transitionDuration: style?.transitionDuration,
       transformOrigin: style?.transformOrigin,
     };
   });
   expect(initialProps.tabLeftVar).toBe('');
   expect(initialProps.tabWidthVar).toBe('');
-  expect(initialProps.transitionProperty).toBe('transform');
+  expect(initialProps.transitionDuration).toBe('0s');
   expect(initialProps.transformOrigin).toBe('0px 0px');
 
   const tabs = tabList.getByRole('tab');

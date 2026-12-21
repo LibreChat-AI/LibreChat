@@ -93,6 +93,62 @@ interface AnimatedTabListProps {
   variant: 'default' | 'page';
 }
 
+interface IndicatorRect {
+  left: number;
+  width: number;
+}
+
+const INDICATOR_DURATION_MS = 200;
+const INDICATOR_EASING = 'cubic-bezier(0.23, 1, 0.32, 1)';
+
+function prefersReducedMotion(): boolean {
+  return (
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-reduced-motion: reduce)').matches
+  );
+}
+
+/**
+ * Measures a tab button inside its scrollable tab list in padding-box coordinates.
+ * Using `getBoundingClientRect()` avoids integer rounding drift and handles scrolled
+ * LTR and RTL tab lists; falls back to `offsetLeft`/`offsetWidth` in layout-less
+ * environments (jsdom).
+ */
+function measureTabRect(tabList: HTMLElement, activeTab: HTMLElement): IndicatorRect | null {
+  const listRect = tabList.getBoundingClientRect();
+  const tabRect = activeTab.getBoundingClientRect();
+  if (listRect.width > 0 && tabRect.width > 0) {
+    const scaleX = tabList.offsetWidth > 0 ? listRect.width / tabList.offsetWidth : 1;
+    return {
+      left: (tabRect.left - listRect.left) / scaleX + tabList.scrollLeft - tabList.clientLeft,
+      width: tabRect.width / scaleX,
+    };
+  }
+
+  const width = activeTab.offsetWidth;
+  if (width <= 0) {
+    return null;
+  }
+  return {
+    left: activeTab.offsetLeft,
+    width,
+  };
+}
+
+function readInFlightRect(tabList: HTMLElement, indicator: HTMLElement): IndicatorRect | null {
+  const listRect = tabList.getBoundingClientRect();
+  const indRect = indicator.getBoundingClientRect();
+  if (listRect.width <= 0 || indRect.width <= 0) {
+    return null;
+  }
+  const scaleX = tabList.offsetWidth > 0 ? listRect.width / tabList.offsetWidth : 1;
+  return {
+    left: (indRect.left - listRect.left) / scaleX + tabList.scrollLeft - tabList.clientLeft,
+    width: indRect.width / scaleX,
+  };
+}
+
 function AnimatedTabList({
   tabs,
   tabIds,
@@ -107,76 +163,84 @@ function AnimatedTabList({
   const tabListRef = useRef<HTMLDivElement | null>(null);
   const indicatorRef = useRef<HTMLSpanElement | null>(null);
   const tabRefs = useRef<Map<string, HTMLButtonElement>>(new Map());
-  const readyFrameRef = useRef<number | null>(null);
-  const snapFrameRef = useRef<number | null>(null);
-  const hasMeasuredRef = useRef(false);
+  const prevRectRef = useRef<IndicatorRect | null>(null);
+  const animationRef = useRef<Animation | null>(null);
   const tabIdsKey = tabIds.join('\0');
+  const tabLabelsKey = tabs
+    .map((item) =>
+      typeof item.label === 'string' || typeof item.label === 'number' ? String(item.label) : '',
+    )
+    .join('\0');
 
   const positionIndicator = useCallback(
     (snap: boolean) => {
+      const tabList = tabListRef.current;
       const indicator = indicatorRef.current;
-      if (!indicator) {
+      if (!tabList || !indicator) {
         return;
       }
 
       const activeTab = selectedId != null ? tabRefs.current.get(selectedId) : undefined;
-      if (!activeTab) {
+      const nextRect = activeTab ? measureTabRect(tabList, activeTab) : null;
+      if (!nextRect) {
+        animationRef.current?.cancel();
+        animationRef.current = null;
+        prevRectRef.current = null;
         indicator.style.opacity = '0';
-        hasMeasuredRef.current = false;
         return;
       }
 
-      const left = activeTab.offsetLeft;
-      const width = activeTab.offsetWidth;
-      if (width <= 0) {
-        indicator.style.opacity = '0';
-        hasMeasuredRef.current = false;
-        return;
+      const running = animationRef.current;
+      const prevRect =
+        running && running.playState === 'running'
+          ? (readInFlightRect(tabList, indicator) ?? prevRectRef.current)
+          : prevRectRef.current;
+
+      if (running) {
+        running.cancel();
+        animationRef.current = null;
       }
 
-      const transform = `translate3d(${left}px, 0, 0) scaleX(${width})`;
-      const shouldSnap = snap || !hasMeasuredRef.current;
+      /* Set real CSS width rather than scaling a 1px leaf by `scaleX(width)`: fractional
+         DPR and browser zoom snap a 1px box to 1 device pixel before scaling, which shrinks
+         or stretches the underline away from the active label's width. */
+      indicator.style.width = `${nextRect.width}px`;
+      indicator.style.transform = `translate3d(${nextRect.left}px, 0, 0)`;
+      indicator.style.opacity = '1';
 
-      if (shouldSnap) {
-        indicator.style.transition = 'none';
-        indicator.style.transform = transform;
-        indicator.style.opacity = '1';
-        if (snapFrameRef.current != null) {
-          cancelAnimationFrame(snapFrameRef.current);
+      if (
+        !snap &&
+        prevRect != null &&
+        prevRect.width > 0 &&
+        nextRect.width > 0 &&
+        !prefersReducedMotion() &&
+        typeof indicator.animate === 'function'
+      ) {
+        const sx = prevRect.width / nextRect.width;
+        const hasDelta = Math.abs(prevRect.left - nextRect.left) > 0.5 || Math.abs(sx - 1) > 0.005;
+        if (hasDelta) {
+          const anim = indicator.animate(
+            [
+              { transform: `translate3d(${prevRect.left}px, 0, 0) scaleX(${sx})` },
+              { transform: `translate3d(${nextRect.left}px, 0, 0) scaleX(1)` },
+            ],
+            {
+              duration: INDICATOR_DURATION_MS,
+              easing: INDICATOR_EASING,
+            },
+          );
+          animationRef.current = anim;
+          const clear = () => {
+            if (animationRef.current === anim) {
+              animationRef.current = null;
+            }
+          };
+          anim.onfinish = clear;
+          anim.oncancel = clear;
         }
-        snapFrameRef.current = requestAnimationFrame(() => {
-          snapFrameRef.current = null;
-          if (indicatorRef.current) {
-            indicatorRef.current.style.transition = '';
-          }
-        });
-      } else {
-        if (snapFrameRef.current != null) {
-          cancelAnimationFrame(snapFrameRef.current);
-          snapFrameRef.current = null;
-          indicator.style.transition = '';
-        }
-        if (readyFrameRef.current != null) {
-          cancelAnimationFrame(readyFrameRef.current);
-          readyFrameRef.current = null;
-          indicator.dataset.ready = 'true';
-        }
-        indicator.style.transform = transform;
-        indicator.style.opacity = '1';
       }
 
-      if (!hasMeasuredRef.current) {
-        hasMeasuredRef.current = true;
-        if (readyFrameRef.current != null) {
-          cancelAnimationFrame(readyFrameRef.current);
-        }
-        readyFrameRef.current = requestAnimationFrame(() => {
-          readyFrameRef.current = null;
-          if (indicatorRef.current) {
-            indicatorRef.current.dataset.ready = 'true';
-          }
-        });
-      }
+      prevRectRef.current = nextRect;
     },
     [selectedId],
   );
@@ -189,17 +253,33 @@ function AnimatedTabList({
   }, [positionIndicator, tabIdsKey]);
 
   useLayoutEffect(() => {
+    positionRef.current(true);
+  }, [tabLabelsKey]);
+
+  useLayoutEffect(() => {
     const tabList = tabListRef.current;
     if (!tabList) {
       return;
     }
 
-    let observer: ResizeObserver | null = null;
+    let resizeObserver: ResizeObserver | null = null;
     if (typeof ResizeObserver !== 'undefined') {
-      observer = new ResizeObserver(() => positionRef.current(true));
-      observer.observe(tabList);
+      resizeObserver = new ResizeObserver(() => positionRef.current(true));
+      resizeObserver.observe(tabList);
       for (const el of tabRefs.current.values()) {
-        observer.observe(el);
+        resizeObserver.observe(el);
+      }
+    }
+
+    let mutationObserver: MutationObserver | null = null;
+    if (typeof MutationObserver !== 'undefined') {
+      mutationObserver = new MutationObserver(() => positionRef.current(true));
+      mutationObserver.observe(tabList, { attributes: true, attributeFilter: ['dir'] });
+      if (document.documentElement) {
+        mutationObserver.observe(document.documentElement, {
+          attributes: true,
+          attributeFilter: ['dir', 'style', 'class'],
+        });
       }
     }
 
@@ -212,18 +292,15 @@ function AnimatedTabList({
 
     return () => {
       cancelled = true;
-      observer?.disconnect();
+      resizeObserver?.disconnect();
+      mutationObserver?.disconnect();
     };
   }, [tabIdsKey]);
 
   useEffect(() => {
     return () => {
-      if (readyFrameRef.current != null) {
-        cancelAnimationFrame(readyFrameRef.current);
-      }
-      if (snapFrameRef.current != null) {
-        cancelAnimationFrame(snapFrameRef.current);
-      }
+      animationRef.current?.cancel();
+      animationRef.current = null;
     };
   }, []);
 
@@ -255,7 +332,7 @@ function AnimatedTabList({
             className={cn(
               (tone === 'muted' || variant === 'page') &&
                 'text-text-secondary hover:text-text-primary',
-              variant === 'page' && 'pt-1 pb-2.5 font-normal',
+              variant === 'page' && 'shrink-0 pt-1 pb-2.5 font-normal',
               tabClassName,
             )}
             data-state={id === selectedId ? 'active' : 'inactive'}
