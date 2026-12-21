@@ -2323,6 +2323,8 @@
   "com_ui_context_compaction_queue_info": "Compacts older context at the next safe point without interrupting this reply.",
   "com_ui_context_compaction_queue_failed": "Could not queue compaction for this reply. Try again after it finishes.",
   "com_ui_context_cost": "Cost",
+  "com_ui_context_cost_response": "Last response",
+  "com_ui_context_cost_so_far": "Cost so far",
   "com_ui_context_cost_total": "All branches",
   "com_ui_context_estimated": "Estimated",
   "com_ui_context_free": "Free space",
