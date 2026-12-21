@@ -1,9 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { inspect } from 'node:util';
 import childProcess from 'node:child_process';
-import { logger } from '@librechat/data-schemas';
 import type { HookInput, HookEvent } from '@librechat/agents';
 import type { PluginHookExecutionRequest } from './runtime';
 import type { PluginHookHandler } from './schema';
@@ -608,19 +606,30 @@ describe('createCommandExecutor', () => {
       const controller = new AbortController();
       const executor = createCommandExecutor({ pluginRoot, pluginData, killGraceMs: 250 });
       const node = process.execPath.replace(/'/g, "''");
-      // Keep the worker independent of PowerShell quoting and bound its lifetime if cleanup fails.
-      await fs.promises.writeFile(
-        path.join(pluginRoot, 'worker.cjs'),
-        `require('fs').writeFileSync(process.env.PLUGIN_DATA + '/active.pid', String(process.pid));
-         setTimeout(() => {}, 30000);`,
-      );
-      const warnings = jest.spyOn(logger, 'warn');
+      // Bound the worker lifetime even if cleanup fails. PowerShell waits for it explicitly.
+      const commandWindows = `param()
+$ErrorActionPreference = 'Stop'
+try {
+  $info = [Diagnostics.ProcessStartInfo]::new('${node}', '-e "setTimeout(() => {}, 30000)"')
+  $info.UseShellExecute = $false
+  $worker = [Diagnostics.Process]::Start($info)
+  [IO.File]::WriteAllText([IO.Path]::Combine($env:PLUGIN_DATA, 'active.pid'), [string]$worker.Id)
+  $worker.WaitForExit()
+  [Console]::Error.WriteLine('Worker exited with code ' + $worker.ExitCode)
+} catch {
+  [Console]::Error.WriteLine($_.Exception.Message)
+}
+exit 2`;
+      const diagnostics: string[] = [];
+      const { spawn } = childProcess;
+      jest.spyOn(childProcess, 'spawn').mockImplementation((file, args, options) => {
+        const child = spawn(file, args, options);
+        child.stderr?.on('data', (chunk: Buffer) => diagnostics.push(chunk.toString()));
+        child.stdout?.on('data', (chunk: Buffer) => diagnostics.push(chunk.toString()));
+        return child;
+      });
       const pending = executor.execute(
-        request({
-          type: 'command',
-          command: 'exit 1',
-          commandWindows: `param()\n& '${node}' ./worker.cjs`,
-        }),
+        request({ type: 'command', command: 'exit 1', commandWindows }),
         controller.signal,
       );
       try {
@@ -630,11 +639,9 @@ describe('createCommandExecutor', () => {
         });
         await waitFor(() => finished || (fs.existsSync(pidFile) && fs.statSync(pidFile).size > 0));
         if (finished) {
-          const details = inspect(
-            { output: await pending, warnings: warnings.mock.calls },
-            { depth: 4 },
+          throw new Error(
+            `Hook exited before cancellation: ${JSON.stringify({ result: await pending, diagnostics })}`,
           );
-          throw new Error(`Hook exited before cancellation: ${details}`);
         }
         const pid = Number(await fs.promises.readFile(pidFile, 'utf8'));
         expect(pid).toBeGreaterThan(0);
