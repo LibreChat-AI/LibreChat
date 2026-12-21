@@ -7,6 +7,28 @@ import { validateEmail } from '~/utils';
 import { useLocalize } from '~/hooks';
 
 const fieldClass = 'h-9';
+export const SUPPORT_CONTACT_NAME_MIN_LENGTH = 3;
+
+export function getSupportContactErrors(
+  contact: AgentForm['support_contact'],
+  localize: ReturnType<typeof useLocalize>,
+): { name?: string; email?: string } {
+  const errors: { name?: string; email?: string } = {};
+  const name = contact?.name ?? '';
+  if (name.length > 0 && name.length < SUPPORT_CONTACT_NAME_MIN_LENGTH) {
+    errors.name = localize('com_ui_support_contact_name_min_length', {
+      minLength: SUPPORT_CONTACT_NAME_MIN_LENGTH,
+    });
+  }
+  const emailResult = validateEmail(
+    contact?.email ?? '',
+    localize('com_ui_support_contact_email_invalid'),
+  );
+  if (emailResult !== true) {
+    errors.email = emailResult;
+  }
+  return errors;
+}
 
 export default function SupportContact() {
   const localize = useLocalize();
@@ -23,8 +45,10 @@ export default function SupportContact() {
         control={control}
         rules={{
           minLength: {
-            value: 3,
-            message: localize('com_ui_support_contact_name_min_length', { minLength: 3 }),
+            value: SUPPORT_CONTACT_NAME_MIN_LENGTH,
+            message: localize('com_ui_support_contact_name_min_length', {
+              minLength: SUPPORT_CONTACT_NAME_MIN_LENGTH,
+            }),
           },
         }}
         render={({ field, fieldState: { error } }) => (
