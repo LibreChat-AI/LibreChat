@@ -209,6 +209,7 @@ function ChatGroupItem({
         className={cn(
           'group relative mb-0.5 rounded-lg bg-transparent',
           workspace && 'border-border-light mb-0 rounded-none border-b py-2',
+          menuOpen && 'bg-surface-nav-hover',
           params.get('promptId') === group._id
             ? 'bg-surface-nav-selected'
             : 'hover:bg-surface-nav-hover',
