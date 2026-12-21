@@ -92,7 +92,7 @@ export default function AccessRolesPicker({
               ariaLabel || selectedRoleInfo?.description || localize('com_ui_role_select')
             }
             className={cn(
-              'border-border-control hover:bg-surface-hover flex h-10 items-center justify-between gap-2 rounded-lg border bg-transparent px-3 text-sm transition-colors sm:min-w-[7.75rem]',
+              'border-border-control hover:bg-surface-hover popup-open:bg-surface-hover flex h-10 items-center justify-between gap-2 rounded-lg border bg-transparent px-3 text-sm transition-colors sm:min-w-[7.75rem]',
               'disabled:cursor-not-allowed disabled:opacity-50 disabled:hover:bg-transparent',
               disabledFillClasses,
             )}

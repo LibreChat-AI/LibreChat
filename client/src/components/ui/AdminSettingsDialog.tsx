@@ -373,7 +373,7 @@ const AdminSettingsDialog: React.FC<AdminSettingsDialogProps> = ({
                   trigger={
                     <Ariakit.MenuButton
                       aria-labelledby={`${roleLabelId} ${roleValueId}`}
-                      className="border-border-control text-text-primary hover:bg-surface-hover focus-visible:ring-text-primary inline-flex h-10 w-36 items-center justify-between gap-2 rounded-lg border bg-transparent px-3 text-sm transition-colors focus-visible:ring-2 focus-visible:outline-hidden"
+                      className="border-border-control text-text-primary hover:bg-surface-hover popup-open:bg-surface-hover focus-visible:ring-text-primary inline-flex h-10 w-36 items-center justify-between gap-2 rounded-lg border bg-transparent px-3 text-sm transition-colors focus-visible:ring-2 focus-visible:outline-hidden"
                     >
                       <span id={roleValueId} className="truncate">
                         {selectedRole}
