@@ -25,6 +25,10 @@ jest.mock('librechat-data-provider', () => {
       sendSlackWorkspaceTest: jest.fn(),
       removeSlackApp: jest.fn(),
       configureSlackApp: jest.fn(),
+      getSlackWorkspaceRoutes: jest.fn(),
+      getSlackWorkspaceChannels: jest.fn(),
+      assignSlackWorkspaceRoute: jest.fn(),
+      removeSlackWorkspaceRoute: jest.fn(),
     },
   };
 });
@@ -129,6 +133,7 @@ beforeEach(() => {
     .spyOn(dataService, 'getSlackBotManagers')
     .mockResolvedValue({ managers: [], revision: 'm1', maxManagers: 20 });
   jest.spyOn(dataService, 'searchSlackBotManagers').mockResolvedValue([]);
+  jest.spyOn(dataService, 'getSlackWorkspaceRoutes').mockResolvedValue({ routes: [], agents: [] });
   jest.spyOn(dataService, 'removeSlackWorkspace').mockImplementation(async () => {
     response = { ...response, workspaces: [] };
   });
@@ -546,4 +551,89 @@ test('Edit app shows a retry when a later page of apps fails instead of loading 
   await page();
   await user.click(await screen.findByRole('button', { name: 'com_ui_slack_edit_app' }));
   expect(await screen.findByRole('button', { name: 'com_ui_retry' })).toBeInTheDocument();
+});
+
+test('None removes a channel route and Add channel routes a picked channel', async () => {
+  const user = userEvent.setup();
+  const agents = [{ channelId: 'binding-support', agentId: 'agent-support', name: 'Support Bot' }];
+  jest.mocked(dataService.getSlackWorkspaceRoutes).mockResolvedValue({
+    agents,
+    routes: [
+      {
+        externalChannelId: 'C1',
+        channelName: 'engineering',
+        channelId: 'binding-support',
+        agentId: 'agent-support',
+        agentName: 'Support Bot',
+        revision: 'route-1',
+      },
+    ],
+  });
+  jest.mocked(dataService.getSlackWorkspaceChannels).mockResolvedValue({
+    channels: [
+      { id: 'C1', name: 'engineering', private: false, routed: true },
+      { id: 'C2', name: 'eng-alerts', private: false, routed: false },
+    ],
+  });
+  const remove = jest.mocked(dataService.removeSlackWorkspaceRoute).mockResolvedValue(undefined);
+  const assign = jest
+    .mocked(dataService.assignSlackWorkspaceRoute)
+    .mockResolvedValue({ revision: 'route-2' });
+  await page();
+
+  /* The localize mock drops arguments: rows are DMs and mentions, then #engineering. */
+  const rows = await screen.findAllByRole('combobox', { name: 'com_ui_slack_route_agent_named' });
+  await user.click(rows[1]);
+  await user.click(await screen.findByRole('option', { name: 'com_ui_none' }));
+  await waitFor(() =>
+    expect(remove).toHaveBeenCalledWith('workspace-1', {
+      externalChannelId: 'C1',
+      expectedRevision: 'route-1',
+    }),
+  );
+
+  await user.click(screen.getByRole('button', { name: 'com_ui_slack_add_channel' }));
+  await user.type(screen.getByRole('combobox', { name: 'com_ui_slack_search_channels' }), 'eng');
+  await user.click(await screen.findByRole('option', { name: /eng-alerts/ }));
+  const choose = screen.getByRole('combobox', { name: 'com_ui_slack_choose_agent' });
+  expect(choose).not.toHaveTextContent('none');
+  await user.click(choose);
+  const list = document.getElementById(choose.getAttribute('aria-controls') ?? '');
+  await user.click(await within(list as HTMLElement).findByRole('option', { name: 'Support Bot' }));
+  await waitFor(() =>
+    expect(assign).toHaveBeenCalledWith('workspace-1', {
+      externalChannelId: 'C2',
+      channelId: 'binding-support',
+    }),
+  );
+});
+
+test('a failed routing load offers a retry that brings the table back', async () => {
+  const user = userEvent.setup();
+  jest
+    .mocked(dataService.getSlackWorkspaceRoutes)
+    .mockRejectedValueOnce(new Error('offline'))
+    .mockResolvedValue({ agents: [], routes: [] });
+  await page();
+  await user.click(await screen.findByRole('button', { name: 'com_ui_retry' }));
+  expect(await screen.findByRole('list', { name: 'com_ui_slack_routing' })).toBeInTheDocument();
+});
+
+test('a DM route is labelled as a direct message, not an unreadable channel', async () => {
+  jest.mocked(dataService.getSlackWorkspaceRoutes).mockResolvedValue({
+    agents: [{ channelId: 'binding-support', agentId: 'agent-support', name: 'Support Bot' }],
+    routes: [
+      {
+        externalChannelId: 'D9ABCDEF',
+        channelId: 'binding-support',
+        agentId: 'agent-support',
+        agentName: 'Support Bot',
+        revision: 'route-1',
+      },
+    ],
+  });
+  await page();
+  const table = await screen.findByRole('list', { name: 'com_ui_slack_routing' });
+  expect(await within(table).findByText('com_ui_slack_dm_route')).toBeInTheDocument();
+  expect(within(table).queryByText('com_ui_slack_channel_unnamed')).not.toBeInTheDocument();
 });

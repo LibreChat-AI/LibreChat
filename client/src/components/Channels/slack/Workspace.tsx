@@ -17,6 +17,7 @@ import {
 import type { SlackWorkspace } from 'librechat-data-provider';
 import { channelErrorLabel } from '~/utils/channelErrors';
 import { useLocalize } from '~/hooks';
+import Routes from './Routes';
 import Status from './Status';
 import Access from './Access';
 
@@ -77,6 +78,9 @@ export default function Workspace({
     <div className="flex flex-col gap-6">
       {configured && !disconnected && (
         <Status workspace={workspace} principalKey={principalKey} canManage={canManage} />
+      )}
+      {configured && !disconnected && (
+        <Routes workspace={workspace} principalKey={principalKey} disabled={busy} />
       )}
       {canManage && configured && !disconnected && (
         <Access workspace={workspace} principalKey={principalKey} disabled={busy} />
