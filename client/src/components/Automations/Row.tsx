@@ -1,6 +1,6 @@
 import { useCallback, useId, useMemo, useRef, useState } from 'react';
 import * as Ariakit from '@ariakit/react';
-import { Clock, Ellipsis, Pencil, Power, ShieldCheck, Trash2, Zap } from 'lucide-react';
+import { Clock, Ellipsis, Pencil, Power, ShieldCheck, Trash, Zap } from 'lucide-react';
 import { Button, DropdownPopup, TooltipAnchor, useToastContext } from '@librechat/client';
 import type { MenuItemProps } from '@librechat/client';
 import type { ButtonHTMLAttributes } from 'react';
@@ -26,11 +26,7 @@ interface RowProps {
   onError: (message: string | null) => void;
 }
 
-/**
- * One automation row in the side panel list.
- * Status rests in a fixed trailing slot and fades out when the More button reveals on hover or focus,
- * so hovering never shifts layout. On touch devices both stay visible side by side without overlapping.
- */
+/** Reserve the menu button's space so the status stays put on hover and focus. */
 export default function Row({
   item,
   agentName,
@@ -197,7 +193,7 @@ export default function Row({
       entries.push({
         id: `automation-delete-${item.id}`,
         label: localize('com_ui_delete'),
-        icon: <Trash2 className="text-text-destructive" aria-hidden="true" />,
+        icon: <Trash className="text-text-primary" aria-hidden="true" />,
         ariaHasPopup: 'dialog',
         hideOnClick: false,
         ref: deleteItemRef,
@@ -253,7 +249,10 @@ export default function Row({
       data-testid="automation-row"
       data-automation-id={item.id}
       data-automation-kind={item.kind}
-      className="group hover:bg-surface-hover focus-within:bg-surface-hover relative flex items-center rounded-lg"
+      className={cn(
+        'group hover:bg-surface-hover focus-within:bg-surface-hover relative flex items-center rounded-lg',
+        menuOpen && 'bg-surface-hover',
+      )}
     >
       <Button
         ref={rowButtonRef}
@@ -290,21 +289,12 @@ export default function Row({
           </span>
         </span>
       </Button>
-      <span className="no-touch:w-20 relative me-2 flex shrink-0 items-center justify-end gap-1">
-        <span
-          id={statusId}
-          className={cn(
-            'truncate text-xs transition-opacity motion-reduce:transition-none',
-            hasMenu &&
-              (menuOpen
-                ? 'no-touch:opacity-0'
-                : 'no-touch:group-hover:opacity-0 no-touch:group-focus-within:opacity-0'),
-          )}
-        >
+      <span className="me-2 flex max-w-28 shrink-0 items-center gap-1">
+        <span id={statusId} className="truncate text-xs">
           {renderStatus()}
         </span>
         {hasMenu && (
-          <span className="no-touch:absolute no-touch:end-0">
+          <span className="shrink-0">
             <DropdownPopup
               portal={true}
               focusLoop={true}
@@ -321,9 +311,7 @@ export default function Row({
                       aria-label={`${localize('com_ui_more_options')}: ${item.name}`}
                       aria-busy={toggling || running}
                       data-open={menuOpen ? '' : undefined}
-                      render={
-                        <Button type="button" variant="row-action-reveal" size="icon-button-sm" />
-                      }
+                      render={<Button type="button" variant="row-action-reveal" size="icon-xs" />}
                     >
                       <Ellipsis className="size-4" aria-hidden="true" />
                     </Ariakit.MenuButton>
