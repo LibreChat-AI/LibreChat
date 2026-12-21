@@ -368,14 +368,27 @@ describe('admitResume', () => {
     });
     const server = express();
     server.use(express.json());
-    server.post(
-      '/resume',
-      (req, res, next) =>
-        void Promise.resolve(
-          check(Object.assign(req, { user, config: config(balanceConfig) }), res, next),
-        ).catch(next),
-    );
-    const post = (body: object) => request(server).post('/resume').send(body);
+    let seq = 0;
+    const pending = new Map<string, Promise<unknown>>();
+    server.post('/resume', (req, res, next) => {
+      const done = Promise.resolve(
+        check(Object.assign(req, { user, config: config(balanceConfig) }), res, next),
+      ).catch(next);
+      const key = req.get('x-test-request-id');
+      if (key) pending.set(key, done);
+    });
+    // admitResume releases its reservation after resume() settles, which can land after the HTTP response.
+    const post = async (body: object, status?: number) => {
+      const key = String(++seq);
+      try {
+        const call = request(server).post('/resume').set('x-test-request-id', key).send(body);
+        return status != null ? await call.expect(status) : await call;
+      } finally {
+        const done = pending.get(key);
+        pending.delete(key);
+        await done;
+      }
+    };
     return { id, post, getJob, resumed, logViolation };
   }
 
@@ -394,7 +407,7 @@ describe('admitResume', () => {
     expect(resumed).not.toHaveBeenCalled();
 
     await Balance.updateOne({ user: id }, { tokenCredits: 100 });
-    await post({ ...decision, ...body }).expect(200);
+    await post({ ...decision, ...body }, 200);
     expect(resumed).toHaveBeenCalledTimes(1);
     expect(await reserved(id)).toBe(0);
   });
@@ -415,7 +428,7 @@ describe('admitResume', () => {
       held = await reserved(id);
     });
 
-    await post(decision).expect(200);
+    await post(decision, 200);
 
     expect(held).toBe(600);
     expect(await reserved(id)).toBe(0);
@@ -431,7 +444,7 @@ describe('admitResume', () => {
     expect(refused.body).toEqual({ code: 'token_balance', generationProtocolVersion: 2 });
     expect(resumed).not.toHaveBeenCalled();
     await Balance.updateOne({ user: id }, { tokenCredits: 600 });
-    await post(decision).expect(200);
+    await post(decision, 200);
     expect(resumed).toHaveBeenCalledTimes(1);
   });
 
@@ -458,7 +471,7 @@ describe('admitResume', () => {
     getJob.mockResolvedValue(costing(id, 600));
     resumed.mockRejectedValue(new Error('provider down'));
 
-    await post(decision).expect(500);
+    await post(decision, 500);
 
     expect(await reserved(id)).toBe(0);
   });
@@ -475,7 +488,7 @@ describe('admitResume', () => {
     const { id, post, getJob, resumed, logViolation } = await app(0);
     getJob.mockResolvedValue(job(id));
 
-    await post({ ...decision, ...body }).expect(200);
+    await post({ ...decision, ...body }, 200);
 
     expect(resumed).toHaveBeenCalledTimes(1);
     expect(logViolation).not.toHaveBeenCalled();
@@ -484,7 +497,7 @@ describe('admitResume', () => {
   it('reads nothing when balances are off', async () => {
     const { post, getJob, resumed } = await app(0, { enabled: false });
 
-    await post(decision).expect(200);
+    await post(decision, 200);
 
     expect(getJob).not.toHaveBeenCalled();
     expect(resumed).toHaveBeenCalledTimes(1);
@@ -494,7 +507,7 @@ describe('admitResume', () => {
     const { post, getJob, resumed } = await app(0);
     getJob.mockRejectedValue(new Error('store down'));
 
-    await post(decision).expect(500);
+    await post(decision, 500);
 
     expect(resumed).not.toHaveBeenCalled();
   });
