@@ -119,6 +119,13 @@ export function useConversationImport(owner: string) {
         watch(true);
       }
     },
+    onError: async (_error, change) => {
+      if (!(change instanceof File) && change.action === 'confirm') {
+        // Settings may have closed while the server was accepting confirmation.
+        await client.cancelQueries(key(owner));
+        watch(true);
+      }
+    },
     onSettled: () => client.invalidateQueries(key(owner)),
   });
   const failed =
