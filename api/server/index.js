@@ -390,11 +390,14 @@ const startServer = async () => {
     additionalSkills: getDeploymentPluginSkills(),
   });
   initializeGitHubSkillSync(appConfig);
-  startSkillDeletionSweep(appConfig.skillDeletion);
-  startArtifactSweep(appConfig);
+  const skillDeletionSweep = startSkillDeletionSweep(appConfig.skillDeletion);
+  registerShutdownTask('skill deletion sweep', skillDeletionSweep.stop, { phase: 'pre-drain' });
+  const artifactSweep = startArtifactSweep(appConfig);
+  registerShutdownTask('artifact sweep', artifactSweep.stop, { phase: 'pre-drain' });
   const marketplaceJobs = startMarketplaceJobs(appConfig.config);
   registerShutdownTask('marketplace jobs', marketplaceJobs.stop, { phase: 'pre-drain' });
-  startExpiredFileSweep({ appConfig, loadAppConfig: getAppConfig });
+  const expiredFileSweep = startExpiredFileSweep({ appConfig, loadAppConfig: getAppConfig });
+  registerShutdownTask('file sweeps', expiredFileSweep.stop, { phase: 'pre-drain' });
   // Register any programmatic tool-approval policy hooks declared in
   // `endpoints.agents.toolApproval.hooks`. They load even while the file leaves approval off,
   // because an admin override can turn it on, and act only in runs where it is on. Hooks are

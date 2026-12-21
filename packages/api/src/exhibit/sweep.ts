@@ -23,10 +23,11 @@ export interface ArtifactSweepDeps {
   getRegion: () => string | undefined;
   runAsSystem: <T>(run: () => Promise<T>) => Promise<T>;
   logger: { error: (...args: unknown[]) => void };
+  isShuttingDown?: () => boolean;
 }
 
 export interface ArtifactSweep {
-  stop: () => void;
+  stop: () => Promise<void>;
   runOnce: () => Promise<void>;
 }
 
@@ -40,6 +41,7 @@ export function createArtifactSweeper(
   deps: ArtifactSweepDeps,
 ): (config?: Pick<AppConfig, typeof EXHIBITS_CONFIG_KEY>) => ArtifactSweep {
   const { db, store, logger } = deps;
+  const isShuttingDown = deps.isShuttingDown ?? (() => false);
 
   const report = (what: string, error: unknown) =>
     logger.error(`[exhibit] ${what} failed`, getSafeErrorMetadata(error));
@@ -53,6 +55,9 @@ export function createArtifactSweeper(
   ): Promise<void> {
     const limit = createConcurrencyLimiter(concurrency);
     for (;;) {
+      if (isShuttingDown()) {
+        return;
+      }
       const rows = await list(batchSize);
       let failed = 0;
       await Promise.all(
@@ -89,46 +94,86 @@ export function createArtifactSweeper(
   return (config) => {
     const settings = (config?.[EXHIBITS_CONFIG_KEY] ?? exhibitsConfigSchema.parse({})).sweep;
     const { intervalMs } = settings;
-    let running = false;
-    async function runOnce(): Promise<void> {
-      if (running) {
-        return;
+    let stopped = false;
+    let active: Promise<void> | undefined;
+    let timer: NodeJS.Timeout | undefined;
+    let interval: NodeJS.Timeout | undefined;
+
+    function runOnce(): Promise<void> {
+      if (active != null || isShuttingDown()) {
+        return Promise.resolve();
       }
-      running = true;
-      try {
-        await deps.runAsSystem(async () => {
-          await drain(db.listUncheckedArtifacts, db.checkArtifact, 'Owner check', settings);
-          await drain(
-            db.listDeletedArtifacts,
-            db.finishArtifactDeletion,
-            'Artifact deletion',
-            settings,
-          );
-          const region = deps.getRegion();
-          await drain(
-            (limit) => db.listDueArtifactBlobs(limit, region),
-            collect,
-            'Content cleanup',
-            settings,
-          );
-        });
-      } catch (error) {
-        report('Sweep', error);
-      } finally {
-        running = false;
-      }
+      const pass = (async () => {
+        try {
+          await deps.runAsSystem(async () => {
+            await drain(db.listUncheckedArtifacts, db.checkArtifact, 'Owner check', settings);
+            if (isShuttingDown()) {
+              return;
+            }
+            await drain(
+              db.listDeletedArtifacts,
+              db.finishArtifactDeletion,
+              'Artifact deletion',
+              settings,
+            );
+            if (isShuttingDown()) {
+              return;
+            }
+            const region = deps.getRegion();
+            await drain(
+              (limit) => db.listDueArtifactBlobs(limit, region),
+              collect,
+              'Content cleanup',
+              settings,
+            );
+          });
+        } catch (error) {
+          report('Sweep', error);
+        } finally {
+          active = undefined;
+        }
+      })();
+      active = pass;
+      return pass;
     }
 
-    /** A random first delay keeps servers that started together from sweeping together. */
-    let timer = setTimeout(
-      () => {
-        void runOnce();
-        timer = setInterval(() => void runOnce(), intervalMs);
-        timer.unref();
-      },
-      Math.floor(Math.random() * intervalMs),
-    );
-    timer.unref();
-    return { runOnce, stop: () => clearTimeout(timer) };
+    if (isShuttingDown()) {
+      stopped = true;
+    } else {
+      /** A random first delay keeps servers that started together from sweeping together. */
+      timer = setTimeout(
+        () => {
+          timer = undefined;
+          if (stopped || isShuttingDown()) {
+            return;
+          }
+          void runOnce();
+          interval = setInterval(() => {
+            if (stopped || isShuttingDown()) {
+              return;
+            }
+            void runOnce();
+          }, intervalMs);
+          interval.unref();
+        },
+        Math.floor(Math.random() * intervalMs),
+      );
+      timer.unref();
+    }
+
+    const stop = async (): Promise<void> => {
+      stopped = true;
+      if (timer != null) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      if (interval != null) {
+        clearInterval(interval);
+        interval = undefined;
+      }
+      await active;
+    };
+
+    return { runOnce, stop };
   };
 }
