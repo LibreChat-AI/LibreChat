@@ -5,16 +5,7 @@ import { loginPage } from 'librechat-data-provider';
 import { Turnstile } from '@marsidev/react-turnstile';
 import { useNavigate, useOutletContext, useLocation } from 'react-router-dom';
 import { useRegisterUserMutation } from 'librechat-data-provider/react-query';
-import {
-  ThemeContext,
-  FieldMessage,
-  SecretInput,
-  Spinner,
-  Button,
-  Input,
-  isDark,
-  floatingLabel,
-} from '@librechat/client';
+import { ThemeContext, FieldMessage, Spinner, Button, isDark } from '@librechat/client';
 import type { TRegisterUser, TError } from 'librechat-data-provider';
 import type { TLoginLayoutContext } from '~/common';
 import { useLocalize, TranslationKeys } from '~/hooks';
@@ -23,6 +14,7 @@ import { AUTH_EMAIL_MAX_LENGTH } from '~/utils';
 import AuthStatus, { AuthLink } from './Status';
 import { ErrorMessage } from './ErrorMessage';
 import LegalConsent from './LegalConsent';
+import AuthField from './AuthField';
 
 const Registration: React.FC = () => {
   const navigate = useNavigate();
@@ -72,7 +64,7 @@ const Registration: React.FC = () => {
   const renderInput = (
     id: 'name' | 'email' | 'username' | 'password' | 'confirm_password',
     label: TranslationKeys,
-    type: string,
+    type: 'text' | 'email' | 'password',
     validation: object,
   ) => {
     const fieldLabel = localize(label);
@@ -82,42 +74,16 @@ const Registration: React.FC = () => {
 
     return (
       <div>
-        <div className="relative">
-          {type === 'password' ? (
-            <SecretInput
-              colorTransition
-              id={id}
-              autoComplete={id}
-              aria-label={fieldLabel}
-              {...field}
-              aria-invalid={!!errors[id]}
-              aria-describedby={fieldError ? errorId : undefined}
-              variant="floating"
-              placeholder=" "
-              data-testid={id}
-              label={fieldLabel}
-            />
-          ) : (
-            <>
-              <Input
-                colorTransition
-                id={id}
-                type={type}
-                autoComplete={id}
-                aria-label={fieldLabel}
-                {...field}
-                aria-invalid={!!errors[id]}
-                aria-describedby={fieldError ? errorId : undefined}
-                variant="floating"
-                placeholder=" "
-                data-testid={id}
-              />
-              <label htmlFor={id} className={floatingLabel}>
-                {fieldLabel}
-              </label>
-            </>
-          )}
-        </div>
+        <AuthField
+          id={id}
+          type={type}
+          label={fieldLabel}
+          autoComplete={type === 'password' ? 'new-password' : id}
+          {...field}
+          aria-invalid={!!errors[id]}
+          aria-describedby={fieldError ? errorId : undefined}
+          data-testid={id}
+        />
         <FieldMessage id={errorId} message={fieldError} className="mt-1" />
       </div>
     );
@@ -173,7 +139,6 @@ const Registration: React.FC = () => {
           {localize('com_auth_error_create')} {errorMessage}
         </ErrorMessage>
       )}
-      <SocialLoginRender startupConfig={startupConfig} />
       <form
         className="flex flex-col gap-3"
         aria-label="Registration form"
@@ -267,6 +232,7 @@ const Registration: React.FC = () => {
                 created; the auth layout drops its footer bar in exchange. */}
         <LegalConsent startupConfig={startupConfig} className="mt-0" />
       </form>
+      <SocialLoginRender startupConfig={startupConfig} hasForm />
 
       <p className="text-text-secondary mt-3 text-center text-sm">
         {localize('com_auth_already_have_account')}{' '}

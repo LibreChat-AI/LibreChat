@@ -222,7 +222,6 @@ function Login() {
   return (
     <div className="flex w-full flex-col gap-5">
       {notice()}
-      <SocialLoginRender startupConfig={startupConfig} showPasskey />
       {startupConfig?.emailLoginEnabled === true && (
         <LoginForm
           onSubmit={(data) => {
@@ -233,6 +232,11 @@ function Login() {
           error={error}
         />
       )}
+      <SocialLoginRender
+        startupConfig={startupConfig}
+        hasForm={startupConfig?.emailLoginEnabled}
+        showPasskey
+      />
       {startupConfig?.registrationEnabled === true && (
         <p className="text-text-secondary mt-3 text-center text-sm">
           {localize('com_auth_no_account')}{' '}
