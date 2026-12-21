@@ -10,7 +10,7 @@ function getService() {
   if (service != null) {
     return service;
   }
-  const { createSchedulesService } = require('@librechat/api');
+  const { createSchedulesService, isShutdownInProgress } = require('@librechat/api');
   const { getAppConfig } = require('~/server/services/Config/app');
   const {
     enqueueAgentTrigger,
@@ -43,6 +43,7 @@ function getService() {
     onAccessLost: (userId) => require('~/server/services/BackgroundSignIn').recheck(userId),
     isSignInRequired: (userId) =>
       require('~/server/services/BackgroundSignIn').isBlocked('automations', userId),
+    isShuttingDown: isShutdownInProgress,
   });
   return service;
 }
