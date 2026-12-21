@@ -10,6 +10,7 @@ import type { ListingJobRecord } from '@librechat/data-schemas';
 import type { TakedownStep } from 'librechat-data-provider';
 import type { DistributedLock } from '~/cache/lock';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { isShutdownInProgress } from '~/app/shutdown';
 
 /** What a step sees of its job: the listing, the kind of takedown, and its own progress. */
 export interface TakedownStepContext {
@@ -83,7 +84,7 @@ export interface ListingJobRunner {
   /** Claims and runs due jobs until none is left. Returns how many it finished or retried. */
   runOnce: () => Promise<number>;
   start: () => void;
-  stop: () => void;
+  stop: () => Promise<void>;
 }
 
 /**
@@ -96,7 +97,21 @@ export function createListingJobRunner(deps: ListingJobRunnerDeps): ListingJobRu
   const intervalMs = deps.intervalMs ?? DEFAULT_INTERVAL_MS;
   const owner = `listing-jobs:${randomUUID()}`;
   let timer: NodeJS.Timeout | undefined;
-  let running = false;
+  const inFlight = new Set<Promise<unknown>>();
+  let stopped = false;
+
+  function track<T>(work: () => Promise<T>): Promise<T> {
+    const promise = work();
+    const settled = promise.then(
+      () => undefined,
+      () => undefined,
+    );
+    inFlight.add(settled);
+    void settled.finally(() => {
+      inFlight.delete(settled);
+    });
+    return promise;
+  }
 
   /** `claimedAt` is taken before the claim, so the first deadline cannot outlast the claimed lease. */
   async function process(job: ListingJobRecord, claimedAt: number): Promise<void> {
@@ -229,47 +244,54 @@ export function createListingJobRunner(deps: ListingJobRunnerDeps): ListingJobRu
     }
   }
 
-  async function runOnce(): Promise<number> {
-    let handled = 0;
-    for (;;) {
-      const claimedAt = Date.now();
-      const job = await runAsSystem(() => deps.db.claimListingJob(owner, leaseMs));
-      if (!job) {
-        return handled;
-      }
-      await tenantStorage.run({ tenantId: job.tenantId }, () => process(job, claimedAt));
-      handled += 1;
+  function runOnce(): Promise<number> {
+    if (stopped) {
+      return Promise.resolve(0);
     }
+    return track(async () => {
+      let handled = 0;
+      for (;;) {
+        if (stopped) {
+          return handled;
+        }
+        const claimedAt = Date.now();
+        const job = await runAsSystem(() => deps.db.claimListingJob(owner, leaseMs));
+        if (!job) {
+          return handled;
+        }
+        await tenantStorage.run({ tenantId: job.tenantId }, () => process(job, claimedAt));
+        handled += 1;
+      }
+    });
   }
 
-  async function tick(): Promise<void> {
-    if (running) {
+  function tick(): void {
+    if (stopped || inFlight.size > 0) {
       return;
     }
-    running = true;
-    try {
-      await runOnce();
-    } catch (error) {
+    void runOnce().catch((error: unknown) => {
       logger.error('[marketplace] listing job sweep failed', getSafeErrorMetadata(error));
-    } finally {
-      running = false;
-    }
+    });
   }
 
   return {
     runOnce,
     start() {
-      if (timer) {
+      if (stopped || timer != null || isShutdownInProgress()) {
         return;
       }
-      timer = setInterval(() => void tick(), intervalMs);
+      timer = setInterval(tick, intervalMs);
       timer.unref?.();
-      void tick();
+      tick();
     },
-    stop() {
-      if (timer) {
+    async stop(): Promise<void> {
+      stopped = true;
+      if (timer != null) {
         clearInterval(timer);
         timer = undefined;
+      }
+      while (inFlight.size > 0) {
+        await Promise.allSettled([...inFlight]);
       }
     },
   };
@@ -283,7 +305,7 @@ export function startListingJobs(
   config: { marketplace?: TMarketplaceConfigInput } | undefined,
   deps: ListingJobRunnerDeps,
 ): ListingJobRunner | null {
-  if (!isMarketplaceEnabled(config)) {
+  if (!isMarketplaceEnabled(config) || isShutdownInProgress()) {
     return null;
   }
   const { leaseMs, intervalMs, retryDelaysMs, lockedRetryMinMs } = getMarketplaceConfig(

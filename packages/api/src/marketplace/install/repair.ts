@@ -19,6 +19,7 @@ import type { ServerRequest } from '~/types';
 import { principalsOf, withInstallLock, installLockKey, createInstallService } from './service';
 import { createInstallPermission } from './permission';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { isShutdownInProgress } from '~/app/shutdown';
 import { checkAccess } from '~/middleware/access';
 
 type Row = RepairRow;
@@ -57,7 +58,7 @@ export interface InstallRepair {
   /** Repairs every stale pending install. Returns how many it ran. */
   runOnce: () => Promise<number>;
   start: () => void;
-  stop: () => void;
+  stop: () => Promise<void>;
 }
 
 /**
@@ -75,7 +76,21 @@ export function createInstallRepair(deps: InstallRepairDeps): InstallRepair {
   const exhaustedBatch = deps.exhaustedBatch ?? defaults.exhaustedBatch;
   const recountBatch = deps.recountBatch ?? defaults.recountBatch;
   let timer: NodeJS.Timeout | undefined;
-  let running = false;
+  const inFlight = new Set<Promise<unknown>>();
+  let stopped = false;
+
+  function track<T>(work: () => Promise<T>): Promise<T> {
+    const promise = work();
+    const settled = promise.then(
+      () => undefined,
+      () => undefined,
+    );
+    inFlight.add(settled);
+    void settled.finally(() => {
+      inFlight.delete(settled);
+    });
+    return promise;
+  }
 
   /** The user, principals and reviewed dependency versions a repair or a resumed update acts with. */
   const settleBaseOf = (row: Row, req: ServerRequest, kind: ListingKind): SettleContext => ({
@@ -295,6 +310,9 @@ export function createInstallRepair(deps: InstallRepairDeps): InstallRepair {
   async function resumeUpdates(): Promise<number> {
     let resumed = 0;
     for (; resumed < exhaustedBatch; resumed += 1) {
+      if (stopped) {
+        break;
+      }
       const row = await runAsSystem(() =>
         deps.db.claimStaleUpdate({ before: new Date(Date.now() - staleMs) }),
       );
@@ -317,104 +335,121 @@ export function createInstallRepair(deps: InstallRepairDeps): InstallRepair {
     return resumed;
   }
 
-  async function runOnce(): Promise<number> {
-    let handled = 0;
-    /** Install counts marked by request-path transitions are settled here, a bounded page per sweep. */
-    /** A marker younger than the install lock may belong to a transition whose row write is still to come. */
-    const settled = new Date(Date.now() - (deps.lockMs ?? getMarketplaceConfig().install.lockMs));
-    await runAsSystem(() =>
-      deps.db.recountDirtyInstalls(
-        recountBatch,
-        settled,
-        deps.recountAttempts ?? defaults.recountAttempts,
-      ),
-    ).catch((error) =>
-      logger.warn('[marketplace] install recount failed', getSafeErrorMetadata(error)),
-    );
-    await runAsSystem(() =>
-      deps.db.repairListingVisibility(recountBatch, deps.visibilitySyncAttempts),
-    ).catch((error) =>
-      logger.warn('[marketplace] listing visibility repair failed', getSafeErrorMetadata(error)),
-    );
-    const exhausted = await runAsSystem(() =>
-      deps.db.listExhaustedInstalls({
-        before: new Date(Date.now() - staleMs),
-        maxAttempts,
-        limit: exhaustedBatch,
-      }),
-    );
-    for (const row of exhausted) {
-      try {
-        await tenantStorage.run({ tenantId: row.tenantId }, () =>
-          exclusive(row, async (held) => {
-            const current = await deps.db.getInstall(row.userId, row.listingId);
-            if (current?.state === 'pending' && (current.attempts ?? 0) >= maxAttempts) {
-              await exhaust(current, undefined, held);
-            }
-          }),
-        );
-      } catch (error) {
-        logger.warn('[marketplace] install repair failed', getSafeErrorMetadata(error));
-        /** The row keeps its old `updatedAt` otherwise, and the oldest-first sweep would pick it again forever. */
-        await runAsSystem(() => deps.db.touchInstall(row._id)).catch(() => undefined);
-      }
+  function runOnce(): Promise<number> {
+    if (stopped) {
+      return Promise.resolve(0);
     }
-    for (;;) {
-      const row = await runAsSystem(() =>
-        deps.db.claimStaleInstall({ before: new Date(Date.now() - staleMs), maxAttempts }),
+    return track(async () => {
+      let handled = 0;
+      /** Install counts marked by request-path transitions are settled here, a bounded page per sweep. */
+      /** A marker younger than the install lock may belong to a transition whose row write is still to come. */
+      const settled = new Date(Date.now() - (deps.lockMs ?? getMarketplaceConfig().install.lockMs));
+      await runAsSystem(() =>
+        deps.db.recountDirtyInstalls(
+          recountBatch,
+          settled,
+          deps.recountAttempts ?? defaults.recountAttempts,
+        ),
+      ).catch((error) =>
+        logger.warn('[marketplace] install recount failed', getSafeErrorMetadata(error)),
       );
-      if (!row) {
-        return handled + (await resumeUpdates());
+      if (stopped) {
+        return handled;
       }
-      handled += 1;
-      try {
-        await tenantStorage.run({ tenantId: row.tenantId }, () =>
-          exclusive(
-            row,
-            async (held) => {
+      await runAsSystem(() =>
+        deps.db.repairListingVisibility(recountBatch, deps.visibilitySyncAttempts),
+      ).catch((error) =>
+        logger.warn('[marketplace] listing visibility repair failed', getSafeErrorMetadata(error)),
+      );
+      if (stopped) {
+        return handled;
+      }
+      const exhausted = await runAsSystem(() =>
+        deps.db.listExhaustedInstalls({
+          before: new Date(Date.now() - staleMs),
+          maxAttempts,
+          limit: exhaustedBatch,
+        }),
+      );
+      for (const row of exhausted) {
+        if (stopped) {
+          return handled;
+        }
+        try {
+          await tenantStorage.run({ tenantId: row.tenantId }, () =>
+            exclusive(row, async (held) => {
               const current = await deps.db.getInstall(row.userId, row.listingId);
-              if (current?.state === 'pending') {
-                await repair(current, held);
+              if (current?.state === 'pending' && (current.attempts ?? 0) >= maxAttempts) {
+                await exhaust(current, undefined, held);
               }
-            },
-            () =>
-              /** Nothing ran, so the claim must not use up one of the row's attempts. */
-              deps.db.releaseInstallAttempt(row._id),
-          ),
-        );
-      } catch (error) {
-        logger.warn('[marketplace] install repair failed', getSafeErrorMetadata(error));
+            }),
+          );
+        } catch (error) {
+          logger.warn('[marketplace] install repair failed', getSafeErrorMetadata(error));
+          /** The row keeps its old `updatedAt` otherwise, and the oldest-first sweep would pick it again forever. */
+          await runAsSystem(() => deps.db.touchInstall(row._id)).catch(() => undefined);
+        }
       }
-    }
+      for (;;) {
+        if (stopped) {
+          return handled;
+        }
+        const row = await runAsSystem(() =>
+          deps.db.claimStaleInstall({ before: new Date(Date.now() - staleMs), maxAttempts }),
+        );
+        if (!row) {
+          return handled + (await resumeUpdates());
+        }
+        handled += 1;
+        try {
+          await tenantStorage.run({ tenantId: row.tenantId }, () =>
+            exclusive(
+              row,
+              async (held) => {
+                const current = await deps.db.getInstall(row.userId, row.listingId);
+                if (current?.state === 'pending') {
+                  await repair(current, held);
+                }
+              },
+              () =>
+                /** Nothing ran, so the claim must not use up one of the row's attempts. */
+                deps.db.releaseInstallAttempt(row._id),
+            ),
+          );
+        } catch (error) {
+          logger.warn('[marketplace] install repair failed', getSafeErrorMetadata(error));
+        }
+      }
+    });
   }
 
-  async function tick(): Promise<void> {
-    if (running) {
+  function tick(): void {
+    if (stopped || inFlight.size > 0) {
       return;
     }
-    running = true;
-    try {
-      await runOnce();
-    } catch (error) {
+    void runOnce().catch((error: unknown) => {
       logger.error('[marketplace] install repair sweep failed', getSafeErrorMetadata(error));
-    } finally {
-      running = false;
-    }
+    });
   }
 
   return {
     runOnce,
     start() {
-      if (!timer) {
-        timer = setInterval(() => void tick(), deps.intervalMs ?? defaults.intervalMs);
-        timer.unref?.();
-        void tick();
+      if (stopped || timer != null || isShutdownInProgress()) {
+        return;
       }
+      timer = setInterval(tick, deps.intervalMs ?? defaults.intervalMs);
+      timer.unref?.();
+      tick();
     },
-    stop() {
-      if (timer) {
+    async stop(): Promise<void> {
+      stopped = true;
+      if (timer != null) {
         clearInterval(timer);
         timer = undefined;
+      }
+      while (inFlight.size > 0) {
+        await Promise.allSettled([...inFlight]);
       }
     },
   };
@@ -425,7 +460,7 @@ export function startInstallRepair(
   config: { marketplace?: TMarketplaceConfigInput } | undefined,
   deps: InstallRepairDeps,
 ): InstallRepair | null {
-  if (!isMarketplaceEnabled(config)) {
+  if (!isMarketplaceEnabled(config) || isShutdownInProgress()) {
     return null;
   }
   const marketplace = getMarketplaceConfig(config?.marketplace);

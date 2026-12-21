@@ -21,6 +21,18 @@ describe.each(['index', 'experimental'])('%s recovery loop shutdown wiring', (en
     const stopAgentTriggerService = jest.fn(async () => {
       events.push('stop:triggers');
     });
+    const stopMarketplaceJobs = jest.fn(async () => {
+      events.push('stop:marketplace');
+    });
+    const startMarketplaceJobs = jest.fn(() => {
+      events.push('start:marketplace');
+      return {
+        listingJobs: null,
+        blobSweep: null,
+        installRepair: null,
+        stop: stopMarketplaceJobs,
+      };
+    });
     const noop = new Proxy(
       function () {
         return noop;
@@ -175,6 +187,9 @@ describe.each(['index', 'experimental'])('%s recovery loop shutdown wiring', (en
               isAgentTriggerServiceReady: () => true,
             };
           }
+          if (id === './services/Marketplace') {
+            return { startMarketplaceJobs };
+          }
           if (id === './routes') {
             return routes;
           }
@@ -256,5 +271,22 @@ describe.each(['index', 'experimental'])('%s recovery loop shutdown wiring', (en
     expect(events.indexOf('register:agent trigger service')).toBeLessThan(
       events.indexOf('start:triggers'),
     );
+
+    if (entrypoint === 'index') {
+      const marketplace = registrations.get('marketplace jobs');
+      expect(marketplace).toEqual({
+        fn: stopMarketplaceJobs,
+        options: { phase: 'pre-drain' },
+      });
+      expect(startMarketplaceJobs).toHaveBeenCalledTimes(1);
+      expect(events.indexOf('start:marketplace')).toBeLessThan(
+        events.indexOf('register:marketplace jobs'),
+      );
+      expect(events.indexOf('register:marketplace jobs')).toBeLessThan(
+        events.indexOf('setupGracefulShutdown'),
+      );
+    } else {
+      expect(registrations.has('marketplace jobs')).toBe(false);
+    }
   });
 });
