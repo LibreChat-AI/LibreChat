@@ -62,7 +62,7 @@ jobs:
         shell: bash
         run: >-
           npm run test:ci -- --runInBand --coverage=false --runTestsByPath
-          src/agents/hooks/executor.spec.ts --testNamePattern 'shell launch failures|aborting PowerShell|PowerShell receives'
+          src/agents/hooks/executor.spec.ts --testNamePattern 'shell launch failures|PowerShell terminates|PowerShell receives'
       - name: Run backend portability tests
         working-directory: packages/api
         shell: bash

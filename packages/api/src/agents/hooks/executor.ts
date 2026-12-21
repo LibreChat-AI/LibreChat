@@ -1,4 +1,3 @@
-import { randomUUID } from 'node:crypto';
 import { Tools } from 'librechat-data-provider';
 import { logger } from '@librechat/data-schemas';
 import { spawn, spawnSync } from 'node:child_process';
@@ -8,8 +7,8 @@ import type { PluginHookExecutor, PluginHookExecutionRequest } from './runtime';
 import type { PluginHookCapabilities } from './compatibility';
 import type { PluginHookHandler } from './schema';
 import { CREATE_FILE_TOOL_NAME, EDIT_FILE_TOOL_NAME } from '~/agents/tools';
+import { windowsCommand } from './windows';
 import { createReaper } from './reaper';
-import { createGate } from './windows';
 
 const MAX_CAPTURED_STREAM_BYTES = 1_048_576;
 const MAX_REASON_LENGTH = 2_000;
@@ -352,7 +351,6 @@ function expandVariables(value: string, options: CommandExecutorOptions): string
 interface ShellInvocation {
   executable: string;
   argv: string[];
-  event?: string;
 }
 
 /**
@@ -380,23 +378,18 @@ function buildInvocation(
       return undefined;
     }
     const quotedArgs = args.map((arg) => `'${arg.replace(/'/g, "''")}'`);
-    const event = `LibreChat-Hook-${randomUUID()}`;
-    const gate = `try { [void][Threading.EventWaitHandle]::OpenExisting('${event}').WaitOne() } catch { exit 2 }`;
-    // Parse the original script separately so using directives and param blocks stay first.
-    const script = [command, ...quotedArgs].join(' ').replace(/'/g, "''");
-    // Match PowerShell's distinction between pipeline input and raw stdin. Comments
-    // and literal strings mentioning $input must not consume the hook's JSON stream.
-    const launch = `${gate}
-$hook = [scriptblock]::Create('${script}')
-if ($hook.Ast.Find({ param($n) $n -is [System.Management.Automation.Language.VariableExpressionAst] -and $n.VariablePath.UserPath -eq 'input' }, $false)) {
-  [Console]::In.ReadToEnd() | & $hook
-} else {
-  & $hook
-}`;
     return {
-      event,
       executable: 'powershell.exe',
-      argv: ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', launch],
+      argv: [
+        '-NoLogo',
+        '-NoProfile',
+        '-NonInteractive',
+        '-Command',
+        windowsCommand(
+          [command, ...quotedArgs].join(' '),
+          EVENT_TRAITS[request.targetEvent].exitTwo !== 'prevent',
+        ),
+      ],
     };
   }
   if (handler.shell === 'powershell' && handler.commandWindows === undefined) {
@@ -433,37 +426,15 @@ function runCommand(
   killGraceMs: number,
 ): Promise<CommandCompletion> {
   return new Promise((resolve, reject) => {
-    const gate = invocation.event ? createGate(invocation.event) : undefined;
-    const launch = () =>
-      spawn(invocation.executable, invocation.argv, {
-        cwd,
-        env,
-        detached: process.platform !== 'win32',
-        stdio: ['pipe', 'pipe', 'pipe'],
-      });
-    let child: ReturnType<typeof launch>;
-    try {
-      child = launch();
-    } catch (error) {
-      gate?.close();
-      reject(error);
-      return;
-    }
-    if (gate) {
-      child.once('close', gate.close);
-    }
+    const child = spawn(invocation.executable, invocation.argv, {
+      cwd,
+      env,
+      detached: process.platform !== 'win32',
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
     const stdout: CapturedStream = { chunks: [], bytes: 0 };
     const stderr: CapturedStream = { chunks: [], bytes: 0 };
-    let reaper: ReturnType<typeof createReaper>;
-    try {
-      reaper = createReaper(child, killGraceMs);
-    } catch (error) {
-      child.once('error', reject);
-      child.stdin.destroy();
-      child.kill();
-      reject(error);
-      return;
-    }
+    const reaper = createReaper(child, killGraceMs);
     const onAbort = (): void => reaper.reap();
     signal.addEventListener('abort', onAbort, { once: true });
 
@@ -494,15 +465,6 @@ function runCommand(
     child.stdin.on('error', () => {
       /* A handler that never reads stdin closes the pipe early; EPIPE is not a failure. */
     });
-    if (gate && child.pid !== undefined) {
-      try {
-        gate.release();
-      } catch (error) {
-        child.kill();
-        reject(error);
-        return;
-      }
-    }
     child.stdin.end(payload);
   });
 }

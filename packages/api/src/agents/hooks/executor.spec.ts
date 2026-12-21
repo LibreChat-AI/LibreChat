@@ -625,13 +625,16 @@ $payload = $json | ConvertFrom-Json
       expect(result).toEqual({ reason: 'conversation-1' });
     });
 
-    test('aborting PowerShell terminates the active hook descendant', async () => {
-      const pidFile = path.join(pluginData, 'active.pid');
-      const controller = new AbortController();
-      const executor = createCommandExecutor({ pluginRoot, pluginData, killGraceMs: 250 });
-      const node = process.execPath.replace(/'/g, "''");
-      // Bound the worker lifetime even if cleanup fails. PowerShell waits for it explicitly.
-      const commandWindows = `param()
+    test.each(['abort', 'exit'])(
+      'PowerShell terminates the active hook descendant on %s',
+      async (action) => {
+        const pidFile = path.join(pluginData, 'active.pid');
+        const controller = new AbortController();
+        const executor = createCommandExecutor({ pluginRoot, pluginData, killGraceMs: 250 });
+        const node = process.execPath.replace(/'/g, "''");
+        // Bound the worker lifetime even if cleanup fails. PowerShell waits for it explicitly.
+        const launch = jest.spyOn(childProcess, 'spawn');
+        const commandWindows = `param()
 $ErrorActionPreference = 'Stop'
 try {
   $info = [Diagnostics.ProcessStartInfo]::new('${node}', '-e "setTimeout(() => {}, 30000)"')
@@ -644,30 +647,41 @@ try {
   [Console]::Error.WriteLine($_.Exception.Message)
 }
 exit 2`;
-      const pending = executor.execute(
-        request({ type: 'command', command: 'exit 1', commandWindows }),
-        controller.signal,
-      );
-      try {
-        let finished = false;
-        void Promise.resolve(pending).then(() => {
-          finished = true;
-        });
-        await waitFor(() => finished || (fs.existsSync(pidFile) && fs.statSync(pidFile).size > 0));
-        if (finished) {
-          throw new Error(`Hook exited before cancellation: ${JSON.stringify(await pending)}`);
+        const pending = executor.execute(
+          request({ type: 'command', command: 'exit 1', commandWindows }),
+          controller.signal,
+        );
+        try {
+          let finished = false;
+          void Promise.resolve(pending).then(() => {
+            finished = true;
+          });
+          await waitFor(
+            () => finished || (fs.existsSync(pidFile) && fs.statSync(pidFile).size > 0),
+          );
+          if (finished) {
+            throw new Error(
+              `Hook exited before releasing the worker: ${JSON.stringify(await pending)}`,
+            );
+          }
+          const pid = Number(await fs.promises.readFile(pidFile, 'utf8'));
+          expect(pid).toBeGreaterThan(0);
+          expect(process.kill(pid, 0)).toBe(true);
+          if (action === 'abort') {
+            controller.abort();
+          } else {
+            // Skip the abort handler so taskkill cannot account for this cleanup.
+            const shell: childProcess.ChildProcess = launch.mock.results[0].value;
+            expect(shell.kill('SIGKILL')).toBe(true);
+          }
+          await pending;
+          await waitFor(() => isGone(pid));
+          expect(isGone(pid)).toBe(true);
+        } finally {
+          controller.abort();
         }
-        const pid = Number(await fs.promises.readFile(pidFile, 'utf8'));
-        expect(pid).toBeGreaterThan(0);
-        expect(process.kill(pid, 0)).toBe(true);
-        controller.abort();
-        await pending;
-        await waitFor(() => isGone(pid));
-        expect(isGone(pid)).toBe(true);
-      } finally {
-        controller.abort();
-      }
-    });
+      },
+    );
   }
 
   test('escalates to a group SIGKILL when a descendant survives SIGTERM past the wrapper', async () => {
