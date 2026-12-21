@@ -152,6 +152,10 @@ projects:
 # "ephemeral", are not traced and their feedback is not scored unless
 # langfuse.trace.temporaryChats is true.
 #
+# trace.scope defaults to "all" (all otherwise eligible chats). Set it to
+# "agents" to trace only chats with a saved primary agent. Plain model chats
+# then send no run, title or memory traces and no feedback scores.
+#
 # Content privacy controls for exported traces. With `metricsOnly`, message
 # content (user, system, and assistant), tool arguments and outputs, trace
 # metadata, and media are replaced by a redaction marker before trace data
@@ -186,6 +190,7 @@ projects:
 #     CF-Access-Client-Id: "${CF_ACCESS_CLIENT_ID}"
 #     CF-Access-Client-Secret: "${CF_ACCESS_CLIENT_SECRET}"
 #   trace:
+#     scope: agents
 #     userIdField: email
 #     userMetadataFields: [email, username, role, provider]
 #     conversationMetadataFields: [conversationId, endpoint, model, modelLabel, spec]

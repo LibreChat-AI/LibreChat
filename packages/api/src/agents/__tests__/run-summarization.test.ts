@@ -5479,6 +5479,21 @@ describe('Langfuse run config', () => {
     });
   });
 
+  it.each([
+    { scope: undefined, id: 'ephemeral_abc', traced: true },
+    { scope: 'all', id: 'ephemeral_abc', traced: true },
+    { scope: 'agents', id: 'ephemeral_abc', traced: false },
+    { scope: 'agents', id: 'agent_abc123', traced: true },
+  ])('traces $id under scope $scope: $traced', async ({ scope, id, traced }) => {
+    process.env.LANGFUSE_PUBLIC_KEY = 'pk-central';
+    process.env.LANGFUSE_SECRET_KEY = 'sk-central';
+    const { langfuse } = await callAndCaptureRunConfig({
+      overrides: { id },
+      appConfig: { langfuse: { trace: { scope } } } as AppConfig,
+    });
+    expect(langfuse).toMatchObject(traced ? { publicKey: 'pk-central' } : { enabled: false });
+  });
+
   it('adds tenant Langfuse credentials from tenant-scoped app config', async () => {
     process.env.LANGFUSE_FANOUT_ENABLED = 'true';
     process.env.LANGFUSE_FANOUT_COLLECTOR_URL = 'http://langfuse-fanout-collector:4318';
