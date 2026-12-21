@@ -1,8 +1,10 @@
 const path = require('path');
+const axios = require('axios');
 const multer = require('multer');
 const express = require('express');
 const {
   createImportHandler,
+  createSkillRepoDownload,
   createSkillUploadHandler,
   createSkillBlobReserver,
   createSkillBufferWriter,
@@ -187,7 +189,7 @@ router.post(
   checkSkillCreate,
   fileUploadIpLimiter,
   fileUploadUserLimiter,
-  createImportHandler(importDeps, 'github'),
+  createImportHandler({ ...importDeps, download: createSkillRepoDownload(axios) }),
 );
 
 router.get('/', maybeStartRequestSkillSync, handlers.list);

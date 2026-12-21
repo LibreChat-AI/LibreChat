@@ -1,9 +1,9 @@
 import { z } from 'zod';
 import JSZip from 'jszip';
-import axios from 'axios';
 import yauzl from 'yauzl';
 import { SKILL_NAME_MAX_LENGTH } from 'librechat-data-provider';
 import type { GitHubSkillChoices } from 'librechat-data-provider';
+import type { AxiosInstance } from 'axios';
 import type { ImportLimits } from './limits';
 import { createSSRFSafeAgents } from '~/auth/agent';
 import { parseSkillMarkdown } from './parse';
@@ -16,7 +16,15 @@ const request = z.object({
     .optional(),
 });
 
-export function parseGitHubSkillSource(input: string) {
+type Source = {
+  owner: string;
+  repo: string;
+  ref: string;
+  folder: string;
+  skill?: string;
+};
+
+export function parseGitHubSkillSource(input: string): Source | null {
   if (input.length > 2048) {
     return null;
   }
@@ -53,19 +61,22 @@ function isLink(entry: JSZip.JSZipObject) {
   return (Number(entry.unixPermissions) & 0o170000) === 0o120000;
 }
 
-const { httpsAgent } = createSSRFSafeAgents();
+export type SkillRepoDownload = (path: string, limit: number, timeout: number) => Promise<Buffer>;
 
-async function downloadSkillRepo(url: string, limit: number, timeout: number) {
-  const response = await axios.get<Buffer>(url, {
-    httpsAgent,
-    proxy: false,
-    maxRedirects: 0,
-    decompress: false,
-    maxContentLength: limit,
-    responseType: 'arraybuffer',
-    signal: AbortSignal.timeout(timeout),
-  });
-  return response.data;
+export function createSkillRepoDownload(client: Pick<AxiosInstance, 'get'>): SkillRepoDownload {
+  const { httpsAgent } = createSSRFSafeAgents();
+  return async (path, limit, timeout) => {
+    const response = await client.get<Buffer>(`https://codeload.github.com/${path}`, {
+      httpsAgent,
+      proxy: false,
+      maxRedirects: 0,
+      decompress: false,
+      maxContentLength: limit,
+      responseType: 'arraybuffer',
+      signal: AbortSignal.timeout(timeout),
+    });
+    return response.data;
+  };
 }
 
 // Git writes the commit to the ZIP comment. Bound the directory before JSZip
@@ -113,6 +124,7 @@ type Result =
 export async function resolveGitHubSkill(
   body: unknown,
   limits: ImportLimits,
+  download: SkillRepoDownload,
   timeout = 30_000,
 ): Promise<Result> {
   const input = request.safeParse(body);
@@ -122,10 +134,10 @@ export async function resolveGitHubSkill(
   }
   const { selection } = input.data;
   const { owner, repo, ref, folder, skill } = source;
-  const url = `https://codeload.github.com/${owner}/${repo}/zip/${selection?.commit ?? ref}`;
+  const archive = `${owner}/${repo}/zip/${selection?.commit ?? ref}`;
   let buffer: Buffer;
   try {
-    buffer = await downloadSkillRepo(url, limits.maxZipBytes, timeout);
+    buffer = await download(archive, limits.maxZipBytes, timeout);
   } catch {
     return { status: 502, error: 'skill_download_failed' };
   }

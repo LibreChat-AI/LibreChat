@@ -12,6 +12,7 @@ import {
 } from '@librechat/client';
 import type { GitHubSkillChoices } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
+import { getImportFailure, failureMessageKey } from './importFailure';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import { useImportGitHubSkillMutation } from '~/data-provider';
 import { skillHref } from '../utils/links';
@@ -51,6 +52,7 @@ export default function GitHubSkillDialog({
   const [result, setResult] = useState<GitHubSkillChoices>();
   const [path, setPath] = useState('');
   const mutation = useImportGitHubSkillMutation();
+  const failure = getImportFailure(mutation.error);
 
   const submit = (event: React.FormEvent) => {
     event.preventDefault();
@@ -105,14 +107,14 @@ export default function GitHubSkillDialog({
                 <Dropdown
                   variant="field"
                   aria-labelledby={`${id}-choice`}
-                  value={path}
+                  value={path || '.'}
                   options={result.choices.map((choice) => ({
                     label: choice.path ? `${choice.name} (${choice.path})` : choice.name,
-                    value: choice.path,
+                    value: choice.path || '.',
                   }))}
                   disabled={mutation.isLoading}
                   onChange={(value) => {
-                    setPath(value);
+                    setPath(value === '.' ? '' : value);
                     mutation.reset();
                   }}
                 />
@@ -121,7 +123,9 @@ export default function GitHubSkillDialog({
             <p className="text-text-secondary text-sm">{localize('com_ui_skill_github_trust')}</p>
             {mutation.isError && (
               <p role="alert" className="text-text-destructive text-sm">
-                {localize(errorKey(mutation.error))}
+                {failure
+                  ? localize(failureMessageKey(failure.code), { 0: String(failure.files.length) })
+                  : localize(errorKey(mutation.error))}
               </p>
             )}
           </form>

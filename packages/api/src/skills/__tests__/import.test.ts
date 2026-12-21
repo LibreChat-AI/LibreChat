@@ -1,4 +1,3 @@
-import axios from 'axios';
 import JSZip from 'jszip';
 import { Types } from 'mongoose';
 import { FileSources } from 'librechat-data-provider';
@@ -1624,32 +1623,35 @@ describe('GitHub skill import', () => {
     zip.file('repo-HEAD/two/reference.txt', 'Reference');
     zip.file('repo-HEAD/README.md', 'Outside the selected skill');
     const data = await zip.generateAsync({ type: 'nodebuffer', comment: commit });
-    const download = jest.spyOn(axios, 'get').mockResolvedValue({ data });
-    try {
-      const handler = createImportHandler(mockImportDeps(), 'github');
-      const req = mockZipRequest(Buffer.alloc(0));
-      delete req.file;
-      req.body = { source: 'npx skills add owner/repo' };
-      const denied = mockResponse();
-      await handler(req, denied);
-      expect(denied.statusCode).toBe(403);
-      req.config = { ...mockAppConfig({}), interfaceConfig: { skills: { githubImport: true } } };
-      const list = mockResponse();
-      await handler(req, list);
-      expect(list.body).toEqual({
-        commit,
-        choices: [
-          { name: 'first', path: 'one' },
-          { name: 'second', path: 'two' },
-        ],
-      });
-      req.body.selection = { commit, path: 'two' };
-      const saved = mockResponse();
-      await handler(req, saved);
-      expect(saved.statusCode).toBe(201);
-      expect(importSummary(saved.body).filesProcessed).toBe(1);
-    } finally {
-      download.mockRestore();
-    }
+    const req = mockZipRequest(Buffer.alloc(0));
+    const handler = createImportHandler({
+      ...mockImportDeps(),
+      download: async (path) => {
+        if (path !== `owner/repo/zip/${req.body.selection?.commit ?? 'HEAD'}`) {
+          throw new Error('Unexpected repository revision');
+        }
+        return data;
+      },
+    });
+    delete req.file;
+    req.body = { source: 'npx skills add owner/repo' };
+    const denied = mockResponse();
+    await handler(req, denied);
+    expect(denied.statusCode).toBe(403);
+    req.config = { ...mockAppConfig({}), interfaceConfig: { skills: { githubImport: true } } };
+    const list = mockResponse();
+    await handler(req, list);
+    expect(list.body).toEqual({
+      commit,
+      choices: [
+        { name: 'first', path: 'one' },
+        { name: 'second', path: 'two' },
+      ],
+    });
+    req.body.selection = { commit, path: 'two' };
+    const saved = mockResponse();
+    await handler(req, saved);
+    expect(saved.statusCode).toBe(201);
+    expect(importSummary(saved.body).filesProcessed).toBe(1);
   });
 });

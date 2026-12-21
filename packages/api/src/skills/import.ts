@@ -29,6 +29,7 @@ import type {
   SkillContentInput,
 } from '~/protection';
 import type { SkillBlobReservation } from './reservation';
+import type { SkillRepoDownload } from './githubImport';
 import type { SkillUploadIntentDeps } from './intent';
 import type { ImportLimits } from './limits';
 import {
@@ -137,6 +138,8 @@ function isDuplicateKeyError(error: unknown): boolean {
 }
 
 export interface ImportSkillDeps extends SkillUploadIntentDeps {
+  /** Supplied only by the route that accepts GitHub sources instead of multipart files. */
+  download?: SkillRepoDownload;
   limits?: Partial<ImportLimits> | ((req: ServerRequest) => Partial<ImportLimits> | undefined);
   createSkill: (data: CreateSkillInput) => Promise<CreateSkillResult>;
   getSkillById: (id: string | Types.ObjectId) => Promise<(ISkill & { _id: Types.ObjectId }) | null>;
@@ -290,10 +293,10 @@ function blockUninspectableImportFile(req: ServerRequest, res: Response): boolea
  * Creates the skill, then processes additional files individually.
  * Grants SKILL_OWNER to the uploader.
  */
-export function createImportHandler(deps: ImportSkillDeps, source: 'upload' | 'github' = 'upload') {
+export function createImportHandler(deps: ImportSkillDeps) {
   return async function importSkillHandler(req: ServerRequest, res: Response): Promise<Response> {
     try {
-      if (source === 'github') {
+      if (deps.download) {
         const settings = req.config?.interfaceConfig?.skills;
         if (!isGitHubSkillImportEnabled(settings)) {
           return res.status(403).json({ error: 'github_import_disabled' });
@@ -302,6 +305,7 @@ export function createImportHandler(deps: ImportSkillDeps, source: 'upload' | 'g
         const result = await resolveGitHubSkill(
           req.body,
           limits,
+          deps.download,
           typeof settings === 'object' ? settings?.githubImportTimeoutMs : undefined,
         );
         if ('error' in result) {
