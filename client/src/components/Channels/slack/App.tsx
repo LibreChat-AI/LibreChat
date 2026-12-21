@@ -159,9 +159,11 @@ export default function App({
       dataService.removeSlackApp(target.appId, target.revision),
     onSuccess: async () => {
       setConfirm(null);
+      /* Removing an app also removes its disconnected workspaces, which the agent builder lists. */
       await Promise.all([
         client.invalidateQueries([QueryKeys.slackApps, principalKey]),
         client.invalidateQueries([QueryKeys.slackWorkspaces, principalKey]),
+        client.invalidateQueries([QueryKeys.agentChannels]),
       ]);
       onRemoved();
     },
