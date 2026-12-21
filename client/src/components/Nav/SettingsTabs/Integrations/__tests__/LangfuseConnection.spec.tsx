@@ -155,9 +155,6 @@ describe('LangfuseConnection', () => {
     expect(screen.getByText('com_ui_langfuse_status_not_configured')).toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'com_ui_cancel' })).not.toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'com_ui_save' })).toHaveClass('bg-surface-submit');
-    expect(screen.getByTestId('langfuse-connection-status')).toHaveTextContent(
-      'com_ui_langfuse_status_not_configured',
-    );
     expect(screen.queryByText('com_ui_langfuse_description')).not.toBeInTheDocument();
     expect(screen.getByRole('switch', { name: 'com_ui_langfuse_tracing' })).toBeDisabled();
     expect(mockTest).not.toHaveBeenCalled();
@@ -345,14 +342,14 @@ describe('LangfuseConnection', () => {
 
     await userEvent.click(screen.getByText('com_ui_save'));
 
-    const badge = screen.getByTestId('langfuse-connection-status');
-    expect(badge).toHaveTextContent('com_ui_langfuse_status_checking');
+    const status = screen.getByRole('status');
+    expect(status).toHaveTextContent('com_ui_langfuse_status_checking');
     expect(mockTest).toHaveBeenCalledWith(
       { destination: 'us', publicKey: 'pk-lf-1' },
       expect.anything(),
     );
     act(() => finish?.({ success: false }));
-    expect(badge).toHaveTextContent('com_ui_langfuse_status_failed');
+    expect(status).toHaveTextContent('com_ui_langfuse_status_failed');
     expect(screen.queryByRole('alert')).not.toBeInTheDocument();
     expect(screen.queryByLabelText('com_ui_langfuse_secret_key')).not.toBeInTheDocument();
     expect(screen.getByDisplayValue('sk-lf-...cret')).toBeInTheDocument();
@@ -1137,7 +1134,7 @@ describe('prompt-only Langfuse settings', () => {
     expect(screen.queryByTestId('langfuse-destination')).not.toBeInTheDocument();
     expect(screen.queryByLabelText('com_ui_langfuse_public_key')).not.toBeInTheDocument();
     expect(screen.queryByLabelText('com_ui_langfuse_secret_key')).not.toBeInTheDocument();
-    expect(screen.queryByTestId('langfuse-connection-status')).not.toBeInTheDocument();
+    expect(screen.queryByRole('status')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'com_ui_save' })).not.toBeInTheDocument();
     expect(
       screen.queryByRole('switch', { name: 'com_ui_langfuse_tracing' }),
