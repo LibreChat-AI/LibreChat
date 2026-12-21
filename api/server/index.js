@@ -67,6 +67,7 @@ const {
   mountImages,
   requestContextMiddleware,
   registerShutdownTask,
+  runStartupCleanup,
   startRoleCacheInvalidation,
   reportRoleCacheError,
   reportRoleCacheInvalidation,
@@ -120,7 +121,11 @@ const { capabilityContextMiddleware } = require('./middleware/roles/capabilities
 const createValidateImageRequest = require('./middleware/validateImageRequest');
 const { initializeGitHubSkillSync } = require('./services/Skills/sync');
 const { startSkillDeletionSweep } = require('./services/Skills/deletion');
-const { startArtifactSweep, mountArtifactOrigin } = require('./services/Exhibits');
+const {
+  startArtifactSweep,
+  closeArtifactChecker,
+  mountArtifactOrigin,
+} = require('./services/Exhibits');
 const { startMarketplaceJobs } = require('./services/Marketplace');
 const {
   initializeAgentTriggerService,
@@ -311,6 +316,7 @@ const startServer = async () => {
       usePkce: isEnabled(process.env.OPENID_USE_PKCE),
     },
   );
+  registerShutdownTask('artifact checker', closeArtifactChecker, { phase: 'pre-drain' });
   await mountArtifactOrigin(app, appConfig);
   await mountProtectedSearch(
     app,
@@ -787,7 +793,7 @@ const startServer = async () => {
  * `experimental.js`.
  */
 startServer().catch(async (err) => {
-  await closeFavorites().catch(() => undefined);
+  await runStartupCleanup([closeArtifactChecker, closeFavorites]);
   logger.error('Failed to start server:', err);
   process.exit(1);
 });

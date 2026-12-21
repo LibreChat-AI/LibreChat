@@ -61,6 +61,7 @@ const {
   setupGracefulShutdown,
   registerShutdownTask,
   isShutdownInProgress,
+  runStartupCleanup,
   startRoleCacheInvalidation,
   reportRoleCacheError,
   reportRoleCacheInvalidation,
@@ -101,7 +102,11 @@ const createValidateImageRequest = require('./middleware/validateImageRequest');
 const { startExpiredFileSweep } = require('./services/Files/process');
 const { initializeGitHubSkillSync } = require('./services/Skills/sync');
 const { startSkillDeletionSweep } = require('./services/Skills/deletion');
-const { startArtifactSweep, mountArtifactOrigin } = require('./services/Exhibits');
+const {
+  startArtifactSweep,
+  closeArtifactChecker,
+  mountArtifactOrigin,
+} = require('./services/Exhibits');
 const {
   initializeAgentTriggerService,
   stopAgentTriggerService,
@@ -576,6 +581,7 @@ if (cluster.isMaster) {
       },
       { checks: readinessChecks, isOpenIdReady: openIdReadiness.isReady },
     );
+    registerShutdownTask('artifact checker', closeArtifactChecker, { phase: 'pre-drain' });
     await mountArtifactOrigin(app, appConfig);
     await mountProtectedSearch(
       app,
@@ -930,7 +936,7 @@ if (cluster.isMaster) {
   };
 
   startServer().catch(async (err) => {
-    await closeFavorites().catch(() => undefined);
+    await runStartupCleanup([closeArtifactChecker, closeFavorites]);
     logger.error(`Failed to start worker ${process.pid}:`, err);
     process.exit(1);
   });
