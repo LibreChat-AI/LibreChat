@@ -87,6 +87,8 @@ import { durableWrite } from '~/utils/durability';
 import logger from '~/config/winston';
 
 const CHAT_PUBLICATION_FIELDS = [
+  'importDigest',
+  'importState',
   'chatWriteReservations',
   'chatPublishedTickets',
   'chatMembershipRevision',
@@ -626,7 +628,10 @@ export interface ConversationMethods extends ReturnType<typeof createChatPublica
       | { codeEnvironmentMode: 'without_attached'; codeWorkspaces?: undefined }
     ),
   ): Promise<IConversation | null>;
-  bulkSaveConvos(conversations: Array<Record<string, unknown>>): Promise<unknown>;
+  bulkSaveConvos(
+    conversations: Array<Record<string, unknown>>,
+    importDigest?: string,
+  ): Promise<unknown>;
   getConvosByCursor(
     user: string,
     options?: {
@@ -4278,7 +4283,10 @@ export function createConversationMethods(
   /**
    * Saves multiple conversations in bulk.
    */
-  async function bulkSaveConvos(conversations: Array<Record<string, unknown>>) {
+  async function bulkSaveConvos(
+    conversations: Array<Record<string, unknown>>,
+    importDigest?: string,
+  ) {
     try {
       const Conversation = mongoose.models.Conversation as Model<IConversation>;
       await holdRows(
@@ -4408,6 +4416,7 @@ export function createConversationMethods(
               $set: meiliStamp ? { ...sanitized, ...meiliStamp } : sanitized,
               $setOnInsert: {
                 initial_agent_id: null,
+                ...(importDigest && { importDigest, importState: 'pending' }),
                 ...(codeEnvironmentMode != null && { codeEnvironmentMode }),
                 ...(codeWorkspaces != null && { codeWorkspaces }),
               },

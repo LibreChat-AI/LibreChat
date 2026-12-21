@@ -2561,6 +2561,18 @@ endpoints:
 # CONVERSATION_IMPORT_MAX_FILE_SIZE_BYTES. ZIP sizes below are after decompression.
 # conversationImports:
 #   maxEntries: 20000
+#   # Detected types must also be allowed by the endpoint file policy.
+#   attachmentMimeTypes:
+#     - image/png
+#     - image/jpeg
+#     - image/gif
+#     - image/webp
+#     - audio/mpeg
+#     - audio/wav
+#     - audio/ogg
+#     - video/mp4
+#     - application/pdf
+#     - text/plain
 #   maxEntryBytes: 67108864
 #   maxTotalBytes: 4294967296
 #   previewMinutes: 15

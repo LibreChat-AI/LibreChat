@@ -6406,6 +6406,21 @@ export const permissionLeaseTtlSchema = z.number().int().min(1000).max(600000).d
 export const permissionLeaseWaitSchema = z.number().int().min(0).max(60000).default(3000);
 
 export const conversationImportsSchema = z.object({
+  attachmentMimeTypes: z
+    .array(z.string().trim().min(1))
+    .max(100)
+    .default([
+      'image/png',
+      'image/jpeg',
+      'image/gif',
+      'image/webp',
+      'audio/mpeg',
+      'audio/wav',
+      'audio/ogg',
+      'video/mp4',
+      'application/pdf',
+      'text/plain',
+    ]),
   maxDepth: z.number().int().positive().max(512).default(128),
   maxNodes: z.number().int().positive().max(8_000_000).default(2_000_000),
   maxConcurrent: z.number().int().positive().max(100).default(4),

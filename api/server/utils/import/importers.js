@@ -423,7 +423,7 @@ async function importChatGptConvo(
  * @param {ImportBatchBuilder} importBatchBuilder - The batch builder instance used to manage and batch conversation data.
  * @param {string} requestUserId - The ID of the user who initiated the import process.
  * @param {string} [defaultModel] - Resolved default model for the openAI endpoint.
- * @returns {void}
+ * @returns {Map<string, string>} Original to imported message IDs.
  */
 function processConversation(conv, importBatchBuilder, requestUserId, defaultModel) {
   importBatchBuilder.startConversation(EModelEndpoint.openAI);
@@ -524,6 +524,7 @@ function processConversation(conv, importBatchBuilder, requestUserId, defaultMod
   }
 
   importBatchBuilder.finishConversation(conv.title, createdAt, {}, defaultModel, updatedAt);
+  return messageMap;
 }
 
 /**
@@ -578,4 +579,4 @@ function formatMessageText(messageData) {
   return messageText;
 }
 
-module.exports = { getImporter, processAssistantMessage };
+module.exports = { getImporter, processAssistantMessage, processConversation };
