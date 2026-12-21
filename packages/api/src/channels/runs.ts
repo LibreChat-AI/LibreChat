@@ -95,6 +95,8 @@ export interface ChannelRunDependencies {
   inboundFiles?: ChannelInboundFileService;
   /** Test-only flag permitting loopback http file URLs alongside Slack's HTTPS file hosts. */
   allowLoopbackFileUrls?: boolean;
+  /** Marks a completed run's conversation with its Slack thread; never throws. */
+  stampProvenance?: (run: ChannelRunRecord) => Promise<void>;
 }
 
 const id = z
@@ -1438,6 +1440,11 @@ export function createChannelRunHandlers(deps: ChannelRunDependencies): ChannelR
           return;
         }
       }
+      /* A cancelled reply that left text also opens the conversation, and the lane continues from
+       * it, so the next turn is no longer the root and could not stamp the mark. */
+      const { status, text } = result.snapshot;
+      const answered = status === 'completed' || (status === 'cancelled' && Boolean(text));
+      if (answered && run.snapshot?.status !== status) await deps.stampProvenance?.(run);
       run = await deps.storage.saveSnapshot(
         channel.tenantId ?? '_',
         fence,

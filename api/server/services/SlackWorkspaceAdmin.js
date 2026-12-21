@@ -1,6 +1,8 @@
 const mongoose = require('mongoose');
 const {
   createSlackWorkspaceAdminHandlers,
+  createSlackChannelNamer,
+  createSlackPermalinker,
   createSlackWorkspaceSettingsReader,
   createSlackWorkspaceAdminGuard,
   createProxyAwareFetch,
@@ -23,8 +25,9 @@ const readSettings = createSlackWorkspaceSettingsReader({
   clientBaseUrl: process.env.DOMAIN_CLIENT || process.env.DOMAIN_SERVER || 'http://localhost:3080',
 });
 const identities = createChannelIdentityStorage(mongoose);
+const fetch = createProxyAwareFetch();
 
-module.exports = createSlackWorkspaceAdminHandlers({
+const handlers = createSlackWorkspaceAdminHandlers({
   storage,
   routes: createSlackRouteStorage(mongoose, async () => (await readSettings()).channels),
   channels: db,
@@ -37,6 +40,12 @@ module.exports = createSlackWorkspaceAdminHandlers({
     hasCapability,
   }),
   readSettings,
-  fetch: createProxyAwareFetch(),
+  fetch,
   logError: (metadata) => logger.error('[SlackWorkspaceAdmin] Operation failed', metadata),
 });
+
+module.exports = {
+  ...handlers,
+  channelName: createSlackChannelNamer({ storage, readSettings, fetch }),
+  permalink: createSlackPermalinker({ storage, readSettings, fetch }),
+};

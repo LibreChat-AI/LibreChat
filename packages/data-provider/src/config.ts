@@ -1669,6 +1669,8 @@ export const channelConfigSchema = channelStorageConfigSchema.extend({
         .max(60 * 60_000)
         .default(10 * 60_000),
       requestTimeoutMs: z.number().int().min(1000).max(30_000).default(10_000),
+      /** Budget for the channel name and thread link a conversation's Slack mark looks up. */
+      provenanceTimeoutMs: z.number().int().min(500).max(10_000).default(2_000),
       maxResponseBytes: z
         .number()
         .int()

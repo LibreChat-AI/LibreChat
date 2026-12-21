@@ -162,6 +162,19 @@ const convoSchema: Schema<IConversation> = new Schema(
       default: undefined,
       select: false,
     },
+    /** Where a channel run started the conversation; written once by the channel service. */
+    channel: {
+      type: {
+        provider: { type: String, required: true },
+        teamId: { type: String, required: true },
+        channelId: { type: String, required: true },
+        threadTs: String,
+        name: String,
+        url: String,
+      },
+      _id: false,
+      default: undefined,
+    },
     /** Authenticated event sources address child actors through this opaque binding.
      * The source never supplies the stored agent/thread target during delivery. */
     agentEventBinding: {

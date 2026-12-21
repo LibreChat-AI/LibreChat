@@ -2,6 +2,7 @@ import type {
   CodeApprovalMode,
   CodeEnvironmentMode,
   CodeWorkspaceSelection,
+  TConversationChannel,
   TSubagentThreadLineage,
 } from 'librechat-data-provider';
 import type { Document, Types } from 'mongoose';
@@ -358,6 +359,8 @@ export interface IConversation extends Document {
   subagentThread?: TSubagentThreadLineage;
   /** Internal execution fence. Excluded from ordinary conversation reads. */
   subagentThreadLease?: ISubagentThreadLease;
+  /** Where a channel run started the conversation. Only the channel service writes it. */
+  channel?: TConversationChannel;
   /** Internal event-source identity. Excluded from ordinary conversation reads. */
   agentEventBinding?: IAgentEventBinding;
   /** Internal event-actor checkpoint head. Excluded from ordinary conversation reads. */

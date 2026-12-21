@@ -3693,6 +3693,31 @@ describe('Conversation Operations', () => {
     });
   });
 
+  describe('stampConvoChannel', () => {
+    it('keeps the first Slack mark and lists it, past later stamps and ordinary saves', async () => {
+      const { conversationId } = mockConversationData;
+      const first = { provider: 'slack' as const, teamId: 'T1', channelId: 'C1', name: 'general' };
+      await saveConvo(mockCtx, mockConversationData);
+
+      expect(await methods.stampConvoChannel('user123', conversationId, first)).toBe(true);
+      expect(
+        await methods.stampConvoChannel('user123', conversationId, { ...first, channelId: 'C2' }),
+      ).toBe(false);
+      await saveConvo(
+        mockCtx,
+        { ...mockConversationData, channel: { ...first, channelId: 'C3' } } as Parameters<
+          typeof saveConvo
+        >[1],
+        { context: 'client save', unsetFields: { channel: 1 } },
+      );
+
+      const { conversations } = await getConvosByCursor('user123');
+      expect(
+        conversations.find((convo) => convo.conversationId === conversationId)?.channel,
+      ).toEqual(first);
+    });
+  });
+
   describe('stampConvoLastResponse', () => {
     const stampConvoLastResponse = (
       ...args: Parameters<ConversationMethods['stampConvoLastResponse']>
