@@ -458,7 +458,13 @@ describe('createCommandExecutor', () => {
       expect(launch).toHaveBeenCalledWith(
         windows ? 'powershell.exe' : 'bash',
         windows
-          ? ['-NoLogo', '-NoProfile', '-Command', expect.stringContaining(handler.commandWindows)]
+          ? [
+              '-NoLogo',
+              '-NoProfile',
+              '-NonInteractive',
+              '-Command',
+              expect.stringContaining(handler.commandWindows),
+            ]
           : ['-c', handler.command, 'bash'],
         expect.objectContaining({ cwd: pluginRoot }),
       );
@@ -601,25 +607,19 @@ describe('createCommandExecutor', () => {
   };
 
   if (process.platform === 'win32') {
-    test('PowerShell receives the JSON payload through $input', async () => {
-      const result = await execute({
-        type: 'command',
-        command: 'exit 1',
-        commandWindows: `param()
-$payload = $input | ConvertFrom-Json
-@{ reason = $payload.session_id } | ConvertTo-Json -Compress`,
-      });
-      expect(result).toEqual({ reason: 'conversation-1' });
-    });
-
-    test('PowerShell receives raw stdin when only a comment mentions $input', async () => {
-      const result = await execute({
-        type: 'command',
-        command: 'exit 1',
-        commandWindows: `# Read stdin directly instead of $input
-$payload = [Console]::In.ReadToEnd() | ConvertFrom-Json
-@{ reason = $payload.session_id } | ConvertTo-Json -Compress`,
-      });
+    test.each([
+      ['pipeline input', 'param()', '$input'],
+      ['raw stdin', '1,2 | & { [void]$input } # Read stdin directly', '[Console]::In.ReadToEnd()'],
+    ])('PowerShell receives JSON through %s', async (_mode, preamble, reader) => {
+      const executor = createCommandExecutor({ pluginRoot, pluginData, killGraceMs: 250 });
+      const commandWindows = `${preamble}
+$json = ${reader}
+$payload = $json | ConvertFrom-Json
+@{ reason = $payload.session_id } | ConvertTo-Json -Compress`;
+      const result = await executor.execute(
+        request({ type: 'command', command: 'exit 1', commandWindows }),
+        AbortSignal.timeout(10000),
+      );
       expect(result).toEqual({ reason: 'conversation-1' });
     });
 
@@ -642,14 +642,6 @@ try {
   [Console]::Error.WriteLine($_.Exception.Message)
 }
 exit 2`;
-      const diagnostics: string[] = [];
-      const { spawn } = childProcess;
-      jest.spyOn(childProcess, 'spawn').mockImplementation((file, args, options) => {
-        const child = spawn(file, args, options);
-        child.stderr?.on('data', (chunk: Buffer) => diagnostics.push(chunk.toString()));
-        child.stdout?.on('data', (chunk: Buffer) => diagnostics.push(chunk.toString()));
-        return child;
-      });
       const pending = executor.execute(
         request({ type: 'command', command: 'exit 1', commandWindows }),
         controller.signal,
@@ -661,9 +653,7 @@ exit 2`;
         });
         await waitFor(() => finished || (fs.existsSync(pidFile) && fs.statSync(pidFile).size > 0));
         if (finished) {
-          throw new Error(
-            `Hook exited before cancellation: ${JSON.stringify({ result: await pending, diagnostics })}`,
-          );
+          throw new Error(`Hook exited before cancellation: ${JSON.stringify(await pending)}`);
         }
         const pid = Number(await fs.promises.readFile(pidFile, 'utf8'));
         expect(pid).toBeGreaterThan(0);

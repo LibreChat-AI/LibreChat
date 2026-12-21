@@ -388,7 +388,7 @@ function buildInvocation(
     // and literal strings mentioning $input must not consume the hook's JSON stream.
     const launch = `${gate}
 $hook = [scriptblock]::Create('${script}')
-if ($hook.Ast.Find({ param($n) $n -is [System.Management.Automation.Language.VariableExpressionAst] -and $n.VariablePath.UserPath -eq 'input' }, $true)) {
+if ($hook.Ast.Find({ param($n) $n -is [System.Management.Automation.Language.VariableExpressionAst] -and $n.VariablePath.UserPath -eq 'input' }, $false)) {
   [Console]::In.ReadToEnd() | & $hook
 } else {
   & $hook
@@ -396,7 +396,7 @@ if ($hook.Ast.Find({ param($n) $n -is [System.Management.Automation.Language.Var
     return {
       event,
       executable: 'powershell.exe',
-      argv: ['-NoLogo', '-NoProfile', '-Command', launch],
+      argv: ['-NoLogo', '-NoProfile', '-NonInteractive', '-Command', launch],
     };
   }
   if (handler.shell === 'powershell' && handler.commandWindows === undefined) {
@@ -503,7 +503,12 @@ function runCommand(
         return;
       }
     }
-    child.stdin.end(payload);
+    if (gate) {
+      // A Windows named pipe must close after the payload flushes for readers waiting for EOF.
+      child.stdin.end(payload, () => child.stdin.destroy());
+    } else {
+      child.stdin.end(payload);
+    }
   });
 }
 
