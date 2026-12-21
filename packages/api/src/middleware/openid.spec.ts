@@ -4,12 +4,14 @@ import type { AppConfig, IUser, OIDCTokens } from '@librechat/data-schemas';
 import type { Agent, TConversation } from 'librechat-data-provider';
 import type { Response } from 'express';
 import type { ServerRequest } from '~/types/http';
+import { AGENT_QUEUED_TURN_SOURCE, captureChatTurnOrigin } from '~/agents/chat/origin';
+import { bindUpstreamTokens, readUpstreamTokens } from '~/auth/openid/upstream';
+import { OpenIDReauthRequiredError } from '~/utils/oidc';
 import {
   createOpenIDTokenRefresh,
   createSpeechOpenIDTokenRefresh,
   refreshUploadSpeechOpenIDToken,
 } from './openid';
-import { OpenIDReauthRequiredError } from '~/utils/oidc';
 import { loadAddedAgent } from '~/agents/added';
 import { resolveHeaders } from '~/utils/env';
 
@@ -126,6 +128,25 @@ describe('createOpenIDTokenRefresh', () => {
   afterEach(() => {
     warn.mockRestore();
     delete process.env.GATEWAY_AUTHORIZATION;
+  });
+
+  it('supplies a queued model header while MCP keeps its live session provider', async () => {
+    const { run } = setup(async () => null);
+    const user = makeUser({});
+    const req = makeReq({ user, authStrategy: 'jwt' });
+    captureChatTurnOrigin(req, {
+      triggered: true,
+      body: { agentContinuationAdmission: { source: AGENT_QUEUED_TURN_SOURCE } },
+    });
+    let current = FRESH;
+    bindUpstreamTokens(req, user.id, async () => current);
+    await expect(run(req)).resolves.toBeUndefined();
+    expect(resolveHeaders({ headers: BEARER, user })).toEqual({
+      Authorization: 'Bearer fresh-access-token',
+    });
+    expect(user.federatedTokens?.refresh_token).toBeUndefined();
+    current = { access_token: 'rotated', expires_at: now() + 600 };
+    await expect(readUpstreamTokens(req, user)?.()).resolves.toEqual(current);
   });
 
   it('asks the browser to refresh before accepting an OBO turn after the session lapses', async () => {
