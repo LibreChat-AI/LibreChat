@@ -17,64 +17,97 @@ export interface BlobSweepDeps {
   intervalMs: number;
   graceMs: number;
   batchSize: number;
+  /** Returns true once process shutdown has started, refusing new starts. */
+  isShuttingDown?: () => boolean;
 }
 
 export interface BlobSweep {
   /** Examines one batch and returns how many blobs it deleted. */
   runOnce: () => Promise<number>;
-  stop: () => void;
+  stop: () => Promise<void>;
 }
 
 /** Deletes listing text no version references, a bounded batch per tick, walking the collection by id. */
 export function createBlobSweep(deps: BlobSweepDeps): BlobSweep {
   let after: string | undefined;
-  let running = false;
+  let stopped = deps.isShuttingDown?.() === true;
+  const inFlight = new Set<Promise<unknown>>();
+  let timer: NodeJS.Timeout | undefined;
   const key = 'marketplace:blob-sweep';
 
-  async function runOnce(): Promise<number> {
-    const token = await deps.lock.acquire(key, Math.max(deps.intervalMs, 60_000));
-    if (!token) {
-      return 0;
-    }
-    try {
-      const { deleted, next } = await runAsSystem(() =>
-        deps.db.sweepUnreferencedListingBlobs({
-          olderThan: new Date(Date.now() - deps.graceMs),
-          limit: deps.batchSize,
-          after,
-        }),
-      );
-      after = next;
-      return deleted;
-    } finally {
-      await deps.lock.release(key, token).catch(() => false);
-    }
+  function track<T>(work: () => Promise<T>): Promise<T> {
+    const promise = work();
+    const settled = promise.then(
+      () => undefined,
+      () => undefined,
+    );
+    inFlight.add(settled);
+    void settled.finally(() => {
+      inFlight.delete(settled);
+    });
+    return promise;
   }
 
-  const timer = setInterval(() => {
-    if (running) {
+  function runOnce(): Promise<number> {
+    if (stopped) {
+      return Promise.resolve(0);
+    }
+    return track(async () => {
+      const token = await deps.lock.acquire(key, Math.max(deps.intervalMs, 60_000));
+      if (!token) {
+        return 0;
+      }
+      try {
+        const { deleted, next } = await runAsSystem(() =>
+          deps.db.sweepUnreferencedListingBlobs({
+            olderThan: new Date(Date.now() - deps.graceMs),
+            limit: deps.batchSize,
+            after,
+          }),
+        );
+        after = next;
+        return deleted;
+      } finally {
+        await deps.lock.release(key, token).catch(() => false);
+      }
+    });
+  }
+
+  const tick = (): void => {
+    if (stopped || inFlight.size > 0) {
       return;
     }
-    running = true;
-    runOnce()
-      .catch((error: unknown) =>
-        logger.warn('[marketplace] blob sweep failed', getSafeErrorMetadata(error)),
-      )
-      .finally(() => {
-        running = false;
-      });
-  }, deps.intervalMs);
-  timer.unref?.();
+    void runOnce().catch((error: unknown) => {
+      logger.warn('[marketplace] blob sweep failed', getSafeErrorMetadata(error));
+    });
+  };
 
-  return { runOnce, stop: () => clearInterval(timer) };
+  if (!stopped) {
+    timer = setInterval(tick, deps.intervalMs);
+    timer.unref?.();
+  }
+
+  return {
+    runOnce,
+    async stop(): Promise<void> {
+      stopped = true;
+      if (timer != null) {
+        clearInterval(timer);
+        timer = undefined;
+      }
+      while (inFlight.size > 0) {
+        await Promise.allSettled([...inFlight]);
+      }
+    },
+  };
 }
 
 /** Starts the sweep when the marketplace is on and `marketplace.blobs.sweepIntervalMs` is set; off by default. */
 export function startBlobSweep(
   config: { marketplace?: TMarketplaceConfigInput } | undefined,
-  deps: Pick<BlobSweepDeps, 'db' | 'lock'>,
+  deps: Pick<BlobSweepDeps, 'db' | 'lock' | 'isShuttingDown'>,
 ): BlobSweep | null {
-  if (!isMarketplaceEnabled(config)) {
+  if (!isMarketplaceEnabled(config) || deps.isShuttingDown?.()) {
     return null;
   }
   const { sweepIntervalMs, graceMs, batchSize } = getMarketplaceConfig(config?.marketplace).blobs;

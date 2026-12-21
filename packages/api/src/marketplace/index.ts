@@ -5,6 +5,7 @@ export * from './kinds';
 export * from './publish';
 export * from './moderation';
 export * from './install';
+export * from './blobs';
 export * from './jobs';
 export * from './approval';
 export * from './startup';
