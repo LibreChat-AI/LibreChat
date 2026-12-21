@@ -1,5 +1,6 @@
 import type { SubagentExecutionContext } from '@librechat/agents';
 import type { Agent } from 'librechat-data-provider';
+import type { ToolDispatchOptions } from './turnContext/tools';
 import type { ToolBatchLoader } from '~/protection/calculator';
 import type { CodeExecutionContext } from './execution';
 import type { InitializedAgent } from './initialize';
@@ -26,12 +27,15 @@ export interface AgentToolContext extends Partial<PreparedTools> {
   agent?: Agent;
   /** What the agent's model was offered, which an agent without tools of its own has too. */
   toolDefinitions?: InitializedAgent['toolDefinitions'];
+  /** The agent's dispatcher policy when it reaches deferred tools through the SDK's dispatcher. */
+  toolDispatch?: ToolDispatchOptions;
 }
 
 /** One batch of tools to load, with what the agent that called them was given. */
 export interface ToolBatch<TContext extends AgentToolContext> extends Partial<PreparedTools> {
   toolNames: string[];
   agent?: Agent;
+  toolDispatch?: ToolDispatchOptions;
   signal?: AbortSignal;
   callerCapabilityProjection?: Parameters<ToolBatchLoader>[3];
   provisionContext: TContext;
@@ -85,6 +89,7 @@ export function createBatchLoader<TContext extends AgentToolContext>({
       backgroundToolNames: ctx.backgroundToolNames,
       requestScopedConnections: ctx.requestScopedConnections,
       accessibleMcpServerNames: ctx.accessibleMcpServerNames,
+      toolDispatch: ctx.toolDispatch,
       runFileCodeExecutionContext: getFileSession(agentId, execution),
     });
     const enriched = await enrich({ result, ctx });

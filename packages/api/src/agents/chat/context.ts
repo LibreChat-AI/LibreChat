@@ -4,6 +4,7 @@ import type { AllMethods, FormattedMemoriesResult } from '@librechat/data-schema
 import type { TurnContext, TurnContextHolder } from '../turnContext/prepare';
 import type { ResumedTurnContext, ResumeDb } from '../turnContext/resume';
 import type { RunInstructions } from '../instructions/run';
+import type { MCPAccessSource } from '~/mcp/instructions';
 import type { TurnContextPin } from '../turnContext/pin';
 import type { AgentWithTools } from '../context';
 import type { AgentMemories } from './memories';
@@ -40,6 +41,9 @@ interface ResumeContextInput
   turnContextPin?: TurnContextPin | null;
   /** Top-level graph agents reading the conversation (primary + handoff targets, not isolated subagents). */
   conversationAgents?: Iterable<object>;
+  /** MCP registry (or lazy getter) used to check hidden and accessible servers for anchored tool groups. */
+  mcpRegistry?: MCPAccessSource;
+  getMCPRegistry?: () => MCPAccessSource;
   /** Client target whose `pendingContextAnchor` tracks the resumed segment anchor. */
   target?: Pick<TurnContextHolder, 'pendingContextAnchor'>;
 }
@@ -152,6 +156,8 @@ export function createResumeContext(input: ResumeContextInput): ChatContext['adm
       conversationId,
       pin: turnContextPin,
       db: { getConvoContextAnchor, getMessages },
+      resolveMCPConfig,
+      readers: { mcpManager, mcpRegistry: input.mcpRegistry, getMCPRegistry: input.getMCPRegistry },
       canUseMemories: () => canUseResumeMemories({ req, getRoleByName }),
       onTraversalFailure: reportLocatorTraversalFailure,
     });
@@ -211,13 +217,17 @@ export function createResumeContext(input: ResumeContextInput): ChatContext['adm
         resolveMCPConfig,
         user: req.user,
         agentId: agent.id,
-        runContext: {
+        runContext: scopeTurnRunContext(resumed, agent, {
           agentFiles: files,
           ...(liveMemory?.context ? { memory: liveMemory.context } : {}),
-        },
+        }),
       });
       if (agent === primary) {
-        applyTurnContext(agent, resumed);
+        applyTurnContext(agent, {
+          block: resumed.block,
+          keepLiveMemory: resumed.keepLiveMemory,
+          tools: resumed.tools?.(),
+        });
       } else {
         applyTurnMemoryToAgent(agent, resumed);
       }

@@ -84,6 +84,7 @@ import type { ResolvedAlwaysApplySkill } from '~/agents/skills';
 import type { CodeExecutionContext } from '~/agents/execution';
 import type { SubagentCodeHostArgSpecs } from '~/code/targets';
 import type { SdkFileSession } from './remoteSdk/attachments';
+import type { PlanToolDefinition } from './turnContext/tools';
 import type { SessionSpendFetch } from './sessions/budget';
 import type { MCPToolAlias } from '~/tools/classification';
 import type { ReviewedToolApprovals } from './hitl/modes';
@@ -217,6 +218,7 @@ import { limitToolSurfaceForModel } from '~/tools/clamp';
 import { buildLangfuseConfig } from '~/langfuse/config';
 import { getCustomEndpointConfig } from '~/app/config';
 import { isStableContextEnabled } from './promptCache';
+import { getToolDispatch } from './turnContext/tools';
 import { applySessionSpend } from './sessions/budget';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { applyTestRunHook } from '~/agents/testHook';
@@ -548,6 +550,14 @@ type RunAgent = Omit<Agent, 'tools'> & {
   fileConsumers?: TurnFileConsumers;
   azureOptions?: t.AzureOptions;
   tools?: GenericTool[];
+  toolDispatch?: boolean;
+  liveTools?: {
+    toolDefinitions?: LCTool[];
+    toolRegistry?: LCToolRegistry;
+    toolContextMap?: Record<string, unknown>;
+    instructions?: string | null;
+    mcpInstructions?: string;
+  };
   maxContextTokens?: number;
   /** Input budget before headroom, from initializeAgent. */
   baseContextTokens?: number;
@@ -2340,7 +2350,11 @@ function finalizePromptCacheKey(input: AgentInputs, handoffEdges?: readonly unkn
 function finalizeAgentInput(input: AgentInputs, handoffEdges?: readonly unknown[]): void {
   finalizePromptCacheKey(input, handoffEdges);
   const { toolDefinitions, toolRegistry } = input;
-  if (!toolDefinitions || !toolRegistry) {
+  if (
+    !toolDefinitions ||
+    !toolRegistry ||
+    (input as { toolDispatch?: unknown }).toolDispatch != null
+  ) {
     return;
   }
   const index = toolDefinitions.findIndex((tool) => tool.name === Constants.TOOL_SEARCH);
@@ -2518,28 +2532,69 @@ function buildSubagentConfigs(
      */
     const hasBackground = detachedTasksEnabled || (agent.backgroundToolNames?.length ?? 0) > 0;
     const hasInjectedIntent = (agent.intentToolNames?.length ?? 0) > 0;
+    const hasPlannedTools =
+      agent.liveTools != null || (agentInput as { toolDispatch?: unknown }).toolDispatch != null;
+    const baseSelfSurface =
+      hasPlannedTools && agent.liveTools?.toolRegistry != null
+        ? cloneSubagentToolSurface(
+            agent.liveTools.toolRegistry,
+            agent.liveTools.toolDefinitions ?? agentInput.toolDefinitions ?? [],
+          )
+        : {
+            toolDefinitions: agent.liveTools?.toolDefinitions ?? agentInput.toolDefinitions,
+            toolRegistry: agent.liveTools?.toolRegistry ?? agentInput.toolRegistry,
+          };
     const sanitizedToolRegistry = stripIntentFromToolRegistry(
-      stripBackgroundFromToolRegistry(agentInput.toolRegistry, agent.backgroundToolNames),
+      stripBackgroundFromToolRegistry(baseSelfSurface.toolRegistry, agent.backgroundToolNames),
       agent.intentToolNames,
     );
+    const hasLiveInstructions =
+      hasPlannedTools &&
+      agent.liveTools != null &&
+      ('toolContextMap' in agent.liveTools ||
+        'instructions' in agent.liveTools ||
+        'mcpInstructions' in agent.liveTools);
+    const liveSelfInstructions = hasLiveInstructions
+      ? assembleSystemPrompt(
+          {
+            ...agent,
+            toolContextMap:
+              agent.liveTools != null && 'toolContextMap' in agent.liveTools
+                ? agent.liveTools.toolContextMap
+                : agent.toolContextMap,
+            instructions: [
+              agent.liveTools != null && 'instructions' in agent.liveTools
+                ? agent.liveTools.instructions
+                : agent.instructions,
+              agent.liveTools?.mcpInstructions,
+            ]
+              .filter(Boolean)
+              .join('\n\n')
+              .trim(),
+          },
+          { stableContext: false, conversationBlock: false },
+        ).instructions
+      : undefined;
     /**
      * Provided even when nothing needs sanitizing while a cache key is in play.
      */
     const needsOwnInputs =
       hasBackground ||
       hasInjectedIntent ||
+      hasPlannedTools ||
       (agentInput.clientOptions as Partial<t.OAIClientOptions> | undefined)
         ?.promptCacheKeyEnabled === true;
     let selfChildInputs: AgentInputs | undefined;
     if (needsOwnInputs) {
       selfChildInputs = ownSealableInputs(
-        hasBackground || hasInjectedIntent
+        hasBackground || hasInjectedIntent || hasPlannedTools
           ? {
               ...agentInput,
+              ...(liveSelfInstructions !== undefined ? { instructions: liveSelfInstructions } : {}),
               toolDefinitions: shareDeferredDefinitions(
                 stripIntentFromToolDefinitions(
                   stripBackgroundFromToolDefinitions(
-                    agentInput.toolDefinitions,
+                    baseSelfSurface.toolDefinitions,
                     agent.backgroundToolNames,
                   ),
                   agent.intentToolNames,
@@ -2557,6 +2612,9 @@ function buildSubagentConfigs(
           : agentInput,
       );
       delete (selfChildInputs as AgentInputs & { graphTools?: unknown }).graphTools;
+      if (hasPlannedTools) {
+        delete (selfChildInputs as AgentInputs & { toolDispatch?: unknown }).toolDispatch;
+      }
     }
     selfConfig = {
       self: true,
@@ -3483,8 +3541,11 @@ export async function createRun({
      * has to gate the whole block (clearing fields post-return can't
      * undo registry writes).
      */
-    let toolDefinitions = agent.toolDefinitions ?? [];
-    let toolRegistry = agent.toolRegistry;
+    let toolDefinitions =
+      (isSubagent ? agent.liveTools?.toolDefinitions : undefined) ?? agent.toolDefinitions ?? [];
+    let toolRegistry =
+      (isSubagent ? agent.liveTools?.toolRegistry : undefined) ?? agent.toolRegistry;
+    const toolDispatch = isSubagent ? undefined : getToolDispatch(agent);
     /**
      * Definitions this conversation discovered through `tool_search` must not reach the cache
      * identity: hashing them would give every conversation its own entry, which is the reuse the
@@ -3493,7 +3554,7 @@ export async function createRun({
     /** Null-prototype, so a tool named `__proto__` records an entry rather than a prototype. */
     const configuredToolState: Record<string, { appended?: true; deferLoading?: boolean }> =
       Object.create(null) as Record<string, { appended?: true; deferLoading?: boolean }>;
-    if (!isSubagent && discoveredTools.size > 0 && agent.toolRegistry) {
+    if (toolDispatch == null && !isSubagent && discoveredTools.size > 0 && toolRegistry) {
       const existingToolNames = new Set(toolDefinitions.map((d) => d.name));
       /**
        * Read before the override below, which rewrites `defer_loading` on the definitions
@@ -3501,7 +3562,7 @@ export async function createRun({
        * same objects the identity hashes.
        */
       for (const toolName of discoveredTools) {
-        const toolDef = agent.toolRegistry.get(toolName);
+        const toolDef = toolRegistry.get(toolName);
         if (!toolDef) {
           continue;
         }
@@ -3510,19 +3571,19 @@ export async function createRun({
           : { appended: true };
       }
 
-      overrideDeferLoadingForDiscoveredTools(agent.toolRegistry, discoveredTools);
+      overrideDeferLoadingForDiscoveredTools(toolRegistry, discoveredTools);
 
       /** Add discovered tools' definitions so the LLM can see their schemas */
       for (const toolName of discoveredTools) {
         if (existingToolNames.has(toolName)) {
           continue;
         }
-        const toolDef = agent.toolRegistry.get(toolName);
+        const toolDef = toolRegistry.get(toolName);
         if (toolDef) {
           toolDefinitions = [...toolDefinitions, toolDef];
         }
       }
-    } else if (isSubagent && agent.toolRegistry) {
+    } else if (isSubagent && toolRegistry) {
       /**
        * Subagent children: hand the child a deep-enough clone of the
        * registry so later parent-graph builds (e.g. when the same
@@ -3533,7 +3594,7 @@ export async function createRun({
        * through to the tool object itself, so a shallow Map copy
        * alone wouldn't isolate the flag.
        */
-      const childSurface = cloneSubagentToolSurface(agent.toolRegistry, toolDefinitions);
+      const childSurface = cloneSubagentToolSurface(toolRegistry, toolDefinitions);
       toolRegistry = childSurface.toolRegistry;
       toolDefinitions = childSurface.toolDefinitions;
     }
@@ -3557,6 +3618,10 @@ export async function createRun({
     let tools = agent.tools;
     let graphTools: GenericTool[] | undefined;
     if (agentRequestsAskUserQuestion(agent)) {
+      /** The turn context's plan: a tool it switched off stays bound and refuses calls. */
+      const planned = (toolDefinitions as PlanToolDefinition[]).find(
+        (def) => def.name === ASK_USER_QUESTION_TOOL_NAME,
+      );
       tools = tools?.filter(
         (tool) => (tool as { name?: string } | undefined)?.name !== ASK_USER_QUESTION_TOOL_NAME,
       );
@@ -3565,10 +3630,17 @@ export async function createRun({
         toolRegistry = new Map(toolRegistry);
         toolRegistry.delete(ASK_USER_QUESTION_TOOL_NAME);
       }
-      if (hitlCapable && !isSubagent && !askToolAdminDisabled) {
+      if (hitlCapable && !isSubagent && !askToolAdminDisabled && planned?.defer_loading !== true) {
         graphTools = [
           createAskUserQuestionTool(toolInputValidationErrors) as unknown as GenericTool,
         ];
+        if (planned?.disabled != null) {
+          toolRegistry = new Map(toolRegistry ?? []);
+          toolRegistry.set(ASK_USER_QUESTION_TOOL_NAME, {
+            name: ASK_USER_QUESTION_TOOL_NAME,
+            disabled: planned.disabled,
+          } as PlanToolDefinition);
+        }
       }
     }
 
@@ -3649,7 +3721,9 @@ export async function createRun({
       maxToolResultChars: agent.maxToolResultChars,
       initialSessions: buildAgentInitialToolSessions(agent, initialSessions),
       codeSessionKey: agent.codeSessionKey,
-    };
+      /** Only tools the turn context declared as deferred are reachable through the dispatcher. */
+      ...(toolDispatch != null && { toolDispatch }),
+    } as AgentInputs;
     if (runFilesActive && runFiles != null && (isSubagent || agent.subagents?.enabled === true)) {
       graphTools = [...(graphTools ?? []), ...createRunFileTools(runFiles, agent.id, signal)];
     }

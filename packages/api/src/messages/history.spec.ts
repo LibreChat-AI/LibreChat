@@ -406,13 +406,19 @@ describe('loadHistoryRows', () => {
 
   it('restores the turn context of the regenerated user message, read only when asked', async () => {
     const contextUpdates = [{ key: 'artifacts', value: 'default' }];
-    const row = { ...stored('u1', NO_PARENT, true), contextUpdates };
-    /** `contextUpdates` is not selected by default. */
+    const contextAnchor = [{ key: 'project', value: 'Anchored' }];
+    const row = { ...stored('u1', NO_PARENT, true), contextUpdates, contextAnchor };
+    /** `contextUpdates` and `contextAnchor` are not selected by default. */
     const read = (_filter: unknown, select: string) =>
       Promise.resolve([select.includes('contextUpdates') ? row : stored('u1', NO_PARENT, true)]);
-    for (const [turnContext, select, restored] of [
-      [true, 'messageId isCreatedByUser createdAt contextUpdates', contextUpdates],
-      [false, 'messageId isCreatedByUser createdAt', undefined],
+    for (const [turnContext, select, restoredUpdates, restoredAnchor] of [
+      [
+        true,
+        'messageId isCreatedByUser createdAt contextUpdates contextAnchor',
+        contextUpdates,
+        contextAnchor,
+      ],
+      [false, 'messageId isCreatedByUser createdAt', undefined, undefined],
     ] as const) {
       const getMessages = jest.fn(read);
       const reused: ReusedUserMessage = { id: 'u1' };
@@ -425,7 +431,8 @@ describe('loadHistoryRows', () => {
         turnContext,
       });
       expect(getMessages).toHaveBeenCalledWith(expect.anything(), select);
-      expect(reused.contextUpdates).toEqual(restored);
+      expect(reused.contextUpdates).toEqual(restoredUpdates);
+      expect(reused.contextAnchor).toEqual(restoredAnchor);
     }
 
     const reused: ReusedUserMessage = { id: 'u1' };
@@ -444,6 +451,7 @@ describe('loadHistoryRows', () => {
       `${SELECT} +contextUpdates +contextAnchor`,
     );
     expect(reused.contextUpdates).toBe(contextUpdates);
+    expect(reused.contextAnchor).toBe(contextAnchor);
   });
 
   it('returns the rows the reader returned, and an empty list for none', async () => {

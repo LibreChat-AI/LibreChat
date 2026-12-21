@@ -43,6 +43,7 @@ const {
   shouldAwaitOAuthSignIn,
   assertModelBoundContent,
   reportLocatorTraversalFailure,
+  createLocalToolSearch,
   getSafeErrorMetadata,
   isContentFilterError,
   isFileAuthoringToolDefinition,
@@ -965,6 +966,7 @@ async function loadToolDefinitionsWrapper({
         rawServerNames: mcpRawServerNames,
         accessibleServerNames: defsAccessibleServerNames,
         mcpCatalogLookups: appConfig?.concurrency?.mcpCatalogLookups,
+        config: appConfig,
       },
       {
         isBuiltInTool,
@@ -1788,6 +1790,7 @@ async function loadToolsForExecution({
   runFileCodeExecutionContext,
   provisionContext,
   provisionContexts,
+  toolDispatch,
 }) {
   const appConfig = req.config;
   const selection = splitUnselectedMCPTools(requestedToolNames, toolRegistry);
@@ -1915,10 +1918,7 @@ async function loadToolsForExecution({
   );
 
   if (isToolSearch && toolRegistry) {
-    const toolSearchTool = createToolSearch({
-      mode: 'local',
-      toolRegistry,
-    });
+    const toolSearchTool = createLocalToolSearch(createToolSearch, { toolRegistry, toolDispatch });
     allLoadedTools.push(toolSearchTool);
     configurable.toolRegistry = toolRegistry;
   }

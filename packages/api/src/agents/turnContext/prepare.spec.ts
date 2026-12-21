@@ -1,3 +1,4 @@
+import { Constants } from 'librechat-data-provider';
 import { MemoryScope } from 'librechat-data-provider';
 import type { TurnContextDb, TurnContextRequest } from './prepare';
 import type { ContextEntry } from './registry';
@@ -17,6 +18,7 @@ import {
 import { ContextPartKeys, contributeContext } from '../systemParts';
 import { createHistoryPrompt } from '../historyPrompt';
 import { readConversationAnchor } from './anchor';
+import * as toolGroupTools from './tools';
 
 const ON = { endpoints: { agents: { promptCache: { stableContext: true } } } };
 const ANCHOR: ContextEntry[] = [{ key: 'project', value: 'Anchored project.' }];
@@ -708,5 +710,572 @@ describe('storePendingContextAnchor', () => {
     await expect(
       storePendingContextAnchor({ pending, userId: 'user-1', db: failingDb }),
     ).rejects.toThrow('write failed');
+  });
+});
+
+describe('turnContext tool groups integration (#19022)', () => {
+  afterEach(() => {
+    jest.restoreAllMocks();
+  });
+
+  const mcpDef = (tool: string, server: string) => ({
+    name: `${tool}${Constants.mcp_delimiter}${server}`,
+    serverName: server,
+    description: `${tool} on ${server}`,
+    parameters: { type: 'object' as const, properties: { q: { type: 'string' as const } } },
+  });
+
+  it('keeps tools and MCP instructions stable across mid-chat toggles, enforces live access, and re-anchors on hidden or removed servers', async () => {
+    jest.spyOn(toolGroupTools, 'hasSdkToolDispatcher').mockReturnValue(true);
+    const alpha = mcpDef('search', 'alpha');
+    const beta = mcpDef('fetch', 'beta');
+    const instructionsByServer: Record<string, string> = {
+      alpha: 'Alpha server rules.',
+      beta: 'Beta server rules.',
+    };
+    const readers = {
+      getServerInstructions: jest.fn(async (servers: string[]) =>
+        Object.fromEntries(
+          servers.filter((s) => s in instructionsByServer).map((s) => [s, instructionsByServer[s]]),
+        ),
+      ),
+      getHiddenServers: jest.fn(async () => new Set<string>()),
+      getAccessibleServers: jest.fn(async () => new Set<string>(['alpha', 'beta'])),
+    };
+
+    // Turn 1: anchor alpha
+    const agent1: Record<string, unknown> = {
+      id: 'ephemeral',
+      provider: 'anthropic',
+      model_parameters: { promptCache: true },
+      instructions: 'Base.',
+      toolDefinitions: [alpha],
+      toolRegistry: new Map([[alpha.name, alpha]]),
+    };
+    const m1 = { messageId: 'u1', isCreatedByUser: true };
+    const ctx1 = await prepareTurnContext({
+      req: request({ resolvedConversation: { contextAnchor: null } }),
+      agent: agent1 as never,
+      messages: [m1],
+      memories: Promise.resolve(undefined),
+      readers,
+      conversationId: 'c1',
+      db: {},
+    });
+    expect(ctx1).toBeDefined();
+    ctx1!.ledger.lines(m1, 0);
+    expect(scopeRunContext(ctx1, agent1 as never, {}).mcpServers).toEqual([]);
+    applyTurnContextToAgents(ctx1);
+    const conversationAnchor = ctx1!.pending!.anchor;
+    expect(agent1.instructions).toContain('Alpha server rules.');
+    expect(agent1.toolDispatch).toBe(true);
+
+    // Turn 2: disable alpha (still accessible), enable beta
+    const agent2: Record<string, unknown> = {
+      id: 'ephemeral',
+      provider: 'anthropic',
+      model_parameters: { promptCache: true },
+      instructions: 'Base.',
+      toolDefinitions: [beta],
+      toolRegistry: new Map([[beta.name, beta]]),
+    };
+    const m2 = { messageId: 'u2', isCreatedByUser: true };
+    const ctx2 = await prepareTurnContext({
+      req: request({ resolvedConversation: { contextAnchor: conversationAnchor } }),
+      agent: agent2 as never,
+      messages: [m1, { messageId: 'a1', isCreatedByUser: false }, m2],
+      memories: Promise.resolve(undefined),
+      readers,
+      conversationId: 'c1',
+      db: {},
+    });
+    const updateLines = ctx2!.ledger.lines(m2, 2) ?? [];
+    applyTurnContextToAgents(ctx2);
+
+    expect(ctx2!.metadata).toBeUndefined();
+    expect(agent2.instructions).toContain('Alpha server rules.');
+    expect(agent2.instructions).not.toContain('Beta server rules.');
+    expect(
+      (agent2.toolDefinitions as Array<{ name: string; disabled?: unknown }>).find(
+        (d) => d.name === alpha.name,
+      )?.disabled,
+    ).toEqual({ reason: 'switched off' });
+    expect(
+      (agent2.toolDefinitions as Array<{ name: string; defer_loading?: boolean }>).find(
+        (d) => d.name === beta.name,
+      )?.defer_loading,
+    ).toBe(true);
+    expect(updateLines.join('\n')).toContain('call_tool');
+    expect(updateLines.join('\n')).toContain('Beta server rules.');
+    expect(toolGroupTools.getToolDispatch(agent2 as never)?.canDispatch?.(beta.name)).toBe(true);
+    expect(toolGroupTools.getToolDispatch(agent2 as never)?.canDispatch?.(alpha.name)).toBe(false);
+
+    // Turn 3: alpha removed / access revoked -> re-anchors segment with promptCacheReset and drops alpha
+    readers.getAccessibleServers.mockResolvedValueOnce(new Set(['beta']));
+    const agent3: Record<string, unknown> = {
+      id: 'ephemeral',
+      provider: 'anthropic',
+      model_parameters: { promptCache: true },
+      instructions: 'Base.',
+      toolDefinitions: [],
+      toolRegistry: new Map(),
+    };
+    const m3 = { messageId: 'u3', isCreatedByUser: true };
+    const ctx3 = await prepareTurnContext({
+      req: request({ resolvedConversation: { contextAnchor: conversationAnchor } }),
+      agent: agent3 as never,
+      messages: [
+        m1,
+        { messageId: 'a1', isCreatedByUser: false },
+        { ...m2, contextUpdates: ctx2!.plan.currentEntries },
+        { messageId: 'a2', isCreatedByUser: false },
+        m3,
+      ],
+      memories: Promise.resolve(undefined),
+      readers,
+      conversationId: 'c1',
+      db: {},
+    });
+    ctx3!.ledger.lines(m3, 4);
+    applyTurnContextToAgents(ctx3);
+
+    expect(ctx3!.metadata).toEqual({ promptCacheReset: ['mcp_hidden'] });
+    expect(ctx3!.pending?.messageId).toBe('u3');
+    expect(agent3.instructions).not.toContain('Alpha server rules.');
+    expect(agent3.toolDefinitions).toEqual([]);
+    expect(toolGroupTools.getToolDispatch(agent3 as never)).toBeUndefined();
+  });
+
+  it('re-plans anchored tools and enforces live access on HITL resume', async () => {
+    jest.spyOn(toolGroupTools, 'hasSdkToolDispatcher').mockReturnValue(true);
+    const alpha = mcpDef('search', 'alpha');
+    const collected = await toolGroupTools.collectToolGroups({
+      agent: { toolDefinitions: [alpha] },
+      getInstructions: async () => ({ alpha: 'Alpha rules.' }),
+    });
+    const anchor = [...collected.groups.entries()].map(([key, { value }]) => ({ key, value }));
+    const agent: Record<string, unknown> = {
+      id: 'ephemeral',
+      instructions: 'Base.',
+      toolDefinitions: [],
+      toolRegistry: new Map(),
+      accessibleMcpServerNames: ['alpha'],
+    };
+    const resumed = await prepareResumedTurnContext({
+      req: request(),
+      agent: agent as never,
+      conversationId: 'c1',
+      pin: { messageId: null, withheld: [], anchor, dispatch: true },
+      db: {},
+      readers: { getHiddenServers: async () => new Set() },
+    });
+    expect(resumed).toBeDefined();
+    applyResumedTurnContext(resumed, request());
+    expect(
+      (agent.toolDefinitions as Array<{ name: string; disabled?: unknown }>).find(
+        (d) => d.name === alpha.name,
+      )?.disabled,
+    ).toEqual({ reason: 'switched off' });
+    expect(agent.instructions).toContain('Alpha rules.');
+  });
+
+  it('skips tool groups cleanly when installed @librechat/agents has no dispatcher', async () => {
+    jest.spyOn(toolGroupTools, 'hasSdkToolDispatcher').mockReturnValue(false);
+    const alpha = mcpDef('search', 'alpha');
+    const agent: Record<string, unknown> = {
+      id: 'ephemeral',
+      instructions: 'Base.',
+      toolDefinitions: [alpha],
+      toolRegistry: new Map([[alpha.name, alpha]]),
+    };
+    const m1 = { messageId: 'u1', isCreatedByUser: true };
+    const ctx = await prepareTurnContext({
+      req: request({ resolvedConversation: { contextAnchor: null } }),
+      agent: agent as never,
+      messages: [m1],
+      memories: Promise.resolve(undefined),
+      conversationId: 'c1',
+      db: {},
+    });
+    ctx!.ledger.lines(m1, 0);
+    expect(ctx!.tools()).toBeUndefined();
+    expect(scopeRunContext(ctx, agent as never, {}).mcpServers).toBeUndefined();
+  });
+
+  it('hydrates full MCP access when agent.accessibleMcpServerNames only lists YAML servers, and reannounces schemas after window pruning', async () => {
+    jest.spyOn(toolGroupTools, 'hasSdkToolDispatcher').mockReturnValue(true);
+    const dbServer = mcpDef('query', 'db_srv');
+    const lateServer = mcpDef('fetch', 'late_srv');
+
+    const agent1: Record<string, unknown> = {
+      id: 'ephemeral',
+      instructions: 'Base.',
+      toolDefinitions: [dbServer],
+      toolRegistry: new Map([[dbServer.name, dbServer]]),
+    };
+    const m1 = { messageId: 'u1', isCreatedByUser: true, createdAt: '2026-03-09T10:00:00Z' };
+    const ctx1 = await prepareTurnContext({
+      req: request(),
+      agent: agent1 as never,
+      messages: [m1],
+      memories: Promise.resolve(undefined),
+      readers: {
+        getServerInstructions: async (servers): Promise<Record<string, string>> =>
+          servers.includes('db_srv') ? { db_srv: 'DB server rules.' } : {},
+        getHiddenServers: async () => new Set(),
+      },
+      conversationId: 'c_prune',
+      db: {},
+    });
+    const conversationAnchor = ctx1!.plan.anchor;
+
+    // Turn 2: db_srv switched off while agent.accessibleMcpServerNames only has a YAML-only subset;
+    // late_srv is enabled mid-segment and announced with full schema.
+    const getAccessibleServers = jest.fn(async () => new Set(['yaml_only', 'db_srv', 'late_srv']));
+    const agent2: Record<string, unknown> = {
+      id: 'ephemeral',
+      instructions: 'Base.',
+      toolDefinitions: [lateServer],
+      toolRegistry: new Map([[lateServer.name, lateServer]]),
+      accessibleMcpServerNames: ['yaml_only'],
+    };
+    const m2 = { messageId: 'u2', isCreatedByUser: true, createdAt: '2026-03-09T10:01:00Z' };
+    const ctx2 = await prepareTurnContext({
+      req: request({ resolvedConversation: { contextAnchor: conversationAnchor } }),
+      agent: agent2 as never,
+      messages: [m1, { messageId: 'a1', isCreatedByUser: false }, m2],
+      memories: Promise.resolve(undefined),
+      readers: {
+        getServerInstructions: async (servers): Promise<Record<string, string>> =>
+          servers.includes('late_srv') ? { late_srv: 'Late server rules.' } : {},
+        getHiddenServers: async () => new Set(),
+        getAccessibleServers,
+      },
+      conversationId: 'c_prune',
+      db: {},
+    });
+    ctx2!.ledger.lines(m1, 0);
+    const turn2Lines = ctx2!.ledger.lines(m2, 2);
+
+    // Must hydrate full registry access (including db_srv) and keep segment stable without mcp_hidden reset.
+    expect(getAccessibleServers).toHaveBeenCalledTimes(1);
+    expect(ctx2!.metadata).toBeUndefined();
+    expect(turn2Lines?.join('\n')).toContain('call_tool');
+    expect(turn2Lines?.join('\n')).toContain(lateServer.name);
+
+    // Turn 3: Turn 2's announcement is pruned out of the retained context window (setRetainedFrom(4)).
+    // Turn 3 must re-emit the full tool schema and call_tool instructions, not just "available again".
+    const agent3: Record<string, unknown> = {
+      id: 'ephemeral',
+      instructions: 'Base.',
+      toolDefinitions: [lateServer],
+      toolRegistry: new Map([[lateServer.name, lateServer]]),
+    };
+    const m3 = { messageId: 'u3', isCreatedByUser: true, createdAt: '2026-03-09T10:02:00Z' };
+    const m2Stored = { ...m2, contextUpdates: ctx2!.plan.currentEntries };
+    const ctx3 = await prepareTurnContext({
+      req: request({ resolvedConversation: { contextAnchor: conversationAnchor } }),
+      agent: agent3 as never,
+      messages: [
+        m1,
+        { messageId: 'a1', isCreatedByUser: false },
+        m2Stored,
+        { messageId: 'a2', isCreatedByUser: false },
+        m3,
+      ],
+      memories: Promise.resolve(undefined),
+      readers: {
+        getServerInstructions: async (servers): Promise<Record<string, string>> =>
+          servers.includes('late_srv') ? { late_srv: 'Late server rules.' } : {},
+        getHiddenServers: async () => new Set(),
+        getAccessibleServers,
+      },
+      conversationId: 'c_prune',
+      db: {},
+    });
+    ctx3!.plan.setRetainedFrom(4);
+    ctx3!.ledger.lines(m1, 0);
+    ctx3!.ledger.lines(m2Stored as never, 2);
+    const turn3Lines = ctx3!.ledger.lines(m3, 4);
+    const joined = turn3Lines?.join('\n') ?? '';
+    expect(joined).toContain('call_tool');
+    expect(joined).toContain(lateServer.name);
+    expect(joined).toContain('Late server rules.');
+    expect(joined).not.toContain('available again');
+  });
+
+  it('preserves live MCP instructions in scopeRunContext for deferred-only servers outside the tool plan', async () => {
+    jest.spyOn(toolGroupTools, 'hasSdkToolDispatcher').mockReturnValue(true);
+    const alpha = mcpDef('search', 'alpha');
+    const deferredOnly = { ...mcpDef('lookup', 'deferred_srv'), defer_loading: true };
+    const agentObj: Record<string, unknown> = {
+      id: 'ephemeral',
+      provider: 'anthropic',
+      instructions: 'Base.',
+      toolDefinitions: [alpha, deferredOnly],
+      toolRegistry: new Map([
+        [alpha.name, alpha],
+        [deferredOnly.name, deferredOnly],
+      ]),
+    };
+    const m1 = { messageId: 'u1', isCreatedByUser: true };
+    const ctx = await prepareTurnContext({
+      req: request({ resolvedConversation: { contextAnchor: null } }),
+      agent: agentObj as never,
+      messages: [m1],
+      memories: Promise.resolve(undefined),
+      readers: {
+        getServerInstructions: async () => ({ alpha: 'Alpha rules.' }),
+        getHiddenServers: async () => new Set(),
+      },
+      conversationId: 'c_scope',
+      db: {},
+    });
+    ctx!.ledger.lines(m1, 0);
+    expect(scopeRunContext(ctx, agentObj as never, {}).mcpServers).toEqual(['deferred_srv']);
+    expect(
+      scopeRunContext(ctx, agentObj as never, { mcpServers: ['alpha', 'deferred_srv'] }).mcpServers,
+    ).toEqual(['deferred_srv']);
+  });
+
+  it('restores reusedUserMessage.contextAnchor when regenerating a user message that opened a reset segment', async () => {
+    const oldAnchor: ContextEntry[] = [{ key: 'project', value: 'Old segment project.' }];
+    const resetAnchor: ContextEntry[] = [{ key: 'project', value: 'Reset segment project.' }];
+    const msgs = [
+      { messageId: 'u1', isCreatedByUser: true },
+      { messageId: 'a1', isCreatedByUser: false },
+      { messageId: 'u2', isCreatedByUser: true },
+    ];
+    const regenerated = await prepareTurnContext({
+      req: request({ resolvedConversation: { contextAnchor: oldAnchor } }),
+      agent: agent(),
+      messages: msgs,
+      opts: { isRegenerate: true },
+      reusedUserMessage: { id: 'u2', contextUpdates: [], contextAnchor: resetAnchor },
+      conversationId: 'c_regen',
+      memories: Promise.resolve(undefined),
+      db: {},
+    });
+    expect(regenerated?.plan.block).toBe('Reset segment project.');
+    expect(regenerated?.plan.segment.carrier).toBe(2);
+    expect(regenerated?.pin.messageId).toBe('u2');
+  });
+
+  it('preserves live tools untouched when resuming a legacy context pin with no tool groups or dispatch flag', async () => {
+    jest.spyOn(toolGroupTools, 'hasSdkToolDispatcher').mockReturnValue(true);
+    const alpha = mcpDef('search', 'alpha');
+    const liveAgent: Record<string, unknown> = {
+      id: 'ephemeral',
+      provider: 'anthropic',
+      instructions: 'Base.',
+      toolDefinitions: [alpha],
+      toolRegistry: new Map([[alpha.name, alpha]]),
+    };
+    const resumed = await prepareResumedTurnContext({
+      req: request(),
+      agent: liveAgent as never,
+      conversationId: 'c_legacy',
+      pin: { messageId: null, withheld: [], anchor: ANCHOR },
+      db: {},
+      readers: {
+        getServerInstructions: async () => ({ alpha: 'Alpha rules.' }),
+        getHiddenServers: async () => new Set(),
+      },
+    });
+    expect(resumed).toBeDefined();
+    expect(resumed?.tools?.()).toBeUndefined();
+    applyResumedTurnContext(resumed, request());
+    expect(
+      (liveAgent.toolDefinitions as Array<{ name: string; defer_loading?: boolean }>)[0]
+        .defer_loading,
+    ).toBeUndefined();
+    expect(liveAgent.toolDispatch).toBeUndefined();
+  });
+
+  it('counts current-turn tool-group announcements in previewLines so earlier mid-segment tools pushed out of the window are restated', async () => {
+    jest.spyOn(toolGroupTools, 'hasSdkToolDispatcher').mockReturnValue(true);
+    const alpha = mcpDef('search', 'alpha');
+    const beta = mcpDef('fetch', 'beta');
+    const hugeGamma = {
+      ...mcpDef('analyze', 'gamma'),
+      description: 'G'.repeat(800),
+    };
+
+    const agent1: Record<string, unknown> = {
+      id: 'ephemeral',
+      provider: 'anthropic',
+      instructions: 'Base.',
+      toolDefinitions: [alpha],
+      toolRegistry: new Map([[alpha.name, alpha]]),
+    };
+    const m1 = { messageId: 'u1', isCreatedByUser: true, text: 'start' };
+    const ctx1 = await prepareTurnContext({
+      req: request({ resolvedConversation: { contextAnchor: null } }),
+      agent: agent1 as never,
+      messages: [m1],
+      memories: Promise.resolve(undefined),
+      readers: { getServerInstructions: async () => ({}), getHiddenServers: async () => new Set() },
+      conversationId: 'c_window',
+      db: {},
+    });
+    const conversationAnchor = ctx1!.plan.anchor;
+
+    const agent2: Record<string, unknown> = {
+      id: 'ephemeral',
+      provider: 'anthropic',
+      instructions: 'Base.',
+      toolDefinitions: [alpha, beta],
+      toolRegistry: new Map([
+        [alpha.name, alpha],
+        [beta.name, beta],
+      ]),
+    };
+    const m2 = { messageId: 'u2', isCreatedByUser: true, text: 'enable beta' };
+    const ctx2 = await prepareTurnContext({
+      req: request({ resolvedConversation: { contextAnchor: conversationAnchor } }),
+      agent: agent2 as never,
+      messages: [m1, { messageId: 'a1', isCreatedByUser: false, text: 'ok' }, m2],
+      memories: Promise.resolve(undefined),
+      readers: { getServerInstructions: async () => ({}), getHiddenServers: async () => new Set() },
+      conversationId: 'c_window',
+      db: {},
+    });
+    ctx2!.ledger.lines(m1, 0);
+    ctx2!.ledger.lines(m2, 2);
+
+    const m2Stored = { ...m2, contextUpdates: ctx2!.plan.currentEntries };
+    const m3 = { messageId: 'u3', isCreatedByUser: true, text: 'enable gamma' };
+    const turn3Msgs = [
+      m1,
+      { messageId: 'a1', isCreatedByUser: false, text: 'ok' },
+      m2Stored,
+      { messageId: 'a2', isCreatedByUser: false, text: 'ok' },
+      m3,
+    ];
+    const agent3: Record<string, unknown> = {
+      id: 'ephemeral',
+      provider: 'anthropic',
+      instructions: 'Base.',
+      toolDefinitions: [alpha, beta, hugeGamma],
+      toolRegistry: new Map([
+        [alpha.name, alpha],
+        [beta.name, beta],
+        [hugeGamma.name, hugeGamma],
+      ]),
+    };
+    const ctx3 = await prepareTurnContext({
+      req: request({ resolvedConversation: { contextAnchor: conversationAnchor } }),
+      agent: agent3 as never,
+      messages: turn3Msgs,
+      memories: Promise.resolve(undefined),
+      maxContextTokens: 170,
+      readers: { getServerInstructions: async () => ({}), getHiddenServers: async () => new Set() },
+      conversationId: 'c_window',
+      db: {},
+    });
+
+    const countTokens = (message: { content: string | unknown[] }) =>
+      typeof message.content === 'string' ? Math.ceil(message.content.length / 8) : 0;
+    const historyPrompt = createHistoryPrompt({
+      req: { config: ON },
+      messages: turn3Msgs,
+      agents: [],
+      encoding: 'o200k_base' as never,
+      countTokens: countTokens as never,
+    });
+    const prompt: Array<{ role: string; content: string }> = [];
+    const counts: Record<number, number> = {};
+    turn3Msgs.forEach((row, i) => {
+      const formatted = historyPrompt.format(row, i);
+      prompt.push(formatted.message as { role: string; content: string });
+      counts[i] = formatted.prompt;
+    });
+
+    /** Previewing hugeGamma's current-turn announcement accounts for its token cost before
+     *  computing retention, pushing u2 (beta's announcement) out so u3 restates beta too. */
+    historyPrompt.complete(prompt, counts, undefined, ctx3?.ledger);
+    expect(prompt[4].content).toContain(hugeGamma.name);
+    expect(prompt[4].content).toContain(beta.name);
+    expect(prompt[4].content).toContain('call_tool');
+  });
+
+  it('preserves live tools when regenerating a legacy anchored turn with no tool groups', async () => {
+    jest.spyOn(toolGroupTools, 'hasSdkToolDispatcher').mockReturnValue(true);
+    const alpha = mcpDef('search', 'alpha');
+    const liveAgent: Record<string, unknown> = {
+      id: 'ephemeral',
+      provider: 'anthropic',
+      instructions: 'Base.',
+      toolDefinitions: [alpha],
+      toolRegistry: new Map([[alpha.name, alpha]]),
+    };
+    const msgs = [{ messageId: 'u1', isCreatedByUser: true }];
+    const regenerated = await prepareTurnContext({
+      req: request({ resolvedConversation: { contextAnchor: ANCHOR } }),
+      agent: liveAgent as never,
+      messages: msgs,
+      opts: { isRegenerate: true },
+      reusedUserMessage: { id: 'u1', contextUpdates: [] },
+      memories: Promise.resolve(undefined),
+      readers: {
+        getServerInstructions: async () => ({ alpha: 'Alpha rules.' }),
+        getHiddenServers: async () => new Set(),
+      },
+      conversationId: 'c_legacy_regen',
+      db: {},
+    });
+    expect(regenerated).toBeDefined();
+    regenerated!.ledger.lines(msgs[0], 0);
+    expect(regenerated!.tools()).toBeUndefined();
+    applyTurnContextToAgents(regenerated);
+    expect(
+      (liveAgent.toolDefinitions as Array<{ name: string; defer_loading?: boolean }>)[0]
+        .defer_loading,
+    ).toBeUndefined();
+    expect(liveAgent.toolDispatch).toBeUndefined();
+  });
+
+  it('propagates operational failures when sampling MCP server instructions instead of anchoring empty instructions', async () => {
+    jest.spyOn(toolGroupTools, 'hasSdkToolDispatcher').mockReturnValue(true);
+    const alpha = mcpDef('search', 'alpha');
+    const liveAgent: Record<string, unknown> = {
+      id: 'ephemeral',
+      provider: 'anthropic',
+      instructions: 'Base.',
+      toolDefinitions: [alpha],
+      toolRegistry: new Map([[alpha.name, alpha]]),
+    };
+    await expect(
+      prepareTurnContext({
+        req: request({ resolvedConversation: { contextAnchor: null } }),
+        agent: liveAgent as never,
+        messages: [{ messageId: 'u1', isCreatedByUser: true }],
+        memories: Promise.resolve(undefined),
+        readers: {
+          getServerInstructions: jest
+            .fn()
+            .mockRejectedValue(new Error('MCP registry connection timed out')),
+          getHiddenServers: async () => new Set(),
+        },
+        conversationId: 'c_mcp_err',
+        db: {},
+      }),
+    ).rejects.toThrow('MCP registry connection timed out');
+  });
+
+  it('previews current-turn message-scoped RAG context only once in previewLines', async () => {
+    const m1 = { messageId: 'u1', isCreatedByUser: true, text: 'summarize file' };
+    const ctx = await prepareTurnContext({
+      req: request({ resolvedConversation: { contextAnchor: ANCHOR } }),
+      agent: agent(),
+      messages: [m1],
+      memories: Promise.resolve(undefined),
+      conversationId: 'c_preview_rag',
+      db: {},
+    });
+    ctx!.plan.setRetrievedContext('UNIQUE_RAG_SNIPPET_42');
+    const preview = ctx!.plan.previewLines(m1, 0) ?? [];
+    const matches = preview.filter((line) => line.includes('UNIQUE_RAG_SNIPPET_42'));
+    expect(matches).toHaveLength(1);
   });
 });

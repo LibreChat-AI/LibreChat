@@ -304,7 +304,7 @@ const { resolveConfigServers, getAccessibleMcpServerNames } = require('~/server/
 const { getMCPServerTools } = require('~/server/services/Config');
 const { getAccessibleMCPServers } = require('~/server/services/MCP');
 const BaseClient = require('~/app/clients/BaseClient');
-const { getMCPManager } = require('~/config');
+const { getMCPManager, getMCPServersRegistry } = require('~/config');
 const db = require('~/models');
 
 const loadAgent = (params) =>
@@ -2477,6 +2477,11 @@ class AgentClient extends BaseClient {
         opts,
         reusedUserMessage: this.reusedUserMessage,
         memories: sharedMemoryPromise,
+        resolveMCPConfig,
+        readers: {
+          getMCPManager,
+          getMCPRegistry: getMCPServersRegistry,
+        },
         conversationId: this.conversationId,
         continuation: this.eventActorContinuation,
         deferCurrent: this.contextHandlers != null,
@@ -3274,6 +3279,7 @@ class AgentClient extends BaseClient {
      *   thoughtSignatures?: import('@librechat/api').GoogleThoughtSignatures,
      *   contextUsage?: import('librechat-data-provider').TContextUsageEvent,
      *   usage?: import('librechat-data-provider').TResponseUsage,
+     *   promptCacheReset?: string[],
      * }} */
     const metadata = {};
     const signatures = this.collectedThoughtSignatures;
@@ -3341,6 +3347,7 @@ class AgentClient extends BaseClient {
     if (usage) {
       metadata.usage = usage;
     }
+    Object.assign(metadata, this.turnContextMetadata);
     return Object.keys(metadata).length > 0 ? metadata : undefined;
   }
 
@@ -5087,6 +5094,7 @@ class AgentClient extends BaseClient {
         turnContextPin,
         conversationAgents: graphAgents,
         mcpManager: getMCPManager(),
+        getMCPRegistry: getMCPServersRegistry,
         getRoleByName: db.getRoleByName,
         getUserMemories: db.getUserMemories,
         getFormattedMemories: db.getFormattedMemories,
