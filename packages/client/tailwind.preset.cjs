@@ -190,6 +190,10 @@ module.exports = {
        */
       borderRadius: {
         'theme-control': 'var(--theme-control-radius, 0.75rem)',
+        /** Inner corner of a control nested inside a `rounded-theme-control` container, concentric
+         *  with the outer radius (`outer - inset`), clamped at 0px for sharp themes. */
+        'theme-control-inset':
+          'max(0px, calc(var(--theme-control-radius, 0.75rem) - var(--theme-control-inset, calc(0.25rem + 1px))))',
         'theme-control-round': 'var(--theme-round-control-radius, 9999px)',
         'theme-surface': 'var(--theme-surface-radius, 1rem)',
         'theme-popover': 'var(--theme-popover-radius, 1rem)',
