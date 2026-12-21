@@ -286,6 +286,22 @@ projects:
 #         # source between tenants, delete its mirrored skills in the old tenant
 #         # first, or use a new source id for the new tenant.
 #         # tenantId: your-tenant-id
+#       # Azure DevOps source: `owner` is the organization and `project` is
+#       # required. `token` is a PAT with Code (Read), or, when `entra` is set,
+#       # the client secret of an Entra app that is a member of the organization
+#       # with read access to the repository.
+#       - id: ado-skills
+#         provider: azure-devops
+#         owner: your-organization
+#         project: your-project
+#         repo: your-skills-repo
+#         ref: main
+#         paths:
+#           - skills
+#         token: '${AZURE_DEVOPS_SKILLS_TOKEN}'
+#         # entra:
+#         #   tenantId: 00000000-0000-0000-0000-000000000000
+#         #   clientId: 00000000-0000-0000-0000-000000000000
 
 # Custom interface configuration
 interface:
