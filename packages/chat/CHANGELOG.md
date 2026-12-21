@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.1.0-next.23
 
 - In browser windows narrower than 640 px, `ChatPanel`'s messages sit 12 px from the panel's sides, in line with the composer. They touched the edge.
 
