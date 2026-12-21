@@ -47,6 +47,12 @@ jest.mock('~/models', () => ({ ...require(MOCKS).sharedModels(), getConvoForDisp
 jest.mock('~/server/services/Config', () => require(MOCKS).appConfig());
 jest.mock('~/server/middleware/requireJwtAuth', () => require(MOCKS).requireJwtAuth());
 jest.mock('~/server/middleware', () => require(MOCKS).middlewarePassthrough());
+jest.mock('../imports', () => ({
+  status: jest.fn(),
+  upload: jest.fn(),
+  inspect: jest.fn(),
+  update: jest.fn(),
+}));
 jest.mock('~/server/utils/import/fork', () => require(MOCKS).forkUtils());
 jest.mock('~/server/utils/import', () => require(MOCKS).importUtils());
 jest.mock('~/cache/getLogStores', () => require(MOCKS).logStores());

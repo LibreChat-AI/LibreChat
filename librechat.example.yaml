@@ -2560,6 +2560,9 @@ endpoints:
 # Conversation exports in Settings > Data. The upload itself is also subject to
 # CONVERSATION_IMPORT_MAX_FILE_SIZE_BYTES. ZIP sizes below are after decompression.
 # conversationImports:
+#   maxDepth: 128
+#   maxNodes: 2000000
+#   maxConcurrent: 4
 #   maxEntries: 20000
 #   # Detected types must also be allowed by the endpoint file policy.
 #   attachmentMimeTypes:
@@ -2576,3 +2579,6 @@ endpoints:
 #   maxEntryBytes: 67108864
 #   maxTotalBytes: 4294967296
 #   previewMinutes: 15
+#   leaseSeconds: 60
+#   # Renew at least twice per lease, even when a longer interval is configured.
+#   heartbeatSeconds: 15
