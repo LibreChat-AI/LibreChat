@@ -1,6 +1,6 @@
 {
   "name": "@librechat/chat",
-  "version": "0.1.0-next.22",
+  "version": "0.1.0-next.23",
   "description": "Chat state, transport and message components for LibreChat",
   "repository": {
     "type": "git",
