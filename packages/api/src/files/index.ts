@@ -1,6 +1,7 @@
 export * from './agents';
 export * from './archive';
 export * from './audio';
+export * from './avatar';
 export * from './code';
 export * from './citations';
 export * from './context';
