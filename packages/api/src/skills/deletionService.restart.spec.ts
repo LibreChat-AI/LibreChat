@@ -1,13 +1,18 @@
 import mongoose, { Types } from 'mongoose';
+import { mockClient } from 'aws-sdk-client-mock';
 import { MongoMemoryServer } from 'mongodb-memory-server';
+import { S3Client, HeadObjectCommand, DeleteObjectCommand } from '@aws-sdk/client-s3';
 import {
+  runAsSystem,
   createMethods,
   createModels,
   createSkillDeletionPersistenceAdapter,
   tenantStorage,
 } from '@librechat/data-schemas';
 import type { AppConfig } from '@librechat/data-schemas';
+import type { TFile } from 'librechat-data-provider';
 import { createSkillDeletionService } from './deletionService';
+import { deleteFileFromS3 } from '~/storage/s3/crud';
 
 describe('Skill cleanup across a worker restart', () => {
   let mongo: MongoMemoryServer;
@@ -196,5 +201,102 @@ describe('Skill cleanup across a worker restart', () => {
     expect(deleted.size).toBe(37);
     expect([...deleted.values()].every((count) => count === 1)).toBe(true);
     expect(deleteFile).toHaveBeenCalledTimes(38);
+  });
+
+  it('retires only verified legacy replacements and preserves foreign blobs', async () => {
+    const db = createMethods(mongoose);
+    const author = new Types.ObjectId();
+    const tenantId = 'default';
+    const parent = {
+      description: 'Legacy uploads',
+      body: '',
+      author,
+      authorName: 'Test',
+    };
+    const [skill, foreign] = await mongoose.models.Skill.insertMany([
+      { ...parent, name: 'legacy', tenantId },
+      { ...parent, name: 'foreign', tenantId: 'other' },
+    ]);
+    const key = (id: string) => `uploads/${author}/${id}__guide.md`;
+    const intent = (fileId: string) => ({
+      fileId,
+      skillId: skill._id,
+      author,
+      tenantId,
+      source: 's3',
+      storageKey: key(fileId),
+      writerId: 'legacy-replacement',
+      state: 'committed',
+      cleanupRequestedAt: new Date(),
+    });
+    const rows = [
+      intent('owned'),
+      { ...intent('foreign-tenant'), tenantId: 'other' },
+      { ...intent('wrong-file'), storageKey: key('unrelated') },
+      { ...intent('wrong-owner'), author: new Types.ObjectId() },
+      { ...intent('wrong-parent'), skillId: foreign._id },
+      { ...intent('not-replaced'), writerId: 'another-writer' },
+      intent('other-skill'),
+    ];
+    await mongoose.models.SkillUploadIntent.insertMany(rows);
+    await mongoose.models.SkillFile.create({
+      skillId: new Types.ObjectId(),
+      author,
+      tenantId,
+      file_id: 'other-skill',
+      relativePath: 'guide.md',
+      filename: 'guide.md',
+      filepath: key('other-skill'),
+      source: 's3',
+      mimeType: 'text/markdown',
+      bytes: 10,
+    });
+    const objects = new Set(rows.map((row) => row.storageKey));
+    const s3 = mockClient(S3Client);
+    s3.on(HeadObjectCommand).resolves({});
+    s3.on(DeleteObjectCommand).callsFake(({ Key }) => {
+      objects.delete(Key);
+      return {};
+    });
+    const env = jest.replaceProperty(process, 'env', {
+      ...process.env,
+      AWS_REGION: 'us-east-1',
+      AWS_BUCKET_NAME: 'test-bucket',
+    });
+    let finish!: () => void;
+    const finished = new Promise<void>((resolve) => {
+      finish = resolve;
+    });
+    const service = createSkillDeletionService({
+      persistence: { ...db, ...createSkillDeletionPersistenceAdapter(db) },
+      loadConfig: async () => undefined,
+      getStrategyFunctions: () => ({
+        deleteFile: (req, file) => deleteFileFromS3(req, file as TFile),
+      }),
+      runAsSystem: (callback) => runAsSystem(callback).finally(finish),
+      logger: { error: jest.fn(), warn: jest.fn() },
+    });
+    const sweep = service.startSkillDeletionSweep();
+    try {
+      await finished;
+      const rejected = rows.slice(1);
+      expect(objects).toEqual(new Set(rejected.map((row) => row.storageKey)));
+      expect((await db.getSkillUploadIntent('owned'))?.cleanedAt).toBeInstanceOf(Date);
+      const retained = await mongoose.models.SkillUploadIntent.find({
+        fileId: { $in: rejected.map((row) => row.fileId) },
+        cleanedAt: { $exists: false },
+        cleanupRequestedAt: { $exists: false },
+      }).distinct('fileId');
+      expect(new Set(retained)).toEqual(new Set(rejected.map((row) => row.fileId)));
+      await mongoose.models.SkillUploadIntent.updateOne(
+        { fileId: 'owned' },
+        { $unset: { nextCheckAt: '' } },
+      );
+      expect(await db.listAbandonedSkillUploadIntents()).toEqual([]);
+    } finally {
+      await sweep.stop();
+      env.restore();
+      s3.restore();
+    }
   });
 });

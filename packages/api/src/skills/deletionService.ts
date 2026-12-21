@@ -1,14 +1,17 @@
 import { randomUUID } from 'node:crypto';
-import { DEFAULT_SKILL_DELETION_CLEANUP_CONCURRENCY } from 'librechat-data-provider';
+import { FileSources, DEFAULT_SKILL_DELETION_CLEANUP_CONCURRENCY } from 'librechat-data-provider';
 import type {
   AppConfig,
   DeleteSkillResult,
   SkillDeletionRecord,
+  SkillDeletionFileRecord,
+  SkillLifecycleMethods,
   SkillUploadIntentRecord,
 } from '@librechat/data-schemas';
 import type { SkillDeletionDeps, SkillDeletionProgress } from './deletion';
 import type { ServerRequest, StrategyFunctions } from '~/types';
 import { runSkillDeletion, SkillDeletionClaimLostError } from './deletion';
+import { parseS3Key, resolveStoredS3Key } from '~/storage/s3/crud';
 import { createConcurrencyLimiter } from '~/utils/promise';
 import { getStorageMetadata } from '~/storage/metadata';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -17,6 +20,8 @@ type Persistence = Omit<
   SkillDeletionDeps,
   'deleteBlob' | 'deleteReservedBlob' | 'completeSkillDeletion'
 > & {
+  ownsLegacySkillBlob: SkillLifecycleMethods['ownsLegacySkillBlob'];
+  stopSkillUploadCleanup: SkillLifecycleMethods['stopSkillUploadCleanup'];
   completeSkillDeletion: (id: string, owner: string) => Promise<boolean>;
   discoverUnjournaledDeletions: (limit: number) => Promise<number>;
   listSkillDeletionTombstones: (limit: number) => Promise<SkillDeletionRecord[]>;
@@ -72,22 +77,59 @@ export interface SkillDeletionService {
   };
 }
 
+class UnsafeLegacyBlobError extends Error {}
+
 type CleanupLimiter = ReturnType<typeof createConcurrencyLimiter>;
 
 /** The legacy server supplies storage, database, and context dependencies; it owns no worker logic. */
 export function createSkillDeletionService(deps: SkillDeletionServiceDeps): SkillDeletionService {
   const isShuttingDown = deps.isShuttingDown ?? (() => false);
   async function deleteStoredBlob(
-    file: {
-      filepath: string;
-      source: string;
-      storageKey?: string | null;
-      storageRegion?: string | null;
-      author: string;
-      tenantId?: string;
-    },
+    skillId: string,
+    record: SkillDeletionFileRecord | SkillUploadIntentRecord,
     config: AppConfig | undefined,
+    assertClaim: () => Promise<void>,
   ) {
+    const file: SkillDeletionFileRecord =
+      'file_id' in record
+        ? record
+        : {
+            author: record.author,
+            tenantId: record.tenantId,
+            source: record.source,
+            file_id: record.fileId,
+            filepath: record.storageKey,
+            ...getStorageMetadata({ filepath: record.storageKey, source: record.source }),
+          };
+    let storageTenant = file.tenantId;
+    if (file.source === FileSources.s3 && file.tenantId != null) {
+      const storageKey = resolveStoredS3Key(file);
+      if (storageKey.startsWith('uploads/')) {
+        const key = parseS3Key(storageKey);
+        const prefix = `${file.file_id}__`;
+        if (
+          file.tenantId !== 'default' ||
+          !file.file_id ||
+          key?.userId !== file.author ||
+          !key.fileName.startsWith(prefix) ||
+          key.fileName.length === prefix.length ||
+          key.fileName.includes('/') ||
+          !(await deps.persistence.ownsLegacySkillBlob({
+            skillId,
+            fileId: file.file_id,
+            tenantId: file.tenantId,
+            author: file.author,
+            storageKey,
+            kind: 'file_id' in record ? 'file' : 'intent',
+          }))
+        ) {
+          throw new UnsafeLegacyBlobError();
+        }
+        // Only the stored key predates tenant prefixes. Keep the caller tenant intact.
+        await assertClaim();
+        storageTenant = undefined;
+      }
+    }
     const strategy = deps.getStrategyFunctions(file.source);
     if (!strategy.deleteFile) {
       throw new Error(`Skill storage backend ${file.source} has no deletion strategy`);
@@ -103,7 +145,7 @@ export function createSkillDeletionService(deps: SkillDeletionServiceDeps): Skil
         storageKey: file.storageKey,
         storageRegion: file.storageRegion,
         user: ownerId,
-        tenantId: file.tenantId,
+        tenantId: storageTenant,
       },
     );
   }
@@ -185,30 +227,18 @@ export function createSkillDeletionService(deps: SkillDeletionServiceDeps): Skil
       heartbeats.add(refresh);
     }, claimLeaseMs / 4);
     heartbeat.unref?.();
+    const remove = (record: SkillDeletionFileRecord | SkillUploadIntentRecord) => {
+      const run = () => deleteStoredBlob(skillId, record, config, assertClaim);
+      return limitBlob ? limitBlob(run) : run();
+    };
     try {
       const progress = await runSkillDeletion(
         skillId,
         {
           ...deps.persistence,
           completeSkillDeletion: (id) => deps.persistence.completeSkillDeletion(id, owner),
-          deleteBlob: (file) =>
-            limitBlob
-              ? limitBlob(() => deleteStoredBlob(file, config ?? undefined))
-              : deleteStoredBlob(file, config ?? undefined),
-          deleteReservedBlob: (intent) => {
-            const deleteIntentBlob = () =>
-              deleteStoredBlob(
-                {
-                  filepath: intent.storageKey,
-                  source: intent.source,
-                  ...getStorageMetadata({ filepath: intent.storageKey, source: intent.source }),
-                  author: intent.author,
-                  tenantId: intent.tenantId,
-                },
-                config ?? undefined,
-              );
-            return limitBlob ? limitBlob(deleteIntentBlob) : deleteIntentBlob();
-          },
+          deleteBlob: remove,
+          deleteReservedBlob: remove,
         },
         config?.fileConfig?.skills?.deletionCleanupConcurrency,
         assertClaim,
@@ -377,16 +407,21 @@ export function createSkillDeletionService(deps: SkillDeletionServiceDeps): Skil
                 return;
               }
               await assertClaim();
-              await deleteStoredBlob(
-                {
-                  filepath: intent.storageKey,
-                  source: intent.source,
-                  ...getStorageMetadata({ filepath: intent.storageKey, source: intent.source }),
-                  author: intent.author,
-                  tenantId: intent.tenantId,
-                },
-                config,
-              );
+              try {
+                await deleteStoredBlob(skillId, intent, config, assertClaim);
+              } catch (error) {
+                if (!(error instanceof UnsafeLegacyBlobError) || intent.state !== 'committed') {
+                  throw error;
+                }
+                await assertClaim();
+                const withdrawn = await deps.persistence.stopSkillUploadCleanup(fileId, owner);
+                lost = true;
+                if (!withdrawn) throw new SkillDeletionClaimLostError();
+                deps.logger.warn(
+                  `[skill upload intent] Unsafe legacy key for ${fileId}, cleanup stopped`,
+                );
+                return;
+              }
               await assertClaim();
               await deps.persistence.markSkillUploadIntentCleaned(fileId);
               await assertClaim();
