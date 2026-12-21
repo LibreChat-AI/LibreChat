@@ -26,7 +26,7 @@ jest.mock('~/utils', () => ({
     mockCheckUserKeyExpiry(expiresAt, endpoint),
 }));
 
-import { initializeGoogle } from './initialize';
+import { initializeGoogle, resolveGoogleBaseURL, getGoogleReverseProxyUrl } from './initialize';
 import { resolveConfigHeaders } from '~/utils/headers';
 
 function createDb(): EndpointDbMethods {
@@ -439,6 +439,7 @@ describe('initializeGoogle', () => {
   it('expands env placeholders in endpoints.google.baseURL and fails closed when unresolved', async () => {
     process.env.GOOGLE_KEY = 'test-api-key';
     process.env.CUSTOM_GOOGLE_GATEWAY = 'https://expanded-gateway.example.test';
+    process.env.CUSTOM_GOOGLE_PATH = 'v1/gemini';
     process.env.CREDS_KEY = '0123456789abcdef0123456789abcdef';
     mockGetGoogleConfig.mockImplementation((credentials, options) =>
       jest.requireActual('./llm').getGoogleConfig(credentials, options),
@@ -457,7 +458,27 @@ describe('initializeGoogle', () => {
     });
     expect(expanded.llmConfig).toHaveProperty('baseUrl', 'https://expanded-gateway.example.test');
 
-    for (const unresolved of ['${UNSET_GOOGLE_GATEWAY}', '${CREDS_KEY}']) {
+    const compositeReq = createReq();
+    if (!compositeReq.config) throw new Error('Expected initialized test config');
+    compositeReq.config.endpoints = {
+      [EModelEndpoint.google]: { baseURL: '${CUSTOM_GOOGLE_GATEWAY}/${CUSTOM_GOOGLE_PATH}' },
+    };
+    const composite = await initializeGoogle({
+      req: compositeReq,
+      endpoint: EModelEndpoint.google,
+      model_parameters: { model: 'gemini-2.5-flash' },
+      db: createDb(),
+    });
+    expect(composite.llmConfig).toHaveProperty(
+      'baseUrl',
+      'https://expanded-gateway.example.test/v1/gemini',
+    );
+
+    for (const unresolved of [
+      '${UNSET_GOOGLE_GATEWAY}',
+      '${CUSTOM_GOOGLE_GATEWAY}/${UNSET_GOOGLE_PATH}',
+      '${CREDS_KEY}',
+    ]) {
       const badReq = createReq();
       if (!badReq.config) throw new Error('Expected initialized test config');
       badReq.config.endpoints = {
@@ -472,6 +493,27 @@ describe('initializeGoogle', () => {
         }),
       ).rejects.toThrow('Missing Base URL for google.');
     }
+  });
+
+  it('resolves Google base URLs against an injected env without reading process.env', () => {
+    process.env.CUSTOM_GOOGLE_GATEWAY = 'https://global-env.example.test';
+    process.env.GOOGLE_REVERSE_PROXY = 'https://global-reverse.example.test';
+
+    const injectedEnv = {
+      CUSTOM_GOOGLE_GATEWAY: 'https://injected-gw.example.test',
+      CUSTOM_GOOGLE_PATH: 'gemini-proxy',
+      GOOGLE_REVERSE_PROXY: 'https://injected-reverse.example.test',
+    };
+
+    expect(
+      resolveGoogleBaseURL('${CUSTOM_GOOGLE_GATEWAY}/${CUSTOM_GOOGLE_PATH}', injectedEnv),
+    ).toBe('https://injected-gw.example.test/gemini-proxy');
+    expect(getGoogleReverseProxyUrl(undefined, injectedEnv)).toBe(
+      'https://injected-reverse.example.test',
+    );
+    expect(getGoogleReverseProxyUrl('${CUSTOM_GOOGLE_GATEWAY}', {})).toBe(
+      '${CUSTOM_GOOGLE_GATEWAY}',
+    );
   });
 });
 
