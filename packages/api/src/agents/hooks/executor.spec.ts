@@ -601,6 +601,28 @@ describe('createCommandExecutor', () => {
   };
 
   if (process.platform === 'win32') {
+    test('PowerShell receives the JSON payload through $input', async () => {
+      const result = await execute({
+        type: 'command',
+        command: 'exit 1',
+        commandWindows: `param()
+$payload = $input | ConvertFrom-Json
+@{ reason = $payload.session_id } | ConvertTo-Json -Compress`,
+      });
+      expect(result).toEqual({ reason: 'conversation-1' });
+    });
+
+    test('PowerShell receives raw stdin when only a comment mentions $input', async () => {
+      const result = await execute({
+        type: 'command',
+        command: 'exit 1',
+        commandWindows: `# Read stdin directly instead of $input
+$payload = [Console]::In.ReadToEnd() | ConvertFrom-Json
+@{ reason = $payload.session_id } | ConvertTo-Json -Compress`,
+      });
+      expect(result).toEqual({ reason: 'conversation-1' });
+    });
+
     test('aborting PowerShell terminates the active hook descendant', async () => {
       const pidFile = path.join(pluginData, 'active.pid');
       const controller = new AbortController();

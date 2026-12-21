@@ -382,17 +382,21 @@ function buildInvocation(
     const quotedArgs = args.map((arg) => `'${arg.replace(/'/g, "''")}'`);
     const event = `LibreChat-Hook-${randomUUID()}`;
     const gate = `try { [void][Threading.EventWaitHandle]::OpenExisting('${event}').WaitOne() } catch { exit 2 }`;
-    // A hook can start with a using directive or param block, which must stay first.
+    // Parse the original script separately so using directives and param blocks stay first.
     const script = [command, ...quotedArgs].join(' ').replace(/'/g, "''");
+    // Match PowerShell's distinction between pipeline input and raw stdin. Comments
+    // and literal strings mentioning $input must not consume the hook's JSON stream.
+    const launch = `${gate}
+$hook = [scriptblock]::Create('${script}')
+if ($hook.Ast.Find({ param($n) $n -is [System.Management.Automation.Language.VariableExpressionAst] -and $n.VariablePath.UserPath -eq 'input' }, $true)) {
+  [Console]::In.ReadToEnd() | & $hook
+} else {
+  & $hook
+}`;
     return {
       event,
       executable: 'powershell.exe',
-      argv: [
-        '-NoLogo',
-        '-NoProfile',
-        '-Command',
-        `${gate}; & ([scriptblock]::Create('${script}'))`,
-      ],
+      argv: ['-NoLogo', '-NoProfile', '-Command', launch],
     };
   }
   if (handler.shell === 'powershell' && handler.commandWindows === undefined) {
