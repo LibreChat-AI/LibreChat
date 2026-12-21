@@ -27,6 +27,7 @@ type ChatSortField = 'updatedAt' | 'createdAt';
 type FlattenedItem = { type: 'convo'; convo: TConversation } | { type: 'loading' };
 
 interface ProjectChatListProps {
+  openChat?: (start: () => void) => void;
   conversations: TConversation[];
   isLoading: boolean;
   isFetchingNextPage: boolean;
@@ -93,12 +94,14 @@ const ChatListSkeleton = () => (
 const ConversationRow = memo(
   ({
     conversation,
+    openChat,
     isGenerating,
     locale,
     sortBy,
     now,
   }: {
     conversation: TConversation;
+    openChat?: ProjectChatListProps['openChat'];
     isGenerating: boolean;
     locale?: string;
     sortBy: ChatSortField;
@@ -131,7 +134,11 @@ const ConversationRow = memo(
           type="button"
           variant="row-content"
           className="h-auto min-w-0 flex-1"
-          onClick={() => navigateToConvo(conversation)}
+          onClick={() => {
+            const start = () => navigateToConvo(conversation);
+            if (openChat) openChat(start);
+            else start();
+          }}
         >
           <span className="flex w-full min-w-0 items-center gap-2.5 py-2">
             <SectionIcons.chats
@@ -178,6 +185,7 @@ const ConversationRow = memo(
   },
   (prevProps, nextProps) =>
     areConversationListItemFieldsEqual(prevProps.conversation, nextProps.conversation) &&
+    prevProps.openChat === nextProps.openChat &&
     prevProps.isGenerating === nextProps.isGenerating &&
     prevProps.locale === nextProps.locale &&
     prevProps.sortBy === nextProps.sortBy &&
@@ -187,6 +195,7 @@ const ConversationRow = memo(
 ConversationRow.displayName = 'ProjectWorkspaceConversationRow';
 
 const ProjectChatList = ({
+  openChat,
   conversations,
   isLoading,
   isFetchingNextPage,
@@ -299,6 +308,7 @@ const ProjectChatList = ({
         <MeasuredRow key={convoKey} {...rowProps} rowKey={convoKey}>
           <ConversationRow
             conversation={item.convo}
+            openChat={openChat}
             isGenerating={activeJobIds.has(item.convo.conversationId ?? '')}
             locale={locale}
             sortBy={sortBy}
@@ -307,7 +317,7 @@ const ProjectChatList = ({
         </MeasuredRow>
       );
     },
-    [activeJobIds, cache, flattenedItems, locale, now, sortBy],
+    [activeJobIds, cache, flattenedItems, locale, now, openChat, sortBy],
   );
 
   const getRowHeight = useCallback(

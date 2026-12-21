@@ -24,7 +24,6 @@ import type { ReactNode } from 'react';
 import type { ProjectSort } from './ProjectsSortMenu';
 import type { TranslationKeys } from '~/hooks';
 import {
-  formatProjectCount,
   formatProjectRelativeDate,
   formatSharedBy,
   getProjectErrorStatus,
@@ -50,6 +49,7 @@ import { projectIdFromPath, projectPath } from './links';
 import WorkspaceTabs from '~/components/Workspace/Tabs';
 import ProjectCreateDialog from './ProjectCreateDialog';
 import useRevealChat from '~/hooks/Nav/useRevealChat';
+import ProjectWorkspace from './ProjectWorkspace';
 import ProjectsSortMenu from './ProjectsSortMenu';
 import { useRelativeClock } from './clock';
 import { ProjectIcon } from './icon';
@@ -63,6 +63,7 @@ type ProjectItemProps = {
   sortBy: ProjectSort;
   active: boolean;
   now: Date;
+  onSelect: (id: string) => void;
 };
 
 /** A flat row on `/workspace/projects`, or a compact row in the side panel. */
@@ -72,44 +73,36 @@ const ProjectItem = memo(function ProjectItem({
   sortBy,
   active,
   now,
+  onSelect,
 }: ProjectItemProps) {
   const localize = useLocalize();
   const workspace = useWorkspace();
-  const formattedCount = formatProjectCount(project.conversationCount, locale);
-  const count =
-    project.conversationCount === 1
-      ? localize('com_ui_project_chat_count_single')
-      : localize('com_ui_project_chat_count', {
-          replace: { count: formattedCount },
-        });
   const shared = isSharedProject(project);
-  if (!workspace) {
-    return (
-      <ProjectRow
-        project={project}
-        compactCount={shared ? (project.owner ?? '') : formattedCount}
-        count={shared ? formatSharedBy(localize, project.owner) : count}
-        active={active}
-      />
-    );
-  }
-  if (shared) {
-    return <ProjectListRow project={project} activity={null} />;
-  }
-  const activity = formatProjectRelativeDate(resolveProjectSortTimestamp(project, sortBy), {
-    locale,
-    now,
-    justNowLabel: localize('com_ui_just_now'),
-    yesterdayLabel: localize('com_ui_date_yesterday'),
-  });
-  return <ProjectListRow project={project} activity={activity} />;
+  const activity = shared
+    ? null
+    : formatProjectRelativeDate(resolveProjectSortTimestamp(project, sortBy), {
+        locale,
+        now,
+        justNowLabel: localize('com_ui_just_now'),
+        yesterdayLabel: localize('com_ui_date_yesterday'),
+      });
+  if (workspace) return <ProjectListRow project={project} activity={activity} />;
+  return (
+    <ProjectRow
+      project={project}
+      activity={activity}
+      sharedBy={shared ? formatSharedBy(localize, project.owner) : undefined}
+      active={active}
+      onSelect={onSelect}
+    />
+  );
 });
 
 const SKELETON_ROWS_PAGE = 9;
 const SKELETON_GROUPS_PANEL = [4, 3];
 
 /** Mirrors the list: one-line rows with a trailing date on the page, or date-grouped compact rows
- *  with trailing count bars in the side panel. */
+ *  with trailing dates in the side panel. */
 function ProjectsSkeleton() {
   const workspace = useWorkspace();
   if (!workspace) {
@@ -124,7 +117,7 @@ function ProjectsSkeleton() {
               <div key={index} className="flex items-center gap-2.5 px-2.5 py-1.5">
                 <Skeleton className="size-4 shrink-0 rounded" />
                 <Skeleton className="h-3.5 flex-1 rounded" />
-                <Skeleton className="h-3 w-5 shrink-0 rounded" />
+                <Skeleton className="h-3 w-14 shrink-0 rounded" />
               </div>
             ))}
           </div>
@@ -158,7 +151,12 @@ export default function ProjectsView() {
   const navigate = useNavigate();
   const askBeforeLeaving = useAskBeforeLeaving();
   const reveal = useRevealChat();
+  const openChat = useCallback(
+    (start: () => void) => askBeforeLeaving(() => reveal(start)),
+    [askBeforeLeaving, reveal],
+  );
   const [searchParams, setSearchParams] = useSearchParams();
+  const [selected, setSelected] = useState<string | null>(null);
   const [search, setSearch] = useState('');
   const [sortBy, setSortBy] = useState<ProjectSort>('lastConversationAt');
   const [tab, setTab] = useState<ProjectsTab>('all');
@@ -382,6 +380,7 @@ export default function ProjectsView() {
         sortBy={sortBy}
         active={project._id === activeId}
         now={now}
+        onSelect={setSelected}
       />
     );
     /* The page lists flat rows that carry their own date; the panel groups them by date. */
@@ -412,6 +411,17 @@ export default function ProjectsView() {
       ...group.projects.map(renderItem),
     ]);
   }, [activeId, locale, localize, now, projects, sortBy, workspace]);
+
+  if (!workspace && selected != null) {
+    return (
+      <div className="flex h-full min-h-0 flex-col px-3 pt-2">
+        <ProjectWorkspace
+          key={selected}
+          panel={{ projectId: selected, openChat, onBack: () => setSelected(null) }}
+        />
+      </div>
+    );
+  }
 
   let action: ReactNode;
   if (canCreate && workspace) {

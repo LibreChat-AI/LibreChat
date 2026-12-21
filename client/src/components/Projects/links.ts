@@ -1,3 +1,10 @@
+import type { MouseEvent } from 'react';
+
+/** Keep modified clicks on project links available to the browser. */
+export function isPlainClick(event: MouseEvent): boolean {
+  return event.button === 0 && !event.metaKey && !event.ctrlKey && !event.shiftKey && !event.altKey;
+}
+
 /** Where the projects list lives. Projects are a workspace section in either sidebar
  *  presentation, so the list and each project keep the same address in both. */
 export const PROJECTS_PATH = '/workspace/projects';
