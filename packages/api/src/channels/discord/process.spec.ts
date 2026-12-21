@@ -1,7 +1,11 @@
 import { logger } from '@librechat/data-schemas';
+import {
+  registerShutdownTask,
+  runGracefulShutdown,
+  __resetShutdownStateForTests,
+} from '~/app/shutdown';
 import { checkDiscordWorkerStreams, runDiscordWorker, startDiscordApiWorker } from './process';
 import { createStreamServices } from '~/stream/createStreamServices';
-import { registerShutdownTask } from '~/app/shutdown';
 
 jest.mock('~/app/shutdown', () => ({
   ...jest.requireActual('~/app/shutdown'),
@@ -24,6 +28,18 @@ it('stops the in-API worker before the HTTP listener drains, while its dispatche
   expect(registerShutdownTask).toHaveBeenCalledWith('Discord workers', stopWorker, {
     phase: 'pre-drain',
   });
+});
+
+it('does not start the in-API worker once graceful shutdown has already begun', async () => {
+  try {
+    await runGracefulShutdown();
+    const startWorker = jest.fn();
+    const stopWorker = jest.fn(async () => undefined);
+    startDiscordApiWorker({ startWorker, stopWorker });
+    expect(startWorker).not.toHaveBeenCalled();
+  } finally {
+    __resetShutdownStateForTests();
+  }
 });
 
 describe('the address an external worker dispatches to', () => {
