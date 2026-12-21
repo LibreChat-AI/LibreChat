@@ -907,6 +907,58 @@ describe('useComposerReasoning', () => {
     });
   });
 
+  it.each(['custom', ''])(
+    'hides the control and clears a staged override when a custom-endpoint agent lacks reasoning (endpointType=%j)',
+    async (endpointType) => {
+      mockEndpointsConfig = {
+        'Mock Provider Plain': {
+          type: 'custom',
+        },
+      };
+      mockAgentsMap = {
+        'agent-plain-1': {
+          id: 'agent-plain-1',
+          provider: 'Mock Provider Plain',
+          model: 'mock-model-b',
+        },
+      };
+      const reasoningStore = createStore();
+      reasoningStore.set(pendingReasoningOverrideFamily('agent-plain-conversation'), {
+        key: 'reasoning_effort',
+        value: ReasoningEffort.high,
+      });
+      const conversation = {
+        conversationId: 'agent-plain-conversation',
+        endpoint: 'agents',
+        endpointType,
+        agent_id: 'agent-plain-1',
+      } as unknown as TConversation;
+      const wrapper = ({ children }: { children: ReactNode }) => (
+        <RecoilRoot>
+          <JotaiProvider store={reasoningStore}>{children}</JotaiProvider>
+        </RecoilRoot>
+      );
+
+      const rendered = renderHook(
+        () =>
+          useComposerReasoning({
+            conversation,
+            index: 0,
+            hasAddedConversation: false,
+            enabled: true,
+          }),
+        { wrapper },
+      );
+
+      expect(rendered.result.current).toBeNull();
+      await waitFor(() =>
+        expect(
+          reasoningStore.get(pendingReasoningOverrideFamily('agent-plain-conversation')),
+        ).toBeUndefined(),
+      );
+    },
+  );
+
   it.each([
     ['production-west', ['', 'low', 'high']],
     ['production-chat', undefined],

@@ -115,7 +115,7 @@ export function useComposerReasoning({
     submission,
     submissionConversationId,
   ]);
-  const endpoint = conversation?.endpointType ?? conversation?.endpoint ?? '';
+  const endpoint = conversation?.endpoint || conversation?.endpointType || '';
   const agent = (fetchedAgent ?? agentsMap?.[conversation?.agent_id ?? '']) as Agent | undefined;
   const isAgent =
     isAgentsEndpoint(conversation?.endpoint) || isAgentsEndpoint(conversation?.endpointType);
