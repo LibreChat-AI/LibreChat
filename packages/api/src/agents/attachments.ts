@@ -1022,3 +1022,43 @@ export async function buildAgentScopedContext({
 
   return new Map(entries.filter(([, context]) => Boolean(context)));
 }
+
+type FileAgent = AgentContextAttachmentCarrier<IMongoFile> & { endpoint?: string | null };
+
+/**
+ * The text of the files each agent carries itself, by agent ID, for every entry point. A chat turn
+ * also passes the files sent with it, so that an agent's own copy of one is not read twice.
+ */
+export function readAgentFiles(
+  agents: readonly FileAgent[],
+  {
+    scope,
+    turn,
+    attachmentsByAgentId = buildAgentContextAttachmentsByAgentId(agents),
+    endpointsByAgentId = new Map(
+      agents.flatMap<[string, { endpoint?: string }]>(({ id, endpoint }) =>
+        id ? [[id, { endpoint: endpoint ?? undefined }]] : [],
+      ),
+    ),
+    read = buildAgentScopedContext,
+  }: {
+    scope: AgentTurnScope;
+    turn?: Pick<
+      Parameters<typeof buildAgentScopedContext>[0],
+      'sharedRunAttachmentIds' | 'sharedAttachments' | 'historicalFileIds'
+    >;
+    attachmentsByAgentId?: AgentContextAttachmentsByAgentId<IMongoFile>;
+    endpointsByAgentId?: AgentAttachmentEndpointsByAgentId;
+    read?: typeof buildAgentScopedContext;
+  },
+): Promise<Map<string, string>> {
+  return read({
+    ...turn,
+    agentIds: agents.flatMap(({ id }) => (id ? [id] : [])),
+    attachmentsByAgentId,
+    req: scope.req,
+    endpoint: getTurnScopeEndpoint(scope),
+    endpointType: scope.endpointType,
+    endpointsByAgentId,
+  });
+}

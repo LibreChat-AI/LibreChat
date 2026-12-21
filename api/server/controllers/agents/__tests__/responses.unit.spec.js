@@ -135,7 +135,6 @@ const mockCanAuthorSkillFiles = jest.fn(
 );
 const mockGetSkillToolDeps = jest.fn(() => ({}));
 const mockBuildAgentScopedContext = jest.fn().mockResolvedValue(new Map());
-const mockBuildAgentContextAttachmentsByAgentId = jest.fn().mockReturnValue(new Map());
 const mockBuildInlineMemoryContext = jest.fn().mockResolvedValue('');
 const mockApplyContextToAgent = jest.fn().mockResolvedValue(undefined);
 const mockResponsesUsage = {
@@ -240,8 +239,6 @@ jest.mock('@librechat/api', () => ({
     jest.requireActual('@librechat/api').resolveRemoteSubagents(...args, {
       setUpSubagents: require('@librechat/api').setUpSubagents,
       context: {
-        buildAgentContextAttachmentsByAgentId: (...given) =>
-          mockBuildAgentContextAttachmentsByAgentId(...given),
         buildAgentScopedContext: (...given) => mockBuildAgentScopedContext(...given),
         buildInlineMemoryContext: (...given) => mockBuildInlineMemoryContext(...given),
         applyContextToAgent: (...given) => mockApplyContextToAgent(...given),
@@ -371,8 +368,6 @@ jest.mock('@librechat/api', () => ({
     jest.requireActual('@librechat/api').createMCPRuntimeRequestBody(...args),
   buildAgentScopedContext: (...args) => mockBuildAgentScopedContext(...args),
   buildInlineMemoryContext: (...args) => mockBuildInlineMemoryContext(...args),
-  buildAgentContextAttachmentsByAgentId: (...args) =>
-    mockBuildAgentContextAttachmentsByAgentId(...args),
   scopeSkillIds: jest.fn().mockImplementation((ids) => ids),
   resolveAgentScopedSkillIds: jest
     .fn()
@@ -1287,9 +1282,6 @@ describe('createResponse controller', () => {
         loadAgent: expect.any(Function),
         getAppConfig: expect.any(Function),
       }),
-    );
-    expect(mockBuildAgentContextAttachmentsByAgentId).toHaveBeenCalledWith(
-      kind === 'graph' ? [primaryConfig, memberConfig] : [memberConfig],
     );
     expect(mockBuildAgentScopedContext).toHaveBeenCalledWith(
       expect.objectContaining({
@@ -3997,24 +3989,17 @@ describe('createResponse controller', () => {
         edges: [],
         agentContextAttachments: [{ file_id: 'file-1', filename: 'ocr_file.pdf' }],
       });
-      mockBuildAgentContextAttachmentsByAgentId.mockReturnValueOnce(
-        new Map([['agent-123', [{ file_id: 'file-1', filename: 'ocr_file.pdf' }]]]),
-      );
       mockBuildAgentScopedContext.mockResolvedValueOnce(
         new Map([['agent-123', 'PDF context: ocr_file.pdf']]),
       );
 
       await createResponse(req, res);
 
-      expect(mockBuildAgentContextAttachmentsByAgentId).toHaveBeenCalledWith([
-        expect.objectContaining({ id: 'agent-123' }),
-      ]);
       expect(mockBuildAgentScopedContext).toHaveBeenCalledWith(
-        expect.objectContaining({
-          agentIds: ['agent-123'],
-          attachmentsByAgentId: expect.any(Map),
-          req,
-        }),
+        expect.objectContaining({ agentIds: ['agent-123'], req }),
+      );
+      expect(mockBuildAgentScopedContext.mock.calls[0][0].attachmentsByAgentId).toEqual(
+        new Map([['agent-123', [{ file_id: 'file-1', filename: 'ocr_file.pdf' }]]]),
       );
       expect(mockApplyContextToAgent).toHaveBeenCalledWith(
         expect.objectContaining({

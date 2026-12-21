@@ -1,16 +1,13 @@
 import { formatAgentMessages as defaultFormatAgentMessages } from '@librechat/agents';
 import type { FiltersConfig, MessageFilterConfig } from 'librechat-data-provider';
-import type { IMongoFile, MemoryMethods } from '@librechat/data-schemas';
+import type { MemoryMethods } from '@librechat/data-schemas';
 import type { Logger } from 'winston';
-import type {
-  AgentAttachmentEndpointsByAgentId,
-  AgentContextAttachmentsByAgentId,
-} from '../attachments';
 import type { AgentContentInput, FileContentInput } from '~/protection/adapters/submissions';
 import type { InjectSkillPrimesParams, SkillInstructionLocationAgent } from '../skills';
 import type { FormatTranscriptDeps, TranscriptAgent } from '../transcript';
 import type { LocatorTraversalReporter } from '~/protection/diagnostics';
 import type { MCPLookupUser, ParsedServerConfig } from '~/mcp/types';
+import type { buildAgentScopedContext } from '../attachments';
 import type { InternalMessage } from '../responses/service';
 import type { RunInstructions } from '../instructions/run';
 import type { InputItem } from '../responses/types';
@@ -20,10 +17,6 @@ import type { ServerRequest } from '~/types/http';
 import type { FileInputHost } from './documents';
 import type { AgentWithTools } from '../context';
 import type { RunToolSetConfig } from '../tools';
-import {
-  buildAgentContextAttachmentsByAgentId as defaultBuildAgentContextAttachmentsByAgentId,
-  buildAgentScopedContext as defaultBuildAgentScopedContext,
-} from '../attachments';
 import {
   convertMessages as defaultConvertMessages,
   mergeLeadingSystemMessages,
@@ -43,10 +36,11 @@ import { replayChatToolHistory } from '../openai/toolHistory';
 import { prepareStoredResponseFileTurn } from './fileReplay';
 import { shouldReplayReasoningContent } from '../run';
 import { formatTranscript } from '../transcript';
+import { readAgentFiles } from '../attachments';
 
 type InlineMemoryAgentParam = Parameters<typeof defaultBuildInlineMemoryContext>[0]['agent'];
 type ModelBoundFilesAgent = Parameters<typeof defaultCollectModelBoundAgentFiles>[0][number];
-type AttachmentAgents = Parameters<typeof defaultBuildAgentContextAttachmentsByAgentId>[0];
+type FileAgents = Parameters<typeof readAgentFiles>[0];
 type FormatAgentMessagesPayload = Parameters<typeof defaultFormatAgentMessages>[0];
 
 export interface RemotePromptAgent extends SkillInstructionLocationAgent {
@@ -82,8 +76,7 @@ export interface OpenAIRunContextParams {
 }
 
 export interface OpenAIRunContextDeps {
-  buildAgentContextAttachmentsByAgentId?: typeof defaultBuildAgentContextAttachmentsByAgentId;
-  buildAgentScopedContext?: typeof defaultBuildAgentScopedContext;
+  buildAgentScopedContext?: typeof buildAgentScopedContext;
   buildInlineMemoryContext?: typeof defaultBuildInlineMemoryContext;
   applyContextToAgent?: RunInstructions['applyContext'];
 }
@@ -110,32 +103,23 @@ export interface PreparedOpenAIRunPrompt {
   applyContext: (params: OpenAIRunContextParams, deps?: OpenAIRunContextDeps) => Promise<void>;
 }
 
-/** Attach only this agent's files, memory, and dynamic tool context before it runs. */
+/**
+ * Completes the instructions of a remote run's loaded agents: with the text of each one's own files,
+ * read as web chat reads them, and what each one is told about the person.
+ */
 export async function applyRemoteAgentContext(
   contextParams: OpenAIRunContextParams,
   contextDeps: OpenAIRunContextDeps = {},
 ): Promise<void> {
-  const buildAgentContextAttachmentsByAgentId =
-    contextDeps.buildAgentContextAttachmentsByAgentId ??
-    defaultBuildAgentContextAttachmentsByAgentId;
-  const buildAgentScopedContext =
-    contextDeps.buildAgentScopedContext ?? defaultBuildAgentScopedContext;
   const buildInlineMemoryContext =
     contextDeps.buildInlineMemoryContext ?? defaultBuildInlineMemoryContext;
 
   const contextAgents = collectLoadedAgents(contextParams.runAgents);
-  const attachmentsByAgentId = buildAgentContextAttachmentsByAgentId(
-    contextAgents as unknown as AttachmentAgents,
-  ) as AgentContextAttachmentsByAgentId<IMongoFile>;
-  const endpointsByAgentId: AgentAttachmentEndpointsByAgentId = new Map(
-    contextAgents.map((runAgent) => [runAgent.id, { endpoint: runAgent.endpoint ?? undefined }]),
-  );
-  const agentScopedContext = await buildAgentScopedContext({
-    agentIds: contextAgents.map(({ id }) => id),
-    attachmentsByAgentId,
-    req: contextParams.req,
-    endpoint: contextParams.runAgents[0]?.endpoint,
-    endpointsByAgentId,
+  /** API-only: a caller sends its files inside the messages, which are admitted apart, so no
+   *  file of the turn is read beside an agent's own. */
+  const agentScopedContext = await readAgentFiles(contextAgents as unknown as FileAgents, {
+    scope: { req: contextParams.req, agent: contextParams.runAgents[0] },
+    read: contextDeps.buildAgentScopedContext,
   });
 
   await Promise.all(
@@ -149,9 +133,12 @@ export async function applyRemoteAgentContext(
           logger: contextParams.logger,
           mcpManager: contextParams.mcpManager,
           configServers: contextParams.configServers,
-          /** The content filter has checked them by the time they are returned. */
+          /** API-only: the API's own memory rule, kept apart from web chat's on purpose. Only an
+           *  agent that can change memories is told them, and the content filter has checked them
+           *  by the time they are returned. */
           readMemories: async () => ({
             contents: [],
+            // eslint-disable-next-line no-restricted-syntax -- the API's own memory rule, above
             context: await buildInlineMemoryContext({
               agent: runAgent as unknown as InlineMemoryAgentParam,
               req: contextParams.req,
