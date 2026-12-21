@@ -26,7 +26,7 @@ export default function Nav({ links }: { links: NavLink[] }) {
       className={cn(
         'text-text-primary flex h-full min-h-0 flex-col overflow-x-hidden overflow-y-auto',
         /* Panel disclosures change direction instantly. Keep color feedback and busy indicators. */
-        '[&_svg.lucide]:transition-colors [&_svg.lucide:not(.animate-spin)]:animate-none',
+        '[&_svg.lucide]:transition-colors motion-reduce:[&_svg.lucide]:transition-none [&_svg.lucide:not(.animate-spin)]:animate-none',
         /* The builder grows and shrinks as sections open; reserving the scrollbar's band keeps the
            column from losing its width in one step the moment the scrollbar appears. */
         effectiveActive === EModelEndpoint.agents && 'scrollbar-gutter-stable',
