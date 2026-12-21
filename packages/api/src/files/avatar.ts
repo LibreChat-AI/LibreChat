@@ -1,11 +1,15 @@
 import fetch from 'node-fetch';
 import { createSSRFSafeAgents, createSSRFSafeNodeProxyAgent } from '~/auth/agent';
-import { getProxyUrlForUrl } from '~/utils/proxy';
 
 const MAX_AVATAR_BYTES = 10 * 1024 * 1024;
 
-function createAvatarAgent(url: URL, signal: AbortSignal) {
-  const proxy = url.protocol === 'https:' && getProxyUrlForUrl(url);
+interface AvatarDownloadOptions {
+  resolveProxy: (url: URL) => string | undefined;
+  headers?: Record<string, string>;
+}
+
+function createAvatarAgent(url: URL, signal: AbortSignal, options: AvatarDownloadOptions) {
+  const proxy = url.protocol === 'https:' && options.resolveProxy(url);
   if (proxy) {
     // Pin CONNECT to a checked address and bound tunnel setup before node-fetch gets a socket.
     const agent = createSSRFSafeNodeProxyAgent(proxy);
@@ -20,7 +24,7 @@ function createAvatarAgent(url: URL, signal: AbortSignal) {
 /** Profile URLs can be user-controlled. Providers authorize any headers for this origin only. */
 export async function fetchAvatarBuffer(
   input: string,
-  options: { headers?: Record<string, string> } = {},
+  options: AvatarDownloadOptions,
 ): Promise<Buffer> {
   let url: URL;
   try {
@@ -33,7 +37,7 @@ export async function fetchAvatarBuffer(
   }
 
   const signal = AbortSignal.timeout(5000);
-  const agent = createAvatarAgent(url, signal);
+  const agent = createAvatarAgent(url, signal, options);
   try {
     const response = await fetch(url.href, {
       headers: options.headers,

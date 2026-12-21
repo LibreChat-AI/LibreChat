@@ -2,7 +2,7 @@ const sharp = require('sharp');
 const fs = require('fs').promises;
 const { logger } = require('@librechat/data-schemas');
 const { EImageOutputType } = require('librechat-data-provider');
-const { fetchAvatarBuffer } = require('@librechat/api');
+const { fetchAvatarBuffer, getProxyUrlForUrl } = require('@librechat/api');
 const { resizeAndConvert } = require('./resize');
 
 /**
@@ -30,7 +30,10 @@ async function resizeAvatar({ userId, input, desiredFormat = EImageOutputType.PN
 
     let imageBuffer;
     if (typeof input === 'string') {
-      imageBuffer = await fetchAvatarBuffer(input, fetchOptions);
+      imageBuffer = await fetchAvatarBuffer(input, {
+        headers: fetchOptions?.headers,
+        resolveProxy: getProxyUrlForUrl,
+      });
     } else if (input instanceof Buffer) {
       imageBuffer = input;
     } else if (typeof input === 'object' && input instanceof File) {
