@@ -153,7 +153,7 @@ const googleThinkingLevels = new Set<GoogleThinkingLevel>([
 ]);
 
 /**
- * Models served from multi-region endpoints. Helium supports only `global` and `us`.
+ * Models served from multi-region endpoints. Vertex determines availability in each geography.
  * With `GOOGLE_LOC` unset they use `global` instead of the `us-central1`
  * regional default, which does not serve them. A configured regional location
  * moves to the multi-region that contains it, so data stays in the same
@@ -309,12 +309,6 @@ function getDefaultVertexLocation(model: string): string {
 }
 
 function resolveVertexModelLocation(model: string, location: string): string {
-  if (isGeminiHelium(model)) {
-    if (location === 'global' || location === 'us' || location.startsWith('us-')) {
-      return location === 'global' ? location : 'us';
-    }
-    throw new RangeError('Gemini Helium on Vertex AI requires a global or US location.');
-  }
   if (!isVertexMultiRegionOnlyModel(model) || vertexMultiRegionEndpoints.has(location)) {
     return location;
   }
@@ -338,6 +332,44 @@ export function capGoogleMaxOutputTokens(maxOutputTokens: number, model: string)
   return maxOutputTokens > limit ? limit : maxOutputTokens;
 }
 
+function removeBlockedParams(params: Record<string, unknown>, rule: GeminiFlashThinkingRule) {
+  geminiFlashLegacyParams.forEach((key) => delete params[key]);
+  rule.blockedParams?.forEach((key) => delete params[key]);
+  if (rule.id !== 'gemini-helium') {
+    return;
+  }
+
+  for (const key of ['thinkingConfig', 'thinking_config']) {
+    const value = params[key];
+    if (value == null || typeof value !== 'object' || Array.isArray(value)) {
+      continue;
+    }
+    const config: Record<string, unknown> = { ...value };
+    delete config.thinkingBudget;
+    delete config.thinking_budget;
+    if (Object.keys(config).length > 0) {
+      params[key] = config;
+    } else {
+      delete params[key];
+    }
+  }
+}
+
+/** Google-compatible endpoints can also send native parameters under extra_body.google. */
+function sanitizeGoogleParams(params: Record<string, unknown>, rule: GeminiFlashThinkingRule) {
+  removeBlockedParams(params, rule);
+  const extra = params.extra_body;
+  if (rule.id !== 'gemini-helium' || !extra || typeof extra !== 'object' || !('google' in extra)) {
+    return;
+  }
+  if (!extra.google || typeof extra.google !== 'object' || Array.isArray(extra.google)) {
+    return;
+  }
+  const google = { ...extra.google };
+  removeBlockedParams(google, rule);
+  params.extra_body = { ...extra, google };
+}
+
 /**
  * Removes the parameters a Gemini Flash model rejects (see
  * {@link geminiFlashLegacyParams}) from a params object. Used by the
@@ -356,8 +388,7 @@ export function stripGeminiFlashBlockedParams<T extends Record<string, unknown> 
     return params;
   }
   const sanitized = { ...params };
-  geminiFlashLegacyParams.forEach((key) => delete sanitized[key]);
-  rule.blockedParams?.forEach((key) => delete sanitized[key]);
+  sanitizeGoogleParams(sanitized, rule);
   return sanitized as T;
 }
 
@@ -421,12 +452,7 @@ function applyGeminiFlashOverrides({
     return;
   }
 
-  geminiFlashLegacyParams.forEach((param) => {
-    delete mutableConfig[param];
-  });
-  thinkingRule.blockedParams?.forEach((param) => {
-    delete mutableConfig[param];
-  });
+  sanitizeGoogleParams(mutableConfig, thinkingRule);
 
   if (!thinking) {
     return;

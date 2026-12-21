@@ -153,12 +153,22 @@ describe('getGoogleConfig', () => {
       });
     });
 
-    it('rejects unsupported Helium locations without routing outside the configured geography', () => {
-      process.env.GOOGLE_LOC = 'europe-west1';
-      expect(() =>
-        getGoogleConfig(vertexCredentials, { modelOptions: { model: 'gemini-helium' } }),
-      ).toThrow('Gemini Helium on Vertex AI requires a global or US location.');
-    });
+    it.each([
+      ['eu', 'eu', 'aiplatform.eu.rep.googleapis.com'],
+      ['europe-west1', 'eu', 'aiplatform.eu.rep.googleapis.com'],
+      ['us-central1', 'us', 'aiplatform.us.rep.googleapis.com'],
+      ['asia-northeast1', 'asia-northeast1', undefined],
+    ])(
+      'keeps Helium in the configured Vertex geography for %s',
+      (configured, location, endpoint) => {
+        process.env.GOOGLE_LOC = configured;
+        const { llmConfig } = getGoogleConfig(vertexCredentials, {
+          modelOptions: { model: 'gemini-helium' },
+        });
+        expect(llmConfig).toHaveProperty('location', location);
+        expect('endpoint' in llmConfig ? llmConfig.endpoint : undefined).toBe(endpoint);
+      },
+    );
 
     it('defaults current Gemini models to 65535 when unset', () => {
       const result = getGoogleConfig(credentials, {
