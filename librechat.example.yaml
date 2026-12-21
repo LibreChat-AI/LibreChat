@@ -2556,3 +2556,11 @@ endpoints:
 # the preset or disabling handoff makes existing references unavailable. Saved
 # agents retain their existing ACL checks. Model preset handoffs are available
 # to in-app agent runs; remote APIs require separately shared saved agents.
+
+# Conversation exports in Settings > Data. The upload itself is also subject to
+# CONVERSATION_IMPORT_MAX_FILE_SIZE_BYTES. ZIP sizes below are after decompression.
+# conversationImports:
+#   maxEntries: 20000
+#   maxEntryBytes: 67108864
+#   maxTotalBytes: 4294967296
+#   previewMinutes: 15
