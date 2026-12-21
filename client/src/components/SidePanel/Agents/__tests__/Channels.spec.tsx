@@ -419,7 +419,7 @@ test('setup is three steps: create the app, add credentials, review and activate
     'https://api.slack.com/apps?new_app=1&manifest_json=',
   );
   expect(create).toHaveAttribute('rel', 'noopener noreferrer');
-  expect(within(dialog).queryByLabelText('com_ui_channels_manifest')).not.toBeInTheDocument();
+  expect(within(dialog).queryByRole('textbox', { name: 'com_ui_channels_manifest' })).toBeNull();
   await user.click(
     within(dialog).getByRole('button', { name: 'com_ui_channels_manifest_fallback' }),
   );
