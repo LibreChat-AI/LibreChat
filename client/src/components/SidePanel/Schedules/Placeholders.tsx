@@ -47,10 +47,7 @@ export default function Placeholders({ onInsert }: { onInsert: (placeholder: str
         setIsOpen={setOpen}
         trigger={
           <Button asChild size="xs" variant="section-add">
-            <MenuButton
-              data-testid="schedule-fields"
-              className="aria-expanded:bg-surface-secondary"
-            >
+            <MenuButton data-testid="schedule-fields">
               <Plus className="size-3.5" strokeWidth={1.75} aria-hidden="true" />
               {localize('com_ui_events_fields_insert')}
             </MenuButton>

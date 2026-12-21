@@ -131,7 +131,6 @@ export default function CreateMenu({
       ref={triggerRef}
       data-testid={testId}
       aria-label={label}
-      className={compact ? 'aria-expanded:bg-surface-secondary' : 'aria-expanded:bg-surface-hover'}
       render={triggerRender}
     >
       <Plus className={compact ? 'size-3.5' : 'size-4'} aria-hidden="true" />
