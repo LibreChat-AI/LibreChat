@@ -1,4 +1,7 @@
-import { Constants } from 'librechat-data-provider';
+import { AIMessage } from '@langchain/core/messages';
+import { tool } from '@librechat/agents/langchain/tools';
+import { Constants, TOOL_DISPATCHER_NAME } from 'librechat-data-provider';
+import { ToolNode, TOOL_DISPATCHER_NAME as sdkDispatcherName } from '@librechat/agents';
 import type { IContextEntry } from '@librechat/data-schemas';
 import type { LCTool } from '@librechat/agents';
 import type { PlanToolDefinition, ToolPlanAgent } from './tools';
@@ -10,6 +13,7 @@ import {
   findToolResets,
   getToolDispatch,
   getToolGroupKey,
+  hasSdkToolDispatcher,
   planTools,
   renderToolGroupUpdate,
 } from './tools';
@@ -571,5 +575,128 @@ describe('turnContext tool groups', () => {
     expect(firstAppearance.indexOf('- skill:')).toBeGreaterThan(
       firstAppearance.indexOf('New tools.'),
     );
+  });
+
+  it('rejects disabled tools and enforces live dispatch access through the real SDK ToolNode', async () => {
+    expect(hasSdkToolDispatcher()).toBe(true);
+    expect(sdkDispatcherName).toBe(TOOL_DISPATCHER_NAME);
+
+    const alphaTool = mcpTool('search', 'alpha');
+    const betaTool = mcpTool('fetch', 'beta');
+    const firstGroups = await collectToolGroups({
+      agent: { toolDefinitions: [alphaTool] },
+    });
+    const anchor: IContextEntry[] = [...firstGroups.groups.entries()].map(([key, { value }]) => ({
+      key,
+      value,
+    }));
+
+    const turn2Agent: ToolPlanAgent = {
+      toolDefinitions: [betaTool],
+      toolRegistry: new Map([[betaTool.name, betaTool]]),
+    };
+    const turn2Groups = await collectToolGroups({
+      agent: turn2Agent,
+      getAccessible: async () => ['alpha', 'beta'],
+    });
+    const plan2 = planTools({
+      agent: turn2Agent,
+      anchor,
+      toolGroups: turn2Groups,
+      dispatch: true,
+    });
+    applyToolPlan(turn2Agent, plan2);
+
+    const executed: string[] = [];
+    const makeNode = (agent: ToolPlanAgent) =>
+      new ToolNode({
+        tools: [
+          tool(
+            async () => {
+              executed.push('alpha');
+              return 'alpha-result';
+            },
+            {
+              name: alphaTool.name,
+              description: 'alpha',
+              schema: { type: 'object', properties: { q: { type: 'string' } } },
+            },
+          ),
+          tool(
+            async ({ q }: { q?: string }) => {
+              const out = `beta:${q ?? ''}`;
+              executed.push(out);
+              return out;
+            },
+            {
+              name: betaTool.name,
+              description: 'beta',
+              schema: { type: 'object', properties: { q: { type: 'string' } } },
+            },
+          ),
+        ],
+        toolDefinitions: new Map((agent.toolDefinitions ?? []).map((def) => [def.name, def])),
+        toolRegistry: agent.toolRegistry,
+        toolDispatch: getToolDispatch(agent),
+      });
+
+    const node2 = makeNode(turn2Agent);
+    const turn2Result = (await node2.invoke({
+      messages: [
+        new AIMessage({
+          content: '',
+          tool_calls: [
+            { id: 'c1', name: alphaTool.name, args: { q: 'blocked' } },
+            {
+              id: 'c2',
+              name: TOOL_DISPATCHER_NAME,
+              args: { name: betaTool.name, arguments: '{"q":"ok"}' },
+            },
+          ],
+        }),
+      ],
+    })) as { messages: Array<{ content: unknown; tool_call_id: string }> };
+
+    expect(executed).toEqual(['beta:ok']);
+    const alphaMsg = turn2Result.messages.find((m) => m.tool_call_id === 'c1');
+    const betaMsg = turn2Result.messages.find((m) => m.tool_call_id === 'c2');
+    expect(String(alphaMsg?.content)).toContain('switched off');
+    expect(betaMsg?.content).toBe('beta:ok');
+
+    // Turn 3: user loses access to beta -> dispatcher rejects beta without executing it.
+    const turn3Agent: ToolPlanAgent = {
+      toolDefinitions: [],
+      toolRegistry: new Map([[betaTool.name, betaTool]]),
+    };
+    const turn3Groups = await collectToolGroups({
+      agent: turn3Agent,
+      getAccessible: async () => ['alpha'],
+    });
+    const plan3 = planTools({
+      agent: turn3Agent,
+      anchor,
+      toolGroups: turn3Groups,
+      dispatch: true,
+    });
+    applyToolPlan(turn3Agent, plan3);
+
+    const node3 = makeNode(turn3Agent);
+    const turn3Result = (await node3.invoke({
+      messages: [
+        new AIMessage({
+          content: '',
+          tool_calls: [
+            {
+              id: 'c3',
+              name: TOOL_DISPATCHER_NAME,
+              args: { name: betaTool.name, arguments: '{"q":"denied"}' },
+            },
+          ],
+        }),
+      ],
+    })) as { messages: Array<{ content: unknown }> };
+
+    expect(executed).toEqual(['beta:ok']);
+    expect(String(turn3Result.messages[0].content)).toContain('not available');
   });
 });
