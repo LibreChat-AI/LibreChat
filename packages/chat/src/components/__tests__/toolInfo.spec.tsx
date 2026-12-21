@@ -106,4 +106,31 @@ describe('host bodies for the tool card', () => {
     const second = extendPartRenderers({ toolInfo: { list_tables: other } }, first);
     expect(second.toolInfo).toEqual({ run_select_query: tabs, list_tables: other });
   });
+
+  it('resolves toolInfo using the dispatched target tool name for call_tool invocations', () => {
+    const dispatchedPart = {
+      type: ContentTypes.TOOL_CALL,
+      [ContentTypes.TOOL_CALL]: {
+        id: 'call-dispatched',
+        name: 'call_tool',
+        args: '{"name":"run_select_query","arguments":"{}"}',
+        output: 'done',
+        progress: 1,
+        type: ToolCallTypes.TOOL_CALL,
+        dispatched: { name: 'run_select_query', args: '{}' },
+      },
+    } as TMessageContentParts;
+    const renderers = extendPartRenderers({ toolInfo: { run_select_query: tabs } });
+    render(
+      <Part
+        part={dispatchedPart}
+        renderers={renderers}
+        isSubmitting={false}
+        showCursor={false}
+        isCreatedByUser={false}
+      />,
+    );
+    expect(screen.getByTestId('tool-call')).toHaveTextContent('run_select_query');
+    expect(mockInfo).toBe(tabs);
+  });
 });

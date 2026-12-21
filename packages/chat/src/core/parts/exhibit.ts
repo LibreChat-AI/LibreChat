@@ -6,6 +6,7 @@ import {
   isArtifactLocked,
   parseLockedOutcome,
   parseArtifactResult,
+  resolveDisplayToolCall,
 } from 'librechat-data-provider';
 import type {
   PartMetadata,
@@ -136,9 +137,11 @@ export function publishedBy(
 /** The call that a part holds, if it is one that publishes or reads an artifact. */
 function artifactCallOf(part: StoredContentPart | undefined) {
   const call = part?.type === ContentTypes.TOOL_CALL ? part[ContentTypes.TOOL_CALL] : undefined;
-  const isOne =
-    call && 'name' in call && (isArtifactWriter(call.name) || call.name === READ_ARTIFACT);
-  return isOne ? call : undefined;
+  if (!call || !('name' in call)) {
+    return undefined;
+  }
+  const display = resolveDisplayToolCall(call);
+  return isArtifactWriter(display.name) || display.name === READ_ARTIFACT ? display : undefined;
 }
 
 function writerOf(part: StoredContentPart | undefined) {

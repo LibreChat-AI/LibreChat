@@ -1,9 +1,10 @@
-import { ContentTypes } from 'librechat-data-provider';
+import { Tools, ContentTypes } from 'librechat-data-provider';
 import type { TMessageContentParts } from 'librechat-data-provider';
 import type { TranslationKeys } from '@librechat/client';
 import type { TOptions } from 'i18next';
+import { getFailedLines, getLiveActivity, getStandardToolCall } from '../activity';
 import { firstErrorLine } from '../../../../core/parts/output';
-import { getFailedLines, getLiveActivity } from '../activity';
+import { getToolMeta } from '../../../../core/parts/outcome';
 
 const localize = (key: TranslationKeys, values?: TOptions): string =>
   key === 'com_ui_failed_subject' ? `Failed: ${String(values?.[0])}` : key;
@@ -124,6 +125,25 @@ describe('getLiveActivity commentary', () => {
   it('keeps a marker in code, and text that only looks like one', () => {
     const text = 'Write `\\ui{a}` or `\\ue202turn0search0`, as in turn0search0.';
     expect(line(text)).toBe(text);
+  });
+});
+
+describe('dispatcher calls in tool headers', () => {
+  it('names a completed call after the tool it ran', () => {
+    const part = toPart(
+      {
+        name: 'call_tool',
+        args: '{"name":"web_search","arguments":"{\\"query\\":\\"news\\"}"}',
+        output: 'done',
+        dispatched: { name: Tools.web_search, args: '{"query":"news"}' },
+      },
+      'call_1',
+    );
+    expect(getStandardToolCall(part)).toMatchObject({
+      name: Tools.web_search,
+      args: '{"query":"news"}',
+    });
+    expect(getToolMeta(part)).toMatchObject({ name: Tools.web_search, hasOutput: true });
   });
 });
 

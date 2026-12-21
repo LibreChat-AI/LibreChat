@@ -621,6 +621,7 @@
   "com_ui_private_text_unavailable": "Original unavailable. Showing the filtered message.",
   "com_ui_attachments": "Attachments",
   "com_ui_no_prompts_match": "No prompts match your search",
+  "com_ui_context_reloaded": "Earlier context was reloaded; the next reply may be slower.",
   "com_ui_background_sign_in": "Background sign-in",
   "com_ui_background_sign_in_account": "{{0}}, the account you use with “{{1}}” on the login page",
   "com_ui_background_sign_in_account_sso": "{{0}}, your single sign-on account",
