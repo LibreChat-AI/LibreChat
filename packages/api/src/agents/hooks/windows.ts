@@ -12,6 +12,8 @@ function bind() {
   const koffi: typeof import('koffi') = require('koffi');
   const kernel = koffi.load('kernel32.dll');
   return {
+    event: kernel.func('__stdcall', 'CreateEventW', 'void *', ['void *', 'int', 'int', 'str16']),
+    signal: kernel.func('__stdcall', 'SetEvent', 'int', ['void *']),
     create: kernel.func('__stdcall', 'CreateJobObjectW', 'void *', ['void *', 'void *']),
     set: kernel.func('__stdcall', 'SetInformationJobObject', 'int', [
       'void *',
@@ -27,7 +29,27 @@ function bind() {
 
 let bindings: ReturnType<typeof bind> | undefined;
 
-/** The shell is still waiting for its start byte. Only this process holds the job handle. */
+/** A separate event leaves the hook's redirected stdin entirely available for JSON. */
+export function createGate(name: string) {
+  const api = (bindings ??= bind());
+  const event: bigint | null = api.event(null, 1, 0, name);
+  if (event === null) {
+    throw new Error('Could not create hook start event');
+  }
+
+  return {
+    release() {
+      if (!api.signal(event)) {
+        throw new Error('Could not start hook');
+      }
+    },
+    close() {
+      api.close(event);
+    },
+  };
+}
+
+/** The shell is still waiting for its start event. Only this process holds the job handle. */
 function createJob(pid: number): () => void {
   const api = (bindings ??= bind());
   const job: bigint | null = api.create(null, null);

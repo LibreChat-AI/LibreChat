@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { Tools } from 'librechat-data-provider';
 import { logger } from '@librechat/data-schemas';
 import { spawn, spawnSync } from 'node:child_process';
@@ -8,6 +9,7 @@ import type { PluginHookCapabilities } from './compatibility';
 import type { PluginHookHandler } from './schema';
 import { CREATE_FILE_TOOL_NAME, EDIT_FILE_TOOL_NAME } from '~/agents/tools';
 import { createReaper } from './reaper';
+import { createGate } from './windows';
 
 const MAX_CAPTURED_STREAM_BYTES = 1_048_576;
 const MAX_REASON_LENGTH = 2_000;
@@ -350,6 +352,7 @@ function expandVariables(value: string, options: CommandExecutorOptions): string
 interface ShellInvocation {
   executable: string;
   argv: string[];
+  event?: string;
 }
 
 /**
@@ -377,12 +380,19 @@ function buildInvocation(
       return undefined;
     }
     const quotedArgs = args.map((arg) => `'${arg.replace(/'/g, "''")}'`);
-    // Do not let PowerShell spawn descendants before it belongs to the job.
-    const gate =
-      'try { if ([Console]::OpenStandardInput().ReadByte() -ne 1) { exit 2 } } catch { exit 2 }';
+    const event = `LibreChat-Hook-${randomUUID()}`;
+    const gate = `try { [void][Threading.EventWaitHandle]::OpenExisting('${event}').WaitOne() } catch { exit 2 }`;
+    // A hook can start with a using directive or param block, which must stay first.
+    const script = [command, ...quotedArgs].join(' ').replace(/'/g, "''");
     return {
+      event,
       executable: 'powershell.exe',
-      argv: ['-NoLogo', '-NoProfile', '-Command', [gate + '\n' + command, ...quotedArgs].join(' ')],
+      argv: [
+        '-NoLogo',
+        '-NoProfile',
+        '-Command',
+        `${gate}; & ([scriptblock]::Create('${script}'))`,
+      ],
     };
   }
   if (handler.shell === 'powershell' && handler.commandWindows === undefined) {
@@ -419,12 +429,25 @@ function runCommand(
   killGraceMs: number,
 ): Promise<CommandCompletion> {
   return new Promise((resolve, reject) => {
-    const child = spawn(invocation.executable, invocation.argv, {
-      cwd,
-      env,
-      detached: process.platform !== 'win32',
-      stdio: ['pipe', 'pipe', 'pipe'],
-    });
+    const gate = invocation.event ? createGate(invocation.event) : undefined;
+    const launch = () =>
+      spawn(invocation.executable, invocation.argv, {
+        cwd,
+        env,
+        detached: process.platform !== 'win32',
+        stdio: ['pipe', 'pipe', 'pipe'],
+      });
+    let child: ReturnType<typeof launch>;
+    try {
+      child = launch();
+    } catch (error) {
+      gate?.close();
+      reject(error);
+      return;
+    }
+    if (gate) {
+      child.once('close', gate.close);
+    }
     const stdout: CapturedStream = { chunks: [], bytes: 0 };
     const stderr: CapturedStream = { chunks: [], bytes: 0 };
     let reaper: ReturnType<typeof createReaper>;
@@ -467,8 +490,14 @@ function runCommand(
     child.stdin.on('error', () => {
       /* A handler that never reads stdin closes the pipe early; EPIPE is not a failure. */
     });
-    if (process.platform === 'win32') {
-      child.stdin.write(Buffer.from([1]));
+    if (gate && child.pid !== undefined) {
+      try {
+        gate.release();
+      } catch (error) {
+        child.kill();
+        reject(error);
+        return;
+      }
     }
     child.stdin.end(payload);
   });

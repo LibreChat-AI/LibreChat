@@ -1,6 +1,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
+import { inspect } from 'node:util';
 import childProcess from 'node:child_process';
 import { logger } from '@librechat/data-schemas';
 import type { HookInput, HookEvent } from '@librechat/agents';
@@ -618,7 +619,7 @@ describe('createCommandExecutor', () => {
         request({
           type: 'command',
           command: 'exit 1',
-          commandWindows: `& '${node}' ./worker.cjs`,
+          commandWindows: `param()\n& '${node}' ./worker.cjs`,
         }),
         controller.signal,
       );
@@ -629,9 +630,11 @@ describe('createCommandExecutor', () => {
         });
         await waitFor(() => finished || (fs.existsSync(pidFile) && fs.statSync(pidFile).size > 0));
         if (finished) {
-          throw new Error('Hook exited before cancellation', {
-            cause: { output: await pending, warnings: warnings.mock.calls },
-          });
+          const details = inspect(
+            { output: await pending, warnings: warnings.mock.calls },
+            { depth: 4 },
+          );
+          throw new Error(`Hook exited before cancellation: ${details}`);
         }
         const pid = Number(await fs.promises.readFile(pidFile, 'utf8'));
         expect(pid).toBeGreaterThan(0);
