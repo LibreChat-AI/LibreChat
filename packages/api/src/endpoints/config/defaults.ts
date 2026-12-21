@@ -129,6 +129,9 @@ export async function loadDefaultEndpointModels(
 
 export interface DefaultModelsLoaderDeps {
   getAppConfig: (options: GetAppConfigOptions) => Promise<AppConfig>;
+  env:
+    | Readonly<Record<string, string | undefined>>
+    | (() => Readonly<Record<string, string | undefined>>);
   fetchModels?: (params: FetchModelsParams) => Promise<string[]>;
   getOpenAIModels?: typeof getOpenAIModels;
   getAnthropicModels?: typeof getAnthropicModels;
@@ -136,7 +139,6 @@ export interface DefaultModelsLoaderDeps {
   getBedrockModels?: typeof getBedrockModels;
   mergeHeaders?: typeof mergeHeaders;
   getAppConfigOptionsFromUser?: typeof getAppConfigOptionsFromUser;
-  env?: NodeJS.ProcessEnv;
 }
 
 /**
@@ -153,7 +155,7 @@ export function createDefaultModelsLoader(deps: DefaultModelsLoaderDeps) {
   const appConfigOptions = deps.getAppConfigOptionsFromUser ?? getAppConfigOptionsFromUser;
 
   return async function loadDefaultModels(req: TurnCaller): Promise<TModelsConfig> {
-    const env = deps.env ?? process.env;
+    const env = typeof deps.env === 'function' ? deps.env() : deps.env;
     try {
       const appConfig = req.config ?? (await deps.getAppConfig(appConfigOptions(req.user)));
       const vertexConfig = appConfig?.endpoints?.[EModelEndpoint.anthropic]?.vertexConfig;
