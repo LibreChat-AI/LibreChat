@@ -1067,18 +1067,16 @@ function Palette({
                   setActiveKey(row.key);
                   setScrollToActive(false);
                 }}
-                className={cn(
-                  'flex shrink-0 items-center rounded-md',
-                  index === activeIndex && 'bg-surface-hover',
-                )}
+                className="flex shrink-0 items-center self-center"
               >
                 {/* Ends where the check mark of the rows below ends, and its snug size keeps the
                     pill clear of the pin column of the rows above. */}
                 <Button
                   type="button"
-                  variant="section-action"
+                  variant="quiet"
                   size="snug-xs"
                   tabIndex={-1}
+                  data-active={index === activeIndex || undefined}
                   aria-label={localize('com_ui_composer_show_all_label', { 0: row.label })}
                   onClick={(event) => handleRowClick(event, index)}
                 >
