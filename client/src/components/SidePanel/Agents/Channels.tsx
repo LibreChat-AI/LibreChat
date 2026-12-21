@@ -710,11 +710,6 @@ function OwnedChannels({
           {localize('com_ui_discord_manage_channels')}
         </Button>
       )}
-      {!agentId && (
-        <p className="text-text-secondary text-2xs leading-snug">
-          {localize('com_ui_channels_save_first')}
-        </p>
-      )}
       {agentId && channels.isLoading && (
         <p role="status" className="text-text-secondary text-xs">
           {localize('com_ui_channels_loading')}

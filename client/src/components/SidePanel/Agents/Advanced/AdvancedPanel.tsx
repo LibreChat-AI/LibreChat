@@ -5,6 +5,7 @@ import { useWorkspace } from '~/components/Workspace/presentation';
 import Identifier from '~/components/Workspace/Page/Identifier';
 import BackButton from '~/components/SidePanel/BackButton';
 import { useAgentPanelContext } from '~/Providers';
+import SupportContact from './SupportContact';
 import MaxAgentSteps from './MaxAgentSteps';
 import { groupHeadingClass } from './ui';
 import AgentChain from './AgentChain';
@@ -55,6 +56,8 @@ export default function AdvancedPanel() {
             render={({ field }) => <AgentChain field={field} currentAgentId={currentAgentId} />}
           />
         )}
+
+        <SupportContact />
 
         {currentAgentId && (
           <div

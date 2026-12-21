@@ -146,6 +146,7 @@ jest.mock('~/utils', () => ({
     .getAvailableAgentSelection,
   getApiErrorAgentIds: jest.requireActual('~/utils/errors').getApiErrorAgentIds,
   getApiErrorMessage: jest.requireActual('~/utils/errors').getApiErrorMessage,
+  validateEmail: jest.requireActual('~/utils/email').validateEmail,
   getDefaultAgentFormValues: jest.fn(() => ({
     id: '',
     name: '',
@@ -2120,4 +2121,31 @@ describe('AgentPanel - full page', () => {
     expect(screen.getByText(/Agent Config/)).toBeInTheDocument();
     expect(screen.getByRole('dialog')).toHaveTextContent('Model Panel');
   });
+
+  it.each([
+    ['short name', { name: 'ab', email: '' }, 'name', 'com_ui_support_contact_name_min_length'],
+    [
+      'invalid email',
+      { name: '', email: 'not-an-email' },
+      'email',
+      'com_ui_support_contact_email_invalid',
+    ],
+  ] as const)(
+    'blocks saving from the builder panel and opens Advanced when support_contact has %s',
+    async (_label, support_contact, field, expectedMessage) => {
+      const { mockUseGetAgentByIdQuery, mockUpdateAgent } = setupMocks();
+      mockAgentQuery(mockUseGetAgentByIdQuery, {});
+      mockFormDefaults = { support_contact };
+
+      await renderAndSubmitForm();
+
+      await waitFor(() => {
+        expect(mockAgentPanelContext.setActivePanel).toHaveBeenCalledWith('advanced');
+      });
+      expect(mockUpdateAgent).not.toHaveBeenCalled();
+      expect(capturedFormMethods?.formState.errors.support_contact?.[field]?.message).toBe(
+        expectedMessage,
+      );
+    },
+  );
 });
