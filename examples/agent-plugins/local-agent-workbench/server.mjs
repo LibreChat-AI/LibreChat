@@ -3,14 +3,11 @@ import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import {
-  registerAppResource,
-  registerAppTool,
-  RESOURCE_MIME_TYPE,
-} from '@modelcontextprotocol/ext-apps/server';
 import { tools } from './core.mjs';
 
 const APP_URI = 'ui://local-workbench/result.html';
+const RESOURCE_MIME_TYPE = 'text/html;profile=mcp-app';
+const UI_EXTENSION = 'io.modelcontextprotocol/ui';
 const require = createRequire(import.meta.url);
 
 /** Inline the installed, lockfile-pinned SDK, without an external script origin.
@@ -47,22 +44,28 @@ const safeErrors = new Set([
 
 export function createWorkbenchServer() {
   const server = new McpServer({ name: 'local-agent-workbench', version: '0.1.0' });
-  const html = buildView();
+  let html;
+  let initialized = false;
   const meta = {
     ui: { csp: { connectDomains: [], resourceDomains: [], frameDomains: [], baseUriDomains: [] } },
   };
-  registerAppResource(server, 'Local workbench result', APP_URI, { _meta: meta }, async () => ({
-    contents: [{ uri: APP_URI, mimeType: RESOURCE_MIME_TYPE, text: html, _meta: meta }],
-  }));
-  for (const [name, description, schema, handler] of tools) {
-    registerAppTool(
-      server,
+  // Declare resource handlers before connecting, but do not expose the App until it is usable.
+  const resource = server.registerResource(
+    'Local workbench result',
+    APP_URI,
+    { mimeType: RESOURCE_MIME_TYPE, _meta: meta },
+    async () => ({
+      contents: [{ uri: APP_URI, mimeType: RESOURCE_MIME_TYPE, text: html, _meta: meta }],
+    }),
+  );
+  resource.disable();
+  const registeredTools = tools.map(([name, description, schema, handler]) =>
+    server.registerTool(
       name,
       {
         description,
         inputSchema: schema,
         annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
-        _meta: { ui: { resourceUri: APP_URI, visibility: ['model', 'app'] } },
       },
       async (input) => {
         try {
@@ -79,8 +82,34 @@ export function createWorkbenchServer() {
           return { isError: true, content: [{ type: 'text', text: code }] };
         }
       },
-    );
-  }
+    ),
+  );
+
+  // LibreChat advertises the UI extension only for App-enabled sessions. Keep ordinary
+  // MCP discovery/calls independent of the optional browser bundle and SDK helpers.
+  server.server.oninitialized = () => {
+    if (initialized) return;
+    initialized = true;
+    const ui = server.server.getClientCapabilities()?.extensions?.[UI_EXTENSION];
+    if (!Array.isArray(ui?.mimeTypes) || !ui.mimeTypes.includes(RESOURCE_MIME_TYPE)) return;
+    try {
+      html = buildView();
+    } catch {
+      // Do not leak paths or bundle contents, and never write diagnostics to MCP stdout.
+      console.error('Local workbench App unavailable; continuing with text tools.');
+      return;
+    }
+    resource.enable();
+    for (const tool of registeredTools) {
+      // Preserve both the current and legacy URI metadata emitted by registerAppTool.
+      tool.update({
+        _meta: {
+          ui: { resourceUri: APP_URI, visibility: ['model', 'app'] },
+          'ui/resourceUri': APP_URI,
+        },
+      });
+    }
+  };
   return server;
 }
 

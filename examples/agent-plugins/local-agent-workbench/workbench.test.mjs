@@ -1,6 +1,10 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { readFileSync } from 'node:fs';
+import { copyFile, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { findPackageJSON } from 'node:module';
+import { tmpdir } from 'node:os';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { JSDOM } from 'jsdom';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -260,62 +264,167 @@ test('view embeds installed SDK and exposes no external script or frame origins'
   dom.window.close();
 });
 
-test(
-  'real MCP stdio handshake, all six tools, safe failures and renderable UI resource',
-  { timeout: 20_000 },
-  async () => {
-    const transport = new StdioClientTransport({
-      command: process.execPath,
-      args: [fileURLToPath(new URL('./server.mjs', import.meta.url))],
-    });
-    const client = new Client({ name: 'workbench-test', version: '1.0.0' });
-    try {
-      await client.connect(transport);
-      const listed = await client.listTools();
-      assert.equal(listed.tools.length, 6);
-      for (const tool of listed.tools) {
-        assert.equal(tool.annotations.readOnlyHint, true);
-        assert.match(tool._meta.ui.resourceUri, /^ui:\/\//);
-      }
-      const call = async (name, args) => {
-        const result = await client.callTool({ name, arguments: args });
-        assert.equal(result.isError, undefined);
-        assert.deepEqual(JSON.parse(result.content[0].text), result.structuredContent);
-        return result.structuredContent;
-      };
-      assert.equal((await call('review_preference', syntheticPreference)).kind, 'preference');
-      const order = (await call('create_work_order', orderInput)).record;
-      assert.equal(
-        (await call('advance_work_order', { order, state: 'working', expectedRevision: 0 })).record
-          .state,
-        'working',
-      );
-      assert.equal((await call('lint_prose', { text: 'groundbreaking' })).findings.length, 1);
-      assert.equal(
-        (
-          await call('check_evidence', {
-            sources: [{ id: 'd', title: 'Synthetic', text: 'abc' }],
-            quotations: [{ sourceId: 'd', quote: 'abc', claim: 'Example' }],
-          })
-        ).checks[0].status,
-        'exact_match',
-      );
-      assert.equal(
-        (await call('inspect_receipt', receiptInput)).assurance,
-        'caller_declared_not_verified',
-      );
-      const failed = await client.callTool({
-        name: 'review_preference',
-        arguments: { ...syntheticPreference, chosen: 'Same', rejected: 'Same' },
-      });
-      assert.equal(failed.isError, true);
-      assert.equal(failed.content[0].text, 'PAIR_NOT_DISTINCT');
-      const resource = await client.readResource({ uri: listed.tools[0]._meta.ui.resourceUri });
-      assert.equal(resource.contents[0].mimeType, 'text/html;profile=mcp-app');
-      assert.ok(resource.contents[0].text.includes('Local Agent Workbench'));
-      assert.equal(resource.contents[0]._meta.ui.csp.connectDomains.length, 0);
-    } finally {
-      await client.close();
-    }
+const APP_URI = 'ui://local-workbench/result.html';
+const appCapabilities = {
+  extensions: {
+    'io.modelcontextprotocol/ui': { mimeTypes: ['text/html;profile=mcp-app'] },
   },
-);
+};
+const sourceServer = fileURLToPath(new URL('./server.mjs', import.meta.url));
+
+// An isolated production-style plugin install with only the required MCP and Zod packages.
+// A synthetic incompatible bundle exercises the same resolver/parser as a real SDK.
+async function isolatedServer(t, scenario) {
+  const root = await mkdtemp(join(tmpdir(), 'workbench-test-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const modules = join(root, 'node_modules');
+  await mkdir(join(modules, '@modelcontextprotocol'), { recursive: true });
+  for (const name of ['@modelcontextprotocol/sdk', 'zod']) {
+    const packageRoot = dirname(findPackageJSON(name, import.meta.url));
+    await symlink(packageRoot, join(modules, name), 'junction');
+  }
+  for (const name of ['server.mjs', 'core.mjs', 'view.html', 'view.mjs']) {
+    if (scenario.missingView && name === 'view.html') continue;
+    await copyFile(new URL(`./${name}`, import.meta.url), join(root, name));
+  }
+  if (scenario.incompatible) {
+    const app = join(modules, '@modelcontextprotocol/ext-apps');
+    await mkdir(app);
+    await writeFile(
+      join(app, 'package.json'),
+      JSON.stringify({ exports: { './app-with-deps': './bundle.js', './server': './server.mjs' } }),
+    );
+    await writeFile(join(app, 'bundle.js'), 'export const incompatible = true;');
+    await writeFile(
+      join(app, 'server.mjs'),
+      `export * from ${JSON.stringify(import.meta.resolve('@modelcontextprotocol/ext-apps/server'))};`,
+    );
+  } else if (scenario.missingView) {
+    const packageRoot = dirname(findPackageJSON('@modelcontextprotocol/ext-apps', import.meta.url));
+    await symlink(packageRoot, join(modules, '@modelcontextprotocol/ext-apps'), 'junction');
+  }
+  return join(root, 'server.mjs');
+}
+
+for (const scenario of [
+  {
+    name: 'App-capable client with compatible SDK',
+    apps: true,
+    expectedApp: true,
+  },
+  { name: 'standard client with installed SDK', apps: false },
+  { name: 'standard client without App SDK', apps: false, isolated: true },
+  {
+    name: 'standard client with incompatible bundle',
+    apps: false,
+    isolated: true,
+    incompatible: true,
+  },
+  { name: 'standard client without a view file', apps: false, isolated: true, missingView: true },
+  { name: 'App-capable client without a view file', apps: true, isolated: true, missingView: true },
+  { name: 'App-capable client without App SDK', apps: true, isolated: true },
+  {
+    name: 'App-capable client with incompatible bundle',
+    apps: true,
+    isolated: true,
+    incompatible: true,
+  },
+]) {
+  test(
+    `real MCP stdio: ${scenario.name}, six tools and safe failures`,
+    { timeout: 20_000 },
+    async (t) => {
+      const script = scenario.isolated ? await isolatedServer(t, scenario) : sourceServer;
+      const transport = new StdioClientTransport({
+        command: process.execPath,
+        args: [script],
+        stderr: 'pipe',
+      });
+      let stderr = '';
+      transport.stderr.on('data', (chunk) => {
+        stderr += chunk.toString();
+      });
+      const client = new Client(
+        { name: 'workbench-test', version: '1.0.0' },
+        { capabilities: scenario.apps ? appCapabilities : {} },
+      );
+      try {
+        await client.connect(transport);
+        const listed = await client.listTools();
+        assert.equal(listed.tools.length, 6);
+        for (const tool of listed.tools) {
+          assert.equal(tool.annotations.readOnlyHint, true);
+          if (scenario.expectedApp) {
+            assert.equal(tool._meta.ui.resourceUri, APP_URI);
+            assert.equal(tool._meta['ui/resourceUri'], APP_URI);
+            assert.deepEqual(tool._meta.ui.visibility, ['model', 'app']);
+          } else {
+            assert.equal(tool._meta?.ui, undefined);
+            assert.equal(tool._meta?.['ui/resourceUri'], undefined);
+          }
+        }
+        const call = async (name, args) => {
+          const result = await client.callTool({ name, arguments: args });
+          assert.equal(result.isError, undefined);
+          assert.deepEqual(JSON.parse(result.content[0].text), result.structuredContent);
+          return result.structuredContent;
+        };
+        assert.equal((await call('review_preference', syntheticPreference)).kind, 'preference');
+        const order = (await call('create_work_order', orderInput)).record;
+        assert.equal(
+          (
+            await call('advance_work_order', {
+              order,
+              state: 'working',
+              expectedRevision: 0,
+            })
+          ).record.state,
+          'working',
+        );
+        assert.equal((await call('lint_prose', { text: 'groundbreaking' })).findings.length, 1);
+        assert.equal(
+          (
+            await call('check_evidence', {
+              sources: [{ id: 'd', title: 'Synthetic', text: 'abc' }],
+              quotations: [{ sourceId: 'd', quote: 'abc', claim: 'Example' }],
+            })
+          ).checks[0].status,
+          'exact_match',
+        );
+        assert.equal(
+          (await call('inspect_receipt', receiptInput)).assurance,
+          'caller_declared_not_verified',
+        );
+        const failed = await client.callTool({
+          name: 'review_preference',
+          arguments: {
+            ...syntheticPreference,
+            chosen: 'Same',
+            rejected: 'Same',
+          },
+        });
+        assert.equal(failed.isError, true);
+        assert.equal(failed.content[0].text, 'PAIR_NOT_DISTINCT');
+        const resources = await client.listResources();
+        if (scenario.expectedApp) {
+          assert.equal(resources.resources.length, 1);
+          assert.equal(resources.resources[0].uri, APP_URI);
+          const resource = await client.readResource({ uri: APP_URI });
+          assert.equal(resource.contents[0].mimeType, 'text/html;profile=mcp-app');
+          assert.ok(resource.contents[0].text.includes('Local Agent Workbench'));
+          assert.equal(resource.contents[0]._meta.ui.csp.connectDomains.length, 0);
+        } else {
+          assert.deepEqual(resources.resources, []);
+          await assert.rejects(client.readResource({ uri: APP_URI }), /disabled/);
+        }
+      } finally {
+        await client.close();
+      }
+      if (scenario.apps && !scenario.expectedApp) {
+        assert.match(stderr, /App unavailable; continuing with text tools/);
+      } else {
+        assert.equal(stderr, '');
+      }
+    },
+  );
+}

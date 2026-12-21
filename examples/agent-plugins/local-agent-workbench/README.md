@@ -1,8 +1,8 @@
 # Local Agent Workbench
 
-A small, opt-in reference Agent Plugin for local, inspectable AI workflows. It uses the installed MCP and MCP Apps SDKs from a LibreChat source checkout. It requires no network endpoint, credentials, external service, database, or runtime installation.
+A small, opt-in reference Agent Plugin for local, inspectable AI workflows. It uses the installed MCP SDK and Zod from a LibreChat source checkout, and optionally the MCP Apps browser SDK. It requires no network endpoint, credentials, external service, database, or runtime installation.
 
-It adds one Skill, one stdio MCP server, six tools, and one shared sandboxed App:
+It adds one Skill, one stdio MCP server, six tools, and one optional shared sandboxed App:
 
 | Tool                 | Purpose                                                                                         |
 | -------------------- | ----------------------------------------------------------------------------------------------- |
@@ -26,7 +26,9 @@ mcpSettings:
   apps: true
 ```
 
-The same tools return ordinary structured JSON/text without Apps. No new endpoint, configuration secret, authentication integration, database migration, or dependency is required. The plugin does not change application defaults.
+The same tools return ordinary structured JSON/text without Apps. The server builds the view only after an MCP client advertises the UI extension with the MCP App MIME type. Standard clients (including LibreChat's startup inspection) do not load the App SDK or view files. If the optional bundle cannot be resolved, read, or recognized, the server logs a short diagnostic to stderr and continues with just the six text tools, without advertising UI metadata or a readable UI resource. No new endpoint, configuration secret, authentication integration, database migration, or dependency is required. The plugin does not change application defaults.
+
+For container deployments, explicitly copy or mount the entire plugin folder under the configured plugin directory within `/app` (for example, `./plugin:/app/plugin:ro` and `DEPLOYMENT_PLUGINS_DIR=/app/plugin`). The multi-stage runtime image does not copy `examples/`; neither the sample nor the mount is enabled by default. Keep the image's production `node_modules` accessible: `@modelcontextprotocol/sdk` and `zod` must resolve from the installed plugin. The optional App also requires the compatible `@modelcontextprotocol/ext-apps/app-with-deps` bundle and both view files. Do not mount over `/app` or its dependencies, or install dependencies at runtime. Restart LibreChat after installing the plugin.
 
 ## Use
 
@@ -46,6 +48,6 @@ From the checkout root:
 node --test examples/agent-plugins/local-agent-workbench/workbench.test.mjs
 ```
 
-The suite checks input bounds, strict schemas, redaction preview, revision errors, exact match offsets, missing data, safe rendering, manual copy preparation, and real MCP stdio tool discovery/calls/resources. The plugin loader contract is also covered by the API package's plugin example test.
+The suite checks input bounds, strict schemas, redaction preview, revision errors, exact match offsets, missing data, safe rendering, manual copy preparation, and real MCP stdio tool discovery/calls/resources with and without the UI capability, including isolated installs with an absent or incompatible App bundle. The plugin loader contract is also covered by the API package's plugin example test.
 
 The example does not train a model, connect to a real job queue, read external documents, verify actual provider telemetry, or require access to any organization-specific service. These are explicit extension points for a separate, authorized integration, not features of the example.
