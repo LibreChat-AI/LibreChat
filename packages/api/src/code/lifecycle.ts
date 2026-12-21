@@ -5,6 +5,7 @@ import type { Types } from 'mongoose';
 import type { CodeBridgeFetch } from './bridge';
 import { createIdleRecoveryLoop, resolveIdleCeilingMs } from '~/agents/recovery';
 import { readCodeBridgeSecret, revokeCodeBridgeWorker } from './bridge';
+import { isShutdownInProgress } from '~/app/shutdown';
 import { isLeader } from '~/cluster';
 
 const RECONCILE_INTERVAL_MS = 60_000;
@@ -17,6 +18,7 @@ const REGISTRATION_STALE_MS = 5 * 60_000;
 const REGISTRATION_RETRY_MS = 5 * 60_000;
 const REVOCATION_RETRY_MS = 5 * 60_000;
 let reconcileLoop: ReturnType<typeof createIdleRecoveryLoop> | undefined;
+let reconcileStop: Promise<void> | undefined;
 
 function agentReferenceFilter(environmentId: string, tenantId?: string) {
   return {
@@ -434,7 +436,7 @@ export function startCodeEnvironmentLifecycleReconciler(
   },
   deps: { reconcile?: typeof reconcileCodeEnvironmentLifecycle } = {},
 ): void {
-  if (reconcileLoop != null) return;
+  if (reconcileLoop != null || isShutdownInProgress()) return;
   const { idleCeilingMs, ...pass } = options;
   const reconcile = deps.reconcile ?? reconcileCodeEnvironmentLifecycle;
   reconcileLoop = createIdleRecoveryLoop({
@@ -461,8 +463,18 @@ export function noteCodeEnvironmentLifecycleWork(): void {
 
 export async function stopCodeEnvironmentLifecycleReconciler(): Promise<void> {
   const loop = reconcileLoop;
-  reconcileLoop = undefined;
-  await loop?.stop();
+  if (loop != null) {
+    reconcileLoop = undefined;
+    const stopping = loop.stop().finally(() => {
+      if (reconcileStop === stopping) {
+        reconcileStop = undefined;
+      }
+    });
+    reconcileStop = stopping;
+    await stopping;
+    return;
+  }
+  await reconcileStop;
 }
 
 export async function revokeUserCodeEnvironmentWorkers({

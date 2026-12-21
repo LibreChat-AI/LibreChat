@@ -45,6 +45,7 @@ jest.mock('~/config', () => ({
 
 jest.mock('~/server/services/Agents/triggers', () => ({
   initializeAgentTriggerService: jest.fn().mockResolvedValue(undefined),
+  stopAgentTriggerService: jest.fn().mockResolvedValue(undefined),
 }));
 
 jest.mock('~/server/services/Events/reconcile', () => ({

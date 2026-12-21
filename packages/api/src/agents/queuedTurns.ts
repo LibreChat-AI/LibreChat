@@ -35,6 +35,7 @@ import { withDetachedTelemetry } from '~/protection/detached';
 import { AgentTriggerExecutionError } from './triggers/host';
 import { acceptsSessionCeiling } from './sessions/budget';
 import { AGENT_QUEUED_TURN_SOURCE } from './chat/origin';
+import { isShutdownInProgress } from '~/app/shutdown';
 import { toEphemeralRequest } from './ephemeral';
 import { getSafeErrorMetadata } from '~/utils';
 
@@ -1300,7 +1301,7 @@ function createAgentQueuedTurnScheduler({
       if (initialization != null) {
         return initialization;
       }
-      if (stopped) {
+      if (stopped || isShutdownInProgress()) {
         return Promise.resolve();
       }
       if (options.admissionUnconfirmedAfterMinutes != null) {
@@ -1323,12 +1324,12 @@ function createAgentQueuedTurnScheduler({
           }, 'queue'),
         });
         await runAsSystem(() => methods.ensureAgentQueuedTurnIndexes());
-        if (!stopped) {
+        if (!stopped && !isShutdownInProgress()) {
           await loop.start();
         }
       })();
       initialization = next.catch((error: unknown) => {
-        if (!stopped) {
+        if (!stopped && !isShutdownInProgress()) {
           initialization = undefined;
           loop = undefined;
         }

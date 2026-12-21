@@ -1,0 +1,260 @@
+const { readFileSync } = require('node:fs');
+const { resolve, dirname } = require('node:path');
+const { runInNewContext } = require('node:vm');
+
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+describe.each(['index', 'experimental'])('%s recovery loop shutdown wiring', (entrypoint) => {
+  it('registers code-environment and agent-trigger shutdown tasks in pre-drain before starting them', async () => {
+    const file = resolve(__dirname, `${entrypoint}.js`);
+    const events = [];
+    const registrations = new Map();
+    const stopCodeEnvironmentLifecycleReconciler = jest.fn(async () => {
+      events.push('stop:code-env');
+    });
+    const startCodeEnvironmentLifecycleReconciler = jest.fn(() => {
+      events.push('start:code-env');
+    });
+    const initializeAgentTriggerService = jest.fn(async () => {
+      events.push('start:triggers');
+    });
+    const stopAgentTriggerService = jest.fn(async () => {
+      events.push('stop:triggers');
+    });
+    const noop = new Proxy(
+      function () {
+        return noop;
+      },
+      {
+        get(_target, key) {
+          return key === 'then' ? undefined : noop;
+        },
+      },
+    );
+    const app = {
+      locals: {},
+      disable() {},
+      set() {},
+      use() {},
+      get() {},
+      listen(_port, _host, cb) {
+        const srv = { address: () => ({ address: '127.0.0.1', port: 3080 }) };
+        setImmediate(() => cb(null));
+        return srv;
+      },
+    };
+    const api = new Proxy(
+      {
+        cacheConfig: { USE_REDIS: false },
+        isEnabled: () => false,
+        waitForKeyvRedisClient: async () => {},
+        createMetrics: () => ({ metricsMiddleware: noop, metricsRouter: noop }),
+        createServerReadinessSettings: () => ({
+          checks: [],
+          openIdReadiness: { isReady: () => true },
+        }),
+        createStartupReadiness: () => ({
+          handler: noop,
+          gate: noop,
+          markReady: () => events.push('ready'),
+        }),
+        registerShutdownTask: (name, fn, options) => {
+          events.push(`register:${name}`);
+          registrations.set(name, { fn, options });
+        },
+        startCodeEnvironmentLifecycleReconciler,
+        stopCodeEnvironmentLifecycleReconciler,
+        startRoleCacheInvalidation: async () => noop,
+        createDeploymentThemeShell: () => () => '',
+        createCspPolicy: () => null,
+        shellCacheHeaders: () => ({}),
+        shellOpenerHeaders: () => ({}),
+        configureServerTimeouts: () => {},
+        setupGracefulShutdown: () => events.push('setupGracefulShutdown'),
+        GenerationJobManager: {
+          setApprovalExpiredHandler() {},
+          setAdmissionGuard() {},
+          setTerminalHostActionHandler() {},
+          setInterruptedGenerationHandler() {},
+          initialize() {},
+          prepareForShutdown: async () => {},
+          destroy: async () => {},
+          isRedis: false,
+        },
+      },
+      {
+        get(target, key) {
+          return Reflect.has(target, key) ? Reflect.get(target, key) : noop;
+        },
+      },
+    );
+    const models = new Proxy(
+      {
+        seedDatabase: async () => {},
+        sweepOrphanedPreviews: async () => {},
+        initializeFavorites: async () => {},
+        closeFavorites: async () => {},
+        startPlaygroundRecovery: () => noop,
+        startChatPublicationRecovery: () => noop,
+        listAllConfigs: async () => [],
+      },
+      {
+        get(target, key) {
+          return Reflect.has(target, key) ? Reflect.get(target, key) : noop;
+        },
+      },
+    );
+    const routes = new Proxy(
+      {
+        files: { initialize: async () => noop },
+      },
+      {
+        get(target, key) {
+          return Reflect.has(target, key) ? Reflect.get(target, key) : noop;
+        },
+      },
+    );
+
+    runInNewContext(
+      readFileSync(file, 'utf8'),
+      {
+        require: (id) => {
+          if (id === 'fs') {
+            return { readFileSync: () => '<html><head><base href="/"></head></html>' };
+          }
+          if (id === 'path') {
+            return { resolve, dirname, join: (...parts) => parts.join('/') };
+          }
+          if (id === 'cluster') {
+            return { isMaster: false };
+          }
+          if (id === 'express') {
+            const expressFn = () => app;
+            expressFn.json = () => noop;
+            expressFn.urlencoded = () => noop;
+            return expressFn;
+          }
+          if (id === '@librechat/api') {
+            return api;
+          }
+          if (id === '@librechat/data-schemas') {
+            return {
+              logger: { info() {}, warn() {}, error() {} },
+              runAsSystem: async (fn) => fn(),
+              createRoleChangeSource: () => noop,
+              createSearchSourceStorage: () => noop,
+              createSearchOwnerReader: () => noop,
+              createSearchTitleReader: () => noop,
+              createPostgresDatabase: () => noop,
+            };
+          }
+          if (id === '~/models') {
+            return models;
+          }
+          if (id === '~/db') {
+            return { connectDb: async () => {}, indexSync: async () => {} };
+          }
+          if (id === './services/Config') {
+            return {
+              attachAuditPolicy: noop,
+              loadCustomConfig: async () => ({}),
+              getAppConfig: async () => ({
+                config: {},
+                paths: { dist: '/tmp', fonts: '/tmp', assets: '/tmp' },
+                interfaceConfig: {},
+                endpoints: {},
+              }),
+              rederiveEndpoints: noop,
+            };
+          }
+          if (id === './services/Agents/triggers') {
+            return {
+              initializeAgentTriggerService,
+              stopAgentTriggerService,
+              enqueueAgentTrigger: noop,
+              isAgentTriggerServiceReady: () => true,
+            };
+          }
+          if (id === './routes') {
+            return routes;
+          }
+          if (id === './services/Events/sharing') {
+            return { migrate: async () => {} };
+          }
+          if (id === './services/Schedules') {
+            return {
+              initializeScheduleEngine: async () => ({}),
+              initializeScheduleErasureSweep: noop,
+              recordExpiredScheduleApproval: noop,
+            };
+          }
+          if (id === './services/Channels') {
+            return {
+              initializeChannelFeedback: async () => {},
+              stopChannelFeedback: async () => {},
+              initializeChannelCleanup: async () => {},
+              stopChannelCleanup: async () => {},
+            };
+          }
+          if (id === './services/initializeMCPs') {
+            return async () => {};
+          }
+          if (id === './services/initializeOAuthReconnectManager') {
+            return async () => {};
+          }
+          if (id === './services/start/migration') {
+            return { checkMigrations: async () => {} };
+          }
+          if (id === './telemetry') {
+            return { enabled: false };
+          }
+          return noop;
+        },
+        __dirname: dirname(file),
+        module: { exports: {} },
+        console: { ...console, warn() {} },
+        process: {
+          env: {},
+          execArgv: [],
+          pid: 1,
+          on() {},
+          exit: (code) => events.push(`exit:${code}`),
+        },
+        setTimeout,
+        clearTimeout,
+        setInterval,
+        clearInterval,
+        Buffer,
+        URL,
+      },
+      { filename: file },
+    );
+
+    for (let i = 0; i < 15; i += 1) {
+      await flush();
+    }
+
+    expect(events).not.toContain('exit:1');
+
+    const codeEnv = registrations.get('code environment lifecycle reconciler');
+    expect(codeEnv).toEqual({
+      fn: stopCodeEnvironmentLifecycleReconciler,
+      options: { phase: 'pre-drain' },
+    });
+    expect(events.indexOf('register:code environment lifecycle reconciler')).toBeLessThan(
+      events.indexOf('start:code-env'),
+    );
+
+    const triggers = registrations.get('agent trigger service');
+    expect(triggers).toEqual({
+      fn: stopAgentTriggerService,
+      options: { phase: 'pre-drain', priority: 105 },
+    });
+    expect(events.indexOf('register:agent trigger service')).toBeLessThan(
+      events.indexOf('setupGracefulShutdown'),
+    );
+    expect(events.indexOf('register:agent trigger service')).toBeLessThan(
+      events.indexOf('start:triggers'),
+    );
+  });
+});

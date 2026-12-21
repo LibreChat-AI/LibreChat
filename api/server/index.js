@@ -88,6 +88,7 @@ const {
   createAgentEventTerminalHandler,
   createScheduleWriteGate,
   startCodeEnvironmentLifecycleReconciler,
+  stopCodeEnvironmentLifecycleReconciler,
   startMeiliRetention,
   mountProtectedSearch,
   waitForKeyvRedisClient,
@@ -123,6 +124,7 @@ const { startArtifactSweep, mountArtifactOrigin } = require('./services/Exhibits
 const { startMarketplaceJobs } = require('./services/Marketplace');
 const {
   initializeAgentTriggerService,
+  stopAgentTriggerService,
   enqueueAgentTrigger,
   isAgentTriggerServiceReady,
 } = require('./services/Agents/triggers');
@@ -342,6 +344,11 @@ const startServer = async () => {
   );
   /* One ceiling for every idle recovery loop below; each keeps its own default while it is unset. */
   const idleCeilingMs = appConfig?.endpoints?.agents?.eventDriven?.idlePolling?.maxIntervalMs;
+  registerShutdownTask(
+    'code environment lifecycle reconciler',
+    stopCodeEnvironmentLifecycleReconciler,
+    { phase: 'pre-drain' },
+  );
   startCodeEnvironmentLifecycleReconciler({ mongoose, idleCeilingMs });
   registerShutdownTask(
     'role cache invalidation',
@@ -659,6 +666,10 @@ const startServer = async () => {
   configureBackgroundResponseQueue({
     enqueue: enqueueAgentTrigger,
     isReady: isAgentTriggerServiceReady,
+  });
+  registerShutdownTask('agent trigger service', stopAgentTriggerService, {
+    phase: 'pre-drain',
+    priority: 105,
   });
   const server = app.listen(port, host, async (err) => {
     if (err) {
