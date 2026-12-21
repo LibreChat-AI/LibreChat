@@ -26,6 +26,24 @@ function running(job?: ConversationImportJob | null) {
   return job?.state === 'inspecting' || job?.state === 'importing' || job?.state === 'cancelling';
 }
 
+// A response can be lost after the server has already applied the action.
+function stillActionable(change: Change, job?: ConversationImportJob | null) {
+  if (change instanceof File) {
+    return !job;
+  }
+  if (change.id !== job?.id) {
+    return false;
+  }
+  switch (change.action) {
+    case 'confirm':
+      return job.state === 'ready';
+    case 'cancel':
+      return job.state === 'inspecting' || job.state === 'ready' || job.state === 'importing';
+    case 'dismiss':
+      return true;
+  }
+}
+
 function useStatus(owner: string, monitor = false) {
   const client = useQueryClient();
   const watch = useSetAtom(watching(owner));
@@ -58,6 +76,8 @@ function useStatus(owner: string, monitor = false) {
           QueryKeys.projectConversations,
           QueryKeys.projects,
           QueryKeys.files,
+          QueryKeys.fileCatalog,
+          QueryKeys.filesPage,
         ]) {
           void client.invalidateQueries([query]);
         }
@@ -101,5 +121,7 @@ export function useConversationImport(owner: string) {
     },
     onSettled: () => client.invalidateQueries(key(owner)),
   });
-  return { status, change };
+  const failed =
+    change.isError && change.variables && stillActionable(change.variables, status.data?.job);
+  return { status, change, error: failed ? change.error : null };
 }

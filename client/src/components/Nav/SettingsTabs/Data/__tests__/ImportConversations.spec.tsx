@@ -1,6 +1,7 @@
 import React from 'react';
 import axios from 'axios';
 import { Provider } from 'jotai';
+import { QueryKeys } from 'librechat-data-provider';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import type { ConversationImportJob } from 'librechat-data-provider';
@@ -22,8 +23,15 @@ afterEach(() => {
   localStorage.clear();
 });
 
-it('restores a preview and lets the user confirm the import and dismiss its result', async () => {
+it('recovers a lost confirmation response, refreshes file lists and dismisses the result', async () => {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+  const files = [
+    [QueryKeys.fileCatalog, { view: 'all' }],
+    [QueryKeys.filesPage, { page: 1 }],
+  ];
+  for (const key of files) {
+    client.setQueryData(key, []);
+  }
   let job: ConversationImportJob | null = {
     id: 'one',
     state: 'ready',
@@ -41,7 +49,11 @@ it('restores a preview and lets the user confirm the import and dismiss its resu
     if (!job || !url.endsWith('/' + job.id)) {
       throw new Error('Unknown import');
     }
-    job = action === 'confirm' ? { ...job, state: 'completed', imported: 2 } : null;
+    if (action === 'confirm') {
+      job = { ...job, state: 'completed', imported: 2 };
+      throw new Error('Connection lost after confirmation');
+    }
+    job = null;
     return { data: { job } };
   });
   render(
@@ -54,6 +66,9 @@ it('restores a preview and lets the user confirm the import and dismiss its resu
   expect(await screen.findByText('Claude · 2 conversations')).toBeInTheDocument();
   fireEvent.click(screen.getByRole('button', { name: 'Import' }));
   expect(await screen.findByText('2 imported, 0 skipped')).toBeInTheDocument();
+  for (const key of files) {
+    expect(client.getQueryState(key)?.isInvalidated).toBe(true);
+  }
   fireEvent.click(screen.getByRole('button', { name: 'Done' }));
   expect(await screen.findByRole('button', { name: 'Choose file' })).toBeEnabled();
   client.clear();

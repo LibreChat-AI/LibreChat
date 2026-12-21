@@ -54,7 +54,7 @@ function Panel({ owner }: { owner: string }) {
   const [dragging, setDragging] = useState(false);
   const [warning, setWarning] = useState('');
   const { data: config } = useGetStartupConfig();
-  const { status, change } = useConversationImport(owner);
+  const { status, change, error } = useConversationImport(owner);
   const job = status.data?.job;
   const description = useDescription(job);
   const pending = change.isLoading;
@@ -86,8 +86,8 @@ function Panel({ owner }: { owner: string }) {
     if (warning) {
       return warning;
     }
-    if (change.isError) {
-      if (isAxiosError(change.error) && change.error.response?.status === 409) {
+    if (error) {
+      if (isAxiosError(error) && error.response?.status === 409) {
         return localize('com_ui_import_busy');
       }
       return localize('com_ui_import_conversation_upload_error');
@@ -155,7 +155,7 @@ function Panel({ owner }: { owner: string }) {
     );
   }
 
-  const alert = Boolean(failed || warning || status.isError || change.isError);
+  const alert = Boolean(failed || warning || status.isError || error);
   return (
     <div
       onDragOver={(event) => {
