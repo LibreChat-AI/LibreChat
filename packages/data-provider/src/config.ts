@@ -172,8 +172,10 @@ export const BASE_PRINCIPAL_CONFIG_SECTIONS = ['langfuse', 'marketplace'] as con
  * and which environment secret is sent with them, and the shared cache's slot count where every
  * replica looks for a shared answer. Vertex AI always authenticates with the deployment's service
  * account: its key file (a path, inline JSON or a URL the server fetches) and its region, which
- * is part of the API host, stay librechat.yaml's. The admin catalog's model-list lifetime is one
- * value for the whole deployment, which `GET /api/admin/config/meta` reports. */
+ * is part of the API host, stay librechat.yaml's. Google's `baseURL` decides where `GOOGLE_KEY`,
+ * user-provided Google keys, and operator headers are sent, so it stays librechat.yaml's too.
+ * The admin catalog's model-list lifetime is one value for the whole deployment, which
+ * `GET /api/admin/config/meta` reports. */
 export const BASE_ONLY_CONFIG_PATHS = [
   'endpoints.agents.sdkRuntimes',
   'endpoints.agents.pullRequests.provider',
@@ -182,6 +184,7 @@ export const BASE_ONLY_CONFIG_PATHS = [
   'endpoints.agents.pullRequests.sharedCacheSlots',
   'endpoints.anthropic.vertex.serviceKeyFile',
   'endpoints.anthropic.vertex.region',
+  'endpoints.google.baseURL',
   'endpoints.catalogModelsTtlMs',
   'marketplace.enabled',
 ] as const;

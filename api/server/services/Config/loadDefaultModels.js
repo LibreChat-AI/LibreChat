@@ -8,6 +8,7 @@ const {
   getAppConfigOptionsFromUser,
   getOpenAIModels,
   getGoogleModels,
+  getGoogleReverseProxyUrl,
   configuredModelList,
 } = require('@librechat/api');
 const { getAppConfig } = require('./app');
@@ -63,7 +64,10 @@ async function loadDefaultModels(req) {
         configuredModels: configuredModelList(appConfig, EModelEndpoint.google),
         fetch: appConfig?.endpoints?.[EModelEndpoint.google]?.fetch,
         apiKey: process.env.GOOGLE_KEY,
-        reverseProxyUrl: process.env.GOOGLE_REVERSE_PROXY,
+        reverseProxyUrl: getGoogleReverseProxyUrl(
+          appConfig?.endpoints?.[EModelEndpoint.google]?.baseURL,
+          process.env.GOOGLE_REVERSE_PROXY,
+        ),
         envModels: process.env.GOOGLE_MODELS,
         fetchModels,
       }).catch((error) => {

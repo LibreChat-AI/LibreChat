@@ -131,6 +131,31 @@ describe('scoped default model discovery', () => {
     });
   });
 
+  it('forwards endpoints.google.baseURL as reverseProxyUrl to Google model discovery', async () => {
+    const customFetch = jest.fn();
+    const deps = { ...loaders(), fetchModels: customFetch };
+    const configured = Object.assign({}, config, {
+      endpoints: {
+        google: { fetch: true, baseURL: 'https://yaml-google-proxy.example.test' },
+      },
+    });
+    await loadDefaultEndpointModels(
+      req,
+      configured,
+      'google',
+      { env: { GOOGLE_KEY: 'server-key', GOOGLE_REVERSE_PROXY: 'https://env-proxy.example.test' } },
+      deps,
+    );
+    expect(deps.getGoogleModels).toHaveBeenCalledWith({
+      configuredModels: undefined,
+      fetch: true,
+      apiKey: 'server-key',
+      reverseProxyUrl: 'https://yaml-google-proxy.example.test',
+      envModels: undefined,
+      fetchModels: customFetch,
+    });
+  });
+
   it('keeps the existing empty-list fallback when a provider fails', async () => {
     const deps = loaders();
     deps.getOpenAIModels.mockRejectedValue(new Error('private upstream failure'));

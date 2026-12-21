@@ -37,7 +37,7 @@ jest.mock('@librechat/agents', () => ({
     enableToolOutputReferences === true ? 'bash {{tool<idx>turn<turn>}}' : 'bash',
 }));
 
-import { Providers } from '@librechat/agents';
+import { Providers, initializeModel } from '@librechat/agents';
 import { createHash } from 'node:crypto';
 import { logger } from '@librechat/data-schemas';
 import {
@@ -190,7 +190,7 @@ import { isFatalAgentInitializationError } from '../errors';
 import { canAgentGraphPause } from '../hitl/admission';
 import { ContentFilterError } from '~/middleware/contentFilter';
 import { configureFileConfigRegexEngine } from '../../files/regexEngine';
-import type { LCTool } from '@librechat/agents';
+import type { GoogleClientOptions, LCTool } from '@librechat/agents';
 import type { MCPSignIn } from '~/mcp/signin';
 import { getMCPSignInRunner } from '~/mcp/signin';
 
@@ -9934,4 +9934,62 @@ describe('initializeAgent skill authoring on temporary turns', () => {
       available: offered,
     });
   });
+});
+
+describe('initializeAgent Google baseURL propagation', () => {
+  const originalEnv = process.env;
+
+  beforeEach(() => {
+    jest.clearAllMocks();
+    process.env = { ...originalEnv };
+    process.env.GOOGLE_KEY = 'test-google-key';
+    delete process.env.GOOGLE_REVERSE_PROXY;
+  });
+
+  afterAll(() => {
+    process.env = originalEnv;
+  });
+
+  it.each<[string, string, EModelEndpoint]>([
+    ['chat', String(Constants.EPHEMERAL_AGENT_ID), EModelEndpoint.google],
+    ['agents', 'agent_google_1', EModelEndpoint.agents],
+  ])(
+    'propagates endpoints.google.baseURL to the built Google client on the %s path',
+    async (_label, agentId, endpoint) => {
+      const configuredBaseURL = 'https://google-gateway.example.test';
+      const { agent, req, res, loadTools, db } = createMocks({
+        provider: Providers.GOOGLE,
+        model: 'gemini-2.5-flash',
+      });
+      agent.id = agentId;
+      req.config = {
+        endpoints: {
+          [EModelEndpoint.google]: { baseURL: configuredBaseURL },
+        },
+      } as AppConfig;
+      mockGetProviderConfig.mockImplementationOnce(
+        jest.requireActual<typeof import('~/endpoints')>('~/endpoints').getProviderConfig,
+      );
+
+      const initialized = await initializeAgent(
+        {
+          req,
+          res,
+          agent,
+          loadTools,
+          endpointOption: { endpoint },
+          allowedProviders: new Set([Providers.GOOGLE]),
+          isInitialAgent: true,
+        },
+        db,
+      );
+
+      expect(initialized.model_parameters).toHaveProperty('baseUrl', configuredBaseURL);
+      const client = initializeModel({
+        provider: Providers.GOOGLE,
+        clientOptions: initialized.model_parameters as GoogleClientOptions,
+      }) as { transport?: { options?: { baseUrl?: string } } };
+      expect(client.transport?.options?.baseUrl).toBe(configuredBaseURL);
+    },
+  );
 });

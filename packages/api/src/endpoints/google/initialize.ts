@@ -1,6 +1,6 @@
 import path from 'path';
 import { Providers } from '@librechat/agents';
-import { EModelEndpoint, AuthKeys } from 'librechat-data-provider';
+import { EModelEndpoint, AuthKeys, extractEnvVariable } from 'librechat-data-provider';
 import type {
   InitializeResultBase,
   GoogleConfigOptions,
@@ -18,6 +18,53 @@ import { resolveUserGoogleCredentials } from './auth';
 import { resolveEndpointRuntime } from '~/types';
 import { getGoogleTokenConfig } from './pricing';
 import { getGoogleConfig } from './llm';
+
+const UNRESOLVED_ENV_VAR_REGEX = /\$\{[^}]+\}/;
+
+/**
+ * Resolves the configured Google reverse proxy or base URL from `librechat.yaml`
+ * (`endpoints.google.baseURL`) with fallback to `GOOGLE_REVERSE_PROXY`.
+ * Expands `${VAR}` placeholders in the YAML value without throwing on unresolved
+ * ones so model discovery still suppresses direct Gemini API calls.
+ */
+export function getGoogleReverseProxyUrl(
+  configBaseURL?: string,
+  envReverseProxyUrl?: string,
+): string | undefined {
+  const rawConfig = typeof configBaseURL === 'string' ? configBaseURL.trim() : '';
+  if (rawConfig !== '') {
+    const resolved = extractEnvVariable(rawConfig).trim();
+    if (resolved !== '') {
+      return resolved;
+    }
+  }
+  const rawEnv = typeof envReverseProxyUrl === 'string' ? envReverseProxyUrl.trim() : '';
+  return rawEnv || undefined;
+}
+
+/**
+ * Resolves the Google endpoint base URL for outbound requests from `librechat.yaml`
+ * (`endpoints.google.baseURL`) with fallback to `GOOGLE_REVERSE_PROXY`.
+ * Throws when an env placeholder in `endpoints.google.baseURL` remains unresolved so
+ * requests fail closed instead of falling back to Google's default host.
+ */
+export function resolveGoogleBaseURL(
+  configBaseURL?: string,
+  envReverseProxyUrl?: string,
+): string | undefined {
+  const rawConfig = typeof configBaseURL === 'string' ? configBaseURL.trim() : '';
+  if (rawConfig !== '') {
+    const resolved = extractEnvVariable(rawConfig).trim();
+    if (UNRESOLVED_ENV_VAR_REGEX.test(resolved)) {
+      throw new Error(`Missing Base URL for ${EModelEndpoint.google}.`);
+    }
+    if (resolved !== '') {
+      return resolved;
+    }
+  }
+  const rawEnv = typeof envReverseProxyUrl === 'string' ? envReverseProxyUrl.trim() : '';
+  return rawEnv || undefined;
+}
 
 /**
  * Initializes Google/Vertex AI endpoint configuration.
@@ -114,7 +161,7 @@ export async function initializeGoogle(
     : undefined;
 
   clientOptions = {
-    reverseProxyUrl: GOOGLE_REVERSE_PROXY ?? undefined,
+    reverseProxyUrl: resolveGoogleBaseURL(googleConfig?.baseURL, GOOGLE_REVERSE_PROXY),
     authHeader: isEnabled(GOOGLE_AUTH_HEADER) ?? undefined,
     proxy: PROXY ?? undefined,
     ...(headers && { headers }),

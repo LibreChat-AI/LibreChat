@@ -11,6 +11,7 @@ import {
   getGoogleModels,
   getBedrockModels,
 } from '~/endpoints/models';
+import { getGoogleReverseProxyUrl } from '~/endpoints/google/initialize';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { isUserProvided } from '~/utils/common';
 import { mergeHeaders } from '~/utils/headers';
@@ -103,7 +104,10 @@ export async function loadDefaultEndpointModels(
         configuredModels: configuredModelList(appConfig, EModelEndpoint.google),
         fetch: appConfig.endpoints?.google?.fetch,
         apiKey: env.GOOGLE_KEY,
-        reverseProxyUrl: env.GOOGLE_REVERSE_PROXY,
+        reverseProxyUrl: getGoogleReverseProxyUrl(
+          appConfig.endpoints?.google?.baseURL,
+          env.GOOGLE_REVERSE_PROXY,
+        ),
         envModels: env.GOOGLE_MODELS,
         fetchModels: loaders.fetchModels ?? fetchModels,
         ...strict,
