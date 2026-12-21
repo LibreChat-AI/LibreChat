@@ -473,6 +473,26 @@ html.high-contrast.dark .btn-neutral:hover {
   transition-delay: 0s;
 }
 
+/* Alpha mask on scrolling sidebar and page lists so both rows and native/overlay
+   scrollbars fade smoothly at the top (1.25rem) and bottom (1.75rem) edges without
+   intercepting wheel, touch, or thumb-drag input. */
+.scroll-edge-fade {
+  mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    rgb(var(--black) / 1) 1.25rem,
+    rgb(var(--black) / 1) calc(100% - 1.75rem),
+    transparent
+  );
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent,
+    rgb(var(--black) / 1) 1.25rem,
+    rgb(var(--black) / 1) calc(100% - 1.75rem),
+    transparent
+  );
+}
+
 body,
 html {
   height: 100%;
@@ -896,10 +916,6 @@ html[data-input-modality='keyboard'] .animate-popover-top-left {
   .animate-fadeIn {
     animation: none;
   }
-}
-
-.sharepoint-picker-bg {
-  background-color: rgb(var(--surface-dialog));
 }
 
 /* ask_user_question popover <-> chat-card morph (view transition) */

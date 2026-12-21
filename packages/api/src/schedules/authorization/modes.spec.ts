@@ -5,6 +5,7 @@ import {
 } from '~/mcp/oauth/obo';
 import { createTriggerExecutionContext } from '~/agents/authority/context';
 import { createScheduleUpstreamTokenProviderResolver } from '../mcp';
+import { asTurn } from '~/agents/chat/turn.helper';
 
 const user = { id: 'owner', tenantId: 'tenant', role: 'USER' };
 const body = {
@@ -19,7 +20,7 @@ const body = {
     },
   },
 };
-const trusted = { user, body, _isAgentTrigger: true };
+const trusted = { user, body, ...asTurn({ triggered: true, scheduled: true }) };
 const target = { mcpServer: 'reports', scopes: 'api://reports/.default' };
 
 const mockLookup = () =>

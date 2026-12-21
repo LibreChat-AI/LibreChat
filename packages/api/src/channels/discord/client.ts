@@ -102,6 +102,10 @@ export interface DiscordProviderConfig {
   botPermissions: string;
   /** Lifetime of cached bot-token metadata reads; 0 or absent disables the cache. */
   metadataCacheMs?: number;
+  /** How long a process alone remembers a refusal without a cache lifetime; 0 disables. */
+  refusalMemoryMs?: number;
+  /** Refused lookups one process remembers before it starts over. */
+  refusalMemorySize?: number;
 }
 
 /** Short-lived shared store for parsed Discord metadata; failures are treated as misses. */
@@ -117,10 +121,12 @@ export interface DiscordMetadataCache {
 export interface DiscordLookupState {
   inflight: Map<string, Promise<unknown>>;
   pausedUntil: Map<string, number>;
+  /** Refused lookups, remembered here even when no shared cache is configured. */
+  refusedUntil?: Map<string, number>;
 }
 
 export function createDiscordLookupState(): DiscordLookupState {
-  return { inflight: new Map(), pausedUntil: new Map() };
+  return { inflight: new Map(), pausedUntil: new Map(), refusedUntil: new Map() };
 }
 
 /** How long a refused lookup (401, 403, 404) is remembered, at most. */
@@ -245,13 +251,14 @@ export interface DiscordProviderClient {
   }): Promise<DiscordProviderResult<{ userId: string }>>;
 }
 
-class ProviderFailure extends Error {
+export class ProviderFailure extends Error {
   constructor(
     readonly code: DiscordProviderError,
     readonly retryAfterMs?: number,
     readonly global = false,
   ) {
     super(code);
+    this.name = 'ProviderFailure';
   }
 }
 function failure(code: DiscordProviderError): never {
@@ -339,7 +346,14 @@ export function createDiscordProviderClient(deps: {
   cache?: DiscordMetadataCache;
   lookups?: DiscordLookupState;
 }): DiscordProviderClient {
-  const { requestTimeoutMs, maxResponseBytes, botPermissions, metadataCacheMs = 0 } = deps.config;
+  const {
+    requestTimeoutMs,
+    maxResponseBytes,
+    botPermissions,
+    metadataCacheMs = 0,
+    refusalMemoryMs = 10_000,
+    refusalMemorySize = 4096,
+  } = deps.config;
   const lookups = deps.lookups ?? createDiscordLookupState();
   const redirectUri = trustedRedirect(deps.config.redirectUri);
   if (
@@ -465,6 +479,9 @@ export function createDiscordProviderClient(deps: {
       if (until > Date.now()) failure('rate_limited');
       lookups.pausedUntil.delete(id);
     }
+    const refusal = lookups.refusedUntil?.get(key);
+    if (refusal !== undefined && refusal <= Date.now()) lookups.refusedUntil?.delete(key);
+    else if (refusal !== undefined && !fresh) failure('provider_refused');
     if (cache && !fresh) {
       let stored: unknown;
       try {
@@ -489,11 +506,17 @@ export function createDiscordProviderClient(deps: {
           schema,
           await request(path, { headers: { Authorization: `Bot ${token}` } }, applicationId),
         );
+        lookups.refusedUntil?.delete(key);
         await remember(value, metadataCacheMs);
         return value;
       } catch (error) {
-        if (error instanceof ProviderFailure && error.code === 'provider_refused')
+        if (error instanceof ProviderFailure && error.code === 'provider_refused') {
+          const memory = lookups.refusedUntil;
+          const lifetime = Math.min(metadataCacheMs || refusalMemoryMs, refusalCacheMs);
+          if (memory && memory.size >= refusalMemorySize) memory.clear();
+          if (lifetime > 0) memory?.set(key, Date.now() + lifetime);
           await remember({ refused: error.code }, Math.min(metadataCacheMs, refusalCacheMs));
+        }
         if (error instanceof ProviderFailure && error.code === 'rate_limited') {
           const id = error.global ? owner : key;
           const until = Date.now() + Math.min(error.retryAfterMs ?? 1000, maxPauseMs);
@@ -522,17 +545,26 @@ export function createDiscordProviderClient(deps: {
   ): Promise<VerifiedDiscordApplication> {
     snowflake(input.applicationId);
     credential(input.botToken);
-    const [app, bot] = await Promise.all([
-      lookup(
-        'application',
-        '/applications/@me',
-        input.botToken,
-        applicationSchema,
-        input.fresh,
-        input.applicationId,
-      ),
-      lookup('bot', '/users/@me', input.botToken, botSchema, input.fresh, input.applicationId),
-    ]);
+    /**
+     * One after the other: until Discord has named the rate limit buckets of a token's routes,
+     * the pacer sends their reads one at a time, and a read waiting there uses up its timeout.
+     */
+    const app = await lookup(
+      'application',
+      '/applications/@me',
+      input.botToken,
+      applicationSchema,
+      input.fresh,
+      input.applicationId,
+    );
+    const bot = await lookup(
+      'bot',
+      '/users/@me',
+      input.botToken,
+      botSchema,
+      input.fresh,
+      input.applicationId,
+    );
     if (
       app.id !== input.applicationId ||
       (app.bot !== undefined && app.bot.id !== bot.id) ||

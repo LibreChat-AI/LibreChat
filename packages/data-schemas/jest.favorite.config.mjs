@@ -5,6 +5,11 @@ const require = createRequire(import.meta.url);
 
 export default {
   ...config,
+  transform: {
+    // CRAP reporting needs exact statement spans; use SWC for every other file.
+    '[/\\\\]src[/\\\\]methods[/\\\\](?:favorite|resourceLock)\\.ts$': 'babel-jest',
+    ...config.transform,
+  },
   // Stryker must use Jest's own environment even when npm nests its dependencies.
   testEnvironment: require.resolve('jest-environment-node', { paths: [require.resolve('jest')] }),
   testMatch: ['<rootDir>/src/methods/favorite*.spec.ts'],

@@ -34,10 +34,10 @@ import { createAgentTriggerEnvelope } from './triggers/envelope';
 import { withDetachedTelemetry } from '~/protection/detached';
 import { AgentTriggerExecutionError } from './triggers/host';
 import { acceptsSessionCeiling } from './sessions/budget';
+import { AGENT_QUEUED_TURN_SOURCE } from './chat/origin';
 import { toEphemeralRequest } from './ephemeral';
 import { getSafeErrorMetadata } from '~/utils';
 
-export const AGENT_QUEUED_TURN_SOURCE = 'agent-queued-turn';
 const AGENT_QUEUED_TURN_EVENT = 'agent.queued-turn';
 const MESSAGE_SELECT = 'messageId parentMessageId isCreatedByUser createdAt unfinished error';
 const CLAIM_LEASE_MS = 2 * 60 * 1000;
@@ -854,6 +854,11 @@ function createAgentQueuedTurnResolver({
     }
     const effectivePredecessorCreatedAt = admission.turn.admissionEffectivePredecessorCreatedAt;
     const lineagePredecessorId = admission.turn.admissionLineagePredecessorId;
+    // An agent's permission to send text does not choose the recipient's workspace mode.
+    const codeApprovalMode =
+      claim.sessionTarget != null
+        ? (conversation.codeApprovalMode ?? 'ask')
+        : claim.codeApprovalMode;
 
     return {
       status: 'ready',
@@ -865,7 +870,7 @@ function createAgentQueuedTurnResolver({
       ...(claim.files != null && { files: claim.files }),
       ...(claim.quotes != null && { quotes: claim.quotes }),
       ...(claim.manualSkills != null && { manualSkills: claim.manualSkills }),
-      ...(claim.codeApprovalMode != null && { codeApprovalMode: claim.codeApprovalMode }),
+      ...(codeApprovalMode != null && { codeApprovalMode }),
       ...(claim.reasoningOverride != null && { reasoningOverride: claim.reasoningOverride }),
       ...(claim.ephemeralRun != null && { ephemeral: toEphemeralRequest(claim.ephemeralRun) }),
       ...(claim.sessionTarget && { sessionRecipient: true as const }),

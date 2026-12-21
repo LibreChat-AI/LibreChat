@@ -44,6 +44,18 @@ import {
 import { specsConfigSchema, tModelSpecSchema, materializeModelSpecEndpoints } from '../src/models';
 import { FileSources } from '../src/types/files';
 
+it('lets operators tune the marketplace recount budgets independently', () => {
+  const { marketplace } = configSchema.parse({
+    version: '1.3.1',
+    marketplace: {
+      moderation: { reportRecountAttempts: 2 },
+      installRepair: { recountAttempts: 7 },
+    },
+  });
+  expect(marketplace?.moderation.reportRecountAttempts).toBe(2);
+  expect(marketplace?.installRepair.recountAttempts).toBe(7);
+});
+
 describe('paramDefinitionSchema', () => {
   it('accepts a minimal definition with only key', () => {
     const result = paramDefinitionSchema.safeParse({ key: 'temperature' });
@@ -615,6 +627,25 @@ describe('agentsEndpointSchema', () => {
     ).toBe(60_000);
     expect(agentsEndpointSchema.safeParse({ codeApiMaxRetryWaitMs: -1 }).success).toBe(false);
     expect(agentsEndpointSchema.safeParse({ codeApiMaxRetryWaitMs: 300_001 }).success).toBe(false);
+    expect(agentsEndpointSchema.parse({}).codeApiTooLargeCacheTtlMs).toBe(900_000);
+    expect(
+      agentsEndpointSchema.parse({ codeApiTooLargeCacheTtlMs: 0 }).codeApiTooLargeCacheTtlMs,
+    ).toBe(0);
+    expect(agentsEndpointSchema.safeParse({ codeApiTooLargeCacheTtlMs: -1 }).success).toBe(false);
+    expect(agentsEndpointSchema.safeParse({ codeApiTooLargeCacheTtlMs: 86_400_001 }).success).toBe(
+      false,
+    );
+    expect(agentsEndpointSchema.parse({}).codeApiTooLargeCacheMaxEntries).toBe(1_024);
+    expect(
+      agentsEndpointSchema.parse({ codeApiTooLargeCacheMaxEntries: 2_048 })
+        .codeApiTooLargeCacheMaxEntries,
+    ).toBe(2_048);
+    expect(agentsEndpointSchema.safeParse({ codeApiTooLargeCacheMaxEntries: 0 }).success).toBe(
+      false,
+    );
+    expect(
+      agentsEndpointSchema.safeParse({ codeApiTooLargeCacheMaxEntries: 100_001 }).success,
+    ).toBe(false);
   });
 
   describe('avatarRefresh', () => {
@@ -2586,6 +2617,29 @@ describe('configSchema langfuse', () => {
     expect(
       configSchema.safeParse({ version: '1.3.7', langfuse: { protectedTraces } }).success,
     ).toBe(false);
+  });
+});
+
+describe('endpointSchema models.filter', () => {
+  const base = {
+    name: 'MyGateway',
+    apiKey: 'gateway-key',
+    baseURL: 'https://gateway.example.com/v1',
+  };
+
+  it('parses filter when declared and leaves it undefined otherwise', () => {
+    const declared = endpointSchema.safeParse({
+      ...base,
+      models: { default: ['claude-sonnet-5'], fetch: true, filter: true },
+    });
+    const undeclared = endpointSchema.safeParse({
+      ...base,
+      models: { default: ['claude-sonnet-5'], fetch: true },
+    });
+
+    expect(declared.success && declared.data.models.filter).toBe(true);
+    expect(undeclared.success).toBe(true);
+    expect(undeclared.success && undeclared.data.models.filter).toBeUndefined();
   });
 });
 

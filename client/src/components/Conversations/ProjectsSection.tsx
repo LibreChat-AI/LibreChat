@@ -15,14 +15,15 @@ import * as Ariakit from '@ariakit/react';
 import { useQueryClient } from '@tanstack/react-query';
 import { Constants, QueryKeys } from 'librechat-data-provider';
 import { useNavigate, useLocation, useSearchParams } from 'react-router-dom';
-import { ChevronDown, Ellipsis, FolderPlus, Pencil, Trash2 } from 'lucide-react';
+import { ChevronDown, Ellipsis, FolderPlus, Pencil, Trash2, Users } from 'lucide-react';
 import {
   Button,
+  EmptyState,
   Skeleton,
   Spinner,
   TooltipAnchor,
   DropdownPopup,
-  NewChatIcon,
+  SectionIcons,
   buttonVariants,
 } from '@librechat/client';
 import type { TChatProject, TConversation } from 'librechat-data-provider';
@@ -40,15 +41,15 @@ import {
   useActiveJobs,
   useConversationsInfiniteQuery,
 } from '~/data-provider';
-import { workspaceFocusEvent, workspaceNameInput } from '~/components/Projects/ProjectEditor';
 import { PROJECTS_PATH, projectIdFromPath, projectPath } from '~/components/Projects/links';
 import { useLocalize, useLocalStorage, useNewConvo, useProjectsAccess } from '~/hooks';
+import { formatSharedBy, getProjectErrorStatus } from '~/components/Projects/format';
+import { isSharedProject, listedProjects } from '~/data-provider/Projects/lists';
+import ProjectSettingsDialog from '~/components/Projects/ProjectSettingsDialog';
 import ProjectCreateDialog from '~/components/Projects/ProjectCreateDialog';
 import ProjectDeleteDialog from '~/components/Projects/ProjectDeleteDialog';
 import { runPlaygroundAction } from '~/components/Chat/Playground/state';
-import ProjectEditDialog from '~/components/Projects/ProjectEditDialog';
 import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
-import { getProjectErrorStatus } from '~/components/Projects/format';
 import { clearMessagesCache, cn, rowActionClasses } from '~/utils';
 import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
 import { ProjectIcon } from '~/components/Projects/icon';
@@ -74,6 +75,7 @@ type SidebarProjectDialog = {
   project: TChatProject;
   open: boolean;
   triggerRef: RefObject<HTMLButtonElement>;
+  menuTriggerRef?: RefObject<HTMLButtonElement>;
   closeMenu: () => void;
 };
 
@@ -191,13 +193,15 @@ const ProjectChatsInline = memo(function ProjectChatsInline({
       typeof conversationCount === 'number' ? Math.max(0, Math.min(3, conversationCount)) : 3;
     return (
       <div data-testid={`project-chats-loading-${projectId}`} aria-busy="true">
-        <span className="sr-only">{localize('com_ui_loading')}</span>
         {skeletonRows === 0 ? (
-          <div className="flex h-7 w-full items-center ps-2" aria-hidden="true">
-            <Skeleton className="h-3 w-20" />
-          </div>
+          <EmptyState icon={Spinner} title={localize('com_ui_loading')} />
         ) : (
-          Array.from({ length: skeletonRows }, (_, index) => <ProjectChatSkeleton key={index} />)
+          <>
+            <span className="sr-only">{localize('com_ui_loading')}</span>
+            {Array.from({ length: skeletonRows }, (_, index) => (
+              <ProjectChatSkeleton key={index} />
+            ))}
+          </>
         )}
       </div>
     );
@@ -221,11 +225,7 @@ const ProjectChatsInline = memo(function ProjectChatsInline({
   }
 
   if (conversations.length === 0) {
-    return (
-      <div className="text-text-secondary py-1.5 ps-2 text-xs">
-        {localize('com_ui_no_project_chats')}
-      </div>
-    );
+    return <EmptyState icon={SectionIcons.chats} title={localize('com_ui_no_project_chats')} />;
   }
 
   return (
@@ -266,11 +266,13 @@ type ProjectItemProps = {
     project: TChatProject,
     triggerRef: RefObject<HTMLButtonElement>,
     closeMenu: () => void,
+    menuTriggerRef?: RefObject<HTMLButtonElement>,
   ) => void;
   onDelete: (
     project: TChatProject,
     triggerRef: RefObject<HTMLButtonElement>,
     closeMenu: () => void,
+    menuTriggerRef?: RefObject<HTMLButtonElement>,
   ) => void;
 };
 
@@ -293,6 +295,7 @@ const ProjectItem = memo(
     const run = useSetAtom(runPlaygroundAction);
     const conversationId = useRecoilValue(store.conversationIdByIndex(0));
     const menuId = useId();
+    const sharedId = useId();
     const [expanded, setExpanded] = useState(defaultExpanded);
     const [isMenuOpen, setIsMenuOpen] = useState(false);
     const closeMenu = useCallback(() => setIsMenuOpen(false), []);
@@ -409,30 +412,26 @@ const ProjectItem = memo(
       ],
     );
 
-    const menuItems = useMemo<MenuItemProps[]>(
-      () => [
+    const shared = isSharedProject(project);
+    const menuItems = useMemo(() => {
+      const items: MenuItemProps[] = [
         {
           id: `${menuId}-open`,
           label: localize('com_ui_open'),
           icon: <ProjectIcon className="text-text-secondary size-4" aria-hidden="true" />,
           onClick: openProject,
         },
+      ];
+      /** What an editor may change is on the project's page. */
+      if (shared) {
+        return items;
+      }
+      items.push(
         {
           id: `${menuId}-rename`,
           label: localize('com_ui_edit'),
           icon: <Pencil className="text-text-secondary size-4" aria-hidden="true" />,
-          onClick: () => {
-            const input = workspaceNameInput(project._id);
-            if (!input) {
-              onEdit(project, editMenuRef, closeMenu);
-              return;
-            }
-            setIsMenuOpen(false);
-            toggleNav(() => {
-              // Let the drawer release focus and the menu finish closing.
-              setTimeout(() => input.dispatchEvent(new Event(workspaceFocusEvent)), 0);
-            });
-          },
+          onClick: () => onEdit(project, editMenuRef, closeMenu, trigger),
           hideOnClick: false,
           ref: editMenuRef,
           render: (props) => <button {...props} />,
@@ -441,14 +440,14 @@ const ProjectItem = memo(
           id: `${menuId}-delete`,
           label: localize('com_ui_delete'),
           icon: <Trash2 className="text-text-secondary size-4" aria-hidden="true" />,
-          onClick: () => onDelete(project, deleteMenuRef, closeMenu),
+          onClick: () => onDelete(project, deleteMenuRef, closeMenu, trigger),
           hideOnClick: false,
           ref: deleteMenuRef,
           render: (props) => <button {...props} />,
         },
-      ],
-      [closeMenu, localize, menuId, onDelete, onEdit, openProject, project, toggleNav],
-    );
+      );
+      return items;
+    }, [closeMenu, localize, menuId, onDelete, onEdit, openProject, project, shared]);
 
     return (
       <li className="max-w-full min-w-0 list-none" ref={projectRowRef}>
@@ -477,13 +476,26 @@ const ProjectItem = memo(
             onMouseDown={(event) => event.preventDefault()}
             onClick={() => setExpanded((prev) => !prev)}
             aria-expanded={expanded}
+            data-icon-motion-scope="sidebar"
             aria-label={project.name}
+            aria-describedby={shared ? sharedId : undefined}
             className="focus-visible:ring-text-primary flex w-full max-w-full min-w-0 flex-1 items-center gap-2 rounded-lg py-1.5 ps-1.5 pe-16 text-start outline-hidden focus-visible:ring-2 focus-visible:ring-inset"
           >
             <span className="text-text-secondary size-4 shrink-0" aria-hidden="true">
               <SidebarIcon icon={ProjectIcon} className="size-4" />
             </span>
             <span className="max-w-full min-w-0 truncate wrap-anywhere">{project.name}</span>
+            {shared && (
+              <span
+                className="text-text-tertiary shrink-0"
+                title={formatSharedBy(localize, project.owner)}
+              >
+                <Users className="size-3.5" aria-hidden="true" />
+                <span id={sharedId} className="sr-only">
+                  {formatSharedBy(localize, project.owner)}
+                </span>
+              </span>
+            )}
           </button>
           <div
             /* The 4px between the two controls, and from the row's trailing edge,
@@ -549,7 +561,7 @@ const ProjectItem = memo(
                   onClick={startChat}
                 >
                   <span className="text-text-primary flex" aria-hidden="true">
-                    <SidebarIcon icon={NewChatIcon} className="h-4 w-4" enabled={false} />
+                    <SidebarIcon icon={SectionIcons.newChat} className="h-4 w-4" enabled={false} />
                   </span>
                 </a>
               }
@@ -573,6 +585,7 @@ const ProjectItem = memo(
   (prevProps, nextProps) =>
     prevProps.project._id === nextProps.project._id &&
     prevProps.project.name === nextProps.project.name &&
+    prevProps.project.owner === nextProps.project.owner &&
     prevProps.project.description === nextProps.project.description &&
     prevProps.project.conversationCount === nextProps.project.conversationCount &&
     prevProps.project.updatedAt === nextProps.project.updatedAt &&
@@ -614,31 +627,17 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
     { enabled: isAuthenticated, staleTime: 30000, cacheTime: 300000 },
   );
 
-  const projects = useMemo(() => {
-    const pages = data?.pages;
-    if (!pages?.length) {
-      return [];
-    }
-    const seen = new Set<string>();
-    const list: TChatProject[] = [];
-    for (const page of pages) {
-      for (const project of page.projects) {
-        if (!seen.has(project._id)) {
-          seen.add(project._id);
-          list.push(project);
-        }
-      }
-    }
-    return list;
-  }, [data?.pages]);
+  const projects = useMemo(() => listedProjects(data), [data]);
 
   /** Bounds rendered sidebar rows even when a large payload or multi-page cache lands,
-   *  while keeping the active project visible if it is in the loaded list. */
+   *  while keeping the active project visible if it is in the loaded list. Shared projects get
+   *  rows of their own, or a person with enough projects would never see one. */
   const visibleProjects = useMemo(() => {
-    if (projects.length <= SIDEBAR_PROJECTS_LIMIT) {
-      return projects;
-    }
-    const head = projects.slice(0, SIDEBAR_PROJECTS_LIMIT);
+    const own = projects.filter((project) => !isSharedProject(project));
+    const head = [
+      ...own.slice(0, SIDEBAR_PROJECTS_LIMIT),
+      ...projects.filter(isSharedProject).slice(0, SIDEBAR_PROJECTS_LIMIT),
+    ];
     if (
       highlightedProjectId == null ||
       head.some((project) => project._id === highlightedProjectId)
@@ -678,15 +677,25 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
   }, [askBeforeLeaving, navigate, toggleNav]);
 
   const openEditDialog = useCallback(
-    (project: TChatProject, triggerRef: RefObject<HTMLButtonElement>, closeMenu: () => void) => {
-      setDialog({ kind: 'edit', project, open: true, triggerRef, closeMenu });
+    (
+      project: TChatProject,
+      triggerRef: RefObject<HTMLButtonElement>,
+      closeMenu: () => void,
+      menuTriggerRef?: RefObject<HTMLButtonElement>,
+    ) => {
+      setDialog({ kind: 'edit', project, open: true, triggerRef, menuTriggerRef, closeMenu });
     },
     [],
   );
 
   const openDeleteDialog = useCallback(
-    (project: TChatProject, triggerRef: RefObject<HTMLButtonElement>, closeMenu: () => void) => {
-      setDialog({ kind: 'delete', project, open: true, triggerRef, closeMenu });
+    (
+      project: TChatProject,
+      triggerRef: RefObject<HTMLButtonElement>,
+      closeMenu: () => void,
+      menuTriggerRef?: RefObject<HTMLButtonElement>,
+    ) => {
+      setDialog({ kind: 'delete', project, open: true, triggerRef, menuTriggerRef, closeMenu });
     },
     [],
   );
@@ -698,13 +707,6 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
     const current = dialogRef.current;
     setDialog((prev) => (prev ? { ...prev, open: false } : null));
     current?.closeMenu();
-    if (current?.kind === 'delete') {
-      requestAnimationFrame(() => {
-        if (document.activeElement === document.body) {
-          sectionToggleRef.current?.focus();
-        }
-      });
-    }
   }, []);
 
   const activeDialogProject = useMemo(
@@ -733,12 +735,8 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
         );
       }
       return (
-        <div
-          className="h-theme-button-sm flex items-center justify-start ps-2"
-          role="status"
-          aria-label={localize('com_ui_loading')}
-        >
-          <Spinner tone="secondary" className="h-4 w-4" />
+        <div role="status" aria-label={localize('com_ui_loading')}>
+          <EmptyState icon={Spinner} title={localize('com_ui_loading')} />
         </div>
       );
     }
@@ -769,30 +767,8 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
       );
     }
 
-    if (projects.length === 0 && !canCreate) {
-      return (
-        <p className="text-text-secondary min-h-theme-button-sm flex items-center ps-2 text-sm">
-          {localize('com_ui_no_projects')}
-        </p>
-      );
-    }
-
     if (projects.length === 0) {
-      return (
-        /* `section-action` owns the quiet-secondary-until-hovered treatment these
-         *  entries share with the section's other controls; only the row shape is
-         *  the caller's. */
-        <Button
-          type="button"
-          variant="section-action"
-          size="sm"
-          onClick={() => setIsCreateOpen(true)}
-          className="flex w-full justify-start"
-        >
-          <SidebarIcon icon={FolderPlus} className="h-4 w-4 shrink-0" />
-          <span className="truncate">{localize('com_ui_new_project')}</span>
-        </Button>
-      );
+      return <EmptyState icon={ProjectIcon} title={localize('com_ui_no_projects')} />;
     }
 
     return (
@@ -851,12 +827,30 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
             <SidebarIcon icon={ChevronDown} className="h-3 w-3" />
           </span>
         </button>
+        {canCreate && (
+          <TooltipAnchor
+            description={localize('com_ui_new_project')}
+            render={
+              <Button
+                type="button"
+                variant="section-action"
+                size="icon-xs"
+                aria-label={localize('com_ui_new_project')}
+                data-icon-motion-scope="sidebar"
+                onClick={() => setIsCreateOpen(true)}
+              >
+                <SidebarIcon icon={FolderPlus} className="size-4" />
+              </Button>
+            }
+          />
+        )}
         <TooltipAnchor
           description={localize('com_ui_all_projects')}
           render={
             <button
               type="button"
               aria-label={localize('com_ui_all_projects')}
+              data-icon-motion-scope="sidebar"
               className={iconButtonClassName}
               onClick={openProjects}
             >
@@ -872,11 +866,13 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
       </Collapse>
 
       {dialog?.kind === 'edit' && activeDialogProject != null && (
-        <ProjectEditDialog
+        <ProjectSettingsDialog
           open={dialog.open}
           onOpenChange={handleDialogOpenChange}
           project={activeDialogProject}
           triggerRef={dialog.triggerRef}
+          fallbackTriggerRef={dialog.menuTriggerRef}
+          deletedFallbackRef={sectionToggleRef}
         />
       )}
 
@@ -886,6 +882,8 @@ const ProjectsSection = ({ toggleNav, isAuthenticated }: ProjectsSectionProps) =
           onOpenChange={handleDialogOpenChange}
           project={activeDialogProject}
           triggerRef={dialog.triggerRef}
+          fallbackTriggerRef={dialog.menuTriggerRef}
+          deletedFallbackRef={sectionToggleRef}
         />
       )}
 

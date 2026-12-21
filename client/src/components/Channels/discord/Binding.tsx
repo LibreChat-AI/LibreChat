@@ -1,8 +1,10 @@
 import { useId, useRef, useState } from 'react';
+import { MessageSquare } from 'lucide-react';
 import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
-import { Alert, Button, ControlCombobox, Input, Label } from '@librechat/client';
+import { EmptyState, Alert, Button, ControlCombobox, Input, Label } from '@librechat/client';
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import type { DiscordBindingChange } from 'librechat-data-provider';
+import { failureCode, failureMessage } from './failure';
 import { useDebounce, useLocalize } from '~/hooks';
 import { discordChannelId } from './destination';
 import Refresh, { useRefresh } from './Refresh';
@@ -158,7 +160,7 @@ export default function Binding({
   const retryGuilds = useRefresh(guilds);
   const retryStatus = useRefresh(status, stable);
   return (
-    <section className="flex flex-col gap-3 overflow-y-auto px-6 pb-6">
+    <section className="flex flex-col gap-3 overflow-y-auto">
       {existing.isSuccess && (
         <section aria-label={localize('com_ui_discord_existing')}>
           <h3 className="font-medium">{localize('com_ui_discord_existing')}</h3>
@@ -192,9 +194,7 @@ export default function Binding({
               ))}
             </ul>
           ) : (
-            <p className="text-text-secondary text-sm">
-              {localize('com_ui_discord_existing_empty')}
-            </p>
+            <EmptyState icon={MessageSquare} title={localize('com_ui_discord_existing_empty')} />
           )}
           {existing.hasNextPage && (
             <Button
@@ -322,7 +322,16 @@ export default function Binding({
       <p id={id + '-status'} role="status" className={message ? undefined : 'sr-only'}>
         {message}
       </p>
-      {write.isError && <Alert variant="error">{localize('com_ui_discord_changed')}</Alert>}
+      {write.isError && (
+        <Alert variant="error">
+          {localize(
+            // On a channel, a refused read means the bot cannot see it.
+            failureCode(write.error) === 'provider_refused'
+              ? 'com_ui_discord_access_needed'
+              : failureMessage(failureCode(write.error), 'com_ui_discord_changed'),
+          )}
+        </Alert>
+      )}
       {confirm && channel && (
         <p role="status">
           {localize('com_ui_discord_confirm_assignment', { 0: selected?.name ?? '', 1: channel })}

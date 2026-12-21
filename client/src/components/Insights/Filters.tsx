@@ -1,8 +1,8 @@
 import { useMemo } from 'react';
 import { useAtom } from 'jotai';
-import { Bot, LayoutGrid } from 'lucide-react';
+import { LayoutGrid } from 'lucide-react';
 import { INSIGHTS_MAX_RANGE_DAYS } from 'librechat-data-provider';
-import { ControlCombobox, DateRangePicker, Radio } from '@librechat/client';
+import { ControlCombobox, DateRangePicker, Radio, SectionIcons } from '@librechat/client';
 import type { InsightsScope, TInsightsAgent } from 'librechat-data-provider';
 import type { InsightsPeriod, ScopeChoice } from './state';
 import { insightsFiltersAtom, resolveChoice } from './state';
@@ -23,9 +23,8 @@ export function Period({ locale, dense = false }: { locale: string; dense?: bool
           setFilters((current) => ({ ...current, range: value as InsightsPeriod, custom: null }))
         }
         aria-label={localize('com_insights_period')}
-        /* A 40px touch target where the controls stack for a phone or the panel. */
-        size={dense ? 'lg' : 'default'}
-        className={dense ? 'h-11 min-w-0 flex-1' : 'h-9'}
+        size={dense ? 'default' : 'sm'}
+        className={dense ? 'h-9 min-w-0 flex-1' : 'h-8'}
         options={[
           {
             value: '24h',
@@ -51,7 +50,7 @@ export function Period({ locale, dense = false }: { locale: string; dense?: bool
         months={dense ? 1 : 2}
         align="end"
         size={dense ? 'default' : 'sm'}
-        className={dense ? 'size-11' : undefined}
+        className={dense ? 'size-9' : undefined}
         labels={{
           trigger: localize('com_insights_choose_dates'),
           apply: localize('com_insights_apply'),
@@ -94,7 +93,7 @@ export function ScopePicker({
       {
         value: 'agents',
         label: localize('com_insights_all_agents', { count: agents.length }),
-        icon: <Bot className={icon} aria-hidden="true" />,
+        icon: <SectionIcons.agents className={icon} aria-hidden="true" />,
       },
     ];
     const named = new Map<string, number>();

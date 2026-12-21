@@ -38,6 +38,14 @@ const server = http.createServer(async (req, res) => {
       res.end();
       return;
     }
+    if (url.searchParams.get('deny') === '1') {
+      const redirect = new URL(url.searchParams.get('redirect_uri'));
+      redirect.searchParams.set('error', 'access_denied');
+      redirect.searchParams.set('state', url.searchParams.get('state'));
+      res.writeHead(302, { Location: redirect.toString() });
+      res.end();
+      return;
+    }
     res.writeHead(200, { 'Content-Type': 'text/plain' });
     res.end('Authorization intentionally remains pending for the E2E test.');
     return;

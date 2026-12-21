@@ -11,6 +11,7 @@ import {
   resolveLocalizedString,
   resolveModelSpecEndpoint,
 } from 'librechat-data-provider';
+import type { ComponentProps, ReactNode } from 'react';
 import type { MentionOption } from '~/common';
 import {
   useModelCatalog,
@@ -26,6 +27,14 @@ import { EndpointIcon } from '~/components/Endpoints';
 import useHasAccess from '~/hooks/Roles/useHasAccess';
 import { filterMentionEndpoints } from './mentions';
 import useModelSpecs from '~/hooks/Agents/specs';
+
+/** An entry of the `@` list. Entries are many and few are on screen, so an entry says what its icon
+ *  shows and the icon itself is built when the entry is drawn. */
+export type SwitchOption = MentionOption & {
+  id: string;
+  label: string;
+  face?: Pick<ComponentProps<typeof EndpointIcon>, 'conversation' | 'containerClassName'>;
+};
 
 const defaultInterface = getConfigDefaults().interface;
 
@@ -73,20 +82,18 @@ export default function useMentions() {
       select: (res) => {
         const { data } = res;
         return data.map(({ id, name, avatar }) => ({
+          id: `agent:${id}`,
           value: id,
           label: name ?? '',
           type: EModelEndpoint.agents,
-          icon: EndpointIcon({
+          face: {
             conversation: {
               agent_id: id,
               endpoint: EModelEndpoint.agents,
               iconURL: avatar?.filepath,
             },
             containerClassName: 'avatar-stroke overflow-hidden rounded-full',
-            endpointsConfig: endpointsConfig,
-            context: 'menu-item',
-            size: 20,
-          }),
+          },
         }));
       },
     },
@@ -94,7 +101,24 @@ export default function useMentions() {
   const agentsList = agentsQuery.data ?? null;
   const modelSpecs = useModelSpecs(startupConfig);
 
-  const options: MentionOption[] = useMemo(() => {
+  /** Keeps an entry's icon, so redrawing the list while typing leaves the icons alone. */
+  const icon = useMemo(() => {
+    const built = new WeakMap<SwitchOption, ReactNode>();
+    return (option: SwitchOption): ReactNode => {
+      if (!option.face) {
+        return undefined;
+      }
+      if (!built.has(option)) {
+        built.set(
+          option,
+          EndpointIcon({ ...option.face, endpointsConfig, context: 'menu-item', size: 20 }),
+        );
+      }
+      return built.get(option);
+    };
+  }, [endpointsConfig]);
+
+  const options: SwitchOption[] = useMemo(() => {
     const modelOptions = validEndpoints.flatMap((endpoint) => {
       if (isAgentsEndpoint(endpoint)) {
         return [];
@@ -106,50 +130,40 @@ export default function useMentions() {
 
       const modelLabels = getEndpointField(endpointsConfig, endpoint, 'modelLabels');
       const models = (modelsConfig?.[endpoint] ?? []).map((model) => ({
+        id: `model:${endpoint}:${model}`,
         value: model,
         label: getModelLabel(modelLabels, model) ?? model,
         endpoint,
         type: 'model' as const,
-        icon: EndpointIcon({
-          conversation: { endpoint, model },
-          endpointsConfig,
-          context: 'menu-item',
-          size: 20,
-        }),
+        face: { conversation: { endpoint, model } },
       }));
       return models;
     });
 
     const mentions = [
       ...(modelSpecs.length > 0 ? modelSpecs : []).map((modelSpec) => ({
+        id: `spec:${modelSpec.name}`,
         value: modelSpec.name,
         label: resolveLocalizedString(modelSpec.label, lang, modelSpec.name) || modelSpec.name,
         description:
           modelSpec.description != null
             ? resolveLocalizedString(modelSpec.description, lang, '') || undefined
             : undefined,
-        icon: EndpointIcon({
+        face: {
           conversation: {
             ...modelSpec.preset,
             endpoint: resolveModelSpecEndpoint(modelSpec) ?? null,
             iconURL: modelSpec.iconURL,
           },
-          endpointsConfig,
-          context: 'menu-item',
-          size: 20,
-        }),
+        },
         type: 'modelSpec' as const,
       })),
       ...(interfaceConfig.modelSelect === true ? validEndpoints : []).map((endpoint) => ({
+        id: `endpoint:${endpoint}`,
         value: endpoint,
         label: alternateName[endpoint as string] ?? endpoint ?? '',
         type: 'endpoint' as const,
-        icon: EndpointIcon({
-          conversation: { endpoint },
-          endpointsConfig,
-          context: 'menu-item',
-          size: 20,
-        }),
+        face: { conversation: { endpoint } },
       })),
       ...(interfaceConfig.modelSelect === true && validEndpointSet.has(EModelEndpoint.agents)
         ? (agentsList ?? [])
@@ -159,17 +173,16 @@ export default function useMentions() {
         : []
       )?.map((preset, index) => {
         const modelLabels = getEndpointField(endpointsConfig, preset.endpoint, 'modelLabels');
+        const value = preset.presetId ?? `preset-${index}`;
         return {
-          value: preset.presetId ?? `preset-${index}`,
+          id: `preset:${value}`,
+          value,
           label: preset.title ?? preset.modelLabel ?? preset.chatGptLabel ?? '',
           description: getPresetTitle(preset, true, getModelLabel(modelLabels, preset.model)),
-          icon: EndpointIcon({
+          face: {
             conversation: preset,
             containerClassName: 'avatar-stroke overflow-hidden rounded-full',
-            endpointsConfig: endpointsConfig,
-            context: 'menu-item',
-            size: 20,
-          }),
+          },
           type: 'preset' as const,
         };
       }) ?? []),
@@ -199,6 +212,7 @@ export default function useMentions() {
       (agentQueryEnabled && agentsQuery.isLoading));
 
   return {
+    icon,
     options,
     presets,
     isLoading,

@@ -105,8 +105,17 @@ function owner(req: HandoffRequest): HandoffScope | null {
   return { userId: user.id, tenantId };
 }
 
+/**
+ * A handoff starts an agent turn on copied history. Enforced model specs allow no other agent,
+ * and tool output protection admits only a new chat, so neither can accept that turn. Checked
+ * before the proposal is spent and the chat copied, which the admission check comes after.
+ */
+function refusesHandoffTurn(config?: AppConfig): boolean {
+  return config?.modelSpecs?.enforce === true || config?.config?.outputProtection?.toolText != null;
+}
+
 export function resolveHandoffCapability(config: AppConfig): { sessionHandoff?: true } {
-  return config.config?.sessionHandoff === true && !config.modelSpecs?.enforce
+  return config.config?.sessionHandoff === true && !refusesHandoffTurn(config)
     ? { sessionHandoff: true }
     : {};
 }
@@ -221,6 +230,7 @@ export function createHandoffHandlers(deps: Ports): Handlers {
       },
       fork: deps.fork,
       logger: deps.logger,
+      receiptDays: req.config?.config?.sessionHandoffReceiptDays,
     });
   }
   const denied = { code: 'HANDOFF_DENIED' };
@@ -249,7 +259,7 @@ export function createHandoffHandlers(deps: Ports): Handlers {
       }
       const { conversationId, anchor, lineage, targetAgent, input } = parsed.data;
       if (
-        req.config?.modelSpecs?.enforce ||
+        refusesHandoffTurn(req.config) ||
         !(await authorize(req, scope, conversationId, targetAgent))
       ) {
         res.status(403).json(denied);
@@ -278,7 +288,7 @@ export function createHandoffHandlers(deps: Ports): Handlers {
       res.json({ id, messages: transcript.messages });
     }),
     parseConfirmation(req: HandoffRequest, res, next) {
-      if (!owner(req) || req.config?.modelSpecs?.enforce) {
+      if (!owner(req) || refusesHandoffTurn(req.config)) {
         res.status(403).json(denied);
         return;
       }

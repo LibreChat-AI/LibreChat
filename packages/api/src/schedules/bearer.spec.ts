@@ -36,6 +36,7 @@ import { MCPConnectionFactory } from '~/mcp/MCPConnectionFactory';
 import { pinStorage } from '~/agents/authority/execution.helper';
 import { actingPrincipal } from '~/agents/authority/principal';
 import { createScheduleMCPPreflight } from './mcp';
+import { asTurn } from '~/agents/chat/turn.helper';
 import { FlowStateManager } from '~/flow/manager';
 import { MCPConnection } from '~/mcp/connection';
 import { MCPManager } from '~/mcp/MCPManager';
@@ -229,7 +230,11 @@ it('can probe activation and owner-manual use while disabled, but never automati
     const resumed = createMCPRequestContext();
     await execution.attach(resumed, identity, 'resume', true, { manual: allowed });
     prepareScheduledMCPBearer({
-      req: { user, _isScheduledFire: true, body: { manual: !allowed, agent_id: 'untrusted' } },
+      req: {
+        user,
+        ...asTurn({ scheduled: true }),
+        body: { manual: !allowed, agent_id: 'untrusted' },
+      },
       context: resumed,
       host: f.host,
     });
@@ -445,7 +450,7 @@ describe('whom a scheduled bearer is minted for', () => {
   it('takes the principal from the request that is being prepared', async () => {
     const f = await bearerFixture();
     const prepared = (as: { id: string; tenantId?: string }) => {
-      const req = { user: as, _isScheduledFire: true, body: {} };
+      const req = { user: as, ...asTurn({ scheduled: true }), body: {} };
       const context = createMCPRequestContext();
       prepareScheduledMCPBearer({
         req,
@@ -655,7 +660,7 @@ it('restores the enrolled root after restart, never serializing the resource bea
     agent_id: identity.agentId,
   };
   const restored = restoreExecutionContext({ user }, metadata)!;
-  const req = { user, _isScheduledFire: true, body: {} };
+  const req = { user, ...asTurn({ scheduled: true }), body: {} };
   const context = createMCPRequestContext();
   prepareScheduledMCPBearer({ req, executionContext: restored, context, host: f.host });
   const invocation = bindScheduledMCPBearerInvocation(context, 'child', 'echo')!;
@@ -671,7 +676,7 @@ it('restores the enrolled root after restart, never serializing the resource bea
 it('ignores forged ordinary scheduling payloads and keeps old incomplete resumes deny-only', async () => {
   prepareScheduledMCPBearer({ req: { user, body: { scheduleId: 'forged' } } });
   const context = createMCPRequestContext();
-  prepareScheduledMCPBearer({ req: { user, _isScheduledFire: true, body: {} }, context });
+  prepareScheduledMCPBearer({ req: { user, ...asTurn({ scheduled: true }), body: {} }, context });
   await expect(
     resolveScheduledMCPBearerConfig({ context, config, user, serverName: 'Files' }),
   ).rejects.toMatchObject({ failure: { reason: 'provider_missing' } });
@@ -945,7 +950,7 @@ describe('scheduled resource bearer with real MCP SDK and HTTP', () => {
       const resumed = createMCPRequestContext();
       contexts.push(resumed);
       prepareScheduledMCPBearer({
-        req: { user, _isScheduledFire: true, body: {} },
+        req: { user, ...asTurn({ scheduled: true }), body: {} },
         context: resumed,
         host: f.host,
         executionContext: restoreExecutionContext(
@@ -1020,7 +1025,7 @@ describe('scheduled resource bearer with real MCP SDK and HTTP', () => {
         expect(manager.getUserConnections(user.id)?.get('Files')).toBe(browser);
         upstreamTokenProvider.mockClear();
         prepareScheduledMCPBearer({
-          req: { user, _isScheduledFire: true, body: {} },
+          req: { user, ...asTurn({ scheduled: true }), body: {} },
           context: restored,
           host: f.host,
           executionContext: restoreExecutionContext(

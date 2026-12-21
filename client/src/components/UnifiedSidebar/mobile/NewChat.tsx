@@ -1,7 +1,6 @@
 import { memo, useCallback } from 'react';
 import { useAtomValue } from 'jotai';
-import { SquarePen } from 'lucide-react';
-import { Button, TooltipAnchor } from '@librechat/client';
+import { Button, SectionIcons, TooltipAnchor } from '@librechat/client';
 import { leaveGuardAtom } from '~/components/Workspace/Page/guard';
 import { useShortcutAriaKey } from '~/hooks/useKeyboardShortcuts';
 import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
@@ -79,7 +78,7 @@ function NewChat({
             onClick={handleNewChatClick}
           >
             <span className="text-text-primary flex" aria-hidden="true">
-              <SidebarIcon icon={SquarePen} className="size-5" />
+              <SidebarIcon icon={SectionIcons.newChat} className="size-5" />
             </span>
           </a>
         </Button>

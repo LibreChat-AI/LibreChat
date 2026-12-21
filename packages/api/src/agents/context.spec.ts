@@ -9,9 +9,9 @@ import {
   extractMCPServers,
   getMCPInstructionsForServers,
   buildAgentInstructions,
-  buildAgentAdditionalInstructions,
   applyContextToAgent,
 } from './context';
+import { registerMCPSignInTools, unattendedMCPSignIns } from '~/mcp/signin';
 
 // Test schema for DynamicStructuredTool
 const testSchema = z.object({});
@@ -26,6 +26,15 @@ describe('Agent Context Utilities', () => {
     it('should return empty array when agent tools array is empty', () => {
       const agent = { id: 'test-agent', tools: [] };
       expect(extractMCPServers(agent)).toEqual([]);
+    });
+
+    it('gives no guidance for a server that only has a sign-in tool', () => {
+      const { toolDefinitions } = registerMCPSignInTools({
+        signIns: unattendedMCPSignIns(['server1']),
+        toolDefinitions: [{ name: `read${Constants.mcp_delimiter}server2` }],
+        toolRegistry: undefined,
+      });
+      expect(extractMCPServers({ id: 'test-agent', toolDefinitions })).toEqual(['server2']);
     });
 
     it('should extract unique MCP server names from tools', () => {
@@ -318,34 +327,6 @@ describe('Agent Context Utilities', () => {
     });
   });
 
-  describe('buildAgentAdditionalInstructions', () => {
-    it('should combine existing additional instructions and shared context', () => {
-      const result = buildAgentAdditionalInstructions({
-        additionalInstructions: 'Existing dynamic',
-        sharedRunContext: 'Shared context',
-      });
-
-      expect(result).toBe('Existing dynamic\n\nShared context');
-    });
-
-    it('should handle only shared context', () => {
-      const result = buildAgentAdditionalInstructions({
-        sharedRunContext: 'Shared context only',
-      });
-
-      expect(result).toBe('Shared context only');
-    });
-
-    it('should return undefined when all dynamic parts are empty', () => {
-      const result = buildAgentAdditionalInstructions({
-        additionalInstructions: '',
-        sharedRunContext: '',
-      });
-
-      expect(result).toBeUndefined();
-    });
-  });
-
   describe('applyContextToAgent', () => {
     let mockMCPManager: jest.Mocked<MCPManager>;
     let mockLogger: Logger;
@@ -379,7 +360,7 @@ describe('Agent Context Utilities', () => {
 
       await applyContextToAgent({
         agent,
-        sharedRunContext: 'Shared context',
+        runContext: { rag: 'Shared context' },
         mcpManager: mockMCPManager,
         agentId: 'test-agent',
         logger: mockLogger,
@@ -408,7 +389,7 @@ describe('Agent Context Utilities', () => {
 
       await applyContextToAgent({
         agent,
-        sharedRunContext: 'Context',
+        runContext: { rag: 'Context' },
         mcpManager: mockMCPManager,
         ephemeralAgent: { mcp: ['server-a', 'server-b'] },
         logger: mockLogger,
@@ -441,7 +422,7 @@ describe('Agent Context Utilities', () => {
       const user = { id: 'user-1', role: 'USER', idOnTheSource: null };
       await applyContextToAgent({
         agent,
-        sharedRunContext: 'Context',
+        runContext: { rag: 'Context' },
         mcpManager: mockMCPManager,
         ephemeralAgent: { mcp: ['server-a', 'server-b'] },
         logger: mockLogger,
@@ -481,7 +462,7 @@ describe('Agent Context Utilities', () => {
       await applyContextToAgent({
         agent,
         agentId: 'agent_root',
-        sharedRunContext: 'Context',
+        runContext: { rag: 'Context' },
         mcpManager: mockMCPManager,
         logger: mockLogger,
         user,
@@ -517,7 +498,7 @@ describe('Agent Context Utilities', () => {
 
       await applyContextToAgent({
         agent,
-        sharedRunContext: 'Context',
+        runContext: { rag: 'Context' },
         mcpManager: mockMCPManager,
         ephemeralAgent: { mcp: ['server-b'] },
         logger: mockLogger,
@@ -544,7 +525,7 @@ describe('Agent Context Utilities', () => {
       const user = { id: 'user-1', role: 'USER', idOnTheSource: null };
       await applyContextToAgent({
         agent,
-        sharedRunContext: 'Context',
+        runContext: { rag: 'Context' },
         mcpManager: mockMCPManager,
         ephemeralAgent: { mcp: ['ephemeral-server'] },
         logger: mockLogger,
@@ -574,7 +555,6 @@ describe('Agent Context Utilities', () => {
 
       await applyContextToAgent({
         agent,
-        sharedRunContext: '',
         mcpManager: mockMCPManager,
         ephemeralAgent: { mcp: [] },
         logger: mockLogger,
@@ -598,7 +578,7 @@ describe('Agent Context Utilities', () => {
 
       await applyContextToAgent({
         agent,
-        sharedRunContext: 'Context',
+        runContext: { rag: 'Context' },
         mcpManager: mockMCPManager,
         logger: mockLogger,
       });
@@ -626,7 +606,7 @@ describe('Agent Context Utilities', () => {
 
       await applyContextToAgent({
         agent,
-        sharedRunContext: 'Context',
+        runContext: { rag: 'Context' },
         mcpManager: mockMCPManager,
       });
 
@@ -653,7 +633,7 @@ describe('Agent Context Utilities', () => {
 
       await applyContextToAgent({
         agent,
-        sharedRunContext: 'Shared context',
+        runContext: { rag: 'Shared context' },
         mcpManager: mockMCPManager,
         agentId: 'test-agent',
         logger: mockLogger,
@@ -681,7 +661,7 @@ describe('Agent Context Utilities', () => {
 
       await applyContextToAgent({
         agent,
-        sharedRunContext: 'Context',
+        runContext: { rag: 'Context' },
         mcpManager: mockMCPManager,
         logger: mockLogger,
       });
@@ -712,7 +692,7 @@ describe('Agent Context Utilities', () => {
 
       await applyContextToAgent({
         agent,
-        sharedRunContext: 'Shared',
+        runContext: { rag: 'Shared' },
         mcpManager: mockMCPManager,
       });
 
@@ -731,7 +711,7 @@ describe('Agent Context Utilities', () => {
 
       await applyContextToAgent({
         agent,
-        sharedRunContext: 'Context',
+        runContext: { rag: 'Context' },
         mcpManager: mockMCPManager,
       });
 
@@ -751,7 +731,7 @@ describe('Agent Context Utilities', () => {
 
       await applyContextToAgent({
         agent,
-        sharedRunContext: 'Context',
+        runContext: { rag: 'Context' },
         mcpManager: mockMCPManager,
       });
 
@@ -771,7 +751,7 @@ describe('Agent Context Utilities', () => {
 
       await applyContextToAgent({
         agent,
-        sharedRunContext: 'Memory: the user prefers brevity',
+        runContext: { memory: 'Memory: the user prefers brevity' },
         mcpManager: mockMCPManager,
       });
 

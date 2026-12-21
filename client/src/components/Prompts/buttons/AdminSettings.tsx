@@ -30,7 +30,7 @@ const AdminSettings = ({ iconOnly = false }: { iconOnly?: boolean }) => {
       permissions={permissions}
       menuId="prompt-role-dropdown"
       mutation={mutation}
-      sharing="com_ui_prompts_allow_share"
+      sharing
       iconOnly={iconOnly}
     />
   );

@@ -31,7 +31,6 @@ import { ProviderIcon } from '~/components/Events/Provider';
 import useAgentsMap from '~/hooks/Agents/useAgentsMap';
 import { cn, getMessageTimestamp } from '~/utils';
 import { FIXED_RUN_PARAM } from './fixed/route';
-import { NoMatches } from '~/components/ui';
 import { subscriptionTitle } from './items';
 
 type ActivityScope = 'mine' | 'everyone';
@@ -235,13 +234,6 @@ export default function Activity() {
       }
       return copy;
     });
-  };
-
-  const clearFilters = () => {
-    setResultFilter('all');
-    if (automationParam !== 'all') {
-      setAutomation('all');
-    }
   };
 
   const hasFilters = resultFilter !== 'all' || selectedAutomation !== 'all';
@@ -507,10 +499,10 @@ export default function Activity() {
         <>
           {errorBanner}
           <div className="flex flex-col items-center gap-3">
-            <NoMatches
+            <EmptyState
               icon={History}
-              message={localize('com_ui_automations_activity_none_match')}
-              onClear={clearFilters}
+              title={localize('com_ui_no_results_found')}
+              description={localize('com_ui_automations_activity_none_match')}
             />
             {hasNextPage && (
               <Button

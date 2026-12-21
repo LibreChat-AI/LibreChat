@@ -12,6 +12,8 @@ export * from './schema';
 export * from './utils';
 export * from './roles/changes';
 export { createModels } from './models';
+export { isArtifactCursor } from './methods/exhibit/read';
+export { ARTIFACT_TITLE_MAX_LENGTH } from './schema/exhibit';
 export {
   createSearchSourceStorage,
   createSearchOwnerReader,
@@ -47,10 +49,32 @@ export {
   createDiscordApplicationStorage,
   createDiscordApplicationLookup,
   createDiscordPublicKeys,
+  ownsDiscordApplication,
 } from './methods/discord/application';
 export { createSlackWorkspaceStorage } from './methods/slackWorkspace';
 export { createSlackRouteStorage } from './methods/slackRoute';
 export { createSlackDispatchStorage } from './methods/slackDispatch';
+export {
+  createSlackAssistantContextStorage,
+  SLACK_ASSISTANT_CONTEXT_TTL_MS,
+} from './methods/slackAssistantContext';
+export { createSlackUserPreferenceStorage } from './methods/slackUserPreference';
+export { createSlackHomeStorage } from './methods/slackHome';
+export type {
+  SlackAssistantContextStorage,
+  SlackAssistantContextKey,
+  SlackAssistantContextUpsert,
+  SlackAssistantContextUpsertResult,
+} from './methods/slackAssistantContext';
+export type {
+  SlackUserPreferenceStorage,
+  SlackUserPreferenceKey,
+  SlackUserPreferenceWrite,
+  SlackUserPreferenceWriteResult,
+} from './methods/slackUserPreference';
+export type { SlackHomeStorage, SlackRecentThreadRecord } from './methods/slackHome';
+export type { SlackAssistantContextRecord } from './models/slackAssistantContext';
+export type { SlackUserPreferenceRecord } from './models/slackUserPreference';
 export type { SlackDispatchStorage } from './methods/slackDispatch';
 export type { SlackRouteStorage } from './methods/slackRoute';
 export type { SlackRouteRecord } from './models/slackRoute';
@@ -101,7 +125,22 @@ export type {
   ConnectionView,
   TokenDraft,
   HeldToken,
+  StoredToken,
+  LinkedIntegration,
 } from './methods/connection';
+export { createIntegrationAccounts } from './methods/integrationAccount';
+export type {
+  IntegrationAccounts,
+  IntegrationAccountRef,
+  IntegrationAccountDraft,
+  IntegrationAccountPatch,
+  IntegrationAccountUpsertResult,
+  IntegrationDefaultResult,
+  IntegrationAccountWithCredential,
+  ReadIntegrationToken,
+  WriteIntegrationTokenResult,
+} from './methods/integrationAccount';
+export type { IntegrationAccountRecord } from './models/integrationAccount';
 export type { StoredHook } from './models/connection';
 export { createSubscriptions } from './methods/subscription';
 export type {
@@ -159,6 +198,8 @@ export {
   createChannelSummaryStorage,
   CHANNEL_SUMMARY_MAX_PRIOR_ROWS,
   ChannelRunConflict,
+  buildChannelResponseInput,
+  channelResponseInputsEqual,
   createSkillDeletionPersistenceAdapter,
   AGENT_OWNER_CONTACT_RESOLVED_FIELD,
   AgentSortCursorError,
@@ -212,7 +253,11 @@ export {
   TRASH_SORT_FIELDS,
   SORT_ORDERS,
   ChatProjectError,
+  MAX_LISTING_JOB_ATTEMPTS,
+  COUNTED_INSTALL_STATES,
   parseAvailableProjectFilesCursor,
+  parseProjectChatCursor,
+  projectChatRoot,
   MAX_AVAILABLE_PROJECT_FILES_LIMIT,
   DEFAULT_AVAILABLE_PROJECT_FILES_LIMIT,
   createMCPAuthorityBootRevision,
@@ -343,6 +388,14 @@ export * from './postgres/import';
 export * from './postgres/mongo';
 
 export { migrateMCPReservationIndex } from './migrations/mcpReservations';
+export {
+  LEGACY_SLACK_ACTIVE_APP_INDEX,
+  migrateSlackWorkspaceAppIndex,
+} from './migrations/slackWorkspaceIndexes';
+export type { SlackWorkspaceAppIndexMigrationResult } from './migrations/slackWorkspaceIndexes';
+export { migrateSlackWorkspaceIdentities } from './migrations/slackWorkspaceIdentities';
+export type { SlackWorkspaceIdentityMigrationResult } from './migrations/slackWorkspaceIdentities';
+export { SLACK_WORKSPACE_IDENTITY_INDEX } from './models/channelIdentity';
 
 export { repairAuthorizationDuplicates } from './migrations/authorization';
 

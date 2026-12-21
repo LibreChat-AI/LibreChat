@@ -16,21 +16,25 @@ it.each([272000, 272001])(
       long ? 150 : 100,
     );
     expect(getCacheMultiplier({ model, cacheType: 'read', inputTokenCount })).toBe(long ? 4 : 2);
-    expect(getCacheMultiplier({ model, cacheType: 'write', inputTokenCount })).toBe(
-      long ? null : 25,
-    );
+    expect(getCacheMultiplier({ model, cacheType: 'write', inputTokenCount })).toBe(long ? 50 : 25);
     expect(getCacheMultiplier({ model, cacheType: 'write12h', inputTokenCount })).toBe(
-      long ? null : 50,
+      long ? 100 : 50,
     );
   },
 );
 
-it('records 30-minute and 12-hour writes without inventing long-context cache-write rates', () => {
+/** https://developers.openai.com/api/docs/pricing#cyber-models */
+it('records the published 30-minute and 12-hour writes for both tiers', () => {
   expect(cacheTokenValues[model]).toEqual({ write: 25, write12h: 50, read: 2 });
-  expect(premiumCacheTokenValues[model]).toEqual({ threshold: 272000, read: 4 });
-  expect(
-    getCacheMultiplier({ valueKey: model, cacheType: 'write', inputTokenCount: 300000 }),
-  ).toBeNull();
+  expect(premiumCacheTokenValues[model]).toEqual({
+    threshold: 272000,
+    write: 50,
+    write12h: 100,
+    read: 4,
+  });
+  expect(getCacheMultiplier({ valueKey: model, cacheType: 'write', inputTokenCount: 300000 })).toBe(
+    50,
+  );
 });
 
 it('does not invent an Anthropic-style one-hour cache-write rate for Cyber', () => {

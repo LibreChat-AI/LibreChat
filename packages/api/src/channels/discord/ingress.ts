@@ -12,6 +12,7 @@ import type {
 } from '@librechat/data-schemas';
 import type { DiscordChannelConfig } from 'librechat-data-provider';
 import type { AdmittedInteraction, DiscordConsentAuthority } from './commands';
+import type { DiscordErrorMetadata } from './diagnostics';
 import type { DiscordMetricsSink } from './telemetry';
 import type { DiscordPrivateReply } from './webhook';
 import type { DiscordChannels } from './normalize';
@@ -33,7 +34,9 @@ export function createDiscordIngressRuntime(deps: {
   security: ReturnType<typeof createDiscordApplicationLookup>;
   admission: ReturnType<typeof createDiscordAdmissionLookup>;
   signingKey?: () => string | undefined;
-  publicKeys?: (limit: number) => Promise<Array<{ id: string; key: string }>>;
+  publicKeys?: (
+    limit: number,
+  ) => Promise<{ applications: Array<{ id: string; key: string }>; complete: boolean }>;
   queue?: Pick<ReturnType<typeof createDiscordQueue>, 'wake'>;
   rateStore?: DiscordBucketStore<'redis'>;
   inbox: (
@@ -52,7 +55,9 @@ export function createDiscordIngressRuntime(deps: {
     event: AdmittedInteraction,
     admitted: DiscordConsentAuthority | null,
   ) => Promise<AdmittedInteraction['sender'] | null>;
-  logger: Parameters<typeof createDiscordTelemetry>[0]['logger'];
+  logger: Parameters<typeof createDiscordTelemetry>[0]['logger'] & {
+    warn?: (message: string, metadata: DiscordErrorMetadata) => void;
+  };
   metrics?: DiscordMetricsSink;
   now?: () => number;
 }): ReturnType<typeof createDiscordControl> {
@@ -72,13 +77,16 @@ export function createDiscordIngressRuntime(deps: {
       if (key.asymmetricKeyType !== 'ed25519')
         throw new Error('Invalid Discord manifest signing key');
       const issuedAt = clock();
-      const applications = await deps.publicKeys(policy.edge.maxApplications);
+      const { applications, complete } = await deps.publicKeys(policy.edge.maxApplications);
       const payload = JSON.stringify(
         discordKeyManifest.parse({
           version: 1,
           issuedAt,
           expiresAt: issuedAt + policy.edge.manifestLifetimeMs,
           applications,
+          complete,
+          rereadIntervalMs: policy.edge.rereadIntervalMs,
+          rereadWaitMs: policy.edge.rereadWaitMs,
           maxBodyBytes: policy.ingress.maxBodyBytes,
           signatureToleranceSeconds: policy.ingress.signatureToleranceSeconds,
         }),
@@ -95,9 +103,11 @@ export function createDiscordIngressRuntime(deps: {
         at,
       ),
     observe: createDiscordTelemetry({ logger: deps.logger, metrics: deps.metrics }).ingress,
+    logError: (metadata) => deps.logger.warn?.('[DiscordControl] Request failed', metadata),
     serviceToken: deps.serviceToken,
     slackToken: deps.slackToken,
     security: deps.security,
+    unknown: async () => (await deps.readSettings()).edge,
     flushed: (app, event, security) =>
       tenantStorage.run({ tenantId: security.tenantId }, async () => {
         await deps.markFlushed(app, event);

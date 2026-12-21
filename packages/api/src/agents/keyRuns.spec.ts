@@ -15,6 +15,7 @@ import type { KeyRunRequest } from './keyRuns';
 import { PreflightError } from './authority/preflight';
 import { keepMCPLoad } from './authority/readiness';
 import { readResumeJob } from '~/schedules/resume';
+import { asTurn } from '~/agents/chat/turn.helper';
 import { GenerationJobManager } from '~/stream';
 import { executeAgentRun } from './remote/host';
 
@@ -384,7 +385,7 @@ describe('API key event run records', () => {
   const delivery = (source: Record<string, unknown>, key = 'trigger_abc', agent = 'agent-1') => ({
     user: { id: owner },
     config,
-    _isAgentTrigger: true,
+    ...asTurn({ triggered: true }),
     body: {
       agent_id: agent,
       clientRequestId: key,

@@ -134,22 +134,26 @@ function ThinkingControl({
      width and the button never shrank back down.
      Measured after commit, not during render: a ref read mid-render returns the
      previous layout, so closing right after a level change animated to the old
-     label's width. */
+     label's width.
+     Measured again when the text itself resizes: a new interface scale or a font
+     that loads late changes the label without changing anything rendered here. */
   useLayoutEffect(() => {
-    const ghosts = ghostsRef.current;
-    const widest =
-      ghosts != null
-        ? Math.max(
-            0,
-            ...Array.from(ghosts.children, (el) =>
-              el instanceof HTMLElement ? el.offsetWidth : 0,
-            ),
-          )
-        : 0;
-    const measured = open ? widest : (currentRef.current?.offsetWidth ?? 0);
-    if (measured > 0) {
-      setSlotWidth(measured);
+    const measured = open ? ghostsRef.current : currentRef.current;
+    if (measured == null) {
+      return;
     }
+    const measure = () => {
+      if (measured.offsetWidth > 0) {
+        setSlotWidth(measured.offsetWidth);
+      }
+    };
+    measure();
+    if (typeof ResizeObserver === 'undefined') {
+      return;
+    }
+    const observer = new ResizeObserver(measure);
+    observer.observe(measured);
+    return () => observer.disconnect();
   }, [open, display, optionLabels]);
 
   /* Opens downward on wider screens; Ariakit flips it above on its own once

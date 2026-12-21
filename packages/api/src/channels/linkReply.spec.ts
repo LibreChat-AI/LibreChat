@@ -78,3 +78,35 @@ it('renders an invalidated attempt without account details or actions', () => {
   expect(JSON.stringify(message)).not.toContain('channel_link_confirm');
   expect(message.text).toContain('no longer available');
 });
+
+it('renders resolved @handle, queued-prompt button copy, and auto-replay confirmation copy', () => {
+  const pending = channelLinkMessage({
+    ...view,
+    actorHandle: 'alice',
+    hasPendingPrompt: true,
+  });
+  expect(pending.text).toBe('Connect @alice as Demo account?');
+  expect(
+    (pending.blocks[1] as { elements: Array<{ text: { text: string } }> }).elements[0].text.text,
+  ).toBe('Confirm & run request');
+
+  const replayed = channelLinkMessage({
+    ...view,
+    state: 'active',
+    actorHandle: 'alice',
+    replayed: true,
+  });
+  expect(replayed.blocks).toHaveLength(1);
+  expect(replayed.text).toBe('✓ Connected @alice. Running your request now…');
+
+  const replayedWithFiles = channelLinkMessage({
+    ...view,
+    state: 'active',
+    actorHandle: 'alice',
+    replayed: true,
+    replayedAttachments: true,
+  });
+  expect(replayedWithFiles.text).toBe(
+    '✓ Connected @alice. Running your message now (attached Slack files are not read).',
+  );
+});

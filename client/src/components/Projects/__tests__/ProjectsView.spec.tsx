@@ -29,10 +29,14 @@ jest.mock('~/hooks/Roles/useProjectsAccess', () => ({
 
 jest.mock('~/hooks', () => ({
   useProjectsAccess: () => mockAccess.current,
+  useAuthContext: () => ({ user: { id: 'user-1' } }),
   useLocalize:
     () =>
-    (key: string, options?: { count?: number | string; replace?: Record<string, string> }) => {
-      const value = options?.replace?.count ?? options?.count;
+    (
+      key: string,
+      options?: { 0?: string; count?: number | string; replace?: Record<string, string> },
+    ) => {
+      const value = options?.replace?.count ?? options?.count ?? options?.[0];
       return value !== undefined ? `${key}:${value}` : key;
     },
 }));
@@ -45,48 +49,6 @@ jest.mock(
       mockCreateDialog.onCreated = onCreated;
       return null;
     },
-);
-jest.mock(
-  '../ProjectEditDialog',
-  () =>
-    ({
-      open,
-      onOpenChange,
-      project,
-    }: {
-      open: boolean;
-      onOpenChange: (open: boolean) => void;
-      project: TChatProject;
-    }) =>
-      open ? (
-        <div role="dialog" aria-label="edit-dialog">
-          <span>{project.name}</span>
-          <button type="button" onClick={() => onOpenChange(false)}>
-            {'close-edit'}
-          </button>
-        </div>
-      ) : null,
-);
-jest.mock(
-  '../ProjectDeleteDialog',
-  () =>
-    ({
-      open,
-      onOpenChange,
-      project,
-    }: {
-      open: boolean;
-      onOpenChange: (open: boolean) => void;
-      project: TChatProject;
-    }) =>
-      open ? (
-        <div role="dialog" aria-label="delete-dialog">
-          <span>{project.name}</span>
-          <button type="button" onClick={() => onOpenChange(false)}>
-            {'close-delete'}
-          </button>
-        </div>
-      ) : null,
 );
 
 function makeProject(index: number, overrides: Partial<TChatProject> = {}): TChatProject {
@@ -130,8 +92,6 @@ const renderView = (queryClient = createQueryClient(), workspace = true) =>
     </QueryClientProvider>,
   );
 
-const emptyState = () => document.querySelector<HTMLElement>('[data-empty-state]') as HTMLElement;
-
 type ProjectsHttpHandler = (url: URL) => Promise<ProjectListResponse>;
 
 describe('ProjectsView', () => {
@@ -161,7 +121,7 @@ describe('ProjectsView', () => {
     offsetHeightSpy = jest
       .spyOn(HTMLElement.prototype, 'offsetHeight', 'get')
       .mockImplementation(function mockRowHeight(this: HTMLElement) {
-        return this.hasAttribute('data-index') ? 152 : 0;
+        return this.hasAttribute('data-index') ? 62 : 0;
       });
   });
 
@@ -170,7 +130,7 @@ describe('ProjectsView', () => {
     getSpy.mockRestore();
   });
 
-  it('virtualizes 1,010 projects, preserves aria-setsize, and mounts no idle dialogs', async () => {
+  it('virtualizes 1,010 flat rows, preserves aria-setsize, and renders no per-row menus', async () => {
     const projects = Array.from({ length: 1010 }, (_, index) => makeProject(index + 1));
     handleProjectsRequest = async () => ({ projects, nextCursor: null });
 
@@ -178,35 +138,36 @@ describe('ProjectsView', () => {
 
     const list = await screen.findByRole('list', { name: 'com_ui_your_projects' });
     expect(list).toBeInTheDocument();
-    const listItems = screen.getAllByRole('listitem');
-    expect(listItems.length).toBeGreaterThan(0);
-    expect(listItems.length).toBeLessThan(40);
-    expect(listItems[0]).toHaveAttribute('aria-posinset', '1');
-    expect(listItems[0]).toHaveAttribute('aria-setsize', '1010');
+    const projectItems = screen
+      .getAllByRole('listitem')
+      .filter((item) => item.hasAttribute('aria-posinset'));
+    expect(projectItems.length).toBeGreaterThan(0);
+    expect(projectItems.length).toBeLessThan(40);
+    expect(projectItems[0]).toHaveAttribute('aria-posinset', '1');
+    expect(projectItems[0]).toHaveAttribute('aria-setsize', '1010');
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'com_ui_more_options' })).not.toBeInTheDocument();
     expect(screen.getByText('Project 1')).toBeInTheDocument();
     expect(screen.queryByText('Project 1010')).not.toBeInTheDocument();
   });
 
-  it('formats large conversation counts and suppresses epoch sentinel and invalid dates', async () => {
+  it('lists the page as flat rows with their relative date and suppresses sentinel dates', async () => {
+    const now = new Date();
+    const yesterdayIso = new Date(
+      now.getFullYear(),
+      now.getMonth(),
+      now.getDate() - 1,
+      12,
+      0,
+      0,
+    ).toISOString();
     handleProjectsRequest = async () => ({
       projects: [
-        makeProject(1, {
-          conversationCount: 1284,
-          lastConversationAt: '1970-01-01T00:00:00.000Z',
-          updatedAt: '2026-11-28T15:00:00.000Z',
-        }),
+        makeProject(1, { lastConversationAt: yesterdayIso }),
         makeProject(2, {
-          conversationCount: 1,
           lastConversationAt: '1970-01-01T00:00:00.000Z',
           updatedAt: '1970-01-01T00:00:00.000Z',
-          createdAt: '1970-01-01T00:00:00.000Z',
-        }),
-        makeProject(3, {
-          conversationCount: 0,
-          lastConversationAt: 'not-a-date',
-          updatedAt: '',
-          createdAt: '',
+          createdAt: 'not-a-date',
         }),
       ],
       nextCursor: null,
@@ -214,15 +175,14 @@ describe('ProjectsView', () => {
 
     renderView();
 
-    expect(await screen.findByText('com_ui_project_chat_count:1,284')).toBeInTheDocument();
-    expect(screen.getByText('com_ui_project_chat_count_single')).toBeInTheDocument();
-    expect(screen.getByText('com_ui_project_chat_count:0')).toBeInTheDocument();
-    expect(screen.getByText('Nov 28, 2026')).toBeInTheDocument();
+    const row = (await screen.findByText('Project 1')).closest('a') as HTMLElement;
+    expect(within(row).getByText('com_ui_date_yesterday')).toBeInTheDocument();
+    expect(screen.queryByRole('heading', { name: 'com_ui_date_older' })).not.toBeInTheDocument();
     expect(screen.queryByText(/1970/)).not.toBeInTheDocument();
     expect(screen.queryByText(/Invalid Date/)).not.toBeInTheDocument();
   });
 
-  it('renders an error alert with Retry on initial HTTP 500 and recovers on Retry', async () => {
+  it('renders an error alert with a spinning, 1 s-held Retry button on HTTP 500 and recovers on Retry', async () => {
     let failInitial = true;
     handleProjectsRequest = async () => {
       if (failInitial) {
@@ -255,7 +215,7 @@ describe('ProjectsView', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent('com_ui_projects_permission_error');
   });
 
-  it('keeps loaded cards and retries only the failed cursor page on pagination failure', async () => {
+  it('keeps loaded rows and retries only the failed cursor page on pagination failure', async () => {
     let failPage2 = true;
     handleProjectsRequest = async (url) => {
       const cursor = url.searchParams.get('cursor');
@@ -319,12 +279,14 @@ describe('ProjectsView', () => {
     await waitFor(() => expect(screen.queryByRole('alert')).not.toBeInTheDocument());
   });
 
-  it('distinguishes no-projects, permission-without-create, and no-matching-search states', async () => {
+  it('hides search when empty, omits empty description, and shows a filtered message when a search misses', async () => {
     mockAccess.current = { loaded: true, canUse: true, canCreate: false };
     const queryClient = createQueryClient();
-    const { rerender } = renderView(queryClient);
+    const { rerender, unmount } = renderView(queryClient);
 
     expect(await screen.findByText('com_ui_no_projects')).toBeInTheDocument();
+    expect(screen.queryByText('com_ui_add_first_project')).not.toBeInTheDocument();
+    expect(screen.queryByLabelText('com_ui_search_projects')).not.toBeInTheDocument();
     expect(screen.queryByRole('button', { name: 'com_ui_new_project' })).not.toBeInTheDocument();
 
     mockAccess.current = { loaded: true, canUse: true, canCreate: true };
@@ -339,52 +301,39 @@ describe('ProjectsView', () => {
         </RecoilRoot>
       </QueryClientProvider>,
     );
-    /* The page bar keeps its own create button; the empty state offers one too. */
-    expect(
-      within(emptyState()).getByRole('button', { name: 'com_ui_new_project' }),
-    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'com_ui_new_project' })).toBeEnabled();
 
+    unmount();
+
+    // Populate list so search is available, then search for a missing term.
+    handleProjectsRequest = async (url) =>
+      url.searchParams.get('search') === 'missing'
+        ? { projects: [], nextCursor: null }
+        : { projects: [makeProject(1)], nextCursor: null };
+    const populatedClient = createQueryClient();
+    renderView(populatedClient);
+
+    expect(await screen.findByText('Project 1')).toBeInTheDocument();
     fireEvent.change(screen.getByLabelText('com_ui_search_projects'), {
       target: { value: 'missing' },
     });
     expect(await screen.findByText('com_ui_no_matching_projects')).toBeInTheDocument();
-    expect(
-      within(emptyState()).queryByRole('button', { name: 'com_ui_new_project' }),
-    ).not.toBeInTheDocument();
-    expect(
-      within(emptyState()).getByRole('button', { name: 'com_ui_clear_search' }),
-    ).toBeInTheDocument();
+    expect(screen.getByLabelText('com_ui_search_projects')).toBeInTheDocument();
   });
 
-  it('hoists edit and delete dialogs and opens them on demand for the selected card', async () => {
+  it('renders date-grouped compact rows with no hover menu in the side panel and opens a project', async () => {
     handleProjectsRequest = async () => ({
-      projects: [makeProject(1), makeProject(2)],
+      projects: [makeProject(1, { conversationCount: 14 })],
       nextCursor: null,
     });
 
-    renderView();
-    expect(await screen.findByText('Project 2')).toBeInTheDocument();
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-
-    fireEvent.click(screen.getAllByRole('button', { name: 'com_ui_more_options' })[1]);
-    fireEvent.click(screen.getByRole('menuitem', { name: 'com_ui_edit_project' }));
-    expect(screen.getByRole('dialog', { name: 'edit-dialog' })).toHaveTextContent('Project 2');
-
-    fireEvent.click(screen.getByRole('button', { name: 'close-edit' }));
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-    await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument());
-
-    fireEvent.click(screen.getAllByRole('button', { name: 'com_ui_more_options' })[0]);
-    fireEvent.click(screen.getByRole('menuitem', { name: 'com_ui_delete' }));
-    expect(screen.getByRole('dialog', { name: 'delete-dialog' })).toHaveTextContent('Project 1');
-  });
-
-  it('opens a project from its side panel row', async () => {
-    handleProjectsRequest = async () => ({ projects: [makeProject(1)], nextCursor: null });
-
     renderView(createQueryClient(), false);
-    fireEvent.click(await screen.findByRole('link', { name: 'Project 1' }));
+    const link = await screen.findByRole('link', { name: 'Project 1' });
+    expect(screen.getByRole('heading', { name: 'com_ui_date_older' })).toBeInTheDocument();
+    expect(link).toHaveTextContent('14');
+    expect(screen.queryByRole('button', { name: 'com_ui_more_options' })).not.toBeInTheDocument();
 
+    fireEvent.click(link);
     await waitFor(() => expect(mockNavigate).toHaveBeenCalledWith('/workspace/projects/p-1'));
   });
 
@@ -404,6 +353,140 @@ describe('ProjectsView', () => {
     expect(mockNavigate).not.toHaveBeenCalled();
     act(() => leave.go?.());
     expect(mockNavigate).toHaveBeenCalledWith('/workspace/projects/p-9');
-    getDefaultStore().set(leaveGuardAtom, null);
+    act(() => {
+      getDefaultStore().set(leaveGuardAtom, null);
+    });
+  });
+
+  describe('projects others share', () => {
+    const shared = makeProject(7, { name: 'Team plan', user: 'user-2', owner: 'Olga' });
+    const tab = (name: string) => screen.getByRole('tab', { name });
+
+    beforeEach(() => {
+      handleProjectsRequest = async () => ({
+        projects: [makeProject(1)],
+        shared: [shared],
+        nextCursor: null,
+      });
+    });
+
+    it('follow the own ones with the name of their owner, and have a tab', async () => {
+      renderView();
+      expect(await screen.findByText('Team plan')).toBeInTheDocument();
+      expect(screen.getByText('Olga')).toBeInTheDocument();
+      expect(screen.queryByText(/com_ui_project_shared_cut/)).not.toBeInTheDocument();
+      expect(screen.getByText('Project 1')).toBeInTheDocument();
+
+      fireEvent.click(tab('com_ui_project_shared_with_you'));
+      expect(screen.getByText('Team plan')).toBeInTheDocument();
+      expect(screen.queryByText('Project 1')).not.toBeInTheDocument();
+
+      fireEvent.click(tab('com_ui_mine'));
+      expect(screen.getByText('Project 1')).toBeInTheDocument();
+      expect(screen.queryByText('Team plan')).not.toBeInTheDocument();
+    });
+
+    it('are there from the first page, and the next page comes in above them', async () => {
+      handleProjectsRequest = async (url) =>
+        url.searchParams.get('cursor')
+          ? { projects: [makeProject(2)], nextCursor: null }
+          : { projects: [makeProject(1)], shared: [shared], nextCursor: 'page-2' };
+      let release!: () => void;
+      const second = new Promise<void>((resolve) => (release = resolve));
+      const answer = handleProjectsRequest;
+      handleProjectsRequest = async (url) => {
+        if (url.searchParams.get('cursor')) {
+          await second;
+        }
+        return answer(url);
+      };
+      const rows = () => screen.getAllByRole('listitem').map((row) => row.textContent);
+
+      renderView();
+      expect(await screen.findByText('Team plan')).toBeInTheDocument();
+      expect(rows()).toEqual([
+        expect.stringContaining('Project 1'),
+        expect.stringContaining('Team plan'),
+      ]);
+      release();
+      expect(await screen.findByText('Project 2')).toBeInTheDocument();
+      expect(rows()).toEqual([
+        expect.stringContaining('Project 1'),
+        expect.stringContaining('Project 2'),
+        expect.stringContaining('Team plan'),
+      ]);
+    });
+
+    it('say so when the server left some out, where shared projects are listed', async () => {
+      const note = 'com_ui_project_shared_cut:1';
+      handleProjectsRequest = async () => ({
+        projects: [makeProject(1)],
+        shared: [shared],
+        moreShared: true,
+        nextCursor: null,
+      });
+      renderView();
+      expect(await screen.findByText(note)).toBeInTheDocument();
+      fireEvent.click(tab('com_ui_project_shared_with_you'));
+      expect(screen.getByText(note)).toBeInTheDocument();
+      fireEvent.click(tab('com_ui_mine'));
+      expect(screen.queryByText(note)).not.toBeInTheDocument();
+    });
+
+    it('say who shares them in the side panel, as far as that is known', async () => {
+      handleProjectsRequest = async () => ({
+        projects: [],
+        shared: [shared, makeProject(8, { name: 'Nameless', owner: '' })],
+        nextCursor: null,
+      });
+      renderView(undefined, false);
+      expect(await screen.findByRole('link', { name: 'Team plan' })).toHaveAccessibleDescription(
+        'com_ui_project_shared_by',
+      );
+      expect(screen.getByRole('link', { name: 'Nameless' })).toHaveAccessibleDescription(
+        'com_ui_project_shared_with_you',
+      );
+    });
+
+    it('have a heading of their own in the side panel', async () => {
+      renderView(undefined, false);
+      expect(await screen.findByText('Team plan')).toBeInTheDocument();
+      expect(
+        screen.getByRole('heading', { name: 'com_ui_project_shared_with_you' }),
+      ).toBeInTheDocument();
+    });
+
+    it('are said to be none in words of their own', async () => {
+      handleProjectsRequest = async () => ({ projects: [makeProject(1)], nextCursor: null });
+      renderView();
+      expect(await screen.findByText('Project 1')).toBeInTheDocument();
+      fireEvent.click(tab('com_ui_project_shared_with_you'));
+      expect(screen.getByText('com_ui_project_none_shared')).toBeInTheDocument();
+      expect(screen.queryByText('com_ui_no_projects')).not.toBeInTheDocument();
+    });
+  });
+
+  it('refreshes same-day relative timestamps as time passes without a refetch', async () => {
+    jest.useFakeTimers();
+    const base = new Date(2026, 11, 14, 15, 0, 0, 0);
+    jest.setSystemTime(base);
+    try {
+      handleProjectsRequest = async () => ({
+        projects: [makeProject(1, { lastConversationAt: base.toISOString() })],
+        nextCursor: null,
+      });
+
+      renderView();
+      expect(await screen.findByText('com_ui_just_now')).toBeInTheDocument();
+
+      act(() => {
+        jest.advanceTimersByTime(60_100);
+      });
+      expect(screen.queryByText('com_ui_just_now')).not.toBeInTheDocument();
+      expect(screen.getByText(/1m ago/)).toBeInTheDocument();
+      expect(projectRequests).toHaveLength(1);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 });

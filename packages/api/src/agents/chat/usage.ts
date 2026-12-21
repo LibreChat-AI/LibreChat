@@ -1,0 +1,328 @@
+import { logger } from '@librechat/data-schemas';
+import { UsageEvents } from 'librechat-data-provider';
+import type { TCustomConfig, TTokenUsageEvent, TTransactionsConfig } from 'librechat-data-provider';
+import type { AllMethods, AppConfig } from '@librechat/data-schemas';
+import type {
+  RecordUsageDeps,
+  RecordUsageParams,
+  FallbackTokenUsageParams,
+  DetachedSubagentUsageRecorderParams,
+} from '../usage';
+import type { GenerationJobManager } from '~/stream/GenerationJobManager';
+import type { UsageMetadata } from '~/stream/interfaces/IJobStore';
+import type { EndpointTokenConfig } from '~/types/tokens';
+import type { sendEvent } from '~/utils/events';
+import type { TurnScope } from '../scope';
+import { computeUsageCostUSD, resolveAgentTokenConfig, recordFallbackTokenUsage } from '../usage';
+import { getSafeErrorMetadata } from '~/utils/errors';
+import { readChatTurnState } from './state';
+
+/** The database methods a chat turn bills with. */
+export type UsageMethods = Pick<
+  AllMethods,
+  | 'spendTokens'
+  | 'spendStructuredTokens'
+  | 'getMultiplier'
+  | 'getCacheMultiplier'
+  | 'bulkInsertTransactions'
+  | 'updateBalance'
+  | 'isAgentTriggerPrincipalActive'
+>;
+
+type Balance = Partial<TCustomConfig['balance']> | null;
+type Transactions = Partial<TTransactionsConfig>;
+type TokenConfigByAgent = Map<string, EndpointTokenConfig | undefined>;
+
+/** The rates of a turn: the agent's, each agent's in a graph, and the caller's own resolver. */
+export interface TurnRates {
+  endpointTokenConfig?: EndpointTokenConfig;
+  endpointTokenConfigByAgentId?: TokenConfigByAgent;
+  resolveEndpointTokenConfig?: (usage?: UsageMetadata | null) => EndpointTokenConfig | undefined;
+}
+
+/** What every charge of a turn names: who pays, for which conversation, message and model. */
+export interface TurnUsage {
+  /** The run's caller. Its user pays when the turn names no other user. */
+  caller: Pick<TurnScope, 'user'>;
+  /** The user the turn runs for, when the client has one. */
+  user?: string | null;
+  conversationId: string;
+  messageId?: string;
+  /** The model a usage entry names when it names none itself. */
+  model?: string;
+  rates: TurnRates;
+}
+
+/** What a chat client holds that its usage is charged with. */
+export interface UsageClient {
+  options: TurnRates & {
+    req: TurnUsage['caller'];
+    agent?: { model_parameters?: { model?: string } } | null;
+  };
+  user?: string | null;
+  conversationId: string;
+  responseMessageId?: string;
+  model?: string | null;
+}
+
+/**
+ * The turn as a charge names it, read where the charge is made, so a recorder made earlier keeps
+ * the values of its own moment. The model falls back to the agent's.
+ */
+export function turnUsage(client: UsageClient): TurnUsage {
+  const { options } = client;
+  return {
+    caller: options.req,
+    user: client.user,
+    conversationId: client.conversationId,
+    messageId: client.responseMessageId,
+    model: client.model ?? options.agent?.model_parameters?.model,
+    rates: {
+      endpointTokenConfig: options.endpointTokenConfig,
+      endpointTokenConfigByAgentId: options.endpointTokenConfigByAgentId,
+      resolveEndpointTokenConfig: options.resolveEndpointTokenConfig,
+    },
+  };
+}
+
+/** The user a turn's usage is charged to. */
+export function payer({ user, caller }: Pick<TurnUsage, 'user' | 'caller'>): string {
+  return user ?? caller.user.id;
+}
+
+/** What `recordCollectedUsage` writes with. */
+export function usageDeps(methods: UsageMethods): RecordUsageDeps {
+  return {
+    spendTokens: methods.spendTokens,
+    spendStructuredTokens: methods.spendStructuredTokens,
+    pricing: {
+      getMultiplier: methods.getMultiplier,
+      getCacheMultiplier: methods.getCacheMultiplier,
+    },
+    bulkWriteOps: {
+      insertMany: methods.bulkInsertTransactions,
+      updateBalance: methods.updateBalance,
+    },
+  };
+}
+
+/**
+ * The rates of one usage entry in a graph of several endpoints (connected agents and subagents).
+ * A known agent's config is authoritative, including `undefined`, which prices with built-in
+ * rates. Only an untagged or unknown agent falls back to the primary config, so single-endpoint
+ * graphs are unchanged.
+ */
+export function agentRates(
+  rates: TurnRates,
+  usage: UsageMetadata,
+): EndpointTokenConfig | undefined {
+  return resolveAgentTokenConfig({
+    agentId: usage?.agentId,
+    byAgentId: rates.endpointTokenConfigByAgentId,
+    fallback: rates.endpointTokenConfig,
+    resolver: rates.resolveEndpointTokenConfig,
+    usage,
+  });
+}
+
+export interface CollectedCharge {
+  collectedUsage: UsageMetadata[];
+  model?: string;
+  context?: string;
+  balance?: Balance;
+  transactions?: Transactions;
+  /**
+   * Rates for usage that did not run on the agent's endpoint, such as activity labels on a
+   * different `activityEndpoint`. Read only when `crossEndpoint` is true.
+   */
+  endpointTokenConfig?: EndpointTokenConfig;
+  /**
+   * True when this usage ran on a different endpoint than the agent, which makes
+   * `endpointTokenConfig` authoritative even when it is `undefined`: a built-in endpoint prices
+   * from the shared table, so `undefined` is a meaningful value there, not "no override".
+   */
+  crossEndpoint?: boolean;
+}
+
+/**
+ * What `recordCollectedUsage` charges for the usage a turn collected. Usage on a different
+ * endpoint than the agent is priced with the caller's rates as given; the agent's own usage is
+ * priced per agent, since its config map cannot describe another endpoint.
+ */
+export function collectedUsageParams(turn: TurnUsage, charge: CollectedCharge): RecordUsageParams {
+  const { context = 'message', crossEndpoint = false } = charge;
+  return {
+    user: payer(turn),
+    conversationId: turn.conversationId,
+    collectedUsage: charge.collectedUsage,
+    model: charge.model ?? turn.model,
+    context,
+    messageId: turn.messageId,
+    balance: charge.balance,
+    transactions: charge.transactions,
+    endpointTokenConfig: crossEndpoint
+      ? charge.endpointTokenConfig
+      : turn.rates.endpointTokenConfig,
+    ...(crossEndpoint
+      ? {}
+      : { resolveEndpointTokenConfig: (usage: UsageMetadata) => agentRates(turn.rates, usage) }),
+  };
+}
+
+/** Where a subagent's usage goes while the parent turn streams. */
+export interface SubagentUsageStream {
+  /** Holds the turn's `ChatTurnState`, which names the stream of a resumable run. */
+  caller: object;
+  res?: Parameters<typeof sendEvent>[0] | null;
+  appConfig?: AppConfig;
+  responseMessageId?: string;
+  jobCreatedAt?: number;
+  /** The response's usage rollup, which the saved message's total is built from. */
+  sink?: TTokenUsageEvent[] | null;
+  /** Emits still writing; the turn awaits them before its job is cleaned up. */
+  pending: Promise<void>[];
+  /** How many subagent usage events the turn already sent. */
+  seq: number;
+  rates: TurnRates;
+  jobs: Pick<typeof GenerationJobManager, 'emitChunk'>;
+  send: typeof sendEvent;
+  methods: Pick<UsageMethods, 'getMultiplier' | 'getCacheMultiplier'>;
+}
+
+/**
+ * Sends each billed subagent call to the browser as an `on_token_usage` event tagged `subagent`,
+ * which folds into the session's cost and totals but not the live gauge, with the authoritative
+ * cost when `interface.contextCost` is on. Returns undefined when there is no stream to write to.
+ *
+ * Detached children can report usage after the parent client is gone, so every value the emitter
+ * needs is copied now; the emitter never reads the turn's mutable state.
+ */
+export function createSubagentUsageEmitter(
+  stream: SubagentUsageStream,
+): ((usage: UsageMetadata) => Promise<void>) | undefined {
+  const { res, jobs, send, methods, sink, pending, responseMessageId, jobCreatedAt } = stream;
+  const streamId = readChatTurnState(stream.caller).streamId || null;
+  if (!res && !streamId) {
+    return undefined;
+  }
+  const includeCost = stream.appConfig?.interfaceConfig?.contextCost === true;
+  const fallback = stream.rates.endpointTokenConfig;
+  const byAgentId =
+    stream.rates.endpointTokenConfigByAgentId instanceof Map
+      ? new Map(stream.rates.endpointTokenConfigByAgentId)
+      : stream.rates.endpointTokenConfigByAgentId;
+  const pricing = {
+    getMultiplier: methods.getMultiplier,
+    getCacheMultiplier: methods.getCacheMultiplier,
+  };
+  let seq = stream.seq;
+  return (usage) => {
+    seq += 1;
+    const cache_creation =
+      usage.input_token_details?.cache_creation ?? usage.cache_creation_input_tokens;
+    const cache_read = usage.input_token_details?.cache_read ?? usage.cache_read_input_tokens;
+    const data: TTokenUsageEvent = {
+      input_tokens: usage.input_tokens,
+      output_tokens: usage.output_tokens,
+      total_tokens: usage.total_tokens,
+      input_token_details:
+        cache_creation == null && cache_read == null ? undefined : { cache_creation, cache_read },
+      model: usage.model,
+      provider: usage.provider,
+      usage_type: 'subagent',
+      runId: jobCreatedAt != null ? `${responseMessageId}:${jobCreatedAt}` : responseMessageId,
+      /** Unique per child call, for dedupe on reconnect and resume. */
+      seq,
+      /** Priced with the subagent's own endpoint rates, which may differ from the parent's. */
+      cost: includeCost
+        ? computeUsageCostUSD(
+            usage,
+            pricing,
+            resolveAgentTokenConfig({ agentId: usage?.agentId, byAgentId, fallback }),
+          )
+        : undefined,
+    };
+    if (data.cost != null) {
+      /** The detached task collector saves this same object on the child message. */
+      usage.cost = data.cost;
+    }
+    /** Folded into the rollup synchronously, whether or not the emit succeeds, so the saved
+     *  total matches the live session. */
+    sink?.push(data);
+    /** The sink fires this without awaiting, so the turn keeps the promise and flushes it
+     *  before cleanup: `emitChunk` persists before publishing, and cleanup must not race that
+     *  persist or resumed clients miss billed subagent usage. */
+    const emit = (async () => {
+      try {
+        if (streamId) {
+          await jobs.emitChunk(
+            streamId,
+            { event: UsageEvents.ON_TOKEN_USAGE, data },
+            { expectedCreatedAt: jobCreatedAt },
+          );
+        } else if (res) {
+          send(res, { event: UsageEvents.ON_TOKEN_USAGE, data });
+        }
+      } catch (err) {
+        logger.warn('[AgentClient] Failed to emit subagent usage', getSafeErrorMetadata(err));
+      }
+    })();
+    pending.push(emit);
+    return emit;
+  };
+}
+
+/** What a detached child's recorder writes with: the turn's, and whether its owner may still pay. */
+export function detachedUsageDeps(methods: UsageMethods): RecordUsageDeps {
+  return { ...usageDeps(methods), isPrincipalActive: methods.isAgentTriggerPrincipalActive };
+}
+
+/**
+ * Who and what a detached child's usage is charged to, taken when the recorder is made: the
+ * child may report after the turn is gone.
+ */
+export function detachedUsageParams(
+  turn: TurnUsage,
+  balance?: Balance,
+  transactions?: Transactions,
+): DetachedSubagentUsageRecorderParams {
+  return {
+    user: payer(turn),
+    conversationId: turn.conversationId,
+    model: turn.model,
+    messageId: turn.messageId,
+    balance,
+    transactions,
+    endpointTokenConfig: turn.rates.endpointTokenConfig,
+    endpointTokenConfigByAgentId: turn.rates.endpointTokenConfigByAgentId,
+  };
+}
+
+export type FallbackCharge = Omit<FallbackTokenUsageParams, 'txMetadata'> & {
+  model?: string;
+  balance?: Balance;
+  transactions?: Transactions;
+};
+
+/** Charges a response by counted text when the provider reported no usage for it. */
+export function recordTurnFallbackUsage(
+  methods: Pick<UsageMethods, 'spendTokens'>,
+  turn: TurnUsage,
+  { model, balance, transactions, ...charge }: FallbackCharge,
+): Promise<void> {
+  return recordFallbackTokenUsage(
+    { spendTokens: methods.spendTokens },
+    {
+      ...charge,
+      txMetadata: {
+        model,
+        balance,
+        transactions,
+        messageId: turn.messageId,
+        conversationId: turn.conversationId,
+        user: payer(turn),
+        endpointTokenConfig: turn.rates.endpointTokenConfig,
+      },
+    },
+  );
+}

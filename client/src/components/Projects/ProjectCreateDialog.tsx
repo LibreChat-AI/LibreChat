@@ -1,17 +1,10 @@
-import {
-  useEffect,
-  useId,
-  useRef,
-  useState,
-  type FormEvent,
-  type MutableRefObject,
-  type ReactNode,
-} from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import {
   MAX_CHAT_PROJECT_NAME_LENGTH,
   MAX_CHAT_PROJECT_DESCRIPTION_LENGTH,
 } from 'librechat-data-provider';
 import {
+  cn,
   Button,
   Input,
   Label,
@@ -21,6 +14,7 @@ import {
   Textarea,
   useToastContext,
 } from '@librechat/client';
+import type { FormEvent, MutableRefObject, ReactNode } from 'react';
 import type { TChatProject } from 'librechat-data-provider';
 import { useCreateProjectMutation, useGetStartupConfig } from '~/data-provider';
 import { getResponseErrorCode } from '~/utils/errors';
@@ -52,6 +46,7 @@ export default function ProjectCreateDialog({
     startupConfig?.projects?.maxDescriptionLength ?? MAX_CHAT_PROJECT_DESCRIPTION_LENGTH;
   const hasDescription = descriptionLimit > 0;
   const { showToast } = useToastContext();
+  const isBusy = createProject.isLoading;
 
   useEffect(() => {
     if (!open) {
@@ -67,8 +62,11 @@ export default function ProjectCreateDialog({
   };
 
   const handleOpenChange = (nextOpen: boolean) => {
+    if (!nextOpen && isBusy) {
+      return;
+    }
     onOpenChange(nextOpen);
-    if (!nextOpen && !createProject.isLoading) {
+    if (!nextOpen) {
       resetForm();
     }
   };
@@ -76,7 +74,7 @@ export default function ProjectCreateDialog({
   const handleCreate = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     const trimmedName = name.trim();
-    if (!trimmedName || createProject.isLoading) {
+    if (!trimmedName || isBusy) {
       return;
     }
 
@@ -101,43 +99,61 @@ export default function ProjectCreateDialog({
     }
   };
 
+  const saveLabel = localize('com_ui_save');
+
   return (
     <OGDialog open={open} onOpenChange={handleOpenChange} triggerRef={triggerRef}>
       {children}
       <OGDialogTemplate
-        title={localize('com_ui_create_project')}
+        title={localize('com_ui_new_project')}
         showCloseButton={false}
+        cancelDisabled={isBusy}
         className="w-11/12 max-w-md"
+        onEscapeKeyDown={(event) => {
+          if (isBusy) {
+            event.preventDefault();
+          }
+        }}
+        onInteractOutside={(event) => {
+          if (isBusy) {
+            event.preventDefault();
+          }
+        }}
         main={
-          <form id={formId} onSubmit={handleCreate} className="flex flex-col gap-4">
-            <div className="space-y-2">
-              <Label htmlFor={`${formId}-name`} className="text-sm font-medium">
-                {localize('com_ui_project_name')}
+          <form
+            id={formId}
+            onSubmit={handleCreate}
+            aria-busy={isBusy}
+            className="flex flex-col gap-4"
+          >
+            <div className="grid gap-2">
+              <Label htmlFor={`${formId}-name`} className="text-sm font-normal">
+                {localize('com_ui_name')}
               </Label>
               <Input
                 id={`${formId}-name`}
                 ref={inputRef}
                 value={name}
                 onChange={(event) => setName(event.target.value)}
-                placeholder={localize('com_ui_project_name_placeholder')}
+                readOnly={isBusy}
                 maxLength={MAX_CHAT_PROJECT_NAME_LENGTH}
-                className="w-full"
+                className="w-full min-w-0"
               />
             </div>
-            <div className="space-y-2" hidden={!hasDescription}>
-              <Label htmlFor={`${formId}-description`} className="text-sm font-medium">
-                {localize('com_ui_description')}{' '}
-                <span className="text-text-secondary font-normal">
-                  {localize('com_ui_optional')}
-                </span>
+            <div className="grid gap-2" hidden={!hasDescription}>
+              <Label htmlFor={`${formId}-description`} className="text-sm font-normal">
+                {localize('com_ui_description')}
               </Label>
               <Textarea
                 id={`${formId}-description`}
                 value={description}
                 onChange={(event) => setDescription(event.target.value)}
+                placeholder={localize('com_ui_optional_placeholder')}
                 rows={3}
+                readOnly={isBusy}
                 maxLength={descriptionLimit}
-                className="min-h-[4.5rem] bg-transparent"
+                variant="transparent"
+                className="min-h-[5rem] w-full min-w-0 resize-none"
               />
             </div>
           </form>
@@ -147,15 +163,20 @@ export default function ProjectCreateDialog({
             type="submit"
             form={formId}
             variant="submit"
-            disabled={!name.trim() || createProject.isLoading}
-            aria-label={localize('com_ui_create_project')}
+            disabled={!name.trim() || isBusy}
+            aria-busy={isBusy || undefined}
+            aria-label={saveLabel}
             className="active:scale-[0.96]"
           >
-            {createProject.isLoading ? (
-              <Spinner className="size-4" />
-            ) : (
-              localize('com_ui_create_project')
-            )}
+            <span className="inline-grid place-items-center">
+              <span
+                aria-hidden={isBusy || undefined}
+                className={cn('col-start-1 row-start-1', isBusy && 'opacity-0')}
+              >
+                {saveLabel}
+              </span>
+              {isBusy && <Spinner size={16} className="col-start-1 row-start-1 size-4" />}
+            </span>
           </Button>
         }
       />

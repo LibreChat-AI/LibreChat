@@ -168,3 +168,23 @@ export function getTokenExpiresAt(expiresIn: unknown): Date | undefined {
   const seconds = normalizeExpiresIn(expiresIn);
   return seconds == null ? undefined : new Date(Date.now() + seconds * 1000);
 }
+
+/**
+ * Lifetime in seconds a token response declares for its refresh token, or `undefined` when it
+ * declares none. GitHub names it `refresh_token_expires_in`; Keycloak names the same value
+ * `refresh_expires_in` and reports `0` for a refresh token with no expiry, such as an offline
+ * token. Only a positive lifetime counts, so a zero is read as "no declared expiry" rather than a
+ * refresh token that is already dead.
+ */
+export function getRefreshTokenExpiresIn(response: {
+  refresh_token_expires_in?: unknown;
+  refresh_expires_in?: unknown;
+}): number | undefined {
+  for (const lifetime of [response.refresh_token_expires_in, response.refresh_expires_in]) {
+    const seconds = normalizeExpiresIn(lifetime);
+    if (seconds != null && seconds > 0) {
+      return seconds;
+    }
+  }
+  return undefined;
+}

@@ -11,7 +11,11 @@ type Settings = Pick<DiscordChannelConfig, 'enabled' | 'worker'>;
 const stream = 'discord:{inbox}:wake';
 const group = 'workers';
 const entries = z.array(z.tuple([z.string(), z.array(z.string())]));
-const claimed = z.tuple([z.string(), entries]).rest(z.unknown());
+// Redis 6.2 still lists trimmed pending entries, as nil or with nil fields; 7.0 drops them.
+const reclaimed = z.array(
+  z.union([z.tuple([z.string(), z.array(z.string()).nullable()]), z.null()]),
+);
+const claimed = z.tuple([z.string(), reclaimed]).rest(z.unknown());
 const messages = z.array(z.tuple([z.string(), entries])).nullable();
 
 interface DiscordQueue {
@@ -90,7 +94,8 @@ export function createDiscordQueue(deps: {
     );
     if (client !== reader) throw new Error('Discord worker stream closed');
     cursor = recovered[0];
-    if (recovered[1].length) return recovered[1].map(([id]) => id);
+    const ids = recovered[1].flatMap((entry) => (entry ? [entry[0]] : []));
+    if (ids.length) return ids;
     const args = ['GROUP', group, name] as const;
     const tail = ['STREAMS', stream, '>'] as const;
     // A previous wakeup with no Mongo work identifies a stale backlog. Coalesce only
@@ -174,6 +179,36 @@ export function createDiscordQueue(deps: {
       controller = new AbortController();
       const signal = controller.signal;
       signal.addEventListener('abort', release, { once: true });
+      const slots = new Set<Promise<void>>();
+      /** Whether this process should still work the queue, read again between drained steps. */
+      const current = async () => {
+        try {
+          const settings = await deps.policy();
+          return settings.enabled && settings.worker.placement === placement;
+        } catch {
+          return false;
+        }
+      };
+      /**
+       * Runs one step in a slot of its own and keeps draining there while steps find work, so
+       * one slow Discord call or dispatch never holds other tenants' work behind it. Resolves
+       * with the first step's result. Stopping during the policy read starts no further step.
+       */
+      const launch = (): Promise<boolean> => {
+        const first = work();
+        const slot: Promise<void> = first
+          .then(async (worked) => {
+            while (worked && !signal.aborted && (await current()) && !signal.aborted)
+              worked = await work();
+          })
+          .catch(() => {
+            if (!signal.aborted) deps.warn('discord_worker_step_unavailable');
+          })
+          .finally(() => slots.delete(slot));
+        slots.add(slot);
+        // The slot reports a failed step; the loop then backs off as after an idle step.
+        return first.catch(() => false);
+      };
       running = (async () => {
         let backoff = 0;
         let batch: string[] = [];
@@ -193,7 +228,15 @@ export function createDiscordQueue(deps: {
               continue;
             }
             const before = generation;
-            const worked = await work();
+            if (slots.size >= policy.concurrency) {
+              await Promise.race(slots);
+              continue;
+            }
+            // A step still running after the shortest poll is busy: start the next one beside it.
+            const worked =
+              policy.concurrency > 1
+                ? await Promise.race([launch(), delay(policy.minPollMs).then(() => true)])
+                : await launch();
             drain = batch.length > 0 && !worked;
             if (batch.length && reader) {
               try {
@@ -231,6 +274,7 @@ export function createDiscordQueue(deps: {
             }
           }
         }
+        await Promise.allSettled(slots);
       })().finally(() => {
         release();
         running = undefined;

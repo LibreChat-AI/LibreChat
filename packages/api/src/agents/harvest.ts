@@ -1,8 +1,9 @@
 import { logger } from '@librechat/data-schemas';
 import type { PreparedCodeOutputEntry } from '~/files/code/preflight';
 import type { GenerationSettledWaitOptions } from '../stream/settled';
+import type { RetentionExpiry } from '~/files/retention';
 import type { CodeExecutionContext } from './execution';
-import type { ServerRequest } from '~/types';
+import type { TurnCaller } from './scope';
 
 /**
  * Leading sub-second retries cover the common case of a fast background task
@@ -62,7 +63,9 @@ export interface CodeHarvestDeps {
   generationCreatedAt?: number;
   /** The stream owning that epoch; nested child conversations must observe their own. */
   generationStreamId?: string | null;
-  req: ServerRequest;
+  req: TurnCaller;
+  /** When the run's files expire. Asked only when a file is saved. */
+  getExpiry: () => Promise<RetentionExpiry>;
   /** Data-schemas method: idempotent tool-call part patch + attachment append. */
   updateToolCallResult: (params: {
     userId: string;
@@ -78,13 +81,14 @@ export interface CodeHarvestDeps {
   }) => Promise<{ matched: boolean; unfinished: boolean }>;
   /** Host preflight: inspects the entire generated-file batch before any write. */
   preflightCodeOutputBatch: (params: {
-    req: ServerRequest;
+    req: TurnCaller;
     artifact: HarvestArtifact;
     codeExecutionContext?: CodeExecutionContext;
   }) => Promise<PreparedCodeOutputEntry[]>;
   /** Host file service: downloads and persists one code output file. */
   processCodeOutput: (params: {
-    req: ServerRequest;
+    req: TurnCaller;
+    getExpiry: CodeHarvestDeps['getExpiry'];
     id: string;
     name: string;
     messageId: string;
@@ -313,6 +317,7 @@ export function createBackgroundToolResultHandler(
 export function createBackgroundCodeResultHandler(deps: CodeHarvestDeps): CodeHarvestHandler {
   const {
     req,
+    getExpiry,
     updateToolCallResult,
     preflightCodeOutputBatch,
     processCodeOutput,
@@ -381,6 +386,7 @@ export function createBackgroundCodeResultHandler(deps: CodeHarvestDeps): CodeHa
       try {
         const result = await processCodeOutput({
           req,
+          getExpiry,
           id: file.id,
           name: file.name,
           messageId,

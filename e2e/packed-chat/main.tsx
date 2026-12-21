@@ -25,6 +25,7 @@ import type { ReactElement } from 'react';
 import { fernleafTheme } from './theme';
 import { QueryTabs } from './query';
 import { Parity } from './parity';
+import { Embed } from './embed';
 import { cycle } from './transport';
 import '@librechat/chat/standalone.css';
 
@@ -108,6 +109,8 @@ function Controls() {
 }
 
 const scenario = new URLSearchParams(location.search).get('theme');
+const pages: Partial<Record<string, () => ReactElement>> = { gallery: Gallery, embed: Embed };
+const Page = pages[scenario ?? ''] ?? App;
 const backend = scenario
   ? createChatBackend({
       baseUrl: `${location.origin}/deployment/${scenario === 'inline' ? 'inline/' : ''}`,
@@ -267,6 +270,8 @@ function App() {
 
 createRoot(document.getElementById('root')!).render(
   <StrictMode>
-    <Provider store={store}>{scenario === 'gallery' ? <Gallery /> : <App />}</Provider>
+    <Provider store={store}>
+      <Page />
+    </Provider>
   </StrictMode>,
 );

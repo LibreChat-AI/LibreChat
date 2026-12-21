@@ -12,7 +12,13 @@ const { getStrategyFunctions } = require('./strategies');
  * load-time call would throw before any provisioning is requested. */
 let service;
 const getService = () =>
-  (service ??= createProvisionService({ getStrategyFunctions, uploadVectors, loadAuthValues }));
+  (service ??= createProvisionService({
+    env: process.env,
+    uploadRegistry: require('./Code/uploads').uploadRegistry,
+    getStrategyFunctions,
+    uploadVectors,
+    loadAuthValues,
+  }));
 
 module.exports = {
   loadCodeApiKey: (...args) => getService().loadCodeApiKey(...args),
@@ -21,4 +27,5 @@ module.exports = {
   provisionToVectorDB: (...args) => getService().provisionToVectorDB(...args),
   digestFile: (...args) => getService().digestFile(...args),
   checkSessionsAlive: (...args) => getService().checkSessionsAlive(...args),
+  getUploadRegistry: () => require('./Code/uploads').uploadRegistry,
 };

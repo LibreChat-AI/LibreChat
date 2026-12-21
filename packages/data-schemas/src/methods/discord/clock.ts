@@ -131,10 +131,12 @@ async function calibrate(db: mongo.Db, policy?: Settings): Promise<Sample> {
   if (!(time instanceof Date) || !Number.isFinite(time.getTime()) || end - start >= 1000) {
     throw new Error('Discord database clock unavailable');
   }
-  // An asymmetric round trip must never advance a lease clock by half the pool wait.
-  // Slow reads retain the server's timestamp for their waiters, without caching the offset.
-  // Router monitoring does not report elections on the shard behind it.
-  const reuse = reply.msg !== 'isdbgrid' && end - start <= 250 ? lifetime : 0;
+  // An asymmetric round trip must never advance a lease clock by half the pool wait: the offset
+  // assumes the server read its clock at `end`, so it can only lag. A slow sample, or one from a
+  // router (whose monitoring does not report elections on the shard behind it), is reused for at
+  // most a second, so a slow primary costs one round trip a second instead of one per read.
+  const reuse =
+    reply.msg !== 'isdbgrid' && end - start <= 250 ? lifetime : Math.min(lifetime, 1000);
   return { offset: time.getTime() - end, received: end, expires: end + reuse };
 }
 

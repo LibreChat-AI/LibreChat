@@ -10,6 +10,7 @@ import { approvalPanelOpenFamily, pendingApprovalActionFamily } from '../../reac
 import { buildApprovalPreviews } from '../../core/parts/approval';
 import { useApprovalContext, useResumeSubmit } from './context';
 import { useComposerOverlay } from '../../react/overlay';
+import { getSubmitFailure } from '../../react/parts/ask';
 import { isCancelKey } from '../../core/shortcuts';
 import { classes } from '../parts/classes';
 import ApprovalCard from './Card';
@@ -118,6 +119,7 @@ export const PendingToolApprovalPanel: MemoExoticComponent<
   const decisions = getDecisions(pendingAction.actionId);
   const status = getStatus(pendingAction.actionId);
   const locked = status === 'submitting' || status === 'submitted' || status === 'expired';
+  const failure = getSubmitFailure(status);
   const batch = reviews.length > 1;
   /** One dot per call while they fit beside the count; a longer batch is said by the count alone,
    *  so the footer never pushes Continue out of the panel. */
@@ -136,9 +138,8 @@ export const PendingToolApprovalPanel: MemoExoticComponent<
       aria-live="polite"
     >
       {/* A tray that holds one card per paused call: the tray carries the panel's own header and
-          footer, and each card is one decision. Corners are concentric: the tray shares the
-          composer's large-surface corner, a card's is that less the tray's pad, and the round
-          Continue button's is too. */}
+          footer, and each card is one decision drawn on the tray's fill. The tray shares the
+          composer's large-surface corner. */}
       <div className="popover border-border-light bg-surface-secondary rounded-theme-surface-lg animate-in fade-in-0 slide-in-from-bottom-1 pointer-events-auto flex max-h-[70vh] flex-col gap-2 border p-2 shadow-lg duration-150 ease-out motion-reduce:animate-none">
         <div className="flex shrink-0 items-center justify-between gap-2 ps-3.25 pe-2.25">
           <div className="flex min-w-0 items-center gap-2">
@@ -208,13 +209,13 @@ export const PendingToolApprovalPanel: MemoExoticComponent<
             </ApprovalCard>
           ))}
         </div>
-        {(status === 'expired' || status === 'error') && (
+        {failure && (
           <p
             className="text-text-warning flex shrink-0 items-start gap-1.5 px-3.25 pt-1 text-xs"
             role="alert"
           >
             <TriangleAlert className="size-4 shrink-0" aria-hidden="true" />
-            {localize(status === 'expired' ? 'com_ui_approval_expired' : 'com_ui_approval_error')}
+            {localize(failure)}
           </p>
         )}
         <div className="flex shrink-0 items-center justify-between gap-3 ps-3.25">
@@ -244,7 +245,6 @@ export const PendingToolApprovalPanel: MemoExoticComponent<
           <Button
             type="button"
             size="compact"
-            shape="round"
             variant="submit"
             disabled={!isReady(pendingAction.actionId) || locked}
             onClick={() => submitToolApproval(pendingAction.actionId)}

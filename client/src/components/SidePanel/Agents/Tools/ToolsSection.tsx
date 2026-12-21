@@ -1,7 +1,7 @@
-import { useState, useMemo, useCallback } from 'react';
-import { Plus } from 'lucide-react';
+import { useId, useState, useMemo, useCallback } from 'react';
+import { Wrench, Plus } from 'lucide-react';
 import { useFormContext, useWatch } from 'react-hook-form';
-import { Label, OGDialog, OGDialogTemplate, useToastContext } from '@librechat/client';
+import { EmptyState, OGDialog, OGDialogTemplate, useToastContext } from '@librechat/client';
 import {
   PermissionTypes,
   Permissions,
@@ -310,9 +310,9 @@ export default function ToolsSection({ agentId }: Props) {
           title={localize('com_ui_delete_action')}
           className="max-w-[28.125rem]"
           main={
-            <Label className="text-start text-sm font-medium">
+            <p className="text-text-primary text-start text-sm font-medium">
               {localize('com_ui_delete_action_confirm')}
-            </Label>
+            </p>
           }
           selection={{
             selectHandler: confirmActionRemoval,
@@ -335,9 +335,9 @@ export default function ToolsSection({ agentId }: Props) {
           title={localize('com_ui_delete_tool')}
           className="max-w-[28.125rem]"
           main={
-            <Label className="text-start text-sm font-medium">
+            <p className="text-text-primary text-start text-sm font-medium">
               {localize('com_ui_delete_tool_confirm')}
-            </Label>
+            </p>
           }
           selection={{
             selectHandler: confirmMcpRemoval,
@@ -374,6 +374,7 @@ function SelectedSection({
 }: SelectedSectionProps) {
   const localize = useLocalize();
   const workspace = useWorkspace();
+  const headingId = useId();
   if (workspace) {
     /* A page row: the label, a line about it while it is empty, and Add at the end. */
     return (
@@ -394,11 +395,14 @@ function SelectedSection({
     );
   }
   return (
-    <div className="mb-3 flex flex-col">
+    <section aria-labelledby={headingId} className="mb-3 flex flex-col">
       <div className="mb-1 flex items-center justify-between">
-        <label className="text-text-secondary text-2xs block font-medium tracking-wide uppercase">
+        <h3
+          id={headingId}
+          className="text-text-secondary text-2xs block font-medium tracking-wide uppercase"
+        >
           {title}
-        </label>
+        </h3>
         <button
           type="button"
           onClick={onAdd}
@@ -410,15 +414,7 @@ function SelectedSection({
         </button>
       </div>
       {items.length === 0 ? (
-        <button
-          type="button"
-          onClick={onAdd}
-          className="border-border-medium text-text-secondary hover:border-border-heavy hover:bg-surface-secondary hover:text-text-primary focus-visible:ring-ring-primary flex w-full flex-col items-center gap-1 rounded-xl border border-dashed px-2 py-4 transition-colors focus:outline-hidden focus-visible:ring-2"
-        >
-          <Plus className="h-4 w-4" aria-hidden="true" />
-          <span className="text-xs">{emptyLabel}</span>
-          <span className="text-text-secondary text-2xs">{emptyHint}</span>
-        </button>
+        <EmptyState icon={Wrench} title={emptyLabel} description={emptyHint} />
       ) : (
         <ul className="flex flex-col gap-1.5">
           {items.map((item) => (
@@ -428,6 +424,6 @@ function SelectedSection({
           ))}
         </ul>
       )}
-    </div>
+    </section>
   );
 }

@@ -10,6 +10,11 @@ import MCPServerCard from './MCPServerCard';
 const mockInitializeServer = jest.fn();
 const mockGetOAuthUrl = jest.fn();
 
+jest.mock('~/data-provider', () => ({
+  ...jest.requireActual('~/data-provider'),
+  useGetStartupConfig: () => ({ data: undefined }),
+}));
+
 jest.mock('~/hooks', () => ({
   useLocalize: () => (key: string) => key,
   useMCPServerManager: () => ({
@@ -23,7 +28,6 @@ jest.mock('@librechat/client', () => {
   const actual = jest.requireActual('@librechat/client');
   return {
     ...actual,
-    MCPIcon: () => <span />,
     CustomIcon: () => null,
   };
 });

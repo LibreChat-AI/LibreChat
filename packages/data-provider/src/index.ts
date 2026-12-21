@@ -24,6 +24,7 @@ export * from './toolTiming';
 export * from './tracking';
 /* artifacts  */
 export * from './artifacts';
+export * from './exhibits';
 /* schema helpers  */
 export * from './parsers';
 /* custom/dynamic configurations  */
@@ -38,6 +39,10 @@ export * from './mcp/csp';
 /* RBAC */
 export * from './permissions';
 export * from './roles';
+export * from './marketplace';
+export * from './marketplaceInstall';
+export * from './marketplaceModeration';
+export * from './marketplaceRead';
 /* types (exports schemas from `./types` as they contain needed in other defs) */
 export * from './types';
 export * from './types/agents';
@@ -51,10 +56,12 @@ export * from './types/queries';
 export * from './types/schedules';
 export * from './cadence';
 export * from './types/skills';
+export * from './types/exhibits';
 export * from './types/runs';
 export * from './types/web';
 export * from './types/graph';
 export * from './types/insights';
+export * from './types/usage';
 export * from './types/traces';
 export * from './types/transport';
 export * from './handoff';
@@ -71,6 +78,7 @@ export type {
 export * from './types/subagents';
 export * from './types/background';
 export * from './types/pullRequest';
+export * from './types/backgroundSignIn';
 export * from './types/eventTypes';
 export * from './events/fields';
 export type { ProviderDescriptor } from './descriptor';
@@ -114,6 +122,7 @@ export { default as createPayload, generationServer } from './createPayload';
 // export * from './react-query/react-query-service';
 /* feedback */
 export * from './feedback';
+export * from './findings';
 export * from './parameterSettings';
 export * from './agentToolOptions';
 export * from './backgroundResults';
@@ -136,6 +145,7 @@ export * from './channelLink';
 export * from './types/channelFeedback';
 export * from './types/channelRuns';
 export * from './types/connections';
+export * from './types/integrations';
 export * from './types/subscriptions';
 export * from './types/watches';
 

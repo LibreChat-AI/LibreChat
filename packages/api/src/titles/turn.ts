@@ -11,7 +11,6 @@ import { allowsAgentTitle } from './generate';
 /** The chat request fields a first turn's title reads. */
 export type TurnTitleRequest = TitleRequest & {
   user?: { id?: string; tenantId?: string | null };
-  _isAgentTrigger?: boolean;
   body?: TitleRequest['body'] & { text?: string; files?: TFile[] | null };
 };
 

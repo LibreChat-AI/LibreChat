@@ -21,6 +21,7 @@ export type {
   ContentPartsSlots,
   SubagentAttachmentCallsResult,
 } from './components/contentTypes';
+export type { ResourceSlotProps } from './react/parts/resources';
 export { partRenderers, extendPartRenderers } from './components/partRenderers';
 export { ParallelColumns, ParallelContentRenderer } from './components/Parallel';
 export { default as ColumnHeader } from './components/ColumnHeader';
@@ -64,6 +65,8 @@ export type {
   AgentToolCall,
   PartRenderers,
   ToolInfoProps,
+  ToolInfoMatch,
+  ToolInfoMatcher,
   PartRenderProps,
   ToolRenderProps,
   ToolInfo,
@@ -487,6 +490,7 @@ export type {
 } from './components/approval/context';
 export { default as ToolApproval } from './components/approval/ToolApproval';
 export { default as ApprovalCard } from './components/approval/Card';
+export { default as DiffBand } from './components/parts/DiffBand';
 export type { ApprovalCardProps } from './components/approval/Card';
 export { PendingToolApprovalButton, PendingToolApprovalPanel } from './components/approval/Review';
 export type {

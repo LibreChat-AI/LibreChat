@@ -17,7 +17,7 @@ const quiet = {
   getLevel: () => LogLevel.ERROR,
 };
 const event = z.object({
-  type: z.enum(['events_api', 'interactive']),
+  type: z.enum(['events_api', 'interactive', 'slash_commands']),
   body: z.unknown(),
   envelope_id: z.string().min(1),
   ack: z.custom<(value?: object) => Promise<void>>((value) => typeof value === 'function'),
@@ -115,7 +115,7 @@ export class BoundSocket extends SocketModeClient {
             .success
         )
           return;
-      } else if (value.type !== 'interactive') return;
+      } else if (value.type !== 'interactive' && value.type !== 'slash_commands') return;
     }
     try {
       await super.onWebSocketMessage(data, binary);
@@ -182,8 +182,11 @@ export async function connectSocket(
         .safeParse(delivery.data.body).success
     )
       log.info('slack_native_stop_received');
-    void app
-      .dispatch(delivery.data.body, delivery.data.type === 'interactive', signal)
+    const work =
+      delivery.data.type === 'slash_commands'
+        ? app.dispatchCommand('', undefined, signal, delivery.data.body)
+        : app.dispatch(delivery.data.body, delivery.data.type === 'interactive', signal);
+    void work
       .then((payload) => delivery.data.ack(payload))
       .catch(() => log.warn('slack_socket_delivery_not_accepted'));
   });

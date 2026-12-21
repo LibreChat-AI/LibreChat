@@ -83,13 +83,14 @@ describeRedis('run slots (real Redis)', () => {
   });
 
   test('a slot whose replica crashed lapses after its lease', async () => {
-    await replica.acquire(owner, 'run-crashed', 'holder', 1, 300);
+    await replica.acquire(owner, 'run-crashed', 'holder', 1, 60_000);
     expect(await otherReplica.acquire(owner, 'run-2', 'holder', 1, 60_000)).toEqual({
       ok: false,
       held: 1,
     });
 
-    await new Promise((done) => setTimeout(done, 400));
+    /** Ends the lease on the Redis clock, instead of racing a short one against the calls above. */
+    expect(await redis.zadd(key(), 'XX', 'CH', 1, 'run-crashed\nholder')).toBe(1);
 
     expect(await otherReplica.acquire(owner, 'run-2', 'holder', 1, 60_000)).toEqual({
       ok: true,

@@ -70,7 +70,7 @@ fixture('Meilisearch retention with real services', () => {
       await Message.findOneAndUpdate(
         { messageId: 'ttl-orphan', user },
         { ...common, text: 'retention fixture' },
-        { upsert: true, new: true },
+        { upsert: true, returnDocument: 'after' },
       );
       await Message.collection.insertOne({
         ...common,
@@ -84,7 +84,7 @@ fixture('Meilisearch retention with real services', () => {
       await Message.findOneAndUpdate(
         { messageId: 'future', user },
         { ...common, expiredAt: new Date(Date.now() + 60_000), text: 'future control' },
-        { upsert: true, new: true },
+        { upsert: true, returnDocument: 'after' },
       );
     });
     await eventually(async () => {

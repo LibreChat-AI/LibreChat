@@ -8,6 +8,7 @@ import { useLiveAnnouncer } from '~/Providers';
  *  itself the shared link, as in the Share dialog. */
 export default function SharedLinkCopyButton({
   sharedLink,
+  inputRef,
   id,
   labelledBy,
   describedBy,
@@ -16,6 +17,7 @@ export default function SharedLinkCopyButton({
   align = 'end',
 }: {
   sharedLink: string;
+  inputRef?: React.Ref<HTMLInputElement>;
   id?: string;
   labelledBy?: string;
   describedBy?: string;
@@ -45,6 +47,7 @@ export default function SharedLinkCopyButton({
     /** The URL is an LTR island in either direction, and the copy button sits at its end. */
     <div className="relative" dir="ltr">
       <Input
+        ref={inputRef}
         type="text"
         readOnly
         id={id}

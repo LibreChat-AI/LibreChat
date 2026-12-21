@@ -11,6 +11,8 @@ import {
   ConversationFilesContext,
   ConversationFilesProvider,
   MediaContext,
+  MediaBaseContext,
+  ProtectedImageContext,
 } from '../../../react/parts/media';
 import {
   buildFilesByName,
@@ -275,6 +277,8 @@ describe('markdown images, blocks and tables', () => {
     expect(exactImg).toHaveAttribute('width', '800');
     expect(exactImg).toHaveAttribute('height', '450');
 
+    expect(screen.queryByRole('img', { name: 'Badge' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Badge/ }));
     const badgeImg = screen.getByRole('img', { name: 'Badge' });
     expect(badgeImg).not.toHaveAttribute('width');
     expect(badgeImg).not.toHaveAttribute('height');
@@ -295,9 +299,114 @@ describe('markdown images, blocks and tables', () => {
         </MediaContext.Provider>
       </MessagePartsHostProvider>,
     );
+    fireEvent.click(screen.getByRole('button', { name: /Badge/ }));
     const cachedBadge = screen.getByRole('img', { name: 'Badge' });
     expect(cachedBadge).toHaveAttribute('width', '160');
     expect(cachedBadge).toHaveAttribute('height', '48');
+  });
+
+  it('requires consent for a relative image resolved against a cross-origin document base', () => {
+    const base = document.createElement('base');
+    base.href = 'https://external.example/';
+    document.head.append(base);
+    try {
+      draw('![Logo](logo.png)');
+      expect(screen.queryByRole('img', { name: 'Logo' })).not.toBeInTheDocument();
+      fireEvent.click(screen.getByRole('button', { name: /Logo/ }));
+      expect(screen.getByRole('img', { name: 'Logo' })).toHaveAttribute(
+        'src',
+        'https://external.example/logo.png',
+      );
+    } finally {
+      base.remove();
+    }
+  });
+
+  it('requires consent for a protected-looking path when a cross-origin base has no loader', () => {
+    const base = document.createElement('base');
+    base.href = 'https://external.example/';
+    document.head.append(base);
+    try {
+      draw('![Logo](/images/abcde0123456789abcde0123/logo.png)');
+      expect(screen.getByRole('button', { name: /Logo/ })).toBeInTheDocument();
+      expect(screen.queryByRole('img', { name: 'Logo' })).not.toBeInTheDocument();
+    } finally {
+      base.remove();
+    }
+  });
+
+  it('renders linked-image consent as a separate button', () => {
+    draw('[**![Badge](https://external.example/badge.png) View the report**](https://example.com)');
+    const button = screen.getByRole('button', { name: /Badge/ });
+    expect(button.closest('a')).toBeNull();
+    expect(screen.getByRole('link', { name: 'View the report' })).toHaveAttribute(
+      'href',
+      'https://example.com',
+    );
+    button.focus();
+    fireEvent.click(button);
+    const image = screen.getByRole('img', { name: 'Badge' });
+    expect(image).toHaveFocus();
+    fireEvent.error(image);
+    expect(screen.getByTestId('markdown-image-fallback')).toHaveFocus();
+  });
+
+  it('uses the image description as the label for an image-only link', () => {
+    draw('[![Quarterly report](https://external.example/badge.png)](https://example.com)');
+    expect(screen.getByRole('link', { name: 'Quarterly report' })).toHaveAttribute(
+      'href',
+      'https://example.com',
+    );
+  });
+
+  it('uses the authenticated loader for absolute protected media on an embedded backend', async () => {
+    const src = '/images/abcde0123456789abcde0123/chart.png';
+    const backend = 'https://librechat.example';
+    const load = jest.fn().mockRejectedValue(new Error('test image unavailable'));
+    const MarkdownImg = markdownElements.img;
+    render(
+      <MediaBaseContext.Provider value={backend}>
+        <ProtectedImageContext.Provider value={load}>
+          <MarkdownImg src={`${backend}${src}`} alt="Chart" />
+          <MarkdownImg src={`${backend}/untrusted.png`} alt="Remote" />
+          <MarkdownImg src="/logo.png" alt="Same origin" />
+        </ProtectedImageContext.Provider>
+      </MediaBaseContext.Provider>,
+    );
+    expect(load).toHaveBeenCalledWith(src, expect.any(AbortSignal));
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(screen.getByRole('button', { name: /Remote/ })).toBeInTheDocument();
+    expect(screen.getByRole('img', { name: 'Same origin' })).toHaveAttribute('src', '/logo.png');
+    await screen.findByTestId('markdown-image-fallback');
+  });
+
+  it('requires consent for both spellings of cross-origin media without a loader', () => {
+    const backend = 'https://librechat.example';
+    const path = '/images/abcde0123456789abcde0123/chart.png';
+    const MarkdownImg = markdownElements.img;
+    render(
+      <MediaBaseContext.Provider value={backend}>
+        <MarkdownImg src={path} alt="Relative" />
+        <MarkdownImg src={`${backend}${path}`} alt="Absolute" />
+      </MediaBaseContext.Provider>,
+    );
+    expect(screen.getByRole('button', { name: /Relative/ })).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: /Absolute/ })).toBeInTheDocument();
+    expect(screen.queryAllByRole('img')).toHaveLength(0);
+  });
+
+  it('prompts again when streaming changes the external URL', () => {
+    const MarkdownImg = markdownElements.img;
+    const { rerender } = render(<MarkdownImg src="//example.test/a.png" alt="Chart" />);
+    expect(screen.queryByRole('img', { name: 'Chart' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Chart/ }));
+    expect(screen.getByRole('img', { name: 'Chart' })).toHaveAttribute(
+      'src',
+      'http://example.test/a.png',
+    );
+
+    rerender(<MarkdownImg src="https://example.test/b.png" alt="Chart" />);
+    expect(screen.queryByRole('img', { name: 'Chart' })).not.toBeInTheDocument();
   });
 
   it('rejects corrupted attachment dimensions and preserves explicit props and lazy loading', () => {
@@ -375,8 +484,10 @@ describe('markdown images, blocks and tables', () => {
     );
   });
 
-  it('leaves an image source no attachment answers to as written', () => {
+  it('does not fetch an unmatched external image until the reader requests it', () => {
     draw('![Logo](https://example.test/logo.png)');
+    expect(screen.queryByRole('img', { name: 'Logo' })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: /Logo/ }));
     expect(screen.getByRole('img', { name: 'Logo' })).toHaveAttribute(
       'src',
       'https://example.test/logo.png',

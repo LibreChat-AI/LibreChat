@@ -147,7 +147,7 @@ export function createKeyMethods(mongoose: typeof import('mongoose')): {
     }
     return await Key.findOneAndUpdate({ userId, name }, updateQuery, {
       upsert: true,
-      new: true,
+      returnDocument: 'after',
     }).lean();
   }
 

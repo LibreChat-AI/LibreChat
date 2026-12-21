@@ -3,6 +3,7 @@ const {
   logger,
   runAsSystem,
   tenantStorage,
+  createConnections,
   createSubscriptions,
 } = require('@librechat/data-schemas');
 const {
@@ -429,6 +430,7 @@ const deleteUserController = async (req, res) => {
         tenantId,
         checkpointer: appConfig?.endpoints?.agents?.checkpointer,
         fileConfig: appConfig?.fileConfig,
+        reportRecountAttempts: appConfig?.config?.marketplace?.moderation?.reportRecountAttempts,
         ragEnabled: isRagEnabled(process.env.RAG_API_URL),
       },
       {
@@ -436,6 +438,7 @@ const deleteUserController = async (req, res) => {
         openCheckpointDeletion,
         deleteSharedLinks: (id) => deleteAllSharedLinksWithCleanup(id, { awaitCleanup: true }),
         deleteSubscriptions: (id) => createSubscriptions(mongoose).purge(id),
+        withdrawTokenConnections: (id) => createConnections(mongoose).withdrawAdded(id),
         deleteStoredFiles: (files) =>
           processDeleteRequest({
             req: Object.assign(Object.create(req), { body: {}, config: appConfig }),

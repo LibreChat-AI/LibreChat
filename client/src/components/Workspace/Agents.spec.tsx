@@ -166,14 +166,16 @@ it('refreshes the loaded agents when a refresh of them failed, instead of paging
   expect(mockRefetch).toHaveBeenCalledWith({ cancelRefetch: false });
   expect(fetchNextPage).not.toHaveBeenCalled();
 });
-it('explains an empty search and offers to clear it', () => {
+it('explains an empty search and recovers when cleared', () => {
   mockQuery.mockReturnValue({ ...mockResult, data: { pages: [{ data: [] }] } });
   mount();
   fireEvent.change(screen.getByLabelText('com_ui_workspace_search_agents'), {
     target: { value: 'zzz' },
   });
   expect(screen.getByText('com_ui_no_results_found')).toBeInTheDocument();
-  fireEvent.click(screen.getByRole('button', { name: 'com_ui_clear_search' }));
+  fireEvent.change(screen.getByLabelText('com_ui_workspace_search_agents'), {
+    target: { value: '' },
+  });
   expect(screen.getByLabelText('com_ui_workspace_search_agents')).toHaveValue('');
 });
 it('invites creating the first agent when there are none', () => {

@@ -101,11 +101,11 @@ function escapeRegExp(value: string): string {
 }
 
 function parseImagePath(originalUrl: string, basePath: string): ImagePath | null {
-  if (!originalUrl || originalUrl.length > MAX_URL_LENGTH || originalUrl.includes('\0')) {
+  const rawPath = originalUrl.split(/[?#]/, 1)[0];
+  if (!rawPath || rawPath.length > MAX_URL_LENGTH) {
     return null;
   }
 
-  const rawPath = originalUrl.split(/[?#]/, 1)[0];
   let decodedPath: string;
   try {
     decodedPath = decodeURIComponent(rawPath);
@@ -457,14 +457,16 @@ export function createImageAuthorizationMiddleware(
 
       const paths = getStoredPathCandidates(imagePath);
       const basePath = deps.getBasePath();
+      const isTrashed = async (): Promise<boolean | undefined> => {
+        if (!deps.isTrashedImagePath) {
+          return undefined;
+        }
+        const localPaths = basePath ? [...paths, ...paths.map((path) => basePath + path)] : paths;
+        const url = await deps.getStoredImageURL?.(imagePath.ownerId, imagePath.filename);
+        return deps.isTrashedImagePath(imagePath.ownerId, url ? [...localPaths, url] : localPaths);
+      };
       const [owner, trashed] = await runAsSystem(() =>
-        Promise.all([
-          readUser(imagePath.ownerId),
-          deps.isTrashedImagePath?.(
-            imagePath.ownerId,
-            basePath ? [...paths, ...paths.map((path) => basePath + path)] : paths,
-          ),
-        ]),
+        Promise.all([readUser(imagePath.ownerId), isTrashed()]),
       );
       if (trashed) {
         res.sendStatus(404);

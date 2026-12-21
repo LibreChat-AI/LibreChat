@@ -4,6 +4,7 @@ import {
   generateShortLivedToken,
   isAgentTriggerRequest,
 } from './jwt';
+import { asTurn } from '~/agents/chat/turn.helper';
 
 describe('agent trigger IP limiter identity', () => {
   const original = process.env.JWT_SECRET;
@@ -42,7 +43,7 @@ describe('agent trigger IP limiter identity', () => {
   });
 
   it('retains the router-captured decision after the short-lived token expires', () => {
-    const req = { headers: { authorization: 'Bearer expired' }, _isAgentTrigger: true };
+    const req = { headers: { authorization: 'Bearer expired' }, ...asTurn({ triggered: true }) };
 
     expect(isAgentTriggerRequest(req)).toBe(false);
     expect(exemptAgentTriggerFromIpLimiter(req)).toBe(true);

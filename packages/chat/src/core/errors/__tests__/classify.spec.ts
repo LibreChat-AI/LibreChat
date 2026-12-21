@@ -136,6 +136,15 @@ describe('classifyErrorText', () => {
     );
   });
 
+  it('reads a message whose PDFs pass the request page limit as its own sentence', () => {
+    const body = { type: ErrorTypes.DOCUMENT_PAGE_LIMIT, pages: 130, limit: 100 };
+    const failure = classifyErrorText(JSON.stringify(body));
+    expect(failure).toMatchObject({ kind: 'payload', code: ErrorTypes.DOCUMENT_PAGE_LIMIT });
+    expect(failure.kind === 'payload' && errorCopyKey(failure.code ?? '')).toBe(
+      'com_error_document_page_limit',
+    );
+  });
+
   it('has no sentence for the MCP status a refused run used to be stored under', () => {
     for (const code of [
       'mcp_reauth_required',
@@ -164,6 +173,7 @@ describe('errorCopyKey', () => {
     expect(errorCopyKey(ErrorTypes.MODEL_TOOL_CALL_FAILED)).toBe(
       'com_error_model_tool_call_failed',
     );
+    expect(errorCopyKey(ErrorTypes.TOOL_CALL_TRUNCATED)).toBe('com_error_tool_call_truncated');
     expect(errorCopyKey(ErrorTypes.MODEL_NO_ANSWER)).toBe('com_error_model_no_answer');
   });
 

@@ -394,7 +394,7 @@ export function createSystemGrantMethods(mongoose: typeof import('mongoose')): {
        * overload is selected. */
       const result = await SystemGrant.findOneAndUpdate(filter, update, {
         upsert: true,
-        new: true,
+        returnDocument: 'after',
         includeResultMetadata: true,
         session,
       });

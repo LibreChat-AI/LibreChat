@@ -140,7 +140,7 @@ const OGDialogTemplate: ForwardRefExoticComponent<
       ref={ref}
       className={cn(
         'bg-surface-dialog text-text-primary w-11/12',
-        size === 'roomy' && 'gap-6 py-(--theme-dialog-padding-x)',
+        size === 'roomy' && 'gap-6',
         className,
       )}
       onClick={(e) => e.stopPropagation()}

@@ -22,7 +22,15 @@ export const insightsFiltersAtom = atom<InsightsFilters>({
   scope: null,
 });
 
-export const periodDays: Record<InsightsPeriod, number> = { '24h': 1, '7d': 7, '30d': 30 };
+export const periodDays = { '24h': 1, '7d': 7, '30d': 30 } as const satisfies Record<
+  InsightsPeriod,
+  number
+>;
+
+// A local end-of-day selection can extend into tomorrow in UTC.
+export function usageEnd(to: string, now: number): number {
+  return Math.min(Date.parse(to), now);
+}
 
 const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
 

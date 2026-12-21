@@ -1,37 +1,30 @@
-import {
-  memo,
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-  type CSSProperties,
-  type FC,
-  type ReactNode,
-} from 'react';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import throttle from 'lodash/throttle';
-import { MessagesSquare } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
-import { Button, EmptyState, Spinner, useRemScale } from '@librechat/client';
 import { AutoSizer, CellMeasurer, CellMeasurerCache, List } from 'react-virtualized';
+import {
+  Button,
+  Spinner,
+  Skeleton,
+  EmptyState,
+  useRemScale,
+  SectionIcons,
+} from '@librechat/client';
 import type { TConversation } from 'librechat-data-provider';
+import type { CSSProperties, FC, ReactNode } from 'react';
 import type { MeasuredCellParent } from '~/components/Conversations/Conversations';
-import ConversationEndpointIcon from '~/components/Conversations/ConversationEndpointIcon';
 import { areConversationListItemFieldsEqual } from '~/components/Conversations/utils';
-import { useLocalize, useNavigateToConvo, useClockFormat } from '~/hooks';
-import { formatProjectChatDate, resolveProjectTimestamp } from './format';
-import { cn, groupConversations, rowActionCellClasses } from '~/utils';
-import { DateLabel } from '~/components/Conversations/Conversations';
+import { ErrorCard, OverflowTooltip, Refresh, useRefresh } from '~/components/ui';
+import { formatProjectRelativeDate, resolveProjectTimestamp } from './format';
+import { useLocalize, useNavigateToConvo } from '~/hooks';
 import ProjectChatOptions from './ProjectChatOptions';
 import { useActiveJobs } from '~/data-provider';
-import { ErrorCard } from '~/components/ui';
+import { useRelativeClock } from './clock';
+import { cn } from '~/utils';
 
 type ChatSortField = 'updatedAt' | 'createdAt';
 
-type FlattenedItem =
-  | { type: 'date'; groupName: string }
-  | { type: 'convo'; convo: TConversation }
-  | { type: 'loading' };
+type FlattenedItem = { type: 'convo'; convo: TConversation } | { type: 'loading' };
 
 interface ProjectChatListProps {
   conversations: TConversation[];
@@ -81,56 +74,98 @@ const LoadingRow = memo(() => {
 
 LoadingRow.displayName = 'ProjectWorkspaceLoadingRow';
 
+const CHAT_SKELETON_ROWS = ['w-44', 'w-56', 'w-40', 'w-52', 'w-36', 'w-48'];
+
+const ChatListSkeleton = () => (
+  <div className="flex flex-col gap-1" role="status" aria-busy="true">
+    {CHAT_SKELETON_ROWS.map((widthClass, index) => (
+      <div key={index} className="flex items-center gap-2.5 px-2 py-2.5" aria-hidden="true">
+        <Skeleton className="size-4 shrink-0 rounded" />
+        <span className={cn('block max-w-[65%]', widthClass)}>
+          <Skeleton className="h-3.5 w-full rounded" />
+        </span>
+        <Skeleton className="ms-auto h-3 w-12 shrink-0 rounded" />
+      </div>
+    ))}
+  </div>
+);
+
 const ConversationRow = memo(
   ({
     conversation,
     isGenerating,
     locale,
+    sortBy,
+    now,
   }: {
     conversation: TConversation;
     isGenerating: boolean;
     locale?: string;
+    sortBy: ChatSortField;
+    now: Date;
   }) => {
     const { navigateToConvo } = useNavigateToConvo();
     const localize = useLocalize();
-    const hour12 = useClockFormat();
     const conversationId = conversation.conversationId ?? '';
     const title = conversation.title?.trim() || localize('com_ui_untitled');
-    const formattedDate = formatProjectChatDate(conversation, locale, hour12);
+    const resolved =
+      sortBy === 'createdAt'
+        ? resolveProjectTimestamp(conversation.createdAt, conversation.updatedAt)
+        : resolveProjectTimestamp(conversation.updatedAt, conversation.createdAt);
+    const activity = formatProjectRelativeDate(resolved, {
+      locale,
+      now,
+      justNowLabel: localize('com_ui_just_now'),
+      yesterdayLabel: localize('com_ui_date_yesterday'),
+    });
     const [isMenuOpen, setIsMenuOpen] = useState(false);
 
     return (
       <article
         className={cn(
-          'group/project-chat border-border-light bg-surface-secondary mb-2 flex items-center rounded-2xl border',
-          'hover:bg-surface-hover transition-colors',
+          'group group/project-chat hover:bg-surface-hover flex items-center rounded-lg transition-colors',
           isMenuOpen && 'bg-surface-hover',
         )}
       >
         <Button
           type="button"
-          variant="card"
-          size="row"
-          className="min-w-0 flex-1"
+          variant="row-content"
+          className="h-auto min-w-0 flex-1"
           onClick={() => navigateToConvo(conversation)}
         >
-          <span className="flex h-10 w-10 shrink-0 items-center justify-center">
-            <ConversationEndpointIcon conversation={conversation} size={40} context="landing" />
-          </span>
-          <span className="min-w-0 flex-1">
-            <span className="text-text-primary block truncate text-sm font-medium">{title}</span>
-            {formattedDate ? (
-              <span className="text-text-secondary block truncate text-xs tabular-nums">
-                {formattedDate}
-              </span>
+          <span className="flex w-full min-w-0 items-center gap-2.5 py-2">
+            <SectionIcons.chats
+              className="text-text-secondary size-4 shrink-0"
+              aria-hidden="true"
+            />
+            <OverflowTooltip
+              description={title}
+              side="top"
+              render={
+                <span
+                  data-overflow-target=""
+                  dir="auto"
+                  className="text-text-primary min-w-0 flex-1 truncate text-start text-sm font-normal"
+                >
+                  {title}
+                </span>
+              }
+            />
+            {isGenerating ? (
+              <Spinner className="size-3.5 shrink-0" aria-label={localize('com_ui_generating')} />
+            ) : null}
+            {activity ? (
+              <time
+                dateTime={activity.raw}
+                className="text-text-tertiary shrink-0 text-xs whitespace-nowrap tabular-nums"
+              >
+                {activity.label}
+              </time>
             ) : null}
           </span>
-          {isGenerating ? (
-            <Spinner className="h-4 w-4 shrink-0" aria-label={localize('com_ui_generating')} />
-          ) : null}
         </Button>
         {conversationId ? (
-          <div className={rowActionCellClasses}>
+          <div className="me-2 flex shrink-0 items-center justify-center">
             <ProjectChatOptions
               conversation={conversation}
               isMenuOpen={isMenuOpen}
@@ -144,7 +179,9 @@ const ConversationRow = memo(
   (prevProps, nextProps) =>
     areConversationListItemFieldsEqual(prevProps.conversation, nextProps.conversation) &&
     prevProps.isGenerating === nextProps.isGenerating &&
-    prevProps.locale === nextProps.locale,
+    prevProps.locale === nextProps.locale &&
+    prevProps.sortBy === nextProps.sortBy &&
+    prevProps.now.getTime() === nextProps.now.getTime(),
 );
 
 ConversationRow.displayName = 'ProjectWorkspaceConversationRow';
@@ -170,13 +207,28 @@ const ProjectChatList = ({
     () => new Set(activeJobsData?.activeJobIds ?? []),
     [activeJobsData?.activeJobIds],
   );
-  const flattenedItems = useMemo(() => {
-    if (isLoading) {
-      return [{ type: 'loading' as const }];
-    }
+  const retry = useRefresh(
+    {
+      isError,
+      isFetching: isRetrying,
+      refetch: () => onRetry?.(),
+    },
+    sortBy,
+  );
+  const showError = retry.failed;
+  const chatTimestamps = useMemo(
+    () =>
+      conversations.map((conversation) =>
+        sortBy === 'createdAt'
+          ? resolveProjectTimestamp(conversation.createdAt, conversation.updatedAt)
+          : resolveProjectTimestamp(conversation.updatedAt, conversation.createdAt),
+      ),
+    [conversations, sortBy],
+  );
+  const now = useRelativeClock(chatTimestamps);
 
-    const dated: TConversation[] = [];
-    const undated: TConversation[] = [];
+  const flattenedItems = useMemo(() => {
+    const items: FlattenedItem[] = [];
     const seenIds = new Set<string>();
     for (const convo of conversations) {
       const id = convo.conversationId;
@@ -186,32 +238,13 @@ const ProjectChatList = ({
         }
         seenIds.add(id);
       }
-      const primary = resolveProjectTimestamp(convo[sortBy]);
-      if (primary) {
-        dated.push(convo);
-      } else {
-        const fallback = resolveProjectTimestamp(
-          sortBy === 'createdAt' ? convo.updatedAt : convo.createdAt,
-        );
-        if (fallback) {
-          dated.push({ ...convo, [sortBy]: fallback.raw });
-        } else {
-          undated.push(convo);
-        }
-      }
+      items.push({ type: 'convo', convo });
     }
-
-    const items: FlattenedItem[] = [];
-    groupConversations(dated, { field: sortBy }).forEach(([groupName, convos]) => {
-      items.push({ type: 'date', groupName });
-      convos.forEach((convo) => items.push({ type: 'convo', convo }));
-    });
-    undated.forEach((convo) => items.push({ type: 'convo', convo }));
     if (isFetchingNextPage) {
       items.push({ type: 'loading' });
     }
     return items;
-  }, [conversations, isFetchingNextPage, isLoading, sortBy]);
+  }, [conversations, isFetchingNextPage]);
 
   const flattenedItemsRef = useRef(flattenedItems);
   flattenedItemsRef.current = flattenedItems;
@@ -220,14 +253,11 @@ const ProjectChatList = ({
     () =>
       new CellMeasurerCache({
         fixedWidth: true,
-        defaultHeight: Math.round(52 * remScale),
+        defaultHeight: Math.round(40 * remScale),
         keyMapper: (index) => {
           const item = flattenedItemsRef.current[index];
           if (!item) {
             return `project-workspace-unknown-${index}`;
-          }
-          if (item.type === 'date') {
-            return `project-workspace-date-${item.groupName}`;
           }
           if (item.type === 'convo') {
             return `project-workspace-convo-${item.convo.conversationId}`;
@@ -263,16 +293,6 @@ const ProjectChatList = ({
         );
       }
 
-      if (item.type === 'date') {
-        return (
-          <MeasuredRow key={key} {...rowProps}>
-            <div className="pb-3">
-              <DateLabel groupName={item.groupName} />
-            </div>
-          </MeasuredRow>
-        );
-      }
-
       /** Keyed by chat so a row's local state stays with its chat when rows move. */
       const convoKey = item.convo.conversationId ? `convo-${item.convo.conversationId}` : key;
       return (
@@ -281,11 +301,13 @@ const ProjectChatList = ({
             conversation={item.convo}
             isGenerating={activeJobIds.has(item.convo.conversationId ?? '')}
             locale={locale}
+            sortBy={sortBy}
+            now={now}
           />
         </MeasuredRow>
       );
     },
-    [activeJobIds, cache, flattenedItems, locale],
+    [activeJobIds, cache, flattenedItems, locale, now, sortBy],
   );
 
   const getRowHeight = useCallback(
@@ -313,26 +335,35 @@ const ProjectChatList = ({
       action={
         onRetry
           ? {
-              label: localize('com_ui_retry'),
-              onClick: onRetry,
-              disabled: isRetrying,
-              'aria-busy': isRetrying,
+              label: (
+                <>
+                  <Refresh spinning={retry.busy} />
+                  {localize('com_ui_retry')}
+                </>
+              ),
+              onClick: retry.run,
+              disabled: retry.busy,
+              'aria-busy': retry.busy,
             }
           : undefined
       }
     />
   );
 
-  if (isError && !isLoading && !conversations.length) {
-    return <div className="min-h-[280px] flex-1">{errorCard}</div>;
+  if (showError && !isLoading && !conversations.length) {
+    return <div className="flex min-h-[280px] flex-1 items-center justify-center">{errorCard}</div>;
+  }
+
+  if (isLoading && !conversations.length) {
+    return <ChatListSkeleton />;
   }
 
   /** Outside the virtualized list: as a measured row the message sits at the top of a
    *  full-height viewport, and the panel is the thing that should center it. */
-  if (!isLoading && !conversations.length) {
+  if (!conversations.length) {
     return (
-      <div className="min-h-[280px] flex-1">
-        <EmptyState icon={MessagesSquare} description={emptyLabel} className="h-full" />
+      <div className="flex min-h-[280px] flex-1 flex-col">
+        <EmptyState icon={SectionIcons.chats} title={emptyLabel} />
       </div>
     );
   }
@@ -359,7 +390,7 @@ const ProjectChatList = ({
           )}
         </AutoSizer>
       </div>
-      {isError ? <div className="mt-2 shrink-0">{errorCard}</div> : null}
+      {showError ? <div className="mt-2 shrink-0">{errorCard}</div> : null}
     </div>
   );
 };

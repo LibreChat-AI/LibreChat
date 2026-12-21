@@ -16,6 +16,8 @@ type ButtonVariantOptions =
         | 'submit'
         | 'outline'
         | 'outline-toggle'
+        | 'outline-tray'
+        | 'provider'
         | 'floating'
         | 'choice'
         | 'subtle'
@@ -126,6 +128,10 @@ const buttonVariantRecipe = cva(
           'bg-surface-destructive text-text-on-status hover:bg-surface-destructive-hover theme-destructive-soft:bg-surface-destructive/10 theme-destructive-soft:text-text-destructive theme-destructive-soft:hover:bg-surface-destructive/14 theme-destructive-soft:hover:active:bg-surface-destructive/17',
         outline:
           'text-text-primary border border-border-light bg-transparent hover:bg-surface-hover hover:active:bg-surface-pressed hover:text-text-primary',
+        /** A way into the sign-in flow (a passkey, an identity provider): an outlined row with the
+         *  control border and a larger label than `outline`, so it matches the auth fields. */
+        provider:
+          'text-text-primary border border-border-control bg-transparent text-1sm font-medium hover:bg-surface-hover hover:active:bg-surface-pressed',
         /**
          * A control floating over scrolling content, such as the scroll-to-bottom chip. A theme that
          * draws no chrome outline gives it an opaque fill and a lift instead, so it never reads as a
@@ -139,6 +145,10 @@ const buttonVariantRecipe = cva(
          *  consistent with neighboring toolbar controls (`FilterInput`, sibling buttons). */
         'outline-toggle':
           'text-text-primary border border-border-control bg-transparent transition-none hover:bg-surface-hover hover:active:bg-surface-pressed hover:text-text-primary aria-pressed:border-border-heavy aria-pressed:bg-surface-active-alt aria-pressed:hover:bg-surface-active-alt disabled:opacity-100 disabled:text-text-primary/50',
+        /** `outline-toggle` set on a tray's secondary fill, such as an approval decision: the
+         *  control outline matches that fill in dark themes, so this one takes the medium border. */
+        'outline-tray':
+          'text-text-primary border border-border-medium bg-transparent transition-none hover:bg-surface-hover hover:active:bg-surface-pressed hover:text-text-primary aria-pressed:border-border-heavy aria-pressed:bg-surface-active-alt aria-pressed:hover:bg-surface-active-alt disabled:opacity-100 disabled:text-text-primary/50',
         /**
          * A selectable answer inside a question card. `outline` is wrong here:
          * its `border-light` edge measures ~1.2:1 against the panel these sit
@@ -190,8 +200,9 @@ const buttonVariantRecipe = cva(
         toolbar:
           'rounded-sm bg-transparent px-2 py-1 text-xs font-normal text-text-secondary hover:bg-surface-hover',
         /** A destination in a navigation rail. The fills are the theme's navigation roles, and the
-         *  current destination is marked with `aria-pressed`, so a caller sets no class for it. */
-        nav: 'text-text-secondary hover:bg-surface-nav-hover hover:text-text-primary hover:active:bg-surface-pressed aria-pressed:bg-surface-nav-selected aria-pressed:text-text-primary aria-pressed:hover:bg-surface-nav-selected',
+         *  current destination is marked with `aria-pressed`, or `aria-current="page"` on a link, so a
+         *  caller sets no class for it. */
+        nav: 'text-text-secondary hover:bg-surface-nav-hover hover:text-text-primary hover:active:bg-surface-pressed aria-pressed:bg-surface-nav-selected aria-pressed:text-text-primary aria-pressed:hover:bg-surface-nav-selected aria-[current=page]:bg-surface-nav-selected aria-[current=page]:text-text-primary aria-[current=page]:hover:bg-surface-nav-selected',
         /**
          * A control drawn over the user's own media (a lightbox toolbar, an image preview's close):
          * ghost-shaped, with the media ink and a tint of it on hover, so it stays legible on the

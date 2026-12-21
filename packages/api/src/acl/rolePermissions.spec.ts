@@ -32,15 +32,27 @@ const filter = {
   resourceId,
 };
 
+/**
+ * Builds only the indexes these tests use. By default `createModels` starts the builds of every
+ * model, which on a slow machine outlasts the time limit of a test. They are complete on return:
+ * lock acquisition gives a cold build only 2s, and a transaction that starts during a build
+ * aborts with "Unable to write to collection ... due to catalog changes".
+ */
+async function prepare(db: typeof mongoose, uri: string): Promise<typeof methods> {
+  await db.connect(uri, { autoIndex: false });
+  createModels(db);
+  await Promise.all(
+    ['AclEntry', 'AccessRole', 'ResourceLock'].map((name) => db.model(name).createIndexes()),
+  );
+  const prepared = createMethods(db);
+  await prepared.seedDefaultRoles();
+  return prepared;
+}
+
 beforeAll(async () => {
   mongo = await MongoMemoryServer.create({ instance: { args: ['--nounixsocket'] } });
-  await mongoose.connect(mongo.getUri());
-  createModels(mongoose);
-  /** Lock acquisition gives a cold index build only 2s, so finish it before the first write. */
-  await mongoose.models.ResourceLock.createIndexes();
+  methods = await prepare(mongoose, mongo.getUri());
   entries = mongoose.models.AclEntry as Model<IAclEntry>;
-  methods = createMethods(mongoose);
-  await methods.seedDefaultRoles();
 });
 
 beforeEach(async () => {
@@ -439,17 +451,25 @@ describe('role-only ACL writes', () => {
     expect(result!.permBits).toBe(17);
   });
 
-  test('keeps all guarded writes inside a caller-owned transaction', async () => {
-    const replica = await MongoMemoryReplSet.create({
-      replSet: { count: 1 },
-      instanceOpts: [{ args: ['--nounixsocket'] }],
-    });
+  describe('with a replica set', () => {
     const connection = new mongoose.Mongoose();
-    try {
-      await connection.connect(replica.getUri());
-      createModels(connection);
-      const transactionMethods = createMethods(connection);
-      await transactionMethods.seedDefaultRoles();
+    let replica: MongoMemoryReplSet;
+    let transactionMethods: ReturnType<typeof createMethods>;
+
+    beforeAll(async () => {
+      replica = await MongoMemoryReplSet.create({
+        replSet: { count: 1 },
+        instanceOpts: [{ args: ['--nounixsocket'] }],
+      });
+      transactionMethods = await prepare(connection, replica.getUri());
+    }, 60000);
+
+    afterAll(async () => {
+      await connection.disconnect();
+      await replica?.stop();
+    });
+
+    test('keeps all guarded writes inside a caller-owned transaction', async () => {
       const transactionService = new AccessControlService(connection, transactionMethods);
       const acl = connection.models.AclEntry as Model<IAclEntry>;
       const role = await transactionMethods.findRoleByIdentifier(AccessRoleIds.AGENT_VIEWER);
@@ -460,14 +480,6 @@ describe('role-only ACL writes', () => {
         roleId: role!._id,
         grantedBy,
       });
-      /**
-       * `createModels` schedules autoIndex builds and the insert above creates
-       * the collection; both are catalog changes. A transaction that starts
-       * while one is still in flight aborts with a transient "Unable to write
-       * to collection ... due to catalog changes" error, so let the models this
-       * transaction touches finish building before opening the session.
-       */
-      await Promise.all([acl.init(), connection.models.AccessRole.init()]);
       const session = await connection.startSession();
       try {
         session.startTransaction();
@@ -491,11 +503,8 @@ describe('role-only ACL writes', () => {
       } finally {
         await session.endSession();
       }
-    } finally {
-      await connection.disconnect();
-      await replica.stop();
-    }
-  }, 30000);
+    });
+  });
 
   test('keeps role bits and metadata consistent under two concurrent role updates', async () => {
     await seed(RoleBits.OWNER | PermissionBits.VIEW_INSIGHTS);

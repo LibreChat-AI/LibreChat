@@ -42,7 +42,7 @@ export async function eraseChannelFeedbackForChannel(
   });
 }
 
-/** Retention only moves earlier and shares the canonical conversation write transaction. */
+/** Retention only moves earlier. The conversation's scope names the deadline before. */
 export async function retainChannelFeedbackForOwner(
   mongoose: typeof import('mongoose'),
   owner: ResponseOwner,

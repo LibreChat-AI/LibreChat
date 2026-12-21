@@ -2,10 +2,10 @@ import type { IMongoFile } from '@librechat/data-schemas';
 import type { Readable } from 'stream';
 import type { FileStorageDeletionObserver } from '~/files/dispatch';
 import type { DownloadURLParams } from '~/storage/types';
-import type { ServerRequest } from './http';
+import type { TurnCaller } from '~/agents/scope';
 export interface STTService {
   getInstance(): Promise<STTService>;
-  getProviderSchema(req: ServerRequest): Promise<[string, object, string[] | undefined]>;
+  getProviderSchema(req: TurnCaller): Promise<[string, object, string[] | undefined]>;
   sttRequest(
     provider: string,
     schema: object,
@@ -100,6 +100,7 @@ export interface OpenAITextDocumentBlock {
 /** OpenAI Responses API file format */
 export interface OpenAIInputFileBlock {
   type: 'input_file';
+  detail?: 'auto' | 'low' | 'high';
   filename: string;
   file_data: string;
 }
@@ -206,13 +207,13 @@ export interface StrategyFunctions {
   /** Canonical object identity independent of renewable delivery URLs. */
   getStorageKey?: (file: { filepath: string; storageKey?: string | null }) => string;
   getDownloadStream: (
-    req: ServerRequest,
+    req: TurnCaller,
     filepath: string,
     options?: { signal?: AbortSignal },
   ) => Promise<Readable>;
   getDownloadURL?: (params: DownloadURLParams) => Promise<string>;
   deleteFile?: (
-    req: ServerRequest,
+    req: TurnCaller,
     file: {
       filepath: string;
       storageKey?: string | null;

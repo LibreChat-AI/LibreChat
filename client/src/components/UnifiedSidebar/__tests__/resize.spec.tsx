@@ -1,6 +1,6 @@
 import React from 'react';
 import { render, fireEvent, screen } from '@testing-library/react';
-import { createResizeMeasure } from '../resize';
+import { createResizeMeasure, resizeTarget } from '../resize';
 import Sidebar from '../Sidebar';
 
 jest.mock('~/components/SidePanel/Nav', () => ({
@@ -15,6 +15,7 @@ jest.mock('../ExpandedPanel', () => ({
 
 const renderSidebar = (direction: 'ltr' | 'rtl') => {
   const onResizeKeyboard = jest.fn();
+  const onCollapse = jest.fn();
   render(
     <div style={{ direction }}>
       <Sidebar
@@ -23,7 +24,7 @@ const renderSidebar = (direction: 'ltr' | 'rtl') => {
         width={400}
         minWidth={360}
         maxWidth={600}
-        onCollapse={jest.fn()}
+        onCollapse={onCollapse}
         onExpand={jest.fn()}
         onLeaveInsights={jest.fn()}
         switchToHistory={false}
@@ -34,7 +35,7 @@ const renderSidebar = (direction: 'ltr' | 'rtl') => {
   );
   const handle = screen.getByRole('separator');
   handle.style.direction = direction;
-  return { handle, onResizeKeyboard };
+  return { handle, onResizeKeyboard, onCollapse };
 };
 
 describe('Sidebar resize handle keyboard', () => {
@@ -50,6 +51,16 @@ describe('Sidebar resize handle keyboard', () => {
     fireEvent.keyDown(handle, { key: 'ArrowLeft' });
     fireEvent.keyDown(handle, { key: 'ArrowRight' });
     expect(onResizeKeyboard.mock.calls).toEqual([['grow'], ['shrink']]);
+  });
+
+  it('resets only on double-click and collapses on Enter', () => {
+    const { handle, onResizeKeyboard, onCollapse } = renderSidebar('ltr');
+    fireEvent.click(handle);
+    expect(onResizeKeyboard).not.toHaveBeenCalled();
+    fireEvent.doubleClick(handle);
+    expect(onResizeKeyboard).toHaveBeenCalledWith('reset');
+    fireEvent.keyDown(handle, { key: 'Enter' });
+    expect(onCollapse).toHaveBeenCalledTimes(1);
   });
 
   it('ignores other keys', () => {
@@ -81,4 +92,13 @@ describe('createResizeMeasure', () => {
     expect(measure(990)).toBe(450);
     expect(measure(1100)).toBe(340);
   });
+});
+
+it('switches at the midpoint between rail and minimum and respects narrow viewports', () => {
+  expect(resizeTarget(206, 362, 512)).toBe(52);
+  expect(resizeTarget(207, 362, 512)).toBe(362);
+  expect(resizeTarget(410, 362, 512)).toBe(410);
+  expect(resizeTarget(650, 362, 512)).toBe(512);
+  expect(resizeTarget(185, 320, 320)).toBe(52);
+  expect(resizeTarget(186, 320, 320)).toBe(320);
 });

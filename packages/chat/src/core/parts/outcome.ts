@@ -9,6 +9,7 @@ import type {
 import type { ToolPreparationInput } from './preparation';
 import { backgroundTaskOutcome, parseBackgroundTaskOutput } from './background';
 import { parseBackgroundHandle, splitBackgroundAttachments } from './handle';
+import { isArtifactWriter, parseRefusal } from './exhibit';
 import { resolveToolCallPhase } from './toolCallPhase';
 import { isBashProgrammaticToolCall } from './routing';
 import { filterAttachmentsForPart } from '../files';
@@ -154,6 +155,7 @@ export function getToolMeta(
         ? isMemoryFailureOutput(name, tc.output ?? '') ||
           (ownAttachments ?? []).some((attachment) => attachment[Tools.memory]?.type === 'error')
         : hasFailedOutput(tc.output) ||
+          (isArtifactWriter(name) && parseRefusal(tc.output) !== undefined) ||
           /** `BashCall` fails an attached-workspace command that reports a
            *  non-zero exit; only the server marker says the trailer is real. */
           (name === Tools.bash_tool &&

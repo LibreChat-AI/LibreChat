@@ -1,5 +1,11 @@
+import type {
+  TArtifactVersionListParams,
+  TArtifactVersionRef,
+  TArtifactListParams,
+} from './types/exhibits';
 import type { StartupConfigContext } from './config';
 import type { DeadLetterParams } from './types/dead';
+import type * as l from './marketplaceRead';
 import type * as t from './types';
 import { ResourceType } from './accessPermissions';
 import * as q from './types/queries';
@@ -42,6 +48,8 @@ export const discordBinding = (agentId: string): string =>
   `${apiBaseUrl()}/api/channels/discord/agents/${encodeURIComponent(agentId)}/binding`;
 
 export const discordConnect = (): string => `${apiBaseUrl()}/api/channels/discord/connect`;
+export const discordAttempt = (flowId: string): string =>
+  `${apiBaseUrl()}/api/channels/discord/attempts/${encodeURIComponent(flowId)}`;
 
 export const channelLinksSummary = (): string => `${apiBaseUrl()}/api/channels/links/summary`;
 export const channelProviderLinks = (provider: string, linkId?: string): string =>
@@ -165,13 +173,19 @@ export const getSharedLinks = (
 ) => `${shareRoot}${buildQuery({ pageSize, sortBy, sortDirection, search, cursor })}`;
 export const createSharedLink = (conversationId: string) => `${shareRoot}/${conversationId}`;
 export const updateSharedLink = (shareId: string) => `${shareRoot}/${shareId}`;
-/** Share-scoped file routes: serve snapshotted files via shared-link permission. */
-export const sharedFile = (shareId: string, fileId: string) =>
-  `${shareRoot}/${shareId}/files/${encodeURIComponent(fileId)}`;
-export const sharedFileDownload = (shareId: string, fileId: string) =>
-  `${sharedFile(shareId, fileId)}/download`;
-export const sharedFilePreview = (shareId: string, fileId: string) =>
-  `${sharedFile(shareId, fileId)}/preview`;
+/** Artifacts of a chat: how many its owner may share with it, and one of a shared chat. */
+export const chatArtifacts = (conversationId: string, targetMessageId?: string) =>
+  `${getSharedLink(encodeURIComponent(conversationId))}/artifacts${buildQuery({ targetMessageId })}`;
+export const sharedArtifact = (shareId: string, artifactId: string, version: number) =>
+  `${shareMessages(encodeURIComponent(shareId))}/artifacts/${encodeURIComponent(artifactId)}/versions/${version}`;
+/** Files of a shared chat, opened by what opens the chat: its link, or the project it is shared
+ *  with, where `shareId` is the id of the shared chat. */
+export const sharedFile = (shareId: string, fileId: string, projectId?: string) =>
+  `${projectId ? projectChat(projectId, shareId) : shareMessages(shareId)}/files/${encodeURIComponent(fileId)}`;
+export const sharedFileDownload = (shareId: string, fileId: string, projectId?: string) =>
+  `${sharedFile(shareId, fileId, projectId)}/download`;
+export const sharedFilePreview = (shareId: string, fileId: string, projectId?: string) =>
+  `${sharedFile(shareId, fileId, projectId)}/preview`;
 
 const keysEndpoint = `${BASE_URL}/api/keys`;
 
@@ -296,6 +310,28 @@ export const pullRequestConnect = () => `${pullRequestOAuthRoot}/connect`;
 
 export const pullRequestDisconnect = () => pullRequestOAuthRoot;
 
+export const backgroundSignIn = () => `${BASE_URL}/api/background-sign-in`;
+
+const integrationsRoot = `${BASE_URL}/api/integrations`;
+
+export const integrations = () => integrationsRoot;
+
+/** Starts a sign-in for `features`; `account` re-consents an account already connected. */
+export const integrationConnect = (
+  provider: string,
+  params: { features: readonly string[]; account?: string; privateRepos?: boolean },
+) => {
+  const query = new URLSearchParams({ features: params.features.join(',') });
+  if (params.privateRepos) query.set('private', 'true');
+  if (params.account != null) query.set('account', params.account);
+  return `${integrationsRoot}/${encodeURIComponent(provider)}/connect?${query.toString()}`;
+};
+
+export const integrationAccount = (id: string) =>
+  `${integrationsRoot}/accounts/${encodeURIComponent(id)}`;
+
+export const integrationDefault = (id: string) => `${integrationAccount(id)}/default`;
+
 export const genTitle = (conversationId: string) =>
   `${conversationsRoot}/gen_title/${encodeURIComponent(conversationId)}`;
 
@@ -317,6 +353,53 @@ export const forkConversation = () => `${conversationsRoot}/fork`;
 
 export const duplicateConversation = () => `${conversationsRoot}/duplicate`;
 
+export const listingsRoot = `${BASE_URL}/api/marketplace/listings`;
+
+export const listings = (params: l.TListingListParams = {}) => {
+  const { shared, mine, ...rest } = params;
+  return `${listingsRoot}${buildQuery({
+    ...rest,
+    shared: shared ? 'true' : undefined,
+    mine: mine ? 'true' : undefined,
+  })}`;
+};
+
+export const listingBySlug = (slug: string) => `${listingsRoot}/${encodeURIComponent(slug)}`;
+
+export const listingVersions = (id: string) => `${listingsRoot}/${encodeURIComponent(id)}/versions`;
+
+export const promotedListings = () => `${BASE_URL}/api/marketplace/promoted`;
+
+const listingAction = (id: string, action: string) =>
+  `${listingsRoot}/${encodeURIComponent(id)}/${action}`;
+export const reviewQueue = (cursor?: string) =>
+  `${BASE_URL}/api/marketplace/review${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`;
+export const reviewVersion = (versionId: string, decision: 'approve' | 'reject') =>
+  `${BASE_URL}/api/marketplace/versions/${encodeURIComponent(versionId)}/${decision}`;
+export const reviewVersionDetail = (versionId: string) =>
+  `${BASE_URL}/api/marketplace/versions/${encodeURIComponent(versionId)}`;
+export const reviewVersionFile = (versionId: string, path: string) =>
+  `${reviewVersionDetail(versionId)}/file?path=${encodeURIComponent(path)}`;
+export const reportedListings = (cursor?: string) =>
+  `${BASE_URL}/api/marketplace/reported${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`;
+export const listingReports = (id: string, cursor?: string) =>
+  `${listingAction(id, 'reports')}${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`;
+export const dismissListingReports = (id: string) => listingAction(id, 'reports/dismiss');
+export const restoreListing = (id: string) => listingAction(id, 'restore');
+export const listingReviews = (id: string) => listingAction(id, 'reviews');
+export const unlistListing = (id: string) => listingAction(id, 'unlist');
+export const relistListing = (id: string) => listingAction(id, 'relist');
+export const promoteListing = (id: string) => listingAction(id, 'promote');
+export const demoteListing = (id: string) => listingAction(id, 'demote');
+export const reportListing = (id: string) => listingAction(id, 'report');
+export const takedownListing = (id: string) => listingAction(id, 'takedown');
+export const incompleteListingJobs = (cursor?: string) =>
+  `${BASE_URL}/api/marketplace/jobs${cursor ? `?cursor=${encodeURIComponent(cursor)}` : ''}`;
+export const listingJobs = (id: string) => listingAction(id, 'jobs');
+export const retryListingJob = (id: string) => listingAction(id, 'jobs/retry');
+export const listingInstall = (id: string) => listingAction(id, 'install');
+export const updateListingInstall = (id: string) => listingAction(id, 'install/update');
+
 export const projectsRoot = `${BASE_URL}/api/projects`;
 
 export const projects = (params: q.ProjectListParams = {}) => {
@@ -336,6 +419,17 @@ export const projectFile = (projectId: string, fileId: string) =>
 
 export const projectConversation = (conversationId: string) =>
   `${projectsRoot}/conversations/${encodeURIComponent(conversationId)}`;
+
+/** How a chat of one's own is shared with its project, and what sharing it would include. */
+export const projectChatStatus = (conversationId: string, targetMessageId?: string) =>
+  `${projectConversation(conversationId)}/share${buildQuery({ targetMessageId })}`;
+/** The chats members share with a project, read only. */
+export const projectChats = (projectId: string, cursor?: string) =>
+  `${projectById(projectId)}/chats${buildQuery({ cursor })}`;
+export const projectChat = (projectId: string, chatId: string) =>
+  `${projectChats(projectId)}/${encodeURIComponent(chatId)}`;
+export const continueProjectChat = (projectId: string, chatId: string) =>
+  `${projectChat(projectId, chatId)}/continue`;
 
 export const search = (q: string, cursor?: string | null) =>
   `${BASE_URL}/api/search?q=${q}${cursor ? `&cursor=${cursor}` : ''}`;
@@ -681,7 +775,44 @@ export const skillFiles = (id: string) => `${getSkill(id)}/files`;
 export const skillFile = (id: string, relativePath: string) =>
   `${skillFiles(id)}/${encodeURIComponent(relativePath)}`;
 
+export const skillRevisions = (id: string) => `${getSkill(id)}/revisions`;
+
+export const skillRevision = (id: string, revisionId: string) =>
+  `${skillRevisions(id)}/${encodeURIComponent(revisionId)}`;
+
+export const restoreSkillRevision = (id: string, revisionId: string) =>
+  `${skillRevision(id, revisionId)}/restore`;
+
+export const skillSuggestions = (id: string) => `${getSkill(id)}/suggestions`;
+
+export const skillSuggestion = (id: string, suggestionId: string) =>
+  `${skillSuggestions(id)}/${encodeURIComponent(suggestionId)}`;
+
+export const approveSkillSuggestion = (id: string, suggestionId: string) =>
+  `${skillSuggestion(id, suggestionId)}/approve`;
+
+/* Artifact library */
+export const artifacts = (params: TArtifactListParams = {}) =>
+  `${BASE_URL}/api/artifacts${buildQuery({ ...params })}`;
+export const artifact = (id: string) => `${artifacts()}/${encodeURIComponent(id)}`;
+export const artifactArchive = (id: string) => `${artifact(id)}/archive`;
+export const artifactCopy = (id: string) => `${artifact(id)}/copy`;
+export const artifactLink = (id: string) => `${artifact(id)}/link`;
+export const publicArtifact = (linkId: string) =>
+  `${BASE_URL}/api/share/artifact/${encodeURIComponent(linkId)}`;
+export const artifactVersions = (id: string, params: TArtifactVersionListParams = {}) =>
+  `${artifact(id)}/versions${buildQuery({ ...params })}`;
+export const artifactVersion = (id: string, version: TArtifactVersionRef) =>
+  `${artifactVersions(id)}/${version}`;
+export const artifactView = (id: string, version: TArtifactVersionRef) =>
+  `${artifactVersion(id, version)}/view`;
+export const artifactReport = (id: string, number: number) =>
+  `${artifactVersion(id, number)}/report`;
+export const artifactFile = (id: string, number: number, path: string) =>
+  `${artifactVersion(id, number)}/files/${path.split('/').map(encodeURIComponent).join('/')}`;
+
 export const insights = () => `${BASE_URL}/api/insights`;
+export const usage = () => `${insights()}/usage`;
 export const insightsAccess = () => `${insights()}/access`;
 export const insightsConversations = () => `${insights()}/conversations`;
 

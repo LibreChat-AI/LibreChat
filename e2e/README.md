@@ -61,6 +61,39 @@ authenticated shell, sends one real prompt, reloads the resulting conversation, 
 the conversation created by that run through LibreChat's authenticated API. Keep deterministic
 provider behavior and destructive database fixtures in the mock profile instead.
 
+## API key live test
+
+`e2e/keys/live.ts` sends real agent runs to a running deployment with a personal API key, and
+prints one line per case: case, `pass`/`fail`/`skipped`, HTTP status, duration, and on failure the
+error code and a truncated body. It covers each entry point (chat completions, Responses, background
+Responses, events), MCP servers by auth type, built-in tools, approval, refused keys, the rate,
+concurrency and balance limits, long and incrementally delivered streams, replicas, and delegated
+mode. It is a standalone Bun script with no dependencies.
+
+```sh
+bun e2e/keys/live.ts --dry-run           # what each case sends and whether it would run
+bun e2e/keys/live.ts --rows 1,5,6.rate   # a row, or single cases by id
+bun e2e/keys/live.ts --help              # every variable it reads
+```
+
+Everything comes from the environment. `LIVE_BASE_URL` defaults to `http://localhost:3080`;
+`LIVE_KEY` is the test user's key. Each other case names the variables it needs (agents such as
+`LIVE_AGENT` or `LIVE_AGENT_SIGNIN`, keys such as `LIVE_KEY_EXPIRED` or `LIVE_KEY_EMPTY`) and
+reports `skipped` with the missing names when they are unset. An agent for an MCP case lists the
+server's tools by name, or selects them all with `sys__all__sys_mcp_<server>`: the bare pin
+`sys__server__sys_mcp_<server>` marks the server as attached but loads none of its tools, so a run
+never reaches its sign-in and the MCP cases pass or fail for the wrong reason. Cases that need a
+deployment feature stay skipped until it is enabled: `LIVE_BACKGROUND=1` when
+`remoteApi.background.enabled` is on.
+Keep the values in a mode-600 file and load it with `set -a; . file; set +a`; the script never
+prints a key or token, and `--verbose` shows `Authorization` redacted.
+
+The runs use the deployment's model provider and are billed to the key's owner. Use a dedicated
+test account and a no-tool agent on an inexpensive model where possible. `6.rate` runs last and
+spends the minute's rate window (about `LIVE_RATE_MAX` + 1 requests, refused before any model call);
+it stops at the first 429. `4.background` prints a review link and waits for the key owner to
+approve in the browser, up to `LIVE_APPROVAL_WAIT_SECONDS`.
+
 ## Email Delivery
 
 The registered-email flow has a dedicated profile because enabling SMTP changes registration into a verification-required workflow. It starts a disposable local SMTP mailbox, verifies the setup account from the delivered message, and then tests the Settings → Account email change, verification link, notifications to both addresses, and login with the new address:
@@ -201,6 +234,11 @@ every fixture server the mock profiles start as a `webServer` passes its server 
 `e2e/setup/keepalive.js`. A new fixture server that specs reach from Node does the same.
 `fixtures.spec.ts` checks that each harness server answers without an idle deadline.
 
+A spec that requests a TLS fixture server from Node uses its IP address, as `GIT_HOST_URL` in
+`e2e/specs/mock/git.helpers.ts` does for the fake git host. By host name, Node.js 24.24.0 fails the
+request with `socket hang up` when the worker stalls while it connects
+([nodejs/node#68144](https://github.com/nodejs/node/issues/68144)).
+
 ## Agent events
 
 The lane runs with agent events off, as a deployment does until an operator turns them on, so no
@@ -219,6 +257,99 @@ the app's secret, as GitHub would. The events config may only name environment v
 `playwright.config.mock.ts` makes the app's throwaway key and secrets once a run and puts them in
 the server's environment. The fake model calls the `watch` and `unwatch` tools for
 `E2E_WATCH:<owner/repo#number>` and `E2E_UNWATCH:<owner/repo#number>`.
+
+## Golden agent runs
+
+`e2e/golden` records what an agent run does today at each way of starting one, so that a change to
+one of them cannot alter another unseen. It needs no browser and no client build:
+
+```bash
+npm run build:data-provider && npm run build:data-schemas && npm run build:api
+npm run e2e:golden
+```
+
+Each test file starts the real server (`e2e/setup/start-server.js`) with a memory MongoDB, and
+talks to it over HTTP. The model provider and the MCP servers are small servers in the test
+process: a case writes the provider's answers with `run.script`, and nothing of ours is mocked.
+`redis.test.mts` needs Redis at `redis://127.0.0.1:6379/15`, or where `GOLDEN_REDIS_URI` says. It
+holds the chat cases to the recordings made in memory, and `unattended.test.mts` needs it for the
+scheduled runs that wait for their owner. `forged.test.mts` repeats chat cases with the fields only
+the server may send, and holds them to the same recordings. The `standalone*.test.mts` files hold the
+background cases to the recordings made on a replica set.
+For every case the harness compares, with `recordings/<entry>/<case>.json`:
+
+`files.test.mts` has no recordings. It checks which files of earlier turns an agent's code gets, with
+`setup/fake-code-server.js` as the code service. `scope.test.mts` has none either: it checks that an
+agent runs only the MCP tools it was given, at each way of starting it.
+
+- what the caller got: the status and the body, or every event in order;
+- what the provider was asked, and which headers each MCP tool call carried;
+- the stored conversations, messages, usage records and API runs.
+
+It also checks in every case, even while recording, that each provider attempt that reported usage
+has exactly one usage record. Ids, times and durations are replaced in `normalize.mts`, and only
+there.
+
+When a change is meant to alter a run, refresh the recordings and review their diff as part of the
+change:
+
+```bash
+npm run e2e:golden:update
+```
+
+`known.test.mts` lists where the entry points differ today: those marked D are to go, those marked K
+are meant. A fix fails there; delete its line and refresh the recordings. To look at a failed run, `GOLDEN_KEEP=true` keeps the
+server's home with its log.
+
+### Time to first token
+
+`first.mts` compares how long a chat run takes to start on two builds: until the model receives its
+request, and until the browser receives the first text. It runs both servers side by side on one
+database and alternates between them in blocks of 10 runs, so a slower moment slows both alike.
+One server process can be a few percent faster than another of the same build, so the runs are
+spread over 20 rounds, each with a fresh pair of servers, and the 95% range resamples whole rounds.
+
+Where a build sits matters too. A server from the checkout that also runs the comparison is about
+1 ms slower than one from another folder, whichever code it has. So both builds are installed the
+same way in folders of their own, and they trade places and start order from round to round:
+
+```bash
+node e2e/golden/first.mts --calibrate --builds ../builds
+```
+
+That folder holds the built checkouts `before` and `after`, and `same`, a copy of `after`. They are
+renamed during the run, which breaks npm's links between the workspaces on Windows.
+
+It is not a test and needs a quiet machine: 1,000 runs per side for three scenes (a plain agent; an
+agent with an MCP tool, a subagent and an attached file; a later turn of a long conversation), once
+as they are and once with 5 ms added to each query. The rule a change must pass:
+
+| Check                                                   | Passes when                                                                                                                                                                  |
+| ------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `--calibrate`: `after` against its copy, 5 ms per query | Its 95% ranges include 0 and stay within ±2.5%. If not, run once more; a second miss means the result does not count                                                         |
+| The change, 5 ms per query                              | Every median is less than 2% slower, and its 95% range does not lie entirely above the calibration range of the same run. A range entirely below it passes, marked as faster |
+| The change, no delay                                    | Every median is at most 2 ms slower. These rows are reported only, and do not decide, when the calibration's medians differ by more than 1 ms                                |
+| `count.mts`                                             | No new database or Redis call: the counts are exact                                                                                                                          |
+
+The limits are in `golden/rule.mts`. They come from what two identical builds show, in CI, at 5 ms
+per query with the plain agent:
+
+| Run         | Rounds | Range, until the model | Range, until the first text |
+| ----------- | ------ | ---------------------- | --------------------------- |
+| 50203541079 | 20     | −1.95% to +1.21%       | −2.19% to +1.37%            |
+| 50204203910 | 20     | −0.43% to +2.73%       | +0.07% to +2.80%            |
+| 50304495065 | 20     | −2.12% to +0.53%       | −1.81% to +0.58%            |
+| 50356429464 | 20     | −1.49% to +1.03%       | −1.35% to +1.15%            |
+| 50355547112 | 20     | −1.58% to +1.04%       | −1.79% to +1.05%            |
+
+The last two ran with both builds trading places.
+
+At 20 rounds a range reaches 1.2 to 1.8 points to each side of its middle, so a limit of ±1.5%
+would turn away most runs of identical builds. With no delay, identical builds differed by up to
+1.06 ms, which is why that limit is 2 ms.
+
+In CI it is the manual workflow "Golden first token". Pushing a branch named `first-token/...` also
+starts it against `dev`. The table is in the run's summary.
 
 ## Count budgets for a long thread
 

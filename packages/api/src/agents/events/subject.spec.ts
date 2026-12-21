@@ -84,10 +84,12 @@ import { createResumeSettler } from '~/agents/authority/settle';
 import { RunGrantPolicyError } from '~/agents/authority/policy';
 import { createRunPolicy } from '~/agents/authority/run';
 import { createSubscriptionHandlers } from './handlers';
+import { readChatTurnState } from '~/agents/chat/state';
 import { createWatchContinueResolver } from './watch';
 import { getMCPRequestContext } from '~/mcp/request';
 import { canPersistEventFireError } from './project';
 import { placeRun } from '~/agents/authority/host';
+import { asTurn } from '~/agents/chat/turn.helper';
 import { keySubject } from '~/apiKeys/grants';
 import { createProviders } from './providers';
 import { createSafeUser } from '~/utils/env';
@@ -170,7 +172,7 @@ function delivery(
 ): TriggerRequest {
   return {
     user,
-    _isAgentTrigger: true,
+    ...asTurn({ triggered: true }),
     body: {
       agent_id: agentId,
       clientRequestId: key,
@@ -850,7 +852,9 @@ describe('manual subscription intent', () => {
     const subscription = await made(OWNER, { cap: { perHour: 1 } });
     const req = fire(subscription);
     expect(exemptTriggerFromUserLimiter(req)).toBe(false);
-    expect(createTriggerExecutionContext({ ...req, _isAgentTrigger: false })).toBeUndefined();
+    expect(
+      createTriggerExecutionContext({ ...req, ...asTurn({ triggered: false }, req) }),
+    ).toBeUndefined();
     await expect(place(inputFor(req))).rejects.toMatchObject({ refusal: 'consent_missing' });
     expect(await usage(subscription)).toBeUndefined();
     await grant(subscription, { everything: true });
@@ -1187,9 +1191,9 @@ describe('project admission for event chats', () => {
     await deps.deleteChatProject(OWNER, project._id.toString());
     const req = versioned(subscription, subscription.revision);
     await expect(place(inputFor(req))).rejects.toMatchObject({ refusal: 'project_unavailable' });
-    expect(req).not.toHaveProperty('_eventChatProject');
+    expect(readChatTurnState(req).project).toBeUndefined();
     expect(canPersistEventFireError(req)).toBe(false);
-    expect(canPersistEventFireError({ ...req, _isAgentTrigger: false })).toBe(true);
+    expect(canPersistEventFireError({ ...req, ...asTurn({ triggered: false }, req) })).toBe(true);
   });
 
   it('refuses a stale fire after clearing the project and preserves legacy unscoped fires', async () => {
@@ -1204,7 +1208,7 @@ describe('project admission for event chats', () => {
     ).rejects.toMatchObject({ refusal: 'binding_mismatch' });
     const legacy = versioned(subscription);
     await expect(place(inputFor(legacy))).resolves.toBeUndefined();
-    expect(legacy._eventChatProject?.id).toBeNull();
+    expect(readChatTurnState(legacy).project?.id).toBeNull();
   });
 
   it('does not redirect an existing group chat or a followed conversation', async () => {
@@ -1221,12 +1225,12 @@ describe('project admission for event chats', () => {
     await expect(place(inputFor(req))).resolves.toBeUndefined();
     expect(req.resolvedConversation).toMatchObject({ codeEnvironmentMode: 'without_attached' });
     expect(req.chatProjectContext).toBeNull();
-    expect(req).not.toHaveProperty('_eventChatProject');
+    expect(readChatTurnState(req).project).toBeUndefined();
     const follow = versioned(subscription);
     const trigger = follow.body?.agentTrigger as { event: object };
     Object.assign(follow.body ?? {}, { agentEvent: { ...trigger.event }, agentTrigger: undefined });
     await expect(place(inputFor(follow))).resolves.toBeUndefined();
-    expect(follow).not.toHaveProperty('_eventChatProject');
+    expect(readChatTurnState(follow).project).toBeUndefined();
   });
 });
 
@@ -1276,7 +1280,7 @@ describe('the context of a delivery a subscription matched', () => {
     });
     const reporting = createTriggerExecutionContext({
       user: { id: OWNER },
-      _isAgentTrigger: true,
+      ...asTurn({ triggered: true }),
       body: {
         agent_id: 'descendant',
         conversationId: 'conversation',
@@ -1299,14 +1303,14 @@ describe('the context of a delivery a subscription matched', () => {
     });
   });
 
-  it('leaves every other triggered run attended as before', () => {
+  it('shares that with a run an API key posted, not with one the server made for itself', () => {
     const key = delivery('key_1');
     Object.assign((key.body?.agentTrigger as { event: { source: object } }).event.source, {
       type: 'remote_api_key',
     });
     expect(createTriggerExecutionContext(key)).toMatchObject({
       source: { subject: { kind: 'key', id: 'key_1' } },
-      unattended: false,
+      unattended: true,
     });
     const own = delivery('queued');
     Object.assign((own.body?.agentTrigger as { event: { source: object } }).event.source, {
@@ -2158,7 +2162,7 @@ describe('the later turns of a run a subscription started', () => {
     await grant(subscription, { everything: true });
     const req: TriggerRequest = {
       user: { id: OWNER },
-      _isAgentTrigger: true,
+      ...asTurn({ triggered: true }),
       body: {
         agent_id: 'descendant',
         conversationId: 'conversation',
@@ -3549,7 +3553,7 @@ describe("a subscription's runs on record", () => {
       // named beside the event, and the subscription is still the event's source.
       const req: TriggerRequest = {
         user: { id: OWNER },
-        _isAgentTrigger: true,
+        ...asTurn({ triggered: true }),
         body: {
           agent_id: AGENT,
           conversationId: 'conversation-watched',
@@ -4053,7 +4057,7 @@ describe("a subscription's runs on record", () => {
         await grant(subscription, { everything: true });
         const req: TriggerRequest = {
           user: { id: OWNER },
-          _isAgentTrigger: true,
+          ...asTurn({ triggered: true }),
           body: {
             agent_id: 'descendant',
             conversationId: 'conversation',

@@ -1,9 +1,16 @@
-import { BarList, Donut, MeterSwatch, SegmentedMeter } from '@librechat/client';
+import {
+  SectionIcons,
+  EmptyState,
+  BarList,
+  Donut,
+  MeterSwatch,
+  SegmentedMeter,
+} from '@librechat/client';
 import type { TInsightsResponse } from 'librechat-data-provider';
 import { currency, exact, percent } from './format';
 import { agentAvatar } from './avatar';
 import { useLocalize } from '~/hooks';
-import Card, { Quiet } from './Card';
+import Card from './Card';
 
 /** Known endpoints keep one hue wherever they appear. */
 const endpointSlots: Record<string, number> = {
@@ -54,16 +61,12 @@ export function Models({ data, locale }: { data: TInsightsResponse; locale: stri
   return (
     <Card
       title={localize(priced ? 'com_insights_spend_by_model' : 'com_insights_responses_by_model')}
-      description={localize(
-        priced
-          ? 'com_insights_spend_by_model_definition'
-          : 'com_insights_responses_by_model_definition',
-      )}
     >
       {total === 0 ? (
-        <Quiet>{localize('com_insights_empty_period')}</Quiet>
+        <EmptyState icon={SectionIcons.insights} title={localize('com_insights_empty_period')} />
       ) : (
         <Donut
+          striped
           slices={slices}
           total={display(total)}
           totalLabel={localize('com_insights_total')}
@@ -91,14 +94,15 @@ export function Agents({
   const avatars = new Map(data.agents.map((agent) => [agent.id, agent.avatar]));
   const rows = data.topAgents.slice(0, limit);
   return (
-    <Card
-      title={localize('com_insights_top_agents')}
-      description={localize('com_insights_top_agents_definition')}
-    >
+    <Card title={localize('com_insights_top_agents')}>
       {rows.length === 0 ? (
-        <Quiet>{localize('com_insights_no_agent_activity')}</Quiet>
+        <EmptyState
+          icon={SectionIcons.insights}
+          title={localize('com_insights_no_agent_activity')}
+        />
       ) : (
         <BarList
+          striped
           label={localize('com_insights_top_agents')}
           rows={rows.map((row) => ({
             id: row.id,
@@ -145,15 +149,12 @@ export function Endpoints({ data, locale }: { data: TInsightsResponse; locale: s
   }
 
   return (
-    <Card
-      title={localize('com_insights_endpoints')}
-      description={localize('com_insights_endpoints_definition')}
-    >
+    <Card title={localize('com_insights_endpoints')}>
       {total === 0 ? (
-        <Quiet>{localize('com_insights_empty_period')}</Quiet>
+        <EmptyState icon={SectionIcons.insights} title={localize('com_insights_empty_period')} />
       ) : (
         <>
-          <SegmentedMeter max={total} segments={segments} />
+          <SegmentedMeter striped max={total} segments={segments} />
           <ul className="mt-5 flex flex-col gap-2.5 text-sm">
             {segments.map((segment) => (
               <li key={segment.id} className="flex min-w-0 items-center gap-2">

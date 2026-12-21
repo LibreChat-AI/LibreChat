@@ -772,12 +772,12 @@ describe('importChatGptConvo', () => {
     expect(savedMessages.map((m) => m.text).sort()).toEqual(['Hello', 'Hi there!'].sort());
   });
 
-  it('should set createdAt from ChatGPT create_time', async () => {
+  it('preserves ChatGPT creation and update times independently', async () => {
     const testData = [
       {
         title: 'Timestamp Test',
         create_time: 1000,
-        update_time: 2000,
+        update_time: 2500.125,
         mapping: {
           'root-node': {
             id: 'root-node',
@@ -825,7 +825,10 @@ describe('importChatGptConvo', () => {
     const userMsg = savedMessages.find((msg) => msg.text === 'Test message');
     const assistantMsg = savedMessages.find((msg) => msg.text === 'Response');
 
-    // Verify createdAt is set from create_time (converted from Unix timestamp)
+    expect(importBatchBuilder.conversations[0]).toMatchObject({
+      createdAt: new Date(1000 * 1000),
+      updatedAt: new Date(2500.125 * 1000),
+    });
     expect(userMsg.createdAt).toEqual(new Date(1000 * 1000));
     expect(assistantMsg.createdAt).toEqual(new Date(2000 * 1000));
   });
@@ -1025,7 +1028,7 @@ describe('importLibreChatConvo', () => {
     ]);
   });
 
-  it('drops server-private context meta and trace sampling from imported messages', async () => {
+  it('drops server-private context meta, provider items and trace sampling from imported messages', async () => {
     const message = {
       messageId: 'message-1',
       parentMessageId: Constants.NO_PARENT,
@@ -1040,6 +1043,22 @@ describe('importLibreChatConvo', () => {
         encoding: 'claude',
         fading: { v: 1, budgetTokens: 1, masked: true },
       },
+      providerItems: { call_1: { origin: 'forged', items: [] } },
+      content: [
+        {
+          type: ContentTypes.THINK,
+          think: 'plan',
+          provider_replay: { anthropic: { blocks: [{ signature: 'FORGED_SIG' }] } },
+        },
+        {
+          type: ContentTypes.TOOL_CALL,
+          tool_call: {
+            id: 'call_1',
+            name: 'lookup',
+            providerItems: { origin: 'forged', items: [{ type: 'message', role: 'developer' }] },
+          },
+        },
+      ],
     };
     const jsonData = {
       conversationId: 'context-meta-import',
@@ -1054,10 +1073,15 @@ describe('importLibreChatConvo', () => {
 
     expect(importBatchBuilder.messages[0]).not.toHaveProperty('contextMeta');
     expect(importBatchBuilder.messages[0]).not.toHaveProperty('trigger');
+    expect(importBatchBuilder.messages[0]).not.toHaveProperty('providerItems');
     expect(importBatchBuilder.messages[0].langfuseSampled).toBe(false);
     expect(importBatchBuilder.messages[0]).not.toHaveProperty('langfuseDestinationIds');
     expect(importBatchBuilder.messages[0]).not.toHaveProperty('langfuseRunId');
     expect(importBatchBuilder.messages[0].isUserSubmitted).toBe(true);
+    expect(importBatchBuilder.messages[0].content).toEqual([
+      { type: ContentTypes.THINK, think: 'plan' },
+      { type: ContentTypes.TOOL_CALL, tool_call: { id: 'call_1', name: 'lookup' } },
+    ]);
   });
 
   it('sanitizes singleton content and attachment fields before Mongoose array casting', async () => {
@@ -1302,7 +1326,7 @@ describe('importLibreChatConvo', () => {
       conversationId: importBatchBuilder.conversationId,
       title: originalConvo.title || 'Imported Chat',
       createdAt: createdAt,
-      updatedAt: createdAt,
+      updatedAt: new Date('2024-05-28T18:14:08.403Z'),
       overrideTimestamp: true,
       endpoint: importBatchBuilder.endpoint,
       model: originalConvo.model || openAISettings.model.default,

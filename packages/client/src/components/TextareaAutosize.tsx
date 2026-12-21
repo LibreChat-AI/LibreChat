@@ -35,8 +35,9 @@ const composer =
 const message = `message-editor-text rounded-lg border border-border-medium bg-surface-tertiary-alt px-3 py-2 text-text-primary disabled:opacity-50 ${disabledFillClasses}`;
 
 /** The control is bare by default and the caller draws it. `field` is a form field like `Textarea`,
- *  with its outline and focus ring, that grows with its text, and `field-filled` is that field on
- *  the secondary surface, as `Textarea` draws it by default. `framed` is the bordered, rounded
+ *  with its outline and focus ring, that grows with its text, `field-filled` is that field on
+ *  the secondary surface, as `Textarea` draws it by default, and `field-tray` is `field` set on a
+ *  tray's secondary fill. `framed` is the bordered, rounded
  *  editor box, `flush` draws no border or ring because the surrounding frame owns the indicator,
  *  `embedded` fills a list or popover row edge to edge, `message` is a message edited in place, and
  *  `composer` is the chat draft. */
@@ -44,6 +45,7 @@ const AUTOSIZE_VARIANTS: Record<
   | 'default'
   | 'field'
   | 'field-filled'
+  | 'field-tray'
   | 'framed'
   | 'filled'
   | 'flush'
@@ -55,6 +57,9 @@ const AUTOSIZE_VARIANTS: Record<
   default: '',
   field: fieldBase,
   'field-filled': fieldFilled,
+  /* The stock dark palette draws `border-control` in the tray's own secondary fill; `border-medium`
+   * stays visible there, and high contrast palettes hold it to 3:1 on that fill too. */
+  'field-tray': `${fieldBase} border-border-medium`,
   framed,
   filled,
   flush: `${FIELD_OWN_FOCUS} ${fieldFlush}`,

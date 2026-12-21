@@ -19,9 +19,9 @@ export default function SandboxArtifactTabs({
   previewRef: React.MutableRefObject<SandpackPreviewRef>;
   isSharedConvo?: boolean;
 }) {
-  const { shareId } = useShareContext();
+  const { shareId, projectId } = useShareContext();
   const shouldUseSharedConfig =
-    isSharedConvo === true && typeof shareId === 'string' && shareId.length > 0;
+    isSharedConvo === true && typeof shareId === 'string' && shareId.length > 0 && !projectId;
   const { data: startupConfig } = useGetStartupConfig({ enabled: !shouldUseSharedConfig });
   const { data: sharedStartupConfig } = useGetSharedStartupConfig(shareId, {
     enabled: shouldUseSharedConfig,

@@ -154,6 +154,7 @@ const getAvatarRefreshCacheTtl = (
 export type RefreshS3UrlFn = (
   avatar: AgentAvatar,
   bufferSeconds: number,
+  agentId: string,
 ) => Promise<string | undefined>;
 
 /**
@@ -496,7 +497,7 @@ export const refreshListAvatars = async ({
 
         try {
           logger.debug('[refreshListAvatars] Refreshing S3 avatar for agent: %s', agent._id);
-          const newPath = await refreshS3Url(agent.avatar, bufferSeconds);
+          const newPath = await refreshS3Url(agent.avatar, bufferSeconds, agent.id);
 
           if (!newPath || newPath === agent.avatar.filepath) {
             stats.no_change++;

@@ -1,15 +1,19 @@
 import { useState, useCallback, useRef } from 'react';
+import { apiBaseUrl } from 'librechat-data-provider';
 import { ImageOff, Maximize2, X } from 'lucide-react';
-import { FileSources } from 'librechat-data-provider';
 import * as DialogPrimitive from '@radix-ui/react-dialog';
 import {
   cn,
   Button,
   Dialog,
+  DIALOG_OVERLAY_CLASSES,
+  DIALOG_FRAME_CLASSES,
   useLocalize,
   useDialogEscape,
   usePortalContainer,
 } from '@librechat/client';
+import type { FileSources } from 'librechat-data-provider';
+import { toAbsoluteFilePath } from '../../../core/media';
 import ProgressCircle from './ProgressCircle';
 import SourceIcon from './SourceIcon';
 
@@ -71,7 +75,7 @@ const ImagePreview = ({
     [handleOpenChange],
   );
 
-  const imageUrl = imageBase64 ?? url ?? '';
+  const imageUrl = imageBase64 ?? toAbsoluteFilePath(url ?? '', apiBaseUrl());
 
   const handleThumbError = useCallback(() => {
     if (imageUrl) {
@@ -166,14 +170,17 @@ const ImagePreview = ({
       <Dialog open={isModalOpen} onOpenChange={handleOpenChange}>
         <DialogPrimitive.Portal container={portals}>
           <DialogPrimitive.Overlay
-            className="bg-surface-media-overlay/90 motion-safe:data-[state=closed]:fade-out-0 motion-safe:data-[state=open]:fade-in-0 motion-safe:data-[state=open]:animate-in motion-safe:data-[state=closed]:animate-out fixed inset-0 z-[250] data-[state=closed]:pointer-events-none! motion-safe:ease-(--resize-ease) motion-safe:data-[state=closed]:duration-150 motion-safe:data-[state=open]:duration-200 motion-reduce:animate-none"
+            className={cn(DIALOG_OVERLAY_CLASSES, 'z-[250]')}
             onClick={handleBackgroundClick}
           />
           <DialogPrimitive.Content
             ref={dialogContentRef}
             onEscapeKeyDown={handleEscapeKeyDown}
             aria-describedby={undefined}
-            className="motion-safe:data-[state=closed]:fade-out-0 motion-safe:data-[state=open]:fade-in-0 motion-safe:data-[state=open]:animate-in motion-safe:data-[state=closed]:animate-out fixed inset-0 z-[250] flex items-center justify-center outline-hidden data-[state=closed]:pointer-events-none! motion-safe:ease-(--resize-ease) motion-safe:data-[state=closed]:duration-150 motion-safe:data-[state=open]:duration-200 motion-reduce:animate-none"
+            className={cn(
+              DIALOG_FRAME_CLASSES,
+              'motion-safe:data-[state=closed]:fade-out-0 motion-safe:data-[state=open]:fade-in-0 motion-safe:data-[state=open]:animate-in motion-safe:data-[state=closed]:animate-out fixed inset-0 z-[250] flex items-center justify-center outline-hidden data-[state=closed]:pointer-events-none! motion-safe:ease-(--resize-ease) motion-safe:data-[state=closed]:duration-150 motion-safe:data-[state=open]:duration-200 motion-reduce:animate-none',
+            )}
             onOpenAutoFocus={(e) => {
               e.preventDefault();
               closeButtonRef.current?.focus();
@@ -190,7 +197,7 @@ const ImagePreview = ({
             <Button
               ref={closeButtonRef}
               onClick={() => handleOpenChange(false)}
-              variant="media"
+              variant="floating"
               size="icon"
               className="absolute inset-e-4 top-4 z-20"
               aria-label={localize('com_ui_close')}

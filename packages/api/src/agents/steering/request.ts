@@ -8,7 +8,7 @@ import {
   MAX_QUEUED_TURN_REQUEST_ID_LENGTH,
 } from 'librechat-data-provider';
 import type { TFile, CodeApprovalMode } from 'librechat-data-provider';
-import type { IMongoFile } from '@librechat/data-schemas';
+import type { FileRecord } from '@librechat/data-schemas';
 import type {
   GenerationProtocolVersion,
   SteerQueueItem,
@@ -48,7 +48,7 @@ export type SteerFileFetcher = (
   filter: Record<string, unknown>,
   sortOptions: Record<string, unknown>,
   selectFields: Record<string, unknown>,
-) => Promise<IMongoFile[] | null | undefined>;
+) => Promise<FileRecord[] | null | undefined>;
 
 export interface SteerRequestBody {
   conversationId?: unknown;

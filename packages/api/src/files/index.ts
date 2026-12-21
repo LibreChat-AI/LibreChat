@@ -34,6 +34,7 @@ export * from './rag/upload';
 export * from './regexEngine';
 export * from './resize';
 export * from './retention';
+export * from './serve';
 export * from './speech';
 export * from './sse';
 export * from './stt';
@@ -44,7 +45,8 @@ export * from './text';
 export * from './list';
 export * from './access';
 
-export { SpreadsheetBusyError } from './upload/errors';
+export { SpreadsheetBusyError, UnsupportedTextEncodingError } from './upload/errors';
+export { decodeTextBuffer, tryDecodeTextBuffer } from './decode';
 export { SpreadsheetLimitError } from './documents/workbook';
 export * from './trash';
 export * from './trashAccess';

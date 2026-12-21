@@ -344,25 +344,22 @@ describe('ApiKeyDialog', () => {
     expect(screen.queryByPlaceholderText('com_ui_web_search_jina_url')).not.toBeInTheDocument();
   });
 
-  it('shows documentation link for the visible reranker', () => {
+  it('warns when web search links open a new tab, including after switching rerankers', () => {
     mockUseGetStartupConfig.mockReturnValue({ data: {} });
     render(<ApiKeyDialog {...defaultProps} />);
-    // Default is Jina
-    expect(screen.getByRole('link', { name: 'com_ui_web_search_reranker_jina_key' })).toHaveClass(
-      'text-link',
-      'underline',
-      'hover:text-link-hover',
-    );
-    // Switch to Cohere
+
+    const expectLink = (label: string) => {
+      expect(
+        screen.getByRole('link', { name: `${label} com_ui_opens_in_new_tab` }),
+      ).toHaveAttribute('target', '_blank');
+    };
+    expectLink('com_ui_web_search_provider_serper_key');
+    expectLink('com_ui_web_search_scraper_firecrawl_key');
+    expectLink('com_ui_web_search_reranker_jina_key');
+
     fireEvent.click(screen.getByText('com_ui_web_search_reranker_cohere'));
-    expect(screen.getByRole('link', { name: 'com_ui_web_search_reranker_cohere_key' })).toHaveClass(
-      'text-link',
-      'underline',
-      'hover:text-link-hover',
-    );
-    expect(
-      screen.getByRole('link', { name: 'com_ui_web_search_reranker_cohere_url_help' }),
-    ).toHaveClass('text-link', 'underline', 'hover:text-link-hover');
+    expectLink('com_ui_web_search_reranker_cohere_key');
+    expectLink('com_ui_web_search_reranker_cohere_url_help');
   });
 
   it('does not render provider section if SYSTEM_DEFINED', () => {
