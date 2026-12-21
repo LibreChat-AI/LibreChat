@@ -18,7 +18,7 @@ const {
   GenerationJobManager,
   isActionDomainAllowed,
   resolveActionDomains,
-  buildWebSearchContext,
+  setWebSearchContext,
   buildImageToolContext,
   hasOpenAIImageEditTool,
   hasImageEditResourceTool,
@@ -26,8 +26,6 @@ const {
   supportsProgrammaticCodeExecution,
   getCodeFileLocation,
   getMissingCustomUserVars,
-  buildWebSearchDynamicContext,
-  getPromptTime,
   getCodeApiAuthHeaders,
   getReplayablePendingMCPOAuthStart,
   getReplayablePendingMCPOAuthStarts,
@@ -1119,10 +1117,7 @@ async function loadToolDefinitionsWrapper({
   const hasExecuteCode = filteredTools.includes(Tools.execute_code);
 
   if (hasWebSearch) {
-    toolContextMap[Tools.web_search] = buildWebSearchContext();
-    dynamicToolContextMap[Tools.web_search] = buildWebSearchDynamicContext(
-      getPromptTime(req.config, req),
-    );
+    setWebSearchContext(req, toolContextMap, dynamicToolContextMap);
   }
 
   /**

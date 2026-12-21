@@ -9,12 +9,12 @@
  */
 import { tool } from '@langchain/core/tools';
 import { replaceSpecialVars } from 'librechat-data-provider';
-import { formatAgentMessages, formatMessage, Providers } from '@librechat/agents';
+import { createSearchTool, formatAgentMessages, formatMessage, Providers } from '@librechat/agents';
 import type { TurnContextMessage } from '../turnContext/anchor';
 import type { ContextEntry } from '../turnContext/registry';
 import { createHistoryContextNote, AGENT_TEMPORAL_INSTRUCTIONS_KEY } from '../contextUpdates';
-import { buildWebSearchContext, buildWebSearchDynamicContext } from '~/tools/toolkits/web';
 import { ContextPartKeys, contributeContext } from '../systemParts';
+import { setWebSearchContext } from '~/tools/toolkits/web';
 import { planTurnContext } from '../turnContext/ledger';
 import { prependContextText } from '../client';
 import { createRun } from '../run';
@@ -39,6 +39,8 @@ const CONVERSATION_B: Conversation = {
   startedAt: '2026-04-02T07:15:00.000Z',
   turnStarts: ['2026-04-02T07:15:00.000Z'],
 };
+
+const searchTool = createSearchTool({ serperApiKey: 'test-key', scraperProvider: 'serper' });
 
 const lookupTool = tool(async () => 'ok', {
   name: 'lookup_order',
@@ -169,8 +171,6 @@ interface AgentVariant {
   queuedAtTurn?: number;
   /** Contributes memory and RAG context as per-turn parts, as `AgentClient` does. */
   declareVolatile?: boolean;
-  /** Dates the runtime context by the turn start instead of the conversation start. */
-  perTurnClock?: boolean;
   /** `promptCache.stableContext`; on unless a test says otherwise. */
   stableContext?: boolean;
 }
@@ -209,10 +209,26 @@ async function captureTurn(
 ): Promise<Captured> {
   let captured: Captured | undefined;
   const stableContext = variant.stableContext ?? true;
-  const now =
-    variant.perTurnClock || !stableContext
-      ? conversation.turnStarts[turn - 1]
-      : conversation.startedAt;
+  const toolContextMap: Record<string, string> = {};
+  const dynamicToolContextMap: Record<string, string> = {};
+  setWebSearchContext(
+    {
+      config: appConfigFor(stableContext),
+      conversationCreatedAt: conversation.startedAt,
+      turnStartedAt: Date.parse(conversation.turnStarts[turn - 1]),
+      body: { timezone: TIMEZONE },
+    },
+    toolContextMap,
+    dynamicToolContextMap,
+  );
+  // Isolate web search from unrelated moving instructions in the default configuration.
+  if (stableContext) {
+    dynamicToolContextMap[AGENT_TEMPORAL_INSTRUCTIONS_KEY] = replaceSpecialVars({
+      text: 'Today is {{current_date}}.',
+      now: conversation.startedAt,
+      timezone: TIMEZONE,
+    });
+  }
   const rag = variant.rag ? ragFor(turn) : undefined;
   const memory = variant.memory ? memoryFor(turn) : undefined;
   const volatile = [rag, memory].filter(Boolean).join('\n\n');
@@ -230,18 +246,11 @@ async function captureTurn(
     provider: providerCase.provider,
     endpoint: providerCase.endpoint ?? providerCase.provider,
     instructions: 'You are a careful support assistant.',
-    ...tail,
+    ...(stableContext && tail),
     ...(variant.queuedAtTurn ? queuedFileState(variant.queuedAtTurn === turn) : {}),
-    toolContextMap: { web_search: buildWebSearchContext() },
-    dynamicToolContextMap: {
-      web_search: buildWebSearchDynamicContext(now),
-      [AGENT_TEMPORAL_INSTRUCTIONS_KEY]: replaceSpecialVars({
-        text: 'Today is {{current_date}}.',
-        now,
-        timezone: TIMEZONE,
-      }),
-    },
-    tools: [lookupTool],
+    toolContextMap,
+    dynamicToolContextMap,
+    tools: [lookupTool, searchTool],
     maxContextTokens: 100000,
     model_parameters: { ...providerCase.modelParameters },
   };
@@ -589,20 +598,31 @@ describe('stableContext off', () => {
   describe.each(PROVIDERS.map((providerCase) => [providerCase.name, providerCase] as const))(
     '%s',
     (_name, providerCase) => {
-      it('dates the runtime context by each turn and announces nothing in the history', async () => {
-        const turns = await playConversation(providerCase, { stableContext: false });
-        turns.forEach((turn, i) => {
-          const request = JSON.stringify([turn.system, turn.messages]);
-          expect(request).toContain(`${RUNTIME_CONTEXT_MARKER} ${CONVERSATION_A.turnStarts[i]}`);
-          expect(JSON.stringify(turn.messages)).not.toContain('<context_update>');
-        });
-        const stamps = turns.map(
-          (turn) =>
-            /Conversation Date & Time: ([^"\\]+)/.exec(
-              JSON.stringify([turn.system, turn.messages]),
-            )?.[1],
+      let turns: Captured[];
+
+      beforeAll(async () => {
+        turns = await playConversation(providerCase, { stableContext: false });
+      });
+
+      it('keeps the web search prefix byte-identical across same-day turns', () => {
+        const [first, next] = turns;
+        expect(serialize(first.tools)).toContain('web_search');
+        expect(serialize(next.tools)).toBe(serialize(first.tools));
+        expect(serialize(next.system)).toBe(serialize(first.system));
+        expect(serialize(next.messages.slice(0, first.messages.length))).toBe(
+          serialize(first.messages),
         );
-        expect(new Set(stamps).size).toBe(turns.length);
+        expect(serialize(first.system)).toContain('Current Date: 2026-03-09 (Monday)');
+        for (const turn of turns) {
+          expect(serialize(turn)).not.toContain(RUNTIME_CONTEXT_MARKER);
+          expect(serialize(turn.messages)).not.toContain('Current Date:');
+        }
+      });
+
+      it('updates the web search date at local midnight', () => {
+        const system = serialize(turns[2].system);
+        expect(system).toContain('Current Date: 2026-03-10 (Tuesday)');
+        expect(system).not.toContain('2026-03-09');
       });
     },
   );
