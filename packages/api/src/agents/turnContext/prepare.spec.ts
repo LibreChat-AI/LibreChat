@@ -1234,4 +1234,32 @@ describe('turnContext tool groups integration (#19022)', () => {
     ).toBeUndefined();
     expect(liveAgent.toolDispatch).toBeUndefined();
   });
+
+  it('propagates operational failures when sampling MCP server instructions instead of anchoring empty instructions', async () => {
+    jest.spyOn(toolGroupTools, 'hasSdkToolDispatcher').mockReturnValue(true);
+    const alpha = mcpDef('search', 'alpha');
+    const liveAgent: Record<string, unknown> = {
+      id: 'ephemeral',
+      provider: 'anthropic',
+      instructions: 'Base.',
+      toolDefinitions: [alpha],
+      toolRegistry: new Map([[alpha.name, alpha]]),
+    };
+    await expect(
+      prepareTurnContext({
+        req: request({ resolvedConversation: { contextAnchor: null } }),
+        agent: liveAgent as never,
+        messages: [{ messageId: 'u1', isCreatedByUser: true }],
+        memories: Promise.resolve(undefined),
+        readers: {
+          getServerInstructions: jest
+            .fn()
+            .mockRejectedValue(new Error('MCP registry connection timed out')),
+          getHiddenServers: async () => new Set(),
+        },
+        conversationId: 'c_mcp_err',
+        db: {},
+      }),
+    ).rejects.toThrow('MCP registry connection timed out');
+  });
 });

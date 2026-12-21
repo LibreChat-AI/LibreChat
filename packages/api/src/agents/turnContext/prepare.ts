@@ -187,8 +187,11 @@ export async function sampleToolGroups(
         }
         return {};
       } catch (error) {
-        logger.warn('[turnContext] MCP server instructions unavailable', error);
-        return {};
+        logger.error(
+          '[turnContext] Failed to read MCP server instructions',
+          getSafeErrorMetadata(error),
+        );
+        throw error;
       }
     },
   });
