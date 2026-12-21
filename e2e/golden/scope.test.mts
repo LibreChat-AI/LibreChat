@@ -152,7 +152,7 @@ for (const [route, take] of Object.entries(ROUTES)) {
     const [mcp, builtIn, own] = told('main');
     assert.match(mcp, new RegExp(REFUSED));
     assert.match(builtIn, new RegExp(UNGIVEN));
-    assert.match(own, /Paint it/);
+    assert.match(own, new RegExp(`${name}.{1,4} loaded`));
   });
 
   test(`${route}: a deferred tool runs once it was found, another server's does not`, async () => {

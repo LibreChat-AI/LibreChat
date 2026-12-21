@@ -215,6 +215,7 @@ function buildAgentToolContext({ agent, config }) {
     endpoint: config.endpoint,
     endpointTokenConfig: config.endpointTokenConfig,
     toolRegistry: config.toolRegistry,
+    toolDefinitions: config.toolDefinitions,
     backgroundToolNames: config.backgroundToolNames,
     intentToolNames: config.intentToolNames,
     mcpAvailableTools: config.mcpAvailableTools,

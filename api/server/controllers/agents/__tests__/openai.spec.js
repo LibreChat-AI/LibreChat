@@ -2856,6 +2856,13 @@ describe('OpenAIChatCompletionController', () => {
         ordinaryToolCancellation: true,
         completionResultMaxChars: 4096,
       };
+      initializeAgent.mockResolvedValueOnce({
+        id: 'agent-123',
+        model: 'gpt-4',
+        model_parameters: {},
+        toolRegistry: new Map([['file_search', { name: 'file_search' }]]),
+        edges: [],
+      });
       await OpenAIChatCompletionController(req, res);
 
       const [initializeParams, dbMethods] = initializeAgent.mock.calls.at(-1);
