@@ -64,7 +64,16 @@ const twMerge = extendTailwindMerge({
       px: [{ px: ['theme-button-x', 'theme-control-x', 'theme-dialog-x'] }],
       gap: [{ gap: ['theme-control-gap'] }],
       rounded: [
-        { rounded: ['theme-control', 'theme-auth-control', 'theme-auth-action', 'theme-checkbox'] },
+        {
+          rounded: [
+            'theme-control',
+            'theme-control-inset',
+            'theme-control-round',
+            'theme-auth-control',
+            'theme-auth-action',
+            'theme-checkbox',
+          ],
+        },
       ],
       'space-y': [{ 'space-y': ['theme-dialog-header'] }],
       'font-weight': [{ font: ['theme-control', 'theme-dialog-title-weight', 'theme-label'] }],
