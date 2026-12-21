@@ -2055,8 +2055,27 @@ async function loadToolsForExecution({
   }
 
   const requestedNonSpecialToolNames = toolNames.filter((name) => !specialToolNames.has(name));
+  /** An agent's `tools` array is its MCP allowlist. The event-driven executor
+   *  calls back with whatever tool name the model answered with, so without
+   *  this check a model hallucinating another server's tool name would run a
+   *  tool the agent was never given (#20776). Enforced only when an explicit
+   *  allowlist exists; in tool-search mode a name drawn from the per-agent
+   *  scoped registry is equally authoritative. */
+  const hasAgentMCPAllowlist = Array.isArray(agent?.tools) && agent.tools.length > 0;
   const allowedNonSpecialToolNames = requestedNonSpecialToolNames.filter((name) => {
     if (name !== Tools.execute_code) {
+      if (
+        isExpectedMCPTool(name) &&
+        hasAgentMCPAllowlist &&
+        !agent.tools.includes(name) &&
+        !(isToolSearch && toolRegistry?.has(name) === true)
+      ) {
+        logger.warn(
+          `[loadToolsForExecution] Skipping MCP tool "${name}" — not in the agent's tool list. ` +
+            `User: ${req.user.id} | Agent: ${agent?.id ?? 'unknown'}`,
+        );
+        return false;
+      }
       return true;
     }
     const allowed = codeExecutionEnabled && toolRegistry?.has(Tools.execute_code) === true;

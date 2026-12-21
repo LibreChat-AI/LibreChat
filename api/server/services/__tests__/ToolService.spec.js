@@ -2851,6 +2851,83 @@ describe('ToolService - Action Capability Gating', () => {
       expect(result.configurable.requestBody).toBe(requestBody);
     });
 
+    describe('MCP allowlist enforcement (#20776)', () => {
+      const alphaTool = 'alpha_note_mcp_alpha';
+      const betaTool = 'beta_note_mcp_beta';
+
+      it('drops an MCP tool that is not in the agent tool list', async () => {
+        const capabilities = [AgentCapabilities.tools];
+        const req = createMockReq(capabilities);
+        mockGetEndpointsConfig.mockResolvedValue(createEndpointsConfig(capabilities));
+
+        await loadToolsForExecution({
+          req,
+          res: {},
+          agent: { id: 'agent_1', tools: [alphaTool] },
+          toolNames: [betaTool],
+          actionsEnabled: false,
+        });
+
+        expect(mockLoadToolsUtil).not.toHaveBeenCalled();
+      });
+
+      it('keeps an MCP tool that is in the agent tool list', async () => {
+        const capabilities = [AgentCapabilities.tools];
+        const req = createMockReq(capabilities);
+        mockGetEndpointsConfig.mockResolvedValue(createEndpointsConfig(capabilities));
+
+        await loadToolsForExecution({
+          req,
+          res: {},
+          agent: { id: 'agent_1', tools: [alphaTool] },
+          toolNames: [alphaTool],
+          actionsEnabled: false,
+        });
+
+        expect(mockLoadToolsUtil).toHaveBeenCalledWith(
+          expect.objectContaining({ tools: [alphaTool] }),
+        );
+      });
+
+      it('keeps a searched MCP tool that exists in the per-agent registry during tool search', async () => {
+        const capabilities = [AgentCapabilities.tools];
+        const req = createMockReq(capabilities);
+        mockGetEndpointsConfig.mockResolvedValue(createEndpointsConfig(capabilities));
+        const toolRegistry = new Map([[betaTool, { name: betaTool }]]);
+
+        await loadToolsForExecution({
+          req,
+          res: {},
+          agent: { id: 'agent_1', tools: [AgentConstants.TOOL_SEARCH] },
+          toolNames: [AgentConstants.TOOL_SEARCH, betaTool],
+          toolRegistry,
+          actionsEnabled: false,
+        });
+
+        expect(mockLoadToolsUtil).toHaveBeenCalledWith(
+          expect.objectContaining({ tools: [betaTool] }),
+        );
+      });
+
+      it('keeps current behavior when the implicit agent has no tool list', async () => {
+        const capabilities = [AgentCapabilities.tools];
+        const req = createMockReq(capabilities);
+        mockGetEndpointsConfig.mockResolvedValue(createEndpointsConfig(capabilities));
+
+        await loadToolsForExecution({
+          req,
+          res: {},
+          agent: { id: 'agent_1' },
+          toolNames: [betaTool],
+          actionsEnabled: false,
+        });
+
+        expect(mockLoadToolsUtil).toHaveBeenCalledWith(
+          expect.objectContaining({ tools: [betaTool] }),
+        );
+      });
+    });
+
     const actionToolName = `get_weather${actionDelimiter}api_example_com`;
     const regularTool = Tools.web_search;
 
@@ -3564,7 +3641,7 @@ describe('ToolService - Action Capability Gating', () => {
           res: {},
           agent: {
             id: 'attached-agent',
-            tools: [Tools.execute_code],
+            tools: [Tools.execute_code, 'lookup_mcp_example'],
             stateful_code_sessions: true,
             code_environment_id: 'personal-machine',
           },
