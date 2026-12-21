@@ -2,6 +2,7 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import childProcess from 'node:child_process';
+import { logger } from '@librechat/data-schemas';
 import type { HookInput, HookEvent } from '@librechat/agents';
 import type { PluginHookExecutionRequest } from './runtime';
 import type { PluginHookHandler } from './schema';
@@ -606,16 +607,32 @@ describe('createCommandExecutor', () => {
       const controller = new AbortController();
       const executor = createCommandExecutor({ pluginRoot, pluginData, killGraceMs: 250 });
       const node = process.execPath.replace(/'/g, "''");
+      // Keep the worker independent of PowerShell quoting and bound its lifetime if cleanup fails.
+      await fs.promises.writeFile(
+        path.join(pluginRoot, 'worker.cjs'),
+        `require('fs').writeFileSync(process.env.PLUGIN_DATA + '/active.pid', String(process.pid));
+         setTimeout(() => {}, 30000);`,
+      );
+      const warnings = jest.spyOn(logger, 'warn');
       const pending = executor.execute(
         request({
           type: 'command',
           command: 'exit 1',
-          commandWindows: `& '${node}' -e "require('fs').writeFileSync(process.env.PLUGIN_DATA + '/active.pid', String(process.pid)); setTimeout(() => {}, 30000)"`,
+          commandWindows: `& '${node}' ./worker.cjs`,
         }),
         controller.signal,
       );
       try {
-        await waitFor(() => fs.existsSync(pidFile) && fs.statSync(pidFile).size > 0);
+        let finished = false;
+        void Promise.resolve(pending).then(() => {
+          finished = true;
+        });
+        await waitFor(() => finished || (fs.existsSync(pidFile) && fs.statSync(pidFile).size > 0));
+        if (finished) {
+          throw new Error('Hook exited before cancellation', {
+            cause: { output: await pending, warnings: warnings.mock.calls },
+          });
+        }
         const pid = Number(await fs.promises.readFile(pidFile, 'utf8'));
         expect(pid).toBeGreaterThan(0);
         expect(process.kill(pid, 0)).toBe(true);
