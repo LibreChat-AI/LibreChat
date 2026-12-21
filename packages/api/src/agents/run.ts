@@ -551,7 +551,13 @@ type RunAgent = Omit<Agent, 'tools'> & {
   azureOptions?: t.AzureOptions;
   tools?: GenericTool[];
   toolDispatch?: boolean;
-  liveTools?: { toolDefinitions?: LCTool[]; toolRegistry?: LCToolRegistry };
+  liveTools?: {
+    toolDefinitions?: LCTool[];
+    toolRegistry?: LCToolRegistry;
+    toolContextMap?: Record<string, unknown>;
+    instructions?: string | null;
+    mcpInstructions?: string;
+  };
   maxContextTokens?: number;
   /** Input budget before headroom, from initializeAgent. */
   baseContextTokens?: number;
@@ -2542,6 +2548,33 @@ function buildSubagentConfigs(
       stripBackgroundFromToolRegistry(baseSelfSurface.toolRegistry, agent.backgroundToolNames),
       agent.intentToolNames,
     );
+    const hasLiveInstructions =
+      hasPlannedTools &&
+      agent.liveTools != null &&
+      ('toolContextMap' in agent.liveTools ||
+        'instructions' in agent.liveTools ||
+        'mcpInstructions' in agent.liveTools);
+    const liveSelfInstructions = hasLiveInstructions
+      ? assembleSystemPrompt(
+          {
+            ...agent,
+            toolContextMap:
+              agent.liveTools != null && 'toolContextMap' in agent.liveTools
+                ? agent.liveTools.toolContextMap
+                : agent.toolContextMap,
+            instructions: [
+              agent.liveTools != null && 'instructions' in agent.liveTools
+                ? agent.liveTools.instructions
+                : agent.instructions,
+              agent.liveTools?.mcpInstructions,
+            ]
+              .filter(Boolean)
+              .join('\n\n')
+              .trim(),
+          },
+          { stableContext: false, conversationBlock: false },
+        ).instructions
+      : undefined;
     /**
      * Provided even when nothing needs sanitizing while a cache key is in play.
      */
@@ -2557,6 +2590,7 @@ function buildSubagentConfigs(
         hasBackground || hasInjectedIntent || hasPlannedTools
           ? {
               ...agentInput,
+              ...(liveSelfInstructions !== undefined ? { instructions: liveSelfInstructions } : {}),
               toolDefinitions: shareDeferredDefinitions(
                 stripIntentFromToolDefinitions(
                   stripBackgroundFromToolDefinitions(

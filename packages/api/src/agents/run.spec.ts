@@ -689,11 +689,16 @@ describe('createRun instructions with prompt caching', () => {
     const input = await agentInput(Providers.ANTHROPIC, true, {
       subagents: { enabled: true, allowSelf: true },
       toolDispatch: true,
+      instructions: 'Base.\n\n# Anchored Server\nOld anchored rules.',
+      toolContextMap: { anchored_builtin: 'Anchored builtin rules.' },
       toolDefinitions: [plannedDeferredTool],
       toolRegistry: new Map([[plannedDeferredTool.name, plannedDeferredTool]]),
       liveTools: {
         toolDefinitions: [liveLateTool],
         toolRegistry: new Map([[liveLateTool.name, liveLateTool]]),
+        instructions: 'Base.',
+        mcpInstructions: '# Late Server\nLive late server rules.',
+        toolContextMap: { live_builtin: 'Live builtin rules.' },
       },
     });
     const selfCfg = (
@@ -701,6 +706,7 @@ describe('createRun instructions with prompt caching', () => {
         subagentConfigs?: Array<{
           self?: boolean;
           agentInputs?: {
+            instructions?: string;
             toolDefinitions?: Array<{ name: string; defer_loading?: boolean }>;
             toolDispatch?: unknown;
           };
@@ -712,5 +718,9 @@ describe('createRun instructions with prompt caching', () => {
     });
     expect(selfCfg?.agentInputs?.toolDefinitions?.[0]?.defer_loading).toBeUndefined();
     expect(selfCfg?.agentInputs?.toolDispatch).toBeUndefined();
+    expect(selfCfg?.agentInputs?.instructions).toContain('Live late server rules.');
+    expect(selfCfg?.agentInputs?.instructions).toContain('Live builtin rules.');
+    expect(selfCfg?.agentInputs?.instructions).not.toContain('Old anchored rules.');
+    expect(selfCfg?.agentInputs?.instructions).not.toContain('Anchored builtin rules.');
   });
 });
