@@ -7,14 +7,14 @@ import type {
   ConversationImportJob,
   TUser,
 } from 'librechat-data-provider';
-import { createStorageAtom } from '~/store/jotai-utils';
+import { createTabIsolatedAtom } from '~/store/jotai-utils';
 import { useAuthContext } from '~/hooks/AuthContext';
 
 type Change = File | { id: string; action: ConversationImportAction };
 
 // Only a hint to resume polling after reload. The server owns the job and its contents.
 const watching = atomFamily((owner: string) =>
-  createStorageAtom('conversation-import:' + owner, false),
+  createTabIsolatedAtom('conversation-import:' + owner, false, 'sessionStorage'),
 );
 const key = (owner: string) => [QueryKeys.conversationImport, owner];
 
