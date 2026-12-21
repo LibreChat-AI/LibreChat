@@ -7,24 +7,20 @@ import { RowHead, Rows, Section } from '~/components/Workspace/Page/Section';
 import { COMMAND_MAX_LENGTH, normalizeCommand } from './values';
 import { useCategories, useLocalize } from '~/hooks';
 
-function Stack({ children }: { children: ReactNode }) {
-  return <div className="flex flex-col">{children}</div>;
-}
-
 /** How the prompt is filed and reached from the chat box. Each row is a title, an info
  *  button for what it does, and one control, so none of them changes height with its value. */
 export default function Settings({
   readOnly,
   portal = true,
   bare = false,
-  divided = true,
+  heading = true,
   action,
 }: {
   readOnly: boolean;
   /** Just the rows, for a form that places them under its own fields. */
   bare?: boolean;
-  /** Whether a hairline separates the rows; a dialog stacks them plain. */
-  divided?: boolean;
+  /** Dialogs keep the field alignment but omit the section heading. */
+  heading?: boolean;
   /** Sits at the end of the heading, the top of the column beside the history pane. */
   action?: ReactNode;
   /** A dialog locks pointer events outside itself, so its menus stay inside it. */
@@ -40,9 +36,8 @@ export default function Settings({
     return [{ label: localize('com_ui_none'), value: '' }, ...filed];
   }, [categories, localize]);
 
-  const Wrapper = divided ? Rows : Stack;
   const rows = (
-    <Wrapper>
+    <Rows>
       <Controller
         name="category"
         control={control}
@@ -106,9 +101,9 @@ export default function Settings({
           )
         }
       />
-    </Wrapper>
+    </Rows>
   );
-  if (bare) {
+  if (bare || !heading) {
     return rows;
   }
   return (

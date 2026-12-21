@@ -3,6 +3,7 @@ import { Ellipsis } from 'lucide-react';
 import * as Ariakit from '@ariakit/react';
 import { Button, DropdownPopup, TooltipAnchor } from '@librechat/client';
 import type { MenuItemProps } from '~/common/menus';
+import { rowActionSlotClasses } from '~/utils';
 import { useLocalize } from '~/hooks';
 
 /** The page bar's overflow menu: everything about the item that is not its content, rare
@@ -12,10 +13,12 @@ import { useLocalize } from '~/hooks';
 export default function More({
   items,
   footer = false,
+  row = false,
 }: {
   items: MenuItemProps[];
   /** Sized and outlined like the buttons beside it, for a dialog's action row. */
   footer?: boolean;
+  row?: boolean;
 }) {
   const localize = useLocalize();
   const shown = useMemo(
@@ -29,7 +32,7 @@ export default function More({
   );
   const menuId = useId();
   const [open, setOpen] = useState(false);
-  return (
+  const menu = (
     <DropdownPopup
       portal
       focusLoop
@@ -45,10 +48,19 @@ export default function More({
             <Ariakit.MenuButton
               aria-label={localize('com_ui_more_options')}
               render={
-                footer ? (
-                  <Button type="button" variant="outline" size="icon" />
+                row ? (
+                  <Button
+                    type="button"
+                    variant="row-action-reveal"
+                    size="icon-xs"
+                    data-open={open || undefined}
+                  />
                 ) : (
-                  <Button type="button" variant="ghost" size="icon-button-sm" />
+                  <Button
+                    type="button"
+                    variant={footer ? 'outline' : 'ghost'}
+                    size={footer ? 'icon' : 'icon-button-sm'}
+                  />
                 )
               }
             >
@@ -59,6 +71,7 @@ export default function More({
       }
     />
   );
+  return row ? <div className={rowActionSlotClasses({ open })}>{menu}</div> : menu;
 }
 
 /** Whether a menu would show anything, so a bar can drop the button when it would be empty. */
@@ -68,24 +81,24 @@ export function hasItems(items: MenuItemProps[]): boolean {
 
 /** A menu of one visible item is that item as a button in the bar, of none is nothing, and
  *  of several is "...". The button keeps the item's ref, so a dialog it opens returns focus. */
-export function Actions({ items }: { items: MenuItemProps[] }) {
+export function Actions({ items, row = false }: { items: MenuItemProps[]; row?: boolean }) {
   const shown = items.filter((item) => item.show !== false && item.separate !== true);
   if (shown.length === 0) {
     return null;
   }
   if (shown.length > 1) {
-    return <More items={items} />;
+    return <More items={items} row={row} />;
   }
   const [item] = shown;
-  return (
+  const button = (
     <TooltipAnchor
       description={item.label ?? ''}
       render={
         <Button
           ref={item.ref}
           type="button"
-          variant="ghost"
-          size="icon-button-sm"
+          variant={row ? 'row-action-reveal' : 'ghost'}
+          size={row ? 'icon-xs' : 'icon-button-sm'}
           aria-label={item.label}
           disabled={item.disabled}
           onClick={item.onClick as React.MouseEventHandler<HTMLButtonElement> | undefined}
@@ -95,4 +108,5 @@ export function Actions({ items }: { items: MenuItemProps[] }) {
       }
     />
   );
+  return row ? <div className={rowActionSlotClasses()}>{button}</div> : button;
 }
