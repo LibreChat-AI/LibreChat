@@ -12,6 +12,7 @@ import { runSkillDeletion, SkillDeletionClaimLostError } from './deletion';
 import { createConcurrencyLimiter } from '~/utils/promise';
 import { getStorageMetadata } from '~/storage/metadata';
 import { getSafeErrorMetadata } from '~/utils/errors';
+import { isShutdownInProgress } from '~/app/shutdown';
 
 type Persistence = Omit<
   SkillDeletionDeps,
@@ -66,7 +67,7 @@ export interface SkillDeletionService {
     skillId: string,
   ) => Promise<DeleteSkillResult & { blobCleanupManaged: boolean }>;
   startSkillDeletionSweep: (options?: Partial<SkillDeletionSweepOptions>) => {
-    stop: () => void;
+    stop: () => Promise<void>;
     runOnce: () => Promise<void>;
   };
 }
@@ -168,10 +169,19 @@ export function createSkillDeletionService(deps: SkillDeletionServiceDeps): Skil
         throw error;
       }
     };
+    const heartbeats = new Set<Promise<void>>();
     const heartbeat = setInterval(() => {
-      void assertClaim().catch((error) =>
-        deps.logger.error('[skill deletion] Claim heartbeat failed:', getSafeErrorMetadata(error)),
-      );
+      const refresh = assertClaim()
+        .catch((error) =>
+          deps.logger.error(
+            '[skill deletion] Claim heartbeat failed:',
+            getSafeErrorMetadata(error),
+          ),
+        )
+        .finally(() => {
+          heartbeats.delete(refresh);
+        });
+      heartbeats.add(refresh);
     }, claimLeaseMs / 4);
     heartbeat.unref?.();
     try {
@@ -222,6 +232,9 @@ export function createSkillDeletionService(deps: SkillDeletionServiceDeps): Skil
       throw error;
     } finally {
       clearInterval(heartbeat);
+      if (heartbeats.size > 0) {
+        await Promise.allSettled(heartbeats);
+      }
       if (!lost) {
         try {
           await assertClaim();
@@ -263,8 +276,17 @@ export function createSkillDeletionService(deps: SkillDeletionServiceDeps): Skil
   /** Completed tombstones remain eligible for cold audits: delayed writers may surface later. */
   function startSkillDeletionSweep(options: Partial<SkillDeletionSweepOptions> = {}) {
     const { sweepIntervalMs = 60_000, claimLeaseMs = 120_000, batchSize = 100 } = options;
-    let running = false;
+    if (isShutdownInProgress()) {
+      return {
+        stop: async () => {},
+        runOnce: async () => {},
+      };
+    }
+    let stopped = false;
+    let active: Promise<void> | undefined;
+    let interval: NodeJS.Timeout | undefined;
     async function sweepAbandonedIntents() {
+      if (stopped || isShutdownInProgress()) return;
       const intents = await deps.persistence.listAbandonedSkillUploadIntents(batchSize);
       if (intents.length === 0) return;
       const config = await deps.loadConfig();
@@ -276,6 +298,7 @@ export function createSkillDeletionService(deps: SkillDeletionServiceDeps): Skil
       const results = await Promise.allSettled(
         intents.map((intent) =>
           limit(async () => {
+            if (stopped || isShutdownInProgress()) return;
             const { fileId } = intent;
             const owner = randomUUID();
             if (
@@ -301,13 +324,19 @@ export function createSkillDeletionService(deps: SkillDeletionServiceDeps): Skil
                 throw error;
               }
             };
+            const heartbeats = new Set<Promise<void>>();
             const heartbeat = setInterval(() => {
-              void assertClaim().catch((error) =>
-                deps.logger.error(
-                  '[skill upload intent] Claim heartbeat failed:',
-                  getSafeErrorMetadata(error),
-                ),
-              );
+              const refresh = assertClaim()
+                .catch((error) =>
+                  deps.logger.error(
+                    '[skill upload intent] Claim heartbeat failed:',
+                    getSafeErrorMetadata(error),
+                  ),
+                )
+                .finally(() => {
+                  heartbeats.delete(refresh);
+                });
+              heartbeats.add(refresh);
             }, claimLeaseMs / 4);
             heartbeat.unref?.();
             try {
@@ -377,6 +406,9 @@ export function createSkillDeletionService(deps: SkillDeletionServiceDeps): Skil
               );
             } finally {
               clearInterval(heartbeat);
+              if (heartbeats.size > 0) {
+                await Promise.allSettled(heartbeats);
+              }
               if (!lost) {
                 try {
                   await assertClaim();
@@ -409,66 +441,86 @@ export function createSkillDeletionService(deps: SkillDeletionServiceDeps): Skil
         }
       }
     }
-    async function tick() {
-      if (running) return;
-      running = true;
-      try {
-        await deps.runAsSystem(async () => {
-          try {
-            await deps.persistence.discoverUnjournaledDeletions(batchSize);
-            const tombstones = await deps.persistence.listSkillDeletionTombstones(batchSize);
-            const config = await deps.loadConfig();
-            if (config?.skillDeletion?.finalizationEnabled === true) {
-              const concurrency =
-                config?.fileConfig?.skills?.deletionCleanupConcurrency ??
-                DEFAULT_SKILL_DELETION_CLEANUP_CONCURRENCY;
-              // Bound both active tombstones and their aggregate provider calls;
-              // each Skill also bounds its own file fanout in runSkillDeletion.
-              const limitTombstones = createConcurrencyLimiter(concurrency);
-              const limitBlob = createConcurrencyLimiter(concurrency);
-              await Promise.all(
-                tombstones.map((tombstone) =>
-                  limitTombstones(async () => {
-                    const skillId = tombstone.skillId;
-                    try {
-                      const progress = await deleteWithClaim(
-                        skillId,
-                        claimLeaseMs,
-                        config,
-                        limitBlob,
-                      );
-                      if (!progress.cleanupComplete) {
-                        // A live upload is never timed out automatically. Operators must verify
-                        // its writer is dead before explicitly abandoning the intent.
-                        deps.logger.warn(
-                          `[skill deletion] ${skillId} pending manual/retry cleanup: ${progress.failedSteps.join(', ')}`,
+    function tick(): Promise<void> {
+      if (stopped || isShutdownInProgress() || active != null) {
+        return Promise.resolve();
+      }
+      const pass = (async () => {
+        try {
+          await deps.runAsSystem(async () => {
+            try {
+              await deps.persistence.discoverUnjournaledDeletions(batchSize);
+              if (stopped || isShutdownInProgress()) return;
+              const tombstones = await deps.persistence.listSkillDeletionTombstones(batchSize);
+              if (stopped || isShutdownInProgress()) return;
+              const config = await deps.loadConfig();
+              if (config?.skillDeletion?.finalizationEnabled === true) {
+                const concurrency =
+                  config?.fileConfig?.skills?.deletionCleanupConcurrency ??
+                  DEFAULT_SKILL_DELETION_CLEANUP_CONCURRENCY;
+                // Bound both active tombstones and their aggregate provider calls;
+                // each Skill also bounds its own file fanout in runSkillDeletion.
+                const limitTombstones = createConcurrencyLimiter(concurrency);
+                const limitBlob = createConcurrencyLimiter(concurrency);
+                await Promise.all(
+                  tombstones.map((tombstone) =>
+                    limitTombstones(async () => {
+                      if (stopped || isShutdownInProgress()) return;
+                      const skillId = tombstone.skillId;
+                      try {
+                        const progress = await deleteWithClaim(
+                          skillId,
+                          claimLeaseMs,
+                          config,
+                          limitBlob,
+                        );
+                        if (!progress.cleanupComplete) {
+                          // A live upload is never timed out automatically. Operators must verify
+                          // its writer is dead before explicitly abandoning the intent.
+                          deps.logger.warn(
+                            `[skill deletion] ${skillId} pending manual/retry cleanup: ${progress.failedSteps.join(', ')}`,
+                          );
+                        }
+                      } catch (error) {
+                        deps.logger.error(
+                          `[skill deletion] Cleanup failed for ${skillId}:`,
+                          getSafeErrorMetadata(error),
                         );
                       }
-                    } catch (error) {
-                      deps.logger.error(
-                        `[skill deletion] Cleanup failed for ${skillId}:`,
-                        getSafeErrorMetadata(error),
-                      );
-                    }
-                  }),
-                ),
-              );
+                    }),
+                  ),
+                );
+              }
+            } finally {
+              // Active Skills can own abandoned upload intents with no deletion tombstone.
+              if (!stopped && !isShutdownInProgress()) {
+                await sweepAbandonedIntents();
+              }
             }
-          } finally {
-            // Active Skills can own abandoned upload intents with no deletion tombstone.
-            await sweepAbandonedIntents();
-          }
-        });
-      } catch (error) {
-        deps.logger.error('[skill deletion] Sweep failed:', getSafeErrorMetadata(error));
-      } finally {
-        running = false;
-      }
+          });
+        } catch (error) {
+          deps.logger.error('[skill deletion] Sweep failed:', getSafeErrorMetadata(error));
+        } finally {
+          active = undefined;
+        }
+      })();
+      active = pass;
+      return pass;
     }
-    const interval = setInterval(tick, sweepIntervalMs);
+    interval = setInterval(() => {
+      void tick();
+    }, sweepIntervalMs);
     interval.unref?.();
     void tick();
-    return { stop: () => clearInterval(interval), runOnce: tick };
+    const stop = async (): Promise<void> => {
+      stopped = true;
+      if (interval != null) {
+        clearInterval(interval);
+        interval = undefined;
+      }
+      await active;
+    };
+    return { stop, runOnce: tick };
   }
 
   return { deleteSkillById, deleteSkillForLegacy, startSkillDeletionSweep };

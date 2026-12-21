@@ -467,6 +467,7 @@ if (cluster.isMaster) {
   // Tear down stream resources before shared caches and telemetry exporters shut down.
   registerShutdownTask('generation job manager', destroyGenerationJobManager, { priority: 100 });
   const expiredFileSweep = createClusteredFileSweep(cacheConfig.USE_REDIS, startExpiredFileSweep);
+  registerShutdownTask('file sweeps', expiredFileSweep.stop, { phase: 'pre-drain' });
 
   /** Handle inter-process messages from master */
   process.on('message', (msg) => {
@@ -630,8 +631,10 @@ if (cluster.isMaster) {
     app.locals.sdkModelHost = createSdkModelHost(appConfig?.endpoints?.agents?.sdkHostModels);
     initializeFileStorage(appConfig);
     initializeGitHubSkillSync(appConfig);
-    startSkillDeletionSweep(appConfig.skillDeletion);
-    startArtifactSweep(appConfig);
+    const skillDeletionSweep = startSkillDeletionSweep(appConfig.skillDeletion);
+    registerShutdownTask('skill deletion sweep', skillDeletionSweep.stop, { phase: 'pre-drain' });
+    const artifactSweep = startArtifactSweep(appConfig);
+    registerShutdownTask('artifact sweep', artifactSweep.stop, { phase: 'pre-drain' });
     // Register configured tool-approval policy hooks (mirrors the standard startup path).
     // Hooks are registered process-wide and act only in runs where approval is on.
     await configureSubagentTaskRouting(appConfig?.endpoints?.agents?.subagentActivity);

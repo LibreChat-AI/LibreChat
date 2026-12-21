@@ -1,5 +1,6 @@
 import { FileSources } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
+import { isShutdownInProgress } from '~/app/shutdown';
 
 const DEFAULT_FILE_RETENTION_SWEEP_INTERVAL_MS = 60 * 60 * 1000;
 const DEFAULT_FILE_RETENTION_MAX_ATTEMPTS = 10;
@@ -65,6 +66,10 @@ export type ExpiredFileSweepResult = {
   scanned: number;
   deleted: number;
   failed: number;
+};
+
+export type FileSweepHandle = {
+  stop: () => Promise<void>;
 };
 
 export function getFileRetentionSweepInterval(
@@ -259,6 +264,9 @@ export async function sweepExpiredFiles(
   };
 
   for (const file of files) {
+    if (isShutdownInProgress()) {
+      break;
+    }
     const userId = typeof file.user === 'string' ? file.user : file.user?.toString?.();
     if (!userId) {
       logger.warn(`[sweepExpiredFiles] Skipping expired file without user: ${file.file_id}`);
@@ -305,15 +313,22 @@ export async function sweepExpiredFiles(
 /** Joins configuration readiness with distributed or primary-assigned ownership. */
 export function createClusteredFileSweep(
   distributed: boolean,
-  start: (options: ExpiredFileSweepOptions) => NodeJS.Timeout | null,
-): { configure: (options: ExpiredFileSweepOptions) => void; assign: () => void } {
+  start: (options: ExpiredFileSweepOptions) => FileSweepHandle | null | void,
+): {
+  configure: (options: ExpiredFileSweepOptions) => void;
+  assign: () => void;
+  stop: () => Promise<void>;
+} {
   let eligible = distributed;
   let started = false;
+  let stopped = false;
   let options: ExpiredFileSweepOptions | undefined;
+  let handle: FileSweepHandle | undefined;
+  let stopPromise: Promise<void> | undefined;
   const maybeStart = () => {
-    if (!eligible || started || options == null) return;
+    if (stopped || isShutdownInProgress() || !eligible || started || options == null) return;
     started = true;
-    start(options);
+    handle = start(options) ?? undefined;
   };
   return {
     configure: (value) => {
@@ -324,40 +339,67 @@ export function createClusteredFileSweep(
       eligible = true;
       maybeStart();
     },
+    stop: () => {
+      stopped = true;
+      if (stopPromise == null) {
+        const current = handle;
+        stopPromise = current ? Promise.resolve(current.stop()) : Promise.resolve();
+      }
+      return stopPromise;
+    },
   };
 }
 
 export function startExpiredFileSweep(
   options: ExpiredFileSweepOptions | undefined = {},
   { sweepExpiredFiles, runAsSystem, isLeader, logger }: StartSweepDependencies,
-): NodeJS.Timeout | null {
+): FileSweepHandle {
   const intervalMs = getFileRetentionSweepInterval();
   if (intervalMs === 0) {
     logger.info('[sweepExpiredFiles] Disabled by FILE_RETENTION_SWEEP_INTERVAL_MS=0');
-    return null;
+    return { stop: async () => {} };
+  }
+  if (isShutdownInProgress()) {
+    return { stop: async () => {} };
   }
 
-  let isSweeping = false;
-  const runSweep = async () => {
-    if (isSweeping) {
+  let stopped = false;
+  let active: Promise<void> | undefined;
+  let interval: NodeJS.Timeout | undefined;
+  const runSweep = () => {
+    if (stopped || isShutdownInProgress() || active != null) {
       return;
     }
 
-    isSweeping = true;
-    try {
-      if (!(await isLeader())) {
-        return;
+    const pass = (async () => {
+      try {
+        if (!(await isLeader())) {
+          return;
+        }
+        if (stopped || isShutdownInProgress()) {
+          return;
+        }
+        await runAsSystem(() => sweepExpiredFiles(options));
+      } catch (error) {
+        logger.error('[sweepExpiredFiles] Background sweep failed:', error);
+      } finally {
+        active = undefined;
       }
-      await runAsSystem(() => sweepExpiredFiles(options));
-    } catch (error) {
-      logger.error('[sweepExpiredFiles] Background sweep failed:', error);
-    } finally {
-      isSweeping = false;
-    }
+    })();
+    active = pass;
   };
 
   runSweep();
-  const interval = setInterval(runSweep, intervalMs);
+  interval = setInterval(runSweep, intervalMs);
   interval.unref?.();
-  return interval;
+  return {
+    stop: async () => {
+      stopped = true;
+      if (interval != null) {
+        clearInterval(interval);
+        interval = undefined;
+      }
+      await active;
+    },
+  };
 }

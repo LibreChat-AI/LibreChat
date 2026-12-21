@@ -33,6 +33,37 @@ describe.each(['index', 'experimental'])('%s recovery loop shutdown wiring', (en
         stop: stopMarketplaceJobs,
       };
     });
+    const stopSkillDeletionSweep = jest.fn(async () => {
+      events.push('stop:skill-deletion');
+    });
+    const startSkillDeletionSweep = jest.fn(() => {
+      events.push('start:skill-deletion');
+      return { stop: stopSkillDeletionSweep, runOnce: async () => {} };
+    });
+    const stopArtifactSweep = jest.fn(async () => {
+      events.push('stop:artifact-sweep');
+    });
+    const startArtifactSweep = jest.fn(() => {
+      events.push('start:artifact-sweep');
+      return { stop: stopArtifactSweep, runOnce: async () => {} };
+    });
+    const stopExpiredFileSweep = jest.fn(async () => {
+      events.push('stop:file-sweeps');
+    });
+    const startExpiredFileSweep = jest.fn(() => {
+      events.push('start:file-sweeps');
+      return { stop: stopExpiredFileSweep };
+    });
+    const stopClusteredFileSweep = jest.fn(async () => {
+      events.push('stop:clustered-file-sweeps');
+    });
+    const createClusteredFileSweep = jest.fn(() => ({
+      configure: jest.fn(() => {
+        events.push('configure:file-sweeps');
+      }),
+      assign: jest.fn(),
+      stop: stopClusteredFileSweep,
+    }));
     const noop = new Proxy(
       function () {
         return noop;
@@ -76,6 +107,7 @@ describe.each(['index', 'experimental'])('%s recovery loop shutdown wiring', (en
         },
         startCodeEnvironmentLifecycleReconciler,
         stopCodeEnvironmentLifecycleReconciler,
+        createClusteredFileSweep,
         startRoleCacheInvalidation: async () => noop,
         createDeploymentThemeShell: () => () => '',
         createCspPolicy: () => null,
@@ -190,6 +222,15 @@ describe.each(['index', 'experimental'])('%s recovery loop shutdown wiring', (en
           if (id === './services/Marketplace') {
             return { startMarketplaceJobs };
           }
+          if (id === './services/Skills/deletion') {
+            return { startSkillDeletionSweep };
+          }
+          if (id === './services/Exhibits') {
+            return { startArtifactSweep, mountArtifactOrigin: async () => {} };
+          }
+          if (id === './services/Files/process') {
+            return { startExpiredFileSweep };
+          }
           if (id === './routes') {
             return routes;
           }
@@ -287,6 +328,36 @@ describe.each(['index', 'experimental'])('%s recovery loop shutdown wiring', (en
       );
     } else {
       expect(registrations.has('marketplace jobs')).toBe(false);
+    }
+
+    expect(registrations.get('skill deletion sweep')).toEqual({
+      fn: stopSkillDeletionSweep,
+      options: { phase: 'pre-drain' },
+    });
+    expect(events.indexOf('register:skill deletion sweep')).toBeLessThan(
+      events.indexOf('setupGracefulShutdown'),
+    );
+
+    expect(registrations.get('artifact sweep')).toEqual({
+      fn: stopArtifactSweep,
+      options: { phase: 'pre-drain' },
+    });
+    expect(events.indexOf('register:artifact sweep')).toBeLessThan(
+      events.indexOf('setupGracefulShutdown'),
+    );
+
+    expect(registrations.get('file sweeps')).toEqual({
+      fn: entrypoint === 'experimental' ? stopClusteredFileSweep : stopExpiredFileSweep,
+      options: { phase: 'pre-drain' },
+    });
+    expect(events.indexOf('register:file sweeps')).toBeLessThan(
+      events.indexOf('setupGracefulShutdown'),
+    );
+    if (entrypoint === 'experimental') {
+      expect(createClusteredFileSweep).toHaveBeenCalledWith(false, startExpiredFileSweep);
+      expect(events.indexOf('register:file sweeps')).toBeLessThan(
+        events.indexOf('configure:file-sweeps'),
+      );
     }
   });
 });

@@ -8,6 +8,7 @@ import {
   getFileRetentionMaxAttempts,
   getFileRetentionSweepInterval,
 } from './sweep';
+import { runGracefulShutdown, __resetShutdownStateForTests } from '~/app/shutdown';
 
 describe('expired file sweep helpers', () => {
   const logger = {
@@ -359,27 +360,38 @@ describe('expired file sweep helpers', () => {
     expect(getFileRetentionSweepInterval('0.5')).toBe(60 * 60 * 1000);
   });
 
-  it('does not start the interval when the sweep is disabled', () => {
-    process.env.FILE_RETENTION_SWEEP_INTERVAL_MS = '0';
+  afterEach(() => {
+    __resetShutdownStateForTests();
+    jest.useRealTimers();
+  });
 
-    const interval = startExpiredFileSweep(
+  it('does not start the interval when the sweep is disabled', async () => {
+    jest.useFakeTimers();
+    process.env.FILE_RETENTION_SWEEP_INTERVAL_MS = '0';
+    const sweep = jest.fn();
+    const isLeader = jest.fn().mockResolvedValue(true);
+
+    const handle = startExpiredFileSweep(
       { appConfig: {} as AppConfig },
       {
-        sweepExpiredFiles: jest.fn(),
+        sweepExpiredFiles: sweep,
         runAsSystem: jest.fn((fn) => fn()),
-        isLeader: jest.fn().mockResolvedValue(true),
+        isLeader,
         logger,
       },
     );
 
-    expect(interval).toBeNull();
+    await jest.advanceTimersByTimeAsync(5_000);
+    await handle.stop();
+    expect(isLeader).not.toHaveBeenCalled();
+    expect(sweep).not.toHaveBeenCalled();
     expect(logger.info).toHaveBeenCalledWith(
       '[sweepExpiredFiles] Disabled by FILE_RETENTION_SWEEP_INTERVAL_MS=0',
     );
   });
 
   it.each([true, false])('joins local assignment and config in either order: %s', (assignFirst) => {
-    const start = jest.fn().mockReturnValue(null);
+    const start = jest.fn().mockReturnValue({ stop: jest.fn().mockResolvedValue(undefined) });
     const coordinator = createClusteredFileSweep(false, start);
     const options = { appConfig: {} as AppConfig };
     if (assignFirst) coordinator.assign();
@@ -394,12 +406,52 @@ describe('expired file sweep helpers', () => {
   });
 
   it('registers distributed candidates without primary assignment', () => {
-    const start = jest.fn().mockReturnValue(null);
+    const start = jest.fn().mockReturnValue({ stop: jest.fn().mockResolvedValue(undefined) });
     const coordinator = createClusteredFileSweep(true, start);
     expect(start).not.toHaveBeenCalled();
     coordinator.configure({ appConfig: {} as AppConfig });
     coordinator.assign();
     expect(start).toHaveBeenCalledTimes(1);
+  });
+
+  it('propagates stop to the clustered sweep handle and refuses late start after stop or shutdown', async () => {
+    let releaseStop!: () => void;
+    const underlyingStop = jest.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          releaseStop = resolve;
+        }),
+    );
+    const start = jest.fn().mockReturnValue({ stop: underlyingStop });
+    const coordinator = createClusteredFileSweep(false, start);
+    coordinator.configure({ appConfig: {} as AppConfig });
+    coordinator.assign();
+
+    let stopSettled = false;
+    const stop1 = coordinator.stop().then(() => {
+      stopSettled = true;
+    });
+    const stop2 = coordinator.stop();
+    await Promise.resolve();
+    expect(stopSettled).toBe(false);
+
+    releaseStop();
+    await Promise.all([stop1, stop2]);
+    expect(stopSettled).toBe(true);
+    expect(underlyingStop).toHaveBeenCalledTimes(1);
+
+    const lateStart = jest.fn();
+    const unstarted = createClusteredFileSweep(false, lateStart);
+    await unstarted.stop();
+    unstarted.configure({ appConfig: {} as AppConfig });
+    unstarted.assign();
+    expect(lateStart).not.toHaveBeenCalled();
+
+    await runGracefulShutdown();
+    const shuttingDown = createClusteredFileSweep(true, lateStart);
+    shuttingDown.configure({ appConfig: {} as AppConfig });
+    await shuttingDown.stop();
+    expect(lateStart).not.toHaveBeenCalled();
   });
 
   it('does not overlap a slow sweep with the next interval', async () => {
@@ -413,7 +465,7 @@ describe('expired file sweep helpers', () => {
         }),
     );
     const isLeader = jest.fn().mockResolvedValue(true);
-    const interval = startExpiredFileSweep(
+    const handle = startExpiredFileSweep(
       {},
       {
         sweepExpiredFiles: sweep,
@@ -429,7 +481,92 @@ describe('expired file sweep helpers', () => {
     await jest.advanceTimersByTimeAsync(1000);
     expect(sweep).toHaveBeenCalledTimes(2);
     finish();
-    clearInterval(interval ?? undefined);
+    await handle.stop();
+  });
+
+  it('awaits an in-flight sweep on stop, prevents later ticks, and skips work if stopped during isLeader', async () => {
+    jest.useFakeTimers();
+    process.env.FILE_RETENTION_SWEEP_INTERVAL_MS = '1000';
+    let finishSweep!: () => void;
+    let sweepStarted!: () => void;
+    const onSweepStarted = new Promise<void>((resolve) => {
+      sweepStarted = resolve;
+    });
+    const sweep = jest.fn().mockImplementation(
+      () =>
+        new Promise<void>((resolve) => {
+          finishSweep = resolve;
+          sweepStarted();
+        }),
+    );
+    const handle = startExpiredFileSweep(
+      {},
+      {
+        sweepExpiredFiles: sweep,
+        isLeader: jest.fn().mockResolvedValue(true),
+        runAsSystem: (fn) => fn(),
+        logger,
+      },
+    );
+    await onSweepStarted;
+
+    let stopSettled = false;
+    const stop1 = handle.stop().then(() => {
+      stopSettled = true;
+    });
+    const stop2 = handle.stop();
+    await Promise.resolve();
+    expect(stopSettled).toBe(false);
+
+    finishSweep();
+    await Promise.all([stop1, stop2]);
+    expect(stopSettled).toBe(true);
+
+    await jest.advanceTimersByTimeAsync(5000);
+    expect(sweep).toHaveBeenCalledTimes(1);
+
+    // Stopping while isLeader() is still pending skips starting the sweep once leadership resolves.
+    let resolveLeader!: (leader: boolean) => void;
+    const skippedSweep = jest.fn();
+    const pendingLeaderHandle = startExpiredFileSweep(
+      {},
+      {
+        sweepExpiredFiles: skippedSweep,
+        isLeader: () =>
+          new Promise<boolean>((resolve) => {
+            resolveLeader = resolve;
+          }),
+        runAsSystem: (fn) => fn(),
+        logger,
+      },
+    );
+    const pendingStop = pendingLeaderHandle.stop();
+    resolveLeader(true);
+    await pendingStop;
+    expect(skippedSweep).not.toHaveBeenCalled();
+  });
+
+  it('refuses to start expired file sweep when graceful shutdown is already in progress', async () => {
+    jest.useFakeTimers();
+    process.env.FILE_RETENTION_SWEEP_INTERVAL_MS = '1000';
+    await runGracefulShutdown();
+    const sweep = jest.fn();
+    const isLeader = jest.fn().mockResolvedValue(true);
+
+    const handle = startExpiredFileSweep(
+      {},
+      {
+        sweepExpiredFiles: sweep,
+        isLeader,
+        runAsSystem: (fn) => fn(),
+        logger,
+      },
+    );
+    await jest.advanceTimersByTimeAsync(5000);
+    await handle.stop();
+
+    expect(isLeader).not.toHaveBeenCalled();
+    expect(sweep).not.toHaveBeenCalled();
   });
 
   it('fails closed on leadership errors and retries on the next interval', async () => {
@@ -440,7 +577,7 @@ describe('expired file sweep helpers', () => {
       .fn()
       .mockRejectedValueOnce(new Error('redis down'))
       .mockResolvedValue(true);
-    const interval = startExpiredFileSweep(
+    const handle = startExpiredFileSweep(
       {},
       {
         sweepExpiredFiles: sweep,
@@ -453,7 +590,7 @@ describe('expired file sweep helpers', () => {
     expect(sweep).not.toHaveBeenCalled();
     await jest.advanceTimersByTimeAsync(1000);
     expect(sweep).toHaveBeenCalledTimes(1);
-    clearInterval(interval ?? undefined);
+    await handle.stop();
   });
 
   it('runs the sweep only on the elected leader and permits follower takeover', async () => {
@@ -463,7 +600,7 @@ describe('expired file sweep helpers', () => {
     const runAsSystem = jest.fn((fn) => fn());
     const isLeader = jest.fn().mockResolvedValueOnce(false).mockResolvedValueOnce(true);
 
-    const interval = startExpiredFileSweep(
+    const handle = startExpiredFileSweep(
       { appConfig: {} as AppConfig },
       { sweepExpiredFiles: sweep, runAsSystem, isLeader, logger },
     );
@@ -478,6 +615,6 @@ describe('expired file sweep helpers', () => {
     expect(isLeader).toHaveBeenCalledTimes(2);
     expect(runAsSystem).toHaveBeenCalledTimes(1);
     expect(sweep).toHaveBeenCalledTimes(1);
-    clearInterval(interval ?? undefined);
+    await handle.stop();
   });
 });
