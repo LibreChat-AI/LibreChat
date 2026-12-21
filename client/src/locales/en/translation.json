@@ -6002,6 +6002,7 @@
   "com_ui_slack_apps_redirect": "OAuth redirect URL",
   "com_ui_slack_apps_events": "Events URL",
   "com_ui_slack_apps_interactions": "Interactivity URL",
+  "com_ui_slack_apps_commands": "Commands URL",
   "com_ui_slack_apps_copy_setting": "Copy {{0}}",
   "com_ui_slack_apps_secret_keep": "Leave a secret blank to keep the current value.",
   "com_ui_slack_apps_remove": "Remove app",
