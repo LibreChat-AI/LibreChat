@@ -458,7 +458,13 @@ describe('createCommandExecutor', () => {
       expect(launch).toHaveBeenCalledWith(
         windows ? 'powershell.exe' : 'bash',
         windows
-          ? ['-NoLogo', '-NoProfile', '-Command', handler.commandWindows]
+          ? [
+              '-NoLogo',
+              '-NoProfile',
+              '-NonInteractive',
+              '-Command',
+              expect.stringContaining(handler.commandWindows),
+            ]
           : ['-c', handler.command, 'bash'],
         expect.objectContaining({ cwd: pluginRoot }),
       );
@@ -583,6 +589,9 @@ describe('createCommandExecutor', () => {
     } catch {
       return true;
     }
+    if (process.platform === 'win32') {
+      return false;
+    }
     try {
       const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
       return stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) === 'Z';
@@ -596,6 +605,84 @@ describe('createCommandExecutor', () => {
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
   };
+
+  if (process.platform === 'win32') {
+    test.each([
+      ['pipeline input', 'param()', '$input'],
+      ['raw stdin', '1,2 | & { [void]$input } # Read stdin directly', '[Console]::In.ReadToEnd()'],
+    ])('PowerShell receives JSON through %s', async (_mode, preamble, reader) => {
+      const executor = createCommandExecutor({ pluginRoot, pluginData, killGraceMs: 250 });
+      // Resolve the inbox JSON cmdlets directly in the minimal hook environment.
+      const commandWindows = `${preamble}
+$json = ${reader}
+Import-Module ([IO.Path]::Combine($PSHOME, 'Modules', 'Microsoft.PowerShell.Utility', 'Microsoft.PowerShell.Utility.psd1'))
+$payload = $json | ConvertFrom-Json
+@{ reason = $payload.session_id } | ConvertTo-Json -Compress`;
+      const result = await executor.execute(
+        request({ type: 'command', command: 'exit 1', commandWindows }),
+        AbortSignal.timeout(10000),
+      );
+      expect(result).toEqual({ reason: 'conversation-1' });
+    });
+
+    test.each(['abort', 'exit'])(
+      'PowerShell terminates the active hook descendant on %s',
+      async (action) => {
+        const pidFile = path.join(pluginData, 'active.pid');
+        const controller = new AbortController();
+        const executor = createCommandExecutor({ pluginRoot, pluginData, killGraceMs: 250 });
+        const node = process.execPath.replace(/'/g, "''");
+        // Bound the worker lifetime even if cleanup fails. PowerShell waits for it explicitly.
+        const launch = jest.spyOn(childProcess, 'spawn');
+        const commandWindows = `param()
+$ErrorActionPreference = 'Stop'
+try {
+  $info = [Diagnostics.ProcessStartInfo]::new('${node}', '-e "setTimeout(() => {}, 30000)"')
+  $info.UseShellExecute = $false
+  $worker = [Diagnostics.Process]::Start($info)
+  [IO.File]::WriteAllText([IO.Path]::Combine($env:PLUGIN_DATA, 'active.pid'), [string]$worker.Id)
+  $worker.WaitForExit()
+  [Console]::Error.WriteLine('Worker exited with code ' + $worker.ExitCode)
+} catch {
+  [Console]::Error.WriteLine($_.Exception.Message)
+}
+exit 2`;
+        const pending = executor.execute(
+          request({ type: 'command', command: 'exit 1', commandWindows }),
+          controller.signal,
+        );
+        try {
+          let finished = false;
+          void Promise.resolve(pending).then(() => {
+            finished = true;
+          });
+          await waitFor(
+            () => finished || (fs.existsSync(pidFile) && fs.statSync(pidFile).size > 0),
+          );
+          if (finished) {
+            throw new Error(
+              `Hook exited before releasing the worker: ${JSON.stringify(await pending)}`,
+            );
+          }
+          const pid = Number(await fs.promises.readFile(pidFile, 'utf8'));
+          expect(pid).toBeGreaterThan(0);
+          expect(process.kill(pid, 0)).toBe(true);
+          if (action === 'abort') {
+            controller.abort();
+          } else {
+            // Skip the abort handler so taskkill cannot account for this cleanup.
+            const shell: childProcess.ChildProcess = launch.mock.results[0].value;
+            expect(shell.kill('SIGKILL')).toBe(true);
+          }
+          await pending;
+          await waitFor(() => isGone(pid));
+          expect(isGone(pid)).toBe(true);
+        } finally {
+          controller.abort();
+        }
+      },
+    );
+  }
 
   test('escalates to a group SIGKILL when a descendant survives SIGTERM past the wrapper', async () => {
     const pidFile = path.join(pluginData, 'survivor.pid');
