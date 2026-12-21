@@ -368,7 +368,7 @@ export function createIntegrationService({
     gh: GitHubIntegration,
     held: Held[],
     { scope, record }: NonNullable<Awaited<ReturnType<typeof legacyGrant>>>,
-  ): Promise<'linked' | 'same' | 'limit' | 'changed'> {
+  ): Promise<{ id: string } | 'same' | 'limit' | 'changed'> {
     const { account, scopes } = await fetchGitHubProfile(fetchFn, gh, record.accessToken);
     const same = held.find(
       (h) => h.account.host === gh.host && h.account.account.id === account.id,
@@ -405,7 +405,7 @@ export function createIntegrationService({
       return 'limit';
     }
     await ensureDefaults(userId, result.value, ['pulls']);
-    return 'linked';
+    return { id: result.value.id };
   }
 
   async function ensureDefaults(
@@ -552,6 +552,21 @@ export function createIntegrationService({
       const prior = existing ? await accounts.credential(userId, existing.id) : null;
       if (existing != null && prior == null) throw new Error('The account is no longer connected');
       const features = state.features.filter((f) => gh.features[f]);
+      // Only event setup consumes the popup id. A pulls-only re-consent can finish
+      // before the events popup reads the list, but must not take over its setup.
+      let flowId = features.includes('events') ? state.flowId : undefined;
+      if (
+        flowId == null &&
+        prior?.account.features.events &&
+        prior.credential.type === 'integration_oauth'
+      ) {
+        const previous = await accounts.readToken(userId, prior.account.id, new Date(now()));
+        if (previous != null) {
+          const grant = pullRequestGrants.parse(previous.token);
+          if (!pullRequestGrants.isRefused(grant) && grant.clientId === gh.clientId)
+            flowId = grant.flowId;
+        }
+      }
       const record = {
         v: randomUUID(),
         usedAt: now(),
@@ -560,7 +575,7 @@ export function createIntegrationService({
         ...(issued.accessExpiresAt != null ? { accessExpiresAt: issued.accessExpiresAt } : {}),
         clientId: gh.clientId,
         lineage: randomUUID(),
-        flowId: state.flowId,
+        flowId,
       };
       const result = await accounts.consent(
         {
@@ -608,6 +623,55 @@ export function createIntegrationService({
       return token(userId, id, gh);
     },
 
+    /** The token of the account that serves `feature` by default; `not_connected` without one. */
+    async tokenFor(
+      userId: string,
+      feature: IntegrationFeature,
+      gh: GitHubIntegration,
+    ): Promise<IntegrationTokenResult> {
+      if (!gh.features[feature]) return fail('not_connected');
+      const account = await accounts.getDefault(userId, 'github', gh.host, feature);
+      return account == null ? fail('not_connected') : token(userId, account.id, gh);
+    },
+
+    /** A refused access token can still be renewed. Only end a grant that cannot refresh. */
+    async reject(
+      userId: string,
+      id: string,
+      gh: GitHubIntegration,
+      refusedToken: string,
+    ): Promise<void> {
+      const held = await accounts.credential(userId, id);
+      if (held == null) return;
+      // A retention write may race the refusal. Never replace a newer token or a refresh claim.
+      for (let attempt = 0; attempt < 3; attempt++) {
+        const row = await accounts.readToken(userId, id, new Date(now()));
+        if (row == null) return;
+        const record = pullRequestGrants.parse(row.token);
+        if (pullRequestGrants.isRefused(record) || record.accessToken !== refusedToken) return;
+        if (record.refreshToken != null) {
+          if (!isLive(record, REFRESH_SKEW_MS)) return;
+          const { v: _v, ...grant } = record;
+          if ((await write(userId, id, { ...grant, accessExpiresAt: 0 }, gh, row.raw)) != null)
+            return;
+          continue;
+        }
+        const { clientId, lineage, generation } = record;
+        const refused = { refused: true as const, clientId, lineage };
+        const ended = await write(
+          userId,
+          id,
+          generation != null ? { ...refused, generation } : refused,
+          gh,
+          row.raw,
+        );
+        if (ended == null) continue;
+        await mark(userId, held, 'expired', 'unauthorized');
+        return;
+      }
+      throw new Error('The rejected grant could not be updated');
+    },
+
     /** The owner's accounts, after linking an existing pull request grant. */
     async list(userId: string, gh: GitHubIntegration | null): Promise<IntegrationAccountView[]> {
       const all = await accounts.list(userId);
@@ -615,7 +679,8 @@ export function createIntegrationService({
         (h): h is Held => h != null,
       );
       const legacy = gh != null ? await legacyGrant(userId, gh) : undefined;
-      let linked = false;
+      let linked: string | undefined;
+      let changed = false;
       if (gh != null && legacy != null) {
         const lineage = legacy.record.lineage;
         /** Keyed by token too: a rejected token that is later refreshed gets another try. */
@@ -628,36 +693,45 @@ export function createIntegrationService({
             if (error instanceof TokenRejectedError) return 'same' as const;
             throw error;
           });
-          linked = outcome === 'linked' || outcome === 'changed';
+          if (typeof outcome === 'object') linked = outcome.id;
+          changed = outcome === 'changed';
           /** A full account list frees up on disconnect, so only lasting outcomes are cached. */
           if (outcome === 'same') skip(key);
         }
       }
       const credentials = new Map(held.map((h) => [h.account.id, h.credential]));
-      const rows = linked ? await accounts.list(userId) : all;
+      const rows = linked != null || changed ? await accounts.list(userId) : all;
       /** A token past its retention is gone even though the account still reads active. */
       const at = new Date(now());
-      const gone = new Set(
-        await Promise.all(
-          held
-            .filter((h) => h.credential.type !== PULL_REQUEST_OAUTH_TYPE)
-            .map(async ({ account }) =>
-              (await accounts.readToken(userId, account.id, at)) == null ? account.id : null,
-            ),
-        ),
+      const gone = new Set<string>();
+      const flows = new Map<string, string>();
+      await Promise.all(
+        held.map(async ({ account, credential }) => {
+          if (credential.type === PULL_REQUEST_OAUTH_TYPE) return;
+          const row = await accounts.readToken(userId, account.id, at);
+          if (row == null) {
+            gone.add(account.id);
+            return;
+          }
+          const grant = pullRequestGrants.parse(row.token);
+          if (!pullRequestGrants.isRefused(grant) && grant.flowId != null)
+            flows.set(account.id, grant.flowId);
+        }),
       );
       return rows.map((account) => {
         const cred = credentials.get(account.id);
+        if (account.id === linked) return { ...viewAccount(account, gh), linked: true };
         if (gone.has(account.id)) {
           return viewAccount(account, gh, { status: 'expired', reason: 'revoked' });
         }
         if (legacy === undefined || cred?.type !== PULL_REQUEST_OAUTH_TYPE) {
-          return viewAccount(account, gh);
+          const flowId = flows.get(account.id);
+          return { ...viewAccount(account, gh), ...(flowId != null && { flowId }) };
         }
         if (legacy == null)
           return viewAccount(account, gh, { status: 'expired', reason: 'revoked' });
         return cred.lineage === legacy.record.lineage
-          ? viewAccount(account, gh)
+          ? { ...viewAccount(account, gh), linked: true }
           : viewAccount(account, gh, { status: 'reconnect', reason: 'revoked' });
       });
     },

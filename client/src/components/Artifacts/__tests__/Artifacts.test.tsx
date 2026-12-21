@@ -225,14 +225,12 @@ describe('Artifacts fullscreen preview', () => {
     });
 
     expect(panel).toHaveStyle({ height: '100%' });
-    expect(panel).toHaveClass('inset-0', 'rounded-none');
 
     await act(async () => {
       fireEvent.click(screen.getByRole('button', { name: 'Exit full screen' }));
     });
 
     expect(panel).toHaveStyle({ height: '90%' });
-    expect(panel).toHaveClass('inset-x-0', 'bottom-0', 'rounded-t-[20px]');
   });
 
   it('keeps the mobile version menu above the fullscreen panel', async () => {

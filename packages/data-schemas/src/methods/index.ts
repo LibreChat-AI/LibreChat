@@ -202,6 +202,7 @@ import {
 } from './conversation';
 import { createChatProjectMethods, type ChatProjectMethods } from './chatProject';
 import { createChatProjectAccessMethods } from './chatProjectAccess';
+import { createProjectChatMethods, type ProjectChatMethods } from './projectChats';
 import type { ChatProjectAccessMethods } from './chatProjectAccess';
 import { createConversationMetadataMethods } from './conversationMetadata';
 import type { ConversationMetadataMethods } from './conversationMetadata';
@@ -432,6 +433,7 @@ export type AllMethods = {
   ConversationMetadataMethods &
   ChatProjectMethods &
   ChatProjectAccessMethods &
+  ProjectChatMethods &
   TxMethods &
   TransactionMethods &
   SpendTokensMethods &
@@ -530,6 +532,7 @@ export function createMethods(
     getUserPrincipals: (...args) => userGroupMethods.getUserPrincipals(...args),
     getEffectivePermissionsForResources: (...args) =>
       aclEntryMethods.getEffectivePermissionsForResources(...args),
+    findAccessibleResources: (...args) => aclEntryMethods.findAccessibleResources(...args),
   });
 
   const conversationMethods = createConversationMethods(mongoose, {
@@ -727,6 +730,7 @@ export function createMethods(
     ...createConversationMetadataMethods(mongoose),
     ...createChatProjectMethods(mongoose, projectAccess, aclEntryMethods),
     ...projectAccess,
+    ...createProjectChatMethods(mongoose),
     /* Tier 3 */
     ...txMethods,
     ...transactionMethods,
@@ -766,6 +770,23 @@ export function createMethods(
 }
 
 export { ChatProjectError } from './chatProject';
+export { parseProjectChatCursor } from './projectChats';
+export { projectChatRoot } from './share';
+export type {
+  SharedForkSnapshot,
+  SharedMessagesPreflight,
+  GetSharedMessagesOptions,
+  SharedLinkContentPreflight,
+} from './share';
+export type {
+  ProjectChat,
+  ProjectChatFile,
+  ProjectChatCursor,
+  ProjectChatStatus,
+  ShareProjectChatInput,
+  ShareProjectChatResult,
+  ShareProjectChatErrorCode,
+} from './projectChats';
 export type { ChatProjectViewer, ChatProjectGrant } from './chatProjectAccess';
 export { deriveListingVisibility } from './listing';
 export { MAX_LISTING_JOB_ATTEMPTS, LISTING_JOB_RETRY_DELAYS_MS } from './listingModeration';
@@ -864,6 +885,7 @@ export type {
   AgentEventActorReconciliationStorageMetrics,
   ChatProjectMethods,
   ChatProjectAccessMethods,
+  ProjectChatMethods,
   TxMethods,
   TransactionMethods,
   SpendTokensMethods,

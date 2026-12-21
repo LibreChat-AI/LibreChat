@@ -12,6 +12,7 @@ const { executeHooks } = require('@librechat/agents');
 const { Constants } = require('librechat-data-provider');
 const { buildHITLRunWiring, clearToolApprovalHooks } = require('@librechat/api');
 const { loadAndFormatTools } = require('~/server/services/start/tools');
+const db = require('~/models');
 
 jest.mock('~/server/services/start/tools', () => ({
   loadAndFormatTools: jest.fn(() => ({})),
@@ -157,8 +158,8 @@ describe('published telemetry settings', () => {
 describe('tool-approval hooks declared in librechat.yaml', () => {
   /** The decision a new run makes for `write_file` with the config the server serves now. */
   async function decide() {
-    const { endpoints } = await getAppConfig({ role: 'USER' });
-    const wiring = buildHITLRunWiring(endpoints?.agents?.toolApproval);
+    const appConfig = await getAppConfig({ role: 'USER' });
+    const wiring = buildHITLRunWiring(appConfig.endpoints?.agents?.toolApproval, { appConfig });
     const { decision } = await executeHooks({
       registry: wiring.hooks,
       matchQuery: 'write_file',
@@ -197,6 +198,26 @@ describe('tool-approval hooks declared in librechat.yaml', () => {
     writePolicy([missing]);
     await invalidateConfigCaches();
     expect(await decide()).toBe('ask');
+  });
+
+  it('guard a tool when only an admin override turns approval on', async () => {
+    const toolApproval = { enabled: false, allow: ['write_file'], hooks: [missing] };
+    writeYaml({ endpoints: { agents: { toolApproval } } });
+    db.getApplicableConfigs.mockResolvedValue([
+      {
+        principalType: 'role',
+        principalId: '__base__',
+        priority: 0,
+        isActive: true,
+        overrides: { endpoints: { agents: { toolApproval: { enabled: true } } } },
+      },
+    ]);
+    try {
+      await reloadConfigCaches();
+      expect(await decide()).toBe('ask');
+    } finally {
+      db.getApplicableConfigs.mockResolvedValue([]);
+    }
   });
 
   it('refuse a reload whose `crash` hook cannot load, keeping the hooks in force', async () => {

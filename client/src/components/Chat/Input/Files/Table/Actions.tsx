@@ -201,7 +201,7 @@ const Actions = memo(function Actions({
       />
       {dialog === 'details' && (
         <OGDialog open onOpenChange={(open) => !open && setDialog(undefined)} triggerRef={details}>
-          <OGDialogContent title={localize('com_ui_details')} className="w-11/12 max-w-md">
+          <OGDialogContent className="w-11/12 max-w-md">
             <OGDialogHeader>
               <OGDialogTitle>{localize('com_ui_details')}</OGDialogTitle>
             </OGDialogHeader>

@@ -39,6 +39,7 @@ const {
   createReplayWriter,
   attachReplayStream,
   closeReconnectableStream,
+  toClientResumeState,
 } = require('@librechat/api');
 const {
   bindProtectedTelemetry,
@@ -572,7 +573,7 @@ const chatStatus = async (req, res) => {
     active: isActive,
     read: getConvoCodeApprovalMode,
   });
-  resumeState = authorizeAssistantResume(req, job, resumeState);
+  const clientResumeState = toClientResumeState(authorizeAssistantResume(req, job, resumeState));
   res.json({
     active: isActive,
     // What the run's next gated call is decided under, so an attaching client shows that mode.
@@ -582,11 +583,11 @@ const chatStatus = async (req, res) => {
     ...(unrecoveredSteers && { unrecoveredSteers }),
     streamId: conversationId,
     status: job.status,
-    aggregatedContent: resumeState?.aggregatedContent ?? [],
+    aggregatedContent: clientResumeState?.aggregatedContent ?? [],
     createdAt: job.createdAt,
     elapsedMs: getGenerationElapsedMs(job),
     isTemporary: isTemporaryGeneration(req, job.metadata),
-    resumeState,
+    resumeState: clientResumeState,
     // Surface the live pending approval so a client rebuilding from /chat/status
     // (reload / cross-replica) has the action id + payload to render and submit
     // the prompt, not just the knowledge that the stream is paused. Client-safe

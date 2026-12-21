@@ -284,7 +284,7 @@ test.describe('conversation management', () => {
     await sendAndExpectReply(page, uniqueLabel('portal-context'));
     await page.getByRole('button', { name: 'Chat options' }).click();
     await page.getByTestId('share-conversation-menu-item').click();
-    const dialog = page.getByRole('dialog', { name: 'Share link to chat' });
+    const dialog = page.getByRole('dialog', { name: 'Share chat' });
     await expect(dialog).toBeVisible();
     await dialog.getByRole('button', { name: 'Create a shared link' }).click();
     const input = dialog.getByTestId('shared-link-url');

@@ -39,6 +39,7 @@ import BackgroundSignIn from '~/components/Nav/Settings/BackgroundSignIn';
 import { eventConnectionsDialogAtom } from '~/components/Events/state';
 import { useLinksSummary } from '~/components/Channels/links/queries';
 import DiscordSettings from '~/components/Channels/discord/Settings';
+import { useIntegrationsQuery } from '~/data-provider/Integrations';
 import LinkAccount from '~/components/Channels/links/LinkAccount';
 import Providers from '~/components/Channels/links/Providers';
 import { ProviderIcon } from '~/components/Events/Provider';
@@ -119,6 +120,7 @@ export default function Integrations() {
    */
   const letters = useEventDeadLetters({ limit: 10, offset: 0 }, access.data?.read === true);
   const pull = usePullRequestConnectionQuery();
+  const integrations = useIntegrationsQuery(user != null);
   const principalKey = user ? JSON.stringify([user.tenantId ?? '_', user.id]) : '';
   const links = useLinksSummary(principalKey);
   const slack = useSlackWorkspaces(principalKey, user != null);
@@ -140,6 +142,29 @@ export default function Integrations() {
       .join(', ') || undefined;
   const attention = (provider: 'github' | 'linear') =>
     suspended(provider) ? localize('com_ui_events_connection_suspended') : undefined;
+
+  /** The caller's own GitHub accounts, and whether they can sign in to add one. */
+  const githubAccounts = (integrations.data?.accounts ?? []).filter(
+    (one) => one.provider === 'github',
+  );
+  const signsIn =
+    integrations.data?.providers.some(
+      (one) =>
+        one.provider === 'github' &&
+        one.features.some((f) => f === 'pulls' || (f === 'events' && list.data?.tokens === true)),
+    ) === true;
+  const githubNames =
+    Array.from(
+      new Set([
+        ...githubAccounts.map((one) => one.account.login ?? one.account.name ?? one.account.id),
+        ...named('github').map((one) => one.name ?? one.account.name),
+      ]),
+    ).join(', ') || undefined;
+  const githubAttention =
+    attention('github') ??
+    (githubAccounts.some((one) => one.status !== 'active')
+      ? localize('com_ui_integrations_account_reconnect_needed')
+      : undefined);
 
   /** A grant whose app is gone stays listed, so it can still be removed. */
   const pullShown =
@@ -165,14 +190,22 @@ export default function Integrations() {
       row: <BackgroundSignIn />,
     });
   }
-  if ((canList && githubOffered) || (pullShown && pullProvider === 'github')) {
+  if (
+    (canList && githubOffered) ||
+    (pullShown && pullProvider === 'github') ||
+    signsIn ||
+    githubAccounts.length > 0
+  ) {
     entries.push({
       key: 'github',
       name: localize('com_ui_pr_provider_github'),
       icon: <Mark Icon={GithubIcon} />,
-      detail: names('github'),
-      connected: named('github').length > 0 || (pullProvider === 'github' && pullConnected),
-      attention: attention('github'),
+      detail: githubNames,
+      connected:
+        named('github').length > 0 ||
+        githubAccounts.length > 0 ||
+        (pullProvider === 'github' && pullConnected),
+      attention: githubAttention,
     });
   }
   if (pullShown && (pullProvider === 'gitlab' || pullProvider === 'bitbucket')) {
@@ -305,6 +338,7 @@ export default function Integrations() {
     access.isInitialLoading ||
     list.isInitialLoading ||
     pull.isInitialLoading ||
+    integrations.isInitialLoading ||
     slack.isInitialLoading ||
     discord.query.isInitialLoading;
   const requested = request?.provider;
@@ -398,13 +432,18 @@ export default function Integrations() {
 
   /** A failed read hides what it would list, so it says so and offers to read again. */
   const linkStatus = !hasSlackLinks && !hasDiscordLinks && accounts;
-  const failed = (access.isError || (canList && list.isError)) && (
+  const failed = (integrations.isError || access.isError || (canList && list.isError)) && (
     <ErrorCard
-      message={localize('com_ui_events_connections_error')}
+      message={localize(
+        integrations.isError
+          ? 'com_ui_integrations_accounts_error'
+          : 'com_ui_events_connections_error',
+      )}
       action={{
         label: localize('com_ui_retry'),
-        disabled: access.isFetching || list.isFetching,
+        disabled: integrations.isFetching || access.isFetching || list.isFetching,
         onClick: () => {
+          if (integrations.isError) void integrations.refetch();
           if (access.isError) void access.refetch();
           if (canList && list.isError) void list.refetch();
         },
@@ -501,6 +540,7 @@ export default function Integrations() {
       )}
       {canList && access.data != null && (
         <Webhooks
+          viewerId={user?.id}
           open={open === 'webhook'}
           access={access.data}
           onOpenChange={close}

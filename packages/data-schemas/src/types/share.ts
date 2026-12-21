@@ -73,6 +73,16 @@ export interface ISharedLink {
   artifacts?: ArtifactVersionRef[];
   /** The key the link was created for, cleared once it no longer holds it; never selected. */
   claim?: string;
+  /**
+   * The chat project the chat is shared with, see `methods/projectChats.ts`. Such a row is no link:
+   * it has an `author` and no `user`, nobody is granted anything on it, and its `shareId` is a
+   * random value that no answer contains.
+   */
+  projectId?: string;
+  /** Whose chat it is, on rows with a `projectId`. */
+  author?: string;
+  /** The chat left the project only because its author lost access, so it stays shared. */
+  detached?: boolean;
 }
 
 export interface ShareServiceError extends Error {

@@ -9,6 +9,7 @@ function makeDeps() {
     ),
     withDeploymentSkillIds: jest.fn((ids: string[]) => [...ids, 'deployment-1']),
     canCreateSkill: jest.fn(async () => true),
+    getUserById: jest.fn(async () => ({ skillStates: { 'view-1': false } })),
   };
 }
 
@@ -21,7 +22,10 @@ describe('loadSkillAccess', () => {
       accessibleSkillIds: [],
       editableSkillIds: [],
       skillCreateAllowed: false,
+      skillStates: {},
+      defaultActiveOnShare: false,
     });
+    expect(deps.getUserById).not.toHaveBeenCalled();
     expect(deps.findAccessibleResources).not.toHaveBeenCalled();
     expect(deps.canCreateSkill).not.toHaveBeenCalled();
   });
@@ -50,6 +54,8 @@ describe('loadSkillAccess', () => {
       accessibleSkillIds: ['view-1', 'deployment-1'],
       editableSkillIds: ['edit-1'],
       skillCreateAllowed: true,
+      skillStates: { 'view-1': false },
+      defaultActiveOnShare: false,
     });
     expect(deps.findAccessibleResources).toHaveBeenCalledWith({
       userId: 'user-1',

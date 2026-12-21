@@ -2,12 +2,13 @@ import { logger, SystemCapabilities } from '@librechat/data-schemas';
 import { Permissions, PermissionBits, hasProjectsPermission } from 'librechat-data-provider';
 import type { NextFunction, Request as ServerRequest, Response as ServerResponse } from 'express';
 import type { IChatProject, ChatProjectViewer, ChatProjectGrant } from '@librechat/data-schemas';
+import type { ProjectsAction } from 'librechat-data-provider';
 import type { HasCapabilityFn } from '~/middleware/capabilities';
 import type { ChatProjectTenantSource } from './context';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { getChatProjectTenantId } from './context';
 
-export type ProjectsPermission = Permissions.USE | Permissions.CREATE;
+export type ProjectsPermission = ProjectsAction;
 
 export interface ProjectsUser {
   id?: string;
@@ -125,11 +126,13 @@ export interface ProjectAccessDeps extends ProjectGrantDeps {
   hasCapability?: HasCapabilityFn;
 }
 
-/** What anyone but the owner gets: no count, time or id of the owner's chats. */
+/** What anyone but the owner gets: no count, time or id of the owner's chats. A chat of the owner
+ *  also moves `updatedAt`. */
 export function withoutOwnerActivity({
   conversationCount: _count,
   lastConversationAt: _at,
   lastConversationId: _id,
+  updatedAt: _updated,
   slot: _slot,
   ...project
 }: IChatProject): AccessibleProject {

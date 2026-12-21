@@ -44,6 +44,8 @@ interface FilePreviewDialogProps {
   fileSource?: string;
   fileSize?: number;
   deliveryPath?: TFile['llmDeliveryPath'];
+  /** The project the file may belong to when the viewer did not add it. */
+  projectId?: string | null;
   /** Where focus returns on close when the dialog is opened without a trigger. */
   triggerRef?: React.RefObject<HTMLElement | null>;
 }
@@ -119,13 +121,14 @@ export default function FilePreviewDialog({
   fileSource,
   fileSize,
   deliveryPath,
+  projectId,
   triggerRef,
 }: FilePreviewDialogProps) {
   const localize = useLocalize();
   const viewLabelId = useId();
   const { useUser, useFileMap } = useMessagePartsHost();
   const user = useUser();
-  const { shareId } = useShareContext();
+  const { shareId, projectId: sharedProjectId } = useShareContext();
   const fileMap = useFileMap();
   const textDelivery = shouldUseExtractedTextPreview(
     deliveryPath ?? (!shareId && fileId ? fileMap?.[fileId]?.llmDeliveryPath : undefined),
@@ -136,9 +139,22 @@ export default function FilePreviewDialog({
   const dual = textDelivery && kind === 'pdf';
   const [view, setView] = useState<PreviewView>(DEFAULT_PREVIEW_VIEW);
   // Downloads own URLs; previews share bytes and create only their display URL.
-  const { refetch: downloadOwned } = useFileDownload(user?.id ?? '', fileId, { direct: false });
-  const { refetch: downloadShared } = useSharedFileDownload(shareId, fileId);
-  const { refetch: previewFile } = useFilePreviewBlob(user?.id, fileId, shareId);
+  const { refetch: downloadOwned } = useFileDownload(user?.id ?? '', fileId, {
+    direct: false,
+    projectId,
+  });
+  const { refetch: downloadShared } = useSharedFileDownload(
+    shareId,
+    fileId,
+    'download',
+    sharedProjectId,
+  );
+  const { refetch: previewFile } = useFilePreviewBlob(
+    user?.id,
+    fileId,
+    shareId,
+    shareId ? sharedProjectId : projectId,
+  );
   // A shared viewer must stay inside the share-scoped authorization boundary;
   // citation and retrieval previews do not carry a rewritten filepath signal.
   const useShared = shouldUseSharedFileDownload(shareId, fileId);
@@ -166,6 +182,7 @@ export default function FilePreviewDialog({
       enabled: open && showExtractedText && !!fileId,
     },
     shareId,
+    sharedProjectId,
   );
   const downloadFilename = getDownloadFilename(fileName, fileId, fileSource);
   const displayedText = showExtractedText ? (extractedPreview?.text ?? null) : fileContent;
@@ -304,10 +321,10 @@ export default function FilePreviewDialog({
   return (
     <OGDialog open={open} onOpenChange={onOpenChange} triggerRef={triggerRef}>
       <OGDialogContent
-        className="flex w-full max-w-4xl flex-col !overflow-hidden p-0"
+        className="flex w-full max-w-4xl flex-col !overflow-hidden"
         showCloseButton={true}
       >
-        <div className="shrink-0 px-6 pe-12 pt-6">
+        <div className="shrink-0 pe-6">
           <OGDialogTitle className="truncate text-base">{fileName}</OGDialogTitle>
           <div className="mt-0.5 flex items-center gap-3">
             <OGDialogDescription className="min-w-0 truncate">
@@ -341,7 +358,7 @@ export default function FilePreviewDialog({
           )}
         </div>
 
-        <div className="relative min-h-0 flex-1 overflow-y-auto px-6 pt-4 pb-6">
+        <div className="relative min-h-0 flex-1 overflow-y-auto pt-4">
           {isLoading && (
             <div className="bg-surface-secondary text-text-secondary flex h-60 items-center justify-center rounded-lg">
               <Shimmer className="text-sm">{localize('com_ui_loading')}</Shimmer>

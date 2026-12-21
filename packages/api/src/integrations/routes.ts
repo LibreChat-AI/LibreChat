@@ -1,7 +1,8 @@
 import express from 'express';
-import { integrationFeatures } from 'librechat-data-provider';
 import { logger, getTenantId, tenantStorage } from '@librechat/data-schemas';
+import { EModelEndpoint, integrationFeatures } from 'librechat-data-provider';
 import type {
+  TAgentsEndpoint,
   TIntegrationConnectStart,
   TIntegrationDisconnect,
   IntegrationFeature,
@@ -22,8 +23,9 @@ import {
   validateOAuthSession,
 } from '~/oauth/csrf';
 import { INTEGRATION_OAUTH_CALLBACK_PATH, createIntegrationService } from './service';
-import { getAppConfigOptionsFromUser } from '~/app/service';
+import { supportsIntegrationPulls, resolvePullRequestHost } from '~/pulls/settings';
 import { createTermsRouteGate } from '~/middleware/terms';
+import { readPullRequestConfig } from '~/pulls/handler';
 import { resolveGitHubIntegration } from './settings';
 import { getOAuthCallbackUrl } from '~/oauth/url';
 import { getSafeErrorMetadata } from '~/utils';
@@ -51,14 +53,24 @@ export function createIntegrationHandlers(deps: {
   /** The user a callback's signed state names; null if gone. */
   getUser: (userId: string) => Promise<AppConfigUserLike | null>;
   env: Env;
+  /** Ends what a disconnected account backed, such as its event connections. */
+  onDisconnect?: (userId: string, accountId: string) => Promise<unknown>;
 }) {
   /** `integrations` is operator configuration, so it is read from the base config only. */
   async function configFor(
     user: AppConfigUserLike | null | undefined,
   ): Promise<GitHubIntegration | null> {
-    const options = { ...getAppConfigOptionsFromUser(user), skipRuntimeAugmentation: true };
-    const config = await deps.getAppConfig({ ...options, baseOnly: true });
-    return resolveGitHubIntegration(config?.integrations, deps.env);
+    const { base: config, settings } = await readPullRequestConfig(deps.getAppConfig, user);
+    const gh = resolveGitHubIntegration(config?.integrations, deps.env);
+    const agents = config?.endpoints?.[EModelEndpoint.agents] as TAgentsEndpoint | undefined;
+    // Only offer a replacement for the legacy sign-in when lookups use this host.
+    if (gh?.features.pulls && !supportsIntegrationPulls(settings, gh.host)) {
+      gh.features.pulls = false;
+    }
+    if (gh?.features.events && resolvePullRequestHost(agents?.events?.github?.host) !== gh.host) {
+      gh.features.events = false;
+    }
+    return gh;
   }
 
   const redirect = (res: Response, page: string) => res.redirect(`${getBasePath()}${page}`);
@@ -81,7 +93,12 @@ export function createIntegrationHandlers(deps: {
       }
       /** A changed client or host voids flows started before it. */
       const gh = await configFor({ ...user, id: claims.userId });
-      if (gh == null || gh.host !== claims.host || gh.client !== claims.client) {
+      if (
+        gh == null ||
+        gh.host !== claims.host ||
+        gh.client !== claims.client ||
+        !claims.features.some((feature) => gh.features[feature])
+      ) {
         fail(res, 'invalid_state', claims.flowId);
         return;
       }
@@ -203,6 +220,8 @@ export function createIntegrationHandlers(deps: {
       if (!userId) return void unauthorized(res);
       try {
         const gh = await configFor(req.user).catch(() => null);
+        // Keep the account available for another attempt if withdrawal fails.
+        await deps.onDisconnect?.(userId, idOf(req));
         const result = await deps.service.disconnect(userId, idOf(req), gh);
         if (result == null) {
           res.status(404).json({ error: 'Account not found', code: 'NOT_FOUND' });
@@ -218,9 +237,7 @@ export function createIntegrationHandlers(deps: {
   };
 }
 
-/** Mounted under `/api/integrations` (callback URL `/api/integrations/oauth/callback`); without
- *  `JWT_SECRET` no route is registered. */
-export function createIntegrationRouter(deps: {
+type ServiceDeps = {
   accounts: IntegrationAccounts;
   store: Pick<
     PullRequestOAuthStore,
@@ -228,19 +245,13 @@ export function createIntegrationRouter(deps: {
   >;
   fetchFn: PullRequestFetch;
   env: Env;
-  getAppConfig: (options: GetAppConfigOptions) => Promise<AppConfig>;
-  getUserById: (
-    userId: string,
-    fields: string,
-  ) => Promise<{ role?: string; tenantId?: string; idOnTheSource?: string | null } | null>;
-  requireJwtAuth: RequestHandler;
-  markNavigation: RequestHandler;
-  callbackLimiter: RequestHandler;
-}): Router {
-  const router = express.Router();
+};
+
+/** The deployment's integration service, or null without `JWT_SECRET` (it signs the state). */
+export function createIntegrationServiceFromEnv(deps: ServiceDeps): IntegrationService | null {
   const secret = deps.env.JWT_SECRET;
-  if (!secret) return router;
-  const service = createIntegrationService({
+  if (!secret) return null;
+  return createIntegrationService({
     accounts: deps.accounts,
     store: deps.store,
     fetchFn: deps.fetchFn,
@@ -250,6 +261,26 @@ export function createIntegrationRouter(deps: {
       INTEGRATION_OAUTH_CALLBACK_PATH,
     ),
   });
+}
+
+/** Mounted under `/api/integrations` (callback URL `/api/integrations/oauth/callback`); without
+ *  a service (no `JWT_SECRET`) no route is registered. */
+export function createIntegrationRouter(deps: {
+  service: IntegrationService | null;
+  env: Env;
+  getAppConfig: (options: GetAppConfigOptions) => Promise<AppConfig>;
+  getUserById: (
+    userId: string,
+    fields: string,
+  ) => Promise<{ role?: string; tenantId?: string; idOnTheSource?: string | null } | null>;
+  requireJwtAuth: RequestHandler;
+  markNavigation: RequestHandler;
+  callbackLimiter: RequestHandler;
+  onDisconnect?: (userId: string, accountId: string) => Promise<unknown>;
+}): Router {
+  const router = express.Router();
+  const { service } = deps;
+  if (service == null) return router;
   const handlers = createIntegrationHandlers({
     service,
     getAppConfig: deps.getAppConfig,
@@ -264,6 +295,7 @@ export function createIntegrationRouter(deps: {
       };
     },
     env: deps.env,
+    ...(deps.onDisconnect != null && { onDisconnect: deps.onDisconnect }),
   });
   const authed = (handler: (req: ServerRequest, res: Response) => Promise<void>) =>
     handler as unknown as RequestHandler;

@@ -3,7 +3,9 @@ import { SystemRoles } from 'librechat-data-provider';
 import type { NextFunction, Request, Response } from 'express';
 import type { StoredTwoFactorAccount, TokenIssuance } from './twoFactor';
 import type { CloudFrontCookieScope } from '~/cdn/cloudfront-cookies';
+import type { ServerRequest } from '~/types/http';
 import { isTokenRetired, isTwoFactorEnrollmentRequired } from './twoFactor';
+import { tenantContextMiddleware } from '~/middleware/tenant';
 import { clearEnrollmentViewer } from './gates';
 import { isEnabled } from '~/utils';
 
@@ -37,6 +39,18 @@ export interface ShareFileAuthDependencies {
   enrollmentRequired?: typeof isTwoFactorEnrollmentRequired;
   tokenRetired?: typeof isTokenRetired;
   enabled?: typeof isEnabled;
+}
+
+/**
+ * For a file an `<img>` asks for, after the two optional sign-ins: somebody must be signed in, and
+ * the request enters their tenant, which signing in by cookie leaves to the route.
+ */
+export function requireFileViewer(req: ServerRequest, res: Response, next: NextFunction): void {
+  if (!req.user) {
+    res.status(401).json({ message: 'Unauthorized' });
+    return;
+  }
+  tenantContextMiddleware(req, res, next);
 }
 
 export function createOptionalShareFileAuth(deps: ShareFileAuthDependencies) {

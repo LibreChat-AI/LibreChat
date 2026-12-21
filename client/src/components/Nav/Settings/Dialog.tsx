@@ -9,6 +9,7 @@ import {
   useMediaQuery,
   useRemScale,
   DIALOG_SCRIM_CLASS,
+  DIALOG_FRAME_CLASSES,
 } from '@librechat/client';
 import type { SectionId, SettingsTab } from './types';
 import type { TDialogProps } from '~/common';
@@ -198,16 +199,14 @@ export default function SettingsDialog({
                 }
               }}
               className={cn(
-                /** Headless UI panel, so it bypasses the shared dialog primitives
-                 *  and needs the contrast edge declared here. `shadow-2xl` is a
-                 *  black shadow with nothing to separate against on a black canvas. */
-                'bg-surface-dialog border-border-light high-contrast:border high-contrast:border-solid high-contrast:border-border-medium high-contrast:shadow-none rounded-theme-surface flex max-h-[85vh] w-full flex-col overflow-hidden border-(length:--theme-dialog-stroke) shadow-2xl',
+                DIALOG_FRAME_CLASSES,
+                'flex max-h-[85vh] w-full flex-col overflow-hidden',
                 !isSmallScreen && 'h-[85vh] w-[56.25rem] max-w-[calc(100vw-4rem)]',
               )}
             >
               <DialogTitle
                 as="div"
-                className="border-border-inset text-text-primary flex items-center justify-between border-b p-5"
+                className="border-border-inset text-text-primary flex items-center justify-between border-b pb-5"
               >
                 {inDetail ? (
                   <Button
@@ -243,7 +242,7 @@ export default function SettingsDialog({
                   onValueChange={(v) => setActiveTab(v as SettingsTab)}
                   orientation="vertical"
                   className={cn(
-                    'flex min-h-0 flex-1 flex-col gap-4 overflow-hidden p-5',
+                    'flex min-h-0 flex-1 flex-col gap-4 overflow-hidden pt-5',
                     !isSmallScreen && 'flex-row gap-6',
                   )}
                 >

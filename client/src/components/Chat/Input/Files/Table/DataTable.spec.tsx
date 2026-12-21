@@ -433,4 +433,59 @@ describe('File library DataTable', () => {
       'h-theme-button-sm',
     );
   });
+
+  it('tracks the measured table header height in the full-width backdrop and hides it while loading', () => {
+    let observedHeight = 36;
+    let resizeCallback: ResizeObserverCallback | undefined;
+    const originalResizeObserver = window.ResizeObserver;
+    const originalHeaderRect = HTMLTableSectionElement.prototype.getBoundingClientRect;
+
+    HTMLTableSectionElement.prototype.getBoundingClientRect = function getHeaderRect() {
+      return {
+        width: 640,
+        height: observedHeight,
+        top: 0,
+        left: 0,
+        bottom: observedHeight,
+        right: 640,
+        x: 0,
+        y: 0,
+        toJSON: () => ({}),
+      } as DOMRect;
+    };
+
+    window.ResizeObserver = class MockResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        resizeCallback = callback;
+      }
+
+      observe() {}
+
+      unobserve() {}
+
+      disconnect() {}
+    } as unknown as typeof ResizeObserver;
+
+    try {
+      const { rerenderWith } = renderTable({ data: [], total: 0, isLoading: true });
+      expect(screen.queryByTestId('files-table-header-backdrop')).toBeNull();
+
+      rerenderWith({ data: makeFiles(3), total: 3, isLoading: false });
+      const backdrop = screen.getByTestId('files-table-header-backdrop');
+      expect(backdrop).toHaveAttribute('aria-hidden', 'true');
+      expect(backdrop.style.height).toBe('36px');
+
+      observedHeight = 44;
+      act(() => {
+        resizeCallback?.([], {} as ResizeObserver);
+      });
+      expect(backdrop.style.height).toBe('44px');
+
+      rerenderWith({ data: [], total: 0, isLoading: true });
+      expect(screen.queryByTestId('files-table-header-backdrop')).toBeNull();
+    } finally {
+      window.ResizeObserver = originalResizeObserver;
+      HTMLTableSectionElement.prototype.getBoundingClientRect = originalHeaderRect;
+    }
+  });
 });

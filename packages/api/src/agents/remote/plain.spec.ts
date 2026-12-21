@@ -145,7 +145,7 @@ beforeAll(async () => {
         runId = run.runId;
       },
     },
-    balance: { admit: async () => undefined },
+    balance: { admit: async () => undefined, takeDecision: async () => undefined },
     prepareGrant: async () => undefined,
     canCreateSkill: async () => false,
     getEndpointModels: async () => ({ openAI: ['gpt-4o-mini'] }),
@@ -218,7 +218,7 @@ function createServices(): RemoteAgentServices {
     openRecord: () => undefined,
     openSdkFiles: () => undefined,
     openRunFiles: () => undefined,
-    balance: { admit: async () => undefined },
+    balance: { admit: async () => undefined, takeDecision: async () => undefined },
     prepareGrant: async () => undefined,
     isGranted: () => false,
     isTemporary: () => false,
@@ -233,16 +233,18 @@ function createServices(): RemoteAgentServices {
     loadTools: unused,
     enrichTools: unused,
     provisionFiles: () => unused,
-    discover: async ({ agent, primaryConfig }, { buildAgentToolContext }) => {
-      const context = buildAgentToolContext({ agent, config: primaryConfig });
-      return {
-        runAgents: [primaryConfig],
-        agentToolContexts: new Map([[primaryConfig.id, context]]),
-        handoffAgentConfigs: new Map(),
-        userMCPAuthMap: undefined,
-        getToolContext: () => context,
-      };
-    },
+    discoverConnectedAgents: async () => ({
+      edges: [],
+      agentConfigs: new Map(),
+      skippedAgentIds: new Set(),
+    }),
+    resolveSubagents: async ({ primaryConfig, agentToolContexts }) => ({
+      agentToolContexts,
+      runAgents: [primaryConfig],
+      handoffAgentConfigs: new Map(),
+      userMCPAuthMap: undefined,
+      getToolContext: () => agentToolContexts.get(primaryConfig.id)!,
+    }),
     buildScopedContext: async () => new Map(),
     buildMemory: async () => '',
     applyContext: (apply, params, deps) => apply({ ...params, req: bare }, deps),

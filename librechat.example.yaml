@@ -77,6 +77,9 @@ projects:
   maxDescriptionLength: 1000
   # Most projects one user may own (maximum 10000). Unset, there is no cap.
   # maxProjectsPerUser: 20
+  # Most projects of others that one person's list and project menus show (maximum 1000). The
+  # search on the Projects page also finds the ones beyond it.
+  # maxSharedProjects: 100
   # Project reference files, on top of fileConfig (which every upload already passes).
   # files:
   #   enabled: true            # false (or maxFiles: 0) turns project files off
@@ -428,6 +431,14 @@ interface:
   projects:
     use: true
     create: true
+    # Who an owner may share a project with. Members see its instructions and files; chats stay
+    # private. Off by default, see the sharing scopes below.
+    # share: false
+    # shareGroups: false
+    # public: false
+    # Whether members may show chats of their own, read only, to everybody who can open the
+    # project. Nothing is shared until the author shares it.
+    # shareChats: false
   bookmarks: true
   multiConvo: true
   # Allow the artifacts pane to be moved into its own browser window
@@ -446,7 +457,7 @@ interface:
   # Set false when the deployment settles consent itself, e.g. internal use. Default: true.
   # analyticsConsent: true
   # Sharing has three scopes, each turned on per resource (agents, prompts, mcpServers,
-  # remoteAgents, skills): `share` (specific people), `shareGroups` (groups and roles;
+  # remoteAgents, skills, projects): `share` (specific people), `shareGroups` (groups and roles;
   # follows `share` when left out) and `public` (everyone in the org). A scope needs the
   # matching peoplePicker lookup (users; groups and roles), which the admin UI turns on with it.
   agents:
@@ -1169,6 +1180,8 @@ endpoints:
   #   # (optional) Keep the prompt prefix stable across turns for provider prompt caching:
   #   # prompt time is anchored to the conversation start, and a later date is announced
   #   # at the start of the first user message sent on it. Defaults to false.
+  #   # With Claude extended thinking (Anthropic, Bedrock) it also replays signed thinking; a reverse
+  #   # proxy in front of the Anthropic API must forward the `anthropic-beta` header.
   #   promptCache:
   #     stableContext: false
   #   # (optional) Prefix each user message sent to the model with the time it was sent

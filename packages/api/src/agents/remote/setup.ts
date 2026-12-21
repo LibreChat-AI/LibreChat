@@ -1,28 +1,22 @@
 import { logger } from '@librechat/data-schemas';
-import { AgentCapabilities, EModelEndpoint, ResourceType } from 'librechat-data-provider';
+import { ResourceType } from 'librechat-data-provider';
 import type {
   InitializeAgentDbMethods,
   InitializeAgentParams,
   InitializedAgent,
 } from '../initialize';
 import type { RemoteAgentDeps, RemoteAgentServices, RemoteToolContext } from './ports';
-import type { RemoteDiscoveryParams, RemoteRunAgents } from './discovery';
+import type { RemoteSubagentsParams, RemoteRunAgents } from './discovery';
 import type { ExecutionContext } from '../authority/context';
 import type { GraphSubagentHostConfig } from '../discovery';
 import type { OpenAIRunContextParams } from './prompt';
 import type { AdmittedRemoteRun } from './admission';
 import type { AgentRunEnvelope } from '../envelope';
-import { canAuthorSkillFiles, resolveAgentScopedSkillIds } from '../skills';
-import { isContentFilterError } from '~/middleware/contentFilter';
-import { isFatalAgentInitializationError } from '../errors';
+import { createToolLoader, prepareAgentRun } from '../prepare';
 import { createAgentTokenConfigResolver } from '../usage';
-import { loadSkillStates } from '~/skills/skillStates';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { createTurnUsage } from '~/insights/record';
-import { loadSkillAccess } from '~/skills/access';
 import { initializeAgent } from '../initialize';
-
-type LoadTools = NonNullable<InitializeAgentParams['loadTools']>;
 
 export interface RemoteSetupParams
   extends Pick<AdmittedRemoteRun, 'agent' | 'runtime'>,
@@ -30,7 +24,7 @@ export interface RemoteSetupParams
       Pick<InitializeAgentParams, 'conversationId' | 'parentMessageId' | 'requestBody' | 'signal'>
     >,
     Pick<InitializeAgentParams, 'manualSkills'>,
-    Pick<RemoteDiscoveryParams, 'getClientToolNames' | 'onMCPLoad'> {
+    Pick<RemoteSubagentsParams, 'getClientToolNames' | 'onMCPLoad'> {
   envelope: AgentRunEnvelope;
   isResume?: boolean;
   executionContext: ExecutionContext;
@@ -57,67 +51,8 @@ export interface RemoteRunSetup extends RemoteRunAgents<RemoteToolContext> {
 
 interface SetupHelpers {
   initializeAgent: typeof initializeAgent;
-  loadSkillAccess: typeof loadSkillAccess;
-  loadSkillStates: typeof loadSkillStates;
-  canAuthorSkillFiles: typeof canAuthorSkillFiles;
-  isContentFilterError: typeof isContentFilterError;
   getSafeErrorMetadata: typeof getSafeErrorMetadata;
-  resolveAgentScopedSkillIds: typeof resolveAgentScopedSkillIds;
   createAgentTokenConfigResolver: typeof createAgentTokenConfigResolver;
-  isFatalAgentInitializationError: typeof isFatalAgentInitializationError;
-}
-
-/** Loads the definitions of an agent's tools. The tools themselves load when the model calls one. */
-function createToolLoader(
-  services: RemoteAgentServices,
-  {
-    signal,
-    unattended,
-    job: { streamId, jobCreatedAt } = { streamId: null },
-  }: Pick<RemoteSetupParams, 'signal' | 'job'> & { unattended: boolean },
-  helpers: SetupHelpers,
-): LoadTools {
-  return async ({
-    tools,
-    model,
-    agentId,
-    provider,
-    tool_options,
-    tool_resources,
-    repositoryInstructions,
-    prefetchRepositoryInstructions,
-    requestBody,
-    codeExecutionContext,
-    attachedEnvironmentOptOut,
-    accessibleMcpServerNames,
-  }) => {
-    try {
-      return await services.loadToolDefinitions({
-        agent: { id: agentId, tools, provider, model, tool_options, repositoryInstructions },
-        prefetchRepositoryInstructions,
-        signal,
-        requestBody,
-        tool_resources,
-        codeExecutionContext,
-        attachedEnvironmentOptOut,
-        agentResourceType: ResourceType.REMOTE_AGENT,
-        definitionsOnly: true,
-        accessibleMcpServerNames,
-        streamId,
-        jobCreatedAt,
-        unattended,
-      });
-    } catch (error) {
-      if (
-        helpers.isFatalAgentInitializationError(error, { signal }) ||
-        helpers.isContentFilterError(error)
-      ) {
-        throw error;
-      }
-      logger.error(`Error loading tools for agent ${agentId}`, helpers.getSafeErrorMetadata(error));
-      return null;
-    }
-  };
 }
 
 function collectModelBoundAgents(runAgents: readonly InitializedAgent[]): InitializedAgent[] {
@@ -164,21 +99,12 @@ export async function setUpRemoteAgentRun(
   deps: RemoteAgentDeps,
   helpers: SetupHelpers = {
     initializeAgent,
-    loadSkillAccess,
-    loadSkillStates,
-    canAuthorSkillFiles,
-    isContentFilterError,
     getSafeErrorMetadata,
-    resolveAgentScopedSkillIds,
     createAgentTokenConfigResolver,
-    isFatalAgentInitializationError,
   },
 ): Promise<RemoteRunSetup> {
   const { appConfig, getEndpointModels } = services;
   const { userId, role } = principal;
-  const agentsConfig = appConfig?.endpoints?.[EModelEndpoint.agents];
-  const allowedProviders = new Set<string>(agentsConfig?.allowedProviders);
-
   // Under `remoteApi.integrations.mode: delegated`, a personal key's run may use only
   // the MCP servers and tools its owner granted that key for this agent.
   await services.prepareGrant({ executionContext, signal });
@@ -187,12 +113,19 @@ export async function setUpRemoteAgentRun(
   await services.resolveMCPStrict();
 
   const loadToolsForSignal = (signal: AbortSignal) =>
-    createToolLoader(services, { signal, job, unattended: executionContext.unattended }, helpers);
-  const loadTools = loadToolsForSignal(signal);
-  const endpointOption = {
-    endpoint: agent.provider,
-    model_parameters: agent.model_parameters ?? {},
-  };
+    createToolLoader(
+      signal,
+      (load) =>
+        services.loadToolDefinitions({
+          ...load,
+          agentResourceType: ResourceType.REMOTE_AGENT,
+          definitionsOnly: true,
+          streamId: job?.streamId ?? null,
+          jobCreatedAt: job?.jobCreatedAt,
+          unattended: executionContext.unattended,
+        }),
+      helpers.getSafeErrorMetadata,
+    );
   const { listSkillsByAccess, listAlwaysApplySkills, getSkillByName } = deps.getSkillMethods();
   const turnUsage = createTurnUsage({
     isResume,
@@ -211,139 +144,85 @@ export async function setUpRemoteAgentRun(
     getSkillByName,
   };
 
-  const capabilities = new Set(agentsConfig?.capabilities);
-  const codeEnabled = capabilities.has(AgentCapabilities.execute_code);
-  const fileSearchEnabled = capabilities.has(AgentCapabilities.file_search);
-  /** Started before the memory read rather than awaited on its own line, so
-   *  the role lookup overlaps that query instead of preceding it. Skipped
-   *  when the deployment has both capabilities off — both flags are false
-   *  either way, so the read would be pure load on every request. One
-   *  lookup answers both. */
-  const toolRoleGrants = codeEnabled || fileSearchEnabled ? services.resolveToolRoleGrants() : null;
-  const memoryAvailable = await deps.resolveMemoryAvailability({
-    enabledCapabilities: capabilities,
-    memoryConfig: appConfig?.memory,
-    user: services.user,
-    getRoleByName: deps.db.getRoleByName,
-  });
-  /** The deployment switch AND the role grant: `initializeAgent` rebuilds
-   *  `bash_tool`, `read_file` and the workspace file tools from this flag,
-   *  and forwards the code-environment context to their handlers. */
-  const codeEnvAvailable = codeEnabled && (await toolRoleGrants)?.runCode === true;
-  /** The same pairing for the other gated tool, read only by the resend-file
-   *  priming: `false` skips re-hydrating prior-turn `file_search` files for
-   *  a tool the loader is about to drop. */
-  const fileSearchAvailable = fileSearchEnabled && (await toolRoleGrants)?.fileSearch === true;
-  /** Called by `initializeAgent` only when an agent's built provider config
-   *  turns native web search on. It reaches the initializer with `runtime`
-   *  and no `req`, so this is what lets it join the grants memoized on this
-   *  request instead of issuing its own read. */
-  const resolveWebSearchGrant = async () => (await services.resolveToolRoleGrants()).webSearch;
-  /** Resolves any agent's `instructionsPrompt` link this run encounters — primary
-   *  or handoff. No default resolution path, unlike `resolveWebSearchGrant`. */
-  const resolveLinkedInstructions = deps.getLinkedInstructionsResolver();
-
-  const skillsCapabilityEnabled = capabilities.has(AgentCapabilities.skills);
-  const ephemeralSkillsToggle = payload.ephemeralAgent?.skills === true;
-  const { accessibleSkillIds, editableSkillIds, skillCreateAllowed } =
-    await helpers.loadSkillAccess(
-      {
-        enabled: skillsCapabilityEnabled,
-        userId,
-        role,
-        idOnTheSource: services.user?.idOnTheSource,
-      },
-      {
-        findAccessibleResources: deps.findAccessibleResources,
-        withDeploymentSkillIds: deps.withDeploymentSkillIds,
-        canCreateSkill: services.canCreateSkill,
-      },
-    );
-  const { skillStates, defaultActiveOnShare } = await helpers.loadSkillStates({
-    userId,
-    appConfig,
-    getUserById: deps.db.getUserById,
-    accessibleSkillIds,
-  });
-  const scopeSkills = (ids: typeof accessibleSkillIds) =>
-    helpers.resolveAgentScopedSkillIds({
-      agent,
-      accessibleSkillIds: ids,
-      skillsCapabilityEnabled,
-      ephemeralSkillsToggle,
-    });
-
-  const primaryConfig = await helpers.initializeAgent(
+  const agentToolContexts = new Map<string, RemoteToolContext>();
+  const prepared = await prepareAgentRun(
     {
-      runtime,
-      loadTools,
-      requestFiles: [],
+      signal,
+      appConfig,
+      isResume,
       conversationId,
-      parentMessageId,
-      requestBody,
-      agent,
-      endpointOption,
-      allowedProviders,
-      isInitialAgent: true,
-      useChatProjectContext: true,
-      accessibleSkillIds: scopeSkills(accessibleSkillIds),
-      skillAuthoringAvailable: helpers.canAuthorSkillFiles({
-        agent,
-        scopedEditableSkillIds: scopeSkills(editableSkillIds),
-        skillCreateAllowed,
-        skillsCapabilityEnabled,
-        ephemeralSkillsToggle,
-      }),
-      codeEnvAvailable,
-      fileSearchAvailable,
-      resolveWebSearchGrant,
-      resolveLinkedInstructions,
-      recordLinkedPromptUsage: !isResume,
+      requestFiles: [],
+      agentChain: false,
       /** No later turn of an API run would report what a tool does after the run, so no agent of
        *  one is offered background calls, whatever the deployment or the agent allows. */
-      backgroundToolsAvailable: false,
-      toolIntentsAvailable: capabilities.has(AgentCapabilities.tool_intents),
-      statefulSessionsAvailable: capabilities.has(AgentCapabilities.stateful_code_sessions),
-      allowedStatefulCodeEnvironments: agentsConfig?.statefulCodeSessions?.allowedEnvironments,
-      memoryAvailable,
-      skillStates,
-      defaultActiveOnShare,
-      manualSkills,
-      signal,
+      backgroundTools: false,
+      skillsToggle: payload.ephemeralAgent?.skills,
+      user: { id: userId, role, idOnTheSource: services.user?.idOnTheSource },
     },
-    db,
-  );
-
-  const discovered = await services.discover(
     {
-      signal,
-      agent,
-      primaryConfig,
-      endpointOption,
-      allowedProviders,
-      getEndpointModels,
-      loadTools,
-      conversationId,
-      parentMessageId,
-      requestBody,
-      codeEnvAvailable,
-      fileSearchAvailable,
-      resolveWebSearchGrant,
-      resolveLinkedInstructions,
-      recordLinkedPromptUsage: !isResume,
-      memoryAvailable,
-      skillCreateAllowed,
-      skillAccess: {
-        accessibleSkillIds,
-        editableSkillIds,
-        skillsCapabilityEnabled,
-        ephemeralSkillsToggle,
-        skillStates,
-        defaultActiveOnShare,
-        listSkillsByAccess,
-        listAlwaysApplySkills,
-        getAccessibleMcpServerNames: db.getAccessibleMcpServerNames,
+      /** The run was admitted before, with its agent, conversation, project and code environment. */
+      admit: async () => agent,
+      settle: (agent) => ({
+        agent,
+        requestBody,
+        manualSkills,
+        parentMessageId,
+        endpointOption: {
+          endpoint: agent.provider,
+          model_parameters: agent.model_parameters ?? {},
+        },
+      }),
+      skills: {
+        getUserById: deps.db.getUserById,
+        canCreateSkill: services.canCreateSkill,
+        findAccessibleResources: deps.findAccessibleResources,
+        withDeploymentSkillIds: deps.withDeploymentSkillIds,
       },
+      loadTools: loadToolsForSignal(signal),
+      resolveToolRoleGrants: services.resolveToolRoleGrants,
+      resolveMemoryAvailability: (enabledCapabilities) =>
+        deps.resolveMemoryAvailability({
+          enabledCapabilities,
+          memoryConfig: appConfig?.memory,
+          user: services.user,
+          getRoleByName: deps.db.getRoleByName,
+        }),
+      /** Called by `initializeAgent` only when an agent's built provider config
+       *  turns native web search on. It reaches the initializer with `runtime`
+       *  and no `req`, so this is what lets it join the grants memoized on this
+       *  request instead of issuing its own read. */
+      resolveWebSearchGrant: async () => (await services.resolveToolRoleGrants()).webSearch,
+      /** Resolves any agent's `instructionsPrompt` link this run encounters — primary
+       *  or handoff. No default resolution path, unlike `resolveWebSearchGrant`. */
+      resolveLinkedInstructions: deps.getLinkedInstructionsResolver(),
+      initializeAgent: (params) => helpers.initializeAgent({ ...params, runtime }, db),
+      discoverConnectedAgents: (params, onAgentInitialized) =>
+        services.discoverConnectedAgents(
+          { ...params, getEndpointModels },
+          {
+            db,
+            onAgentInitialized,
+            getAgent: deps.getAgent,
+            initializeAgent: helpers.initializeAgent,
+            getEffectivePermissions: deps.getEffectivePermissions,
+          },
+        ),
+      onAgent: (agentId, agent, config) => {
+        agentToolContexts.set(agentId, deps.buildAgentToolContext({ agent, config }));
+      },
+    },
+  );
+  const { access, primaryConfig } = prepared;
+  const { memoryAvailable, accessibleSkillIds } = access;
+
+  const discovered = await services.resolveSubagents(
+    {
+      ...prepared,
+      agentToolContexts,
+      getEndpointModels,
+      listSkillsByAccess,
+      listAlwaysApplySkills,
+      getAccessibleMcpServerNames: db.getAccessibleMcpServerNames,
       getRunContext: () => ({
         userId,
         memoryAvailable,
@@ -357,14 +236,12 @@ export async function setUpRemoteAgentRun(
       onMCPLoad,
     },
     {
-      getAgent: deps.getAgent,
-      getVersionedAgent: deps.getVersionedAgent,
+      db,
       loadToolsForSignal,
       getAppConfig: deps.getAppConfig,
-      buildAgentToolContext: deps.buildAgentToolContext,
-      canAuthorSkillFiles: helpers.canAuthorSkillFiles,
+      getVersionedAgent: deps.getVersionedAgent,
       initializeAgent: helpers.initializeAgent,
-      db,
+      buildAgentToolContext: deps.buildAgentToolContext,
       getEffectivePermissions: deps.getEffectivePermissions,
     },
   );

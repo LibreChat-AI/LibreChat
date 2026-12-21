@@ -138,6 +138,7 @@ export const RUNTIME_CONFIG_INTERFACE_FIELDS = new Set<string>(['schedules']);
  *   'share'         → Permissions.SHARE     (agents, prompts, mcpServers, remoteAgents)
  *   'public'        → Permissions.SHARE_PUBLIC (agents, prompts, mcpServers, remoteAgents)
  *   'shareGroups'   → Permissions.SHARE_GROUPS (agents, prompts, mcpServers, remoteAgents, skills, artifacts)
+ *   'shareChats'    → Permissions.SHARE_CHATS  (projects only)
  *   'users'         → Permissions.VIEW_USERS   (peoplePicker only)
  *   'groups'        → Permissions.VIEW_GROUPS  (peoplePicker only)
  *   'roles'         → Permissions.VIEW_ROLES   (peoplePicker only)
@@ -150,6 +151,7 @@ export const PERMISSION_SUB_KEYS = new Set([
   'share',
   'public',
   'shareGroups',
+  'shareChats',
   'users',
   'groups',
   'roles',
@@ -179,6 +181,8 @@ export enum Permissions {
   VIEW_ROLES = 'VIEW_ROLES',
   /** Can share resources publicly (with everyone) */
   SHARE_PUBLIC = 'SHARE_PUBLIC',
+  /** Can show chats of their own to everybody who can open the chat project they are in */
+  SHARE_CHATS = 'SHARE_CHATS',
   /**
    * Can configure MCP server On-Behalf-Of (OBO) token exchange. Gates the
    * `obo` field on MCP server configs because OBO silently mints and forwards
@@ -313,21 +317,25 @@ export const projectsPermissionsSchema = z.object({
   [Permissions.SHARE]: z.boolean().default(false),
   [Permissions.SHARE_GROUPS]: z.boolean().optional(),
   [Permissions.SHARE_PUBLIC]: z.boolean().default(false),
+  [Permissions.SHARE_CHATS]: z.boolean().default(false),
 });
 export type TProjectsPermissions = z.infer<typeof projectsPermissionsSchema>;
+
+export type ProjectsAction = Permissions.USE | Permissions.CREATE | Permissions.SHARE_CHATS;
 
 /**
  * Whether a role's stored permissions allow a Chat Projects action. Projects predate the
  * permission type, so a role with no `PROJECTS` entry, or one missing the field, holds the
- * schema default (allowed) instead of losing projects on upgrade. `USE` is required for every
- * action, so a role that may create but not use projects may do neither.
+ * schema default (allowed) instead of losing projects on upgrade. Sharing chats is new with its
+ * permission, so there a missing field means no. `USE` is required for every action, so a role
+ * that may create but not use projects may do neither.
  */
 export function hasProjectsPermission(
   permissions: Partial<Record<string, Partial<Record<string, boolean>> | undefined>> | undefined,
-  permission: Permissions.USE | Permissions.CREATE,
+  permission: ProjectsAction,
 ): boolean {
   const stored = permissions?.[PermissionTypes.PROJECTS];
-  const allows = (field: Permissions.USE | Permissions.CREATE) => stored?.[field] ?? true;
+  const allows = (field: ProjectsAction) => stored?.[field] ?? field !== Permissions.SHARE_CHATS;
   return allows(Permissions.USE) && (permission === Permissions.USE || allows(permission));
 }
 

@@ -2,15 +2,16 @@ import { logger } from '@librechat/data-schemas';
 import type { TToolApprovalHookConfig } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import {
-  getRegisteredToolApprovalHookCount,
-  buildToolApprovalHooks,
-  clearToolApprovalHooks,
-} from './hooks';
-import {
+  loadConfiguredToolApprovalHooks,
   applyStagedToolApprovalHooks,
   stageToolApprovalHooks,
   loadToolApprovalHooks,
 } from './hookLoader';
+import {
+  getRegisteredToolApprovalHookCount,
+  buildToolApprovalHooks,
+  clearToolApprovalHooks,
+} from './hooks';
 
 /** A conforming hook module: (options) => (context) => (input) => decision. */
 const goodModule = (options?: Record<string, unknown>) => () => async () => ({
@@ -238,14 +239,26 @@ describe('loadToolApprovalHooks', () => {
       expect(matchers()).toEqual(['old']);
     });
 
-    test('drops the hooks when the reload turns tool approval off', async () => {
-      const importModule = jest.fn(async () => ({ default: goodModule }));
-      const appConfig = reloaded([{ module: './new.js' }], false);
+    test('runs hooks listed with approval off only where an override turns it on', async () => {
+      const importModule = async () => ({ default: goodModule });
+      const appConfig = reloaded([{ module: './new.js', matcher: 'new' }], false);
 
       await stageToolApprovalHooks(appConfig, { mode: 'reload', importModule });
       applyStagedToolApprovalHooks(appConfig);
       expect(matchers()).toEqual([]);
-      expect(importModule).not.toHaveBeenCalled();
+      expect(buildToolApprovalHooks({ appConfig })).toEqual([]);
+      expect(buildToolApprovalHooks({ appConfig: reloaded([]) })).toHaveLength(1);
+    });
+
+    test('guards instead of crashing when approval is off and a crash entry fails', async () => {
+      const importModule = async () => Promise.reject(new Error('boom'));
+      const appConfig = reloaded([{ module: './new.js', onLoadError: 'crash' }], false);
+
+      await expect(loadConfiguredToolApprovalHooks(appConfig, { importModule })).resolves.toBe(0);
+      const [guard] = buildToolApprovalHooks({ appConfig: reloaded([]) });
+      expect(await guard.hook({ toolName: 'any' } as never, new AbortController().signal)).toEqual(
+        expect.objectContaining({ decision: 'ask' }),
+      );
     });
 
     test('stages nothing at startup, which loads its hooks itself', async () => {

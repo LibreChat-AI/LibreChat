@@ -12,6 +12,9 @@ export interface IChatProject {
   name: string;
   description?: string;
   instructions?: string;
+  /** Who last changed the instructions, and when. */
+  instructionsBy?: string;
+  instructionsAt?: Date;
   contextRevision?: number;
   file_ids?: string[];
   /** Who added a file, for those that are not the owner's. An entry counts only while its id is in

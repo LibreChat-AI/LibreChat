@@ -8,6 +8,8 @@ import {
   MAX_CHAT_PROJECT_INSTRUCTIONS_LENGTH,
   MAX_CHAT_PROJECT_FILES,
   MAX_CHAT_PROJECT_FILES_CEILING,
+  MAX_SHARED_CHAT_PROJECTS,
+  MAX_SHARED_CHAT_PROJECTS_CEILING,
   MAX_CHAT_PROJECTS_PER_USER_CEILING,
   MAX_CHAT_PROJECT_DESCRIPTION_LENGTH_CEILING,
   MAX_CHAT_PROJECT_INSTRUCTIONS_LENGTH_CEILING,
@@ -104,6 +106,7 @@ export {
   setMaxSubagents,
   MAX_GRAPH_SUBAGENT_MEMBERS,
   MAX_CHAT_PROJECT_NAME_LENGTH,
+  MAX_SHARED_CHAT_PROJECTS,
   MAX_CHAT_PROJECT_DESCRIPTION_LENGTH,
   DEFAULT_RETAINED_ANSWER_TOKENS,
   DEFAULT_MAX_RETAINED_TOOL_COUNT_CHARS,
@@ -131,6 +134,9 @@ export const TERMS_NOT_ACCEPTED_CODE = 'terms_not_accepted' as const;
 /** A federated record was refused a password login, so the only way in is its identity provider. */
 export const TWO_FACTOR_FEDERATED_LOGIN_BLOCKED_CODE =
   'TWO_FACTOR_FEDERATED_LOGIN_BLOCKED' as const;
+
+/** A password login was refused because email login is disabled (`ALLOW_EMAIL_LOGIN=false`). */
+export const EMAIL_LOGIN_DISABLED_CODE = 'EMAIL_LOGIN_DISABLED' as const;
 
 export const AUTH_SESSION_CHECK_UNAVAILABLE = 'AUTH_SESSION_CHECK_UNAVAILABLE' as const;
 
@@ -1843,7 +1849,8 @@ export const toolApprovalPolicySchema = z
      * BASE-CONFIG ONLY: hooks are imported + registered once, process-wide, at server
      * startup — they are NOT reloaded from per-role/user/tenant admin overrides. Encode
      * per-user/tenant behavior INSIDE the hook (via its runtime context), not by varying the
-     * module list per override. Honored only when `enabled` is true.
+     * module list per override. Loaded even when `enabled` is off here, since an admin override
+     * can turn it on; they act only in runs where it is on.
      */
     hooks: z.array(toolApprovalHookConfigSchema).optional(),
   })
@@ -4653,7 +4660,8 @@ export const interfaceSchema = z
      *  filed under a project run without its instructions and files. `create: false` keeps
      *  existing projects usable but refuses new ones. `share`, `shareGroups` and `public` say
      *  who an owner may share a project with: people, groups and roles, and everyone who can
-     *  sign in. All three are off for USER unless set. */
+     *  sign in. `shareChats` says whether members may show chats of their own to everybody who
+     *  can open the project. All four are off for USER unless set. */
     projects: z
       .union([
         z.boolean(),
@@ -4663,6 +4671,7 @@ export const interfaceSchema = z
           share: z.boolean().optional(),
           shareGroups: z.boolean().optional(),
           public: z.boolean().optional(),
+          shareChats: z.boolean().optional(),
         }),
       ])
       .optional(),
@@ -4997,6 +5006,7 @@ export const interfaceSchema = z
       create: true,
       share: false,
       public: false,
+      shareChats: false,
     },
     agents: {
       use: true,
@@ -6360,6 +6370,15 @@ export const chatProjectsConfigSchema = z
       .positive()
       .max(MAX_CHAT_PROJECTS_PER_USER_CEILING)
       .optional(),
+    /** Most projects of others that one person's list and project menus show, by name. Defaults to
+     *  100. The search on the Projects page also finds the ones beyond it. */
+    maxSharedProjects: z
+      .number()
+      .int()
+      .positive()
+      .max(MAX_SHARED_CHAT_PROJECTS_CEILING)
+      .optional()
+      .default(MAX_SHARED_CHAT_PROJECTS),
   })
   .strict()
   .prefault({});

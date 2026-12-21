@@ -2,7 +2,6 @@ import { useState, useEffect, useRef } from 'react';
 import {
   Button,
   Dropdown,
-  Chip,
   Input,
   Label,
   labelVariants,
@@ -40,11 +39,6 @@ function getStoredConnectionTestKey(status?: TLangfuseConnectionStatus): string 
   }
 
   return [status.destination, status.publicKey, status.updatedAt].join('\u0000');
-}
-
-function statusTone(state: ConnectionTestState) {
-  if (state === 'failed') return 'error';
-  return state === 'connected' ? 'success' : 'neutral';
 }
 
 function getConnectionStatusLabelKey(state: ConnectionTestState): TranslationKeys {
@@ -438,6 +432,9 @@ export default function LangfuseConnection({
       {renderHeader?.(connectionTestState)}
       {connectionAvailable && (
         <section className="space-y-4">
+          <span role="status" className="sr-only">
+            {localize(getConnectionStatusLabelKey(connectionTestState))}
+          </span>
           <Row label={localize('com_ui_langfuse_tracing')} className="px-0" id="langfuse-tracing">
             <Switch
               aria-labelledby="langfuse-tracing"
@@ -545,15 +542,6 @@ export default function LangfuseConnection({
               />
             )}
           </div>
-          <Row className="px-0" label={localize('com_ui_channels_status_label')}>
-            <Chip
-              data-testid="langfuse-connection-status"
-              tone={statusTone(connectionTestState)}
-              aria-live="polite"
-            >
-              {localize(getConnectionStatusLabelKey(connectionTestState))}
-            </Chip>
-          </Row>
         </section>
       )}
 

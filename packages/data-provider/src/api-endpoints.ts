@@ -178,13 +178,14 @@ export const chatArtifacts = (conversationId: string, targetMessageId?: string) 
   `${getSharedLink(encodeURIComponent(conversationId))}/artifacts${buildQuery({ targetMessageId })}`;
 export const sharedArtifact = (shareId: string, artifactId: string, version: number) =>
   `${shareMessages(encodeURIComponent(shareId))}/artifacts/${encodeURIComponent(artifactId)}/versions/${version}`;
-/** Share-scoped file routes: serve snapshotted files via shared-link permission. */
-export const sharedFile = (shareId: string, fileId: string) =>
-  `${shareRoot}/${shareId}/files/${encodeURIComponent(fileId)}`;
-export const sharedFileDownload = (shareId: string, fileId: string) =>
-  `${sharedFile(shareId, fileId)}/download`;
-export const sharedFilePreview = (shareId: string, fileId: string) =>
-  `${sharedFile(shareId, fileId)}/preview`;
+/** Files of a shared chat, opened by what opens the chat: its link, or the project it is shared
+ *  with, where `shareId` is the id of the shared chat. */
+export const sharedFile = (shareId: string, fileId: string, projectId?: string) =>
+  `${projectId ? projectChat(projectId, shareId) : shareMessages(shareId)}/files/${encodeURIComponent(fileId)}`;
+export const sharedFileDownload = (shareId: string, fileId: string, projectId?: string) =>
+  `${sharedFile(shareId, fileId, projectId)}/download`;
+export const sharedFilePreview = (shareId: string, fileId: string, projectId?: string) =>
+  `${sharedFile(shareId, fileId, projectId)}/preview`;
 
 const keysEndpoint = `${BASE_URL}/api/keys`;
 
@@ -311,6 +312,26 @@ export const pullRequestDisconnect = () => pullRequestOAuthRoot;
 
 export const backgroundSignIn = () => `${BASE_URL}/api/background-sign-in`;
 
+const integrationsRoot = `${BASE_URL}/api/integrations`;
+
+export const integrations = () => integrationsRoot;
+
+/** Starts a sign-in for `features`; `account` re-consents an account already connected. */
+export const integrationConnect = (
+  provider: string,
+  params: { features: readonly string[]; account?: string; privateRepos?: boolean },
+) => {
+  const query = new URLSearchParams({ features: params.features.join(',') });
+  if (params.privateRepos) query.set('private', 'true');
+  if (params.account != null) query.set('account', params.account);
+  return `${integrationsRoot}/${encodeURIComponent(provider)}/connect?${query.toString()}`;
+};
+
+export const integrationAccount = (id: string) =>
+  `${integrationsRoot}/accounts/${encodeURIComponent(id)}`;
+
+export const integrationDefault = (id: string) => `${integrationAccount(id)}/default`;
+
 export const genTitle = (conversationId: string) =>
   `${conversationsRoot}/gen_title/${encodeURIComponent(conversationId)}`;
 
@@ -398,6 +419,17 @@ export const projectFile = (projectId: string, fileId: string) =>
 
 export const projectConversation = (conversationId: string) =>
   `${projectsRoot}/conversations/${encodeURIComponent(conversationId)}`;
+
+/** How a chat of one's own is shared with its project, and what sharing it would include. */
+export const projectChatStatus = (conversationId: string, targetMessageId?: string) =>
+  `${projectConversation(conversationId)}/share${buildQuery({ targetMessageId })}`;
+/** The chats members share with a project, read only. */
+export const projectChats = (projectId: string, cursor?: string) =>
+  `${projectById(projectId)}/chats${buildQuery({ cursor })}`;
+export const projectChat = (projectId: string, chatId: string) =>
+  `${projectChats(projectId)}/${encodeURIComponent(chatId)}`;
+export const continueProjectChat = (projectId: string, chatId: string) =>
+  `${projectChat(projectId, chatId)}/continue`;
 
 export const search = (q: string, cursor?: string | null) =>
   `${BASE_URL}/api/search?q=${q}${cursor ? `&cursor=${cursor}` : ''}`;

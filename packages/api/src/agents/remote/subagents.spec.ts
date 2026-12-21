@@ -1,3 +1,4 @@
+import type { RemoteSubagentsDeps, RemoteSubagentsParams } from './discovery';
 import type { InitializedAgent } from '~/agents/initialize';
 import type { MCPManager } from '~/mcp/MCPManager';
 import type { ServerRequest } from '~/types';
@@ -8,7 +9,7 @@ import {
   PreflightError,
   noteMCPLoadFailure,
 } from '~/agents/authority/readiness';
-import { createRemoteSubagentHooks } from './subagents';
+import { createRemoteSubagentHost } from './discovery';
 import { getMCPRequestContext } from '~/mcp/request';
 import { resolveMCPStrict } from './mcp';
 
@@ -24,19 +25,9 @@ async function select(apiKeyMCPStrict: boolean, onMCPLoad?: jest.Mock) {
   endMCPLoad(context, missing.agentId, [{ server: missing.server, listed: false }]);
 
   const applyContextToAgent = jest.fn(async () => undefined);
-  const hooks = createRemoteSubagentHooks(
+  const host = createRemoteSubagentHost(
     {
       req,
-      skillAccess: {
-        accessibleSkillIds: [],
-        editableSkillIds: [],
-        skillsCapabilityEnabled: false,
-        ephemeralSkillsToggle: false,
-        skillStates: {},
-        defaultActiveOnShare: false,
-        listSkillsByAccess: jest.fn(),
-        listAlwaysApplySkills: jest.fn(),
-      },
       getRunContext: () => ({
         userId: 'owner',
         memoryAvailable: false,
@@ -45,18 +36,19 @@ async function select(apiKeyMCPStrict: boolean, onMCPLoad?: jest.Mock) {
         mcpManager: {} as MCPManager,
       }),
       onMCPLoad,
-    },
+    } as Partial<RemoteSubagentsParams<object>> as RemoteSubagentsParams<object>,
+    {} as RemoteSubagentsDeps<object>,
     {
       buildAgentScopedContext: async () => new Map(),
       buildInlineMemoryContext: async () => '',
       applyContextToAgent,
     },
   );
-  const selected = hooks.prepareSelectedAgent({ id: 'child' } as InitializedAgent);
+  const selected = host.admitAgent!({ id: 'child' } as InitializedAgent);
   return { req, selected, applyContextToAgent };
 }
 
-describe('createRemoteSubagentHooks', () => {
+describe('createRemoteSubagentHost', () => {
   it('refuses a child that went without an MCP server when the run is strict', async () => {
     const { req, selected, applyContextToAgent } = await select(true);
     await expect(selected).rejects.toBeInstanceOf(PreflightError);

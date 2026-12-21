@@ -186,7 +186,6 @@ export default function Trash() {
                         disabled: busy,
                         hideOnClick: false,
                         className: 'text-text-destructive',
-                        render: <Button variant="ghost" />,
                         ref: menu === file.file_id ? trigger : undefined,
                         onClick: () => setTarget(file),
                       },

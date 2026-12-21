@@ -66,7 +66,14 @@ const DEFAULT_CONNECT_FLOW_SECONDS = 10 * 60;
  * configured: the status, and a single action to connect or disconnect it. The action button is
  * swapped as the state changes, so focus is carried over to whichever button replaces it.
  */
-export default function ConnectedAccounts({ compact = false }: { compact?: boolean }) {
+export default function ConnectedAccounts({
+  compact = false,
+  connectedOnly = false,
+}: {
+  compact?: boolean;
+  /** Lists a connected account only, where another row offers connecting. */
+  connectedOnly?: boolean;
+}) {
   const localize = useLocalize();
   const rowId = useId();
   const { data: startupConfig } = useGetStartupConfig();
@@ -139,7 +146,7 @@ export default function ConnectedAccounts({ compact = false }: { compact?: boole
   /** The startup config only until the status loads: after that a grant whose app is gone may
    *  belong to any provider, so the row names it only as an account. */
   const provider = status.data != null ? status.data.provider : startupConfig?.pullRequestsConnect;
-  if (!revocable && (provider == null || status.data?.configured === false)) {
+  if (!revocable && (connectedOnly || provider == null || status.data?.configured === false)) {
     return null;
   }
 

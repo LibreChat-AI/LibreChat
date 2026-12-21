@@ -450,6 +450,7 @@ test.describe('Responsive Shared Links, Archived Chats, and My Files tables', ()
     const dialog = await openMyFilesDialog(page);
     await expect(dialog.locator('tbody tr[aria-rowindex="2"]')).toBeVisible();
 
+    await settledBox(dialog);
     const narrowMetrics = await dialog.evaluate((node) => {
       const list = node.querySelector('#my-files-list') as HTMLElement;
       const firstRow = node.querySelector('tbody tr[data-index="0"]') as HTMLElement;

@@ -1,23 +1,21 @@
 import { logger } from '@librechat/data-schemas';
 import {
-  ResourceType,
   EModelEndpoint,
-  PermissionBits,
   isAgentsEndpoint,
-  AgentCapabilities,
   isEphemeralAgentId,
   resolveSpecUserToggle,
   resolveSpecSkillsEnabled,
-  resolveAllowedStatefulCodeEnvironments,
 } from 'librechat-data-provider';
 import type { Agent, TModelSpec, TEndpointOption } from 'librechat-data-provider';
 import type { AppConfig, ConversationMethods } from '@librechat/data-schemas';
 import type {
-  GraphSubagentHostConfig,
-  OnAgentInitializedCallback,
-  DiscoverConnectedAgentsParams,
-  DiscoverConnectedAgentsResult,
-} from '~/agents/discovery';
+  SkillIds,
+  LoadTools,
+  RunAccess,
+  AgentRunHost,
+  AgentToolLoad,
+  ConnectedAgentsParams,
+} from '~/agents/prepare';
 import type {
   PrimeInvokedSkillsResult,
   PrimeInvokedSkillsForProfilesDeps,
@@ -28,22 +26,17 @@ import type { ProjectGrantDeps, ProjectsAccessDeps } from '~/projects/access';
 import type { ResolveChatProjectContextDeps } from '~/projects/context';
 import type { ResolveModelSpecSkillIdsParams } from '~/agents/skills';
 import type { ExecutionContext } from '~/agents/authority/context';
+import type { GraphSubagentHostConfig } from '~/agents/discovery';
 import type { LoadSkillStatesParams } from '~/skills/skillStates';
-import type { ToolRoleGrants } from '~/tools/rolePermissions';
-import type { SubagentDeps, SubagentRun } from './subagents';
+import type { ChatSubagentRun, SubagentDeps } from './subagents';
 import type { getCustomEndpointConfig } from '~/app/config';
 import type { SubagentCodeRouting } from '~/code/targets';
 import type { MCPStrictDeps } from '~/agents/remote/mcp';
+import type { SkillAccessDeps } from '~/skills/access';
 import type { TokenConfigStore } from '~/agents/usage';
 import type { TurnScope } from '~/agents/scope';
 import type { RequestBody } from '~/types/http';
-import {
-  extractManualSkills,
-  canAuthorSkillFiles,
-  resolveModelSpecSkillIds,
-  resolveAgentScopedSkillIds,
-} from '~/agents/skills';
-import { AgentNotFoundError, isFatalAgentInitializationError } from '~/agents/errors';
+import { extractManualSkills, resolveModelSpecSkillIds } from '~/agents/skills';
 import { scheduleWorkspaceAdmission } from '~/schedules/authorization/subject';
 import { backgroundCompletionWakeupsEnabled } from '~/agents/subagentDelivery';
 import { collectCodeExecutionProfileRoutes } from '~/agents/codeFilesSession';
@@ -52,15 +45,16 @@ import { projectsAccessFor, requestProjectReader } from '~/projects/access';
 import { checkMCPLoad, resolveEventMCPStrict } from '~/agents/remote/mcp';
 import { resolveAdmittedCodeEnvironmentDecision } from '~/code/decision';
 import { resolveInitializationProjectContext } from '~/projects/turn';
+import { createToolLoader, prepareAgentRun } from '~/agents/prepare';
 import { isRunFileSharingRequested } from '~/agents/files/session';
-import { isContentFilterError } from '~/middleware/contentFilter';
 import { createAgentTokenConfigResolver } from '~/agents/usage';
 import { resolveRunConversation } from '~/agents/conversation';
 import { grantExecution } from '~/agents/authority/execution';
 import { mergeDeploymentSkillIds } from '~/skills/deployment';
+import { withContextAnchorRead } from '~/agents/turnContext';
 import { admitResolvedAgent } from '~/conversations/handoff';
 import { createSubagentCodeRouting } from '~/code/targets';
-import { loadSkillStates } from '~/skills/skillStates';
+import { AgentNotFoundError } from '~/agents/errors';
 import { getMCPRequestContext } from '~/mcp/request';
 import { findModelSpecByName } from '~/modelSpecs';
 import { resolveSender } from '~/agents/sender';
@@ -68,9 +62,6 @@ import { prepareSubagents } from './subagents';
 import { updateChatTurnState } from './state';
 import { createChatTools } from './tools';
 
-type LoadTools = NonNullable<InitializeAgentParams['loadTools']>;
-type LoadToolsInput = Parameters<LoadTools>[0];
-type SkillIds = NonNullable<InitializeAgentParams['accessibleSkillIds']>;
 type MCPAuthMap = Record<string, Record<string, string>>;
 type BoundRunFiles = Awaited<ReturnType<ChatTools<ChatAgentContext>['bindRunFiles']>>;
 
@@ -105,64 +96,36 @@ export interface ChatRun
   admitAgent?: (agentId: string) => Promise<void>;
 }
 
-/** One agent's tool load, without the run's own values, which `initialize.js` adds. */
-export interface AgentToolLoad
-  extends Pick<
-    LoadToolsInput,
-    | 'requestBody'
-    | 'tool_resources'
-    | 'codeExecutionContext'
-    | 'attachedEnvironmentOptOut'
-    | 'accessibleMcpServerNames'
-    | 'prefetchRepositoryInstructions'
-  > {
-  signal: AbortSignal;
-  agent: Pick<
-    LoadToolsInput,
-    'tools' | 'model' | 'provider' | 'tool_options' | 'repositoryInstructions'
-  > & { id: string };
-}
-
 /** What the added pane's agent is set up from (`addedConvo.js`). */
-export type AddedAgentRun = Pick<
-  SubagentRun<ChatAgentContext>,
-  | 'signal'
-  | 'skillStates'
-  | 'requestFiles'
-  | 'agentConfigs'
-  | 'conversationId'
-  | 'memoryAvailable'
-  | 'parentMessageId'
-  | 'allowedProviders'
-  | 'editableSkillIds'
-  | 'codeEnvAvailable'
-  | 'skillCreateAllowed'
-  | 'accessibleSkillIds'
-  | 'fileSearchAvailable'
-  | 'toolIntentsAvailable'
-  | 'defaultActiveOnShare'
-  | 'ephemeralSkillsToggle'
-  | 'skillsCapabilityEnabled'
-  | 'recordLinkedPromptUsage'
-  | 'backgroundToolsAvailable'
-  | 'resolveLinkedInstructions'
-  | 'statefulSessionsAvailable'
-> & {
-  turnUsage?: ChatRun['turnUsage'];
-  loadTools: LoadTools;
-  primaryAgent: Agent;
-  primaryAgentId: string;
-  userMCPAuthMap?: MCPAuthMap;
-  endpointOption: ChatEndpointOption;
-  requestBody?: RequestBody;
-};
+export type AddedAgentRun = RunAccess &
+  Pick<
+    ConnectedAgentsParams,
+    | 'signal'
+    | 'requestFiles'
+    | 'conversationId'
+    | 'parentMessageId'
+    | 'allowedProviders'
+    | 'recordLinkedPromptUsage'
+    | 'resolveLinkedInstructions'
+  > & {
+    agentConfigs: ChatSubagentRun<ChatAgentContext>['agentConfigs'];
+    turnUsage?: ChatRun['turnUsage'];
+    loadTools: LoadTools;
+    primaryAgent: Agent;
+    primaryAgentId: string;
+    userMCPAuthMap?: MCPAuthMap;
+    endpointOption: ChatEndpointOption;
+    requestBody?: RequestBody;
+  };
 
 /** The database methods setup calls itself. */
 export type ChatRunMethods = Pick<
   ConversationMethods,
-  'readScheduleRetryCodeEnvironmentDecision' | 'readAdmittedConvoCodeEnvironmentDecision'
+  | 'getConvo'
+  | 'readScheduleRetryCodeEnvironmentDecision'
+  | 'readAdmittedConvoCodeEnvironmentDecision'
 > &
-  Pick<ResolveChatProjectContextDeps, 'getConvo' | 'getProjectFiles'> &
+  Pick<ResolveChatProjectContextDeps, 'getProjectFiles'> &
   Pick<LoadSkillStatesParams, 'getUserById'> &
   ProjectsAccessDeps &
   ProjectGrantDeps &
@@ -174,7 +137,14 @@ type CreateRunFiles = ChatToolsDeps<ChatAgentContext>['createRunFiles'];
  * What `api/` binds. A function that still needs the Express request is bound to it there, so
  * setup itself only knows the run's scope.
  */
-export interface ChatRunDeps {
+export interface ChatRunDeps
+  extends Pick<
+    AgentRunHost<unknown>,
+    | 'resolveToolRoleGrants'
+    | 'discoverConnectedAgents'
+    | 'resolveMemoryAvailability'
+    | 'resolveLinkedInstructions'
+  > {
   db: ChatRunMethods;
   /** The tool wiring's own dependencies. The run's files are also told the turn's files. */
   tools: Omit<ChatToolsDeps<ChatAgentContext>, 'createRunFiles'> & {
@@ -187,15 +157,13 @@ export interface ChatRunDeps {
     SubagentDeps<ChatAgentContext>,
     'loadTools' | 'initializeAgent' | 'validateAgentModel'
   >;
-  skills: Pick<SubagentRun<ChatAgentContext>, 'listSkillsByAccess' | 'listAlwaysApplySkills'> & {
+  skills: Pick<
+    ChatSubagentRun<ChatAgentContext>,
+    'listSkillsByAccess' | 'listAlwaysApplySkills'
+  > & {
     getSkillByName: ResolveModelSpecSkillIdsParams['getSkillByName'];
     canCreate: () => Promise<boolean>;
-    findAccessible: (params: {
-      userId: string;
-      role?: string;
-      resourceType: ResourceType;
-      requiredPermissions: PermissionBits;
-    }) => Promise<SkillIds>;
+    findAccessible: SkillAccessDeps<SkillIds[number]>['findAccessibleResources'];
     /** Uploads the files of skills the history used, once per code environment of the run. */
     prime: (
       input: Pick<
@@ -209,16 +177,9 @@ export interface ChatRunDeps {
       >,
     ) => Promise<PrimeInvokedSkillsResult>;
   };
-  resolveToolRoleGrants: () => Promise<ToolRoleGrants>;
-  resolveMemoryAvailability: (capabilities: ReadonlySet<string>) => boolean | Promise<boolean>;
-  resolveLinkedInstructions: InitializeAgentParams['resolveLinkedInstructions'];
   initializeAgent: SubagentDeps<ChatAgentContext>['initializeAgent'];
   validateAgentModel: SubagentDeps<ChatAgentContext>['validateAgentModel'];
   loadAgentTools: (load: AgentToolLoad) => ReturnType<LoadTools>;
-  discoverConnectedAgents: (
-    params: Omit<DiscoverConnectedAgentsParams, 'req' | 'res' | 'getEndpointModels'>,
-    onAgentInitialized: OnAgentInitializedCallback,
-  ) => Promise<DiscoverConnectedAgentsResult>;
   processAddedConvo: (run: AddedAgentRun) => Promise<{ userMCPAuthMap?: MCPAuthMap }>;
   getCustomEndpointConfig: typeof getCustomEndpointConfig;
   getTokenConfigStore: () => TokenConfigStore | undefined;
@@ -254,47 +215,6 @@ export interface PreparedChatRun
     payload: PrimeInvokedSkillsForProfilesDeps['payload'],
     skillNames?: PrimeInvokedSkillsForProfilesDeps['skillNames'],
   ) => Promise<PrimeInvokedSkillsResult>;
-}
-
-/** An agent's tool loader. It throws only what the run must stop for, and logs the rest. */
-function createToolLoader(
-  signal: AbortSignal,
-  loadAgentTools: ChatRunDeps['loadAgentTools'],
-): LoadTools {
-  return async function loadTools({
-    tools,
-    model,
-    agentId,
-    provider,
-    tool_options,
-    tool_resources,
-    repositoryInstructions,
-    prefetchRepositoryInstructions,
-    requestBody,
-    codeExecutionContext,
-    attachedEnvironmentOptOut,
-    accessibleMcpServerNames,
-  }) {
-    const agent = { id: agentId, tools, provider, model, tool_options, repositoryInstructions };
-    try {
-      return await loadAgentTools({
-        agent,
-        prefetchRepositoryInstructions,
-        signal,
-        requestBody,
-        tool_resources,
-        codeExecutionContext,
-        attachedEnvironmentOptOut,
-        accessibleMcpServerNames,
-      });
-    } catch (error) {
-      if (isFatalAgentInitializationError(error, { signal }) || isContentFilterError(error)) {
-        throw error;
-      }
-      logger.error('Error loading tools for agent ' + agentId, error);
-      return null;
-    }
-  };
 }
 
 /** The label the deployment shows for an endpoint's models, built-in or custom. */
@@ -352,103 +272,36 @@ export async function prepareChatRun(run: ChatRun, deps: ChatRunDeps): Promise<P
   const requestConversationPromise = resolveRunConversation({
     request: scope,
     conversationId,
-    loadConversation: (conversationId) => db.getConvo(user.id, conversationId),
+    loadConversation: (conversationId) =>
+      db.getConvo(user.id, conversationId, withContextAnchorRead(appConfig)),
   });
 
-  /** Query accessible skill IDs once per run (shared across all agents).
-   *  Skills activate under strict opt-in semantics — see
-   *  `resolveAgentScopedSkillIds` for the per-agent activation predicate:
-   *    - Ephemeral agent → model-spec `skills` config first, otherwise the
-   *      per-conversation skills badge toggle (full catalog).
-   *    - Persisted agent → `agent.skills_enabled === true`. Optional
-   *      `agent.skills` allowlist narrows the catalog; empty/undefined
-   *      allowlist with the toggle on = full accessible catalog. */
   const enabledCapabilities = new Set<string>(agentsConfig?.capabilities);
-  const skillsCapabilityEnabled = enabledCapabilities.has(AgentCapabilities.skills);
-  const codeCapabilityEnabled = enabledCapabilities.has(AgentCapabilities.execute_code);
-  const fileSearchCapabilityEnabled = enabledCapabilities.has(AgentCapabilities.file_search);
-  /** Started here but joined into the startup `Promise.all` below rather than
-   *  awaited inline: neither flag is read until agent construction, so the role
-   *  lookup overlaps the memory, skill and conversation queries instead of
-   *  delaying them. Skipped entirely when the deployment has both capabilities
-   *  off, since both flags are false either way. One lookup answers both. */
-  const toolRoleGrantsPromise =
-    codeCapabilityEnabled || fileSearchCapabilityEnabled ? deps.resolveToolRoleGrants() : null;
-  const backgroundToolsAvailable = enabledCapabilities.has(AgentCapabilities.run_in_background);
-  const toolIntentsAvailable = enabledCapabilities.has(AgentCapabilities.tool_intents);
   /** Resolves any agent's `instructionsPrompt` link this run encounters — primary,
    *  handoff, subagent, or added-conversation agent. A resumed turn records no
    *  usage at all, including for a lazy subagent spawned for the first time
    *  during that resumed turn: only a fresh turn records usage. */
   const { resolveLinkedInstructions } = deps;
   const recordLinkedPromptUsage = !isResume;
-  const deferredToolsAvailable = enabledCapabilities.has(AgentCapabilities.deferred_tools);
-  const programmaticToolsAvailable = enabledCapabilities.has(AgentCapabilities.programmatic_tools);
-  const statefulSessionsAvailable = enabledCapabilities.has(
-    AgentCapabilities.stateful_code_sessions,
-  );
-  const allowedStatefulCodeEnvironments = resolveAllowedStatefulCodeEnvironments(
-    agentsConfig?.statefulCodeSessions?.allowedEnvironments,
-  );
-  const ephemeralSkillsToggle = skillsToggle === true;
 
   if (!endpointOption.agent) {
     throw new Error('No agent promise provided');
   }
 
-  /** Run-level gate for inline memory tools: the `memory` capability must be
-   *  enabled, memory must be configured, and the user must not have opted out.
-   *  Requires the memory WRITE permissions (CREATE + UPDATE) — both inline tools
-   *  mutate memory — so the tools aren't registered (and shown to the model) for
-   *  read-only-memory roles that the runtime loader would then refuse to build.
-   *  Agents (or the ephemeral memory badge) opt in per-agent via the `memory`
-   *  marker on `tools`. */
-  const memoryAvailablePromise = deps.resolveMemoryAvailability(enabledCapabilities);
+  const validatePrimaryAgent = async (): Promise<Agent> => {
+    const primaryAgent = await endpointOption.agent;
+    if (!primaryAgent) {
+      throw new AgentNotFoundError();
+    }
+    await admitResolvedAgent(primaryAgent, admitAgent);
 
-  const accessibleSkillIdsPromise: Promise<SkillIds> = skillsCapabilityEnabled
-    ? skills
-        .findAccessible({
-          userId: user.id,
-          role: user.role,
-          resourceType: ResourceType.SKILL,
-          requiredPermissions: PermissionBits.VIEW,
-        })
-        .then(mergeDeploymentSkillIds)
-    : Promise.resolve([]);
-  const editableSkillIdsPromise: Promise<SkillIds> = skillsCapabilityEnabled
-    ? skills.findAccessible({
-        userId: user.id,
-        role: user.role,
-        resourceType: ResourceType.SKILL,
-        requiredPermissions: PermissionBits.EDIT,
-      })
-    : Promise.resolve([]);
-  const skillCreateAllowedPromise = skillsCapabilityEnabled
-    ? skills.canCreate()
-    : Promise.resolve(false);
-  const skillStatesPromise = accessibleSkillIdsPromise.then((accessibleSkillIds) =>
-    loadSkillStates({
-      userId: user.id,
-      appConfig,
-      getUserById: db.getUserById,
-      accessibleSkillIds,
-    }),
-  );
-  const validatedPrimaryAgentPromise = Promise.resolve(endpointOption.agent).then(
-    async (primaryAgent) => {
-      if (!primaryAgent) {
-        throw new AgentNotFoundError();
-      }
-      await admitResolvedAgent(primaryAgent, admitAgent);
+    const validationResult = await deps.validateAgentModel(primaryAgent);
+    if (!validationResult.isValid) {
+      throw new Error(validationResult.error?.message);
+    }
 
-      const validationResult = await deps.validateAgentModel(primaryAgent);
-      if (!validationResult.isValid) {
-        throw new Error(validationResult.error?.message);
-      }
-
-      return primaryAgent;
-    },
-  );
+    return primaryAgent;
+  };
 
   /** Per-call subagent machine routing; set once the request's code inputs are known. */
   const routing: { current?: SubagentCodeRouting<ChatAgentContext> } = {};
@@ -484,250 +337,188 @@ export async function prepareChatRun(run: ChatRun, deps: ChatRunDeps): Promise<P
     },
   );
 
-  const chatProjectContextPromise = resolveInitializationProjectContext(
-    {
-      req: scope,
-      endpointOption,
-      conversationId,
-      conversationPromise: requestConversationPromise,
-    },
-    {
-      getConvo: db.getConvo,
-      getChatProject: requestProjectReader(scope, db),
-      getProjectFiles: db.getProjectFiles,
-      canUseProjects: projectsAccessFor(user, db),
-      projectsConfig: appConfig.projects,
-    },
-  );
-
-  const [
-    memoryAvailable,
-    accessibleSkillIds,
-    editableSkillIds,
-    skillCreateAllowed,
-    { skillStates, defaultActiveOnShare },
-    primaryAgent,
-    requestConversation,
-    chatProjectContext,
-    toolRoleGrants,
-  ] = await Promise.all([
-    memoryAvailablePromise,
-    accessibleSkillIdsPromise,
-    editableSkillIdsPromise,
-    skillCreateAllowedPromise,
-    skillStatesPromise,
-    validatedPrimaryAgentPromise,
-    requestConversationPromise,
-    chatProjectContextPromise,
-    toolRoleGrantsPromise,
-  ]);
-  /** Preserve the owner-scoped fallback for loaders that share this request. */
-  scope.resolvedConversation = requestConversation;
-  scope.chatProjectContext = chatProjectContext;
-  scope.chatProjectContextEnabled = true;
-  /** The deployment switch AND the role grant. `initializeAgent` rebuilds
-   *  `bash_tool`, `read_file` and the workspace file tools from this flag after
-   *  the tool loader has already dropped `execute_code` for a denied role, and
-   *  forwards the code-environment context to their handlers — so the grant has
-   *  to travel with the flag, not just with the tool list. */
-  const codeEnvAvailable = codeCapabilityEnabled && toolRoleGrants?.runCode === true;
-  const authority = grantExecution(getMCPRequestContext(scope));
-  const { decision: codeEnvironmentDecision, conversation: admittedConversation } =
-    await resolveAdmittedCodeEnvironmentDecision({
-      appConfig,
-      conversation: requestConversation,
-      conversationId: conversationId ?? '',
-      requestedMode: runtimeRequestBody.codeEnvironmentMode,
-      requestedSelections: runtimeRequestBody.codeWorkspaces,
-      defaultSelections: authority?.codeWorkspaces,
-      schedule: scheduleWorkspaceAdmission(scope, authority, {
-        userId: user.id,
-        getAppConfig: deps.subagents.getAppConfig,
-        codeExecutionAvailable: codeEnvAvailable,
-        statefulSessionsAvailable,
-        readRetryDecision: (id) =>
-          db.readScheduleRetryCodeEnvironmentDecision({
-            user: user.id,
-            tenantId: user.tenantId ?? null,
-            conversationId: id,
-          }),
-      }),
-      readDecision: (id) => db.readAdmittedConvoCodeEnvironmentDecision(user.id, id),
-    });
-  scope.resolvedConversation = admittedConversation;
-  /** Trusted, normalized pair used by every persistence path, including init failures. */
-  updateChatTurnState(scope, { codeEnvironment: codeEnvironmentDecision });
-  runtimeRequestBody = {
-    ...runtimeRequestBody,
-    codeEnvironmentMode: codeEnvironmentDecision.mode,
-    codeWorkspaces: codeEnvironmentDecision.codeWorkspaces,
-  };
-  scope.body.codeEnvironmentMode = codeEnvironmentDecision.mode;
-  if (codeEnvironmentDecision.codeWorkspaces == null) {
-    delete scope.body.codeWorkspaces;
-  } else {
-    scope.body.codeWorkspaces = codeEnvironmentDecision.codeWorkspaces;
-  }
-  delete endpointOption.agent;
-
-  /** The same pairing for the other gated tool. Read only by the resend-file
-   *  priming inside `initializeAgent`: `false` skips re-hydrating prior-turn
-   *  `file_search` files, whose usage counters would otherwise be bumped and
-   *  whose resources primed for a tool the loader is about to drop. */
-  const fileSearchAvailable = fileSearchCapabilityEnabled && toolRoleGrants?.fileSearch === true;
-
-  const agentConfigs = new Map<string, GraphSubagentHostConfig>();
-  const allowedProviders = new Set<string>(agentsConfig?.allowedProviders);
-
-  // A key's event run is refused, rather than run without, an MCP server that does not load
-  // when its key or the deployment says so.
-  await resolveEventMCPStrict(scope, appConfig, db, runContext);
-  const loadTools = createToolLoader(signal, deps.loadAgentTools);
-  /** Where the files of the thread are looked up from. A resumed turn starts at its own reply,
-   *  which was saved at the pause with the files the turn had made by then. */
-  const parentMessageId = (isResume && foregroundRunId) || scope.body.parentMessageId;
-  /**
-   * Skill names the user invoked via the `$` popover for this turn. Only flows
-   * to the primary agent — handoff agents are follow-up turns that don't see
-   * the user's per-submission `$` selections. `extractManualSkills` also
-   * drops non-string / empty elements so a crafted payload can't reach the
-   * `getSkillByName` DB query with nonsense values.
-   */
-  const manualSkills = extractManualSkills(scope.body);
+  const resolveProjectContext = () =>
+    resolveInitializationProjectContext(
+      {
+        req: scope,
+        endpointOption,
+        conversationId,
+        conversationPromise: requestConversationPromise,
+      },
+      {
+        getConvo: db.getConvo,
+        getChatProject: requestProjectReader(scope, db),
+        getProjectFiles: db.getProjectFiles,
+        canUseProjects: projectsAccessFor(user, db),
+        projectsConfig: appConfig.projects,
+      },
+    );
 
   const selectedModelSpec = findModelSpecByName({ list: modelSpecs }, endpointOption.spec) ?? null;
-
-  if (
-    isEphemeralAgentId(primaryAgent.id) &&
-    selectedModelSpec &&
-    Object.prototype.hasOwnProperty.call(selectedModelSpec, 'skills')
-  ) {
-    /** The spec's `skills` config is the default the badge is seeded from; the
-     *  request's explicit toggle decides (`skills: false` stays a hard opt-out). */
-    const specSkillsEnabled = resolveSpecSkillsEnabled(
-      resolveSpecUserToggle(skillsToggle, selectedModelSpec, 'skills'),
-      selectedModelSpec.skills,
-    );
-    if (!specSkillsEnabled) {
-      primaryAgent.skills_enabled = false;
-      primaryAgent.skills = [];
-    } else if (Array.isArray(selectedModelSpec.skills)) {
-      const resolvedSkillIds = await resolveModelSpecSkillIds({
-        names: selectedModelSpec.skills,
-        accessibleSkillIds,
-        getSkillByName: skills.getSkillByName,
+  /** Settles where the run's code executes and which skills an unsaved agent has. */
+  const settle = async (
+    [primaryAgent, requestConversation, chatProjectContext]: [
+      Agent,
+      Awaited<typeof requestConversationPromise>,
+      Awaited<ReturnType<typeof resolveProjectContext>>,
+    ],
+    { codeEnvAvailable, accessibleSkillIds, statefulSessionsAvailable }: RunAccess,
+  ) => {
+    /** Preserve the owner-scoped fallback for loaders that share this request. */
+    scope.resolvedConversation = requestConversation;
+    scope.chatProjectContext = chatProjectContext;
+    scope.chatProjectContextEnabled = true;
+    const authority = grantExecution(getMCPRequestContext(scope));
+    const { decision: codeEnvironmentDecision, conversation: admittedConversation } =
+      await resolveAdmittedCodeEnvironmentDecision({
         appConfig,
+        conversation: requestConversation,
+        conversationId: conversationId ?? '',
+        requestedMode: runtimeRequestBody.codeEnvironmentMode,
+        requestedSelections: runtimeRequestBody.codeWorkspaces,
+        defaultSelections: authority?.codeWorkspaces,
+        schedule: scheduleWorkspaceAdmission(scope, authority, {
+          userId: user.id,
+          getAppConfig: deps.subagents.getAppConfig,
+          codeExecutionAvailable: codeEnvAvailable,
+          statefulSessionsAvailable,
+          readRetryDecision: (id) =>
+            db.readScheduleRetryCodeEnvironmentDecision({
+              user: user.id,
+              tenantId: user.tenantId ?? null,
+              conversationId: id,
+            }),
+        }),
+        readDecision: (id) => db.readAdmittedConvoCodeEnvironmentDecision(user.id, id),
       });
-      primaryAgent.skills_enabled = true;
-      primaryAgent.skills = resolvedSkillIds.map((id) => id.toString());
+    scope.resolvedConversation = admittedConversation;
+    /** Trusted, normalized pair used by every persistence path, including init failures. */
+    updateChatTurnState(scope, { codeEnvironment: codeEnvironmentDecision });
+    runtimeRequestBody = {
+      ...runtimeRequestBody,
+      codeEnvironmentMode: codeEnvironmentDecision.mode,
+      codeWorkspaces: codeEnvironmentDecision.codeWorkspaces,
+    };
+    scope.body.codeEnvironmentMode = codeEnvironmentDecision.mode;
+    if (codeEnvironmentDecision.codeWorkspaces == null) {
+      delete scope.body.codeWorkspaces;
     } else {
-      primaryAgent.skills_enabled = true;
-      delete primaryAgent.skills;
+      scope.body.codeWorkspaces = codeEnvironmentDecision.codeWorkspaces;
     }
-  }
-  /** Narrows the skills a user may see, or edit, to the ones an agent may use in this run. */
-  const scopeSkills = (agent: Agent, ids: SkillIds) =>
-    resolveAgentScopedSkillIds({
-      agent,
-      accessibleSkillIds: ids,
-      skillsCapabilityEnabled,
-      ephemeralSkillsToggle,
-    });
-  const canAuthor = (agent: Agent) =>
-    canAuthorSkillFiles({
-      agent,
-      scopedEditableSkillIds: scopeSkills(agent, editableSkillIds),
-      skillCreateAllowed,
-      skillsCapabilityEnabled,
-      ephemeralSkillsToggle,
-    });
-  const primaryConfig: GraphSubagentHostConfig = await deps.initializeAgent({
-    useChatProjectContext: true,
-    loadTools,
-    requestFiles,
-    conversationId,
-    parentMessageId,
-    requestBody: runtimeRequestBody,
-    agent: primaryAgent,
-    endpointOption,
-    modelSpec: selectedModelSpec,
-    allowedProviders,
-    isInitialAgent: true,
-    accessibleSkillIds: scopeSkills(primaryAgent, accessibleSkillIds),
-    skillAuthoringAvailable: canAuthor(primaryAgent),
-    codeEnvAvailable,
-    fileSearchAvailable,
-    resolveLinkedInstructions,
-    recordLinkedPromptUsage,
-    backgroundToolsAvailable,
-    toolIntentsAvailable,
-    statefulSessionsAvailable,
-    allowedStatefulCodeEnvironments,
-    memoryAvailable,
-    skillStates,
-    defaultActiveOnShare,
-    manualSkills,
-    signal,
-  });
+    delete endpointOption.agent;
 
-  logger.debug(
-    `[initializeClient] Storing tool context for ${primaryConfig.id}: ${primaryConfig.toolDefinitions?.length ?? 0} tools, registry size: ${primaryConfig.toolRegistry?.size ?? '0'}`,
-  );
-  const { buildAgentToolContext, getAppConfig } = deps.subagents;
-  agentToolContexts.set(
-    primaryConfig.id,
-    buildAgentToolContext({ agent: primaryAgent, config: primaryConfig }),
-  );
+    // A key's event run is refused, rather than run without, an MCP server that does not load
+    // when its key or the deployment says so.
+    await resolveEventMCPStrict(scope, appConfig, db, runContext);
+
+    if (
+      isEphemeralAgentId(primaryAgent.id) &&
+      selectedModelSpec &&
+      Object.prototype.hasOwnProperty.call(selectedModelSpec, 'skills')
+    ) {
+      /** The spec's `skills` config is the default the badge is seeded from; the
+       *  request's explicit toggle decides (`skills: false` stays a hard opt-out). */
+      const specSkillsEnabled = resolveSpecSkillsEnabled(
+        resolveSpecUserToggle(skillsToggle, selectedModelSpec, 'skills'),
+        selectedModelSpec.skills,
+      );
+      if (!specSkillsEnabled) {
+        primaryAgent.skills_enabled = false;
+        primaryAgent.skills = [];
+      } else if (Array.isArray(selectedModelSpec.skills)) {
+        const resolvedSkillIds = await resolveModelSpecSkillIds({
+          names: selectedModelSpec.skills,
+          accessibleSkillIds,
+          getSkillByName: skills.getSkillByName,
+          appConfig,
+        });
+        primaryAgent.skills_enabled = true;
+        primaryAgent.skills = resolvedSkillIds.map((id) => id.toString());
+      } else {
+        primaryAgent.skills_enabled = true;
+        delete primaryAgent.skills;
+      }
+    }
+    return {
+      endpointOption,
+      agent: primaryAgent,
+      modelSpec: selectedModelSpec,
+      requestBody: runtimeRequestBody,
+      /** Where the files of the thread are looked up from. A resumed turn starts at its own reply,
+       *  which was saved at the pause with the files the turn had made by then. */
+      parentMessageId: (isResume && foregroundRunId) || scope.body.parentMessageId,
+      /**
+       * Skill names the user invoked via the `$` popover for this turn. Only flows
+       * to the primary agent — handoff agents are follow-up turns that don't see
+       * the user's per-submission `$` selections. `extractManualSkills` also
+       * drops non-string / empty elements so a crafted payload can't reach the
+       * `getSkillByName` DB query with nonsense values.
+       */
+      manualSkills: extractManualSkills(scope.body),
+      requestConversation,
+      admittedConversation,
+    };
+  };
+
+  const loadTools = createToolLoader(signal, deps.loadAgentTools);
+  const { getAppConfig, buildAgentToolContext } = deps.subagents;
 
   const {
-    agentConfigs: discoveredConfigs,
-    edges: discoveredEdges,
+    access,
+    agentConfigs,
+    primaryConfig,
+    skippedAgentIds,
+    connected,
     userMCPAuthMap: discoveredMCPAuthMap,
-    skippedAgentIds: discoveredSkippedIds,
-  } = await deps.discoverConnectedAgents(
+    turn: { agent: primaryAgent, parentMessageId, requestConversation, admittedConversation },
+  } = await prepareAgentRun(
     {
       signal,
-      primaryConfig,
-      agent_ids: primaryConfig.agent_ids,
-      endpointOption,
-      allowedProviders,
-      loadTools,
+      appConfig,
+      isResume,
       requestFiles,
+      skillsToggle,
       conversationId,
-      parentMessageId,
-      requestBody: runtimeRequestBody,
-      computeAccessibleSkillIds: (agent) => scopeSkills(agent, accessibleSkillIds),
-      computeSkillAuthoringAvailable: canAuthor,
-      skillStates,
-      defaultActiveOnShare,
-      codeEnvAvailable,
-      fileSearchAvailable,
-      resolveLinkedInstructions,
-      recordLinkedPromptUsage,
-      backgroundToolsAvailable,
-      toolIntentsAvailable,
-      statefulSessionsAvailable,
-      allowedStatefulCodeEnvironments,
-      memoryAvailable,
+      agentChain: true,
+      backgroundTools: true,
+      user: { id: user.id, role: user.role },
     },
-    // The callback fires during BFS, before the helper prunes agents
-    // whose edges end up filtered. Don't populate `agentConfigs` here —
-    // `discoveredConfigs` (returned below) is the authoritative pruned
-    // set. The per-agent tool context map is OK to keep populated even
-    // for pruned ids: it's only read by closure in ON_TOOL_EXECUTE,
-    // stale entries are unreachable at runtime.
-    (agentId, agent, config) => {
-      agentToolContexts.set(agentId, buildAgentToolContext({ agent, config }));
+    {
+      admit: () =>
+        Promise.all([validatePrimaryAgent(), requestConversationPromise, resolveProjectContext()]),
+      settle,
+      skills: {
+        getUserById: db.getUserById,
+        canCreateSkill: skills.canCreate,
+        findAccessibleResources: skills.findAccessible,
+        withDeploymentSkillIds: mergeDeploymentSkillIds,
+      },
+      loadTools,
+      resolveLinkedInstructions,
+      initializeAgent: deps.initializeAgent,
+      resolveToolRoleGrants: deps.resolveToolRoleGrants,
+      discoverConnectedAgents: deps.discoverConnectedAgents,
+      resolveMemoryAvailability: deps.resolveMemoryAvailability,
+      onAgent: (agentId, agent, config) => {
+        agentToolContexts.set(agentId, buildAgentToolContext({ agent, config }));
+      },
     },
   );
-
-  // Copy the pruned discovery result into the outer map. Anything the
-  // helper dropped (skipped or unreachable after edge filtering) is
-  // intentionally absent. `processAddedConvo` below may still add more
-  // entries for parallel multi-convo execution.
-  for (const [agentId, config] of discoveredConfigs) {
-    agentConfigs.set(agentId, config);
-  }
+  const {
+    skillStates,
+    memoryAvailable,
+    codeEnvAvailable,
+    editableSkillIds,
+    skillCreateAllowed,
+    accessibleSkillIds,
+    fileSearchAvailable,
+    toolIntentsAvailable,
+    defaultActiveOnShare,
+    ephemeralSkillsToggle,
+    skillsCapabilityEnabled,
+    backgroundToolsAvailable,
+    statefulSessionsAvailable,
+  } = access;
 
   /** Multi-Convo: Process addedConvo for parallel agent execution */
   const { userMCPAuthMap: updatedMCPAuthMap } = await deps.processAddedConvo({
@@ -741,7 +532,7 @@ export async function prepareChatRun(run: ChatRun, deps: ChatRunDeps): Promise<P
     conversationId,
     parentMessageId,
     requestBody: runtimeRequestBody,
-    allowedProviders,
+    allowedProviders: connected.allowedProviders,
     primaryAgentId: primaryConfig.id,
     accessibleSkillIds,
     editableSkillIds,
@@ -769,9 +560,6 @@ export async function prepareChatRun(run: ChatRun, deps: ChatRunDeps): Promise<P
     agentToolContexts.set(agentId, buildAgentToolContext({ agent: config, config }));
   }
 
-  // `discoverConnectedAgents` always returns a concrete array, so no
-  // further normalization is needed before handing this to `createRun`.
-  primaryConfig.edges = discoveredEdges;
   // The primary and handoff agents' tools have loaded: a strict key event run refuses here.
   checkMCPLoad(scope);
 
@@ -800,48 +588,27 @@ export async function prepareChatRun(run: ChatRun, deps: ChatRunDeps): Promise<P
   const { subagentTasks } = await prepareSubagents<ChatAgentContext>(
     {
       req: scope,
+      access,
       signal,
       appConfig,
-      enabledCapabilities,
-      runtimeRequestBody,
-      requestConversation,
-      admittedConversation,
+      connected,
       runContext,
-      requestFiles,
-      conversationId,
-      parentMessageId,
-      endpointOption,
-      allowedProviders,
-      codeEnvAvailable,
-      fileSearchAvailable,
-      resolveLinkedInstructions,
-      recordLinkedPromptUsage,
-      backgroundToolsAvailable,
-      toolIntentsAvailable,
-      statefulSessionsAvailable,
-      allowedStatefulCodeEnvironments,
-      memoryAvailable,
-      skillStates,
-      defaultActiveOnShare,
-      accessibleSkillIds,
-      editableSkillIds,
-      skillCreateAllowed,
-      skillsCapabilityEnabled,
-      ephemeralSkillsToggle,
-      deferredToolsAvailable,
-      programmaticToolsAvailable,
+      agentConfigs,
+      primaryConfig,
+      userMCPAuthMap,
+      skippedAgentIds,
+      primeAttachments,
+      agentToolContexts,
+      toolExecuteOptions,
+      requestConversation,
+      completionWakeupsEnabled,
+      endpointTokenConfigByAgentId,
+      routing: subagentCodeRouting,
+      requestBody: runtimeRequestBody,
+      capabilities: enabledCapabilities,
+      conversation: admittedConversation,
       listSkillsByAccess: skills.listSkillsByAccess,
       listAlwaysApplySkills: skills.listAlwaysApplySkills,
-      completionWakeupsEnabled,
-      primaryConfig,
-      agentConfigs,
-      discoveredSkippedIds,
-      agentToolContexts,
-      endpointTokenConfigByAgentId,
-      userMCPAuthMap,
-      toolExecuteOptions,
-      subagentCodeRouting,
-      primeAttachments,
     },
     {
       ...deps.subagents,

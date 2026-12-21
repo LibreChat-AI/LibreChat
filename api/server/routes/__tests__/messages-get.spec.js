@@ -667,6 +667,47 @@ describe('message route conversation ownership filters', () => {
     );
   });
 
+  it('strips forged providerItems and signed reasoning from client POST writes', async () => {
+    const conversationId = '11111111-1111-4111-8111-111111111111';
+    const providerItems = {
+      origin: 'digest',
+      items: [{ id: 'rs_1', encrypted_content: 'opaque' }],
+    };
+    const replay = {
+      anthropic: { model: 'claude-test', blocks: [{ type: 'thinking', signature: 'SIG_1' }] },
+    };
+    saveMessage.mockImplementation(async (_ctx, message) => message);
+    saveConvo.mockResolvedValue({ conversationId });
+
+    const saved = await request(app)
+      .post(`/api/messages/${conversationId}`)
+      .send({
+        messageId: 'message-1',
+        text: '',
+        content: [
+          { type: 'think', think: 'plan', provider_replay: replay },
+          {
+            type: 'tool_call',
+            agentId: 'agent-1',
+            tool_call: { id: 'call_1', name: 'lookup', args: '{}', providerItems },
+          },
+        ],
+        providerItems: { call_1: providerItems },
+      });
+    expect(saved.status).toBe(201);
+    expect(saveMessage.mock.calls[0][1].content).toEqual([
+      { type: 'think', think: 'plan' },
+      {
+        type: 'tool_call',
+        agentId: 'agent-1',
+        tool_call: { id: 'call_1', name: 'lookup', args: '{}' },
+      },
+    ]);
+    expect(saveMessage.mock.calls[0][1]).not.toHaveProperty('providerItems');
+    expect(JSON.stringify(saved.body)).not.toContain('opaque');
+    expect(JSON.stringify(saved.body)).not.toContain('SIG_1');
+  });
+
   it('should filter conversation message reads by authenticated user', async () => {
     getMessages.mockResolvedValue([{ messageId: 'message-1', conversationId: 'convo-1' }]);
 

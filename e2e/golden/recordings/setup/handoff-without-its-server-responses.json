@@ -1,0 +1,54 @@
+{
+  "caller": {
+    "answer": {
+      "body": {
+        "error": {
+          "code": "AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE",
+          "message": "The agent is configured to use MCP tools, but none are available. Verify that the MCP server is connected and this agent can access its selected tools, then try again.",
+          "param": null,
+          "type": "server_error"
+        },
+        "mcp": [
+          {
+            "agentId": "<agent child>",
+            "server": "gone",
+            "status": "mcp_unavailable"
+          }
+        ]
+      },
+      "status": 503,
+      "type": "application/json"
+    }
+  },
+  "mcp": [],
+  "provider": [],
+  "stored": {
+    "conversations": [],
+    "keyRuns": [
+      {
+        "agentId": "<agent main>",
+        "background": false,
+        "endedAt": "<time>",
+        "entry": "responses",
+        "expiresAt": "<time>",
+        "inputTokens": 0,
+        "keyId": "<object:1>",
+        "mcp": [
+          {
+            "agentId": "<agent child>",
+            "server": "gone",
+            "status": "mcp_unavailable"
+          }
+        ],
+        "outputTokens": 0,
+        "reason": "run_failed",
+        "runId": "<resp:1>",
+        "startedAt": "<time>",
+        "state": "failed",
+        "user": "<user>"
+      }
+    ],
+    "messages": [],
+    "usage": []
+  }
+}

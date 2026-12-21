@@ -20,11 +20,14 @@ export type PullRequestCapabilities = {
  * sidebar asks only a server that has it.
  */
 export function resolvePullRequestCapabilities(
-  appConfig: Pick<AppConfig, 'endpoints'> | null | undefined,
+  appConfig: Pick<AppConfig, 'endpoints' | 'integrations'> | null | undefined,
   env: Readonly<Record<string, string | undefined>> = {},
 ): PullRequestCapabilities {
   const agents = appConfig?.endpoints?.[EModelEndpoint.agents] as TAgentsEndpoint | undefined;
-  const enabled = isPullRequestFeatureActive(agents?.pullRequests, env);
+  const enabled = isPullRequestFeatureActive(
+    { ...agents?.pullRequests, integrations: appConfig?.integrations },
+    env,
+  );
   const connect = enabled
     ? resolvePullRequestOAuth(agents?.pullRequests, env)?.provider
     : undefined;

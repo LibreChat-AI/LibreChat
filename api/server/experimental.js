@@ -46,7 +46,7 @@ const {
   performStartupChecks,
   handleJsonParseError,
   initializeFileStorage,
-  loadToolApprovalHooks,
+  loadConfiguredToolApprovalHooks,
   maybeInjectQueryDevtoolsBootstrap,
   injectConfiguredFooterBootstrap,
   injectSidebarBootstrap,
@@ -74,6 +74,7 @@ const {
   startDiscordApiWorker,
   createAgentEventTerminalHandler,
   startCodeEnvironmentLifecycleReconciler,
+  stopCodeEnvironmentLifecycleReconciler,
   startMeiliRetention,
   mountProtectedSearch,
   waitForKeyvRedisClient,
@@ -102,6 +103,7 @@ const { startSkillDeletionSweep } = require('./services/Skills/deletion');
 const { startArtifactSweep, mountArtifactOrigin } = require('./services/Exhibits');
 const {
   initializeAgentTriggerService,
+  stopAgentTriggerService,
   enqueueAgentTrigger,
   isAgentTriggerServiceReady,
 } = require('./services/Agents/triggers');
@@ -601,6 +603,11 @@ if (cluster.isMaster) {
     );
     /** One ceiling for every idle recovery loop below; each keeps its own default while it is unset. */
     const idleCeilingMs = appConfig?.endpoints?.agents?.eventDriven?.idlePolling?.maxIntervalMs;
+    registerShutdownTask(
+      'code environment lifecycle reconciler',
+      stopCodeEnvironmentLifecycleReconciler,
+      { phase: 'pre-drain' },
+    );
     startCodeEnvironmentLifecycleReconciler({ mongoose, idleCeilingMs });
     // This entrypoint deliberately does not arm the schedule engine, but DELETE stays
     // open, so soft-deleted rows still accrue with no reconciler to erase them. Start
@@ -626,7 +633,7 @@ if (cluster.isMaster) {
     startSkillDeletionSweep(appConfig.skillDeletion);
     startArtifactSweep(appConfig);
     // Register configured tool-approval policy hooks (mirrors the standard startup path).
-    // Honors the `enabled` kill switch; hooks are registered process-wide.
+    // Hooks are registered process-wide and act only in runs where approval is on.
     await configureSubagentTaskRouting(appConfig?.endpoints?.agents?.subagentActivity);
     configureTitleStream();
     registerBackgroundTaskShutdown({
@@ -634,8 +641,7 @@ if (cluster.isMaster) {
       getBudgetMs: clusterShutdownBudgetMs,
     });
     configureAgentEventRuntime(appConfig?.endpoints?.agents?.eventDriven);
-    const toolApproval = appConfig?.endpoints?.agents?.toolApproval;
-    await loadToolApprovalHooks(toolApproval?.enabled ? toolApproval.hooks : undefined, {
+    await loadConfiguredToolApprovalHooks(appConfig, {
       basePath: path.resolve(__dirname, '../..'),
     });
     expiredFileSweep.configure({ appConfig, loadAppConfig: getAppConfig });
@@ -848,6 +854,10 @@ if (cluster.isMaster) {
     configureBackgroundResponseQueue({
       enqueue: enqueueAgentTrigger,
       isReady: isAgentTriggerServiceReady,
+    });
+    registerShutdownTask('agent trigger service', stopAgentTriggerService, {
+      phase: 'pre-drain',
+      priority: 105,
     });
     const server = app.listen(port, host, async (err) => {
       if (err) {

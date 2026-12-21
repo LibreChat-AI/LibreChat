@@ -22,9 +22,11 @@ import {
 import type { TChatProject } from 'librechat-data-provider';
 import type { ReactNode } from 'react';
 import type { ProjectSort } from './ProjectsSortMenu';
+import type { TranslationKeys } from '~/hooks';
 import {
   formatProjectCount,
   formatProjectRelativeDate,
+  formatSharedBy,
   getProjectErrorStatus,
   groupProjectsByDate,
   resolveProjectSortTimestamp,
@@ -38,11 +40,12 @@ import {
   VirtualGrid,
   useRefresh,
 } from '~/components/ui';
-import { useAuthContext, useLocalize, useProjectsAccess } from '~/hooks';
+import { isSharedProject, listedProjects } from '~/data-provider/Projects/lists';
 import { useAskBeforeLeaving } from '~/components/Workspace/Page/guard';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import { useProjectsInfiniteQuery } from '~/data-provider';
 import ProjectRow, { ProjectListRow } from './ProjectRow';
+import { useLocalize, useProjectsAccess } from '~/hooks';
 import { projectIdFromPath, projectPath } from './links';
 import WorkspaceTabs from '~/components/Workspace/Tabs';
 import ProjectCreateDialog from './ProjectCreateDialog';
@@ -52,7 +55,7 @@ import { useRelativeClock } from './clock';
 import { ProjectIcon } from './icon';
 import { cn } from '~/utils';
 
-type ProjectsTab = 'all' | 'mine';
+type ProjectsTab = 'all' | 'mine' | 'shared';
 
 type ProjectItemProps = {
   project: TChatProject;
@@ -79,10 +82,19 @@ const ProjectItem = memo(function ProjectItem({
       : localize('com_ui_project_chat_count', {
           replace: { count: formattedCount },
         });
+  const shared = isSharedProject(project);
   if (!workspace) {
     return (
-      <ProjectRow project={project} compactCount={formattedCount} count={count} active={active} />
+      <ProjectRow
+        project={project}
+        compactCount={shared ? (project.owner ?? '') : formattedCount}
+        count={shared ? formatSharedBy(localize, project.owner) : count}
+        active={active}
+      />
     );
+  }
+  if (shared) {
+    return <ProjectListRow project={project} activity={null} />;
   }
   const activity = formatProjectRelativeDate(resolveProjectSortTimestamp(project, sortBy), {
     locale,
@@ -150,7 +162,6 @@ export default function ProjectsView() {
   const [search, setSearch] = useState('');
   const [sortBy, setSortBy] = useState<ProjectSort>('lastConversationAt');
   const [tab, setTab] = useState<ProjectsTab>('all');
-  const { user } = useAuthContext();
   /** `?new=1` belongs to the page: the panel beside it must not open a second dialog. */
   const askedToCreate = workspace && searchParams.get('new') === '1';
   const [isCreating, setIsCreating] = useState(askedToCreate);
@@ -177,29 +188,22 @@ export default function ProjectsView() {
     sortDirection: sortBy === 'name' ? 'asc' : 'desc',
   });
 
-  /** Mine keeps the projects the user owns. The list holds only those today, so the tab narrows
-   *  nothing until projects can be shared; a project without an owner on it counts as theirs. */
-  const mine = workspace && tab === 'mine' ? user?.id : undefined;
+  /** Shared projects follow the person's own, whose next page comes in between. */
+  const shown: ProjectsTab = workspace ? tab : 'all';
   const projects = useMemo(() => {
-    const pages = data?.pages;
-    if (!pages?.length) {
-      return [];
+    const own: TChatProject[] = [];
+    const shared: TChatProject[] = [];
+    for (const project of listedProjects(data)) {
+      (isSharedProject(project) ? shared : own).push(project);
     }
-    const seen = new Set<string>();
-    const list: TChatProject[] = [];
-    for (const page of pages) {
-      for (const project of page.projects) {
-        if (seen.has(project._id)) {
-          continue;
-        }
-        seen.add(project._id);
-        if (mine == null || project.user == null || project.user === mine) {
-          list.push(project);
-        }
-      }
+    if (shown === 'shared') {
+      return shared;
     }
-    return list;
-  }, [data?.pages, mine]);
+    return shown === 'mine' ? own : [...own, ...shared];
+  }, [data, shown]);
+  /** Every shared project came with the first page, or as many as the server lists. */
+  const sharedCount = useMemo(() => projects.filter(isSharedProject).length, [projects]);
+  const isSharedCut = sharedCount > 0 && data?.pages[0]?.moreShared === true;
 
   /** Tracks which query scope's last failure came from fetching a cursor page so Retry
    *  repeats that page instead of refetching the already-loaded prefix. */
@@ -337,7 +341,10 @@ export default function ProjectsView() {
       description={localize('com_ui_no_matching_projects')}
     />
   ) : (
-    <EmptyState icon={ProjectIcon} title={localize('com_ui_no_projects')} />
+    <EmptyState
+      icon={ProjectIcon}
+      title={localize(shown === 'shared' ? 'com_ui_project_none_shared' : 'com_ui_no_projects')}
+    />
   );
 
   const filter = (
@@ -353,7 +360,8 @@ export default function ProjectsView() {
   );
   const paging = {
     label: localize('com_ui_your_projects'),
-    hasMore: hasNextPage === true && !isPreviousData && !isSearchPending,
+    hasMore: hasNextPage === true && shown !== 'shared' && !isPreviousData && !isSearchPending,
+    tailRows: sharedCount,
     loading: isFetchingNextPage,
     disabled: showError || isFetching || nextPageFailed,
     onLoadMore: loadNextPage,
@@ -380,7 +388,15 @@ export default function ProjectsView() {
     if (workspace || sortBy === 'name') {
       return projects.map(renderItem);
     }
-    const groups = groupProjectsByDate(projects, sortBy, now);
+    const shared = projects.filter(isSharedProject);
+    const groups: { key: TranslationKeys; projects: TChatProject[] }[] = groupProjectsByDate(
+      projects.filter((project) => !isSharedProject(project)),
+      sortBy,
+      now,
+    );
+    if (shared.length > 0) {
+      groups.push({ key: 'com_ui_project_shared_with_you', projects: shared });
+    }
     return groups.flatMap((group, groupIndex) => [
       <GridHeading key={`heading-${group.key}`}>
         <h2
@@ -449,6 +465,11 @@ export default function ProjectsView() {
             <VirtualGrid {...paging} gap={1} estimateSize={workspace ? 45 : 36}>
               {listChildren}
             </VirtualGrid>
+            {isSharedCut && (
+              <p className={cn('text-text-secondary py-3 text-xs', workspace ? 'px-3' : 'px-2.5')}>
+                {localize('com_ui_project_shared_cut', { 0: String(sharedCount) })}
+              </p>
+            )}
             {showError && <div className="mt-4">{errorCard}</div>}
           </>
         )}
@@ -496,6 +517,7 @@ export default function ProjectsView() {
           tabs={[
             { id: 'all', label: localize('com_ui_all_proper') },
             { id: 'mine', label: localize('com_ui_mine') },
+            { id: 'shared', label: localize('com_ui_project_shared_with_you') },
           ]}
           selected={tab}
           onSelect={setTab}

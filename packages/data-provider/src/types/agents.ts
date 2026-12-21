@@ -658,6 +658,11 @@ export namespace Agents {
      * no longer reconstruct the ephemeral config — still rebuilds the same agent/graph.
      */
     resumeContext?: Record<string, unknown>;
+    /**
+     * Credits the paused turn held against its owner's balance. The run that continues after the
+     * decision holds as much again. Server-only; absent when balances were off.
+     */
+    heldCredits?: number;
     /** Server-only identities of the initialized participants bound to this pause. */
     resumeAgentIds?: string[];
     /**

@@ -402,7 +402,7 @@ test('a shared chat opens the artifacts that were shared with it, for as long as
 
     await page.getByRole('button', { name: 'Chat options' }).click();
     await page.getByTestId('share-conversation-menu-item').click();
-    const dialog = page.getByRole('dialog', { name: 'Share link to chat' });
+    const dialog = page.getByRole('dialog', { name: 'Share chat' });
     const choice = dialog.getByRole('switch', { name: 'Include artifacts (1)' });
     await expect(choice).not.toBeChecked();
     await choice.click();

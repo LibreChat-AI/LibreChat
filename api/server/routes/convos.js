@@ -33,6 +33,7 @@ const {
   keyvRedisClient,
   cacheConfig,
   createPullRequestUserTokenFromEnv,
+  createIntegrationPullRequestToken,
   createConversationPullRequestsHandler,
   backgroundTaskRegistry,
   createSubagentThreadViewHandler,
@@ -59,6 +60,7 @@ const {
   withToolCallPreviews,
 } = require('@librechat/api');
 const { logger } = require('@librechat/data-schemas');
+const integrations = require('~/server/services/Integrations');
 const { CacheKeys, EModelEndpoint } = require('librechat-data-provider');
 const {
   createImportLimiters,
@@ -229,10 +231,16 @@ const pullRequestLookup = createPullRequestLookup({
   source: createPullRequestSource({ fetchFn: createProxyAwareFetch() }),
   store: createPullRequestLookupStore({ client: keyvRedisClient, config: cacheConfig }),
 });
-const pullRequestUserToken = createPullRequestUserTokenFromEnv({
+const pullRequestGrant = createPullRequestUserTokenFromEnv({
   store: db,
   fetchFn: createProxyAwareFetch(),
   env: process.env,
+});
+/** The user's default GitHub integration account first, then the pull request sign-in grant. */
+const pullRequestUserToken = createIntegrationPullRequestToken({
+  service: integrations.service,
+  env: process.env,
+  fallback: pullRequestGrant,
 });
 const conversationPullRequestHandler = createConversationPullRequestHandler({
   getConvoLaneGit: db.getConvoLaneGit,

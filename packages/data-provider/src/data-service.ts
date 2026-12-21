@@ -60,6 +60,14 @@ import type {
   DiscordGuildSummary,
 } from './types/discord';
 import type {
+  TIntegrationList,
+  IntegrationAccount,
+  IntegrationFeature,
+  IntegrationProvider,
+  TIntegrationDisconnect,
+  TIntegrationConnectStart,
+} from './types/integrations';
+import type {
   TInsightsParams,
   TInsightsResponse,
   TInsightsAccessResponse,
@@ -1167,9 +1175,13 @@ export const getFilePreview = (fileId: string): Promise<f.TFilePreview> => {
   return request.get(endpoints.filePreview(fileId));
 };
 
-/** Preview status for a snapshotted file served through a shared link. */
-export const getSharedFilePreview = (shareId: string, fileId: string): Promise<f.TFilePreview> => {
-  return request.get(endpoints.sharedFilePreview(shareId, fileId));
+/** Preview status for a file of a shared chat, opened by its link or its project. */
+export const getSharedFilePreview = (
+  shareId: string,
+  fileId: string,
+  projectId?: string,
+): Promise<f.TFilePreview> => {
+  return request.get(endpoints.sharedFilePreview(shareId, fileId, projectId));
 };
 
 export const getAgentFiles = (agentId: string): Promise<f.TFile[]> => {
@@ -1540,12 +1552,13 @@ export const getFileDownloadURL = async (
   return request.get(`${endpoints.files()}/download-url/${userId}/${file_id}`);
 };
 
-/** Blob download for a snapshotted file served through a shared link. */
+/** Blob download for a file of a shared chat, opened by its link or its project. */
 export const getSharedFileDownload = async (
   shareId: string,
   file_id: string,
+  projectId?: string,
 ): Promise<AxiosResponse> => {
-  return request.getResponse(endpoints.sharedFileDownload(shareId, file_id), {
+  return request.getResponse(endpoints.sharedFileDownload(shareId, file_id, projectId), {
     responseType: 'blob',
     headers: {
       Accept: 'application/octet-stream',
@@ -1712,6 +1725,13 @@ export function getProjectFiles(projectId: string): Promise<t.TChatProjectFile[]
   return request.get(endpoints.projectFiles(projectId));
 }
 
+/** A project's file, whoever added it, for anybody who can open the project. */
+export function getProjectFile(projectId: string, fileId: string): Promise<AxiosResponse> {
+  return request.getResponse(`${endpoints.projectFile(projectId, fileId)}?download=true`, {
+    responseType: 'blob',
+  });
+}
+
 export function getAvailableProjectFiles(
   projectId: string,
   params: q.ProjectAvailableFilesParams = {},
@@ -1731,6 +1751,54 @@ export function removeProjectFile(payload: {
   file_id: string;
 }): Promise<t.TChatProject> {
   return request.delete(endpoints.projectFile(payload.projectId, payload.file_id));
+}
+
+export function getProjectChatStatus(
+  conversationId: string,
+  targetMessageId?: string,
+): Promise<t.TProjectChatStatus> {
+  return request.get(endpoints.projectChatStatus(conversationId, targetMessageId));
+}
+
+export function listProjectChats(
+  projectId: string,
+  cursor?: string,
+): Promise<t.TProjectChatListResponse> {
+  return request.get(endpoints.projectChats(projectId, cursor));
+}
+
+/** Shares a chat as it is now, or brings the shared one up to date. */
+export function shareProjectChat({
+  projectId,
+  ...payload
+}: t.TShareProjectChatRequest): Promise<t.TProjectChat> {
+  return request.put(endpoints.projectChats(projectId), payload);
+}
+
+export function stopProjectChat({
+  projectId,
+  chatId,
+}: t.TStopProjectChatRequest): Promise<{ chatId: string }> {
+  return request.delete(endpoints.projectChat(projectId, chatId));
+}
+
+export function getProjectChat(
+  projectId: string,
+  chatId: string,
+): Promise<t.TProjectChatMessagesResponse> {
+  return request.get(endpoints.projectChat(projectId, chatId));
+}
+
+/** Copies a shared chat into one of the reader's own, in the same project. */
+export function continueProjectChat({
+  projectId,
+  chatId,
+  ...payload
+}: t.TContinueProjectChatRequest): Promise<t.TForkConvoResponse> {
+  return request.post(
+    withToolCallPreviews(endpoints.continueProjectChat(projectId, chatId)),
+    payload,
+  );
 }
 
 export function assignConversationToProject(
@@ -2015,6 +2083,28 @@ export function connectPullRequestAccount(): Promise<t.TPullRequestConnectStart>
 
 export function disconnectPullRequestAccount(): Promise<void> {
   return request.delete(endpoints.pullRequestDisconnect());
+}
+
+export function getIntegrations(): Promise<TIntegrationList> {
+  return request.get(endpoints.integrations());
+}
+
+export function connectIntegration(
+  provider: IntegrationProvider,
+  params: { features: readonly IntegrationFeature[]; account?: string; privateRepos?: boolean },
+): Promise<TIntegrationConnectStart> {
+  return request.get(endpoints.integrationConnect(provider, params));
+}
+
+export function setIntegrationDefault(
+  id: string,
+  feature: IntegrationFeature,
+): Promise<IntegrationAccount> {
+  return request.put(endpoints.integrationDefault(id), { feature });
+}
+
+export function disconnectIntegration(id: string): Promise<TIntegrationDisconnect> {
+  return request.delete(endpoints.integrationAccount(id));
 }
 
 export function getPrompt(id: string): Promise<{ prompt: t.TPrompt }> {

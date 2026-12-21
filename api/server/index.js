@@ -55,7 +55,7 @@ const {
   hasDeploymentPluginHooks,
   hasDeploymentPluginToolApprovalHooks,
   setPluginHookSource,
-  loadToolApprovalHooks,
+  loadConfiguredToolApprovalHooks,
   maybeInjectQueryDevtoolsBootstrap,
   injectConfiguredFooterBootstrap,
   injectSidebarBootstrap,
@@ -88,6 +88,7 @@ const {
   createAgentEventTerminalHandler,
   createScheduleWriteGate,
   startCodeEnvironmentLifecycleReconciler,
+  stopCodeEnvironmentLifecycleReconciler,
   startMeiliRetention,
   mountProtectedSearch,
   waitForKeyvRedisClient,
@@ -123,6 +124,7 @@ const { startArtifactSweep, mountArtifactOrigin } = require('./services/Exhibits
 const { startMarketplaceJobs } = require('./services/Marketplace');
 const {
   initializeAgentTriggerService,
+  stopAgentTriggerService,
   enqueueAgentTrigger,
   isAgentTriggerServiceReady,
 } = require('./services/Agents/triggers');
@@ -342,6 +344,11 @@ const startServer = async () => {
   );
   /* One ceiling for every idle recovery loop below; each keeps its own default while it is unset. */
   const idleCeilingMs = appConfig?.endpoints?.agents?.eventDriven?.idlePolling?.maxIntervalMs;
+  registerShutdownTask(
+    'code environment lifecycle reconciler',
+    stopCodeEnvironmentLifecycleReconciler,
+    { phase: 'pre-drain' },
+  );
   startCodeEnvironmentLifecycleReconciler({ mongoose, idleCeilingMs });
   registerShutdownTask(
     'role cache invalidation',
@@ -388,13 +395,11 @@ const startServer = async () => {
   startMarketplaceJobs(appConfig.config);
   startExpiredFileSweep({ appConfig, loadAppConfig: getAppConfig });
   // Register any programmatic tool-approval policy hooks declared in
-  // `endpoints.agents.toolApproval.hooks`. Honor the `enabled` kill switch: when tool
-  // approval is off we pass no hooks, so a disabled endpoint imports/runs nothing (and any
-  // previously loaded batch is unregistered). Hooks are read from the BASE config only —
-  // they register once, process-wide; per-user/tenant differences belong inside the hook
-  // (via its context), not in per-override module lists.
-  const toolApproval = appConfig?.endpoints?.agents?.toolApproval;
-  await loadToolApprovalHooks(toolApproval?.enabled ? toolApproval.hooks : undefined, {
+  // `endpoints.agents.toolApproval.hooks`. They load even while the file leaves approval off,
+  // because an admin override can turn it on, and act only in runs where it is on. Hooks are
+  // read from the BASE config only: they register process-wide, so per-user/tenant differences
+  // belong inside the hook (via its context), not in per-override module lists.
+  await loadConfiguredToolApprovalHooks(appConfig, {
     basePath: path.resolve(__dirname, '../..'),
   });
   await runAsSystem(async () => {
@@ -661,6 +666,10 @@ const startServer = async () => {
   configureBackgroundResponseQueue({
     enqueue: enqueueAgentTrigger,
     isReady: isAgentTriggerServiceReady,
+  });
+  registerShutdownTask('agent trigger service', stopAgentTriggerService, {
+    phase: 'pre-drain',
+    priority: 105,
   });
   const server = app.listen(port, host, async (err) => {
     if (err) {

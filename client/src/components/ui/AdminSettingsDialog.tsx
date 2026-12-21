@@ -345,10 +345,10 @@ const AdminSettingsDialog: React.FC<AdminSettingsDialogProps> = ({
         <OGDialogContent
           className={
             dialogContentClassName ??
-            'flex max-h-[90dvh] w-11/12 max-w-[30rem] flex-col gap-0 overflow-hidden p-0'
+            'flex max-h-[90dvh] w-11/12 max-w-[30rem] flex-col gap-0 overflow-hidden'
           }
         >
-          <OGDialogHeader className="shrink-0 px-6 pe-14 pt-6 pb-2 text-start">
+          <OGDialogHeader className="shrink-0 pe-8 pb-2 text-start">
             <OGDialogTitle className="text-lg leading-7">
               {localize('com_ui_admin_settings_section', { section: sectionName })}
             </OGDialogTitle>
@@ -360,7 +360,7 @@ const AdminSettingsDialog: React.FC<AdminSettingsDialogProps> = ({
           </OGDialogHeader>
 
           <form onSubmit={handleSubmit(onSubmit)} className="flex min-h-0 flex-1 flex-col">
-            <div className="min-h-0 flex-1 overflow-y-auto px-4 py-2">
+            <div className="min-h-0 flex-1 overflow-y-auto py-2">
               <div className="flex min-h-14 items-center justify-between gap-4 px-2">
                 <span id={roleLabelId} className="text-text-primary text-sm">
                   {localize('com_ui_role_select')}
@@ -416,7 +416,7 @@ const AdminSettingsDialog: React.FC<AdminSettingsDialogProps> = ({
               )}
             </div>
 
-            <OGDialogFooter className="shrink-0 flex-row items-center justify-end bg-transparent px-6 pt-2 pb-6">
+            <OGDialogFooter className="shrink-0 flex-row items-center justify-end bg-transparent pt-2">
               <Button
                 type="submit"
                 variant="submit"

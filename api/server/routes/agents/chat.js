@@ -21,7 +21,7 @@ const { PermissionTypes, Permissions, PermissionBits } = require('librechat-data
 const {
   moderateText,
   // validateModel,
-  validateConvoAccess,
+  validateChatConvoAccess,
   buildEndpointOption,
   canAccessAgentFromBody,
 } = require('~/server/middleware');
@@ -83,7 +83,7 @@ router.use(rejectSessionBudgetModeration(process.env));
 router.use(moderateText);
 router.use(checkAgentAccess);
 router.use(checkAgentResourceAccess);
-router.use(validateConvoAccess);
+router.use(validateChatConvoAccess);
 router.use(guardSubagentThreadTurn);
 router.use(backgroundSignIn.attach);
 router.use(buildEndpointOption);
@@ -118,8 +118,8 @@ router.post(
   balance.admitResume({
     jobs: GenerationJobManager,
     getProtocol: negotiateExistingGenerationProtocol,
+    resume: resumeController,
   }),
-  resumeController,
 );
 
 /**

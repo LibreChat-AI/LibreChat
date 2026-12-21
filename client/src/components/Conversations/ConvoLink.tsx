@@ -16,6 +16,9 @@ interface ConvoLinkProps {
   subtitle?: string;
   /** Lays the link out as the body of a workspace page row. */
   tile?: boolean;
+  /** Reserves a compact leading gutter when conversation icons are hidden so
+   *  unread/generating status overlays never shift titles sideways. */
+  reserveStatusGutter?: boolean;
   onRename: () => void;
   isSmallScreen: boolean;
   localize: (key: TranslationKeys, options?: TOptions) => string;
@@ -54,6 +57,7 @@ const ConvoLink: React.FC<ConvoLinkProps> = ({
   title,
   subtitle,
   tile = false,
+  reserveStatusGutter = false,
   onRename,
   isSmallScreen,
   localize,
@@ -179,6 +183,11 @@ const ConvoLink: React.FC<ConvoLinkProps> = ({
       : 'from-surface-primary-alt group-hover:from-surface-hover';
   }
 
+  let spacingClass = tile ? 'gap-3 px-3' : 'gap-2 px-2';
+  if (reserveStatusGutter) {
+    spacingClass = tile ? 'gap-3 ps-3.5 pe-3' : 'gap-2 ps-3.5 pe-2';
+  }
+
   return (
     <TooltipAnchor
       description={displayTitle}
@@ -194,9 +203,9 @@ const ConvoLink: React.FC<ConvoLinkProps> = ({
           type="button"
           data-conversation-link=""
           className={cn(
-            'focus-visible:ring-text-primary flex w-full min-w-0 grow cursor-pointer self-stretch overflow-hidden text-start outline-hidden focus-visible:ring-2 focus-visible:ring-inset',
+            'focus-visible:ring-text-primary relative flex w-full min-w-0 grow cursor-pointer self-stretch overflow-hidden text-start outline-hidden focus-visible:ring-2 focus-visible:ring-inset',
             'items-center rounded-lg',
-            tile ? 'gap-3 px-3' : 'gap-2 px-2',
+            spacingClass,
             !tile && (isActiveConvo || isPopoverActive) ? 'bg-surface-nav-selected' : '',
           )}
           aria-current={isActiveConvo ? 'page' : undefined}
