@@ -780,6 +780,25 @@ describe('getOpenAIConfig - Google Compatibility', () => {
         expect(sentEffort(result)).toBeUndefined();
       });
 
+      it('removes nested Helium budgets and cache references without suppressing minimal', () => {
+        const google = {
+          thinking_config: { thinking_budget: 512 },
+          cached_content: 'cachedContents/test',
+          topK: 10,
+          safety_settings: [],
+        };
+        const result = getGeminiConfig(
+          { model: 'gemini-helium', thinkingLevel: 'minimal' },
+          { addParams: { extra_body: { google } } },
+        );
+
+        expect(result.llmConfig.modelKwargs?.extra_body).toEqual({
+          google: { safety_settings: [] },
+        });
+        expect(sentEffort(result)).toBe('minimal');
+        expect(google.thinking_config.thinking_budget).toBe(512);
+      });
+
       it.each(['thinking_config', 'thinkingConfig'])(
         'does not send reasoning_effort beside an addParams Google %s',
         (key) => {

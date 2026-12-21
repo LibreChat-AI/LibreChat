@@ -1569,6 +1569,26 @@ describe('getGoogleModels', () => {
     expect(mockedAxios.get).not.toHaveBeenCalled();
   });
 
+  it('discovers Helium independently of the defaults without accepting non-chat IDs', async () => {
+    const catalog = jest.replaceProperty(defaultModels, EModelEndpoint.google, []);
+    try {
+      const models = await getGoogleModels({
+        fetch: true,
+        fetchModels: async () => [
+          'models/gemini-helium',
+          'gemini-helium',
+          'gemini-helium-tts',
+          'gemini-embedding-2',
+          'imagen-4.0-generate-001',
+          'gemini-flash-latest',
+        ],
+      });
+      expect(models).toEqual(['gemini-helium']);
+    } finally {
+      catalog.restore();
+    }
+  });
+
   it('appends discovered versioned Gemini chat models to the defaults', async () => {
     process.env.OPENAI_ORGANIZATION = 'org-openai-only';
     mockedAxios.get.mockResolvedValueOnce(
