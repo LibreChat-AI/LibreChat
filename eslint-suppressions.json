@@ -556,11 +556,6 @@
       "count": 1
     }
   },
-  "client/src/components/Skills/dialogs/CreateSkillDialog.tsx": {
-    "shadcn/no-restyle": {
-      "count": 9
-    }
-  },
   "client/src/components/Skills/dialogs/UploadSkillDialog.tsx": {
     "design/disabled-recipe": {
       "count": 1
