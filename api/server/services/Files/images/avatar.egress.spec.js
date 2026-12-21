@@ -44,16 +44,16 @@ describe('HTTPS avatar proxy routing', () => {
       no_proxy: '',
       NO_PROXY: '',
     });
-    // Keep the direct path offline even if proxy routing regresses.
-    jest.spyOn(https.Agent.prototype, 'createConnection').mockImplementation(() => {
-      throw new Error('Direct HTTPS connection');
-    });
   });
 
   afterEach(() => jest.restoreAllMocks());
   afterAll(() => new Promise((resolve) => proxy.close(resolve)));
 
   it('tunnels to the validated IP and propagates proxy refusal', async () => {
+    // Keep the direct path offline even if proxy routing regresses.
+    jest.spyOn(https.Agent.prototype, 'createConnection').mockImplementation(() => {
+      throw new Error('Direct HTTPS connection');
+    });
     jest.spyOn(dns, 'lookup').mockImplementation((_host, _options, callback) => {
       callback(null, [{ address: '8.8.8.8', family: 4 }]);
     });
@@ -61,9 +61,35 @@ describe('HTTPS avatar proxy routing', () => {
     expect(targets).toEqual(['8.8.8.8:443']);
   });
 
-  it('connects directly for NO_PROXY destinations', async () => {
-    process.env.NO_PROXY = 'graph.microsoft.com';
-    await expect(download()).rejects.toThrow('Direct HTTPS connection');
+  function failLookup(code) {
+    jest.spyOn(dns, 'lookup').mockImplementation((_host, _options, callback) => {
+      process.nextTick(callback, Object.assign(new Error('DNS lookup failed'), { code }));
+    });
+  }
+
+  it.each(['ENOTFOUND', 'EAI_AGAIN'])('uses hostname CONNECT after %s', async (code) => {
+    failLookup(code);
+    await expect(download()).rejects.toThrow('Status: 403');
+    expect(targets).toEqual(['graph.microsoft.com:443']);
+  });
+
+  it.each(['unset', 'bypassed'])('propagates DNS failure when the proxy is %s', async (mode) => {
+    if (mode === 'unset') {
+      for (const key of [
+        'PROXY',
+        'proxy',
+        'HTTP_PROXY',
+        'http_proxy',
+        'HTTPS_PROXY',
+        'https_proxy',
+      ]) {
+        delete process.env[key];
+      }
+    } else {
+      process.env.NO_PROXY = 'graph.microsoft.com';
+    }
+    failLookup('ENOTFOUND');
+    await expect(download()).rejects.toMatchObject({ code: 'ENOTFOUND' });
     expect(targets).toEqual([]);
   });
 
@@ -74,14 +100,17 @@ describe('HTTPS avatar proxy routing', () => {
     expect(targets).toEqual([]);
   });
 
-  it('rejects private DNS answers before CONNECT', async () => {
-    jest.spyOn(dns, 'lookup').mockImplementation((_host, _options, callback) => {
-      callback(null, [
-        { address: '8.8.8.8', family: 4 },
-        { address: '10.0.0.1', family: 4 },
-      ]);
-    });
-    await expect(download()).rejects.toMatchObject({ code: 'ESSRF' });
-    expect(targets).toEqual([]);
-  });
+  it.each([['10.0.0.1'], ['8.8.8.8', '10.0.0.1']])(
+    'rejects private DNS answers before CONNECT (%s)',
+    async (...addresses) => {
+      jest.spyOn(dns, 'lookup').mockImplementation((_host, _options, callback) => {
+        callback(
+          null,
+          addresses.map((address) => ({ address, family: 4 })),
+        );
+      });
+      await expect(download()).rejects.toMatchObject({ code: 'ESSRF' });
+      expect(targets).toEqual([]);
+    },
+  );
 });

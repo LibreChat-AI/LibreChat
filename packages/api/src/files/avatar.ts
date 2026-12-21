@@ -1,5 +1,6 @@
 import fetch from 'node-fetch';
 import { createSSRFSafeAgents, createSSRFSafeNodeProxyAgent } from '~/auth/agent';
+import { SERVICE_REQUEST_TIMEOUT_MS } from '~/utils/timeouts';
 
 const MAX_AVATAR_BYTES = 10 * 1024 * 1024;
 
@@ -8,11 +9,9 @@ interface AvatarDownloadOptions {
   headers?: Record<string, string>;
 }
 
-function createAvatarAgent(url: URL, signal: AbortSignal, options: AvatarDownloadOptions) {
-  const proxy = url.protocol === 'https:' && options.resolveProxy(url);
+function createAvatarAgent(url: URL, signal: AbortSignal, proxy?: string) {
   if (proxy) {
-    // Pin CONNECT to a checked address and bound tunnel setup before node-fetch gets a socket.
-    const agent = createSSRFSafeNodeProxyAgent(proxy);
+    const agent = createSSRFSafeNodeProxyAgent(proxy, null, { allowProxyDns: true });
     agent.connectOpts.signal = signal;
     return agent;
   }
@@ -36,8 +35,10 @@ export async function fetchAvatarBuffer(
     throw new Error(`Refusing to fetch avatar over ${url.protocol}`);
   }
 
-  const signal = AbortSignal.timeout(5000);
-  const agent = createAvatarAgent(url, signal, options);
+  const proxy = url.protocol === 'https:' ? options.resolveProxy(url) : undefined;
+  // A local resolver can take five seconds to report EAI_AGAIN before CONNECT can start.
+  const signal = AbortSignal.timeout(proxy ? SERVICE_REQUEST_TIMEOUT_MS : 5000);
+  const agent = createAvatarAgent(url, signal, proxy);
   try {
     const response = await fetch(url.href, {
       headers: options.headers,
