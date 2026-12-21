@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- In browser windows narrower than 640 px, `ChatPanel`'s messages sit 12 px from the panel's sides, in line with the composer. They touched the edge.
+
 ## 0.1.0-next.22
 
 - Message actions: a saved rating opens its reasons with the current choice checked, and can be removed there or in the note dialog. Fork shows all its options at once, and deleting a message asks first. Regenerate ignores repeated clicks while it spins.
