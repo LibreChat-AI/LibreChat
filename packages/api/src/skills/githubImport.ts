@@ -5,7 +5,6 @@ import yauzl from 'yauzl';
 import { SKILL_NAME_MAX_LENGTH } from 'librechat-data-provider';
 import type { GitHubSkillChoices } from 'librechat-data-provider';
 import type { ImportLimits } from './limits';
-import { DEFAULT_SKILL_IMPORT_LIMITS } from './limits';
 import { createSSRFSafeAgents } from '~/auth/agent';
 import { parseSkillMarkdown } from './parse';
 import { readZipEntry } from './archive';
@@ -126,11 +125,7 @@ export async function resolveGitHubSkill(
   const url = `https://codeload.github.com/${owner}/${repo}/zip/${selection?.commit ?? ref}`;
   let buffer: Buffer;
   try {
-    buffer = await downloadSkillRepo(
-      url,
-      Math.min(limits.maxZipBytes, DEFAULT_SKILL_IMPORT_LIMITS.maxZipBytes),
-      timeout,
-    );
+    buffer = await downloadSkillRepo(url, limits.maxZipBytes, timeout);
   } catch {
     return { status: 502, error: 'skill_download_failed' };
   }
