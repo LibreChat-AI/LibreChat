@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { Copy, CopyCheck } from 'lucide';
+import { resolveAppUrl } from 'librechat-data-provider';
 import {
   Label,
   Input,
@@ -27,7 +28,7 @@ export default function RedirectDialog({
   const { showToast } = useToastContext();
   const [isCopying, setIsCopying] = useState(false);
   const redirectUri = serverName
-    ? `${window.location.origin}/api/mcp/${serverName}/oauth/callback`
+    ? new URL(resolveAppUrl(`/api/mcp/${serverName}/oauth/callback`), window.location.origin).href
     : '';
   const copyLink = useCopyToClipboard({ text: redirectUri });
 

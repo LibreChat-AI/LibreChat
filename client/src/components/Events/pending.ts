@@ -1,4 +1,4 @@
-import { apiBaseUrl } from 'librechat-data-provider';
+import { resolveAppUrl } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
 import { isSafeRedirect } from '~/utils/redirect';
 
@@ -160,7 +160,7 @@ export function returnPath(): string | undefined {
 
 /** The address a provider's app must return to: this app's connect page for that provider. */
 export function callbackUrl(provider: SetupProvider): string {
-  return `${window.location.origin}${apiBaseUrl()}/events/connect/${provider}`;
+  return new URL(resolveAppUrl(`/events/connect/${provider}`), window.location.origin).href;
 }
 
 /**

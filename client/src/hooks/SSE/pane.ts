@@ -22,17 +22,18 @@ import {
 import type { ResumableRun, ResumablePane, ResumableQueue, RunEnd } from '@librechat/chat';
 import type { EventHandlerParams } from '@librechat/chat/react';
 import { clearComposerDrafts, resolveRunEndTarget } from '~/utils';
+import { withBasePath } from '~/utils/redirect';
 import { activeRunFamily } from './atoms';
 
-const replaceNewConversationUrl = (conversationId: string) => {
-  if (window.location.pathname !== `/c/${Constants.NEW_CONVO}`) {
+export const replaceNewConversationUrl = (conversationId: string) => {
+  if (window.location.pathname !== withBasePath(`/c/${Constants.NEW_CONVO}`)) {
     return;
   }
 
   window.history.replaceState(
     window.history.state,
     '',
-    `/c/${conversationId}${window.location.search}`,
+    `${withBasePath(`/c/${conversationId}`)}${window.location.search}`,
   );
 };
 

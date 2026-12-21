@@ -1,6 +1,11 @@
 import { apiBaseUrl } from 'librechat-data-provider';
 import { markdownToHtml } from './richtext';
 
+jest.mock('librechat-data-provider', () => ({
+  ...jest.requireActual('librechat-data-provider'),
+  apiBaseUrl: () => '/sub',
+}));
+
 describe('markdownToHtml', () => {
   it('returns an empty string for empty markdown', () => {
     expect(markdownToHtml('')).toBe('');
@@ -120,10 +125,19 @@ describe('markdownToHtml', () => {
 
   it('absolutizes relative links and images so they survive the paste', () => {
     expect(markdownToHtml('[file](/api/files/code/download/abc)')).toBe(
-      `<p><a href="${new URL('/api/files/code/download/abc', document.baseURI).href}">file</a></p>`,
+      `<p><a href="${new URL('/sub/api/files/code/download/abc', document.baseURI).href}">file</a></p>`,
     );
     expect(markdownToHtml('![chart](/images/chart.png)')).toBe(
-      `<p><img src="${new URL('/images/chart.png', document.baseURI).href}" alt="chart" /></p>`,
+      `<p><img src="${new URL('/sub/images/chart.png', document.baseURI).href}" alt="chart" /></p>`,
+    );
+    expect(markdownToHtml('[chat](/c/new)')).toContain(
+      `href="${new URL('/sub/c/new', document.baseURI).href}"`,
+    );
+    expect(markdownToHtml('[other](/other-app/)')).toContain(
+      `href="${new URL('/other-app/', document.baseURI).href}"`,
+    );
+    expect(markdownToHtml('[ping](/api/ping)')).toContain(
+      `href="${new URL('/api/ping', document.baseURI).href}"`,
     );
   });
 

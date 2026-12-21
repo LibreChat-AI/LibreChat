@@ -1,6 +1,8 @@
 import { useState, useEffect, useRef } from 'react';
+import { resolveAppUrl } from 'librechat-data-provider';
 import {
   Button,
+  CustomIcon,
   Dropdown,
   Input,
   Label,
@@ -97,10 +99,10 @@ export function LangfuseTile({
       color={state && getMCPStatusColor({ connectionState: states[state], requiresOAuth: false })}
       label={announce && state ? localize(getConnectionStatusLabelKey(state)) : undefined}
     >
-      <span
-        aria-hidden="true"
-        data-langfuse-mark
-        className="inline-block size-7 shrink-0 bg-current"
+      <CustomIcon
+        src={resolveAppUrl('/assets/langfuse-icon-monochrome.svg')}
+        monochrome={true}
+        className="size-7 shrink-0"
       />
     </ConnectionTile>
   );
