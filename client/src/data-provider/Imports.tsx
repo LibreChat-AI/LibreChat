@@ -65,7 +65,8 @@ function useStatus(owner: string, monitor = false) {
         return;
       }
       watch(false);
-      if (job?.imported) {
+      // Another tab can dismiss the result before this monitor observes completion.
+      if (job?.imported || (monitor && !job)) {
         for (const query of [
           QueryKeys.allConversations,
           QueryKeys.pinnedConversations,
