@@ -408,10 +408,22 @@ export function planTurnContext({
             }
           }
         }
-        const pendingState = diffLive(previewKnown, live, withheld, unavailable);
-        for (const { key, value } of pendingState) {
+        const pending = diffLive(previewKnown, live, withheld, unavailable);
+        for (const { key, value } of pending) {
           const source = findContextSource(key);
-          if (source == null || withheld.has(key)) {
+          if (source == null) {
+            continue;
+          }
+          if (source.kind === 'message') {
+            if (value != null) {
+              const line = source.renderUpdate(key, value, null, snapshot.agent);
+              if (line) {
+                lines.push(line);
+              }
+            }
+            continue;
+          }
+          if (withheld.has(key)) {
             continue;
           }
           const wasKnown = previewLastSeen.has(key);
@@ -426,16 +438,6 @@ export function planTurnContext({
             lastSeen,
             isToolGroupKey(key) ? anchoredToolNames : anchoredKeys.has(key),
           );
-          if (line) {
-            lines.push(line);
-          }
-        }
-        for (const [key, value] of live) {
-          const source = findContextSource(key);
-          if (source?.kind !== 'message') {
-            continue;
-          }
-          const line = source.renderUpdate(key, value, null, snapshot.agent);
           if (line) {
             lines.push(line);
           }

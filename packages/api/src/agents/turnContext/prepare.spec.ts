@@ -1262,4 +1262,20 @@ describe('turnContext tool groups integration (#19022)', () => {
       }),
     ).rejects.toThrow('MCP registry connection timed out');
   });
+
+  it('previews current-turn message-scoped RAG context only once in previewLines', async () => {
+    const m1 = { messageId: 'u1', isCreatedByUser: true, text: 'summarize file' };
+    const ctx = await prepareTurnContext({
+      req: request({ resolvedConversation: { contextAnchor: ANCHOR } }),
+      agent: agent(),
+      messages: [m1],
+      memories: Promise.resolve(undefined),
+      conversationId: 'c_preview_rag',
+      db: {},
+    });
+    ctx!.plan.setRetrievedContext('UNIQUE_RAG_SNIPPET_42');
+    const preview = ctx!.plan.previewLines(m1, 0) ?? [];
+    const matches = preview.filter((line) => line.includes('UNIQUE_RAG_SNIPPET_42'));
+    expect(matches).toHaveLength(1);
+  });
 });
