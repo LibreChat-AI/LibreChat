@@ -2,10 +2,11 @@ import React from 'react';
 import axios from 'axios';
 import { Provider } from 'jotai';
 import { QueryKeys } from 'librechat-data-provider';
-import { fireEvent, render, screen } from '@testing-library/react';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import type { ConversationImportJob } from 'librechat-data-provider';
 import ImportConversations from '../ImportConversations';
+import { ImportMonitor } from '~/data-provider/Imports';
 import { initializeI18n } from '~/locales/i18n';
 
 jest.mock('~/hooks', () => ({
@@ -21,6 +22,7 @@ beforeAll(async () => {
 afterEach(() => {
   jest.restoreAllMocks();
   localStorage.clear();
+  sessionStorage.clear();
 });
 
 it('recovers a lost confirmation response, refreshes file lists and dismisses the result', async () => {
@@ -71,5 +73,36 @@ it('recovers a lost confirmation response, refreshes file lists and dismisses th
   }
   fireEvent.click(screen.getByRole('button', { name: 'Done' }));
   expect(await screen.findByRole('button', { name: 'Choose file' })).toBeEnabled();
+  client.clear();
+});
+
+it('refreshes lists when the monitor resumes after another tab dismissed the import', async () => {
+  const client = new QueryClient();
+  const conversations = [QueryKeys.allConversations];
+  const files = [QueryKeys.filesPage];
+  client.setQueryData(conversations, []);
+  client.setQueryData(files, []);
+  let job: ConversationImportJob | null = {
+    id: 'active',
+    state: 'importing',
+    total: 2,
+    imported: 0,
+    skipped: 0,
+  };
+  jest.spyOn(axios, 'get').mockImplementation(async () => ({ data: { job } }));
+  const mount = (view: React.ReactNode) =>
+    render(
+      <Provider>
+        <QueryClientProvider client={client}>{view}</QueryClientProvider>
+      </Provider>,
+    );
+  const settings = mount(<ImportConversations />);
+  await screen.findByRole('progressbar');
+  settings.unmount();
+  expect(client.getQueryState(conversations)?.isInvalidated).toBe(false);
+  job = null;
+  mount(<ImportMonitor />);
+  await waitFor(() => expect(client.getQueryState(conversations)?.isInvalidated).toBe(true));
+  expect(client.getQueryState(files)?.isInvalidated).toBe(true);
   client.clear();
 });
