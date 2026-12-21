@@ -25,8 +25,8 @@ import { useSlackWorkspaces } from '~/components/Channels/useSlackWorkspaces';
 import { ThreadContextField, ThreadContextSetting } from './ThreadContext';
 import ChannelSetup, { ManifestView, SetupActions } from './ChannelSetup';
 import { useOpenEventConnections } from '~/components/Events/state';
-import ChannelStatus, { statusColors } from './ChannelStatus';
 import Binding from '~/components/Channels/discord/Binding';
+import ChannelStatus, { statusDot } from './ChannelStatus';
 import { channelErrorLabel } from '~/utils/channelErrors';
 import DeleteChannelDialog from './DeleteChannelDialog';
 import useDrainPages from '~/hooks/Nav/useDrainPages';
@@ -734,12 +734,7 @@ function OwnedChannels({
                   <span className="border-border-light bg-surface-secondary text-text-primary flex size-7 items-center justify-center rounded-md border">
                     <SlackIcon className="size-4" />
                   </span>
-                  <span
-                    className={cn(
-                      'ring-surface-primary absolute -end-0.5 -bottom-0.5 size-2.5 rounded-full ring-2',
-                      statusColors[channel.status],
-                    )}
-                  />
+                  <span className={statusDot(channel.status)} />
                 </span>
                 <div className="flex min-w-0 flex-1 flex-col">
                   <span className="text-text-primary truncate text-sm font-medium">{title}</span>
