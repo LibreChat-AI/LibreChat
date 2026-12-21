@@ -54,6 +54,7 @@ describe.each(['index', 'experimental'])('%s recovery loop shutdown wiring', (en
       events.push('start:file-sweeps');
       return { stop: stopExpiredFileSweep };
     });
+    const isShutdownInProgress = jest.fn(() => false);
     const stopClusteredFileSweep = jest.fn(async () => {
       events.push('stop:clustered-file-sweeps');
     });
@@ -107,6 +108,7 @@ describe.each(['index', 'experimental'])('%s recovery loop shutdown wiring', (en
         },
         startCodeEnvironmentLifecycleReconciler,
         stopCodeEnvironmentLifecycleReconciler,
+        isShutdownInProgress,
         createClusteredFileSweep,
         startRoleCacheInvalidation: async () => noop,
         createDeploymentThemeShell: () => () => '',
@@ -354,7 +356,11 @@ describe.each(['index', 'experimental'])('%s recovery loop shutdown wiring', (en
       events.indexOf('setupGracefulShutdown'),
     );
     if (entrypoint === 'experimental') {
-      expect(createClusteredFileSweep).toHaveBeenCalledWith(false, startExpiredFileSweep);
+      expect(createClusteredFileSweep).toHaveBeenCalledWith(
+        false,
+        startExpiredFileSweep,
+        isShutdownInProgress,
+      );
       expect(events.indexOf('register:file sweeps')).toBeLessThan(
         events.indexOf('configure:file-sweeps'),
       );

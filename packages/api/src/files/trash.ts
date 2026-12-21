@@ -16,7 +16,6 @@ import {
 } from './sweep';
 import { parseStrictLimit, resolveMaxLimit, resolveMaxSearchLength } from './list';
 import { createConcurrencyLimiter } from '~/utils/promise';
-import { isShutdownInProgress } from '~/app/shutdown';
 import { getBasePath } from '~/utils/path';
 
 type Scope = { userId: string; tenantId?: string | null };
@@ -264,22 +263,24 @@ export function startTrashPurge(
   options: { appConfig?: AppConfig; loadAppConfig?: () => Promise<AppConfig | undefined> },
   deps: PurgeDependencies & {
     runAsSystem: (work: () => Promise<void>) => Promise<void>;
+    isShuttingDown?: () => boolean;
   },
 ): FileSweepHandle {
-  if (isShutdownInProgress()) {
+  const isShuttingDown = deps.isShuttingDown ?? (() => false);
+  if (isShuttingDown()) {
     return { stop: async () => {} };
   }
   let stopped = false;
   let active: Promise<void> | undefined;
   let timer: NodeJS.Timeout | undefined;
   function run() {
-    if (stopped || isShutdownInProgress() || active != null) return;
+    if (stopped || isShuttingDown() || active != null) return;
     const pass = (async () => {
       try {
         await deps.runAsSystem(async () => {
           const now = new Date();
           for (;;) {
-            if (stopped || isShutdownInProgress()) return;
+            if (stopped || isShuttingDown()) return;
             const file = await deps.claimTrashedFile(
               now,
               undefined,

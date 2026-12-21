@@ -200,6 +200,7 @@ jest.mock('@librechat/api', () => {
     sweepExpiredFiles: jest.fn().mockResolvedValue({ scanned: 0, deleted: 0, failed: 0 }),
     startFileSweeps: jest.fn().mockReturnValue({ stop: jest.fn().mockResolvedValue(undefined) }),
     isLeader: jest.fn().mockResolvedValue(true),
+    isShutdownInProgress: jest.fn().mockReturnValue(false),
   };
 });
 
@@ -3391,6 +3392,7 @@ describe('startExpiredFileSweep', () => {
         sweepExpiredFiles: expect.any(Function),
         runAsSystem: expect.any(Function),
         isLeader: expect.any(Function),
+        isShuttingDown: expect.any(Function),
         logger: expect.objectContaining({
           error: expect.any(Function),
           info: expect.any(Function),

@@ -4,7 +4,6 @@ import type { TExhibitsConfig } from 'librechat-data-provider';
 import type { ArtifactStore } from './store';
 import { createConcurrencyLimiter } from '~/utils/promise';
 import { getSafeErrorMetadata } from '~/utils/errors';
-import { isShutdownInProgress } from '~/app/shutdown';
 
 export interface ArtifactSweepDeps {
   db: Pick<
@@ -24,6 +23,7 @@ export interface ArtifactSweepDeps {
   getRegion: () => string | undefined;
   runAsSystem: <T>(run: () => Promise<T>) => Promise<T>;
   logger: { error: (...args: unknown[]) => void };
+  isShuttingDown?: () => boolean;
 }
 
 export interface ArtifactSweep {
@@ -41,6 +41,7 @@ export function createArtifactSweeper(
   deps: ArtifactSweepDeps,
 ): (config?: Pick<AppConfig, typeof EXHIBITS_CONFIG_KEY>) => ArtifactSweep {
   const { db, store, logger } = deps;
+  const isShuttingDown = deps.isShuttingDown ?? (() => false);
 
   const report = (what: string, error: unknown) =>
     logger.error(`[exhibit] ${what} failed`, getSafeErrorMetadata(error));
@@ -54,7 +55,7 @@ export function createArtifactSweeper(
   ): Promise<void> {
     const limit = createConcurrencyLimiter(concurrency);
     for (;;) {
-      if (isShutdownInProgress()) {
+      if (isShuttingDown()) {
         return;
       }
       const rows = await list(batchSize);
@@ -99,14 +100,14 @@ export function createArtifactSweeper(
     let interval: NodeJS.Timeout | undefined;
 
     function runOnce(): Promise<void> {
-      if (active != null || isShutdownInProgress()) {
+      if (active != null || isShuttingDown()) {
         return Promise.resolve();
       }
       const pass = (async () => {
         try {
           await deps.runAsSystem(async () => {
             await drain(db.listUncheckedArtifacts, db.checkArtifact, 'Owner check', settings);
-            if (isShutdownInProgress()) {
+            if (isShuttingDown()) {
               return;
             }
             await drain(
@@ -115,7 +116,7 @@ export function createArtifactSweeper(
               'Artifact deletion',
               settings,
             );
-            if (isShutdownInProgress()) {
+            if (isShuttingDown()) {
               return;
             }
             const region = deps.getRegion();
@@ -136,19 +137,19 @@ export function createArtifactSweeper(
       return pass;
     }
 
-    if (isShutdownInProgress()) {
+    if (isShuttingDown()) {
       stopped = true;
     } else {
       /** A random first delay keeps servers that started together from sweeping together. */
       timer = setTimeout(
         () => {
           timer = undefined;
-          if (stopped || isShutdownInProgress()) {
+          if (stopped || isShuttingDown()) {
             return;
           }
           void runOnce();
           interval = setInterval(() => {
-            if (stopped || isShutdownInProgress()) {
+            if (stopped || isShuttingDown()) {
               return;
             }
             void runOnce();

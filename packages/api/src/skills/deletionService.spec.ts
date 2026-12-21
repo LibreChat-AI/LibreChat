@@ -1,5 +1,4 @@
 import type { AppConfig, SkillUploadIntentRecord } from '@librechat/data-schemas';
-import { runGracefulShutdown, __resetShutdownStateForTests } from '~/app/shutdown';
 import { createSkillDeletionService } from './deletionService';
 
 it('records failed cleanup attempts before releasing the claim', async () => {
@@ -140,7 +139,7 @@ it.each([false, true])(
   },
 );
 
-function claimedServiceHarness() {
+function claimedServiceHarness(isShuttingDown?: () => boolean) {
   const skillId = '507f1f77bcf86cd799439011';
   const journal = { skillId, completedAt: undefined as Date | undefined };
   const files = [
@@ -210,6 +209,7 @@ function claimedServiceHarness() {
     getStrategyFunctions: jest.fn(() => ({ deleteFile })),
     runAsSystem: async (callback) => callback(),
     logger,
+    isShuttingDown,
   });
   return { skillId, persistence, deleteFile, loadConfig, logger, service };
 }
@@ -592,7 +592,6 @@ it('does not delete a file row after the heartbeat reports a lost claim', async 
 
 describe('startSkillDeletionSweep shutdown lifecycle', () => {
   afterEach(() => {
-    __resetShutdownStateForTests();
     jest.useRealTimers();
   });
 
@@ -666,8 +665,7 @@ describe('startSkillDeletionSweep shutdown lifecycle', () => {
 
   it('refuses to start a sweep when graceful shutdown is already in progress', async () => {
     jest.useFakeTimers();
-    await runGracefulShutdown();
-    const h = claimedServiceHarness();
+    const h = claimedServiceHarness(() => true);
 
     const sweep = h.service.startSkillDeletionSweep({ sweepIntervalMs: 1_000 });
     await jest.advanceTimersByTimeAsync(5_000);

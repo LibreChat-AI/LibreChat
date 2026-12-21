@@ -17,6 +17,7 @@ const {
   createDraftChecker,
   draftWorkerPath,
   getLocalStorageRegion,
+  isShutdownInProgress,
 } = require('@librechat/api');
 const mongoose = require('mongoose');
 const { logger, runAsSystem } = require('@librechat/data-schemas');
@@ -37,6 +38,7 @@ const startArtifactSweep = createArtifactSweeper({
   runAsSystem,
   getRegion: getLocalStorageRegion,
   loadConfig: () => getAppConfig({ baseOnly: true }),
+  isShuttingDown: isShutdownInProgress,
 });
 
 const check = createArtifactAccess({ db, hasCapability });

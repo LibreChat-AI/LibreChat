@@ -3,7 +3,6 @@ import request from 'supertest';
 import { FileSources } from 'librechat-data-provider';
 import { encodeFileCursor, getTenantId, runAsSystem } from '@librechat/data-schemas';
 import type { AppConfig } from '@librechat/data-schemas';
-import { runGracefulShutdown, __resetShutdownStateForTests } from '~/app/shutdown';
 import { createTrashHandlers, startFileSweeps, startTrashPurge } from './trash';
 
 function setup(
@@ -252,7 +251,6 @@ it('rejects malformed cursors before querying and accepts opaque and legacy curs
 describe('trash purge and composite file sweep shutdown lifecycle', () => {
   afterEach(() => {
     delete process.env.FILE_RETENTION_SWEEP_INTERVAL_MS;
-    __resetShutdownStateForTests();
     jest.useRealTimers();
   });
 
@@ -419,7 +417,6 @@ describe('trash purge and composite file sweep shutdown lifecycle', () => {
 
   it('refuses to start trash purge once graceful shutdown has begun', async () => {
     jest.useFakeTimers();
-    await runGracefulShutdown();
     const claimTrashedFile = jest.fn();
     const handle = startTrashPurge(
       { appConfig: { fileTrashPurgeIntervalHours: 1 } as AppConfig },
@@ -428,6 +425,7 @@ describe('trash purge and composite file sweep shutdown lifecycle', () => {
         retryTrashedFile: jest.fn(),
         processDeleteRequest: jest.fn(),
         runAsSystem,
+        isShuttingDown: () => true,
       },
     );
     await jest.advanceTimersByTimeAsync(2 * 3_600_000);

@@ -12,7 +12,6 @@ import { runSkillDeletion, SkillDeletionClaimLostError } from './deletion';
 import { createConcurrencyLimiter } from '~/utils/promise';
 import { getStorageMetadata } from '~/storage/metadata';
 import { getSafeErrorMetadata } from '~/utils/errors';
-import { isShutdownInProgress } from '~/app/shutdown';
 
 type Persistence = Omit<
   SkillDeletionDeps,
@@ -53,6 +52,7 @@ interface SkillDeletionServiceDeps {
   getStrategyFunctions: (source: string) => Partial<StrategyFunctions>;
   runAsSystem: <T>(callback: () => Promise<T>) => Promise<T>;
   logger: Pick<Console, 'error' | 'warn'>;
+  isShuttingDown?: () => boolean;
 }
 
 export interface SkillDeletionSweepOptions {
@@ -76,6 +76,7 @@ type CleanupLimiter = ReturnType<typeof createConcurrencyLimiter>;
 
 /** The legacy server supplies storage, database, and context dependencies; it owns no worker logic. */
 export function createSkillDeletionService(deps: SkillDeletionServiceDeps): SkillDeletionService {
+  const isShuttingDown = deps.isShuttingDown ?? (() => false);
   async function deleteStoredBlob(
     file: {
       filepath: string;
@@ -276,7 +277,7 @@ export function createSkillDeletionService(deps: SkillDeletionServiceDeps): Skil
   /** Completed tombstones remain eligible for cold audits: delayed writers may surface later. */
   function startSkillDeletionSweep(options: Partial<SkillDeletionSweepOptions> = {}) {
     const { sweepIntervalMs = 60_000, claimLeaseMs = 120_000, batchSize = 100 } = options;
-    if (isShutdownInProgress()) {
+    if (isShuttingDown()) {
       return {
         stop: async () => {},
         runOnce: async () => {},
@@ -286,7 +287,7 @@ export function createSkillDeletionService(deps: SkillDeletionServiceDeps): Skil
     let active: Promise<void> | undefined;
     let interval: NodeJS.Timeout | undefined;
     async function sweepAbandonedIntents() {
-      if (stopped || isShutdownInProgress()) return;
+      if (stopped || isShuttingDown()) return;
       const intents = await deps.persistence.listAbandonedSkillUploadIntents(batchSize);
       if (intents.length === 0) return;
       const config = await deps.loadConfig();
@@ -298,7 +299,7 @@ export function createSkillDeletionService(deps: SkillDeletionServiceDeps): Skil
       const results = await Promise.allSettled(
         intents.map((intent) =>
           limit(async () => {
-            if (stopped || isShutdownInProgress()) return;
+            if (stopped || isShuttingDown()) return;
             const { fileId } = intent;
             const owner = randomUUID();
             if (
@@ -442,7 +443,7 @@ export function createSkillDeletionService(deps: SkillDeletionServiceDeps): Skil
       }
     }
     function tick(): Promise<void> {
-      if (stopped || isShutdownInProgress() || active != null) {
+      if (stopped || isShuttingDown() || active != null) {
         return Promise.resolve();
       }
       const pass = (async () => {
@@ -450,9 +451,9 @@ export function createSkillDeletionService(deps: SkillDeletionServiceDeps): Skil
           await deps.runAsSystem(async () => {
             try {
               await deps.persistence.discoverUnjournaledDeletions(batchSize);
-              if (stopped || isShutdownInProgress()) return;
+              if (stopped || isShuttingDown()) return;
               const tombstones = await deps.persistence.listSkillDeletionTombstones(batchSize);
-              if (stopped || isShutdownInProgress()) return;
+              if (stopped || isShuttingDown()) return;
               const config = await deps.loadConfig();
               if (config?.skillDeletion?.finalizationEnabled === true) {
                 const concurrency =
@@ -465,7 +466,7 @@ export function createSkillDeletionService(deps: SkillDeletionServiceDeps): Skil
                 await Promise.all(
                   tombstones.map((tombstone) =>
                     limitTombstones(async () => {
-                      if (stopped || isShutdownInProgress()) return;
+                      if (stopped || isShuttingDown()) return;
                       const skillId = tombstone.skillId;
                       try {
                         const progress = await deleteWithClaim(
@@ -493,7 +494,7 @@ export function createSkillDeletionService(deps: SkillDeletionServiceDeps): Skil
               }
             } finally {
               // Active Skills can own abandoned upload intents with no deletion tombstone.
-              if (!stopped && !isShutdownInProgress()) {
+              if (!stopped && !isShuttingDown()) {
                 await sweepAbandonedIntents();
               }
             }

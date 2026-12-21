@@ -8,7 +8,6 @@ import {
   getFileRetentionMaxAttempts,
   getFileRetentionSweepInterval,
 } from './sweep';
-import { runGracefulShutdown, __resetShutdownStateForTests } from '~/app/shutdown';
 
 describe('expired file sweep helpers', () => {
   const logger = {
@@ -361,7 +360,6 @@ describe('expired file sweep helpers', () => {
   });
 
   afterEach(() => {
-    __resetShutdownStateForTests();
     jest.useRealTimers();
   });
 
@@ -447,8 +445,7 @@ describe('expired file sweep helpers', () => {
     unstarted.assign();
     expect(lateStart).not.toHaveBeenCalled();
 
-    await runGracefulShutdown();
-    const shuttingDown = createClusteredFileSweep(true, lateStart);
+    const shuttingDown = createClusteredFileSweep(true, lateStart, () => true);
     shuttingDown.configure({ appConfig: {} as AppConfig });
     await shuttingDown.stop();
     expect(lateStart).not.toHaveBeenCalled();
@@ -549,7 +546,6 @@ describe('expired file sweep helpers', () => {
   it('refuses to start expired file sweep when graceful shutdown is already in progress', async () => {
     jest.useFakeTimers();
     process.env.FILE_RETENTION_SWEEP_INTERVAL_MS = '1000';
-    await runGracefulShutdown();
     const sweep = jest.fn();
     const isLeader = jest.fn().mockResolvedValue(true);
 
@@ -558,6 +554,7 @@ describe('expired file sweep helpers', () => {
       {
         sweepExpiredFiles: sweep,
         isLeader,
+        isShuttingDown: () => true,
         runAsSystem: (fn) => fn(),
         logger,
       },

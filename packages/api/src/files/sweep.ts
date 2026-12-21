@@ -1,6 +1,5 @@
 import { FileSources } from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
-import { isShutdownInProgress } from '~/app/shutdown';
 
 const DEFAULT_FILE_RETENTION_SWEEP_INTERVAL_MS = 60 * 60 * 1000;
 const DEFAULT_FILE_RETENTION_MAX_ATTEMPTS = 10;
@@ -46,6 +45,7 @@ type SweepDependencies = {
   deferExpiredFile: (file_id: string, deletionRetryAt: Date) => Promise<void>;
   /** Releases the files a permanent holder was keeping once none is left; a bounded pass of `limit`. */
   releaseHeldFiles?: (limit: number) => Promise<{ examined: number; released: number }>;
+  isShuttingDown?: () => boolean;
   logger: SweepLogger;
 };
 
@@ -53,6 +53,7 @@ type StartSweepDependencies = {
   sweepExpiredFiles: (options?: ExpiredFileSweepOptions) => Promise<ExpiredFileSweepResult>;
   runAsSystem: <T>(fn: () => Promise<T>) => Promise<T>;
   isLeader: () => Promise<boolean>;
+  isShuttingDown?: () => boolean;
   logger: SweepLogger;
 };
 
@@ -195,6 +196,7 @@ export async function sweepExpiredFiles(
     incrementFileDeletionAttempts,
     deferExpiredFile,
     releaseHeldFiles,
+    isShuttingDown = () => false,
     logger,
   }: SweepDependencies,
 ): Promise<ExpiredFileSweepResult> {
@@ -264,7 +266,7 @@ export async function sweepExpiredFiles(
   };
 
   for (const file of files) {
-    if (isShutdownInProgress()) {
+    if (isShuttingDown()) {
       break;
     }
     const userId = typeof file.user === 'string' ? file.user : file.user?.toString?.();
@@ -314,6 +316,7 @@ export async function sweepExpiredFiles(
 export function createClusteredFileSweep(
   distributed: boolean,
   start: (options: ExpiredFileSweepOptions) => FileSweepHandle | null | void,
+  isShuttingDown: () => boolean = () => false,
 ): {
   configure: (options: ExpiredFileSweepOptions) => void;
   assign: () => void;
@@ -326,7 +329,7 @@ export function createClusteredFileSweep(
   let handle: FileSweepHandle | undefined;
   let stopPromise: Promise<void> | undefined;
   const maybeStart = () => {
-    if (stopped || isShutdownInProgress() || !eligible || started || options == null) return;
+    if (stopped || isShuttingDown() || !eligible || started || options == null) return;
     started = true;
     handle = start(options) ?? undefined;
   };
@@ -352,14 +355,20 @@ export function createClusteredFileSweep(
 
 export function startExpiredFileSweep(
   options: ExpiredFileSweepOptions | undefined = {},
-  { sweepExpiredFiles, runAsSystem, isLeader, logger }: StartSweepDependencies,
+  {
+    sweepExpiredFiles,
+    runAsSystem,
+    isLeader,
+    isShuttingDown = () => false,
+    logger,
+  }: StartSweepDependencies,
 ): FileSweepHandle {
   const intervalMs = getFileRetentionSweepInterval();
   if (intervalMs === 0) {
     logger.info('[sweepExpiredFiles] Disabled by FILE_RETENTION_SWEEP_INTERVAL_MS=0');
     return { stop: async () => {} };
   }
-  if (isShutdownInProgress()) {
+  if (isShuttingDown()) {
     return { stop: async () => {} };
   }
 
@@ -367,7 +376,7 @@ export function startExpiredFileSweep(
   let active: Promise<void> | undefined;
   let interval: NodeJS.Timeout | undefined;
   const runSweep = () => {
-    if (stopped || isShutdownInProgress() || active != null) {
+    if (stopped || isShuttingDown() || active != null) {
       return;
     }
 
@@ -376,7 +385,7 @@ export function startExpiredFileSweep(
         if (!(await isLeader())) {
           return;
         }
-        if (stopped || isShutdownInProgress()) {
+        if (stopped || isShuttingDown()) {
           return;
         }
         await runAsSystem(() => sweepExpiredFiles(options));

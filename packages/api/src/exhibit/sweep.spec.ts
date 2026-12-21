@@ -1,8 +1,7 @@
 import { exhibitsConfigSchema } from 'librechat-data-provider';
-import { runGracefulShutdown, __resetShutdownStateForTests } from '~/app/shutdown';
 import { createArtifactSweeper } from './sweep';
 
-function makeDeps() {
+function makeDeps(isShuttingDown?: () => boolean) {
   const db = {
     listUncheckedArtifacts: jest.fn(async () => []),
     checkArtifact: jest.fn(async () => undefined),
@@ -22,13 +21,13 @@ function makeDeps() {
     getRegion: () => undefined,
     loadConfig: async () => undefined,
     runAsSystem: (run) => run(),
+    isShuttingDown,
   });
   return { db, store, logger, start };
 }
 
 describe('createArtifactSweeper shutdown lifecycle', () => {
   afterEach(() => {
-    __resetShutdownStateForTests();
     jest.restoreAllMocks();
     jest.useRealTimers();
   });
@@ -128,8 +127,7 @@ describe('createArtifactSweeper shutdown lifecycle', () => {
   it('refuses to start timers or run passes once graceful shutdown has begun', async () => {
     jest.useFakeTimers();
     jest.spyOn(Math, 'random').mockReturnValue(0);
-    await runGracefulShutdown();
-    const { db, start } = makeDeps();
+    const { db, start } = makeDeps(() => true);
 
     const sweep = start({
       exhibits: exhibitsConfigSchema.parse({ sweep: { intervalMs: 1_000 } }),
