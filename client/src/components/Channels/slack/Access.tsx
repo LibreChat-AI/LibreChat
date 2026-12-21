@@ -113,7 +113,7 @@ export default function Access({
               {manager.name || manager.email}
             </Chip>
           ))}
-          {!full && !disabled && !current.isError && (
+          {!full && !current.isError && (
             <div className="min-w-40 flex-1">
               <SearchPicker
                 inputRef={inputRef}
