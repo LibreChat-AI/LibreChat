@@ -1,5 +1,10 @@
 const mongoose = require('mongoose');
-const { AccessControlService, isEnabled, createPrincipalService } = require('@librechat/api');
+const {
+  isEnabled,
+  runInBatches,
+  AccessControlService,
+  createPrincipalService,
+} = require('@librechat/api');
 const {
   tenantStorage,
   getTenantId,
@@ -16,6 +21,9 @@ const {
   createGraphClient,
 } = require('~/server/services/GraphApiService');
 const db = require('~/models');
+
+/** Max concurrent group upserts while syncing a user's Entra groups */
+const ENTRA_GROUP_UPSERT_BATCH_SIZE = 5;
 
 /**
  * Validates that the resourceType is one of the supported enum values
@@ -427,22 +435,16 @@ const performEntraGroupMembershipSync = async (user, accessToken, session = null
           `[PermissionService.syncUserEntraGroupMemberships] Creating ${groupDetails.length} new groups`,
         );
 
-        // Step 5: Upsert missing groups (race-safe by design)
-        // Use upsertGroupByExternalId for each group to handle concurrent creates gracefully
-        const upsertPromises = groupDetails.map((group) =>
+        // Step 5: Upsert missing groups (race-safe by design), a few at a time so a user in
+        // many groups cannot exhaust the database's logical sessions (Cosmos DB / DocumentDB)
+        await runInBatches(groupDetails, ENTRA_GROUP_UPSERT_BATCH_SIZE, (group) =>
           db.upsertGroupByExternalId(
             group.id,
             'entra',
-            {
-              name: group.name,
-              email: group.email,
-              description: group.description,
-            },
+            { name: group.name, email: group.email, description: group.description },
             session,
           ),
         );
-
-        await Promise.all(upsertPromises);
 
         // Step 6: Add user to all newly created/upserted groups
         await db.bulkUpdateGroups(

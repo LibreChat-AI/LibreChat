@@ -2539,6 +2539,38 @@ describe('syncUserEntraGroupMemberships - $pullAll on Group.memberIds', () => {
     expect(group.memberIds).toContain(userEntraId);
   });
 
+  it('bounds concurrent group upserts and still adds the user to every new group', async () => {
+    const { getEntraGroupDetailsBatch } = require('~/server/services/GraphApiService');
+    const db = require('~/models');
+    const ids = Array.from({ length: 23 }, (_, i) => `entra-bulk-${i}`);
+    getUserEntraGroups.mockResolvedValue(ids);
+    getEntraGroupDetailsBatch.mockResolvedValue(ids.map((id) => ({ id, name: id })));
+
+    const original = db.upsertGroupByExternalId;
+    let active = 0;
+    let peak = 0;
+    const spy = jest.spyOn(db, 'upsertGroupByExternalId').mockImplementation(async (...args) => {
+      active += 1;
+      peak = Math.max(peak, active);
+      await new Promise((resolve) => setImmediate(resolve));
+      try {
+        return await original(...args);
+      } finally {
+        active -= 1;
+      }
+    });
+
+    try {
+      await syncUserEntraGroupMemberships(user, 'fake-token');
+    } finally {
+      spy.mockRestore();
+    }
+
+    expect(peak).toBeLessThanOrEqual(5);
+    const members = await Group.countDocuments({ source: 'entra', memberIds: userEntraId });
+    expect(members).toBe(ids.length);
+  });
+
   it('should handle mix of existing and missing groups correctly (regression test)', async () => {
     // This is the critical bug fix: previously syncUserEntraGroups would remove user from existing groups
     // when called with only missing groups. Now using upserts + bulkUpdate to avoid this issue.
