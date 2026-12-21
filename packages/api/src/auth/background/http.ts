@@ -10,8 +10,8 @@ import {
   BackgroundSignInRequiredError,
 } from './errors';
 import { isChannelMessage, isContinuation, isTriggered } from '~/agents/chat/origin';
+import { bindUpstreamTokens, readUpstreamTokens } from '~/auth/openid/upstream';
 import { getBackgroundResponseWorkerRecord } from '~/agents/responses/worker';
-import { bindUpstreamTokens } from '~/auth/openid/upstream';
 import { shouldUseSecureCookie } from '~/oauth/csrf';
 import { getSafeErrorMetadata } from '~/utils';
 
@@ -117,7 +117,7 @@ export function createBackgroundSignInHttp({
 
   /** Which kind of unattended run a request is; null when its user sent it, or sent a token. */
   async function runOf(req: RunRequest, user: IUser): Promise<EligibleRun | null> {
-    if (user.federatedTokens?.access_token) return null;
+    if (user.federatedTokens?.access_token || readUpstreamTokens(req, user)) return null;
     if (req.apiKeyId && !req.apiKeyBound) return { run: 'apiKeys' };
     const record = getBackgroundResponseWorkerRecord(req);
     const keyId = req.apiKeyId ?? record?.sourceKeyId;

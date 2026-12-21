@@ -22,6 +22,7 @@ jest.mock('@librechat/api', () => ({
   generateCheckAccess: () => mockPass,
   createMessageFilterPii: () => mockFollowingMiddleware,
   createOpenIDTokenRefresh: () => mockPass,
+  createQueuedSessionMiddleware: () => mockPass,
 }));
 jest.mock('~/server/services/BackgroundSignIn', () => ({
   attach: (_req, _res, next) => next(),
