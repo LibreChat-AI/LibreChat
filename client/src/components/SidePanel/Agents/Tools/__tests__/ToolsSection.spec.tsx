@@ -110,6 +110,7 @@ jest.mock('../ItemDialog/ItemDialog', () => ({
 
 jest.mock('@librechat/client', () => ({
   EmptyState: jest.requireActual('@librechat/client').EmptyState,
+  InfoHoverCard: jest.requireActual('@librechat/client').InfoHoverCard,
   useToastContext: () => ({ showToast: jest.fn() }),
   Button: ({
     children,
@@ -235,9 +236,11 @@ describe('ToolsSection', () => {
     );
   });
 
-  test('renders the Tools empty state when nothing is selected', () => {
+  test('renders the Tools empty state without inline explanation and puts the hint in the heading info button', () => {
     render(<ToolsSection agentId="a" />);
     expect(screen.getByText('com_ui_tools_empty')).toBeInTheDocument();
+    expect(screen.queryByText('com_ui_tools_empty_hint')).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'com_ui_tools_empty_hint' })).toBeInTheDocument();
   });
 
   test.each([

@@ -1,8 +1,8 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { ChevronRight, Plus, X } from 'lucide-react';
 import { useFormContext, useWatch } from 'react-hook-form';
-import { SectionIcons, EmptyState, Button, Radio } from '@librechat/client';
 import { SkillsScope, resolveAgentSkillsScope } from 'librechat-data-provider';
+import { SectionIcons, EmptyState, InfoHoverCard, Button, Radio } from '@librechat/client';
 import type { TSkillSummary } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks/useLocalize';
 import type { AgentItem } from './items/types';
@@ -222,7 +222,7 @@ export default function SkillsSection({ items, onInfo, onRemove, onAdd }: Props)
 
   return (
     <div className={workspace ? 'flex w-full flex-col pb-2' : 'mb-3 flex w-full flex-col'}>
-      {workspace && (
+      {workspace ? (
         <RowHead
           id="skills-mode-label"
           label={localize('com_ui_skills')}
@@ -239,34 +239,38 @@ export default function SkillsSection({ items, onInfo, onRemove, onAdd }: Props)
             aria-labelledby="skills-mode-label"
           />
         </RowHead>
-      )}
-      <div className={workspace ? 'hidden' : 'flex items-center justify-between gap-3'}>
-        <span
-          id={workspace ? undefined : 'skills-mode-label'}
-          className="text-text-secondary block text-xs font-medium tracking-wide uppercase"
-        >
-          {localize('com_ui_skills')}
-        </span>
-        <div className="flex shrink-0 items-center gap-1.5">
-          {showAddInHeader && (
-            <button
-              type="button"
-              onClick={onAdd}
-              aria-label={localize('com_ui_skills_add_row')}
-              className="text-text-secondary hover:bg-surface-secondary hover:text-text-primary focus-visible:ring-ring-primary flex size-7 items-center justify-center rounded-lg transition focus:outline-hidden focus-visible:ring-2"
+      ) : (
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex min-w-0 items-center gap-1.5">
+            <span
+              id="skills-mode-label"
+              className="text-text-secondary truncate text-xs font-medium tracking-wide uppercase"
             >
-              <Plus className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
-            </button>
-          )}
-          <Radio
-            options={modeOptions}
-            value={mode}
-            onChange={handleModeChange}
-            size="sm"
-            aria-labelledby="skills-mode-label"
-          />
+              {localize('com_ui_skills')}
+            </span>
+            <InfoHoverCard text={localize('com_ui_skills_empty_hint')} />
+          </div>
+          <div className="flex shrink-0 items-center gap-1.5">
+            {showAddInHeader && (
+              <button
+                type="button"
+                onClick={onAdd}
+                aria-label={localize('com_ui_skills_add_row')}
+                className="text-text-secondary hover:bg-surface-secondary hover:text-text-primary focus-visible:ring-ring-primary flex size-7 items-center justify-center rounded-lg transition focus:outline-hidden focus-visible:ring-2"
+              >
+                <Plus className="h-4 w-4" strokeWidth={1.75} aria-hidden="true" />
+              </button>
+            )}
+            <Radio
+              options={modeOptions}
+              value={mode}
+              onChange={handleModeChange}
+              size="sm"
+              aria-labelledby="skills-mode-label"
+            />
+          </div>
         </div>
-      </div>
+      )}
 
       {/** One animator for the whole body: opening from Off, swapping All for
        *   Selected, and expanding the available list all tween the same
@@ -404,11 +408,7 @@ export default function SkillsSection({ items, onInfo, onRemove, onAdd }: Props)
                 </ul>
               )}
               {items.length === 0 && (
-                <EmptyState
-                  icon={SectionIcons.skills}
-                  title={localize('com_ui_skills_empty')}
-                  description={localize('com_ui_skills_empty_hint')}
-                />
+                <EmptyState icon={SectionIcons.skills} title={localize('com_ui_skills_empty')} />
               )}
             </div>
           )}

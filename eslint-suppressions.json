@@ -409,7 +409,7 @@
   },
   "client/src/components/SidePanel/Agents/AgentConfig.tsx": {
     "shadcn/no-restyle": {
-      "count": 6
+      "count": 2
     }
   },
   "client/src/components/SidePanel/Agents/AgentSelect.tsx": {
