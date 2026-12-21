@@ -2,6 +2,7 @@ import {
   slackBotScopes,
   slackBotEvents,
   slackWorkspaceBotEvents,
+  slackWorkspaceBotScopes,
   DEFAULT_CHANNEL_GATEWAY_POLICY,
 } from 'librechat-data-provider';
 import type { SlackChannelManifest, SlackWorkspaceManifest } from 'librechat-data-provider';
@@ -190,7 +191,7 @@ export function buildSlackWorkspaceManifest(input: {
     oauth_config: {
       redirect_urls: [redirectUri],
       scopes: {
-        bot: slackBotScopes(sessions),
+        bot: slackWorkspaceBotScopes(sessions),
       },
     },
     settings: {
