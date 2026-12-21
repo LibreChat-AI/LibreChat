@@ -93,6 +93,7 @@ test.describe('mobile artifact sheet drag and dismissal', () => {
           const panelCs = getComputedStyle(node);
           const backdropCs = backdrop ? getComputedStyle(backdrop) : null;
           return {
+            footerBottom: window.innerHeight - parseFloat(panelCs.paddingBottom),
             panelTransitionProperty: panelCs.transitionProperty,
             backdropTransitionProperty: backdropCs?.transitionProperty ?? '',
             backdropFilter: backdropCs?.backdropFilter ?? '',
@@ -101,7 +102,7 @@ test.describe('mobile artifact sheet drag and dismissal', () => {
         });
         expect(initialStyles.panelTransitionProperty).toBe('transform, translate, opacity');
         expect(initialStyles.backdropTransitionProperty).toBe('opacity');
-        expect(initialStyles.backdropFilter).toBe('blur(4px)');
+        expect(initialStyles.backdropFilter).toBe('none');
         expect(initialStyles.backdropWillChange).toBe('auto');
 
         await panel.evaluate((node) => {
@@ -140,8 +141,8 @@ test.describe('mobile artifact sheet drag and dismissal', () => {
         });
         expect(midState.transform).toContain('translate3d(');
         expect(midState.valuenowDuringDrag).toBe('90');
-        expect(midState.footerBottom).toBeLessThanOrEqual(846);
-        expect(midState.footerBottom).toBeGreaterThanOrEqual(840);
+        expect(midState.footerBottom).toBeLessThanOrEqual(initialStyles.footerBottom + 2);
+        expect(midState.footerBottom).toBeGreaterThanOrEqual(initialStyles.footerBottom - 4);
         expect(midState.animatesBackdropFilter).toBe(false);
 
         await page.waitForTimeout(120);

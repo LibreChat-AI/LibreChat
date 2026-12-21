@@ -25,9 +25,6 @@
     }
   },
   "client/src/components/Artifacts/Artifacts.tsx": {
-    "shadcn/no-arbitrary-values": {
-      "count": 2
-    },
     "shadcn/no-restyle": {
       "count": 2
     }
@@ -80,12 +77,12 @@
   },
   "client/src/components/Chat/Menus/Presets/EditPresetDialog.tsx": {
     "shadcn/no-restyle": {
-      "count": 2
+      "count": 1
     }
   },
   "client/src/components/Chat/Menus/Presets/PresetItems.tsx": {
     "shadcn/no-restyle": {
-      "count": 21
+      "count": 19
     }
   },
   "client/src/components/Chat/Messages/Content/EditContentParts.tsx": {
@@ -141,11 +138,6 @@
   },
   "client/src/components/Conversations/Convo.tsx": {
     "shadcn/no-inline-styles": {
-      "count": 1
-    }
-  },
-  "client/src/components/Conversations/ConvoOptions/ShareButton.tsx": {
-    "shadcn/no-restyle": {
       "count": 1
     }
   },
@@ -316,19 +308,9 @@
       "count": 2
     }
   },
-  "client/src/components/Nav/SettingsTabs/Data/SharedLinks.tsx": {
-    "shadcn/no-restyle": {
-      "count": 1
-    }
-  },
-  "client/src/components/Nav/SettingsTabs/General/ArchivedChatsModal.tsx": {
-    "shadcn/no-restyle": {
-      "count": 1
-    }
-  },
   "client/src/components/Nav/SettingsTabs/ProviderKeys/ProviderKeys.tsx": {
     "shadcn/no-restyle": {
-      "count": 5
+      "count": 4
     }
   },
   "client/src/components/Nav/ShortcutRecorder.tsx": {
@@ -493,7 +475,7 @@
   },
   "client/src/components/SidePanel/Agents/Tools/SkillsDialog.tsx": {
     "shadcn/no-restyle": {
-      "count": 4
+      "count": 2
     }
   },
   "client/src/components/SidePanel/Agents/Tools/SkillsSection.tsx": {
@@ -508,7 +490,7 @@
   },
   "client/src/components/SidePanel/Agents/Tools/ToolsMarketplaceDialog.tsx": {
     "shadcn/no-restyle": {
-      "count": 5
+      "count": 1
     }
   },
   "client/src/components/SidePanel/Agents/UploadDropzone.tsx": {
@@ -652,7 +634,7 @@
       "count": 1
     },
     "shadcn/no-restyle": {
-      "count": 28
+      "count": 26
     }
   },
   "client/src/components/ui/AdminSettingsDialog.tsx": {

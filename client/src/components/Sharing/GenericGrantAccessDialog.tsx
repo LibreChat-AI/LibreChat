@@ -416,7 +416,7 @@ export default function GenericGrantAccessDialog({
       <OGDialogContent
         ref={setMenuContainer}
         className={cn(
-          'flex max-h-[90dvh] w-11/12 flex-col gap-0 overflow-visible p-0',
+          'flex max-h-[90dvh] w-11/12 flex-col gap-0 overflow-visible',
           wide ? 'max-w-xl' : 'max-w-lg',
         )}
         onOpenAutoFocus={(event) => {
@@ -428,7 +428,7 @@ export default function GenericGrantAccessDialog({
           }
         }}
       >
-        <OGDialogHeader className="shrink-0 px-6 pe-14 pt-6 pb-4 text-start">
+        <OGDialogHeader className="shrink-0 pe-8 pb-4 text-start">
           <TooltipAnchor
             description={shareTitle}
             side="bottom"
@@ -448,7 +448,7 @@ export default function GenericGrantAccessDialog({
         </OGDialogHeader>
 
         <div
-          className="min-h-0 flex-1 space-y-4 overflow-y-auto px-6 pb-2"
+          className="min-h-0 flex-1 space-y-4 overflow-y-auto pb-2"
           aria-busy={isLoadingPermissions}
         >
           {notice}
@@ -507,7 +507,7 @@ export default function GenericGrantAccessDialog({
           {extra}
         </div>
 
-        <OGDialogFooter className="shrink-0 flex-row items-center justify-between gap-3 px-6 pt-4 pb-6">
+        <OGDialogFooter className="shrink-0 flex-row items-center justify-between gap-3 pt-4">
           <div className="flex">
             {resourceId && resourceUrl && (
               <Button

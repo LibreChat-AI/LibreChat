@@ -142,7 +142,7 @@ export default function SharePointPickerDialog({
       <OGDialogContent
         ref={contentRef}
         focusOutline="hidden"
-        className="flex h-[42.5rem] w-11/12 max-w-6xl flex-col gap-0 overflow-hidden p-0"
+        className="flex h-[42.5rem] w-11/12 max-w-6xl flex-col gap-0 overflow-hidden"
         /* Nothing in the dialog takes focus until the picker has loaded and is handed it; the
            close button would otherwise open showing its focus ring. */
         onOpenAutoFocus={(event) => {
@@ -150,7 +150,7 @@ export default function SharePointPickerDialog({
           contentRef.current?.focus();
         }}
       >
-        <div className="flex h-16 shrink-0 items-center gap-2.5 ps-5 pe-16">
+        <div className="flex shrink-0 items-center gap-2.5 pe-10 pb-4">
           <SharePointIcon className="size-5 shrink-0" aria-hidden="true" />
           <OGDialogTitle>{localize('com_files_sharepoint')}</OGDialogTitle>
         </div>

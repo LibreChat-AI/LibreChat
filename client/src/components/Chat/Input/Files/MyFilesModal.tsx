@@ -238,7 +238,7 @@ export function MyFilesModal({
     >
       <OGDialogContent
         onOpenAutoFocus={captureReturnFocus}
-        className="flex h-[84dvh] max-h-[84dvh] w-11/12 max-w-5xl flex-col overflow-hidden max-sm:px-3"
+        className="flex h-[84dvh] max-h-[84dvh] w-11/12 max-w-5xl flex-col overflow-hidden"
       >
         <OGDialogTitle className="sr-only" tabIndex={-1} ref={title}>
           {localize('com_nav_my_files')}

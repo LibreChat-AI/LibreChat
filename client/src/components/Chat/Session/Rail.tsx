@@ -2,7 +2,14 @@ import { useCallback, useEffect, useId, useRef } from 'react';
 import { useAtomValue, useSetAtom } from 'jotai';
 import { PanelRight, Square, X } from 'lucide-react';
 import { getToolDisplayLabel, isDocumentId } from '@librechat/chat';
-import { EmptyState, Button, IconButton, TooltipAnchor, useFocusTrap } from '@librechat/client';
+import {
+  DIALOG_FRAME_CLASSES,
+  EmptyState,
+  Button,
+  IconButton,
+  TooltipAnchor,
+  useFocusTrap,
+} from '@librechat/client';
 import {
   resolveChildAgent,
   activeSubagentPanel,
@@ -258,8 +265,8 @@ export default function SessionRail({
       aria-labelledby={titleId}
       data-testid="session-rail"
       className={cn(
-        'bg-surface-sidebar text-text-primary flex h-full shrink-0 flex-col',
-        sheet ? 'fixed inset-0 z-[100]' : 'w-full',
+        'text-text-primary flex h-full shrink-0 flex-col',
+        sheet ? cn(DIALOG_FRAME_CLASSES, 'fixed inset-0 z-[100]') : 'bg-surface-sidebar w-full',
       )}
     >
       <div className="flex h-[3.25rem] shrink-0 items-center gap-1 ps-4 pe-2">

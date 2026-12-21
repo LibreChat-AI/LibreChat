@@ -180,7 +180,7 @@ const PresetItems: FC<{
             event.preventDefault();
             invoker.focus();
           }}
-          className="rounded-theme-surface sm:rounded-theme-surface w-11/12 max-w-md"
+          className="w-11/12 max-w-md"
         >
           <AlertDialogHeader>
             <AlertDialogTitle>{localize('com_ui_clear_presets')}</AlertDialogTitle>

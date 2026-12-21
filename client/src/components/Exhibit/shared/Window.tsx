@@ -77,14 +77,14 @@ export default function Window({
   return (
     <OGDialog open onOpenChange={(open) => !open && onClose()}>
       <OGDialogContent
-        className="flex h-[90dvh] max-h-[90dvh] w-[95vw] max-w-7xl flex-col gap-0 overflow-hidden p-0"
+        className="flex h-[90dvh] max-h-[90dvh] w-[95vw] max-w-7xl flex-col gap-0 overflow-hidden"
         onCloseAutoFocus={(event) => {
           event.preventDefault();
           onClosed();
         }}
       >
         <div className="border-border-light shrink-0 border-b">
-          <OGDialogHeader className="px-4 py-3 pe-14 text-start">
+          <OGDialogHeader className="pe-8 pb-3 text-start">
             <OGDialogTitle className="truncate text-sm font-semibold" title={artifact.title}>
               {artifact.title}
             </OGDialogTitle>
