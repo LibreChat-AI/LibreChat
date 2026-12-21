@@ -12,6 +12,7 @@ import type {
   SkillIds,
   LoadTools,
   RunAccess,
+  ToolContexts,
   AgentRunHost,
   AgentToolLoad,
   ConnectedAgentsParams,
@@ -462,6 +463,10 @@ export async function prepareChatRun(run: ChatRun, deps: ChatRunDeps): Promise<P
 
   const loadTools = createToolLoader(signal, deps.loadAgentTools);
   const { getAppConfig, buildAgentToolContext } = deps.subagents;
+  const toolContexts: ToolContexts<ChatAgentContext> = {
+    byAgentId: agentToolContexts,
+    build: buildAgentToolContext,
+  };
 
   const {
     access,
@@ -499,9 +504,7 @@ export async function prepareChatRun(run: ChatRun, deps: ChatRunDeps): Promise<P
       resolveToolRoleGrants: deps.resolveToolRoleGrants,
       discoverConnectedAgents: deps.discoverConnectedAgents,
       resolveMemoryAvailability: deps.resolveMemoryAvailability,
-      onAgent: (agentId, agent, config) => {
-        agentToolContexts.set(agentId, buildAgentToolContext({ agent, config }));
-      },
+      toolContexts,
     },
   );
   const {

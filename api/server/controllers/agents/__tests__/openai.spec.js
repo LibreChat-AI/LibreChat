@@ -15,7 +15,6 @@ const mockGetBalanceConfig = jest.fn().mockReturnValue({ enabled: true });
 const mockGetTransactionsConfig = jest.fn().mockReturnValue({ enabled: true });
 const mockResolveMemoryAvailability = jest.fn().mockResolvedValue(true);
 const mockBuildAgentScopedContext = jest.fn().mockResolvedValue(new Map());
-const mockBuildAgentContextAttachmentsByAgentId = jest.fn().mockReturnValue(new Map());
 const mockBuildInlineMemoryContext = jest.fn().mockResolvedValue('');
 const mockApplyContextToAgent = jest.fn().mockResolvedValue(undefined);
 const mockCompletionUsage = {
@@ -207,8 +206,6 @@ jest.mock('@librechat/api', () => ({
     jest.requireActual('@librechat/api').resolveRemoteSubagents(...args, {
       setUpSubagents: require('@librechat/api').setUpSubagents,
       context: {
-        buildAgentContextAttachmentsByAgentId: (...given) =>
-          mockBuildAgentContextAttachmentsByAgentId(...given),
         buildAgentScopedContext: (...given) => mockBuildAgentScopedContext(...given),
         buildInlineMemoryContext: (...given) => mockBuildInlineMemoryContext(...given),
         applyContextToAgent: (...given) => mockApplyContextToAgent(...given),
@@ -286,8 +283,6 @@ jest.mock('@librechat/api', () => ({
   applyContextToAgent: (...args) => mockApplyContextToAgent(...args),
   buildAgentScopedContext: (...args) => mockBuildAgentScopedContext(...args),
   buildInlineMemoryContext: (...args) => mockBuildInlineMemoryContext(...args),
-  buildAgentContextAttachmentsByAgentId: (...args) =>
-    mockBuildAgentContextAttachmentsByAgentId(...args),
   createChunk: jest.fn().mockReturnValue({}),
   completeOpenAIToolCalls: jest.requireActual('@librechat/api').completeOpenAIToolCalls,
   buildRunToolSet: jest.fn().mockReturnValue(new Set()),
@@ -1546,9 +1541,6 @@ describe('OpenAIChatCompletionController', () => {
     );
     expect(mockResolveMemoryAvailability).toHaveBeenCalledWith(
       expect.objectContaining({ enabledCapabilities: expect.any(Set), user: req.user }),
-    );
-    expect(mockBuildAgentContextAttachmentsByAgentId).toHaveBeenCalledWith(
-      kind === 'graph' ? [primaryConfig, memberConfig] : [memberConfig],
     );
     expect(mockBuildAgentScopedContext).toHaveBeenCalledWith(
       expect.objectContaining({

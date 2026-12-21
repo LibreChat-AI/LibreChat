@@ -85,7 +85,7 @@ it('offers no handoff agent or subagent tools in the background', async () => {
         onAgentInitialized: OnAgentInitializedCallback,
       ) =>
         discoverRemoteHandoffs({ ...params, ...given }, { ...deps, getAgent, onAgentInitialized }),
-      onAgent: jest.fn(),
+      toolContexts: { byAgentId: new Map(), build: jest.fn() },
     } as unknown as AgentRunHost<Agent>,
   );
   await resolveRemoteSubagents({ ...params, ...prepared }, deps);

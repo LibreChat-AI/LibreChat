@@ -41,7 +41,7 @@ function setup({
       skippedAgentIds: new Set<string>(),
       userMCPAuthMap: undefined,
     }),
-    onAgent: () => calls.push('tool context'),
+    toolContexts: { byAgentId: new Map(), build: () => calls.push('tool context') },
   } satisfies AgentRunHost<Agent>;
   const run: AgentRun = {
     user: { id: 'user', role: 'USER' },
@@ -109,7 +109,7 @@ describe('prepareAgentRun', () => {
       expect(host.initializeAgent).toHaveBeenCalledWith(expect.objectContaining(alike));
       expect(host.discoverConnectedAgents).toHaveBeenCalledWith(
         expect.objectContaining({ ...alike, agent_ids }),
-        host.onAgent,
+        expect.any(Function),
       );
     },
   );
