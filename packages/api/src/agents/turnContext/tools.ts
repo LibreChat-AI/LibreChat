@@ -405,6 +405,21 @@ export function collectAnchoredToolNames(anchor: readonly IContextEntry[]): Set<
   return names;
 }
 
+function resolveAnchoredNames(
+  anchored: boolean | string | ReadonlySet<string> | null,
+): ReadonlySet<string> | undefined {
+  if (anchored instanceof Set) {
+    return anchored;
+  }
+  if (typeof anchored === 'string') {
+    const anchoredGroup = readGroupValue(anchored);
+    if (anchoredGroup != null) {
+      return new Set(anchoredGroup.tools.map((tool) => tool.name));
+    }
+  }
+  return undefined;
+}
+
 /**
  * Announces what changed in a group the model already knows. The `tools` parameter keeps
  * the schemas of the anchor, so a changed schema is stated here, in the message: calls follow
@@ -418,15 +433,7 @@ function renderGroupChange(
 ) {
   const before = new Map(previous.tools.map((tool) => [tool.name, tool]));
   const now = new Map(current.tools.map((tool) => [tool.name, tool]));
-  let anchoredNames: ReadonlySet<string> | undefined;
-  if (anchored instanceof Set) {
-    anchoredNames = anchored;
-  } else if (typeof anchored === 'string') {
-    const anchoredGroup = readGroupValue(anchored);
-    if (anchoredGroup != null) {
-      anchoredNames = new Set(anchoredGroup.tools.map((tool) => tool.name));
-    }
-  }
+  const anchoredNames = resolveAnchoredNames(anchored);
   const isToolDirect = (name: string) =>
     anchoredNames != null ? anchoredNames.has(name) : anchored !== false;
 
@@ -514,13 +521,36 @@ export function renderToolGroupUpdate(
     }
     return `Tools of ${label} are available again.`;
   }
-  const lines = [
-    `Tools of ${label} are now available. They are not in your tool list: call them with \`${TOOL_DISPATCHER_NAME}\`, giving "name" and "arguments" (a JSON object string following "parameters").`,
-  ];
+  const anchoredNames = resolveAnchoredNames(anchored);
+  const tools = group?.tools ?? [];
+  const directTools =
+    anchoredNames != null ? tools.filter((tool) => anchoredNames.has(tool.name)) : [];
+  const deferredTools =
+    anchoredNames != null ? tools.filter((tool) => !anchoredNames.has(tool.name)) : tools;
+
+  if (directTools.length === 0) {
+    const lines = [
+      `Tools of ${label} are now available. They are not in your tool list: call them with \`${TOOL_DISPATCHER_NAME}\`, giving "name" and "arguments" (a JSON object string following "parameters").`,
+    ];
+    if (group?.instructions) {
+      lines.push(group.instructions);
+    }
+    deferredTools.forEach((tool) => lines.push(...describeSchema(tool)));
+    return lines.join('\n');
+  }
+
+  const lines = [`Tools of ${label} are now available.`];
   if (group?.instructions) {
     lines.push(group.instructions);
   }
-  (group?.tools ?? []).forEach((tool) => lines.push(...describeSchema(tool)));
+  lines.push('Already in your tool list: call them directly, following these parameters.');
+  directTools.forEach((tool) => lines.push(...describeSchema(tool)));
+  if (deferredTools.length > 0) {
+    lines.push(
+      `New tools. They are not in your tool list: call them with \`${TOOL_DISPATCHER_NAME}\`, giving "name" and "arguments" (a JSON object string following "parameters").`,
+    );
+    deferredTools.forEach((tool) => lines.push(...describeSchema(tool)));
+  }
   return lines.join('\n');
 }
 

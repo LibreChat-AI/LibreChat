@@ -488,5 +488,27 @@ describe('turnContext tool groups', () => {
     expect(update).toContain('call them directly');
     expect(update).toContain('read_file');
     expect(update).not.toContain('call_tool');
+
+    // First-time appearance of skills group (code-only -> skills-only) partitions anchored direct vs new deferred tools.
+    const codeOnlyAnchored = new Set(['execute_code', 'read_file']);
+    const firstAppearance = renderToolGroupUpdate(
+      'tool:builtin:skills',
+      gSkillsAfterCodeOff.groups.get('tool:builtin:skills')!.value,
+      null,
+      {},
+      false,
+      null,
+      codeOnlyAnchored,
+    );
+    expect(firstAppearance).toContain('call them directly');
+    expect(firstAppearance).toContain('read_file');
+    expect(firstAppearance).toContain('call_tool');
+    expect(firstAppearance).toContain('skill');
+    expect(firstAppearance.indexOf('- read_file:')).toBeLessThan(
+      firstAppearance.indexOf('New tools.'),
+    );
+    expect(firstAppearance.indexOf('- skill:')).toBeGreaterThan(
+      firstAppearance.indexOf('New tools.'),
+    );
   });
 });
