@@ -2516,6 +2516,12 @@ export function uploadSkillFile(skillId: string, formData: FormData): Promise<sk
  * archive, creates the skill from SKILL.md, and persists all additional files.
  * Single HTTP request — no client-side zip processing needed.
  */
+export function importGitHubSkill(
+  input: sk.GitHubSkillSource,
+): Promise<sk.TSkill | sk.GitHubSkillChoices> {
+  return request.post(endpoints.importGitHubSkill(), input);
+}
+
 export function importSkill(formData: FormData): Promise<sk.TSkill> {
   return request.postMultiPart(endpoints.importSkill(), formData);
 }

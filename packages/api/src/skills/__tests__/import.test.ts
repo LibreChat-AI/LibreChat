@@ -1,13 +1,13 @@
+import axios from 'axios';
 import JSZip from 'jszip';
 import { Types } from 'mongoose';
 import { FileSources } from 'librechat-data-provider';
-
 import type { ISkill, ISkillFile, CreateSkillResult } from '@librechat/data-schemas';
 import type { FiltersConfig } from 'librechat-data-provider';
 import type { Response } from 'express';
 import type { ImportSkillDeps } from '../import';
-
 import { createImportHandler, parseFrontmatter } from '../import';
+import { parseGitHubSkillSource } from '../githubImport';
 
 type ImportRequest = Parameters<ReturnType<typeof createImportHandler>>[0];
 
@@ -1585,5 +1585,71 @@ describe('createImportHandler', () => {
     expect(deps.createSkill).not.toHaveBeenCalled();
     expect(deps.saveBuffer).not.toHaveBeenCalled();
     expect(deps.upsertSkillFile).not.toHaveBeenCalled();
+  });
+});
+
+describe('GitHub skill import', () => {
+  it.each([
+    ['owner/repo', 'HEAD', '', undefined],
+    ['npx skills add owner/repo@writer', 'HEAD', '', 'writer'],
+    ['skills add https://github.com/owner/repo.git --skill writer', 'HEAD', '', 'writer'],
+    ['https://github.com/owner/repo/tree/main/skills/writer', 'main', 'skills/writer', undefined],
+  ])('reads %s without running a command', (input, ref, folder, skill) => {
+    expect(parseGitHubSkillSource(input)).toEqual({
+      owner: 'owner',
+      repo: 'repo',
+      ref,
+      folder,
+      skill,
+    });
+  });
+
+  it.each([
+    'https://github.com.example.org/owner/repo',
+    'https://github.com@localhost/owner/repo',
+    'http://github.com/owner/repo',
+    'https://127.0.0.1/owner/repo',
+    'owner/repo/tree/main/../secret',
+    'owner/repo/tree/main/%2e%2e',
+    'npx skills add owner/repo && echo hello',
+  ])('rejects %s', (input) => {
+    expect(parseGitHubSkillSource(input)).toBeNull();
+  });
+
+  it('gates discovery, then imports only the chosen folder at the listed commit', async () => {
+    const zip = new JSZip();
+    const commit = 'a'.repeat(40);
+    zip.file('repo-HEAD/one/SKILL.md', '---\nname: first\ndescription: First\n---\nOne');
+    zip.file('repo-HEAD/two/SKILL.md', '---\nname: second\ndescription: Second\n---\nTwo');
+    zip.file('repo-HEAD/two/reference.txt', 'Reference');
+    zip.file('repo-HEAD/README.md', 'Outside the selected skill');
+    const data = await zip.generateAsync({ type: 'nodebuffer', comment: commit });
+    const download = jest.spyOn(axios, 'get').mockResolvedValue({ data });
+    try {
+      const handler = createImportHandler(mockImportDeps(), 'github');
+      const req = mockZipRequest(Buffer.alloc(0));
+      delete req.file;
+      req.body = { source: 'npx skills add owner/repo' };
+      const denied = mockResponse();
+      await handler(req, denied);
+      expect(denied.statusCode).toBe(403);
+      req.config = { ...mockAppConfig({}), interfaceConfig: { skills: { githubImport: true } } };
+      const list = mockResponse();
+      await handler(req, list);
+      expect(list.body).toEqual({
+        commit,
+        choices: [
+          { name: 'first', path: 'one' },
+          { name: 'second', path: 'two' },
+        ],
+      });
+      req.body.selection = { commit, path: 'two' };
+      const saved = mockResponse();
+      await handler(req, saved);
+      expect(saved.statusCode).toBe(201);
+      expect(importSummary(saved.body).filesProcessed).toBe(1);
+    } finally {
+      download.mockRestore();
+    }
   });
 });

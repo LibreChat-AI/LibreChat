@@ -3,6 +3,7 @@ import JSZip from 'jszip';
 import crypto from 'crypto';
 import { logger, validateRelativePath } from '@librechat/data-schemas';
 import {
+  isGitHubSkillImportEnabled,
   ResourceType,
   DEFAULT_SKILL_IMPORT_CLEANUP_CONCURRENCY,
   AccessRoleIds,
@@ -47,9 +48,11 @@ import { contentFilterBlockResponse } from '~/middleware/contentFilter';
 import { resolveRequestTenantId } from '~/middleware/tenant';
 import { createConcurrencyLimiter } from '~/utils/promise';
 import { DEFAULT_SKILL_IMPORT_LIMITS } from './limits';
+import { resolveGitHubSkill } from './githubImport';
 import { withSkillUploadIntent } from './intent';
 import { parseSkillMarkdown } from './parse';
 import { isBinaryBuffer } from './binary';
+import { readZipEntry } from './archive';
 
 const SKILL_MD = 'SKILL.md';
 
@@ -287,16 +290,33 @@ function blockUninspectableImportFile(req: ServerRequest, res: Response): boolea
  * Creates the skill, then processes additional files individually.
  * Grants SKILL_OWNER to the uploader.
  */
-export function createImportHandler(deps: ImportSkillDeps) {
+export function createImportHandler(deps: ImportSkillDeps, source: 'upload' | 'github' = 'upload') {
   return async function importSkillHandler(req: ServerRequest, res: Response): Promise<Response> {
-    const { file } = req;
-    if (!file) {
-      return res.status(400).json({ error: 'No file provided' });
-    }
-
-    const ext = path.extname(file.originalname).toLowerCase();
-
     try {
+      if (source === 'github') {
+        const settings = req.config?.interfaceConfig?.skills;
+        if (!isGitHubSkillImportEnabled(settings)) {
+          return res.status(403).json({ error: 'github_import_disabled' });
+        }
+        const limits = getImportLimits(resolveImportLimits(deps.limits, req));
+        const result = await resolveGitHubSkill(
+          req.body,
+          limits,
+          typeof settings === 'object' ? settings?.githubImportTimeoutMs : undefined,
+        );
+        if ('error' in result) {
+          return res.status(result.status).json({ error: result.error });
+        }
+        if ('choices' in result) {
+          return res.json(result);
+        }
+        return await importArchive(req, res, deps, result, limits);
+      }
+      const { file } = req;
+      if (!file) {
+        return res.status(400).json({ error: 'No file provided' });
+      }
+      const ext = path.extname(file.originalname).toLowerCase();
       if (ext === '.md') {
         return await handleMarkdown(req, res, deps, file);
       }
@@ -520,41 +540,6 @@ interface ArchiveScan {
 interface ArchiveScanCallbacks {
   readonly onName?: (name: string) => boolean;
   readonly onFile?: (file: ArchiveFileDescriptor, buffer: Buffer) => boolean | Promise<boolean>;
-}
-
-async function readZipEntry(
-  zipEntry: JSZip.JSZipObject,
-  effectiveLimit: number,
-): Promise<{ buffer: Buffer | null; bytesRead: number }> {
-  const chunks: Buffer[] = [];
-  let bytesRead = 0;
-  let exceededLimit = false;
-  const entryStream = zipEntry.nodeStream('nodebuffer');
-
-  await new Promise<void>((resolve, reject) => {
-    entryStream.on('data', (chunk: Buffer) => {
-      if (exceededLimit) {
-        return;
-      }
-      bytesRead += chunk.length;
-      if (bytesRead > effectiveLimit) {
-        exceededLimit = true;
-        if ('destroy' in entryStream && typeof entryStream.destroy === 'function') {
-          entryStream.destroy();
-        }
-        resolve();
-        return;
-      }
-      chunks.push(chunk);
-    });
-    entryStream.on('end', resolve);
-    entryStream.on('error', reject);
-  });
-
-  return {
-    buffer: exceededLimit ? null : Buffer.concat(chunks),
-    bytesRead,
-  };
 }
 
 /**
@@ -1007,7 +992,6 @@ async function handleZip(
   deps: ImportSkillDeps,
   file: Express.Multer.File,
 ) {
-  const userId = req.user.id;
   const limits = getImportLimits(resolveImportLimits(deps.limits, req));
 
   const zipBuffer = file.buffer;
@@ -1024,6 +1008,18 @@ async function handleZip(
   } catch {
     return res.status(400).json({ error: 'Invalid or corrupt archive' });
   }
+  return importArchive(req, res, deps, { zip, originalname: file.originalname }, limits);
+}
+
+async function importArchive(
+  req: ServerRequest,
+  res: Response,
+  deps: ImportSkillDeps,
+  file: { zip: JSZip; originalname: string },
+  limits: ImportLimits,
+) {
+  const userId = req.user.id;
+  const { zip } = file;
   const entries = Object.keys(zip.files);
 
   if (entries.length > limits.maxEntries) {

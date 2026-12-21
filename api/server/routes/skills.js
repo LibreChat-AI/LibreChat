@@ -125,7 +125,7 @@ const resolveSkillStorage = (req, options) => resolveSkillStorageForConfig(req.c
 // ---------------------------------------------------------------------------
 // Import handler (zip/md/skill → create skill + files)
 // ---------------------------------------------------------------------------
-const importHandler = createImportHandler({
+const importDeps = {
   limits: (req) => ({
     maxZipBytes: getSkillImportSizeLimit(req),
   }),
@@ -144,7 +144,7 @@ const importHandler = createImportHandler({
     return deleteFile(req, file);
   },
   grantPermission,
-});
+};
 
 // ---------------------------------------------------------------------------
 // Per-file upload handler (add a single file to an existing skill)
@@ -179,7 +179,15 @@ router.post(
   fileUploadUserLimiter,
   skillUpload,
   restoreTenantContextFromReq,
-  importHandler,
+  createImportHandler(importDeps),
+);
+
+router.post(
+  '/import/github',
+  checkSkillCreate,
+  fileUploadIpLimiter,
+  fileUploadUserLimiter,
+  createImportHandler(importDeps, 'github'),
 );
 
 router.get('/', maybeStartRequestSkillSync, handlers.list);

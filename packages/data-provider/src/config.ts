@@ -4810,6 +4810,8 @@ export const interfaceSchema = z
           shareGroups: z.boolean().optional(),
           public: z.boolean().optional(),
           defaultActiveOnShare: z.boolean().optional(),
+          githubImport: z.boolean().optional(),
+          githubImportTimeoutMs: z.number().int().positive().max(2147483647).optional(),
         }),
       ])
       .optional(),
@@ -5118,6 +5120,11 @@ export const interfaceSchema = z
   });
 
 export type TInterfaceConfig = z.infer<typeof interfaceSchema>;
+
+export function isGitHubSkillImportEnabled(skills: TInterfaceConfig['skills']): boolean {
+  const enabled = typeof skills === 'object' ? skills?.githubImport : undefined;
+  return skills !== false && (enabled ?? false) === true;
+}
 export type TReplyNotificationsConfig = TInterfaceConfig['replyNotifications'];
 export type TBalanceConfig = z.infer<typeof balanceSchema>;
 export type TTransactionsConfig = z.infer<typeof transactionsSchema>;
