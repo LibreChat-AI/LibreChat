@@ -138,7 +138,13 @@ test('renders registration form', () => {
   expect(getByTestId('confirm_password')).toBeInTheDocument();
   expect(getByRole('button', { name: /Submit registration/i })).toBeInTheDocument();
   expect(getByRole('link', { name: 'Sign in' })).toHaveAttribute('href', '/login');
-  expect(getByRole('link', { name: /Continue with Google/i })).toBeInTheDocument();
+  const divider = getByText(/^or$/i);
+  expect(
+    getByRole('button', { name: /Submit registration/i }).compareDocumentPosition(divider),
+  ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
+  expect(
+    divider.compareDocumentPosition(getByRole('link', { name: /Continue with Google/i })),
+  ).toBe(Node.DOCUMENT_POSITION_FOLLOWING);
   expect(getByRole('link', { name: /Continue with Google/i })).toHaveAttribute(
     'href',
     'mock-server/oauth/google',

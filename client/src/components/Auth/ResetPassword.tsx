@@ -3,8 +3,8 @@ import { useForm } from 'react-hook-form';
 import { Check, Clock } from 'lucide-react';
 import { useOutletContext } from 'react-router-dom';
 import { useNavigate, useSearchParams } from 'react-router-dom';
+import { FieldMessage, Spinner, Button, Alert } from '@librechat/client';
 import { useResetPasswordMutation } from 'librechat-data-provider/react-query';
-import { FieldMessage, Spinner, Button, SecretInput, Alert } from '@librechat/client';
 import {
   CREDENTIAL_RETIREMENT_INCOMPLETE_CODE,
   INVALID_RESET_TOKEN_CODE,
@@ -15,6 +15,7 @@ import type { TLoginLayoutContext } from '~/common';
 import AuthStatus, { AuthLink } from './Status';
 import { ErrorMessage } from './ErrorMessage';
 import { useLocalize } from '~/hooks';
+import AuthField from './AuthField';
 
 function ResetPassword() {
   const localize = useLocalize();
@@ -122,60 +123,51 @@ function ResetPassword() {
     >
       {failed && <ErrorMessage>{localize('com_auth_error_login_server')}</ErrorMessage>}
       <div>
-        <div className="relative">
-          <input
-            type="hidden"
-            id="token"
-            value={params.get('token') ?? ''}
-            {...register('token', { required: 'Unable to process: No valid reset token' })}
-          />
-          <input
-            type="hidden"
-            id="userId"
-            value={params.get('userId') ?? ''}
-            {...register('userId', { required: 'Unable to process: No valid user id' })}
-          />
-          <SecretInput
-            colorTransition
-            id="password"
-            autoComplete="current-password"
-            aria-label={localize('com_auth_password_new')}
-            {...register('password', {
-              required: localize('com_auth_password_required'),
-              minLength: {
-                value: startupConfig?.minPasswordLength || 8,
-                message: localize('com_auth_password_min_length'),
-              },
-              maxLength: {
-                value: 128,
-                message: localize('com_auth_password_max_length'),
-              },
-            })}
-            aria-invalid={!!errors.password}
-            aria-describedby={errors.password ? 'password-error' : undefined}
-            variant="floating"
-            placeholder=" "
-            label={localize('com_auth_password_new')}
-          />
-        </div>
+        <input
+          type="hidden"
+          id="token"
+          value={params.get('token') ?? ''}
+          {...register('token', { required: 'Unable to process: No valid reset token' })}
+        />
+        <input
+          type="hidden"
+          id="userId"
+          value={params.get('userId') ?? ''}
+          {...register('userId', { required: 'Unable to process: No valid user id' })}
+        />
+        <AuthField
+          type="password"
+          id="password"
+          autoComplete="new-password"
+          {...register('password', {
+            required: localize('com_auth_password_required'),
+            minLength: {
+              value: startupConfig?.minPasswordLength || 8,
+              message: localize('com_auth_password_min_length'),
+            },
+            maxLength: {
+              value: 128,
+              message: localize('com_auth_password_max_length'),
+            },
+          })}
+          aria-invalid={!!errors.password}
+          aria-describedby={errors.password ? 'password-error' : undefined}
+          label={localize('com_auth_password_new')}
+        />
         <FieldMessage id="password-error" message={errors.password?.message} className="mt-1" />
       </div>
       <div>
-        <div className="relative">
-          <SecretInput
-            colorTransition
-            id="confirm_password"
-            aria-label={localize('com_auth_password_confirm')}
-            {...register('confirm_password', {
-              validate: (value) => value === password || localize('com_auth_password_not_match'),
-            })}
-            aria-invalid={!!errors.confirm_password}
-            aria-describedby={confirmErrorMessage ? 'confirm_password-error' : undefined}
-            variant="floating"
-            placeholder=" "
-            label={localize('com_auth_password_confirm')}
-          />
-        </div>
+        <AuthField
+          type="password"
+          id="confirm_password"
+          autoComplete="new-password"
+          {...register('confirm_password', {
+            validate: (value) => value === password || localize('com_auth_password_not_match'),
+          })}
+          aria-invalid={!!errors.confirm_password}
+          aria-describedby={confirmErrorMessage ? 'confirm_password-error' : undefined}
+          label={localize('com_auth_password_confirm')}
+        />
         <FieldMessage
           id="confirm_password-error"
           message={confirmErrorMessage || undefined}

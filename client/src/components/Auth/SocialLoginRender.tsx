@@ -69,15 +69,17 @@ const builtIn: Record<string, BuiltIn | undefined> = {
 
 /**
  * The ways in other than the email form: a passkey and each configured identity provider, in
- * the configured order, followed by "or" when the email form comes next.
+ * the configured order, separated from the preceding form when present.
  */
 function SocialLoginRender({
   startupConfig,
   /** Passkeys sign an existing account in, so they are offered on login only. */
   showPasskey = false,
+  hasForm = false,
 }: {
   startupConfig: TStartupConfig | null | undefined;
   showPasskey?: boolean;
+  hasForm?: boolean;
 }) {
   const localize = useLocalize();
 
@@ -158,6 +160,9 @@ function SocialLoginRender({
 
   return (
     <>
+      {hasForm && (
+        <p className="text-text-tertiary text-1xs text-center">{localize('com_auth_or')}</p>
+      )}
       <div className="flex w-full flex-col gap-2.5">
         <PasskeySignIn enabled={passkeyEnabled} />
         {blocks.map((block) =>
@@ -170,9 +175,6 @@ function SocialLoginRender({
           ),
         )}
       </div>
-      {startupConfig.emailLoginEnabled && (
-        <p className="text-text-tertiary text-1xs text-center">{localize('com_auth_or')}</p>
-      )}
     </>
   );
 }
