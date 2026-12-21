@@ -18,6 +18,7 @@ const {
   createFile,
   deleteFileByFilter,
   findImportAttachment,
+  claimImportRollback,
   prepareConversationImport,
 } = require('~/models');
 
@@ -35,6 +36,7 @@ module.exports = createConversationImportHandlers({
   resolveImportDefaultModel,
   prepareConversationImport,
   findImportAttachment,
+  claimImportRollback,
   createFile,
   deleteFileByFilter,
   getStrategyFunctions,
