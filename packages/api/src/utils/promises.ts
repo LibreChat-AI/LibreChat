@@ -92,6 +92,6 @@ export async function runInBatches<T>(
 ): Promise<void> {
   const step = Math.max(1, Math.floor(size));
   for (let i = 0; i < items.length; i += step) {
-    await Promise.all(items.slice(i, i + step).map(task));
+    await settleAll(items.slice(i, i + step).map(task));
   }
 }

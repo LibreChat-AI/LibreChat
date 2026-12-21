@@ -203,6 +203,19 @@ describe('runInBatches', () => {
     expect(seen.sort((a, b) => a - b)).toEqual(items);
   });
 
+  it('lets a slower sibling in the failing batch finish before rejecting', async () => {
+    let finished = false;
+    const run = runInBatches([0, 1], 2, async (item) => {
+      if (item === 0) {
+        throw new Error('boom');
+      }
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      finished = true;
+    });
+    await expect(run).rejects.toThrow('boom');
+    expect(finished).toBe(true);
+  });
+
   it('stops after a failing batch', async () => {
     const task = jest.fn(async (item: number) => {
       if (item === 1) {
