@@ -1,4 +1,4 @@
-import type { IEventTransport } from '../interfaces/IJobStore';
+import type { ChunkFrontier, IEventTransport } from '../interfaces/IJobStore';
 
 /**
  * Internal publication result used to fence same-replica replay against Redis Pub/Sub.
@@ -21,8 +21,8 @@ export interface ChunkPublicationOptions {
 
 /**
  * Who emitted a chunk and where it sits in that emitter's order: a manager's id and its
- * emission count. A subscriber on the emitting replica compares it with the count its resume
- * snapshot was copied at, so it can tell a delta the snapshot already holds from a later one.
+ * emission count. A resuming subscriber compares it with the count its snapshot reaches for that
+ * emitter, so it can tell a delta the snapshot already holds from a later one.
  */
 export type ChunkEmission = readonly [emitter: string, ordinal: number];
 
@@ -53,6 +53,32 @@ export function parseChunkEmission(value: unknown): ChunkEmission | undefined {
     return [value[0], value[1]];
   }
   return undefined;
+}
+
+/** Serializes a durable log entry with its stamp beside `event` and `data`, where replay ignores it. */
+export function encodeLoggedChunk(chunk: unknown): string {
+  const emission = readChunkEmission(chunk);
+  return JSON.stringify(
+    emission == null || typeof chunk !== 'object' ? chunk : { ...chunk, emission },
+  );
+}
+
+/** How far a replayed chunk log reaches per emitter; undefined when no entry is stamped. */
+export function readChunkFrontier(chunks: readonly unknown[]): ChunkFrontier | undefined {
+  let frontier: Map<string, number> | undefined;
+  for (const chunk of chunks) {
+    if (chunk == null || typeof chunk !== 'object' || !('emission' in chunk)) {
+      continue;
+    }
+    const emission = parseChunkEmission(chunk.emission);
+    if (emission == null) {
+      continue;
+    }
+    const [emitter, ordinal] = emission;
+    frontier ??= new Map();
+    frontier.set(emitter, Math.max(frontier.get(emitter) ?? 0, ordinal));
+  }
+  return frontier;
 }
 
 type ChunkPublicationCapability = (

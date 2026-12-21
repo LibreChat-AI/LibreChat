@@ -1,7 +1,6 @@
 import type { AnthropicClientOptions } from '@librechat/agents';
 import type { Agent } from 'librechat-data-provider';
-import type { IUser } from '@librechat/data-schemas';
-import type { RequestBody, RunLLMConfig } from '~/types';
+import type { RequestBody, RequestUser, RunLLMConfig } from '~/types';
 import { resolveHeaders, processAgentPlaceholders } from './env';
 
 const TENANT_ID_HEADER_PLACEHOLDERS = [
@@ -116,7 +115,7 @@ export function resolveModelHeaders({
   customUserVars,
 }: {
   headers: Record<string, string> | undefined;
-  user?: Partial<IUser> | { id: string };
+  user?: Partial<RequestUser> | { id: string };
   tenantId?: string;
   body?: RequestBody;
   agent?: Partial<Agent>;
@@ -207,7 +206,7 @@ export function resolveConfigHeaders({
    *  titles/activity labels) can resolve headers without assembling a
    *  full run config. */
   llmConfig?: Partial<RunLLMConfig> | null;
-  user?: Partial<IUser> | { id: string };
+  user?: Partial<RequestUser> | { id: string };
   /** Authoritative request tenant used only for model-header templates. */
   tenantId?: string;
   body?: RequestBody;

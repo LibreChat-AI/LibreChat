@@ -1,11 +1,19 @@
 import type { Response, OutputItem, Usage } from './types';
 import {
+  pausedOutput,
+  stoppedOutput,
+  withoutOpenCalls,
+  seedResponseAggregator,
+  combineResponseSegments,
+} from './segments';
+import {
   buildAggregatedResponse,
   createResponseAggregator,
   createAggregatorEventHandlers,
 } from './service';
+import { captureResponseProjectionState, readResponseProjectionState } from './projectionState';
 import { createResponseAccountingCollector, combineResponseAccounting } from './accounting';
-import { combineResponseSegments, seedResponseAggregator } from './segments';
+import { responsePrivateReasoning, responseToolRound } from './types';
 import { projectResponseMessage } from './persistence';
 
 const usage = (count: number): Usage => ({
@@ -146,6 +154,70 @@ it('uses the cumulative snapshot for the next pause without duplicating earlier 
   expect(third.output.map((item) => item.id)).toEqual(['first', 'second', 'third']);
 });
 
+it('adds what a resumed run wrote before its Stop to what it had saved at the pause', () => {
+  const previous = response([message('before', 'Before.'), call('fc', 'reviewed')], 1, '0.1');
+  const stopped = stoppedOutput([
+    call('fc_now', 'reviewed'),
+    {
+      type: 'function_call_output',
+      id: 'fco',
+      call_id: 'reviewed',
+      output: 'ok',
+      status: 'completed',
+    },
+    message('after', ' After'),
+  ]);
+  const { output } = combineResponseSegments(previous, { ...previous, output: stopped }, 'intent');
+  expect(output).toMatchObject([
+    { id: 'before', status: 'completed' },
+    { type: 'function_call', call_id: 'reviewed' },
+    { type: 'function_call_output', output: 'ok' },
+    { id: 'after', status: 'incomplete' },
+  ]);
+});
+
+it('leaves out the call a run had paused for when it is stopped before that call has a result', () => {
+  const paused = call('fc', 'reviewed');
+  const join = (saved: OutputItem[], now: OutputItem[]) => {
+    const previous = response(saved, 1, '0.1');
+    const current = { ...previous, output: stoppedOutput(now, new Set()) };
+    return withoutOpenCalls(combineResponseSegments(previous, current, 'intent').output);
+  };
+  const interrupted: OutputItem[] = [
+    call('fc_now', 'reviewed'),
+    {
+      type: 'function_call_output',
+      id: 'fco',
+      call_id: 'reviewed',
+      output: 'Error: aborted',
+      status: 'completed',
+    },
+  ];
+
+  expect(join([message('before', 'Before.'), paused], interrupted)).toEqual([
+    message('before', 'Before.'),
+  ]);
+  expect(join([paused], interrupted)).toEqual([]);
+});
+
+it('marks only the item a run was stopped in as incomplete', () => {
+  expect(stoppedOutput([message('first', 'One'), call('fc', 'open')])).toEqual([
+    message('first', 'One'),
+  ]);
+  expect(
+    stoppedOutput([
+      { type: 'message', id: 'empty', role: 'assistant', status: 'completed', content: [] },
+    ]),
+  ).toEqual([]);
+});
+
+it.each([undefined, '', '{}', 'null', '{"output":1}', 'not json'])(
+  'finds no output in a pause saved as %p',
+  (saved) => {
+    expect(pausedOutput(saved)).toEqual([]);
+  },
+);
+
 it('keeps output IDs unique even when independent segments generate the same message ID', () => {
   const combined = combineResponseSegments(
     response([message('same', 'Before')], 1, '0.1'),
@@ -221,4 +293,58 @@ it('rejects response identity changes and invalid or overflowing usage', () => {
   expect(() => combineResponseSegments(prior, invalid, 'two')).toThrow(
     'Response segment usage is invalid',
   );
+});
+
+it('restores each private pause prefix and retains its receipts and function round exactly once', () => {
+  const receipt = (n: number) => ({
+    id: 'rs_' + n.toString(16).padStart(32, '0'),
+    encrypted_content: 'lc_reason_1.test' + n,
+  });
+  const restore = (partial: Response) => {
+    const recovered: Response = JSON.parse(JSON.stringify(partial));
+    readResponseProjectionState(
+      recovered,
+      JSON.parse(JSON.stringify(captureResponseProjectionState(partial))),
+    );
+    return recovered;
+  };
+  const pending = call('item-one', 'call-one');
+  if (pending.type !== 'function_call') throw new Error('Expected call');
+  pending[responseToolRound] = 'round-one';
+  const first = response([pending], 1, '0.1');
+  first[responsePrivateReasoning] = [receipt(1)];
+  const second = response(
+    [call('seeded', 'call-one'), result('result', 'call-one', 'ok')],
+    1,
+    '0.1',
+  );
+  second[responsePrivateReasoning] = [receipt(2)];
+  const third = response([message('message', 'finished')], 1, '0.1');
+  third[responsePrivateReasoning] = [receipt(3)];
+  const once = combineResponseSegments(restore({ ...first }), second, 'resume-one');
+  const resultTurn = combineResponseSegments(restore({ ...once }), third, 'resume-two');
+  expect(captureResponseProjectionState(resultTurn)).toEqual({
+    rounds: [['item-one', 'call-one', 'round-one']],
+    reasoning: [receipt(1), receipt(2), receipt(3)],
+  });
+  expect(JSON.stringify(resultTurn)).not.toMatch(/lc_reason_1|round-one/);
+  const legacy = JSON.parse(JSON.stringify(first));
+  readResponseProjectionState(legacy);
+  expect(combineResponseSegments(legacy, second, 'legacy')[responsePrivateReasoning]).toEqual([
+    receipt(2),
+  ]);
+  const excessive = response([], 0, '0');
+  excessive[responsePrivateReasoning] = Array.from({ length: 64 }, (_, index) =>
+    receipt(index + 50),
+  );
+  const disabled = combineResponseSegments(first, excessive, 'overflow');
+  expect(disabled[responsePrivateReasoning]).toBeNull();
+  expect(
+    combineResponseSegments(restore(disabled), third, 'later')[responsePrivateReasoning],
+  ).toBeNull();
+  const large = response([], 0, '0');
+  large[responsePrivateReasoning] = [
+    { ...receipt(99), encrypted_content: 'lc_reason_1.' + 'a'.repeat(600000) },
+  ];
+  expect(combineResponseSegments(large, large, 'bytes')[responsePrivateReasoning]).toBeNull();
 });

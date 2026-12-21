@@ -60,6 +60,7 @@ const baseAuth = (overrides: Partial<TAuthContext> = {}): TAuthContext =>
     token: 'tok',
     isAuthenticated: true,
     roles: {
+      [SystemRoles.USER]: roleDefaults[SystemRoles.USER],
       [SystemRoles.ADMIN]: roleDefaults[SystemRoles.ADMIN],
     },
     error: undefined,
@@ -330,6 +331,60 @@ describe('useRailReadiness', () => {
     await waitFor(() => {
       expect(result.current.parametersReady).toBe(true);
     });
+  });
+
+  describe('while the chat has no endpoint', () => {
+    const config = startupConfigKey(true);
+    const userRole = [QueryKeys.roles, SystemRoles.USER];
+    const adminRole = { [SystemRoles.ADMIN]: roleDefaults[SystemRoles.ADMIN] };
+    const convo = [QueryKeys.conversation, 'saved'];
+    const parametersReady = (client: QueryClient, path: string, auth = baseAuth()) =>
+      renderHook(
+        () =>
+          useRailReadiness({ workspace: false, isInsightsRoute: false, hasParametersLink: false }),
+        {
+          wrapper: ({ children }) => (
+            <QueryClientProvider client={client}>
+              <RecoilRoot>
+                <AuthContext.Provider value={auth}>
+                  <MemoryRouter initialEntries={[path]}>{children}</MemoryRouter>
+                </AuthContext.Provider>
+              </RecoilRoot>
+            </QueryClientProvider>
+          ),
+        },
+      ).result.current.parametersReady;
+    const fail = (client: QueryClient, key: readonly unknown[]) =>
+      client.fetchQuery(key, () => Promise.reject(new Error('500'))).catch(() => undefined);
+
+    it.each(['/c/new', '/c/saved', '/prompts'])('holds on %s while it can start', (path) => {
+      const client = createClient();
+      client.setQueryData(config, startupWithParams);
+      client.setQueryData([QueryKeys.endpoints], endpointsWithParams);
+      client.setQueryData(convo, { conversationId: 'saved' });
+      expect(parametersReady(client, path)).toBe(false);
+
+      void client.fetchQuery(userRole, () => new Promise(() => undefined));
+      expect(parametersReady(client, path, baseAuth({ roles: adminRole }))).toBe(false);
+    });
+
+    it.each(['/c/new', '/c/saved', '/prompts'])(
+      'releases on %s once a role or the config failed to load',
+      async (path) => {
+        const roleless = createClient();
+        roleless.setQueryData(config, startupWithParams);
+        roleless.setQueryData([QueryKeys.endpoints], endpointsWithParams);
+        roleless.setQueryData(convo, { conversationId: 'saved' });
+        await fail(roleless, userRole);
+        expect(parametersReady(roleless, path, baseAuth({ roles: adminRole }))).toBe(true);
+
+        const configless = createClient();
+        configless.setQueryData([QueryKeys.endpoints], endpointsWithParams);
+        configless.setQueryData(convo, { conversationId: 'saved' });
+        await fail(configless, config);
+        expect(parametersReady(configless, path)).toBe(true);
+      },
+    );
   });
 
   it('fails open for parametersReady when /c/:id lookup fails', async () => {

@@ -117,7 +117,7 @@ async function fixture(
     upsertBalance: async () => null,
     initializeNullBalance: async () => null,
     resolveAgentFireAccess: async () => 'ok',
-    getChatProject: async () => null,
+    getChatProjectGrant: async () => null,
     isUserDeleting: async () => false,
     enqueueAgentTrigger: async () => undefined,
     getTriggerDelivery: async () => null,

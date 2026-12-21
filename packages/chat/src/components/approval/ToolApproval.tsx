@@ -26,6 +26,7 @@ import { useOptionalChatSurface } from '../../react/subagents/surface';
 import { forceResize, insertTextAtCursor } from '../../core/textarea';
 import { useComposerPresentsApproval } from '../../react/approval';
 import { useApprovalContext, useResumeSubmit } from './context';
+import { getSubmitFailure } from '../../react/parts/ask';
 import { ChatContext } from '../../react/chat/context';
 import AutoHeight from '../parts/AutoHeight';
 
@@ -169,11 +170,14 @@ export default function ToolApproval({
   }, [registerToolCall, unregisterToolCall, actionId, toolCallId]);
 
   const status = getStatus(actionId);
+  const failure = getSubmitFailure(status);
   /** A view with no way to resume keeps every control disabled and says why, so a decision is
    *  never taken in and dropped. */
   const locked =
     !available || status === 'submitting' || status === 'submitted' || status === 'expired';
   const unavailableId = useId();
+  const toggle = framed ? 'outline-tray' : 'outline-toggle';
+  const field = framed ? 'field-tray' : 'field';
   const descriptionKey = approvalDescriptionKey(description);
   let safeDescription: string | undefined;
   if (descriptionKey != null) safeDescription = localize(descriptionKey);
@@ -404,8 +408,7 @@ export default function ToolApproval({
               <Button
                 key={decision}
                 size="compact"
-                shape="round"
-                variant="outline-toggle"
+                variant={toggle}
                 disabled={locked}
                 aria-pressed={pressed}
                 aria-describedby={available ? undefined : unavailableId}
@@ -421,8 +424,7 @@ export default function ToolApproval({
           {canAllowAlways && (
             <Button
               size="compact"
-              shape="round"
-              variant="outline-toggle"
+              variant={toggle}
               disabled={locked}
               aria-pressed={allowAlways}
               aria-describedby={allowAlwaysHintId}
@@ -462,7 +464,7 @@ export default function ToolApproval({
               onKeyDown={handleEditKeyDown}
               minRows={3}
               maxRows={16}
-              variant="field"
+              variant={field}
               className="resize-none"
               aria-label={localize('com_ui_edit')}
               aria-invalid={!editIsValid}
@@ -485,7 +487,7 @@ export default function ToolApproval({
             minRows={2}
             maxRows={12}
             placeholder={localize('com_ui_tool_response_placeholder')}
-            variant="field"
+            variant={field}
             className="mt-2 resize-none"
             aria-label={localize('com_ui_respond')}
           />
@@ -500,7 +502,7 @@ export default function ToolApproval({
             minRows={1}
             maxRows={6}
             placeholder={localize('com_ui_reject_reason_placeholder')}
-            variant="field"
+            variant={field}
             className="mt-2 resize-none"
             aria-label={localize('com_ui_reject')}
           />
@@ -517,23 +519,16 @@ export default function ToolApproval({
         <div className="mt-3 flex items-center gap-3">
           <Button
             size="compact"
-            shape="round"
             variant="submit"
             disabled={!ready || locked}
             onClick={() => submitToolApproval(actionId)}
           >
             {submitLabel}
           </Button>
-          {status === 'expired' && (
+          {failure && (
             <span className="text-text-warning flex items-center text-xs">
               <TriangleAlert className="me-1.5 h-4 w-4" aria-hidden="true" />
-              {localize('com_ui_approval_expired')}
-            </span>
-          )}
-          {status === 'error' && (
-            <span className="text-text-warning flex items-center text-xs">
-              <TriangleAlert className="me-1.5 h-4 w-4" aria-hidden="true" />
-              {localize('com_ui_approval_error')}
+              {localize(failure)}
             </span>
           )}
         </div>

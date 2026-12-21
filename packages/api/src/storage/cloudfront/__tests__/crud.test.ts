@@ -396,6 +396,7 @@ describe('CloudFront CRUD', () => {
           fileName: 'f.webp',
           urlBuilder: expect.any(Function),
         }),
+        undefined,
       );
       expect(result).toBe(savedFile.filepath);
     });

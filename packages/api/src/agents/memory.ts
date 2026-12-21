@@ -39,9 +39,13 @@ import type { Agent, TAttachment, FiltersConfig, MemoryArtifact } from 'librecha
 import type { BaseMessage, ToolMessage } from '@librechat/agents/langchain/messages';
 import type { DynamicStructuredTool } from '@librechat/agents/langchain/tools';
 import type { Response as ServerResponse } from 'express';
+import type { TurnConversationRequest } from '~/conversations/save';
+import type { TurnToolApproval } from '~/agents/hitl/unattended';
 import type { LangfuseTraceContext } from '~/langfuse/identity';
-import type { ServerRequest, RunLLMConfig } from '~/types';
+import type { TurnCaller } from '~/agents/scope';
+import type { RunLLMConfig } from '~/types';
 import { resolveConfigHeaders, createSafeUser, getSafeErrorMetadata, writeGuarded } from '~/utils';
+import { buildUnattendedApprovalHooks, canRunUnattended } from '~/agents/hitl/unattended';
 import { contentFilterModelBoundBlockResponse } from '~/middleware/contentFilter';
 import { extractMemoryContent } from '~/protection/adapters/submissions';
 import { assertModelBoundContent } from '~/middleware/modelBoundContent';
@@ -204,6 +208,8 @@ export const DELETE_MEMORY_TOOL_NAME = 'delete_memory';
 const MEMORY_KEY_CHAR_LIMIT = 1000;
 
 const SET_MEMORY_DESCRIPTION = 'Saves important information about the user into memory.';
+const SET_MEMORY_KEY_DESCRIPTION =
+  'The key identifier for this memory. To update an existing memory, use its key exactly as it is stored. A new key must only contain lowercase letters, numbers, and underscores.';
 const DELETE_MEMORY_DESCRIPTION =
   'Deletes specific memory data about the user using the provided key. For updating existing memories, use the `set_memory` tool instead';
 
@@ -252,6 +258,7 @@ export const createMemoryTool = ({
   tokenLimit,
   totalTokens = 0,
   tokenCountsByKey,
+  hasKey,
   filters,
   onWrite,
 }: {
@@ -264,6 +271,8 @@ export const createMemoryTool = ({
   tokenLimit?: number;
   totalTokens?: number;
   tokenCountsByKey?: ReadonlyMap<string, number>;
+  /** Looks up a stored key that `tokenCountsByKey` was not loaded for. */
+  hasKey?: (key: string) => Promise<boolean>;
   filters?: FiltersConfig;
   onWrite?: () => void;
 }): DynamicStructuredTool => {
@@ -314,7 +323,13 @@ export const createMemoryTool = ({
                 undefined,
               ];
             }
-          } else if (!isValidMemoryKey(trimmedKey)) {
+          } else if (
+            /** The format only binds new keys: a memory stored before the rule keeps its key,
+             *  as it does on the REST routes. */
+            !isValidMemoryKey(trimmedKey) &&
+            !currentTokensByKey.has(trimmedKey) &&
+            !(await hasKey?.(trimmedKey))
+          ) {
             logger.warn('Memory Agent rejected an invalid memory key format', {
               keyLength: trimmedKey.length,
             });
@@ -413,7 +428,7 @@ export const createMemoryTool = ({
           .describe(
             validKeys && validKeys.length > 0
               ? `The key of the memory value. Must be one of: ${validKeys.join(', ')}`
-              : 'The key identifier for this memory. Must only contain lowercase letters, numbers, and underscores.',
+              : SET_MEMORY_KEY_DESCRIPTION,
           ),
         value: z
           .string()
@@ -520,7 +535,7 @@ export function getMemoryToolDefinitions(validKeys?: string[]): LCTool[] {
             type: 'string',
             description: hasValidKeys
               ? `The key of the memory value. Must be one of: ${validKeys!.join(', ')}`
-              : 'The key identifier for this memory. Must only contain lowercase letters, numbers, and underscores.',
+              : SET_MEMORY_KEY_DESCRIPTION,
           },
           value: {
             type: 'string',
@@ -639,35 +654,48 @@ export function agentHasInlineMemoryTools(agent: InlineMemoryAgent): boolean {
   );
 }
 
-/** Builds the memory system context for an inline-memory agent. */
+/**
+ * Builds the memory system context for an inline-memory agent. Refuses the run with a
+ * `ContentFilterError` when a stored memory fails the current `filters.memories` policy, which may
+ * be newer than the memory.
+ */
 export async function buildInlineMemoryContext({
   agent,
   req,
   userId,
   memoryAvailable,
+  getUserMemories,
   getFormattedMemories,
 }: {
   agent: InlineMemoryAgent;
-  req: ServerRequest;
+  req: TurnCaller;
   userId: string | ObjectId;
   memoryAvailable: boolean;
+  /** Read only when a memory filter is set, which may apply to keys and values apart. */
+  getUserMemories: MemoryMethods['getUserMemories'];
   getFormattedMemories: MemoryMethods['getFormattedMemories'];
 }): Promise<string> {
   if (!memoryAvailable || !agentHasInlineMemoryTools(agent)) {
     return '';
   }
+  const agentId = getMemoryAgentId(agent);
+  const filters = req.config?.filters;
+  const filtered = hasActivePiiPatterns(filters?.memories?.pii);
+  let formatted: FormattedMemoriesResult;
+  let entries: Awaited<ReturnType<MemoryMethods['getUserMemories']>>;
   try {
-    const memories = await getRequestMemories({
-      req,
-      userId,
-      agentId: getMemoryAgentId(agent),
-      getFormattedMemories,
-    });
-    return formatMemoryContext(memories.withKeys) ?? '';
+    [formatted, entries] = await Promise.all([
+      getRequestMemories({ req, userId, agentId, getFormattedMemories }),
+      filtered ? getUserMemories({ userId, agentId }) : [],
+    ]);
   } catch (error) {
     logger.error('[memory] Error loading inline agent memory context', error);
     return '';
   }
+  if (filtered) {
+    assertModelBoundContent({ filters, memories: [...entries, formatted.withoutKeys] });
+  }
+  return formatMemoryContext(formatted.withKeys) ?? '';
 }
 
 /**
@@ -713,6 +741,9 @@ export function invalidateRequestMemories(req: object, agentId?: string): void {
   requestMemoriesCache.get(req)?.delete(agentId ?? '');
 }
 
+/** Memory tools check whether the turn is temporary, which reads the conversation and the body. */
+type MemoryCaller = TurnCaller & TurnConversationRequest;
+
 /**
  * Re-checks the run-level memory gate at tool-execution time: the agents
  * `memory` capability is enabled, memory is configured, the user hasn't opted
@@ -725,7 +756,7 @@ export async function isMemoryToolAllowed({
   writePermissions = [],
   getRoleByName,
 }: {
-  req: ServerRequest;
+  req: MemoryCaller;
   writePermissions?: Permissions[];
   getRoleByName: GetRoleByName;
 }): Promise<boolean> {
@@ -774,7 +805,7 @@ export async function buildInlineMemoryTool({
   getRoleByName,
 }: {
   toolName: string;
-  req: ServerRequest;
+  req: MemoryCaller;
   agent: InlineMemoryAgent;
   userId: string | ObjectId;
   memoryMethods: Pick<MemoryMethods, 'setMemory' | 'deleteMemory' | 'getFormattedMemories'>;
@@ -817,16 +848,18 @@ export async function buildInlineMemoryTool({
 
   const charLimit = memoryConfig?.charLimit as number | undefined;
   const tokenLimit = memoryConfig?.tokenLimit as number | undefined;
+  const load = () =>
+    getRequestMemories({
+      req,
+      userId,
+      agentId: memoryAgentId,
+      getFormattedMemories: memoryMethods.getFormattedMemories,
+    });
   let totalTokens = 0;
   let tokenCountsByKey: ReadonlyMap<string, number> | undefined;
   if (tokenLimit) {
     try {
-      const formatted = await getRequestMemories({
-        req,
-        userId,
-        agentId: memoryAgentId,
-        getFormattedMemories: memoryMethods.getFormattedMemories,
-      });
+      const formatted = await load();
       /** A formatted read failure has no trustworthy usage total. */
       if (formatted.readFailed) {
         return null;
@@ -853,6 +886,14 @@ export async function buildInlineMemoryTool({
     tokenLimit,
     totalTokens,
     tokenCountsByKey,
+    hasKey: async (key) => {
+      const formatted = await load();
+      /** Reported as a failed write: "invalid key" would have the model save a second entry. */
+      if (formatted.readFailed) {
+        throw new Error('Stored memory keys could not be read');
+      }
+      return formatted.tokenCountsByKey?.has(key) ?? false;
+    },
     filters: req.config?.filters,
     onWrite: () => invalidateRequestMemories(req, memoryAgentId),
   });
@@ -911,6 +952,7 @@ export async function processMemory({
   appConfig,
   isTemporary,
   traceContext,
+  approval = { policy: appConfig?.endpoints?.[EModelEndpoint.agents]?.toolApproval },
 }: {
   res: ServerResponse;
   setMemory: MemoryMethods['setMemory'];
@@ -946,6 +988,8 @@ export async function processMemory({
   appConfig?: AppConfig;
   isTemporary?: boolean;
   traceContext?: LangfuseTraceContext;
+  /** The chat turn's tool-approval rules; defaults to the endpoint policy. */
+  approval?: TurnToolApproval;
 }): Promise<(TAttachment | null)[] | undefined> {
   try {
     signal?.throwIfAborted();
@@ -969,21 +1013,39 @@ export async function processMemory({
       memories,
     });
 
-    const memoryTool = createMemoryTool({
-      userId,
-      agentId,
-      tokenLimit,
-      setMemory,
-      validKeys,
-      totalTokens,
-      tokenCountsByKey,
-      filters,
-    });
-    const deleteMemoryTool = createDeleteMemoryTool({
-      userId,
-      agentId,
-      validKeys,
-      deleteMemory,
+    /** Nobody can be asked here, so a change that needs approval is left to the chat agent. */
+    const tools = [
+      createMemoryTool({
+        userId,
+        agentId,
+        tokenLimit,
+        setMemory,
+        validKeys,
+        totalTokens,
+        tokenCountsByKey,
+        filters,
+      }),
+      createDeleteMemoryTool({
+        userId,
+        agentId,
+        validKeys,
+        deleteMemory,
+      }),
+    ].filter(({ name }) => canRunUnattended(approval.policy, name));
+    if (tools.length === 0) {
+      logger.debug('[MemoryAgent] Skipped: tool approval covers every memory tool');
+      return [];
+    }
+    const hooks = buildUnattendedApprovalHooks({
+      approval,
+      context: {
+        userId: user?.id ?? String(userId),
+        conversationId,
+        tenantId: tenantId ?? user?.tenantId,
+        appConfig,
+      },
+      agentId: primaryAgent?.id,
+      toolNames: tools.map(({ name }) => name),
     });
 
     const currentMemoryTokens = totalTokens;
@@ -1144,12 +1206,13 @@ ${memory ?? 'No existing memories'}`;
       graphConfig: {
         type: 'standard',
         llmConfig: finalLLMConfig,
-        tools: [memoryTool, deleteMemoryTool],
+        tools,
         instructions: graphInstructions,
         additional_instructions: graphAdditionalInstructions,
         toolEnd: true,
       },
       customHandlers,
+      hooks,
       returnContent: true,
       langfuse: {
         ...buildLangfuseConfig({
@@ -1257,6 +1320,7 @@ export async function createMemoryProcessor({
         inspectionMessages?: BaseMessage[],
         privateTextTokens?: ReadonlySet<string>,
         signal?: AbortSignal,
+        approval?: TurnToolApproval,
       ) => Promise<(TAttachment | null)[] | undefined>,
     ]
 > {
@@ -1297,6 +1361,7 @@ export async function createMemoryProcessor({
       inspectionMessages?: BaseMessage[],
       privateTextTokens?: ReadonlySet<string>,
       signal?: AbortSignal,
+      approval?: TurnToolApproval,
     ): Promise<(TAttachment | null)[] | undefined> {
       try {
         return await processMemory({
@@ -1328,6 +1393,7 @@ export async function createMemoryProcessor({
           appConfig,
           isTemporary,
           traceContext,
+          approval,
         });
       } catch (error) {
         logger.error('Memory Agent failed to process memory', getSafeErrorMetadata(error));

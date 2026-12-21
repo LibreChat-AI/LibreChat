@@ -1212,6 +1212,18 @@ describe('GET /api/config', () => {
       expect(response.body.allowEmailChange).toBe(true);
     });
 
+    it('says that background sign-in is offered only while it is on', async () => {
+      const app = createApp(mockUser);
+      for (const [enabled, expected] of [
+        [true, true],
+        [false, undefined],
+      ]) {
+        mockGetAppConfig.mockResolvedValue({ ...baseAppConfig, backgroundSignIn: { enabled } });
+        const response = await request(app).get('/api/config');
+        expect(response.body.backgroundSignIn).toBe(expected);
+      }
+    });
+
     it('should disable email changes when ALLOW_EMAIL_CHANGE is false', async () => {
       process.env.ALLOW_EMAIL_CHANGE = 'false';
       mockGetAppConfig.mockResolvedValue(baseAppConfig);

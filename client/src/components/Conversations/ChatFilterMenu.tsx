@@ -4,6 +4,7 @@ import { useAtom, useAtomValue, useSetAtom } from 'jotai';
 import { BookmarkFilledIcon, BookmarkIcon } from '@radix-ui/react-icons';
 import { alternateName, PermissionTypes, Permissions } from 'librechat-data-provider';
 import {
+  EmptyState,
   TooltipAnchor,
   useMenuEscape,
   buttonVariants,
@@ -11,6 +12,8 @@ import {
   usePopoverZIndex,
 } from '@librechat/client';
 import {
+  SearchX,
+  Bookmark,
   Archive,
   ArrowDownAZ,
   ArrowUpDown,
@@ -207,6 +210,7 @@ const PropertyRow = ({
         portal={true}
         gutter={4}
         shift={-8}
+        overlap={true}
         unmountOnHide={true}
         initialFocus={initialFocus}
         onFocus={handleFocus}
@@ -260,7 +264,7 @@ const BookmarkChoices = memo(() => {
         disabled={true}
         className={cn(itemClassName, 'text-text-secondary cursor-default')}
       >
-        <span className="truncate text-xs">{localize('com_ui_no_bookmarks_title')}</span>
+        <EmptyState icon={Bookmark} title={localize('com_ui_no_bookmarks_title')} />
       </Ariakit.MenuItem>
     );
   }
@@ -812,7 +816,7 @@ const FilterFacets = ({
               disabled={true}
               className={cn(itemClassName, 'text-text-secondary cursor-default')}
             >
-              <span className="truncate text-xs">{localize('com_ui_no_results_found')}</span>
+              <EmptyState icon={SearchX} title={localize('com_ui_no_results_found')} />
             </Ariakit.MenuItem>
           )}
         </>
@@ -875,7 +879,14 @@ const BookmarkFacet = () => {
  * `field` draws the trigger as a bordered square for a search bar, like the Prompts
  * filter, where the default is the quiet action that appears beside a section heading.
  */
-const ChatFilterMenu = ({ field = false }: { field?: boolean }) => {
+const ChatFilterMenu = ({
+  field = false,
+  status: showStatus = true,
+}: {
+  field?: boolean;
+  /** `false` where the page's own tabs choose between active and archived chats. */
+  status?: boolean;
+}) => {
   const localize = useLocalize();
   const menuId = useId();
   const zIndex = usePopoverZIndex();
@@ -950,14 +961,20 @@ const ChatFilterMenu = ({ field = false }: { field?: boolean }) => {
       ? localize('com_ui_none')
       : localize('com_ui_active_count', { count: narrowingCount });
 
-  const totalCount = activeCount + facetCount;
+  /** Without its row the view is the tabs' to show and to keep, so it neither counts here nor
+   *  resets with the rest. */
+  const hiddenStatus = !showStatus && status !== 'active';
+  const totalCount = activeCount + facetCount - (hiddenStatus ? 1 : 0);
 
   /** The header's Reset undoes the whole menu, sort and view included; the one inside
    *  Filter clears only what that submenu owns. */
   const resetAll = useCallback(() => {
     resetFilters();
     resetAllFacets();
-  }, [resetAllFacets, resetFilters]);
+    if (hiddenStatus) {
+      setStatus(status);
+    }
+  }, [hiddenStatus, resetAllFacets, resetFilters, setStatus, status]);
 
   const triggerLabel =
     totalCount > 0
@@ -979,7 +996,9 @@ const ChatFilterMenu = ({ field = false }: { field?: boolean }) => {
               field
                 ? buttonVariants({ variant: 'outline-toggle', size: 'icon' })
                 : buttonVariants({ variant: 'section-action', size: 'icon-xs' }),
+              /** Active filters stay marked at rest, or the shortened list has no explanation. */
               !field &&
+                totalCount === 0 &&
                 'no-touch:opacity-0 no-touch:group-hover/section:opacity-100 no-touch:group-focus-within/section:opacity-100 no-touch:aria-expanded:opacity-100',
               'relative shrink-0',
               (isOpen || totalCount > 0) && 'bg-surface-active-alt text-text-primary',
@@ -1017,9 +1036,6 @@ const ChatFilterMenu = ({ field = false }: { field?: boolean }) => {
             onClick={resetAll}
             data-testid="chat-filter-reset-all"
             className={cn(
-              /** The size and radius of the chip the empty state offers, so the two
-               *  ways out of a filter are the same control in two places. It stays a
-               *  MenuItem: a button here would leave the menu's arrow keys behind. */
               buttonVariants({ variant: 'ghost', size: 'xs' }),
               'text-text-secondary cursor-pointer font-medium outline-hidden',
               'aria-disabled:hover:text-text-secondary aria-disabled:opacity-50',
@@ -1031,27 +1047,29 @@ const ChatFilterMenu = ({ field = false }: { field?: boolean }) => {
           </Ariakit.MenuItem>
         </div>
 
-        <PropertyRow
-          icon={<MessagesSquare className="size-4" />}
-          label={localize('com_ui_show')}
-          value={statusOption ? localize(statusOption.label) : ''}
-          testId="chat-filter-show"
-        >
-          <Ariakit.MenuGroup>
-            <Ariakit.MenuGroupLabel className={groupLabelClassName}>
-              {localize('com_ui_show')}
-            </Ariakit.MenuGroupLabel>
-            {STATUS_OPTIONS.map((option) => (
-              <Choice
-                key={option.value}
-                label={localize(option.label)}
-                icon={option.icon}
-                checked={status === option.value}
-                onSelect={() => setStatus(option.value)}
-              />
-            ))}
-          </Ariakit.MenuGroup>
-        </PropertyRow>
+        {showStatus && (
+          <PropertyRow
+            icon={<MessagesSquare className="size-4" />}
+            label={localize('com_ui_show')}
+            value={statusOption ? localize(statusOption.label) : ''}
+            testId="chat-filter-show"
+          >
+            <Ariakit.MenuGroup>
+              <Ariakit.MenuGroupLabel className={groupLabelClassName}>
+                {localize('com_ui_show')}
+              </Ariakit.MenuGroupLabel>
+              {STATUS_OPTIONS.map((option) => (
+                <Choice
+                  key={option.value}
+                  label={localize(option.label)}
+                  icon={option.icon}
+                  checked={status === option.value}
+                  onSelect={() => setStatus(option.value)}
+                />
+              ))}
+            </Ariakit.MenuGroup>
+          </PropertyRow>
+        )}
 
         <PropertyRow
           icon={<ArrowUpDown className="size-4" />}

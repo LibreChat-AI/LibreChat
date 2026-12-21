@@ -108,6 +108,21 @@ export type BuiltTurn = {
 };
 
 /**
+ * The list a built turn shows from the moment it is asked for: the reply it writes again is gone,
+ * with every turn after it, and an empty reply stands in its place. A turn with a message of its
+ * own adds that message too.
+ */
+export const shownTurnMessages = ({
+  currentMsg,
+  initialResponse,
+  regenerateShaped,
+  submissionMessages,
+}: BuiltTurn): TMessage[] =>
+  regenerateShaped
+    ? [...submissionMessages, initialResponse]
+    : [...submissionMessages, currentMsg, initialResponse];
+
+/**
  * Builds the turn `ask` submits: the optimistic user message and response placeholder, the
  * message list to render, and the `TSubmission` the stream starts from. Reads nothing from the
  * app and writes nothing; the caller applies the navigation, composer-file and state effects the

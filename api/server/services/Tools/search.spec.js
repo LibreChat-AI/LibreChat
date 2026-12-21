@@ -64,6 +64,25 @@ describe('createOnSearchResults', () => {
     }
   });
 
+  it('streams search attachments of a run that has no response', () => {
+    const callbacks = createOnSearchResults(undefined, 'conversation-1', 1234);
+
+    const attachment = callbacks.onSearchResults(
+      { success: true, data: { organic: [{ link: 'https://example.com' }], topStories: [] } },
+      {
+        metadata: { user_id: 'user-1', thread_id: 'conversation-1', run_id: 'response-1' },
+        toolCall: { id: 'tool-call-1', name: 'web_search', stepId: 'step-search-1', turn: 0 },
+      },
+    );
+
+    expect(attachment).toBeUndefined();
+    expect(mockEmitChunk).toHaveBeenCalledWith(
+      'conversation-1',
+      { event: 'attachment', data: expect.objectContaining({ toolCallId: 'tool-call-1' }) },
+      { expectedCreatedAt: 1234 },
+    );
+  });
+
   it('keeps repeated search calls owned by their handoff agent through highlights', () => {
     const snapshots = [];
     const res = {

@@ -140,7 +140,7 @@ export default function DeleteDialog({ conversation, messageId, onClose, trigger
     >
       <OGDialogTemplate
         className="max-w-md"
-        title={localize('com_ui_delete_message')}
+        title={localize('com_ui_delete_message_title')}
         description={localize('com_ui_delete_message_confirm')}
         selection={
           <Button

@@ -9,7 +9,7 @@ type ResourceId = string | { toString(): string };
 export interface AgentListUser {
   id: string;
   role?: string;
-  idOnTheSource?: string;
+  idOnTheSource?: string | null;
 }
 
 export type AgentListAccessDeps<U extends AgentListUser = AgentListUser> = {
@@ -17,7 +17,7 @@ export type AgentListAccessDeps<U extends AgentListUser = AgentListUser> = {
   findAccessibleResources: (params: {
     userId: string;
     role?: string;
-    idOnTheSource?: string;
+    idOnTheSource?: string | null;
     resourceType: ResourceType;
     requiredPermissions: PermissionBits;
   }) => Promise<ResourceId[]>;

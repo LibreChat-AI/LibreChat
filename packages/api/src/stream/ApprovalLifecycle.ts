@@ -11,7 +11,9 @@ import type {
   SteerQueueItem,
 } from '~/stream/interfaces/IJobStore';
 import type { ActivityPhaseSnapshot } from '~/agents/activityPhases/runtime';
+import type { TurnContextPin } from '~/agents/turnContext/pin';
 import type { AuthoredSkillBinding } from '~/agents/authored';
+import type { DecisionAuditor } from '~/agents/hitl/audit';
 import {
   JobStatusTransitionDeadlineError,
   isPendingActionExpired,
@@ -20,13 +22,16 @@ import {
   PAUSE_PERSISTENCE_TIMEOUT_ERROR,
   PAUSE_PERSISTENCE_TIMEOUT_MS,
 } from '~/stream/interfaces/IJobStore';
+import { appendResolvedToolApprovals } from '~/agents/hitl/resume';
 import { generationWriteEpoch } from './internal/providerLease';
 
 export interface ApprovalLifecycleCallbacks {
   revokePausedWrites?: (job: SerializableJobData, epoch: number) => Promise<boolean>;
   hasProviderDrain?: (streamId: string, createdAt: number, provider: string) => Promise<boolean>;
-  onPaused?: (streamId: string, createdAt: number) => void;
+  onPaused?: (streamId: string, createdAt: number, actionId: string) => void;
   onResumed?: (streamId: string, createdAt: number, fenced?: boolean) => void | Promise<void>;
+  /** Every decision on a tool call passes here, right before it takes effect. */
+  auditDecision?: DecisionAuditor;
   onExpired?: (streamId: string, createdAt: number) => void;
   onPausePersistenceFailed?: (
     streamId: string,
@@ -43,6 +48,8 @@ export interface ApprovalPauseOptions {
   invokedSkills?: string[];
   activityPhaseSnapshot?: ActivityPhaseSnapshot;
   compactionSemanticIndex?: ICompactionSemanticIndexProjection;
+  /** The turn's context anchor; the resumed run renders its system prompt from it. */
+  turnContextPin?: TurnContextPin;
   /** Calibration and fading state at the pause; seeds the resumed run's pruner. */
   contextMeta?: IAgentEventActorContextMeta;
   /** Generation identity observed by the interrupted run. */
@@ -173,6 +180,7 @@ export class ApprovalLifecycle {
             : {}),
           ...(activityPhaseSnapshot != null ? { activityPhaseSnapshot } : {}),
           ...(compactionSemanticIndex != null ? { compactionSemanticIndex } : {}),
+          ...(options.turnContextPin != null ? { turnContextPin: options.turnContextPin } : {}),
           ...(contextMeta != null ? { contextMeta } : {}),
           ...(options.agentEventSuspension != null
             ? { agentEventSuspension: options.agentEventSuspension }
@@ -193,7 +201,7 @@ export class ApprovalLifecycle {
       throw error;
     }
     if (ok) {
-      this.callbacks.onPaused?.(streamId, expectedCreatedAt);
+      this.callbacks.onPaused?.(streamId, expectedCreatedAt, pendingAction.actionId);
       logger.debug(
         `[ApprovalLifecycle] paused for review: ${streamId} action=${pendingAction.actionId}`,
       );
@@ -394,11 +402,14 @@ export class ApprovalLifecycle {
    * A durable dispatcher may reconcile its own preselected provider identity after
    * a lost acknowledgement, but must still win that segment's provider-start CAS.
    * `expectedProviderExecutionId` fences the paused segment as well as the action/epoch.
+   * `toolDecisions` are added to the job's approval records in the same write.
    */
   async resolve(
     streamId: string,
     expectedActionId?: string,
-    resumePatch?: JobMetadataPatch,
+    resumePatch?: JobMetadataPatch & {
+      toolDecisions?: readonly Agents.ToolApprovalResolution[];
+    },
     expectedCreatedAt?: number,
     expectedProviderExecutionId?: string,
   ): Promise<boolean> {
@@ -471,9 +482,15 @@ export class ApprovalLifecycle {
         return false;
       if (!(await this.callbacks.revokePausedWrites?.(job, epoch))) return false;
     }
-    const { steerQuotesCapable, ...ownerPatch } = resumePatch ?? {};
+    const { steerQuotesCapable, toolDecisions, ...ownerPatch } = resumePatch ?? {};
+    const resolvedToolApprovals = appendResolvedToolApprovals(
+      job.resolvedToolApprovals,
+      job.pendingAction,
+      toolDecisions,
+    );
     const boundPatch = {
       ...ownerPatch,
+      ...(resolvedToolApprovals && { resolvedToolApprovals }),
       preResumeProvenance: {
         userSubmittedPaths: job.userSubmittedPaths ?? [],
         userSubmittedMessageFieldPaths: job.userSubmittedMessageFieldPaths ?? [],
@@ -483,37 +500,54 @@ export class ApprovalLifecycle {
           steerQuotesExecutionId: ownerPatch.providerExecutionId,
         }),
     };
-    const resumed = await this.store.transitionStatus(streamId, {
-      from: 'requires_action',
-      to: 'running',
-      /** The old suspension marker must not survive into the resumed provider
-       * segment. If that segment re-pauses, its canonical successor is stored
-       * before a new marker is published; clearing here makes a terminal job
-       * in that gap unambiguously recoverable as an unpublished re-pause. */
-      clear: [
-        'pendingAction',
-        'pendingActionId',
-        'agentEventSuspension',
-        'providerExecutionStartedId',
-        'providerExecutionOwnerId',
-      ],
-      // Refresh the liveness basis so a long-paused run isn't reaped as stale
-      // immediately after resuming (cleanup keys off lastActiveAt).
-      /** Ownership can move across replicas on resume. Owner-specific fields
-       *  must change in this SAME CAS: once status is `running`, steering
-       *  routes are live and may atomically inspect them. */
-      patch: {
-        lastActiveAt: Date.now(),
-        ...boundPatch,
-        ...(epoch != null && { providerWriteEpoch: epoch }),
-      },
-      expectActionId: expectedActionId,
-      expectCreatedAt: job.createdAt,
-      expectProviderExecutionId:
-        job.fixedScheduleToken || job.providerWritesFenced
-          ? job.providerExecutionId
-          : expectedProviderExecutionId,
-    });
+    /** Read before the audit: a decision that wins meanwhile clears them on a job held in memory. */
+    const { actionId, expiresAt } = job.pendingAction;
+    const decides = expectedActionId == null || actionId === expectedActionId;
+    const settleAudit = decides
+      ? await this.callbacks.auditDecision?.(job, toolDecisions)
+      : undefined;
+    let resumed: boolean;
+    try {
+      resumed = await this.store.transitionStatus(streamId, {
+        from: 'requires_action',
+        to: 'running',
+        /** The old suspension marker must not survive into the resumed provider
+         * segment. If that segment re-pauses, its canonical successor is stored
+         * before a new marker is published; clearing here makes a terminal job
+         * in that gap unambiguously recoverable as an unpublished re-pause. */
+        clear: [
+          'pendingAction',
+          'pendingActionId',
+          'agentEventSuspension',
+          'providerExecutionStartedId',
+          'providerExecutionOwnerId',
+        ],
+        // Refresh the liveness basis so a long-paused run isn't reaped as stale
+        // immediately after resuming (cleanup keys off lastActiveAt).
+        /** Ownership can move across replicas on resume. Owner-specific fields
+         *  must change in this SAME CAS: once status is `running`, steering
+         *  routes are live and may atomically inspect them. */
+        patch: {
+          lastActiveAt: Date.now(),
+          ...boundPatch,
+          ...(epoch != null && { providerWriteEpoch: epoch }),
+        },
+        expectActionId: expectedActionId,
+        expectCreatedAt: job.createdAt,
+        expectProviderExecutionId:
+          job.fixedScheduleToken || job.providerWritesFenced
+            ? job.providerExecutionId
+            : expectedProviderExecutionId,
+        /** The audit may have waited for its store since the expiry was checked. */
+        notAfterMs: expiresAt,
+      });
+    } catch (error) {
+      if (!(error instanceof JobStatusTransitionDeadlineError)) throw error;
+      void settleAudit?.(false);
+      await this.expire(streamId, actionId, job.createdAt);
+      return false;
+    }
+    void settleAudit?.(resumed);
     if (resumed) {
       const scope: [fenced?: true] = epoch == null ? [] : [true];
       await this.callbacks.onResumed?.(streamId, job.createdAt, ...scope);

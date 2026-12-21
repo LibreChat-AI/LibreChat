@@ -1,5 +1,6 @@
 import { z } from 'zod';
 import type { SubscriptionShape } from './subscriptions';
+import { INTEGRATION_ACCOUNT_ID_MAX_LENGTH } from './integrations';
 
 /**
  * Providers whose signed deliveries a connection can stand for. `webhook` is a generic source
@@ -98,6 +99,11 @@ export interface Connection {
    * takes no deliveries meanwhile.
    */
   removing?: boolean;
+  /**
+   * The `IntegrationAccount` id backing a converted `github_token` connection. Absent while the
+   * connection still uses its own pasted token directly.
+   */
+  integration?: string;
 }
 
 /**
@@ -137,12 +143,19 @@ export const CONNECTION_TOKEN_MAX_LENGTH = 512;
 
 /**
  * Adding a GitHub token connection: the token, which is stored encrypted and never shown again,
+ * or one of the caller's GitHub integration accounts (`integration`) whose token it then uses,
  * and an optional display name; the account's login when absent.
  */
-export const connectionTokenSchema = z.object({
-  token: z.string().trim().min(1).max(CONNECTION_TOKEN_MAX_LENGTH),
-  name: connectionNameSchema.optional(),
-});
+export const connectionTokenSchema = z.union([
+  z.object({
+    token: z.string().trim().min(1).max(CONNECTION_TOKEN_MAX_LENGTH),
+    name: connectionNameSchema.optional(),
+  }),
+  z.object({
+    integration: z.string().trim().min(1).max(INTEGRATION_ACCOUNT_ID_MAX_LENGTH),
+    name: connectionNameSchema.optional(),
+  }),
+]);
 export type ConnectionTokenRequest = z.infer<typeof connectionTokenSchema>;
 
 /**
@@ -256,6 +269,8 @@ export const ConnectionError = {
   kind: 'CONNECTION_KIND_DISABLED',
   /** GitHub does not accept the token, or it cannot read the account it belongs to. */
   token: 'CONNECTION_TOKEN_INVALID',
+  /** The integration account is not the caller's, does not serve events, or must be reconnected. */
+  integration: 'CONNECTION_INTEGRATION_UNUSABLE',
 } as const;
 export type ConnectionErrorCode = (typeof ConnectionError)[keyof typeof ConnectionError];
 

@@ -213,7 +213,7 @@ async function openAgentsSubmenu(page: Page) {
   await agentsEntry.click();
   const submenu = page
     .getByRole('listbox')
-    .filter({ has: page.getByRole('option', { name: /Agent Marketplace/i }) });
+    .filter({ has: page.getByRole('option', { name: 'Marketplace', exact: true }) });
   await expect(submenu).toBeVisible({ timeout: 15_000 });
   return submenu;
 }
@@ -293,7 +293,9 @@ test.describe('model selector pinned agents', () => {
         timeout: 15_000,
       });
       await expect(submenuAfter.getByRole('option')).toHaveCount(1);
-      await expect(submenuAfter.getByRole('option', { name: /Agent Marketplace/i })).toBeVisible();
+      await expect(
+        submenuAfter.getByRole('option', { name: 'Marketplace', exact: true }),
+      ).toBeVisible();
     } finally {
       await viewerContext?.close().catch(() => undefined);
       await cleanupAgents(createdAgentIds);
@@ -357,7 +359,7 @@ test.describe('model selector pinned agents', () => {
       await expect(submenu.getByRole('option', { name: revokedAgent.id })).toHaveCount(0);
       await expect(submenu.getByRole('option', { name: deletedAgent.id })).toHaveCount(0);
       await expect(submenu.getByRole('option')).toHaveCount(1);
-      await expect(submenu.getByRole('option', { name: /Agent Marketplace/i })).toBeVisible();
+      await expect(submenu.getByRole('option', { name: 'Marketplace', exact: true })).toBeVisible();
     } finally {
       await viewerContext?.close().catch(() => undefined);
       await cleanupAgents(createdAgentIds);

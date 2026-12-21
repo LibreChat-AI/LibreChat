@@ -51,6 +51,15 @@ jest.mock('@librechat/data-schemas', () => ({
 }));
 
 jest.mock('@librechat/api', () => ({
+  bindViolationReporter: jest.requireActual('@librechat/api').bindViolationReporter,
+  classifyTurnFailure: jest.requireActual('@librechat/api').classifyTurnFailure,
+  isTriggered: jest.requireActual('@librechat/api').isTriggered,
+  readTurnKind: jest.requireActual('@librechat/api').readTurnKind,
+  isManualFire: jest.requireActual('@librechat/api').isManualFire,
+  readEventBinding: jest.requireActual('@librechat/api').readEventBinding,
+  readChatTurnState: jest.requireActual('@librechat/api').readChatTurnState,
+  updateChatTurnState: jest.requireActual('@librechat/api').updateChatTurnState,
+  isConcurrencyExempt: jest.requireActual('@librechat/api').isConcurrencyExempt,
   createScheduleDispatch: jest.requireActual('@librechat/api').createScheduleDispatch,
   createFixedOccurrenceWriter: jest.requireActual('@librechat/api').createFixedOccurrenceWriter,
   admitFixedOccurrence: jest.requireActual('@librechat/api').admitFixedOccurrence,
@@ -61,6 +70,8 @@ jest.mock('@librechat/api', () => ({
   partialAssistantFields: (...args) =>
     jest.requireActual('@librechat/api').partialAssistantFields(...args),
   projectsAccessFor: () => async () => true,
+  requestProjectReader: (...args) =>
+    jest.requireActual('@librechat/api').requestProjectReader(...args),
   toEphemeralRun: (...args) => jest.requireActual('@librechat/api').toEphemeralRun(...args),
   getTrustedNewConversationId: (...args) =>
     jest.requireActual('@librechat/api').getTrustedNewConversationId(...args),
@@ -76,6 +87,8 @@ jest.mock('@librechat/api', () => ({
     jest.requireActual('@librechat/api').persistPausedUserMessage(...args),
   saveTerminalUserMessage: ({ saveMessage }, _req, _edited, ...args) => saveMessage(...args),
   getTurnSaveMetadata: jest.requireActual('@librechat/api').getTurnSaveMetadata,
+  withInputModel: jest.requireActual('@librechat/api').withInputModel,
+  inputForStream: jest.requireActual('@librechat/api').inputForStream,
   savePrivateTextErrorTurn: (...args) =>
     jest.requireActual('@librechat/api').savePrivateTextErrorTurn(...args),
   getUserFacingGenerationError: (...args) =>
@@ -125,6 +138,7 @@ jest.mock('@librechat/api', () => ({
   ensureEventTurnConversation: jest.requireActual('@librechat/api').ensureEventTurnConversation,
   getInitializedAgentJobMetadata:
     jest.requireActual('@librechat/api').getInitializedAgentJobMetadata,
+  getStartedCodeApprovalMode: jest.requireActual('@librechat/api').getStartedCodeApprovalMode,
   persistEventTurnSnapshot: jest.requireActual('@librechat/api').persistEventTurnSnapshot,
   shouldPersistEventInitializationError:
     jest.requireActual('@librechat/api').shouldPersistEventInitializationError,

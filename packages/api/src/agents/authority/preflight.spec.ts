@@ -196,7 +196,7 @@ async function setup(
   const preflight = createPreflight<AgentKeyMCPIdentity>(deps, credentials, cache);
   const probed = () =>
     (deps.connect as jest.Mock).mock.calls.map(([options]) => options.serverName).sort();
-  return { preflight, probed, ready, expired, state, servers, listed, host, gate, storage };
+  return { preflight, probed, ready, expired, state, servers, listed, host, gate, storage, deps };
 }
 
 it("checks the servers an API key's grant allows, with no schedule to name", async () => {
@@ -207,6 +207,48 @@ it("checks the servers an API key's grant allows, with no schedule to name", asy
   // The key's owner left the docs tool out, so the run is not held back for that server.
   expect(probed()).toEqual(['warehouse']);
 });
+
+it("sends the owner's stored sign-in nowhere until the run has the consent it needs", async () => {
+  const { preflight, probed, deps } = await setup();
+  const stored = jest.fn(async () => ({ access_token: 'stored' }));
+  deps.getUpstreamTokens = async () => stored;
+  const ungranted = { ...identity, agentId: 'agent_b' };
+  await expect(
+    preflight('agent_b', principal, { identity: ungranted, concurrency: 2 }),
+  ).rejects.toMatchObject({
+    outcomes: expect.arrayContaining([expect.objectContaining({ reason: 'consent_missing' })]),
+  });
+  expect(probed()).toEqual([]);
+
+  await preflight('agent_a', principal, { identity, concurrency: 2 });
+  expect(deps.connect).toHaveBeenLastCalledWith(
+    expect.objectContaining({ serverName: 'warehouse', upstreamTokenProvider: stored }),
+  );
+});
+
+it.each(['revoked', 'expired'])(
+  "sends the owner's stored sign-in nowhere once the consent is %s",
+  async (end) => {
+    const { preflight, probed, deps, host } = await setup();
+    deps.getUpstreamTokens = async () => async () => ({ access_token: 'stored' });
+    if (end === 'revoked') {
+      const { revision } = await host.service.view(identity);
+      await host.service.revoke(identity, revision!);
+    } else {
+      jest.spyOn(Date, 'now').mockReturnValue(Date.now() + 2 * 60 * 60 * 1000);
+    }
+    try {
+      await expect(
+        preflight('agent_a', principal, { identity, concurrency: 2 }),
+      ).rejects.toMatchObject({
+        outcomes: [expect.objectContaining({ reason: `consent_${end}` })],
+      });
+      expect(probed()).toEqual([]);
+    } finally {
+      jest.restoreAllMocks();
+    }
+  },
+);
 
 it('does not authorize a catalog that is missing the selected tools', async () => {
   const { preflight, listed, storage } = await setup(undefined, undefined, ['query', 'list']);

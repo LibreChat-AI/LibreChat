@@ -80,6 +80,11 @@ export interface BalanceReservationRenewal {
   expiresAt: Date;
 }
 
+export interface BalanceReservationTransfer extends BalanceReservationRenewal {
+  /** The id the reservation goes by from now on, so that only one holder can take it over */
+  nextId: string;
+}
+
 export interface BalanceReservationRelease {
   user: string;
   reservationId: string;

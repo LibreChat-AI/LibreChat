@@ -160,6 +160,39 @@ describe('ThinkingControl', () => {
     await waitFor(() => expect(screen.queryByRole('radiogroup')).not.toBeInTheDocument());
   });
 
+  it('follows its label when the text grows without the level changing', () => {
+    const Original = window.ResizeObserver;
+    const observers = new Map<ResizeObserver, () => void>();
+    window.ResizeObserver = class implements ResizeObserver {
+      constructor(callback: ResizeObserverCallback) {
+        observers.set(this, () => callback([], this));
+      }
+      observe = jest.fn();
+      unobserve = jest.fn();
+      disconnect() {
+        observers.delete(this);
+      }
+    };
+    let width = 30;
+    const measure = jest
+      .spyOn(HTMLElement.prototype, 'offsetWidth', 'get')
+      .mockImplementation(() => width);
+    try {
+      renderControl();
+      const slot = screen
+        .getByTestId('composer-thinking-button')
+        .querySelector('.composer-slot-resize');
+      expect(slot).toHaveStyle({ width: '30px' });
+
+      width = 45;
+      act(() => observers.forEach((notify) => notify()));
+      expect(slot).toHaveStyle({ width: '45px' });
+    } finally {
+      measure.mockRestore();
+      window.ResizeObserver = Original;
+    }
+  });
+
   it('labels a mapped value with its provider mapping', () => {
     renderControl({
       setting: {

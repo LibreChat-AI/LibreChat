@@ -995,3 +995,12 @@ export function createPullRequestOAuthFromEnv({
     ),
   });
 }
+
+/** The stored grant format, for the integrations service that shares `pr_oauth` rows with this one. */
+export const pullRequestGrants: {
+  parse: (plaintext: string) => Stored;
+  isRefused: (record: Stored) => record is Refused;
+  refusals: ReadonlySet<string>;
+} = { parse: parseStored, isRefused, refusals: GRANT_REFUSALS };
+export type PullRequestGrant = Grant;
+export type PullRequestStoredGrant = Stored;

@@ -35,12 +35,14 @@ function getService() {
     // deferred Retry-After) or a dead-letter apart from a genuinely orphaned run.
     getTriggerDelivery: getAgentTriggerDelivery,
     resolveAgentFireAccess,
-    // Chat projects are user-owned, so this scoped read is both the existence and the
-    // authorization check the fire-time destination precheck needs.
-    getChatProject: (userId, projectId) => methods.getChatProject(userId, projectId),
+    // Existence and access in one read, for the fire-time destination precheck.
+    getChatProjectGrant: methods.getChatProjectGrant,
     // Reuse the merged trigger/deletion admission fence. A schedule fire and every
     // generic trigger now fail closed on the same durable principal state.
     isUserDeleting,
+    onAccessLost: (userId) => require('~/server/services/BackgroundSignIn').recheck(userId),
+    isSignInRequired: (userId) =>
+      require('~/server/services/BackgroundSignIn').isBlocked('automations', userId),
   });
   return service;
 }

@@ -4,7 +4,7 @@ import { expect, test } from '../fixtures';
 
 test.use({ viewport: { width: 1280, height: 860 }, serviceWorkers: 'block' });
 
-test('recovers into Settings with the keyboard and manages an existing agent binding after reload', async ({
+test('recovers into Settings with the keyboard and manages an existing agent binding after reload @scenario:discord-builder-settings-handoff', async ({
   page,
 }) => {
   await page.goto('/c/new');

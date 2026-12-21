@@ -19,11 +19,11 @@ test.describe.configure({ timeout: 120_000 });
  */
 async function createProject(page: Page, name: string): Promise<string> {
   await page.goto('/projects', { timeout: 10000 });
-  await page.getByRole('button', { name: 'New project' }).first().click();
+  await page.getByRole('button', { name: 'New Project' }).first().click();
 
   const dialog = page.getByRole('dialog');
-  await dialog.getByRole('textbox', { name: 'Project name' }).fill(name);
-  await dialog.getByRole('button', { name: 'Create project' }).click();
+  await dialog.getByRole('textbox', { name: 'Name', exact: true }).fill(name);
+  await dialog.getByRole('button', { name: 'Save', exact: true }).click();
 
   await expect(page.getByRole('heading', { name })).toBeVisible();
   const projectId = new URL(page.url()).pathname.split('/projects/')[1];
@@ -62,7 +62,10 @@ test.afterEach(async ({ page }) => {
     await projectRow.hover();
     await projectRow.getByRole('button', { name: 'More options', exact: true }).click();
     await page.getByRole('menuitem', { name: 'Delete', exact: true }).click();
-    await page.getByRole('dialog').getByRole('button', { name: 'Delete', exact: true }).click();
+    await page
+      .getByRole('alertdialog')
+      .getByRole('button', { name: 'Delete', exact: true })
+      .click();
     await expect(projectButton).toBeHidden();
     createdProject = undefined;
   }

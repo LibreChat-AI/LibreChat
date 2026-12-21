@@ -6,6 +6,8 @@ const mockCreateRun = jest.fn();
 jest.mock('@librechat/api', () => ({
   ...jest.requireActual('@librechat/api'),
   createRun: (...args) => mockCreateRun(...args),
+  createRunLoop: (graph) =>
+    jest.requireActual('@librechat/api').createRunLoop(graph, { createRun: mockCreateRun }),
 }));
 jest.mock('~/config', () => ({
   ...jest.requireActual('~/config'),
@@ -16,6 +18,7 @@ const mongoose = require('mongoose');
 const { MongoMemoryServer } = require('mongodb-memory-server');
 const { EModelEndpoint } = require('librechat-data-provider');
 const { GenerationJobManager } = require('@librechat/api');
+const { asTurn } = require('../../../../test/helpers/turn');
 require('~/db/models');
 const db = require('~/models');
 const AgentClient = require('../client');
@@ -39,13 +42,15 @@ const askInterrupt = (id) => ({
 
 /** A rebuilt run whose stream ends, then reports `interrupt` (or none) as the SDK does. */
 function mockRun(interrupt) {
-  mockCreateRun.mockResolvedValueOnce({
+  const run = {
     Graph: null,
     resume: jest.fn().mockResolvedValue(),
     processStream: jest.fn().mockResolvedValue(),
     getCalibrationRatio: jest.fn(() => 0),
     getInterrupt: jest.fn(() => interrupt),
-  });
+  };
+  mockCreateRun.mockResolvedValueOnce(run);
+  return run;
 }
 
 let mongoServer;
@@ -67,7 +72,7 @@ function makeClient(primeInvokedSkills) {
   const client = new AgentClient({
     req: {
       /** The resumable stream is keyed by the conversation, as in `request.js`. */
-      _resumableStreamId: conversationId,
+      ...asTurn({ streamId: conversationId }),
       user: { id: userId },
       body: { endpoint: EModelEndpoint.agents },
       config: { endpoints: { [EModelEndpoint.agents]: {} } },
@@ -107,13 +112,14 @@ async function startJob(client) {
 }
 
 async function resume(client, { seedContent, invokedSkills, interrupt }) {
-  mockRun(interrupt);
+  const run = mockRun(interrupt);
   await client.resumeCompletion({
     resumeValue: { answer: 'staging' },
     seedContent,
     invokedSkills,
     checkpointNamespace: 'resume-skills',
   });
+  return run;
 }
 
 describe('AgentClient skill priming across a HITL pause', () => {
@@ -142,6 +148,24 @@ describe('AgentClient skill priming across a HITL pause', () => {
     const job = await GenerationJobManager.getJob(client.conversationId);
     expect(job?.status).toBe('requires_action');
     expect(job?.metadata.invokedSkills).toEqual(['earlier-skill']);
+  });
+
+  /** Tools recognise a call that runs again by these ids, so a resumed batch publishes once. */
+  it('gives the resumed run the response and conversation ids of the paused one', async () => {
+    const client = makeClient(jest.fn().mockResolvedValue({ initialSessions: new Map() }));
+    await startJob(client);
+    const paused = mockRun(askInterrupt('first'));
+    await client.chatCompletion({ payload: [{ role: 'user', content: 'Deploy it' }] });
+    const resumed = await resume(client, { seedContent: [], invokedSkills: [] });
+
+    const ids = { messageId: client.responseMessageId, conversationId: client.conversationId };
+    const configOf = ([, config]) => config.configurable.requestBody;
+    expect(configOf(paused.processStream.mock.calls[0])).toMatchObject(ids);
+    expect(configOf(resumed.resume.mock.calls[0])).toMatchObject(ids);
+    expect(mockCreateRun.mock.calls.map(([options]) => options.runId)).toEqual([
+      ids.messageId,
+      ids.messageId,
+    ]);
   });
 
   it("primes the paused turn's skills and the stored ones without reading the conversation", async () => {

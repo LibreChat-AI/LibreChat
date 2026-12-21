@@ -18,12 +18,18 @@ const running = (page: Page, selector: string) =>
     selector,
   );
 
-/** Records every CSS animation that starts from now on, so a short exit is not missed between polls. */
+/** Record animation starts and sidebar transitions so short effects cannot fall between polls. */
 const recordStarts = (page: Page) =>
   page.evaluate(() => {
     const names: string[] = [];
     (window as unknown as { __starts: string[] }).__starts = names;
     document.addEventListener('animationstart', (event) => names.push(event.animationName), true);
+    document.addEventListener('transitionrun', (event) => {
+      const panel = document.querySelector('[data-sidebar-panel-fade="closed"]');
+      if (panel && (event.target === panel || event.target === panel.firstElementChild)) {
+        names.push(event.propertyName);
+      }
+    });
   });
 const started = (page: Page) =>
   page.evaluate(() => (window as unknown as { __starts?: string[] }).__starts ?? []);
@@ -72,25 +78,36 @@ const turns = (page: Page) =>
       },
   );
 
-/** The lowest opacity the open dialog reaches before it leaves the page: an exit that runs but
- *  never changes anything draws no fade, and its `exit` animation name alone cannot tell. */
-const lowestOpacity = (page: Page) =>
-  page.evaluate(
-    () =>
-      new Promise<number>((resolve) => {
-        let lowest = 1;
-        const sample = () => {
-          const dialog = document.querySelector('[role="dialog"]');
-          if (dialog == null) {
-            resolve(lowest);
-            return;
-          }
-          lowest = Math.min(lowest, Number(getComputedStyle(dialog).opacity));
-          requestAnimationFrame(sample);
-        };
-        sample();
-      }),
-  );
+type Exit = { name: string; halfway: number };
+
+/** Records the animation a closed dialog carries as it is put back on the page, and the opacity
+ *  halfway through: an exit that never changes anything draws no fade, and its name alone cannot
+ *  tell. Both are read right there, since a page that draws no frame within the fade, as a busy
+ *  one may, sends no `animationstart` and shows no opacity in between. */
+const recordExits = (page: Page) =>
+  page.evaluate(() => {
+    const exits: Exit[] = [];
+    (window as unknown as { __exits: Exit[] }).__exits = exits;
+    new MutationObserver((records) => {
+      for (const node of records.flatMap((record) => [...record.addedNodes])) {
+        if (!(node instanceof Element) || !node.matches('[role="dialog"][data-state="closed"]')) {
+          continue;
+        }
+        for (const animation of node.getAnimations()) {
+          const time = animation.currentTime;
+          const end = Number(animation.effect?.getComputedTiming().endTime);
+          animation.currentTime = end / 2;
+          exits.push({
+            name: (animation as CSSAnimation).animationName,
+            halfway: Number(getComputedStyle(node).opacity),
+          });
+          animation.currentTime = time;
+        }
+      }
+    }).observe(document.body, { childList: true, subtree: true });
+  });
+const exits = (page: Page) =>
+  page.evaluate(() => (window as unknown as { __exits?: Exit[] }).__exits ?? []);
 
 async function openFileLibrary(page: Page) {
   await openSidebar(page);
@@ -117,14 +134,8 @@ test.describe('panel and dialog motion', () => {
 
     await page.locator('aside [data-testid="close-sidebar-button"]').click();
     await expect
-      .poll(() =>
-        page.evaluate(() =>
-          document
-            .getAnimations()
-            .map((animation) => (animation as CSSTransition).transitionProperty),
-        ),
-      )
-      .toContain('width');
+      .poll(() => started(page))
+      .toEqual(expect.arrayContaining(['clip-path', 'opacity']));
   });
 
   test('a dialog the parent unmounts while open still plays its exit @scenario:a-dialog-the-parent-unmounts-while-open-still-plays-its-exit', async ({
@@ -132,12 +143,13 @@ test.describe('panel and dialog motion', () => {
   }) => {
     await page.goto(NEW_CHAT_PATH, { timeout: 15000 });
     await openFileLibrary(page);
-    await recordStarts(page);
-    const lowest = lowestOpacity(page);
+    await recordExits(page);
     await page.keyboard.press('Escape');
-    await expect.poll(() => started(page)).toContain('exit');
-    await expect(page.getByRole('dialog')).toBeHidden();
-    expect(await lowest).toBeLessThan(1);
+    await expect(page.locator('[role="dialog"]')).toHaveCount(0);
+    const [exit, ...others] = await exits(page);
+    expect(others).toEqual([]);
+    expect(exit?.name).toBe('exit');
+    expect(exit?.halfway).toBeLessThan(1);
   });
 
   test('opening the composer palette turns the plus glyph and not the button @scenario:opening-the-composer-palette-turns-the-plus-glyph-and-not-the-button', async ({

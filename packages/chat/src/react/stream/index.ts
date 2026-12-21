@@ -37,6 +37,7 @@ export type {
   DraftServices,
   EventServices,
   FileServices,
+  ArtifactServices,
   TitleServices,
   FocusServices,
   TemplateRequest,

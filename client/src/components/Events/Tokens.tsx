@@ -1,5 +1,6 @@
 import { useId, useState } from 'react';
-import { Alert, Input, Label, Button, Spinner } from '@librechat/client';
+import { Webhook } from 'lucide-react';
+import { EmptyState, Alert, Input, Label, Button, Spinner } from '@librechat/client';
 import { CONNECTION_NAME_MAX_LENGTH, CONNECTION_TOKEN_MAX_LENGTH } from 'librechat-data-provider';
 import type { ConnectionHook, ConnectionHookError } from 'librechat-data-provider';
 import type { TranslationKeys } from '~/hooks';
@@ -116,9 +117,7 @@ export function Hooks({ hooks }: { hooks: ConnectionHook[] | undefined }) {
     return null;
   }
   if (hooks.length === 0) {
-    return (
-      <span className="text-text-secondary text-xs">{localize('com_ui_events_hooks_none')}</span>
-    );
+    return <EmptyState icon={Webhook} title={localize('com_ui_events_hooks_none')} />;
   }
   /** How one stands; a refused one says what the token needs where GitHub named it. */
   const health = (hook: ConnectionHook): string => {

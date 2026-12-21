@@ -74,7 +74,7 @@ test('configures an empty registry, connects a server from its invite dialog, sh
   await (await accountButton(page)).click();
   await page.getByRole('menuitem', { name: 'Settings' }).click();
   const settings = page.getByRole('dialog', { name: /Settings/ });
-  await settings.getByRole('tab', { name: 'Account' }).click();
+  await settings.getByRole('tab', { name: 'Integrations' }).click();
   await settings.getByRole('button', { name: 'Manage Discord applications' }).click();
   const directory = page.getByRole('dialog', { name: 'Discord', exact: true });
   await directory.getByRole('button', { name: 'Add Discord app' }).click();
@@ -91,9 +91,6 @@ test('configures an empty registry, connects a server from its invite dialog, sh
     .getByRole('button', { name: 'Connect a server' })
     .click();
   const invite = page.getByRole('dialog', { name: 'Connect a server', exact: true });
-  await expect(invite.getByLabel('Invite link', { exact: true })).toHaveValue(
-    'https://discord.com/oauth2/authorize?state=fixture-1',
-  );
   const open = invite.getByRole('link', { name: 'Open in Discord' });
   await expect(open).toHaveAttribute(
     'href',

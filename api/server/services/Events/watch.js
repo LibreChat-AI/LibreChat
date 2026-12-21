@@ -10,6 +10,7 @@ const {
   createWatchToolHost,
   createProxyAwareFetch,
 } = require('@librechat/api');
+const { events: integrations } = require('~/server/services/Integrations');
 const { getAppConfig } = require('~/server/services/Config');
 
 // Thin wiring over the TypeScript implementation in packages/api: the `watch` and `unwatch`
@@ -25,6 +26,7 @@ module.exports = createWatchToolHost({
   providers: createProviders({
     fetch: createProxyAwareFetch(),
     tokens: createTokenStore({
+      integration: integrations.forConnection,
       connections: createConnections(mongoose),
       subscriptions: createSubscriptions(mongoose),
       watches: createWatches(mongoose),

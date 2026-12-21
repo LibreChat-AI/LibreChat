@@ -84,6 +84,7 @@ const mockFiles = new Map<
 >();
 
 jest.mock('react-router-dom', () => ({
+  useLocation: () => ({ pathname: '/c/new', state: null }),
   useNavigate: () => mockNavigate,
   useSearchParams: () => [new URLSearchParams()],
 }));

@@ -40,7 +40,7 @@ export default function Workspace() {
       {Component ? (
         <Component />
       ) : (
-        <EmptyState icon={LockKeyhole} description={localize('com_ui_no_read_access')} />
+        <EmptyState icon={LockKeyhole} title={localize('com_ui_no_read_access')} />
       )}
     </WorkspaceShell>
   );

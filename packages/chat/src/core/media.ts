@@ -1,6 +1,7 @@
 import { imageExtRegex } from 'librechat-data-provider';
-import type { TAttachment, TMessage } from 'librechat-data-provider';
+import type { TAttachment, TMessage, UIResource } from 'librechat-data-provider';
 import { attachmentIdentity, attachmentFileKey } from './attachments';
+import { addResources } from './apps';
 
 /** Sources the browser already resolves on its own. */
 const ABSOLUTE_SOURCE_PATTERN = /^(?:[a-z][a-z\d+\-.]*:|\/\/)/i;
@@ -173,9 +174,14 @@ export function buildConversationFilesByName(
  * only its ancestors (nearest first) so later messages and inactive sibling
  * branches cannot replace its target. Falls back to `byName` when no parent
  * chain is present.
+ *
+ * `resources` is filled with the UI resources of every message, by id, in the same pass: this runs
+ * over the whole conversation each time a reply grows. An id is derived from the resource, so two
+ * branches that share one share the resource, and ancestry does not matter.
  */
 export function buildConversationFilesIndex(
   messages: ReadonlyArray<TMessage> | null | undefined,
+  resources?: Map<string, UIResource>,
 ): ConversationFilesIndex {
   if (!messages?.length) {
     return EMPTY_CONVERSATION_FILES_INDEX;
@@ -195,6 +201,9 @@ export function buildConversationFilesIndex(
       const own = buildFilesByName(message.attachments);
       if (own.size > 0) {
         filesByMessageId.set(message.messageId, own);
+      }
+      if (resources) {
+        addResources(resources, message.attachments);
       }
     }
   }
@@ -293,19 +302,18 @@ function indexByName(
  * about which paths need the prefix.
  */
 export function toAbsoluteFilePath(path: string, baseUrl: string): string {
-  if (!path || path.startsWith('http') || path.startsWith('data:')) {
+  if (!baseUrl || !path.startsWith('/') || path.startsWith('//')) {
     return path;
   }
-  if (/^https?:\/\//i.test(baseUrl) && path.startsWith('/') && !path.startsWith('//')) {
-    const { origin, pathname } = new URL(baseUrl);
-    const prefix = pathname.replace(/\/+$/, '');
-    if (
-      prefix &&
-      path.startsWith(`${prefix}/`) &&
-      SERVED_PATH_PATTERN.test(path.slice(prefix.length))
-    ) {
-      return `${origin}${path}`;
-    }
+  let prefix = baseUrl;
+  let origin = '';
+  if (/^https?:\/\//i.test(baseUrl)) {
+    const base = new URL(baseUrl);
+    prefix = base.pathname.replace(/\/+$/, '');
+    origin = base.origin;
+  }
+  if (prefix && path.startsWith(prefix) && SERVED_PATH_PATTERN.test(path.slice(prefix.length))) {
+    return `${origin}${path}`;
   }
   return SERVED_PATH_PATTERN.test(path) ? `${baseUrl}${path}` : path;
 }

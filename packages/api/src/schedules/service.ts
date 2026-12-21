@@ -22,7 +22,6 @@ import type {
   ScheduleMethods,
   IScheduleRun,
   AppConfig,
-  IChatProject,
 } from '@librechat/data-schemas';
 import type { TCheckpointerConfig } from 'librechat-data-provider';
 import type { ScheduleMCPOutcome } from 'librechat-data-provider';
@@ -52,6 +51,7 @@ import type { SerializableJobData, ScheduleProviderOwner } from '../stream/inter
 import type { AgentCheckpointGeneration } from '../agents/checkpointer';
 import type { RunGrantExecution } from '~/agents/authority/execution';
 import type { RunBalanceStore } from '../middleware/runBalance';
+import type { ProjectGrantDeps } from '~/projects/access';
 import type { GetAppConfigOptions } from '../app/service';
 import {
   resolveScheduleProjectId,
@@ -91,6 +91,7 @@ import { OboTokenResolutionError } from '../mcp/oauth/obo';
 import { ScheduledMCPBearerError } from '../mcp/errors';
 import { startScheduleErasureSweep } from './erasure';
 import { isPrivateScheduleStream } from './private';
+import { canOpenProject } from '~/projects/access';
 import { isTopologySafeToArm } from './topology';
 import { waitUntilDeadline } from '~/mcp/utils';
 import { startScheduleEngine } from './engine';
@@ -198,10 +199,9 @@ export interface SchedulesServiceDeps extends RunBalanceStore {
     agentId: string,
     user: ScheduleUserContext,
   ) => Promise<'ok' | 'missing' | 'forbidden'>;
-  /** Loads a chat project scoped to its owner, or null when it does not exist for
-   *  them. Chat projects are user-owned, so this is both the existence check and the
-   *  authorization check. */
-  getChatProject: (userId: string, projectId: string) => Promise<IChatProject | null>;
+  /** Reads a chat project with what the schedule's owner may do on it, for the
+   *  destination check of every fire. */
+  getChatProjectGrant: ProjectGrantDeps['getChatProjectGrant'];
   /** Positive process-termination proof for this exact provider segment, never a heartbeat timeout.
    * Hosts without proof retain the obligation. This hook must return null for alive/unknown owners. */
   confirmScheduleProviderOwnerLoss?: (
@@ -209,6 +209,10 @@ export interface SchedulesServiceDeps extends RunBalanceStore {
   ) => Promise<ScheduleProviderOwner | null>;
   /** Whether this user's account deletion has begun. Fail-closed (unknown == true). */
   isUserDeleting: (userId: string) => Promise<boolean>;
+  /** Told when a schedule stops because its owner lost the permission. */
+  onAccessLost?: (userId: string) => Promise<void>;
+  /** Whether this user's stored sign-in must be renewed before a schedule may run for them. */
+  isSignInRequired?: (userId: string) => Promise<boolean>;
   /** Shared durable trigger admission from the merged agent-trigger service. */
   enqueueAgentTrigger: ScheduleEngineDeps['enqueueTrigger'];
   /** Reads a durable trigger delivery by key from the merged agent-trigger service, for
@@ -668,7 +672,7 @@ export function createSchedulesService(
     'upsertBalance',
     'initializeNullBalance',
     'resolveAgentFireAccess',
-    'getChatProject',
+    'getChatProjectGrant',
     'isUserDeleting',
     'enqueueAgentTrigger',
     'getTriggerDelivery',
@@ -727,11 +731,11 @@ export function createSchedulesService(
     // VIEW with the manage:agents bypass); shared with the create/update precheck
     // so the two never diverge.
     agentAccess: (agentId, user) => deps.resolveAgentFireAccess(agentId, user),
-    // Ownership IS existence for a chat project, so one lookup answers both. Failing
+    // A project the owner may not open and one that is gone answer the same. Failing
     // closed here would auto-disable a schedule on a transient Mongo blip, so a read
     // error propagates instead: the fire fails and is retried like any other error.
     projectAccess: async (projectId, user) =>
-      (await deps.getChatProject(user.id, projectId)) == null ? 'missing' : 'ok',
+      (await canOpenProject(user, projectId, deps)) ? 'ok' : 'missing',
     resolveFiles: async (fileIds, user) => {
       // Renew the bounded upload hold at every fire preflight, BEST-EFFORT: the hold
       // only has to bridge upload -> first consumption (a real send clears the TTL
@@ -1011,6 +1015,8 @@ export function createSchedulesService(
     // The HTTP gate's own check, over this service's config reader, so a fire resolves the
     // owner's effective `modalAcceptance` exactly as their requests do.
     isTermsBlocked: createTermsBlockCheck({ getAppConfig: deps.getAppConfig }),
+    onAccessLost: async ({ id }) => deps.onAccessLost?.(id),
+    isSignInRequired: async ({ id }) => (await deps.isSignInRequired?.(id)) === true,
     isGloballyDisabled: async () => {
       // Env first: an incident lever that must work even if the DB/config plane is the
       // thing failing (a kill switch that needs a healthy DB is the one that fails when

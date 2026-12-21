@@ -6,9 +6,11 @@ import {
 } from 'librechat-data-provider';
 import {
   TitleMethod,
+  IMAGE_TOKEN_SAFETY_MARGIN,
   labelContentByAgent,
   extractImageDimensions,
   getTokenCountForMessage,
+  estimateDocumentBlockTokens as estimateSdkDocumentTokens,
   estimateOpenAIImageTokens,
   estimateAnthropicImageTokens,
   estimateTimedMediaBlockTokens,
@@ -22,6 +24,7 @@ import { getSafeErrorMetadata, mergeQuotedText, formatQuotesAsMarkdown } from '~
 import Tokenizer, { getExactCountWork } from '~/utils/tokenizer';
 import { cacheTokenCounts } from '~/utils/tokenCountCache';
 import { ATTACHMENT_ONLY_TEXT } from '~/files/context';
+import { pdfPages } from '~/files/validation';
 import { describeEvent } from './events/turn';
 
 export const omitTitleOptions: Set<string> = new Set([
@@ -132,7 +135,6 @@ export function payloadParser({
  * Verified empirically across content types via the count_tokens endpoint.
  */
 export const CLAUDE_TOKEN_CORRECTION = 1.1;
-const IMAGE_TOKEN_SAFETY_MARGIN = 1.05;
 const BASE64_BYTES_PER_PDF_PAGE = 75_000;
 const PDF_TOKENS_PER_PAGE_CLAUDE = 2000;
 const PDF_TOKENS_PER_PAGE_OPENAI = 1500;
@@ -140,6 +142,7 @@ const URL_DOCUMENT_FALLBACK_TOKENS = 2000;
 const BINARY_DOCUMENT_BYTES_PER_TOKEN = 4;
 
 type ContentBlock = {
+  [pdfPages]?: number;
   type?: string;
   image_url?: string | { url?: string };
   source?: { type?: string; data?: string; media_type?: string; content?: unknown[] };
@@ -391,6 +394,10 @@ function estimateDocumentBlockTokens(
   countTokens?: (text: string) => number,
 ): number {
   const pdfPerPage = isClaude ? PDF_TOKENS_PER_PAGE_CLAUDE : PDF_TOKENS_PER_PAGE_OPENAI;
+
+  if (block[pdfPages] != null) {
+    return block[pdfPages] * pdfPerPage;
+  }
 
   if (typeof block.source_type === 'string') {
     if (block.source_type === 'text' && typeof block.text === 'string') {
@@ -705,12 +712,21 @@ function createMessageTokenCounter(
   countTokens: (text: string) => number,
 ): TokenCounter {
   const isClaude = encoding === 'claude';
+  const sdkEncoding = encoding as 'claude' | 'o200k_base';
   return function (message: BaseMessage): number {
-    const count = getTokenCountForMessage(
-      message,
-      countTokens,
-      encoding as 'claude' | 'o200k_base',
-    );
+    let count = getTokenCountForMessage(message, countTokens, sdkEncoding);
+    // The SDK recounts the encoded size with its media margin. Replace only that
+    // contribution for PDFs whose page count validation already measured.
+    if (Array.isArray(message.content)) {
+      for (const block of message.content) {
+        if (typeof block !== 'object' || block == null || !(pdfPages in block)) continue;
+        const estimated = estimateSdkDocumentTokens(block, sdkEncoding, countTokens);
+        const measured = estimateDocumentBlockTokens(block as ContentBlock, isClaude);
+        count +=
+          Math.ceil(measured * IMAGE_TOKEN_SAFETY_MARGIN) -
+          Math.ceil(estimated * IMAGE_TOKEN_SAFETY_MARGIN);
+      }
+    }
     return isClaude ? Math.ceil(count * CLAUDE_TOKEN_CORRECTION) : count;
   };
 }

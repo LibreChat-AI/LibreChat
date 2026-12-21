@@ -28,13 +28,31 @@ export type MCPAppResourceOccurrence = {
   resource: UIResource;
 };
 
-const resourcesOf = (attachment: TAttachment): UIResource[] => {
-  if (attachment.type !== Tools.ui_resources) {
+/** The UI resources an attachment carries, of any MIME type; none for any other attachment. */
+export function resourcesOf(attachment: TAttachment | null | undefined): UIResource[] {
+  if (attachment?.type !== Tools.ui_resources) {
     return [];
   }
   const value = attachment[Tools.ui_resources];
-  return Array.isArray(value) ? (value as UIResource[]) : [];
-};
+  return Array.isArray(value) ? value : [];
+}
+
+/** Adds the resources a list of attachments carries to an index by id; a later one wins. */
+export function addResources(
+  index: Map<string, UIResource>,
+  attachments: ReadonlyArray<TAttachment> | null | undefined,
+): void {
+  for (const attachment of attachments ?? []) {
+    for (const resource of resourcesOf(attachment)) {
+      if (resource?.resourceId) {
+        index.set(resource.resourceId, resource);
+      }
+    }
+  }
+}
+
+/** Shared so a conversation with no resources keeps one stable index. */
+export const NO_RESOURCES: ReadonlyMap<string, UIResource> = new Map<string, UIResource>();
 
 /** Whether an attachment carries at least one MCP App. */
 export function hasAppResource(attachment: TAttachment): boolean {

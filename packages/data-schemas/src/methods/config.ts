@@ -276,7 +276,7 @@ export function createConfigStore(mongoose: typeof import('mongoose')): ConfigSt
           {
             $setOnInsert: { ...fields, _id, configVersion: 1, createdAt: now, updatedAt: now },
           },
-          { upsert: true, new: true, timestamps: false, setDefaultsOnInsert: true },
+          { upsert: true, returnDocument: 'after', timestamps: false, setDefaultsOnInsert: true },
         )
         .lean<StoredConfig>();
       if (!document) {
@@ -368,7 +368,7 @@ export function createConfigStore(mongoose: typeof import('mongoose')): ConfigSt
                 }
               : {}),
           },
-          { new: true },
+          { returnDocument: 'after' },
         )
         .lean<StoredConfig>(),
     );
@@ -671,7 +671,7 @@ export function createConfigMethods(mongoose: typeof import('mongoose')) {
                 },
                 ...(Object.keys(stamps).length === 0 && { $unset: { platformSections: '' } }),
               },
-              { new: true },
+              { returnDocument: 'after' },
             )
             .lean<StoredConfig>();
           if (profile) return toRecord(profile);

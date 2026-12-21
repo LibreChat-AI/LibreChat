@@ -3,7 +3,6 @@ import { MemoryRouter } from 'react-router-dom';
 import { request } from 'librechat-data-provider';
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query';
 import { act, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
-import ProjectEditor from '~/components/Projects/ProjectEditor';
 
 type Page = { conversations: { conversationId: string; title: string }[]; nextCursor: null };
 
@@ -14,6 +13,7 @@ const mockProjects = [
   { _id: 'p2', name: 'Guardrails' },
 ];
 const mockListed = { current: mockProjects };
+const mockShared: { current: { _id: string; name: string; owner: string }[] } = { current: [] };
 
 jest.mock('~/data-provider', () => {
   const { useInfiniteQuery } = jest.requireActual('@tanstack/react-query');
@@ -24,7 +24,9 @@ jest.mock('~/data-provider', () => {
       .useUpdateProjectMutation,
     useActiveJobs: () => ({ data: undefined }),
     useProjectsInfiniteQuery: () => ({
-      data: { pages: [{ projects: mockListed.current, nextCursor: null }] },
+      data: {
+        pages: [{ projects: mockListed.current, shared: mockShared.current, nextCursor: null }],
+      },
       isLoading: false,
     }),
     /** The real observer, so the spec sees what a disabled query actually reports. */
@@ -257,66 +259,103 @@ describe('sidebar project editing', () => {
     jest.spyOn(request, 'get').mockResolvedValue({ appTitle: 'LibreChat' });
   });
   afterEach(() => jest.restoreAllMocks());
-  const editor = (
-    <ProjectEditor
-      project={{ ...mockProjects[0], conversationCount: 0, createdAt: '', updatedAt: '' }}
-      onDone={() => undefined}
-    />
-  );
   const edit = (row: number) => {
     fireEvent.click(screen.getAllByRole('button', { name: 'com_ui_more_options' })[row]);
     fireEvent.click(screen.getByRole('menuitem', { name: 'com_ui_edit' }));
   };
 
-  it('focuses the mounted workspace draft for the same project @scenario:focus-draft', async () => {
-    renderSection(editor);
-    const name = screen.getByRole('textbox', { name: 'com_ui_project_name' });
-    fireEvent.change(name, { target: { value: 'Unsaved name' } });
-    act(() => screen.getByRole('button', { name: 'Home' }).focus());
+  it('opens the project settings dialog and saves the updated name', async () => {
+    renderSection();
     edit(0);
-    expect(screen.queryByRole('dialog')).not.toBeInTheDocument();
-    await waitFor(() => expect(name).toHaveFocus());
-    expect(name).toHaveValue('Unsaved name');
+    const dialog = screen.getByRole('dialog', { name: 'com_ui_project_settings' });
+    const name = within(dialog).getByRole('textbox', { name: 'com_ui_name' });
+    expect(name).toHaveValue('Home');
+
+    fireEvent.change(name, { target: { value: 'Updated Home' } });
     const patch = jest
       .spyOn(request, 'patch')
-      .mockResolvedValue({ ...mockProjects[0], name: 'Unsaved name' });
-    fireEvent.click(screen.getByRole('button', { name: 'com_ui_save' }));
+      .mockResolvedValue({ ...mockProjects[0], name: 'Updated Home' });
+    fireEvent.click(within(dialog).getByRole('button', { name: 'com_ui_save' }));
     await waitFor(() =>
       expect(patch).toHaveBeenCalledWith('/api/projects/p1', {
-        name: 'Unsaved name',
-        description: '',
+        name: 'Updated Home',
       }),
     );
   });
 
-  it('waits for the mobile workspace to leave inert before restoring focus', async () => {
-    renderSection(<div data-testid="pane">{editor}</div>);
-    const pane = screen.getByTestId('pane');
-    const input = screen.getByRole('textbox', { name: 'com_ui_project_name' });
-    act(() => screen.getByRole('button', { name: 'Home' }).focus());
-    pane.setAttribute('inert', '');
-    edit(0);
-    await waitFor(() => expect(screen.queryByRole('menu')).not.toBeInTheDocument());
-    await act(async () => new Promise((resolve) => setTimeout(resolve, 0)));
-    expect(input).not.toHaveFocus();
-    pane.removeAttribute('inert');
-    await waitFor(() => expect(input).toHaveFocus());
+  it.each([
+    [0, 'Home'],
+    [1, 'Guardrails'],
+  ] as const)('opens the settings dialog populated for row %i', (row, name) => {
+    renderSection();
+    edit(row);
+    const dialog = screen.getByRole('dialog', { name: 'com_ui_project_settings' });
+    expect(within(dialog).getByRole('textbox', { name: 'com_ui_name' })).toHaveValue(name);
   });
 
-  it.each([
-    [undefined, 0, 'Home'],
-    [editor, 1, 'Guardrails'],
-  ] as const)(
-    'opens a dialog for a project without its own workspace draft %#',
-    (workspace, row, name) => {
-      renderSection(workspace);
-      edit(row);
-      expect(screen.getByRole('dialog', { name: 'com_ui_edit_project' })).toBeInTheDocument();
-      expect(
-        within(screen.getByRole('dialog')).getByRole('textbox', { name: 'com_ui_project_name' }),
-      ).toHaveValue(name);
-    },
-  );
+  it('restores focus to the row More options trigger when settings closes on Escape', async () => {
+    renderSection();
+    edit(0);
+    const dialog = screen.getByRole('dialog', { name: 'com_ui_project_settings' });
+    const name = within(dialog).getByRole('textbox', { name: 'com_ui_name' });
+    fireEvent.keyDown(name, { key: 'Escape' });
+
+    await waitFor(() =>
+      expect(screen.queryByRole('dialog', { name: 'com_ui_project_settings' })).toBeNull(),
+    );
+    await waitFor(() =>
+      expect(screen.getAllByRole('button', { name: 'com_ui_more_options' })[0]).toHaveFocus(),
+    );
+  });
+});
+
+describe('projects others share', () => {
+  const rows = () =>
+    screen
+      .getAllByRole('button')
+      .filter((button) => button.hasAttribute('aria-expanded') && button.closest('li') != null)
+      .flatMap((button) => button.getAttribute('aria-label') ?? [])
+      .filter((name) => name !== 'com_ui_more_options');
+  const open = (row: number) =>
+    fireEvent.click(screen.getAllByRole('button', { name: 'com_ui_more_options' })[row]);
+
+  afterEach(() => {
+    mockListed.current = mockProjects;
+    mockShared.current = [];
+  });
+
+  it('get rows of their own after the own ones, however many of those there are', () => {
+    mockListed.current = Array.from({ length: 9 }, (_, index) => ({
+      _id: `own-${index}`,
+      name: `Own ${index}`,
+    }));
+    mockShared.current = Array.from({ length: 6 }, (_, index) => ({
+      _id: `team-${index}`,
+      name: `Team ${index}`,
+      owner: 'Olga',
+    }));
+    renderSection();
+    expect(rows()).toEqual(
+      ['Own', 'Team'].flatMap((name) => [0, 1, 2, 3, 4].map((index) => `${name} ${index}`)),
+    );
+  });
+
+  it('say that they are shared, and offer nothing that is the owner’s to do', () => {
+    mockListed.current = mockProjects.slice(0, 1);
+    mockShared.current = [
+      { _id: 'team', name: 'Team plan', owner: 'Olga' },
+      { _id: 'nameless', name: 'Nameless', owner: '' },
+    ];
+    renderSection();
+    const row = (name: string) => screen.getByRole('button', { name });
+    expect(row('Home')).not.toHaveAccessibleDescription();
+    expect(row('Team plan')).toHaveAccessibleDescription('com_ui_project_shared_by');
+    expect(row('Nameless')).toHaveAccessibleDescription('com_ui_project_shared_with_you');
+
+    open(1);
+    expect(screen.getAllByRole('menuitem').length).toBeGreaterThan(0);
+    expect(screen.queryByRole('menuitem', { name: 'com_ui_delete' })).not.toBeInTheDocument();
+  });
 });
 
 describe('ProjectsSection without PROJECTS.CREATE', () => {

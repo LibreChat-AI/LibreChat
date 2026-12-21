@@ -1,13 +1,18 @@
 import { useEffect, useId, useRef } from 'react';
 import { useForm } from 'react-hook-form';
+import { useTranslation } from 'react-i18next';
 import { useQueryClient } from '@tanstack/react-query';
 import { MAX_CHAT_PROJECT_INSTRUCTIONS_LENGTH, QueryKeys } from 'librechat-data-provider';
 import {
+  cn,
   Button,
   InfoHoverCard,
-  Label,
   OGDialog,
-  OGDialogTemplate,
+  OGDialogClose,
+  OGDialogContent,
+  OGDialogFooter,
+  OGDialogHeader,
+  OGDialogTitle,
   Spinner,
   Textarea,
   useToastContext,
@@ -16,6 +21,7 @@ import type { TChatProject } from 'librechat-data-provider';
 import type { RefObject } from 'react';
 import { useUpdateProjectMutation, useGetStartupConfig } from '~/data-provider';
 import { NotificationSeverity } from '~/common';
+import { formatProjectCount } from './format';
 import { useLocalize } from '~/hooks';
 
 type ProjectInstructionsDialogProps = {
@@ -43,6 +49,8 @@ export default function ProjectInstructionsDialog({
   triggerRef,
 }: ProjectInstructionsDialogProps) {
   const localize = useLocalize();
+  const { i18n } = useTranslation();
+  const locale = i18n?.language || undefined;
   const formId = useId();
   const { data: startupConfig } = useGetStartupConfig();
   const instructionsLimit =
@@ -58,6 +66,7 @@ export default function ProjectInstructionsDialog({
   });
   const instructions = watch('instructions');
   const isBusy = updateProject.isLoading;
+
   useEffect(() => {
     if (open && !wasOpenRef.current) {
       dialogSessionRef.current += 1;
@@ -120,13 +129,13 @@ export default function ProjectInstructionsDialog({
     onOpenChange(nextOpen);
   };
 
+  const saveLabel = localize('com_ui_save');
+
   return (
     <OGDialog open={open} onOpenChange={handleOpenChange} triggerRef={triggerRef}>
-      <OGDialogTemplate
-        title={localize('com_ui_project_instructions')}
+      <OGDialogContent
         showCloseButton={false}
-        cancelDisabled={isBusy}
-        className="w-11/12 max-w-3xl"
+        className="w-11/12 max-w-xl"
         onOpenAutoFocus={(event) => {
           event.preventDefault();
           setFocus('instructions');
@@ -147,55 +156,78 @@ export default function ProjectInstructionsDialog({
             event.preventDefault();
           }
         }}
-        main={
-          <form
-            id={formId}
-            onSubmit={handleSubmit(onSubmit)}
-            aria-busy={isBusy}
-            className="flex flex-col gap-3"
-          >
-            <div className="space-y-2">
-              <div className="flex items-center gap-1">
-                <Label htmlFor={`${formId}-instructions`} className="text-sm font-medium">
-                  {localize('com_ui_project_instructions_label')}
-                </Label>
-                <InfoHoverCard
-                  text={localize('com_ui_project_instructions_help')}
-                  label={localize('com_ui_project_instructions_info')}
-                  disabled={isBusy}
-                />
-              </div>
-              <Textarea
-                id={`${formId}-instructions`}
-                rows={18}
-                maxLength={instructionsLimit}
-                aria-describedby={`${formId}-instructions-help`}
-                variant="document"
-                className="h-[clamp(12rem,50dvh,32rem)] wrap-anywhere"
-                readOnly={isBusy}
-                {...register('instructions')}
-              />
-              <p id={`${formId}-instructions-help`} className="sr-only">
-                {localize('com_ui_project_instructions_help')}
-              </p>
-              <p className="text-text-tertiary text-end text-xs tabular-nums" aria-live="polite">
-                {instructions.length}/{instructionsLimit}
-              </p>
-            </div>
-          </form>
-        }
-        buttons={
+        onClick={(event) => event.stopPropagation()}
+      >
+        <OGDialogHeader>
+          <div className="flex items-center gap-1.5">
+            <OGDialogTitle>{localize('com_ui_project_instructions')}</OGDialogTitle>
+            <InfoHoverCard
+              text={localize('com_ui_project_instructions_help')}
+              label={localize('com_ui_project_instructions_info')}
+              disabled={isBusy}
+            />
+          </div>
+        </OGDialogHeader>
+
+        <form
+          id={formId}
+          onSubmit={handleSubmit(onSubmit)}
+          aria-busy={isBusy}
+          className="flex flex-col gap-2 py-1"
+        >
+          <Textarea
+            id={`${formId}-instructions`}
+            rows={10}
+            maxLength={instructionsLimit}
+            aria-label={localize('com_ui_project_instructions')}
+            aria-describedby={`${formId}-instructions-help`}
+            variant="document"
+            className="h-[clamp(11rem,36dvh,22rem)] wrap-anywhere"
+            readOnly={isBusy}
+            {...register('instructions')}
+          />
+          <p id={`${formId}-instructions-help`} className="sr-only">
+            {localize('com_ui_project_instructions_help')}
+          </p>
+          <p className="text-text-tertiary text-end text-xs tabular-nums" aria-live="polite">
+            {formatProjectCount(instructions.length, locale)} /{' '}
+            {formatProjectCount(instructionsLimit, locale)}
+          </p>
+        </form>
+
+        <OGDialogFooter>
+          <OGDialogClose asChild>
+            <Button
+              type="button"
+              variant="outline"
+              aria-label={localize('com_ui_cancel')}
+              disabled={isBusy}
+            >
+              {localize('com_ui_cancel')}
+            </Button>
+          </OGDialogClose>
           <Button
             type="submit"
             form={formId}
             variant="submit"
             disabled={isBusy}
-            aria-label={isBusy ? localize('com_ui_saving') : localize('com_ui_save')}
+            aria-busy={isBusy || undefined}
+            aria-label={isBusy ? localize('com_ui_saving') : saveLabel}
           >
-            {isBusy ? <Spinner className="size-4" aria-hidden="true" /> : localize('com_ui_save')}
+            <span className="inline-grid place-items-center">
+              <span
+                aria-hidden={isBusy || undefined}
+                className={cn('col-start-1 row-start-1', isBusy && 'opacity-0')}
+              >
+                {saveLabel}
+              </span>
+              {isBusy && (
+                <Spinner size={16} className="col-start-1 row-start-1 size-4" aria-hidden="true" />
+              )}
+            </span>
           </Button>
-        }
-      />
+        </OGDialogFooter>
+      </OGDialogContent>
     </OGDialog>
   );
 }

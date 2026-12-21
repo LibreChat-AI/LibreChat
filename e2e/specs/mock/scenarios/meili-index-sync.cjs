@@ -23,7 +23,7 @@ async function main() {
       await Message.findOneAndUpdate(
         { messageId: document.messageId, user: document.user },
         { $set: document },
-        { upsert: true, new: true, includeResultMetadata: true },
+        { upsert: true, returnDocument: 'after', includeResultMetadata: true },
       );
     }
 

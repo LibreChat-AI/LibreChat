@@ -131,15 +131,18 @@ const ScrollingInputsContext = createContext<ScrollingInputs>(createContextValue
 
 /** The hook's report of content added above the reader, as the mounting thread makes it. */
 let insertAbove: (height: number) => void = () => undefined;
+let cancelGlide: () => void = () => undefined;
+let isGliding: () => boolean = () => false;
+let followBottom: (behavior?: ScrollBehavior) => void = () => undefined;
 
 function ScrollingHarness({ messagesTree }: { messagesTree?: TMessage[] | null }) {
   const inputs = useContext(ScrollingInputsContext);
-  const { contentRef, scrollableRef, messagesEndRef, debouncedHandleScroll, handleInsertAbove } =
-    useMessageScrolling({
-      ...inputs,
-      messagesTree,
-    });
-  insertAbove = handleInsertAbove;
+  const scrolling = useMessageScrolling({ ...inputs, messagesTree });
+  const { contentRef, scrollableRef, messagesEndRef, debouncedHandleScroll } = scrolling;
+  insertAbove = scrolling.handleInsertAbove;
+  cancelGlide = scrolling.cancelGlide;
+  isGliding = scrolling.isGliding;
+  followBottom = scrolling.followBottom;
 
   return (
     <div ref={scrollableRef} onScroll={debouncedHandleScroll} data-testid="scrollable">
@@ -578,6 +581,51 @@ describe('useMessageScrolling resize reconciliation', () => {
     }
   });
 
+  it('leaves the reader where they are once the glide is cancelled', () => {
+    jest.useFakeTimers();
+    try {
+      const view = renderScrolling({
+        contextOverrides: { isSubmitting: false },
+        messagesTree: [message],
+      });
+      const scrollable = screen.getByTestId('scrollable');
+      const scrollTo = jest.fn();
+      Object.defineProperties(scrollable, {
+        scrollTo: { value: scrollTo },
+        scrollHeight: { value: 1000 },
+        clientHeight: { value: 200 },
+      });
+      view.rerender(
+        <ScrollingInputsContext.Provider value={createContextValue({ isSubmitting: true })}>
+          <ScrollingHarness messagesTree={[message]} />
+        </ScrollingInputsContext.Provider>,
+      );
+      expect(scrollTo).toHaveBeenCalledWith({ top: 800, behavior: 'smooth' });
+
+      scrollable.scrollTop = 40;
+      act(() => cancelGlide());
+      act(() => {
+        jest.advanceTimersByTime(glideWindow);
+        MockResizeObserver.last()?.trigger();
+      });
+      expect(scrollable.scrollTop).toBe(40);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('keeps a reader on the end there when there is no glide to cancel', () => {
+    renderScrolling({ messagesTree: [message] });
+    const scrollable = screen.getByTestId('scrollable');
+    Object.defineProperties(scrollable, {
+      scrollHeight: { value: 1000 },
+      clientHeight: { value: 200 },
+    });
+    act(() => cancelGlide());
+    act(() => MockResizeObserver.last()?.trigger());
+    expect(scrollable.scrollTop).toBe(800);
+  });
+
   /**
    * A reader who scrolls away during one answer leaves the abort flag raised, and
    * nothing lowers it until the next connection opens, which is after the send has
@@ -683,11 +731,71 @@ describe('useMessageScrolling resize reconciliation', () => {
 
     /** The whole answer arrives before the glide reports that it landed. */
     Object.defineProperty(scrollable, 'scrollHeight', { value: 1400, configurable: true });
+    scrollable.scrollTop = 800;
     act(() => {
       fireEvent(scrollable, new Event('scrollend'));
     });
 
     expect(scrollable.scrollTop).toBe(1200);
+  });
+
+  /**
+   * A chat opens on its end with a jump, and its rows then grow. The glide sets off before the
+   * browser has sent the events it owes for the jump: a scroll to where a shrinking thread was
+   * clamped, and the end of that scroll. Neither says anything of the glide or of the reader.
+   */
+  it('keeps gliding, and keeps the reader on the reply, through the events of an earlier jump', () => {
+    const view = renderScrolling({
+      contextOverrides: { isSubmitting: false },
+      messagesTree: [message],
+    });
+    const scrollable = screen.getByTestId('scrollable');
+    (scrollable as unknown as { scrollTo: jest.Mock }).scrollTo = jest.fn();
+    Object.defineProperty(scrollable, 'clientHeight', { value: 200, configurable: true });
+    Object.defineProperty(scrollable, 'scrollHeight', { value: 230, configurable: true });
+    scrollable.scrollTop = 0;
+    fireEvent.scroll(scrollable);
+    scrollable.scrollTop = 30;
+    fireEvent.scroll(scrollable);
+
+    scrollable.scrollTop = 6;
+    Object.defineProperty(scrollable, 'scrollHeight', { value: 1000, configurable: true });
+    view.rerender(
+      <ScrollingInputsContext.Provider value={createContextValue({ isSubmitting: true })}>
+        <ScrollingHarness messagesTree={[message]} />
+      </ScrollingInputsContext.Provider>,
+    );
+    expect(isGliding()).toBe(true);
+    fireEvent.scroll(scrollable);
+    fireEvent(scrollable, new Event('scrollend'));
+    expect(isGliding()).toBe(true);
+
+    /** The reply outgrew the glide's target by more than arriving forgives. */
+    scrollable.scrollTop = 800;
+    Object.defineProperty(scrollable, 'scrollHeight', { value: 1400, configurable: true });
+    act(() => {
+      fireEvent(scrollable, new Event('scrollend'));
+    });
+    expect(scrollable.scrollTop).toBe(1200);
+    expect(isGliding()).toBe(false);
+  });
+
+  it('leaves a second glide alone when the first one it replaced reports its end late', () => {
+    renderScrolling();
+    const scrollable = screen.getByTestId('scrollable');
+    (scrollable as unknown as { scrollTo: jest.Mock }).scrollTo = jest.fn();
+    Object.defineProperty(scrollable, 'scrollHeight', { value: 1000, configurable: true });
+    Object.defineProperty(scrollable, 'clientHeight', { value: 200, configurable: true });
+    scrollable.scrollTop = 0;
+    act(() => followBottom('smooth'));
+    act(() => cancelGlide());
+
+    scrollable.scrollTop = 100;
+    act(() => followBottom('smooth'));
+    fireEvent(scrollable, new Event('scrollend'));
+
+    expect(isGliding()).toBe(true);
+    expect(scrollable.scrollTop).toBe(100);
   });
 
   it('does not clamp to rendered content bottom during general resize reconciliation', () => {

@@ -4,9 +4,14 @@ import { MongoMemoryServer, MongoMemoryReplSet } from 'mongodb-memory-server';
 import { createApplicationModel } from '~/models/discord/application';
 import { eraseChannelPersistenceForUser } from '../channelErasure';
 import { createResponseScopeModel } from '~/models/responseScope';
+import { createDiscordInboxModel } from '~/models/discord/inbox';
 import { createDiscordApplicationStorage } from './application';
+import { createConsentModel } from '~/models/discord/consent';
+import { createBindingModel } from '~/models/discord/binding';
+import { createGuildModel } from '~/models/discord/guild';
 import { tenantStorage } from '~/config/tenantContext';
 import { closeResponseScopes } from '../responseScope';
+import * as authority from './authority';
 import { createModels } from '~/models';
 
 describe.each(['standalone', 'replica set'])(
@@ -91,6 +96,195 @@ describe.each(['standalone', 'replica set'])(
         await expect(
           storage.configure({ ...request(), expectedRevision: first.operationId }),
         ).resolves.toEqual({ ok: false, code: 'changed' });
+      }));
+
+    it('moves servers, channels and member links to a manager who takes the app over', () =>
+      tenant(async () => {
+        const first = request();
+        await storage.configure(first);
+        const raw = (model: { collection: unknown }) =>
+          model.collection as import('mongoose').mongo.Collection<Record<string, unknown>>;
+        const guilds = raw(createGuildModel(db));
+        const bindings = raw(createBindingModel(db));
+        const consents = raw(createConsentModel(db));
+        const owned = { tenantId, applicationId: first.applicationId, applicationOwner: owner };
+        const generation = first.operationId;
+        await guilds.insertMany([
+          { ...owned, generation, guildId: '1', state: 'active', createdBy: owner },
+          { ...owned, generation, guildId: '2', state: 'pending', createdBy: owner },
+        ]);
+        await bindings.insertOne({ ...owned, installationOwner: owner, externalChannelId: '3' });
+        await consents.insertOne({ ...owned, installationOwner: owner, userId: owner });
+        const manager = new mongoose.Types.ObjectId();
+        await db.models.User.collection.insertOne({ _id: manager, tenantId });
+        const takeover = {
+          ...request(),
+          actorId: String(manager),
+          expectedRevision: first.operationId,
+        };
+        // The move is interrupted once; a later takeover finishes it before moving everything on.
+        jest
+          .spyOn(createBindingModel(db), 'updateMany')
+          .mockRejectedValueOnce(new Error('offline'));
+        await expect(storage.configure(takeover)).rejects.toThrow('offline');
+        const next = new mongoose.Types.ObjectId();
+        await db.models.User.collection.insertOne({ _id: next, tenantId });
+        const later = {
+          ...request(),
+          actorId: String(next),
+          expectedRevision: takeover.operationId,
+        };
+        await expect(storage.configure(later)).resolves.toMatchObject({
+          ok: true,
+          application: { createdBy: String(next), generation: later.operationId },
+        });
+        await expect(storage.configure(takeover)).resolves.toEqual({ ok: false, code: 'changed' });
+        const moved = { applicationOwner: String(next) };
+        await expect(
+          guilds.find({ applicationId: first.applicationId }).toArray(),
+        ).resolves.toEqual([
+          expect.objectContaining({ ...moved, guildId: '1', generation: later.operationId }),
+        ]);
+        await expect(bindings.findOne({})).resolves.toMatchObject(moved);
+        await expect(consents.findOne({})).resolves.toMatchObject(moved);
+        await expect(
+          createApplicationModel(db).exists({
+            _id: first.applicationId,
+            movedFrom: { $exists: true },
+          }),
+        ).resolves.toBeNull();
+        await Promise.all([guilds, bindings, consents].map((rows) => rows.deleteMany({})));
+      }));
+
+    it('leaves member links with the owner when an earlier takeover writes late', () =>
+      tenant(async () => {
+        const first = request();
+        await storage.configure(first);
+        const bindings = createBindingModel(db);
+        const owned = { tenantId, applicationId: first.applicationId, applicationOwner: owner };
+        await bindings.collection.insertOne({
+          ...owned,
+          installationOwner: owner,
+          externalChannelId: '3',
+        });
+        const manager = new mongoose.Types.ObjectId();
+        await db.models.User.collection.insertOne({ _id: manager, tenantId });
+        const takeover = {
+          ...request(),
+          actorId: String(manager),
+          expectedRevision: first.operationId,
+        };
+        const back = { ...request(), expectedRevision: takeover.operationId };
+        // The first link write of the takeover lands only after the owner took the app back.
+        const update = bindings.updateMany.bind(bindings);
+        jest
+          .spyOn(bindings, 'updateMany')
+          .mockImplementationOnce(((...args: Parameters<typeof update>) =>
+            storage.configure(back).then(() => update(...args))) as typeof update);
+        await storage.configure(takeover);
+        await expect(storage.read(first.applicationId)).resolves.toMatchObject({
+          createdBy: owner,
+        });
+        await expect(bindings.collection.findOne({})).resolves.toMatchObject({
+          applicationOwner: owner,
+        });
+        await bindings.collection.deleteMany({});
+      }));
+
+    it('removes the servers and links a takeover had not moved yet', () =>
+      tenant(async () => {
+        const first = request();
+        await storage.configure(first);
+        const guilds = createGuildModel(db);
+        const bindings = createBindingModel(db);
+        const owned = { tenantId, applicationId: first.applicationId, applicationOwner: owner };
+        await guilds.collection.insertOne({
+          ...owned,
+          _id: 'g1' as never,
+          generation: first.operationId,
+          guildId: '1',
+          state: 'active',
+          createdBy: owner,
+        });
+        await bindings.collection.insertOne({
+          ...owned,
+          installationId: 'g1',
+          installationOwner: owner,
+          externalChannelId: '3',
+        });
+        const manager = new mongoose.Types.ObjectId();
+        await db.models.User.collection.insertOne({ _id: manager, tenantId });
+        const takeover = {
+          ...request(),
+          actorId: String(manager),
+          expectedRevision: first.operationId,
+        };
+        jest.spyOn(guilds, 'updateMany').mockRejectedValueOnce(new Error('offline'));
+        await expect(storage.configure(takeover)).rejects.toThrow('offline');
+        await expect(storage.remove(first.applicationId, takeover.operationId)).resolves.toEqual({
+          ok: true,
+        });
+        await expect(guilds.collection.countDocuments({})).resolves.toBe(0);
+        await expect(bindings.collection.countDocuments({})).resolves.toBe(0);
+      }));
+
+    it('keeps servers a takeover has not moved yet when the previous owner is erased', () =>
+      tenant(async () => {
+        const first = request();
+        await storage.configure(first);
+        const guilds = createGuildModel(db);
+        await guilds.collection.insertOne({
+          tenantId,
+          applicationId: first.applicationId,
+          applicationOwner: owner,
+          generation: first.operationId,
+          guildId: '1',
+          state: 'active',
+          revision: first.operationId,
+          // Another manager installed this server; only the app changes hands.
+          createdBy: String(new mongoose.Types.ObjectId()),
+        });
+        const manager = new mongoose.Types.ObjectId();
+        await db.models.User.collection.insertOne({ _id: manager, tenantId });
+        const takeover = {
+          ...request(),
+          actorId: String(manager),
+          expectedRevision: first.operationId,
+        };
+        jest.spyOn(guilds, 'updateMany').mockRejectedValueOnce(new Error('offline'));
+        await expect(storage.configure(takeover)).rejects.toThrow('offline');
+        await eraseChannelPersistenceForUser(db, { userId: owner, tenantId });
+        await expect(guilds.collection.findOne({ guildId: '1' })).resolves.toMatchObject({
+          applicationOwner: String(manager),
+          generation: takeover.operationId,
+        });
+        await guilds.collection.deleteMany({});
+      }));
+
+    it('erases an app taken over by a manager whose account is being deleted', () =>
+      tenant(async () => {
+        const first = request();
+        await storage.configure(first);
+        const manager = new mongoose.Types.ObjectId();
+        await db.models.User.collection.insertOne({ _id: manager, tenantId });
+        const takeover = {
+          ...request(),
+          actorId: String(manager),
+          expectedRevision: first.operationId,
+        };
+        // The manager's deletion starts after the takeover checked them, before its write.
+        jest
+          .spyOn(authority, 'active')
+          .mockResolvedValueOnce(true)
+          .mockResolvedValueOnce(true)
+          .mockResolvedValueOnce(false);
+        await expect(storage.configure(takeover)).resolves.toEqual({
+          ok: false,
+          code: 'owner_unavailable',
+        });
+        await expect(
+          createApplicationModel(db).exists({ _id: first.applicationId }),
+        ).resolves.toBeNull();
       }));
 
     it('resumes an unpublished reservation without exposing it through reads', () =>
@@ -214,14 +408,24 @@ describe.each(['standalone', 'replica set'])(
       },
     );
 
-    it('hides grants on owner closure and erases their credentials', () =>
+    it('hides grants on owner closure and erases their credentials and queued prompts', () =>
       tenant(async () => {
         const input = request();
         await storage.configure(input);
+        const inbox = createDiscordInboxModel(db).collection;
+        await inbox.insertOne({
+          tenantId,
+          applicationId: input.applicationId,
+          encryptedPayload: 'sealed',
+          createdAt: new Date(Date.now() - 1000),
+        });
         await closeResponseScopes(db, { userId: owner, tenantId });
         await expect(storage.read(input.applicationId)).resolves.toBeNull();
         await eraseChannelPersistenceForUser(db, { userId: owner, tenantId });
         expect(await createApplicationModel(db).exists({ _id: input.applicationId })).toBeNull();
+        await expect(
+          inbox.findOne({ applicationId: input.applicationId }),
+        ).resolves.not.toHaveProperty('encryptedPayload');
         await expect(storage.configure(input)).resolves.toEqual({
           ok: false,
           code: 'owner_unavailable',

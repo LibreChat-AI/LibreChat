@@ -90,7 +90,7 @@ export function createTokenMethods(mongoose: typeof import('mongoose')): {
           query,
           expectedToken === null ? { $setOnInsert: replacement } : { $set: replacement },
           {
-            new: true,
+            returnDocument: 'after',
             upsert: expectedToken === null,
             runValidators: true,
             setDefaultsOnInsert: true,
@@ -131,7 +131,7 @@ export function createTokenMethods(mongoose: typeof import('mongoose')): {
         dataToUpdate.expiresAt = new Date(Date.now() + updateData.expiresIn * 1000);
       }
 
-      return await Token.findOneAndUpdate(dbQuery, dataToUpdate, { new: true });
+      return await Token.findOneAndUpdate(dbQuery, dataToUpdate, { returnDocument: 'after' });
     } catch (error) {
       logger.debug('An error occurred while updating token', {
         type: error instanceof Error ? error.name : typeof error,

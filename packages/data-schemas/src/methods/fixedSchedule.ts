@@ -76,7 +76,14 @@ export function withFixedScheduleWriter<T>(
 
 export type FixedScheduleClaim = (
   scope: Scope,
-  options?: { retention?: boolean; session?: ClientSession },
+  options?: {
+    retention?: boolean;
+    session?: ClientSession;
+    stamp?: boolean;
+    /** The document that the caller creates itself if the conversation is new. Another attempt of
+     * the same caller may have stored it already; it counts as new all the same. */
+    created?: string;
+  },
 ) => Promise<void>;
 
 export interface FixedScheduleWrites {
@@ -193,7 +200,7 @@ export function createFixedScheduleHold(mongoose: typeof import('mongoose')): {
         .read('primary')
         .readConcern('majority')) != null,
     release,
-    claim: async (scope, { retention, session } = {}) => {
+    claim: async (scope, { retention, session, stamp, created } = {}) => {
       assertGenerationClaim({ ...scope, tenantId: getTenantId() });
       const occurrence = writer.getStore();
       const token =
@@ -203,11 +210,12 @@ export function createFixedScheduleHold(mongoose: typeof import('mongoose')): {
           ? occurrence.token
           : undefined;
       if (token != null && retention) throw new FixedScheduleConflict();
-      const filter = partition(scope);
-      if (token == null && session == null) {
-        /* Outside a transaction the claim is only a check: a held conversation refuses an
-         * ordinary writer. A bound chat generation checks once, at its first write; a hold
-         * taken while it runs applies from the conversation's next turn. */
+      const filter = { ...partition(scope), ...(created && { _id: { $ne: created } }) };
+      if (token == null && session == null && !stamp) {
+        /* Outside a transaction the claim is only a check, unless `stamp` asks for the write a
+         * transaction makes: a held conversation refuses an ordinary writer. A bound chat
+         * generation checks once, at its first write; a hold taken while it runs applies from the
+         * conversation's next turn. */
         return onceForGeneration(scope, 'fixedScheduleClaim', async () => {
           const held = await model()
             .exists({ ...filter, fixedScheduleHold: { $ne: null } })
@@ -215,15 +223,17 @@ export function createFixedScheduleHold(mongoose: typeof import('mongoose')): {
           if (held) throw new FixedScheduleConflict();
         });
       }
-      const matched = await withoutMeiliIndexing(
-        model().findOneAndUpdate(
-          token == null
-            ? { ...filter, ...noFixedScheduleHold }
-            : { ...filter, ...eligible, fixedScheduleHold: token },
-          { $set: { fixedScheduleClaim: randomUUID() } },
-          { timestamps: false, projection: { _id: 1 }, session },
-        ),
-      ).lean();
+      const write = () =>
+        withoutMeiliIndexing(
+          model().findOneAndUpdate(
+            token == null
+              ? { ...filter, ...noFixedScheduleHold }
+              : { ...filter, ...eligible, fixedScheduleHold: token },
+            { $set: { fixedScheduleClaim: randomUUID() } },
+            { timestamps: false, projection: { _id: 1 }, session },
+          ),
+        ).lean();
+      const matched = await write();
       // New conversations still have no parent. A fixed writer must never recreate one.
       if (
         matched ||
@@ -235,6 +245,8 @@ export function createFixedScheduleHold(mongoose: typeof import('mongoose')): {
       ) {
         return;
       }
+      // Without a transaction, the conversation may have been created between the two steps.
+      if (stamp && token == null && session == null && (await write())) return;
       throw new FixedScheduleConflict();
     },
   };

@@ -85,12 +85,12 @@ const connect = require('./connect');
       (await Balance.findOneAndUpdate(
         { user: user._id },
         { tokenCredits: amount },
-        { new: true, sort: { _id: 1 } },
+        { returnDocument: 'after', sort: { _id: 1 } },
       ).lean()) ??
       (await Balance.findOneAndUpdate(
         { _id: user._id },
         { $set: { tokenCredits: amount }, $setOnInsert: { user: user._id } },
-        { upsert: true, new: true },
+        { upsert: true, returnDocument: 'after' },
       ).lean());
   } catch (error) {
     console.red('Error: ' + error.message);

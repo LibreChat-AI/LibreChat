@@ -1,6 +1,11 @@
 import { Keyv } from 'keyv';
 import { discordChannelConfigSchema } from 'librechat-data-provider';
-import type { DiscordProviderClient, DiscordMetadataCache, ExchangeDiscordGuild } from './client';
+import type {
+  DiscordProviderClient,
+  DiscordProviderConfig,
+  DiscordMetadataCache,
+  ExchangeDiscordGuild,
+} from './client';
 import { createDiscordProviderClient } from './client';
 
 const applicationId = '123456789012345678';
@@ -390,7 +395,7 @@ it('refuses redirects and suppresses sensitive fetch exceptions', async () => {
     error: { code: 'provider_refused' },
   });
   fetchProvider.mockRejectedValueOnce(new Error(`fetch refused redirect ${botToken}`));
-  expect(await client.verifyApplication({ applicationId, botToken })).toEqual({
+  expect(await client.verifyApplication({ applicationId, botToken, fresh: true })).toEqual({
     ok: false,
     error: { code: 'provider_unavailable' },
   });
@@ -807,7 +812,7 @@ describe('metadata cache', () => {
   const cached = { ...configuration, metadataCacheMs: 45_000 };
   const calls = (path: string) =>
     fetchProvider.mock.calls.filter(([url]) => url === `https://discord.com/api/v10${path}`).length;
-  const withCache = (cache: DiscordMetadataCache, config = cached) =>
+  const withCache = (cache: DiscordMetadataCache, config: DiscordProviderConfig = cached) =>
     createDiscordProviderClient({ config, fetch: fetchProvider, cache });
 
   beforeEach(() => {
@@ -973,6 +978,32 @@ describe('metadata cache', () => {
       'bot:/users/@me',
       `guild:/guilds/${guildId}`,
     ]);
+  });
+
+  it('remembers a refusal in the process when no shared cache is set', async () => {
+    let now = 1_000_000;
+    jest.spyOn(Date, 'now').mockImplementation(() => now);
+    const provider = withCache(new Keyv(), { ...configuration, metadataCacheMs: 0 });
+    overrides.set('/applications/@me', () => json({}, 403));
+    const refused = { ok: false, error: { code: 'provider_refused' } };
+    expect(await provider.verifyApplication({ applicationId, botToken })).toEqual(refused);
+    expect(await provider.verifyApplication({ applicationId, botToken })).toEqual(refused);
+    expect(calls('/applications/@me')).toBe(1);
+    overrides.clear();
+    now += 10_001;
+    expect(await provider.verifyApplication({ applicationId, botToken })).toMatchObject({
+      ok: true,
+    });
+    // A deployment that turns the memory off asks Discord again every time.
+    const plain = withCache(new Keyv(), {
+      ...configuration,
+      metadataCacheMs: 0,
+      refusalMemoryMs: 0,
+    });
+    overrides.set('/applications/@me', () => json({}, 403));
+    expect(await plain.verifyApplication({ applicationId, botToken })).toEqual(refused);
+    expect(await plain.verifyApplication({ applicationId, botToken })).toEqual(refused);
+    expect(calls('/applications/@me')).toBe(4);
   });
 
   it('is disabled when the lifetime is 0', async () => {

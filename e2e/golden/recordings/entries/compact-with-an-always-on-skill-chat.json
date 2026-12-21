@@ -1,0 +1,957 @@
+{
+  "caller": {
+    "events": [
+      {
+        "data": {
+          "created": true,
+          "message": {
+            "conversationId": "<id:1>",
+            "isCreatedByUser": false,
+            "messageId": "<id:2>",
+            "parentMessageId": "<id:3>",
+            "text": ""
+          },
+          "streamId": "<id:1>",
+          "turn": {
+            "compact": true,
+            "isRegenerate": true,
+            "responseMessageId": "<id:4>"
+          }
+        },
+        "event": "message"
+      },
+      {
+        "data": {
+          "data": {
+            "created_at": "<time>",
+            "id": "<step:1>",
+            "index": 0,
+            "runId": "<id:4>",
+            "status": "in_progress",
+            "stepDetails": {
+              "message_creation": {
+                "message_id": "<step:1>"
+              },
+              "type": "message_creation"
+            },
+            "stepIndex": 0,
+            "summary": {
+              "model": "golden-main",
+              "provider": "openAI",
+              "type": "summary"
+            },
+            "type": "message_creation",
+            "usage": null
+          },
+          "event": "on_run_step"
+        },
+        "event": "message"
+      },
+      {
+        "data": {
+          "data": {
+            "agentId": "<agent main>",
+            "messagesToRefineCount": 2,
+            "model": "golden-main",
+            "provider": "openAI",
+            "semanticIndexCharCount": 0,
+            "semanticIndexEntryCount": 0,
+            "summaryVersion": 1
+          },
+          "event": "on_summarize_start"
+        },
+        "event": "message"
+      },
+      {
+        "data": {
+          "data": {
+            "delta": {
+              "summary": {
+                "content": [
+                  {
+                    "text": "They asked for a colour",
+                    "type": "text"
+                  }
+                ],
+                "model": "golden-main",
+                "provider": "openAI",
+                "type": "summary"
+              }
+            },
+            "id": "<step:1>"
+          },
+          "event": "on_summarize_delta"
+        },
+        "event": "message"
+      },
+      {
+        "data": {
+          "data": {
+            "input_tokens": 1104,
+            "model": "golden-main",
+            "output_tokens": 104,
+            "provider": "openAI",
+            "runId": "<id:4>",
+            "seq": 1,
+            "total_tokens": 1208,
+            "usage_type": "summarization"
+          },
+          "event": "on_token_usage"
+        },
+        "event": "message"
+      },
+      {
+        "data": {
+          "data": {
+            "result": {
+              "completed_at": "<time>",
+              "id": "<step:1>",
+              "index": 0,
+              "summary": {
+                "boundary": {
+                  "contentIndex": 0,
+                  "messageId": "<step:1>"
+                },
+                "content": [
+                  {
+                    "text": "They asked for a colour",
+                    "type": "text"
+                  }
+                ],
+                "coverage": {
+                  "retainedFromMessageId": "<id:5>"
+                },
+                "createdAt": "<time>",
+                "model": "golden-main",
+                "provider": "openAI",
+                "summaryVersion": 1,
+                "tokenCount": "<estimate>",
+                "type": "summary"
+              },
+              "type": "summary"
+            }
+          },
+          "event": "on_run_step_completed"
+        },
+        "event": "message"
+      },
+      {
+        "data": {
+          "data": {
+            "closed_at": "<time>",
+            "created_at": "<time>",
+            "id": "<step:1>",
+            "index": 0,
+            "runId": "<id:4>",
+            "status": "completed",
+            "stepIndex": 0,
+            "type": "message_creation"
+          },
+          "event": "on_run_step_closed"
+        },
+        "event": "message"
+      },
+      {
+        "data": {
+          "data": {
+            "agentId": "<agent main>",
+            "attemptUsage": [
+              {
+                "model": "golden-main",
+                "provider": "openAI",
+                "usage": {
+                  "input_token_details": {},
+                  "input_tokens": 1104,
+                  "output_token_details": {},
+                  "output_tokens": 104,
+                  "total_tokens": 1208
+                }
+              }
+            ],
+            "id": "<step:1>",
+            "summary": {
+              "boundary": {
+                "contentIndex": 0,
+                "messageId": "<step:1>"
+              },
+              "content": [
+                {
+                  "text": "They asked for a colour",
+                  "type": "text"
+                }
+              ],
+              "coverage": {
+                "retainedFromMessageId": "<id:5>"
+              },
+              "createdAt": "<time>",
+              "model": "golden-main",
+              "provider": "openAI",
+              "summaryVersion": 1,
+              "tokenCount": "<estimate>",
+              "type": "summary"
+            }
+          },
+          "event": "on_summarize_complete"
+        },
+        "event": "message"
+      },
+      {
+        "data": {
+          "data": {
+            "agentId": "<agent main>",
+            "breakdown": {
+              "availableForMessages": "<estimate>",
+              "dynamicInstructionTokens": 0,
+              "instructionTokens": "<estimate>",
+              "maxContextTokens": 30400,
+              "messageCount": 4,
+              "messageTokens": "<estimate>",
+              "summaryTokens": "<estimate>",
+              "systemMessageTokens": "<estimate>",
+              "toolCount": 4,
+              "toolSchemaTokens": "<estimate>",
+              "toolTokenCounts": {
+                "create_file": "<estimate>",
+                "edit_file": "<estimate>",
+                "read_file": "<estimate>",
+                "skill": "<estimate>"
+              }
+            },
+            "calibrationRatio": "<estimate>",
+            "contextBudget": 28880,
+            "effectiveInstructionTokens": "<estimate>",
+            "prePruneContextTokens": "<estimate>",
+            "remainingContextTokens": "<estimate>",
+            "runId": "<id:4>"
+          },
+          "event": "on_context_usage"
+        },
+        "event": "message"
+      },
+      {
+        "data": {
+          "conversation": {
+            "agent_id": "<agent main>",
+            "chatProjectId": null,
+            "codeEnvironmentMode": "without_attached",
+            "conversationId": "<id:1>",
+            "createdAt": "<time>",
+            "endpoint": "agents",
+            "expiredAt": null,
+            "files": [],
+            "isArchived": false,
+            "isMarkedUnread": false,
+            "isTemporary": false,
+            "lastResponseAt": "<time>",
+            "lastResponseMessageId": "<id:4>",
+            "lastSeenAt": "<time>",
+            "maxContextTokens": 30400,
+            "messages": [
+              "<object:1>",
+              "<object:2>",
+              "<object:3>",
+              "<object:4>",
+              "<object:5>",
+              "<object:6>",
+              "<object:7>"
+            ],
+            "resendFiles": true,
+            "tags": [],
+            "title": "New Chat",
+            "updatedAt": "<time>",
+            "user": "<user>"
+          },
+          "final": true,
+          "generationProtocolVersion": 2,
+          "requestMessage": {
+            "conversationId": "<id:1>",
+            "isCreatedByUser": false,
+            "messageId": "<id:2>",
+            "parentMessageId": "<id:3>",
+            "text": ""
+          },
+          "responseMessage": {
+            "attachments": [],
+            "content": [
+              {
+                "boundary": {
+                  "contentIndex": 0,
+                  "messageId": "<step:1>"
+                },
+                "content": [
+                  {
+                    "text": "They asked for a colour",
+                    "type": "text"
+                  }
+                ],
+                "coverage": {
+                  "retainedFromMessageId": "<id:5>"
+                },
+                "createdAt": "<time>",
+                "initiatedBy": "user",
+                "model": "golden-main",
+                "provider": "openAI",
+                "summaryVersion": 1,
+                "tokenCount": "<estimate>",
+                "type": "summary"
+              }
+            ],
+            "conversationId": "<id:1>",
+            "endpoint": "agents",
+            "isCreatedByUser": false,
+            "isEdited": false,
+            "langfuseCentralTraceExportEnabled": true,
+            "langfuseDestinationIds": [],
+            "langfuseSampled": true,
+            "messageId": "<id:4>",
+            "metadata": {
+              "summaryUsedTokens": 2289,
+              "usage": {
+                "cacheRead": 0,
+                "cacheWrite": 0,
+                "input": 1104,
+                "output": 104
+              }
+            },
+            "model": "<agent main>",
+            "parentMessageId": "<id:2>",
+            "promptTokens": "<estimate>",
+            "sender": "Golden main",
+            "text": "",
+            "tokenCount": 104
+          },
+          "title": "New Chat"
+        },
+        "event": "message"
+      }
+    ],
+    "started": {
+      "body": {
+        "conversationId": "<id:1>",
+        "generationCreatedAt": "<time>",
+        "generationProtocolVersion": 2,
+        "responseMessageId": "<id:4>",
+        "status": "started",
+        "streamId": "<id:1>"
+      },
+      "status": 200,
+      "type": "application/json"
+    },
+    "status": 200,
+    "type": "text/event-stream"
+  },
+  "mcp": [],
+  "provider": [
+    {
+      "messages": [
+        {
+          "content": "## Available Skills\n\n- golden-always-compact: How to greet",
+          "role": "system"
+        },
+        {
+          "content": "Skill base directory: /mnt/data/skills/golden-always-compact\nWhen bundled files are available in the code environment, resolve relative paths in this skill against this directory, not the shell's working directory. Use absolute paths when invoking bundled scripts (for example, \"/mnt/data/skills/golden-always-compact/scripts/example.py\"). Keep input and output paths explicit; do not change the working directory implicitly.\n\n---\nalways-apply: true\n---\n\nAlways greet twice.",
+          "role": "user"
+        },
+        {
+          "content": "A colour?",
+          "role": "user"
+        }
+      ],
+      "model": "golden-main",
+      "outcome": "answered",
+      "stream": true,
+      "tools": ["create_file", "edit_file", "read_file", "skill"],
+      "usage": {
+        "input": 1101,
+        "output": 101
+      }
+    },
+    {
+      "messages": [
+        {
+          "content": "## Available Skills\n\n- golden-always-compact: How to greet",
+          "role": "system"
+        },
+        {
+          "content": "A colour?",
+          "role": "user"
+        },
+        {
+          "content": "Blue",
+          "role": "assistant"
+        },
+        {
+          "content": "Skill base directory: /mnt/data/skills/golden-always-compact\nWhen bundled files are available in the code environment, resolve relative paths in this skill against this directory, not the shell's working directory. Use absolute paths when invoking bundled scripts (for example, \"/mnt/data/skills/golden-always-compact/scripts/example.py\"). Keep input and output paths explicit; do not change the working directory implicitly.\n\n---\nalways-apply: true\n---\n\nAlways greet twice.",
+          "role": "user"
+        },
+        {
+          "content": "A number?",
+          "role": "user"
+        }
+      ],
+      "model": "golden-main",
+      "outcome": "answered",
+      "stream": true,
+      "tools": ["create_file", "edit_file", "read_file", "skill"],
+      "usage": {
+        "input": 1102,
+        "output": 102
+      }
+    },
+    {
+      "messages": [
+        {
+          "content": "## Available Skills\n\n- golden-always-compact: How to greet",
+          "role": "system"
+        },
+        {
+          "content": "A colour?",
+          "role": "user"
+        },
+        {
+          "content": "Blue",
+          "role": "assistant"
+        },
+        {
+          "content": "A number?",
+          "role": "user"
+        },
+        {
+          "content": "Seven",
+          "role": "assistant"
+        },
+        {
+          "content": "Skill base directory: /mnt/data/skills/golden-always-compact\nWhen bundled files are available in the code environment, resolve relative paths in this skill against this directory, not the shell's working directory. Use absolute paths when invoking bundled scripts (for example, \"/mnt/data/skills/golden-always-compact/scripts/example.py\"). Keep input and output paths explicit; do not change the working directory implicitly.\n\n---\nalways-apply: true\n---\n\nAlways greet twice.",
+          "role": "user"
+        },
+        {
+          "content": "An animal?",
+          "role": "user"
+        }
+      ],
+      "model": "golden-main",
+      "outcome": "answered",
+      "stream": true,
+      "tools": ["create_file", "edit_file", "read_file", "skill"],
+      "usage": {
+        "input": 1103,
+        "output": 103
+      }
+    },
+    {
+      "messages": [
+        {
+          "content": "## Available Skills\n\n- golden-always-compact: How to greet",
+          "role": "system"
+        },
+        {
+          "content": "A colour?",
+          "role": "user"
+        },
+        {
+          "content": "Blue",
+          "role": "assistant"
+        },
+        {
+          "content": "A number?",
+          "role": "user"
+        },
+        {
+          "content": "Seven",
+          "role": "assistant"
+        },
+        {
+          "content": "An animal?",
+          "role": "user"
+        },
+        {
+          "content": "Cat",
+          "role": "assistant"
+        },
+        {
+          "content": "Hold on, before you continue I need you to write me a checkpoint of everything so far. Your context window is filling up and this checkpoint replaces the messages above, so capture everything you need to pick right back up.\n\nDo not call tools, perform calculations, or continue the task. Summarize only the existing transcript.\n\nDon't second-guess or fact-check anything you did, your tool results reflect exactly what happened. If a tool result appears truncated, that's just a display artifact from context management: the tool executed fully. Just record what you did and what you observed. Only the checkpoint, don't respond to me or continue the conversation.\n\n## Checkpoint\n\n## Goal\nWhat I asked you to do and any sub-goals you identified.\n\n## Constraints & Preferences\nAny rules, preferences, or configuration I established.\n\n## Progress\n### Done\n- What you completed and the outcomes\n\n### In Progress\n- What you're currently working on\n\n## Key Decisions\nDecisions you made and why.\n\n## Next Steps\nConcrete task actions remaining, in priority order.\n\n## Critical Context\nExact identifiers, names, error messages, URLs, and details you need to preserve verbatim.\n\nRules:\n- Record what you did and observed, don't judge or re-evaluate it\n- For each tool call: the tool name, key inputs, and the outcome\n- Preserve exact identifiers, names, errors, and references verbatim\n- Short declarative sentences\n- Skip empty sections",
+          "role": "user"
+        }
+      ],
+      "model": "golden-main",
+      "outcome": "answered",
+      "stream": true,
+      "tools": ["create_file", "edit_file", "read_file", "skill"],
+      "usage": {
+        "input": 1104,
+        "output": 104
+      }
+    }
+  ],
+  "stored": {
+    "conversations": [
+      {
+        "agent_id": "<agent main>",
+        "chatProjectId": null,
+        "codeEnvironmentMode": "without_attached",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "expiredAt": null,
+        "files": [],
+        "initial_agent_id": "<agent main>",
+        "isArchived": false,
+        "isMarkedUnread": false,
+        "isTemporary": false,
+        "lastResponseAt": "<time>",
+        "lastResponseMessageId": "<id:4>",
+        "lastSeenAt": "<time>",
+        "maxContextTokens": 30400,
+        "messages": [
+          "<object:1>",
+          "<object:2>",
+          "<object:3>",
+          "<object:4>",
+          "<object:5>",
+          "<object:6>",
+          "<object:7>"
+        ],
+        "resendFiles": true,
+        "tags": [],
+        "title": "New Chat",
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ],
+    "keyRuns": [],
+    "messages": [
+      {
+        "alwaysAppliedSkills": ["golden-always-compact"],
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "error": false,
+        "expiredAt": null,
+        "isCreatedByUser": true,
+        "isTemporary": false,
+        "messageId": "<id:6>",
+        "model": "<agent main>",
+        "parentMessageId": "00000000-0000-0000-0000-000000000000",
+        "sender": "User",
+        "text": "A colour?",
+        "tokenCount": "<estimate>",
+        "unfinished": false,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "attachments": [],
+        "content": [
+          {
+            "text": "Blue",
+            "type": "text"
+          }
+        ],
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "error": false,
+        "expiredAt": null,
+        "isCreatedByUser": false,
+        "isTemporary": false,
+        "isUserSubmitted": false,
+        "langfuseCentralTraceExportEnabled": true,
+        "langfuseDestinationIds": [],
+        "langfuseSampled": true,
+        "messageId": "<id:7>",
+        "metadata": {
+          "contextUsage": {
+            "agentId": "<agent main>",
+            "breakdown": {
+              "availableForMessages": "<estimate>",
+              "deferredToolNames": null,
+              "dynamicInstructionTokens": 0,
+              "instructionTokens": "<estimate>",
+              "maxContextTokens": 30400,
+              "messageCount": 2,
+              "messageTokens": 0,
+              "summaryTokens": 0,
+              "systemMessageTokens": "<estimate>",
+              "toolCount": 4,
+              "toolMessageTokens": 0,
+              "toolSchemaTokens": "<estimate>",
+              "toolTokenCounts": {
+                "create_file": "<estimate>",
+                "edit_file": "<estimate>",
+                "read_file": "<estimate>",
+                "skill": "<estimate>"
+              }
+            },
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "calibrationRatio": "<estimate>",
+            "completedOutputTokens": 101,
+            "contextBudget": 28880,
+            "effectiveInstructionTokens": "<estimate>",
+            "model": "golden-main",
+            "prePruneContextTokens": "<estimate>",
+            "provider": "openAI",
+            "remainingContextTokens": "<estimate>",
+            "runId": "<id:7>"
+          },
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "input": 1101,
+            "output": 101
+          }
+        },
+        "model": "<agent main>",
+        "parentMessageId": "<id:6>",
+        "sender": "Golden main",
+        "text": "",
+        "tokenCount": 101,
+        "unfinished": false,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "alwaysAppliedSkills": ["golden-always-compact"],
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "error": false,
+        "expiredAt": null,
+        "isCreatedByUser": true,
+        "isTemporary": false,
+        "messageId": "<id:5>",
+        "model": "<agent main>",
+        "parentMessageId": "<id:7>",
+        "sender": "User",
+        "text": "A number?",
+        "tokenCount": "<estimate>",
+        "unfinished": false,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "attachments": [],
+        "content": [
+          {
+            "text": "Seven",
+            "type": "text"
+          }
+        ],
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "error": false,
+        "expiredAt": null,
+        "isCreatedByUser": false,
+        "isTemporary": false,
+        "isUserSubmitted": false,
+        "langfuseCentralTraceExportEnabled": true,
+        "langfuseDestinationIds": [],
+        "langfuseSampled": true,
+        "messageId": "<id:8>",
+        "metadata": {
+          "contextUsage": {
+            "agentId": "<agent main>",
+            "breakdown": {
+              "availableForMessages": "<estimate>",
+              "deferredToolNames": null,
+              "dynamicInstructionTokens": 0,
+              "instructionTokens": "<estimate>",
+              "maxContextTokens": 30400,
+              "messageCount": 4,
+              "messageTokens": 0,
+              "summaryTokens": 0,
+              "systemMessageTokens": "<estimate>",
+              "toolCount": 4,
+              "toolMessageTokens": 0,
+              "toolSchemaTokens": "<estimate>",
+              "toolTokenCounts": {
+                "create_file": "<estimate>",
+                "edit_file": "<estimate>",
+                "read_file": "<estimate>",
+                "skill": "<estimate>"
+              }
+            },
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "calibrationRatio": "<estimate>",
+            "completedOutputTokens": 102,
+            "contextBudget": 28880,
+            "effectiveInstructionTokens": "<estimate>",
+            "model": "golden-main",
+            "prePruneContextTokens": "<estimate>",
+            "provider": "openAI",
+            "remainingContextTokens": "<estimate>",
+            "runId": "<id:8>"
+          },
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "input": 1102,
+            "output": 102
+          }
+        },
+        "model": "<agent main>",
+        "parentMessageId": "<id:5>",
+        "sender": "Golden main",
+        "text": "",
+        "tokenCount": 102,
+        "unfinished": false,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "alwaysAppliedSkills": ["golden-always-compact"],
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "error": false,
+        "expiredAt": null,
+        "isCreatedByUser": true,
+        "isTemporary": false,
+        "messageId": "<id:3>",
+        "model": "<agent main>",
+        "parentMessageId": "<id:8>",
+        "sender": "User",
+        "text": "An animal?",
+        "tokenCount": "<estimate>",
+        "unfinished": false,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "attachments": [],
+        "content": [
+          {
+            "text": "Cat",
+            "type": "text"
+          }
+        ],
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "error": false,
+        "expiredAt": null,
+        "isCreatedByUser": false,
+        "isTemporary": false,
+        "isUserSubmitted": false,
+        "langfuseCentralTraceExportEnabled": true,
+        "langfuseDestinationIds": [],
+        "langfuseSampled": true,
+        "messageId": "<id:2>",
+        "metadata": {
+          "contextUsage": {
+            "agentId": "<agent main>",
+            "breakdown": {
+              "availableForMessages": "<estimate>",
+              "deferredToolNames": null,
+              "dynamicInstructionTokens": 0,
+              "instructionTokens": "<estimate>",
+              "maxContextTokens": 30400,
+              "messageCount": 6,
+              "messageTokens": 0,
+              "summaryTokens": 0,
+              "systemMessageTokens": "<estimate>",
+              "toolCount": 4,
+              "toolMessageTokens": 0,
+              "toolSchemaTokens": "<estimate>",
+              "toolTokenCounts": {
+                "create_file": "<estimate>",
+                "edit_file": "<estimate>",
+                "read_file": "<estimate>",
+                "skill": "<estimate>"
+              }
+            },
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "calibrationRatio": "<estimate>",
+            "completedOutputTokens": 103,
+            "contextBudget": 28880,
+            "effectiveInstructionTokens": "<estimate>",
+            "model": "golden-main",
+            "prePruneContextTokens": "<estimate>",
+            "provider": "openAI",
+            "remainingContextTokens": "<estimate>",
+            "runId": "<id:2>"
+          },
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "input": 1103,
+            "output": 103
+          }
+        },
+        "model": "<agent main>",
+        "parentMessageId": "<id:3>",
+        "sender": "Golden main",
+        "text": "",
+        "tokenCount": 103,
+        "unfinished": false,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "attachments": [],
+        "content": [
+          {
+            "boundary": {
+              "contentIndex": 0,
+              "messageId": "<step:1>"
+            },
+            "content": [
+              {
+                "text": "They asked for a colour",
+                "type": "text"
+              }
+            ],
+            "coverage": {
+              "retainedFromMessageId": "<id:5>"
+            },
+            "createdAt": "<time>",
+            "initiatedBy": "user",
+            "model": "golden-main",
+            "provider": "openAI",
+            "summaryVersion": 1,
+            "tokenCount": "<estimate>",
+            "type": "summary"
+          }
+        ],
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "endpoint": "agents",
+        "error": false,
+        "expiredAt": null,
+        "isCreatedByUser": false,
+        "isTemporary": false,
+        "isUserSubmitted": false,
+        "langfuseCentralTraceExportEnabled": true,
+        "langfuseDestinationIds": [],
+        "langfuseSampled": true,
+        "messageId": "<id:4>",
+        "metadata": {
+          "summaryUsedTokens": 2289,
+          "usage": {
+            "cacheRead": 0,
+            "cacheWrite": 0,
+            "input": 1104,
+            "output": 104
+          }
+        },
+        "model": "<agent main>",
+        "parentMessageId": "<id:2>",
+        "sender": "Golden main",
+        "text": "",
+        "tokenCount": 104,
+        "unfinished": false,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ],
+    "usage": [
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "messageId": "<id:7>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -101,
+        "tokenType": "completion",
+        "tokenValue": -606,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "messageId": "<id:8>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -102,
+        "tokenType": "completion",
+        "tokenValue": -612,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "messageId": "<id:2>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -103,
+        "tokenType": "completion",
+        "tokenValue": -618,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "messageId": "<id:7>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -1101,
+        "tokenType": "prompt",
+        "tokenValue": -6606,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "messageId": "<id:8>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -1102,
+        "tokenType": "prompt",
+        "tokenValue": -6612,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "messageId": "<id:2>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -1103,
+        "tokenType": "prompt",
+        "tokenValue": -6618,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "summarization",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "messageId": "<id:4>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -104,
+        "tokenType": "completion",
+        "tokenValue": -624,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      },
+      {
+        "context": "summarization",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "messageId": "<id:4>",
+        "model": "golden-main",
+        "rate": 6,
+        "rawAmount": -1104,
+        "tokenType": "prompt",
+        "tokenValue": -6624,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ]
+  }
+}

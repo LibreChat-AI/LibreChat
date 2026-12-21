@@ -1,24 +1,34 @@
 import { logger } from '@librechat/data-schemas';
 import {
+  Constants,
   EModelEndpoint,
+  splitMCPToolKey,
+  buildServerNameAliases,
   isEphemeralAgentId,
   extractEnvVariable,
   normalizeEndpointName,
 } from 'librechat-data-provider';
-import type { Agent, TConversation, TEndpointOption } from 'librechat-data-provider';
+import type {
+  Agent,
+  TConversation,
+  TEndpointOption,
+  TEphemeralAgent,
+} from 'librechat-data-provider';
 import type { AppConfig } from '@librechat/data-schemas';
 import type { NextFunction, Response } from 'express';
 import type { OpenIDSessionRefreshService } from '~/auth/openid/session';
+import type { OpenIDRequest } from '~/auth/openid/types';
+import type { LoadAddedAgentDeps } from '~/agents/added';
 import type { ServerRequest } from '~/types/http';
 import {
   extractOpenIDTokenInfo,
   isOpenIDTokenValid,
   OpenIDReauthRequiredError,
 } from '~/utils/oidc';
-import { getBuiltInBaseURL } from '~/endpoints/openai/initialize';
+import { getBuiltInBaseURL, isTrustedAzureEnvURL } from '~/endpoints/openai/initialize';
+import { loadAddedAgent, resolveAddedModel } from '~/agents/added';
 import { getSafeErrorMetadata } from '~/utils/errors';
 import { needsOpenIDAccessToken } from '~/utils/env';
-import { resolveAddedModel } from '~/agents/added';
 import { isUserProvided } from '~/utils/common';
 import { mergeHeaders } from '~/utils/headers';
 
@@ -29,14 +39,19 @@ type Target = { endpoint: string; model?: string };
 
 /** `buildEndpointOption` also carries the added conversation of a multi-response turn. */
 type TurnOption = Partial<TEndpointOption> & {
-  addedConvo?: Pick<TConversation, 'endpoint' | 'model' | 'agent_id' | 'spec'> | null;
+  addedConvo?: TConversation | null;
 };
 
 /** The request cache of the added conversation's saved agent, read by `loadAddedAgent`. */
-type TurnRequest = ServerRequest & { resolvedAddedAgent?: Agent | null };
+type TurnRequest = ServerRequest &
+  Pick<OpenIDRequest, 'session'> & {
+    body: { ephemeralAgent?: TEphemeralAgent; spec?: string | null };
+    resolvedAddedAgent?: Agent | null;
+  };
 
 export interface OpenIDTokenRefreshDeps
-  extends Pick<OpenIDSessionRefreshService, 'createOpenIDSessionTokenProvider'> {
+  extends Pick<OpenIDSessionRefreshService, 'createOpenIDSessionTokenProvider'>,
+    Required<Pick<LoadAddedAgentDeps, 'getAccessibleMCPServers'>> {
   /** Reads a saved agent the access check did not cache, as `loadAddedAgent` does. */
   getAgent: (filter: { id: string }) => Promise<Agent | null>;
 }
@@ -65,7 +80,10 @@ function getTargetHeaders(
     case EModelEndpoint.azureOpenAI: {
       const azure = endpoints.azureOpenAI;
       const group = model ? azure?.modelGroupMap?.[model]?.group : undefined;
-      return mergeHeaders(shared, group ? azure?.groupMap?.[group]?.additionalHeaders : undefined);
+      if (group && azure?.groupMap?.[group]) {
+        return mergeHeaders(shared, azure.groupMap[group].additionalHeaders);
+      }
+      return isTrustedAzureEnvURL(getBuiltInBaseURL(endpoint)) ? shared : undefined;
     }
     case EModelEndpoint.bedrock:
       return undefined;
@@ -123,8 +141,9 @@ async function resolveAddedAgent(
  */
 async function getTurnTargets(
   req: TurnRequest,
-  getAgent: OpenIDTokenRefreshDeps['getAgent'],
-): Promise<Target[]> {
+  { getAgent, getAccessibleMCPServers }: OpenIDTokenRefreshDeps,
+  checkObo: boolean,
+) {
   const option = req.body?.endpointOption as TurnOption | undefined;
   const added = option?.addedConvo;
   const savedAgentId =
@@ -145,12 +164,47 @@ async function getTurnTargets(
   } else if (added) {
     add(added.endpoint, resolveAddedModel(added, req.config?.modelSpecs));
   }
-  return targets;
+  const user = req.user;
+  if (!checkObo || !user?.id) {
+    return { targets, obo: false };
+  }
+
+  /** An added model spec can pin different servers. Keep its selection rules, but leave
+   * the tools unexpanded: the server name alone decides whether OBO needs a session. */
+  let catalog: ReturnType<typeof getAccessibleMCPServers> | undefined;
+  const { id, role } = user;
+  const getServers = () => (catalog ??= getAccessibleMCPServers(id, role));
+  const pane =
+    added && !savedAgentId
+      ? await loadAddedAgent(
+          {
+            req: { user, body: req.body, config: { ...req.config } },
+            conversation: added,
+            primaryAgent: agent,
+          },
+          { getAgent, getAccessibleMCPServers: getServers, getMCPServerTools: async () => null },
+        )
+      : addedAgent;
+  const tools = [...(agent?.tools ?? []), ...(pane?.tools ?? [])];
+  if (!tools.some((tool) => tool.includes(Constants.mcp_delimiter))) {
+    return { targets, obo: false };
+  }
+  const servers = await getServers();
+  const raw = Object.keys(servers);
+  const aliases = buildServerNameAliases(raw);
+  /** Legacy keys use raw names, which can themselves contain the MCP delimiter. */
+  const names = [...raw, ...aliases.keys()];
+  const obo = tools.some((tool) => {
+    const [, name] = splitMCPToolKey(tool, names);
+    return name != null && servers[aliases.get(name) ?? name]?.obo != null;
+  });
+  return { targets, obo };
 }
 
 /**
  * Makes the user's OpenID access token current before an agent turn is accepted, when an endpoint
- * the turn uses forwards it in a header. `req.user.federatedTokens` holds what the OpenID strategy
+ * the turn uses forwards it in a header or an OBO tool needs a lapsed session restored.
+ * `req.user.federatedTokens` holds what the OpenID strategy
  * read from the session at authentication, and the header resolver refuses an expired or missing
  * access token only once the turn is running. The session reuses its live token or refreshes it
  * through the IdP, as for MCP bearer headers; when it cannot, the request ends with a 401 before
@@ -158,10 +212,7 @@ async function getTurnTargets(
  * token-reuse strategy authenticated are considered: trigger and queued-turn requests carry no
  * browser session.
  */
-export function createOpenIDTokenRefresh({
-  createOpenIDSessionTokenProvider,
-  getAgent,
-}: OpenIDTokenRefreshDeps) {
+export function createOpenIDTokenRefresh(deps: OpenIDTokenRefreshDeps) {
   return async function refreshOpenIDToken(
     req: TurnRequest,
     res: Response,
@@ -169,29 +220,38 @@ export function createOpenIDTokenRefresh({
   ): Promise<void> {
     const user = req.user;
     const endpoints = req.config?.endpoints;
-    if (user == null || endpoints == null || req.authStrategy !== 'openidJwt') {
+    if (user == null || req.authStrategy !== 'openidJwt') {
       return next();
     }
-    if (!anyForwardsOpenIDAccessToken(endpoints)) {
+    /** A still-valid ID bearer can outlive the session that supplies OBO's access token.
+     * Live sessions already refresh at tool invocation, so skip the catalog in that case. */
+    const lapsed = req.session != null && !req.session.openidTokens;
+    const forwards = endpoints != null && anyForwardsOpenIDAccessToken(endpoints);
+    if (!lapsed && !forwards) {
       return next();
     }
-    const tokenInfo = extractOpenIDTokenInfo(user);
-    if (tokenInfo == null || isOpenIDTokenValid(tokenInfo)) {
+    const tokenInfo = forwards ? extractOpenIDTokenInfo(user) : null;
+    const needsHeader = endpoints != null && tokenInfo != null && !isOpenIDTokenValid(tokenInfo);
+    if (!lapsed && !needsHeader) {
       return next();
     }
-    let targets: Target[];
+    let turn;
     try {
-      targets = await getTurnTargets(req, getAgent);
+      turn = await getTurnTargets(req, deps, lapsed);
     } catch (error) {
       return next(error);
     }
-    if (!targets.some((target) => needsOpenIDAccessToken(getTargetHeaders(endpoints, target)))) {
+    if (
+      !turn.obo &&
+      (!needsHeader ||
+        !turn.targets.some((target) => needsOpenIDAccessToken(getTargetHeaders(endpoints, target))))
+    ) {
       return next();
     }
 
     let tokens;
     try {
-      tokens = await createOpenIDSessionTokenProvider({
+      tokens = await deps.createOpenIDSessionTokenProvider({
         req,
         res,
         user,

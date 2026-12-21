@@ -29,6 +29,7 @@ import {
 } from '~/agents/toggles';
 import { requiresEphemeralUserConnection, validateMCPServerConfig } from '~/mcp/utils';
 import { applyModelSpecPreset, resolveModelSpecForEndpoint } from '~/modelSpecs';
+import { resolveEphemeralInstructions, withoutDisabledCopy } from './load';
 import { resolveMCPClientCapabilityProfile } from '~/mcp/capabilities';
 import { getLookupConcurrency } from '~/utils/concurrency';
 import { getAgentInferencePolicy } from '~/agents/input';
@@ -253,6 +254,7 @@ export async function loadAddedAgent(
     if (!agent) {
       agent = await deps.getAgent({ id: conversation.agent_id });
     }
+    agent = withoutDisabledCopy(agent);
     if (!agent) {
       logger.warn(`[loadAddedAgent] Agent ${conversation.agent_id} not found`);
       return null;
@@ -284,6 +286,8 @@ export async function loadAddedAgent(
   if (!parsedBody) {
     return null;
   }
+  const defaultParamsEndpoint = getAgentInferencePolicy(endpoint, appConfig).customParams
+    ?.defaultParamsEndpoint;
   /** Kept out of the parameters as `buildOptions` and `loadEphemeralAgent` keep
    *  them out of the primary's: request fields, the model and the prompt. */
   const {
@@ -293,10 +297,19 @@ export async function loadAddedAgent(
     chatProjectId: _chatProjectId,
     model: _model,
     promptPrefix,
+    system,
     ...model_parameters
   } = parsedBody;
   const agentModel = getAddedModel(model, specResult);
-  const instructions = typeof promptPrefix === 'string' ? promptPrefix : '';
+  const instructions =
+    resolveEphemeralInstructions({
+      endpoint,
+      defaultParamsEndpoint,
+      model: agentModel,
+      promptPrefix,
+      system,
+      fallback: '',
+    }) ?? '';
 
   const capabilityProfile = resolveMCPClientCapabilityProfile(
     resolveMCPAppsPolicy(appConfig?.mcpSettings?.apps),

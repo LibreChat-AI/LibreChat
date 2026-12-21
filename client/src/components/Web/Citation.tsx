@@ -6,6 +6,7 @@ import type { CitationProps } from './types';
 import { SourceHovercard, FaviconImage, getCleanDomain } from '~/components/Web/SourceHovercard';
 import FilePreviewDialog from '~/components/Chat/Messages/Content/FilePreviewDialog';
 import { CitationContext, useCitation, useCompositeCitations } from './Context';
+import { useOptionalMessagesConversation } from '~/Providers';
 import { useLocalize } from '~/hooks';
 
 interface FileCitationMetadata {
@@ -59,6 +60,7 @@ interface CompositeCitationProps {
 }
 
 export function CompositeCitation(props: CompositeCitationProps) {
+  const projectId = useOptionalMessagesConversation().conversation?.chatProjectId;
   const localize = useLocalize();
   const { citations, citationId } = props.node?.properties ?? ({} as CitationProps);
   const { setHoveredCitationId } = useContext(CitationContext);
@@ -285,6 +287,7 @@ export function CompositeCitation(props: CompositeCitationProps) {
           fileType={fileMeta?.fileType}
           fileSource={fileMeta?.storageType}
           fileSize={fileMeta?.fileBytes}
+          projectId={projectId}
         />
       )}
     </>
@@ -300,6 +303,7 @@ interface CitationComponentProps {
 }
 
 export function Citation(props: CitationComponentProps) {
+  const projectId = useOptionalMessagesConversation().conversation?.chatProjectId;
   const localize = useLocalize();
   const { citation, citationId } = props.node?.properties ?? {};
   const { setHoveredCitationId } = useContext(CitationContext);
@@ -362,6 +366,7 @@ export function Citation(props: CitationComponentProps) {
           fileType={fileMeta?.fileType}
           fileSource={fileMeta?.storageType}
           fileSize={fileMeta?.fileBytes}
+          projectId={projectId}
         />
       )}
     </>

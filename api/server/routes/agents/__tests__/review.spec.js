@@ -6,7 +6,7 @@ let mockLimit;
 jest.mock('@librechat/api', () => ({
   ...jest.requireActual('@librechat/api'),
   isEnabled: () => true,
-  captureScheduleFireContext: jest.fn(),
+  captureTurnOrigin: jest.fn(),
 }));
 jest.mock('~/server/middleware', () => {
   const middleware = {

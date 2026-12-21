@@ -51,6 +51,7 @@ import { createModelBoundChatModelCallback } from '~/middleware/modelBoundConten
 import { InMemoryJobStore } from '~/stream/implementations/InMemoryJobStore';
 import { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import { getPiiRegexProgramSize } from './programSize';
+import { asTurn } from '~/agents/chat/turn.helper';
 import { createRun } from '~/agents/run';
 
 const marker = 'private phrase example';
@@ -475,8 +476,8 @@ it('only marks requests admitted by the authenticated interactive router', () =>
   expect(isInteractiveAssistantRequest(request)).toBe(true);
   for (const rejected of [
     { ...request, path: '/resume' },
-    { ...request, _isAgentTrigger: true },
-    { ...request, _isScheduledFire: true },
+    { ...request, ...asTurn({ triggered: true }, request) },
+    { ...request, ...asTurn({ scheduled: true }, request) },
     { ...request, body: { text: 'Hello', files: ['file'] } },
   ]) {
     admit(rejected);

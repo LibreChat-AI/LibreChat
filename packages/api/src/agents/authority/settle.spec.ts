@@ -1,5 +1,6 @@
 import type { SubjectAdapter } from './subject';
-import { createRunSettler, settleStoppedTurn } from './settle';
+import { classifyTurnFailure, createRunSettler, settleStoppedTurn } from './settle';
+import { asTurn } from '~/agents/chat/turn.helper';
 
 type Adapter = Pick<SubjectAdapter, 'claims' | 'settle'>;
 
@@ -8,7 +9,7 @@ const OWNER = 'owner-1';
 function trigger(source: Record<string, unknown>) {
   return {
     user: { id: OWNER },
-    _isAgentTrigger: true,
+    ...asTurn({ triggered: true }),
     body: {
       agent_id: 'agent_1',
       clientRequestId: 'delivery-1',
@@ -62,7 +63,7 @@ describe('createRunSettler', () => {
 
   it('settles nothing for a request no trigger made', async () => {
     const mine = adapter('subscription');
-    const req = { ...subscription, _isAgentTrigger: false };
+    const req = { ...subscription, ...asTurn({ triggered: false }, subscription) };
     await expect(createRunSettler([mine])(req, { status: 'success' })).resolves.toBe(true);
     expect(mine.settle).not.toHaveBeenCalled();
   });
@@ -142,5 +143,30 @@ describe('settleStoppedTurn', () => {
     expect(mine.settle).toHaveBeenCalledWith(
       expect.objectContaining({ status: 'interrupted', error: 'Scheduled run was stopped' }),
     );
+  });
+});
+
+describe('classifyTurnFailure', () => {
+  const balance = new Error(JSON.stringify({ type: 'token_balance', balance: 0, tokenCost: 12 }));
+
+  it('settles a balance refusal as skipped for the balance', () => {
+    expect(classifyTurnFailure(balance)).toEqual({ status: 'skipped_balance' });
+  });
+
+  it('settles any other failure as an error with its message', () => {
+    expect(classifyTurnFailure(new Error('provider exploded'))).toEqual({
+      status: 'error',
+      error: 'provider exploded',
+    });
+    expect(classifyTurnFailure({})).toEqual({ status: 'error', error: 'Generation failed' });
+  });
+
+  it('settles a stopped turn, or one whose schedule ended, as interrupted', () => {
+    expect(classifyTurnFailure(balance, true)).toEqual({
+      status: 'interrupted',
+      error: balance.message,
+    });
+    const ended = Object.assign(new Error('schedule ended'), { code: 'SCHEDULE_NO_LONGER_ACTIVE' });
+    expect(classifyTurnFailure(ended)).toEqual({ status: 'interrupted', error: 'schedule ended' });
   });
 });

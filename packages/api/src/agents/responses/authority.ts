@@ -25,7 +25,10 @@ export interface BackgroundResponseAuthorityDependencies {
   ) => Promise<boolean>;
   getRole: (role: string) => Promise<IRole | null>;
   getConfig: (user: IUser) => Promise<AppConfig>;
-  getAgentPermissions: (agentId: string, user: { id: string; role: string }) => Promise<number>;
+  getAgentPermissions: (
+    agentId: string,
+    user: { id: string; role: string; idOnTheSource?: string | null },
+  ) => Promise<number>;
   isPrincipalActive: (userId: string) => Promise<boolean>;
   now?: () => number;
 }
@@ -71,7 +74,11 @@ export function createBackgroundResponseAuthorityResolver(
         deps.getRole(user.role),
         deps.getConfig(user),
         deps.isPrincipalActive(owner.userId),
-        deps.getAgentPermissions(agentId, { id: owner.userId, role: user.role }),
+        deps.getAgentPermissions(agentId, {
+          id: owner.userId,
+          role: user.role,
+          idOnTheSource: user.idOnTheSource,
+        }),
       ]);
       const remote = config.endpoints?.agents?.remoteApi;
       if (

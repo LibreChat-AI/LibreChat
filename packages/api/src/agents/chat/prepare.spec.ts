@@ -1,0 +1,356 @@
+import { logger } from '@librechat/data-schemas';
+import { AgentCapabilities, PermissionBits } from 'librechat-data-provider';
+import type { AppConfig } from '@librechat/data-schemas';
+import type { ChatAgentContext, ChatRunDeps, ChatRun } from './prepare';
+import type { ExecutionContext } from '~/agents/authority/context';
+import type { RequestBody } from '~/types/http';
+import type { TurnScope } from '~/agents/scope';
+import { endMCPLoad, PreflightError, noteMCPLoadFailure } from '~/agents/authority/readiness';
+import { user, config, makeAgent, makeConfig } from './__tests__/helpers/agents';
+import { makeRunFiles, makeStore } from './__tests__/helpers/host';
+import { AgentNotFoundError } from '~/agents/errors';
+import { getMCPRequestContext } from '~/mcp/request';
+import { createTurnUsage } from '~/insights/record';
+import { createTurnScope } from '~/agents/scope';
+import { readChatTurnState } from './state';
+import { prepareChatRun } from './prepare';
+
+const PRIMARY_ID = 'agent_primary';
+
+/** A run an event started with an API key, whose MCP choice the key decides. */
+const keyRun: ExecutionContext = {
+  principal: { userId: 'user-1' },
+  source: {
+    type: 'trigger',
+    manual: false,
+    resumed: false,
+    subject: { kind: 'key', id: 'key-1' },
+  },
+  unattended: true,
+};
+
+function setup({ strict = false }: { strict?: boolean } = {}) {
+  const calls: string[] = [];
+  const note =
+    <T>(name: string, value: T) =>
+    async (): Promise<T> => {
+      calls.push(name);
+      return value;
+    };
+  const appConfig: AppConfig = {
+    ...config,
+    endpoints: {
+      agents: { capabilities: [AgentCapabilities.skills, AgentCapabilities.execute_code] },
+    },
+  };
+  const scope: TurnScope = { user, config: appConfig, body: { conversationId: 'convo-1' } };
+  const run: ChatRun = {
+    scope,
+    streamId: 'stream-1',
+    signal: new AbortController().signal,
+    requestFiles: [],
+    endpointOption: {
+      agent: Promise.resolve(makeAgent(PRIMARY_ID)),
+      model_parameters: { model: 'gpt-test' },
+    },
+  };
+  const deps: ChatRunDeps = {
+    db: {
+      getConvo: jest.fn(note('conversation', null)),
+      getUserById: jest.fn(note('skill states', null)),
+      getRoleByName: jest.fn(note('projects role', null)),
+      getProjectFiles: jest.fn(note('project files', [])),
+      getChatProjectGrant: jest.fn(note('project grant', null)),
+      getAgentApiKeyById: jest.fn(note('strict choice', { mcpStrict: strict })),
+      readScheduleRetryCodeEnvironmentDecision: jest.fn(async () => null),
+      readAdmittedConvoCodeEnvironmentDecision: jest.fn(async () => null),
+    },
+    tools: {
+      createArtifactToolEnd: () => jest.fn(async () => undefined),
+      loadForExecution: jest.fn(async () => ({ loadedTools: [] })),
+      enrichLoaded: ({ result }) => result,
+      getActionObserver: () => undefined,
+      getDetachedActions: () => undefined,
+      createProvisionFiles: () => async () => undefined,
+      persistBackgroundCodeResult: undefined,
+      backgroundCompletion: { persist: jest.fn(async () => true), claim: jest.fn() },
+      emitAttachment: jest.fn(),
+      emitPtcProgress: jest.fn(),
+      skillTools: {},
+      primer: {
+        getAuthHeaders: jest.fn(async () => ({})),
+        digestFile: jest.fn(async () => null),
+        recordImport: jest.fn(async () => undefined),
+      },
+      createRunFiles: jest.fn(({ contexts }) => {
+        calls.push('run files');
+        return makeRunFiles(contexts).bindings;
+      }),
+      publishTaskActivity: jest.fn(async () => undefined),
+    },
+    subagents: {
+      loadAgentCopy: jest.fn(async () => null),
+      checkPermission: jest.fn(async () => true),
+      getAppConfig: async () => appConfig,
+      getAccessibleMcpServerNames: async () => [],
+      buildAgentToolContext: (): ChatAgentContext => ({}),
+      createProvisionFilesCallback: () => async () => undefined,
+      threadStore: makeStore(),
+    },
+    skills: {
+      listSkillsByAccess: undefined,
+      listAlwaysApplySkills: undefined,
+      getSkillByName: undefined,
+      canCreate: jest.fn(note('skill create', false)),
+      findAccessible: jest.fn(async ({ requiredPermissions }) => {
+        calls.push(requiredPermissions === PermissionBits.VIEW ? 'skills view' : 'skills edit');
+        return [];
+      }),
+      prime: jest.fn(async () => ({})),
+    },
+    resolveToolRoleGrants: jest.fn(
+      note('role grants', { runCode: true, fileSearch: true, webSearch: true }),
+    ),
+    resolveMemoryAvailability: jest.fn(note('memory', false)),
+    resolveLinkedInstructions: undefined,
+    initializeAgent: jest.fn(async ({ agent }) => {
+      calls.push(`agent:${agent.id}`);
+      return makeConfig(agent);
+    }),
+    validateAgentModel: jest.fn(note('agent model', { isValid: true })),
+    loadAgentTools: jest.fn(async () => ({ tools: [] })),
+    discoverConnectedAgents: jest.fn(async () => {
+      calls.push('connected agents');
+      return { agentConfigs: new Map(), edges: [], skippedAgentIds: new Set<string>() };
+    }),
+    processAddedConvo: jest.fn(note('added agent', {})),
+    getCustomEndpointConfig: jest.fn(),
+    getTokenConfigStore: () => undefined,
+  };
+  return { run, deps, scope, calls };
+}
+
+/** What `initializeAgent` passes the loader for an agent with one tool. */
+const toolLoad = {
+  agentId: PRIMARY_ID,
+  provider: 'openAI',
+  model: 'gpt-test',
+  tools: ['web_search'],
+  tool_options: undefined,
+  tool_resources: undefined,
+  codeExecutionContext: makeConfig(makeAgent(PRIMARY_ID)).codeExecutionContext,
+};
+
+describe('prepareChatRun', () => {
+  it('counts a shared skill once across the added agent and foreground tools', async () => {
+    const { run, deps } = setup();
+    const recorded: string[] = [];
+    run.turnUsage = createTurnUsage({
+      enabled: true,
+      user,
+      secret: 'test',
+      write: async ({ itemId }) => {
+        recorded.push(itemId);
+      },
+    });
+    deps.processAddedConvo = async ({ turnUsage }) => {
+      turnUsage?.skill('shared');
+      turnUsage?.skill('added');
+      return {};
+    };
+
+    const { toolExecuteOptions } = await prepareChatRun(run, deps);
+    toolExecuteOptions.turnUsage?.skill('shared');
+    toolExecuteOptions.turnUsage?.skill('foreground');
+    await new Promise((resolve) => setImmediate(resolve));
+    expect(recorded).toEqual(['shared', 'added', 'foreground']);
+  });
+
+  it('starts every independent read before any of them has finished', async () => {
+    const { run, deps, calls } = setup();
+    let release = () => {};
+    const held = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const hold =
+      <T>(name: string, value: T) =>
+      async (): Promise<T> => {
+        calls.push(name);
+        await held;
+        return value;
+      };
+    deps.db.getConvo = hold('conversation', null);
+    deps.skills.canCreate = hold('skill create', false);
+    deps.skills.findAccessible = async ({ requiredPermissions }) => {
+      calls.push(requiredPermissions === PermissionBits.VIEW ? 'skills view' : 'skills edit');
+      await held;
+      return [];
+    };
+    deps.resolveToolRoleGrants = hold('role grants', {
+      runCode: true,
+      fileSearch: true,
+      webSearch: true,
+    });
+    deps.resolveMemoryAvailability = hold('memory', false);
+    deps.validateAgentModel = hold('agent model', { isValid: true });
+
+    const prepared = prepareChatRun(run, deps);
+    await new Promise((resolve) => setImmediate(resolve));
+
+    expect([...calls].sort()).toEqual([
+      'agent model',
+      'conversation',
+      'memory',
+      'role grants',
+      'skill create',
+      'skills edit',
+      'skills view',
+    ]);
+    release();
+    await prepared;
+  });
+
+  it.each([
+    { turn: 'a new', isResume: false, anchor: 'earlier-reply' },
+    { turn: 'a resumed', isResume: true, anchor: 'own-reply' },
+  ])('looks up the files of $turn turn from $anchor', async ({ isResume, anchor }) => {
+    const { run, deps, scope } = setup();
+    scope.body.parentMessageId = 'earlier-reply';
+
+    await prepareChatRun({ ...run, isResume, foregroundRunId: 'own-reply' }, deps);
+
+    const params = expect.objectContaining({ parentMessageId: anchor });
+    expect(deps.initializeAgent).toHaveBeenCalledWith(params);
+    expect(deps.processAddedConvo).toHaveBeenCalledWith(params);
+    expect(deps.discoverConnectedAgents).toHaveBeenCalledWith(params, expect.any(Function));
+  });
+
+  it('settles where code runs before it loads any tool', async () => {
+    const { run, deps, scope } = setup();
+    const seen: unknown[] = [];
+    deps.loadAgentTools = async (load) => {
+      seen.push(
+        readChatTurnState(scope).codeEnvironment?.mode,
+        scope.body.codeEnvironmentMode,
+        load.requestBody?.codeEnvironmentMode,
+      );
+      return { tools: [] };
+    };
+    deps.initializeAgent = async ({ agent, loadTools, requestBody }) => {
+      await loadTools?.({ ...toolLoad, requestBody });
+      return makeConfig(agent);
+    };
+
+    await prepareChatRun(run, deps);
+
+    expect(seen).toEqual(['without_attached', 'without_attached', 'without_attached']);
+  });
+
+  describe("a key's event run", () => {
+    /** The added agent's tools load without a server its user must sign in to. */
+    const missServer = ({ deps, scope, calls }: ReturnType<typeof setup>) => {
+      deps.processAddedConvo = async () => {
+        calls.push('added agent');
+        const context = getMCPRequestContext(scope, undefined, { cleanupOnResponse: false });
+        noteMCPLoadFailure(context, 'warehouse', { reason: 'oauth_required' });
+        endMCPLoad(context, 'agent_added', [{ server: 'warehouse', listed: false }]);
+        return {};
+      };
+    };
+
+    it('is refused after the last agent loaded, before its files are bound, when strict', async () => {
+      const host = setup({ strict: true });
+      missServer(host);
+
+      await expect(
+        prepareChatRun({ ...host.run, runContext: keyRun }, host.deps),
+      ).rejects.toBeInstanceOf(PreflightError);
+
+      expect(host.calls.slice(host.calls.indexOf('strict choice'))).toEqual([
+        'strict choice',
+        `agent:${PRIMARY_ID}`,
+        'connected agents',
+        'added agent',
+      ]);
+    });
+
+    it('goes on without the server when not strict', async () => {
+      const host = setup();
+      missServer(host);
+
+      await prepareChatRun({ ...host.run, runContext: keyRun }, host.deps);
+
+      expect(host.calls.slice(-2)).toEqual(['added agent', 'run files']);
+    });
+  });
+
+  it('logs a tool load that failed, and stops for one the run cannot go on without', async () => {
+    const { run, deps } = setup();
+    const logged = jest.spyOn(logger, 'error').mockImplementation(() => logger);
+    const results: unknown[] = [];
+    deps.initializeAgent = async ({ agent, loadTools }) => {
+      results.push(await loadTools?.(toolLoad));
+      return makeConfig(agent);
+    };
+    const failure = new Error('tool service unavailable');
+    deps.loadAgentTools = jest.fn().mockRejectedValueOnce(failure);
+    await prepareChatRun(run, deps);
+
+    expect(results).toEqual([null]);
+    expect(logged).toHaveBeenCalledWith(`Error loading tools for agent ${PRIMARY_ID}`, failure);
+
+    const fatal = new PreflightError([]);
+    deps.loadAgentTools = jest.fn().mockRejectedValueOnce(fatal);
+    const again = { ...run.endpointOption, agent: Promise.resolve(makeAgent(PRIMARY_ID)) };
+    await expect(prepareChatRun({ ...run, endpointOption: again }, deps)).rejects.toBe(fatal);
+    logged.mockRestore();
+  });
+
+  it('leaves the project context, the conversation and the decision on the scope', async () => {
+    const { run, deps, scope } = setup();
+
+    const prepared = await prepareChatRun(run, deps);
+
+    expect(scope).toMatchObject({
+      chatProjectContextEnabled: true,
+      body: { conversationId: 'convo-1', codeEnvironmentMode: 'without_attached' },
+    });
+    expect(scope).toHaveProperty('resolvedConversation', null);
+    expect(scope).toHaveProperty('chatProjectContext');
+    expect(prepared.requestBody).toMatchObject({ codeEnvironmentMode: 'without_attached' });
+    expect(run.endpointOption).not.toHaveProperty('agent');
+  });
+
+  it('prepares a run no request started, and writes only where its code runs to the body', async () => {
+    const { run, deps } = setup();
+    const written = new Set<PropertyKey>();
+    const body: RequestBody = { conversationId: 'convo-1', codeWorkspaces: [] };
+    const scope = createTurnScope({ ...run.scope, body });
+    scope.body = new Proxy(scope.body, {
+      defineProperty: (target, key, descriptor) => {
+        written.add(key);
+        return Reflect.defineProperty(target, key, descriptor);
+      },
+      deleteProperty: (target, key) => {
+        written.add(key);
+        return Reflect.deleteProperty(target, key);
+      },
+    });
+
+    const prepared = await prepareChatRun({ ...run, scope }, deps);
+
+    expect(prepared.primaryConfig.id).toBe(PRIMARY_ID);
+    expect([...written].sort()).toEqual(['codeEnvironmentMode', 'codeWorkspaces']);
+    // The caller's own body is not the run's.
+    expect(body).toEqual({ conversationId: 'convo-1', codeWorkspaces: [] });
+  });
+
+  it('fails before any agent is set up when the agent is gone', async () => {
+    const { run, deps } = setup();
+    run.endpointOption.agent = jest.fn().mockResolvedValueOnce(null)();
+
+    await expect(prepareChatRun(run, deps)).rejects.toBeInstanceOf(AgentNotFoundError);
+
+    expect(deps.initializeAgent).not.toHaveBeenCalled();
+  });
+});

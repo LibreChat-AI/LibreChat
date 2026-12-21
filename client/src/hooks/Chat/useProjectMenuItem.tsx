@@ -3,6 +3,7 @@ import { Check, FolderInput, FolderX } from 'lucide-react';
 import { Spinner, useToastContext } from '@librechat/client';
 import type { MenuItemProps } from '@librechat/client';
 import { useAssignConversationToProjectMutation, useProjectsInfiniteQuery } from '~/data-provider';
+import { listedProjects } from '~/data-provider/Projects/lists';
 import { ProjectIcon } from '~/components/Projects/icon';
 import { NotificationSeverity } from '~/common';
 import { useLocalize } from '~/hooks';
@@ -100,7 +101,7 @@ export default function useProjectMenuItem({
     return { ...trigger, subItems: [{ label: localize('com_ui_loading'), disabled: true }] };
   }
 
-  const projects = data?.pages.flatMap((page) => page.projects) ?? [];
+  const projects = listedProjects(data);
   const subItems: MenuItemProps[] = [];
   if (projects.length > 0) {
     for (const project of projects) {

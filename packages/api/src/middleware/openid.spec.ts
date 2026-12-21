@@ -54,6 +54,7 @@ function makeUser(tokens: OIDCTokens = { access_token: 'stale', expires_at: now(
 function makeReq({
   user = makeUser(),
   endpoints = ENDPOINTS,
+  tools,
   provider = 'gateway',
   model = 'model',
   addedConvo,
@@ -62,13 +63,14 @@ function makeReq({
 }: {
   user?: IUser;
   endpoints?: Endpoints;
+  tools?: string[];
   provider?: string;
   model?: string;
   addedConvo?: { endpoint?: string; model?: string; agent_id?: string; spec?: string };
   resolvedAddedAgent?: Pick<Agent, 'provider' | 'model'>;
   authStrategy?: string;
 } = {}): ServerRequest {
-  const agent = Promise.resolve({ id: 'agent-1', provider, model } as Agent);
+  const agent = Promise.resolve({ id: 'agent-1', provider, model, tools } as Agent);
   return {
     user,
     authStrategy,
@@ -90,6 +92,14 @@ function setup(
   const middleware = createOpenIDTokenRefresh({
     createOpenIDSessionTokenProvider,
     getAgent: jest.fn(getAgent),
+    getAccessibleMCPServers: async () => ({
+      'team_mcp_docs!': {
+        type: 'streamable-http',
+        url: 'https://docs.example.test',
+        obo: { scopes: 'read' },
+      },
+      other: { type: 'streamable-http', url: 'https://other.example.test' },
+    }),
   });
   const res = {} as Response;
   const run = async (req: ServerRequest) => {
@@ -111,6 +121,22 @@ describe('createOpenIDTokenRefresh', () => {
   afterEach(() => {
     warn.mockRestore();
     delete process.env.GATEWAY_AUTHORIZATION;
+  });
+
+  it('asks the browser to refresh before accepting an OBO turn after the session lapses', async () => {
+    const { run } = setup(async () => null);
+    const turn = (tool: string) =>
+      Object.assign(
+        makeReq({
+          provider: 'plain',
+          user: makeUser({ refresh_token: 'cookie-refresh-token' }),
+          tools: [tool],
+        }),
+        { session: {}, headers: { authorization: 'Bearer current-id-token' } },
+      );
+    await expect(run(turn('read_mcp_other'))).resolves.toBeUndefined();
+    await expect(run(turn('read_mcp_team_mcp_docs'))).resolves.toMatchObject({ statusCode: 401 });
+    await expect(run(turn('read_mcp_team_mcp_docs!'))).resolves.toMatchObject({ statusCode: 401 });
   });
 
   it('refreshes an expired access token before the turn forwards it to its endpoint', async () => {

@@ -9,7 +9,6 @@ import { cn } from '~/utils';
 type Tile = {
   id: 'users' | 'conversations' | 'messages' | 'tokens' | 'spend';
   title: TranslationKeys;
-  description: TranslationKeys;
   value: (data: TInsightsResponse['summary']) => number | null;
   trend?: (point: TInsightsPoint) => number;
   money?: boolean;
@@ -18,35 +17,30 @@ type Tile = {
 const users: Tile = {
   id: 'users',
   title: 'com_insights_active_users',
-  description: 'com_insights_active_users_definition',
   value: (summary) => summary.totalUsers,
   trend: (point) => point.users,
 };
 const conversations: Tile = {
   id: 'conversations',
   title: 'com_insights_total_conversations',
-  description: 'com_insights_conversations_definition',
   value: (summary) => summary.totalConversations,
   trend: (point) => point.conversations,
 };
 const messages: Tile = {
   id: 'messages',
   title: 'com_insights_messages',
-  description: 'com_insights_messages_definition',
   value: (summary) => summary.totalMessages,
   trend: (point) => point.messages,
 };
 const tokens: Tile = {
   id: 'tokens',
   title: 'com_insights_total_tokens',
-  description: 'com_insights_tokens_definition',
   value: (summary) => summary.totalTokens,
   trend: (point) => point.totalTokens,
 };
 const spend: Tile = {
   id: 'spend',
   title: 'com_insights_cost',
-  description: 'com_insights_cost_definition',
   value: (summary) => summary.totalCost,
   money: true,
 };
@@ -114,7 +108,6 @@ export default function Tiles({ data, locale }: { data: TInsightsResponse; local
               {localize(tile.title)}
             </h2>
             {/* Two lines in a narrow tile rather than a cut-off sentence. */}
-            <p className="text-text-secondary line-clamp-2 text-xs">{localize(tile.description)}</p>
             <div className="mt-3 flex flex-wrap items-baseline gap-x-2 @xl/insights:mt-4">
               <span className="text-text-primary text-xl leading-none font-semibold tabular-nums @xs/insights:text-2xl @xl/insights:text-3xl">
                 <span aria-hidden="true">
@@ -136,6 +129,7 @@ export default function Tiles({ data, locale }: { data: TInsightsResponse; local
             {/* The strips need a wide tile to read; a narrow one keeps the numbers. */}
             {tile.trend && (
               <Sparkbars
+                striped
                 values={data.timeline.map(tile.trend)}
                 className="mt-4 hidden @xl/insights:flex"
               />
@@ -144,6 +138,7 @@ export default function Tiles({ data, locale }: { data: TInsightsResponse; local
               /** Spend has no daily series; its strip is the split by model instead. */
               <div className="mt-4 hidden h-6 items-end pb-2 @xl/insights:flex">
                 <SegmentedMeter
+                  striped
                   max={Math.max(value, Number.EPSILON)}
                   segments={data.models.slice(0, 4).map((model, index) => ({
                     id: model.model,

@@ -128,6 +128,21 @@ export function clearSessionHintCookie(res: Response): void {
   res.clearCookie(SESSION_HINT_COOKIE);
 }
 
+/**
+ * Drops every cookie of a signed-in session. Does nothing once the response was sent: its
+ * headers cannot change any more, and the caller has deleted the sessions the cookies name.
+ */
+export function dropSessionCookies(res: Response): void {
+  if (res.headersSent) return;
+  res.clearCookie('refreshToken');
+  res.clearCookie('openid_access_token');
+  res.clearCookie('openid_id_token');
+  res.clearCookie('openid_user_id');
+  res.clearCookie(TOKEN_PROVIDER_COOKIE);
+  res.clearCookie(OPENID_SUB_COOKIE);
+  clearSessionHintCookie(res);
+}
+
 export interface OpenIDMarkerCookieOptions {
   userId?: string | null;
   /** Names the session's owner in the readable session hint alongside `userId`. */

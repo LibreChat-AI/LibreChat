@@ -1,5 +1,7 @@
+import { Brain } from 'lucide-react';
+import { EmptyState } from '@librechat/client';
 import type { TUserMemory } from 'librechat-data-provider';
-import MemoryEmptyState from './MemoryEmptyState';
+
 import { VirtualGrid } from '~/components/ui';
 import { getMemoryListKey } from './address';
 import MemoryCard from './MemoryCard';
@@ -9,19 +11,33 @@ interface MemoryListProps {
   memories: TUserMemory[];
   hasUpdateAccess: boolean;
   isFiltered?: boolean;
-  onClearFilter?: () => void;
 }
 
 export default function MemoryList({
   memories,
   hasUpdateAccess,
   isFiltered = false,
-  onClearFilter,
 }: MemoryListProps) {
   const localize = useLocalize();
 
   if (memories.length === 0) {
-    return <MemoryEmptyState isFiltered={isFiltered} onClearFilter={onClearFilter} />;
+    if (isFiltered) {
+      return (
+        <EmptyState
+          icon={Brain}
+          title={localize('com_ui_no_results_found')}
+          description={localize('com_ui_no_memories_match')}
+        />
+      );
+    }
+
+    return (
+      <EmptyState
+        icon={Brain}
+        title={localize('com_ui_no_memories_title')}
+        description={localize('com_ui_no_memories')}
+      />
+    );
   }
 
   return (

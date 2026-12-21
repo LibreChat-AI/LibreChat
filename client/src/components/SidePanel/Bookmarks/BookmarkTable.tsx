@@ -3,11 +3,10 @@ import { Plus } from 'lucide-react';
 import { Button, FilterInput, OGDialogTrigger, TooltipAnchor } from '@librechat/client';
 import type { ConversationTagsResponse, TConversationTag } from 'librechat-data-provider';
 import { BookmarkContext, useBookmarkContext } from '~/Providers/BookmarkContext';
+import { ErrorCard, PanelContent, PanelHeader } from '~/components/ui';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import { BookmarkEditDialog } from '~/components/Bookmarks';
-import { PanelContent, PanelHeader } from '~/components/ui';
 import BookmarkCardSkeleton from './BookmarkCardSkeleton';
-import BookmarkEmptyState from './BookmarkEmptyState';
 import BookmarkList from './BookmarkList';
 import { useLocalize } from '~/hooks';
 
@@ -103,14 +102,16 @@ const BookmarkTable = ({
           className={workspace ? 'pb-3' : 'px-3 pb-3'}
         >
           {isError ? (
-            <BookmarkEmptyState isError onRetry={onRetry} />
+            <ErrorCard
+              message={localize('com_ui_bookmarks_load_error')}
+              action={{ label: localize('com_ui_retry'), onClick: onRetry }}
+            />
           ) : (
             <BookmarkList
               bookmarks={filteredRows}
               rows={rows}
               moveRow={moveRow}
               isFiltered={searchQuery.length > 0}
-              onClearFilter={() => setSearchQuery('')}
             />
           )}
         </PanelContent>

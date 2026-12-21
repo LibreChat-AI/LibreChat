@@ -1,4 +1,5 @@
 const AgentClient = require('./client');
+const { asTurn } = require('../../../test/helpers/turn');
 
 describe('AgentClient code environment save options', () => {
   const mac = { environmentId: 'code-mac', workspaceId: 'primary' };
@@ -12,7 +13,7 @@ describe('AgentClient code environment save options', () => {
         body: { conversationId },
         config: {},
         resolvedConversation,
-        _codeEnvironmentDecision: { mode: 'attached', codeWorkspaces: [mac] },
+        ...asTurn({ codeEnvironment: { mode: 'attached', codeWorkspaces: [mac] } }),
       },
       endpoint: 'agents',
       agent: { id: 'agent_1', provider: 'openai' },

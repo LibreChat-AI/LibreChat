@@ -13,14 +13,20 @@ import {
   withRefusedMCP,
   noteMCPLoadFailure,
 } from '~/agents/authority/readiness';
+import {
+  createChunk,
+  sendFinalChunk,
+  createFirstChunk,
+  createOpenAIStreamTracker,
+} from '~/agents/openai/handlers';
 import { checkMCPLoad, asMCPLoadError, resolveMCPStrict, resolveEventMCPStrict } from './mcp';
 import { createErrorResponse, buildNonStreamingResponse } from '~/agents/openai/service';
 import { buildResponse, createResponseTracker } from '~/agents/responses/handlers';
-import { createChunk, createFirstChunk } from '~/agents/openai/handlers';
 import { AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE } from '~/agents/errors';
 import { restoreExecutionContext } from '~/agents/authority/context';
 import { OpenIDReauthRequiredError } from '~/utils/oidc';
 import { getMCPRequestContext } from '~/mcp/request';
+import { asTurn } from '~/agents/chat/turn.helper';
 
 const deployment = (mcpStrict?: boolean) => ({
   endpoints: { agents: { remoteApi: mcpStrict == null ? {} : { mcpStrict } } },
@@ -37,7 +43,7 @@ function loaded(req: MCPLoadRequest): MCPLoadRequest {
 
 const event = (source: Record<string, unknown>): MCPLoadRequest => ({
   user: { id: 'owner' },
-  _isAgentTrigger: true,
+  ...asTurn({ triggered: true }),
   body: {
     agent_id: 'agent_a',
     clientRequestId: 'trigger_abc',
@@ -184,13 +190,18 @@ describe('asMCPLoadError', () => {
     const req: MCPLoadRequest = { user: { id: 'owner' }, apiKeyId: 'key-1', apiKeyMCPStrict: true };
     await resolveMCPStrict(req, null, none);
     const context = getMCPRequestContext(req, undefined, { cleanupOnResponse: false });
+    // Another agent's server is still retrying in the same request: it is not this agent's.
+    noteMCPLoadFailure(context, 'calendar', { error: new Error('connect ECONNREFUSED') });
+    // The rejected credential ends the load here, before `endMCPLoad`.
     noteMCPLoadFailure(context, 'warehouse', { error: rejected });
-    endMCPLoad(context, 'agent_a', [{ server: 'warehouse', listed: false }]);
-    expect(asMCPLoadError(req, rejected)).toMatchObject({
+    expect(asMCPLoadError(req, rejected, 'agent_a')).toMatchObject({
       code: 'mcp_reauth_required',
       status: 400,
       outcomes: [{ server: 'warehouse', agentId: 'agent_a', status: 'mcp_reauth_required' }],
     });
+    expect(getMCPLoad(req)).toEqual([
+      { server: 'warehouse', agentId: 'agent_a', status: 'mcp_reauth_required' },
+    ]);
 
     const lax: MCPLoadRequest = { user: { id: 'owner' }, apiKeyId: 'key-1' };
     await resolveMCPStrict(lax, null, none);
@@ -200,10 +211,43 @@ describe('asMCPLoadError', () => {
     expect(asMCPLoadError(req, other)).toBe(other);
   });
 
-  it('leaves the error of a run that is not strict, or that recorded no server', async () => {
+  it('names the servers a run that is not strict was refused for, keeping its 503', async () => {
     const lax = loaded({ user: { id: 'owner' }, apiKeyId: 'key-1' });
     await resolveMCPStrict(lax, null, none);
-    expect(asMCPLoadError(lax, missing)).toBe(missing);
+    const cause = new Error('connect ECONNREFUSED');
+    const error = asMCPLoadError(
+      lax,
+      Object.assign(new Error('MCP tools unavailable', { cause }), {
+        name: 'AgentToolInitializationError',
+        code: AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE,
+      }),
+    );
+    const outcomes = [{ server: 'warehouse', agentId: 'agent_a', status: 'mcp_reauth_required' }];
+    expect(error).not.toBeInstanceOf(PreflightError);
+    expect(error).toMatchObject({
+      name: 'AgentToolInitializationError',
+      message: 'MCP tools unavailable',
+      code: AGENT_EXPECTED_MCP_TOOLS_UNAVAILABLE,
+      status: 503,
+      statusCode: 503,
+      cause,
+    });
+    expect(refusedMCP(error)).toEqual(outcomes);
+    expect(withRefusedMCP({ error: {} }, error)).toEqual({ error: {}, mcp: outcomes });
+    expect(getMCPLoad(lax)).toEqual(outcomes);
+    // A refusal is never wrapped twice.
+    expect(asMCPLoadError(lax, error)).toBe(error);
+  });
+
+  it('leaves the error of a run that recorded no server, and any other error', async () => {
+    const lax = loaded({ user: { id: 'owner' }, apiKeyId: 'key-1' });
+    await resolveMCPStrict(lax, null, none);
+    const other = new OpenIDReauthRequiredError('Please sign in again');
+    expect(asMCPLoadError(lax, other)).toBe(other);
+
+    const bare: MCPLoadRequest = { user: { id: 'owner' }, apiKeyId: 'key-1' };
+    await resolveMCPStrict(bare, null, none);
+    expect(asMCPLoadError(bare, missing)).toBe(missing);
 
     const empty: MCPLoadRequest = {
       user: { id: 'owner' },
@@ -239,6 +283,24 @@ describe('the servers a run went without, on the wire', () => {
       buildNonStreamingResponse({ ...chat, mcp: skipped }, 'hi', '', new Map(), usage),
     ).toMatchObject({ object: 'chat.completion', mcp: skipped });
     expect(buildNonStreamingResponse(chat, 'hi', '', new Map(), usage)).not.toHaveProperty('mcp');
+  });
+
+  it('repeats them on the last chunk only when a subagent added one during the run', () => {
+    const last = (named: typeof skipped | undefined, mcp: typeof skipped | undefined) => {
+      const frames: string[] = [];
+      sendFinalChunk({
+        writer: { write: (frame) => frames.push(frame) > 0 },
+        context: { ...chat, mcp },
+        tracker: createOpenAIStreamTracker(named),
+      });
+      return JSON.parse(frames[0].slice('data: '.length));
+    };
+    const grown = [...skipped, { ...skipped[0], agentId: 'agent_child' }];
+
+    expect(last(undefined, skipped)).toMatchObject({ mcp: skipped });
+    expect(last(skipped, grown)).toMatchObject({ mcp: grown });
+    expect(last(skipped, [...skipped])).not.toHaveProperty('mcp');
+    expect(last(undefined, undefined)).not.toHaveProperty('mcp');
   });
 
   it('puts them on a Response', () => {

@@ -28,6 +28,7 @@ let app: express.Express;
 let consent: ReturnType<typeof createDiscordConsentStorage>;
 let slackStorage: ReturnType<typeof createChannelIdentityStorage>;
 let inspect: jest.Mock;
+const onUnlink = jest.fn(async (_userId: string) => undefined);
 let discordAccess: (userId: string, agentId: string) => Promise<boolean> = async () => true;
 
 const consentRow = (
@@ -151,6 +152,7 @@ function build(withDiscord = true, summaryScanLimit = 200, enabled = true, snaps
   const legacy = createChannelIdentityHandlers({
     identity,
     personal,
+    onUnlink,
     guard: () => async () => undefined,
   });
   const links = createChannelLinkHandlers({
@@ -158,6 +160,7 @@ function build(withDiscord = true, summaryScanLimit = 200, enabled = true, snaps
       { name: 'slack', channels: { links: createSlackLinkAdapter(identity) } },
       { name: 'discord', channels: withDiscord ? { links: personal.links } : {} },
     ],
+    onUnlink,
     links: async () => ({ pageSize: 20, summaryScanLimit, snapshotLimit }),
   });
   const server = express();
@@ -217,6 +220,8 @@ beforeEach(async () => {
   await runAsSystem(async () => {
     await mongoose.models.ChannelIdentity.deleteMany({});
     await mongoose.models.DiscordConsent.deleteMany({});
+    await mongoose.models.AgentChannel.deleteMany({});
+    await mongoose.models.SlackWorkspace.deleteMany({});
     await mongoose.models.DiscordConsent.collection.insertMany(
       discordRows.map((row) => ({ ...row })),
     );
@@ -361,16 +366,27 @@ function pick(row: (typeof discordRows)[number]) {
 }
 
 test('Slack pages map identity views with the agent, actor and active team name', async () => {
-  await runAsSystem(() =>
-    mongoose.models.SlackWorkspace.collection.insertOne({
+  await runAsSystem(async () => {
+    await mongoose.models.SlackWorkspace.collection.insertOne({
       tenantId,
       workspaceId: 'W1',
       appId: 'A1',
       teamId: 'T1',
       teamName: 'Acme',
       status: 'active',
-    }),
-  );
+    });
+    await mongoose.models.AgentChannel.collection.insertOne({
+      tenantId,
+      channelId: 'channel-a',
+      agentId: 'agent-a',
+      createdBy: 'owner',
+      type: 'slack',
+      status: 'active',
+      credentialMode: 'per_user',
+      revision: 'rev-1',
+      workspaceId: 'W1',
+    });
+  });
   const { all, count } = await pages('slack');
   expect(count).toBe(3);
   expect(all.map((item) => item.linkId)).toEqual(slackRows.map((row) => row.linkId));
@@ -379,13 +395,46 @@ test('Slack pages map identity views with the agent, actor and active team name'
     revision: slackRows[0].revision,
     scopeType: 'agent',
     agentId: 'agent-a',
-    actorHandle: 'U1',
     workspaceName: 'Acme',
     state: 'active',
     expiresAtMs: slackRows[0].expiresAtMs,
   });
   expect(all[1]).toMatchObject({ state: 'pending', reason: 'awaiting_confirmation' });
   expect(all[2]).toMatchObject({ state: 'revoked' });
+
+  await mongoose.models.ChannelIdentity.create({
+    tenantId,
+    userId: 'user-a',
+    linkId: 'slack-ws-link'.padEnd(43, 'w'),
+    revision: 'slack-ws-rev',
+    scope: 'workspace',
+    originChannelId: 'channel-a',
+    state: 'active',
+    ticketHash: 'hash-ws',
+    ticketExpiresAtMs: Date.now() + hour,
+    expiresAtMs: Date.now() + hour,
+    lastUsedAtMs: Date.now() - 1000,
+    actorHandle: 'alice',
+    identity: {
+      tenantId,
+      channelId: 'workspace:A1:T1',
+      channelRevision: 'rev-1',
+      teamId: 'T1',
+      appId: 'A1',
+      externalUserId: 'U99',
+      agentId: 'agent-a',
+    },
+  });
+  const updated = await pages('slack');
+  const workspaceItem = updated.all.find((entry) => entry.scopeType === 'workspace');
+  expect(workspaceItem).toMatchObject({
+    scopeType: 'workspace',
+    workspaceName: 'Acme',
+    actorHandle: 'alice',
+    state: 'active',
+  });
+  expect(workspaceItem).not.toHaveProperty('agentId');
+  expect(workspaceItem?.lastUsedAtMs).toBeDefined();
 });
 
 test('rejects unknown providers and malformed page input', async () => {
@@ -406,6 +455,26 @@ test('rejects unknown providers and malformed page input', async () => {
     error: { code: 'unavailable' },
   });
   expect((await get('/links/summary').expect(200)).body.providers).toHaveLength(1);
+});
+
+test('only an unlink that worked removes what is stored for the runs of that user', async () => {
+  const [row, other] = slackRows;
+  const refused = [
+    () => del(`/links/slack/${row.linkId}`).send({ revision: 'stale' }),
+    () => del('/links/slack').send({ expectedActiveCount: 99 }),
+    () => del(`/links/${row.linkId}`).send({ revision: 'stale' }),
+    () => del(`/links/discord.${randomUUID()}`).send({ revision: randomUUID() }),
+  ];
+  onUnlink.mockClear();
+  for (const unlink of refused) await unlink();
+  expect(onUnlink).not.toHaveBeenCalled();
+
+  await del(`/links/slack/${row.linkId}`).send({ revision: row.revision }).expect(200);
+  expect(onUnlink.mock.calls).toEqual([['user-a']]);
+
+  /** The link is gone, but the user must hear that the sign-in is still there. */
+  onUnlink.mockRejectedValueOnce(new Error('store unavailable'));
+  await del(`/links/slack/${other.linkId}`).send({ revision: other.revision }).expect(503);
 });
 
 test('single revoke is a revision CAS that returns the new revision', async () => {
@@ -449,8 +518,9 @@ test('bulk revoke confirms the active count and leaves rows created after the sn
     return ids;
   });
   try {
+    // The three confirmed active links go, and so does the approval awaiting confirmation (302).
     expect((await del('/links/discord').send({ expectedActiveCount: 3 }).expect(200)).body).toEqual(
-      { provider: 'discord', revokedCount: 3 },
+      { provider: 'discord', revokedCount: 4 },
     );
   } finally {
     spy.mockRestore();
@@ -472,6 +542,8 @@ test('summary and bulk revoke cover every active link past a scan page of histor
   await runAsSystem(async () => {
     await mongoose.models.ChannelIdentity.deleteMany({});
     await mongoose.models.DiscordConsent.deleteMany({});
+    await mongoose.models.AgentChannel.deleteMany({});
+    await mongoose.models.SlackWorkspace.deleteMany({});
     await mongoose.models.DiscordConsent.collection.insertMany([
       consentRow('401', 'revoked'),
       consentRow('402', 'revoked'),
@@ -523,6 +595,8 @@ test('bulk revoke touches only the confirmed snapshot across full batches', asyn
   await runAsSystem(async () => {
     await mongoose.models.ChannelIdentity.deleteMany({});
     await mongoose.models.DiscordConsent.deleteMany({});
+    await mongoose.models.AgentChannel.deleteMany({});
+    await mongoose.models.SlackWorkspace.deleteMany({});
     await mongoose.models.DiscordConsent.collection.insertMany(discord.map((row) => ({ ...row })));
     await mongoose.models.ChannelIdentity.collection.insertMany(slack.map((row) => ({ ...row })));
   });

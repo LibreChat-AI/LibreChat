@@ -19,6 +19,7 @@ const mockGenerationJobManager = {
 const mockCaptureAgentCheckpointGeneration = jest.fn();
 const mockDeleteAgentCheckpoint = jest.fn();
 const mockSaveMessage = jest.fn();
+const mockGetConvoCodeApprovalMode = jest.fn();
 const mockLoadPlainAppConfig = jest.fn().mockResolvedValue({});
 
 jest.mock('@librechat/data-schemas', () => ({
@@ -43,6 +44,7 @@ jest.mock('~/models', () => ({
   initializeMessageBudget: jest.fn(),
   initializeChannelStorageConfig: jest.fn(),
   saveMessage: (...args) => mockSaveMessage(...args),
+  getConvoCodeApprovalMode: (...args) => mockGetConvoCodeApprovalMode(...args),
 }));
 
 let mockUserId = 'user-123';
@@ -231,6 +233,51 @@ describe('SSE stream tenant isolation', () => {
         expect.any(Function),
         expect.objectContaining({ expectedCreatedAt: 1000 }),
       );
+    });
+
+    it('writes SSE sync and final events without tool call provider items or signed reasoning', async () => {
+      const toolCall = { id: 'call_1', name: 'lookup', args: '{}' };
+      const content = [
+        {
+          type: 'think',
+          think: 'plan',
+          provider_replay: { anthropic: { blocks: [{ signature: 'SIG_1' }] } },
+        },
+        {
+          type: 'tool_call',
+          tool_call: { ...toolCall, providerItems: { origin: 'digest', items: [] } },
+        },
+      ];
+      mockGenerationJobManager.subscribe.mockImplementation((_streamId, writeEvent, onDone) => {
+        process.nextTick(() => {
+          writeEvent({ sync: true, resumeState: { aggregatedContent: content } });
+          onDone({ final: true, responseMessage: { content } });
+        });
+        return { unsubscribe: jest.fn() };
+      });
+      mockGenerationJobManager.getJob.mockResolvedValue({
+        metadata: { userId: 'user-123' },
+        status: 'running',
+        createdAt: 1000,
+      });
+
+      const res = await request(app).get('/agents/chat/stream/stream-123?generationCreatedAt=1000');
+
+      expect(res.status).toBe(200);
+      expect(res.text).not.toContain('SIG_1');
+      expect(res.text).not.toContain('providerItems');
+      const [sync, final] = res.text
+        .split('\n\n')
+        .filter((frame) => frame.includes('data: '))
+        .map((frame) => JSON.parse(frame.split('data: ')[1]));
+      expect(sync.resumeState.aggregatedContent).toEqual([
+        { type: 'think', think: 'plan' },
+        { type: 'tool_call', tool_call: toolCall },
+      ]);
+      expect(final.responseMessage.content).toEqual([
+        { type: 'think', think: 'plan' },
+        { type: 'tool_call', tool_call: toolCall },
+      ]);
     });
 
     it('pins an unfenced legacy subscription to the generation that passed authorization', async () => {
@@ -716,6 +763,66 @@ describe('SSE stream tenant isolation', () => {
       const res = await request(app).get('/agents/chat/stream/stream-123');
       expect(res.status).toBe(403);
     });
+
+    it('closes cleanly with HTTP 200 instead of destroying the socket on reconnect signal', async () => {
+      const { TERMINAL_PUBLICATION_RECONNECT_ERROR } = jest.requireActual('@librechat/api');
+      mockGenerationJobManager.getJob.mockResolvedValue({
+        metadata: { userId: 'user-123' },
+        status: 'running',
+        createdAt: 1000,
+      });
+      mockGenerationJobManager.subscribe.mockImplementation(
+        (_streamId, _writeEvent, _onDone, onError) => {
+          onError(TERMINAL_PUBLICATION_RECONNECT_ERROR);
+          return { unsubscribe: jest.fn() };
+        },
+      );
+
+      const res = await request(app).get('/agents/chat/stream/stream-123');
+
+      expect(res.status).toBe(200);
+      expect(res.text).toBe(':\n\n');
+      expect(res.text).not.toContain('event: error');
+    });
+
+    it('writes created, sync, and live events on initial stream when inline replay runs', async () => {
+      mockGenerationJobManager.getJob.mockResolvedValue({
+        metadata: { userId: 'user-123' },
+        status: 'running',
+        createdAt: 1000,
+      });
+      mockGenerationJobManager.subscribe.mockImplementation(
+        async (_streamId, writeEvent, onDone, _onError, options) => {
+          return options.onInitialReplay({
+            subscription: {
+              activate: () => {
+                writeEvent({ event: 'on_message_delta', data: { text: 'world' } });
+                onDone({ final: true });
+              },
+              unsubscribe: jest.fn(),
+            },
+            createdEvent: {
+              created: true,
+              streamId: 'stream-123',
+              message: { messageId: 'u-1', sender: 'User', isCreatedByUser: true },
+            },
+            resumeState: {
+              runSteps: [],
+              aggregatedContent: [{ type: 'text', text: 'Hello ' }],
+            },
+            pendingEvents: [],
+          });
+        },
+      );
+
+      const res = await request(app).get('/agents/chat/stream/stream-123');
+
+      expect(res.status).toBe(200);
+      expect(res.text.indexOf('"created":true')).toBeGreaterThan(-1);
+      expect(res.text.indexOf('"sync":true')).toBeGreaterThan(res.text.indexOf('"created":true'));
+      expect(res.text.indexOf('"text":"world"')).toBeGreaterThan(res.text.indexOf('"sync":true'));
+      expect(res.text).toContain('"final":true');
+    });
   });
 
   describe('GET /chat/status/:conversationId', () => {
@@ -754,6 +861,46 @@ describe('SSE stream tenant isolation', () => {
         }
       },
     );
+
+    describe('code approval mode', () => {
+      const status = async ({ stored = {}, ...job } = {}) => {
+        mockGetConvoCodeApprovalMode.mockResolvedValue(stored);
+        mockGenerationJobManager.getJob.mockResolvedValue({
+          streamId: 'conv-123',
+          status: 'running',
+          createdAt: 1000,
+          ...job,
+          metadata: {
+            userId: 'user-123',
+            conversationId: 'conv-123',
+            codeApprovalMode: 'ask',
+            ...job.metadata,
+          },
+        });
+        mockGenerationJobManager.getResumeState.mockResolvedValue({ runSteps: [] });
+        const res = await request(app).get('/agents/chat/status/conv-123');
+        expect(res.status).toBe(200);
+        return res.body;
+      };
+
+      it('reports the mode the running turn is gated under', async () => {
+        expect(await status()).toMatchObject({ active: true, codeApprovalMode: 'ask' });
+        expect(mockGetConvoCodeApprovalMode).toHaveBeenCalledWith('user-123', 'conv-123');
+      });
+
+      it('reports the mode the owner picked while it ran', async () => {
+        const stored = { mode: 'fullAccess', changedAt: 1001 };
+        expect(await status({ stored })).toMatchObject({ codeApprovalMode: 'fullAccess' });
+      });
+
+      it('says nothing for a settled run or one that recorded no mode', async () => {
+        expect(await status({ status: 'complete' })).not.toHaveProperty('codeApprovalMode');
+        expect(await status({ metadata: { codeApprovalMode: undefined } })).not.toHaveProperty(
+          'codeApprovalMode',
+        );
+        expect(mockGetConvoCodeApprovalMode).not.toHaveBeenCalled();
+      });
+    });
 
     it('echoes v2 for a clean jobless status after the server rollout gate', async () => {
       mockGenerationJobManager.getJob.mockResolvedValue(null);
@@ -842,6 +989,46 @@ describe('SSE stream tenant isolation', () => {
       const res = await request(app).get('/agents/chat/status/conv-123');
       expect(res.status).toBe(200);
       expect(res.body.active).toBe(true);
+    });
+
+    it('leaves provider items and signed reasoning out of /chat/status', async () => {
+      mockUserId = 'user-123';
+      mockTenantId = 'tenant-a';
+      mockGenerationJobManager.getJob.mockResolvedValue({
+        metadata: { userId: 'user-123', tenantId: 'tenant-a' },
+        status: 'running',
+        createdAt: 1000,
+      });
+      const toolCall = { id: 'call_1', name: 'lookup', args: '{}' };
+      mockGenerationJobManager.getResumeState.mockResolvedValue({
+        runSteps: [],
+        aggregatedContent: [
+          {
+            type: 'think',
+            think: 'plan',
+            provider_replay: { anthropic: { blocks: [{ signature: 'SIG_1' }] } },
+          },
+          {
+            type: 'tool_call',
+            tool_call: {
+              ...toolCall,
+              providerItems: { origin: 'd', items: [{ encrypted_content: 'opaque' }] },
+            },
+          },
+        ],
+      });
+
+      const res = await request(app).get('/agents/chat/status/conv-123');
+
+      expect(res.status).toBe(200);
+      const expected = [
+        { type: 'think', think: 'plan' },
+        { type: 'tool_call', tool_call: toolCall },
+      ];
+      expect(res.body.aggregatedContent).toEqual(expected);
+      expect(res.body.resumeState.aggregatedContent).toEqual(expected);
+      expect(JSON.stringify(res.body)).not.toContain('SIG_1');
+      expect(JSON.stringify(res.body)).not.toContain('opaque');
     });
 
     it.each([true, false])(

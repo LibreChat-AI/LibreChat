@@ -143,7 +143,7 @@ export function playgroundRows(Message: Model<IMessage>): Rows {
         $unset: { playgroundTurn: 1, ...(!insert && user && { model: 1, iconURL: 1 }) },
         $inc: { __v: 1 },
       },
-      { new: true },
+      { returnDocument: 'after' },
     ).catch((error: unknown) => {
       // An ordinary send may have claimed this id after the eligibility
       // scan. No child has moved yet, so abandon only our reserved edges.

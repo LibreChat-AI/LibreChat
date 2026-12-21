@@ -38,6 +38,7 @@ import { collectReachableAgents } from './traversal';
 import { buildMcpIdentityMaps } from './mcpIdentity';
 import { unknownArguments } from '~/code/arguments';
 import { isDeferrableToolName } from './deferral';
+import { FILE_CHANGE_TITLE } from './edits';
 
 export const CREATE_FILE_TOOL_NAME = 'create_file';
 export const EDIT_FILE_TOOL_NAME = 'edit_file';
@@ -576,10 +577,18 @@ export interface RegisterFileAuthoringToolsParams {
   toolDefinitions: LCTool[] | undefined;
   /**
    * When true, descriptions point the model at the skill file namespace
-   * (`skills/{skillName}/...`) in addition to sandbox paths. When false,
-   * descriptions stay focused on code-execution sandbox files.
+   * (`skills/{skillName}/...`). Combined with `includeCodeEnvInstructions`
+   * (default true), both skill and sandbox paths are advertised; when
+   * `includeCodeEnvInstructions` is false, descriptions stay restricted to
+   * skill files only.
    */
   includeSkillFileInstructions?: boolean;
+  /**
+   * When false and `includeSkillFileInstructions` is true, omits sandbox path
+   * instructions (`/mnt/data/...`) and restricts the tools to `skills/` files.
+   * Defaults to true for callers that only pass `includeSkillFileInstructions`.
+   */
+  includeCodeEnvInstructions?: boolean;
   /** When true, non-skill paths use the attached worker's workspace/ namespace. */
   workspaceTools?: boolean;
   /** Live operation ceiling for the selected workspace. Omitted for managed runtimes. */
@@ -897,8 +906,9 @@ const SKILL_CREATE_FILE_PARAMETERS: LCTool['parameters'] = Object.freeze({
       description: 'Must be true to replace an existing file. Refuses otherwise.',
       default: false,
     },
+    title: FILE_CHANGE_TITLE,
   },
-  required: ['path', 'content'],
+  required: ['path', 'content', 'title'],
 }) as LCTool['parameters'];
 
 const CODE_CREATE_FILE_PARAMETERS: LCTool['parameters'] = Object.freeze({
@@ -958,8 +968,9 @@ const SKILL_EDIT_FILE_PARAMETERS: LCTool['parameters'] = Object.freeze({
         required: ['old_text', 'new_text'],
       },
     },
+    title: FILE_CHANGE_TITLE,
   },
-  required: ['path'],
+  required: ['path', 'title'],
 }) as LCTool['parameters'];
 
 const CODE_EDIT_FILE_PARAMETERS: LCTool['parameters'] = Object.freeze({
@@ -1036,6 +1047,67 @@ const CODE_EDIT_FILE_DESCRIPTION = `Apply targeted text replacements to an exist
 Use for small, precise changes. Each old_text must match exactly one location. Tries exact match first; falls back to whitespace-tolerant matching if needed. Reports which matching strategy was used. Returns a unified diff.
 
 Targets code-execution sandbox paths, such as /mnt/data/result.txt.`;
+
+const SKILL_ONLY_CREATE_FILE_PARAMETERS: LCTool['parameters'] = Object.freeze({
+  ...SKILL_CREATE_FILE_PARAMETERS,
+  properties: {
+    ...SKILL_CREATE_FILE_PARAMETERS?.properties,
+    path: {
+      type: 'string',
+      description:
+        'Skill file path starting with "skills/{skillName}/..." (e.g. "skills/my-skill/SKILL.md"). Only skill files are accepted; do not use for general documents or artifacts. For SKILL.md, the YAML frontmatter name must match {skillName}.',
+    },
+  },
+}) as LCTool['parameters'];
+
+const SKILL_ONLY_EDIT_FILE_PARAMETERS: LCTool['parameters'] = Object.freeze({
+  ...SKILL_EDIT_FILE_PARAMETERS,
+  properties: {
+    ...SKILL_EDIT_FILE_PARAMETERS?.properties,
+    path: {
+      type: 'string',
+      description:
+        'Skill file path to edit, starting with "skills/{skillName}/...". Only skill files are accepted; do not use for general documents or artifacts. edit_file cannot rename skills; keep SKILL.md frontmatter name equal to {skillName}.',
+    },
+  },
+}) as LCTool['parameters'];
+
+const SKILL_ONLY_CREATE_FILE_DESCRIPTION = `Create or overwrite a LibreChat skill file under "skills/{skillName}/...".
+
+Only use this tool to author reusable LibreChat skills. Do NOT use it for general documents, drafts, reports, or chat artifacts; write those directly in your response or as an artifact instead. Non-skills paths are rejected.
+
+Requires overwrite: true to replace existing files. Supported paths:
+- skills/{skillName}/SKILL.md - main instructions; keep it lean with YAML frontmatter, trigger-friendly description, workflow steps, and short snippets.
+- skills/{skillName}/references/{file} - long docs, schemas, examples, large templates, HTML/CSS/JS dashboards.
+- skills/{skillName}/scripts/{file} - helper scripts.
+- skills/{skillName}/assets/{file} - static assets.
+- skills/{skillName}/templates/{file} - reusable output templates.
+
+For SKILL.md, frontmatter name must match {skillName}; create skills/{newName}/SKILL.md to rename.`;
+
+const SKILL_ONLY_EDIT_FILE_DESCRIPTION = `Apply targeted text replacements to an existing LibreChat skill file under "skills/{skillName}/...".
+
+Only use this tool to edit LibreChat skill files. Do NOT use it for general documents, drafts, reports, or chat artifacts; non-skills paths are rejected.
+
+Each old_text must match exactly one location. Tries exact match first; falls back to whitespace-tolerant matching if needed. Reports which matching strategy was used. Returns a unified diff.
+
+For skills/{skillName}/SKILL.md, edit description, title, or body content, but keep YAML frontmatter name equal to {skillName}. edit_file cannot rename skills; create a new skills/{newName}/SKILL.md for a different skill name. Keep SKILL.md concise; move large templates, HTML/CSS/JS dashboards, examples, schemas, and long docs into references/, scripts/, assets/, or templates/ files and point to them from SKILL.md.`;
+
+const SKILL_ONLY_CREATE_FILE_DEF: LCTool = Object.freeze({
+  name: CREATE_FILE_TOOL_NAME,
+  toolType: 'builtin',
+  description: SKILL_ONLY_CREATE_FILE_DESCRIPTION,
+  parameters: SKILL_ONLY_CREATE_FILE_PARAMETERS,
+  responseFormat: 'content_and_artifact' as LCTool['responseFormat'],
+}) as LCTool;
+
+const SKILL_ONLY_EDIT_FILE_DEF: LCTool = Object.freeze({
+  name: EDIT_FILE_TOOL_NAME,
+  toolType: 'builtin',
+  description: SKILL_ONLY_EDIT_FILE_DESCRIPTION,
+  parameters: SKILL_ONLY_EDIT_FILE_PARAMETERS,
+  responseFormat: 'content_and_artifact' as LCTool['responseFormat'],
+}) as LCTool;
 
 const SKILL_CREATE_FILE_DEF: LCTool = Object.freeze({
   name: CREATE_FILE_TOOL_NAME,
@@ -1144,10 +1216,12 @@ const FILE_TOOL_ARGUMENTS: ReadonlyMap<string, ReadonlySet<string>> = new Map(
     CODE_READ_FILE_DEF,
     ATTACHED_CODE_READ_FILE_DEF,
     ATTACHED_SKILL_READ_FILE_DEF,
+    SKILL_ONLY_CREATE_FILE_DEF,
     SKILL_CREATE_FILE_DEF,
     CODE_CREATE_FILE_DEF,
     ATTACHED_CODE_CREATE_FILE_DEF,
     ATTACHED_SKILL_CREATE_FILE_DEF,
+    SKILL_ONLY_EDIT_FILE_DEF,
     SKILL_EDIT_FILE_DEF,
     CODE_EDIT_FILE_DEF,
     ATTACHED_CODE_EDIT_FILE_DEF,
@@ -1194,12 +1268,22 @@ function buildReadFileDef(
 
 function buildFileAuthoringDefs(
   includeSkillFileInstructions: boolean,
+  includeCodeEnvInstructions: boolean,
   workspaceTools: boolean,
 ): LCTool[] {
+  if (!includeSkillFileInstructions && !includeCodeEnvInstructions) {
+    return [];
+  }
   if (workspaceTools) {
+    if (!includeCodeEnvInstructions) {
+      return [SKILL_ONLY_CREATE_FILE_DEF, SKILL_ONLY_EDIT_FILE_DEF];
+    }
     return includeSkillFileInstructions
       ? [ATTACHED_SKILL_CREATE_FILE_DEF, ATTACHED_SKILL_EDIT_FILE_DEF]
       : [ATTACHED_CODE_CREATE_FILE_DEF, ATTACHED_CODE_EDIT_FILE_DEF];
+  }
+  if (includeSkillFileInstructions && !includeCodeEnvInstructions) {
+    return [SKILL_ONLY_CREATE_FILE_DEF, SKILL_ONLY_EDIT_FILE_DEF];
   }
   return includeSkillFileInstructions
     ? [SKILL_CREATE_FILE_DEF, SKILL_EDIT_FILE_DEF]
@@ -1234,6 +1318,7 @@ export function isFileAuthoringToolDefinition(def: LCTool | undefined): boolean 
   if (def?.name === CREATE_FILE_TOOL_NAME) {
     return (
       def.description === CODE_CREATE_FILE_DESCRIPTION ||
+      def.description === SKILL_ONLY_CREATE_FILE_DESCRIPTION ||
       def.description === SKILL_CREATE_FILE_DESCRIPTION ||
       def.description === ATTACHED_CODE_CREATE_FILE_DESCRIPTION ||
       def.description === ATTACHED_SKILL_CREATE_FILE_DESCRIPTION
@@ -1242,6 +1327,7 @@ export function isFileAuthoringToolDefinition(def: LCTool | undefined): boolean 
   if (def?.name === EDIT_FILE_TOOL_NAME) {
     return (
       def.description === CODE_EDIT_FILE_DESCRIPTION ||
+      def.description === SKILL_ONLY_EDIT_FILE_DESCRIPTION ||
       def.description === SKILL_EDIT_FILE_DESCRIPTION ||
       def.description === ATTACHED_CODE_EDIT_FILE_DESCRIPTION ||
       def.description === ATTACHED_SKILL_EDIT_FILE_DESCRIPTION
@@ -1465,29 +1551,47 @@ export function registerFileAuthoringTools(
     toolRegistry,
     toolDefinitions,
     includeSkillFileInstructions = true,
+    includeCodeEnvInstructions = true,
     workspaceTools = false,
     workspaceOperations,
   } = params;
 
   const supportsWorkspaceOperation = (operation: CodeWorkspaceOperation): boolean =>
     !workspaceTools || workspaceOperations?.has(operation) === true;
-  let candidates = buildFileAuthoringDefs(includeSkillFileInstructions, false);
+  let candidates = buildFileAuthoringDefs(
+    includeSkillFileInstructions,
+    includeCodeEnvInstructions,
+    false,
+  );
   if (workspaceTools) {
     candidates = [];
     if (includeSkillFileInstructions) {
       candidates.push(
-        supportsWorkspaceOperation('write_file')
+        includeCodeEnvInstructions && supportsWorkspaceOperation('write_file')
           ? ATTACHED_SKILL_CREATE_FILE_DEF
-          : SKILL_CREATE_FILE_DEF,
-        supportsWorkspaceOperation('edit_file')
+          : SKILL_ONLY_CREATE_FILE_DEF,
+        includeCodeEnvInstructions && supportsWorkspaceOperation('edit_file')
           ? ATTACHED_SKILL_EDIT_FILE_DEF
-          : SKILL_EDIT_FILE_DEF,
+          : SKILL_ONLY_EDIT_FILE_DEF,
       );
-    } else {
+    } else if (includeCodeEnvInstructions) {
       if (supportsWorkspaceOperation('write_file')) candidates.push(ATTACHED_CODE_CREATE_FILE_DEF);
       if (supportsWorkspaceOperation('edit_file')) candidates.push(ATTACHED_CODE_EDIT_FILE_DEF);
     }
   }
+  const upgradeCodeOnlyDef = (existing: LCTool | undefined, candidate: LCTool): LCTool => {
+    if (candidate === SKILL_ONLY_CREATE_FILE_DEF) {
+      return existing?.description === ATTACHED_CODE_CREATE_FILE_DESCRIPTION
+        ? ATTACHED_SKILL_CREATE_FILE_DEF
+        : SKILL_CREATE_FILE_DEF;
+    }
+    if (candidate === SKILL_ONLY_EDIT_FILE_DEF) {
+      return existing?.description === ATTACHED_CODE_EDIT_FILE_DESCRIPTION
+        ? ATTACHED_SKILL_EDIT_FILE_DEF
+        : SKILL_EDIT_FILE_DEF;
+    }
+    return candidate;
+  };
   const toolNames = candidates.map((def) => def.name);
   const inputDefinitions = toolDefinitions ?? [];
   let workingDefinitions = inputDefinitions;
@@ -1506,10 +1610,10 @@ export function registerFileAuthoringTools(
       if (isCodeOnlyFileAuthoringDef(existingDef)) {
         workingDefinitions =
           workingDefinitions === inputDefinitions ? [...inputDefinitions] : workingDefinitions;
-        workingDefinitions[existingIndex] = def;
+        workingDefinitions[existingIndex] = upgradeCodeOnlyDef(existingDef, def);
       }
       if (isCodeOnlyFileAuthoringDef(registryDef)) {
-        toolRegistry?.set(def.name, def);
+        toolRegistry?.set(def.name, upgradeCodeOnlyDef(registryDef, def));
       }
       continue;
     }

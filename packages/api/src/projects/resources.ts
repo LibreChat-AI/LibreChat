@@ -1,7 +1,7 @@
 import { createHash } from 'crypto';
 import { FileContext, FileSources } from 'librechat-data-provider';
-import type { TChatProject, TChatProjectFile, TFile } from 'librechat-data-provider';
-import type { IChatProject, ProjectFileRecord } from '@librechat/data-schemas';
+import type { ProjectFileRecord, ProjectFileRef } from '@librechat/data-schemas';
+import type { TChatProjectFile, TFile } from 'librechat-data-provider';
 export type { ProjectFileRecord } from '@librechat/data-schemas';
 
 export type CanonicalProjectResource = {
@@ -10,15 +10,16 @@ export type CanonicalProjectResource = {
   version: string;
 } & ({ availability: 'ready'; file: TFile } | { availability: 'unavailable' });
 
-/** Canonical lookup; metadata snapshots omit bodies, while active policy selects full records. */
+/** Canonical lookup; metadata snapshots omit bodies, while active policy selects full records.
+ *  `files` names each file with the person who added it and comes from a project the user was just
+ *  let into (`projectFileRefs`), never from the request. */
 export type GetProjectFiles = (options: {
-  fileIds: string[];
-  userId: string;
+  files: readonly ProjectFileRef[];
   tenantId?: string | null;
   includeContent?: boolean;
 }) => Promise<ReadonlyArray<ProjectFileRecord> | null>;
 
-/** Project resources are restricted to owner-scoped, unscoped message attachments. */
+/** Project resources are restricted to unscoped message attachments of whoever added them. */
 export function getChatProjectFileAvailability(
   file:
     | {
@@ -49,34 +50,24 @@ export function getChatProjectFileAvailability(
   return 'ready';
 }
 
+interface ProjectFilesLookup {
+  /** The project's files, through `projectFileRefs`. */
+  files: readonly ProjectFileRef[];
+  tenantId?: string;
+  getProjectFiles: GetProjectFiles;
+}
+
 async function loadProjectFiles({
-  project,
-  userId,
+  files,
   tenantId,
   getProjectFiles,
   includeContent = false,
-}: {
-  project: Pick<IChatProject, 'file_ids'> | Pick<TChatProject, 'file_ids'>;
-  userId: string;
-  tenantId?: string;
-  getProjectFiles: GetProjectFiles;
-  includeContent?: boolean;
-}): Promise<{ fileIds: string[]; byId: Map<string, ProjectFileRecord> }> {
-  const fileIds = [
-    ...new Set(
-      (project.file_ids ?? []).filter((fileId): fileId is string => typeof fileId === 'string'),
-    ),
-  ];
-  if (fileIds.length === 0) {
-    return { fileIds, byId: new Map() };
+}: ProjectFilesLookup & { includeContent?: boolean }): Promise<Map<string, ProjectFileRecord>> {
+  if (files.length === 0) {
+    return new Map();
   }
-  const files = await getProjectFiles({
-    fileIds,
-    userId,
-    tenantId,
-    includeContent,
-  });
-  return { fileIds, byId: new Map((files ?? []).map((file) => [file.file_id, file])) };
+  const records = await getProjectFiles({ files, tenantId, includeContent });
+  return new Map((records ?? []).map((file) => [file.file_id, file]));
 }
 
 function canonicalResourceVersion(
@@ -122,31 +113,38 @@ export function toCanonicalProjectResource(file: ProjectFileRecord): CanonicalPr
   return { file_id: file.file_id, identity, availability, version };
 }
 
-export async function resolveChatProjectResources(params: {
-  project: Pick<IChatProject, 'file_ids'> | Pick<TChatProject, 'file_ids'>;
-  userId: string;
-  tenantId?: string;
-  getProjectFiles: GetProjectFiles;
-}): Promise<CanonicalProjectResource[]> {
-  const { fileIds, byId } = await loadProjectFiles(params);
-  return fileIds.map((fileId) => {
-    const file = byId.get(fileId);
+export async function resolveChatProjectResources(
+  params: ProjectFilesLookup,
+): Promise<CanonicalProjectResource[]> {
+  const byId = await loadProjectFiles(params);
+  return params.files.map(({ file_id }) => {
+    const file = byId.get(file_id);
     return file == null
-      ? { file_id: fileId, identity: 'missing', availability: 'unavailable', version: 'missing' }
+      ? { file_id, identity: 'missing', availability: 'unavailable', version: 'missing' }
       : toCanonicalProjectResource(file);
   });
 }
 
-export async function resolveChatProjectPolicyFiles(params: {
-  project: Pick<IChatProject, 'file_ids'> | Pick<TChatProject, 'file_ids'>;
-  userId: string;
-  tenantId?: string;
-  getProjectFiles: GetProjectFiles;
-}): Promise<ProjectFileRecord[]> {
-  const { fileIds, byId } = await loadProjectFiles({ ...params, includeContent: true });
-  return fileIds
-    .map((fileId) => byId.get(fileId))
+export async function resolveChatProjectPolicyFiles(
+  params: ProjectFilesLookup,
+): Promise<ProjectFileRecord[]> {
+  const byId = await loadProjectFiles({ ...params, includeContent: true });
+  return params.files
+    .map(({ file_id }) => byId.get(file_id))
     .filter((file): file is ProjectFileRecord => getChatProjectFileAvailability(file) === 'ready');
+}
+
+/**
+ * The stored file a project refers to as `fileId`, with its text, or `null` when the project does
+ * not refer to it or its file is gone. Nothing outside the project is looked up.
+ */
+export async function findChatProjectFile({
+  fileId,
+  ...params
+}: ProjectFilesLookup & { fileId: string }): Promise<ProjectFileRecord | null> {
+  const files = params.files.filter((ref) => ref.file_id === fileId);
+  const [file] = await resolveChatProjectPolicyFiles({ ...params, files });
+  return file ?? null;
 }
 
 type RuntimeFileSource = {
@@ -213,21 +211,10 @@ export function toRuntimeFile(file: RuntimeFileSource): TFile {
  * deduplicated and with extracted text omitted. Callers must still intersect these files with
  * the selected Agent's already-enabled file-search capability.
  */
-export async function resolveChatProjectFiles(params: {
-  project: Pick<IChatProject, 'file_ids'> | Pick<TChatProject, 'file_ids'>;
-  userId: string;
-  tenantId?: string;
-  getProjectFiles: GetProjectFiles;
-  resources?: readonly CanonicalProjectResource[];
-}): Promise<TFile[]> {
-  const resources =
-    params.resources ??
-    (await resolveChatProjectResources({
-      project: params.project,
-      userId: params.userId,
-      tenantId: params.tenantId,
-      getProjectFiles: params.getProjectFiles,
-    }));
+export async function resolveChatProjectFiles(
+  params: ProjectFilesLookup & { resources?: readonly CanonicalProjectResource[] },
+): Promise<TFile[]> {
+  const resources = params.resources ?? (await resolveChatProjectResources(params));
   const files: TFile[] = [];
   for (const resource of resources) {
     if (resource.availability === 'ready') {
@@ -242,15 +229,18 @@ export async function resolveChatProjectFiles(params: {
  * placeholder for every stored ID so deleted, expired, or otherwise ineligible references are
  * visible without disclosing another owner's metadata.
  */
-export async function listChatProjectFileViews(params: {
-  project: Pick<IChatProject, 'file_ids'> | Pick<TChatProject, 'file_ids'>;
-  userId: string;
-  tenantId?: string;
-  getProjectFiles: GetProjectFiles;
-}): Promise<TChatProjectFile[]> {
-  const { fileIds, byId } = await loadProjectFiles(params);
-  return fileIds.map((file_id) => {
+export async function listChatProjectFileViews(
+  params: ProjectFilesLookup,
+): Promise<TChatProjectFile[]> {
+  const byId = await loadProjectFiles(params);
+  return params.files.map(({ file_id }) => {
     const file = byId.get(file_id);
+    let createdAt: string | undefined;
+    if (file?.createdAt instanceof Date) {
+      createdAt = file.createdAt.toISOString();
+    } else if (typeof file?.createdAt === 'string') {
+      createdAt = file.createdAt;
+    }
     return {
       file_id,
       ...(file
@@ -258,6 +248,7 @@ export async function listChatProjectFileViews(params: {
             ...(typeof file.filename === 'string' ? { filename: file.filename } : {}),
             ...(typeof file.type === 'string' ? { type: file.type } : {}),
             ...(typeof file.bytes === 'number' ? { bytes: file.bytes } : {}),
+            ...(createdAt != null ? { createdAt } : {}),
           }
         : {}),
       availability: getChatProjectFileAvailability(file),

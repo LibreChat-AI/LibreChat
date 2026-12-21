@@ -3,6 +3,7 @@ const { Permissions, PermissionTypes } = require('librechat-data-provider');
 const {
   isEnabled,
   SCHEDULE_FILE_HOLD,
+  canOpenProject,
   generateCheckAccess,
   createSchedulesHandlers,
   createFixedPauseHandler,
@@ -52,8 +53,7 @@ const handlers = createSchedulesHandlers({
   canViewAgent: async (agentId, req) => (await resolveAgentFireAccess(agentId, req.user)) === 'ok',
   // Same scoped lookup the fire-time precheck uses, so a destination this write
   // accepts is one the next fire also accepts.
-  canUseProject: async (projectId, userId) =>
-    (await methods.getChatProject(userId, projectId)) != null,
+  canUseProject: (projectId, user) => canOpenProject(user, projectId, methods),
   filterOwnedFileIds: async (fileIds, userId) => {
     const files = await methods.getFiles({ file_id: { $in: fileIds }, user: userId }, null, {
       file_id: 1,

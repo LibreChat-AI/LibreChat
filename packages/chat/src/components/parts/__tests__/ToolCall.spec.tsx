@@ -5,8 +5,8 @@ import React from 'react';
 import { useLocalize } from '@librechat/client';
 import { Tools, Constants } from 'librechat-data-provider';
 import { act, render, screen, waitFor, fireEvent } from '@testing-library/react';
+import type { ToolInfo, ToolInfoMatch, ToolInfoProps } from '../../partTypes';
 import type { ToolCallChrome } from '../../../react/host';
-import type { ToolInfoProps } from '../../partTypes';
 import {
   LoneGroupContext,
   SoleToolContext,
@@ -1028,6 +1028,48 @@ describe('a host body for the expanded card', () => {
     );
     expect(screen.queryByTestId('tool-call-info')).not.toBeInTheDocument();
     expect(screen.getByTestId('progress-text')).toHaveTextContent('Ran run_select_query');
+  });
+
+  it('finds a body by server, and tells it the name without the server', () => {
+    const body = ({ name, functionName, domain }: ToolInfoProps) => (
+      <div data-testid="host-body">{[name, functionName, domain].join('|')}</div>
+    );
+    const matchInfo = jest.fn(({ domain }: ToolInfoMatch) =>
+      domain === 'warehouse' ? body : undefined,
+    );
+    const call = (name: string, info?: ToolInfo) => (
+      <Host autoExpand>
+        <ToolCall
+          key={name}
+          name={name}
+          args="{}"
+          output="[1]"
+          initialProgress={1}
+          isSubmitting={false}
+          matchInfo={matchInfo}
+          info={info}
+        />
+      </Host>
+    );
+    const { rerender } = render(call('run_query_mcp_warehouse'));
+    expect(screen.getByTestId('host-body')).toHaveTextContent(
+      'run_query_mcp_warehouse|run_query|warehouse',
+    );
+
+    rerender(call('forecast_mcp_weather'));
+    expect(screen.queryByTestId('host-body')).not.toBeInTheDocument();
+    expect(screen.getByTestId('tool-call-info')).toBeInTheDocument();
+
+    rerender(call('calculator'));
+    expect(matchInfo).toHaveBeenLastCalledWith({
+      name: 'calculator',
+      functionName: 'calculator',
+      domain: undefined,
+    });
+
+    rerender(call('list_tables_mcp_warehouse', () => <div data-testid="named-body" />));
+    expect(screen.getByTestId('named-body')).toBeInTheDocument();
+    expect(screen.queryByTestId('host-body')).not.toBeInTheDocument();
   });
 
   it('mounts a stateful host body on its own, so opening and closing the card keeps working', () => {

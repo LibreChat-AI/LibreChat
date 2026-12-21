@@ -247,6 +247,27 @@ describe('createMemoryTool', () => {
       },
     );
 
+    it('updates a stored key that predates the format rule, and only that key', async () => {
+      const tool = createMemoryTool({
+        userId: 'test-user',
+        setMemory: mockSetMemory,
+        tokenCountsByKey: new Map([['work-info', 4]]),
+      });
+
+      const updated = await tool.func({ key: 'work-info', value: 'Works on backend' });
+      expect(updated[0]).toBe('Memory set for key "work-info" (16 tokens)');
+      const added = await tool.func({ key: 'home-info', value: 'Lives by the sea' });
+      expect(added[0]).toContain('Invalid key "home-info"');
+
+      expect(mockSetMemory).toHaveBeenCalledTimes(1);
+      expect(mockSetMemory).toHaveBeenCalledWith({
+        userId: 'test-user',
+        key: 'work-info',
+        value: 'Works on backend',
+        tokenCount: 16,
+      });
+    });
+
     it('documents the shared key format in inline tool definitions and still deletes legacy keys', async () => {
       const definitions = getMemoryToolDefinitions();
       const setDef = definitions.find((def) => def.name === 'set_memory');

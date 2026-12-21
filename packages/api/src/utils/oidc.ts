@@ -1,6 +1,6 @@
 import jwt from 'jsonwebtoken';
 import { logger } from '@librechat/data-schemas';
-import type { IUser, OIDCTokens } from '@librechat/data-schemas';
+import type { OIDCTokens, UserRecord } from '@librechat/data-schemas';
 import { OPENID_EXPIRY_BUFFER_SECONDS } from '~/oauth/expiry';
 
 export interface OpenIDTokenInfo {
@@ -228,7 +228,7 @@ export function getOpenIDRoleSource(
   throw new Error(`Invalid ${label} token kind`);
 }
 
-/** A mismatched access token cannot enforce a required role or deny login. */
+/** Skip the required-role check only when no role is configured. */
 export function getOpenIDRequiredRoleSource(
   role: string | undefined,
   kind: string | undefined,
@@ -237,8 +237,7 @@ export function getOpenIDRequiredRoleSource(
   decode: (token: string | undefined) => object | null,
 ): object | null | undefined {
   if (!role) return undefined;
-  const source = getOpenIDRoleSource(kind, 'required role', tokens, userinfo, decode);
-  return kind === 'access' && !source ? undefined : source;
+  return getOpenIDRoleSource(kind, 'required role', tokens, userinfo, decode);
 }
 
 /** Only server-side session data may provide an ID token on bearer reuse. */
@@ -350,7 +349,7 @@ export class OpenIDReauthRequiredError extends Error {
 }
 
 export function extractOpenIDTokenInfo(
-  user: Partial<IUser> | null | undefined,
+  user: (Partial<UserRecord> & { id?: string }) | null | undefined,
 ): OpenIDTokenInfo | null {
   if (!user) {
     return null;

@@ -1,9 +1,11 @@
+import type { ChatTurnFacts } from './chat/origin';
 import {
   AGENT_RUN_ENVELOPE_MAX_NESTING_DEPTH,
   AGENT_RUN_ENVELOPE_VERSION,
   AgentRunEnvelopeError,
   createAgentRunEnvelope,
 } from './envelope';
+import { AGENT_QUEUED_TURN_SOURCE, buildChatTurnOrigin } from './chat/origin';
 
 describe('createAgentRunEnvelope', () => {
   const createBaseInput = () => ({
@@ -158,5 +160,88 @@ describe('createAgentRunEnvelope', () => {
         protocol: 'assistants',
       } as unknown as Parameters<typeof createAgentRunEnvelope>[0]),
     ).toThrow('Unsupported agent run protocol: assistants');
+  });
+});
+
+describe('the chat envelope', () => {
+  const schedule = {
+    scheduleId: 'sch_1',
+    scheduledFor: '2026-01-01T00:00:00.000Z',
+    manual: false,
+    configRevision: 2,
+    checkedServers: ['docs', 'mail'],
+    skippedServers: ['mail'],
+    signInServers: ['mail'],
+  };
+  const eventBinding = {
+    bindingId: 'evtbind_1',
+    parentConversationId: 'parent-1',
+    parentAgentId: 'agent_parent',
+    tenantId: 'tenant-123',
+  };
+  const payload = {
+    text: 'Hello',
+    agent_id: 'agent_1',
+    conversationId: null,
+    isTemporary: false,
+    ephemeralAgent: { skills: true },
+  };
+  /** What the server writes into the same body, or takes from the trigger host in it. */
+  const serverFields = {
+    agentTrigger: { version: 1, event: { type: 'schedule.occurrence' } },
+    agentContinuationAdmission: { source: AGENT_QUEUED_TURN_SOURCE },
+    scheduleId: 'sch_1',
+    newConversationId: 'conversation-1',
+    /** Built by the route, and may hold live objects JSON cannot carry. */
+    endpointOption: { agent: Promise.resolve(null) },
+  };
+  const create = (
+    facts: ChatTurnFacts,
+    body: object = payload,
+    operation: 'start' | 'resume' = 'start',
+  ) =>
+    createAgentRunEnvelope({
+      protocol: 'librechat.chat',
+      operation,
+      requestId: 'req-chat',
+      receivedAt: 1_725_000_000_002,
+      principal: { id: 'user-123', tenantId: 'tenant-123' },
+      payload: body,
+      origin: buildChatTurnOrigin(facts),
+    });
+
+  it.each<[string, ChatTurnFacts, 'start' | 'resume']>([
+    ['user', { triggered: false, body: serverFields }, 'start'],
+    ['user', { triggered: false, schedule, eventBinding }, 'resume'],
+    ['schedule', { triggered: true, schedule, body: serverFields }, 'start'],
+    ['queued', { triggered: true, body: serverFields }, 'start'],
+    [
+      'event',
+      { triggered: true, eventBinding, body: { agentEventDelivery: { deliveryKey: 'd' } } },
+      'start',
+    ],
+  ])('is the same for a %s turn after a trip through JSON', (kind, facts, operation) => {
+    const envelope = create(facts, { ...payload, ...serverFields }, operation);
+
+    expect(JSON.parse(JSON.stringify(envelope))).toEqual(envelope);
+    expect(envelope).toMatchObject({ protocol: 'librechat.chat', operation, origin: { kind } });
+    expect(envelope.payload).toEqual(payload);
+  });
+
+  it('does not let a payload name an origin', () => {
+    expect(() =>
+      create({ triggered: false }, { ...payload, origin: { kind: 'schedule' } }),
+    ).toThrow('payload must not contain an origin');
+  });
+
+  it('holds neither part to the objects it was made from', () => {
+    const body = { ...payload, ephemeralAgent: { skills: true } };
+    const sent = { agentTrigger: { version: 1 } };
+    const envelope = create({ triggered: true, body: sent }, body);
+    body.ephemeralAgent.skills = false;
+    sent.agentTrigger.version = 2;
+
+    expect(envelope.payload.ephemeralAgent).toEqual({ skills: true });
+    expect(envelope.origin.delivery).toEqual({ agentTrigger: { version: 1 } });
   });
 });

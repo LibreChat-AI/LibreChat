@@ -1,37 +1,15 @@
 import { useMemo, memo, type FC, useCallback, useEffect, useRef } from 'react';
 import { useDrop } from 'react-dnd';
+import { useAtomValue } from 'jotai';
 import throttle from 'lodash/throttle';
 import { useRecoilValue } from 'recoil';
-import { useAtomValue, useSetAtom } from 'jotai';
 import { List, CellMeasurer, CellMeasurerCache } from 'react-virtualized';
-import {
-  Button,
-  Shimmer,
-  Spinner,
-  EmptyState,
-  useRemScale,
-  buttonVariants,
-} from '@librechat/client';
-import {
-  Archive,
-  ChevronDown,
-  MessageSquareDashed,
-  MessageSquareOff,
-  SearchX,
-  TriangleAlert,
-} from 'lucide-react';
+import { Shimmer, Spinner, EmptyState, useRemScale, buttonVariants } from '@librechat/client';
+import { Archive, ChevronDown, MessageSquareDashed, MessageSquareOff, SearchX } from 'lucide-react';
 import type { TConversation } from 'librechat-data-provider';
 import type { LucideIcon } from 'lucide-react';
 import type { ReactNode } from 'react';
 import type { ConversationDragItem } from './dnd';
-import {
-  chatFilterCountAtom,
-  chatFilterTagsAtom,
-  chatSortAtom,
-  isAlphabeticalSort,
-  isArchivedChatViewAtom,
-  resetChatFiltersAtom,
-} from './chatFilters';
 import {
   CONVERSATION_DRAG_TYPE,
   markExternalHover,
@@ -46,13 +24,20 @@ import {
   FINISHED_CHATS_GROUP,
   groupConversationsByStatus,
 } from './running';
+import {
+  chatFilterCountAtom,
+  chatFilterTagsAtom,
+  chatSortAtom,
+  isAlphabeticalSort,
+  isArchivedChatViewAtom,
+} from './chatFilters';
 import { useLocalize, TranslationKeys, useElementSize, useOuterScrollWindow } from '~/hooks';
 import { useActiveJobs, useRunningConversationsQuery } from '~/data-provider';
 import SidebarIcon from '~/components/UnifiedSidebar/icons/Icon';
-import { facetFilterCountAtom, resetFacetsAtom } from './facets';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
+import { ErrorCard, ListLoading } from '~/components/ui';
 import { groupConversations, cn } from '~/utils';
-import { ListLoading } from '~/components/ui';
+import { facetFilterCountAtom } from './facets';
 import Convo from './Convo';
 import store from '~/store';
 
@@ -280,15 +265,7 @@ const Conversations: FC<ConversationsProps> = ({
    *  so an empty result under either has to read as "nothing matched", not as an
    *  account with no chats in it. */
   const facetFilterCount = useAtomValue(facetFilterCountAtom);
-  const resetFilters = useSetAtom(resetChatFiltersAtom);
-  const resetFacets = useSetAtom(resetFacetsAtom);
-  /** What the menu's Reset clears, counted the same way: the empty state offers the
-   *  way out of every narrowing, not only of the ones the tag filters know about. */
   const narrowedCount = activeFilterCount + facetFilterCount;
-  const clearNarrowing = useCallback(() => {
-    resetFilters();
-    resetFacets();
-  }, [resetFilters, resetFacets]);
   const isSmallScreen = useDrawerViewport();
   /* Dropping a chat on the Chats section makes it an ordinary chat: out of its
    * project, and unpinned. A root-list chat that is not pinned already is one,
@@ -683,9 +660,6 @@ const Conversations: FC<ConversationsProps> = ({
     emptyLabel = 'com_ui_no_unassigned_chats';
     emptyIcon = MessageSquareDashed;
   }
-  /** Nothing has been narrowed: the list is empty because the account is. That reads
-   *  as a heading, where the narrowed states are a single line under the glyph. */
-  const isUntouched = emptyLabel === 'com_ui_no_chats';
   const isEmptyWordingPending =
     isEmpty && !search.query && narrowedCount === 0 && !isArchivedView && isProjectsPending;
 
@@ -729,36 +703,17 @@ const Conversations: FC<ConversationsProps> = ({
         data-testid="convo-list-error"
         role="alert"
       >
-        <EmptyState
+        <ErrorCard
           className="w-full"
-          icon={TriangleAlert}
-          title={localize('com_ui_chats_load_error')}
-          action={
-            onRetry && (
-              <Button type="button" variant="outline" size="sm" onClick={onRetry}>
-                {localize('com_ui_retry')}
-              </Button>
-            )
-          }
+          message={localize('com_ui_chats_load_error')}
+          action={onRetry ? { label: localize('com_ui_retry'), onClick: onRetry } : undefined}
         />
       </div>
     );
   } else if (isEmpty) {
     body = (
       <div className="flex flex-1 items-center justify-center" data-testid="convo-list-empty">
-        <EmptyState
-          className="w-full"
-          icon={emptyIcon}
-          title={isUntouched ? localize(emptyLabel) : undefined}
-          description={isUntouched ? undefined : localize(emptyLabel)}
-          action={
-            narrowedCount > 0 && (
-              <Button type="button" variant="secondary" size="xs" onClick={clearNarrowing}>
-                {localize('com_ui_clear_filters')}
-              </Button>
-            )
-          }
-        />
+        <EmptyState icon={emptyIcon} title={localize(emptyLabel)} />
       </div>
     );
   }

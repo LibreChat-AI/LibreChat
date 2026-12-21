@@ -14,7 +14,7 @@ import type {
   UploadResult,
 } from '~/storage/types';
 import type { FileStorageDeletionObserver } from '~/files/dispatch';
-import type { ServerRequest } from '~/types';
+import type { TurnCaller } from '~/agents/scope';
 import {
   parseS3Key,
   getS3Key,
@@ -219,14 +219,18 @@ export async function saveURLToCloudFront(
 /** Save file from URL to S3 and return CloudFront URL with fetched metadata. */
 export async function saveURLToCloudFrontWithMetadata(
   params: SaveURLParams & { sign?: boolean },
+  download?: Parameters<typeof saveURLToS3WithMetadata>[1],
 ): Promise<SaveURLResult> {
   const { sign = false, ...rest } = params;
   const regionOptions = getRegionPathOptions(rest);
-  return saveURLToS3WithMetadata({
-    ...rest,
-    ...regionOptions,
-    urlBuilder: (p) => getCloudFrontURL({ ...p, ...regionOptions, sign }),
-  });
+  return saveURLToS3WithMetadata(
+    {
+      ...rest,
+      ...regionOptions,
+      urlBuilder: (p) => getCloudFrontURL({ ...p, ...regionOptions, sign }),
+    },
+    download,
+  );
 }
 
 /** Upload file to S3 and return CloudFront URL. */
@@ -247,7 +251,7 @@ export async function uploadFileToCloudFront(
 
 /** Delete file from S3 and optionally invalidate CloudFront cache. */
 export async function deleteFileFromCloudFront(
-  req: ServerRequest,
+  req: TurnCaller,
   file: TFile,
   client?: unknown,
   onDelete?: FileStorageDeletionObserver,
@@ -282,17 +286,21 @@ export async function deleteFileFromCloudFront(
   }
 }
 
+/** The region whose bucket this server reads, writes and deletes in. */
+export function getLocalStorageRegion(): string | undefined {
+  return getCloudFrontConfig()?.storageRegion ?? s3Config.AWS_REGION;
+}
+
 /** Get a file stream from its owning regional origin. */
 export async function getCloudFrontFileStream(
-  req: ServerRequest,
+  req: TurnCaller,
   filePath: string,
   options?: { signal?: AbortSignal },
 ): Promise<Readable> {
   const key = extractKeyFromS3Url(filePath);
   const storageRegion = parseS3Key(key)?.storageRegion;
-  const localStorageRegion = getCloudFrontConfig()?.storageRegion ?? s3Config.AWS_REGION;
 
-  if (!storageRegion || storageRegion === localStorageRegion) {
+  if (!storageRegion || storageRegion === getLocalStorageRegion()) {
     return getS3FileStream(req, key, options);
   }
 

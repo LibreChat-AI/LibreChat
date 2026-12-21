@@ -1,14 +1,20 @@
 import { isDeepStrictEqual } from 'node:util';
 import { randomUUID, createHash } from 'node:crypto';
-import { responseReviewDecisionSchema } from 'librechat-data-provider';
+import { ViolationTypes, responseReviewDecisionSchema } from 'librechat-data-provider';
+import type {
+  AppConfig,
+  ResponseOwner,
+  ResponseStorage,
+  StoredResponseRecord,
+} from '@librechat/data-schemas';
 import type {
   Agents,
   ResponseReviewDecision,
   ResponseReviewDecisionReceipt,
 } from 'librechat-data-provider';
-import type { ResponseOwner, ResponseStorage, StoredResponseRecord } from '@librechat/data-schemas';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import type { GenerationJob } from '~/types/stream';
+import type { DecisionHold } from '../balance';
 import { resolveAskUserQuestionResume, resolveToolApprovalResume } from '../hitl/resume';
 import { canonicalResponseJSON } from './background';
 import { publishResponseDispatch } from './outbox';
@@ -54,7 +60,14 @@ export interface ResponseDecisionDependencies {
   onDispatchError?: (error: unknown) => void;
   storage: ResponseStorage;
   jobs: Pick<GenerationJobManagerClass, 'getJob'>;
-  authorize: (record: StoredResponseRecord) => Promise<boolean>;
+  /** The owner's current config while the original credential still has access, else `false`. */
+  authorize: (record: StoredResponseRecord) => Promise<AppConfig | false>;
+  /** Holds the cost of resuming against the owner's balance, for the worker of this intent. */
+  hold: (
+    record: StoredResponseRecord,
+    intentId: string,
+    appConfig: AppConfig,
+  ) => Promise<DecisionHold>;
   /** Mandatory current source/content/project/checkpoint preflight, including equivalent retries. */
   validate: (input: {
     record: StoredResponseRecord;
@@ -70,7 +83,7 @@ export interface ResponseDecisionDependencies {
 
 export type ResponseDecisionResult =
   | { ok: true; receipt: ResponseReviewDecisionReceipt }
-  | { ok: false; status: 400 | 403 | 404 | 409 | 503; code: string };
+  | { ok: false; status: 400 | 403 | 404 | 409 | 429 | 503; code: string };
 
 export type ResponseDecisionSubmission = (
   owner: ResponseOwner,
@@ -107,7 +120,8 @@ export function createResponseDecisionSubmission(
         : {}),
     };
     let record = await deps.storage.read(owner, responseId);
-    if (!record || !(await deps.authorize(record))) return missing;
+    const appConfig = record != null && (await deps.authorize(record));
+    if (!record || !appConfig) return missing;
     const review = record.review;
     if (
       !review?.pendingActionJSON ||
@@ -221,13 +235,18 @@ export function createResponseDecisionSubmission(
     if (!(await deps.validate({ record, job, action, decision, resolution: mapped.resolution })))
       return { ok: false, status: 403, code: 'response_decision_rejected' };
     if (!record.resume) {
+      // Whatever the decision: a rejection calls the model as well. Nothing is saved yet, so the
+      // action stays open and can be decided again. A saved decision is past this check.
+      const intentId = randomUUID();
+      const hold = await deps.hold(record, intentId, appConfig);
+      if (!hold.ok) return { ok: false, status: 429, code: ViolationTypes.TOKEN_BALANCE };
       try {
         const saved = await deps.storage.reserveResume(
           owner,
           responseId,
           {
             generationCreatedAt: epoch,
-            intentId: randomUUID(),
+            intentId,
             actionId: decision.actionId,
             previousProviderExecutionId: review.providerExecutionId,
             providerExecutionId: randomUUID(),
@@ -243,6 +262,9 @@ export function createResponseDecisionSubmission(
         const current = await deps.storage.read(owner, responseId);
         if (!current || !sameIntent(current)) throw error;
         record = current;
+      } finally {
+        // Another decision was first, or nothing was saved: no worker will come for this hold.
+        if (record.resume?.intentId !== intentId) await hold.release();
       }
     }
     const current = await deps.storage.read(owner, responseId);

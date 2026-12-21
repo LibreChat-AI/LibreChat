@@ -33,6 +33,7 @@ const {
   applyCspNonce,
   createCspPolicy,
   shellCacheHeaders,
+  shellOpenerHeaders,
   escapeHtmlAttribute,
   ErrorController,
   memoryDiagnostics,
@@ -54,7 +55,7 @@ const {
   hasDeploymentPluginHooks,
   hasDeploymentPluginToolApprovalHooks,
   setPluginHookSource,
-  loadToolApprovalHooks,
+  loadConfiguredToolApprovalHooks,
   maybeInjectQueryDevtoolsBootstrap,
   injectConfiguredFooterBootstrap,
   injectSidebarBootstrap,
@@ -91,13 +92,13 @@ const {
   mountProtectedSearch,
   waitForKeyvRedisClient,
   warnOnUnreachableDeliveryPaths,
-  createCodeApiUploadRegistry,
   createSdkModelHost,
   createSdkFileHost,
   createRequestSanitizer,
   reportEndpointOverrides,
   getAgentCheckpointer,
   parseTrustedProxyHops,
+  publicPageHeaders,
 } = require('@librechat/api');
 const { connectDb, indexSync } = require('~/db');
 const {
@@ -118,6 +119,8 @@ const { capabilityContextMiddleware } = require('./middleware/roles/capabilities
 const createValidateImageRequest = require('./middleware/validateImageRequest');
 const { initializeGitHubSkillSync } = require('./services/Skills/sync');
 const { startSkillDeletionSweep } = require('./services/Skills/deletion');
+const { startArtifactSweep, mountArtifactOrigin } = require('./services/Exhibits');
+const { startMarketplaceJobs } = require('./services/Marketplace');
 const {
   initializeAgentTriggerService,
   enqueueAgentTrigger,
@@ -176,7 +179,6 @@ const host = HOST || 'localhost';
 const trustedProxy = parseTrustedProxyHops(TRUST_PROXY);
 
 const app = express();
-app.locals.codeApiUploadRegistry = createCodeApiUploadRegistry();
 let serverReady = false;
 /** @type {import('@librechat/api').ScheduleEngineState} */
 let scheduleEngineState = 'starting';
@@ -189,8 +191,8 @@ const rejectScheduleWritesUntilReady = createScheduleWriteGate({
   retryAfterSeconds: CHAT_START_RETRY_AFTER_SECONDS,
 });
 
-const configureGenerationStreams = () => {
-  configureGenerationStorage();
+const configureGenerationStreams = (appConfig) => {
+  configureGenerationStorage(appConfig);
   GenerationJobManager.setApprovalExpiredHandler(recordExpiredScheduleApproval);
   GenerationJobManager.setAdmissionGuard(agentEventMethods.isAgentTriggerPrincipalActive);
   GenerationJobManager.setTerminalHostActionHandler(
@@ -307,6 +309,7 @@ const startServer = async () => {
       usePkce: isEnabled(process.env.OPENID_USE_PKCE),
     },
   );
+  await mountArtifactOrigin(app, appConfig);
   await mountProtectedSearch(
     app,
     appConfig,
@@ -329,6 +332,7 @@ const startServer = async () => {
       logger,
     }),
   );
+  registerShutdownTask('stored Chat recovery', agentEventMethods.startChatPublicationRecovery());
   registerShutdownTask(
     'playground history recovery',
     startPlaygroundRecovery(
@@ -380,15 +384,15 @@ const startServer = async () => {
   });
   initializeGitHubSkillSync(appConfig);
   startSkillDeletionSweep(appConfig.skillDeletion);
+  startArtifactSweep(appConfig);
+  startMarketplaceJobs(appConfig.config);
   startExpiredFileSweep({ appConfig, loadAppConfig: getAppConfig });
   // Register any programmatic tool-approval policy hooks declared in
-  // `endpoints.agents.toolApproval.hooks`. Honor the `enabled` kill switch: when tool
-  // approval is off we pass no hooks, so a disabled endpoint imports/runs nothing (and any
-  // previously loaded batch is unregistered). Hooks are read from the BASE config only —
-  // they register once, process-wide; per-user/tenant differences belong inside the hook
-  // (via its context), not in per-override module lists.
-  const toolApproval = appConfig?.endpoints?.agents?.toolApproval;
-  await loadToolApprovalHooks(toolApproval?.enabled ? toolApproval.hooks : undefined, {
+  // `endpoints.agents.toolApproval.hooks`. They load even while the file leaves approval off,
+  // because an admin override can turn it on, and act only in runs where it is on. Hooks are
+  // read from the BASE config only: they register process-wide, so per-user/tenant differences
+  // belong inside the hook (via its context), not in per-override module lists.
+  await loadConfiguredToolApprovalHooks(appConfig, {
     basePath: path.resolve(__dirname, '../..'),
   });
   await runAsSystem(async () => {
@@ -445,9 +449,11 @@ const startServer = async () => {
 
   const cspPolicy = createCspPolicy();
   const shellCache = shellCacheHeaders(cspPolicy != null);
+  const shellOpener = shellOpenerHeaders(process.env);
 
   const sendIndexHtml = (req, res) => {
     res.set(shellCache);
+    res.set(shellOpener);
     res.vary(QUERY_DEVTOOLS_HEADER);
 
     const lang = req.cookies.lang || req.headers['accept-language']?.split(',')[0] || 'en-US';
@@ -495,6 +501,7 @@ const startServer = async () => {
   app.use('/api/agents/chat', agentStartupIngressMiddleware);
   app.use(metricsMiddleware);
   app.use(noIndex);
+  app.use('/share/artifact', publicPageHeaders);
   /** Signed provider deliveries: before every body parser, since the signature covers the raw body. */
   app.use('/api/agents/events/in', routes.ingress);
   app.use(excludeRumBodyParser(express.json({ limit: '3mb' })));
@@ -581,11 +588,15 @@ const startServer = async () => {
   app.use('/api/messages', routes.messages);
   app.use('/api/convos', routes.convos);
   app.use('/api/pull-requests', preAuthTenantMiddleware, routes.pullRequests);
+  app.use('/api/background-sign-in', preAuthTenantMiddleware, routes.backgroundSignIn);
+  app.use('/api/integrations', preAuthTenantMiddleware, routes.integrations);
   app.use('/api/traces', routes.traces);
   app.use('/api/presets', routes.presets);
   app.use('/api/projects', routes.projects);
+  app.use('/api/marketplace', routes.marketplace);
   app.use('/api/prompts', routes.prompts);
   app.use('/api/skills', routes.skills);
+  app.use('/api/artifacts', routes.exhibits);
   app.use('/api/categories', routes.categories);
   app.use('/api/endpoints', routes.endpoints);
   app.use('/api/balance', routes.balance);
@@ -600,6 +611,8 @@ const startServer = async () => {
     }),
     routes.staticRoute,
   );
+  /** Before `/api/share`, whose `/:shareId` routes would otherwise read `artifact` as a chat link. */
+  app.use('/api/share/artifact', routes.artifactShare);
   app.use('/api/share', preAuthTenantMiddleware, routes.share);
   app.use('/api/roles', routes.roles);
   app.use('/api/agents/chat', rejectChatStartsUntilReady);
@@ -637,7 +650,7 @@ const startServer = async () => {
   /** Error handler (must be last - Express identifies error middleware by its 4-arg signature) */
   app.use(ErrorController);
 
-  configureGenerationStreams();
+  configureGenerationStreams(appConfig);
   checkDiscordWorkerStreams(
     appConfig?.endpoints?.agents?.channels?.discord?.worker?.placement,
     GenerationJobManager.isRedis,

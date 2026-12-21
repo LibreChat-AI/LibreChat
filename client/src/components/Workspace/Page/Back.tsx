@@ -44,7 +44,7 @@ export default function Back({
   return (
     <>
       <WorkspaceSearch>
-        <nav aria-label={parent} className="flex min-w-0 items-center gap-2">
+        <nav data-workspace-back="" aria-label={parent} className="flex min-w-0 items-center gap-2">
           <Button
             ref={backRef}
             type="button"

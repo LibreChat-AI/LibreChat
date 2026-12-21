@@ -8,10 +8,12 @@ const {
 } = require('@librechat/data-schemas');
 const { EModelEndpoint, Constants, Tools, openAISettings } = require('librechat-data-provider');
 const {
+  importDates,
   withoutServerRecords,
   orderMessageLineage,
   createChatGptLineage,
   linkChatGptCitations,
+  stripProviderItems,
 } = require('@librechat/api');
 const { getEndpointsConfig } = require('~/server/services/Config');
 const { createImportBatchBuilder } = require('./importBatchBuilder');
@@ -65,7 +67,7 @@ function sanitizeImportedMessage(message) {
   const text = castPersistedImportedText(message.text);
   const content = normalizeImportedArray(message.content);
   const attachments = normalizeImportedArray(message.attachments);
-  /** Server-private run state and trace sampling records never come from an import. */
+  /** Server-private run state, provider items and trace sampling records never come from an import. */
   const importable = withoutServerRecords({ ...message });
   delete importable.contextMeta;
   delete importable.privateText;
@@ -78,7 +80,7 @@ function sanitizeImportedMessage(message) {
     ...(sanitizeTextMarkers &&
       typeof text === 'string' && { text: stripMessageUIResourceMarkers(text, false) }),
     ...(content && {
-      content: sanitizeUIResourceContent(content, sanitizeContentMarkers),
+      content: sanitizeUIResourceContent(stripProviderItems(content), sanitizeContentMarkers),
     }),
     ...(attachments && {
       attachments: attachments.filter((attachment) => attachment?.type !== Tools.ui_resources),
@@ -325,9 +327,7 @@ async function importLibreChatConvo(
       userRole,
     });
 
-    let firstMessageDate = null;
-
-    const messagesToImport = jsonData.messagesTree || jsonData.messages;
+    let messagesToImport = jsonData.messagesTree || jsonData.messages;
 
     if (jsonData.recursive) {
       /**
@@ -354,10 +354,6 @@ async function importLibreChatConvo(
           };
           flatMessages.push(flatMessage);
 
-          if (!firstMessageDate && message.createdAt) {
-            firstMessageDate = new Date(message.createdAt);
-          }
-
           if (message.children && message.children.length > 0) {
             flattenMessages(message.children, message.messageId, flatMessages);
           }
@@ -365,31 +361,19 @@ async function importLibreChatConvo(
         return flatMessages;
       };
 
-      const flatMessages = flattenMessages(messagesToImport).map(sanitizeImportedMessage);
-      cloneMessagesWithTimestamps(flatMessages, importBatchBuilder);
-    } else if (messagesToImport) {
-      cloneMessagesWithTimestamps(
-        messagesToImport.map(sanitizeImportedMessage),
-        importBatchBuilder,
-      );
-      for (const message of messagesToImport) {
-        if (!firstMessageDate && message.createdAt) {
-          firstMessageDate = new Date(message.createdAt);
-        }
-      }
-    } else {
+      messagesToImport = flattenMessages(messagesToImport);
+    } else if (!messagesToImport) {
       throw new Error('Invalid LibreChat file format');
     }
 
-    if (firstMessageDate === 'Invalid Date') {
-      firstMessageDate = null;
-    }
-
+    const { createdAt, updatedAt } = importDates(messagesToImport);
+    cloneMessagesWithTimestamps(messagesToImport.map(sanitizeImportedMessage), importBatchBuilder);
     importBatchBuilder.finishConversation(
       jsonData.title,
-      firstMessageDate ?? new Date(),
+      createdAt,
       options,
       defaultModel,
+      updatedAt,
     );
     await importBatchBuilder.saveBatch();
     logger.debug(`user: ${requestUserId} | Conversation "${jsonData.title}" imported`);
@@ -532,18 +516,14 @@ function processConversation(conv, importBatchBuilder, requestUserId, defaultMod
     messages.push(message);
   }
 
+  const { createdAt, updatedAt } = importDates(messages, conv);
   orderMessageLineage(messages);
 
   for (const message of messages) {
     importBatchBuilder.saveMessage(message);
   }
 
-  importBatchBuilder.finishConversation(
-    conv.title,
-    new Date(conv.create_time * 1000),
-    {},
-    defaultModel,
-  );
+  importBatchBuilder.finishConversation(conv.title, createdAt, {}, defaultModel, updatedAt);
 }
 
 /**

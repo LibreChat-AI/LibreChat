@@ -1,7 +1,7 @@
 import { z } from 'zod';
 import { createHash, randomBytes } from 'node:crypto';
 import { getTenantId, SYSTEM_TENANT_ID } from '@librechat/data-schemas';
-import { SLACK_CHANNEL_BOT_SCOPES, configureSlackAppSchema } from 'librechat-data-provider';
+import { slackBotScopes, configureSlackAppSchema } from 'librechat-data-provider';
 import type {
   ChannelConfig,
   SlackWorkspace,
@@ -28,6 +28,8 @@ export interface SlackWorkspaceApp {
   clientSecret: string;
   signingSecret: string;
   redirectUri: string;
+  /** The gateway's setting, which decides the scopes an installation asks for and needs. */
+  nativeSessions: boolean;
   flowLifetimeMs: number;
   requestTimeoutMs: number;
   maxResponseBytes: number;
@@ -105,7 +107,13 @@ export function resolveSlackWorkspaceApp(
     ...app,
     ...credentials,
     redirectUri,
+    nativeSessions: config.nativeSessions,
   };
+}
+
+/** The scopes an installation needs under the current settings that Slack did not grant it. */
+export function missingSlackScopes(granted: readonly string[], nativeSessions: boolean): string[] {
+  return slackBotScopes(nativeSessions).filter((scope) => !granted.includes(scope));
 }
 
 export async function readSlackJSON(response: Response, limit: number): Promise<unknown> {
@@ -195,6 +203,7 @@ export function createSlackWorkspaceService(deps: {
       if (!app) return failure('not_configured');
       if (workspaceId && (!current || current.appId !== app.appId))
         return failure('workspace_changed');
+      // One Slack app may serve multiple workspaces within one tenant, never across tenants.
       if (await deps.storage.appInUse(app.appId, current?.workspaceId))
         return failure('workspace_in_use');
       const state = randomBytes(32).toString('base64url');
@@ -212,7 +221,7 @@ export function createSlackWorkspaceService(deps: {
       const url = new URL('https://slack.com/oauth/v2/authorize');
       url.searchParams.set('client_id', app.clientId);
       url.searchParams.set('redirect_uri', app.redirectUri);
-      url.searchParams.set('scope', SLACK_CHANNEL_BOT_SCOPES.join(','));
+      url.searchParams.set('scope', slackBotScopes(app.nativeSessions).join(','));
       url.searchParams.set('state', state);
       if (current) url.searchParams.set('team', current.teamId);
       return {
@@ -283,8 +292,7 @@ export function createSlackWorkspaceService(deps: {
       )
         return failure('unsupported_installation');
       const scopes = [...new Set(grant.data.scope.split(',').map((scope) => scope.trim()))];
-      if (!SLACK_CHANNEL_BOT_SCOPES.every((scope) => scopes.includes(scope)))
-        return failure('missing_scopes');
+      if (missingSlackScopes(scopes, app.nativeSessions).length) return failure('missing_scopes');
       const configured = await deps.config(flow.appId);
       if (
         !configured ||

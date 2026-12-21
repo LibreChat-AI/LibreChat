@@ -1,6 +1,9 @@
 {
   "askUnconfigured": "Ask a LibreChat administrator to configure the public LibreChat address, then run /ask again.",
   "rejectedAnswer": "Couldn't start your answer. Try /ask again.",
+  "signIn": "Sign in to LibreChat so it can answer for you. Then run /ask again.",
+  "signInOpen": "Sign in",
+  "failed": "Something went wrong. Try the command again.",
   "emptyAnswer": "No text answer. Try a more specific question.",
   "stoppedAnswer": "The agent stopped early. Check LibreChat before retrying.",
   "accessChanged": "Access changed. Run /status here.",

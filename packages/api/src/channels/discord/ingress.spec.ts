@@ -67,8 +67,8 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
   let mongo: MongoMemoryReplSet | MongoMemoryServer;
   let enabled = true;
   let mode: 'oauth' | 'modal_pin' = 'oauth';
-  let delayReads = false;
-  let delayMs = 200;
+  /** Answer time for a test about the reply itself, so a slow machine does not defer it. */
+  let answerMs: number | undefined;
   const askPhase = new AsyncLocalStorage<'sender'>();
   let simulatedRttMs = 0;
   let fastDelay = 0;
@@ -135,7 +135,6 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
           await openWave;
           return;
         }
-        if (delayReads) await new Promise((resolve) => setTimeout(resolve, delayMs));
       });
     });
     createModels(db);
@@ -204,7 +203,16 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
         return fast(interaction, fence);
       },
       now: () => (simulatedRttMs > 0 ? clockBase + virtualElapsedMs : Date.now() + fastDelay),
-      readSettings: async () => discordChannelConfigSchema.parse({ enabled, linking: { mode } }),
+      readSettings: async () => {
+        const settings = discordChannelConfigSchema.parse({
+          enabled,
+          linking: { mode },
+          // One member sends every command here and no worker drains them.
+          inbox: { maxPendingPerActor: 20 },
+        });
+        if (answerMs !== undefined) settings.ingress.interactionTimeoutMs = answerMs;
+        return settings;
+      },
       serviceToken: () => discord,
       slackToken: () => slack,
       security: createDiscordApplicationLookup(db),
@@ -234,8 +242,28 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
     await db.disconnect();
     await mongo?.stop();
   });
+  afterEach(() => {
+    answerMs = undefined;
+  });
+
+  /**
+   * Runs requests against a database whose every round trip takes `rttMs` on a clock of its
+   * own, so a time budget is compared with the number of trips, not with the machine's speed.
+   */
+  const simulateRtt = (rttMs: number) => {
+    clockBase = Date.now();
+    virtualElapsedMs = 0;
+    waveCount = 0;
+    openWave = null;
+    simulatedRttMs = rttMs;
+  };
+  const stopSimulation = () => {
+    simulatedRttMs = 0;
+    openWave = null;
+  };
 
   it('returns private status and link replies directly and stores no webhook token or worker job', async () => {
+    answerMs = 60_000;
     const channelId = '881';
     const guild = await tenantStorage.run({ tenantId }, () =>
       createDiscordGuildStorage(db).read(applicationId, '456'),
@@ -1121,13 +1149,14 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
       }
       const send = () => submit(envelope({ ...event(2), channel_id: channelId }));
       await send().expect(200);
-      delayReads = true;
+      const budgetMs = discordChannelConfigSchema.parse({}).ingress.interactionTimeoutMs;
+      simulateRtt(200);
       try {
-        const start = Date.now();
         await send().expect(200);
-        expect(Date.now() - start).toBeLessThan(2200);
+        expect(virtualElapsedMs).toBeGreaterThan(0);
+        expect(virtualElapsedMs).toBeLessThan(budgetMs);
       } finally {
-        delayReads = false;
+        stopSimulation();
         await db.models.DiscordInbox.collection.deleteMany({});
       }
     },
@@ -1228,12 +1257,8 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
       const rttMs = 250;
       const budgetMs = discordChannelConfigSchema.parse({}).ingress.interactionTimeoutMs;
       const publicCheckBudgetMs = Math.floor(budgetMs * 0.6);
-      clockBase = Date.now();
-      virtualElapsedMs = 0;
-      waveCount = 0;
       preAskWaves = 0;
-      openWave = null;
-      simulatedRttMs = rttMs;
+      simulateRtt(rttMs);
       await send().expect(200, { type: 5, data: { flags: 64 } });
       const totalWaves = waveCount;
       const postAskWaves = totalWaves - preAskWaves;
@@ -1243,12 +1268,9 @@ describe.each(['standalone', 'replica set'])('signed Discord ingress on %s', (to
       expect(totalWaves).toBeLessThanOrEqual(8);
       expect(simulatedAckMs).toBeLessThan(budgetMs);
     } finally {
-      simulatedRttMs = 0;
-      openWave = null;
+      stopSimulation();
       await pendingAsk?.catch(() => undefined);
       sender.mockReset();
-      delayReads = false;
-      delayMs = 200;
       await db.models.DiscordInbox.collection.deleteMany({});
     }
   });

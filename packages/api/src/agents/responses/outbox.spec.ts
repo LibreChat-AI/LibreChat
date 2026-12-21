@@ -94,11 +94,21 @@ function fixture() {
     return result.ok ? ('stopped' as const) : ('pending' as const);
   });
   const onError = jest.fn();
+  const finish = jest.fn(async (record: StoredResponseRecord) => {
+    expect(getTenantId()).toBe(record.tenantId || undefined);
+    if (record.responseId === fail || !record.pendingTerminal)
+      throw new Error('Fixture finish unavailable');
+    await mongoose.models.StoredResponse.updateOne(
+      { responseId: record.responseId },
+      { $set: { status: 'completed' }, $unset: { pendingTerminal: 1 } },
+    );
+  });
   const deps = {
     storage: proxy,
     create: { enqueue, deliveryKey: backgroundResponseDeliveryKey },
     authorize: async (record: StoredResponseRecord) => record.responseId !== 'denied',
     retire,
+    finish,
     onError,
     isReady: () => ready,
   };
@@ -109,6 +119,7 @@ function fixture() {
     published,
     enqueue,
     retire,
+    finish,
     onError,
     setReady: (value: boolean) => {
       ready = value;
@@ -118,6 +129,19 @@ function fixture() {
     },
   };
 }
+
+it('removes a run whose chat was deleted before its server could check, and starts no other twice', async () => {
+  await reserve('orphan', { userId: 'deleted-owner' });
+  await mongoose.models.ResponseScope.updateMany({}, { $set: { closed: true } });
+  await reserve('delivered', owner);
+  const f = fixture();
+  await f.outbox.recoverPending(5, { found: false });
+  await f.outbox.recoverPending(5, { found: false });
+  expect([...f.published.values()]).toEqual(['delivered']);
+  const rows = await mongoose.models.StoredResponse.find({}).lean();
+  expect(rows.map((row) => row.responseId)).toEqual(['delivered']);
+  expect(f.onError).not.toHaveBeenCalled();
+});
 
 it('uses bounded pages and canonical tenant contexts without a failed first intent starving later work', async () => {
   for (let i = 0; i < 5; i++)
@@ -141,6 +165,67 @@ it('uses bounded pages and canonical tenant contexts without a failed first inte
   expect(
     (await runAsSystem(() => storage.listPendingDispatches(undefined, 10, false))).responses,
   ).toEqual([]);
+});
+
+it('finishes results a stopped server left staged, and leaves live finishers alone', async () => {
+  const stage = async (id: string, principal: ResponseOwner, age: number) => {
+    const record = await reserve(id, principal, false);
+    await scoped(principal, async () => {
+      const started = await storage.publish(principal, id, record.revision, {
+        status: 'in_progress',
+        generationCreatedAt: 10,
+        responseJSON: '{}',
+      });
+      if (!started.ok) throw new Error('Fixture start failed');
+      const staged = await storage.stageTerminal(
+        principal,
+        id,
+        { execution: started.record },
+        {
+          generationCreatedAt: 10,
+          providerExecutionId: 'provider',
+          status: 'completed',
+          responseJSON: '{"final":true}',
+          turnJSON: '{}',
+        },
+      );
+      if (!staged.ok) throw new Error('Fixture staging failed');
+    });
+    await mongoose.models.StoredResponse.collection.updateOne(
+      { responseId: id },
+      { $set: { updatedAt: new Date(Date.now() - age) } },
+    );
+  };
+  await stage('failing', owner, 90_000);
+  await stage('abandoned', { userId: 'default-owner' }, 90_000);
+  await stage('last', owner, 90_000);
+  await stage('live', owner, 30_000);
+  const f = fixture();
+  f.setFailure('failing');
+  const activity = { found: false };
+  // One page each: the failing result does not keep the later ones from their turn.
+  expect(await f.outbox.recoverPending(1, activity)).toBe(0);
+  expect(await f.outbox.recoverPending(1, activity)).toBe(1);
+  expect(await f.outbox.recoverPending(1, activity)).toBe(1);
+  expect(activity.found).toBe(true);
+  expect(f.onError).toHaveBeenCalledTimes(1);
+  expect(f.finish.mock.calls.map(([record]) => record.responseId)).toEqual([
+    'failing',
+    'abandoned',
+    'last',
+  ]);
+  const statuses = await runAsSystem(() =>
+    mongoose.models.StoredResponse.find({}).sort({ _id: 1 }).distinct('responseId', {
+      status: 'completed',
+    }),
+  );
+  expect(statuses).toEqual(['abandoned', 'last']);
+  f.setFailure();
+  expect(await f.outbox.recoverPending(5, { found: false })).toBe(1);
+  expect(f.finish).toHaveBeenCalledTimes(4);
+  const idle = { found: false };
+  expect(await f.outbox.recoverPending(5, idle)).toBe(0);
+  expect(idle.found).toBe(false);
 });
 
 it('preserves immutable delivery identity under concurrent inline/recovery-style publishers', async () => {

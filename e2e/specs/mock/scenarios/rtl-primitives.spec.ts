@@ -86,7 +86,9 @@ async function bothStates(control: Locator) {
 async function openArchivedChats(page: Page, dir: Direction): Promise<Locator> {
   await page.goto(NEW_CHAT_PATH, { timeout: 15000 });
   await page.getByTestId('nav-user').click();
-  await page.getByRole('menuitem', { name: 'Archived chats' }).click();
+  await page.getByRole('menuitem', { name: 'Settings' }).click();
+  await page.getByRole('tab', { name: 'Data controls' }).click();
+  await page.getByRole('button', { name: 'Archived chats' }).click();
   const dialog = page.getByRole('dialog', { name: 'Archived chats' });
   await expect(dialog.getByRole('heading', { name: 'Archived chats' })).toBeVisible({
     timeout: 15000,

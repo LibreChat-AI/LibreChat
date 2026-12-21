@@ -19,6 +19,7 @@ import { APPROVAL_EXPIRED_ERROR } from '~/stream/interfaces/IJobStore';
 import { createKeyRunRecorder } from '~/agents/keyRuns';
 import { getMCPRequestContext } from '~/mcp/request';
 import { checkMCPLoad } from '~/agents/remote/mcp';
+import { asTurn } from '~/agents/chat/turn.helper';
 import { createDeliveryRuns } from './outcome';
 
 jest.mock('~/stream', () => ({ GenerationJobManager: {} }));
@@ -128,7 +129,7 @@ async function admitted(
 /** The chat route's request for the delivery's run, as the trigger host sends it. */
 const turn = (key: string) => ({
   user: { id: owner },
-  _isAgentTrigger: true,
+  ...asTurn({ triggered: true }),
   body: {
     agent_id: 'agent-1',
     clientRequestId: key,
