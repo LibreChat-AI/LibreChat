@@ -293,7 +293,12 @@ export async function collectToolGroups({
       nonBindableTools.add(definition.name);
       continue;
     }
-    members.set(key, [...(members.get(key) ?? []), definition]);
+    let groupMembers = members.get(key);
+    if (groupMembers == null) {
+      groupMembers = [];
+      members.set(key, groupMembers);
+    }
+    groupMembers.push(definition);
     if (isMcpKey(key)) {
       rawServers.set(key, definition.serverName ?? key.slice(groupKey(GroupKinds.mcp, '').length));
     }
