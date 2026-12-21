@@ -74,6 +74,7 @@ const {
   startDiscordApiWorker,
   createAgentEventTerminalHandler,
   startCodeEnvironmentLifecycleReconciler,
+  stopCodeEnvironmentLifecycleReconciler,
   startMeiliRetention,
   mountProtectedSearch,
   waitForKeyvRedisClient,
@@ -102,6 +103,7 @@ const { startSkillDeletionSweep } = require('./services/Skills/deletion');
 const { startArtifactSweep, mountArtifactOrigin } = require('./services/Exhibits');
 const {
   initializeAgentTriggerService,
+  stopAgentTriggerService,
   enqueueAgentTrigger,
   isAgentTriggerServiceReady,
 } = require('./services/Agents/triggers');
@@ -601,6 +603,11 @@ if (cluster.isMaster) {
     );
     /** One ceiling for every idle recovery loop below; each keeps its own default while it is unset. */
     const idleCeilingMs = appConfig?.endpoints?.agents?.eventDriven?.idlePolling?.maxIntervalMs;
+    registerShutdownTask(
+      'code environment lifecycle reconciler',
+      stopCodeEnvironmentLifecycleReconciler,
+      { phase: 'pre-drain' },
+    );
     startCodeEnvironmentLifecycleReconciler({ mongoose, idleCeilingMs });
     // This entrypoint deliberately does not arm the schedule engine, but DELETE stays
     // open, so soft-deleted rows still accrue with no reconciler to erase them. Start
@@ -847,6 +854,10 @@ if (cluster.isMaster) {
     configureBackgroundResponseQueue({
       enqueue: enqueueAgentTrigger,
       isReady: isAgentTriggerServiceReady,
+    });
+    registerShutdownTask('agent trigger service', stopAgentTriggerService, {
+      phase: 'pre-drain',
+      priority: 105,
     });
     const server = app.listen(port, host, async (err) => {
       if (err) {
