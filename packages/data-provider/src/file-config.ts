@@ -452,6 +452,9 @@ export const codeTypeMapping: { [key: string]: string } = {
   elm: 'text/plain', // .elm - Elm source
   eml: 'message/rfc822', // .eml - Email message (RFC 822)
   msg: 'application/vnd.ms-outlook', // .msg - Outlook email message
+  zfo: 'application/vnd.software602.filler.form-xml-zip', // .zfo - Czech data-box message
+  asice: 'application/vnd.etsi.asic-e+zip', // .asice - ETSI ASiC-E container
+  asics: 'application/vnd.etsi.asic-s+zip', // .asics - ETSI ASiC-S container
   erl: 'text/plain', // .erl - Erlang source
   hrl: 'text/plain', // .hrl - Erlang header
   ex: 'text/plain', // .ex - Elixir source
@@ -1052,6 +1055,9 @@ export const documentMimeExtensions: ReadonlyArray<readonly [string, readonly st
   ['text/calendar', ['.ics']],
   ['message/rfc822', ['.eml']],
   ['application/vnd.ms-outlook', ['.msg']],
+  ['application/vnd.software602.filler.form-xml-zip', ['.zfo']],
+  ['application/vnd.etsi.asic-e+zip', ['.asice']],
+  ['application/vnd.etsi.asic-s+zip', ['.asics']],
 ];
 
 /** Preferred extension for a known document MIME type, including its leading dot. */
