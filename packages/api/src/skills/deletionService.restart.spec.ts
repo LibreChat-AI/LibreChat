@@ -229,14 +229,18 @@ describe('Skill cleanup across a worker restart', () => {
       state: 'committed',
       cleanupRequestedAt: new Date(),
     });
-    const rows = [
-      intent('owned'),
+    const rejected = [
       { ...intent('foreign-tenant'), tenantId: 'other' },
       { ...intent('wrong-file'), storageKey: key('unrelated') },
       { ...intent('wrong-owner'), author: new Types.ObjectId() },
       { ...intent('wrong-parent'), skillId: foreign._id },
       { ...intent('not-replaced'), writerId: 'another-writer' },
       intent('other-skill'),
+    ];
+    const rows = [
+      intent('owned'),
+      { ...intent('url'), storageKey: `https://test-bucket.s3.amazonaws.com/${key('url')}` },
+      ...rejected,
     ];
     await mongoose.models.SkillUploadIntent.insertMany(rows);
     await mongoose.models.SkillFile.create({
@@ -251,7 +255,8 @@ describe('Skill cleanup across a worker restart', () => {
       mimeType: 'text/markdown',
       bytes: 10,
     });
-    const objects = new Set(rows.map((row) => row.storageKey));
+    const preserved = rejected.map((row) => row.storageKey);
+    const objects = new Set([key('owned'), key('url'), ...preserved]);
     const s3 = mockClient(S3Client);
     s3.on(HeadObjectCommand).resolves({});
     s3.on(DeleteObjectCommand).callsFake(({ Key }) => {
@@ -279,8 +284,8 @@ describe('Skill cleanup across a worker restart', () => {
     const sweep = service.startSkillDeletionSweep();
     try {
       await finished;
-      const rejected = rows.slice(1);
-      expect(objects).toEqual(new Set(rejected.map((row) => row.storageKey)));
+      expect(objects).toEqual(new Set(preserved));
+      expect((await db.getSkillUploadIntent('url'))?.cleanedAt).toBeInstanceOf(Date);
       expect((await db.getSkillUploadIntent('owned'))?.cleanedAt).toBeInstanceOf(Date);
       const retained = await mongoose.models.SkillUploadIntent.find({
         fileId: { $in: rejected.map((row) => row.fileId) },
@@ -288,8 +293,8 @@ describe('Skill cleanup across a worker restart', () => {
         cleanupRequestedAt: { $exists: false },
       }).distinct('fileId');
       expect(new Set(retained)).toEqual(new Set(rejected.map((row) => row.fileId)));
-      await mongoose.models.SkillUploadIntent.updateOne(
-        { fileId: 'owned' },
+      await mongoose.models.SkillUploadIntent.updateMany(
+        { fileId: { $in: ['owned', 'url'] } },
         { $unset: { nextCheckAt: '' } },
       );
       expect(await db.listAbandonedSkillUploadIntents()).toEqual([]);

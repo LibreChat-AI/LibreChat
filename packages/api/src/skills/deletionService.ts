@@ -119,7 +119,8 @@ export function createSkillDeletionService(deps: SkillDeletionServiceDeps): Skil
             fileId: file.file_id,
             tenantId: file.tenantId,
             author: file.author,
-            storageKey,
+            // Replacement can persist the original S3 URL as the intent's storage key.
+            storageKey: record.storageKey ?? file.filepath,
             kind: 'file_id' in record ? 'file' : 'intent',
           }))
         ) {
