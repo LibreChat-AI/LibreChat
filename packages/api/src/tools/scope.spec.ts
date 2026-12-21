@@ -1,4 +1,5 @@
 import { Constants, actionDelimiter } from 'librechat-data-provider';
+import { CHECK_BACKGROUND_TASK_NAME } from '~/agents/background';
 import { splitUngivenTools } from './scope';
 
 const mcp = `echo${Constants.mcp_delimiter}plain`;
@@ -40,7 +41,7 @@ describe('splitUngivenTools', () => {
   });
 
   it('leaves MCP tools, actions and the background poll to their own checks', () => {
-    const names = [mcp, action, Constants.CHECK_BACKGROUND_TASK];
+    const names = [mcp, action, CHECK_BACKGROUND_TASK_NAME];
 
     expect(splitUngivenTools(names, {})).toEqual({ toolNames: names });
   });
