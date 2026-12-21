@@ -1009,11 +1009,11 @@ function expandSummarizationTransport(
 }
 
 /** The base URL and API key a summarization target's own parameters set, which replace the resolved ones. */
-function summarizationTransportOverrides(parameters: SummarizationConfig['parameters']): {
+function summarizationTransportOverrides(parameters?: Record<string, unknown>): {
   baseURL?: string;
   apiKey?: string;
 } {
-  const configuration = (parameters as Record<string, unknown> | undefined)?.configuration;
+  const configuration = parameters?.configuration;
   const configurationBaseURL =
     isPlainObject(configuration) && typeof configuration.baseURL === 'string'
       ? configuration.baseURL
@@ -1892,7 +1892,10 @@ function shapeSummarizationConfig(
       targetsAzure ||
       clientOverrides != null ||
       (parameters?.useResponsesApi ?? inheritedParameters?.useResponsesApi) !== true ||
-      !supportsCacheLifetime(model, transportOverrides.baseURL))
+      !supportsCacheLifetime(
+        model,
+        transportOverrides.baseURL ?? summarizationTransportOverrides(inheritedParameters).baseURL,
+      ))
   ) {
     const kwargs = isPlainObject(parameters?.modelKwargs)
       ? parameters.modelKwargs

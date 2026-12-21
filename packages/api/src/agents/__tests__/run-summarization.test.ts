@@ -1992,11 +1992,22 @@ describe('Cyber direct endpoint summary routing', () => {
 describe('Cyber summary target shaping', () => {
   it.each([
     { sourceModel: 'gpt-6-sol', baseURL: undefined, endpoint: EModelEndpoint.openAI },
+    {
+      sourceModel: 'gpt-6-sol',
+      baseURL: 'https://api.openai.com/v1',
+      endpoint: EModelEndpoint.openAI,
+    },
     { sourceModel: 'gpt-4.1-mini', baseURL: undefined, endpoint: EModelEndpoint.openAI },
     { sourceModel: 'gpt-6-sol', baseURL: 'https://api.openai.com/v1', endpoint: 'Daybreak' },
   ])(
     'shapes a Cyber summary while preserving $sourceModel transport',
     async ({ sourceModel, baseURL, endpoint }) => {
+      if (baseURL) {
+        jest.replaceProperty(process, 'env', {
+          ...process.env,
+          OPENAI_API_BASE: 'https://gateway.example/v1',
+        });
+      }
       const user = { id: 'summary-user', tenantId: 'summary-tenant' } as IUser;
       const { llmConfig, configOptions } = getOpenAIConfig(
         'resolved-user-key',
