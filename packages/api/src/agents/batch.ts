@@ -3,6 +3,7 @@ import type { Agent } from 'librechat-data-provider';
 import type { ToolBatchLoader } from '~/protection/calculator';
 import type { CodeExecutionContext } from './execution';
 import type { InitializedAgent } from './initialize';
+import { splitUngivenTools } from '~/tools/scope';
 
 type LoadedBatch = Awaited<ReturnType<ToolBatchLoader>>;
 
@@ -23,6 +24,8 @@ export type PreparedTools = Pick<
 /** What a run keeps of an agent for the tools that the model calls. */
 export interface AgentToolContext extends Partial<PreparedTools> {
   agent?: Agent;
+  /** What the agent's model was offered, which an agent without tools of its own has too. */
+  toolDefinitions?: InitializedAgent['toolDefinitions'];
 }
 
 /** One batch of tools to load, with what the agent that called them was given. */
@@ -53,7 +56,8 @@ export interface ToolBatchHost<TContext extends AgentToolContext> {
 /**
  * Loads the tools of a batch for the agent that called them, for every entry point. What an agent
  * was given when it was set up reaches the host's loader here and nowhere else, so that a tool
- * finds the same agent, sign-ins and files however the run was started.
+ * finds the same agent, sign-ins and files however the run was started. A tool the agent was not
+ * given is not loaded, and is reported as `refused`.
  */
 export function createBatchLoader<TContext extends AgentToolContext>({
   contexts,
@@ -64,9 +68,10 @@ export function createBatchLoader<TContext extends AgentToolContext>({
 }: ToolBatchHost<TContext>): ToolBatchLoader {
   return async (toolNames, agentId, _configurable, projection, signal, execution) => {
     const ctx = getContext(agentId, execution);
+    const scope = splitUngivenTools(toolNames, ctx);
     const result = await load({
       signal,
-      toolNames,
+      toolNames: scope.toolNames,
       agent: ctx.agent,
       provisionContext: ctx,
       provisionContexts: contexts,
@@ -82,6 +87,7 @@ export function createBatchLoader<TContext extends AgentToolContext>({
       accessibleMcpServerNames: ctx.accessibleMcpServerNames,
       runFileCodeExecutionContext: getFileSession(agentId, execution),
     });
-    return enrich({ result, ctx });
+    const enriched = await enrich({ result, ctx });
+    return scope.refused ? { ...enriched, refused: scope.refused } : enriched;
   };
 }

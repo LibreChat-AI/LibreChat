@@ -207,6 +207,7 @@ import { checkBackgroundTask } from './backgroundWait';
 import { resolveDownloadPath } from '~/storage/path';
 import { parseFrontmatter } from '../skills/import';
 import { getShutdownSignal } from '~/app/shutdown';
+import { TOOL_NOT_SELECTED } from '~/tools/scope';
 import { HostEditError } from './files/matching';
 import { AuthoredSkillState } from './authored';
 import { cleanCodeToolOutput } from './cleanup';
@@ -6146,7 +6147,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
             const sourceConfigurable = configurable as Record<string, unknown> | undefined;
             const sourceReq = sourceConfigurable?.req as ServerRequest | undefined;
             const preloadedNameBlocks = new Map<ToolCallRequest, ToolExecuteResult>();
-            const allowedToolCalls: ToolCallRequest[] = [];
+            let allowedToolCalls: ToolCallRequest[] = [];
             for (const tc of toolCalls) {
               const filteredName = filteredToolArgumentsResult(tc, sourceReq, undefined);
               if (filteredName != null) {
@@ -6228,6 +6229,7 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
               loadedTools,
               mcpSignIns,
               mcpRefused,
+              refused,
               configurable: toolConfigurable,
             } = await loadTools(
               toolNames,
@@ -6237,6 +6239,20 @@ export function createToolExecuteHandler(handlerOptions: ToolExecuteOptions): Ev
               runSignal,
               executionContext,
             );
+            /* Answered here, before the executor's own tools (`skill`, `read_file`, the file
+             * tools) would run one of them without looking it up. */
+            if (refused != null) {
+              for (const tc of allowedToolCalls) {
+                if (refused.has(tc.name)) {
+                  const message = `Tool ${tc.name} not found (${TOOL_NOT_SELECTED})`;
+                  preloadedNameBlocks.set(tc, errorResult(tc, message));
+                }
+              }
+              allowedToolCalls = allowedToolCalls.filter((tc) => !refused.has(tc.name));
+              logger.warn(
+                `[ON_TOOL_EXECUTE] Tools not given to agent ${agentId ?? 'unknown'} (${TOOL_NOT_SELECTED}): ${[...refused].map((name) => `"${name}"`).join(', ')}`,
+              );
+            }
             const toolMap = new Map(loadedTools.map((t) => [t.name, t]));
             const loadedConfigurable = toolConfigurable as Record<string, unknown> | undefined;
             const authoredScopeKey = JSON.stringify(authoredScope);

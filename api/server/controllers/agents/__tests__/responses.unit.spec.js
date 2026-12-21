@@ -3847,6 +3847,14 @@ describe('createResponse controller', () => {
         require('@librechat/api').validateResponseRequest.mockReturnValueOnce({
           request: { ...req.body },
         });
+        initializeAgent.mockResolvedValueOnce({
+          id: 'agent-123',
+          model: 'claude-3',
+          model_parameters: {},
+          toolRegistry: new Map([['file_search', { name: 'file_search' }]]),
+          edges: [],
+          agentContextAttachments: [],
+        });
         await createResponse(req, res);
 
         const [initializeParams, dbMethods] = initializeAgent.mock.calls.at(-1);

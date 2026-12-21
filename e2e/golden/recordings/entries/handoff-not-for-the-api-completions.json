@@ -85,7 +85,7 @@
           ]
         },
         {
-          "content": "Error: Tool lc_transfer_to_<agent child> not found\n Please fix your mistakes.",
+          "content": "Error: Tool lc_transfer_to_<agent child> not found (tool_not_selected)\n Please fix your mistakes.",
           "name": "lc_transfer_to_<agent child>",
           "role": "tool",
           "tool_call_id": "call_golden_101_1"
@@ -121,7 +121,7 @@
           ]
         },
         {
-          "content": "Error: Tool lc_transfer_to_<agent child> not found\n Please fix your mistakes.",
+          "content": "Error: Tool lc_transfer_to_<agent child> not found (tool_not_selected)\n Please fix your mistakes.",
           "name": "lc_transfer_to_<agent child>",
           "role": "tool",
           "tool_call_id": "call_golden_101_1"
