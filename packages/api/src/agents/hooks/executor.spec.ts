@@ -613,13 +613,24 @@ describe('createCommandExecutor', () => {
     ])('PowerShell receives JSON through %s', async (_mode, preamble, reader) => {
       const executor = createCommandExecutor({ pluginRoot, pluginData, killGraceMs: 250 });
       const commandWindows = `${preamble}
+$progress = [IO.Path]::Combine($env:PLUGIN_DATA, 'stage')
+[IO.File]::WriteAllText($progress, 'reading stdin')
 $json = ${reader}
+[IO.File]::WriteAllText($progress, 'parsing JSON')
 $payload = $json | ConvertFrom-Json
+[IO.File]::WriteAllText($progress, 'writing result')
 @{ reason = $payload.session_id } | ConvertTo-Json -Compress`;
+      const signal = AbortSignal.timeout(10000);
       const result = await executor.execute(
         request({ type: 'command', command: 'exit 1', commandWindows }),
-        AbortSignal.timeout(10000),
+        signal,
       );
+      if (signal.aborted) {
+        const stage = await fs.promises
+          .readFile(path.join(pluginData, 'stage'), 'utf8')
+          .catch(() => 'starting');
+        throw new Error(`PowerShell timed out while ${stage}`);
+      }
       expect(result).toEqual({ reason: 'conversation-1' });
     });
 

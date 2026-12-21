@@ -389,7 +389,7 @@ function buildInvocation(
     const launch = `${gate}
 $hook = [scriptblock]::Create('${script}')
 if ($hook.Ast.Find({ param($n) $n -is [System.Management.Automation.Language.VariableExpressionAst] -and $n.VariablePath.UserPath -eq 'input' }, $false)) {
-  [Console]::In.ReadToEnd() | & $hook
+  [Console]::In.ReadLine() | & $hook
 } else {
   & $hook
 }`;
@@ -504,8 +504,8 @@ function runCommand(
       }
     }
     if (gate) {
-      // A Windows named pipe must close after the payload flushes for readers waiting for EOF.
-      child.stdin.end(payload, () => child.stdin.destroy());
+      // JSON.stringify emits one line. Delimit it for pipeline readers before closing stdin.
+      child.stdin.end(payload + '\n');
     } else {
       child.stdin.end(payload);
     }
