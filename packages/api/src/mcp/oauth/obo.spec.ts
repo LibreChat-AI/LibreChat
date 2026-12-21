@@ -554,6 +554,35 @@ describe('resolveOboToken', () => {
 
     expect(result.expires_at).toBe(result.obtained_at + 1000);
   });
+
+  it('returns a scheduled downstream token directly without treating it as an upstream assertion', async () => {
+    const scheduledProvider = jest.fn(async () => ({
+      scheduledObo: true as const,
+      access_token: 'scheduled-downstream-token',
+      expires_at: Math.floor(Date.now() / 1000) + 3600,
+    }));
+    const exchange = jest.fn();
+
+    const result = await resolveOboToken(mockUser as IUser, oboConfig, exchange, scheduledProvider);
+
+    expect(result.access_token).toBe('scheduled-downstream-token');
+    expect(exchange).not.toHaveBeenCalled();
+  });
+
+  it('rejects an already-expired scheduled downstream token retryably', async () => {
+    const scheduledProvider = jest.fn(async () => ({
+      scheduledObo: true as const,
+      access_token: 'expired-scheduled-token',
+      expires_at: Math.floor(Date.now() / 1000) - 60,
+    }));
+
+    await expect(
+      resolveOboToken(mockUser as IUser, oboConfig, jest.fn(), scheduledProvider),
+    ).rejects.toMatchObject({
+      reason: 'session_refresh_failed',
+      retryable: true,
+    });
+  });
 });
 
 describe('isOboConfigStillTrusted', () => {

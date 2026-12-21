@@ -116,6 +116,8 @@ export interface PreflightCredentials<Identity extends RunGrantIdentity = Schedu
     user: IUser,
     identity: Identity | undefined,
     signal?: AbortSignal,
+    stage?: RunGrantExecution['stage'],
+    options?: { manual?: boolean },
   ) => UpstreamTokenProviderResolver | undefined;
   /** Binds the subject's bearer to one probe's connection scope. */
   attach?: (
@@ -389,7 +391,13 @@ export function createPreflight<Identity extends RunGrantIdentity = ScheduledMCP
       throwError: true,
       findPluginAuthsByKeys: deps.findPluginAuthsByKeys,
     });
-    const upstreamTokenProviderResolver = credentials.tokens?.(user, identity, signal);
+    const upstreamTokenProviderResolver = credentials.tokens?.(
+      user,
+      identity,
+      signal,
+      options.stage ?? 'invoke',
+      { manual: options.manual === true },
+    );
     const upstreamTokenProvider = upstreamTokenProviderResolver
       ? null
       : await deps.getUpstreamTokens?.(user);

@@ -2023,7 +2023,11 @@ export class MCPManager extends UserConnectionManager {
             oboUpstreamTokenProvider = createLazyOboUpstreamTokenProvider(
               upstreamTokenProviderResolver,
               options?.signal,
-              { mcpServer: serverName, scopes: oboConfig.scopes },
+              {
+                mcpServer: serverName,
+                scopes: oboConfig.scopes,
+                url: 'url' in currentOptions ? currentOptions.url : undefined,
+              },
             );
           }
           if (!oboUpstreamTokenProvider) {

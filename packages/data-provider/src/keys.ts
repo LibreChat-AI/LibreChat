@@ -174,6 +174,7 @@ export enum QueryKeys {
   fixedScheduleStop = 'fixedScheduleStop',
   scheduleMCPConsent = 'scheduleMCPConsent',
   scheduleMCPOffer = 'scheduleMCPOffer',
+  scheduleObo = 'scheduleObo',
   /* Agent event subscriptions */
   agentEventSubscriptions = 'agentEventSubscriptions',
   agentEventConnections = 'agentEventConnections',

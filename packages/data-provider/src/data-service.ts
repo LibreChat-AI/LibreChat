@@ -3050,6 +3050,19 @@ export function revokeScheduleMCPConsent(id: string, expectedRevision: string): 
     data: { expectedRevision },
   });
 }
+export function getScheduleObo(id: string): Promise<sch.TScheduledOboTargetsResponse> {
+  return request.get(endpoints.scheduleObo(id));
+}
+export function authorizeScheduleObo(
+  id: string,
+  server: string,
+  payload: sch.TAuthorizeScheduledObo,
+): Promise<void> {
+  return request.post(endpoints.scheduleOboServer(id, server), payload);
+}
+export function revokeScheduleObo(id: string, server: string): Promise<void> {
+  return request.delete(endpoints.scheduleOboServer(id, server));
+}
 
 export function getApiKeyMCPConsent(id: string, agentId: string): Promise<RunGrantView> {
   return request.get(endpoints.apiKeyMCPConsent(id, agentId));

@@ -337,6 +337,8 @@ it("connects each probe with the subject's credentials, and with none for a subj
     expect.objectContaining({ id: 'owner' }),
     identity,
     expect.any(AbortSignal),
+    'invoke',
+    { manual: true },
   );
   expect(attach).toHaveBeenCalledTimes(1);
   expect(attach).toHaveBeenCalledWith(

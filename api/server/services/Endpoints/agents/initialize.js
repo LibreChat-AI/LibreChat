@@ -552,7 +552,9 @@ function createInitializeClient(dependencies = {}) {
     },
     getJobStore: () => GenerationJobManager.getJobStore(),
     bearerHost: dependencies.scheduledBearerHost,
-    resolveTokenProvider: dependencies.resolveUpstreamTokenProvider,
+    resolveTokenProvider:
+      dependencies.resolveUpstreamTokenProvider ??
+      require('~/server/services/Schedules/obo').resolve,
     recordFailure: (input) =>
       require('~/server/services/Schedules').recordMCPToolAuthFailure(input),
     registerSettlement: (input) =>

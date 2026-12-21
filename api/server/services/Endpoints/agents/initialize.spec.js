@@ -357,6 +357,7 @@ describe('initializeClient — processAgent ACL gate', () => {
         agentId: PRIMARY_ID,
         invocationMode: 'delegated',
       },
+      ...(restored ? { stage: 'resume' } : {}),
     });
   });
 

@@ -242,7 +242,14 @@ export default function useScheduleForm({
       setMCPRecoveryOutcomes([]);
       createRequestId.current = v4();
       lastAttemptedPayload.current = null;
-      showToast({ message: localize('com_ui_schedule_created'), status: 'success' });
+      showToast({
+        message: localize(
+          schedule == null && created.enabled === false
+            ? 'com_ui_schedule_created_obo_paused'
+            : 'com_ui_schedule_created',
+        ),
+        status: 'success',
+      });
       onDone(created);
     },
     onError: (error) => {

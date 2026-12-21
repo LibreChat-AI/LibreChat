@@ -1,4 +1,5 @@
 const { createScheduleMCPPreflight } = require('@librechat/api');
+const scheduledObo = require('./obo');
 const { CacheKeys } = require('librechat-data-provider');
 const { getMCPManager, getMCPServersRegistry, getFlowStateManager } = require('~/config');
 const { getAppConfig } = require('~/server/services/Config/app');
@@ -52,7 +53,7 @@ const readinessDeps = {
 function createMCPPreflight(options = {}) {
   return createScheduleMCPPreflight({
     ...readinessDeps,
-    resolveUpstreamTokenProvider: options.resolveUpstreamTokenProvider,
+    resolveUpstreamTokenProvider: options.resolveUpstreamTokenProvider ?? scheduledObo.resolve,
     scheduledBearerHost: options.scheduledBearerHost,
     execution: require('./consent').execution,
   });

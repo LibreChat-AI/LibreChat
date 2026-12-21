@@ -12,6 +12,13 @@ const { Permissions, PermissionTypes } = require('librechat-data-provider');
  * `req.user` fixture because JWT verification is not the subject here.
  */
 let mockUser;
+const mockOboHandlers = {
+  describeFromRequest: jest.fn((_req, res) => res.json({ targets: [] })),
+  enrollFromRequest: jest.fn((_req, res) => res.status(204).end()),
+  revokeFromRequest: jest.fn((_req, res) => res.status(204).end()),
+  purgeSchedule: jest.fn(),
+};
+jest.mock('~/server/services/Schedules/obo', () => mockOboHandlers);
 jest.mock('~/server/middleware', () => ({
   requireJwtAuth: (req, _res, next) => {
     req.user = mockUser;
@@ -87,6 +94,31 @@ describe('schedule MCP consent routes enforce the SCHEDULES role gate', () => {
 
       expect(res.status).toBe(404);
       expect(res.body).toEqual({ code: 'consent_not_found' });
+    },
+  );
+
+  it.each([
+    ['get', {}, 403],
+    ['get', { [Permissions.USE]: true }, 200],
+  ])('%s /:id/obo with a role holding %j returns %i', async (method, permissions, status) => {
+    await signInWith(permissions);
+    const res = await request(app)[method]('/api/schedules/schedule-1/obo');
+    expect(res.status).toBe(status);
+  });
+
+  it.each([
+    ['post', {}, 403],
+    ['post', { [Permissions.USE]: true }, 403],
+    ['post', { [Permissions.USE]: true, [Permissions.CREATE]: true }, 204],
+    ['delete', {}, 403],
+    ['delete', { [Permissions.USE]: true }, 403],
+    ['delete', { [Permissions.USE]: true, [Permissions.CREATE]: true }, 204],
+  ])(
+    '%s /:id/obo/:server with a role holding %j returns %i',
+    async (method, permissions, status) => {
+      await signInWith(permissions);
+      const res = await request(app)[method]('/api/schedules/schedule-1/obo/Graph');
+      expect(res.status).toBe(status);
     },
   );
 });
