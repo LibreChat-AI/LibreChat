@@ -2,7 +2,7 @@ import { useMemo, useState } from 'react';
 import * as Ariakit from '@ariakit/react';
 import { Plus, PenLine, Upload } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
-import { DropdownPopup, TooltipAnchor } from '@librechat/client';
+import { Button, DropdownPopup, TooltipAnchor } from '@librechat/client';
 import type { MenuItemProps } from '@librechat/client';
 import { NEW_SKILL, skillHref } from '~/components/Skills/utils/links';
 import { useWorkspace } from '~/components/Workspace/presentation';
@@ -39,6 +39,8 @@ export default function CreateSkillMenu() {
   return (
     <>
       <DropdownPopup
+        portal={true}
+        focusLoop={true}
         gutter={2}
         menuId="create-skill-menu"
         isOpen={isOpen}
@@ -51,7 +53,9 @@ export default function CreateSkillMenu() {
             render={
               <Ariakit.MenuButton
                 aria-label={createLabel}
-                className="text-text-primary hover:bg-surface-hover focus-visible:ring-text-primary inline-flex size-8 shrink-0 items-center justify-center rounded-lg transition-colors focus:outline-hidden focus-visible:ring-2"
+                render={
+                  <Button type="button" variant="ghost" size="icon" className="size-8 shrink-0" />
+                }
               >
                 <Plus className="size-4" aria-hidden="true" />
               </Ariakit.MenuButton>

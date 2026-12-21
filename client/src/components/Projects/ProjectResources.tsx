@@ -586,7 +586,6 @@ export default function ProjectResources({ project, canEdit = true }: ProjectRes
                   ref={addButtonRef}
                   aria-label={localize('com_ui_project_add_files')}
                   disabled={!hasFileCapacity || uploadFile.isLoading || addFile.isLoading}
-                  className="aria-expanded:bg-surface-hover"
                   render={<Button type="button" variant="ghost" size="sm" />}
                 >
                   <Plus className="size-3.5" aria-hidden="true" />

@@ -28,7 +28,6 @@ export default function SkillsSidePanel({ className }: SkillsSidePanelProps) {
   const [params] = useSearchParams();
   const activeSkillId = params.get('skill') ?? undefined;
   const [searchTerm, setSearchTerm] = useState('');
-  const [sectionOpen, setSectionOpen] = useState(true);
   const debouncedSearch = useDebounce(searchTerm, 250);
 
   const listQuery = useSkillsInfiniteQuery({
@@ -50,7 +49,7 @@ export default function SkillsSidePanel({ className }: SkillsSidePanelProps) {
     nextCursor,
     isFetchingNext: listQuery.isFetchingNextPage,
     fetchNextPage: listQuery.fetchNextPage,
-    enabled: (workspace || sidebarExpanded) && sectionOpen,
+    enabled: workspace || sidebarExpanded,
   });
 
   return (
@@ -73,8 +72,6 @@ export default function SkillsSidePanel({ className }: SkillsSidePanelProps) {
         <SkillListPanel
           skills={skills}
           activeSkillId={activeSkillId}
-          sectionOpen={sectionOpen}
-          onSectionOpenChange={setSectionOpen}
           isFiltered={debouncedSearch.trim().length > 0}
         />
         {/* Appending the next page, so the loaded rows stay put */}

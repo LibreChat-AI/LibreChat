@@ -108,9 +108,7 @@ describe('sidebar credits', () => {
     const trigger = await screen.findByRole('button', { name: /^Usage/ });
     expect(trigger).toHaveAttribute('aria-haspopup', 'dialog');
     expect(trigger).toHaveAttribute('aria-expanded', 'false');
-    expect(trigger).toHaveClass(
-      'aria-[haspopup=dialog]:aria-[expanded=true]:bg-surface-nav-selected',
-    );
+    expect(trigger).toHaveClass('popup-open:bg-surface-nav-selected');
 
     await openCard();
     expect(trigger).toHaveAttribute('aria-expanded', 'true');

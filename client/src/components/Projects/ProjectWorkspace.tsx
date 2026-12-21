@@ -499,7 +499,6 @@ export default function ProjectWorkspace() {
                 trigger={
                   <Ariakit.MenuButton
                     aria-label={localize('com_ui_sort_chats_by')}
-                    className="aria-expanded:bg-surface-hover"
                     render={<Button type="button" variant="ghost" size="sm" />}
                   >
                     <ArrowUpDown className="size-3.5" aria-hidden="true" />
