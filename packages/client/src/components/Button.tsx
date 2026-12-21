@@ -166,9 +166,11 @@ const buttonVariantRecipe = cva(
         ghost:
           'hover:bg-surface-hover hover:active:bg-surface-pressed hover:text-text-primary theme-disabled:border-transparent theme-disabled:bg-transparent theme-disabled:hover:bg-transparent',
         /** A ghost that rests in the secondary ink and rises to the primary one under the pointer,
-         *  for a control that should not compete with the content it sits beside. */
+         *  for a control that should not compete with the content it sits beside. `data-active`
+         *  applies the same hover fill for keyboard-driven active states (such as a virtualized
+         *  list's active cell). */
         quiet:
-          'text-text-secondary hover:bg-surface-hover hover:active:bg-surface-pressed hover:text-text-primary theme-disabled:border-transparent theme-disabled:bg-transparent theme-disabled:hover:bg-transparent',
+          'text-text-secondary hover:bg-surface-hover hover:active:bg-surface-pressed hover:text-text-primary data-[active]:bg-surface-hover data-[active]:text-text-primary theme-disabled:border-transparent theme-disabled:bg-transparent theme-disabled:hover:bg-transparent',
         /** An icon action under a message: a small padded square that rests in the alt secondary ink. */
         'message-action':
           'size-auto rounded-lg p-1.5 text-text-secondary-alt hover:bg-surface-hover hover:active:bg-surface-pressed hover:text-text-primary theme-disabled:border-transparent theme-disabled:bg-transparent theme-disabled:hover:bg-transparent',
@@ -397,9 +399,10 @@ const buttonVariantRecipe = cva(
         wide: 'h-theme-button px-8',
         /** Default height with a snug pad, for a text action that sits close to its neighbors. */
         snug: 'h-theme-button p-1',
-        /** The `xs` height and text with a snug pad, for a text action set among a list's icon
-         *  columns, such as a section's Show all, so its fill stays clear of the column before them. */
-        'snug-xs': 'h-theme-button-xs rounded-md px-1 text-xs',
+        /** The target-floor height and `xs` text with a snug pad, for a compact text action set
+         *  among a list's icon columns, such as a section's Show all, so its fill stays clear of
+         *  the column before them. */
+        'snug-xs': 'h-theme-target rounded-md px-1 text-xs',
         /** Sized by its own text with no pad, for an action set inside a sentence. */
         bare: 'h-auto p-0',
         /** `bare` at the small text size with a tight gap, for an inline toggle beside its glyph
