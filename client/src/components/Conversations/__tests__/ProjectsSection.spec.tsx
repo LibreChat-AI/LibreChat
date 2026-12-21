@@ -50,9 +50,7 @@ jest.mock('../dnd', () => ({
   useEffectiveProjectId: () => () => null,
 }));
 
-const mockProjectsAccess = { current: { loaded: true, canUse: true, canCreate: true } };
 jest.mock('~/hooks', () => ({
-  useProjectsAccess: () => mockProjectsAccess.current,
   useLocalize: () => (key: string) => key,
   useLocalStorage: () => [true, () => undefined],
   useNewConvo: () => ({ newConversation: () => undefined }),
@@ -75,7 +73,6 @@ jest.mock('@librechat/client', () => ({
   TooltipAnchor: ({ render: anchor }: { render: React.ReactNode }) => <>{anchor}</>,
 }));
 
-jest.mock('~/components/Projects/ProjectCreateDialog', () => () => null);
 jest.mock('~/components/Projects/ProjectDeleteDialog', () => () => null);
 
 jest.mock('../Convo', () => ({
@@ -358,31 +355,14 @@ describe('projects others share', () => {
   });
 });
 
-describe('ProjectsSection without PROJECTS.CREATE', () => {
-  afterEach(() => {
-    mockListed.current = mockProjects;
-    mockProjectsAccess.current = { loaded: true, canUse: true, canCreate: true };
-  });
-
-  it('offers to create the first project only to a role that may', () => {
-    mockListed.current = [];
+it('offers All projects without a separate create shortcut when the list is empty', () => {
+  mockListed.current = [];
+  try {
     renderSection();
-    expect(screen.getByRole('button', { name: 'com_ui_new_project' })).toBeInTheDocument();
-  });
-
-  it('says there are no projects instead of offering one it would refuse', () => {
-    mockListed.current = [];
-    mockProjectsAccess.current = { loaded: true, canUse: true, canCreate: false };
-    renderSection();
-
-    expect(screen.queryByRole('button', { name: 'com_ui_new_project' })).not.toBeInTheDocument();
     expect(screen.getByText('com_ui_no_projects')).toBeInTheDocument();
-  });
-
-  it('keeps listing existing projects', () => {
-    mockProjectsAccess.current = { loaded: true, canUse: true, canCreate: false };
-    renderSection();
-
-    expect(screen.getByText('Home')).toBeInTheDocument();
-  });
+    expect(screen.queryByRole('button', { name: 'com_ui_new_project' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'com_ui_all_projects' })).toBeEnabled();
+  } finally {
+    mockListed.current = mockProjects;
+  }
 });

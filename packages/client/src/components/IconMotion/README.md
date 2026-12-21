@@ -1,57 +1,33 @@
-# Action icon motion
+# Navigation icon motion
 
-The sidebar rail, search field, drawer navigation and account and Help menus share the
-application's IconMotion controller. Mark each navigation surface and portaled menu with
-`data-icon-motion-scope`. Other uses of SectionIcons stay static outside these scopes.
-Sidebar gestures hold their final pose until pointer exit, then reverse from the current
-playhead. Selection changes and keyboard focus do not start a gesture.
-
-The controller's recipe registry is an explicit list of
-moving SVG parts whose selectors refer to the installed Lucide 0.528 artwork; check them when
-updating Lucide. Unknown graphics get no fallback animation. State feedback such as Copy to Check
-is not hover motion: `MorphIcon` morphs it on every surface, and reduced motion swaps it instantly.
+The sidebar rail, navigation search, drawer navigation and portaled account and Help menus
+opt in with `data-icon-motion-scope`. The same glyphs in panel lists, headers, dialogs
+and other unmarked surfaces stay static. Keep panel disclosures instantaneous and retain
+hover colors, focus indicators, loading feedback and panel transitions.
 
 ## Motion language
 
-- Stable silhouette, small internal movement, no loops or elastic bounce.
-- One gesture per entry: 420 ms for a simple movement, 480-1100 ms for navigation.
-  Each movement eases in and out independently; the overall timeline stays linear.
-- Outbound movement reverses the current playhead at the same speed. Completed
-  gestures that already returned to rest are removed immediately.
-  Recipes declare `endsAtRest` for equivalent poses such as a complete turn.
-- Fine-pointer hover only (`(hover: hover) and (pointer: fine)` with non-touch pointer).
-  Keyboard focus (`Tab` / `:focus-visible`), keyboard activation (`Enter` / `Space`), and touch
-  interactions stay immediate and static so focus feedback and taps remain responsive apart from
-  hover. Pointer press during an active fine-pointer hover preserves the gesture's speed.
-- Transform origins use SVG view-box coordinates applied statically on the target element (and
-  restored on cleanup) rather than animated per frame. Recipes animate only `transform` and
-  `opacity`. No custom frame loop, timer, React hover state or per-icon hooks; icons stay static
-  if WAAPI is unavailable or rejects a keyframe property.
-- Reduced motion suppresses motion and cancels any active effect immediately.
-- Disable, detach, change glyph, hide the document, or blur the window: cancel
-  affected effects. Each active control observes only its own subtree and non-subtree ancestor chain
-  (never `document.documentElement` with `subtree: true`), and disconnects immediately on disposal
-  or once a `returnsToRest` gesture completes.
-
-Message actions, composer controls, tool pickers, header overflow menus, dialogs and other
-surfaces have no animation scope. Account and Help menus use 950-1100 ms gestures: an opening archive lid, separating
-file sheets, typing keys, a turning gear and buoy spokes, a balancing scale, and a
-reaffirming check. The logout arrow extends from its fixed tail. Icon frames and
-disclosure chevrons stay still; the scale pans follow the beam while staying upright.
-
-## Reference and limits
-
-Discord's first-party engineering discussion documents the cost of hidden
-animations and direct interaction feedback:
-https://discord.com/blog/how-discord-achieves-native-ios-performance-with-react-native
-
-That article does not publish icon timelines. Our choreography and timings are
-original; they are not claimed to reproduce measured Discord icon animations.
+- One 360 ms gesture per fine-pointer entry. Parts share a clock and can use different
+  windows within it. Each returns to its starting pose, even while the pointer stays put.
+- For example, the chat bubbles answer each other, the robot blinks and the store door
+  swings inward. Transform only the artwork so the control and label never move.
+- Recipes target the installed Lucide 0.528 SVG parts. Check their order when updating
+  Lucide. The custom gear names its own recipe. The account and usage buttons name
+  theirs so a photo, initials or a gauge can respond without changing the shared components.
+  Unknown graphics get no fallback animation.
+- Leaving mid-gesture reverses the current playhead. Re-entry during reversal reuses it.
+  Completion releases the animations and observer. Pressing a hovered control never
+  delays the action or changes playback speed.
+- Require `(hover: hover) and (pointer: fine)` and a non-touch pointer. Keyboard focus,
+  keyboard activation and touch do not start motion. Reduced motion cancels active
+  effects immediately. Missing Web Animations support leaves the controls static.
+- Apply SVG transform origins once and restore them on cleanup. Each active control
+  observes its own subtree and the direct ancestor chain only. Disable, detach, glyph
+  changes, document hiding and window blur cancel affected effects.
 
 ## Verification
 
-Controller tests cover delegation, fine-pointer hover vs touch and keyboard modality, scoped
-observer isolation and cleanup, static transform-origin restoration, interruption, nested controls,
-reduced motion, disabled/detached controls, state swaps, portals, WAAPI fallback and cleanup.
-Check native animation playback in the running application as well: jsdom tests
-cannot prove browser interpolation or subjective motion quality.
+Run the controller tests, then check native playback in the app. Exercise rapid
+exit and re-entry, the account and Help portals, reduced motion, keyboard navigation
+and a touch viewport. Check both the Projects navigation icon and a project row to
+confirm that only the navigation icon moves.

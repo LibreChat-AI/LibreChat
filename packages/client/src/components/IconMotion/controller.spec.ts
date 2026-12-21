@@ -362,8 +362,8 @@ it('re-applies static transformOrigin when a finished sibling gesture restarts o
   expect(circle.style.transformOrigin).toBe('9px 12px');
 
   // The circle's gesture finishes first, then the pointer leaves and re-enters at once.
-  animations[0].currentTime = 500;
-  animations[1].currentTime = 950;
+  animations[0].currentTime = 180;
+  animations[1].currentTime = 360;
   animations[1].playState = 'finished';
   fire(button, 'pointerout');
   expect(animations[1].playState).toBe('idle');
@@ -431,20 +431,20 @@ it('cleans up a completed gesture with explicit timing offsets without replaying
   const button = control();
   fire(button, 'pointerover');
   animations.forEach((animation) => {
-    animation.currentTime = 950;
+    animation.currentTime = 360;
     animation.playState = 'finished';
   });
   fire(button, 'pointerout');
   expect(animations.every((animation) => animation.playState === 'idle')).toBe(true);
 });
 
-it('settles a complete gear turn without spinning backwards on exit', () => {
+it('lets a settled gear play again only after exit and re-entry', () => {
   const button = control();
   button.querySelector('svg')!.setAttribute('data-icon-motion', 'custom-gear');
   fire(button, 'pointerover');
   expect(animations).toHaveLength(1);
   const animation = animations[0];
-  animation.currentTime = 1000;
+  animation.currentTime = 360;
   animation.playState = 'finished';
   fire(button, 'pointerout');
   expect(animation.playState).toBe('idle');
