@@ -271,6 +271,11 @@ export function parseDraft(args: string): ArtifactDraft {
   const kind = parseJsonField(head, 'kind');
   const entry = parseJsonField(head, 'entry');
   const files = parseFileChanges(args);
+  /** Its files are shown as text, so the one being written is the one to look at. */
+  if (kind === 'react') {
+    const { path, content = '' } = files[files.length - 1] ?? {};
+    return { title: parseJsonField(head, 'title') || undefined, kind, path, content };
+  }
   /** The same choice as when it is saved, except that the files after this one are not known. */
   const isFirst = ({ path }: ArtifactFileChange): boolean => {
     if (entry) {

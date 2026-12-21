@@ -32,6 +32,8 @@ const statuses: Partial<Record<TArtifactErrorCode, number>> = {
   report_too_large: 413,
   version_conflict: 409,
   revision_conflict: 409,
+  build_failed: 422,
+  build_unavailable: 503,
   view_unavailable: 503,
 };
 

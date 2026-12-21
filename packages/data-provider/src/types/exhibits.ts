@@ -28,6 +28,7 @@ export type TArtifactVersionSummary = {
   number: number;
   /** Path of the file to open first. */
   entry: string;
+  /** Files that were built from these are not among them, but `totalSize` has their bytes. */
   fileCount: number;
   totalSize: number;
   label?: string;
@@ -231,7 +232,23 @@ export type TArtifactErrorCode =
   | 'link_conflict'
   | 'invalid_end'
   | 'too_many_links'
+  /** The sources do not build. Nothing was saved. */
+  | 'build_failed'
+  /** This server cannot build now, or not at all. Says nothing about the sources. */
+  | 'build_unavailable'
   | 'server_error';
+
+/** One reason why the sources of an artifact do not build. Its texts repeat the sources. */
+export type TArtifactBuildError = {
+  code: string;
+  message: string;
+  path?: string;
+  line?: number;
+  column?: number;
+  /** The package that cannot be imported, and those that can. */
+  package?: string;
+  available?: string[];
+};
 
 export type TArtifactError = {
   error: {
@@ -242,6 +259,8 @@ export type TArtifactError = {
     current?: TArtifactView;
     /** Set on `link_conflict`: the link as it is now, or null when it was withdrawn. */
     link?: TArtifactLink | null;
+    /** Set on `build_failed`. */
+    errors?: TArtifactBuildError[];
     /** Set on `invalid_end`: the most days a link may last. */
     maxDays?: number;
   };

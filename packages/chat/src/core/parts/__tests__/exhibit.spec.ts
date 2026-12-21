@@ -234,6 +234,19 @@ describe('parseDraft', () => {
     );
   });
 
+  it('shows the file of a React artifact that is being written, whatever its entry is', () => {
+    const files = [
+      { path: 'App.tsx', content: 'one' },
+      { path: 'Chart.tsx', content: 'two' },
+    ];
+    expect(draft({ title: 'Sales', kind: 'react', entry: 'App.tsx', files })).toEqual({
+      ...files[1],
+      title: 'Sales',
+      kind: 'react',
+    });
+    expect(parseDraft('{"kind":"react","files":[')).toEqual({ kind: 'react', content: '' });
+  });
+
   it('shows the entry that the call names', () => {
     const files = [html, { path: 'start.html', content: 'start' }];
     expect(draft({ kind: 'html', entry: 'start.html', files }).content).toBe('start');

@@ -528,6 +528,80 @@ test('a person changes a file of an artifact, and that is its next version', asy
   });
 });
 
+test('a React artifact is built from its sources, and only they are shown as its code', async ({
+  page,
+  browser,
+}) => {
+  test.setTimeout(150_000);
+  const title = 'Stock board';
+  const app = (text: string) => `export default function App() {\n  return <h1>${text}</h1>;\n}\n`;
+  const heading = content(page, title).locator('h1');
+  await withAuthor(page, async () => {
+    const write = (source: string) =>
+      callPrompt('create_artifact', {
+        title,
+        kind: 'react',
+        files: [{ path: 'App.tsx', content: source }],
+      });
+    /** The agent hears that nothing was saved, and the person sees it. */
+    const faulty = `import axios from 'axios';\n${app('Stock')}`;
+    await sendMessageAndWaitForCompletion(page, write(faulty));
+    const chat = messagesView(page);
+    await expect(chat.getByText('E2E create_artifact refused: build_failed')).toBeVisible();
+    await expect(chat.getByText('not saved, it does not build')).toBeVisible();
+
+    await sendMessageAndWaitForCompletion(page, write(app('Stock')));
+    await expect(heading).toHaveText('Stock');
+    await expect(heading).toHaveCSS('color', 'rgb(1, 2, 3)');
+
+    /** A person's change goes through the same build, which leads them to the line it refuses. */
+    const shown = panel(page, title);
+    await shown.getByRole('button', { name: 'Show Code' }).click();
+    await shown.getByRole('button', { name: 'Edit App.tsx' }).click();
+    const field = shown.getByRole('textbox', { name: 'Text of App.tsx' });
+    await field.fill(faulty);
+    await shown.getByRole('button', { name: 'Save', exact: true }).click();
+    const place = shown.getByRole('alert').getByRole('button', { name: 'App.tsx, line 1' });
+    await place.click();
+    await expect(field).toBeFocused();
+    await expect(field).toHaveValue(faulty);
+    await field.fill(app('Full stock'));
+    await shown.getByRole('button', { name: 'Save', exact: true }).click();
+    await expect(shown.getByRole('button', { name: 'Version 2' })).toBeVisible();
+    await expect(heading).toHaveText('Full stock');
+
+    /** Someone with the public link gets the page and cannot load its source code. */
+    await shown.getByRole('button', { name: /^Share/ }).click();
+    const section = page.getByRole('region', { name: 'Anyone with the link' });
+    await expect(section.getByText('not its source code')).toBeVisible();
+    await section.getByRole('button', { name: 'Make public link' }).click();
+    const address = await section.getByRole('textbox', { name: 'Public address' }).inputValue();
+    const visitor = await browser.newContext({ storageState: undefined });
+    try {
+      const visit = await visitor.newPage();
+      const loaded: string[] = [];
+      visit.on('response', (response) => {
+        if (/\/index\.js$/.test(response.url())) loaded.push(response.url());
+      });
+      await visit.goto(address);
+      const inside = visit.frameLocator('iframe[src]').frameLocator('iframe');
+      await expect(inside.locator('h1')).toHaveText('Full stock');
+      expect(loaded).toHaveLength(1);
+      /** Only a browser resolves every name below `localhost`, so the name is sent along. */
+      const statusOf = async (file: string) => {
+        const url = new URL(loaded[0].replace(/index\.js$/, file));
+        const { host } = url;
+        url.hostname = 'localhost';
+        return (await visitor.request.get(url.href, { headers: { host } })).status();
+      };
+      expect(await statusOf('index.js')).toBe(200);
+      expect(await statusOf('App.tsx')).toBe(404);
+    } finally {
+      await visitor.close();
+    }
+  });
+});
+
 test('another person has an artifact only for as long as it is shared', async ({
   page,
   baseURL,

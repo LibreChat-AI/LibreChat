@@ -4,6 +4,7 @@ const {
   createArtifactAccess,
   createArtifactFilter,
   createArtifactService,
+  createArtifactBuilder,
   createArtifactSweeper,
   createArtifactHandlers,
   createPublicAccess,
@@ -17,8 +18,12 @@ const {
   createDraftChecker,
   draftWorkerPath,
   getLocalStorageRegion,
+  createAxiosInstance,
+  getCodeApiAuthHeaders,
+  getCodeUploadBaseUrl,
   isShutdownInProgress,
 } = require('@librechat/api');
+const { getCodeBaseURL } = require('@librechat/agents');
 const mongoose = require('mongoose');
 const { logger, runAsSystem } = require('@librechat/data-schemas');
 const { getStrategyFunctions } = require('~/server/services/Files/strategies');
@@ -50,6 +55,12 @@ const artifactService = createArtifactService({
   logger,
   grantPermission,
   check,
+  builder: createArtifactBuilder({
+    logger,
+    request: createAxiosInstance(),
+    getBaseUrl: () => getCodeUploadBaseUrl(getCodeBaseURL(), process.env),
+    getAuthHeaders: (user) => getCodeApiAuthHeaders({ user }),
+  }),
 });
 
 const views = createViewLinks(process.env);
