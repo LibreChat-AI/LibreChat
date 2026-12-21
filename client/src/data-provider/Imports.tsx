@@ -65,7 +65,8 @@ function useStatus(owner: string, monitor = false) {
       if (running(data?.job)) {
         return 800;
       }
-      return !monitor && data?.job?.state === 'ready' ? 3000 : false;
+      // A lost confirmation can leave the monitor with a stale preview until a read succeeds.
+      return monitor || data?.job?.state === 'ready' ? 3000 : false;
     },
     retry: 1,
     onSuccess: ({ job, replaced }) => {
