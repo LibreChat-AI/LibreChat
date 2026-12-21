@@ -612,25 +612,16 @@ describe('createCommandExecutor', () => {
       ['raw stdin', '1,2 | & { [void]$input } # Read stdin directly', '[Console]::In.ReadToEnd()'],
     ])('PowerShell receives JSON through %s', async (_mode, preamble, reader) => {
       const executor = createCommandExecutor({ pluginRoot, pluginData, killGraceMs: 250 });
+      // Resolve the inbox JSON cmdlets directly in the minimal hook environment.
       const commandWindows = `${preamble}
-$progress = [IO.Path]::Combine($env:PLUGIN_DATA, 'stage')
-[IO.File]::WriteAllText($progress, 'reading stdin')
 $json = ${reader}
-[IO.File]::WriteAllText($progress, 'parsing JSON')
+Import-Module ([IO.Path]::Combine($PSHOME, 'Modules', 'Microsoft.PowerShell.Utility', 'Microsoft.PowerShell.Utility.psd1'))
 $payload = $json | ConvertFrom-Json
-[IO.File]::WriteAllText($progress, 'writing result')
 @{ reason = $payload.session_id } | ConvertTo-Json -Compress`;
-      const signal = AbortSignal.timeout(10000);
       const result = await executor.execute(
         request({ type: 'command', command: 'exit 1', commandWindows }),
-        signal,
+        AbortSignal.timeout(10000),
       );
-      if (signal.aborted) {
-        const stage = await fs.promises
-          .readFile(path.join(pluginData, 'stage'), 'utf8')
-          .catch(() => 'starting');
-        throw new Error(`PowerShell timed out while ${stage}`);
-      }
       expect(result).toEqual({ reason: 'conversation-1' });
     });
 
