@@ -3361,6 +3361,7 @@
   "com_marketplace_result_pending": "Submitted for review. A moderator will look at it, and you can choose who finds it once it is approved.",
   "com_marketplace_result_published": "Published. It is live in the marketplace.",
   "com_marketplace_review": "Review queue",
+  "com_marketplace_review_waiting": "Items awaiting review",
   "com_marketplace_review_empty": "No pending reviews",
   "com_marketplace_review_error": "The review queue could not be loaded.",
   "com_marketplace_review_hint": "Credentials, private references and settings that only belong to you are never copied. The scan checks the rest.",
