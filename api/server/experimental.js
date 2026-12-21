@@ -61,6 +61,7 @@ const {
   setupGracefulShutdown,
   registerShutdownTask,
   isShutdownInProgress,
+  runStartupCleanup,
   startRoleCacheInvalidation,
   reportRoleCacheError,
   reportRoleCacheInvalidation,
@@ -935,10 +936,7 @@ if (cluster.isMaster) {
   };
 
   startServer().catch(async (err) => {
-    await Promise.allSettled([
-      Promise.resolve().then(closeArtifactChecker),
-      Promise.resolve().then(closeFavorites),
-    ]);
+    await runStartupCleanup([closeArtifactChecker, closeFavorites]);
     logger.error(`Failed to start worker ${process.pid}:`, err);
     process.exit(1);
   });

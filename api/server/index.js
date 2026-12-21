@@ -67,6 +67,7 @@ const {
   mountImages,
   requestContextMiddleware,
   registerShutdownTask,
+  runStartupCleanup,
   startRoleCacheInvalidation,
   reportRoleCacheError,
   reportRoleCacheInvalidation,
@@ -792,10 +793,7 @@ const startServer = async () => {
  * `experimental.js`.
  */
 startServer().catch(async (err) => {
-  await Promise.allSettled([
-    Promise.resolve().then(closeArtifactChecker),
-    Promise.resolve().then(closeFavorites),
-  ]);
+  await runStartupCleanup([closeArtifactChecker, closeFavorites]);
   logger.error('Failed to start server:', err);
   process.exit(1);
 });

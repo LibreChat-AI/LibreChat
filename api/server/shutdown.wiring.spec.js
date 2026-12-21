@@ -1,6 +1,7 @@
 const { readFileSync } = require('node:fs');
 const { resolve, dirname } = require('node:path');
 const { runInNewContext } = require('node:vm');
+const { runStartupCleanup } = require('@librechat/api');
 
 const flush = () => new Promise((resolve) => setImmediate(resolve));
 
@@ -411,6 +412,7 @@ describe.each(['index', 'experimental'])('%s recovery loop shutdown wiring', (en
         waitForKeyvRedisClient: async () => {},
         createMetrics: () => ({ metricsMiddleware: noop, metricsRouter: noop }),
         registerShutdownTask: () => {},
+        runStartupCleanup,
       },
       {
         get(target, key) {

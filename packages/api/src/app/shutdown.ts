@@ -165,6 +165,16 @@ function clearForceExitTimer(): void {
 }
 
 /**
+ * Runs startup-failure cleanup callbacks concurrently, normalizing synchronous throws and
+ * rejections so every callback completes without masking the original boot error.
+ */
+export async function runStartupCleanup(
+  callbacks: ReadonlyArray<() => void | Promise<void>>,
+): Promise<void> {
+  await Promise.allSettled(callbacks.map((callback) => Promise.resolve().then(callback)));
+}
+
+/**
  * Runs the graceful shutdown sequence (abort shutdown signal, initiate HTTP
  * server close, execute pre-drain tasks, await HTTP drain, execute post-drain
  * tasks) without calling `process.exit`. Idempotent: concurrent or repeated
