@@ -26,6 +26,11 @@ function running(job?: ConversationImportJob | null) {
   return job?.state === 'inspecting' || job?.state === 'importing' || job?.state === 'cancelling';
 }
 
+// A preview can still be confirmed in another tab or by a request whose response was lost.
+function unfinished(job?: ConversationImportJob | null) {
+  return job?.state === 'ready' || running(job);
+}
+
 // A response can be lost after the server has already applied the action.
 function stillActionable(change: Change, job?: ConversationImportJob | null) {
   if (change instanceof File) {
@@ -53,10 +58,7 @@ function useStatus(owner: string, monitor = false) {
       const previous = client.getQueryData<{ job: ConversationImportJob | null }>(key(owner))?.job;
       const { job } = await dataService.getConversationImport();
       // Another tab can confirm and dismiss a preview between two polls.
-      const replaced =
-        previous != null &&
-        previous.id !== job?.id &&
-        (previous.state === 'ready' || running(previous));
+      const replaced = unfinished(previous) && previous?.id !== job?.id;
       return { job, replaced };
     },
     refetchOnMount: 'always',
@@ -70,7 +72,7 @@ function useStatus(owner: string, monitor = false) {
     },
     retry: 1,
     onSuccess: ({ job, replaced }) => {
-      const active = running(job);
+      const active = unfinished(job);
       watch(active);
       // A resumed monitor may have a session hint but no cached job after reload.
       if (replaced || (!active && job?.imported) || (monitor && !job)) {
@@ -123,7 +125,7 @@ export function useConversationImport(owner: string) {
     onSuccess: async (data) => {
       await client.cancelQueries(key(owner));
       client.setQueryData(key(owner), data);
-      if (running(data.job)) {
+      if (unfinished(data.job)) {
         watch(true);
       }
     },
