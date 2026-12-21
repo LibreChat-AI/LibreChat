@@ -232,6 +232,7 @@ export const DEPLOYMENT_ONLY_CONFIG_PATHS: Readonly<Record<string, DeploymentOnl
   audit: 'operator',
   openapi: 'operator',
   conversationList: 'operator',
+  conversationImports: 'operator',
   skillDeletion: 'startup',
   'exhibits.sweep': 'startup',
   'exhibits.origin': 'startup',
@@ -6404,6 +6405,27 @@ export const permissionLeaseTtlSchema = z.number().int().min(1000).max(600000).d
 /** How long a permission update waits for a contended per-resource lease before answering 409. */
 export const permissionLeaseWaitSchema = z.number().int().min(0).max(60000).default(3000);
 
+export const conversationImportsSchema = z.object({
+  maxDepth: z.number().int().positive().max(512).default(128),
+  maxNodes: z.number().int().positive().max(8_000_000).default(2_000_000),
+  maxConcurrent: z.number().int().positive().max(100).default(4),
+  maxEntries: z.number().int().positive().max(100_000).default(20_000),
+  maxEntryBytes: z
+    .number()
+    .int()
+    .positive()
+    .max(256 * 1024 ** 2)
+    .default(64 * 1024 ** 2),
+  maxTotalBytes: z
+    .number()
+    .int()
+    .positive()
+    .safe()
+    .default(4 * 1024 ** 3),
+  previewMinutes: z.number().int().positive().max(60).default(15),
+});
+export type ConversationImportLimits = z.infer<typeof conversationImportsSchema>;
+
 /**
  * Validation limits for the conversation list's filter facets. The field defaults are the
  * only definition of these values: `getConfigDefaults()` resolves them for AppService, and
@@ -6825,6 +6847,7 @@ export const configSchema = z.object({
   [EXHIBITS_CONFIG_KEY]: exhibitsConfigSchema.default(() => exhibitsConfigSchema.parse({})),
   secureImageLinks: z.boolean().optional(),
   imageOutputType: z.nativeEnum(EImageOutputType).default(EImageOutputType.PNG),
+  conversationImports: conversationImportsSchema.optional(),
   conversationList: conversationListConfigSchema.default(() =>
     conversationListConfigSchema.parse({}),
   ),
