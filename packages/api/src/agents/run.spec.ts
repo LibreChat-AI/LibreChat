@@ -675,4 +675,42 @@ describe('createRun instructions with prompt caching', () => {
     );
     expect(boundSearch?.description).toBe('Search tools.');
   });
+
+  it('restores live tools and clears toolDispatch on self-spawned subagent configs', async () => {
+    const liveLateTool = {
+      name: 'late_mcp_tool',
+      description: 'Live enabled tool',
+      parameters: { type: 'object' as const, properties: {} },
+    };
+    const plannedDeferredTool = {
+      ...liveLateTool,
+      defer_loading: true,
+    };
+    const input = await agentInput(Providers.ANTHROPIC, true, {
+      subagents: { enabled: true, allowSelf: true },
+      toolDispatch: true,
+      toolDefinitions: [plannedDeferredTool],
+      toolRegistry: new Map([[plannedDeferredTool.name, plannedDeferredTool]]),
+      liveTools: {
+        toolDefinitions: [liveLateTool],
+        toolRegistry: new Map([[liveLateTool.name, liveLateTool]]),
+      },
+    });
+    const selfCfg = (
+      input as unknown as {
+        subagentConfigs?: Array<{
+          self?: boolean;
+          agentInputs?: {
+            toolDefinitions?: Array<{ name: string; defer_loading?: boolean }>;
+            toolDispatch?: unknown;
+          };
+        }>;
+      }
+    ).subagentConfigs?.find((c) => c.self === true);
+    expect(selfCfg?.agentInputs?.toolDefinitions?.[0]).toMatchObject({
+      name: 'late_mcp_tool',
+    });
+    expect(selfCfg?.agentInputs?.toolDefinitions?.[0]?.defer_loading).toBeUndefined();
+    expect(selfCfg?.agentInputs?.toolDispatch).toBeUndefined();
+  });
 });

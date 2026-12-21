@@ -2526,8 +2526,20 @@ function buildSubagentConfigs(
      */
     const hasBackground = detachedTasksEnabled || (agent.backgroundToolNames?.length ?? 0) > 0;
     const hasInjectedIntent = (agent.intentToolNames?.length ?? 0) > 0;
+    const hasPlannedTools =
+      agent.liveTools != null || (agentInput as { toolDispatch?: unknown }).toolDispatch != null;
+    const baseSelfSurface =
+      hasPlannedTools && agent.liveTools?.toolRegistry != null
+        ? cloneSubagentToolSurface(
+            agent.liveTools.toolRegistry,
+            agent.liveTools.toolDefinitions ?? agentInput.toolDefinitions ?? [],
+          )
+        : {
+            toolDefinitions: agent.liveTools?.toolDefinitions ?? agentInput.toolDefinitions,
+            toolRegistry: agent.liveTools?.toolRegistry ?? agentInput.toolRegistry,
+          };
     const sanitizedToolRegistry = stripIntentFromToolRegistry(
-      stripBackgroundFromToolRegistry(agentInput.toolRegistry, agent.backgroundToolNames),
+      stripBackgroundFromToolRegistry(baseSelfSurface.toolRegistry, agent.backgroundToolNames),
       agent.intentToolNames,
     );
     /**
@@ -2536,18 +2548,19 @@ function buildSubagentConfigs(
     const needsOwnInputs =
       hasBackground ||
       hasInjectedIntent ||
+      hasPlannedTools ||
       (agentInput.clientOptions as Partial<t.OAIClientOptions> | undefined)
         ?.promptCacheKeyEnabled === true;
     let selfChildInputs: AgentInputs | undefined;
     if (needsOwnInputs) {
       selfChildInputs = ownSealableInputs(
-        hasBackground || hasInjectedIntent
+        hasBackground || hasInjectedIntent || hasPlannedTools
           ? {
               ...agentInput,
               toolDefinitions: shareDeferredDefinitions(
                 stripIntentFromToolDefinitions(
                   stripBackgroundFromToolDefinitions(
-                    agentInput.toolDefinitions,
+                    baseSelfSurface.toolDefinitions,
                     agent.backgroundToolNames,
                   ),
                   agent.intentToolNames,
@@ -2565,6 +2578,9 @@ function buildSubagentConfigs(
           : agentInput,
       );
       delete (selfChildInputs as AgentInputs & { graphTools?: unknown }).graphTools;
+      if (hasPlannedTools) {
+        delete (selfChildInputs as AgentInputs & { toolDispatch?: unknown }).toolDispatch;
+      }
     }
     selfConfig = {
       self: true,
