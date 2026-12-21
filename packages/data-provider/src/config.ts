@@ -6582,6 +6582,11 @@ export const displayNameSchema = z
   .max(80)
   .regex(/^[\p{L}\p{M}\p{N}\p{Zs}.'’ʼ-]+$/u);
 
+export const openAICacheOptionsSchema = z.object({
+  ttl: z.enum(['30m', '12h']),
+  mode: z.literal('implicit').optional(),
+});
+
 const endpointsSchema = z
   .object({
     allowedAddresses: allowedAddressesSchema,
@@ -6600,7 +6605,13 @@ const endpointsSchema = z
      * endpoint > a custom endpoint's own config.
      */
     all: baseEndpointSchema.omit({ baseURL: true }).optional(),
-    [EModelEndpoint.openAI]: modelListEndpointSchema.optional(),
+    [EModelEndpoint.openAI]: modelListEndpointSchema
+      .extend({
+        addParams: z
+          .object({ prompt_cache_options: openAICacheOptionsSchema.optional() })
+          .optional(),
+      })
+      .optional(),
     [EModelEndpoint.google]: googleEndpointSchema.optional(),
     [EModelEndpoint.anthropic]: anthropicEndpointSchema.optional(),
     [EModelEndpoint.azureOpenAI]: azureEndpointSchema.optional(),

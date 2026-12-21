@@ -117,6 +117,7 @@ import {
   limitsSamplingToNoEffort,
   getOpenAILLMConfig,
   isNativeCyberRequest,
+  supportsCacheLifetime,
   resolveReasoningParams,
   applyReasoningOnlyConstraints,
 } from '~/endpoints/openai/llm';
@@ -1882,6 +1883,21 @@ function shapeSummarizationConfig(
       ...kwargs
     } = effectiveKwargs;
     parameters = { ...parameters, modelKwargs: kwargs };
+  }
+
+  // Same-provider summaries can inherit the agent's kwargs while changing model or transport.
+  if (
+    effectiveKwargs?.prompt_cache_options != null &&
+    (agentEndpoint !== EModelEndpoint.openAI ||
+      targetsAzure ||
+      clientOverrides != null ||
+      (parameters?.useResponsesApi ?? inheritedParameters?.useResponsesApi) !== true ||
+      !supportsCacheLifetime(model, transportOverrides.baseURL))
+  ) {
+    const kwargs = isPlainObject(parameters?.modelKwargs)
+      ? parameters.modelKwargs
+      : effectiveKwargs;
+    parameters = { ...parameters, modelKwargs: { ...kwargs, prompt_cache_options: undefined } };
   }
 
   /**

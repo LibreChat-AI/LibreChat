@@ -1,4 +1,6 @@
 import {
+  configSchema,
+  FileSources,
   Verbosity,
   EModelEndpoint,
   ReasoningMode,
@@ -15,8 +17,53 @@ import {
   takesReasoningEffort,
   clearSamplingControls,
 } from './llm';
+import { getOpenAIEndpointParameters } from './parameters';
 
 describe('getOpenAILLMConfig', () => {
+  describe('OpenAI prompt cache lifetime', () => {
+    const endpoint = EModelEndpoint.openAI;
+    const base = { apiKey: 'test', streaming: true, endpoint, modelOptions: { model: 'gpt-5.6' } };
+    const options = { ttl: '12h', mode: 'implicit' };
+    const addParams = { prompt_cache_options: options };
+
+    it('keeps the provider default unless the administrator sets a lifetime', () => {
+      expect(getOpenAILLMConfig(base).llmConfig.modelKwargs?.prompt_cache_options).toBeUndefined();
+      const config = configSchema.parse({ version: '1.3.0', endpoints: { openAI: { addParams } } });
+      const { llmConfig } = getOpenAILLMConfig({
+        ...base,
+        ...getOpenAIEndpointParameters(
+          {
+            config: {},
+            fileStrategy: FileSources.local,
+            imageOutputType: 'png',
+            endpoints: { openAI: { addParams: config.endpoints?.openAI?.addParams } },
+          },
+          endpoint,
+        ),
+      });
+      expect(llmConfig.modelKwargs?.prompt_cache_options).toEqual(options);
+    });
+
+    it.each([
+      { modelOptions: { model: 'gpt-5.5', useResponsesApi: true } },
+      { modelOptions: { model: 'gpt-5.6', useResponsesApi: false } },
+      { endpoint: EModelEndpoint.azureOpenAI },
+      { endpoint: 'custom', baseURL: 'https://api.openai.com/v1' },
+      { useOpenRouter: true },
+      { baseURL: 'https://proxy.example/v1' },
+      { addParams: { prompt_cache_options: { ttl: '1h' } } },
+      { addParams: { modelKwargs: { ...addParams, model: 'gpt-4o' } } },
+    ])('omits unsupported options for %j', (overrides) => {
+      const { llmConfig } = getOpenAILLMConfig({
+        ...base,
+        modelOptions: { ...base.modelOptions, useResponsesApi: true },
+        addParams,
+        ...overrides,
+      });
+      expect(llmConfig.modelKwargs?.prompt_cache_options).toBeUndefined();
+    });
+  });
+
   describe('Basic Configuration', () => {
     it('should create a basic configuration with required fields', () => {
       const result = getOpenAILLMConfig({
