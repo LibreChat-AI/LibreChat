@@ -19,7 +19,6 @@ import type { ServerRequest } from '~/types';
 import { principalsOf, withInstallLock, installLockKey, createInstallService } from './service';
 import { createInstallPermission } from './permission';
 import { getSafeErrorMetadata } from '~/utils/errors';
-import { isShutdownInProgress } from '~/app/shutdown';
 import { checkAccess } from '~/middleware/access';
 
 type Row = RepairRow;
@@ -52,6 +51,8 @@ export interface InstallRepairDeps {
   visibilitySyncAttempts?: number;
   /** How long the repair holds a row's install lock; `marketplace.install.lockMs`. */
   lockMs?: number;
+  /** Returns true once process shutdown has started, refusing new starts. */
+  isShuttingDown?: () => boolean;
 }
 
 export interface InstallRepair {
@@ -435,7 +436,7 @@ export function createInstallRepair(deps: InstallRepairDeps): InstallRepair {
   return {
     runOnce,
     start() {
-      if (stopped || timer != null || isShutdownInProgress()) {
+      if (stopped || timer != null || deps.isShuttingDown?.()) {
         return;
       }
       timer = setInterval(tick, deps.intervalMs ?? defaults.intervalMs);
@@ -460,7 +461,7 @@ export function startInstallRepair(
   config: { marketplace?: TMarketplaceConfigInput } | undefined,
   deps: InstallRepairDeps,
 ): InstallRepair | null {
-  if (!isMarketplaceEnabled(config) || isShutdownInProgress()) {
+  if (!isMarketplaceEnabled(config) || deps.isShuttingDown?.()) {
     return null;
   }
   const marketplace = getMarketplaceConfig(config?.marketplace);

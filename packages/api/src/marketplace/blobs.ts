@@ -3,7 +3,6 @@ import { isMarketplaceEnabled, getMarketplaceConfig } from 'librechat-data-provi
 import type { TMarketplaceConfigInput } from 'librechat-data-provider';
 import type { DistributedLock } from '~/cache/lock';
 import { getSafeErrorMetadata } from '~/utils/errors';
-import { isShutdownInProgress } from '~/app/shutdown';
 
 export interface BlobSweepDeps {
   db: {
@@ -18,6 +17,8 @@ export interface BlobSweepDeps {
   intervalMs: number;
   graceMs: number;
   batchSize: number;
+  /** Returns true once process shutdown has started, refusing new starts. */
+  isShuttingDown?: () => boolean;
 }
 
 export interface BlobSweep {
@@ -29,7 +30,7 @@ export interface BlobSweep {
 /** Deletes listing text no version references, a bounded batch per tick, walking the collection by id. */
 export function createBlobSweep(deps: BlobSweepDeps): BlobSweep {
   let after: string | undefined;
-  let stopped = isShutdownInProgress();
+  let stopped = deps.isShuttingDown?.() === true;
   const inFlight = new Set<Promise<unknown>>();
   let timer: NodeJS.Timeout | undefined;
   const key = 'marketplace:blob-sweep';
@@ -104,9 +105,9 @@ export function createBlobSweep(deps: BlobSweepDeps): BlobSweep {
 /** Starts the sweep when the marketplace is on and `marketplace.blobs.sweepIntervalMs` is set; off by default. */
 export function startBlobSweep(
   config: { marketplace?: TMarketplaceConfigInput } | undefined,
-  deps: Pick<BlobSweepDeps, 'db' | 'lock'>,
+  deps: Pick<BlobSweepDeps, 'db' | 'lock' | 'isShuttingDown'>,
 ): BlobSweep | null {
-  if (!isMarketplaceEnabled(config) || isShutdownInProgress()) {
+  if (!isMarketplaceEnabled(config) || deps.isShuttingDown?.()) {
     return null;
   }
   const { sweepIntervalMs, graceMs, batchSize } = getMarketplaceConfig(config?.marketplace).blobs;

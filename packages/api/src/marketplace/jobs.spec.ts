@@ -5,6 +5,7 @@ import type { MarketplaceJobsDeps } from './jobs';
 import type { RepairRow } from './install/db';
 import {
   runGracefulShutdown,
+  isShutdownInProgress,
   registerShutdownTask,
   __resetShutdownStateForTests,
 } from '~/app/shutdown';
@@ -13,7 +14,6 @@ import { createInstallRepair, startInstallRepair } from './install/repair';
 import { createBlobSweep, startBlobSweep } from './blobs';
 import { createInstallerRegistry } from './install';
 import { startMarketplaceJobs } from './jobs';
-import * as shutdown from '~/app/shutdown';
 
 jest.mock('@librechat/data-schemas', () => ({
   ...jest.requireActual('@librechat/data-schemas'),
@@ -256,12 +256,21 @@ describe('Marketplace background job shutdown lifecycle', () => {
         startListingJobs({ marketplace: { enabled: false } }, { db, lock, steps: {} }),
       ).toBeNull();
 
-      jest.spyOn(shutdown, 'isShutdownInProgress').mockReturnValue(true);
+      const isShuttingDown = () => true;
       expect(
-        startListingJobs({ marketplace: { enabled: true } }, { db, lock, steps: {} }),
+        startListingJobs(
+          { marketplace: { enabled: true } },
+          { db, lock, steps: {}, isShuttingDown },
+        ),
       ).toBeNull();
 
-      const runner = createListingJobRunner({ db, lock, steps: {}, intervalMs: 1_000 });
+      const runner = createListingJobRunner({
+        db,
+        lock,
+        steps: {},
+        intervalMs: 1_000,
+        isShuttingDown,
+      });
       runner.start();
       expect(jest.getTimerCount()).toBe(0);
       expect(db.claimListingJob).not.toHaveBeenCalled();
@@ -347,11 +356,11 @@ describe('Marketplace background job shutdown lifecycle', () => {
       expect(startBlobSweep({ marketplace: { enabled: false } }, { db, lock })).toBeNull();
       expect(startBlobSweep({ marketplace: { enabled: true } }, { db, lock })).toBeNull();
 
-      jest.spyOn(shutdown, 'isShutdownInProgress').mockReturnValue(true);
+      const isShuttingDown = () => true;
       expect(
         startBlobSweep(
           { marketplace: { enabled: true, blobs: { sweepIntervalMs: 5_000 } } },
-          { db, lock },
+          { db, lock, isShuttingDown },
         ),
       ).toBeNull();
 
@@ -361,6 +370,7 @@ describe('Marketplace background job shutdown lifecycle', () => {
         intervalMs: 1_000,
         graceMs: 60_000,
         batchSize: 10,
+        isShuttingDown,
       });
       expect(jest.getTimerCount()).toBe(0);
       await expect(skipped.runOnce()).resolves.toBe(0);
@@ -499,10 +509,12 @@ describe('Marketplace background job shutdown lifecycle', () => {
       };
       expect(startInstallRepair({ marketplace: { enabled: false } }, deps)).toBeNull();
 
-      jest.spyOn(shutdown, 'isShutdownInProgress').mockReturnValue(true);
-      expect(startInstallRepair({ marketplace: { enabled: true } }, deps)).toBeNull();
+      const isShuttingDown = () => true;
+      expect(
+        startInstallRepair({ marketplace: { enabled: true } }, { ...deps, isShuttingDown }),
+      ).toBeNull();
 
-      const repair = createInstallRepair({ ...deps, intervalMs: 1_000 });
+      const repair = createInstallRepair({ ...deps, intervalMs: 1_000, isShuttingDown });
       repair.start();
       expect(jest.getTimerCount()).toBe(0);
     });
@@ -520,10 +532,9 @@ describe('Marketplace background job shutdown lifecycle', () => {
       expect(jest.getTimerCount()).toBe(0);
       await expect(disabled.stop()).resolves.toBeUndefined();
 
-      jest.spyOn(shutdown, 'isShutdownInProgress').mockReturnValue(true);
       const duringShutdown = startMarketplaceJobs(
         { marketplace: { enabled: true, blobs: { sweepIntervalMs: 5_000 } } },
-        createMarketplaceDeps(),
+        createMarketplaceDeps({ isShuttingDown: () => true }),
       );
       expect(duringShutdown.listingJobs).toBeNull();
       expect(duringShutdown.blobSweep).toBeNull();
@@ -579,7 +590,7 @@ describe('Marketplace background job shutdown lifecycle', () => {
             blobs: { sweepIntervalMs: 1_000 },
           },
         },
-        createMarketplaceDeps({ db }),
+        createMarketplaceDeps({ db, isShuttingDown: isShutdownInProgress }),
       );
 
       expect(jobs.listingJobs).not.toBeNull();

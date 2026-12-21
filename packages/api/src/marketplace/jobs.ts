@@ -14,7 +14,6 @@ import {
 } from './install/repair';
 import { createCopyTakedownSteps } from './install/takedown';
 import { createPromptCacheHooks } from './install/hooks';
-import { isShutdownInProgress } from '~/app/shutdown';
 import { startListingJobs } from './moderation/jobs';
 import { startBlobSweep } from './blobs';
 
@@ -39,6 +38,8 @@ export interface MarketplaceJobsDeps {
   steps?: ListingJobRunnerDeps['steps'];
   /** Applies an MCP listing's approved config after a failed commit; see `ListingMCP.activate`. */
   materialize?: ListingJobRunnerDeps['materialize'];
+  /** Returns true once process shutdown has started, refusing new starts. */
+  isShuttingDown?: () => boolean;
 }
 
 export interface MarketplaceJobs {
@@ -60,7 +61,7 @@ export function startMarketplaceJobs(
   config: { marketplace?: TMarketplaceConfigInput } | undefined,
   deps: MarketplaceJobsDeps,
 ): MarketplaceJobs {
-  if (isShutdownInProgress()) {
+  if (deps.isShuttingDown?.()) {
     return {
       listingJobs: null,
       blobSweep: null,
@@ -68,11 +69,12 @@ export function startMarketplaceJobs(
       stop: async () => undefined,
     };
   }
-  const { db, installers, lock } = deps;
+  const { db, installers, lock, isShuttingDown } = deps;
   const { batchSize } = getMarketplaceConfig(config?.marketplace).takedown;
   const listingDeps: ListingJobRunnerDeps = {
     db,
     lock,
+    isShuttingDown,
     steps: {
       ...createCopyTakedownSteps(
         db,
@@ -87,6 +89,7 @@ export function startMarketplaceJobs(
     db,
     installers,
     lock,
+    isShuttingDown,
     checkPermission: deps.checkPermission,
     getRoleByName: deps.getRoleByName,
     getUserPrincipals: deps.getUserPrincipals,
@@ -99,7 +102,7 @@ export function startMarketplaceJobs(
   let listingJobs: ListingJobRunner | null = null;
   let installRepair: InstallRepair | null = null;
   try {
-    blobSweep = startBlobSweep(config, { db, lock });
+    blobSweep = startBlobSweep(config, { db, lock, isShuttingDown });
     listingJobs = startListingJobs(config, listingDeps);
     installRepair = startInstallRepair(config, repairDeps);
   } catch (error) {

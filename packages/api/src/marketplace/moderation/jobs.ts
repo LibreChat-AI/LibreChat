@@ -10,7 +10,6 @@ import type { ListingJobRecord } from '@librechat/data-schemas';
 import type { TakedownStep } from 'librechat-data-provider';
 import type { DistributedLock } from '~/cache/lock';
 import { getSafeErrorMetadata } from '~/utils/errors';
-import { isShutdownInProgress } from '~/app/shutdown';
 
 /** What a step sees of its job: the listing, the kind of takedown, and its own progress. */
 export interface TakedownStepContext {
@@ -69,6 +68,8 @@ export interface ListingJobRunnerDeps {
   /** Delay before each retry of a failed job; their count is the number of attempts. */
   retryDelaysMs?: readonly number[];
   lockedRetryMinMs?: number;
+  /** Returns true once process shutdown has started, refusing new starts. */
+  isShuttingDown?: () => boolean;
 }
 
 const DEFAULT_LEASE_MS = 120_000;
@@ -277,7 +278,7 @@ export function createListingJobRunner(deps: ListingJobRunnerDeps): ListingJobRu
   return {
     runOnce,
     start() {
-      if (stopped || timer != null || isShutdownInProgress()) {
+      if (stopped || timer != null || deps.isShuttingDown?.()) {
         return;
       }
       timer = setInterval(tick, intervalMs);
@@ -305,7 +306,7 @@ export function startListingJobs(
   config: { marketplace?: TMarketplaceConfigInput } | undefined,
   deps: ListingJobRunnerDeps,
 ): ListingJobRunner | null {
-  if (!isMarketplaceEnabled(config) || isShutdownInProgress()) {
+  if (!isMarketplaceEnabled(config) || deps.isShuttingDown?.()) {
     return null;
   }
   const { leaseMs, intervalMs, retryDelaysMs, lockedRetryMinMs } = getMarketplaceConfig(
