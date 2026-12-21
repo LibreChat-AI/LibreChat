@@ -27,9 +27,9 @@ function useDescription(job?: ConversationImportJob | null) {
     case 'inspecting':
       return localize('com_ui_import_inspecting', { 0: job.total });
     case 'ready':
-      return localize(job.total === 1 ? 'com_ui_import_one' : 'com_ui_import_ready', {
+      return localize('com_ui_import_ready', {
         0: job.format ?? '',
-        1: job.total,
+        count: job.total,
       });
     case 'importing':
       return localize('com_ui_import_progress', { 0: job.imported + job.skipped, 1: job.total });
