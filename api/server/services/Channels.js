@@ -124,6 +124,7 @@ const runs = createChannelRunHandlers({
     stamp: db.stampConvoChannel,
     channelName,
     permalink,
+    getLookupMs: async () => (await getChannelConfig()).slackApp?.provenanceTimeoutMs,
     logError: (metadata) => logger.warn('[Channels] Slack mark failed', metadata),
   }),
 });

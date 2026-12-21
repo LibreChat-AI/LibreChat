@@ -70,4 +70,23 @@ describe('createChannelProvenance', () => {
       undefined,
     ]);
   });
+
+  it('marks the conversation without a name or link when Slack does not answer in time', async () => {
+    const stamped: TConversationChannel[] = [];
+    const stalled = () => new Promise<undefined>(() => undefined);
+    await createChannelProvenance({
+      stamp: async (_user, _id, channel) => {
+        stamped.push(channel);
+        return true;
+      },
+      channelName: stalled,
+      permalink: stalled,
+      getLookupMs: async () => 20,
+      logError: () => undefined,
+    })(run(ROOT));
+
+    expect(stamped).toEqual([
+      { provider: 'slack', teamId: 'T1', channelId: 'C123', threadTs: '1700000000.000100' },
+    ]);
+  });
 });
