@@ -458,7 +458,7 @@ describe('createCommandExecutor', () => {
       expect(launch).toHaveBeenCalledWith(
         windows ? 'powershell.exe' : 'bash',
         windows
-          ? ['-NoLogo', '-NoProfile', '-Command', handler.commandWindows]
+          ? ['-NoLogo', '-NoProfile', '-Command', expect.stringContaining(handler.commandWindows)]
           : ['-c', handler.command, 'bash'],
         expect.objectContaining({ cwd: pluginRoot }),
       );
@@ -583,6 +583,9 @@ describe('createCommandExecutor', () => {
     } catch {
       return true;
     }
+    if (process.platform === 'win32') {
+      return false;
+    }
     try {
       const stat = fs.readFileSync(`/proc/${pid}/stat`, 'utf8');
       return stat.slice(stat.lastIndexOf(')') + 2, stat.lastIndexOf(')') + 3) === 'Z';
@@ -596,6 +599,35 @@ describe('createCommandExecutor', () => {
       await new Promise((resolve) => setTimeout(resolve, 25));
     }
   };
+
+  if (process.platform === 'win32') {
+    test('aborting PowerShell terminates the active hook descendant', async () => {
+      const pidFile = path.join(pluginData, 'active.pid');
+      const controller = new AbortController();
+      const executor = createCommandExecutor({ pluginRoot, pluginData, killGraceMs: 250 });
+      const node = process.execPath.replace(/'/g, "''");
+      const pending = executor.execute(
+        request({
+          type: 'command',
+          command: 'exit 1',
+          commandWindows: `& '${node}' -e "require('fs').writeFileSync(process.env.PLUGIN_DATA + '/active.pid', String(process.pid)); setTimeout(() => {}, 30000)"`,
+        }),
+        controller.signal,
+      );
+      try {
+        await waitFor(() => fs.existsSync(pidFile) && fs.statSync(pidFile).size > 0);
+        const pid = Number(await fs.promises.readFile(pidFile, 'utf8'));
+        expect(pid).toBeGreaterThan(0);
+        expect(process.kill(pid, 0)).toBe(true);
+        controller.abort();
+        await pending;
+        await waitFor(() => isGone(pid));
+        expect(isGone(pid)).toBe(true);
+      } finally {
+        controller.abort();
+      }
+    });
+  }
 
   test('escalates to a group SIGKILL when a descendant survives SIGTERM past the wrapper', async () => {
     const pidFile = path.join(pluginData, 'survivor.pid');

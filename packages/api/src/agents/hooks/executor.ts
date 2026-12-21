@@ -377,9 +377,12 @@ function buildInvocation(
       return undefined;
     }
     const quotedArgs = args.map((arg) => `'${arg.replace(/'/g, "''")}'`);
+    // Do not let PowerShell spawn descendants before it belongs to the job.
+    const gate =
+      'try { if ([Console]::OpenStandardInput().ReadByte() -ne 1) { exit 2 } } catch { exit 2 }';
     return {
       executable: 'powershell.exe',
-      argv: ['-NoLogo', '-NoProfile', '-Command', [command, ...quotedArgs].join(' ')],
+      argv: ['-NoLogo', '-NoProfile', '-Command', [gate + '\n' + command, ...quotedArgs].join(' ')],
     };
   }
   if (handler.shell === 'powershell' && handler.commandWindows === undefined) {
@@ -424,7 +427,16 @@ function runCommand(
     });
     const stdout: CapturedStream = { chunks: [], bytes: 0 };
     const stderr: CapturedStream = { chunks: [], bytes: 0 };
-    const reaper = createReaper(child, killGraceMs);
+    let reaper: ReturnType<typeof createReaper>;
+    try {
+      reaper = createReaper(child, killGraceMs);
+    } catch (error) {
+      child.once('error', reject);
+      child.stdin.destroy();
+      child.kill();
+      reject(error);
+      return;
+    }
     const onAbort = (): void => reaper.reap();
     signal.addEventListener('abort', onAbort, { once: true });
 
@@ -455,6 +467,9 @@ function runCommand(
     child.stdin.on('error', () => {
       /* A handler that never reads stdin closes the pipe early; EPIPE is not a failure. */
     });
+    if (process.platform === 'win32') {
+      child.stdin.write(Buffer.from([1]));
+    }
     child.stdin.end(payload);
   });
 }
