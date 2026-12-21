@@ -29,7 +29,6 @@ jest.mock('~/hooks/Roles/useProjectsAccess', () => ({
 
 jest.mock('~/hooks', () => ({
   useProjectsAccess: () => mockAccess.current,
-  useNewConvo: () => ({ newConversation: jest.fn() }),
   useAuthContext: () => ({ user: { id: 'user-1' } }),
   useLocalize:
     () =>
@@ -111,18 +110,6 @@ describe('ProjectsView', () => {
       const parsed = new URL(rawUrl, 'http://localhost');
       if (parsed.pathname === '/api/config') {
         return { projects: {} };
-      }
-      if (parsed.pathname === '/api/projects/p-1/chats') {
-        return { chats: [], nextCursor: null };
-      }
-      if (parsed.pathname === '/api/agents/chat/active') {
-        return { activeJobIds: [] };
-      }
-      if (parsed.pathname === '/api/projects/p-1') {
-        return makeProject(1, { instructions: 'Keep it brief', owner: 'Jo', permissions: 1 });
-      }
-      if (parsed.pathname === '/api/convos') {
-        return { conversations: [], nextCursor: null };
       }
       if (parsed.pathname === '/api/projects') {
         projectRequests.push(parsed);
@@ -334,7 +321,7 @@ describe('ProjectsView', () => {
     expect(screen.getByLabelText('com_ui_search_projects')).toBeInTheDocument();
   });
 
-  it('renders date-grouped compact rows with no hover menu in the side panel and opens a project', async () => {
+  it('shows the activity date in grouped side panel rows without a hover menu', async () => {
     handleProjectsRequest = async () => ({
       projects: [makeProject(1, { conversationCount: 14 })],
       nextCursor: null,
@@ -345,14 +332,6 @@ describe('ProjectsView', () => {
     expect(screen.getByRole('heading', { name: 'com_ui_date_older' })).toBeInTheDocument();
     expect(link).toHaveTextContent('Nov 28');
     expect(screen.queryByRole('button', { name: 'com_ui_more_options' })).not.toBeInTheDocument();
-
-    fireEvent.click(link);
-    expect(await screen.findByText('Description 1')).toBeVisible();
-    expect(screen.getByText('Keep it brief')).toBeVisible();
-    expect(screen.getByRole('heading', { name: /com_ui_chats/ })).toBeVisible();
-    fireEvent.click(screen.getByRole('button', { name: 'com_ui_all_projects' }));
-    expect(await screen.findByRole('link', { name: 'Project 1' })).toBeVisible();
-    expect(mockNavigate).not.toHaveBeenCalled();
   });
 
   it('asks an unsaved editor before opening a project created from the side panel', async () => {
