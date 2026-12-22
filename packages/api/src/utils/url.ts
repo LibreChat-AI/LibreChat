@@ -26,14 +26,16 @@ export function extractBaseURL(url: string): string | null | undefined {
     return null;
   }
 
-  if (!url.includes('/v1')) {
+  /** A query string or fragment can contain anything, so only the path is parsed. */
+  const path = url.split(/[?#]/, 1)[0];
+  if (!path.includes('/v1')) {
     return url;
   }
 
   /** `/v10` and `/v1beta` are other versions: only a known suffix after them shortens the URL. */
-  const segment = /\/v1(?=\/|$)/.exec(url.split(/[?#]/, 1)[0]);
-  const v1Index = segment?.index ?? url.indexOf('/v1');
-  let baseUrl = segment ? url.substring(0, v1Index + 3) : url;
+  const segment = /\/v1(?=\/|$)/.exec(path);
+  const v1Index = segment?.index ?? path.indexOf('/v1');
+  let baseUrl = segment ? path.substring(0, v1Index + 3) : url;
 
   const openai = 'openai';
   const suffixes = [
@@ -55,25 +57,25 @@ export function extractBaseURL(url: string): string | null | undefined {
     'workers-ai',
     'aws-bedrock',
   ];
-  const suffixUsed = suffixes.find((suffix) => url.includes(`/${suffix}`));
+  const suffixUsed = suffixes.find((suffix) => path.includes(`/${suffix}`));
 
   if (suffixUsed === 'azure-openai') {
     return url.split(/\/(chat|completion)/)[0];
   }
 
-  const openaiIndex = url.indexOf(`/${openai}`, v1Index + 3);
+  const openaiIndex = path.indexOf(`/${openai}`, v1Index + 3);
   const suffixIndex =
-    suffixUsed === openai ? openaiIndex : url.indexOf(`/${suffixUsed}`, v1Index + 3);
+    suffixUsed === openai ? openaiIndex : path.indexOf(`/${suffixUsed}`, v1Index + 3);
 
   if (openaiIndex === v1Index + 3) {
-    const nextSlashIndex = url.indexOf('/', openaiIndex + 7);
+    const nextSlashIndex = path.indexOf('/', openaiIndex + 7);
     if (nextSlashIndex === -1) {
-      baseUrl = url.substring(0, openaiIndex + 7);
+      baseUrl = path.substring(0, openaiIndex + 7);
     } else {
-      baseUrl = url.substring(0, nextSlashIndex);
+      baseUrl = path.substring(0, nextSlashIndex);
     }
   } else if (suffixIndex > 0) {
-    baseUrl = url.substring(0, suffixIndex + (suffixUsed?.length ?? 0) + 1);
+    baseUrl = path.substring(0, suffixIndex + (suffixUsed?.length ?? 0) + 1);
   }
 
   return baseUrl;

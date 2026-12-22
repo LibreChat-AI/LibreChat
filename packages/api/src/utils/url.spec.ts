@@ -57,10 +57,13 @@ describe('extractBaseURL', () => {
     );
   });
 
-  test('should ignore a /v1 inside the query string', () => {
-    expect(extractBaseURL('https://proxy.example/v10/openai?tag=/v1')).toBe(
-      'https://proxy.example/v10/openai',
-    );
+  test.each([
+    ['https://proxy.example/v10/openai?tag=/v1', 'https://proxy.example/v10/openai'],
+    ['https://proxy.example/v10/p/v1/openai?tag=/x', 'https://proxy.example/v10/p/v1/openai'],
+    ['https://proxy.example/v1/chat?via=/openai', 'https://proxy.example/v1'],
+    ['https://proxy.example/api?tag=/v1&x=1', 'https://proxy.example/api?tag=/v1&x=1'],
+  ])('should ignore what the query string of %s contains', (url, expected) => {
+    expect(extractBaseURL(url)).toBe(expected);
   });
 
   test('should drop a query string directly after /v1', () => {
