@@ -4908,8 +4908,18 @@ describe('ResumeAgentController (POST /agents/chat/resume)', () => {
       const priorArtifact = { type: 'image', file_id: 'prior-1' };
       const newArtifact = { type: 'image', file_id: 'new-1' };
       mockGenerationJobManager.getJob.mockResolvedValue(makeToolApprovalJob());
-      // An earlier pause segment already saved an attachment on the response row.
-      mockGetMessages.mockResolvedValue([{ attachments: [priorArtifact] }]);
+      // An earlier pause segment already saved an attachment on the response row. Another
+      // user's row can carry the same ids, so the read has to name the chat's owner.
+      const where = { conversationId: CONVO_ID, messageId: 'response-message-id' };
+      const rows = [
+        { ...where, user: 'someone-else', attachments: [{ type: 'image', file_id: 'other-1' }] },
+        { ...where, user: USER_ID, attachments: [priorArtifact] },
+      ];
+      mockGetMessages.mockImplementation(async (filter) =>
+        rows.filter((row) =>
+          Object.entries(filter).every(([key, value]) => key === 'messageId' || row[key] === value),
+        ),
+      );
       mockInitializeClient.mockResolvedValue({
         client: makeClient({ artifactPromises: [Promise.resolve(newArtifact)] }),
         userMCPAuthMap: {},
