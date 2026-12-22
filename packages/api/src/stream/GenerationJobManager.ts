@@ -56,6 +56,7 @@ import type { WorkspaceDispatchLease } from './internal/providerLease';
 import type { ErrorTurnSnapshot } from '../conversations/announce';
 import type { RedisFinalizationRecovery } from './redisOutage';
 import type { AgentStartupTelemetry } from '~/agents/startup';
+import type { StepEvent, WrittenArgs } from './internal/args';
 import type { RecoveredSteerPayload } from './SteerRecovery';
 import type { SteerContentView } from './SteeringLifecycle';
 import type { DecisionAuditor } from '~/agents/hitl/audit';
@@ -122,6 +123,7 @@ import {
   emitChunkWithReceipt,
 } from './internal/chunkPublication';
 import { AttachmentReplay, isAttachmentEvent } from './internal/attachments';
+import { CallArgs, writesArgs, withWrittenArgs } from './internal/args';
 import { resolveCoalesceWindowMs } from './internal/coalescing';
 import {
   REDIS_ABORT_TERMINAL_GRACE_MS,
@@ -596,41 +598,14 @@ function isCoalescableDeltaEvent(eventType: string | undefined): boolean {
   );
 }
 
-type StepEvent = { event: string; data?: unknown };
-
-/** The aggregator folds argument text only from a call that carries its name. */
-const isFoldedCall = ({ name, args }: Agents.ToolCallChunk): boolean =>
-  !!name && typeof args === 'string' && args !== '';
-
-/** A delta that streams tool calls; OAuth, action and approval prompts are emitted unfolded. */
-function readToolCallDelta({ event, data }: StepEvent): Agents.RunStepDeltaEvent | undefined {
-  if (event !== 'on_run_step_delta') {
-    return undefined;
-  }
-  const step = data as Agents.RunStepDeltaEvent | undefined;
-  return step?.delta?.auth == null && step?.delta?.approval == null ? step : undefined;
-}
-
 /**
  * Whether a delta appends to text or tool arguments a client already holds, so that a content
  * snapshot covering it holds that part and delivering it as well would double it.
  */
 function isAppendedDelta(event: StepEvent): boolean {
   return (
-    event.event === 'on_message_delta' ||
-    event.event === 'on_reasoning_delta' ||
-    readToolCallDelta(event)?.delta?.tool_calls?.some(isFoldedCall) === true
+    event.event === 'on_message_delta' || event.event === 'on_reasoning_delta' || writesArgs(event)
   );
-}
-
-/** What a covered delta still has to deliver: the calls no snapshot holds, if it carries any. */
-function omitFoldedCalls<T extends StepEvent>(event: T): T | undefined {
-  const step = readToolCallDelta(event);
-  const rest = step?.delta.tool_calls?.filter((call) => !isFoldedCall(call));
-  if (step == null || !rest?.length) {
-    return undefined;
-  }
-  return { ...event, data: { ...step, delta: { ...step.delta, tool_calls: rest } } };
 }
 
 function getReplayStepId(event: t.ServerSentEvent): unknown {
@@ -990,6 +965,8 @@ interface RuntimeJobState {
   everHadSubscriber: boolean;
   /** Attachments this replica has sent for the run, for readers who join after them. */
   attachments: AttachmentReplay;
+  /** What the unfinished tool calls this replica streams have written so far. */
+  callArgs: CallArgs;
   /** False while other replicas may have sent attachments that only the durable log holds. */
   attachmentsComplete: boolean;
   /** Set once this replica has registered the run's content. */
@@ -3427,6 +3404,7 @@ class GenerationJobManagerClass {
       hasSubscriber: false,
       everHadSubscriber: jobData.firstSubscriberAttachedAt != null,
       attachments: new AttachmentReplay(),
+      callArgs: new CallArgs(),
       attachmentsComplete: true,
       subscriberStateAttached: false,
       subscriberLeaseId: randomUUID(),
@@ -3784,6 +3762,7 @@ class GenerationJobManagerClass {
       hasSubscriber: false,
       everHadSubscriber: false,
       attachments: new AttachmentReplay(),
+      callArgs: new CallArgs(),
       attachmentsComplete: !this._isRedis,
       subscriberStateAttached: false,
       subscriberLeaseId: randomUUID(),
@@ -5195,6 +5174,7 @@ class GenerationJobManagerClass {
           this.jobStore.clearContentState(streamId, createdAt);
           this.runStepBuffers?.delete(streamId);
           runtime.attachments = new AttachmentReplay();
+          runtime.callArgs = new CallArgs();
         }
         this.replayEventWriteQueues.delete(streamId);
         this.tokenUsageWriteQueues.delete(streamId);
@@ -7180,6 +7160,8 @@ class GenerationJobManagerClass {
     let snapshotFrontier = 0;
     /** The appended deltas the snapshot a Redis client receives already holds. */
     let deltaFrontier: ChunkFrontier | undefined;
+    /** What the snapshot's unfinished calls have written, read at the same point as the content. */
+    let writtenArgs: WrittenArgs | undefined;
     /** What the run sent before this reader joined; a live frame it covers is not delivered. */
     let attachments: AttachmentReplay | undefined;
     let startSequence: number | undefined;
@@ -7293,6 +7275,7 @@ class GenerationJobManagerClass {
 
           snapshotFrontier = candidateFrontier;
           resumeState = candidateState ? structuredClone(candidateState) : null;
+          writtenArgs = runtime.callArgs.written;
           jobData = candidateJob;
           for (const [, emission] of preSnapshotEmissions) {
             seenEmissionEvents.add(emission.event);
@@ -7318,6 +7301,7 @@ class GenerationJobManagerClass {
           }),
           this.jobStore.getJob(streamId),
         ]);
+        writtenArgs = recoveryContentSnapshot?.writtenArgs;
       }
 
       if (pendingOverflow != null && recoveryStartedAt != null) {
@@ -7452,10 +7436,6 @@ class GenerationJobManagerClass {
         if (deltaFrontier != null && 'event' in event && isAppendedDelta(event)) {
           const emission = readChunkEmission(event);
           if (emission != null && emission[1] <= (deltaFrontier.get(emission[0]) ?? 0)) {
-            const rest = omitFoldedCalls(event);
-            if (rest != null) {
-              onChunk(rest);
-            }
             return;
           }
         }
@@ -7577,6 +7557,7 @@ class GenerationJobManagerClass {
         const content = this.jobStore.copyHostContent?.(streamId, runtime.createdAt);
         if (content != null) {
           deltaFrontier = new Map([[this.emitterId, frontier]]);
+          writtenArgs = runtime.callArgs.written;
           resumeState.aggregatedContent = attachResolvedDecisions(content, liveJob);
           resumeState.runSteps = this.withBufferedRunSteps(
             streamId,
@@ -7670,6 +7651,7 @@ class GenerationJobManagerClass {
          */
         if (freshRunSteps != null && freshContent?.frontier != null) {
           deltaFrontier = freshContent.frontier;
+          writtenArgs = freshContent.writtenArgs;
           resumeState.aggregatedContent = attachResolvedDecisions(freshContent.content, liveJob);
           resumeState.runSteps = this.withBufferedRunSteps(
             streamId,
@@ -7793,6 +7775,9 @@ class GenerationJobManagerClass {
       }
       if (attachments != null && resumeState != null) {
         pendingEvents.unshift(...attachments.events);
+      }
+      if (writtenArgs != null && resumeState?.aggregatedContent != null) {
+        resumeState.aggregatedContent = withWrittenArgs(resumeState.aggregatedContent, writtenArgs);
       }
 
       // Reconciliation is complete. Events that arrive after this point already belong to the
@@ -8015,6 +8000,9 @@ class GenerationJobManagerClass {
     const sequence = ++runtime.emissionSequence;
     /** Counted in the same synchronous step as the caller's fold into the run's content. */
     const ordinal = ++this.emissionOrdinal;
+    if ('event' in event) {
+      runtime.callArgs.observe(event);
+    }
     if (this._isRedis) {
       stampChunkEmission(event, [this.emitterId, ordinal]);
     }
