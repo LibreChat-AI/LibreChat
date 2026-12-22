@@ -2,10 +2,12 @@ const axios = require('axios');
 const { logger } = require('@librechat/data-schemas');
 const { tool } = require('@librechat/agents/langchain/tools');
 const {
+  toSearchFile,
   logAxiosError,
   selectFileCitationSources,
   generateShortLivedToken,
   executeFileSearchQuery,
+  formatFileSearchContext,
 } = require('@librechat/api');
 const { Tools, EToolResources } = require('librechat-data-provider');
 const { filterFilesByAgentAccess } = require('~/server/services/Files/permissions');
@@ -60,28 +62,16 @@ const primeFiles = async (options) => {
 
   dbFiles = dbFiles.concat(resourceFiles);
 
-  let toolContext = `- Note: Semantic search is available through the ${Tools.file_search} tool but no files are currently loaded. Request the user to upload documents to search through.`;
-
   const files = [];
   for (let i = 0; i < dbFiles.length; i++) {
     const file = dbFiles[i];
     if (!file) {
       continue;
     }
-    if (i === 0) {
-      toolContext = `- Note: Use the ${Tools.file_search} tool to find relevant information within:`;
-    }
-    toolContext += `\n\t- ${file.filename}${
-      agentResourceIds.has(file.file_id) ? '' : ' (just attached by user)'
-    }`;
-    files.push({
-      file_id: file.file_id,
-      filename: file.filename,
-      fromAgent: agentResourceIds.has(file.file_id),
-    });
+    files.push(toSearchFile(file, agentResourceIds));
   }
 
-  return { files, toolContext };
+  return { files, toolContext: formatFileSearchContext(dbFiles, agentResourceIds) };
 };
 
 /**

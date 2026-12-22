@@ -133,7 +133,14 @@ beforeAll(async () => {
   getAgentManagementListByAccess = methods.getAgentManagementListByAccess;
   generateActionMetadataHash = methods.generateActionMetadataHash;
 
-  await mongoose.connect(mongoUri);
+  /** Connecting builds the indexes of all registered models, over 500, which keeps a busy
+   * machine occupied past the hook timeouts. Only the models used here get theirs. */
+  await mongoose.connect(mongoUri, { autoIndex: false });
+  await Promise.all(
+    ['User', 'File', 'Agent', 'Skill', 'AclEntry', 'AccessRole', 'CodeEnvironment'].map((name) =>
+      mongoose.models[name].createIndexes(),
+    ),
+  );
 
   await AccessRole.create({
     accessRoleId: String(AccessRoleIds.AGENT_OWNER),
@@ -870,7 +877,7 @@ describe('Agent Methods', () => {
         expect(inB.map((agent) => agent._id.toString())).toEqual([agentB._id.toString()]);
       });
 
-      test('getAgentIdsByMCPServerName returns ids of agents referencing the server', async () => {
+      test('getAgentsByMCPServerName returns the agents referencing the server', async () => {
         const { agentId, authorId } = createTestIds();
         const withServer = await createAgent({
           id: agentId,
@@ -897,13 +904,15 @@ describe('Agent Methods', () => {
           mcpServerNames: ['not-gitlab'],
         });
 
-        const ids = (await methods.getAgentIdsByMCPServerName('gitlab')).map((id) => id.toString());
+        const ids = (await methods.getAgentsByMCPServerName('gitlab')).map(({ _id }) =>
+          _id.toString(),
+        );
 
         expect(ids).toHaveLength(2);
         expect(ids).toContain(withServer._id.toString());
       });
 
-      test('getAgentIdsByMCPServerName returns empty when no agent references the server', async () => {
+      test('getAgentsByMCPServerName returns empty when no agent references the server', async () => {
         const { agentId, authorId } = createTestIds();
         await createAgent({
           id: agentId,
@@ -914,7 +923,7 @@ describe('Agent Methods', () => {
           mcpServerNames: ['other-server'],
         });
 
-        expect(await methods.getAgentIdsByMCPServerName('gitlab')).toEqual([]);
+        expect(await methods.getAgentsByMCPServerName('gitlab')).toEqual([]);
       });
     });
 
@@ -1014,7 +1023,7 @@ describe('Agent Methods', () => {
       );
 
       expect(updated!.mcpServerNames).toEqual([]);
-      expect(await methods.getAgentIdsByMCPServerName('private-server')).toEqual([]);
+      expect(await methods.getAgentsByMCPServerName('private-server')).toEqual([]);
     });
 
     test('an Action write preserves existing MCP access without adding a new server', async () => {
@@ -1041,7 +1050,7 @@ describe('Agent Methods', () => {
       );
 
       expect(updated!.mcpServerNames).toEqual([server]);
-      expect(await methods.getAgentIdsByMCPServerName('private-server')).toEqual([]);
+      expect(await methods.getAgentsByMCPServerName('private-server')).toEqual([]);
     });
 
     test('an Action write fails closed for a legacy agent without an MCP index', async () => {

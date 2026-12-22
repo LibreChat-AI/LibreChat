@@ -8,6 +8,8 @@ import {
   MAX_CHAT_PROJECT_INSTRUCTIONS_LENGTH,
   MAX_CHAT_PROJECT_FILES,
   MAX_CHAT_PROJECT_FILES_CEILING,
+  MAX_SHARED_CHAT_PROJECTS,
+  MAX_SHARED_CHAT_PROJECTS_CEILING,
   MAX_CHAT_PROJECTS_PER_USER_CEILING,
   MAX_CHAT_PROJECT_DESCRIPTION_LENGTH_CEILING,
   MAX_CHAT_PROJECT_INSTRUCTIONS_LENGTH_CEILING,
@@ -42,6 +44,12 @@ import {
   DEFAULT_BALANCE_RESERVATION_TTL_MS,
   parseRefillAnchor,
 } from './balance';
+import {
+  skillLearningModes,
+  SKILL_BODY_MAX_LENGTH,
+  SKILL_DESCRIPTION_MAX_LENGTH,
+} from './types/skills';
+import { INTEGRATION_SCOPES_MAX, INTEGRATION_SCOPE_MAX_LENGTH } from './types/integrations';
 import { runGrantResourceBindingSchema } from './types/runGrant';
 import { connectionKinds } from './types/connections';
 import { partialWithoutDefaults } from './zod';
@@ -60,6 +68,8 @@ export const AGENT_BACKGROUND_COMPLETION_RECEIPT_BATCHING_DEFAULT: boolean = tru
 export const AGENT_COMPLETION_SETTLE_MS_DEFAULT = 10_000;
 export const AGENT_COMPLETION_SETTLE_MS_MAX = 30_000;
 export const AGENT_BACKGROUND_SHUTDOWN_INTERRUPT_GRACE_MS_DEFAULT = 5_000;
+/** Longest `check_background_task` `wait_s` hold; the model-facing schema advertises the same bound. */
+export const AGENT_BACKGROUND_MAX_WAIT_MS_DEFAULT = 300_000;
 export const DEFAULT_SKILL_DELETION_BATCH_SIZE = 100;
 import {
   DEFAULT_MCP_APP_CSP_LIMITS,
@@ -92,6 +102,7 @@ import { isActionTool } from './types/tools';
 import { apiBaseUrl } from './api-endpoints';
 import { FileSources } from './types/files';
 import { MCPServersSchema } from './mcp';
+import { marketplaceConfigSchema } from './marketplace';
 export {
   MAX_SUBAGENTS,
   MAX_SUBAGENTS_CEILING,
@@ -99,6 +110,7 @@ export {
   setMaxSubagents,
   MAX_GRAPH_SUBAGENT_MEMBERS,
   MAX_CHAT_PROJECT_NAME_LENGTH,
+  MAX_SHARED_CHAT_PROJECTS,
   MAX_CHAT_PROJECT_DESCRIPTION_LENGTH,
   DEFAULT_RETAINED_ANSWER_TOKENS,
   DEFAULT_MAX_RETAINED_TOOL_COUNT_CHARS,
@@ -117,6 +129,8 @@ export const defaultSocialLogins = ['google', 'facebook', 'openid', 'github', 'd
 export const TWO_FACTOR_ENROLLMENT_REQUIRED_CODE = 'TWO_FACTOR_ENROLLMENT_REQUIRED' as const;
 /** A password reset changed the password but could not retire every earlier credential. */
 export const CREDENTIAL_RETIREMENT_INCOMPLETE_CODE = 'CREDENTIAL_RETIREMENT_INCOMPLETE' as const;
+/** A password reset refused the link itself (invalid or expired), as opposed to failing on its way. */
+export const INVALID_RESET_TOKEN_CODE = 'INVALID_RESET_TOKEN' as const;
 
 /** A write was refused because the deployment requires terms acceptance the user has not given. */
 export const TERMS_NOT_ACCEPTED_CODE = 'terms_not_accepted' as const;
@@ -124,6 +138,9 @@ export const TERMS_NOT_ACCEPTED_CODE = 'terms_not_accepted' as const;
 /** A federated record was refused a password login, so the only way in is its identity provider. */
 export const TWO_FACTOR_FEDERATED_LOGIN_BLOCKED_CODE =
   'TWO_FACTOR_FEDERATED_LOGIN_BLOCKED' as const;
+
+/** A password login was refused because email login is disabled (`ALLOW_EMAIL_LOGIN=false`). */
+export const EMAIL_LOGIN_DISABLED_CODE = 'EMAIL_LOGIN_DISABLED' as const;
 
 export const AUTH_SESSION_CHECK_UNAVAILABLE = 'AUTH_SESSION_CHECK_UNAVAILABLE' as const;
 
@@ -136,6 +153,9 @@ export function isTwoFactorPolicyProvider(provider: string | null | undefined): 
 /** How long a started social login may take to return to its callback before its `state` expires. */
 export const DEFAULT_OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
 
+/** How long the receipt of a confirmed session handoff, with its link to the copied chat, is kept. */
+export const DEFAULT_HANDOFF_RECEIPT_DAYS = 7;
+
 /** Sections only librechat.yaml sets: no config document, Base included, can change or remove
  * them. `turnstile` stays here until the server verifies Turnstile tokens: until then a stored
  * site key adds no protection, and a wrong one locks users out of sign-in and registration. */
@@ -144,19 +164,22 @@ export const BASE_ONLY_CONFIG_SECTIONS = [
   'mcpAppSandbox',
   'outputProtection',
   'sessionHandoff',
+  'sessionHandoffReceiptDays',
   'turnstile',
 ] as const;
 /** Sections that may be stored in the tenant's base config document but must
  * not be overridden or tombstoned by role, group, or user config documents. */
-export const BASE_PRINCIPAL_CONFIG_SECTIONS = ['langfuse'] as const;
+export const BASE_PRINCIPAL_CONFIG_SECTIONS = ['langfuse', 'marketplace'] as const;
 /** Fields inside overridable sections that only the operator's YAML sets: a role, group, user
  * or tenant config document can neither change nor remove them. The pull request provider and
  * host decide where the deployment's token is sent, the OAuth app which credentials users grant
  * and which environment secret is sent with them, and the shared cache's slot count where every
  * replica looks for a shared answer. Vertex AI always authenticates with the deployment's service
  * account: its key file (a path, inline JSON or a URL the server fetches) and its region, which
- * is part of the API host, stay librechat.yaml's. The admin catalog's model-list lifetime is one
- * value for the whole deployment, which `GET /api/admin/config/meta` reports. */
+ * is part of the API host, stay librechat.yaml's. Google's `baseURL` decides where `GOOGLE_KEY`,
+ * user-provided Google keys, and operator headers are sent, so it stays librechat.yaml's too.
+ * The admin catalog's model-list lifetime is one value for the whole deployment, which
+ * `GET /api/admin/config/meta` reports. */
 export const BASE_ONLY_CONFIG_PATHS = [
   'endpoints.agents.sdkRuntimes',
   'endpoints.agents.pullRequests.provider',
@@ -165,7 +188,9 @@ export const BASE_ONLY_CONFIG_PATHS = [
   'endpoints.agents.pullRequests.sharedCacheSlots',
   'endpoints.anthropic.vertex.serviceKeyFile',
   'endpoints.anthropic.vertex.region',
+  'endpoints.google.baseURL',
   'endpoints.catalogModelsTtlMs',
+  'marketplace.enabled',
 ] as const;
 /** Fields the server derives from another librechat.yaml field, which no config document writes:
  * the merge leaves a document's value or tombstone there out and derives them itself, and writes
@@ -206,6 +231,7 @@ export const DEPLOYMENT_ONLY_CONFIG_PATHS: Readonly<Record<string, DeploymentOnl
   clientLimits: 'operator',
   'fileConfig.pdfPageCount': 'operator',
   'endpoints.agents.responsesToolSchemaLimits': 'operator',
+  'fileConfig.remoteDocumentOrigins': 'operator',
   rateLimits: 'operator',
   twoFactor: 'operator',
   cloudfront: 'operator',
@@ -213,24 +239,33 @@ export const DEPLOYMENT_ONLY_CONFIG_PATHS: Readonly<Record<string, DeploymentOnl
   audit: 'operator',
   openapi: 'operator',
   conversationList: 'operator',
+  conversationImports: 'operator',
   skillDeletion: 'startup',
+  'exhibits.sweep': 'startup',
+  'exhibits.origin': 'startup',
+  'exhibits.uploadConcurrency': 'operator',
+  'exhibits.tools.checkStartMs': 'operator',
   passwordHashing: 'startup',
   includedTools: 'operator',
   filteredTools: 'operator',
   'interface.colorModeFromUrl': 'startup',
   'fileConfig.skills.deletionCleanupConcurrency': 'operator',
   'fileConfig.pptxMetafile': 'operator',
+  'langfuse.protectedTraces': 'operator',
   'registration.openidDiscovery': 'startup',
+  'registration.entraGroupIds': 'startup',
   'registration.bootstrap': 'operator',
   'registration.oauthStateTtlMs': 'startup',
   'server.readiness.checks.redis': 'startup',
   'server.readiness.checks.oidc': 'startup',
+  'server.streams': 'startup',
   'registration.samlPendingRequests': 'startup',
   'endpoints.agents.sessionReadBudgets': 'operator',
   'endpoints.agents.sessionRunBudget': 'operator',
   'endpoints.agents.subagentActivity': 'startup',
   'endpoints.agents.eventDriven': 'startup',
   'endpoints.agents.events': 'operator',
+  integrations: 'operator',
   'endpoints.agents.channels.slackApp': 'operator',
   'endpoints.agents.channels.discord': 'operator',
   'endpoints.agents.backgroundTasks.shutdownInterruptGraceMs': 'startup',
@@ -992,6 +1027,9 @@ export enum AgentCapabilities {
   /** Agent Builder tools; off unless listed in `endpoints.agents.capabilities`. Read-only
    * unless `endpoints.agents.builder` lists write operations. */
   agent_builder = 'agent_builder',
+  /** Tools for the artifact library; off unless listed in `endpoints.agents.capabilities`. Also
+   * needs `exhibits.enabled` and `exhibits.origin.url`. */
+  artifact_tools = 'artifact_tools',
 }
 
 export const baseEndpointSchema = z.object({
@@ -1092,9 +1130,9 @@ export const baseEndpointSchema = z.object({
    */
   promptCacheScope: z.union([z.literal('user'), z.literal('shared')]).optional(),
   /**
-   * `prompt_cache_retention`. Omitted by default, which is the provider's own
-   * in-memory lifetime; `24h` opts into extended retention and is billed for
-   * it.
+   * `prompt_cache_retention`. Omit to use the provider's default.
+   * `24h` requests up to 24 hours of retention on supported models
+   * without an additional cache-write charge.
    */
   promptCacheRetention: z.union([z.literal('in-memory'), z.literal('24h')]).optional(),
 });
@@ -1222,15 +1260,43 @@ const remoteApiIntegrationsSchema = z.object({
   resources: z.record(z.string(), runGrantResourceBindingSchema).optional(),
 });
 
+/** The provider's reasoning a Responses turn keeps, encrypted, for the turns that continue it. */
+export const responseReasoningLimitsSchema = z.object({
+  /** Days after its turn that reasoning can still be continued from. */
+  retentionDays: z.number().int().min(1).max(3650).default(28),
+  /** Reasoning items one request may bring back. From a stored conversation, the newest count. */
+  maxReplayItems: z.number().int().min(1).max(10_000).default(256),
+  /** Total size of those items, encrypted. */
+  maxReplayBytes: z.number().int().min(1).max(33_554_432).default(2_048_000),
+});
+export type ResponseReasoningLimits = z.infer<typeof responseReasoningLimitsSchema>;
+
 const remoteApiSchema = z.object({
   auth: remoteApiAuthSchema.optional(),
   integrations: remoteApiIntegrationsSchema.optional(),
+  /**
+   * Refuse a run when an MCP server its agent selected does not load, as a schedule with
+   * `mcpStrict` does. Unset or false, the run goes on without the server and reports it in
+   * the response's `mcp` field. An API key's own setting overrides this. Default false.
+   */
+  mcpStrict: z.boolean().optional(),
   background: z
     .object({
       enabled: z.boolean().default(false),
       acknowledgementTimeoutMs: z.number().int().min(100).max(60_000).default(10_000),
+      /** Longest a Stop waits for the output so far to be saved. After it, the run ends without it. */
+      stoppedOutputTimeoutMs: z.number().int().min(100).max(30_000).default(2_000),
     })
     .optional(),
+  /** The record kept of each run an API key starts: who, when, how it ended, tokens used. */
+  runRecords: z
+    .object({
+      /** Days a run's record is kept after it was last written. */
+      retentionDays: z.number().int().min(1).max(3650).default(90),
+    })
+    .optional(),
+  /** See {@link responseReasoningLimitsSchema}. */
+  reasoning: responseReasoningLimitsSchema.optional(),
 });
 
 const managementClientBindingSchema = z
@@ -1319,8 +1385,35 @@ export const CHANNEL_DELIVERY_PARTS_HARD_MAX = 100;
 export const CHANNEL_ARTIFACT_FILES_HARD_MAX = 20;
 export const CHANNEL_ARTIFACT_READ_TIMEOUT_HARD_MAX_MS = 60_000;
 
+/**
+ * Runs that act for a user who is not there. `automations` covers schedules and event triggers.
+ */
+export const BACKGROUND_SIGN_IN_RUNS = ['channels', 'automations', 'apiKeys'] as const;
+export type BackgroundSignInRun = (typeof BACKGROUND_SIGN_IN_RUNS)[number];
+
+/**
+ * Lets a user who signs in with OpenID store a separate sign-in, so runs that act for them can
+ * send their own access token. Read from librechat.yaml only.
+ */
+export const backgroundSignInSchema = z.object({
+  enabled: z.boolean().default(false),
+  /** Counted from the sign-in; a refresh does not extend it. */
+  maxAgeDays: z.number().int().min(1).max(365).default(30),
+  /** Counted from the last run that used it, so it must be longer than the gap between two runs:
+   *  a weekly schedule fits the default, a monthly one does not. */
+  idleDays: z.number().int().min(1).max(365).default(14),
+  /** Runs that need it, and are refused without it. `apiKeys` is left out by default, because it
+   *  stops every API key of a user who has not signed in. */
+  runs: z.array(z.enum(BACKGROUND_SIGN_IN_RUNS)).default(['channels', 'automations']),
+  /** A channel link carries the sign-in only while the chat platform's confirmed email for the
+   *  person equals the email of the account they linked. Off, any link carries it. */
+  requireEmailMatch: z.boolean().default(false),
+});
+export type TBackgroundSignInConfig = z.infer<typeof backgroundSignInSchema>;
+
 /** One policy controls installation, ingress and optional Slack effects across gateway replicas. */
 const SOCKET_RECONNECT_DELAY_DEFAULT_MS = 5000;
+const WORKER_CONCURRENCY_DEFAULT = 16;
 export const channelGatewayPolicySchema = z.object({
   transport: z.enum(['socket_mode', 'webhook']),
   nativeSessions: z.boolean(),
@@ -1332,16 +1425,23 @@ export const channelGatewayPolicySchema = z.object({
     .min(100)
     .max(60_000)
     .default(SOCKET_RECONNECT_DELAY_DEFAULT_MS),
+  /**
+   * Runs that a gateway bound to one connection works on at once; 1 works on them one by one.
+   * Shared workspaces have their own `slackApp.gateway.workerConcurrency`.
+   */
+  workerConcurrency: z.number().int().min(1).max(64).default(WORKER_CONCURRENCY_DEFAULT),
 });
 export type ChannelGatewayPolicy = z.infer<typeof channelGatewayPolicySchema>;
 export const DEFAULT_CHANNEL_GATEWAY_POLICY: ChannelGatewayPolicy = {
   transport: 'socket_mode',
-  nativeSessions: false,
+  nativeSessions: true,
   lifecycleReactions: false,
   signatureToleranceSeconds: 300,
   socketReconnectDelayMs: SOCKET_RECONNECT_DELAY_DEFAULT_MS,
+  workerConcurrency: WORKER_CONCURRENCY_DEFAULT,
 };
 export const CHANNEL_GATEWAY_POLICY_VERSION = 1;
+/** `workerConcurrency` keeps its default here: an older server does not send it. */
 export const channelGatewayWirePolicySchema = channelGatewayPolicySchema.extend({
   version: z.literal(CHANNEL_GATEWAY_POLICY_VERSION),
   socketReconnectDelayMs: channelGatewayPolicySchema.shape.socketReconnectDelayMs.removeDefault(),
@@ -1394,12 +1494,63 @@ export const discordChannelConfigSchema = z
       })
       .strict()
       .prefault({}),
+    edge: z
+      .strictObject({
+        manifestLifetimeMs: z.number().int().min(1000).max(60_000).default(30_000),
+        maxApplications: z.number().int().min(1).max(4096).default(1024),
+        /** How long the API answers an unknown application id from memory; 0 turns it off. */
+        unknownCacheMs: z.number().int().min(0).max(60_000).default(2000),
+        /** Unknown ids remembered at once; reaching it forgets them all. */
+        unknownCacheSize: z.number().int().min(1).max(65_536).default(1024),
+        /** Least time between the gateway's re-reads of the manifest for an unknown id. */
+        rereadIntervalMs: z.number().int().min(100).max(60_000).default(1000),
+        /** How long a delivery waits for that re-read; the gateway caps it at half the deadline. */
+        rereadWaitMs: z.number().int().min(0).max(2900).default(500),
+      })
+      .prefault({}),
+    pacer: z
+      .strictObject({
+        invalidThreshold: z.number().int().min(1).max(3).default(3),
+        readConcurrency: z.number().int().min(1).max(3).default(3),
+        probeDelayMs: z.number().int().min(1000).max(600_000).default(60_000),
+        maxProbeDelayMs: z.number().int().min(1000).max(86_400_000).default(3_600_000),
+        timeoutMs: z.number().int().min(100).max(120_000).default(30_000),
+      })
+      .refine((value) => value.probeDelayMs <= value.maxProbeDelayMs)
+      .prefault({}),
+    worker: z
+      .strictObject({
+        placement: z.enum(['api', 'external', 'legacy']).default('api'),
+        minPollMs: z.number().int().min(20).max(2000).default(100),
+        maxPollMs: z.number().int().min(100).max(60_000).default(2000),
+        reclaimMs: z.number().int().min(1000).max(300_000).default(30_000),
+        streamLength: z.number().int().min(32).max(100_000).default(4096),
+        maxPendingSignals: z.number().int().min(1).max(1024).default(64),
+        /** Jobs one process works on at once; leases keep each job with a single owner. */
+        concurrency: z.number().int().min(1).max(32).default(4),
+        /** Failed processing attempts before the member is told the command failed. */
+        maxAttempts: z.number().int().min(1).max(50).default(5),
+      })
+      .refine((value) => value.minPollMs <= value.maxPollMs)
+      .prefault({}),
     inbox: z
       .object({
         leaseMs: z.number().int().min(5000).max(120_000).default(30_000),
+        receiptFallbackMs: z.number().int().min(100).max(3000).default(1500),
         scanLimit: z.number().int().min(1).max(100).default(20),
+        recoveryCooldownMs: z.number().int().min(0).max(60_000).default(1000),
+        recoveryScanLimit: z.number().int().min(1).max(1000).default(8),
+        clockRefreshMs: z.number().int().min(0).max(30_000).default(30_000),
+        /** Drain all old writers before enabling. Changing modes requires a drained interaction lifetime after the last admission attempt. */
+        admissionsPerMinute: z
+          .strictObject({
+            application: z.number().int().min(1).max(100_000),
+            actor: z.number().int().min(1).max(100_000),
+            channel: z.number().int().min(1).max(100_000),
+          })
+          .optional(),
         maxPendingPerApplication: z.number().int().min(1).max(100_000).default(1000),
-        maxPendingPerActor: z.number().int().min(1).max(1000).default(20),
+        maxPendingPerActor: z.number().int().min(1).max(1000).default(5),
         maxPendingPerChannel: z.number().int().min(1).max(100_000).default(100),
         retentionMs: z.number().int().min(900_000).max(604_800_000).default(86_400_000),
       })
@@ -1419,14 +1570,24 @@ export const discordChannelConfigSchema = z
     applicationClaimTtlMs: z.number().int().min(1000).max(3_600_000).default(60_000),
     commandRecreationTtlMs: z.number().int().min(1000).max(300_000).default(60_000),
     /**
-     * Per-user management and link read ceilings and the provider metadata cache; 0 disables each
-     * and is the default, so a deployment opts in.
+     * Per-manager read and write ceilings, the provider metadata cache and the process refusal
+     * memory; 0 disables each. The ceilings and the refusal memory are on by default, the cache is
+     * off until a lifetime is set.
      */
     management: z
       .object({
-        readsPerMinute: z.number().int().min(0).max(600).default(0),
-        writesPerMinute: z.number().int().min(0).max(600).default(0),
+        /** Per manager; 0 turns the limit off. */
+        readsPerMinute: z.number().int().min(0).max(600).default(300),
+        writesPerMinute: z.number().int().min(0).max(600).default(30),
         metadataCacheMs: z.number().int().min(0).max(60_000).default(0),
+        /** How long one process remembers a refused lookup when no cache lifetime is set. */
+        refusalMemoryMs: z.number().int().min(0).max(60_000).default(10_000),
+        /** Refused lookups one process remembers before it starts over. */
+        refusalMemorySize: z.number().int().min(1).max(65_536).default(4096),
+        /** How long a stored server icon stays fresh before the dialog re-reads it; 0 disables. */
+        iconRefreshMs: z.number().int().min(0).max(604_800_000).default(86_400_000),
+        /** Apps whose server icons one dialog load reads at once; each app reads one at a time. */
+        iconConcurrency: z.number().int().min(1).max(16).default(2),
       })
       .strict()
       .prefault({}),
@@ -1448,8 +1609,30 @@ export const discordChannelConfigSchema = z
   .strict();
 export type DiscordChannelConfig = z.infer<typeof discordChannelConfigSchema>;
 
+/**
+ * Showing an answer while the agent writes it. `auto` streams it where Slack allows streaming and
+ * otherwise waits for the whole answer, as `off` always does.
+ */
+export const channelPreviewConfigSchema = z
+  .object({
+    mode: z.enum(['auto', 'off']).default('auto'),
+    /** How live tool calls appear in Slack native streams: inline timeline cards, grouped plan, or off. */
+    taskDisplayMode: z.enum(['timeline', 'plan', 'off']).default('timeline'),
+    /** Least time between two writes of the text so far for one run. */
+    intervalMs: z.number().int().min(250).max(10_000).default(1000),
+    /** Streamed writes and status updates one gateway process may make in a minute, per workspace. */
+    appendsPerMinute: z.number().int().min(1).max(600).default(60),
+    /** Streamed messages one gateway process may start in a minute, per Slack workspace. */
+    startsPerMinute: z.number().int().min(1).max(60).default(10),
+    /** Least time between two updates of what the status message says the agent is doing. */
+    statusIntervalMs: z.number().int().min(3000).max(60_000).default(10_000),
+  })
+  .strict();
+export type ChannelPreviewConfig = z.infer<typeof channelPreviewConfigSchema>;
+
 /** Channel runtime and operator policy; execution remains disabled by default. */
 export const channelConfigSchema = channelStorageConfigSchema.extend({
+  preview: channelPreviewConfigSchema.prefault({}),
   discord: discordChannelConfigSchema.optional(),
   /** Account link listing shared by every provider; scans bound the database-only summary. */
   links: z
@@ -1473,10 +1656,13 @@ export const channelConfigSchema = channelStorageConfigSchema.extend({
   lifecycleReactions: channelGatewayPolicySchema.shape.lifecycleReactions.default(
     DEFAULT_CHANNEL_GATEWAY_POLICY.lifecycleReactions,
   ),
+  /** Show per-run and thread cost, duration and run ID in a Slack reply context footer. */
+  telemetryFooter: z.boolean().default(false),
   signatureToleranceSeconds: channelGatewayPolicySchema.shape.signatureToleranceSeconds.default(
     DEFAULT_CHANNEL_GATEWAY_POLICY.signatureToleranceSeconds,
   ),
   socketReconnectDelayMs: channelGatewayPolicySchema.shape.socketReconnectDelayMs,
+  workerConcurrency: channelGatewayPolicySchema.shape.workerConcurrency,
   gatewayUrl: z.string().url().optional(),
   /** Operator enablement and OAuth limits; app credentials are managed by organization admins. */
   slackApp: z
@@ -1492,6 +1678,8 @@ export const channelConfigSchema = channelStorageConfigSchema.extend({
         .max(60 * 60_000)
         .default(10 * 60_000),
       requestTimeoutMs: z.number().int().min(1000).max(30_000).default(10_000),
+      /** Budget for the channel name and thread link a conversation's Slack mark looks up. */
+      provenanceTimeoutMs: z.number().int().min(500).max(10_000).default(2_000),
       maxResponseBytes: z
         .number()
         .int()
@@ -1534,7 +1722,8 @@ export const channelConfigSchema = channelStorageConfigSchema.extend({
     .min(1000)
     .max(CHANNEL_ARTIFACT_READ_TIMEOUT_HARD_MAX_MS)
     .default(30_000),
-  /** New plain-text answer files require more than this many UTF-8 bytes; fenced answers still qualify. */
+  /** An answer the channel could not show in full is attached as a file when it has more than this
+   *  many UTF-8 bytes or a code fence. */
   artifactAnswerFileThresholdBytes: z
     .number()
     .int()
@@ -1594,6 +1783,9 @@ export const toolApprovalModeSchema = z.enum(['default', 'dontAsk', 'bypass']);
  *   HITL machinery for this endpoint (no checkpointer, no hooks, no prompts).
  *   This is admin-level; users toggle prompting via `mode: 'bypass'` instead.
  */
+/** Bounds on a tool-approval hook's `timeoutMs`, for hooks from config and from code alike. */
+export const TOOL_APPROVAL_HOOK_TIMEOUT_MS = { min: 100, max: 300_000 } as const;
+
 /**
  * A programmatic tool-approval hook loaded from a module at startup.
  *
@@ -1613,6 +1805,19 @@ export const toolApprovalHookConfigSchema = z.object({
   matcher: z.string().optional(),
   /** Static options forwarded to the module's builder; the hook's own per-call config. */
   options: z.record(z.string(), z.unknown()).optional(),
+  /**
+   * What a hook that fails to load (bad regex, unimportable module, bad export, builder throw)
+   * does to the tools it guards. `fail_closed` (default) registers a guard that asks for approval
+   * (headless runs deny); `crash` aborts startup; `skip` logs and leaves the tools unguarded.
+   */
+  onLoadError: z.enum(['fail_closed', 'crash', 'skip']).optional(),
+  /** Per-call ceiling for the hook in ms; a throw or timeout resolves to `ask`. Defaults to 30000. */
+  timeoutMs: z
+    .number()
+    .int()
+    .min(TOOL_APPROVAL_HOOK_TIMEOUT_MS.min)
+    .max(TOOL_APPROVAL_HOOK_TIMEOUT_MS.max)
+    .optional(),
 });
 
 export type TToolApprovalHookConfig = z.infer<typeof toolApprovalHookConfigSchema>;
@@ -1655,7 +1860,8 @@ export const toolApprovalPolicySchema = z
      * BASE-CONFIG ONLY: hooks are imported + registered once, process-wide, at server
      * startup — they are NOT reloaded from per-role/user/tenant admin overrides. Encode
      * per-user/tenant behavior INSIDE the hook (via its runtime context), not by varying the
-     * module list per override. Honored only when `enabled` is true.
+     * module list per override. Loaded even when `enabled` is off here, since an admin override
+     * can turn it on; they act only in runs where it is on.
      */
     hooks: z.array(toolApprovalHookConfigSchema).optional(),
   })
@@ -1728,6 +1934,67 @@ export const checkpointerSchema = z
 
 export type TCheckpointerConfig = z.infer<typeof checkpointerSchema>;
 
+export const skillLearningModeSchema = z.enum(skillLearningModes);
+
+/**
+ * `endpoints.agents.skills.learning`: lets an agent improve the skills it uses, within these
+ * limits. Off unless `enabled` is set, so a deployment without this block behaves as before.
+ * Read it through `resolveSkillLearningConfig`, which owns every default.
+ */
+export const skillLearningConfigSchema = z.object({
+  /** Master switch. While off, no learning work runs and skills are edited as they are today. */
+  enabled: z.boolean().optional(),
+  /**
+   * The highest mode an author can choose; a skill set above it behaves as this mode. Defaults
+   * to `review`: `automatic` is an explicit opt-in until real-model measurements support it.
+   */
+  maxMode: skillLearningModeSchema.exclude(['off']).optional(),
+  /** Review every edit an agent makes to any skill, whatever mode its author chose. */
+  requireReviewForModelEdits: z.boolean().optional(),
+  /** Automatic edits a single turn may apply. */
+  maxAutomaticEditsPerTurn: z.number().int().min(0).max(10).optional(),
+  /** Automatic edits a single skill may take per day. */
+  maxAutomaticEditsPerSkillPerDay: z.number().int().min(0).max(100).optional(),
+  /** Characters an automatic edit may add to a skill's body. */
+  maxGrowthChars: z.number().int().min(0).max(SKILL_BODY_MAX_LENGTH).optional(),
+  /** Tool names or patterns whose results do not stop automatic edits. None by default. */
+  trustedTools: z.array(z.string().min(1)).max(256).optional(),
+  revisions: z
+    .object({
+      /** Days a revision is kept. */
+      retentionDays: z.number().int().min(1).max(3650).optional(),
+      /** Revisions kept per skill; the oldest go first. */
+      maxPerSkill: z.number().int().min(1).max(100).optional(),
+    })
+    .optional(),
+});
+
+export type TSkillLearningConfig = z.infer<typeof skillLearningConfigSchema>;
+
+/** `TSkillLearningConfig` with every default applied. */
+export type ResolvedSkillLearningConfig = Required<Omit<TSkillLearningConfig, 'revisions'>> & {
+  revisions: Required<NonNullable<TSkillLearningConfig['revisions']>>;
+};
+
+/** The learning config with defaults filled in; absent input means learning is off. */
+export function resolveSkillLearningConfig(
+  config?: TSkillLearningConfig,
+): ResolvedSkillLearningConfig {
+  return {
+    enabled: config?.enabled ?? false,
+    maxMode: config?.maxMode ?? 'review',
+    requireReviewForModelEdits: config?.requireReviewForModelEdits ?? false,
+    maxAutomaticEditsPerTurn: config?.maxAutomaticEditsPerTurn ?? 2,
+    maxAutomaticEditsPerSkillPerDay: config?.maxAutomaticEditsPerSkillPerDay ?? 5,
+    maxGrowthChars: config?.maxGrowthChars ?? 2000,
+    trustedTools: [...(config?.trustedTools ?? [])],
+    revisions: {
+      retentionDays: config?.revisions?.retentionDays ?? 90,
+      maxPerSkill: config?.revisions?.maxPerSkill ?? 20,
+    },
+  };
+}
+
 const codeEnvironmentBaseURLSchema = z
   .string()
   .trim()
@@ -1798,8 +2065,29 @@ export const CODE_ENVIRONMENT_READ_FILE_HARD_MAX_LINES = 500;
 export const CODE_ENVIRONMENT_QUEUE_WAIT_DEFAULT_MS = 5 * 60_000;
 /** Code API's per-request admission ceiling, independent of the retry horizon. */
 export const CODE_ENVIRONMENT_ADMISSION_MAX_MS = 5 * 60_000;
-/** Minimum command admission time reserved inside an opted-in HTTP budget. */
+/** Smallest command admission time an omitted minCommandAdmissionMs reserves inside a budget. */
 export const CODE_ENVIRONMENT_COMMAND_ADMISSION_DEFAULT_MS = 10_000;
+/** Largest command admission time an omitted minCommandAdmissionMs reserves inside a budget. */
+export const CODE_ENVIRONMENT_COMMAND_ADMISSION_TARGET_MS = 60_000;
+/** Share of a budget an omitted minCommandAdmissionMs reserves for admission. */
+const CODE_ENVIRONMENT_COMMAND_ADMISSION_SHARE = 0.25;
+
+/**
+ * Admission time a Bash command keeps inside a total budget. An explicit allowance wins; omission
+ * reserves a quarter of the budget, between 10 seconds and one minute, so a command ceiling near
+ * the budget cannot leave a busy worker only seconds to accept the call.
+ */
+export function resolveCommandAdmissionMs(budgetMs: number, configuredMs?: number): number {
+  if (configuredMs != null) return configuredMs;
+  if (!Number.isFinite(budgetMs)) return CODE_ENVIRONMENT_COMMAND_ADMISSION_DEFAULT_MS;
+  return Math.max(
+    CODE_ENVIRONMENT_COMMAND_ADMISSION_DEFAULT_MS,
+    Math.min(
+      CODE_ENVIRONMENT_COMMAND_ADMISSION_TARGET_MS,
+      Math.floor(budgetMs * CODE_ENVIRONMENT_COMMAND_ADMISSION_SHARE),
+    ),
+  );
+}
 /** Five seconds each for command settlement and transport delivery. */
 const CODE_ENVIRONMENT_COMMAND_BUDGET_GRACE_MS = 10_000;
 /** Maximum opt-in HTTP budget: five minutes of admission and execution plus settlement and delivery. */
@@ -1867,8 +2155,10 @@ export const codeEnvironmentUserConfigSchema = z
           .min(1)
           .max(CODE_ENVIRONMENT_READ_FILE_HARD_MAX_LINES)
           .optional(),
-        /** Maximum timeout a Bash invocation may request. Omission preserves
-         * the historical 30-second command budget. */
+        /** Maximum timeout a Bash invocation may request, and the default for a background call.
+         * Omission preserves the historical 30-second command budget. Under maxRunTimeoutMs (or
+         * a synchronous maxRequestTimeoutMs) the effective ceiling is lowered to leave
+         * minCommandAdmissionMs plus 10 seconds of settlement and delivery inside that budget. */
         maxCommandTimeoutMs: z
           .number()
           .int()
@@ -1895,7 +2185,9 @@ export const codeEnvironmentUserConfigSchema = z
           .max(CODE_ENVIRONMENT_REQUEST_TIMEOUT_HARD_MAX_MS)
           .optional(),
         /** Separate overall call deadline across credentials, backoff, and HTTP attempts.
-         * Omission preserves maxRequestTimeoutMs as the total budget. */
+         * Omission preserves maxRequestTimeoutMs as the total budget. A command's queue wait
+         * is what this budget leaves after its timeout and reserves, so the command ceiling
+         * is lowered to keep at least minCommandAdmissionMs for admission. */
         maxRunTimeoutMs: z
           .number()
           .int()
@@ -1903,7 +2195,8 @@ export const codeEnvironmentUserConfigSchema = z
           .max(CODE_ENVIRONMENT_REQUEST_TIMEOUT_HARD_MAX_MS)
           .optional(),
         /** Admission allowance before local dispatch overhead for a Bash command inside
-         * the transport/run budgets. Omission reserves ten seconds. */
+         * the transport/run budgets. Omission reserves a quarter of that budget, between
+         * 10 and 60 seconds; set 10000 to keep the former fixed ten-second reserve. */
         minCommandAdmissionMs: z
           .number()
           .int()
@@ -1919,7 +2212,7 @@ export const codeEnvironmentUserConfigSchema = z
         );
         if (
           budgetMs >
-          (limits.minCommandAdmissionMs ?? CODE_ENVIRONMENT_COMMAND_ADMISSION_DEFAULT_MS) +
+          resolveCommandAdmissionMs(budgetMs, limits.minCommandAdmissionMs) +
             CODE_ENVIRONMENT_COMMAND_BUDGET_GRACE_MS
         ) {
           return;
@@ -2508,6 +2801,22 @@ export const agentsEndpointSchema = baseEndpointSchema
       codeApiUploadConcurrency: z.number().int().min(1).max(100).optional().default(3),
       /** Maximum wall-clock time spent waiting on Code API rate limits per operation. */
       codeApiMaxRetryWaitMs: z.number().int().min(0).max(300_000).optional().default(20_000),
+      /** Milliseconds a file rejected by the Code API with HTTP 413 stays skipped on that route; 0 disables caching. */
+      codeApiTooLargeCacheTtlMs: z
+        .number()
+        .int()
+        .min(0)
+        .max(86_400_000)
+        .optional()
+        .default(900_000),
+      /** Maximum entries kept in the in-memory Code API HTTP 413 rejection cache. */
+      codeApiTooLargeCacheMaxEntries: z
+        .number()
+        .int()
+        .min(1)
+        .max(100_000)
+        .optional()
+        .default(1_024),
       /** S3 avatar re-signing for agent list responses. */
       avatarRefresh: z
         .object({
@@ -2867,6 +3176,9 @@ export const agentsEndpointSchema = baseEndpointSchema
               /** Minutes a run may stay active with no live generation before it is ended as
                *  interrupted. Default 30. */
               staleMinutes: z.number().int().min(5).max(1440).optional(),
+              /** Runs one pass of the sweep that finishes event runs a key posted, and nobody
+               *  reported, reads at most. Default 50. */
+              sweepBatch: z.number().int().min(1).max(1000).optional(),
               /** The most of a subscription's runs one request for its history may ask for; a
                *  request for more is refused. Default 20. */
               listed: z.number().int().min(1).max(100).optional(),
@@ -3221,11 +3533,27 @@ export const agentsEndpointSchema = baseEndpointSchema
             .max(60_000)
             .optional()
             .default(AGENT_BACKGROUND_SHUTDOWN_INTERRUPT_GRACE_MS_DEFAULT),
+          /** Longest a `check_background_task` call with `wait_s` holds before returning the
+           * current status. Zero disables waiting, so every check is an instant poll. */
+          maxWaitMs: z
+            .number()
+            .int()
+            .min(0)
+            .max(AGENT_BACKGROUND_MAX_WAIT_MS_DEFAULT)
+            .optional()
+            .default(AGENT_BACKGROUND_MAX_WAIT_MS_DEFAULT),
         })
         .optional(),
       skills: z
         .object({
           maxCatalogSkills: z.number().int().min(1).max(100).optional(),
+          maxCatalogDescriptionChars: z
+            .number()
+            .int()
+            .min(1)
+            .max(SKILL_DESCRIPTION_MAX_LENGTH)
+            .optional(),
+          learning: skillLearningConfigSchema.optional(),
         })
         .optional(),
       managementApi: managementApiSchema.optional(),
@@ -3324,6 +3652,12 @@ export const endpointSchema = baseEndpointSchema.merge(
        * Defaults to 5000 ms (max 300000 ms).
        */
       fetchTimeoutMs: z.number().int().positive().max(MAX_MODEL_FETCH_TIMEOUT_MS).optional(),
+      /**
+       * Serves `default ∩ fetched` instead of replacing `default` with the
+       * fetched list, so endpoints sharing one gateway can each present their
+       * own slice of its catalog. Requires `fetch`.
+       */
+      filter: z.boolean().optional(),
       userIdQuery: z.boolean().optional(),
     }),
     vision: visionSchema,
@@ -3611,6 +3945,7 @@ const apiKeyPreviewSchema = z.string().optional();
 
 const ttsOpenaiSchema = z.object({
   url: z.string().optional(),
+  headers: z.record(z.string(), z.string()).optional(),
   apiKey: z.string(),
   apiKeyPreview: apiKeyPreviewSchema,
   model: z.string(),
@@ -3700,6 +4035,7 @@ const sttOpenaiExtraParamsSchema = z
 
 const sttOpenaiSchema = z.object({
   url: z.string().optional(),
+  headers: z.record(z.string(), z.string()).optional(),
   apiKey: z.string(),
   apiKeyPreview: apiKeyPreviewSchema,
   model: z.string(),
@@ -3879,6 +4215,21 @@ export const rateLimitSchema = z.object({
       userWindowInMinutes: z.number().positive().optional(),
     })
     .optional(),
+  /** Runs started through the agents API (`/api/agents/v1/chat/completions` and `/responses`). */
+  agentRuns: z
+    .object({
+      /** Runs one user may start per window, across all of their keys; default 40. */
+      userMax: z.number().int().positive().optional(),
+      userWindowInMinutes: z.number().positive().optional(),
+      /** Runs one API key may start per window; default 40. */
+      keyMax: z.number().int().positive().optional(),
+      keyWindowInMinutes: z.number().positive().optional(),
+      /** Runs one user may have in flight at once, across replicas; default 10. */
+      concurrentMax: z.number().int().positive().optional(),
+      /** Seconds an in-flight slot survives without renewal, bounding a crashed replica's hold; default 300. */
+      concurrentLeaseInSeconds: z.number().int().min(30).optional(),
+    })
+    .optional(),
   /** Limits GET /prompts/groups/:groupId/resolve; keyed by the authenticated user. */
   promptResolve: z
     .object({
@@ -4049,6 +4400,9 @@ const mcpServersSchema = z
     toolsRefreshInterval: z.number().int().nonnegative().max(2_147_483_647).optional(),
     statusRefreshInterval: z.number().int().nonnegative().max(2_147_483_647).optional(),
     placeholder: z.string().optional(),
+    /** Shows each server's support contact, or its owner's name as a fallback, on MCP cards
+     *  and detail views, and the contact fields in the server editor. Off when unset. */
+    contacts: z.boolean().optional(),
     use: z.boolean().optional(),
     create: z.boolean().optional(),
     share: z.boolean().optional(),
@@ -4323,13 +4677,20 @@ export const interfaceSchema = z
     /** Seeds the PROJECTS role permissions at startup. `false` (or `use: false`) turns Chat
      *  Projects off for the seeded roles: no project UI, `/api/projects` answers 403, and chats
      *  filed under a project run without its instructions and files. `create: false` keeps
-     *  existing projects usable but refuses new ones. */
+     *  existing projects usable but refuses new ones. `share`, `shareGroups` and `public` say
+     *  who an owner may share a project with: people, groups and roles, and everyone who can
+     *  sign in. `shareChats` says whether members may show chats of their own to everybody who
+     *  can open the project. All four are off for USER unless set. */
     projects: z
       .union([
         z.boolean(),
         z.object({
           use: z.boolean().optional(),
           create: z.boolean().optional(),
+          share: z.boolean().optional(),
+          shareGroups: z.boolean().optional(),
+          public: z.boolean().optional(),
+          shareChats: z.boolean().optional(),
         }),
       ])
       .optional(),
@@ -4380,6 +4741,10 @@ export const interfaceSchema = z
      *  banner or the Settings toggle. */
     analyticsConsent: z.boolean().optional(),
     feedback: z.boolean().optional(),
+    /** Collect and expose daily item usage only when explicitly enabled. */
+    usageStats: z.boolean().default(false),
+    /** Maximum lifetime of newly recorded usage buckets, in UTC calendar days. */
+    usageStatsRetentionDays: z.number().int().min(1).max(90).default(90),
     /** Administrators read Insights by default; false leaves it to `ENABLE_INSIGHTS`, the switch
      *  that opens it to everyone with agent access, as it was before. The object form keeps that
      *  switch as `enabled` and sets how many rows each ranking returns. */
@@ -4409,6 +4774,8 @@ export const interfaceSchema = z
     marketplace: z
       .object({
         use: z.boolean().optional(),
+        /** Seeds the role permission to publish to Marketplace v2. */
+        publish: z.boolean().optional(),
         /** Backoff steps, in milliseconds, before each automatic retry of a failed
          *  marketplace request; the count is also how many automatic attempts there are.
          *  An empty array leaves only the manual Retry. Omit for LibreChat's sequence. */
@@ -4449,6 +4816,25 @@ export const interfaceSchema = z
           shareGroups: z.boolean().optional(),
           public: z.boolean().optional(),
           defaultActiveOnShare: z.boolean().optional(),
+          githubImport: z.boolean().optional(),
+          githubImportTimeoutMs: z.number().int().positive().max(2147483647).optional(),
+          githubImportConcurrency: z.number().int().positive().optional(),
+        }),
+      ])
+      .optional(),
+    /**
+     * Seeds the ARTIFACTS role permissions at startup: who may use, create and share artifacts
+     * of the library. Artifacts written inside a chat message are not affected.
+     */
+    artifacts: z
+      .union([
+        z.boolean(),
+        z.object({
+          use: z.boolean().optional(),
+          create: z.boolean().optional(),
+          share: z.boolean().optional(),
+          shareGroups: z.boolean().optional(),
+          public: z.boolean().optional(),
         }),
       ])
       .optional(),
@@ -4640,6 +5026,9 @@ export const interfaceSchema = z
     projects: {
       use: true,
       create: true,
+      share: false,
+      public: false,
+      shareChats: false,
     },
     agents: {
       use: true,
@@ -4648,7 +5037,7 @@ export const interfaceSchema = z
       public: false,
     },
     temporaryChat: true,
-    autoSubmitFromUrl: true,
+    autoSubmitFromUrl: false,
     colorModeFromUrl: false,
     runCode: true,
     webSearch: true,
@@ -4660,6 +5049,8 @@ export const interfaceSchema = z
     sessionRailAutoOpen: true,
     feedback: true,
     insights: true,
+    usageStats: false,
+    usageStatsRetentionDays: 90,
     peoplePicker: {
       users: true,
       groups: true,
@@ -4667,6 +5058,7 @@ export const interfaceSchema = z
     },
     marketplace: {
       use: false,
+      publish: false,
     },
     mcpServers: {
       use: true,
@@ -4699,6 +5091,12 @@ export const interfaceSchema = z
       public: false,
       defaultActiveOnShare: false,
     },
+    artifacts: {
+      use: true,
+      create: true,
+      share: false,
+      public: false,
+    },
     sharedLinks: {
       create: true,
       share: true,
@@ -4729,6 +5127,11 @@ export const interfaceSchema = z
   });
 
 export type TInterfaceConfig = z.infer<typeof interfaceSchema>;
+
+export function isGitHubSkillImportEnabled(skills: TInterfaceConfig['skills']): boolean {
+  const enabled = typeof skills === 'object' ? skills?.githubImport : undefined;
+  return skills !== false && (enabled ?? true) === true;
+}
 export type TReplyNotificationsConfig = TInterfaceConfig['replyNotifications'];
 export type TBalanceConfig = z.infer<typeof balanceSchema>;
 export type TTransactionsConfig = z.infer<typeof transactionsSchema>;
@@ -4865,6 +5268,8 @@ export type TMCPAppOperationLimits = {
   maxBytes: number;
   timeoutMs: number;
   maxActive: number;
+  /** One user's share of `maxActive`. Unset means half of it, rounded up. */
+  maxActivePerUser?: number;
 };
 
 export const DEFAULT_MCP_APP_OPERATION_LIMITS: TMCPAppOperationLimits = {
@@ -4942,6 +5347,96 @@ export function resolveMCPAppsPolicy(
   };
 }
 
+export const DEFAULT_MCP_FILE_TRANSFER_MAX_FILES = 10;
+export const MAX_MCP_FILE_TRANSFER_FILES = 50;
+export const DEFAULT_MCP_FILE_TRANSFER_MAX_FILE_BYTES = 20 * 1024 * 1024;
+export const MAX_MCP_FILE_TRANSFER_FILE_BYTES = 100 * 1024 * 1024;
+export const DEFAULT_MCP_FILE_TRANSFER_MAX_TOTAL_BYTES = 50 * 1024 * 1024;
+export const MAX_MCP_FILE_TRANSFER_TOTAL_BYTES = 250 * 1024 * 1024;
+
+export type TMCPFileTransferConfig = {
+  enabled?: boolean;
+  maxFiles?: number;
+  maxFileBytes?: number;
+  maxTotalBytes?: number;
+  allowedMimeTypes?: string[];
+};
+
+export type TMCPServerFileTransferConfig = {
+  enabled?: boolean;
+  allowedMimeTypes?: string[];
+};
+
+export type TMCPFileTransferPolicy = {
+  enabled: boolean;
+  maxFiles: number;
+  maxFileBytes: number;
+  maxTotalBytes: number;
+  allowedMimeTypes?: string[];
+};
+
+function normalizeMCPFileTransferMimeList(types?: readonly string[]): string[] | undefined {
+  if (types == null) {
+    return undefined;
+  }
+  const normalized: string[] = [];
+  const seen = new Set<string>();
+  for (const entry of types) {
+    if (typeof entry !== 'string') {
+      continue;
+    }
+    const base = (entry.split(';')[0] ?? '').trim().toLowerCase();
+    if (base && !seen.has(base)) {
+      seen.add(base);
+      normalized.push(base);
+    }
+  }
+  return normalized;
+}
+
+/**
+ * Resolves the effective MCP binary file-transfer policy for one server.
+ * Global opt-in (`mcpSettings.fileTransfer.enabled: true`) is required; a server may
+ * disable transfer (`enabled: false`) or narrow the allowed MIME list, never widen it.
+ */
+export function resolveMCPFileTransferPolicy(
+  globalPolicy?: TMCPFileTransferConfig | null,
+  serverPolicy?: TMCPServerFileTransferConfig | null,
+): TMCPFileTransferPolicy {
+  const maxFiles =
+    typeof globalPolicy?.maxFiles === 'number' && globalPolicy.maxFiles > 0
+      ? Math.min(globalPolicy.maxFiles, MAX_MCP_FILE_TRANSFER_FILES)
+      : DEFAULT_MCP_FILE_TRANSFER_MAX_FILES;
+  const maxFileBytes =
+    typeof globalPolicy?.maxFileBytes === 'number' && globalPolicy.maxFileBytes > 0
+      ? Math.min(globalPolicy.maxFileBytes, MAX_MCP_FILE_TRANSFER_FILE_BYTES)
+      : DEFAULT_MCP_FILE_TRANSFER_MAX_FILE_BYTES;
+  const maxTotalBytes =
+    typeof globalPolicy?.maxTotalBytes === 'number' && globalPolicy.maxTotalBytes > 0
+      ? Math.min(globalPolicy.maxTotalBytes, MAX_MCP_FILE_TRANSFER_TOTAL_BYTES)
+      : DEFAULT_MCP_FILE_TRANSFER_MAX_TOTAL_BYTES;
+
+  const enabled = globalPolicy?.enabled === true && serverPolicy?.enabled !== false;
+  const globalMimes = normalizeMCPFileTransferMimeList(globalPolicy?.allowedMimeTypes);
+  const serverMimes = normalizeMCPFileTransferMimeList(serverPolicy?.allowedMimeTypes);
+
+  let allowedMimeTypes: string[] | undefined;
+  if (globalMimes !== undefined && serverMimes !== undefined) {
+    const serverSet = new Set(serverMimes);
+    allowedMimeTypes = globalMimes.filter((mime) => serverSet.has(mime));
+  } else {
+    allowedMimeTypes = serverMimes ?? globalMimes;
+  }
+
+  return {
+    enabled,
+    maxFiles,
+    maxFileBytes,
+    maxTotalBytes,
+    ...(allowedMimeTypes !== undefined ? { allowedMimeTypes } : {}),
+  };
+}
+
 export const CONVERSATION_TITLE_OWNERSHIP_VERSION = 1 as const;
 
 /** Missing capability means an older replica, even when its YAML has the new option. */
@@ -4962,10 +5457,16 @@ export type ArchiveFileKey = {
 };
 
 export type TStartupConfig = {
+  /** Derived from the signed-in user's effective interface policy. */
+  autoSubmitFromUrlOptIn?: boolean;
   archiveFileKeys?: ArchiveFileKey[];
   conversationTitleOwnershipVersion?: typeof CONVERSATION_TITLE_OWNERSHIP_VERSION;
   appTitle: string;
   socialLogins?: string[];
+  /** `marketplace.enabled`; signed in only. Without it the client offers no publishing. */
+  marketplaceV2?: boolean;
+  /** Whether the caller holds `manage:marketplace`, which gates the review page. */
+  marketplaceModerator?: boolean;
   langfuseFanoutEnabled?: boolean;
   langfuseConnectionAccess?: boolean;
   langfusePromptSyncAccess?: boolean;
@@ -4977,6 +5478,13 @@ export type TStartupConfig = {
   /** `endpoints.agents.events.enabled`; signed in only. Without it the client never asks who
    *  may set events up. */
   agentEventsEnabled?: boolean;
+  /** `exhibits.enabled`; signed in only. Without it the client shows no artifact library. */
+  exhibitsEnabled?: boolean;
+  /** `exhibits.fileSizeLimit` in bytes, with the library; the editor checks a file before sending. */
+  exhibitsFileSizeLimit?: number;
+  /** `exhibits.publicLinks.enabled`, and shared links are on; signed in only. Making one also
+   *  needs the role's SHARE_PUBLIC and the right to share the artifact. */
+  exhibitsPublicLinks?: boolean;
   /** Present only when the server entrypoint cannot run Automations. */
   automationsUnavailable?: 'clustered';
   /** Whether pull requests are active (on unless turned off, with a token and a repository scope);
@@ -5046,6 +5554,8 @@ export type TStartupConfig = {
   emailEnabled: boolean;
   allowNameChange?: boolean;
   allowEmailChange: boolean;
+  /** Users may store a sign-in for background runs; post-login only. */
+  backgroundSignIn?: true;
   showBirthdayIcon: boolean;
   helpAndFaqURL: string;
   /** Admin panel link, only present for users with admin access */
@@ -5310,6 +5820,8 @@ export type TWebSearchConfig = DeepPartial<z.infer<typeof webSearchSchema>>;
 
 export const ocrSchema = z.object({
   allowedAddresses: allowedAddressesSchema,
+  /** Maximum buffered upload metadata response from a Mistral-compatible provider. */
+  uploadResponseMaxBytes: z.number().int().min(1024).max(16_777_216).optional(),
   mistralModel: z.string().optional(),
   apiKey: z.string().optional().default('${OCR_API_KEY}'),
   apiKeyPreview: apiKeyPreviewSchema,
@@ -5598,12 +6110,10 @@ export const LANGFUSE_TRACE_CONVERSATION_METADATA_FIELDS = [
 export type LangfuseTraceConversationMetadataField =
   (typeof LANGFUSE_TRACE_CONVERSATION_METADATA_FIELDS)[number];
 
-/**
- * What a deployment attaches to every Langfuse trace beyond the defaults.
- * Nothing here is exported unless explicitly listed, so the default trace
- * carries only the internal user id and no user or request metadata.
- */
+/** Deployment policy and optional identity and metadata fields for Langfuse traces. */
 export const langfuseTraceConfigSchema = z.object({
+  /** Defaults to all eligible chats. Only a saved primary agent qualifies under `agents`. */
+  scope: z.enum(['all', 'agents']).optional(),
   /**
    * Which user field becomes the trace `userId`. Defaults to the internal user
    * id; a user with no value for the chosen field keeps the internal id.
@@ -5641,6 +6151,88 @@ export const credentialsConfigSchema = z
   .strict();
 
 export type TCredentialsConfig = z.infer<typeof credentialsConfigSchema>;
+
+const integrationScopeListSchema = z
+  .array(
+    z
+      .string()
+      .trim()
+      .min(1)
+      .max(INTEGRATION_SCOPE_MAX_LENGTH)
+      .regex(/^[A-Za-z0-9_:.-]+$/, 'must be a valid scope or permission name without whitespace'),
+  )
+  .max(INTEGRATION_SCOPES_MAX)
+  .transform((scopes) => Array.from(new Set(scopes)));
+
+const integrationOAuthClientSchema = z
+  .object({ clientId: agentEventReferenceSchema, clientSecret: agentEventReferenceSchema })
+  .strict();
+
+const optBool = z.boolean().optional();
+const optScopes = integrationScopeListSchema.optional();
+const integrationTimingSchema = {
+  flowTimeoutMinutes: z.number().int().min(1).max(60).optional(),
+  requestTimeoutSeconds: z.number().int().min(1).max(60).optional(),
+  retentionDays: z.number().int().min(1).max(3650).optional(),
+};
+
+const pullsOnlyProviderSchema = (withHost: boolean) =>
+  z
+    .object({
+      enabled: optBool,
+      ...(withHost ? { host: pullRequestHostSchema.optional() } : {}),
+      oauth: integrationOAuthClientSchema.optional(),
+      features: z.object({ pulls: optBool }).strict().optional(),
+      scopes: z.object({ pulls: optScopes }).strict().optional(),
+      ...integrationTimingSchema,
+    })
+    .strict();
+
+/** Operator config for unified provider integrations (librechat.yaml only). */
+export const integrationsConfigSchema = z
+  .object({
+    maxAccountsPerProvider: z.number().int().min(1).max(20).optional(),
+    revokeOnDisconnect: optBool,
+    ...integrationTimingSchema,
+    github: z
+      .object({
+        enabled: optBool,
+        host: pullRequestHostSchema.optional(),
+        oauthApp: integrationOAuthClientSchema.optional(),
+        app: integrationOAuthClientSchema.optional(),
+        features: z.object({ pulls: optBool, events: optBool, tools: optBool }).strict().optional(),
+        scopes: z
+          .object({
+            pulls: optScopes,
+            pullsPrivate: optScopes,
+            events: optScopes,
+            tools: optScopes,
+          })
+          .strict()
+          .optional(),
+        ...integrationTimingSchema,
+      })
+      .strict()
+      .optional(),
+    linear: z
+      .object({
+        enabled: optBool,
+        oauth: integrationOAuthClientSchema.optional(),
+        features: z.object({ tools: optBool }).strict().optional(),
+        scopes: z.object({ tools: optScopes, toolsWrite: optScopes }).strict().optional(),
+        ...integrationTimingSchema,
+      })
+      .strict()
+      .optional(),
+    gitlab: pullsOnlyProviderSchema(true).optional(),
+    bitbucket: pullsOnlyProviderSchema(false).optional(),
+  })
+  .strict();
+
+export type TIntegrationsConfig = z.infer<typeof integrationsConfigSchema>;
+
+/** Text one span may have scanned for a protected trace before the rest of it is replaced. */
+export const DEFAULT_PROTECTED_TRACE_MAX_SPAN_CHARACTERS = 1_048_576;
 
 export const langfuseConfigSchema = z.object({
   enabled: z.boolean().optional(),
@@ -5708,6 +6300,36 @@ export const langfuseConfigSchema = z.object({
       redactionText: z.string().trim().min(1).max(128).optional(),
     })
     .optional(),
+  /**
+   * What a chat sends to Langfuse when the deployment protects chats against
+   * PII (`filters.<source>.pii`, `messageFilter.pii` or `outputProtection`).
+   * Set in librechat.yaml only.
+   * - mode `masked` (the default) exports the trace to every destination an
+   *   ordinary chat reaches, after every text value in it has been scanned
+   *   with the deployment's PII patterns and each match replaced. A span's
+   *   failure message, media, encoded bytes and anything else the scan
+   *   cannot read is replaced whole, and no user field is exported.
+   * - mode `tenant` exports the same masked trace through fanout to the
+   *   tenant's own Langfuse project only, and its feedback scores with it.
+   *   Without fanout or a tenant project, the chat is not traced.
+   * - mode `off` sends nothing.
+   * - maxCharacters: the longest text value scanned (default 65536). A
+   *   longer one is replaced whole.
+   * - maxSpanCharacters: the text scanned for one span (default 1048576).
+   *   Past it, the rest of that span's text is replaced whole.
+   *
+   * Fails closed: with no PII pattern to scan with, a pattern that does not
+   * compile, `privacy.mode: metricsOnly`, or a tracing runtime that cannot
+   * mask, a protected chat is not traced.
+   */
+  protectedTraces: z
+    .object({
+      mode: z.enum(['masked', 'tenant', 'off']).optional(),
+      maxCharacters: z.number().int().positive().max(262_144).optional(),
+      maxSpanCharacters: z.number().int().positive().max(16_777_216).optional(),
+    })
+    .strict()
+    .optional(),
 });
 
 export type LangfuseConfig = z.infer<typeof langfuseConfigSchema>;
@@ -5773,6 +6395,15 @@ export const chatProjectsConfigSchema = z
       .positive()
       .max(MAX_CHAT_PROJECTS_PER_USER_CEILING)
       .optional(),
+    /** Most projects of others that one person's list and project menus show, by name. Defaults to
+     *  100. The search on the Projects page also finds the ones beyond it. */
+    maxSharedProjects: z
+      .number()
+      .int()
+      .positive()
+      .max(MAX_SHARED_CHAT_PROJECTS_CEILING)
+      .optional()
+      .default(MAX_SHARED_CHAT_PROJECTS),
   })
   .strict()
   .prefault({});
@@ -5795,6 +6426,44 @@ export const permissionLeaseTtlSchema = z.number().int().min(1000).max(600000).d
 
 /** How long a permission update waits for a contended per-resource lease before answering 409. */
 export const permissionLeaseWaitSchema = z.number().int().min(0).max(60000).default(3000);
+
+export const conversationImportsSchema = z.object({
+  attachmentMimeTypes: z
+    .array(z.string().trim().min(1))
+    .max(100)
+    .default([
+      'image/png',
+      'image/jpeg',
+      'image/gif',
+      'image/webp',
+      'audio/mpeg',
+      'audio/wav',
+      'audio/ogg',
+      'video/mp4',
+      'application/pdf',
+      'text/plain',
+    ]),
+  maxDepth: z.number().int().positive().max(512).default(128),
+  maxNodes: z.number().int().positive().max(8_000_000).default(2_000_000),
+  maxConcurrent: z.number().int().positive().max(100).default(4),
+  maxEntries: z.number().int().positive().max(100_000).default(20_000),
+  maxEntryBytes: z
+    .number()
+    .int()
+    .positive()
+    .max(256 * 1024 ** 2)
+    .default(64 * 1024 ** 2),
+  maxTotalBytes: z
+    .number()
+    .int()
+    .positive()
+    .safe()
+    .default(4 * 1024 ** 3),
+  previewMinutes: z.number().int().positive().max(60).default(15),
+  leaseSeconds: z.number().int().positive().max(3600).default(60),
+  heartbeatSeconds: z.number().int().positive().max(1800).default(15),
+});
+export type ConversationImportLimits = z.infer<typeof conversationImportsSchema>;
 
 /**
  * Validation limits for the conversation list's filter facets. The field defaults are the
@@ -5880,8 +6549,17 @@ export const serverReadinessChecksSchema = z
   })
   .strict();
 
+export const streamRuntimeReconcileAttemptsSchema = z.number().int().min(1).max(32).default(8);
+
 const serverConfigSchema = z
   .object({
+    streams: z
+      .object({
+        /** Maximum confirmation reads when a generation changes during runtime recovery. */
+        maxRuntimeReconcileAttempts: streamRuntimeReconcileAttemptsSchema,
+      })
+      .strict()
+      .optional(),
     readiness: z
       .object({ checks: serverReadinessChecksSchema.default({ redis: true, oidc: false }) })
       .strict()
@@ -5926,6 +6604,11 @@ export const displayNameSchema = z
   .max(80)
   .regex(/^[\p{L}\p{M}\p{N}\p{Zs}.'’ʼ-]+$/u);
 
+export const openAICacheOptionsSchema = z.object({
+  ttl: z.enum(['30m', '12h']),
+  mode: z.literal('implicit').optional(),
+});
+
 const endpointsSchema = z
   .object({
     allowedAddresses: allowedAddressesSchema,
@@ -5944,7 +6627,13 @@ const endpointsSchema = z
      * endpoint > a custom endpoint's own config.
      */
     all: baseEndpointSchema.omit({ baseURL: true }).optional(),
-    [EModelEndpoint.openAI]: modelListEndpointSchema.optional(),
+    [EModelEndpoint.openAI]: modelListEndpointSchema
+      .extend({
+        addParams: z
+          .object({ prompt_cache_options: openAICacheOptionsSchema.optional() })
+          .optional(),
+      })
+      .optional(),
     [EModelEndpoint.google]: googleEndpointSchema.optional(),
     [EModelEndpoint.anthropic]: anthropicEndpointSchema.optional(),
     [EModelEndpoint.azureOpenAI]: azureEndpointSchema.optional(),
@@ -5979,8 +6668,138 @@ export const protectedSearchPoolSchema = z
   })
   .strict();
 
+/**
+ * Section for the standalone artifact library, separate from the `artifacts` agent
+ * capability that renders artifacts written inside a message. Readers go through this
+ * constant, so the key is spelled in one place.
+ */
+export const EXHIBITS_CONFIG_KEY = 'exhibits';
+
+export const exhibitsConfigSchema = z
+  .object({
+    /** While this is false, every artifact route answers 404. Can be set for a role or tenant. */
+    enabled: z.boolean().default(false),
+    /** Largest file in MB. A single request is also bound by the server's 3 MB body limit. */
+    fileSizeLimit: z.number().positive().max(100).default(2),
+    /** Largest total of one version's files in MB. */
+    versionSizeLimit: z.number().positive().max(1_000).default(20),
+    maxFiles: z.number().int().min(1).max(1_000).default(200),
+    /** Newest versions kept per artifact. Older ones stay only if they have a label. */
+    maxVersions: z.number().int().min(1).max(1_000).default(200),
+    maxLabelled: z.number().int().min(0).max(1_000).default(100),
+    /** Artifacts one user may create. Creates at the same moment can slightly exceed it. */
+    maxPerUser: z.number().int().min(0).default(1_000),
+    /** Large files of one publish that are uploaded to file storage at the same time. */
+    uploadConcurrency: z.number().int().min(1).max(100).default(5),
+    /**
+     * Where the content of artifacts is served. They are pages a model or another user wrote, so
+     * this must not be the address of LibreChat. Without it artifacts cannot be shown.
+     */
+    origin: z
+      .object({
+        /** `{artifact}` in place of the first label gives every artifact a host of its own. */
+        url: z.string().optional(),
+        /** Origins that may show artifacts in a frame. Default: `DOMAIN_CLIENT`. */
+        frameAncestors: z.array(z.string()).optional(),
+      })
+      .strict()
+      .optional(),
+    /** Limits of one call of an agent's artifact tools. Files on disk are not affected. */
+    tools: z
+      .object({
+        /** Text in KB a model may write in one call. It is generated token by token, and held in memory. */
+        inlineLimit: z.number().int().min(1).max(2_048).default(128),
+        /** Text in KB of one file that a read returns at a time. */
+        readLimit: z.number().int().min(1).max(1_024).default(64),
+        /**
+         * Milliseconds until the check of a change must have begun: until one of the server's few
+         * places is free and its process has started. After that whole files are saved unchecked
+         * and edits are refused as busy. Everyone on a server shares the places, so only
+         * librechat.yaml sets this.
+         */
+        checkStartMs: z.number().int().min(1_000).max(300_000).default(15_000),
+        /**
+         * Milliseconds that a change may wait to learn how the person's panel displays it, so that
+         * the agent hears of errors. Only when someone is connected to the run. 0 turns it off.
+         */
+        displayWaitMs: z.number().int().min(0).max(10_000).default(3_000),
+      })
+      .strict()
+      .default({ inlineLimit: 128, readLimit: 64, checkStartMs: 15_000, displayWaitMs: 3_000 }),
+    /**
+     * Artifacts written in React. Each change is built by the Code API of the deployment, which
+     * needs the `artifact-build` program for it. Turn this on once every server runs a release that
+     * knows it: an older one would show the sources of a built artifact.
+     */
+    react: z
+      .object({
+        enabled: z.boolean().default(false),
+        /** Milliseconds for a whole build, waiting for a place in the Code API included. */
+        timeoutMs: z.number().int().min(1_000).max(300_000).default(30_000),
+      })
+      .strict()
+      .default({ enabled: false, timeoutMs: 30_000 }),
+    /** What the panel found out when it displayed an artifact, kept for the agent of that person. */
+    reports: z
+      .object({
+        /** Days until a report is removed. The next display writes a new one. */
+        retentionDays: z.number().int().min(1).max(365).default(30),
+        /** Reports one person may send in a minute. Each display sends one or two. */
+        maxPerMinute: z.number().int().min(1).max(1_000).default(30),
+      })
+      .strict()
+      .default({ retentionDays: 30, maxPerMinute: 30 }),
+    /**
+     * Links that open one artifact for people without an account. Only who may share the artifact,
+     * and whose role has SHARE_PUBLIC, can make one. `ALLOW_SHARED_LINKS=false` ends them as well.
+     *
+     * Turn this on once every server runs a release that knows it. An older one does not see that a
+     * link needs a version, and can remove it with the other old versions.
+     */
+    publicLinks: z
+      .object({
+        enabled: z.boolean().default(false),
+        /** Days until a link ends when the person chooses nothing else. */
+        defaultDays: z.number().int().min(1).max(3_650).default(30),
+        /** The most days a link may last. Also ends links that were made without this limit. */
+        maxDays: z.number().int().min(1).max(3_650).optional(),
+        /**
+         * Opens of public links from one network address in a minute. Visitors have no account
+         * and no tenant yet, so the three limits are read from librechat.yaml only.
+         */
+        opensPerMinute: z.number().int().min(1).max(10_000).default(100),
+        /** Of those, the ones that found no working link. Each costs a lookup. */
+        refusalsPerMinute: z.number().int().min(1).max(10_000).default(30),
+        /** Links one person may make, change or replace in a minute. */
+        changesPerMinute: z.number().int().min(1).max(1_000).default(7),
+      })
+      .strict()
+      .default({
+        enabled: false,
+        defaultDays: 30,
+        opensPerMinute: 100,
+        refusalsPerMinute: 30,
+        changesPerMinute: 7,
+      }),
+    /** Background removal of content that deleted artifacts and pruned versions left behind. */
+    sweep: z
+      .object({
+        intervalMs: z.number().int().min(1_000).max(2_147_483_647).default(300_000),
+        /** Rows read at a time; a pass continues until nothing is due. */
+        batchSize: z.number().int().min(1).max(1_000).default(100),
+        /** Rows handled at the same time, which bounds parallel deletions in file storage. */
+        concurrency: z.number().int().min(1).max(100).default(5),
+      })
+      .strict()
+      .default({ intervalMs: 300_000, batchSize: 100, concurrency: 5 }),
+  })
+  .strict();
+
+export type TExhibitsConfig = z.infer<typeof exhibitsConfigSchema>;
+
 export const configSchema = z.object({
   sessionHandoff: z.boolean().default(false),
+  sessionHandoffReceiptDays: z.number().int().min(1).max(365).default(DEFAULT_HANDOFF_RECEIPT_DAYS),
   protectedSearch: z
     .object({
       enabled: z.boolean().default(false),
@@ -6015,7 +6834,13 @@ export const configSchema = z.object({
       ),
     })
     .default(defaultTwoFactorLifetimes),
-  audit: z.object({ failClosed: z.boolean().optional() }).optional(),
+  audit: z
+    .object({
+      failClosed: z.boolean().optional(),
+      /** Records who approved, rejected, edited or answered a tool call. Off by default. */
+      toolDecisions: z.boolean().optional(),
+    })
+    .optional(),
   permissions: z
     .object({
       maxWriteAttempts: permissionWriteAttemptsSchema,
@@ -6044,6 +6869,9 @@ export const configSchema = z.object({
     .strict()
     .optional(),
   langfuse: langfuseConfigSchema.optional(),
+  /** Marketplace v2. Tenant base only; `enabled` is set by librechat.yaml alone. */
+  marketplace: marketplaceConfigSchema.optional(),
+  integrations: integrationsConfigSchema.optional(),
   credentials: credentialsConfigSchema.optional(),
   memory: memorySchema.optional(),
   summarization: summarizationConfigSchema.optional(),
@@ -6066,8 +6894,10 @@ export const configSchema = z.object({
       batchSize: DEFAULT_SKILL_DELETION_BATCH_SIZE,
       recheckIntervalMs: 3_600_000,
     })),
+  [EXHIBITS_CONFIG_KEY]: exhibitsConfigSchema.default(() => exhibitsConfigSchema.parse({})),
   secureImageLinks: z.boolean().optional(),
   imageOutputType: z.nativeEnum(EImageOutputType).default(EImageOutputType.PNG),
+  conversationImports: conversationImportsSchema.optional(),
   conversationList: conversationListConfigSchema.default(() =>
     conversationListConfigSchema.parse({}),
   ),
@@ -6156,6 +6986,7 @@ export const configSchema = z.object({
             .positive()
             .max(256)
             .default(DEFAULT_MCP_APP_OPERATION_LIMITS.maxActive),
+          maxActivePerUser: z.number().int().positive().max(256).optional(),
         })
         .prefault({}),
     })
@@ -6228,6 +7059,30 @@ export const configSchema = z.object({
         })
         .prefault({}),
       apps: z.boolean().optional(),
+      fileTransfer: z
+        .object({
+          enabled: z.boolean().default(false),
+          maxFiles: z
+            .number()
+            .int()
+            .positive()
+            .max(MAX_MCP_FILE_TRANSFER_FILES)
+            .default(DEFAULT_MCP_FILE_TRANSFER_MAX_FILES),
+          maxFileBytes: z
+            .number()
+            .int()
+            .positive()
+            .max(MAX_MCP_FILE_TRANSFER_FILE_BYTES)
+            .default(DEFAULT_MCP_FILE_TRANSFER_MAX_FILE_BYTES),
+          maxTotalBytes: z
+            .number()
+            .int()
+            .positive()
+            .max(MAX_MCP_FILE_TRANSFER_TOTAL_BYTES)
+            .default(DEFAULT_MCP_FILE_TRANSFER_MAX_TOTAL_BYTES),
+          allowedMimeTypes: z.array(z.string().trim().min(1)).max(100).optional(),
+        })
+        .optional(),
     })
     .optional(),
   interface: interfaceSchema,
@@ -6269,9 +7124,12 @@ export const configSchema = z.object({
       samlPendingRequests: z.number().int().min(1).max(100_000).optional(),
       /** OpenID discovery retries; an unset field falls back to its `OPENID_DISCOVERY_RETRY_*` env var, then the schema default. */
       openidDiscovery: partialWithoutDefaults(openIdDiscoverySchema).optional(),
+      /** Only sync these Entra group object IDs on sign-in. Omit for all groups, [] for none. */
+      entraGroupIds: z.array(z.guid()).optional(),
     })
     .default({ socialLogins: defaultSocialLogins }),
   nameChange: z.object({ enabled: z.boolean().optional() }).optional(),
+  backgroundSignIn: backgroundSignInSchema.optional(),
   /** Changing the registered email address. An unset field falls back to its env var, then the
    *  documented default, so an existing deployment keeps the behavior it has today. */
   emailChange: z
@@ -6396,6 +7254,7 @@ export enum KnownEndpoints {
   ollama = 'ollama',
   openrouter = 'openrouter',
   perplexity = 'perplexity',
+  scaleway = 'scaleway',
   shuttleai = 'shuttleai',
   'together.ai' = 'together.ai',
   unify = 'unify',
@@ -6433,10 +7292,11 @@ export const alternateName = {
   [KnownEndpoints.xai]: 'xAI',
   [KnownEndpoints.vercel]: 'Vercel',
   [KnownEndpoints.helicone]: 'Helicone',
+  [KnownEndpoints.scaleway]: 'Scaleway',
 };
 
-const responsesOnlyOpenAIModels = ['gpt-6-astra'];
-/** Tool calls with Sol, Luna and Terra require the Responses API. */
+/** Tool calls with Astra, Sol, Luna and Terra require the Responses API. */
+const responsesOnlyOpenAIModels = ['gpt-6.3-astra', 'gpt-6.2-astra', 'gpt-6-astra'];
 const responsesReasoningOpenAIModels = [
   'gpt-6.2-sol',
   'gpt-6.1-sol',
@@ -6520,6 +7380,7 @@ const sharedAnthropicModels = [
  * availability); Opus 4.1 has no global profile, so it uses `us.`.
  */
 export const bedrockModels = [
+  'global.anthropic.claude-fable-5-2',
   'global.anthropic.claude-fable-5-1',
   'global.anthropic.claude-fable-5',
   'global.anthropic.claude-opus-5-5',
@@ -6567,7 +7428,9 @@ export const defaultModels = {
   ],
   [EModelEndpoint.google]: [
     // Gemini 4 Models
+    'gemini-4-carbon',
     'gemini-4-neon',
+    'gemini-helium',
     'gemini-4-hydrogen',
     'gemini-4-argon',
     // Gemini 3.8 Models
@@ -6792,6 +7655,7 @@ export enum CacheKeys {
    * Key for in-progress messages.
    */
   MESSAGES = 'MESSAGES',
+  TTS_MESSAGES = 'TTS_MESSAGES',
   /**
    * Key for in-progress flow states.
    */
@@ -6833,6 +7697,10 @@ export enum CacheKeys {
    * Key for Discord bot-token metadata reads (application, channel, guild, member), short TTL.
    */
   DISCORD_METADATA = 'DISCORD_METADATA',
+  /**
+   * Key for the Slack channel gateway's latest check-in, read by the workspace status.
+   */
+  SLACK_GATEWAY_PULSE = 'SLACK_GATEWAY_PULSE',
 }
 
 export const AUTH_USER_DOC_BY_ID_PREFIX = 'auth-user-doc-byid';
@@ -7007,6 +7875,10 @@ export enum ErrorTypes {
    */
   CODE_WORKSPACE_UNAVAILABLE = 'code_workspace_unavailable',
   /**
+   * An attached spreadsheet was uploaded for Code Interpreter without extracted text, and Run Code is disabled.
+   */
+  CODE_INTERPRETER_SPREADSHEET_UNAVAILABLE = 'code_interpreter_spreadsheet_unavailable',
+  /**
    * Invalid Agent Provider (excluded by Admin)
    */
   INVALID_AGENT_PROVIDER = 'invalid_agent_provider',
@@ -7054,6 +7926,10 @@ export enum ErrorTypes {
    * Model reached its output token limit before writing any answer text (e.g. spent it on reasoning)
    */
   OUTPUT_BUDGET_EXHAUSTED = 'output_budget_exhausted',
+  /**
+   * Model reached its output token limit before finishing a tool call's arguments
+   */
+  TOOL_CALL_TRUNCATED = 'tool_call_truncated',
   /**
    * Model stopped without writing any answer text because it could not form a valid tool call
    * (Gemini's `MALFORMED_FUNCTION_CALL` and related finish reasons)
@@ -7110,6 +7986,10 @@ export enum ErrorTypes {
    * A manual compaction whose summarizer produced nothing; history is untouched
    */
   COMPACTION_FAILED = 'compaction_failed',
+  /**
+   * The newest message's PDFs hold more pages than one request may carry; `pages` and `limit`
+   */
+  DOCUMENT_PAGE_LIMIT = 'document_page_limit',
 }
 
 /**
@@ -7154,6 +8034,10 @@ export enum SettingsTabValues {
    * Tab for Langfuse Settings
    */
   LANGFUSE = 'langfuse',
+  /**
+   * Tab for provider accounts, installs and webhooks
+   */
+  INTEGRATIONS = 'integrations',
   /**
    * Tab for Beta Features
    */
@@ -7299,6 +8183,7 @@ export enum Constants {
    * is withheld for this reason because the notice already offers the way forward.
    */
   TOOL_CALL_LIMIT_FINISH_REASON = 'tool_call_limit',
+  CONTENT_FILTER_FINISH_REASON = 'content_filter',
   ASSISTANT_OUTPUT_BLOCKED_FINISH_REASON = 'assistant_output_blocked',
   ASSISTANT_OUTPUT_FAILED_FINISH_REASON = 'assistant_output_failed',
 }

@@ -407,6 +407,29 @@ describeWithRedis('MCP OAuth credential lifecycle across separate replica proces
     BOOT_TIMEOUT_MS * 2,
   );
 
+  it.each([
+    ['signs in', true, 'signed_in'],
+    ['refuses', false, 'declined'],
+  ])(
+    'hears in the waiting sign-in tool when the user %s through another replica',
+    async (_label, accept, outcome) => {
+      const context = scenario();
+      const [asking, answering] = await Promise.all([
+        startReplica('replica-asking', context, true),
+        startReplica('replica-answering', context, true),
+      ]);
+
+      const signIn = asking.send<{ outcome: string }>('signIn');
+      await waitFor(() => asking.progress.includes('asked-the-user'), 'the prompt to be shown');
+      await answering.send('answerSignIn', { accept });
+
+      await expect(signIn).resolves.toEqual({ outcome });
+      const stored = await answering.send<TokenOutcome>('readStored');
+      expect(stored.obtained).toBe(accept);
+    },
+    BOOT_TIMEOUT_MS * 2,
+  );
+
   it(
     'recovers on a replacement replica after the authorizing replica is killed',
     async () => {

@@ -1,10 +1,12 @@
 import { ContentTypes } from 'librechat-data-provider';
+import { getKeyId, tenantStorage } from '@librechat/data-schemas';
 import type { TContextUsageEvent, TTokenUsageEvent } from 'librechat-data-provider';
 import type { RecordUsageDeps, RecordUsageParams, SubagentUsageEvent } from './usage';
 import type { UsageMetadata } from '../stream/interfaces/IJobStore';
 import type { BulkWriteDeps, PricingFns } from './transactions';
 import {
   getModelEndUsage,
+  buildModelEndUsageEvent,
   createUsageCollector,
   computeUsageCostUSD,
   aggregateEmittedUsage,
@@ -2207,15 +2209,21 @@ describe('createUsageCollector', () => {
     ]);
   });
 
-  it('counts the cache inside the input total for a raw Anthropic fallback', async () => {
-    const { collected, handleLLMEnd } = createUsageCollector('anthropic');
-    handleLLMEnd(
-      output({
-        response_metadata: {
-          usage: { input_tokens: 100, output_tokens: 7, cache_read_input_tokens: 1000 },
-        },
-      }),
-    );
+  const separate = { input_tokens: 100, output_tokens: 7, cache_read_input_tokens: 1000 };
+  const inside = {
+    prompt_tokens: 1100,
+    completion_tokens: 7,
+    prompt_tokens_details: { cached_tokens: 1000 },
+  };
+  it.each([
+    ['anthropic', 'separate', separate],
+    ['bedrock', 'separate', separate],
+    ['openAI', 'inside', inside],
+    ['bedrock', 'inside', inside],
+    [undefined, 'separate', separate],
+  ])('bills cached input once for %s when raw usage reports it %s', async (provider, _, usage) => {
+    const { collected, handleLLMEnd } = createUsageCollector(provider);
+    handleLLMEnd(output({ response_metadata: { usage } }));
     const deps = {
       spendTokens: jest.fn().mockResolvedValue(undefined),
       spendStructuredTokens: jest.fn().mockResolvedValue(undefined),
@@ -3191,6 +3199,49 @@ describe('resolveAgentTokenConfig', () => {
 });
 
 describe('createDetachedSubagentUsageRecorder', () => {
+  it('bills a detached child under the API key its run acted for, after the request context is gone', async () => {
+    const keys: Array<string | undefined> = [];
+    const spendTokens = jest.fn(async () => {
+      keys.push(getKeyId());
+    });
+    const recorder = tenantStorage.run({ userId: 'user-1', keyId: 'key-1' }, () =>
+      createDetachedSubagentUsageRecorder(
+        { spendTokens, spendStructuredTokens: jest.fn().mockResolvedValue(undefined) },
+        { user: 'user-1', conversationId: 'parent-1', messageId: 'response-1', model: 'm' },
+      ),
+    );
+    const usage: UsageMetadata = {
+      usage_type: 'subagent',
+      input_tokens: 3,
+      output_tokens: 2,
+      model: 'm',
+    };
+
+    // As a detached task: its context carries only the owner.
+    await tenantStorage.run({ userId: 'user-1', tenantId: 'tenant-1' }, () => recorder(usage));
+    await recorder(usage);
+
+    expect(spendTokens).toHaveBeenCalledTimes(2);
+    expect(keys).toEqual(['key-1', 'key-1']);
+  });
+
+  it('leaves a detached child of a run without a key unattributed', async () => {
+    const keys: Array<string | undefined> = [];
+    const spendTokens = jest.fn(async () => {
+      keys.push(getKeyId());
+    });
+    const recorder = createDetachedSubagentUsageRecorder(
+      { spendTokens, spendStructuredTokens: jest.fn().mockResolvedValue(undefined) },
+      { user: 'user-1', conversationId: 'parent-1', messageId: 'response-1', model: 'm' },
+    );
+
+    await tenantStorage.run({ userId: 'user-1' }, () =>
+      recorder({ usage_type: 'subagent', input_tokens: 3, output_tokens: 2, model: 'm' }),
+    );
+
+    expect(keys).toEqual([undefined]);
+  });
+
   it('snapshots per-agent pricing and records each call as subagent usage', async () => {
     const spendTokens = jest.fn().mockResolvedValue(undefined);
     const childConfig = { 'child-model': { prompt: 0.01, completion: 0.02, context: 4096 } };
@@ -3483,5 +3534,60 @@ describe('hasRecordedPrimaryUsage', () => {
     expect(hasRecordedPrimaryUsage([{ input_tokens: 0, output_tokens: 0 }])).toBe(false);
     expect(hasRecordedPrimaryUsage([])).toBe(false);
     expect(hasRecordedPrimaryUsage(undefined)).toBe(false);
+  });
+});
+
+describe('buildModelEndUsageEvent', () => {
+  it('attaches initial context input while preserving aggregate usage and normalized cache fields', () => {
+    const event = buildModelEndUsageEvent({
+      usage: {
+        input_tokens: 300,
+        output_tokens: 65538,
+        total_tokens: 65838,
+        cache_creation_input_tokens: 50,
+        cache_read_input_tokens: 250,
+        model: 'gemini-4-carbon',
+        provider: 'vertexai',
+        agentId: 'agent-1',
+      },
+      output: { response_metadata: { initial_prompt_token_count: 100 } },
+      runId: 'run-1',
+      seq: 2,
+    });
+
+    expect(event).toEqual({
+      input_tokens: 300,
+      output_tokens: 65538,
+      total_tokens: 65838,
+      context_input_tokens: 100,
+      input_token_details: {
+        cache_creation: 50,
+        cache_creation_1h: undefined,
+        cache_creation_12h: undefined,
+        cache_read: 250,
+      },
+      model: 'gemini-4-carbon',
+      provider: 'vertexai',
+      usage_type: undefined,
+      agentId: 'agent-1',
+      runId: 'run-1',
+      seq: 2,
+    });
+  });
+
+  it('omits context_input_tokens when initial_prompt_token_count is absent or non-positive', () => {
+    const absent = buildModelEndUsageEvent({
+      usage: { input_tokens: 120, output_tokens: 40, total_tokens: 160 },
+      output: {},
+      seq: 1,
+    });
+    const zero = buildModelEndUsageEvent({
+      usage: { input_tokens: 120, output_tokens: 40, total_tokens: 160 },
+      output: { response_metadata: { initial_prompt_token_count: 0 } },
+      seq: 1,
+    });
+
+    expect(absent).not.toHaveProperty('context_input_tokens');
+    expect(zero).not.toHaveProperty('context_input_tokens');
   });
 });

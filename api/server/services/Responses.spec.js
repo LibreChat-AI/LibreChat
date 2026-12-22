@@ -51,6 +51,7 @@ jest.mock('./PermissionService', () => ({
   getEffectivePermissions: (...args) => mockGetEffectivePermissions(...args),
 }));
 jest.mock('./ActionService', () => ({ decryptMetadata: jest.fn() }));
+jest.mock('./Agents/balance', () => ({}));
 jest.mock('./Config', () => ({ getAppConfig: jest.fn() }));
 jest.mock('~/models', () => ({}));
 jest.mock('./ChannelAuthority', () => ({

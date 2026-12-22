@@ -1,8 +1,6 @@
-import { Keyv } from 'keyv';
 import { Router } from 'express';
 import { createHash } from 'node:crypto';
 import { runAsSystem } from '@librechat/data-schemas';
-import { ViolationTypes } from 'librechat-data-provider';
 import {
   isBrowserEnrollmentRequest,
   isBrowserSetupProof,
@@ -27,13 +25,14 @@ import type { AppConfig } from '@librechat/data-schemas';
 import type { SetupRegistry, SetupService } from './service';
 import type { GetAppConfigOptions } from '~/app/service';
 import type { SetupConfig } from './policy';
+import type { BanLookup } from '~/auth/ban';
 import { isCodeApiJwtAuthEnabled, assertCodeApiJwtSigningReady } from '~/auth/codeapi';
 import { createSetupPolicy, readSetupConfig, SetupPolicyError } from './policy';
 import { readCodeBridgeSecret, revokeCodeBridgeWorker } from '../bridge';
 import { createSetupBridge, SetupBridgeError } from './bridge';
 import { createSetupService, SetupError } from './service';
+import { checkStoredAccountBan } from '~/auth/ban';
 import { isEnabled } from '~/utils/common';
-import { keyvMongo } from '~/cache';
 
 interface SetupRouterDependencies {
   backend: BrowserSetupBackend;
@@ -43,7 +42,7 @@ interface SetupRouterDependencies {
   requireJwtAuth: RequestHandler;
   requireSameOrigin: RequestHandler;
   checkBan: RequestHandler;
-  banStore: { get: (key: string) => Promise<unknown> };
+  banStore: BanLookup;
 }
 
 type MachineBody = {
@@ -113,7 +112,6 @@ function sendError(error: unknown, res: Response): void {
 /** Browser routes keep every normal auth gate. Machine proofs never enter that middleware. */
 export function createCodeSetupRouter(deps: SetupRouterDependencies): Router {
   const router = Router();
-  let banCache: Keyv | undefined;
   let runtime:
     | {
         service: SetupService;
@@ -132,19 +130,8 @@ export function createCodeSetupRouter(deps: SetupRouterDependencies): Router {
       principalAuthEnabled: isCodeApiJwtAuthEnabled,
       principalAuthReady: assertCodeApiJwtSigningReady,
       getUser: deps.backend.getUser,
-      userIsBanned: async (id) => {
-        if (!isEnabled(process.env.BAN_VIOLATIONS)) return false;
-        banCache ??= new Keyv({ store: keyvMongo, namespace: ViolationTypes.BAN, ttl: 0 });
-        const [cached, logged] = await Promise.all([banCache.get(id), deps.banStore.get(id)]);
-        return [cached, logged].some(
-          (value) =>
-            value != null &&
-            (!record(value) ||
-              value.expiresAt == null ||
-              !Number.isFinite(Number(value.expiresAt)) ||
-              Number(value.expiresAt) > Date.now()),
-        );
-      },
+      userIsBanned: (id) =>
+        checkStoredAccountBan(id, () => deps.banStore, isEnabled(process.env.BAN_VIOLATIONS)),
     });
     const service = createSetupService({
       store,

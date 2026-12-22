@@ -1,10 +1,12 @@
 import { FileSources } from 'librechat-data-provider';
 import type { TFile, TMessage } from 'librechat-data-provider';
 import { stripAzureAvatarURL, stripAzureBlobURL } from './azure-url';
+import { isAzureImage, isPrivateAzureRead } from './azure-images';
 
 type File = Partial<Pick<TFile, 'source' | 'filepath'>>;
 type Agent = { avatar?: { source?: string; filepath?: string } | null };
 type User = { avatar?: unknown };
+type Replacer = (key: string, value: unknown) => unknown;
 
 const isFile = (value: unknown): value is File =>
   value !== null && typeof value === 'object' && !Array.isArray(value);
@@ -13,13 +15,35 @@ export function sanitizeAzureUser<T extends object>(user: T, endpoint: string | 
   if (!('avatar' in user)) return user;
   const avatar = user.avatar;
   if (typeof avatar !== 'string' || !endpoint || !isAzureURL(avatar, endpoint)) return user;
-  const cleaned = strip(avatar, true);
+  const cleaned = strip(avatar, true, endpoint);
   return cleaned === avatar ? user : { ...user, avatar: cleaned };
 }
 
-const strip = (value: string, avatar = false): string => {
+/** The container URL whose images only the app's `/images` route can read. */
+const getPrivateEndpoint = (env: NodeJS.ProcessEnv, endpoint?: string): string | undefined =>
+  isPrivateAzureRead(env) ? (endpoint ?? getAzureResponseEndpoint(env)) : undefined;
+
+/** Points an image of the private container at `endpoint` at the authorized `/images` route. */
+const toImagePath = (value: string, avatar: boolean, endpoint?: string): string | undefined => {
+  if (!endpoint || !isAzureURL(value, endpoint)) {
+    return undefined;
+  }
+  const name = new URL(value).pathname.slice(new URL(endpoint).pathname.length);
+  const [folder, owner = '', encoded = '', ...rest] = name.split('/');
+  const file = decodeURIComponent(encoded);
+  if (rest.length > 0 || !isAzureImage(folder, owner, file)) {
+    return undefined;
+  }
+  const path = `/images/${owner}/${encodeURIComponent(file)}`;
+  return avatar ? `${path}${new URL(stripAzureAvatarURL(value)).search}` : path;
+};
+
+const strip = (value: string, avatar = false, endpoint?: string): string => {
   try {
-    return avatar ? stripAzureAvatarURL(value) : stripAzureBlobURL(value);
+    return (
+      toImagePath(value, avatar, getPrivateEndpoint(process.env, endpoint)) ??
+      (avatar ? stripAzureAvatarURL(value) : stripAzureBlobURL(value))
+    );
   } catch {
     return value;
   }
@@ -37,6 +61,44 @@ const isAzureURL = (value: string, endpoint: string): boolean => {
   }
 };
 
+/** The response fields that hold an image a browser loads. */
+const LINK_KEYS = new Set(['avatar', 'avatarUrl', 'filepath', 'iconURL', 'preview']);
+
+const toLink = (value: string, endpoint: string | undefined): string => {
+  try {
+    return toImagePath(value, true, endpoint) ?? value;
+  } catch {
+    return value;
+  }
+};
+
+/** The link a browser can load for an image; any other value comes back unchanged. */
+export function toClientImageURL(value: string, env: NodeJS.ProcessEnv): string {
+  return toLink(value, getPrivateEndpoint(env));
+}
+
+/**
+ * Builds the app's `json replacer` setting. It gives a private container's images their `/images`
+ * route wherever a response names them (messages, attachments, avatars), and leaves the serialized
+ * records alone, since the server still reads blobs by their stored URL.
+ */
+export function createAzureReplacer(env: NodeJS.ProcessEnv): Replacer | undefined {
+  const endpoint = getPrivateEndpoint(env);
+  if (!endpoint) {
+    return undefined;
+  }
+  return (key, value) =>
+    typeof value === 'string' && LINK_KEYS.has(key) ? toLink(value, endpoint) : value;
+}
+
+/** The app's `json replacer`, so an event stream serializes records the way `res.json` does. */
+export function getReplacer(res: {
+  app?: { get?: (name: string) => unknown };
+}): Replacer | undefined {
+  const replacer = res.app?.get?.('json replacer');
+  return typeof replacer === 'function' ? (replacer as Replacer) : undefined;
+}
+
 /** Only Azure-sourced records are eligible; preserve stored records and other providers' URLs. */
 export function sanitizeAzureFile<T extends File>(file: T, endpoint?: string): T {
   if (typeof file.filepath !== 'string') {
@@ -48,7 +110,7 @@ export function sanitizeAzureFile<T extends File>(file: T, endpoint?: string): T
   ) {
     return file;
   }
-  const filepath = strip(file.filepath);
+  const filepath = strip(file.filepath, false, endpoint);
   return filepath === file.filepath ? file : { ...file, filepath };
 }
 
@@ -64,7 +126,7 @@ export function sanitizeAzureAvatar<T extends User>(user: T, endpoint: string | 
     return user;
   }
   if (!isAzureURL(user.avatar, endpoint)) return user;
-  const avatar = strip(user.avatar, true);
+  const avatar = strip(user.avatar, true, endpoint);
   return avatar === user.avatar ? user : { ...user, avatar };
 }
 

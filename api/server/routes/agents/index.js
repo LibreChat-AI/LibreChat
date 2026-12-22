@@ -14,15 +14,17 @@ const {
   projectAssistantPendingAction,
   getGenerationElapsedMs,
   isTemporaryGeneration,
+  getRunningCodeApprovalMode,
   getJoblessStatus,
   createMessageFilterPii,
   createPrivateTextIngress,
   isPrivateTextChatSubmission,
   isPreDenialTextSubmission,
+  keyRunContext,
   isAgentTriggerRequest,
   exemptAgentTriggerFromIpLimiter,
   applyDiscordAskMemoryPolicy,
-  captureScheduleFireContext,
+  captureTurnOrigin,
   authenticateFixedDispatch,
   exemptTriggerFromUserLimiter,
   detectGenerationRetry,
@@ -35,7 +37,9 @@ const {
   rejectProtectedAssistantSteer,
   authorizeAssistantResume,
   createReplayWriter,
-  activateReplay,
+  attachReplayStream,
+  closeReconnectableStream,
+  toClientResumeState,
 } = require('@librechat/api');
 const {
   bindProtectedTelemetry,
@@ -71,7 +75,7 @@ const {
   getServerGenerationProtocol,
   negotiateExistingGenerationProtocol,
 } = require('~/server/controllers/agents/protocol');
-const { getFiles } = require('~/models');
+const { getFiles, getConvoCodeApprovalMode } = require('~/models');
 const stop = require('~/server/services/Agents/stop');
 const responses = require('./responses');
 const {
@@ -156,11 +160,12 @@ router.use(requireJwtAuth);
 // Capture the short-lived trigger identity immediately after authentication. Downstream
 // middleware reads this stable decision instead of re-verifying an expired token.
 router.use((req, _res, next) => {
-  req._isAgentTrigger = isAgentTriggerRequest(req);
+  captureTurnOrigin(req, isAgentTriggerRequest(req));
   applyDiscordAskMemoryPolicy(req);
-  captureScheduleFireContext(req);
   next();
 });
+// A delivery an API key posted spends under that key and keeps a record of its run.
+router.use(keyRunContext);
 router.post('/chat/fixed/dispatch', authenticateFixedDispatch);
 router.use(protectDetachedDispatchTelemetry);
 // Denials may persist submitted text on chat control routes too. Load policy before
@@ -358,10 +363,10 @@ router.get('/chat/stream/:streamId', rejectPrivateScheduleStream, async (req, re
       streamTelemetry.recordErrorEventEmitted();
       if (error === TERMINAL_PUBLICATION_RECONNECT_ERROR) {
         /** A durable terminal payload exists, but cross-replica DONE publish
-         * failed. Tear down the HTTP stream without an application error frame:
-         * sse.js treats the transport close as reconnectable, and the retained
-         * terminal job then replays its authoritative final payload. */
-        res.destroy();
+         * failed. Close the HTTP stream cleanly without an application error
+         * frame so reverse proxies do not report 502 and the client reconnects
+         * to replay the retained state. */
+        closeReconnectableStream(res);
         return;
       }
       writeEvent({ error, generationProtocolVersion, conversation }, { eventName: 'error' });
@@ -369,31 +374,17 @@ router.get('/chat/stream/:streamId', rejectPrivateScheduleStream, async (req, re
     }
   };
 
-  if (isResume) {
-    const replay = await GenerationJobManager.subscribeWithResume(
-      streamId,
-      writeEvent,
-      onDone,
-      onError,
-      {
-        signal: attachmentAbortController.signal,
-        expectedCreatedAt: authorizedGenerationCreatedAt,
-      },
-    );
-    result = activateReplay(
-      replay,
-      res,
-      attachmentAbortController.signal,
-      writeEvent,
-      () => GenerationJobManager.markSyncSent(streamId, authorizedGenerationCreatedAt),
-      streamId,
-    );
-  } else {
-    result = await GenerationJobManager.subscribe(streamId, writeEvent, onDone, onError, {
-      signal: attachmentAbortController.signal,
-      expectedCreatedAt: authorizedGenerationCreatedAt,
-    });
-  }
+  result = await attachReplayStream({
+    jobs: GenerationJobManager,
+    streamId,
+    isResume,
+    res,
+    signal: attachmentAbortController.signal,
+    expectedCreatedAt: authorizedGenerationCreatedAt,
+    writeEvent,
+    onDone,
+    onError,
+  });
 
   if (attachmentAbortController.signal.aborted) {
     result?.unsubscribe();
@@ -577,19 +568,26 @@ const chatStatus = async (req, res) => {
     }
   }
 
-  resumeState = authorizeAssistantResume(req, job, resumeState);
+  const codeApprovalMode = await getRunningCodeApprovalMode({
+    job,
+    active: isActive,
+    read: getConvoCodeApprovalMode,
+  });
+  const clientResumeState = toClientResumeState(authorizeAssistantResume(req, job, resumeState));
   res.json({
     active: isActive,
+    // What the run's next gated call is decided under, so an attaching client shows that mode.
+    codeApprovalMode,
     terminalOutcome: GenerationJobManager.getJobTerminalOutcome(job),
     generationProtocolVersion,
     ...(unrecoveredSteers && { unrecoveredSteers }),
     streamId: conversationId,
     status: job.status,
-    aggregatedContent: resumeState?.aggregatedContent ?? [],
+    aggregatedContent: clientResumeState?.aggregatedContent ?? [],
     createdAt: job.createdAt,
     elapsedMs: getGenerationElapsedMs(job),
     isTemporary: isTemporaryGeneration(req, job.metadata),
-    resumeState,
+    resumeState: clientResumeState,
     // Surface the live pending approval so a client rebuilding from /chat/status
     // (reload / cross-replica) has the action id + payload to render and submit
     // the prompt, not just the knowledge that the stream is paused. Client-safe

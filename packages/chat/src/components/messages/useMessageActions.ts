@@ -15,6 +15,7 @@ import type {
 } from 'librechat-data-provider';
 import type { TMessageChatContext, TMessageProps } from '../../react/messages/types';
 import type { MessageCopy } from '../../react/messages/host';
+import type { FeedbackHandler } from './Feedback';
 import type { TAskFunction } from '../../core';
 import { useMessagesHost } from '../../react/messages/host';
 import { useMessagePartsHost } from '../../react/host';
@@ -48,7 +49,7 @@ export type MessageActions = {
   hasConfiguredSender: boolean;
   /** Withholding the handler removes the controls: `HoverButtons` renders feedback
    *  only when it has somewhere to send it. */
-  handleFeedback: ((input: { feedback: TFeedback | undefined }) => void) | undefined;
+  handleFeedback: FeedbackHandler | undefined;
   handleContinue: TMessageChatContext['handleContinue'];
   copyToClipboard: MessageCopy['copyToClipboard'];
   regenerateMessage: () => void;
@@ -131,14 +132,15 @@ export default function useMessageActions(props: TMessageActions): MessageAction
     message?.messageId || '',
   );
 
-  const handleFeedback = useCallback(
-    ({ feedback: newFeedback }: { feedback: TFeedback | undefined }) => {
+  const handleFeedback = useCallback<FeedbackHandler>(
+    ({ feedback: newFeedback, onSettled }) => {
       const payload: TUpdateFeedbackRequest = {
         feedback: newFeedback ? toMinimalFeedback(newFeedback) : undefined,
       };
 
       writeFeedback(payload, {
         onSuccess: (data) => {
+          onSettled?.(true);
           if (!data.feedback) {
             setFeedback(undefined);
           } else {
@@ -151,6 +153,7 @@ export default function useMessageActions(props: TMessageActions): MessageAction
           }
         },
         onError: (error) => {
+          onSettled?.(false);
           console.error('Failed to update feedback:', error);
         },
       });

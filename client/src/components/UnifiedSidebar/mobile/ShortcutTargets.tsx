@@ -1,5 +1,6 @@
 import { memo } from 'react';
 import type { NavLink } from '~/common';
+import { useAskBeforePanelSwitch } from '~/components/Workspace/Page/guard';
 import { useActivePanel, resolveActivePanel } from '~/Providers';
 
 /**
@@ -26,7 +27,9 @@ function ShortcutTargets({
   routeActiveId?: string;
 }) {
   const { active, setActive } = useActivePanel();
-  const activeId = routeActiveId ?? resolveActivePanel(active, links);
+  const askBeforeSwitch = useAskBeforePanelSwitch();
+  const panelId = resolveActivePanel(active, links);
+  const activeId = routeActiveId ?? panelId;
 
   return (
     <>
@@ -44,9 +47,16 @@ function ShortcutTargets({
               link.onClick();
               return;
             }
-            setActive(link.id);
-            if (routeActiveId) {
-              onLeaveInsights?.();
+            const open = () => {
+              setActive(link.id);
+              if (routeActiveId) {
+                onLeaveInsights?.();
+              }
+            };
+            if (link.id === panelId) {
+              open();
+            } else {
+              askBeforeSwitch(open);
             }
           }}
         />

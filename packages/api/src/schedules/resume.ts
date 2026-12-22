@@ -18,6 +18,7 @@ import type { ServerRequest } from '~/types/http';
 import type { ConversationClaim } from './claim';
 import { isRedisStreamInterrupted, retryRedisFinalization } from '~/stream/redisOutage';
 import { GENERATION_RECOVERY_FAILED_ERROR } from '~/stream/GenerationJobManager';
+import { readEventBinding, extendChatTurnOrigin } from '~/agents/chat/origin';
 import { PROJECT_CONTEXT_CHANGED_REASON } from '~/projects/resume';
 import { logGenerationResumeFailure } from '~/stream/admission';
 import { isStopConfirmed } from '~/stream/interfaces/IJobStore';
@@ -33,9 +34,11 @@ export const FIXED_APPROVAL_HEADER = 'x-librechat-fixed-approval-token' as const
 type Target = NonNullable<
   Awaited<ReturnType<ReturnType<typeof createFixedPauseReferences>['resolve']>>
 >['target'];
-const targets = new WeakMap<Request, Target>();
+const targets = new WeakMap<object, Target>();
+/** The paused job each resume request read, so later steps of the request reuse it. */
+const reads = new WeakMap<object, ReturnType<GenerationJobManagerClass['getJob']>>();
 
-export function readFixedApproval(req: Request): Target | undefined {
+export function readFixedApproval(req: object): Target | undefined {
   return targets.get(req);
 }
 
@@ -76,6 +79,7 @@ export function createFixedApprovalResolver(deps: {
         const job = await deps.jobs.getJob(resolved.target.pause.streamId);
         if (matchesFixedApproval(job, resolved.target)) {
           targets.set(req, resolved.target);
+          reads.set(req, Promise.resolve(job));
           return job;
         }
       }
@@ -294,6 +298,26 @@ type Release = (
   ...args: ReleaseArgs
 ) => Promise<unknown>;
 
+/** The job each resume request targets, read once for whichever step reads it first. */
+/**
+ * Reads the paused job a resume request targets: the fixed approval's stream, or the
+ * conversation's. Undefined for a private schedule stream, which only a fixed approval
+ * resumes. Read once per request, so a step that needs the job before the resume host does
+ * (the key a run acts for) adds no read.
+ */
+export function readResumeJob(
+  req: object,
+  conversationId: string,
+  jobs: Pick<Jobs, 'getJob'>,
+): ReturnType<GenerationJobManagerClass['getJob']> | undefined {
+  const fixed = readFixedApproval(req);
+  const streamId = fixed?.pause.streamId ?? conversationId;
+  if (!fixed && isPrivateScheduleStream(streamId)) return undefined;
+  const read = reads.get(req) ?? jobs.getJob(streamId);
+  reads.set(req, read);
+  return read;
+}
+
 /** Owns schedule admission and settlement policy; the controller sequences the shared resume. */
 export function createScheduleResume(
   req: Request,
@@ -306,21 +330,29 @@ export function createScheduleResume(
   const streamId = fixed?.pause.streamId ?? conversationId;
   return {
     streamId,
-    getJob: () => (!fixed && isPrivateScheduleStream(streamId) ? undefined : jobs.getJob(streamId)),
+    getJob: () => readResumeJob(req, conversationId, jobs),
     rejectTarget: (job) =>
       fixed &&
       (!matchesFixedApproval(job, fixed) ||
         !matchesFixedApprovalRequest(req, fixed) ||
-        (req as Request & { _agentEventBindingParentConversationId?: string })
-          ._agentEventBindingParentConversationId != null)
+        readEventBinding(req)?.parentConversationId != null)
         ? targetChanged
         : undefined,
     inactive(job, live, stop, prune) {
       const meta = job.metadata;
       if (!meta?.scheduleId) return;
       // Later pauses must also prove their scheduled checkpoint is durable.
-      (req as Request & { _isScheduledFire?: boolean })._isScheduledFire = true;
       const { scheduleId, scheduledFor, checkpointNamespace } = meta;
+      extendChatTurnOrigin(req, {
+        schedule: {
+          scheduleId,
+          manual: meta.scheduleManual === true,
+          ...(scheduledFor != null && { scheduledFor }),
+          ...(meta.scheduleConfigRevision != null && {
+            configRevision: meta.scheduleConfigRevision,
+          }),
+        },
+      });
       return (async () => {
         if (
           await live(scheduleId, meta.scheduleConfigRevision, {

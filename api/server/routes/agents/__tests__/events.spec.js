@@ -17,6 +17,7 @@ const mockCreateAgentTriggerIngressHandlers = jest.fn((dependencies) => {
 });
 
 jest.mock('@librechat/api', () => ({
+  keyRunContext: jest.requireActual('@librechat/api').keyRunContext,
   admitChatCompletionOutputProtection:
     jest.requireActual('@librechat/api').admitChatCompletionOutputProtection,
   createAgentEventBindingHandlers: () => ({
@@ -24,12 +25,18 @@ jest.mock('@librechat/api', () => ({
     resolve: mockResolveBinding,
   }),
   createAgentTriggerIngressHandlers: mockCreateAgentTriggerIngressHandlers,
+  createStoredChatReader: jest.requireActual('@librechat/api').createStoredChatReader,
   createMessageFilterPii: () => (_req, _res, next) => next(),
+  createRemoteModeration: () => (_req, _res, next) => next(),
 }));
 
+jest.mock('~/server/services/BackgroundSignIn', () => ({
+  attach: (_req, _res, next) => next(),
+}));
 jest.mock('~/models', () => ({
   getAgent: jest.fn(),
   getConvo: jest.fn(),
+  getMessages: jest.fn(),
   getAgentEventBinding: jest.fn(),
   reserveSubagentThread: jest.fn(),
 }));
@@ -50,6 +57,8 @@ jest.mock('~/server/middleware', () => {
     checkBan: (req, res, next) =>
       req.user.id === 'user-1' && req.get('x-test-ban') ? res.sendStatus(403) : next(),
     agentEventUserLimiter: (_req, _res, next) => next(),
+    agentRunLimiters: [],
+    agentRunConcurrency: { admit: (_req, _res, next) => next(), run: (handler) => handler },
     configMiddleware: (req, _res, next) => {
       const policy = req.get('x-test-output-policy');
       if (policy) req.config = { config: { outputProtection: { version: 1, [policy]: {} } } };

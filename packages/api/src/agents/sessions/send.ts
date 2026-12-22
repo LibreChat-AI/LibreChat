@@ -13,10 +13,11 @@ import type { GenericTool, HookCallback } from '@librechat/agents';
 import type { Agents } from 'librechat-data-provider';
 import type { GenerationJobManagerClass } from '~/stream/GenerationJobManager';
 import type { AgentQueuedTurnHttpDeps } from '../queuedTurnHttp';
+import type { TurnSource } from '~/agents/scope';
 import type { SessionSend } from './contract';
-import type { ServerRequest } from '~/types';
 import { hasModelBoundContentProtection } from '~/middleware/modelBoundContent';
 import { handleSteerRequest, getSteerMaxLength } from '../steering/request';
+import { isTriggered, readScheduled } from '~/agents/chat/origin';
 import { handleAgentQueuedTurnEnqueue } from '../queuedTurnHttp';
 import { isTemporaryTurn } from '~/conversations/retention';
 import { getSafeErrorMetadata } from '~/utils/errors';
@@ -84,15 +85,12 @@ type Deps = {
     tenantId: string;
     role: string;
     idOnTheSource: string | null;
-  }) => Promise<ServerRequest['config']>;
+  }) => Promise<TurnSource['config']>;
 };
 type Request = Pick<
-  ServerRequest,
+  TurnSource,
   'user' | 'config' | 'body' | 'resolvedConversation' | 'authStrategy'
-> & {
-  _isAgentTrigger?: boolean;
-  _isScheduledFire?: boolean;
-};
+>;
 
 function sendTool(
   execute: (input: z.infer<typeof schema>, call: string, signal?: AbortSignal) => Promise<string>,
@@ -118,9 +116,9 @@ function sameTarget(current: Intent | undefined, intent: Intent): boolean {
 }
 
 export function sessionWritePolicyAllows(
-  config: ServerRequest['config'],
+  config: TurnSource['config'],
   name: string = SEND_MESSAGE,
-): config is NonNullable<ServerRequest['config']> {
+): config is NonNullable<TurnSource['config']> {
   return (
     config != null &&
     (name === SEND_MESSAGE
@@ -163,8 +161,8 @@ export function createSessionSend(
     tenantId === SYSTEM_TENANT_ID ||
     tenantId === '_' ||
     !['jwt', 'openidJwt'].includes(req.authStrategy ?? '') ||
-    req._isAgentTrigger ||
-    req._isScheduledFire ||
+    isTriggered(req) ||
+    readScheduled(req) ||
     isTemporaryTurn(req) ||
     !sessionWritePolicyAllows(config) ||
     deps.moderationEnabled

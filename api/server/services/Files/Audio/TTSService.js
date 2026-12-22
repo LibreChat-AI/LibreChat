@@ -4,6 +4,7 @@ const {
   logAxiosError,
   applyAxiosProxyConfig,
   resolveConfigSecret,
+  prepareOpenAITTSRequest,
   applySSRFSafeAgentIfDirect,
   abortOnClose,
   pipeToResponse,
@@ -11,6 +12,7 @@ const {
   streamSpeechChunks,
   capSpeechInput,
   createSpeechBudget,
+  handleTTSServiceError,
 } = require('@librechat/api');
 const {
   TTSProviders,
@@ -111,35 +113,13 @@ class TTSService {
    * @param {Object} ttsSchema - The TTS schema for OpenAI.
    * @param {string} input - The input text.
    * @param {string} voice - The selected voice.
+   * @param {boolean} [_stream] - Unused streaming flag.
+   * @param {IUser} [user] - The requesting user, for resolving config header placeholders.
    * @returns {Array} An array containing the URL, data, and headers for the request.
    * @throws {Error} If the selected voice is not available.
    */
-  openAIProvider(ttsSchema, input, voice) {
-    const url = ttsSchema?.url || 'https://api.openai.com/v1/audio/speech';
-
-    if (
-      ttsSchema?.voices &&
-      ttsSchema.voices.length > 0 &&
-      !ttsSchema.voices.includes(voice) &&
-      !ttsSchema.voices.includes('ALL')
-    ) {
-      throw new Error(`Voice ${voice} is not available.`);
-    }
-
-    const data = {
-      input,
-      model: ttsSchema?.model,
-      voice: ttsSchema?.voices && ttsSchema.voices.length > 0 ? voice : undefined,
-      backend: ttsSchema?.backend,
-    };
-
-    const apiKey = resolveConfigSecret(ttsSchema?.apiKey) || '';
-    const headers = {
-      'Content-Type': 'application/json',
-      ...(apiKey && { Authorization: `Bearer ${apiKey}` }),
-    };
-
-    return [url, data, headers];
+  openAIProvider(ttsSchema, input, voice, _stream, user) {
+    return prepareOpenAITTSRequest(ttsSchema, input, voice, user);
   }
 
   /**
@@ -263,6 +243,7 @@ class TTSService {
    * @param {string} options.input - The input text.
    * @param {string} options.voice - The voice to use.
    * @param {boolean} [options.stream=true] - Whether to use streaming.
+   * @param {IUser} [options.user] - The requesting user, for resolving config header placeholders.
    * @param {string[]} [allowedAddresses] - Section-level SSRF exemption list of host:port pairs.
    * @param {import('axios').AxiosRequestConfig} [requestOptions] - Timeout and abort options for the request.
    * @returns {Promise<Object>} The axios response object.
@@ -271,7 +252,7 @@ class TTSService {
   async ttsRequest(
     provider,
     ttsSchema,
-    { input, voice, stream = true },
+    { input, voice, stream = true, user },
     allowedAddresses,
     requestOptions,
   ) {
@@ -280,7 +261,7 @@ class TTSService {
       throw new Error('Invalid provider');
     }
 
-    const [url, data, headers] = strategy.call(this, ttsSchema, input, voice, stream);
+    const [url, data, headers] = strategy.call(this, ttsSchema, input, voice, stream, user);
 
     [data, headers].forEach(this.removeUndefined.bind(this));
 
@@ -331,7 +312,7 @@ class TTSService {
         const response = await this.ttsRequest(
           provider,
           ttsSchema,
-          { input: text, voice },
+          { input: text, voice, user: req.user },
           allowedAddresses,
           nextBudget(),
         );
@@ -353,16 +334,13 @@ class TTSService {
           this.ttsRequest(
             provider,
             ttsSchema,
-            { voice, input: chunkText, stream: true },
+            { voice, input: chunkText, stream: true, user: req.user },
             allowedAddresses,
             nextBudget(chunkSignal),
           ).then((response) => response.data),
       });
     } catch (error) {
-      logAxiosError({ message: '[TTS] Error creating the audio stream:', error });
-      if (!res.headersSent) {
-        return res.status(500).send('An error occurred');
-      }
+      handleTTSServiceError(error, res, '[TTS] Error creating the audio stream:');
     }
   }
 
@@ -402,7 +380,7 @@ class TTSService {
         this.ttsRequest(
           provider,
           ttsSchema,
-          { voice, input, stream: true },
+          { voice, input, stream: true, user: req.user },
           allowedAddresses,
           nextBudget(),
         ).then((response) => response.data),

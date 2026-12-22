@@ -52,6 +52,7 @@ export interface SelectorResolutionInput {
   startupLoading: boolean;
   endpointsLoading: boolean;
   rolesFetching: boolean;
+  /** Whether a models catalog the selection can come from is loading for the first time. */
   modelsFetching?: boolean;
   routeConversationPending: boolean;
 }

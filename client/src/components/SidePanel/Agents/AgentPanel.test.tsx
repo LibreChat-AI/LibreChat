@@ -49,6 +49,7 @@ let mockAgentConfigStatus: InstructionsPromptStatus | undefined;
 let mockAgentSelectAgentQueryData: Agent | undefined;
 let mockUserRole = 'USER';
 let mockHasPermission = true;
+let mockPermissionsLoading = false;
 let mockPermissionBits: number | undefined;
 let mockRolePermissions: Record<string, boolean> = {};
 let mockChannelsProps: unknown;
@@ -143,8 +144,11 @@ jest.mock('~/utils', () => ({
   createProviderOption: jest.fn((provider: string) => ({ value: provider, label: provider })),
   getAvailableAgentSelection: jest.requireActual('~/utils/agentModelSelection')
     .getAvailableAgentSelection,
+  getInitialAgentSelection: jest.requireActual('~/utils/agentModelSelection')
+    .getInitialAgentSelection,
   getApiErrorAgentIds: jest.requireActual('~/utils/errors').getApiErrorAgentIds,
   getApiErrorMessage: jest.requireActual('~/utils/errors').getApiErrorMessage,
+  validateEmail: jest.requireActual('~/utils/email').validateEmail,
   getDefaultAgentFormValues: jest.fn(() => ({
     id: '',
     name: '',
@@ -174,7 +178,7 @@ jest.mock('~/hooks/useResourcePermissions', () => ({
     hasPermission: jest.fn((required: number) =>
       mockPermissionBits == null ? mockHasPermission : (mockPermissionBits & required) === required,
     ),
-    isLoading: false,
+    isLoading: mockPermissionsLoading,
   }),
 }));
 
@@ -609,6 +613,70 @@ describe('AgentPanel - Update Agent Toast Messages', () => {
         expect(capturedFormMethods?.getValues('model')).toBe('');
       });
       expect(localStorage.getItem('lastAgentModel')).toBeNull();
+    });
+
+    it('preselects the sole allowed provider and its first model on a new agent', async () => {
+      const { mockUseGetAgentByIdQuery } = setupMocks();
+      mockAgentQuery(mockUseGetAgentByIdQuery, {});
+      (dataService.createAgent as jest.Mock).mockResolvedValue(createMockAgent());
+      mockFormDefaults = { id: '', name: 'Solo Agent', provider: '', model: '' };
+      mockAgentPanelContext = {
+        ...mockAgentPanelContext,
+        endpointsConfig: { custom: {}, other: {} },
+        agentsConfig: { allowedProviders: ['custom'] },
+        agent_id: undefined,
+      };
+      mockModelsQuery = createModelsQuery({ custom: ['first-model', 'second-model'] });
+
+      const { container } = render(<AgentPanel />, { wrapper: createWrapper() });
+
+      await waitFor(() => {
+        expect(capturedFormMethods?.getValues('provider')).toEqual({
+          value: 'custom',
+          label: 'custom',
+        });
+        expect(capturedFormMethods?.getValues('model')).toBe('first-model');
+      });
+      expect(capturedFormMethods?.formState.dirtyFields.provider).toBeUndefined();
+      expect(capturedFormMethods?.formState.dirtyFields.model).toBeUndefined();
+
+      fireEvent.submit(container.querySelector('form')!);
+      await act(async () => {
+        mockFormSubmitHandler?.();
+      });
+
+      await waitFor(() =>
+        expect(dataService.createAgent).toHaveBeenCalledWith(
+          expect.objectContaining({
+            name: 'Solo Agent',
+            provider: 'custom',
+            model: 'first-model',
+          }),
+        ),
+      );
+    });
+
+    it('leaves provider and model unselected when multiple providers are allowed', async () => {
+      const { mockUseGetAgentByIdQuery } = setupMocks();
+      mockAgentQuery(mockUseGetAgentByIdQuery, {});
+      mockFormDefaults = { id: '', name: 'Multi Agent', provider: '', model: '' };
+      mockAgentPanelContext = {
+        ...mockAgentPanelContext,
+        endpointsConfig: { custom: {}, other: {} },
+        agentsConfig: { allowedProviders: ['custom', 'other'] },
+        agent_id: undefined,
+      };
+      mockModelsQuery = createModelsQuery({
+        custom: ['first-model'],
+        other: ['other-model'],
+      });
+
+      render(<AgentPanel />, { wrapper: createWrapper() });
+
+      await waitFor(() => {
+        expect(capturedFormMethods?.getValues('provider')).toBe('');
+        expect(capturedFormMethods?.getValues('model')).toBe('');
+      });
     });
 
     it('withholds the seeded catalogue until the mounted fetch resolves', async () => {
@@ -1897,6 +1965,7 @@ describe('AgentPanel - full page', () => {
     mockFooterProps = null;
     mockFormDefaults = {};
     mockHasPermission = true;
+    mockPermissionsLoading = false;
     mockPermissionBits = undefined;
     mockRolePermissions = {};
     mockUserRole = 'USER';
@@ -2081,6 +2150,36 @@ describe('AgentPanel - full page', () => {
     expect(mockSelectAgent).toHaveBeenCalledWith('agent-123');
   });
 
+  /* Issue 19037: until the permissions request answers, no grant reads as no access, and the
+     panel drew "not available" for an agent its owner could edit. */
+  it.each([
+    ['sidebar', createWrapper, 'com_agents_not_available', () => screen.queryByText('Loading...')],
+    [
+      'page',
+      createPageWrapper,
+      'com_agents_editor_view_only',
+      () => document.querySelector('[data-page-columns]'),
+    ],
+  ] as const)(
+    'holds the %s skeleton, not the denial, until the permissions request answers',
+    (_layout, wrapper, denial, skeleton) => {
+      mockHasPermission = false;
+      mockPermissionsLoading = true;
+      const { rerender } = render(<AgentPanel />, { wrapper: wrapper() });
+
+      expect(screen.queryAllByText(denial)).toHaveLength(0);
+      expect(screen.queryByTestId('agent-automations')).not.toBeInTheDocument();
+      expect(skeleton()).toBeInTheDocument();
+
+      mockPermissionsLoading = false;
+      rerender(<AgentPanel />);
+
+      expect(screen.queryAllByText(denial).length).toBeGreaterThan(0);
+      expect(screen.getByTestId('agent-automations')).toBeInTheDocument();
+      expect(skeleton()).not.toBeInTheDocument();
+    },
+  );
+
   it('opens the model step over the form instead of replacing it', () => {
     mockAgentPanelContext.activePanel = 'model';
     render(<AgentPanel />, { wrapper: createPageWrapper() });
@@ -2088,4 +2187,31 @@ describe('AgentPanel - full page', () => {
     expect(screen.getByText(/Agent Config/)).toBeInTheDocument();
     expect(screen.getByRole('dialog')).toHaveTextContent('Model Panel');
   });
+
+  it.each([
+    ['short name', { name: 'ab', email: '' }, 'name', 'com_ui_support_contact_name_min_length'],
+    [
+      'invalid email',
+      { name: '', email: 'not-an-email' },
+      'email',
+      'com_ui_support_contact_email_invalid',
+    ],
+  ] as const)(
+    'blocks saving from the builder panel and opens Advanced when support_contact has %s',
+    async (_label, support_contact, field, expectedMessage) => {
+      const { mockUseGetAgentByIdQuery, mockUpdateAgent } = setupMocks();
+      mockAgentQuery(mockUseGetAgentByIdQuery, {});
+      mockFormDefaults = { support_contact };
+
+      await renderAndSubmitForm();
+
+      await waitFor(() => {
+        expect(mockAgentPanelContext.setActivePanel).toHaveBeenCalledWith('advanced');
+      });
+      expect(mockUpdateAgent).not.toHaveBeenCalled();
+      expect(capturedFormMethods?.formState.errors.support_contact?.[field]?.message).toBe(
+        expectedMessage,
+      );
+    },
+  );
 });

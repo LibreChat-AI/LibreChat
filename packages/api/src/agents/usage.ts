@@ -1,4 +1,4 @@
-import { logger } from '@librechat/data-schemas';
+import { logger, getKeyId, tenantStorage } from '@librechat/data-schemas';
 import {
   Providers,
   ContentTypes,
@@ -98,6 +98,8 @@ interface RawProviderUsage {
 interface ModelEndOutput {
   usage_metadata?: UsageMetadata;
   response_metadata?: {
+    model_provider?: string;
+    initial_prompt_token_count?: number;
     usage?: RawProviderUsage | null;
     /** Bedrock's streamed `metadata` event */
     metadata?: { usage?: RawProviderUsage | null } | null;
@@ -119,6 +121,75 @@ function getOneHourCacheWrites(usage?: RawProviderUsage | null): number {
     }
   }
   return total;
+}
+
+/** Initial prompt size for context tracking after a multi-segment response.
+ * Aggregate usage remains untouched for billing and output reconciliation. */
+export function getModelEndContextInputTokens(output?: ModelEndOutput | null): number | undefined {
+  const input = output?.response_metadata?.initial_prompt_token_count;
+  if (typeof input !== 'number' || !Number.isFinite(input)) {
+    return undefined;
+  }
+  const normalized = Math.min(Number.MAX_SAFE_INTEGER, Math.floor(input));
+  return normalized > 0 ? normalized : undefined;
+}
+
+export interface ModelEndUsageEvent extends Omit<TTokenUsageEvent, 'usage_type'> {
+  usage_type?: UsageMetadata['usage_type'];
+  agentId?: string;
+}
+
+/**
+ * Builds the per-call usage payload emitted on `on_chat_model_end`. Normalizes
+ * Anthropic/Bedrock top-level and OpenAI GPT-5.6 `cache_write_tokens` fields
+ * into `input_token_details` so emitted and persisted cost matches billing,
+ * and attaches `context_input_tokens` from `initial_prompt_token_count` for
+ * continued responses without altering aggregate counts.
+ */
+export function buildModelEndUsageEvent({
+  usage,
+  output,
+  runId,
+  seq,
+}: {
+  usage: UsageMetadata;
+  output?: ModelEndOutput | null;
+  runId?: string;
+  seq: number;
+}): ModelEndUsageEvent {
+  const cache_creation =
+    usage.input_token_details?.cache_creation ??
+    usage.input_token_details?.cache_write_tokens ??
+    usage.cache_creation_input_tokens ??
+    usage.cache_write_tokens;
+  const cache_read = usage.input_token_details?.cache_read ?? usage.cache_read_input_tokens;
+  const context_input_tokens = getModelEndContextInputTokens(output);
+
+  return {
+    input_tokens: usage.input_tokens,
+    output_tokens: usage.output_tokens,
+    total_tokens: usage.total_tokens,
+    ...(context_input_tokens != null && { context_input_tokens }),
+    input_token_details:
+      cache_creation != null || cache_read != null
+        ? {
+            cache_creation,
+            cache_creation_1h: usage.input_token_details?.cache_creation_1h,
+            cache_creation_12h: usage.input_token_details?.cache_creation_12h,
+            cache_read,
+          }
+        : undefined,
+    model: usage.model,
+    provider: usage.provider,
+    usage_type: usage.usage_type,
+    /** Producing agent for per-endpoint pricing; consumed by the emit
+     *  cost resolver and not included in the emitted/persisted payload. */
+    agentId: usage.agentId,
+    runId,
+    /** Per-run sequence so identical payloads from distinct calls
+     *  stay distinguishable during resume dedupe */
+    seq,
+  };
 }
 
 /**
@@ -206,7 +277,7 @@ export function createUsageCollector(provider?: string): {
     const usage =
       getModelEndUsage(message) ??
       (message?.response_metadata != null
-        ? mapCollectedMetadataToUsage([message.response_metadata])[0]
+        ? mapCollectedMetadataToUsage([message.response_metadata], provider)[0]
         : undefined);
     if (usage != null) {
       collected.push(provider != null ? { ...usage, provider } : usage);
@@ -886,7 +957,7 @@ function hasSummarizationBaseURLOverride(parameters: unknown): boolean {
 }
 
 function resolveCanonicalEndpoint(
-  rawEndpoint: string | undefined,
+  rawEndpoint: string | null | undefined,
   appConfig?: AppConfig,
 ):
   | { canonical: string; sdkProvider: string; customEndpointConfig?: Partial<TEndpoint> }
@@ -1021,7 +1092,7 @@ export async function createAgentTokenConfigResolver({
   byAgentId?: Map<string, EndpointTokenConfig | undefined>;
   fallback?: EndpointTokenConfig;
   appConfig?: AppConfig;
-  primaryEndpoint?: string;
+  primaryEndpoint?: string | null;
   userId?: string;
   tenantId?: string | null;
   tokenConfigStore?: TokenConfigStore;
@@ -1085,7 +1156,7 @@ export function resolveAgentTokenConfig({
   fallback?: EndpointTokenConfig;
   usageType?: string | null;
   appConfig?: AppConfig;
-  primaryEndpoint?: string;
+  primaryEndpoint?: string | null;
   summarizationTokenConfig?: ResolvedSummarizationTokenConfig;
   resolver?: (
     usage?: Pick<UsageMetadata, 'agentId' | 'usage_type'> | null,
@@ -1526,28 +1597,37 @@ export function createDetachedSubagentUsageRecorder(
         ? undefined
         : new Map(params.endpointTokenConfigByAgentId),
   };
+  /** The API key the run acts for. A detached child bills after the run's request ended, from
+   * a context that carries only its owner, so its spend is attributed to the key here. */
+  const keyId = getKeyId();
+  const attributed = <T>(write: () => Promise<T>): Promise<T> =>
+    keyId == null || getKeyId() === keyId
+      ? write()
+      : tenantStorage.run({ ...tenantStorage.getStore(), keyId }, write);
   return async (usage) => {
     try {
       if (deps.isPrincipalActive != null && !(await deps.isPrincipalActive(billing.user))) {
         return;
       }
-      await recordCollectedUsage(deps, {
-        user: billing.user,
-        conversationId: billing.conversationId,
-        collectedUsage: [usage],
-        model: billing.model,
-        context: 'subagent',
-        messageId: billing.messageId,
-        balance: billing.balance,
-        transactions: billing.transactions,
-        endpointTokenConfig: billing.endpointTokenConfig,
-        resolveEndpointTokenConfig: (entry) =>
-          resolveAgentTokenConfig({
-            agentId: entry.agentId,
-            byAgentId: billing.endpointTokenConfigByAgentId,
-            fallback: billing.endpointTokenConfig,
-          }),
-      });
+      await attributed(() =>
+        recordCollectedUsage(deps, {
+          user: billing.user,
+          conversationId: billing.conversationId,
+          collectedUsage: [usage],
+          model: billing.model,
+          context: 'subagent',
+          messageId: billing.messageId,
+          balance: billing.balance,
+          transactions: billing.transactions,
+          endpointTokenConfig: billing.endpointTokenConfig,
+          resolveEndpointTokenConfig: (entry) =>
+            resolveAgentTokenConfig({
+              agentId: entry.agentId,
+              byAgentId: billing.endpointTokenConfigByAgentId,
+              fallback: billing.endpointTokenConfig,
+            }),
+        }),
+      );
     } catch (error) {
       logger.error('[agents/usage] Failed to record detached subagent usage', error);
     }

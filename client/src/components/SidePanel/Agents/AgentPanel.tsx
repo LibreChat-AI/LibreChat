@@ -9,11 +9,13 @@ import React, {
 } from 'react';
 import { useAtom } from 'jotai';
 import isEqual from 'lodash/isEqual';
+import { LockKeyhole, Plus } from 'lucide-react';
+import { PanelRightClose, PanelRightOpen } from 'lucide';
 import { useWatch, useForm, FormProvider } from 'react-hook-form';
-import { LockKeyhole, PanelRightClose, PanelRightOpen, Plus } from 'lucide-react';
 import {
   Button,
   OGDialog,
+  MorphIcon,
   EmptyState,
   OGDialogTitle,
   OGDialogContent,
@@ -41,19 +43,20 @@ import type { AgentParameterConfig } from './parameters';
 import type { AgentForm, StringOption } from '~/common';
 import type { SaveState } from './Page/Status';
 import {
+  createProviderOption,
+  getAvailableAgentSelection,
+  getDefaultAgentFormValues,
+  getInitialAgentSelection,
+  getApiErrorAgentIds,
+  getApiErrorMessage,
+} from '~/utils';
+import {
   useCreateAgentMutation,
   useUpdateAgentMutation,
   useGetAgentByIdQuery,
   useGetExpandedAgentByIdQuery,
   useUploadAgentAvatarMutation,
 } from '~/data-provider';
-import {
-  createProviderOption,
-  getAvailableAgentSelection,
-  getDefaultAgentFormValues,
-  getApiErrorAgentIds,
-  getApiErrorMessage,
-} from '~/utils';
 import {
   isRestrictedInstructionsPrompt,
   getInstructionsPromptErrorCode,
@@ -83,6 +86,7 @@ import Leaving from './Page/Leaving';
 import Back from './Page/Back';
 import '~/components/Workspace/Page/page.css';
 import './Page/page.css';
+import { getSupportContactErrors } from './Advanced/SupportContact';
 import AdvancedPanel from './Advanced/AdvancedPanel';
 import { Panel, isEphemeralAgent } from '~/common';
 import AgentConfig from './AgentConfig';
@@ -411,7 +415,7 @@ export async function persistAvatarChanges({
   }
 
   const formData = new FormData();
-  formData.append('file', avatarFile, avatarFile.name);
+  formData.append('file', avatarFile, encodeURIComponent(avatarFile.name));
 
   await uploadAvatar({
     agent_id: agentId,
@@ -527,6 +531,27 @@ export const mayHavePersistedChange = (
 
 /** What a submit did: started a save that reports back, finished one, or saved nothing. */
 type SubmitOutcome = 'pending' | 'saved' | 'stopped';
+
+/**
+ * `canEditAgent` reads false until the permissions request answers, so a denial drawn before
+ * then is a guess: the skeleton stays in its place. An admin can edit at once and never waits.
+ */
+function getAgentPanelVisibility({
+  canEditAgent,
+  isInitialLoading,
+  selectionLoading,
+  permissionsLoading,
+}: {
+  canEditAgent: boolean;
+  isInitialLoading: boolean;
+  selectionLoading: boolean;
+  permissionsLoading: boolean;
+}) {
+  return {
+    showSkeleton: isInitialLoading || selectionLoading || (!canEditAgent && permissionsLoading),
+    showNotAvailable: !canEditAgent && !isInitialLoading && !permissionsLoading,
+  };
+}
 
 export default function AgentPanel() {
   const workspace = useWorkspace();
@@ -657,6 +682,7 @@ export default function AgentPanel() {
     reset,
     getValues,
     setValue,
+    setError,
     resetField,
     formState: { dirtyFields, errors, isSubmitted },
   } = methods;
@@ -842,13 +868,14 @@ export default function AgentPanel() {
       return;
     }
 
+    const initialSelection = getInitialAgentSelection(storedSelection, providerEndpoints, models);
     const selectedModel = getValues('model') ?? '';
 
-    if (storedSelection.provider !== selectedProvider) {
-      setValue('provider', createProviderOption(storedSelection.provider));
+    if (initialSelection.provider !== selectedProvider) {
+      setValue('provider', createProviderOption(initialSelection.provider));
     }
-    if (storedSelection.model !== selectedModel) {
-      setValue('model', storedSelection.model);
+    if (initialSelection.model !== selectedModel) {
+      setValue('model', initialSelection.model);
     }
   }, [
     current_agent_id,
@@ -989,6 +1016,25 @@ export default function AgentPanel() {
       if (!selectionReady) {
         return 'stopped';
       }
+      const supportContactErrors = getSupportContactErrors(data.support_contact, localize);
+      if (supportContactErrors.name != null || supportContactErrors.email != null) {
+        if (supportContactErrors.name != null) {
+          setError('support_contact.name', {
+            type: 'minLength',
+            message: supportContactErrors.name,
+          });
+        }
+        if (supportContactErrors.email != null) {
+          setError('support_contact.email', {
+            type: 'validate',
+            message: supportContactErrors.email,
+          });
+        }
+        if (!workspace) {
+          setActivePanel(Panel.advanced);
+        }
+        return 'stopped';
+      }
       const tools = Array.from(new Set([...(data.tools ?? []), ...resolveCapabilityTools(data)]));
 
       /** A persisted agent whose expanded query hasn't resolved (or failed) carries no
@@ -1098,9 +1144,12 @@ export default function AgentPanel() {
       models,
       isProviderReady,
       selectionReady,
+      setActivePanel,
+      setError,
       update,
       showToast,
       startupConfig,
+      workspace,
       localize,
     ],
   );
@@ -1167,6 +1216,12 @@ export default function AgentPanel() {
   const formRef = useRef<HTMLFormElement>(null);
   const agentName = useWatch({ control, name: 'name' });
   const loading = agentQuery.isInitialLoading;
+  const { showSkeleton, showNotAvailable } = getAgentPanelVisibility({
+    canEditAgent,
+    isInitialLoading: loading,
+    selectionLoading,
+    permissionsLoading,
+  });
   const selectionError = selectionFailed ? (
     <LoadError
       messageKey="com_agents_error_title"
@@ -1224,11 +1279,7 @@ export default function AgentPanel() {
                 setHistoryOpen(!historyOpen);
               }}
             >
-              {historyOpen ? (
-                <PanelRightClose className="size-4" aria-hidden="true" />
-              ) : (
-                <PanelRightOpen className="size-4" aria-hidden="true" />
-              )}
+              <MorphIcon icon={historyOpen ? PanelRightClose : PanelRightOpen} className="size-4" />
             </Button>
           }
         />
@@ -1388,9 +1439,9 @@ export default function AgentPanel() {
               {/* A page reaches other agents through its list, so the switcher stays only for
                 the form state it loads. */}
               <div className="hidden">{agentSelect}</div>
-              {(loading || selectionLoading) && <PageLoading />}
+              {showSkeleton && <PageLoading />}
               {selectionError}
-              {!canEditAgent && !loading && (
+              {showNotAvailable && (
                 <div data-agent-columns="">
                   <div className="col-span-full flex flex-col items-center gap-4 py-8">
                     <EmptyState
@@ -1419,7 +1470,7 @@ export default function AgentPanel() {
                   capabilitiesAction={historyToggle('split')}
                 />
               )}
-              {!canEditAgent && !loading && (
+              {showNotAvailable && (
                 <WorkspaceActions>
                   <span className="text-text-secondary flex items-center gap-2 text-sm max-sm:hidden">
                     <LockKeyhole className="size-4" aria-hidden="true" />
@@ -1525,9 +1576,9 @@ export default function AgentPanel() {
               </div>
             )}
           </div>
-          {(agentQuery.isInitialLoading || selectionLoading) && <AgentPanelSkeleton />}
+          {showSkeleton && <AgentPanelSkeleton />}
           {selectionError}
-          {!canEditAgent && !agentQuery.isInitialLoading && (
+          {showNotAvailable && (
             <div
               className={
                 showChannels
@@ -1567,8 +1618,8 @@ export default function AgentPanel() {
                 />
               )}
             {/* Without the editor the builder is not drawn, so a sharer still gets the section here. */}
-            {!canEditAgent && channelsSection}
-            {!canEditAgent && eventsSection}
+            {showNotAvailable && channelsSection}
+            {showNotAvailable && eventsSection}
             {canEditAgent &&
               selectionReady &&
               !agentQuery.isInitialLoading &&

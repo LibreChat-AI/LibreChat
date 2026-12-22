@@ -1,16 +1,24 @@
-import { memo } from 'react';
+import { memo, useEffect } from 'react';
 import { Link } from 'react-router-dom';
+import { useLostProject, useProjectQuery } from '~/data-provider';
 import { useLocalize, useProjectsAccess } from '~/hooks';
-import { useProjectQuery } from '~/data-provider';
+import { isNotFoundError } from '~/utils/errors';
 import { projectPath } from './links';
 import { ProjectIcon } from './icon';
 
 function ProjectBadge({ projectId }: { projectId: string }) {
   const localize = useLocalize();
   const { canUse } = useProjectsAccess();
-  const { data: project } = useProjectQuery(projectId);
+  const { data: project, isError, error } = useProjectQuery(projectId);
+  const leave = useLostProject();
+  const isLost = isError && isNotFoundError(error);
+  useEffect(() => {
+    if (isLost) {
+      leave(projectId);
+    }
+  }, [isLost, leave, projectId]);
   const name = project?.name ?? localize('com_ui_project');
-  if (!canUse) {
+  if (!canUse || isLost) {
     return null;
   }
 

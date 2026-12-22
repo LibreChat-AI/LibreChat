@@ -205,7 +205,7 @@ message stores, `trigger` (`tMessageTriggerSchema` in `librechat-data-provider`)
 ```text
 chat route
   createTriggerExecutionContext(req)   the run, verified
-  toMessageTrigger(context)            req._messageTrigger
+  toMessageTrigger(context)            ChatTurnState.trigger (agents/chat/state.ts)
   stampMessageTrigger(req, message)    on every first message built for the turn
     BaseClient.createUserMessage       the saved first message, the created event and the final event
     the preliminary message            the job's first metadata and the turn saved when the run fails early
@@ -280,6 +280,12 @@ agent before any tool is loaded. A key with no grant for the agent may not use M
   that reports work such a run sent to the background (a task's completion turn, or the
   resumption of an actor suspended on a detached action), and that request resumed after a
   pause: the work kept the key as its subject, as described above.
+
+Nobody follows either run as it happens, so neither asks its owner to sign in
+(`ExecutionContext.unattended`); a background Responses run, whose events go to a stream the
+owner can follow, is the exception. An MCP server that needs a sign-in is not loaded, and the run
+record names it as `mcp_reauth_required`: under a strict key the run is refused, under any other
+it goes on without the server, unless none of the MCP tools its agent expects loaded. An action that needs a sign-in fails its call.
 
 `getSourceKey` names the key for both, so the lookup, the integration-key exemption and the
 refusal of an unknown key are one code path.

@@ -173,7 +173,11 @@ describe('legacy MCP grants', () => {
       );
       await db
         .collection('users')
-        .updateOne({ _id: author }, { $set: { role: 'USER' } }, { upsert: true });
+        .updateOne(
+          { _id: author },
+          { $set: { role: 'USER' }, $setOnInsert: { email: `${author}@example.com` } },
+          { upsert: true },
+        );
       await db.collection('aclentries').insertMany([
         ...Object.values(insertedIds).map((resourceId) => ({
           resourceId,
@@ -209,7 +213,6 @@ describe('legacy MCP grants', () => {
           agent: snapshot,
           versionTools: snapshot.versions?.[0].tools,
           authorizeTools: filter,
-          listAgentIdsForServer: methods.getAgentIdsByMCPServerName,
           getPermissions: (type, ids) =>
             methods.getEffectivePermissionsForResources(principals, type, ids.map(String)),
         });
@@ -252,7 +255,11 @@ describe('legacy MCP grants', () => {
       const name = `docs-${new Types.ObjectId().toString()}`;
       const tool = `search${Constants.mcp_delimiter}${name}`;
       const users = db.collection('users');
-      await users.updateOne({ _id: author }, { $set: { role: 'USER' } }, { upsert: true });
+      await users.updateOne(
+        { _id: author },
+        { $set: { role: 'USER' }, $setOnInsert: { email: `${author}@example.com` } },
+        { upsert: true },
+      );
       const server = await db.collection('mcpservers').insertOne({ serverName: name });
       await db.collection('aclentries').insertOne({
         resourceId: server.insertedId,
@@ -291,7 +298,6 @@ describe('legacy MCP grants', () => {
                 canUseServers: async () => true,
               },
             ),
-          listAgentIdsForServer: async () => [],
           getPermissions: async () => new Map(),
         });
         await methods.revertAgentVersion({ id }, 0, plan);

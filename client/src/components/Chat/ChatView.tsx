@@ -48,6 +48,9 @@ type ChatViewProps = {
   project?: TChatProject;
   /** The route is loading another conversation, or failed to. */
   routePending?: boolean;
+  /** Something the route needs before it can set the chat up failed to load. */
+  startFailed?: boolean;
+  onRetryStart?: () => void;
   historyReady?: boolean;
 };
 
@@ -166,6 +169,8 @@ function ChatViewPane({
   index = 0,
   project,
   routePending = false,
+  startFailed = false,
+  onRetryStart,
   conversationId,
 }: ChatViewProps & {
   conversationId?: string;
@@ -253,16 +258,22 @@ function ChatViewPane({
   const readiness = useMemo(
     () => ({
       ready: target.ready && (addedChatHelpers.conversation == null || addedTarget.ready),
-      pending: target.pending || (addedChatHelpers.conversation != null && addedTarget.pending),
-      failed: target.failed || (addedChatHelpers.conversation != null && addedTarget.failed),
+      pending:
+        !startFailed &&
+        (target.pending || (addedChatHelpers.conversation != null && addedTarget.pending)),
+      failed:
+        startFailed ||
+        target.failed ||
+        (addedChatHelpers.conversation != null && addedTarget.failed),
       denied: target.denied || (addedChatHelpers.conversation != null && addedTarget.denied),
       missing: target.missing || (addedChatHelpers.conversation != null && addedTarget.missing),
       retry: () => {
+        if (startFailed) onRetryStart?.();
         target.retry();
         if (addedChatHelpers.conversation) addedTarget.retry();
       },
     }),
-    [target, addedTarget, addedChatHelpers.conversation],
+    [target, addedTarget, addedChatHelpers.conversation, startFailed, onRetryStart],
   );
 
   return (

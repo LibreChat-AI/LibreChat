@@ -2,6 +2,7 @@ import { useMemo, useRef, useState } from 'react';
 import * as Ariakit from '@ariakit/react';
 import { PermissionBits } from 'librechat-data-provider';
 import {
+  EmptyState,
   Chip,
   Alert,
   Button,
@@ -11,6 +12,7 @@ import {
   OGDialogTemplate,
 } from '@librechat/client';
 import {
+  Cable,
   Play,
   Trash,
   Pause,
@@ -128,9 +130,7 @@ export default function Connections({
   };
 
   if (!lists) {
-    return (
-      <p className="text-text-secondary text-sm">{localize('com_ui_events_connect_no_grant')}</p>
-    );
+    return <EmptyState icon={Cable} title={localize('com_ui_events_connect_no_grant')} />;
   }
 
   const setupOf = (provider: SetupProvider) => offered.find((setup) => setup.provider === provider);
@@ -138,13 +138,14 @@ export default function Connections({
     const mine = found.filter((connection) => connection.provider === provider);
     if (mine.length === 0) {
       return (
-        <p className="text-text-secondary text-sm">
-          {localize(
+        <EmptyState
+          icon={Cable}
+          title={localize(
             access.manage
               ? 'com_ui_events_connections_empty'
               : 'com_ui_events_connections_empty_read_only',
           )}
-        </p>
+        />
       );
     }
     return (

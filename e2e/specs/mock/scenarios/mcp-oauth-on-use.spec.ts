@@ -10,10 +10,10 @@ import {
   getAccessToken,
   requestJson,
   sendMessage,
+  stopIfRunning,
 } from '../helpers';
 
 const PROMPT_MARKER = 'E2E_DEFERRED_OAUTH:';
-const SIGN_IN_BUTTON = /Sign-in to 127\.0\.0\.1/i;
 
 type GenerationStatus = {
   active?: boolean;
@@ -37,7 +37,7 @@ function toolCallNames(runSteps: Agents.RunStep[] = []): string[] {
  * Sends a turn to an agent whose only tool is a deferred tool on a protected server, waits for
  * the sign-in prompt, and returns the tool calls the turn made before it.
  */
-async function runUntilSignIn(page: Page, serverName: string) {
+async function runUntilSignIn(page: Page, serverName: string, serverTitle: string) {
   const toolId = `echo_mcp_${serverName}`;
   await page.goto(NEW_CHAT_PATH, { timeout: 10000 });
   const token = await getAccessToken(page);
@@ -70,7 +70,7 @@ async function runUntilSignIn(page: Page, serverName: string) {
     const { conversationId } = (await admission.json()) as { conversationId?: string };
     expect(conversationId).toBeTruthy();
 
-    const signIn = page.getByRole('button', { name: SIGN_IN_BUTTON });
+    const signIn = page.getByRole('button', { name: `Sign-in to ${serverTitle}`, exact: true });
     await expect(signIn).toBeVisible({ timeout: 30000 });
     await expect(signIn).toHaveCount(1);
 
@@ -91,11 +91,7 @@ async function runUntilSignIn(page: Page, serverName: string) {
     expect(restoredStatus.active).toBe(true);
     return { toolId, status, restoredStatus, calls: toolCallNames(status.resumeState?.runSteps) };
   } finally {
-    const stop = page.getByRole('button', { name: 'Stop generating' });
-    if (await stop.isVisible({ timeout: 1000 }).catch(() => false)) {
-      await stop.click();
-      await expect(stop).toBeHidden({ timeout: 10000 });
-    }
+    await stopIfRunning(page);
     await cleanupAgent(page, agent.id);
   }
 }
@@ -105,7 +101,11 @@ test('an on_use OAuth server asks to sign in when its deferred tool is called @s
 }) => {
   test.setTimeout(120000);
   const serverName = 'e2e-oauth-deferred';
-  const { toolId, status, restoredStatus, calls } = await runUntilSignIn(page, serverName);
+  const { toolId, status, restoredStatus, calls } = await runUntilSignIn(
+    page,
+    serverName,
+    'E2E OAuth Deferred',
+  );
 
   /** A turn-start prompt holds the turn before the model runs, so neither call would exist. */
   expect(calls).toEqual(['tool_search', toolId, `oauth_mcp_${serverName}`]);
@@ -134,7 +134,7 @@ test('a default OAuth server still asks to sign in when the turn starts @scenari
 }) => {
   test.setTimeout(120000);
   const serverName = 'e2e-oauth';
-  const { status, restoredStatus, calls } = await runUntilSignIn(page, serverName);
+  const { status, restoredStatus, calls } = await runUntilSignIn(page, serverName, 'E2E OAuth');
 
   expect(calls).toEqual([`oauth_mcp_${serverName}`]);
   expect(status.resumeState?.pendingOAuthPrompts).toEqual([

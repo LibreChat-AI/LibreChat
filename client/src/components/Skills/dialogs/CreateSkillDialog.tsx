@@ -1,4 +1,4 @@
-import { useForm } from 'react-hook-form';
+import { Controller, useForm } from 'react-hook-form';
 import { useLocation, useNavigate } from 'react-router-dom';
 import {
   Input,
@@ -7,7 +7,7 @@ import {
   OGDialog,
   OGDialogContent,
   OGDialogTitle,
-  TextareaAutosize,
+  Textarea,
   useToastContext,
 } from '@librechat/client';
 import {
@@ -20,6 +20,7 @@ import type { TSkill } from 'librechat-data-provider';
 import type { FormEvent } from 'react';
 import { useWorkspace } from '~/components/Workspace/presentation';
 import { skillHref } from '~/components/Skills/utils/links';
+import VariableEditor from '~/components/Variables/Editor';
 import { useCreateSkillMutation } from '~/data-provider';
 import { useLocalize } from '~/hooks';
 
@@ -67,6 +68,7 @@ export default function CreateSkillDialog({
   const { showToast } = useToastContext();
 
   const {
+    control,
     register,
     handleSubmit,
     reset,
@@ -164,27 +166,24 @@ export default function CreateSkillDialog({
 
   return (
     <OGDialog open={isOpen} onOpenChange={setIsOpen}>
-      <OGDialogContent className="w-11/12 max-w-5xl overflow-hidden" showCloseButton={false}>
+      <OGDialogContent className="w-11/12 max-w-2xl overflow-hidden" showCloseButton={false}>
         <form
           onSubmit={handleFormSubmit}
-          className="flex max-h-[85vh] min-w-0 flex-col gap-3 overflow-y-auto p-1 sm:gap-4 sm:p-2"
+          className="flex max-h-[85vh] min-w-0 flex-col gap-3 overflow-y-auto p-1"
         >
           {/* The dialog's title, so the dialog is announced and found by this name. */}
-          <OGDialogTitle className="text-lg font-bold">
+          <OGDialogTitle className="text-base font-semibold">
             {localize('com_ui_skill_create_title')}
           </OGDialogTitle>
 
           {/* Skill name */}
-          <div className="flex flex-col gap-1.5">
-            <Label htmlFor="create-skill-name" variant="secondary" className="text-sm font-medium">
-              {localize('com_ui_name')}
-            </Label>
+          <div className="flex flex-col gap-1">
+            <Label htmlFor="create-skill-name">{localize('com_ui_name')}</Label>
             <Input
               id="create-skill-name"
               placeholder={localize('com_ui_skill_name_placeholder')}
               aria-invalid={errors.name ? 'true' : 'false'}
               autoComplete="off"
-              className="text-text-primary focus-visible:ring-ring-primary flex h-10 w-full rounded-xl"
               {...register('name', {
                 required: localize('com_ui_skill_name_required'),
                 pattern: {
@@ -203,24 +202,14 @@ export default function CreateSkillDialog({
           </div>
 
           {/* Description */}
-          <div className="flex flex-col gap-1.5">
-            <label
-              htmlFor="create-skill-description"
-              className="text-text-secondary text-sm font-medium"
-            >
-              {localize('com_ui_description')}
-            </label>
-            <TextareaAutosize
-              variant="framed"
-              focusOutline="hidden"
+          <div className="flex flex-col gap-1">
+            <Label htmlFor="create-skill-description">{localize('com_ui_description')}</Label>
+            <Textarea
               id="create-skill-description"
-              minRows={2}
-              maxRows={4}
+              rows={2}
               placeholder={localize('com_ui_skill_description_placeholder')}
-              aria-label={localize('com_ui_description')}
               aria-invalid={errors.description ? 'true' : 'false'}
               aria-describedby={errors.description ? 'create-skill-description-error' : undefined}
-              className="w-full resize-none px-3 py-2 text-sm"
               {...register('description', {
                 required: localize('com_ui_skill_description_required'),
                 maxLength: {
@@ -242,26 +231,26 @@ export default function CreateSkillDialog({
             )}
           </div>
 
-          {/* Instructions (body) */}
-          <div className="flex flex-col gap-1.5">
-            <label htmlFor="create-skill-body" className="text-text-secondary text-sm font-medium">
-              {localize('com_ui_skill_instructions')}
-            </label>
-            <TextareaAutosize
-              variant="framed"
-              focusOutline="hidden"
-              id="create-skill-body"
-              minRows={6}
-              maxRows={12}
-              placeholder={localize('com_ui_skill_instructions_placeholder')}
-              aria-label={localize('com_ui_skill_instructions')}
-              className="w-full resize-none px-3 py-2 text-sm"
-              {...register('body')}
-            />
-          </div>
+          <Controller
+            name="body"
+            control={control}
+            render={({ field }) => (
+              <VariableEditor
+                id="create-skill-body"
+                label={localize('com_ui_skill_instructions')}
+                placeholder={localize('com_ui_skill_instructions_placeholder')}
+                value={field.value}
+                onChange={field.onChange}
+                onBlur={field.onBlur}
+                inputRef={field.ref}
+                rows={6}
+                showVariables={false}
+              />
+            )}
+          />
 
           {/* Actions */}
-          <div className="flex shrink-0 items-center justify-end gap-2 pt-2">
+          <div className="flex shrink-0 items-center justify-end gap-2">
             <Button type="button" variant="outline" onClick={handleClose}>
               {localize('com_ui_cancel')}
             </Button>

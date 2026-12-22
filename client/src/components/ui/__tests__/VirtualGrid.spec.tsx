@@ -155,6 +155,19 @@ describe('VirtualGrid', () => {
     expect(onLoadMore).not.toHaveBeenCalled();
   });
 
+  it('requests the next page before rows that the pages do not continue', () => {
+    const onLoadMore = jest.fn();
+    const grid = (tailRows: number) => (
+      <VirtualGrid label="things" hasMore tailRows={tailRows} onLoadMore={onLoadMore}>
+        {items(500)}
+      </VirtualGrid>
+    );
+    const { rerender } = render(grid(400));
+    expect(onLoadMore).not.toHaveBeenCalled();
+    rerender(grid(495));
+    expect(onLoadMore).toHaveBeenCalled();
+  });
+
   describe('inside a scrolling container', () => {
     let original: typeof ResizeObserver;
 

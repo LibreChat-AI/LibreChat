@@ -24,6 +24,7 @@ import useGetConversation from '~/hooks/Conversations/useGetConversation';
 import useNewChat from '~/hooks/Conversations/useNewChat';
 import { isTemporaryConversation } from '~/utils';
 import { NotificationSeverity } from '~/common';
+import Row from '~/components/Nav/Settings/Row';
 import { useLocalize } from '~/hooks';
 
 type SubmittedConversation = Pick<
@@ -120,10 +121,7 @@ export const ArchiveAllChats = () => {
   const isArchivePending = archiveAllMutation.isLoading || pendingArchives > 0;
 
   return (
-    <div className="flex items-center justify-between">
-      <Label variant="row" id="archive-all-chats-label">
-        {localize('com_nav_archive_all_chats')}
-      </Label>
+    <Row id="archive-all-chats-label" label={localize('com_nav_archive_all_chats')}>
       <OGDialog open={open} onOpenChange={setOpen}>
         <OGDialogTrigger asChild>
           <Button
@@ -155,15 +153,20 @@ export const ArchiveAllChats = () => {
                 aria-busy={isArchivePending}
                 disabled={isArchivePending || saving}
                 variant="submit"
-                className="border-none font-normal max-sm:order-first max-sm:w-full sm:order-none"
+                className="border-none font-normal"
                 onClick={archiveAllChats}
               >
-                {isArchivePending ? <Spinner /> : localize('com_ui_archive')}
+                <span className="inline-grid place-items-center">
+                  <span className={isArchivePending ? 'opacity-0' : undefined}>
+                    {localize('com_ui_archive')}
+                  </span>
+                  {isArchivePending && <Spinner className="absolute size-4" aria-hidden="true" />}
+                </span>
               </Button>
             </OGDialogClose>
           }
         />
       </OGDialog>
-    </div>
+    </Row>
   );
 };

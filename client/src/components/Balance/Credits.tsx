@@ -237,6 +237,7 @@ export default function Credits({ mobile = false, labels = false }: CreditsProps
                 returning.current = false;
               }}
               data-testid={rail && labels ? undefined : 'account-usage-button'}
+              data-icon-motion="usage"
             >
               <Gauge percent={used ?? 0} indeterminate={used == null} tone={tone} />
             </Button>

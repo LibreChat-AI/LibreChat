@@ -69,6 +69,7 @@ const openAIModels = {
   'gpt-5.6': 1050000,
   'gpt-5.6-terra': 1050000,
   'gpt-5.6-luna': 1050000,
+  'gpt-5.6-cyber': 400000,
   'gpt-6-cyber': 1050000,
   'gpt-6-astra': 1050000, // >272K input prices at the long-context tier (2x input/cache, 1.5x output)
   'gpt-6-sol': 1050000, // >272K input prices at the long-context tier (2x input/cache, 1.5x output)
@@ -100,6 +101,10 @@ const mistralModels = {
   'mistral-medium-3': 131000,
   'mistral-medium-3.5': 262144,
   'mistral-medium-3-5': 262144,
+  'mistral-5-flash': 1000000,
+  'mistral-5-0-flash': 1000000,
+  'mistral-5-nano': 1000000,
+  'mistral-5-0-nano': 1000000,
   'ministral-8b-2512': 262144,
   'ministral-14b-2512': 262144,
 };
@@ -160,6 +165,7 @@ const googleModels = {
   'gemini-4-carbon': 1048576,
   'gemini-4-neon': 1048576,
   'gemini-4-hydrogen': 1048576,
+  'gemini-helium': 1048576,
 };
 
 const anthropicModels = {

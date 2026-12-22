@@ -1,11 +1,15 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Button, useToastContext } from '@librechat/client';
+import { Clock } from 'lucide-react';
+import { QRCodeSVG } from 'qrcode.react';
+import { REGEXP_ONLY_DIGITS } from 'input-otp';
 import { useNavigate, useSearchParams } from 'react-router-dom';
+import { Button, InputOTP, InputOTPSlot, InputOTPGroup, useToastContext } from '@librechat/client';
 import {
   readTwoFactorSetupToken,
   clearTwoFactorSetupToken,
   subscribeTwoFactorSetupToken,
 } from 'librechat-data-provider';
+import type { TranslationKeys } from '~/hooks';
 import {
   useAcknowledgeTwoFactorSetupMutation,
   useCancelTwoFactorSetupMutation,
@@ -13,16 +17,13 @@ import {
   useEnableTwoFactorSetupMutation,
   useFinalizeTwoFactorSetupMutation,
 } from '~/data-provider';
-import {
-  BackupPhase,
-  QRPhase,
-  SetupPhase,
-  VerifyPhase,
-} from '~/components/Nav/SettingsTabs/Account/TwoFactorPhases';
 import { isCredentialRetirementIncomplete } from '~/components/Nav/SettingsTabs/Account/errors';
+import AuthStatus, { AuthTitle, useHideAuthHead } from './Status';
 import { isSafeRedirect, waitForLogoutRetry } from '~/utils';
 import { useAuthContext, useLocalize } from '~/hooks';
 import { ErrorMessage } from './ErrorMessage';
+import Secret from './Secret';
+import Steps from './Steps';
 
 type SetupPhaseName = 'setup' | 'qr' | 'verify' | 'backup';
 
@@ -55,6 +56,8 @@ const isSpentTransitionCredential = (error: unknown): boolean => {
   return status === 400 || status === 401 || isRetiredSetupFlow(error);
 };
 
+const STEP: Record<SetupPhaseName, number> = { setup: 1, qr: 1, verify: 2, backup: 3 };
+
 const TwoFactorSetupScreen: React.FC = React.memo(() => {
   const [searchParams] = useSearchParams();
   const navigate = useNavigate();
@@ -62,6 +65,7 @@ const TwoFactorSetupScreen: React.FC = React.memo(() => {
   const { showToast } = useToastContext();
   const { completeAuthentication } = useAuthContext();
   const phaseRef = useRef<HTMLDivElement>(null);
+  useHideAuthHead();
   /**
    * Read at mount and adopted later only while empty: the credential arrives out of band rather
    * than in the query string, a refresh on this route can hand one off after the screen rendered,
@@ -314,72 +318,149 @@ const TwoFactorSetupScreen: React.FC = React.memo(() => {
    */
   if (!tempToken) {
     return (
-      <div>
-        <ErrorMessage>{localize('com_auth_two_factor_setup_expired')}</ErrorMessage>
-        <Button variant="link" onClick={restartLogin} className="mt-4 w-full">
-          {localize('com_auth_back_to_login')}
+      <AuthStatus
+        icon={Clock}
+        title={localize('com_auth_link_expired')}
+        description={localize('com_auth_two_factor_setup_expired')}
+      >
+        <Button
+          type="button"
+          variant="submit"
+          shape="soft"
+          size="auth"
+          className="w-full"
+          onClick={restartLogin}
+        >
+          {localize('com_auth_back_to_sign_in')}
         </Button>
-      </div>
+      </AuthStatus>
     );
   }
 
+  const step = STEP[phase];
+  const heading: Record<SetupPhaseName, [TranslationKeys, TranslationKeys]> = {
+    setup: ['com_auth_two_factor_setup_title', 'com_auth_two_factor_setup_description'],
+    qr: ['com_auth_two_factor_setup_title', 'com_auth_two_factor_setup_description'],
+    verify: ['com_auth_two_factor_setup_code_title', 'com_auth_two_factor_description'],
+    backup: [
+      'com_auth_two_factor_setup_codes_title',
+      'com_auth_two_factor_setup_codes_description',
+    ],
+  };
+  const [title, description] = heading[phase];
+
+  const action = (label: TranslationKeys, onClick: () => void, disabled: boolean) => (
+    <Button
+      type="button"
+      variant="submit"
+      shape="soft"
+      size="auth"
+      className="w-full"
+      onClick={onClick}
+      disabled={disabled}
+    >
+      {localize(label)}
+    </Button>
+  );
+
   return (
-    <div className="text-text-primary mt-4 space-y-6">
-      <p className="text-text-primary text-center text-sm">
-        {localize('com_auth_two_factor_setup_required_description')}
-      </p>
+    <div className="flex w-full flex-col items-center gap-8">
+      <div className="flex w-full flex-col items-center gap-5">
+        <Steps current={step} total={3} label={localize('com_auth_step_of', { 0: step, 1: 3 })} />
+        <AuthTitle title={localize(title)} description={localize(description)} />
+      </div>
       <div
         ref={phaseRef}
         tabIndex={-1}
         aria-live="polite"
         data-testid="two-factor-setup-phase"
-        className="focus:outline-none"
+        className="flex w-full flex-col items-center gap-5 focus:outline-none"
       >
-        {phase === 'setup' && (
-          <SetupPhase
-            isGenerating={isGenerating}
-            onGenerate={handleGenerate}
-            onNext={() => setPhase('qr')}
-            onError={() => setError(localize('com_auth_two_factor_setup_expired'))}
-          />
-        )}
+        {phase === 'setup' &&
+          action(
+            isGenerating ? 'com_ui_generating' : 'com_ui_generate_qrcode',
+            handleGenerate,
+            isGenerating,
+          )}
         {phase === 'qr' && (
-          <QRPhase
-            secret={secret}
-            otpauthUrl={otpauthUrl}
-            onNext={() => setPhase('verify')}
-            onError={() => setError(localize('com_auth_two_factor_setup_expired'))}
-          />
+          <>
+            <div className="border-border-light bg-surface-fixed rounded-xl border p-3">
+              <QRCodeSVG value={otpauthUrl} size={150} title={localize('com_ui_2fa_scan_qr')} />
+            </div>
+            <Secret value={secret} />
+            {action('com_ui_next', () => setPhase('verify'), false)}
+          </>
         )}
         {phase === 'verify' && (
-          <VerifyPhase
-            token={verificationToken}
-            onTokenChange={setVerificationToken}
-            isVerifying={isVerifying}
-            onNext={handleVerify}
-            onError={() => setError(localize('com_ui_2fa_invalid'))}
-          />
+          <>
+            <InputOTP
+              aria-label={localize('com_ui_2fa_verification_required')}
+              value={verificationToken}
+              onChange={setVerificationToken}
+              maxLength={6}
+              pattern={REGEXP_ONLY_DIGITS}
+              variant="boxed"
+            >
+              <InputOTPGroup variant="boxed">
+                {[0, 1, 2].map((index) => (
+                  <InputOTPSlot key={index} index={index} variant="boxed" />
+                ))}
+              </InputOTPGroup>
+              <InputOTPGroup variant="boxed">
+                {[3, 4, 5].map((index) => (
+                  <InputOTPSlot key={index} index={index} variant="boxed" />
+                ))}
+              </InputOTPGroup>
+            </InputOTP>
+            {action('com_ui_verify', handleVerify, isVerifying || verificationToken.length !== 6)}
+          </>
         )}
         {phase === 'backup' && (
-          <BackupPhase
-            backupCodes={backupCodes}
-            onDownload={handleDownload}
-            downloaded={downloaded}
-            isCompleting={isAcknowledging || isWaiting || isFinalizing}
-            onNext={handleComplete}
-            onError={() => setError(localize('com_ui_2fa_invalid'))}
-          />
+          <>
+            <ul className="border-border-light text-text-primary grid w-full grid-cols-2 gap-x-6 gap-y-2 rounded-xl border px-6 py-4 text-center font-mono text-sm">
+              {backupCodes.map((code) => (
+                <li key={code} className="min-w-0 break-all">
+                  {code}
+                </li>
+              ))}
+            </ul>
+            <div className="grid w-full grid-cols-2 gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                shape="soft"
+                size="auth"
+                onClick={handleDownload}
+              >
+                {localize('com_ui_download')}
+              </Button>
+              <Button
+                type="button"
+                variant="submit"
+                shape="soft"
+                size="auth"
+                onClick={handleComplete}
+                disabled={!downloaded || isAcknowledging || isWaiting || isFinalizing}
+              >
+                {localize(
+                  isAcknowledging || isWaiting || isFinalizing
+                    ? 'com_ui_loading'
+                    : 'com_ui_continue',
+                )}
+              </Button>
+            </div>
+          </>
         )}
+        {error && <ErrorMessage className="w-full">{error}</ErrorMessage>}
       </div>
-      {error && <ErrorMessage className="mt-0">{error}</ErrorMessage>}
       <Button
         type="button"
-        variant="link"
+        variant="link-accent"
+        size="snug"
         onClick={handleBackToLogin}
         disabled={isBusy}
-        className="w-full"
       >
-        {localize('com_auth_back_to_login')}
+        {localize('com_auth_back_to_sign_in')}
       </Button>
     </div>
   );

@@ -108,7 +108,7 @@ export function createMemoryMethods(mongoose: typeof import('mongoose')): {
         },
         {
           upsert: true,
-          new: true,
+          returnDocument: 'after',
         },
       );
 
@@ -186,7 +186,7 @@ export function createMemoryMethods(mongoose: typeof import('mongoose')): {
           tokenCount,
           updated_at: new Date(),
         },
-        { new: true, runValidators: true },
+        { returnDocument: 'after', runValidators: true },
       ).lean()) as t.IMemoryEntryLean | null;
 
       return updatedMemory ? { ok: true, memory: updatedMemory } : { ok: false };

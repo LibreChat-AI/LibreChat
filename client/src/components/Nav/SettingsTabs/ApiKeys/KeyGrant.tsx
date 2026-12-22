@@ -1,5 +1,6 @@
 import { useId, useMemo, useState } from 'react';
-import { Label, Button, Spinner, ControlCombobox } from '@librechat/client';
+import { Bot } from 'lucide-react';
+import { EmptyState, Label, Button, Spinner, ControlCombobox } from '@librechat/client';
 import type { MutableRefObject } from 'react';
 import type { GrantCopy } from '~/components/MCP/GrantDialog';
 import {
@@ -79,9 +80,7 @@ export default function KeyGrant({
           </div>
         )}
         {agents != null && agents.length === 0 && (
-          <p className="text-text-secondary text-sm">
-            {localize('com_ui_api_key_grant_no_agents')}
-          </p>
+          <EmptyState icon={Bot} title={localize('com_ui_api_key_grant_no_agents')} />
         )}
         {agents != null && agents.length > 0 && (
           <ControlCombobox

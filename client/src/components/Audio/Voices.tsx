@@ -3,6 +3,7 @@ import { useRecoilState } from 'recoil';
 import { Dropdown } from '@librechat/client';
 import type { Option } from '~/common';
 import { useLocalize, useTTSBrowser, useTTSExternal } from '~/hooks';
+import Row from '~/components/Nav/Settings/Row';
 import { logger } from '~/utils';
 import store from '~/store';
 
@@ -22,8 +23,7 @@ export function BrowserVoiceDropdown({ disabled = false }: { disabled?: boolean 
   const labelId = 'browser-voice-dropdown-label';
 
   return (
-    <div className="flex items-center justify-between">
-      <div id={labelId}>{localize('com_nav_voice_select')}</div>
+    <Row id={labelId} label={localize('com_nav_voice_select')}>
       <Dropdown
         key={`browser-voice-dropdown-${voices.length}`}
         value={voice ?? ''}
@@ -36,7 +36,7 @@ export function BrowserVoiceDropdown({ disabled = false }: { disabled?: boolean 
         aria-labelledby={labelId}
         disabled={disabled}
       />
-    </div>
+    </Row>
   );
 }
 
@@ -56,8 +56,7 @@ export function ExternalVoiceDropdown({ disabled = false }: { disabled?: boolean
   const labelId = 'external-voice-dropdown-label';
 
   return (
-    <div className="flex items-center justify-between">
-      <div id={labelId}>{localize('com_nav_voice_select')}</div>
+    <Row id={labelId} label={localize('com_nav_voice_select')}>
       <Dropdown
         key={`external-voice-dropdown-${voices.length}`}
         value={voice ?? ''}
@@ -70,6 +69,6 @@ export function ExternalVoiceDropdown({ disabled = false }: { disabled?: boolean
         aria-labelledby={labelId}
         disabled={disabled}
       />
-    </div>
+    </Row>
   );
 }

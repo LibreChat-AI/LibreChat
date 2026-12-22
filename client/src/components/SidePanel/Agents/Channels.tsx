@@ -1,8 +1,7 @@
 import { useId, useRef, useState, useEffect, useCallback } from 'react';
-import { useSetAtom } from 'jotai';
-import { X, Plus, Power, User, Users, Pencil, Settings } from 'lucide-react';
+import { Plus, Power, User, Users, Pencil, Settings } from 'lucide-react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { dataService, MutationKeys, QueryKeys, SettingsTabValues } from 'librechat-data-provider';
+import { dataService, MutationKeys, QueryKeys } from 'librechat-data-provider';
 import {
   Alert,
   Button,
@@ -14,18 +13,20 @@ import {
   OGDialogTitle,
   OGDialogFooter,
   ChoiceCards,
+  SlackIcon,
   TooltipAnchor,
 } from '@librechat/client';
-import type { AgentChannel } from 'librechat-data-provider';
+import type { AgentChannel, ChannelThreadContext } from 'librechat-data-provider';
 import type { SetupStep } from './ChannelSetup';
 import type { TranslationKeys } from '~/hooks';
 import { useWorkspace as usePagePresentation } from '~/components/Workspace/presentation';
 import { useDiscordApplicationsQuery } from '~/components/Channels/discord/queries';
 import { useSlackWorkspaces } from '~/components/Channels/useSlackWorkspaces';
+import { ThreadContextField, ThreadContextSetting } from './ThreadContext';
 import ChannelSetup, { ManifestView, SetupActions } from './ChannelSetup';
-import ChannelStatus, { statusColors } from './ChannelStatus';
-import { openSettingsAtom } from '~/components/Nav/Settings';
+import { useOpenEventConnections } from '~/components/Events/state';
 import Binding from '~/components/Channels/discord/Binding';
+import ChannelStatus, { statusDot } from './ChannelStatus';
 import { channelErrorLabel } from '~/utils/channelErrors';
 import DeleteChannelDialog from './DeleteChannelDialog';
 import useDrainPages from '~/hooks/Nav/useDrainPages';
@@ -141,7 +142,8 @@ function Channel({
   );
   const setup = panel === 'setup';
   const modeView = panel === 'mode';
-  const [disableReason, setDisableReason] = useState<'disable' | 'mode' | null>(null);
+  const [confirmAction, setConfirmAction] = useState<'disable' | 'mode' | 'delete' | null>(null);
+  const confirmTriggerRef = useRef<HTMLButtonElement | null>(null);
   const [modeChoice, setModeChoice] = useState<AgentChannel['credentialMode']>(
     channel.credentialMode,
   );
@@ -195,13 +197,17 @@ function Channel({
   };
   const mutation = useMutation({
     mutationKey: [MutationKeys.agentChannels, userId, tenantId, agentId, channel.channelId],
-    /** Credentials are cleared after every attempt, so a failed one returns to entering them. */
-    onError: () => setStep(2),
+    /** Credentials are cleared after every attempt, so a failed activation returns to entering them. */
+    onError: (_error, action) => {
+      if (action === 'activate') setStep(2);
+    },
     // Cached callbacks retain only a revocable holder, never render snapshots of secrets.
-    mutationFn: async (action: 'activate' | 'disable' | 'mode') => {
+    mutationFn: async (action: 'activate' | 'disable' | 'mode' | 'delete') => {
       try {
-        if (!active.current || !readiness.current.enabled || channel.createdBy !== userId)
-          throw new Error('Channel unavailable');
+        if (!active.current || channel.createdBy !== userId) throw new Error('Channel unavailable');
+        if (action === 'delete')
+          return await dataService.deleteAgentChannel(agentId, channel.channelId);
+        if (!readiness.current.enabled) throw new Error('Channel unavailable');
         if (action === 'mode') {
           if (!channel.revision || channel.status !== 'disabled')
             throw new Error('Channel mode changed');
@@ -233,8 +239,13 @@ function Channel({
     },
     onSuccess: async (_data, action) => {
       // Disabling to change the identity stays in this dialog and lands on the cards.
-      const changeMode = action === 'disable' && disableReason === 'mode';
-      if (active.current && !changeMode) onClose();
+      const changeMode = action === 'disable' && confirmAction === 'mode';
+      if (active.current) {
+        if (!changeMode) {
+          setConfirmAction(null);
+          onClose();
+        }
+      }
       await queryClient.invalidateQueries([QueryKeys.agentChannels, userId, tenantId, agentId]);
       await queryClient.invalidateQueries([
         QueryKeys.agentChannelManifest,
@@ -244,7 +255,7 @@ function Channel({
         channel.channelId,
       ]);
       if (changeMode && active.current) {
-        setDisableReason(null);
+        setConfirmAction(null);
         setModeChoice(channel.credentialMode);
         setPanel('mode');
       }
@@ -259,9 +270,30 @@ function Channel({
     copied: manifestCopied,
     onCopy: copyManifest,
   };
+  const confirmCopy: Record<
+    'delete' | 'mode' | 'disable',
+    { title: TranslationKeys; description: TranslationKeys; confirmLabel: TranslationKeys }
+  > = {
+    delete: {
+      title: 'com_ui_channels_delete_title',
+      description: 'com_ui_channels_delete_confirm',
+      confirmLabel: 'com_ui_delete',
+    },
+    mode: {
+      title: 'com_ui_channels_mode_disable_title',
+      description: 'com_ui_channels_mode_disable_first',
+      confirmLabel: 'com_ui_channels_mode_disable_confirm',
+    },
+    disable: {
+      title: 'com_ui_channels_disable_title',
+      description: 'com_ui_channels_disable_confirm',
+      confirmLabel: 'com_ui_channels_disable',
+    },
+  };
+  const copy = confirmCopy[confirmAction ?? 'disable'];
   return (
     <>
-      <div className="min-h-0 space-y-4 overflow-y-auto px-6 pb-4">
+      <div className="min-h-0 space-y-4 overflow-y-auto">
         {mutation.isError && (
           <Alert variant="error">{localize(channelErrorLabel(mutation.error))}</Alert>
         )}
@@ -317,9 +349,9 @@ function Channel({
                 busy={busy}
               />
             ) : (
-              <div className="border-border-light divide-border-light divide-y rounded-xl border empty:hidden">
+              <div className="space-y-3 empty:hidden">
                 {(channel.status === 'active' || channel.status === 'disabled') && (
-                  <div className="flex items-center justify-between gap-2 px-3 py-1.5 text-sm">
+                  <div className="flex items-center justify-between gap-2 text-sm">
                     <span className="text-text-secondary flex min-w-0 items-center gap-2">
                       {channel.credentialMode === 'shared' ? (
                         <User className="size-4 shrink-0" aria-hidden="true" />
@@ -340,10 +372,12 @@ function Channel({
                             size="icon-xs"
                             aria-label={localize('com_ui_channel_link_change_mode')}
                             disabled={busy}
-                            onClick={() => {
+                            onClick={(event) => {
                               clearCredentials();
                               if (channel.status === 'active') {
-                                setDisableReason('mode');
+                                confirmTriggerRef.current = event.currentTarget;
+                                mutation.reset();
+                                setConfirmAction('mode');
                                 return;
                               }
                               setModeChoice(channel.credentialMode);
@@ -357,7 +391,15 @@ function Channel({
                     </div>
                   </div>
                 )}
-                <div className="px-3 py-2 empty:hidden">
+                {(channel.status === 'active' || channel.status === 'disabled') && (
+                  <ThreadContextSetting
+                    channel={channel}
+                    userId={userId}
+                    tenantId={tenantId}
+                    disabled={busy}
+                  />
+                )}
+                <div className="empty:hidden">
                   <ManifestView
                     id={id}
                     {...manifestProps}
@@ -370,7 +412,7 @@ function Channel({
           </>
         )}
       </div>
-      <OGDialogFooter className="gap-2 px-6 pt-2 pb-6 sm:justify-end">
+      <OGDialogFooter>
         {modeView && (
           <>
             <Button type="button" variant="outline" disabled={busy} onClick={() => setPanel(null)}>
@@ -385,6 +427,21 @@ function Channel({
               {localize('com_ui_save')}
             </Button>
           </>
+        )}
+        {!modeView && (!setup || (step === 1 && channel.status !== 'active')) && (
+          <Button
+            type="button"
+            variant="destructive"
+            className="me-auto"
+            disabled={mutation.isLoading || channel.status === 'deleting'}
+            onClick={(event) => {
+              confirmTriggerRef.current = event.currentTarget;
+              mutation.reset();
+              setConfirmAction('delete');
+            }}
+          >
+            {localize('com_ui_channels_delete_connection')}
+          </Button>
         )}
         {setup && (
           <SetupActions
@@ -413,10 +470,13 @@ function Channel({
         {channel.status === 'active' && !modeView && (
           <Button
             type="button"
-            variant="destructive"
-            className="me-auto"
+            variant="outline"
             disabled={busy}
-            onClick={() => setDisableReason('disable')}
+            onClick={(event) => {
+              confirmTriggerRef.current = event.currentTarget;
+              mutation.reset();
+              setConfirmAction('disable');
+            }}
           >
             <Power className="size-theme-icon" aria-hidden="true" />
             {localize('com_ui_channels_disable')}
@@ -424,32 +484,21 @@ function Channel({
         )}
       </OGDialogFooter>
       <DeleteChannelDialog
-        open={disableReason != null}
+        open={confirmAction != null}
         onOpenChange={(open) => {
-          if (!open && !mutation.isLoading) setDisableReason(null);
+          if (!open && !mutation.isLoading) setConfirmAction(null);
         }}
-        onConfirm={() => mutation.mutate('disable')}
+        onConfirm={() => mutation.mutate(confirmAction === 'delete' ? 'delete' : 'disable')}
         loading={mutation.isLoading}
         error={
-          mutation.isError && mutation.variables === 'disable'
+          mutation.isError && (mutation.variables === 'disable' || mutation.variables === 'delete')
             ? localize(channelErrorLabel(mutation.error))
             : undefined
         }
-        title={
-          disableReason === 'mode'
-            ? 'com_ui_channels_mode_disable_title'
-            : 'com_ui_channels_disable_title'
-        }
-        description={
-          disableReason === 'mode'
-            ? 'com_ui_channels_mode_disable_first'
-            : 'com_ui_channels_disable_confirm'
-        }
-        confirmLabel={
-          disableReason === 'mode'
-            ? 'com_ui_channels_mode_disable_confirm'
-            : 'com_ui_channels_disable'
-        }
+        triggerRef={confirmTriggerRef}
+        title={copy.title}
+        description={copy.description}
+        confirmLabel={copy.confirmLabel}
       />
     </>
   );
@@ -489,7 +538,7 @@ function OwnedChannels({
     contentRef.current = element;
     setContentElement(element);
   }, []);
-  const showSettings = useSetAtom(openSettingsAtom);
+  const openIntegrations = useOpenEventConnections();
   const [handoff, setHandoff] = useState<{
     epoch: number;
     trigger: HTMLButtonElement | null;
@@ -501,17 +550,14 @@ function OwnedChannels({
     // Radix FocusScope's own setTimeout(0) unmount cleanup drain before Settings opens.
     const timer = window.setTimeout(() => {
       restoreFocusRef.current = true;
-      showSettings({
-        tab: SettingsTabValues.ACCOUNT,
-        section: 'connections',
-        trigger: handoff.trigger,
-      });
+      openIntegrations({ trigger: handoff.trigger });
     }, 0);
     return () => window.clearTimeout(timer);
-  }, [handoff, showSettings]);
+  }, [handoff, openIntegrations]);
   const [dialog, setDialog] = useState<string | null>(null);
   const [newWorkspaceConnection, setNewWorkspaceConnection] = useState<string | null>(null);
   const [credentialMode, setCredentialMode] = useState<AgentChannel['credentialMode']>('per_user');
+  const [threadContext, setThreadContext] = useState<ChannelThreadContext>('everyone');
   const [libraryOpen, setLibraryOpen] = useState(false);
   const [workspaceId, setWorkspaceId] = useState('');
   const workspaces = useSlackWorkspaces(
@@ -535,16 +581,35 @@ function OwnedChannels({
     fetchNextPage: workspaces.fetchNextPage,
   });
   const workspaceStatus = workspaces.data?.pages[0];
-  const availableWorkspaces =
-    workspaces.data?.pages
-      .flatMap((page) => page.workspaces)
-      .filter((workspace) => workspace.status === 'active' && workspace.canManageBot === true) ??
-    [];
+  const allWorkspaces = workspaces.data?.pages.flatMap((page) => page.workspaces) ?? [];
+  const workspaceById = new Map(
+    allWorkspaces.map((workspace) => [workspace.workspaceId, workspace]),
+  );
+  const availableWorkspaces = allWorkspaces.filter(
+    (workspace) => workspace.status === 'active' && workspace.canManageBot === true,
+  );
   const workspaceReady = workspaces.isSuccess && !workspaces.isFetching;
   const useWorkspace = workspaceStatus?.configured === true;
   const botName = (workspace: (typeof availableWorkspaces)[number]) =>
     workspace.appName?.trim() ||
     localize('com_ui_channels_slack_app_fallback', { 0: workspace.appId });
+  const channelLabel = (channel: AgentChannel) => {
+    const workspace = channel.workspaceId ? workspaceById.get(channel.workspaceId) : undefined;
+    if (!workspace) return { title: localize('com_ui_channels_slack'), subtitle: undefined };
+    const appName = workspace.appName?.trim();
+    return appName
+      ? { title: appName, subtitle: workspace.teamName }
+      : { title: workspace.teamName, subtitle: undefined };
+  };
+  const openSettings = () => {
+    restoreFocusRef.current = false;
+    setLibraryOpen(false);
+    setDialog(null);
+    setHandoff((current) => ({
+      epoch: current.epoch + 1,
+      trigger: triggerRef.current,
+    }));
+  };
   const selectedWorkspace = availableWorkspaces.find(
     (workspace) => workspace.workspaceId === workspaceId,
   );
@@ -562,16 +627,6 @@ function OwnedChannels({
       refetchIntervalInBackground: false,
     },
   );
-  const [rowDelete, setRowDelete] = useState<AgentChannel | null>(null);
-  const rowDeleteRef = useRef<HTMLButtonElement | null>(null);
-  const removeRow = useMutation({
-    mutationKey: [MutationKeys.agentChannels, userId, tenantId, agentId, 'delete'],
-    mutationFn: (channelId: string) => dataService.deleteAgentChannel(agentId!, channelId),
-    onSuccess: async () => {
-      setRowDelete(null);
-      await queryClient.invalidateQueries([QueryKeys.agentChannels, userId, tenantId, agentId]);
-    },
-  });
   const create = useMutation({
     mutationKey: [MutationKeys.agentChannels, userId, tenantId, agentId],
     mutationFn: () => {
@@ -580,9 +635,9 @@ function OwnedChannels({
       if (useWorkspace) {
         if (!availableWorkspaces.some((workspace) => workspace.workspaceId === workspaceId))
           throw new Error('Workspace unavailable');
-        return dataService.createWorkspaceAgentChannel(agentId, workspaceId);
+        return dataService.createWorkspaceAgentChannel(agentId, workspaceId, threadContext);
       }
-      return dataService.createAgentChannel(agentId, credentialMode);
+      return dataService.createAgentChannel(agentId, credentialMode, threadContext);
     },
     onSuccess: async (channel) => {
       queryClient.setQueryData<AgentChannel[]>(
@@ -642,10 +697,18 @@ function OwnedChannels({
           {localize('com_ui_add')}
         </Button>
       </div>
-      {!agentId && (
-        <p className="text-text-secondary text-2xs leading-snug">
-          {localize('com_ui_channels_save_first')}
-        </p>
+      {canBindDiscord && (
+        <Button
+          size="sm"
+          type="button"
+          variant="outline"
+          onClick={(event) => {
+            triggerRef.current = event.currentTarget;
+            setDialog('discord');
+          }}
+        >
+          {localize('com_ui_discord_manage_channels')}
+        </Button>
       )}
       {agentId && channels.isLoading && (
         <p role="status" className="text-text-secondary text-xs">
@@ -660,90 +723,53 @@ function OwnedChannels({
       )}
       {channels.data != null && channels.data.length > 0 && (
         <ul className="flex flex-col gap-0.5">
-          {channels.data.map((channel) => (
-            <li
-              key={channel.channelId}
-              className="group hover:bg-surface-secondary flex items-center gap-2.5 rounded-lg px-2 py-1.5"
-            >
-              <span className="relative shrink-0" aria-hidden="true">
-                <span className="bg-surface-fixed flex size-7 items-center justify-center overflow-hidden rounded-md">
-                  <img src="assets/slack.svg" alt="" className="size-4" />
+          {channels.data.map((channel) => {
+            const { title, subtitle } = channelLabel(channel);
+            return (
+              <li
+                key={channel.channelId}
+                className="group hover:bg-surface-secondary flex items-center gap-2.5 rounded-lg px-2 py-1.5"
+              >
+                <span className="relative shrink-0" aria-hidden="true">
+                  <span className="border-border-light bg-surface-secondary text-text-primary flex size-7 items-center justify-center rounded-md border">
+                    <SlackIcon className="size-4" />
+                  </span>
+                  <span className={statusDot(channel.status)} />
                 </span>
-                <span
-                  className={cn(
-                    'ring-surface-primary absolute -end-0.5 -bottom-0.5 size-2.5 rounded-full ring-2',
-                    statusColors[channel.status],
+                <div className="flex min-w-0 flex-1 flex-col">
+                  <span className="text-text-primary truncate text-sm font-medium">{title}</span>
+                  {subtitle && channel.status === 'active' && (
+                    <span className="text-text-secondary truncate text-xs">{subtitle}</span>
                   )}
-                />
-              </span>
-              <div className="flex min-w-0 flex-1 flex-col">
-                <span className="text-text-primary truncate text-sm font-medium">
-                  {localize('com_ui_channels_slack')}
-                </span>
-                <ChannelStatus
-                  status={channel.status}
-                  pendingLabel={
-                    channel.workspaceId ? 'com_ui_channels_workspace_not_assigned' : undefined
-                  }
-                  dot={false}
-                  /* An active connection is the quiet default and the dot says it; every other
-                     state needs an action, so its name is shown, not left to the dot's color. */
-                  className={channel.status === 'active' ? 'sr-only' : undefined}
-                />
-              </div>
-              <div className="flex shrink-0 items-center gap-0.5">
-                <div className="no-touch:opacity-0 grouped-focus-visible:opacity-100 flex items-center group-hover:opacity-100">
-                  <RowAction
-                    label={channelActionLabel(channel, userId)}
-                    disabled={
-                      channels.isError ||
-                      channel.status === 'deleting' ||
-                      channel.createdBy !== userId
+                  <ChannelStatus
+                    status={channel.status}
+                    pendingLabel={
+                      channel.workspaceId ? 'com_ui_channels_workspace_not_assigned' : undefined
                     }
-                    onOpen={(button) => {
-                      triggerRef.current = button;
-                      setNewWorkspaceConnection(null);
-                      setDialog(channel.channelId);
-                    }}
+                    dot={false}
+                    /* An active connection is the quiet default and the dot says it; every other
+                       state needs an action, so its name is shown, not left to the dot's color. */
+                    className={channel.status === 'active' ? 'sr-only' : undefined}
                   />
                 </div>
-                {channel.createdBy === userId && channel.status !== 'deleting' && (
-                  <div className="no-touch:opacity-0 grouped-focus-visible:opacity-100 shrink-0 group-hover:opacity-100">
-                    <TooltipAnchor
-                      description={localize('com_ui_channels_delete_connection')}
-                      render={
-                        <Button
-                          type="button"
-                          variant="ghost"
-                          size="icon-xs"
-                          aria-label={localize('com_ui_channels_delete_connection')}
-                          onClick={(event) => {
-                            rowDeleteRef.current = event.currentTarget;
-                            removeRow.reset();
-                            setRowDelete(channel);
-                          }}
-                        >
-                          <X className="size-3.5" aria-hidden="true" />
-                        </Button>
-                      }
+                <div className="flex shrink-0 items-center">
+                  <div className="no-touch:opacity-0 grouped-focus-visible:opacity-100 flex items-center group-hover:opacity-100">
+                    <RowAction
+                      label={channelActionLabel(channel, userId)}
+                      disabled={channel.status === 'deleting' || channel.createdBy !== userId}
+                      onOpen={(button) => {
+                        triggerRef.current = button;
+                        setNewWorkspaceConnection(null);
+                        setDialog(channel.channelId);
+                      }}
                     />
                   </div>
-                )}
-              </div>
-            </li>
-          ))}
+                </div>
+              </li>
+            );
+          })}
         </ul>
       )}
-      <DeleteChannelDialog
-        open={rowDelete != null}
-        onOpenChange={(open) => {
-          if (!open && !removeRow.isLoading) setRowDelete(null);
-        }}
-        onConfirm={() => rowDelete && removeRow.mutate(rowDelete.channelId)}
-        loading={removeRow.isLoading}
-        error={removeRow.isError ? localize(channelErrorLabel(removeRow.error)) : undefined}
-        triggerRef={rowDeleteRef}
-      />
       <ChannelsDialog
         key={`library-${handoff.epoch}`}
         discord={canBindDiscord}
@@ -758,6 +784,7 @@ function OwnedChannels({
           create.reset();
           setCredentialMode('per_user');
           setWorkspaceId('');
+          setThreadContext('everyone');
           setDialog('add');
         }}
       />
@@ -771,7 +798,7 @@ function OwnedChannels({
         <OGDialogContent
           ref={setContentRef}
           tabIndex={-1}
-          className="w-11/12 max-w-2xl gap-0 overflow-visible p-0"
+          className="w-11/12 max-w-2xl overflow-visible"
           showCloseButton={dialog !== 'add'}
           focusOutline="hidden"
           aria-describedby={undefined}
@@ -787,18 +814,15 @@ function OwnedChannels({
             restoreFocusRef.current = true;
           }}
         >
-          <div className="flex max-h-[85dvh] flex-col">
-            <div
-              className={cn(
-                'flex items-center gap-3 px-6 pb-4',
-                dialog === 'add' ? 'pt-6' : 'pt-4',
+          <div className="flex max-h-[80dvh] flex-col gap-4">
+            <div className={cn('flex items-center gap-3', dialog !== 'add' && 'pe-10')}>
+              {dialog !== 'add' && selected && (
+                <ChannelHeaderIcon channel={selected} onOpen={() => void channels.refetch()} />
               )}
-            >
-              {dialog !== 'add' && selected && <ChannelHeaderIcon channel={selected} />}
               <div className="min-w-0 space-y-1">
                 <OGDialogTitle>
                   {dialog === 'discord'
-                    ? localize('com_ui_discord_channel_link')
+                    ? localize('com_ui_discord_channels')
                     : localize(dialog === 'add' ? 'com_ui_channels_add_slack' : connectionTitle)}
                 </OGDialogTitle>
                 {dialog === 'add' && workspaces.isSuccess && !useWorkspace && (
@@ -809,7 +833,7 @@ function OwnedChannels({
               </div>
             </div>
             <div
-              className="flex min-h-0 flex-1 flex-col"
+              className="flex min-h-0 flex-1 flex-col gap-4"
               onKeyDown={(event) => {
                 // The builder owns a form; credentials must never submit that form.
                 if (event.key === 'Enter' && event.target instanceof HTMLInputElement)
@@ -821,19 +845,11 @@ function OwnedChannels({
                   agentId={agentId}
                   principal={discordPrincipal}
                   portal={contentElement}
-                  openSettings={() => {
-                    restoreFocusRef.current = false;
-                    setLibraryOpen(false);
-                    setDialog(null);
-                    setHandoff((current) => ({
-                      epoch: current.epoch + 1,
-                      trigger: triggerRef.current,
-                    }));
-                  }}
+                  openSettings={openSettings}
                 />
               )}
               {dialog === 'add' && (
-                <div className="space-y-4 overflow-y-auto px-6 pb-6">
+                <div className="space-y-4 overflow-y-auto">
                   {workspaces.isLoading && <Loading label="com_ui_channels_loading" />}
                   {workspaces.isError && (
                     <ErrorCard
@@ -854,7 +870,10 @@ function OwnedChannels({
                       </div>
                       {availableWorkspaces.length === 0 ? (
                         <Alert variant="info">
-                          {localize('com_ui_channels_workspace_connect_first')}
+                          {localize('com_ui_channels_workspace_connect_first')}{' '}
+                          <Button type="button" variant="alert-action" onClick={openSettings}>
+                            {localize('com_ui_channels_open_slack_settings')}
+                          </Button>
                         </Alert>
                       ) : (
                         <ControlCombobox
@@ -907,6 +926,13 @@ function OwnedChannels({
                       }
                       disabled={create.isLoading}
                       aria-labelledby={`${id}-mode`}
+                    />
+                  )}
+                  {workspaces.isSuccess && (
+                    <ThreadContextField
+                      value={threadContext}
+                      onChange={setThreadContext}
+                      disabled={create.isLoading}
                     />
                   )}
                   {create.isError && (

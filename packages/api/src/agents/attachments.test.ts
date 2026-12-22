@@ -16,13 +16,20 @@ import {
   collectFileIds,
   collectTurnHistoricalIds,
   partitionRequestAttachments,
+  splitCarriedAttachments,
+  withoutFilesIn,
   collectHistoricalAttachmentIds,
   admitSteerAttachmentHistory,
   rollbackSteerAttachmentHistory,
   buildAgentScopedContext,
+  assertTurnScopeLimits,
+  captureAgentTurnScope,
+  getTurnScopeEndpoint,
   getAgentContextAttachments,
+  buildTurnScopedAttachmentMap,
   buildAgentContextAttachmentsByAgentId,
   isModelBoundAttachmentFile,
+  readAgentFiles,
   isToolOwnedAttachment,
 } from './attachments';
 import { applyTurnDelivery, resolveTurnDeliveryRouting } from './files/delivery';
@@ -234,6 +241,22 @@ describe('agent attachment helpers', () => {
     expect(
       collectTurnHistoricalIds({ historical: earlier, attachments: handed, requested: undefined }),
     ).toEqual(new Set());
+  });
+
+  it('leaves a file an earlier message carries to that message', () => {
+    const doc = { file_id: 'doc' };
+    const own = { file_id: 'own' };
+    const fresh = { file_id: 'fresh' };
+
+    expect(
+      splitCarriedAttachments({
+        attachments: [doc, own, fresh],
+        modelBound: [doc, fresh],
+        messageFiles: { m1: [doc], m3: [own] },
+        latestMessageId: 'm3',
+      }),
+    ).toEqual({ turn: [own, fresh], turnModelBound: [fresh], carried: [doc] });
+    expect(withoutFilesIn([doc, fresh, null], [doc])).toEqual([fresh, null]);
   });
 
   it('reads a request that named no file as bringing none', () => {
@@ -875,6 +898,111 @@ describe('agent attachment helpers', () => {
         req,
       }),
     ).resolves.toEqual(new Map());
+  });
+});
+
+describe('agent turn scope', () => {
+  const req = { user: { id: 'user-1' }, config: {} } as unknown as ServerRequest;
+  const primary = { id: 'primary', endpoint: EModelEndpoint.openAI };
+
+  it('keeps the captured request and agent after the source options are cleared', () => {
+    const options: Record<string, unknown> | null = {
+      req,
+      agent: primary,
+      endpoint: EModelEndpoint.agents,
+      endpointType: EModelEndpoint.custom,
+      attachments: [],
+    };
+    const scope = captureAgentTurnScope(options);
+    options.req = null;
+    options.agent = null;
+
+    expect(scope).toEqual({
+      req,
+      agent: primary,
+      endpoint: EModelEndpoint.agents,
+      endpointType: EModelEndpoint.custom,
+    });
+    expect(getTurnScopeEndpoint(scope)).toBe(EModelEndpoint.openAI);
+    expect(getTurnScopeEndpoint({ endpoint: EModelEndpoint.agents })).toBe(EModelEndpoint.agents);
+  });
+
+  it('scopes context files to identified agents and leaves shared files out', () => {
+    const own = makeTextFile('own', 'own.txt', 'child only');
+    const shared = makeTextFile('shared', 'shared.txt', 'shared');
+    const map = buildTurnScopedAttachmentMap({
+      scope: { req, agent: primary, endpointType: EModelEndpoint.custom },
+      agents: [primary, { id: 'child', endpoint: 'Moonshot' }, { endpoint: 'nameless' }, null],
+      attachmentsByAgentId: new Map([
+        ['primary', [shared]],
+        ['child', [own, shared]],
+      ]),
+      sharedRunAttachmentIds: new Set(['shared']),
+    });
+
+    expect([...map.keys()]).toEqual(['primary', 'child']);
+    expect(map.get('primary')).toEqual([]);
+    expect(map.get('child')).toEqual([own]);
+  });
+
+  it('checks the turn budget against the captured request config', () => {
+    const scope = captureAgentTurnScope({
+      req: { config: { fileConfig: { fileContextCharLimit: 5 } } } as unknown as ServerRequest,
+      agent: primary,
+    });
+
+    expect(() =>
+      assertTurnScopeLimits({
+        scope,
+        attachments: [makeTextFile('long', 'long.txt', 'more than five characters')],
+      }),
+    ).toThrow(AgentAttachmentLimitError);
+    expect(
+      assertTurnScopeLimits({ scope, attachments: [makeTextFile('short', 'a.txt', 'tiny')] }),
+    ).toEqual(expect.objectContaining({ extractedTextChars: 4 }));
+  });
+});
+
+describe('reading the files that agents carry', () => {
+  const req = { body: { fileTokenLimit: 1000 }, config: {} } as unknown as ServerRequest;
+  const own = makeTextFile('own', 'own.txt', 'Own private notes');
+  const shared = makeTextFile('shared', 'shared.txt', 'Sent with the turn');
+  const primary = {
+    id: 'primary',
+    endpoint: EModelEndpoint.openAI,
+    agentContextAttachments: [own],
+  };
+  const child = { id: 'child', endpoint: null, agentContextAttachments: [own, shared] };
+
+  it('reads each agent its own files, under its own endpoint', async () => {
+    const read = jest.fn(buildAgentScopedContext);
+    const texts = await readAgentFiles([primary, child, { endpoint: 'nameless' }], {
+      scope: { req, agent: primary },
+      read,
+    });
+
+    expect(texts.get('primary')).toContain('Own private notes');
+    expect(texts.get('child')).toContain('Sent with the turn');
+    const [given] = read.mock.calls[0];
+    expect(given.agentIds).toEqual(['primary', 'child']);
+    expect(given.endpoint).toBe(EModelEndpoint.openAI);
+    expect(given.endpointsByAgentId).toEqual(
+      new Map([
+        ['primary', { endpoint: EModelEndpoint.openAI }],
+        ['child', { endpoint: undefined }],
+      ]),
+    );
+    expect(given.sharedAttachments).toBeUndefined();
+  });
+
+  it('leaves out a file that was sent with the turn', async () => {
+    const texts = await readAgentFiles([child], {
+      scope: { req, agent: child },
+      turn: { sharedRunAttachmentIds: new Set(['shared']), sharedAttachments: [shared] },
+    });
+
+    expect(texts.get('child')).toContain('Own private notes');
+    expect(texts.get('child')).not.toContain('Sent with the turn');
   });
 });
 

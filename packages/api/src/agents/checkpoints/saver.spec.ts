@@ -1,4 +1,7 @@
+import { tool } from '@langchain/core/tools';
+import { HumanMessage } from '@librechat/agents/langchain/messages';
 import { emptyCheckpoint, INTERRUPT } from '@langchain/langgraph-checkpoint';
+import { Run, Providers, HookRegistry, FakeChatModel } from '@librechat/agents';
 import type { CheckpointRepository } from '@librechat/data-schemas';
 import {
   LazyMongoSaver,
@@ -99,4 +102,75 @@ test('failed interrupt persistence unanchors an ordinary checkpoint through the 
   );
   await saver.put(config, checkpoint, metadata);
   expect(repository.save).not.toHaveBeenCalled();
+});
+
+test('a blocking Stop hook continues the completed reply without persisting clean segments', async () => {
+  const repository = storage();
+  const checkpointer = new LazyMongoSaver({
+    repository,
+    conversationId: 'root',
+    stopContinuation: true,
+  });
+  const hooks = new HookRegistry();
+  hooks.register('Stop', {
+    hooks: [
+      async ({ stopHookActive }) =>
+        stopHookActive ? {} : { decision: 'block', additionalContext: 'Double check' },
+    ],
+  });
+  const run = await Run.create({
+    runId: 'stop-test',
+    skipCleanup: true,
+    tokenCounter: () => 1,
+    hooks,
+    graphConfig: {
+      type: 'standard',
+      maxContextTokens: 100_000,
+      llmConfig: { provider: Providers.OPENAI, streaming: true, apiKey: 'test' },
+      tools: [tool(async () => 'Friday', { name: 'weekday', description: 'Today' })],
+      compileOptions: { checkpointer },
+    },
+  });
+  if (!run.Graph) throw new Error('Missing graph');
+  run.Graph.overrideModel = new FakeChatModel({
+    responses: ['', 'First', 'Checked'],
+    toolCalls: [{ name: 'weekday', id: 'day', args: {}, type: 'tool_call' }],
+  });
+  await run.processStream(
+    { messages: [new HumanMessage('hello')] },
+    {
+      configurable: {
+        thread_id: 'root',
+        [LIBRECHAT_CHECKPOINT_NAMESPACE_KEY]: 'generation',
+        [LIBRECHAT_CHECKPOINT_OWNER_KEY]: 'owner',
+      },
+      version: 'v2',
+    },
+  );
+  expect(run.Graph.messages.map((message) => message.content)).toEqual([
+    'hello',
+    '',
+    'Friday',
+    'First',
+    expect.stringContaining('Double check'),
+    'Checked',
+  ]);
+  expect(repository.save).not.toHaveBeenCalled();
+});
+
+test('a completed segment stays local to its generation and yields to a subsequent pause', async () => {
+  const repository = storage();
+  const saver = new LazyMongoSaver({ repository, stopContinuation: true });
+  const scope = { thread_id: 'chat', [LIBRECHAT_CHECKPOINT_NAMESPACE_KEY]: 'first' };
+  const saved = await saver.put({ configurable: scope }, emptyCheckpoint(), metadata);
+  const replacement = { ...saved.configurable, [LIBRECHAT_CHECKPOINT_NAMESPACE_KEY]: 'second' };
+  expect(await saver.getTuple({ configurable: replacement })).toBeUndefined();
+  const pause = emptyCheckpoint();
+  await saver.putWrites(
+    { configurable: { ...scope, checkpoint_id: pause.id } },
+    [[INTERRUPT, 'pause']],
+    'task',
+  );
+  await saver.put(saved, pause, metadata);
+  expect(await saver.getTuple(saved)).toBeUndefined();
 });

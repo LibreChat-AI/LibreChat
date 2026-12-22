@@ -455,6 +455,25 @@ describe('MessageNav', () => {
       expect(entry.preview.length).toBe(83);
     });
 
+    it.each([
+      ['text', { text: 'West led.\\ue202turn0search0 \\ui{a} See `\\ui{b}`.' }],
+      [
+        'content parts',
+        {
+          text: '',
+          content: [{ type: 'text', text: 'West led.\\ue202turn0search0 \\ui{a} See `\\ui{b}`.' }],
+        },
+      ],
+    ])("leaves markers out of a reply's preview, saved as %s", (_name, saved) => {
+      const reply = buildMessage({ messageId: 'a', isCreatedByUser: false, ...saved });
+      expect(buildEntry('a', asTMessage(reply)).preview).toBe('West led. See `\\ui{b}`.');
+    });
+
+    it('keeps a marker in the preview of a prompt', () => {
+      const prompt = buildMessage({ messageId: 'a', isCreatedByUser: true, text: 'Why \\ui{a}?' });
+      expect(buildEntry('a', asTMessage(prompt)).preview).toBe('Why \\ui{a}?');
+    });
+
     it('skips sparse content entries when deriving preview text', () => {
       const entry = buildEntry(
         'a',

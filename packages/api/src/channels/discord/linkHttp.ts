@@ -20,12 +20,12 @@ import {
 import { DISCORD_CALLBACK_PATH, DISCORD_MANAGEMENT_PATH, readOpenID } from './http';
 import { createDiscordBrowserConsent, createDiscordConsentScope } from './browser';
 import { createDiscordManagementSettingsReader } from './runtime';
-import { getSafeErrorMetadata } from '~/utils/errors';
 import { createDiscordComponents } from './component';
 import { getOAuthCallbackUrl } from '~/oauth/url';
 import { createDiscordLinkProof } from './proof';
 import { slackPublicURL } from '../workspaces';
 import { isDiscordLinkState } from './states';
+import { diagnose } from './diagnostics';
 
 export const DISCORD_LINK_COOKIE = 'discord_link';
 const issuer = 'librechat:discord:oauth';
@@ -209,7 +209,7 @@ export function createDiscordLinkHandlers(deps: {
         });
         return fail(result.ok ? 'linked' : result.error.code);
       } catch (error) {
-        deps.logError(getSafeErrorMetadata(error));
+        deps.logError(diagnose(error));
         return fail('unavailable');
       }
     },

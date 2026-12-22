@@ -143,7 +143,7 @@ describe('entity avatar filename content filtering', () => {
 
     expect(res.status).toHaveBeenCalledWith(201);
     expect(db.updateAgent).toHaveBeenCalled();
-    expect(avatarCache.delete).toHaveBeenCalledWith('user-1:tenant-1:agents_avatar_refresh');
+    expect(avatarCache.delete).toHaveBeenCalledWith('user-1:tenant-1:agents_avatar_refresh_v2');
   });
 
   it('blocks an agent avatar filename before database or storage work', async () => {

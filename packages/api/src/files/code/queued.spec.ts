@@ -139,4 +139,19 @@ describe('queued code-file destinations', () => {
       advertised.get('second'),
     );
   });
+
+  it('announces oversized code files under their own context key without listing them as queued', () => {
+    const oversized = file('big-pdf', {
+      filename: 'scan.pdf',
+      type: 'application/pdf',
+      bytes: 60 * 1024 * 1024,
+    });
+    const current = agent('parent', []);
+    current.provisionState!.tooLargeCodeFiles = [oversized];
+
+    prepareQueuedCodeFileContext(current, [current], 'user-1');
+
+    expect(current.dynamicToolContextMap?.queued_code_files).toBeUndefined();
+    expect(current.dynamicToolContextMap?.oversized_code_files).toContain('"scan.pdf" (60 MB)');
+  });
 });

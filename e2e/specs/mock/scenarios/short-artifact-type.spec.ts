@@ -8,6 +8,7 @@ import {
   seedMessages,
 } from '../db';
 import type { SeedMessage } from '../db';
+import { skipUpstream, watchUpstream } from '../upstream';
 import { messagesView } from '../helpers';
 
 /**
@@ -15,8 +16,26 @@ import { messagesView } from '../helpers';
  * normalized once, so the row, the Sandpack template, the dependency set and the panel file all
  * take the React path. The component computes its text, so a static template, which would show
  * the source instead of running it, cannot produce the asserted string.
+ *
+ * Running the component takes Sandpack's hosted runtime: its bundler, the npm version lookup and
+ * the package CDN, none of which the run owns. The row, the template and the panel file are
+ * asserted without it. The computed text is asserted whenever those hosts answer; when one of
+ * them does not, the test ends as skipped and names the request, since no change under test can
+ * make an outside host answer.
  */
 test.describe.configure({ timeout: 180_000 });
+
+/**
+ * The hosts a runtime boot waits on: the bundler and the package CDN (`codesandbox.io`), the
+ * npm version lookup, and the packager the CDN falls back to for a version it has not built.
+ * Sandpack's telemetry collector is left out, since a boot does not wait on it.
+ */
+const RUNTIME_HOSTS =
+  /(^|\.)codesandbox\.io$|^data\.jsdelivr\.com$|\.execute-api\.[\w-]+\.amazonaws\.com$/;
+
+/** The runtime template loads the bundler itself; the static one loads a per-preview subdomain
+ *  of `sandpack-static-server.codesandbox.io`, which this does not match. */
+const RUNTIME_BUNDLER = /^https:\/\/[\w-]+-sandpack\.codesandbox\.io\//;
 
 const ROOT_PARENT = '00000000-0000-0000-0000-000000000000';
 const REACT_ARTIFACT = [
@@ -47,6 +66,7 @@ test('a short react type renders as a React artifact @scenario:short-react-type-
       { conversationId, title: 'Short artifact type', updatedAt: new Date() },
     ]);
     await seedMessages(userEmail, conversationId, [message]);
+    const misses = watchUpstream(page, RUNTIME_HOSTS);
     await page.goto(`/c/${conversationId}`, { timeout: 15000 });
 
     const messages = messagesView(page);
@@ -59,16 +79,34 @@ test('a short react type renders as a React artifact @scenario:short-react-type-
     await row.click();
     const panel = page.locator('#artifact-viewer');
     await expect(panel).toBeVisible();
-    /** The React template boots Sandpack's hosted runtime, which can time out on a slow network;
-     *  Sandpack then offers its own retry, so a timed-out boot is retried rather than failed. */
+    await expect(panel.locator('iframe')).toHaveAttribute('src', RUNTIME_BUNDLER);
+    /** The download is named after the panel file, `App.tsx` on the React path. */
+    const [download] = await Promise.all([
+      page.waitForEvent('download'),
+      panel.getByRole('button', { name: 'Download Artifact', exact: true }).click(),
+    ]);
+    expect(download.suggestedFilename()).toBe('Sum.tsx');
+
+    /** A boot that times out leaves Sandpack's own retry in the panel, beside the frame, so a
+     *  timed-out boot is retried rather than failed. */
     const preview = panel.locator('iframe').contentFrame();
-    await expect(async () => {
-      const retry = preview.getByRole('button', { name: 'Try again' });
-      if (await retry.isVisible()) {
-        await retry.click();
+    try {
+      await expect(async () => {
+        const retry = panel.getByRole('button', { name: 'Try again' });
+        if (await retry.isVisible()) {
+          await retry.click();
+        }
+        await expect(preview.getByText('Sum is 5', { exact: true })).toBeVisible({
+          timeout: 30000,
+        });
+      }).toPass({ timeout: 100000 });
+    } catch (error) {
+      const unanswered = misses();
+      if (unanswered.length === 0) {
+        throw error;
       }
-      await expect(preview.getByText('Sum is 5', { exact: true })).toBeVisible({ timeout: 30000 });
-    }).toPass({ timeout: 100000 });
+      skipUpstream("Sandpack's hosted runtime", unanswered);
+    }
   } finally {
     await deleteMessagesByConversation([conversationId]);
     await deleteConversations([conversationId]);

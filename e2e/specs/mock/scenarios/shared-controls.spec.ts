@@ -44,7 +44,7 @@ test.describe('over a dialog', () => {
 
     await page.getByRole('button', { name: 'Chat options' }).click();
     await page.getByTestId('share-conversation-menu-item').click();
-    const dialog = page.getByRole('dialog', { name: 'Share link to chat' });
+    const dialog = page.getByRole('dialog', { name: 'Share chat' });
     await expect(dialog).toBeVisible();
 
     const note = 'Your name and any messages you add after sharing stay private.';

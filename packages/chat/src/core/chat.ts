@@ -26,6 +26,7 @@ import type {
   ChatTransportError,
 } from './types';
 import { isRetryableNetworkError } from './resumable/start';
+import { reportListenerError } from './listeners';
 import { SerialJobExecutor } from './executor';
 import { markApproval } from './pending';
 
@@ -340,19 +341,6 @@ const openUntilAborted = <T>(
     () => undefined,
   );
   return untilAborted(opening, signal);
-};
-
-/**
- * Reports a host listener's failure the way the DOM reports a throwing event listener, so one
- * faulty subscriber neither hides a change from the others nor interrupts the chat's transition.
- */
-const reportListenerError = (error: unknown): void => {
-  const { reportError } = globalThis as { reportError?: (error: unknown) => void };
-  if (reportError) {
-    reportError(error);
-    return;
-  }
-  console.error(error);
 };
 
 const streamingEvents = new Set<ChatEvent['type']>(['created', 'sync', 'step', 'text']);

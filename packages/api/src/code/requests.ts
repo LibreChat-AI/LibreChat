@@ -5,8 +5,11 @@ interface RequestStatus {
   requestId: string;
   state: 'queued' | 'admitted' | 'completed' | 'failed' | 'cancelled';
   result?: unknown;
-  error?: { code: string };
+  error?: { code: string; message?: string; commandFailure?: unknown };
 }
+
+/** Longer worker text is never one of the reasons LibreChat recognizes, so it is not kept. */
+const MAX_FAILURE_MESSAGE_LENGTH = 512;
 
 /** A failed body read is transport uncertainty, not malformed application data. */
 export class WorkspaceResponseTransportError extends Error {}
@@ -60,7 +63,11 @@ export interface DurableWorkspaceTransport<TRequest, TResult> {
     error: Error;
     rateLimitDelayMs?: number;
   }>;
-  terminalFailure: (code?: string) => Error;
+  /**
+   * `message` is the worker's own text and `commandFailure` its unvalidated classification:
+   * recognize them, never relay them.
+   */
+  terminalFailure: (code?: string, message?: string, commandFailure?: unknown) => Error;
   invalid: () => Error;
   insufficient: () => Error;
   timeout: () => Error;
@@ -79,19 +86,33 @@ function status(value: unknown, id: string): RequestStatus | undefined {
     !['queued', 'admitted', 'completed', 'failed', 'cancelled'].includes(String(record.state))
   )
     return;
-  const error = record.error;
-  if (
-    error !== undefined &&
-    (error == null ||
-      typeof error !== 'object' ||
-      typeof (error as Record<string, unknown>).code !== 'string')
-  )
-    return;
+  const error = record.error === undefined ? undefined : failure(record.error);
+  if (error === null) return;
   return {
     requestId: id,
     state: record.state as RequestStatus['state'],
     result: record.result,
-    ...(error === undefined ? {} : { error: { code: (error as { code: string }).code } }),
+    ...(error === undefined ? {} : { error }),
+  };
+}
+
+/**
+ * A failed request's code, its message when it is short enough to keep, and its command failure
+ * as received; null when malformed.
+ */
+function failure(value: unknown): RequestStatus['error'] | null {
+  if (value == null || typeof value !== 'object' || !('code' in value)) return null;
+  if (typeof value.code !== 'string') return null;
+  const message =
+    'message' in value &&
+    typeof value.message === 'string' &&
+    value.message.length <= MAX_FAILURE_MESSAGE_LENGTH
+      ? value.message
+      : undefined;
+  return {
+    code: value.code,
+    ...(message === undefined ? {} : { message }),
+    ...('commandFailure' in value ? { commandFailure: value.commandFailure } : {}),
   };
 }
 
@@ -201,7 +222,11 @@ export async function executeDurableWorkspaceRequest<TRequest, TResult>(
       }
       if (current?.state === 'failed') {
         terminal = true;
-        throw options.terminalFailure(current.error?.code);
+        throw options.terminalFailure(
+          current.error?.code,
+          current.error?.message,
+          current.error?.commandFailure,
+        );
       }
       if (Date.now() >= options.deadlineAtMs) throw options.timeout();
       try {

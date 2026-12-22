@@ -32,15 +32,19 @@ export default function AutoHeight({
     if (node == null) {
       return;
     }
-    const measure = () => {
-      const next = node.getBoundingClientRect().height;
-      setHeight((previous) => (previous === next ? previous : next));
-    };
-    measure();
+    const apply = (next: number) => setHeight((previous) => (previous === next ? previous : next));
+    apply(node.getBoundingClientRect().height);
     if (typeof ResizeObserver === 'undefined') {
       return;
     }
-    const observer = new ResizeObserver(measure);
+    /**
+     * The observer reports the layout size, which ignores ancestor transforms, and its
+     * first callback lands before paint. The rect above, read while an opening dialog is
+     * still zoomed in, is scaled down, and no later resize would correct it.
+     */
+    const observer = new ResizeObserver(([entry]) =>
+      apply(entry.borderBoxSize?.[0]?.blockSize ?? node.getBoundingClientRect().height),
+    );
     observer.observe(node);
     return () => observer.disconnect();
   }, [reducedMotion]);

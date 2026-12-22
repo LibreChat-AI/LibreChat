@@ -328,7 +328,7 @@ export function createSubscriptions(mongoose: typeof import('mongoose')): Subscr
         { ...fenced, ...holds },
         // The only writer of `revision`: an edit moves it in the same write that applies it.
         { $set: set, $unset: unset, $inc: { revision: 1, ...along } },
-        { new: true, runValidators: true },
+        { returnDocument: 'after', runValidators: true },
       ).lean<SubscriptionRecord>();
     // Both numbers move by one, so a grant made for this revision is made for the next, and
     // one already left behind stays behind. Two writes, because a path that is not there

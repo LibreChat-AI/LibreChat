@@ -1,7 +1,15 @@
 import { useId, useMemo, useRef, useState } from 'react';
+import { Check, Copy } from 'lucide';
 import { apiBaseUrl } from 'librechat-data-provider';
-import { Check, ChevronLeft, Copy, FileQuestion, Pencil } from 'lucide-react';
-import { Button, Radio, Spinner, TooltipAnchor, useToastContext } from '@librechat/client';
+import { ChevronLeft, FileQuestion, Pencil } from 'lucide-react';
+import {
+  Radio,
+  Button,
+  Spinner,
+  MorphIcon,
+  TooltipAnchor,
+  useToastContext,
+} from '@librechat/client';
 import type { TSkillFileContentResponse } from 'librechat-data-provider';
 import SkillTextEditor from '~/components/Skills/display/SkillTextEditor';
 import { useGetSkillFileContentQuery } from '~/data-provider';
@@ -122,11 +130,7 @@ export default function File({
                   aria-label={localize('com_ui_copy_to_clipboard')}
                   onClick={copy}
                 >
-                  {copied ? (
-                    <Check className="size-4" aria-hidden="true" />
-                  ) : (
-                    <Copy className="size-4" aria-hidden="true" />
-                  )}
+                  <MorphIcon icon={copied ? Check : Copy} className="size-4" />
                 </Button>
               }
             />

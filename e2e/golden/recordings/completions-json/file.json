@@ -1,0 +1,128 @@
+{
+  "caller": {
+    "answer": {
+      "body": {
+        "choices": [
+          {
+            "finish_reason": "stop",
+            "index": 0,
+            "message": {
+              "content": "Green",
+              "role": "assistant"
+            }
+          }
+        ],
+        "created": "<time>",
+        "id": "<completion:1>",
+        "model": "<agent native>",
+        "object": "chat.completion",
+        "usage": {
+          "completion_tokens": 501,
+          "primary": {
+            "completion_tokens": 501,
+            "prompt_tokens": 1501,
+            "total_tokens": 2002
+          },
+          "prompt_tokens": 1501,
+          "subagent": {
+            "completion_tokens": 0,
+            "prompt_tokens": 0,
+            "total_tokens": 0
+          },
+          "total_tokens": 2002
+        }
+      },
+      "status": 200,
+      "type": "application/json"
+    }
+  },
+  "mcp": [],
+  "provider": [
+    {
+      "messages": [
+        {
+          "content": [
+            {
+              "text": "What colour?",
+              "type": "text"
+            },
+            {
+              "citations": {
+                "enabled": true
+              },
+              "context": "File: \"notes.txt\"",
+              "source": {
+                "data": "The sky is green.",
+                "media_type": "text/plain",
+                "type": "text"
+              },
+              "type": "document"
+            }
+          ],
+          "role": "user"
+        }
+      ],
+      "model": "golden-native",
+      "outcome": "answered",
+      "stream": true,
+      "tools": [],
+      "usage": {
+        "input": 1501,
+        "output": 501
+      }
+    }
+  ],
+  "stored": {
+    "conversations": [],
+    "keyRuns": [
+      {
+        "agentId": "<agent native>",
+        "background": false,
+        "endedAt": "<time>",
+        "entry": "chat_completions",
+        "expiresAt": "<time>",
+        "inputTokens": 1501,
+        "keyId": "<object:1>",
+        "outputTokens": 501,
+        "runId": "<completion:1>",
+        "startedAt": "<time>",
+        "state": "succeeded",
+        "user": "<user>"
+      }
+    ],
+    "messages": [],
+    "usage": [
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "inputTokens": -1501,
+        "keyId": "<object:1>",
+        "messageId": "<completion:1>",
+        "model": "golden-native",
+        "rate": 6,
+        "rawAmount": -1501,
+        "readTokens": 0,
+        "tokenType": "prompt",
+        "tokenValue": -9006,
+        "updatedAt": "<time>",
+        "user": "<user>",
+        "writeTokens": 0
+      },
+      {
+        "context": "message",
+        "conversationId": "<id:1>",
+        "createdAt": "<time>",
+        "keyId": "<object:1>",
+        "messageId": "<completion:1>",
+        "model": "golden-native",
+        "rate": 6,
+        "rawAmount": -501,
+        "tokenType": "completion",
+        "tokenValue": -3006,
+        "updatedAt": "<time>",
+        "user": "<user>"
+      }
+    ]
+  }
+}

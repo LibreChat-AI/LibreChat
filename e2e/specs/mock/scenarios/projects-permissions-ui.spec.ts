@@ -4,6 +4,7 @@ import type { Headers, Member } from './projects.helpers';
 import { login, cleanup, assignRole, uniqueName, signInMember } from './projects.helpers';
 import { getPrimaryE2EUser } from '../../../setup/users.mock';
 import { openSidebar } from './sidebar';
+import { openPanel } from './panels';
 
 /**
  * The client follows the role's PROJECTS permissions: a role without USE sees no projects and
@@ -89,7 +90,7 @@ test.describe('Chat Projects permissions in the client', () => {
 
       const { page } = member;
       await reloadCounting(page);
-      await page.getByTestId('nav-panel-projects').click();
+      await openPanel(page, 'projects', 'Projects');
       const panel = page.getByRole('region', { name: 'Projects', exact: true });
       await expect(panel.getByRole('link', { name, exact: true })).toBeVisible({ timeout: 15000 });
       await page.goto('/projects?new=1', { timeout: 10000 });

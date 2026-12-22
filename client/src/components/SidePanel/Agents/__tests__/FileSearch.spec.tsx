@@ -35,11 +35,11 @@ jest.mock('~/hooks/Files/useFileHandling', () => ({
   useFileHandlingNoChatContext: (...args: unknown[]) => mockUseFileHandlingNoChatContext(...args),
 }));
 
+jest.mock('~/hooks/Files/useSharePointEnabled', () => ({ __esModule: true, default: () => false }));
+
 jest.mock('~/hooks/Files/useSharePointFileHandling', () => ({
   useSharePointFileHandlingNoChatContext: () => ({
     handleSharePointFiles: jest.fn(),
-    isProcessing: false,
-    downloadProgress: 0,
   }),
 }));
 

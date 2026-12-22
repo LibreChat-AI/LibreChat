@@ -1,12 +1,20 @@
+import express from 'express';
+import request from 'supertest';
 import { ContentTypes, FileSources } from 'librechat-data-provider';
+import type { SseStreamTelemetry } from '~/telemetry/stream';
+import type { GenerationJob } from '~/types/stream';
+import type { ServerRequest } from '~/types';
 import {
   getAzureResponseEndpoint,
   sanitizeAzureAgent,
   sanitizeAzureAvatar,
+  createAzureReplacer,
   sanitizeAzureFile,
   sanitizeAzureMessages,
   sanitizeAzureUser,
 } from './response';
+import { createReplayWriter } from '~/stream/replay';
+import { sendEvent } from '~/utils/events';
 
 const base = 'https://account.blob.core.windows.net/files';
 const signed = `${base}/images/owner/avatar.png?sv=1&sig=placeholder&manual=true`;
@@ -94,5 +102,131 @@ test('keeps null and primitive stored files and attachments without breaking Azu
   ).toEqual({
     files: [null, 'text', 0],
     attachments: [null, 'text', 0],
+  });
+});
+
+describe('private container responses', () => {
+  const env = process.env;
+  const owner = '65cfb246f7ecadb8b1e8036c';
+  const blob = `${base}/images/${owner}`;
+  const sas = 'BlobEndpoint=https://account.blob.core.windows.net/;SharedAccessSignature=sv=1';
+  const endpoint = `${base}/`;
+  const respond = () => {
+    const file = { source: FileSources.azure_blob, filepath: `${blob}/f1__my%20photo.webp` };
+    return {
+      file: sanitizeAzureFile(file).filepath,
+      upload: sanitizeAzureFile({ ...file, filepath: `${base}/uploads/${owner}/f2__doc.pdf` })
+        .filepath,
+      user: sanitizeAzureUser({ avatar: `${blob}/avatar-1.png?manual=true` }, endpoint).avatar,
+      agent: sanitizeAzureAgent({
+        avatar: { source: FileSources.azure_blob, filepath: `${blob}/agent-a-avatar-1.png` },
+      }).avatar?.filepath,
+      message: sanitizeAzureMessages([{ files: [file] }], endpoint)[0].files?.[0].filepath,
+    };
+  };
+
+  afterEach(() => {
+    process.env = env;
+  });
+
+  test.each<[string, NodeJS.ProcessEnv]>([
+    ['SAS', { AZURE_STORAGE_CONNECTION_STRING: sas }],
+    ['account key', { AZURE_STORAGE_CONNECTION_STRING: 'AccountName=account;AccountKey=a2V5' }],
+    ['managed identity', { AZURE_STORAGE_ACCOUNT_NAME: 'account' }],
+  ])('points images and avatars at the authorized app route with %s', (_name, credential) => {
+    process.env = { ...env, ...credential, AZURE_STORAGE_PUBLIC_ACCESS: 'false' };
+    expect(respond()).toEqual({
+      file: `/images/${owner}/f1__my%20photo.webp`,
+      upload: `${base}/uploads/${owner}/f2__doc.pdf`,
+      user: `/images/${owner}/avatar-1.png?manual=true`,
+      agent: `/images/${owner}/agent-a-avatar-1.png`,
+      message: `/images/${owner}/f1__my%20photo.webp`,
+    });
+  });
+
+  test('gives every serialized reference the app route and leaves the records alone', () => {
+    process.env = {
+      ...env,
+      AZURE_STORAGE_ACCOUNT_NAME: 'account',
+      AZURE_STORAGE_PUBLIC_ACCESS: 'false',
+    };
+    const image = `${blob}/f1__my%20photo.webp`;
+    const record = {
+      text: image,
+      attachments: [{ filepath: `${base}/uploads/${owner}/f3__chart.png` }],
+      content: [{ image_file: { filepath: image } }, { files: [{ filepath: `${image}?v=1` }] }],
+      author: { avatar: `${blob}/avatar-1.png?manual=true` },
+      icons: [{ iconURL: image }, { avatarUrl: image }, { preview: image }],
+      others: [
+        { filepath: `${base}/uploads/${owner}/f2__doc.pdf` },
+        { filepath: 'https://other.blob.core.windows.net/files/images/a/b.png' },
+        { avatar: `${base}/images/${owner}/%E0%A4%A.png` },
+      ],
+    };
+    const before = structuredClone(record);
+
+    expect(JSON.parse(JSON.stringify(record, createAzureReplacer(process.env)))).toEqual({
+      text: image,
+      attachments: [{ filepath: `/images/${owner}/f3__chart.png` }],
+      content: [
+        { image_file: { filepath: `/images/${owner}/f1__my%20photo.webp` } },
+        { files: [{ filepath: `/images/${owner}/f1__my%20photo.webp` }] },
+      ],
+      author: { avatar: `/images/${owner}/avatar-1.png?manual=true` },
+      icons: ['iconURL', 'avatarUrl', 'preview'].map((key) => ({
+        [key]: `/images/${owner}/f1__my%20photo.webp`,
+      })),
+      others: record.others,
+    });
+    expect(record).toEqual(before);
+  });
+
+  test('serializes JSON, live events and replayed events with the same app setting', async () => {
+    const event = { event: 'attachment', data: { filepath: `${blob}/f1.png`, toolCallId: 't1' } };
+    const before = structuredClone(event);
+    const app = express();
+    app.set(
+      'json replacer',
+      createAzureReplacer({
+        AZURE_STORAGE_ACCOUNT_NAME: 'account',
+        AZURE_STORAGE_PUBLIC_ACCESS: 'false',
+      }),
+    );
+    app.get('/json', (_req, res) => {
+      res.json(event);
+    });
+    app.get('/events', (req, res) => {
+      const job = { metadata: { userId: owner } } as unknown as GenerationJob;
+      const telemetry = { recordWrite: () => undefined } as unknown as SseStreamTelemetry;
+      sendEvent(res, event);
+      createReplayWriter(req as ServerRequest, res, job, telemetry, 2)(event);
+      res.end();
+    });
+
+    const json = await request(app).get('/json');
+    const events = await request(app).get('/events').buffer(true);
+
+    const sent = { ...event, data: { ...event.data, filepath: `/images/${owner}/f1.png` } };
+    expect(json.body).toEqual(sent);
+    expect(events.text ?? events.body.toString()).toBe(
+      `event: message\ndata: ${JSON.stringify(sent)}\n\n`.repeat(2),
+    );
+    expect(event).toEqual(before);
+  });
+
+  test('keeps the blob URL for a public container', () => {
+    process.env = {
+      ...env,
+      AZURE_STORAGE_CONNECTION_STRING: sas,
+      AZURE_STORAGE_PUBLIC_ACCESS: 'true',
+    };
+    expect(createAzureReplacer(process.env)).toBeUndefined();
+    expect(respond()).toEqual({
+      file: `${blob}/f1__my%20photo.webp`,
+      upload: `${base}/uploads/${owner}/f2__doc.pdf`,
+      user: `${blob}/avatar-1.png?manual=true`,
+      agent: `${blob}/agent-a-avatar-1.png`,
+      message: `${blob}/f1__my%20photo.webp`,
+    });
   });
 });

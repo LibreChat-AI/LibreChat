@@ -16,14 +16,10 @@ jest.mock('@librechat/api', () => ({
   dispatchFileDeletion: jest.requireActual('../../../../../packages/api/src/files/dispatch')
     .dispatchFileDeletion,
   deleteRagFile: jest.fn(),
-  assertRemoteFileURL: jest.fn((url) => url),
   getSafeErrorMetadata: (...args) => mockGetSafeErrorMetadata(...args),
   getAzureContainerClient: (...args) => mockGetAzureContainerClient(...args),
   stripAzureBlobURL: jest.requireActual('../../../../../packages/api/src/cdn/azure-url')
     .stripAzureBlobURL,
-  getRemoteFileFetchMaxBytes: jest.fn(() => 1024),
-  getRemoteFileFetchTimeoutMs: jest.fn(() => 1000),
-  assertRemoteFileContentLength: jest.fn(),
 }));
 
 const { logger } = require('@librechat/data-schemas');

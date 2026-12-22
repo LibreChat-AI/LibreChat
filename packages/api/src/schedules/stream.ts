@@ -9,6 +9,7 @@ import { TERMINAL_PUBLICATION_RECONNECT_ERROR } from '~/stream/GenerationJobMana
 import { FIXED_STOP_HEADER, isPrivateScheduleStream } from './private';
 import { bindProtectedTelemetry } from '~/protection/telemetry';
 import { createSseStreamTelemetry } from '~/telemetry/stream';
+import { closeReconnectableStream } from '~/stream/replay';
 import { createFixedPauseReferences } from './reference';
 import { startSseKeepalive } from '~/stream/keepalive';
 import { loadFixedStopTarget } from './occurrence';
@@ -192,7 +193,7 @@ export function createFixedStreamHandler(deps: {
         if (!active || res.writableEnded || abort.signal.aborted) return;
         sse.recordErrorEventEmitted();
         if (error === TERMINAL_PUBLICATION_RECONNECT_ERROR) {
-          res.destroy();
+          closeReconnectableStream(res);
           return;
         }
         write(

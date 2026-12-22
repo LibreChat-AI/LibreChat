@@ -1,6 +1,6 @@
 import { useId, useState } from 'react';
 import { Controller } from 'react-hook-form';
-import { Checkbox, Label } from '@librechat/client';
+import { Checkbox, InfoHoverCard, Label } from '@librechat/client';
 import type { ScheduleForm } from './form';
 import { WorkspaceFields } from '~/components/SidePanel/Agents/Events/Workspaces';
 import { useLocalize } from '~/hooks';
@@ -43,15 +43,14 @@ export function ToolFields({ f, formId = FORM_ID }: { f: ScheduleForm; formId?: 
         name="mcpStrict"
         control={control}
         render={({ field }) => (
-          <div className="flex items-start gap-2">
+          <div className="flex items-center gap-2">
             <Checkbox
               id={`${formId}-mcp-strict`}
               checked={field.value}
               aria-labelledby={`${formId}-mcp-strict-label`}
-              aria-describedby={`${formId}-mcp-strict-note`}
               onCheckedChange={(checked) => field.onChange(checked === true)}
             />
-            <div className="space-y-1">
+            <div className="flex items-center gap-1">
               <Label
                 id={`${formId}-mcp-strict-label`}
                 htmlFor={`${formId}-mcp-strict`}
@@ -59,9 +58,7 @@ export function ToolFields({ f, formId = FORM_ID }: { f: ScheduleForm; formId?: 
               >
                 {localize('com_ui_schedule_mcp_strict')}
               </Label>
-              <p id={`${formId}-mcp-strict-note`} className="text-text-secondary text-xs">
-                {localize('com_ui_schedule_mcp_strict_note')}
-              </p>
+              <InfoHoverCard icon="info" text={localize('com_ui_schedule_mcp_strict_note')} />
             </div>
           </div>
         )}

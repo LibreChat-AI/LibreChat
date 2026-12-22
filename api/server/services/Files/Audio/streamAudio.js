@@ -54,7 +54,7 @@ function createChunkProcessor(user, messageId, maxInputChars) {
   return createSpeechChunkProcessor({
     user,
     messageId,
-    cache: getLogStores(CacheKeys.MESSAGES),
+    cache: getLogStores(CacheKeys.TTS_MESSAGES),
     getMessage,
     maxInputChars,
   });

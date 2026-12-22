@@ -15,6 +15,7 @@ describe('cn', () => {
     ['h-theme-field', 'h-theme-auth-field'],
     ['h-theme-button', 'h-theme-auth-button'],
     ['rounded-lg', 'rounded-theme-auth-control'],
+    ['rounded-theme-control-round', 'rounded-theme-control-inset'],
   ])('lets a caller size replace %s', (role, caller) => {
     expect(cn(role, caller)).toBe(caller);
   });

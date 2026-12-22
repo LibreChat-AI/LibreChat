@@ -26,9 +26,9 @@ export function WorkspaceSearch({ children }: { children: ReactNode }) {
 
 const WORKSPACE_ROUTE_PATTERN = /^\/workspace\/([^/]+)\/?$/;
 const PROJECTS_ROUTE_PATTERN = /^\/workspace\/projects(?:\/|$)/;
-/** Projects, Insights and the marketplace are pages in either presentation, so their address
+/** Projects, artifacts, Insights and the marketplace are pages in either presentation, so their address
  *  says nothing about it. */
-const PAGE_ROUTE_PATTERN = /^\/workspace\/(?:projects|insights|marketplace)(?:\/|$)/;
+const PAGE_ROUTE_PATTERN = /^\/workspace\/(?:projects|artifacts|insights|marketplace)(?:\/|$)/;
 
 /** A section page that exists only in the full-page workspace presentation. */
 export function isWorkspaceRoute(pathname: string): boolean {

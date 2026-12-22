@@ -1,4 +1,5 @@
 import { useRef, useState, useEffect, useCallback, useLayoutEffect } from 'react';
+import { resolveAppUrl } from 'librechat-data-provider';
 import type { RefObject, SyntheticEvent } from 'react';
 
 export type ImageLoadStatus = 'empty' | 'loading' | 'loaded' | 'error';
@@ -8,6 +9,7 @@ const SCHEME_RE = /^([a-z][a-z0-9+.-]*):/i;
 
 /**
  * Normalizes a candidate image URL, rejecting empty, whitespace-only, and non-image schemes.
+ * Root-relative paths (stored avatars, uploads) get the deployment base so they load under a path prefix.
  */
 export function normalizeImageSrc(src?: string | null): string | null {
   if (typeof src !== 'string') {
@@ -28,7 +30,7 @@ export function normalizeImageSrc(src?: string | null): string | null {
     }
     return null;
   }
-  return trimmed;
+  return resolveAppUrl(trimmed);
 }
 
 type SrcState = {

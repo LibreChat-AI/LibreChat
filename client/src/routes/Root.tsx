@@ -61,6 +61,7 @@ import EditorHost from '~/components/Workspace/Editor/Host';
 import useSidebarState from '~/hooks/Nav/useSidebarState';
 import { TermsAndConditionsModal } from '~/components/ui';
 import useDrawerSwipe from '~/hooks/Nav/useDrawerSwipe';
+import { ImportMonitor } from '~/data-provider/Imports';
 import ChatSettingsProvider from './ChatSettings';
 import { useHealthCheck } from '~/data-provider';
 import Settings from '~/components/Nav/Settings';
@@ -292,6 +293,7 @@ function RootLayout() {
               </div>
             </PromptGroupsProvider>
             <Settings />
+            <ImportMonitor />
             {effectivePresentation !== 'workspace' && <EditorHost />}
             <KeyboardShortcutsProvider />
             <LeaveHistoryHost />

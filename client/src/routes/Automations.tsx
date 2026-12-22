@@ -5,6 +5,7 @@ import { useOpenEventConnections } from '~/components/Events/state';
 import OpenSidebar from '~/components/Chat/Menus/OpenSidebar';
 import useDrawerViewport from '~/hooks/Nav/useDrawerViewport';
 import { activityHref } from '~/components/Workspace/paths';
+import { isProvider } from '~/components/Events/pending';
 import Schedule from '~/components/Automations/Schedule';
 import Activity from '~/components/Automations/Activity';
 import { useGetStartupConfig } from '~/data-provider';
@@ -72,16 +73,18 @@ function AvailableAutomations() {
     if (tab !== 'connections') {
       return;
     }
-    openEventConnections({ openDialog: true });
+    const provider = params.get('provider') ?? undefined;
+    openEventConnections({ provider: isProvider(provider) ? provider : undefined });
     setParams(
       (prev) => {
         const next = new URLSearchParams(prev);
         next.delete('tab');
+        next.delete('provider');
         return next;
       },
       { replace: true },
     );
-  }, [tab, openEventConnections, setParams]);
+  }, [tab, params, openEventConnections, setParams]);
 
   if (tab === 'activity') {
     const next = rewriteLegacyActivityParams(params, false);

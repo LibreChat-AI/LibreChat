@@ -118,7 +118,7 @@ export function createSessionMethods(mongoose: typeof import('mongoose')): {
       const session = await Session.findOneAndUpdate(
         { user: userId, refreshTokenHash },
         { $set: update },
-        { upsert: true, new: true, setDefaultsOnInsert: true },
+        { upsert: true, returnDocument: 'after', setDefaultsOnInsert: true },
       ).exec();
       if (!session) {
         throw new SessionError('Stored session was not returned', 'SESSION_NOT_FOUND');

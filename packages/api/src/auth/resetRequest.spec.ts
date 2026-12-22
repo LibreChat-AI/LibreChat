@@ -18,6 +18,7 @@ const response = { message: PASSWORD_RESET_REQUEST_MESSAGE };
 
 function createDeps(): jest.Mocked<PasswordResetRequestDeps> {
   return {
+    accountIsBanned: jest.fn().mockResolvedValue(false),
     deleteTokens: jest.fn().mockResolvedValue({ deletedCount: 1 }),
     createToken: jest.fn().mockResolvedValue({}),
     createTokenHash: jest.fn().mockResolvedValue([secret, hash]),

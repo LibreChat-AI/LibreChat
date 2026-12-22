@@ -1,6 +1,6 @@
 import React, { useCallback, useMemo } from 'react';
-import { Switch } from '@librechat/client';
 import { Network, Users } from 'lucide-react';
+import { EmptyState, Switch } from '@librechat/client';
 import { isSubagentGraphsEnabled } from 'librechat-data-provider';
 import type { ControllerRenderProps } from 'react-hook-form';
 import type { AgentForm } from '~/common';
@@ -184,10 +184,7 @@ const AgentSubagents: React.FC<AgentSubagentsProps> = ({
           </div>
 
           {nothingToSpawn && (
-            <p className="text-text-warning flex items-center gap-2 text-xs italic">
-              <Users size={14} aria-hidden="true" />
-              {localize('com_ui_agent_subagents_empty')}
-            </p>
+            <EmptyState icon={Users} title={localize('com_ui_agent_subagents_empty')} />
           )}
         </>
       )}

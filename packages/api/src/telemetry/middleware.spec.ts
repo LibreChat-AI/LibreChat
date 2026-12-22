@@ -7,9 +7,10 @@ import type { ServerRequest } from '~/types';
 import { telemetryErrorMiddleware, telemetryMiddleware } from './middleware';
 import { resetConfigDigestForTests, setConfigDigest } from './digest';
 import { observeRedisOperation } from '~/cache/redisTelemetry';
-import { getTelemetryRequestSpan } from './sdk';
+import { getTelemetryRequestSpan } from './requests';
 
-jest.mock('./sdk', () => ({
+jest.mock('./requests', () => ({
+  ...jest.requireActual('./requests'),
   getTelemetryRequestSpan: jest.fn(),
 }));
 

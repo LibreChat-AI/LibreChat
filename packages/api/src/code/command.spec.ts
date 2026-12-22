@@ -1,6 +1,7 @@
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
 import { once } from 'node:events';
+import { existsSync } from 'node:fs';
+import { join, win32 } from 'node:path';
 import { createServer } from 'node:http';
 import { execFileSync } from 'node:child_process';
 import { mkdtemp, mkdir, rm, readFile } from 'node:fs/promises';
@@ -27,6 +28,58 @@ import {
   resolveBashWorkspaceCapabilities,
 } from './command';
 import { BACKGROUND_TOOL_INVOCATION_CONFIG_KEY } from '~/agents/invocation';
+
+/**
+ * Resolves the Bash executable for tests that run real shell commands: honors
+ * `LIBRECHAT_TEST_BASH`, uses `bash` on POSIX, and locates Git Bash on Windows
+ * without falling back to an ambiguous `PATH` lookup that could hit WSL.
+ */
+function resolveTestBash(
+  env: NodeJS.ProcessEnv = process.env,
+  platform: NodeJS.Platform = process.platform,
+  exists: (file: string) => boolean = existsSync,
+): string {
+  const override = env.LIBRECHAT_TEST_BASH?.trim();
+  if (override) {
+    if (platform === 'win32' && !exists(override)) {
+      throw new Error(`LIBRECHAT_TEST_BASH points to a missing executable: ${override}`);
+    }
+    return override;
+  }
+  if (platform !== 'win32') {
+    return 'bash';
+  }
+  const candidates: string[] = [];
+  const roots = [
+    env.ProgramFiles ?? env.PROGRAMFILES,
+    env['ProgramFiles(x86)'],
+    env.LOCALAPPDATA ? win32.join(env.LOCALAPPDATA, 'Programs') : undefined,
+  ];
+  for (const root of roots) {
+    if (!root) {
+      continue;
+    }
+    candidates.push(win32.join(root, 'Git', 'bin', 'bash.exe'));
+    candidates.push(win32.join(root, 'Git', 'usr', 'bin', 'bash.exe'));
+  }
+  for (const entry of (env.PATH ?? env.Path ?? '').split(';')) {
+    const dir = entry.trim().replace(/^"|"$/g, '');
+    if (!dir || !exists(win32.join(dir, 'git.exe'))) {
+      continue;
+    }
+    candidates.push(win32.resolve(dir, '..', 'bin', 'bash.exe'));
+    candidates.push(win32.resolve(dir, '..', 'usr', 'bin', 'bash.exe'));
+    candidates.push(win32.join(dir, 'bash.exe'));
+  }
+  for (const candidate of candidates) {
+    if (exists(candidate)) {
+      return candidate;
+    }
+  }
+  throw new Error(
+    'Git Bash was not found. Install Git for Windows or set LIBRECHAT_TEST_BASH to bash.exe.',
+  );
+}
 
 describe('attached workspace Bash contract', () => {
   test('distinguishes durable workspace files from per-call and operator-managed state', () => {
@@ -357,7 +410,7 @@ describe('programmatic Bash Git identity', () => {
 
   test.each([
     [60_000, 80_000, 50_000, undefined, 50_000, 50_000],
-    [60_000, 80_000, 80_000, 65_000, 45_000, 45_000],
+    [60_000, 80_000, 80_000, 65_000, 38_750, 38_750],
     [120_000, 80_000, 80_000, undefined, 80_000, 75_000],
     [1, 80_000, 80_000, undefined, 1_000, 75_000],
     [undefined, 80_000, 80_000, undefined, 80_000, 75_000],
@@ -460,7 +513,7 @@ describe('programmatic Bash Git identity', () => {
         },
         80_000,
       ),
-    ).toBe(45_000);
+    ).toBe(38_750);
   });
 
   test('preserves the foreground timeout while bounding an explicit admin override', () => {
@@ -612,7 +665,7 @@ describe('createAttachedWorkspaceBashTool', () => {
           const request = JSON.parse(String(init?.body)) as WorkspaceExecuteCommandRequest;
           requests.push(request.workspaceId);
           const cwd = request.workspaceId === 'librechat' ? librechat : agents;
-          const stdout = execFileSync('bash', ['-e', '-c', request.command], {
+          const stdout = execFileSync(resolveTestBash(), ['-e', '-c', request.command], {
             cwd,
             encoding: 'utf8',
             stdio: ['ignore', 'pipe', 'pipe'],
@@ -650,7 +703,7 @@ describe('createAttachedWorkspaceBashTool', () => {
   test.each([
     [60_000, 80_000, undefined, 60_000],
     [120_000, 80_000, undefined, 80_000],
-    [60_000, 80_000, 65_000, 45_000],
+    [60_000, 80_000, 65_000, 38_750],
     [60_000, 5_000, undefined, 5_000],
     [1, 80_000, undefined, 1],
   ])(
@@ -904,7 +957,7 @@ describe('createAttachedWorkspaceBashTool', () => {
           operation: 'execute_command',
           workspaceId: 'primary',
           command: 'echo ready',
-          timeoutMs: 40000,
+          timeoutMs: 35000,
           maxOutputBytes: 256 * 1024,
           detached: true,
         });
@@ -1215,7 +1268,7 @@ describe('createAttachedWorkspaceBashTool', () => {
       const root = join(directory, 'project');
       await mkdir(join(root, 'child'), { recursive: true });
       const run = (command: string, cwd: string) =>
-        execFileSync(process.env.LIBRECHAT_TEST_BASH ?? 'bash', ['-c', command], {
+        execFileSync(resolveTestBash(), ['-c', command], {
           cwd,
           encoding: 'utf8',
         });
@@ -1247,6 +1300,47 @@ describe('createAttachedWorkspaceBashTool', () => {
     } finally {
       await rm(directory, { recursive: true, force: true, maxRetries: 3 });
     }
+  });
+
+  test('resolves Git Bash on Windows without falling back to WSL bash', () => {
+    expect(resolveTestBash({}, 'linux', () => false)).toBe('bash');
+    expect(resolveTestBash({ LIBRECHAT_TEST_BASH: ' /custom/bash ' }, 'linux', () => false)).toBe(
+      '/custom/bash',
+    );
+    expect(
+      resolveTestBash(
+        { LIBRECHAT_TEST_BASH: 'D:\\Tools\\Git\\bin\\bash.exe' },
+        'win32',
+        (file) => file === 'D:\\Tools\\Git\\bin\\bash.exe',
+      ),
+    ).toBe('D:\\Tools\\Git\\bin\\bash.exe');
+    expect(() =>
+      resolveTestBash({ LIBRECHAT_TEST_BASH: 'D:\\missing\\bash.exe' }, 'win32', () => false),
+    ).toThrow('LIBRECHAT_TEST_BASH points to a missing executable');
+    expect(
+      resolveTestBash(
+        { ProgramFiles: 'C:\\Program Files' },
+        'win32',
+        (file) => file === 'C:\\Program Files\\Git\\bin\\bash.exe',
+      ),
+    ).toBe('C:\\Program Files\\Git\\bin\\bash.exe');
+    expect(
+      resolveTestBash(
+        { PATH: 'C:\\Windows\\System32;D:\\Portable\\Git\\cmd' },
+        'win32',
+        (file) =>
+          file === 'C:\\Windows\\System32\\bash.exe' ||
+          file === 'D:\\Portable\\Git\\cmd\\git.exe' ||
+          file === 'D:\\Portable\\Git\\bin\\bash.exe',
+      ),
+    ).toBe('D:\\Portable\\Git\\bin\\bash.exe');
+    expect(() =>
+      resolveTestBash(
+        { PATH: 'C:\\Windows\\System32' },
+        'win32',
+        (file) => file === 'C:\\Windows\\System32\\bash.exe',
+      ),
+    ).toThrow('LIBRECHAT_TEST_BASH');
   });
 
   test('forwards a bounded per-call execution timeout', async () => {
@@ -1333,12 +1427,12 @@ describe('createAttachedWorkspaceBashTool', () => {
       resolveAttachedWorkspaceCommandTimeoutMax({
         limits: { maxCommandTimeoutMs: 80_000, maxRequestTimeoutMs: 90_000 },
       }),
-    ).toBe(70_000);
+    ).toBe(57_500);
     expect(
       resolveAttachedWorkspaceCommandTimeoutMax({
-        limits: { maxCommandTimeoutMs: 60_000, maxRequestTimeoutMs: 90_000 },
+        limits: { maxCommandTimeoutMs: 50_000, maxRequestTimeoutMs: 90_000 },
       }),
-    ).toBe(60_000);
+    ).toBe(50_000);
     expect(
       resolveAttachedWorkspaceCommandTimeoutMax({
         limits: {
@@ -1362,7 +1456,7 @@ describe('createAttachedWorkspaceBashTool', () => {
         { limits: { maxCommandTimeoutMs: 120_000, maxRequestTimeoutMs: 125_000 } },
         90_000,
       ),
-    ).toBe(90_000);
+    ).toBe(83_750);
     expect(
       resolveAttachedWorkspaceCommandTimeoutMax({ limits: { maxCommandTimeoutMs: 120_000 } }),
     ).toBe(120_000);
@@ -1387,8 +1481,8 @@ describe('createAttachedWorkspaceBashTool', () => {
     );
 
     const [, init] = (fetchImpl as jest.Mock).mock.calls[0];
-    expect(JSON.parse(String(init?.body))).toMatchObject({ timeoutMs: 70_000 });
-    expect(init?.headers['X-LibreChat-Workspace-Queue-Wait-Ms']).toBe('10000');
+    expect(JSON.parse(String(init?.body))).toMatchObject({ timeoutMs: 57_500 });
+    expect(init?.headers['X-LibreChat-Workspace-Queue-Wait-Ms']).toBe('22500');
     jest.restoreAllMocks();
   });
 
@@ -1467,11 +1561,11 @@ describe('createAttachedWorkspaceBashTool', () => {
     });
 
     expect(bashTool.schema).toMatchObject({
-      properties: { timeoutMs: expect.objectContaining({ maximum: 70_000 }) },
+      properties: { timeoutMs: expect.objectContaining({ maximum: 57_500 }) },
     });
     await expect(
       bashTool.func({ command: 'npm test', timeoutMs: 80_000 }, undefined, {}),
-    ).rejects.toThrow('deployment limit of 70000 milliseconds');
+    ).rejects.toThrow('deployment limit of 57500 milliseconds');
     expect(fetchImpl).not.toHaveBeenCalled();
   });
 
@@ -1503,6 +1597,7 @@ describe('createAttachedWorkspaceBashTool', () => {
       maxTimeoutMs: 90_000,
       maxQueueWaitMs: 0,
       maxRequestTimeoutMs: 125_000,
+      minCommandAdmissionMs: 10_000,
       fetchImpl,
     });
 
@@ -1666,7 +1761,7 @@ describe('createAttachedWorkspaceBashTool', () => {
     expect(content).toContain('partial work');
     expect(content).toContain('[starting directory: "workspace/"]');
     expect(content).toContain('timeoutMs: 10000');
-    expect(content).toContain('up to 70000 milliseconds');
+    expect(content).toContain('up to 57500 milliseconds');
     expect(content).not.toContain('up to 80000');
     expect(content).toContain('partial side effects');
   });
@@ -1706,7 +1801,7 @@ describe('attached command admission configuration', () => {
           maxRunTimeoutMs: 65_000,
         },
       }),
-    ).toBe(45_000);
+    ).toBe(38_750);
   });
 
   test('passes separate run and retry policies through the actual tool invocation', async () => {
@@ -1750,6 +1845,104 @@ describe('attached command admission configuration', () => {
     } finally {
       clock.mockRestore();
     }
+  });
+});
+
+describe('attached command queue window under a run budget', () => {
+  /** Demo shape: durable admission, a 210 s command ceiling, and a 240 s (later 330 s) run budget. */
+  const durable = {
+    durableRequests: true,
+    initialDelayMs: 1000,
+    maxDelayMs: 30000,
+    multiplier: 1,
+    jitterRatio: 0,
+  };
+
+  async function submitBackground(limits: {
+    maxRunTimeoutMs: number;
+    minCommandAdmissionMs?: number;
+  }): Promise<{ timeoutMs: number; queueWaitMs: number }> {
+    const clock = jest.spyOn(Date, 'now').mockReturnValue(Date.now());
+    const fetchImpl = jest.fn().mockImplementation(async (url, init) => {
+      if (String(url).endsWith('/capabilities'))
+        return new Response(JSON.stringify({ durableWorkspaceRequests: 1 }));
+      return new Response(
+        JSON.stringify({
+          requestId: init.headers['X-LibreChat-Workspace-Request-Id'],
+          state: 'completed',
+          result: {
+            protocolVersion: 1,
+            operation: 'execute_command',
+            workspaceId: 'primary',
+            exitCode: 0,
+            stdout: 'ready',
+            stderr: '',
+            timedOut: false,
+            truncated: false,
+          },
+        }),
+        { status: 202 },
+      );
+    });
+    try {
+      const bash = createAttachedWorkspaceBashTool({
+        baseUrl: 'https://code.example/v1',
+        workspaceId: 'primary',
+        authHeaders: () => ({}),
+        maxTimeoutMs: 210_000,
+        ...limits,
+        admission: durable,
+        fetchImpl,
+      });
+      await bash.invoke(
+        { command: 'npm test' },
+        { configurable: { [BACKGROUND_TOOL_INVOCATION_CONFIG_KEY]: true } },
+      );
+      const [, init] = fetchImpl.mock.calls[1];
+      return {
+        timeoutMs: JSON.parse(init.body).timeoutMs,
+        queueWaitMs: Number(init.headers['X-LibreChat-Workspace-Queue-Wait-Ms']),
+      };
+    } finally {
+      clock.mockRestore();
+    }
+  }
+
+  test('the former fixed 10 s reserve left the demo config an 18 s queue window', async () => {
+    await expect(
+      submitBackground({ maxRunTimeoutMs: 240_000, minCommandAdmissionMs: 10_000 }),
+    ).resolves.toEqual({ timeoutMs: 210_000, queueWaitMs: 18_000 });
+  });
+
+  test('the derived reserve lowers the demo ceiling to keep a 54 s queue window', async () => {
+    await expect(submitBackground({ maxRunTimeoutMs: 240_000 })).resolves.toEqual({
+      timeoutMs: 170_000,
+      queueWaitMs: 54_000,
+    });
+  });
+
+  test('the stopgap run budget already fits the ceiling and keeps its 99 s window', async () => {
+    await expect(submitBackground({ maxRunTimeoutMs: 330_000 })).resolves.toEqual({
+      timeoutMs: 210_000,
+      queueWaitMs: 99_000,
+    });
+  });
+
+  test.each([
+    [{ maxCommandTimeoutMs: 210_000, maxRunTimeoutMs: 240_000 }, 170_000],
+    [{ maxCommandTimeoutMs: 210_000, maxRunTimeoutMs: 330_000 }, 210_000],
+    [
+      { maxCommandTimeoutMs: 210_000, maxRunTimeoutMs: 240_000, minCommandAdmissionMs: 10_000 },
+      210_000,
+    ],
+    [{ maxCommandTimeoutMs: 210_000 }, 210_000],
+  ])('advertises the fitted ceiling for %j', (limits, ceiling) => {
+    expect(
+      resolveAttachedWorkspaceCommandTimeoutMax({
+        admission: durable,
+        limits,
+      }),
+    ).toBe(ceiling);
   });
 });
 
@@ -1801,7 +1994,7 @@ describe('durable Bash capability fallback', () => {
             { configurable: { [BACKGROUND_TOOL_INVOCATION_CONFIG_KEY]: true } },
           ),
         ).toContain('ready');
-        expect(JSON.parse(fetchImpl.mock.calls[1][1].body).timeoutMs).toBe(40000);
+        expect(JSON.parse(fetchImpl.mock.calls[1][1].body).timeoutMs).toBe(35000);
       } finally {
         clock.mockRestore();
       }
@@ -1917,7 +2110,7 @@ test('configured foreground defaults also fit synchronous fallback instead of fa
       fetchImpl,
     });
     expect(await bash.invoke({ command: 'echo ready' })).toContain('ready');
-    expect(JSON.parse(fetchImpl.mock.calls[1][1].body).timeoutMs).toBe(40000);
+    expect(JSON.parse(fetchImpl.mock.calls[1][1].body).timeoutMs).toBe(35000);
   } finally {
     clock.mockRestore();
   }
@@ -1962,8 +2155,8 @@ test('synchronous fallback timeout diagnostics report the budget actually select
       { command: 'echo ready' },
       { configurable: { [BACKGROUND_TOOL_INVOCATION_CONFIG_KEY]: true } },
     );
-    expect(content).toContain('timeoutMs: 40000');
-    expect(content).toContain('up to 40000 milliseconds');
+    expect(content).toContain('timeoutMs: 35000');
+    expect(content).toContain('up to 35000 milliseconds');
     expect(content).not.toContain('up to 70000');
   } finally {
     clock.mockRestore();
@@ -2025,8 +2218,8 @@ test.each([404, 0])(
         ),
       ).toContain('ready');
       const post = fetchImpl.mock.calls[1][1];
-      expect(JSON.parse(post.body).timeoutMs).toBe(28500);
-      expect(Number(post.headers['X-LibreChat-Workspace-Queue-Wait-Ms'])).toBe(10000);
+      expect(JSON.parse(post.body).timeoutMs).toBe(26375);
+      expect(Number(post.headers['X-LibreChat-Workspace-Queue-Wait-Ms'])).toBe(12125);
     } finally {
       clock.mockRestore();
     }
@@ -2049,7 +2242,7 @@ test('durable workspace support cannot enlarge synchronous programmatic SDK budg
     },
   };
   expect(resolveAttachedWorkspaceCommandTimeoutMax(config)).toBe(80000);
-  expect(resolveAttachedWorkspaceProgrammaticTimeout(config)).toBe(45000);
+  expect(resolveAttachedWorkspaceProgrammaticTimeout(config)).toBe(38750);
 });
 
 test('credential time legitimately reduces synchronous queue allowance below the configured ceiling', async () => {
@@ -2197,14 +2390,14 @@ test('retrying synchronous fallback recalculates the executable default without 
     );
     expect(
       fetchImpl.mock.calls.slice(1).map(([, init]) => JSON.parse(init.body).timeoutMs),
-    ).toEqual([40000, 35000]);
+    ).toEqual([35000, 31250]);
     expect(
       fetchImpl.mock.calls
         .slice(1)
         .map(([, init]) =>
           Number(new Headers(init.headers).get('X-LibreChat-Workspace-Queue-Wait-Ms')),
         ),
-    ).toEqual([10000, 10000]);
+    ).toEqual([15000, 13750]);
   } finally {
     clock.mockRestore();
   }
@@ -2233,6 +2426,6 @@ test('the programmatic SDK receives the bounded ceiling and default even when wo
     },
   });
   const schema = tool.schema as ReturnType<typeof createBashProgrammaticToolCallingSchema>;
-  expect(schema.properties.timeout.default).toBe(45000);
-  expect(schema.properties.timeout.description).toContain('cap: 45000 milliseconds');
+  expect(schema.properties.timeout.default).toBe(38750);
+  expect(schema.properties.timeout.description).toContain('cap: 38750 milliseconds');
 });

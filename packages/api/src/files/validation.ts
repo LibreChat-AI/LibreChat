@@ -16,7 +16,11 @@ export interface ValidationResult {
   error?: string;
 }
 
+// Copied with a document block when it is renamed, omitted from provider JSON.
+export const pdfPages: unique symbol = Symbol('pdfPages');
+
 export interface PDFValidationResult {
+  pageCount?: number;
   isValid: boolean;
   error?: string;
 }
@@ -210,7 +214,7 @@ async function validateAnthropicPdf(
       };
     }
 
-    return { isValid: true };
+    return pageCount ? { isValid: true, pageCount } : { isValid: true };
   } catch (error) {
     console.error('PDF validation error:', error);
     return {

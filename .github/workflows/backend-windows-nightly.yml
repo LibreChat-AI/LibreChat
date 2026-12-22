@@ -11,10 +11,13 @@ on:
       - '.github/actions/mongodb-binary/**'
       - '.gitattributes'
       - 'config/jest.setup.mongo.cjs'
+      - 'config/jest.swc.cjs'
       - 'package-lock.json'
       - 'packages/api/src/acl/rolePermissions.spec.ts'
       - 'packages/api/src/agents/hooks/executor.spec.ts'
       - 'packages/api/src/agents/hooks/executor.ts'
+      - 'packages/api/src/agents/hooks/reaper.ts'
+      - 'packages/api/src/agents/hooks/windows.ts'
       - 'packages/api/src/cache/__tests__/outage.spec.ts'
       - 'packages/api/src/code/command.spec.ts'
       - 'packages/api/src/code/setup/bridge.spec.ts'
@@ -34,7 +37,6 @@ concurrency:
 env:
   NODE_OPTIONS: '--max-old-space-size=6144'
   MONGOMS_DISABLE_POSTINSTALL: '1'
-  LIBRECHAT_TEST_BASH: 'C:\Program Files\Git\bin\bash.exe'
 
 jobs:
   test:
@@ -54,12 +56,12 @@ jobs:
       - uses: ./.github/actions/mongodb-binary
       - run: npm run build:data-provider
       - run: npm run build:data-schemas
-      - name: Verify plugin hook shell launch failures
+      - name: Verify plugin hook shell launch failures and cancellation
         working-directory: packages/api
         shell: bash
         run: >-
           npm run test:ci -- --runInBand --coverage=false --runTestsByPath
-          src/agents/hooks/executor.spec.ts --testNamePattern 'shell launch failures'
+          src/agents/hooks/executor.spec.ts --testNamePattern 'shell launch failures|PowerShell terminates|PowerShell receives'
       - name: Run backend portability tests
         working-directory: packages/api
         shell: bash
