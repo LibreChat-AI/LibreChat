@@ -59,6 +59,29 @@ describe('MCPServerInspector', () => {
       }
     });
 
+    it('does not look up a host that a user variable completes', async () => {
+      const lookup = jest.spyOn(dns.promises, 'lookup') as unknown as jest.Mock;
+      lookup.mockRejectedValue(new Error('getaddrinfo ENOTFOUND'));
+      const inspect = (host: string) => {
+        const config: t.ParsedServerConfig = {
+          type: 'streamable-http',
+          url: `https://${host}/mcp`,
+          requiresOAuth: true,
+          source: 'user',
+          customUserVars: { ENDPOINT_ID: { title: 'Endpoint', description: 'Your endpoint' } },
+        };
+        return MCPServerInspector.inspect('test_server', config);
+      };
+      try {
+        await expect(inspect('{{ENDPOINT_ID}}.example.com')).resolves.toMatchObject({
+          url: 'https://{{ENDPOINT_ID}}.example.com/mcp',
+        });
+        await expect(inspect('{{OTHER}}.example.com')).rejects.toThrow('mcpSettings');
+      } finally {
+        lookup.mockRestore();
+      }
+    });
+
     it('should process env and fetch all metadata for non-OAuth stdio server with serverInstructions=true', async () => {
       const rawConfig: t.MCPOptions = {
         type: 'stdio',
