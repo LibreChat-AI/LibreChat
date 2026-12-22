@@ -285,6 +285,17 @@ describe('Markdown', () => {
     });
   });
 
+  it('leaves single-tilde ranges unstruck and requires double tildes for strikethrough', () => {
+    const { container } = draw(
+      'Range 20~60 and **50~150**, plus 20~60 or 30~50, H~2~O, and ~~removed~~.',
+    );
+    expect(container.querySelectorAll('del')).toHaveLength(1);
+    expect(container.querySelector('del')).toHaveTextContent('removed');
+    expect(container.querySelectorAll('sub')).toHaveLength(1);
+    expect(container.querySelector('sub')).toHaveTextContent('2');
+    expect(container.querySelector('strong')).toHaveTextContent('50∼150');
+  });
+
   it('keeps every block of a message that streams', () => {
     const host = createMessagePartsHost({
       useMessage: () => ({ messageId: 'm', isSubmitting: true }),

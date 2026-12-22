@@ -1193,6 +1193,7 @@ describe('getArtifactDownloadFilename', () => {
   it.each([
     ['# Migration Plan', 'Migration Plan.md'],
     ['# ~~Deprecated~~ Plan', 'Deprecated Plan.md'],
+    ['# Range 20~60 and 50~150', 'Range 20~60 and 50~150.md'],
     ['# migrate_users.py', 'migrate_users.py.md'],
     ['# The **Q3** [report](https://example.com)', 'The Q3 report.md'],
     ['# Hello &amp; goodbye', 'Hello & goodbye.md'],
