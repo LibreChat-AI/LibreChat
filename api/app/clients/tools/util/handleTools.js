@@ -601,7 +601,9 @@ const loadTools = async ({
       continue;
     }
 
-    const toolKey = customConstructors[tool] ? tool : toolkitParent[tool];
+    const toolKey = Object.hasOwn(customConstructors, tool)
+      ? tool
+      : Object.hasOwn(toolkitParent, tool) && toolkitParent[tool];
     if (toolKey && customConstructors[toolKey]) {
       if (!requestedTools[toolKey]) {
         let cached;
@@ -614,7 +616,7 @@ const loadTools = async ({
       continue;
     }
 
-    if (toolConstructors[tool]) {
+    if (Object.hasOwn(toolConstructors, tool)) {
       const options = toolOptions[tool] || {};
       const toolInstance = loadToolWithAuth(
         user,
@@ -633,7 +635,7 @@ const loadTools = async ({
 
   const toolPromises = [];
   for (const tool of tools) {
-    const validTool = requestedTools[tool];
+    const validTool = Object.hasOwn(requestedTools, tool) && requestedTools[tool];
     if (validTool) {
       toolPromises.push(
         validTool().catch((error) => {
