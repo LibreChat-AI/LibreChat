@@ -286,6 +286,8 @@ function blockUninspectableImportFile(req: ServerRequest, res: Response): boolea
   return true;
 }
 
+const DEFAULT_GITHUB_IMPORT_CONCURRENCY = 4;
+
 /**
  * `POST /api/skills/import`
  *
@@ -294,6 +296,9 @@ function blockUninspectableImportFile(req: ServerRequest, res: Response): boolea
  * Grants SKILL_OWNER to the uploader.
  */
 export function createImportHandler(deps: ImportSkillDeps) {
+  /* One request names an archive of up to the upload limit that the server then holds in
+     memory, so GitHub installs are bounded per user and per process. */
+  const installing = new Set<string>();
   return async function importSkillHandler(req: ServerRequest, res: Response): Promise<Response> {
     try {
       if (deps.download) {
@@ -301,20 +306,31 @@ export function createImportHandler(deps: ImportSkillDeps) {
         if (!isGitHubSkillImportEnabled(settings)) {
           return res.status(403).json({ error: 'github_import_disabled' });
         }
-        const limits = getImportLimits(resolveImportLimits(deps.limits, req));
-        const result = await resolveGitHubSkill(
-          req.body,
-          limits,
-          deps.download,
-          typeof settings === 'object' ? settings?.githubImportTimeoutMs : undefined,
-        );
-        if ('error' in result) {
-          return res.status(result.status).json({ error: result.error });
+        const options = typeof settings === 'object' ? settings : undefined;
+        const userId = String(req.user.id ?? req.user._id);
+        const concurrency = options?.githubImportConcurrency ?? DEFAULT_GITHUB_IMPORT_CONCURRENCY;
+        if (installing.has(userId) || installing.size >= concurrency) {
+          return res.status(429).json({ error: 'github_import_busy' });
         }
-        if ('choices' in result) {
-          return res.json(result);
+        installing.add(userId);
+        try {
+          const limits = getImportLimits(resolveImportLimits(deps.limits, req));
+          const result = await resolveGitHubSkill(
+            req.body,
+            limits,
+            deps.download,
+            options?.githubImportTimeoutMs,
+          );
+          if ('error' in result) {
+            return res.status(result.status).json({ error: result.error });
+          }
+          if ('choices' in result) {
+            return res.json(result);
+          }
+          return await importArchive(req, res, deps, result, limits);
+        } finally {
+          installing.delete(userId);
         }
-        return await importArchive(req, res, deps, result, limits);
       }
       const { file } = req;
       if (!file) {

@@ -4417,6 +4417,7 @@
   "com_ui_skill_github_source": "Public repository or skills command",
   "com_ui_skill_github_example": "npx skills add vercel-labs/agent-skills",
   "com_ui_skill_github_trust": "Only install skills from sources you trust.",
+  "com_ui_skill_github_busy": "Too many installs right now. Try again shortly.",
   "com_ui_skill_github_choose": "Choose a skill",
   "com_ui_skill_github_install": "Install",
   "com_ui_skill_github_invalid": "Enter owner/repo, a GitHub URL, or a skills add command.",

@@ -21,7 +21,8 @@ export default function CreateSkillMenu() {
   const [uploadOpen, setUploadOpen] = useState(false);
 
   const { data } = useGetStartupConfig();
-  const enabled = isGitHubSkillImportEnabled(data?.interface?.skills);
+  /* On unless configured off, so wait for the config before offering it. */
+  const enabled = data != null && isGitHubSkillImportEnabled(data.interface?.skills);
   const githubRef = useRef<HTMLButtonElement>(null);
   const [githubOpen, setGithubOpen] = useState(false);
 

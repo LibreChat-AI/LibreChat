@@ -28,6 +28,9 @@ function errorKey(error: unknown): TranslationKeys {
       case 'skill_download_failed':
         return 'com_ui_skill_github_download';
     }
+    if (error.response?.status === 429) {
+      return 'com_ui_skill_github_busy';
+    }
     if (error.response?.status === 409) {
       return 'com_ui_skill_github_duplicate';
     }

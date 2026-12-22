@@ -1635,10 +1635,11 @@ describe('GitHub skill import', () => {
     });
     delete req.file;
     req.body = { source: 'npx skills add owner/repo' };
+    req.config = { ...mockAppConfig({}), interfaceConfig: { skills: { githubImport: false } } };
     const denied = mockResponse();
     await handler(req, denied);
     expect(denied.statusCode).toBe(403);
-    req.config = { ...mockAppConfig({}), interfaceConfig: { skills: { githubImport: true } } };
+    req.config = mockAppConfig({});
     const list = mockResponse();
     await handler(req, list);
     expect(list.body).toEqual({
@@ -1653,5 +1654,40 @@ describe('GitHub skill import', () => {
     await handler(req, saved);
     expect(saved.statusCode).toBe(201);
     expect(importSummary(saved.body).filesProcessed).toBe(1);
+  });
+
+  it('bounds running installs per user and per process, then frees the slot', async () => {
+    let fail = () => {};
+    const handler = createImportHandler({
+      ...mockImportDeps(),
+      download: () =>
+        new Promise<Buffer>((_resolve, reject) => {
+          fail = () => reject(new Error('offline'));
+        }),
+    });
+    const install = (userId: string) => {
+      const req = mockZipRequest(Buffer.alloc(0));
+      req.user = { ...req.user!, id: userId };
+      req.config = {
+        ...mockAppConfig({}),
+        interfaceConfig: { skills: { githubImportConcurrency: 1 } },
+      };
+      req.body = { source: 'owner/repo' };
+      const res = mockResponse();
+      return { res, done: handler(req, res) };
+    };
+    const running = install('first');
+    for (const userId of ['first', 'second']) {
+      const busy = install(userId);
+      await busy.done;
+      expect(busy.res.body).toEqual({ error: 'github_import_busy' });
+    }
+    fail();
+    await running.done;
+    expect(running.res.statusCode).toBe(502);
+    const next = install('second');
+    fail();
+    await next.done;
+    expect(next.res.statusCode).toBe(502);
   });
 });
