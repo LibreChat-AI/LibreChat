@@ -170,21 +170,19 @@ const searchEntraIdPrincipals = async (accessToken, sub, query, type = 'all', li
  * Uses /me/getMemberGroups endpoint to get transitive groups the user is a member of
  * @param {string} accessToken - OpenID Connect access token
  * @param {string} sub - Subject identifier
- * @returns {Promise<Array<string>>} Array of group ID strings (GUIDs)
+ * @returns {Promise<Array<string>>} Array of group ID strings (GUIDs), empty only when Graph reports none
+ * @throws When the lookup fails or the reply has no `value` list
  */
 const getUserEntraGroups = async (accessToken, sub) => {
-  try {
-    const graphClient = await createGraphClient(accessToken, sub);
-    const response = await graphClient
-      .api('/me/getMemberGroups')
-      .post({ securityEnabledOnly: false });
+  const graphClient = await createGraphClient(accessToken, sub);
+  const response = await graphClient
+    .api('/me/getMemberGroups')
+    .post({ securityEnabledOnly: false });
 
-    const groupIds = Array.isArray(response?.value) ? response.value : [];
-    return [...new Set(groupIds.map((groupId) => String(groupId)))];
-  } catch (error) {
-    logger.error('[getUserEntraGroups] Error fetching user groups:', error);
-    return [];
+  if (!Array.isArray(response?.value)) {
+    throw new Error('[getUserEntraGroups] Graph reply has no value list');
   }
+  return [...new Set(response.value.map((groupId) => String(groupId)))];
 };
 
 /**
@@ -192,31 +190,28 @@ const getUserEntraGroups = async (accessToken, sub) => {
  * Uses /me/ownedObjects/microsoft.graph.group endpoint to get groups the user owns
  * @param {string} accessToken - OpenID Connect access token
  * @param {string} sub - Subject identifier
- * @returns {Promise<Array<string>>} Array of group ID strings (GUIDs)
+ * @returns {Promise<Array<string>>} Array of group ID strings (GUIDs), empty only when Graph reports none
+ * @throws When any page fails or has no `value` list
  */
 const getUserOwnedEntraGroups = async (accessToken, sub) => {
-  try {
-    const graphClient = await createGraphClient(accessToken, sub);
-    const allGroupIds = [];
-    let nextLink = '/me/ownedObjects/microsoft.graph.group';
+  const graphClient = await createGraphClient(accessToken, sub);
+  const allGroupIds = [];
+  let nextLink = '/me/ownedObjects/microsoft.graph.group';
 
-    while (nextLink) {
-      const response = await graphClient.api(nextLink).select('id').top(999).get();
-      const groups = response?.value || [];
-      allGroupIds.push(...groups.map((group) => group.id));
-
-      nextLink = response['@odata.nextLink']
-        ? response['@odata.nextLink']
-            .replace(/^https:\/\/graph\.microsoft\.com\/v1\.0/, '')
-            .trim() || null
-        : null;
+  while (nextLink) {
+    const response = await graphClient.api(nextLink).select('id').top(999).get();
+    if (!Array.isArray(response?.value)) {
+      throw new Error('[getUserOwnedEntraGroups] Graph reply has no value list');
     }
+    allGroupIds.push(...response.value.map((group) => group.id));
 
-    return allGroupIds;
-  } catch (error) {
-    logger.error('[getUserOwnedEntraGroups] Error fetching user owned groups:', error);
-    return [];
+    nextLink = response['@odata.nextLink']
+      ? response['@odata.nextLink'].replace(/^https:\/\/graph\.microsoft\.com\/v1\.0/, '').trim() ||
+        null
+      : null;
   }
+
+  return allGroupIds;
 };
 
 /**

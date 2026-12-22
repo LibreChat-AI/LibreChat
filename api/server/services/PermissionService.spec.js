@@ -2499,7 +2499,7 @@ describe('syncUserEntraGroupMemberships - $pullAll on Group.memberIds', () => {
     expect(observed).toEqual(['tenant-42', undefined]);
   });
 
-  it('should not modify groups when API returns empty list (early return)', async () => {
+  it('should clear Entra memberships when the directory reports no groups', async () => {
     await Group.create([
       {
         name: 'Group X',
@@ -2515,9 +2515,24 @@ describe('syncUserEntraGroupMemberships - $pullAll on Group.memberIds', () => {
     await syncUserEntraGroupMemberships(user, 'fake-token');
 
     const groups = await Group.find({ source: 'entra' }).sort({ name: 1 }).lean();
-    expect(groups[0].memberIds).toContain(userEntraId);
-    expect(groups[0].memberIds).toContain('other-user');
-    expect(groups[1].memberIds).toContain(userEntraId);
+    expect(groups[0].memberIds).toEqual(['other-user']);
+    expect(groups[1].memberIds).toEqual([]);
+  });
+
+  it('should keep memberships and resolve when the directory lookup fails', async () => {
+    await Group.create({
+      name: 'Group X',
+      source: 'entra',
+      idOnTheSource: 'entra-x',
+      memberIds: [userEntraId],
+    });
+
+    getUserEntraGroups.mockRejectedValue(new Error('Graph unavailable'));
+
+    await expect(syncUserEntraGroupMemberships(user, 'fake-token')).resolves.toBeUndefined();
+
+    const group = await Group.findOne({ idOnTheSource: 'entra-x' }).lean();
+    expect(group.memberIds).toEqual([userEntraId]);
   });
 
   it('should remove user from groups not in the API response via $pullAll', async () => {
