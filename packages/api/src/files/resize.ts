@@ -385,6 +385,108 @@ export function buildDirectImageUploadRequest(options: {
   };
 }
 
+export type DirectGeneratedImageResponse = {
+  ok?: boolean;
+  status?: number;
+  arrayBuffer: () => Promise<ArrayBuffer>;
+};
+
+export type DirectGeneratedImageOptions<TResult = unknown> = {
+  imageUrl: string;
+  imageName: string;
+  toolName: string;
+  userId?: string;
+  tenantId?: string;
+  fileStrategy?: string;
+  fileStrategies?: Record<string, string>;
+  imageGeneration?: ImageGenerationSetting;
+  retentionRequest?: {
+    fileRetentionSource?: unknown;
+    user?: { id?: string; tenantId?: string };
+    body?: { conversationId?: string; isTemporary?: unknown };
+    config?: { interfaceConfig?: unknown; paths?: unknown };
+  };
+  fetch: (url: string, options?: { agent?: unknown }) => Promise<DirectGeneratedImageResponse>;
+  getProxyAgent?: (url: string) => unknown;
+  processFileURL: (params: {
+    fileStrategy?: string;
+    userId?: string;
+    URL: string;
+    fileName: string;
+    basePath: string;
+    context: FileContext;
+    tenantId?: string;
+    req?: unknown;
+  }) => Promise<TResult>;
+  uploadImageBuffer?: (params: {
+    req: DirectImageUploadRequest;
+    context: FileContext;
+    resize: boolean;
+    toolName: string;
+    metadata: {
+      buffer: Buffer;
+      bytes: number;
+      filename: string;
+      file_id: string;
+    };
+  }) => Promise<TResult>;
+};
+
+/**
+ * Saves a direct non-agent URL-based generated image (such as Flux): streams via `processFileURL`
+ * when watermarking does not apply, or fetches, validates, and delegates through `uploadImageBuffer`
+ * so the buffer is watermarked before storage.
+ */
+export async function saveDirectGeneratedImage<TResult = unknown>(
+  options: DirectGeneratedImageOptions<TResult>,
+): Promise<TResult> {
+  if (shouldBufferGeneratedImageUrl(options.imageGeneration, options.toolName)) {
+    if (!options.uploadImageBuffer) {
+      throw new Error('Watermarking direct generated image output requires uploadImageBuffer.');
+    }
+    const fetchOptions: { agent?: unknown } = {};
+    const agent = options.getProxyAgent?.(options.imageUrl);
+    if (agent) {
+      fetchOptions.agent = agent;
+    }
+    const response = await options.fetch(options.imageUrl, fetchOptions);
+    if (response.ok === false) {
+      throw new Error(`Failed to fetch generated image (${response.status})`);
+    }
+    const buffer = Buffer.from(await response.arrayBuffer());
+    return options.uploadImageBuffer({
+      req: buildDirectImageUploadRequest({
+        retentionRequest: options.retentionRequest,
+        userId: options.userId,
+        tenantId: options.tenantId,
+        fileStrategy: options.fileStrategy,
+        fileStrategies: options.fileStrategies,
+        imageGeneration: options.imageGeneration,
+      }),
+      context: FileContext.image_generation,
+      resize: false,
+      toolName: options.toolName,
+      metadata: {
+        buffer,
+        bytes: buffer.length,
+        filename: options.imageName,
+        file_id: randomUUID(),
+      },
+    });
+  }
+
+  return options.processFileURL({
+    fileStrategy: options.fileStrategy,
+    userId: options.userId,
+    URL: options.imageUrl,
+    fileName: options.imageName,
+    basePath: 'images',
+    context: FileContext.image_generation,
+    tenantId: options.tenantId,
+    req: options.retentionRequest,
+  });
+}
+
 /**
  * Applies watermarking to buffered image uploads when `context` is `FileContext.image_generation`
  * and watermarking is enabled for `toolName`; leaves non-generated uploads untouched.

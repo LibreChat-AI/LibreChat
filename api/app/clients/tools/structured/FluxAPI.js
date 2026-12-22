@@ -5,15 +5,14 @@ const { logger } = require('@librechat/data-schemas');
 const { Tool } = require('@librechat/agents/langchain/tools');
 const {
   applyAxiosProxyConfig,
-  buildDirectImageUploadRequest,
   createMinimalRetentionRequest,
   formatToolError,
   getHttpsProxyAgent,
   resolveFluxResultRequest,
   createImageToolArtifact,
-  shouldBufferGeneratedImageUrl,
+  saveDirectGeneratedImage,
 } = require('@librechat/api');
-const { FileContext, ContentTypes } = require('librechat-data-provider');
+const { ContentTypes } = require('librechat-data-provider');
 
 const fluxApiJsonSchema = {
   type: 'object',
@@ -559,51 +558,21 @@ class FluxAPI extends Tool {
     }
   }
 
-  async saveDirectImage(imageUrl, imageName) {
-    if (shouldBufferGeneratedImageUrl(this.imageGeneration, this.name)) {
-      if (!this.uploadImageBuffer) {
-        throw new Error('Watermarking direct Flux image output requires uploadImageBuffer.');
-      }
-      const fetchOptions = {};
-      const agent = getHttpsProxyAgent(imageUrl);
-      if (agent) {
-        fetchOptions.agent = agent;
-      }
-      const imageResponse = await fetch(imageUrl, fetchOptions);
-      if (imageResponse.ok === false) {
-        throw new Error(`Failed to fetch generated Flux image (${imageResponse.status})`);
-      }
-      const buffer = Buffer.from(await imageResponse.arrayBuffer());
-      return this.uploadImageBuffer({
-        req: buildDirectImageUploadRequest({
-          retentionRequest: this.retentionRequest,
-          userId: this.userId,
-          tenantId: this.tenantId,
-          fileStrategy: this.fileStrategy,
-          fileStrategies: this.fileStrategies,
-          imageGeneration: this.imageGeneration,
-        }),
-        context: FileContext.image_generation,
-        resize: false,
-        toolName: this.name,
-        metadata: {
-          buffer,
-          bytes: buffer.length,
-          filename: imageName,
-          file_id: uuidv4(),
-        },
-      });
-    }
-
-    return this.processFileURL({
-      fileStrategy: this.fileStrategy,
+  saveDirectImage(imageUrl, imageName) {
+    return saveDirectGeneratedImage({
+      imageUrl,
+      imageName,
+      toolName: this.name,
       userId: this.userId,
-      URL: imageUrl,
-      fileName: imageName,
-      basePath: 'images',
-      context: FileContext.image_generation,
       tenantId: this.tenantId,
-      req: this.retentionRequest,
+      fileStrategy: this.fileStrategy,
+      fileStrategies: this.fileStrategies,
+      imageGeneration: this.imageGeneration,
+      retentionRequest: this.retentionRequest,
+      fetch,
+      getProxyAgent: getHttpsProxyAgent,
+      processFileURL: this.processFileURL,
+      uploadImageBuffer: this.uploadImageBuffer,
     });
   }
 }

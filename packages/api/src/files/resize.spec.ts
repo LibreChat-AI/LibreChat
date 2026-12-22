@@ -8,6 +8,7 @@ import {
   prepareGeneratedImage,
   createImageToolArtifact,
   writeGeneratedImageFile,
+  saveDirectGeneratedImage,
   getImageAttachmentContent,
   resolveImageGenerationOutput,
   buildDirectImageUploadRequest,
@@ -401,5 +402,68 @@ describe('describeImageBuffer and prepareGeneratedImage', () => {
         fileConfig: { imageGeneration: { watermark: { enabled: true } } },
       },
     });
+  });
+
+  it('saveDirectGeneratedImage delegates to processFileURL when off and fetches to uploadImageBuffer when enabled', async () => {
+    const processFileURL = jest.fn(async () => ({ filepath: '/images/plain.png' }));
+    const uploadImageBuffer = jest.fn(async () => ({ filepath: '/images/labelled.png' }));
+    const rawBytes = Buffer.from([1, 2, 3, 4]);
+    const fetchMock = jest.fn(async () => ({
+      ok: true,
+      status: 200,
+      arrayBuffer: async () =>
+        rawBytes.buffer.slice(rawBytes.byteOffset, rawBytes.byteOffset + rawBytes.byteLength),
+    }));
+
+    const plain = await saveDirectGeneratedImage({
+      imageUrl: 'https://example.com/a.png',
+      imageName: 'a.png',
+      toolName: 'flux',
+      userId: 'user-1',
+      fileStrategy: 'local',
+      fetch: fetchMock,
+      processFileURL,
+      uploadImageBuffer,
+    });
+    expect(plain).toEqual({ filepath: '/images/plain.png' });
+    expect(processFileURL).toHaveBeenCalledTimes(1);
+    expect(uploadImageBuffer).not.toHaveBeenCalled();
+
+    const labelled = await saveDirectGeneratedImage({
+      imageUrl: 'https://example.com/b.png',
+      imageName: 'b.png',
+      toolName: 'flux',
+      userId: 'user-1',
+      fileStrategy: 'local',
+      imageGeneration: { watermark: { enabled: true } },
+      fetch: fetchMock,
+      processFileURL,
+      uploadImageBuffer,
+    });
+    expect(labelled).toEqual({ filepath: '/images/labelled.png' });
+    expect(uploadImageBuffer).toHaveBeenCalledWith(
+      expect.objectContaining({
+        toolName: 'flux',
+        resize: false,
+        metadata: expect.objectContaining({ buffer: rawBytes, filename: 'b.png' }),
+      }),
+    );
+
+    const badFetch = jest.fn(async () => ({
+      ok: false,
+      status: 502,
+      arrayBuffer: async () => new ArrayBuffer(0),
+    }));
+    await expect(
+      saveDirectGeneratedImage({
+        imageUrl: 'https://example.com/c.png',
+        imageName: 'c.png',
+        toolName: 'flux',
+        imageGeneration: { watermark: { enabled: true } },
+        fetch: badFetch,
+        processFileURL,
+        uploadImageBuffer,
+      }),
+    ).rejects.toThrow(/502/);
   });
 });
