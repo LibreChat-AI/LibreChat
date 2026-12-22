@@ -47,7 +47,7 @@ interface SearchOptions {
   };
   ragApiUrl?: string;
   httpClient: Pick<typeof axios, 'post'>;
-  generateShortLivedToken: (userId: string) => string;
+  generateToken: (userId: string, entityId?: string) => string;
   logAxiosError: typeof logAxiosError;
   selectFileCitationSources: typeof selectFileCitationSources;
   logger: Pick<typeof logger, 'debug'>;
@@ -113,7 +113,7 @@ export async function executeFileSearchQuery({
   appConfig,
   ragApiUrl,
   httpClient,
-  generateShortLivedToken,
+  generateToken,
   logAxiosError,
   selectFileCitationSources,
   logger,
@@ -124,11 +124,6 @@ export async function executeFileSearchQuery({
   if (typeof query !== 'string' || query.trim().length === 0) {
     return ['A non-empty query is required to search the files.', undefined];
   }
-  const jwtToken = generateShortLivedToken(userId);
-  if (!jwtToken) {
-    return ['There was an error authenticating the file search request.', undefined];
-  }
-
   const createQueryBody = (file: SearchFile) => {
     const body: { file_id: string; query: string; k: number; entity_id?: string } = {
       file_id: file.file_id,
@@ -147,20 +142,32 @@ export async function executeFileSearchQuery({
     return body;
   };
 
+  /* Files of one search can have different owners, so each request gets its own token. */
+  const requests = files.map((file) => {
+    const body = createQueryBody(file);
+    return { file, body, token: generateToken(userId, body.entity_id) };
+  });
+  if (requests.some(({ token }) => !token)) {
+    return ['There was an error authenticating the file search request.', undefined];
+  }
+
   const timeout = getOutboundTimeoutMs(appConfig, 'ragMs');
-  const post = (body: ReturnType<typeof createQueryBody>) =>
+  const post = (body: ReturnType<typeof createQueryBody>, token: string) =>
     httpClient
       .post<SearchResults>(`${ragApiUrl}/query`, body, {
         headers: {
-          Authorization: `Bearer ${jwtToken}`,
+          Authorization: `Bearer ${token}`,
           'Content-Type': 'application/json',
         },
         ...outboundRequestBudget(timeout, 'ragMs'),
       })
       .then((result) => result.data);
-  const search = async (file: SearchFile): Promise<SearchResults> => {
-    const body = createQueryBody(file);
-    const found = await post(body);
+  const search = async ({
+    file,
+    body,
+    token,
+  }: (typeof requests)[number]): Promise<SearchResults> => {
+    const found = await post(body, token);
     if (file.fromAgent === true || body.entity_id == null) {
       return found;
     }
@@ -171,11 +178,11 @@ export async function executeFileSearchQuery({
     /* A RAG API without a signing key keeps every upload as `public` and lets entity_id replace
      * that scope instead of adding to it. The caller's own scope is always allowed. */
     const { entity_id: owner, ...own } = body;
-    return passagesOf(owner, await post(own));
+    return passagesOf(owner, await post(own, generateToken(userId)));
   };
-  const queryPromises = files.map((file) =>
-    search(file)
-      .then((data) => ({ data, file_id: file.file_id }))
+  const queryPromises = requests.map((request) =>
+    search(request)
+      .then((data) => ({ data, file_id: request.file.file_id }))
       .catch((error) => {
         logAxiosError({
           message: 'Error encountered in `file_search` while querying file',

@@ -16,7 +16,7 @@ jest.mock('fs', () => ({
 }));
 
 jest.mock('../crypto/jwt', () => ({
-  generateShortLivedToken: jest.fn(),
+  generateRagToken: jest.fn(),
 }));
 
 jest.mock('axios', () => ({
@@ -52,15 +52,13 @@ import fs, { ReadStream } from 'fs';
 import axios from 'axios';
 import FormData from 'form-data';
 import type { ServerRequest } from '~/types';
-import { generateShortLivedToken } from '~/crypto/jwt';
+import { generateRagToken } from '~/crypto/jwt';
 import { logAxiosError, readFileAsBuffer } from '~/utils';
 
 const mockedFs = fs as jest.Mocked<typeof fs>;
 const mockedAxios = axios as jest.Mocked<typeof axios>;
 const mockedFormData = FormData as jest.MockedClass<typeof FormData>;
-const mockedGenerateShortLivedToken = generateShortLivedToken as jest.MockedFunction<
-  typeof generateShortLivedToken
->;
+const mockedGenerateRagToken = generateRagToken as jest.MockedFunction<typeof generateRagToken>;
 const mockedReadFileAsBuffer = readFileAsBuffer as jest.MockedFunction<typeof readFileAsBuffer>;
 const mockedLogAxiosError = logAxiosError as jest.MockedFunction<typeof logAxiosError>;
 const mockedLoggerError = logger.error as jest.MockedFunction<typeof logger.error>;
@@ -122,7 +120,7 @@ describe('text', () => {
 
   describe('parseText', () => {
     beforeEach(() => {
-      mockedGenerateShortLivedToken.mockReturnValue('mock-jwt-token');
+      mockedGenerateRagToken.mockReturnValue('mock-jwt-token');
 
       const mockFormDataInstance = {
         append: jest.fn(),
@@ -315,7 +313,7 @@ describe('text', () => {
         file_id: mockFileId,
       });
 
-      expect(mockedGenerateShortLivedToken).not.toHaveBeenCalled();
+      expect(mockedGenerateRagToken).not.toHaveBeenCalled();
       expect(mockedAxios.get).not.toHaveBeenCalled();
       expect(mockedAxios.post).not.toHaveBeenCalled();
       expect(result).toEqual({
